@@ -525,6 +525,9 @@ impl Phone {
             // The phone asks again after this if it still wants something.
             let is_protected = registered.session.is_protected();
             self.start_waiting_for_core(wait, is_protected, ctx);
+            if let Some(service) = &mut registered.service {
+                service.attempts = 0;
+            }
             registered.postpone_service(ctx);
             return self.refused(registered, ctx);
         }

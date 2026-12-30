@@ -27,6 +27,7 @@ const NOTHING: [Did; 0] = [];
 const SECOND: Duration = Duration::from_secs(1);
 const MINUTE: Duration = Duration::from_mins(1);
 const T3510: Duration = Duration::from_secs(15);
+const T3517: Duration = Duration::from_secs(15);
 const T3511: Duration = Duration::from_secs(10);
 const BUSY: Failure = Failure::Rejected(GmmCause::Congestion);
 
@@ -110,7 +111,8 @@ fn without_service() -> Bench {
 
 /// A phone in an update of its registration.
 fn updating() -> Bench {
-    let mut bench = Bench::idle();
+    let mut bench = Bench::online();
+    bench.radio(Downlink::Release);
     while !connects(&bench.wait(MINUTE / 10)) {}
     bench
 }
@@ -170,6 +172,19 @@ fn needs_both_the_cause_and_the_time() {
     }
 }
 
+/// Anyone could have refused the service too.
+#[test]
+fn takes_a_time_of_its_own_if_nothing_protects_the_refusal_of_a_service() {
+    let mut bench = Bench::online();
+    bench.radio(Downlink::Release);
+    bench.tell(ping());
+    let after = time(&bench.plain(no_service()));
+    assert!(after >= 15 * MINUTE && after <= 30 * MINUTE, "{after:?}");
+    bench.radio(Downlink::Release);
+    assert_eq!(bench.wait(after.saturating_sub(SECOND)), NOTHING);
+    cause(&bench.wait(SECOND));
+}
+
 #[test]
 fn asks_for_a_service_when_the_time_is_over() {
     let mut bench = without_service();
@@ -210,6 +225,28 @@ fn updates_when_the_time_is_over() {
         assert!(connects(&bench.wait(SECOND)));
         let did = bench.protected(accept_update());
         assert!(!connects(&did), "{did:?}");
+    }
+}
+
+/// The registration does not count until the core accepts an update (§5.2.3.2.3 a and g), also in the area of the phone.
+#[test]
+fn updates_before_anything_else() {
+    for is_called in [false, true] {
+        let mut bench = updating();
+        bench.protected(no_registration());
+        bench.radio(Downlink::Release);
+        let did = if is_called {
+            bench.radio(Downlink::Page(guti().s_tmsi()))
+        } else {
+            assert_eq!(bench.tell(ping()), NOTHING);
+            bench.wait(WAIT)
+        };
+        let Some(Did::Connected(_, _, octets)) = did.last() else {
+            panic!("{did:?}");
+        };
+        let request = bench.network.as_mut().unwrap().open_initial(octets);
+        let updates = matches!(&request, Ok(InitialMessage::Registration(it)) if it.kind != RegistrationKind::Initial);
+        assert!(updates, "{request:?}");
     }
 }
 
@@ -288,6 +325,22 @@ fn a_phone_that_leaves_listens_to_the_core() {
     bench.radio(Downlink::Release);
     assert_eq!(bench.wait(ALMOST), NOTHING);
     cause(&bench.wait(SECOND));
+}
+
+/// The same for a service (§5.6.1.5), of which the fifth attempt in a row that fails leads to a pause.
+#[test]
+fn a_wait_resets_the_attempts_for_a_service() {
+    let mut bench = Bench::online();
+    bench.radio(Downlink::Release);
+    bench.tell(ping());
+    for _ in 0..4 {
+        assert!(connects(&bench.wait(T3517)));
+    }
+    bench.protected(no_service());
+    bench.radio(Downlink::Release);
+    cause(&bench.wait(WAIT));
+    let did = bench.wait(T3517);
+    assert!(connects(&did), "{did:?}");
 }
 
 /// After four attempts that failed and the wait, the next one is the first again (§5.5.1.2.5 and §5.5.1.3.5).

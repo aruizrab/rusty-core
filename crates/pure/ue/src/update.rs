@@ -353,6 +353,7 @@ impl Phone {
             let is_protected = registered.session.is_protected();
             self.reset_attempts(ctx);
             self.start_waiting_for_core(wait, is_protected, ctx);
+            registered.is_outdated = true;
             return self.refused(registered, ctx);
         }
         // An answer to an update with cause 28 is an abnormal case. It says nothing about areas,
