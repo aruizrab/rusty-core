@@ -193,10 +193,10 @@ export function Builder({ name, history }: Draft) {
   };
   const elementOf = (key: string | undefined) => elements.find((element) => keyOf(element) === key);
 
-  const put = (key: string, at: Place) => {
+  const put = (key: string, at: Place, isDropped = true) => {
     const element = elementOf(key);
-    if (element?.ground && scale && element.position) {
-      // Its mark can be beside its middle, so only how far it went counts.
+    if (element?.ground && scale && element.position && !(element.isOne && isDropped)) {
+      // Its mark can be beside its middle, so only how far it went counts. But a phone is where somebody drops it.
       const mark = board.marks.find((one) => one.key === key) as Mark;
       const [x, y] = placeAt(scale, element.position);
       const to = positionAt(scale, [x + at[0] - mark.x, y + at[1] - mark.y]);
@@ -298,7 +298,7 @@ export function Builder({ name, history }: Draft) {
         const element = elementOf(mark.key);
         if (element && !isGnb(element) && !(scale && isPlaced(element)))
           moved.value = new Map(moved.value).set(mark.key, at);
-        else put(mark.key, at);
+        else put(mark.key, at, false);
       } else pan(-x * 40, -y * 40);
     }
     event.preventDefault();
@@ -397,6 +397,7 @@ export function Builder({ name, history }: Draft) {
           <g transform={`translate(${view.x} ${view.y}) scale(${view.zoom})`}>
             {!isTooMuch &&
               board.grounds.map(({ key, is, places }) => {
+                if (dragged?.key === key && elementOf(key)?.isOne) return null;
                 const [x, y] = dragged?.key === key ? wayOf(board, dragged) : [0, 0];
                 const [[ax, ay], [bx, by]] = [places[0] as Place, places.at(-1) as Place];
                 const around =

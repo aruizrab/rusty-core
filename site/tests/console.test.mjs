@@ -644,6 +644,20 @@ stop: {at: 200s}
     assert.ok(before, "a phone stands at one point");
     await page.drag(await middle(page, "[data-mark='groups phone-1'] .body"), [-30, 20]);
     assert.ok((await place()) && (await place()) !== before, "and can be dragged to another");
+    // On a gNB its mark is beside the place, and leaves for where somebody drops it all the same.
+    const phone1 = () => middle(page, "[data-mark='groups phone-1'] .body");
+    const bring = async (to) => {
+      const from = await phone1();
+      await page.drag(from, [to[0] - from[0], to[1] - from[1]]);
+    };
+    const west = await middle(page, "[data-mark='gnbs west'] .body");
+    await bring(west);
+    assert.match(await place(), /{x: -?\d, y: -?\d}/);
+    assert.ok((await phone1())[1] > west[1] + 30);
+    const free = [west[0] - 10, west[1] - 120];
+    await bring(free);
+    const [x, y] = await phone1();
+    assert.ok(Math.hypot(x - free[0], y - free[1]) < 4, `${x}, ${y} is not ${free}`);
     await canRun(page);
 
     // A phone that the file connects to a gNB has a line, which nobody can draw to another one.
