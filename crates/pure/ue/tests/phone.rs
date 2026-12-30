@@ -195,6 +195,7 @@ fn derives_the_same_keys_as_other_cores() {
             concealment_key: None,
             slices: Vec::new(),
             movement: None,
+            traffic: None,
         });
         bench.register();
 
