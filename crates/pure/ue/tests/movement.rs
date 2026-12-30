@@ -472,6 +472,7 @@ fn keeps_the_gnb_that_it_asks_for_a_service() {
     assert_eq!(measured(&bench.wait(Duration::from_secs(4))), WEST);
     assert_eq!(measured(&bench.wait(Duration::from_secs(10))), WEST);
     bench.radio(Downlink::Reject { wait: None });
+    bench.send(USER, Message::Command(Command::CloseSession(id(1))));
     assert_eq!(measured(&bench.wait(Duration::from_secs(10))), EAST);
 }
 
