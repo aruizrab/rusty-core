@@ -1,6 +1,6 @@
 // What is on the canvas: marks, lines, faults, and what moves right now.
 import { useSignal } from "@preact/signals";
-import { partOf } from "../run/parts.ts";
+import { partOfAll } from "../run/parts.ts";
 import { kindNumber as kinds, NONE, type Run } from "../run/run.ts";
 import { groupOf, neverArrived } from "../run/view.ts";
 import { count, duration, nameOf } from "../text.ts";
@@ -108,7 +108,7 @@ export function MarkOf(props: {
   const { run, mark, status, isSelected, isLive, isLit, isFar, onSelect } = props;
   const { role, name, nodes, isGroup } = mark;
   const isCore = role === "function";
-  const part = partOf(run, nodes[0] as number);
+  const part = partOfAll(run, nodes);
   // On the map, a phone can stand at its gNB, whose name is below.
   const isOnMap = mark.isPlaced && role === "phone";
   const isInside = isCore && !isGroup && name.length < 7;

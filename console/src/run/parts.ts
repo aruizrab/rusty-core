@@ -56,6 +56,18 @@ const TIMELINE: Part = {
   does: "Tells phones and gNBs what to do and when. It is not a part of the network.",
 };
 
+const CORE: Part = {
+  name: "Functions and servers",
+  does: "So many of them that they stand together here.",
+};
+
+/** What a mark for these nodes stands for. Phones and gNBs are only together with their like, and functions with any other. */
+export function partOfAll(run: Run, nodes: ArrayLike<number>): Part | undefined {
+  const first = nodes[0];
+  if (first === undefined) return undefined;
+  return nodes.length > 1 && run.roles[first] === "function" ? CORE : partOf(run, first);
+}
+
 /** What a node is, or undefined for a function that the console does not know. */
 export function partOf(run: Run, node: number): Part | undefined {
   const role = run.roles[node];
@@ -77,19 +89,22 @@ export const LINES = [
 
 /** One entry for each kind of part that the run has, in the order in which the page shows them. */
 export function partsIn(run: Run): { names: string; role: Role; part: Part }[] {
-  const found = new Map<Part, { names: string[]; role: Role }>();
+  const found = new Map<Part, { names: Set<string>; role: Role }>();
   for (const [node, role] of run.roles.entries()) {
     const part = partOf(run, node);
     if (!part) continue;
     const names = role === "phone" ? "phone" : role === "gnb" ? "gNB" : (run.nodes[node] as string);
-    const entry = found.get(part) ?? { names: [], role };
-    if (!entry.names.includes(names)) entry.names.push(names);
+    const entry = found.get(part) ?? { names: new Set<string>(), role };
+    entry.names.add(names);
     found.set(part, entry);
   }
   const order: Role[] = ["phone", "gnb", "function", "timeline"];
   return [...found]
     .map(([part, { names, role }]) => ({
-      names: names.length > 3 ? `${names.slice(0, 2).join(", ")} and ${names.length - 2} more` : names.join(", "),
+      names:
+        names.size > 3
+          ? `${[...names].slice(0, 2).join(", ")} and ${(names.size - 2).toLocaleString("en")} more`
+          : [...names].join(", "),
       role,
       part,
     }))

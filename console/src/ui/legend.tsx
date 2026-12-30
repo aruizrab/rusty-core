@@ -2,8 +2,8 @@ import { useSignal } from "@preact/signals";
 import { Fragment } from "preact";
 import { useRef } from "preact/hooks";
 import { LINES, partsIn } from "../run/parts.ts";
-import type { Run } from "../run/run.ts";
-import { Mark } from "./marks.tsx";
+import { kindNumber as kinds, type Run } from "../run/run.ts";
+import { Icon, Mark } from "./marks.tsx";
 
 function Sample({ isDashed = false }) {
   return (
@@ -83,8 +83,14 @@ export function Legend({ run }: { run: Run }) {
                 × 9
               </dt>
               <dd>Many phones as one mark. Choose it to search in them. gNBs and functions can be one mark too.</dd>
-              <dt>●</dt>
+              <dt>
+                <Icon kind={kinds.reported} />
+              </dt>
               <dd>In the list, something that happened at one part, without a message.</dd>
+              <dt>
+                <Icon kind={kinds.timer_expired} />
+              </dt>
+              <dd>In the list, a timer that ran out.</dd>
               <dt class="good">✓</dt>
               <dd>Registered, connected or in a session.</dd>
               <dt>…</dt>

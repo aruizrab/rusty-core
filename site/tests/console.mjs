@@ -149,6 +149,25 @@ async function visit() {
     [...page.querySelectorAll(".detail .step.more")].find((one) => /more cause/.test(one.innerText)).click();
     await until("the keys do not go on from the first cause that was hidden", () =>
       page.activeElement === page.querySelectorAll(".detail ol .step")[8]);
+    // What stands above the list explains itself too.
+    const above = [...page.querySelectorAll(".lanes title")].map((one) => one.textContent);
+    if (!above.some((text) => /^amf\nAccess and Mobility Management Function/.test(text))) failures.push(`above the list: ${above}`);
+
+    // The bar has room for all buttons and the name of a live run at each width, and for all of the name in a wide window.
+    button("Open another").click();
+    await until("the start page is not there", () => button("Write your own"));
+    [...page.querySelectorAll("button")].find((one) => one.innerText.startsWith("Phones that attack")).click();
+    await until("the scenario with attacks did not start", () => button("Run until"));
+    for (const width of [390, 701, 760, 900, 901, 960, 1024, 1100, 1101, 1280, 1440, 1560, 1561]) {
+      frame.width = width;
+      await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      const { scrollWidth, clientWidth } = page.querySelector(".bar h1");
+      const wide = page.documentElement.scrollWidth;
+      if (wide > width || clientWidth < (width > 900 ? scrollWidth : 70)) {
+        failures.push(`at ${width} px, the page is ${wide} px wide, and the name has ${clientWidth} px and needs ${scrollWidth}`);
+      }
+    }
+    frame.width = 1280;
 
     // A recording from a stranger is text, whatever it says.
     const choose = async (name, content, place = -1) => {
@@ -262,14 +281,6 @@ async function visit() {
       legend.scrollHeight > legend.clientHeight && legend.scrollTop === 0 && page.activeElement === legend);
     legend.close();
     frame.height = 800;
-    // The bar has room for the name of the run and all buttons at each width.
-    for (const width of [390, 701, 760, 901, 1101, 1280, 1440, 1561]) {
-      frame.width = width;
-      await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
-      const [wide, name] = [page.documentElement.scrollWidth, page.querySelector(".bar h1").clientWidth];
-      if (wide > width || name < 70) failures.push(`at ${width} px, the page is ${wide} px wide and the name of the run ${name} px`);
-    }
-    frame.width = 1280;
     const mark = page.querySelector('[data-mark="node amf"]');
     if (!mark?.querySelector("title").textContent.includes(amf)) failures.push("pointing at the AMF does not say what it is");
     mark?.dispatchEvent(new frame.contentWindow.KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
