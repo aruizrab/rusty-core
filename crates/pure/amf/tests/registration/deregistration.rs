@@ -448,6 +448,7 @@ fn a_phone_that_changes_its_keys_is_only_disconnected() {
     // While it is authenticated, the old keys are still good.
     let mut other = Network {
         sim: copy(&network.sim),
+        smfs: network.smfs.clone(),
         ..network
     };
     let mut phone: SecurityContext =

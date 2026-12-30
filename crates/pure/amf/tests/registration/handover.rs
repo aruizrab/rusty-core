@@ -93,6 +93,7 @@ fn told(sent: &[Sent]) -> Vec<(u64, HandoverState, Option<FromGnb>)> {
             user_plane,
             handover,
             release,
+            after: _,
         } = request.operation.clone();
         assert_eq!((nas, user_plane, release), (None, None, None));
         (context.0, handover.unwrap(), gnb)

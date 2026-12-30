@@ -71,6 +71,7 @@ fn asked(log: &Log) -> Vec<(SmContextRef, Option<FromGnb>, Option<UserPlaneState
             user_plane,
             handover,
             release,
+            after: _,
         } = request.operation;
         assert_eq!((nas, handover, release), (None, None, None));
         (context, gnb, user_plane)

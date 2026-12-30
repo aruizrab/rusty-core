@@ -246,6 +246,7 @@ impl Smf {
         let operation = N1N2MessageTransfer {
             supi: session.supi,
             session: session.session,
+            context: id,
             slice: session.slice,
             nas,
             gnb,
