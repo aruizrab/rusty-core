@@ -8,6 +8,7 @@ use rusty_core_codec::{
         Body, DownlinkDataReport, DownlinkDataServiceInformation, FarId, PdrId,
         ReportResponseFlags, ReportType, Seid, SessionReportRequest, delivery::Failure,
     },
+    rate::Way,
     traffic::{Example, IpPacket},
 };
 use rusty_core_node::Ctx;
@@ -16,7 +17,6 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     DropReason, Event, Purpose, Upf,
-    filter::Way,
     forwarding::{Decision, UserPacket},
 };
 

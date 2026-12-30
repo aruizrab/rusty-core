@@ -9,9 +9,10 @@ use rusty_core_codec::{
         self, Cause, ChainingCount, DecodeError, EncodeError, NasPdu, NodeName, RanUeNgapId,
         RrcEstablishmentCause,
     },
+    rate::Way,
     rrc::{HandoverCommand, SecondGnbCommand},
     session::{Ambr, Protected, TrafficProtection},
-    traffic::{IpPacket, TunnelDatagram},
+    traffic::{Amount, IpPacket, TunnelDatagram},
     xnap,
 };
 use rusty_core_node::{HideKeys, NodeId};
@@ -719,6 +720,19 @@ pub enum Event {
     Unsendable(EncodeError),
     /// A packet to or from a phone was dropped.
     PacketDropped(DropReason),
+    /// Packets were dropped, because the phone may not use more.
+    AboveRate {
+        /// The phone.
+        phone: NodeId,
+        /// The session that they are in.
+        session: PduSessionId,
+        /// Whether they are from or for the phone.
+        way: Way,
+        /// Which limit they are above.
+        rate: Rate,
+        /// How much was dropped.
+        amount: Amount,
+    },
     /// A UPF or another gNB sent a packet in a tunnel that cannot be read. It was answered if the specification asks
     /// for that.
     UnreadableTunnelPacket(gtpu::DecodeError),
@@ -748,6 +762,15 @@ pub enum HandoverCause {
     N2(Cause),
     /// One of the two gNBs said so on Xn.
     Xn(xnap::Cause),
+}
+
+/// What limits all data sessions of a phone together: the lower one of these two (TS 23.501 §5.7.2.6).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+pub enum Rate {
+    /// What the AMF said for the phone (UE-AMBR).
+    Phone,
+    /// The sum of what the SMF said for each session (Session-AMBR).
+    Sessions,
 }
 
 /// Why a packet was dropped.

@@ -6,6 +6,7 @@ use core::net::IpAddr;
 use rusty_core_codec::{
     gtpu::{self, Packet, PduSessionContainer},
     ngap::{Cause, CauseRadioNetwork, NasNonDeliveryIndication, NasPdu, TunnelAddress},
+    rate::Way,
     traffic::{IpPacket, TunnelDatagram},
 };
 use rusty_core_node::NodeId;
@@ -33,20 +34,23 @@ impl Gnb {
         packet: &IpPacket,
         ctx: &mut Ctx<'_>,
     ) {
+        let Some(id) = self.connections.of_phone(phone).map(|it| it.ran_id) else {
+            // It missed that its connection ended.
+            ctx.send(phone, Message::Downlink(Downlink::NoConnection));
+            ctx.emit(|| Event::PacketDropped(DropReason::UnknownSession));
+            return;
+        };
         match self.put_in_tunnel(phone, session, flow, packet) {
-            Ok((upf, datagram)) => {
-                ctx.send(upf, Message::N3(datagram));
-                if let Some(connection) = self.connections.of_phone(phone) {
-                    self.use_connection(connection.ran_id, ctx);
+            Ok((upf, mut datagram)) => {
+                let place = (id, session, flow);
+                let passes = self.keep_to_rate(place, Way::Uplink, packet.traffic(), ctx);
+                if let Some(amount) = passes {
+                    datagram.stands_for = datagram.stands_for.map(|all| all.first(amount));
+                    ctx.send(upf, Message::N3(datagram));
                 }
+                self.use_connection(id, ctx);
             }
-            Err(reason) => {
-                // It missed that its connection ended.
-                if self.connections.of_phone(phone).is_none() {
-                    ctx.send(phone, Message::Downlink(Downlink::NoConnection));
-                }
-                ctx.emit(|| Event::PacketDropped(reason));
-            }
+            Err(reason) => ctx.emit(|| Event::PacketDropped(reason)),
         }
     }
 
@@ -239,7 +243,7 @@ impl Gnb {
         let gtpu::Message::Data(octets) = packet.message else {
             return;
         };
-        let inner = IpPacket {
+        let mut inner = IpPacket {
             octets: Vec::from(octets),
             stands_for: datagram.stands_for,
         };
@@ -270,6 +274,11 @@ impl Gnb {
         let Some(PduSessionContainer::Downlink(about)) = packet.container else {
             return;
         };
+        let place = (ran_id, session, about.qfi);
+        let Some(amount) = self.keep_to_rate(place, Way::Downlink, inner.traffic(), ctx) else {
+            return;
+        };
+        inner.stands_for = inner.stands_for.map(|all| all.first(amount));
         let downlink = Downlink::Data {
             session,
             flow: about.qfi,

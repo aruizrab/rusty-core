@@ -19,9 +19,9 @@ use rusty_core_codec::{
     traffic::IpPacket,
 };
 use rusty_core_types::{PduSessionId, Qfi};
-use rusty_core_ue::{Command, Downlink, Message};
+use rusty_core_ue::{Command, Config, Downlink, Message};
 
-use crate::common::{Bench, Did, USER};
+use crate::common::{Bench, Did, USER, config};
 
 pub(crate) const HOST: Ipv4Addr = Ipv4Addr::new(198, 51, 100, 1);
 pub(crate) const PHONE_ADDRESS: Ipv4Addr = Ipv4Addr::new(10, 0, 0, 1);
@@ -96,7 +96,11 @@ impl Bench {
 
     /// A phone with session 1.
     pub(crate) fn online() -> Self {
-        let mut bench = Self::registered();
+        Self::online_with(config())
+    }
+
+    pub(crate) fn online_with(config: Config) -> Self {
+        let mut bench = Self::registered_with(config);
         bench.open(1, 1, accept());
         bench
     }

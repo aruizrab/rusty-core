@@ -10,15 +10,14 @@ use rusty_core_codec::{
         ApplyAction, CreatePdr, Direction, ForwardingParameters, LocalTunnel, NetworkInstance,
         OuterHeaderCreation, Pdi, PhoneTraffic, Seid, SourceInterface, Tunnel,
     },
+    rate::Way,
     traffic::{Amount, Example, IpPacket, Ipv4Header, TunnelDatagram, amount_of},
 };
 use rusty_core_node::{Ctx, NodeId};
 use rusty_core_types::{Qfi, Teid};
 
 use crate::{
-    DropReason, Event, Message, Session, Upf,
-    buffering::DownlinkData,
-    filter::{Filter, Way},
+    DropReason, Event, Message, Session, Upf, buffering::DownlinkData, filter::Filter,
     rules::given_address,
 };
 
@@ -67,7 +66,7 @@ impl UserPacket<'_> {
 
     /// The packet, or the example for only the first of its packets.
     pub(crate) fn first(self, amount: Amount) -> Self {
-        let stands_for = self.stands_for.map(|all| Example { amount, ..all });
+        let stands_for = self.stands_for.map(|all| all.first(amount));
         Self { stands_for, ..self }
     }
 }

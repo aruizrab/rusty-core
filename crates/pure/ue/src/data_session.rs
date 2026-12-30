@@ -14,6 +14,7 @@ use rusty_core_codec::{
             Transaction,
         },
     },
+    rate::{Passed, RateLimit, WINDOW},
     session::{Ambr, SessionType, SscMode},
 };
 use rusty_core_node::TimerId;
@@ -78,6 +79,9 @@ struct Entry {
     /// Whether an open session can carry packets. It cannot after the connection ended,
     /// until the network brings the user plane back.
     has_user_plane: bool,
+    /// What it sent so far of what it may send, if the phone keeps to that.
+    #[serde(default)]
+    sent: Passed,
 }
 
 /// The states of TS 24.501 §6.1.3.2 that are implemented, without the inactive one.
@@ -153,6 +157,19 @@ impl DataSessions {
     /// Whether an open session can carry packets.
     pub(crate) fn has_user_plane(&self, id: PduSessionId) -> bool {
         self.all.get(&id).is_some_and(|entry| entry.has_user_plane)
+    }
+
+    /// What an open session may send, and what it sent so far.
+    pub(crate) fn rate(&mut self, id: PduSessionId) -> Option<(RateLimit, &mut Passed)> {
+        let entry = self.all.get_mut(&id)?;
+        let State::Open(session) = &entry.state else {
+            return None;
+        };
+        let limit = RateLimit {
+            rate: session.ambr.uplink.get(),
+            window: WINDOW,
+        };
+        Some((limit, &mut entry.sent))
     }
 
     /// The network brought the user plane of a session back.
@@ -438,6 +455,7 @@ impl Phone {
             dnn,
             state,
             has_user_plane: false,
+            sent: Passed::default(),
         };
         self.request(id, &entry, &mut registered.session, ctx);
         registered.sessions.all.insert(id, entry);
@@ -876,6 +894,7 @@ impl Phone {
             dnn,
             state,
             has_user_plane: true,
+            sent: Passed::default(),
         };
         registered.sessions.all.insert(id, entry);
     }

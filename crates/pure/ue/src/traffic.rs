@@ -10,7 +10,7 @@ use rusty_core_node::{Time, TimerId};
 use rusty_core_types::{PduSessionId, Qfi};
 use serde::{Deserialize, Serialize};
 
-use crate::{Ctx, Event, Message, Phone, SendFailure, Timer, Timing, Traffic, Uplink};
+use crate::{Ctx, Event, Phone, SendFailure, Timer, Timing, Traffic};
 
 /// How much traffic a phone had since it was created.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -123,12 +123,7 @@ impl Phone {
             wanted: traffic.downlink,
         };
         for packet in traffic.uplink.send(first, traffic.real) {
-            let uplink = Uplink::Data {
-                session,
-                flow,
-                packet,
-            };
-            ctx.send(self.gnb, Message::Uplink(uplink));
+            self.send_packet(session, flow, packet, ctx);
         }
         let amount = traffic.uplink.amount();
         let counts = &mut self.traffic.counts;
