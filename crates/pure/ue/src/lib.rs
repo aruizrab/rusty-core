@@ -428,6 +428,15 @@ impl Phone {
         self.pings.answered()
     }
 
+    /// How many streams of traffic it has, and how many gaps it remembers in what arrived. They take
+    /// memory.
+    #[must_use]
+    pub fn size_of_traffic(&self) -> [usize; 2] {
+        self.traffic
+            .as_ref()
+            .map_or_default(|traffic| traffic.size())
+    }
+
     /// What it did with its traffic so far.
     #[must_use]
     pub fn traffic(&self) -> TrafficCounts {
@@ -704,6 +713,7 @@ impl Phone {
             Timer::Misbehave => return self.misbehave(ctx),
             Timer::NoRoom => return self.try_again_for_room(ctx),
             Timer::Burst(stream) => return self.burst_is_due(stream, ctx),
+            Timer::Count(stream) => return self.count_on(stream, ctx),
             Timer::Release => return self.not_released(ctx),
             _ => {}
         }

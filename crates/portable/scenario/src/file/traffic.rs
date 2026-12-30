@@ -31,6 +31,13 @@ pub(super) struct TrafficFile {
     wrong: Vec<Wrong>,
 }
 
+impl TrafficFile {
+    /// How many streams there are in the file.
+    pub(super) const fn count(&self) -> usize {
+        self.count
+    }
+}
+
 /// Bursts of packets between a phone and a host in the data network. The phone begins each one with
 /// `uplink`, and the host answers with `downlink`. Without `uplink`, the host begins by itself.
 #[derive(JsonSchema)]

@@ -99,8 +99,8 @@ rusty-core sim scenario.yaml runs/limited --max-phones 1000 --max-events 1000000
 They work with `sim`, `batch`, `play`, `restore` and `fork`, in any order, and without them nothing is limited. With `batch`, each
 run has all of them for itself, so with `--jobs 8` the memory can be eight times as much.
 
-- `--max-phones` refuses the file before it takes any memory, and `--max-memory-mib` does if the phones, the gNBs or the text alone need
-  more. Each octet of the text counts as 160, because many short steps need so much.
+- `--max-phones` refuses the file before it takes any memory, and `--max-memory-mib` does if the phones with their streams of traffic, the gNBs or the text alone
+  need more. Each octet of the text counts as 160, because many short steps need so much.
 - `--max-time` is real time, such as `90s` or `2h`. The limits of events and memory end the same run at the same place, and that of
   the recording does not, because its size depends on when it is written.
 - `--max-memory-mib` limits an estimate of what the phones and everything on its way need. The program itself needs 20 to 40 MiB more.

@@ -1738,13 +1738,8 @@ fn phone_event(event: &ue::Event, names: &BTreeMap<NodeId, String>) -> Option<St
             let size = size(*amount);
             format!("sent {size} of {stream} in data session {session}")
         }
-        ue::Event::TrafficOrdered {
-            session,
-            stream,
-            amount,
-        } => {
-            let size = size(*amount);
-            format!("asked for {size} of {stream} in data session {session}")
+        ue::Event::TrafficOrdered { session, stream } => {
+            format!("asked a host to send {stream} in data session {session}")
         }
         ue::Event::TrafficReceived {
             session,
@@ -1944,9 +1939,8 @@ timeline:
                 Event::TrafficOrdered {
                     session,
                     stream: stream.clone(),
-                    amount,
                 },
-                "asked for 3 packets (4000 octets) of video in data session 2",
+                "asked a host to send video in data session 2",
             ),
             (
                 Event::TrafficReceived {

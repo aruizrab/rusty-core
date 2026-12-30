@@ -406,6 +406,8 @@ pub enum Timer {
     PingAnswer(u16),
     /// Time for the next burst of the stream with this number.
     Burst(u8),
+    /// Time to count what a host sends next in the stream with this number.
+    Count(u8),
     /// Time for the next measurement of the cells around a phone that moves.
     Measurement,
     /// T304: the gNB to which the phone was handed over did not answer.
@@ -609,8 +611,6 @@ pub enum Event {
         session: PduSessionId,
         /// The [name](App::name) of the stream.
         stream: Arc<str>,
-        /// How much the host will send in all.
-        amount: Amount,
     },
     /// Traffic arrived that the phone had asked for.
     TrafficReceived {

@@ -326,6 +326,14 @@ impl ProfileFile {
         used.any(|(_, session)| session == DEFAULT_SESSION)
     }
 
+    /// How many streams each of them has, before anybody looks whether that makes sense.
+    pub(super) fn count_streams(&self) -> usize {
+        match &self.traffic {
+            Some(traffic) => traffic.value.count(),
+            None => (self.device.as_ref()).map_or(0, |device| device.value.0.streams().len()),
+        }
+    }
+
     /// The data sessions that the traffic uses, each with a place.
     pub(super) fn used_sessions(&self) -> Vec<(Location, PduSessionId)> {
         match (&self.traffic, &self.device) {

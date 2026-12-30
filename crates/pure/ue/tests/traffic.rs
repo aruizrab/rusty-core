@@ -18,7 +18,7 @@ use rusty_core_codec::{
     load::{Burst, LoadPacket, PORT, port_of},
     nas::sm::{EstablishmentAccept, PduAddress, ReleaseCommand, SmCause},
     session::SessionType,
-    stream::{First, Key, ORDER_PORT, Order, Size, Stream},
+    stream::{First, Key, ORDER_PORT, Order, Schedule, Size, Stream},
     traffic::{Amount, Example, IpPacket},
 };
 use rusty_core_node::Time;
@@ -518,11 +518,12 @@ fn a_phone_orders_a_stream_that_the_host_begins() {
     assert_eq!(schedule.start, start.since(Time::ZERO));
     assert_eq!(schedule.until, 60 * SECOND);
     assert!(schedule.real);
-    let all = schedule.amount();
+    let (all, None) = schedule.count(schedule.beginning()) else {
+        panic!("{schedule:?}");
+    };
     let ordered = Event::TrafficOrdered {
         session: id(1),
         stream: "two".into(),
-        amount: all,
     };
     assert_eq!(did.last(), Some(&Did::Reported(ordered)));
     assert_eq!(bench.counts().wanted, all);
@@ -555,6 +556,70 @@ fn a_phone_orders_a_stream_that_the_host_begins() {
     assert_eq!(again[0].schedule.key, expected);
     // So that what is still under way of the first one does not count for this one.
     assert_eq!(again[0].schedule.number, schedule.number + all.packets);
+}
+
+/// A stream of a run that goes on for years, at random times.
+fn endless() -> Traffic {
+    traffic(&[(
+        1,
+        Stream {
+            every: Random::Uniform {
+                from: 1_000_000,
+                to: 2_000_000,
+            },
+            ..begun_by_host()
+        },
+    )])
+}
+
+/// It would never end if the phone counted all of it at once.
+#[test]
+fn a_phone_counts_a_long_stream_as_time_goes_on() {
+    let mut bench = Bench::busy(endless());
+    let part = 3 * Schedule::AT_ONCE as u64;
+    let of = |bench: &Bench| bench.counts().wanted.packets;
+    assert_eq!(of(&bench), part);
+    bench.wait(SECOND);
+    assert_eq!(of(&bench), part);
+    // About 1.5 s for each part. It is always ahead of what the host sends.
+    bench.wait(SECOND);
+    assert_eq!(of(&bench), 2 * part);
+    bench.wait(28 * SECOND);
+    assert!((19 * part..=22 * part).contains(&of(&bench)));
+    // Without the session, the host still goes on.
+    end_session(&mut bench);
+    let before = of(&bench);
+    bench.wait(3 * SECOND);
+    assert!(of(&bench) >= before + part);
+}
+
+#[test]
+fn a_new_order_leaves_out_what_may_still_come_of_the_old_one() {
+    let mut bench = Bench::registered_with(Config {
+        traffic: Some(endless()),
+        ..config()
+    });
+    let mut numbers = Vec::new();
+    for transaction in 1..=2 {
+        bench.tell(Command::OpenSession {
+            session: id(1),
+            session_type: accept().session_type,
+            dnn: None,
+        });
+        let did = bench.smf_says(1, transaction, accept());
+        numbers.push(orders(&did)[0].schedule.number);
+        if transaction == 1 {
+            end_session(&mut bench);
+        }
+    }
+    let part = 3 * Schedule::AT_ONCE as u64;
+    assert_eq!(numbers[1], numbers[0] + part + (1 << 32));
+    // Only one of them is counted from now on.
+    let before = bench.counts().wanted.packets;
+    assert_eq!(before, 2 * part);
+    bench.wait(30 * SECOND);
+    let more = bench.counts().wanted.packets - before;
+    assert!((19 * part..=22 * part).contains(&more), "{more}");
 }
 
 #[test]

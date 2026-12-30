@@ -481,6 +481,8 @@ pub struct Size {
     pub turns: u64,
     /// How many other gNBs all gNBs have to know together, at most, because phones can go there.
     pub neighbors: u64,
+    /// The streams of traffic that all phones have together.
+    pub streams: u64,
 }
 
 /// A format of the event table. Each has the same rows.

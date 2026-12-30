@@ -198,6 +198,10 @@ impl Schedule {
     /// so that nobody can make it send without end.
     pub const MIN_EVERY: Duration = Duration::from_millis(1);
 
+    /// How many bursts somebody [counts](Self::count) in one go. This is our choice. A long run can have so many
+    /// that counting them all would take forever, and nothing else happens meanwhile.
+    pub const AT_ONCE: usize = 1024;
+
     /// Whether a host may begin bursts as often as this.
     #[must_use]
     pub fn allows(every: Random) -> bool {
@@ -209,19 +213,19 @@ impl Schedule {
         u128::from(every.average().min(median)) >= Self::MIN_EVERY.as_nanos()
     }
 
-    /// Everything that the host sends.
+    /// Counts what the host sends from this place on, but no more bursts than [`AT_ONCE`](Self::AT_ONCE), if
+    /// they are not all alike. Then it also returns the place from which to go on.
     #[must_use]
-    pub fn amount(&self) -> Amount {
+    pub fn count(&self, mut place: Place) -> (Amount, Option<Place>) {
         let mut all = Amount::default();
-        let mut at = self.start;
-        for number in 0.. {
-            at = at.saturating_add(self.stream.wait(self.key, number));
+        for _ in 0..Self::AT_ONCE {
+            let at = (place.at).saturating_add(self.stream.wait(self.key, place.burst));
             let Some(burst) = self
                 .stream
-                .downlink(self.key, number)
+                .downlink(self.key, place.burst)
                 .filter(|_| at < self.until)
             else {
-                break;
+                return (all, None);
             };
             let amount = burst.amount();
             // This is all there is to know if all are alike, however many there are.
@@ -231,15 +235,38 @@ impl Schedule {
                 let left = self.until.saturating_sub(at).as_nanos();
                 let bursts = left.div_ceil(u128::from(every.max(1)));
                 let bursts = u64::try_from(bursts).unwrap_or(u64::MAX);
-                return Amount {
+                let rest = Amount {
                     packets: amount.packets.saturating_mul(bursts),
                     octets: amount.octets.saturating_mul(bursts),
                 };
+                return (rest, None);
             }
             all = all.plus(amount);
+            place = Place {
+                burst: place.burst.saturating_add(1),
+                at,
+            };
         }
-        all
+        (all, Some(place))
     }
+
+    /// The place before the first burst.
+    #[must_use]
+    pub const fn beginning(&self) -> Place {
+        Place {
+            burst: 0,
+            at: self.start,
+        }
+    }
+}
+
+/// How far somebody has come in a [`Schedule`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Place {
+    /// The number of the next burst.
+    pub burst: u64,
+    /// The virtual time of the burst before it, or of the start.
+    pub at: Duration,
 }
 
 /// The packet with which a phone tells a host to begin a stream.
@@ -682,6 +709,16 @@ mod tests {
         all
     }
 
+    /// What somebody counts, one part after the other.
+    fn all(schedule: &Schedule) -> Amount {
+        let (mut all, mut next) = (Amount::default(), Some(schedule.beginning()));
+        while let Some(place) = next {
+            let (amount, rest) = schedule.count(place);
+            (all, next) = (all.plus(amount), rest);
+        }
+        all
+    }
+
     #[test]
     fn a_phone_knows_how_much_will_come() {
         for every in EACH {
@@ -704,7 +741,7 @@ mod tests {
                         uplink: None,
                         downlink: Some(size),
                     });
-                    assert_eq!(schedule.amount(), walk(&schedule), "{schedule:?}");
+                    assert_eq!(all(&schedule), walk(&schedule), "{schedule:?}");
                 }
             }
         }
@@ -713,11 +750,34 @@ mod tests {
             packets: 27,
             octets: 5400,
         };
-        assert_eq!(schedule(stream()).amount(), amount);
+        assert_eq!(
+            schedule(stream()).count(schedule(stream()).beginning()),
+            (amount, None)
+        );
         // This would take forever one by one.
         let mut long = schedule(stream());
         long.until = Duration::MAX;
         long.stream.every = Random::Fixed(1);
-        assert_eq!(long.amount().packets, u64::MAX);
+        let (amount, rest) = long.count(long.beginning());
+        assert_eq!((amount.packets, rest), (u64::MAX, None));
+    }
+
+    #[test]
+    fn a_long_stream_is_counted_in_parts() {
+        let every = Random::Uniform {
+            from: 1_000_000,
+            to: 2_000_000,
+        };
+        let mut long = schedule(Stream { every, ..stream() });
+        long.until = Duration::MAX;
+        let (amount, place) = long.count(long.beginning());
+        let place = place.unwrap();
+        assert_eq!((amount.packets, place.burst), (3 * 1024, 1024));
+        // Until exactly there, it is the same as all.
+        long.until = place.at + Duration::from_nanos(1);
+        assert_eq!(walk(&long), amount);
+        long.until = place.at + Duration::from_secs(5);
+        assert_eq!(all(&long), walk(&long));
+        assert!(all(&long).packets > 3 * 3000);
     }
 }
