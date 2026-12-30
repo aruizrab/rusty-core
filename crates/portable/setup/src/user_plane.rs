@@ -337,6 +337,8 @@ pub(crate) fn upf(
         data_networks: parts.collect(),
         gnbs: place.gnbs,
         checks_senders,
+        // No scenario can ask for it yet (#769).
+        enforces_rates: false,
         // Neither restarts during a run.
         silence_after_start: Duration::ZERO,
         epoch,
