@@ -93,8 +93,8 @@ impl Complaints {
         if let Some(last) = unproven.last {
             let count = unproven.count;
             let text = format!(
-                "refused connections that asked for another address than their own, see \
-                 docs/sctp.md: {count}, the last for {last}"
+                "refused connections that asked to be reached at an address that they have not shown \
+                 to be theirs, see docs/sctp.md: {count}, the last for {last}"
             );
             texts.push(("n2", text));
         }
@@ -181,8 +181,8 @@ mod tests {
             ),
             (
                 "n2",
-                "refused connections that asked for another address than their own, see \
-                 docs/sctp.md: 2, the last for 192.0.2.8"
+                "refused connections that asked to be reached at an address that they have not shown \
+                 to be theirs, see docs/sctp.md: 2, the last for 192.0.2.8"
                     .to_owned(),
             ),
             (

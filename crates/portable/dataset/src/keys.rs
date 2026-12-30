@@ -236,12 +236,13 @@ fn authentication(
     let network = asked.serving_network.to_string();
     let k_seaf = KSeaf::derive(&k_ausf, &network).expect(FITS);
     let k_amf = KAmf::derive(&k_seaf, &supi.without_prefix(), &ABBA).expect(FITS);
+    let (k_nas_enc, k_nas_int) = k_amf.nas_keys(algorithm, NasAlgorithm::Aes);
     Some(Authentication {
         event,
         supi,
         rand: challenge.rand,
-        k_nas_enc: KNasEnc::derive(&k_amf, algorithm),
-        k_nas_int: KNasInt::derive(&k_amf, NasAlgorithm::Aes),
+        k_nas_enc,
+        k_nas_int,
         k_ausf,
         k_seaf,
         k_amf,
