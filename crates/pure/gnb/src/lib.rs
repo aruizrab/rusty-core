@@ -104,7 +104,10 @@ pub use message::{
 };
 pub use sessions::DataSession;
 
-use alloc::{collections::BTreeMap, vec::Vec};
+use alloc::{
+    collections::{BTreeMap, BTreeSet},
+    vec::Vec,
+};
 use core::{net::Ipv4Addr, time::Duration};
 
 use rusty_core_codec::{
@@ -311,6 +314,9 @@ pub struct Gnb {
     lost_between_gnbs: BTreeMap<NodeId, Amount>,
     /// The same for phones that are not here yet, or did not come.
     lost_before_arrival: Amount,
+    /// The phones that did not get a session because the gNB does not reach its UPF.
+    #[serde(default)]
+    out_of_reach: BTreeSet<NodeId>,
     forwards: Forwards,
     /// The phones that use another gNB too.
     #[serde(default)]
@@ -332,6 +338,7 @@ impl Gnb {
             config,
             lost_between_gnbs: BTreeMap::new(),
             lost_before_arrival: Amount::default(),
+            out_of_reach: BTreeSet::new(),
             forwards: Forwards::default(),
             seconds: Seconds::default(),
             guests: Guests::default(),
@@ -415,6 +422,12 @@ impl Gnb {
     #[must_use]
     pub const fn lost_before_arrival(&self) -> Amount {
         self.lost_before_arrival
+    }
+
+    /// The phones that wanted to use a data session here since the start, although this gNB does not
+    /// reach the UPF of the session. It carried nothing here.
+    pub fn out_of_reach(&self) -> impl Iterator<Item = NodeId> {
+        self.out_of_reach.iter().copied()
     }
 
     fn request_setup(&mut self, ctx: &mut Ctx<'_>) {

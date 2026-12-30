@@ -64,6 +64,9 @@ mod policy;
 /// Sessions through which nothing goes.
 #[path = "data_sessions/quiet.rs"]
 mod quiet;
+/// The PCF wants to know how much a session used.
+#[path = "data_sessions/usage.rs"]
+mod usage;
 
 /// gNBs have to protect the packets of a session on the radio.
 #[path = "data_sessions/protection.rs"]
@@ -694,6 +697,7 @@ impl Core {
                     offending_element: None,
                     usage: vec![],
                     more_reports: None,
+                    flags: pfcp::DeletionResponseFlags::default(),
                 };
                 (self.network.sessions_of_smf()[0], response.into())
             }

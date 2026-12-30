@@ -47,8 +47,8 @@ It uses [bubblewrap](https://github.com/containers/bubblewrap), which works only
 `bubblewrap`. First it downloads the dependencies, which runs none of their code. Then the command runs
 
 - without network, except to itself;
-- with an environment of its own, so without access tokens, without input, and without files that the caller has
-  open;
+- with an environment of its own, so without access tokens, without input or what you type, and without files that
+  the caller has open;
 - without seeing other processes, their sockets, or files in your home directory other than the Rust tools, the downloaded
   dependencies and the repository;
 - without the special rights of root, also when root starts the script;
@@ -62,6 +62,7 @@ It uses [bubblewrap](https://github.com/containers/bubblewrap), which works only
   packages](../console/README.md#packages).
 - The code can still read the repository with its Git directory, `/usr`, `/opt` and `/etc`. If root starts the script, that
   includes files there that only root may read. It cannot send them away, but it can print them.
+- In a terminal its output goes through a pipe, so most programs print no colors.
 - It shares the kernel, so a hole there could let the code out. On a virtual machine, it does not block the sockets that
   lead to the host (`AF_VSOCK`).
 
