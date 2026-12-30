@@ -13,6 +13,7 @@ use std::{
     time::Duration,
 };
 
+use rusty_core_gnb as gnb;
 use rusty_core_node::{EventKind, Observer, RunEvent, Time};
 use rusty_core_scenario::Scenario;
 use rusty_core_setup::{AnyNode, Event, Message, Simulation, Timer};
@@ -789,5 +790,59 @@ fn a_late_registration_at_the_udm_leaves_nothing_there() {
         let is_registered = run.phone("p1").is_registered();
         let is_served = udm.serving_amf(run.supi("p1")).is_some();
         assert_eq!(is_served, is_registered, "{fault}");
+    }
+}
+
+/// Whom the gNBs let go, and which phones got a packet that is not for them.
+#[derive(Default)]
+struct Mistakes(Vec<Event>);
+
+impl Observer<AnyNode> for Mistakes {
+    fn event(&mut self, event: &RunEvent<'_, Message, Timer, Event>) {
+        if let EventKind::Reported(
+            reported @ (Event::Gnb(gnb::Event::PhoneReleased { .. })
+            | Event::Phone(rusty_core_ue::Event::PacketDropped { .. })),
+        ) = event.kind
+        {
+            self.0.push(reported.clone());
+        }
+    }
+}
+
+/// The gNB gives its numbers in a new order, and what was under way when it crashed fits nobody
+/// (issue #966).
+#[test]
+fn late_messages_for_a_phone_do_not_reach_another_one() {
+    let slow = |interface, at, length| {
+        let who = format!("{{interface: {interface}, to: gnb-1}}");
+        let at = format!("at: {at}ms, for: {length}ms");
+        format!("  slow: {{{at}, who: {who}, do: delay, by: 500ms}}\n")
+    };
+    let register = (1000, "register");
+    let other = [(2000, "register"), (5100, "open_session"), (7000, "ping")];
+    for (fault, mine) in [
+        // The answer to a ping, over N3.
+        (
+            slow("n3", 5000, 9),
+            [register, (3000, "open_session"), (5000, "ping")],
+        ),
+        // The end of a session, over N2.
+        (
+            slow("n2", 5000, 1),
+            [
+                register,
+                (3000, "open_session"),
+                (5000, "network_close_session"),
+            ],
+        ),
+    ] {
+        let timeline = in_order([steps("mine", &mine), steps("other", &other)].concat());
+        let crash = "  crash: {at: 5010ms, who: gnb-1, do: restart}\n";
+        let mut run = Run::new(&["mine", "other"], &timeline, &(fault + crash), 10);
+        let mut mistakes = Mistakes::default();
+        let end = Time::ZERO.after(Duration::from_secs(10));
+        run.simulation.sim.run_until(end, &mut mistakes);
+        assert_eq!(mistakes.0, []);
+        assert_eq!(run.pings()["other"], 1);
     }
 }

@@ -384,3 +384,15 @@ pub(crate) fn with_unknown_element(mut octets: Vec<u8>, id: u8) -> Vec<u8> {
     octets[at..at + 2].copy_from_slice(&[0x7F, 0xFF]);
     octets
 }
+
+/// Appends an element that nobody knows and whose sender wants to be told so.
+pub(crate) fn with_ignored_element(message: impl Into<ngap::Message>) -> Message {
+    let mut octets = message.into().encode().expect("a valid message");
+    // Choice and procedure, criticality, length, extension bit, count, elements.
+    assert!(octets[3] < 0x7B, "the length must fit in one octet");
+    octets[3] += 5;
+    octets[6] += 1;
+    // Identifier 65000, criticality "notify", one octet of content.
+    octets.extend([0xFD, 0xE8, 0x80, 1, 0]);
+    Message::N2(octets)
+}

@@ -72,6 +72,11 @@ impl DataSession {
 }
 
 impl DataSessions {
+    /// Gives no number again that was given before a restart.
+    pub(crate) const fn count_on_from(&mut self, before: &Self) {
+        self.last_tunnel = before.last_tunnel;
+    }
+
     /// The number for a new tunnel, which no other one has. They count up, so that late packets
     /// of an ended session do not reach another one soon. Zero is not allowed (TS 29.281 §5.1).
     pub(crate) fn new_tunnel(&mut self, forwards: &Forwards) -> Teid {
@@ -292,8 +297,8 @@ impl Gnb {
             self.connections.set_limit(ran_ue_id, limit);
         }
         // The phone gets this one also if no session can be set up.
-        if let (Some(phone), Some(nas)) = (connection.phone, request.nas) {
-            ctx.send(phone, Message::Downlink(Downlink::Nas(nas)));
+        if let Some(nas) = request.nas {
+            self.send_nas(connection, nas, ctx);
         }
         let mut times = BTreeMap::<PduSessionId, u32>::new();
         for wanted in &request.sessions {
@@ -449,6 +454,9 @@ impl Gnb {
 
     /// Releases sessions (§8.2.2.2). It confirms those that it does not have as well,
     /// because the clause has no other answer and the outcome is the same.
+    ///
+    /// If the phone has left and does not get the message for it, the AMF hears only that. It asks the
+    /// new gNB, which has the sessions now (TS 23.502 §4.9.1.2.1).
     pub(crate) fn release_sessions(
         &mut self,
         command: PduSessionResourceReleaseCommand,
@@ -461,8 +469,12 @@ impl Gnb {
         };
         self.sessions_change(connection, ctx);
         let is_told = command.nas.is_some();
-        if let (Some(phone), Some(nas)) = (connection.phone, command.nas) {
-            ctx.send(phone, Message::Downlink(Downlink::Nas(nas)));
+        if let Some(nas) = command.nas {
+            self.send_nas(connection, nas, ctx);
+            if self.handovers.has_left(ran_ue_id) {
+                let ids = (Some(amf_ue_id), Some(ran_ue_id));
+                return self.report_ignored(ids, ignored, ctx);
+            }
         }
         // One that is named twice is released and confirmed once (§8.2.2.4).
         let sessions: BTreeSet<_> = command.sessions.iter().map(|item| item.session).collect();
