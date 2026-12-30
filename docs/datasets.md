@@ -123,7 +123,7 @@ missing, so:
     `data_sessions` has the `number`, `address`, `data_network` and `slice` of each session, what N4 calls it (`n4`), and the numbers
     of its tunnel on N3 (`n3`), which it only has while the phone is connected. The phone and the SMF can disagree, because a session is
     just being opened or a message was lost. `only_in_network` is `true` if the SMF has one that the phone does not know of. If only the
-    phone has it, `n4` is missing.
+    phone has it, `n4` is missing. `n4` has no `upf_seid` while the UPF has not answered yet.
 - **`cause` and `label` can name events that are not there.** Their numbers are lower than `next_event` in `started`. The same goes for
   `timer`.
 - **`keys.json` has the authentications that still matter.** These are the ones with whose keys a phone can still protect messages.
