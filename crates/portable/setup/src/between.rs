@@ -90,6 +90,10 @@ impl Hook<AnyNode> for Between {
         self.limits.last_kept(now, node, peer)
     }
 
+    fn is_silent(&self, node: NodeId) -> bool {
+        self.timeline.is_starting(node)
+    }
+
     fn keeps(&self) -> usize {
         self.limits.keeps()
     }

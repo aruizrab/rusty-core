@@ -1330,7 +1330,7 @@ impl Timeline {
                     let message = gnb::Command::HandOver {
                         phone: node,
                         to,
-                        hears: phone.can_hear(to) && !self.off.contains_key(&to),
+                        hears: phone.can_hear(to),
                     };
                     self.due.push_back(Due::Told {
                         cause,
@@ -1484,6 +1484,11 @@ impl Timeline {
             };
             self.off.insert(gnb, now);
         }
+    }
+
+    /// Whether this gNB started after it was off, and the core has yet to accept it.
+    pub(crate) fn is_starting(&self, gnb: NodeId) -> bool {
+        self.starting_gnbs.contains_key(&gnb)
     }
 
     /// Remembers which gNBs phones do not hear any more, or hear again. One that starts sends nothing

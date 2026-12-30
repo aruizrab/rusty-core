@@ -130,7 +130,7 @@ impl<'a, N: Node> Ctx<'a, N> {
         self.underway.last_with(peer)
     }
 
-    /// Whether another node is off, so that it sends nothing at all. Only a node that would really notice
+    /// Whether another node is off, or on without sending yet, so that nobody hears it. Only a node that would really notice
     /// that may ask, such as a phone that listens for a cell.
     ///
     /// Like the time, this is no event.
