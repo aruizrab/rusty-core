@@ -208,7 +208,7 @@ What the report does not say:
 - **That a step had an effect.** Some steps can do nothing without anybody saying so, such as a
   `network_close_session` of a session that does not exist.
 - **That a step was finished.** A step ran once it began and everyone whom it was for was told. The end of the run can cut off what it started,
-  such as a `flood` that has many messages left, or the traffic of a group that has not sent yet.
+  such as a `flood` that has many messages left.
 - **That a recording of `run` reached the end of the run.** One that ended at its
   [size limit](run.md) passes, because what it has is complete. `reached_limit` in the manifest says that it ended there.
 - **That the data suits your study.** Whether there is enough of something, or too much, depends on what you
@@ -386,7 +386,7 @@ the phones that the scenario lists, then those of each group by their numbers.
 | `group` | Text | Its group, if it is in one |
 | `profile` | Text | Its [profile](scenarios.md#profiles), if it has one |
 | `preset` | Text | Always empty for now. Presets will come with [#717](https://github.com/aruizrab/rusty-core/issues/717) |
-| `values` | JSON | What the seed decided for this phone once and for the whole run, by the key in the scenario. For now, that is whether it sends `real_packets`, if just a share of its group does, and its `position` if it stays at a random place, in centimeters to the east (`x`) and north (`y`) |
+| `values` | JSON | What the seed decided for this phone once and for the whole run, by the key in the scenario. That is whether it sends `real_packets`, if just a share of its group does; its `position` if it stays at a random place, in centimeters to the east (`x`) and north (`y`); and the numbers of its [traffic](scenarios.md#traffic) that it drew once, by the way to each, such as `traffic/video/downlink/rate`: times in nanoseconds, sizes in octets, rates in bits per second |
 
 This counts the messages that phones of each profile sent:
 

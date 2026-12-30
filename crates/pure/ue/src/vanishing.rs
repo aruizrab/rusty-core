@@ -50,7 +50,6 @@ impl Phone {
         // Reads what the next lines forget.
         let was_registered = self.is_registered() || self.will_register(&self.state);
         self.behave(ctx);
-        self.traffic.stop(ctx);
         self.unsent.clear();
         self.pings.forget(ctx);
         self.stop_measuring(ctx);

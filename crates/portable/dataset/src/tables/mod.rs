@@ -876,6 +876,7 @@ fn timer_content(timer: &Timer) -> io::Result<Content> {
         Timer::Ausf(timer) => tagged(timer),
         Timer::Smf(timer) => tagged(timer),
         Timer::Upf(timer) => tagged(timer),
+        Timer::DataNetwork(timer) => tagged(timer),
         Timer::Gnb(timer) => tagged(timer),
         Timer::Phone(timer) => tagged(timer),
     }

@@ -19,6 +19,7 @@ use rusty_core_setup::{
 const PING: &str = include_str!("../../../../scenarios/one-ping.yaml");
 const TRAFFIC: &str = include_str!("../../../../scenarios/traffic.yaml");
 const PHONE: u64 = 11 << 10;
+const STREAM: u64 = 1200;
 /// Whatever waits does so with its time and two numbers, in a queue that is half full.
 const ENTRY: u64 = 2
     * (size_of::<(Time, EventId)>() + size_of::<u64>() + size_of::<Input<Message, Timer>>()) as u64;
@@ -37,7 +38,50 @@ fn each_phone_counts() {
     // It has to start, too, which waits with its time and two numbers. The queue is half full.
     let waits =
         size_of::<(Time, EventId)>() + size_of::<u64>() + size_of::<Input<Message, Timer>>();
-    assert_eq!(each, PHONE + 2 * waits as u64);
+    // Its traffic is one stream.
+    assert_eq!(each, PHONE + STREAM + 2 * waits as u64);
+}
+
+/// The memory at the end of a run in which a phone gets its packets in this way.
+fn with_a_stream(more: &str) -> (u64, u64) {
+    let yaml = format!(
+        "
+format: 2
+seed: 1
+network: {{plmn: 999-70, slices: ['1']}}
+gnbs: {{gnb: {{id: 000001/24, tracking_area: '000001'}}}}
+phones: {{}}
+groups:
+  g:
+    count: 1
+    first_supi: imsi-999700000000001
+    gnbs: [gnb]
+    open_session_after: 1s
+    traffic: {{a: {{every: 1s, downlink: {{packets: 1, octets: 100}}}}}}
+timeline:
+  start: {{at: 1s, who: g, do: register}}
+{more}
+capture: {{interfaces: []}}
+stop: {{at: 400s}}"
+    );
+    let mut run = start(&yaml);
+    run.sim
+        .run_until(Time::from_nanos(300_500_000_000), &mut ());
+    let gaps = run.sim.nodes().find_map(|(_, node)| match node {
+        AnyNode::Phone(phone) => Some(phone.size_of_traffic()[1]),
+        _ => None,
+    });
+    (memory(&run.sim), gaps.unwrap() as u64)
+}
+
+#[test]
+fn what_a_phone_remembers_of_lost_packets_counts() {
+    let (without, none) = with_a_stream("");
+    let lossy = "  lossy: {at: 5s, for: 1h, who: {interface: n3}, do: drop, chance: '50%'}";
+    let (with, gaps) = with_a_stream(lossy);
+    assert_eq!(none, 0);
+    assert!(gaps > 50, "{gaps}");
+    assert_eq!(with - without, 32 * gaps);
 }
 
 #[test]
@@ -46,7 +90,10 @@ fn what_is_there_from_the_start_counts() {
     let size = Growth::start(TRAFFIC).unwrap().size();
     let (phones, gnbs) = (size.phones, size.gnbs);
     assert_eq!(memory_besides(&size, 1000), 160 * 1000);
-    assert_eq!(memory_of(&size, 1000), phones * PHONE + 160 * 1000);
+    // Only those of the groups have traffic.
+    assert!(size.streams > 0 && size.streams <= phones);
+    let needs = phones * PHONE + size.streams * STREAM + 160 * 1000;
+    assert_eq!(memory_of(&size, 1000), needs);
     let words = format!("{phones} phones, {gnbs} gNB and 1000 octets of text");
     assert_eq!(describe_size(&size, 1000), words);
     let ping = Growth::start(PING).unwrap().size();
@@ -112,7 +159,7 @@ fn what_waits_at_a_limit_counts() {
     let others = run.sim.inputs().len() as u64;
     let kept = run.sim.waiting() as u64 - others;
     assert!(kept > 20, "{kept}");
-    let least = 54 * PHONE + kept * 2048;
+    let least = 54 * (PHONE + STREAM) + kept * 2048;
     let found = memory(&run.sim);
     assert!((least..=least + others * 1000).contains(&found), "{found}");
 }

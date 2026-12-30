@@ -104,6 +104,7 @@ const TROUBLES = {
   "phone RegistrationFailed": () => "The registration failed.",
   "phone WillRetry": ({ data }) => `The phone will try again in ${data?.after?.secs ?? "some"} seconds.`,
   "phone SessionNotOpened": () => "The data session did not open.",
+  "phone SessionClosed": () => "The data session of the phone is gone, so it cannot send anything.",
   "phone Disconnected": () => "The phone lost its connection.",
   "phone NotArrived": () => "The new gNB did not answer, so the phone lost its connection.",
   "phone BurstNotSent": () => "The phone wants to send a packet, but cannot.",

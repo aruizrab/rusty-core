@@ -37,9 +37,10 @@ groups:
     gnbs: [west]
     open_session_after: 500ms
     traffic: # Videos come from the server nearby.
-      every: 2s
-      uplink: {packets: 2, octets: 100}
-      downlink: {packets: 20, octets: 1358}
+      video:
+        every: {each_time: {average: 2s}}
+        uplink: {packets: 2, octets: 100}
+        downlink: {packets: 20, octets: 1358}
     server: cache
   sensors:
     count: 10
