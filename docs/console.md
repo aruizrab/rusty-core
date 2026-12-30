@@ -106,8 +106,12 @@ repeat messages on it. These are the [faults](scenarios.md#faults) that a scenar
   you did, that goes away with all that came later, and *Undo* brings it back.
 
 For this, the core runs the scenario again up to that moment, as fast as it can. In a test with 96,000 events, that took up to a quarter of a second.
-A recorded run cannot be changed. What you did is gone when you close the page: it cannot be saved yet
-([#65](https://github.com/aruizrab/rusty-core/issues/65)).
+A recorded run cannot be changed.
+
+**Save** writes a file with the scenario, everything that you did and where, up to the place that the core has got to. *Choose files* on the start page opens
+it again, also on another computer, and the same version of the console gives the same events. More can be done after that place, but what is in the
+file cannot be changed or undone. The file is a [snapshot](playing.md#save-and-restore), so `rusty-core restore` turns it into a
+[dataset](datasets.md#runs-that-somebody-changed) with the program of the same version. It holds the seed of all test keys.
 
 ## Find your way
 

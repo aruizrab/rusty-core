@@ -32,6 +32,12 @@ const { method } = ControlService;
 /** An action that has not happened yet. */
 export type Plan = Pick<Action, "title" | "node" | "line" | "change">;
 
+/** What a run is made from: a scenario, or a run that was saved with all that people did in it. */
+export type Origin = { scenario: string } | { snapshot: string };
+
+const made = (client: Client, origin: Origin): Promise<CoreRun> =>
+  "snapshot" in origin ? client.call(method.restoreRun, origin) : client.call(method.createRun, origin);
+
 /** Takes the events of a run, one answer after the other. */
 export interface Sink {
   append(answer: Uint8Array): Promise<Appended>;
@@ -64,7 +70,11 @@ export interface Action {
 export class Live {
   readonly #client: Client;
   readonly #sink: Sink;
-  readonly #scenario: string;
+  readonly #origin: Origin;
+  /** How many events it had when it was made. Before that, nothing can be done in it. */
+  since = 0;
+  /** The same as a time in nanoseconds, if it was made from a saved run. */
+  saved: number | undefined;
   /** Ends when nobody follows the run any more. */
   #followed = new AbortController();
   /** The answer that the sink takes now. */
@@ -88,19 +98,26 @@ export class Live {
   /** Where the core is, to follow "a core". */
   readonly place: string;
 
-  static async start(transport: Transport, scenario: string, sink: Sink): Promise<Live> {
+  static async start(transport: Transport, origin: Origin, sink: Sink): Promise<Live> {
     const client = new Client(transport);
     const hello = await client.call(method.hello, {});
-    const run = await client.call(method.createRun, { scenario });
-    return new Live(client, transport.place, hello, scenario, run, sink);
+    const live = new Live(client, transport.place, hello, origin, await made(client, origin), sink);
+    // To read its events while it is on its way, because the core forgets them when nobody does.
+    live.#run = await live.#wait(live.#run);
+    if ("snapshot" in origin) {
+      live.since = Number(live.#run.events);
+      live.saved = Number(live.#run.timeNs);
+    }
+    await live.#read();
+    return live;
   }
 
-  private constructor(client: Client, place: string, hello: HelloResponse, scenario: string, run: CoreRun, sink: Sink) {
+  private constructor(client: Client, place: string, hello: HelloResponse, origin: Origin, run: CoreRun, sink: Sink) {
     this.#client = client;
     this.place = place;
     this.#run = run;
     this.canChange = hello.capabilities.includes(Capability.CHANGE);
-    this.#scenario = scenario;
+    this.#origin = origin;
     this.#sink = sink;
     const { version } = hello;
     const commit = version.split("+")[1];
@@ -189,6 +206,12 @@ export class Live {
     await this.#read();
   }
 
+  /** The run as a file, with all that was done in it. The same version of the core makes the same run from it. */
+  async save(): Promise<string> {
+    const { snapshot } = await this.#client.call(method.saveRun, { run: this.#run.run });
+    return snapshot;
+  }
+
   /** Makes a new run with some of the actions, and takes it instead of this one once `prepare` is done with it. */
   async #replace(
     kept: readonly Action[],
@@ -196,9 +219,10 @@ export class Live {
   ): Promise<void> {
     if (this.dropped > 0)
       throw new Error("The core forgot a part of this run, so nothing can be changed in it any more.");
-    let run = await this.#client.call(method.createRun, { scenario: this.#scenario });
+    let run = await made(this.#client, this.#origin);
     const { run: name } = run;
     try {
+      run = await this.#wait(run);
       for (const { change, after } of kept) {
         run = await this.#stepTo(run, after);
         run = (await this.#client.call(method.changeRun, { run: name, change })).run ?? run;
@@ -237,7 +261,7 @@ export class Live {
 
   async #wait(run: CoreRun): Promise<CoreRun> {
     let now = run;
-    while (now.state === RunState.PLAYING) {
+    while (now.state === RunState.PLAYING || now.state === RunState.RESTORING) {
       await new Promise((resolve) => setTimeout(resolve, ASK));
       now = await this.#client.call(method.getRun, { run: run.run });
     }

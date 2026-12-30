@@ -116,7 +116,7 @@ describe("a live run", () => {
   test("becomes the same run as its recording, piece by piece", async () => {
     const source = new LiveSource();
     const core = new Example();
-    const live = await Live.start(core, "", sinkOf(source));
+    const live = await Live.start(core, { scenario: "" }, sinkOf(source));
     let before = 0;
     let steps = 0;
     for (; !live.isOver; steps++) {
@@ -227,7 +227,7 @@ describe("a live run", () => {
 
   test("says why the core cannot go on", async () => {
     const source = new LiveSource();
-    const live = await Live.start(new Example(5e9), "", sinkOf(source));
+    const live = await Live.start(new Example(5e9), { scenario: "" }, sinkOf(source));
     await assert.rejects(async () => {
       while (!live.isOver) await live.goOn();
     }, /memory is full/);
@@ -263,7 +263,11 @@ describe("a live run", () => {
       },
       close() {},
     };
-    const live = await Live.start(core, "", { append: async () => ({ cursor: read, dropped: 0 }), cut() {} });
+    const live = await Live.start(
+      core,
+      { scenario: "" },
+      { append: async () => ({ cursor: read, dropped: 0 }), cut() {} },
+    );
     t.after(() => live.close());
     await live.goOn();
     assert.ok(read <= 40_000, `${read} events before the first can be shown`);
@@ -273,7 +277,11 @@ describe("a live run", () => {
   });
 
   test("says what ran", async () => {
-    const live = await Live.start(new Example(), "", { append: async () => ({ cursor: 0, dropped: 0 }), cut() {} });
+    const live = await Live.start(
+      new Example(),
+      { scenario: "" },
+      { append: async () => ({ cursor: 0, dropped: 0 }), cut() {} },
+    );
     assert.deepEqual([live.manifest.version, live.manifest.commit, live.manifest.seed], ["0.2.0+abc", "abc", "7"]);
   });
 });
