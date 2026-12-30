@@ -11,7 +11,7 @@ use rusty_core_codec::{
         ReportType, Seid, SessionDeletionRequest, SessionModificationRequest, SessionReportRequest,
         SessionReportResponse, UpdateBar, UpdateFar, UpdateQer, delivery::Datagram,
     },
-    traffic::{Amount, IpPacket},
+    traffic::{Amount, Example, IpPacket},
 };
 use rusty_core_node::{Input, NodeId};
 use rusty_core_types::Qfi;
@@ -160,7 +160,10 @@ fn packets_wait_and_go_out_in_their_order() {
     };
     let example = IpPacket {
         octets: packet(3),
-        stands_for: Some(amount),
+        stands_for: Some(Example {
+            over_ns: 1000,
+            ..amount.into()
+        }),
     };
     let message = Message::N6(example);
     let from = INTERNET;
@@ -172,7 +175,8 @@ fn packets_wait_and_go_out_in_their_order() {
     let [_, _, (GNB, Message::N3(last))] = &sent[..] else {
         panic!("{sent:?}");
     };
-    assert_eq!(last.stands_for, Some(amount));
+    // Its packets came one after the other, and go on together.
+    assert_eq!(last.stands_for, Some(amount.into()));
     assert_eq!(upf.bench.events, []);
     let traffic = upf.traffic();
     assert_eq!(traffic.downlink.packets, 7);
@@ -273,6 +277,8 @@ fn only_so_many_packets_wait() {
     assert_eq!(upf.downlink(to_phone()), []);
     let full = upf.gave_up(&to_phone(), DropReason::BufferFull);
     assert_eq!(upf.bench.events, [full]);
+    let no_room = one(&to_phone());
+    assert_eq!([upf.traffic().no_room, upf.traffic().dropped], [no_room; 2]);
     assert_eq!(upf.change(forward()).len(), 32);
 }
 
@@ -315,6 +321,8 @@ fn fill(bench: &mut Bench, first: u32) -> (Vec<Seid>, usize) {
             amount,
         };
         assert_eq!(bench.events, [full]);
+        let mut found = bench.upf.sessions().filter(|(it, _)| *it == id);
+        assert_eq!(found.next().unwrap().1.traffic().no_room, amount);
         return (sessions, kept as usize);
     }
 }

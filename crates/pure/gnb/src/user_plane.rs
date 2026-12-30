@@ -5,14 +5,19 @@ use core::net::IpAddr;
 
 use rusty_core_codec::{
     gtpu::{self, Packet, PduSessionContainer},
-    ngap::TunnelAddress,
+    ngap::{
+        Cause, CauseRadioNetwork, NasNonDeliveryIndication, NasPdu, RanUeNgapId, TunnelAddress,
+    },
     traffic::{IpPacket, TunnelDatagram},
 };
 use rusty_core_node::NodeId;
 use rusty_core_types::{PduSessionId, Qfi, Teid};
 use serde::{Deserialize, Serialize};
 
-use crate::{Ctx, DataSession, Downlink, DropReason, Event, Gnb, Message};
+use crate::{
+    Ctx, DataSession, Downlink, DropReason, Event, Gnb, Message, connections::Connection,
+    sessions::NO_WAY,
+};
 
 impl DataSession {
     fn has_flow(&self, flow: Qfi) -> bool {
@@ -30,34 +35,33 @@ impl Gnb {
         packet: &IpPacket,
         ctx: &mut Ctx<'_>,
     ) {
-        match self.put_in_tunnel(phone, session, flow, packet) {
+        let connection = self.connections.of_phone(phone);
+        let guest = || self.guests.id_of(phone);
+        let Some(id) = connection.map(|it| it.ran_id).or_else(guest) else {
+            // It missed that its connection ended.
+            ctx.send(phone, Message::Downlink(Downlink::NoConnection));
+            ctx.emit(|| Event::PacketDropped(DropReason::UnknownSession));
+            return;
+        };
+        match self.put_in_tunnel(id, session, flow, packet) {
             Ok((upf, datagram)) => {
                 ctx.send(upf, Message::N3(datagram));
-                if let Some(connection) = self.connections.of_phone(phone) {
-                    self.use_connection(connection.ran_id, ctx);
-                }
+                self.use_connection(id, ctx);
             }
-            Err(reason) => {
-                // It missed that its connection ended.
-                if self.connections.of_phone(phone).is_none() {
-                    ctx.send(phone, Message::Downlink(Downlink::NoConnection));
-                }
-                ctx.emit(|| Event::PacketDropped(reason));
-            }
+            Err(reason) => ctx.emit(|| Event::PacketDropped(reason)),
         }
     }
 
     /// The datagram with a packet of a phone, and the UPF that gets it.
     fn put_in_tunnel(
         &self,
-        phone: NodeId,
+        id: RanUeNgapId,
         session: PduSessionId,
         flow: Qfi,
         packet: &IpPacket,
     ) -> Result<(NodeId, TunnelDatagram), DropReason> {
-        let mut sessions = self.data_sessions(phone);
-        let found = sessions.find(|(id, _)| *id == session);
-        let (_, session) = found.ok_or(DropReason::UnknownSession)?;
+        let session = self.sessions.get(id, session);
+        let session = session.ok_or(DropReason::UnknownSession)?;
         if !session.has_flow(flow) {
             return Err(DropReason::UnknownFlow);
         }
@@ -135,14 +139,38 @@ impl Gnb {
                 };
                 send_about_tunnels((link, from), &answer, ctx);
             }
-            gtpu::Message::ErrorIndication { teid, .. } => {
-                if self.forwards.lose_tunnel((link, from), teid, ctx) || link == Link::N3 {
+            gtpu::Message::ErrorIndication { teid, address } => {
+                let was_forwarding = self.forwards.lose_tunnel((link, from), teid, ctx);
+                if was_forwarding || link == Link::N3 {
                     ctx.emit(|| Event::TunnelLost(teid));
                 }
+                self.lose_uplink(from, (address, teid), ctx);
             }
             gtpu::Message::EchoResponse | gtpu::Message::SupportedExtensionHeaders(_) => {
                 ctx.emit(|| Event::Unexpected { from });
             }
+        }
+    }
+
+    /// A UPF does not know the tunnel of a session, for example because it restarted. The gNB lets the
+    /// session go and tells the core (TS 23.527 §5.3.3.1).
+    fn lose_uplink(&mut self, upf: NodeId, (address, teid): (IpAddr, Teid), ctx: &mut Ctx<'_>) {
+        let IpAddr::V4(address) = address else {
+            return;
+        };
+        let is_from_there = self.config.upfs.get(&address) == Some(&upf);
+        let found = self.sessions.of_uplink(address, teid);
+        let Some((id, session)) = found.filter(|_| is_from_there) else {
+            return;
+        };
+        // The new gNB of a phone that is about to change finds out by itself.
+        if self.handovers.has_left(id) {
+            return;
+        }
+        if let Some(connection) = self.connections.of_ran_id(id) {
+            self.let_go(connection, session, NO_WAY, ctx);
+        } else {
+            self.guest_lost_uplink(id, session, ctx);
         }
     }
 
@@ -228,6 +256,7 @@ impl Gnb {
             return;
         };
         let phone = self.connections.of_ran_id(ran_id).and_then(|it| it.phone);
+        let phone = phone.or_else(|| self.guests.phone_of(ran_id));
         let Some(phone) = phone.filter(|_| !self.handovers.has_left(ran_id)) else {
             self.lose_between_gnbs(phone, inner.amount(), ctx);
             return;
@@ -242,12 +271,99 @@ impl Gnb {
             ctx.emit(|| Event::PacketDropped(DropReason::UnknownFlow));
             return;
         }
+        let Some(PduSessionContainer::Downlink(about)) = packet.container else {
+            return;
+        };
         let downlink = Downlink::Data {
             session,
+            flow: about.qfi,
             packet: inner,
         };
         ctx.send(phone, Message::Downlink(downlink));
         self.use_connection(ran_id, ctx);
+    }
+
+    /// Passes a message of the AMF on, or gives it back if the phone is not here any more. The AMF may
+    /// not know that yet.
+    pub(crate) fn send_nas(&self, connection: Connection, nas: NasPdu, ctx: &mut Ctx<'_>) {
+        let is_here = !self.handovers.has_left(connection.ran_id);
+        if let Some(phone) = connection.phone.filter(|_| is_here) {
+            ctx.send(phone, Message::Downlink(Downlink::Nas(nas)));
+        } else {
+            self.report_not_delivered(connection, nas, ctx);
+        }
+    }
+
+    /// The AMF decides what to do with a message that did not reach the phone (TS 38.413 §8.6.4).
+    pub(crate) fn report_not_delivered(
+        &self,
+        connection: Connection,
+        nas: NasPdu,
+        ctx: &mut Ctx<'_>,
+    ) {
+        let ran_ue_id = connection.ran_id;
+        let Some(amf_ue_id) = connection.amf_id else {
+            return;
+        };
+        let cause = if self.handovers.has_left(ran_ue_id) {
+            self.handovers.why_away(ran_ue_id)
+        } else {
+            CauseRadioNetwork::RadioConnectionWithUeLost
+        };
+        let message = NasNonDeliveryIndication {
+            amf_ue_id,
+            ran_ue_id,
+            nas: Some(nas),
+            cause: Some(Cause::RadioNetwork(cause)),
+        };
+        self.send_n2(message, ctx);
+    }
+
+    /// The phone left before this was sent. Packets go to its new gNB, if that one wants them (TS 38.300
+    /// §9.2.3.2.3).
+    pub(crate) fn take_back(&mut self, phone: NodeId, downlink: Downlink, ctx: &mut Ctx<'_>) {
+        let (session, flow, packet) = match downlink {
+            Downlink::Data {
+                session,
+                flow,
+                packet,
+            } => (session, flow, packet),
+            Downlink::Nas(nas) => {
+                if let Some(connection) = self.connections.of_phone(phone) {
+                    self.report_not_delivered(connection, nas, ctx);
+                }
+                return;
+            }
+            // For anything else it is too late.
+            _ => return,
+        };
+        let found = self.data_sessions(phone).find(|(id, _)| *id == session);
+        let tunnel = found.map(|(_, data)| data.downlink);
+        let Some(tunnel) = tunnel.filter(|tunnel| self.forwards.is_away(*tunnel)) else {
+            let connection = self.connections.of_phone(phone);
+            if connection.is_some_and(|it| self.handovers.has_left(it.ran_id)) {
+                self.lose_between_gnbs(Some(phone), packet.amount(), ctx);
+            } else {
+                ctx.emit(|| Event::PacketDropped(DropReason::NotSent));
+            }
+            return;
+        };
+        let in_tunnel = Packet {
+            teid: tunnel,
+            sequence: None,
+            container: Some(PduSessionContainer::Downlink(gtpu::Downlink::new(flow))),
+            message: gtpu::Message::Data(&packet.octets),
+        };
+        // It came in such a tunnel, so it is not too long.
+        let octets = in_tunnel.encode().unwrap_or_default();
+        let datagram = TunnelDatagram {
+            octets,
+            marking: None,
+            stands_for: packet.stands_for,
+        };
+        if let Some(phone) = self.forward(tunnel, &in_tunnel, &datagram, ctx) {
+            self.lose_between_gnbs(Some(phone), packet.amount(), ctx);
+        }
     }
 }
 

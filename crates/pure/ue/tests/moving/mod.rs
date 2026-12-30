@@ -38,11 +38,13 @@ pub(crate) fn moving_config() -> Config {
         speed: 10_000,
     };
     let movement = Movement {
+        can_use_two: true,
         route: Route::new(mobility, 1, Time::ZERO),
         cells: Arc::new(Cells {
             map: RadioMap::new(1, Environment::UrbanMacro, cells).unwrap(),
             gnbs: vec![Some(WEST), None, Some(EAST)],
             areas: vec![area(1); 3],
+            identities: vec![1, 2, 3],
         }),
         measure_every: Duration::from_secs(10),
         handover: A3Event {

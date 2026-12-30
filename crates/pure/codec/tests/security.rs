@@ -198,6 +198,34 @@ fn lost_messages_do_no_harm_and_cannot_be_delivered_late() {
 }
 
 #[test]
+fn a_sender_can_read_what_it_sent_lately() {
+    let (_, mut network) = pair(NasAlgorithm::Aes);
+    let message = status(GmmCause::IllegalUe);
+    let mut sent: Vec<_> = (0..300)
+        .map(|_| network.protect(&message).unwrap())
+        .collect();
+    for (count, octets) in sent.iter().enumerate() {
+        let read = network.open_own(octets);
+        if count < 300 - 256 {
+            assert_eq!(read, Err(OpenError::NotAuthentic));
+        } else {
+            let (own, own_message) = read.unwrap();
+            assert_eq!(usize::try_from(u32::from(own)), Ok(count));
+            assert_eq!(own_message, message);
+        }
+    }
+    let last = sent.last_mut().unwrap();
+    *last.last_mut().unwrap() ^= 1;
+    assert_eq!(network.open_own(last), Err(OpenError::NotAuthentic));
+    // Not what the other side sent, or would send later.
+    let (mut phone, fresh) = pair(NasAlgorithm::Aes);
+    let theirs = phone.protect(&message).unwrap();
+    assert_eq!(network.open_own(&theirs), Err(OpenError::NotAuthentic));
+    assert_eq!(fresh.open_own(&sent[0]), Err(OpenError::NotAuthentic));
+    assert_eq!(network.open_own(&[]), Err(OpenError::NotProtected));
+}
+
+#[test]
 fn a_changed_message_is_refused_and_does_no_harm() {
     let (mut phone, mut network) = pair(NasAlgorithm::Aes);
     let message = status(GmmCause::IllegalUe);
@@ -344,6 +372,31 @@ fn a_request_that_starts_a_connection_hides_only_what_it_must() {
     assert_eq!(network.open_initial(&sent), Ok(request.into()));
     assert_eq!(network.last_received(), Some(NasCount::new(0, 1)));
     assert_eq!(network.open_initial(&sent), Err(OpenError::NotAuthentic));
+}
+
+#[test]
+fn knows_a_copy_of_what_it_accepted() {
+    let (mut phone, mut network) = pair(NasAlgorithm::Aes);
+    let mut protect = || phone.protect_initial(request()).unwrap();
+    let first = protect();
+    assert!(!network.has_accepted(&first), "nothing came yet");
+    network.open_initial(&first).unwrap();
+    assert!(network.has_accepted(&first));
+    let second = protect();
+    assert!(!network.has_accepted(&second), "it is new");
+
+    // Changed, or without protection.
+    let mut changed = first.clone();
+    *changed.last_mut().unwrap() ^= 1;
+    assert!(!network.has_accepted(&changed));
+    assert!(!network.has_accepted(&first[7..]));
+
+    // After 255 others, the next message has the same sequence number.
+    for _ in 0..255 {
+        assert!(network.has_accepted(&first));
+        network.open_initial(&protect()).unwrap();
+    }
+    assert!(!network.has_accepted(&first), "too old");
 }
 
 #[test]

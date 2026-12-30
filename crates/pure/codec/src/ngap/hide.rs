@@ -7,14 +7,15 @@ use super::{
     HandoverCancelAcknowledge, HandoverCommand, HandoverFailure, HandoverNotify,
     HandoverPreparationFailure, HandoverRequest, HandoverRequestAcknowledge, HandoverRequired,
     InitialContextSetupFailure, InitialContextSetupRequest, InitialContextSetupResponse,
-    InitialUeMessage, KGnb, Message, NasPdu, NgReset, NgResetAcknowledge, NgSetupFailure,
-    NgSetupRequest, NgSetupResponse, Paging, PathSwitchRequest, PathSwitchRequestAcknowledge,
-    PathSwitchRequestFailure, PduSessionResourceModifyRequest, PduSessionResourceModifyResponse,
-    PduSessionResourceReleaseCommand, PduSessionResourceReleaseResponse,
-    PduSessionResourceSetupRequest, PduSessionResourceSetupResponse, SecurityContext,
-    SourceContainer, Transfer, UeContextReleaseCommand, UeContextReleaseComplete,
-    UeContextReleaseRequest, UplinkNasTransport, UplinkRanStatusTransfer, ies::with_value,
-    modification::SessionToModify, session::SessionToSetUp,
+    InitialUeMessage, KGnb, Message, NasNonDeliveryIndication, NasPdu, NgReset, NgResetAcknowledge,
+    NgSetupFailure, NgSetupRequest, NgSetupResponse, Paging, PathSwitchRequest,
+    PathSwitchRequestAcknowledge, PathSwitchRequestFailure, PduSessionResourceModifyRequest,
+    PduSessionResourceModifyResponse, PduSessionResourceNotify, PduSessionResourceReleaseCommand,
+    PduSessionResourceReleaseResponse, PduSessionResourceSetupRequest,
+    PduSessionResourceSetupResponse, SecurityContext, SessionToSetUp, SourceContainer, Transfer,
+    UeContextModificationFailure, UeContextModificationRequest, UeContextModificationResponse,
+    UeContextReleaseCommand, UeContextReleaseComplete, UeContextReleaseRequest, UplinkNasTransport,
+    UplinkRanStatusTransfer, ies::with_value, modification::SessionToModify,
 };
 use crate::nas;
 
@@ -221,6 +222,16 @@ fn parts(message: &Message) -> Parts<'_> {
             nas,
             location: _,
         }) => Parts::nas(nas),
+        Message::NasNonDeliveryIndication(NasNonDeliveryIndication {
+            amf_ue_id: _,
+            ran_ue_id: _,
+            nas,
+            cause: _,
+        }) => {
+            let mut parts = Parts::default();
+            parts.nas.extend(nas);
+            parts
+        }
         // Of a transfer, the types here can say no key either.
         Message::PduSessionResourceSetupRequest(PduSessionResourceSetupRequest {
             amf_ue_id: _,
@@ -297,6 +308,23 @@ fn parts(message: &Message) -> Parts<'_> {
             cause: _,
             diagnostics: _,
         })
+        | Message::UeContextModificationRequest(UeContextModificationRequest {
+            amf_ue_id: _,
+            ran_ue_id: _,
+            ue_ambr: _,
+        })
+        | Message::UeContextModificationResponse(UeContextModificationResponse {
+            amf_ue_id: _,
+            ran_ue_id: _,
+            location: _,
+            diagnostics: _,
+        })
+        | Message::UeContextModificationFailure(UeContextModificationFailure {
+            amf_ue_id: _,
+            ran_ue_id: _,
+            cause: _,
+            diagnostics: _,
+        })
         | Message::UeContextReleaseRequest(UeContextReleaseRequest {
             amf_ue_id: _,
             ran_ue_id: _,
@@ -335,6 +363,12 @@ fn parts(message: &Message) -> Parts<'_> {
             released: _,
             location: _,
             diagnostics: _,
+        })
+        | Message::PduSessionResourceNotify(PduSessionResourceNotify {
+            amf_ue_id: _,
+            ran_ue_id: _,
+            released: _,
+            location: _,
         })
         | Message::NgReset(NgReset { cause: _, reset: _ })
         | Message::NgResetAcknowledge(NgResetAcknowledge {

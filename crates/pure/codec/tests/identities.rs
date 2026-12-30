@@ -226,6 +226,7 @@ fn messages_inside_ngap_are_changed_in_their_place() {
                 ngap::Message::InitialUeMessage(it) => put(&mut it.nas),
                 ngap::Message::DownlinkNasTransport(it) => put(&mut it.nas),
                 ngap::Message::UplinkNasTransport(it) => put(&mut it.nas),
+                ngap::Message::NasNonDeliveryIndication(it) => it.nas.iter_mut().for_each(put),
                 ngap::Message::InitialContextSetupRequest(it) => {
                     it.nas.iter_mut().for_each(put);
                 }

@@ -7,20 +7,25 @@
 )]
 
 use std::collections::BTreeMap;
-use std::net::Ipv4Addr;
+use std::net::{Ipv4Addr, SocketAddrV4};
 use std::time::Duration;
 
 use rusty_core_amf as amf;
 use rusty_core_codec::icmp::Echo;
+use rusty_core_codec::load::port_of;
 use rusty_core_codec::ngap::{self, RanUeNgapId};
+use rusty_core_codec::session::{Ambr, BitRate, Protected};
+use rusty_core_codec::stream::{First, Key, ORDER_PORT, Order, Schedule, Size, Stream};
 use rusty_core_codec::traffic::IpPacket;
-use rusty_core_node::{EventKind, Observer, RunEvent};
+use rusty_core_data_network as data_network;
+use rusty_core_node::{EventKind, Observer, RunEvent, Time};
 use rusty_core_scenario::{Configuration, KeyFile};
 use rusty_core_setup::{
     AMF, AnyNode, Between, Event, INTERNET, LiveCore, Measurement, Message, Timer, UPF,
     outside_address,
 };
 use rusty_core_sim::{Outbound, Seed, Sim};
+use rusty_core_types::Random;
 use rusty_core_ue::{Command, Phone};
 use rusty_core_upf as upf;
 
@@ -42,7 +47,7 @@ const GNB_ADDRESS: Ipv4Addr = Ipv4Addr::new(192, 0, 2, 33);
 
 mod radio;
 
-use radio::{GNB, open_session, ping};
+use radio::{GNB, PHONE, open_session, ping};
 
 type Core = LiveCore<Seed>;
 
@@ -97,7 +102,11 @@ impl Lab {
 
     /// With something more in the configuration.
     fn with(supi: &str, more: &str) -> Self {
-        let configuration = Configuration::parse(&format!("{CONFIGURATION}{more}")).unwrap();
+        Self::configured(supi, &format!("{CONFIGURATION}{more}"))
+    }
+
+    fn configured(supi: &str, configuration: &str) -> Self {
+        let configuration = Configuration::parse(configuration).unwrap();
         let keys = KeyFile::parse(KEYS, &configuration).unwrap();
         let core = Core::new(&configuration, &keys, Seed(1), 1_800_000_000).unwrap();
 
@@ -200,6 +209,15 @@ fn a_phone_outside_registers_and_its_ping_is_answered() {
     lab.tell(open_session());
     lab.run(Duration::from_millis(500));
     assert_eq!(lab.sessions(), 1);
+    let rate = BitRate::new(1_000_000_000).unwrap();
+    let limit = Ambr {
+        downlink: rate,
+        uplink: rate,
+    };
+    let Some(AnyNode::Gnb(gnb)) = lab.radio.node(GNB) else {
+        panic!("no gNB");
+    };
+    assert_eq!(gnb.limit(PHONE), Some(limit));
     for _ in 0..3 {
         lab.tell(ping());
     }
@@ -211,6 +229,47 @@ fn a_phone_outside_registers_and_its_ping_is_answered() {
     assert_eq!(measured(Measurement::SessionCreations), 1);
     assert_eq!(measured(Measurement::PacketsIn), 3);
     assert_eq!(measured(Measurement::PacketsOut), 3);
+}
+
+/// Counts what the simulated host drops.
+struct DroppedByHost(usize);
+
+impl Observer<AnyNode> for DroppedByHost {
+    fn event(&mut self, event: &RunEvent<'_, Message, Timer, Event>) {
+        if let EventKind::Reported(Event::DataNetwork(data_network::Event::Dropped)) = event.kind {
+            self.0 += 1;
+        }
+    }
+}
+
+/// Phones outside could make it remember and send more than there is room and time for.
+#[test]
+fn the_host_begins_no_traffic_for_phones_outside() {
+    let mut lab = Lab::new("imsi-999700000000001");
+    let order = Order {
+        source: SocketAddrV4::new(Ipv4Addr::new(10, 0, 0, 1), port_of(0)),
+        destination: SocketAddrV4::new(Ipv4Addr::new(198, 51, 100, 1), ORDER_PORT),
+        schedule: Schedule {
+            stream: Stream {
+                every: Random::Fixed(1_000_000_000),
+                first: First::Every,
+                uplink: None,
+                downlink: Some(Size::Octets(Random::Fixed(100))),
+            },
+            key: Key::new(1, 1),
+            start: Duration::ZERO,
+            until: Duration::from_secs(60),
+            real: true,
+            number: 0,
+        },
+    };
+    let packet = order.encode();
+    assert_eq!(Order::decode(&packet.octets), Some(order));
+    let mut dropped = DroppedByHost(0);
+    let sim = &mut lab.core.sim;
+    sim.send(UPF, INTERNET, Message::N6(packet), &mut dropped);
+    sim.run_until(Time::ZERO.after(Duration::from_secs(1)), &mut dropped);
+    assert_eq!(dropped.0, 1);
 }
 
 /// Each connection is a new gNB for the AMF, and the phone goes on where it was.
@@ -376,5 +435,31 @@ fn the_configured_limits_apply() {
         }
         sim.run_until(sim.now(), &mut refused);
         assert_eq!(refused.0, expected, "{limit}");
+    }
+}
+
+/// TS 38.413 §8.2.1.2: a gNB has to say what it does if the core only prefers something.
+#[test]
+fn a_gnb_outside_is_told_how_to_protect_packets() {
+    let weak = "slices: [1, 2], user_traffic: {integrity: preferred, ciphering: not_needed}";
+    let only_integrity = Protected {
+        integrity: true,
+        ciphering: false,
+    };
+    for (more, expected) in [("slices: [1, 2]", None), (weak, Some(only_integrity))] {
+        let configuration = CONFIGURATION.replace("slices: [1, 2]", more);
+        let mut lab = Lab::configured("imsi-999700000000001", &configuration);
+        lab.run(Duration::from_millis(100));
+        lab.tell(Command::Register);
+        lab.run(Duration::from_secs(1));
+        lab.tell(open_session());
+        lab.run(Duration::from_secs(1));
+        assert_eq!(lab.sessions(), 1);
+        let answer = lab.on_n2.iter().find_map(|message| match message {
+            ngap::Message::PduSessionResourceSetupResponse(answer) => answer.set_up.clone(),
+            _ => None,
+        });
+        let answer = ngap::SetupResponseTransfer::decode(&answer.unwrap()[0].transfer.0);
+        assert_eq!(answer.unwrap().protected, expected);
     }
 }

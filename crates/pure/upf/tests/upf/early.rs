@@ -1,9 +1,10 @@
 //! Packets from a gNB of which the SMF has not told the UPF yet.
 
-use rusty_core_codec::pfcp::{
-    ApplyAction, Body, Cause, SessionDeletionRequest, SessionModificationRequest,
+use rusty_core_codec::{
+    pfcp::{ApplyAction, Body, Cause, SessionDeletionRequest, SessionModificationRequest},
+    traffic::{Amount, Example, TunnelDatagram},
 };
-use rusty_core_node::NodeId;
+use rusty_core_node::{Input, NodeId};
 use rusty_core_upf::{DropReason, Event, Gnbs, Message, Timer};
 
 use crate::{bench::*, forwarding::*, relays::*};
@@ -152,4 +153,27 @@ fn nothing_waits_longer_than_the_session() {
         assert!(upf.bench.events.iter().any(is_dropped));
         upf.gives_up(0);
     }
+}
+
+/// Its packets came one after the other, and go on together.
+#[test]
+fn a_burst_that_waited_goes_on_at_once() {
+    let mut upf = upf();
+    let amount = Amount {
+        packets: 5,
+        octets: 500,
+    };
+    let mut datagram = TunnelDatagram::new(from_phone_in(upf.tunnel));
+    datagram.stands_for = Some(Example {
+        over_ns: 1000,
+        ..amount.into()
+    });
+    let message = Message::N3(datagram);
+    let from = NEW_GNB;
+    assert_eq!(upf.bench.input(Input::Message { from, message }), []);
+    let sent = upf.change(moved());
+    let [(INTERNET, Message::N6(packet))] = &sent[..] else {
+        panic!("{sent:?}");
+    };
+    assert_eq!(packet.stands_for, Some(amount.into()));
 }

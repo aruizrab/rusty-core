@@ -16,20 +16,30 @@ use rusty_core_codec::{
     nas::{
         self, AccessType, ConfigurationUpdateCommand, InitialMessage, Message as Nas,
         NetworkDeregistrationRequest, RefusedSlice, RegistrationAccept, RegistrationKind,
-        SliceRefusal,
+        SecurityModeCommand, SliceRefusal,
     },
-    ngap::RrcEstablishmentCause,
+    ngap::{ChainingCount, NasPdu, RrcEstablishmentCause},
+    rrc::{HandoverCommand, arrival_code},
     session::SessionType,
+    traffic::IpPacket,
+};
+use rusty_core_crypto::{
+    NasAlgorithm, TargetCell,
+    key::{KGnb, NextHop},
 };
 use rusty_core_node::{EventKind, NodeId, Observer, RunEvent, Time};
+use rusty_core_radio::{Area, Mobility, Position};
 use rusty_core_sim::Sim;
 use rusty_core_ue::{Command, Config, Downlink, Event, Message, Phone, Timer, Uplink};
 
-use rusty_core_types::Snssai;
+use rusty_core_types::{Qfi, Snssai};
 
-use common::{Bench, Did, PHONE, UPDATED, USER, accept, accept_update, update, updates};
+use common::{
+    Bench, Did, KEY_SET, PHONE, UPDATED, USER, accept, accept_update, challenge, command, update,
+    updates,
+};
 use moving::{
-    EAST, WEST, accept_in, area, from_east, moving_config, two_area_config, two_areas,
+    EAST, PRIVATE, WEST, accept_in, area, from_east, moving_config, two_area_config, two_areas,
     until_it_connects,
 };
 use online::id;
@@ -66,6 +76,34 @@ fn moving() -> Sim<Phone> {
     let phone = Phone::new(moving_config()).unwrap();
     sim.insert(PHONE, phone, Time::ZERO).unwrap();
     sim
+}
+
+/// What a gNB says to a phone that comes with its first key.
+fn to_cell(identity: u16) -> HandoverCommand {
+    HandoverCommand {
+        identity,
+        chaining_count: ChainingCount::default(),
+        has_new_key: false,
+    }
+}
+
+/// The phone comes to the gNB in the east with its first key.
+fn arrive(identity: u16) -> Uplink {
+    let k_gnb = KGnb::derive(&challenge(1).1.k_amf, 0);
+    arrive_with(identity, &k_gnb.for_target(cell(EAST)))
+}
+
+fn arrive_with(identity: u16, key: &KGnb) -> Uplink {
+    Uplink::Arrive {
+        identity,
+        code: *arrival_code(key).as_bytes(),
+        stays: false,
+    }
+}
+
+/// What the keys for a gNB depend on.
+fn cell(gnb: NodeId) -> TargetCell {
+    TargetCell::new(if gnb == EAST { 3 } else { 1 }, 632_628).unwrap()
 }
 
 /// The only connection that the phone made, with the update of its registration.
@@ -134,7 +172,7 @@ fn a_phone_that_has_moved_too_does_not_only_say_that_it_is_there() {
         assert_eq!(kind(&mut bench, &did), RegistrationKind::PeriodicUpdate);
         // It tries again 10 s later, but in the east.
         bench.wait(Duration::from_secs(5));
-        bench.radio(Downlink::Reject);
+        bench.radio(Downlink::Reject { wait: None });
         let (_, did) = until_it_connects(&mut bench);
         assert_eq!(kind(&mut bench, &did), RegistrationKind::MobilityUpdate);
     }
@@ -175,7 +213,7 @@ fn a_phone_in_another_area_waits_for_the_update() {
     bench.radio(Downlink::Release);
     until_it_connects(&mut bench);
     let fails = |bench: &mut Bench| {
-        let did = bench.send(EAST, Message::Downlink(Downlink::Reject));
+        let did = bench.send(EAST, Message::Downlink(Downlink::Reject { wait: None }));
         let connects = |did: &Did| matches!(did, Did::Connected(..));
         assert!(!did.iter().any(connects), "{did:?}");
     };
@@ -219,19 +257,23 @@ fn a_phone_that_comes_back_updates_before_it_asks_for_a_service() {
         bench.radio(Downlink::Release);
         until_it_connects(&mut bench);
         for _ in 0..4 {
-            bench.send(EAST, Message::Downlink(Downlink::Reject));
+            bench.send(EAST, Message::Downlink(Downlink::Reject { wait: None }));
             until_it_connects(&mut bench);
         }
         // From now on, it waits for twelve minutes, and wants something meanwhile.
-        bench.send(EAST, Message::Downlink(Downlink::Reject));
+        bench.send(EAST, Message::Downlink(Downlink::Reject { wait: None }));
         assert_eq!(bench.send(USER, open(1)), []);
         let (_, did) = until_it_connects(&mut bench);
         assert_updates(&mut bench, &did, &[]);
-        let did = bench.radio(Downlink::Reject);
+        let did = bench.radio(Downlink::Reject { wait: None });
         assert!(did.contains(&Did::Reported(Event::WillRetry {
             after: Duration::from_secs(10)
         })));
         assert_eq!(bench.send(USER, open(2)), []);
+        // The network calls it (TS 24.501 §5.2.3.2.3 g), and that fails too.
+        let did = bench.radio(Downlink::Page(common::guti().s_tmsi()));
+        assert_updates(&mut bench, &did, &[]);
+        bench.radio(Downlink::Reject { wait: None });
         let (seconds, did) = until_it_connects(&mut bench);
         assert_eq!(seconds, 10);
         assert_updates(&mut bench, &did, &[]);
@@ -279,7 +321,7 @@ fn a_phone_that_is_handed_over_to_another_area_says_so() {
     let mut bench = two_areas(10);
     let command = Downlink::HandOver {
         to: EAST,
-        identity: 7,
+        command: to_cell(7),
         without: vec![],
     };
     assert_eq!(bench.radio(command).len(), 2);
@@ -358,13 +400,14 @@ fn registers_with_the_gnb_that_it_hears_best() {
     assert_eq!(run(&mut sim, 1).measured, []);
 
     let log = tell(&mut sim, Command::Register);
-    assert_eq!(log.measured, [(1_000, 10, WEST)]);
+    // It only leaves now.
+    assert_eq!(log.measured, [(1_000, 0, WEST)]);
     assert_eq!(connected_to(&log), [WEST]);
 
     // It keeps the gNB of its connection, whatever it hears, until it gives up after 15 s.
     let log = run(&mut sim, 98);
     let places: Vec<_> = log.measured.iter().map(|(_, x, _)| *x).collect();
-    assert_eq!(places, [110, 210, 310, 410, 510, 610, 710, 810, 910]);
+    assert_eq!(places, [100, 200, 300, 400, 500, 600, 700, 800, 900]);
     assert_eq!(log.measured[0].2, WEST);
     assert_eq!(log.sent[0], (WEST, Uplink::Release));
     assert_eq!(connected_to(&log)[2..], [EAST]);
@@ -398,7 +441,7 @@ fn keeps_the_gnb_until_it_has_ended_the_connection() {
         cause: None,
     });
     assert_eq!(did.len(), 2, "{did:?}");
-    assert_eq!(measured(&bench.wait(Duration::from_secs(10))), WEST);
+    assert_eq!(measured(&bench.wait(Duration::from_secs(9))), WEST);
     let sim = &mut bench.sim;
     sim.send(WEST, PHONE, Message::Downlink(Downlink::Release), &mut ());
     assert_eq!(connected_to(&run(sim, 0)), [EAST]);
@@ -419,13 +462,31 @@ fn keeps_the_gnb_that_it_asks_for_a_service() {
     assert!(matches!(did[..], [Did::Connected(..)]), "{did:?}");
     assert_eq!(measured(&bench.wait(Duration::from_secs(4))), WEST);
     assert_eq!(measured(&bench.wait(Duration::from_secs(10))), WEST);
-    bench.radio(Downlink::Reject);
+    bench.radio(Downlink::Reject { wait: None });
     assert_eq!(measured(&bench.wait(Duration::from_secs(10))), EAST);
+}
+
+/// Only the old gNB had no room (TS 38.331 §5.3.3.6).
+#[test]
+fn asks_another_gnb_at_once_if_one_has_no_room() {
+    let mut sim = moving();
+    // It leaves with the first registration.
+    tell(&mut sim, Command::Register);
+    tell(&mut sim, Command::SwitchOff);
+    run(&mut sim, 45);
+    assert_eq!(connected_to(&tell(&mut sim, Command::Register)), [WEST]);
+    let full = Message::Downlink(Downlink::Reject { wait: Some(16) });
+    sim.send(WEST, PHONE, full, &mut ());
+    assert_eq!(connected_to(&run(&mut sim, 5)), []);
+    assert_eq!(connected_to(&run(&mut sim, 10)), [EAST]);
 }
 
 #[test]
 fn drops_the_connection_of_the_old_gnb_before_it_uses_another() {
     let mut sim = moving();
+    // It leaves with the first registration.
+    tell(&mut sim, Command::Register);
+    tell(&mut sim, Command::SwitchOff);
     run(&mut sim, 45);
     assert_eq!(connected_to(&tell(&mut sim, Command::Register)), [WEST]);
     run(&mut sim, 14);
@@ -478,15 +539,47 @@ fn tells_its_gnb_when_another_one_is_better_and_goes_when_told() {
     let to = EAST;
     let command = Downlink::HandOver {
         to,
-        identity: 7,
+        command: to_cell(7),
         without: vec![],
     };
     sim.send(WEST, PHONE, Message::Downlink(command), &mut ());
-    assert_eq!(run(sim, 0).sent, [(EAST, Uplink::Arrive(7))]);
+    assert_eq!(run(sim, 0).sent, [(EAST, arrive(7))]);
     sim.send(EAST, PHONE, Message::Downlink(Downlink::Arrived), &mut ());
     let log = run(sim, 10);
     assert_eq!(log.sent, []);
     assert_eq!(log.measured[0].2, EAST);
+}
+
+/// The command was on its way when the phone left. It still has a connection, which moves with it.
+#[test]
+fn a_phone_that_left_ends_its_connection_with_the_new_gnb() {
+    let release = || Message::Downlink(Downlink::Release);
+    // With the new gNB, or if that one says nothing, or if it ends the connection first.
+    for (arrives, is_released) in [(true, false), (false, false), (true, true), (false, true)] {
+        let mut bench = Bench::registered_with(moving_config());
+        let sim = &mut bench.sim;
+        tell(sim, Command::SwitchOff);
+        let command = Downlink::HandOver {
+            to: EAST,
+            command: to_cell(7),
+            without: vec![],
+        };
+        sim.send(WEST, PHONE, Message::Downlink(command), &mut ());
+        assert_eq!(run(sim, 0).sent, [(EAST, arrive(7))]);
+        // The old one has nothing to say about it any more. The new one answers a packet that came
+        // before the phone.
+        sim.send(WEST, PHONE, release(), &mut ());
+        let too_early = Message::Downlink(Downlink::NoConnection);
+        sim.send(EAST, PHONE, too_early, &mut ());
+        if arrives {
+            sim.send(EAST, PHONE, Message::Downlink(Downlink::Arrived), &mut ());
+        }
+        if is_released {
+            sim.send(EAST, PHONE, release(), &mut ());
+        }
+        let expected = [(EAST, Uplink::Release)];
+        assert_eq!(run(sim, 20).sent, expected[usize::from(is_released)..]);
+    }
 }
 
 /// TS 24.501 §5.6.1.1, case e: the new gNB did not take the session, so the phone asks for it.
@@ -498,7 +591,7 @@ fn asks_for_a_session_that_did_not_move_with_it() {
         let sim = &mut bench.sim;
         let command = Downlink::HandOver {
             to: EAST,
-            identity: 7,
+            command: to_cell(7),
             without: without.clone(),
         };
         sim.send(WEST, PHONE, Message::Downlink(command), &mut ());
@@ -518,20 +611,60 @@ fn asks_for_a_session_that_did_not_move_with_it() {
     }
 }
 
+/// The old gNB is gone, so what the radio had not sent there goes to the new one.
+#[test]
+fn takes_along_what_was_not_sent() {
+    let data = |session| Uplink::Data {
+        session: id(session),
+        flow: Qfi::new(1).unwrap(),
+        packet: IpPacket {
+            octets: vec![1],
+            stands_for: None,
+        },
+    };
+    let nas = Uplink::Nas(NasPdu(vec![2]));
+    let mut bench = Bench::registered_with(moving_config());
+    bench.open(1, 1, online::accept());
+    let sim = &mut bench.sim;
+    let give_back = |sim: &mut Sim<Phone>, uplink: &Uplink| {
+        sim.send(WEST, PHONE, Message::NotSent(uplink.clone()), &mut ());
+        run(sim, 0).sent
+    };
+    // Without another gNB, nobody takes it.
+    assert_eq!(give_back(sim, &nas), []);
+    let command = Downlink::HandOver {
+        to: EAST,
+        command: to_cell(7),
+        without: vec![],
+    };
+    sim.send(WEST, PHONE, Message::Downlink(command), &mut ());
+    run(sim, 0);
+    for uplink in [nas.clone(), data(1)] {
+        assert_eq!(give_back(sim, &uplink), [(EAST, uplink)]);
+    }
+    // There is no second session, and the new gNB hears for itself.
+    for uplink in [data(2), Uplink::HearsBetter(EAST)] {
+        assert_eq!(give_back(sim, &uplink), []);
+    }
+    sim.send(EAST, PHONE, Message::Downlink(Downlink::Release), &mut ());
+    run(sim, 0);
+    assert_eq!(give_back(sim, &nas), []);
+}
+
 /// T304 (TS 38.331 §5.3.5.8.3).
 #[test]
 fn gives_up_a_new_gnb_that_does_not_answer() {
     let to = EAST;
     let command = Message::Downlink(Downlink::HandOver {
         to,
-        identity: 7,
+        command: to_cell(7),
         without: vec![],
     });
     let mut bench = Bench::registered_with(moving_config());
     let sim = &mut bench.sim;
     sim.send(WEST, PHONE, command.clone(), &mut ());
     let log = run(sim, 2);
-    let sent = [(EAST, Uplink::Arrive(7)), (EAST, Uplink::Release)];
+    let sent = [(EAST, arrive(7)), (EAST, Uplink::Release)];
     assert_eq!(log.sent[..2], sent);
     let listens = |(_, uplink): &(NodeId, Uplink)| matches!(uplink, Uplink::Listen(_));
     assert!(log.sent[2..].iter().all(listens), "{:?}", log.sent);
@@ -550,7 +683,7 @@ fn a_phone_that_arrives_waits_for_the_answer_to_that() {
     let to = EAST;
     let command = Downlink::HandOver {
         to,
-        identity: 7,
+        command: to_cell(7),
         without: vec![],
     };
     let mut bench = Bench::registered_with(moving_config());
@@ -575,11 +708,11 @@ fn listens_to_its_new_gnb_after_a_handover() {
     let sim = &mut bench.sim;
     let to = Downlink::HandOver {
         to: EAST,
-        identity: 7,
+        command: to_cell(7),
         without: vec![],
     };
     sim.send(WEST, PHONE, Message::Downlink(to.clone()), &mut ());
-    assert_eq!(run(sim, 0).sent, [(EAST, Uplink::Arrive(7))]);
+    assert_eq!(run(sim, 0).sent, [(EAST, arrive(7))]);
     // The old gNB is not its gNB any more.
     sim.send(WEST, PHONE, Message::Downlink(to), &mut ());
     assert_eq!(run(sim, 0).sent, []);
@@ -589,10 +722,304 @@ fn listens_to_its_new_gnb_after_a_handover() {
     run(sim, 0);
     let to = Downlink::HandOver {
         to: WEST,
-        identity: 8,
+        command: to_cell(8),
         without: vec![],
     };
     sim.send(EAST, PHONE, Message::Downlink(to), &mut ());
     let sent = run(sim, 0).sent;
-    assert!(!sent.contains(&(WEST, Uplink::Arrive(8))), "{sent:?}");
+    assert!(!sent.contains(&(WEST, arrive(8))), "{sent:?}");
+}
+
+/// The gNB of the phone sends it to another one. Returns what it says there.
+fn hand_over(bench: &mut Bench, [from, to]: [NodeId; 2], count: u8, has_new_key: bool) -> Uplink {
+    let command = HandoverCommand {
+        identity: 7,
+        chaining_count: count.try_into().unwrap(),
+        has_new_key,
+    };
+    let command = Downlink::HandOver {
+        to,
+        command,
+        without: vec![],
+    };
+    let sim = &mut bench.sim;
+    sim.send(from, PHONE, Message::Downlink(command), &mut ());
+    let mut sent = run(sim, 0).sent;
+    sim.send(to, PHONE, Message::Downlink(Downlink::Arrived), &mut ());
+    run(sim, 0);
+    assert_eq!(sent.len(), 1, "{sent:?}");
+    let (receiver, uplink) = sent.remove(0);
+    assert_eq!(receiver, to);
+    let saved = serde_json::to_string(sim).unwrap();
+    *sim = serde_json::from_str(&saved).unwrap();
+    uplink
+}
+
+/// The key that the last message of the phone started.
+fn first_key(bench: &Bench, number: u64) -> KGnb {
+    let count = bench.network.as_ref().unwrap().last_received().unwrap();
+    KGnb::derive(&challenge(number).1.k_amf, count.into())
+}
+
+/// TS 33.501 §6.9.2.3.4.
+#[test]
+fn the_key_of_each_gnb_follows_from_the_count() {
+    let mut bench = Bench::registered_with(moving_config());
+    let k_amf = challenge(1).1.k_amf;
+    let first = KGnb::derive(&k_amf, 0);
+    let (away, back) = ([WEST, EAST], [EAST, WEST]);
+
+    // The same count: it comes from the present key.
+    let key = first.for_target(cell(EAST));
+    assert_eq!(hand_over(&mut bench, away, 0, false), arrive_with(7, &key));
+    let key = key.for_target(cell(WEST));
+    assert_eq!(hand_over(&mut bench, back, 0, false), arrive_with(7, &key));
+
+    // Another one: it comes from a next hop. The first of those depends on the first key.
+    let mut hop = NextHop::first(&k_amf, &first).next(&k_amf);
+    let key = hop.for_target(cell(EAST));
+    assert_eq!(hand_over(&mut bench, away, 2, false), arrive_with(7, &key));
+    let key = key.for_target(cell(WEST));
+    assert_eq!(hand_over(&mut bench, back, 2, false), arrive_with(7, &key));
+    hop = hop.next(&k_amf);
+    let key = hop.for_target(cell(EAST));
+    assert_eq!(hand_over(&mut bench, away, 3, false), arrive_with(7, &key));
+    // After 7 comes 0.
+    for _ in 3..9 {
+        hop = hop.next(&k_amf);
+    }
+    let key = hop.for_target(cell(WEST));
+    assert_eq!(hand_over(&mut bench, back, 1, false), arrive_with(7, &key));
+}
+
+/// TS 33.501 §6.8.1.2.2: its first message says from which count.
+#[test]
+fn each_connection_starts_with_a_key_of_its_own() {
+    let mut bench = Bench::registered_with(moving_config());
+    hand_over(&mut bench, [WEST, EAST], 2, false);
+    bench.send(EAST, Message::Downlink(Downlink::Release));
+
+    // A request for a service.
+    let open = Command::OpenSession {
+        session: id(1),
+        session_type: SessionType::Ipv4,
+        dnn: None,
+    };
+    let did = bench.send(USER, Message::Command(open));
+    let [Did::Connected(_, _, octets)] = &did[..] else {
+        panic!("unexpected {did:?}");
+    };
+    let network = bench.network.as_mut().unwrap();
+    network.open_initial(octets).unwrap();
+    let key = first_key(&bench, 1).for_target(cell(EAST));
+    bench.protected(nas::ServiceAccept::default());
+    assert_eq!(
+        hand_over(&mut bench, [WEST, EAST], 0, false),
+        arrive_with(7, &key)
+    );
+
+    // Another registration.
+    bench.send(USER, Message::Command(Command::SwitchOff));
+    bench.send(EAST, Message::Downlink(Downlink::Release));
+    let did = bench.register();
+    let Some(Did::Connected(_, _, octets)) = did.last() else {
+        panic!("unexpected {did:?}");
+    };
+    let network = bench.network.as_mut().unwrap();
+    network.open_initial(octets).unwrap();
+    let key = first_key(&bench, 1).for_target(cell(EAST));
+    bench.protected(accept());
+    assert_eq!(
+        hand_over(&mut bench, [WEST, EAST], 0, false),
+        arrive_with(7, &key)
+    );
+}
+
+/// The same for an update of the registration.
+#[test]
+fn an_update_starts_with_a_key_of_its_own() {
+    let mut bench = two_areas(10);
+    bench.radio(Downlink::Release);
+    let (_, did) = until_it_connects(&mut bench);
+    assert_updates(&mut bench, &did, &[]);
+    let key = first_key(&bench, 1).for_target(cell(WEST));
+    from_east(&mut bench, accept_in(2, accept_update()));
+    // The phone is in another area again, and says so at once.
+    let command = HandoverCommand {
+        identity: 7,
+        chaining_count: ChainingCount::default(),
+        has_new_key: false,
+    };
+    let command = Downlink::HandOver {
+        to: WEST,
+        command,
+        without: vec![],
+    };
+    bench
+        .sim
+        .send(EAST, PHONE, Message::Downlink(command), &mut ());
+    let sent = run(&mut bench.sim, 0).sent;
+    assert_eq!(sent, [(WEST, arrive_with(7, &key))]);
+}
+
+/// The network authenticates the phone again.
+fn give_new_keys(bench: &mut Bench) {
+    let (mut request, expected) = challenge(2);
+    let key_set = nas::KeySet::native(KEY_SET + 1).unwrap();
+    request.key_set = key_set;
+    bench.protected(request);
+    bench.network = Some(expected.security(NasAlgorithm::Aes));
+    bench.protected(SecurityModeCommand {
+        key_set,
+        ..command(NasAlgorithm::Aes)
+    });
+}
+
+/// TS 33.501 §6.9.2.3.4 and §6.9.4.4: the gNB goes on with the old ones until it says otherwise.
+#[test]
+fn new_keys_count_once_the_gnb_says_so() {
+    let (away, back) = ([WEST, EAST], [EAST, WEST]);
+    let (old, new) = (challenge(1).1.k_amf, challenge(2).1.k_amf);
+    let (first, second) = (KGnb::derive(&old, 0), KGnb::derive(&new, 0));
+
+    let mut bench = Bench::registered_with(moving_config());
+    give_new_keys(&mut bench);
+    let hop = NextHop::first(&old, &first).next(&old);
+    let key = hop.for_target(cell(EAST));
+    assert_eq!(hand_over(&mut bench, away, 2, false), arrive_with(7, &key));
+    let key = second.for_target(cell(WEST));
+    assert_eq!(hand_over(&mut bench, back, 0, true), arrive_with(7, &key));
+    let hop = NextHop::first(&new, &second).next(&new);
+    let key = hop.for_target(cell(EAST));
+    assert_eq!(hand_over(&mut bench, away, 2, false), arrive_with(7, &key));
+
+    // The phone has moved before, and the gNB says it without another handover.
+    let mut bench = Bench::registered_with(moving_config());
+    hand_over(&mut bench, away, 2, false);
+    hand_over(&mut bench, back, 2, false);
+    give_new_keys(&mut bench);
+    let new_key = Downlink::NewKey(ChainingCount::default());
+    assert_eq!(bench.radio(new_key), []);
+    let key = second.for_target(cell(WEST)).for_target(cell(EAST));
+    assert_eq!(hand_over(&mut bench, away, 0, false), arrive_with(7, &key));
+}
+
+/// Then the gNB gets its first key only afterwards.
+#[test]
+fn new_keys_count_at_once_before_the_network_accepts() {
+    let mut bench = Bench::registered_with(moving_config());
+    bench.radio(Downlink::Release);
+    let open = Command::OpenSession {
+        session: id(1),
+        session_type: SessionType::Ipv4,
+        dnn: None,
+    };
+    let did = bench.send(USER, Message::Command(open));
+    let [Did::Connected(_, _, octets)] = &did[..] else {
+        panic!("unexpected {did:?}");
+    };
+    let network = bench.network.as_mut().unwrap();
+    network.open_initial(octets).unwrap();
+    give_new_keys(&mut bench);
+    bench.protected(nas::ServiceAccept::default());
+    let key = KGnb::derive(&challenge(2).1.k_amf, 0).for_target(cell(EAST));
+    assert_eq!(
+        hand_over(&mut bench, [WEST, EAST], 0, false),
+        arrive_with(7, &key)
+    );
+}
+
+/// The network did not get the answer, so the next one counts.
+#[test]
+fn a_repeated_command_changes_the_first_key() {
+    let mut bench = Bench::registering_with(moving_config()).secure();
+    bench.protected(command(NasAlgorithm::Aes));
+    let key = first_key(&bench, 1).for_target(cell(EAST));
+    bench.protected(accept());
+    let said = hand_over(&mut bench, [WEST, EAST], 0, false);
+    assert_eq!(said, arrive_with(7, &key));
+    assert_ne!(said, arrive(7));
+}
+
+#[test]
+fn a_phone_that_can_have_no_key_stays() {
+    let unexpected = [Did::Reported(Event::Unexpected { from: WEST })];
+    let new_key = Downlink::NewKey(ChainingCount::default());
+    // It may not go there.
+    let mut bench = Bench::registered_with(moving_config());
+    let elsewhere = Downlink::HandOver {
+        to: PRIVATE,
+        command: to_cell(7),
+        without: vec![],
+    };
+    assert_eq!(bench.radio(elsewhere), unexpected);
+    // It has no connection.
+    bench.radio(Downlink::Release);
+    assert_eq!(bench.radio(new_key.clone()), unexpected);
+    // It does not move.
+    let mut bench = Bench::registered();
+    assert_eq!(bench.radio(new_key.clone()), unexpected);
+    // It has not proved who it is.
+    let mut bench = Bench::registering_with(moving_config());
+    assert_eq!(bench.radio(new_key), unexpected);
+}
+
+fn go(x: i32) -> Message {
+    let place = Position { x: x * 100, y: 0 };
+    let mobility = Mobility::To {
+        area: Area {
+            from: place,
+            to: place,
+        },
+        speed: 100_000,
+    };
+    Message::Command(Command::Move { mobility, key: 1 })
+}
+
+fn leaves(from: i32, to: i32) -> Did {
+    let place = |x| Position { x: x * 100, y: 0 };
+    let (from, to) = (place(from), place(to));
+    Did::Reported(Event::Moves { from, to })
+}
+
+/// Its next measurement says what it hears there.
+#[test]
+fn a_phone_goes_where_it_is_told() {
+    let mut bench = Bench::registered_with(moving_config());
+    assert_eq!(bench.send(USER, go(900)), [leaves(0, 900)]);
+    bench.radio(Downlink::Release);
+    bench.wait(Duration::from_secs(20));
+    assert_eq!(bench.phone().gnb(), EAST);
+    // It stays there.
+    assert_eq!(bench.send(USER, go(0)), [leaves(900, 0)]);
+}
+
+/// Somebody carries it, whether it is on or not.
+#[test]
+fn a_phone_that_is_off_moves_too() {
+    let mut bench = Bench::with(moving_config());
+    // It has not been on, so it is still where its way begins.
+    bench.wait(Duration::from_secs(5));
+    assert_eq!(bench.send(USER, go(1000)), [leaves(0, 1000)]);
+    bench.wait(Duration::from_secs(5));
+    assert_eq!(bench.send(USER, go(0)), [leaves(500, 0)]);
+    assert_eq!(bench.send(USER, go(1000)), [leaves(500, 1000)]);
+    bench.wait(Duration::from_secs(60));
+    bench.register();
+    assert_eq!(bench.phone().gnb(), EAST);
+
+    for command in [Command::SwitchOff, Command::Vanish { keeps_keys: true }] {
+        let mut bench = Bench::registered_with(moving_config());
+        bench.send(USER, Message::Command(command));
+        assert_eq!(bench.send(USER, go(1000)), [leaves(0, 1000)]);
+        bench.wait(Duration::from_secs(60));
+        bench.register();
+        assert_eq!(bench.phone().gnb(), EAST);
+    }
+}
+
+#[test]
+fn a_phone_without_a_place_cannot_move() {
+    let mut bench = Bench::registered();
+    assert_eq!(bench.send(USER, go(9)), [Did::Reported(Event::NotMoved)]);
 }

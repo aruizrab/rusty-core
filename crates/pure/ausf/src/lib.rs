@@ -26,7 +26,12 @@
 //! another challenge from the UDM. If the phone gives a wrong answer, it is told so with one
 //! more request before the failure. Anything but the answer to the last request is dropped.
 //!
-//! `K_AUSF` is not kept afterwards, because nothing that needs it is implemented.
+//! A request that arrives again gets the same answer again, for a minute. So an AMF can repeat it
+//! if no answer comes, and the AUSF does the same with the UDM. A repeated request can be older than
+//! the last one about the same phone, which then counts.
+//!
+//! The remembered answers have `K_SEAF` in them. They are forgotten when the next request arrives after
+//! that minute, so the last ones stay until then. `K_AUSF` is not kept afterwards, because nothing that needs it is implemented.
 
 #![no_std]
 
@@ -43,7 +48,7 @@ use alloc::{
 use core::time::Duration;
 
 use rusty_core_codec::sbi::{
-    Request, RequestId, SupiOrSuci,
+    AnsweredRequests, Arrival, RecoveryTime, Request, RequestId, Response, SupiOrSuci,
     nausf::{
         self, Answer, AuthCtxId, Authenticate, Authentication, Confirm, Confirmation, ContinueEap,
         EapStep, Method,
@@ -59,9 +64,12 @@ use contexts::{Context, Contexts, Expected};
 use eap::{Conversation, Verdict};
 pub use interface::{Event, Message, Timer};
 
-/// How long the UDM may take to answer. Our choice: long for a core function, and
-/// shorter than an AMF would wait for a phone.
-const UDM_TIMEOUT: Duration = Duration::from_secs(5);
+/// How long the UDM may take before it is asked again (TS 29.500 §5.2.8). Our choice.
+const UDM_TIMEOUT: Duration = Duration::from_secs(1);
+
+/// After so many questions without an answer, the AUSF gives up on the UDM. Our choice: until
+/// then, that is long for a core function, and shorter than an AMF would wait for a phone.
+const MAX_QUESTIONS: u8 = 5;
 
 /// How long an authentication waits to be confirmed. Our choice: twice the 30
 /// seconds after which an AMF gives up on a phone, which are five times T3560
@@ -81,12 +89,36 @@ pub struct Config {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Ausf {
     config: Config,
-    /// The number of the next request to the UDM.
-    next_request: u64,
+    /// The number of the next request. `None` before the first input.
+    next_request: Option<u64>,
     /// Requests of AMFs for which the UDM was asked.
     waiting: BTreeMap<RequestId, Waiting>,
     /// Authentications that wait for the phone's answer.
     contexts: Contexts,
+    /// What AMFs asked, because a copy would replace an authentication or not find it any more.
+    answered: AnsweredRequests<Answered>,
+}
+
+/// What an AMF was told, to say it again. It is smaller than a whole message, and there are many.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+enum Answered {
+    Authenticate(Result<Authentication, nausf::Error>),
+    Confirm(Result<Confirmation, nausf::Error>),
+    ContinueEap(Result<EapStep, nausf::Error>),
+}
+
+impl Answered {
+    fn into_message(self, id: RequestId) -> nausf::Message {
+        match self {
+            Self::Authenticate(result) => {
+                nausf::Message::AuthenticateResponse(Response { id, result })
+            }
+            Self::Confirm(result) => nausf::Message::ConfirmResponse(Response { id, result }),
+            Self::ContinueEap(result) => {
+                nausf::Message::ContinueEapResponse(Response { id, result })
+            }
+        }
+    }
 }
 
 /// A request that waits for the UDM.
@@ -94,6 +126,10 @@ pub struct Ausf {
 struct Waiting {
     amf: NodeId,
     asked: Asked,
+    /// What the UDM was asked, to repeat it.
+    question: GenerateAuthData,
+    /// How often.
+    questions: u8,
     timer: TimerId,
 }
 
@@ -112,9 +148,10 @@ impl Ausf {
     pub fn new(config: Config) -> Self {
         Self {
             config,
-            next_request: 0,
+            next_request: None,
             waiting: BTreeMap::new(),
             contexts: Contexts::default(),
+            answered: AnsweredRequests::default(),
         }
     }
 
@@ -124,13 +161,38 @@ impl Ausf {
         self.waiting.is_empty() && self.contexts.is_empty()
     }
 
+    /// Names a request, and the context that comes from it. An AUSF that restarted uses none of
+    /// its former life again, which others still know.
     fn next_request(&mut self) -> RequestId {
-        let id = RequestId(self.next_request);
-        self.next_request += 1;
+        let next = self.next_request.get_or_insert_default();
+        let id = RequestId(*next);
+        *next += 1;
         id
     }
 
     fn receive_nausf(&mut self, from: NodeId, message: nausf::Message, ctx: &mut Ctx<'_, Self>) {
+        let id = match &message {
+            nausf::Message::Authenticate(request) => request.id,
+            nausf::Message::Confirm(request) => request.id,
+            nausf::Message::ContinueEap(request) => request.id,
+            nausf::Message::AuthenticateResponse(_)
+            | nausf::Message::ConfirmResponse(_)
+            | nausf::Message::ContinueEapResponse(_) => {
+                ctx.emit(|| Event::Ignored);
+                return;
+            }
+        };
+        match self.answered.receive(from, id, ctx.now()) {
+            Arrival::New => {}
+            Arrival::Open => {
+                ctx.emit(|| Event::Ignored);
+                return;
+            }
+            Arrival::Answered(answer) => {
+                ctx.send(from, answer.into_message(id).into());
+                return;
+            }
+        }
         match message {
             nausf::Message::Authenticate(request) => self.start(from, request, ctx),
             nausf::Message::Confirm(request) => {
@@ -138,20 +200,49 @@ impl Ausf {
                 if let Err(error) = result {
                     ctx.emit(|| Event::Refused(error));
                 }
-                let response = nausf::Message::ConfirmResponse(request.respond(result));
-                ctx.send(from, response.into());
+                self.answer(from, request.id, Answered::Confirm(result), ctx);
             }
             nausf::Message::ContinueEap(request) => {
                 if let Some(result) = self.continue_eap(from, &request, ctx) {
-                    respond_to_eap(from, &request, result, ctx);
+                    self.respond_to_eap(from, &request, result, ctx);
                 }
             }
+            // They were dropped above.
             nausf::Message::AuthenticateResponse(_)
             | nausf::Message::ConfirmResponse(_)
-            | nausf::Message::ContinueEapResponse(_) => {
-                ctx.emit(|| Event::Ignored);
-            }
+            | nausf::Message::ContinueEapResponse(_) => {}
         }
+    }
+
+    fn respond_to_start(
+        &mut self,
+        amf: NodeId,
+        request: &Request<Authenticate>,
+        result: Result<Authentication, nausf::Error>,
+        ctx: &mut Ctx<'_, Self>,
+    ) {
+        if let Err(error) = result {
+            ctx.emit(|| Event::Refused(error));
+        }
+        self.answer(amf, request.id, Answered::Authenticate(result), ctx);
+    }
+
+    fn respond_to_eap(
+        &mut self,
+        amf: NodeId,
+        request: &Request<ContinueEap>,
+        result: Result<EapStep, nausf::Error>,
+        ctx: &mut Ctx<'_, Self>,
+    ) {
+        if let Err(error) = result {
+            ctx.emit(|| Event::Refused(error));
+        }
+        self.answer(amf, request.id, Answered::ContinueEap(result), ctx);
+    }
+
+    fn answer(&mut self, amf: NodeId, id: RequestId, answer: Answered, ctx: &mut Ctx<'_, Self>) {
+        self.answered.answer(amf, id, answer.clone());
+        ctx.send(amf, answer.into_message(id).into());
     }
 
     fn receive_nudm(&mut self, from: NodeId, message: nudm::Message, ctx: &mut Ctx<'_, Self>) {
@@ -165,15 +256,17 @@ impl Ausf {
                     ctx.emit(|| Event::Ignored);
                     return;
                 };
-                let Waiting { amf, asked, timer } = waiting;
+                let Waiting {
+                    amf, asked, timer, ..
+                } = waiting;
                 ctx.cancel_timer(timer);
                 let data = response.result.map_err(refusal);
                 match asked {
                     Asked::Start(request) => {
                         let result = data.and_then(|data| {
-                            self.open_context(response.id, &request.operation, data, ctx)
+                            self.open_context(response.id, amf, &request, data, ctx)
                         });
-                        respond_to_start(amf, &request, result, ctx);
+                        self.respond_to_start(amf, &request, result, ctx);
                     }
                     Asked::Correct(request) => {
                         let id = request.operation.context;
@@ -181,7 +274,7 @@ impl Ausf {
                         if result.is_err() {
                             self.drop_context(id, ctx);
                         }
-                        respond_to_eap(amf, &request, result, ctx);
+                        self.respond_to_eap(amf, &request, result, ctx);
                     }
                 }
             }
@@ -215,7 +308,7 @@ impl Ausf {
         let network = request.operation.serving_network;
         if !self.config.serving_networks.contains(&network) {
             let error = nausf::Error::ServingNetworkNotAuthorized;
-            respond_to_start(amf, &request, Err(error), ctx);
+            self.respond_to_start(amf, &request, Err(error), ctx);
             return;
         }
         let operation = GenerateAuthData {
@@ -234,14 +327,44 @@ impl Ausf {
         ctx: &mut Ctx<'_, Self>,
     ) {
         let id = self.next_request();
-        let question = nudm::Message::GenerateAuthData(Request { id, operation });
-        ctx.send(self.config.udm, question.into());
+        let question = operation.clone();
+        let message = nudm::Message::GenerateAuthData(Request { id, operation });
+        ctx.send(self.config.udm, message.into());
         let waiting = Waiting {
             amf,
             asked,
+            question,
+            questions: 1,
             timer: ctx.set_timer(UDM_TIMEOUT, Timer::UdmSilent(id)),
         };
         self.waiting.insert(id, waiting);
+    }
+
+    /// Asks the UDM again, or gives up. The first answer counts, and another one only means that
+    /// the next challenge has a higher number.
+    fn udm_silent(&mut self, id: RequestId, ctx: &mut Ctx<'_, Self>) {
+        let Some(waiting) = self.waiting.get_mut(&id) else {
+            return;
+        };
+        if waiting.questions < MAX_QUESTIONS {
+            waiting.questions += 1;
+            waiting.timer = ctx.set_timer(UDM_TIMEOUT, Timer::UdmSilent(id));
+            let operation = waiting.question.clone();
+            let question = nudm::Message::GenerateAuthData(Request { id, operation });
+            ctx.send(self.config.udm, question.into());
+            return;
+        }
+        let Some(Waiting { amf, asked, .. }) = self.waiting.remove(&id) else {
+            return;
+        };
+        let error = nausf::Error::UpstreamServerError;
+        match asked {
+            Asked::Start(request) => self.respond_to_start(amf, &request, Err(error), ctx),
+            Asked::Correct(request) => {
+                self.drop_context(request.operation.context, ctx);
+                self.respond_to_eap(amf, &request, Err(error), ctx);
+            }
+        }
     }
 
     /// Keeps what must stay in the home network and returns the rest (TS 33.501
@@ -249,10 +372,12 @@ impl Ausf {
     fn open_context(
         &mut self,
         id: RequestId,
-        asked: &Authenticate,
+        amf: NodeId,
+        request: &Request<Authenticate>,
         data: AuthData,
         ctx: &mut Ctx<'_, Self>,
     ) -> Result<Authentication, nausf::Error> {
+        let asked = &request.operation;
         let (supi, reveal_supi) = match asked.identity {
             SupiOrSuci::Supi(supi) => (supi, false),
             // The UDM must say who it is (TS 29.503 §6.3.6.2.3).
@@ -262,6 +387,11 @@ impl Ausf {
             }
         };
         let network = asked.serving_network;
+        let asked_by = (amf, request.id);
+        if self.contexts.has_newer(supi, network, asked_by) {
+            // The phone has started again since, and answers that challenge.
+            return Err(nausf::Error::ContextNotFound);
+        }
         let (method, expected, k_ausf) = match data.vector {
             Vector::FiveGAka(HomeVector {
                 challenge,
@@ -291,6 +421,7 @@ impl Ausf {
         let RequestId(number) = id;
         let id = AuthCtxId(number);
         let context = Context {
+            asked_by,
             supi,
             serving_network: network,
             reveal_supi,
@@ -467,19 +598,7 @@ impl Ausf {
 
     fn time_out(&mut self, timer: Timer, ctx: &mut Ctx<'_, Self>) {
         match timer {
-            Timer::UdmSilent(id) => {
-                let Some(Waiting { amf, asked, .. }) = self.waiting.remove(&id) else {
-                    return;
-                };
-                let error = nausf::Error::UpstreamServerError;
-                match asked {
-                    Asked::Start(request) => respond_to_start(amf, &request, Err(error), ctx),
-                    Asked::Correct(request) => {
-                        self.drop_context(request.operation.context, ctx);
-                        respond_to_eap(amf, &request, Err(error), ctx);
-                    }
-                }
-            }
+            Timer::UdmSilent(id) => self.udm_silent(id, ctx),
             Timer::ChallengeExpired(id) => {
                 let context = self.contexts.remove(id);
                 // An authentication that has failed is over already, whether or not the phone
@@ -498,6 +617,8 @@ impl Node for Ausf {
     type Event = Event;
 
     fn handle(&mut self, input: Input<Message, Timer>, ctx: &mut Ctx<'_, Self>) {
+        let first = RecoveryTime::at(ctx.now()).first_number();
+        self.next_request.get_or_insert(first);
         match input {
             Input::Start => {}
             Input::Message { from, message } => match message {
@@ -507,32 +628,6 @@ impl Node for Ausf {
             Input::Timer(timer) => self.time_out(timer, ctx),
         }
     }
-}
-
-fn respond_to_start(
-    amf: NodeId,
-    request: &Request<Authenticate>,
-    result: Result<Authentication, nausf::Error>,
-    ctx: &mut Ctx<'_, Ausf>,
-) {
-    if let Err(error) = result {
-        ctx.emit(|| Event::Refused(error));
-    }
-    let response = nausf::Message::AuthenticateResponse(request.respond(result));
-    ctx.send(amf, response.into());
-}
-
-fn respond_to_eap(
-    amf: NodeId,
-    request: &Request<ContinueEap>,
-    result: Result<EapStep, nausf::Error>,
-    ctx: &mut Ctx<'_, Ausf>,
-) {
-    if let Err(error) = result {
-        ctx.emit(|| Event::Refused(error));
-    }
-    let response = nausf::Message::ContinueEapResponse(request.respond(result));
-    ctx.send(amf, response.into());
 }
 
 /// The key for the serving network (TS 33.501 §6.2.2.1).

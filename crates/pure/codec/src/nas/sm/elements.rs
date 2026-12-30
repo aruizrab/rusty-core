@@ -176,30 +176,37 @@ pub(super) fn address_to_wire(address: PduAddress) -> wire::PduAddress {
     }
 }
 
-/// Reads the rates of a session. NAS can say much more than [`BitRate::MAX`], which
-/// then stands for it.
+/// Reads a rate, of which `None` says that it does not even fit in 64 bits. NAS can say much more
+/// than [`BitRate::MAX`], which then stands for it.
+pub(super) fn rate_from_kbps(kbps: Option<u64>) -> BitRate {
+    (kbps.and_then(|kbps| kbps.checked_mul(1000)))
+        .and_then(BitRate::new)
+        .unwrap_or(BitRate::MAX)
+}
+
+/// `None` if NAS cannot say the rate, because it is no multiple of 1 kbit/s.
+pub(super) const fn rate_to_kbps(rate: BitRate) -> Option<u64> {
+    let rate = rate.get();
+    if rate.is_multiple_of(1000) {
+        Some(rate / 1000)
+    } else {
+        None
+    }
+}
+
+/// Reads the rates of a session.
 pub(super) fn ambr_from_wire(ambr: &wire::SessionAmbr) -> Result<Ambr, Fault> {
     if ambr.value.len() < 6 {
         return Err(Fault::InvalidMandatory);
     }
-    // `None` says that the number does not even fit in 64 bits.
-    let rate = |kbps: Option<u64>| {
-        (kbps.and_then(|kbps| kbps.checked_mul(1000)))
-            .and_then(BitRate::new)
-            .unwrap_or(BitRate::MAX)
-    };
     Ok(Ambr {
-        downlink: rate(ambr.downlink_kbps()),
-        uplink: rate(ambr.uplink_kbps()),
+        downlink: rate_from_kbps(ambr.downlink_kbps()),
+        uplink: rate_from_kbps(ambr.uplink_kbps()),
     })
 }
 
 pub(super) fn ambr_to_wire(ambr: Ambr) -> Result<wire::SessionAmbr, EncodeError> {
-    let kbps = |rate: BitRate| {
-        let rate = rate.get();
-        rate.is_multiple_of(1000).then_some(rate / 1000)
-    };
-    (kbps(ambr.downlink).zip(kbps(ambr.uplink)))
+    (rate_to_kbps(ambr.downlink).zip(rate_to_kbps(ambr.uplink)))
         .and_then(|(down, up)| wire::SessionAmbr::from_kbps(down, up).ok())
         .ok_or(EncodeError::Invalid("ambr"))
 }

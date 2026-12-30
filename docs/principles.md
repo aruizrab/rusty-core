@@ -4,12 +4,23 @@ How we decide when the [goals](goals.md) leave a choice open. The goals say what
 [standing rules](goals.md#standing-rules) come before anything here. Only the maintainer changes this page. If a
 principle leads to a bad result, say so in an issue instead of working around it.
 
+When two good things compete, this order decides:
+
+1. **Standards and security.** The core does what the 3GPP specifications say. A running core is safe for the machine
+   and the network that it runs in, and nobody gets secrets or bad code into or out of the repository. The project works
+   by open source standards and conventional workflows, and respects licenses and copyright.
+2. **Efficiency.** The core needs as little memory, processor time and space as it can.
+
+Where 3GPP leaves a choice, the secure option is the default. A weaker one is there only for tests, and only if they ask
+for it.
+
 ## Product
 
-Rusty Core makes simulations and datasets. Training models is one use of the datasets, not something that it does.
+Rusty Core makes simulations and datasets, and lets outside simulators connect. Training models is one use of the
+datasets, not something that it does.
 
-1. **A run must be right before it is fast.** A wrong or unrepeatable run is worth nothing. What the core cannot
-   do, it refuses and says so. It never pretends.
+1. **A run must be right before it is fast.** A wrong run is worth nothing, and so is a simulation that does not
+   repeat. What the core cannot do, it refuses and says so. It never pretends.
 2. **The user decides what happens in a run.** Topology, phones, timing and faults come from the scenario. What the
    core chooses by itself shows in the recording.
 3. **A feature is finished when it is in the data.** A scenario can use it, and the recording shows it, with labels
@@ -38,7 +49,7 @@ Rusty Core is a tool for labs, not a production network. The [threat model](thre
 
 **We always protect**
 
-- the user's computer and network, from files, phones and websites;
+- the user's computer and network, from everyone whom the threat model does not trust;
 - the keys and identities of real people;
 - the source and the releases.
 

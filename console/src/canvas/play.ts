@@ -2,7 +2,7 @@
 // and gets the time that passes from outside.
 import { batch, computed, type ReadonlySignal, type Signal, signal } from "@preact/signals";
 import { kindNumber as kinds, NONE, type Run } from "../run/run.ts";
-import { neverArrived } from "../run/view.ts";
+import { firstToFollow, neverArrived } from "../run/view.ts";
 import { beginOf } from "./where.ts";
 
 /** How long a message takes to cross the canvas at normal speed, in milliseconds, and how long any other event stays. */
@@ -235,6 +235,18 @@ export class Play {
   }
 }
 
+/**
+ * Whom to show once a live run has more events, if nobody chose yet: whom the first fault strikes, as in a recording of it.
+ * This is only for those who have seen nothing yet or look for faults, because it would surprise anybody else.
+ */
+export function nextToFollow(before: Run, run: Run, player: Pick<Play, "row" | "moving" | "wanted">) {
+  const hasBegun = player.row.peek() !== NONE || player.moving.peek() !== undefined;
+  const wanted = player.wanted.peek();
+  const looks = typeof wanted === "object" && wanted.until === "trouble";
+  const isNew = !before.kind.includes(kinds.fault) && run.kind.includes(kinds.fault);
+  return isNew && (looks || !hasBegun) ? { node: firstToFollow(run) } : undefined;
+}
+
 /** The last step before a row, or `NONE`. */
 export function stepBefore(steps: Int32Array, row: number): number {
   let low = 0;
@@ -245,6 +257,12 @@ export function stepBefore(steps: Int32Array, row: number): number {
     else high = middle;
   }
   return low - 1;
+}
+
+/** If one of these lines after a row is what somebody looks for. */
+export function comesAfter(run: Run, lines: Int32Array, row: number, until: Until): boolean {
+  const fits = matcher(run, until);
+  return lines.some((line) => line !== NONE && line > row && fits(line));
 }
 
 /** If something goes wrong in this row that somebody looks for: a fault, or a message that does not arrive. */

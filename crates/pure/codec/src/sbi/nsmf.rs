@@ -11,10 +11,10 @@
 //! ([`NotifySmContextStatus`]).
 
 use rusty_core_node::HideKeys;
-use rusty_core_types::{Dnn, Guami, PduSessionId, Snssai, Supi};
+use rusty_core_types::{Dnn, GnbId, Guami, PduSessionId, Snssai, Supi};
 use serde::{Deserialize, Serialize};
 
-use super::{Operation, Request, Response, ResponseTo};
+use super::{Operation, RecoveryTime, Request, RequestId, Response, ResponseTo};
 use crate::{nas::NasContainer, ngap::Transfer};
 
 /// A message of this service, in either direction.
@@ -53,11 +53,22 @@ impl HideKeys for Message {
                         slice: _,
                         dnn: _,
                         nas: _,
+                        gnb: _,
+                        recovery_time: _,
                     },
             })
             | Self::CreateSmContextResponse(Response {
                 id: _,
-                result: Ok(SmContextRef(_)) | Err(CreateError { error: _, nas: _ }),
+                result:
+                    Ok(SmContextCreated {
+                        context: _,
+                        recovery_time: _,
+                    })
+                    | Err(CreateError {
+                        error: _,
+                        nas: _,
+                        recovery_time: _,
+                    }),
             })
             | Self::UpdateSmContext(Request {
                 id: _,
@@ -69,6 +80,7 @@ impl HideKeys for Message {
                         user_plane: _,
                         handover: _,
                         release: _,
+                        after: _,
                     },
             })
             | Self::UpdateSmContextResponse(Response {
@@ -79,6 +91,7 @@ impl HideKeys for Message {
                         error: _,
                         nas: _,
                         gnb: _,
+                        recovery_time: _,
                     }),
             })
             | Self::ReleaseSmContext(Request {
@@ -131,12 +144,28 @@ pub struct CreateSmContext {
     pub dnn: Dnn,
     /// The message of the phone.
     pub nas: NasContainer,
+    /// The gNB that the phone uses, `globalGnbId` in `ueLocation` (TS 29.571
+    /// §5.4.4.9). Absent if the SMF does not need it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gnb: Option<GnbId>,
+    /// When the AMF started. Without it, the SMF would keep the sessions that the AMF forgot
+    /// (TS 23.527 §6.4.2).
+    pub recovery_time: RecoveryTime,
 }
 
 impl Operation for CreateSmContext {
-    /// The SMF has made a context. This does not accept the session yet.
-    type Output = SmContextRef;
+    type Output = SmContextCreated;
     type Error = CreateError;
+}
+
+/// The SMF has made a context, `SmContextCreatedData` (TS 29.502 §6.1.6.2.3). This does not
+/// accept the session yet.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SmContextCreated {
+    /// Its name.
+    pub context: SmContextRef,
+    /// When the SMF started.
+    pub recovery_time: RecoveryTime,
 }
 
 /// Refuses a session, `SmContextCreateError` (TS 29.502 §6.1.6.2.35).
@@ -146,6 +175,8 @@ pub struct CreateError {
     pub error: Error,
     /// The message for the phone that says so.
     pub nas: Option<NasContainer>,
+    /// When the SMF started.
+    pub recovery_time: RecoveryTime,
 }
 
 /// Passes on what the phone or the gNB said:
@@ -165,6 +196,11 @@ pub struct UpdateSmContext {
     pub handover: Option<HandoverState>,
     /// The SMF has to release the session, and why, `release` and `cause`.
     pub release: Option<ReleaseCause>,
+    /// The `N1N2MessageTransfer` of the SMF that the phone or the gNB answers with this, or the
+    /// latest that the phone got. The phone and the gNB don't say which command they answer, and
+    /// one that was late can have come after the SMF gave it up. 3GPP has nothing for this, so it is
+    /// ours.
+    pub after: Option<RequestId>,
 }
 
 /// The state of the tunnel between the gNB and the UPF, `UpCnxState` (TS 29.502
@@ -228,6 +264,8 @@ pub struct UpdateError {
     pub nas: Option<NasContainer>,
     /// What the gNB has to do.
     pub gnb: Option<ToGnb>,
+    /// When the SMF started. A new one has none of the sessions of its former life.
+    pub recovery_time: RecoveryTime,
 }
 
 /// Ends a session: `POST /sm-contexts/{smContextRef}/release` (TS 29.502 §5.2.2.4).
@@ -239,9 +277,18 @@ pub struct ReleaseSmContext {
     pub context: SmContextRef,
 }
 
+/// The SMF does not have the session that it should release.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReleaseError {
+    /// Why.
+    pub error: Error,
+    /// When the SMF started, in the header of TS 29.500 §5.2.3.2.6.
+    pub recovery_time: RecoveryTime,
+}
+
 impl Operation for ReleaseSmContext {
     type Output = ();
-    type Error = Error;
+    type Error = ReleaseError;
 }
 
 /// Tells the AMF that a session is gone: `POST {smContextStatusUri}` with
@@ -286,6 +333,9 @@ pub enum FromGnb {
     /// `PDU_RES_REL_RSP`, a
     /// [`ReleaseResponseTransfer`](crate::ngap::ReleaseResponseTransfer).
     Released(Transfer),
+    /// `PDU_RES_NTY_REL`, a [`ReleaseCommandTransfer`](crate::ngap::ReleaseCommandTransfer). The
+    /// gNB let the session go by itself. It implies `DEACTIVATED` (TS 29.502 §5.2.2.3.2.3).
+    LetGo(Transfer),
     /// `HANDOVER_REQUIRED`, a
     /// [`HandoverRequiredTransfer`](crate::ngap::HandoverRequiredTransfer) of the old gNB.
     HandoverRequired(Transfer),
@@ -361,6 +411,12 @@ pub enum Error {
     InsufficientResources,
     /// `HANDOVER_RESOURCE_ALLOCATION_FAILURE`: the new gNB does not take the session.
     HandoverRefused,
+    /// `LATE_OVERLAPPING_REQUEST`: the phone has a session with this number for which the AMF asked
+    /// later (TS 29.502 §5.2.3.3.1.2).
+    LateOverlappingRequest,
+    /// `TIMED_OUT_REQUEST`: the AMF has asked for something else since, so it does not wait for
+    /// this any more (TS 29.500 §6.11.2).
+    TimedOutRequest,
     /// `UPF_NOT_RESPONDING`
     UpfNotResponding,
     /// `PEER_NOT_RESPONDING`: another function that the SMF needs, such as the UDM.

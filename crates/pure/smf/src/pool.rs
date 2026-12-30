@@ -29,6 +29,10 @@ impl AddressRange {
         Ok(Self { first, last })
     }
 
+    pub(crate) const fn first(self) -> Ipv4Addr {
+        self.first
+    }
+
     /// The address after another one. The first follows the last.
     fn after(self, address: Ipv4Addr) -> Ipv4Addr {
         if address < self.first || address >= self.last {
@@ -41,7 +45,7 @@ impl AddressRange {
         self.first <= other.last && other.first <= self.last
     }
 
-    fn len(self) -> u64 {
+    pub(crate) fn len(self) -> u64 {
         u64::from(self.last.to_bits() - self.first.to_bits()) + 1
     }
 }
@@ -98,6 +102,11 @@ impl Pool {
         }
         self.latest = Some(address);
         Some(address)
+    }
+
+    /// How many addresses are in use.
+    pub(crate) fn used(&self) -> usize {
+        self.used.len()
     }
 
     pub(crate) fn give_back(&mut self, address: Ipv4Addr) {

@@ -347,6 +347,7 @@ const fn description(terms: &Terms) -> FlowDescription {
     FlowDescription {
         flow: FLOW,
         five_qi: terms.qos.five_qi,
+        rates: None,
     }
 }
 
@@ -356,6 +357,7 @@ pub(crate) fn setup_request(terms: &Terms, uplink: ngap::Tunnel) -> SetupRequest
         ambr: Some(terms.ambr),
         uplink,
         session_type: SessionType::Ipv4,
+        security: Some(terms.security),
         flows: vec![flow(terms)],
     }
 }
@@ -364,6 +366,7 @@ const fn flow(terms: &Terms) -> QosFlow {
     QosFlow {
         id: FLOW,
         five_qi: terms.qos.five_qi,
+        rates: None,
         arp: terms.qos.arp,
     }
 }

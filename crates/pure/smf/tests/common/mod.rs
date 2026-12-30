@@ -15,7 +15,7 @@ use rusty_core_codec::pfcp::{
 use rusty_core_node::{Ctx, Effect, EventId, Input, Node, NodeId, Time};
 use rusty_core_smf::{self as smf, NewSession, NotSent, Smf};
 use rusty_core_types::{Qfi, Teid};
-use rusty_core_upf::{self as upf, Gnbs, Upf};
+use rusty_core_upf::{self as upf, DataNetwork, Gnbs, Upf};
 
 pub(crate) const SMF: NodeId = NodeId::new(1, 0);
 pub(crate) const UPF: NodeId = NodeId::new(2, 0);
@@ -81,7 +81,7 @@ pub(crate) fn smf_config() -> smf::Config {
     }
 }
 
-fn upf_config() -> upf::Config {
+pub(crate) fn upf_config() -> upf::Config {
     upf::Config {
         name: pfcp::NodeId::Name("upf.example".into()),
         n4_address: Ipv4Addr::new(192, 0, 2, 4),
@@ -89,7 +89,11 @@ fn upf_config() -> upf::Config {
         smfs: [SMF].into(),
         gnbs: Gnbs::Listed(BTreeMap::from([(GNB_ADDRESS, GNB)])),
         checks_senders: false,
-        data_networks: BTreeMap::from([(INTERNET, NetworkInstance(b"internet".into()))]),
+        data_networks: [(
+            INTERNET,
+            DataNetwork::whole(NetworkInstance(b"internet".into())),
+        )]
+        .into(),
         silence_after_start: Duration::ZERO,
         epoch: EPOCH,
     }
@@ -261,7 +265,7 @@ impl Network {
                     }
                     if to == SMF {
                         self.arrive_at_smf(from, datagram);
-                    } else {
+                    } else if to == UPF {
                         self.arrive_at_upf(from, upf::Message::N4(datagram));
                     }
                 }

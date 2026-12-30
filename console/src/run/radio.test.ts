@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { describe, test } from "node:test";
 import { load, open, type Part } from "./load.ts";
-import { siteOf } from "./radio.ts";
+import { betterAt, MOST_SITES, siteOf } from "./radio.ts";
 import type { Run } from "./run.ts";
 
 const parquet = new File([await readFile(new URL("../../example/events.parquet", import.meta.url))], "events.parquet");
@@ -62,6 +62,71 @@ describe("the radio side of a run", () => {
       assert.equal(run.names[run.name[reason] as number], "HearsBetter");
       assert.equal(run.node[reason], phone);
     }
+  });
+
+  test("says how strong both gNBs were when a phone wanted the other one", async () => {
+    const measured = (time_ns: number, gnb: string, rsrp: number, node = "phone") => ({
+      ...{ node, kind: "reported", name: "Measured", time_ns },
+      data: { position: { x: 0, y: 0 }, gnb, rsrp, sinr: 0 },
+    });
+    const [phone, better, received] = start.slice(4);
+    const events = (...later: object[]) => [
+      ...start.slice(0, 5).map((event) => ({ ...event, time_ns: 0 })),
+      ...[
+        { ...better, time_ns: 10 },
+        { ...received, time_ns: 10 },
+        { ...request, time_ns: 10 },
+      ],
+      ...later,
+    ];
+    assert.ok(phone);
+    const done = { node: "phone", kind: "reported", name: "HandedOver", data: { to: TWO }, time_ns: 25 };
+    const reason = 5;
+    const whole = events(
+      measured(10, ONE, -11_000),
+      measured(20, ONE, -12_000),
+      done,
+      measured(30, TWO, -8000),
+      measured(40, TWO, -7000),
+    );
+    const [one, two] = [0, 1];
+    const run = await written(...whole);
+    assert.deepEqual([run.nodes[one], run.nodes[two]], ["one", "two"]);
+    const why = { from: one, to: two };
+    assert.deepEqual(betterAt(run, reason), { ...why, before: -11_000, after: { rsrp: -8000, time: 30 } });
+    assert.equal(betterAt(run, reason + 1), undefined);
+    // What another phone hears says nothing, and neither does what this one heard somewhere else.
+    const other = await written(
+      ...events(
+        measured(10, ONE, -1, "other"),
+        measured(10, "#7", -1),
+        done,
+        measured(26, "#7", -9000),
+        measured(30, TWO, -8000),
+      ),
+    );
+    assert.deepEqual(betterAt(other, reason), why);
+    // After a handover that failed, the phone can get there much later by another one.
+    const failed = await written(
+      ...events(
+        measured(10, ONE, -11_000),
+        measured(5000, TWO, -8000),
+        { ...request, time_ns: 6000 },
+        { ...done, time_ns: 7000 },
+        measured(8000, TWO, -7000),
+      ),
+    );
+    assert.deepEqual(betterAt(failed, reason), { ...why, before: -11_000 });
+  });
+
+  test("leaves out the places of more gNBs than a map can show", async () => {
+    const gnbs = (count: number) =>
+      Array.from({ length: count }, (_, at) => [
+        { node: `gnb-${at}`, kind: "started", data: { number: `#${at}`, antenna } },
+        { node: `gnb-${at}`, kind: "sent", peer: "amf", interface: "n2", name: "NgSetupRequest" },
+      ]).flat();
+    assert.equal(radioOf(await written(...gnbs(MOST_SITES))).sites.length, MOST_SITES);
+    assert.equal(radioOf(await written(...gnbs(MOST_SITES + 1))).sites.length, 0);
   });
 
   test("is the same in a part of the run, with its own rows", async () => {

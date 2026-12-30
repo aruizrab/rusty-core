@@ -11,7 +11,8 @@ use super::{
     HandoverFailure, HandoverPreparationFailure, HandoverRequest, HandoverRequired, IeDiagnostics,
     InitialContextSetupFailure, InitialContextSetupRequest, Message, NgSetupFailure,
     NgSetupRequest, PathNotSwitchedTransfer, PathSwitchRequest, PathSwitchRequestFailure,
-    RanUeNgapId, SessionItem, TriggeringMessage, UeNgapIds, ies::first,
+    RanUeNgapId, SessionItem, TriggeringMessage, UeContextModificationFailure,
+    UeContextModificationRequest, UeNgapIds, ies::first,
 };
 
 /// Identifiers that every message uses alike (§9.4.7).
@@ -88,7 +89,7 @@ impl Fault {
         if let Some(header) = header {
             write!(f, " (procedure {}", header.procedure_code)?;
             for element in elements {
-                write!(f, ", element {} {:?}", element.id, element.error)?;
+                write!(f, ", {element}")?;
             }
             f.write_str(")")?;
         }
@@ -268,6 +269,14 @@ impl DecodeError {
             }),
             InitialContextSetupRequest::PROCEDURE_CODE => {
                 Message::from(InitialContextSetupFailure {
+                    amf_ue_id: amf?,
+                    ran_ue_id: ran?,
+                    cause,
+                    diagnostics,
+                })
+            }
+            UeContextModificationRequest::PROCEDURE_CODE => {
+                Message::from(UeContextModificationFailure {
                     amf_ue_id: amf?,
                     ran_ue_id: ran?,
                     cause,

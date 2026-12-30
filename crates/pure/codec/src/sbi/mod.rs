@@ -3,6 +3,7 @@
 //!
 //! - [`namf`]: what the SMF asks the AMF (TS 29.518).
 //! - [`nausf`]: what the AMF asks the AUSF (TS 29.509).
+//! - [`neir`]: what the AMF asks the equipment identity register (TS 29.511).
 //! - [`nnssf`]: what the AMF asks the NSSF, and what the NSSF tells the AMF about the slices of
 //!   an area (TS 29.531).
 //! - [`npcf`]: what the SMF asks the PCF, and what the PCF tells the SMF when the policy for a
@@ -22,16 +23,21 @@
 //!
 //! [`HideKeys`]: rusty_core_node::HideKeys
 
+mod answered;
 pub mod namf;
 pub mod nausf;
+pub mod neir;
 pub mod nnssf;
 pub mod npcf;
 pub mod nsmf;
 pub mod nudm;
+mod recovery;
 mod slices;
 
 use core::fmt;
 
+pub use answered::{AnsweredRequests, Arrival};
+pub use recovery::{Life, Peers, RecoveryTime};
 use rusty_core_types::{Suci, Supi};
 use serde::{Deserialize, Serialize};
 pub use slices::{InvalidSlices, SubscribedSlices};
@@ -45,8 +51,9 @@ pub trait Operation {
     type Error;
 }
 
-/// Tells the requests of one function apart. It has a meaning only for that
-/// function, which must not use it again while an answer can still arrive.
+/// Tells the requests of one function apart. The function counts up, also after a restart, so this
+/// says which of its requests came first too. It must not use one again, except to repeat the same
+/// request.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct RequestId(pub u64);

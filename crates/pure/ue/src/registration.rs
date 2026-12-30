@@ -15,7 +15,7 @@ use rusty_core_types::Guti;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    Ctx, Deregistered, Event, Failure, Known, Phone, Registered, State, Timer, Uplink,
+    Ctx, Deregistered, Event, Failure, Known, Occasion, Phone, Registered, State, Timer, Uplink,
     data_session::DataSessions,
     refusals::is_about_area,
     session::{CAPABILITY, Outcome, Session},
@@ -126,10 +126,22 @@ impl Failure {
 }
 
 impl Phone {
-    /// Starts a registration. A phone that was registered before gives the temporary
+    /// Starts a registration, or waits until the gNB may have room for the phone.
+    pub(crate) fn register(&mut self, known: Known, ctx: &mut Ctx<'_>) -> State {
+        if self.has_to_wait_for_room(ctx) {
+            return State::Deregistered(Deregistered {
+                known,
+                register_on: Some(Occasion::Room),
+                ..Deregistered::default()
+            });
+        }
+        State::Registering(self.request_registration(known, ctx))
+    }
+
+    /// Asks the network for a registration. A phone that was registered before gives the temporary
     /// identity from then, and protects the request with its keys (TS 24.501 §4.4.6
     /// and §5.5.1.2.2).
-    pub(crate) fn register(&mut self, known: Known, ctx: &mut Ctx<'_>) -> Registration {
+    fn request_registration(&mut self, known: Known, ctx: &mut Ctx<'_>) -> Registration {
         let Known { guti, mut security } = known;
         if guti.is_none() {
             // The network finds the keys by the temporary identity.
@@ -152,8 +164,9 @@ impl Phone {
             let Ok(protected) = security.context.protect_initial(request) else {
                 // Every count is used up, so the keys are of no use any more (§4.4.3.5).
                 let security = None;
-                return self.register(Known { guti, security }, ctx);
+                return self.request_registration(Known { guti, security }, ctx);
             };
+            self.connects_with(&security.context);
             protected
         } else {
             // The rest follows in the Security Mode Complete (§4.4.6).
@@ -165,6 +178,7 @@ impl Phone {
             cause: RrcEstablishmentCause::MoSignalling,
             s_tmsi: guti.map(Guti::s_tmsi),
             nas: first.into(),
+            can_use_two: self.can_use_two(),
         };
         self.send_signaling(connect, ctx);
         Registration {
@@ -185,7 +199,7 @@ impl Phone {
         let Registration {
             session, request, ..
         } = &mut registration;
-        let outcome = self.receive(session, Some(request), octets, ctx);
+        let outcome = self.receive(session, Some(request), false, octets, ctx);
         let state = match outcome {
             Outcome::Done => State::Registering(registration),
             Outcome::Answered => {
@@ -349,13 +363,20 @@ impl Phone {
             Consequence::TryAgain => (known, pause(SHORT_PAUSE, Timer::ShortPause)),
             Consequence::Pause => (Known::default(), pause(LONG_PAUSE, Timer::LongPause)),
         };
+        // Otherwise the connection has ended.
+        if matches!(
+            failure,
+            Failure::Rejected(_) | Failure::AuthenticationRejected
+        ) {
+            self.expect_release(ctx);
+        }
         State::Deregistered(Deregistered {
             known,
             retry,
             register_after_refusal,
-            register_on_release: false,
+            register_on: None,
             register_elsewhere: matches!(failure, Failure::Rejected(cause) if is_about_area(cause)),
-            power_off: None,
+            vanished: None,
         })
     }
 }

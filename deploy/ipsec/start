@@ -1,0 +1,13 @@
+#!/bin/sh
+# Protect the links of this container, and of those that share its network.
+# Usage: start ADDRESS. The keys for it are in /keys, made by `certificates`.
+set -eu
+nft --file /etc/ipsec/firewall.nft # First, so that nothing goes out before strongSwan is ready.
+cp -r "/keys/$1/." /etc/swanctl
+stdbuf --output=L /usr/lib/ipsec/charon & # With each line of its log at once.
+trap 'kill $!' TERM INT
+until swanctl --stats >/dev/null 2>&1; do sleep 0.2; done
+swanctl --load-all --noprompt
+grep -q ':01F4 ' /proc/net/udp || { echo "error: strongSwan cannot use port 500, see its log" >&2; exit 1; }
+touch /run/ready
+wait

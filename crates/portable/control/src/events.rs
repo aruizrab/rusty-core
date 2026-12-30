@@ -5,9 +5,10 @@ use std::collections::{BTreeMap, VecDeque};
 use std::io;
 
 use prost::Message as _;
-use rusty_core_dataset::{INTERFACES, KINDS, Row, Rows};
+use rusty_core_dataset::{INTERFACES, KINDS, Known, News, Row, Rows, with_timeline};
 use rusty_core_node::{NodeId, Observer, RunEvent};
-use rusty_core_setup::{Antenna, AnyNode, Event, Message, Timer};
+use rusty_core_playback::Playback;
+use rusty_core_setup::{AnyNode, Event, Message, Simulation, Timer, antennas};
 
 use crate::words::Words;
 use crate::{Code, Error, v1alpha1 as api};
@@ -23,6 +24,8 @@ const MAX_OCTETS: usize = 256 << 10;
 #[derive(Clone)]
 pub(crate) struct Events {
     rows: Rows,
+    /// What of the run has a name here.
+    known: Known,
     /// The names of the nodes of the run.
     names: BTreeMap<NodeId, String>,
     kept: VecDeque<api::Event>,
@@ -36,21 +39,32 @@ pub(crate) struct Events {
 }
 
 impl Events {
-    pub(crate) const fn new(
-        faults: Vec<String>,
-        antennas: BTreeMap<NodeId, Antenna>,
-        names: BTreeMap<NodeId, String>,
-        max_octets: usize,
-    ) -> Self {
+    pub(crate) fn new(run: &Playback, max_octets: usize) -> Self {
+        let simulation = run.simulation();
         Self {
-            rows: Rows::new(faults, antennas),
-            names,
+            rows: Rows::new(simulation.steps.clone(), antennas(run.scenario())),
+            known: Known::new(simulation),
+            names: with_timeline(simulation.names.clone()),
             kept: VecDeque::new(),
             dropped: 0,
             octets: 0,
             max_octets,
             problem: None,
         }
+    }
+
+    /// Learns the names of what was added to the run.
+    pub(crate) fn learn(&mut self, simulation: &Simulation) {
+        if let Some(News { steps, names }) = self.known.learn(simulation) {
+            self.rows.add_steps(steps);
+            self.names.extend(names);
+        }
+    }
+
+    /// How much memory the events take that are kept. It counts them with the most that they can
+    /// need, which is twice their octets.
+    pub(crate) const fn memory(&self) -> u64 {
+        2 * self.octets as u64
     }
 
     /// How many events there were so far.
@@ -121,11 +135,17 @@ impl Observer<AnyNode> for Watch<'_> {
         if events.problem.is_some() {
             return;
         }
+        // Nobody can read any, so they are only counted.
+        if events.max_octets == 0 {
+            events.dropped += 1;
+            return;
+        }
         match events.rows.next(event, &events.names) {
-            Ok(row) => {
+            Ok(Some(row)) => {
                 let row = row.into();
                 events.keep(row);
             }
+            Ok(None) => {}
             Err(error) => events.problem = Some(cannot_show(event, &error)),
         }
     }

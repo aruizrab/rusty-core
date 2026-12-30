@@ -120,7 +120,7 @@ async function playToTheEnd(core, run) {
 
 /** They record both event tables, because lines of JSON make a dataset large. */
 function people(count) {
-  return `format: 1
+  return `format: 2
 seed: 1
 network: {plmn: 999-70, slices: ["1"]}
 gnbs:
@@ -132,11 +132,11 @@ groups:
     first_supi: imsi-999700000000001
     gnbs: [gnb-1]
     slice: "1"
-    arrival: {start: 1s, pattern: random, within: 30s}
     open_session_after: 500ms
     device: smartphone
 capture: {interfaces: [n1, n2, n3, n4], tables: [parquet, jsonl]}
-timeline: []
+timeline:
+  arrive: {at: 1s, who: people, do: register, over: 30s}
 stop: {at: 60s}
 `;
 }
@@ -147,9 +147,21 @@ const tests = {
     const core = new Core();
     const hello = fields(await core.call("Hello"));
     measurements.start_ms = performance.now() - started;
+    await fetch("/loaded/download_octets", { method: "POST" });
     check(string(hello[1]).startsWith("0."), "it says its version");
     core.close();
     await fails(core.call("Hello"), 1, "the core was closed");
+  },
+
+  // Before anything else records, because run.mjs counts what this loads.
+  async "only the first recording loads the recorder"() {
+    const core = new Core();
+    await playToTheEnd(core, await create(core, await load("/scenario.yaml")));
+    await wait(2000);
+    core.close();
+    await fetch("/loaded/later_octets", { method: "POST" });
+    await Core.record({ scenario: await load("/scenario.yaml") });
+    await fetch("/loaded/recorder_octets", { method: "POST" });
   },
 
   async "a missing or damaged file is an error at the start"() {
@@ -158,6 +170,20 @@ const tests = {
       const error = await new Core().call("Hello").catch((error) => error);
       check(error.code === 14 && error.message.startsWith("the core cannot start: "), `${path}: ${error}`);
     }
+  },
+
+  // They are not loaded until then, so the live core does not need them.
+  async "a missing or damaged file of the recorder is an error of the recording"() {
+    const scenario = await load("/scenario.yaml");
+    for (const path of ["without-wasm", "damaged-wasm", "without-recorder"]) {
+      const { Core } = await import(`/${path}/core.js`);
+      const error = await Core.record({ scenario }).catch((error) => error);
+      check(error.code === 14 && error.message.startsWith("the core cannot start: "), `${path}: ${error}`);
+    }
+    const { Core: WithoutRecorder } = await import("/without-recorder/core.js");
+    const core = new WithoutRecorder();
+    await core.call("Hello");
+    core.close();
   },
 
   async "an error in the worker after the start stops the core"() {
@@ -255,6 +281,17 @@ const tests = {
     core.close();
   },
 
+  // Nothing happens in the first second of the run, so only the call can move its time.
+  async "a pause keeps the time since the last event"() {
+    const core = new Core();
+    const run = await create(core, await load("/scenario.yaml"));
+    await core.call("Play", message({ 1: run, 2: [1] }));
+    await wait(400);
+    const paused = fields(await core.call("Pause", message({ 1: run })))[RUN.time];
+    check(paused > 200_000_000n && paused < 1_000_000_000n, `0.4 seconds passed, not ${paused} ns`);
+    core.close();
+  },
+
   async "datasets are those of the program"() {
     const [scenario, snapshot] = await Promise.all([load("/scenario.yaml"), load("/snapshot.json")]);
     const [whole, part] = await Promise.all([Core.record({ scenario }), Core.record({ snapshot })]);
@@ -262,6 +299,25 @@ const tests = {
       await fetch(`/${name}.sum`, { method: "POST", body: checksum });
       await fetch(`/${name}.tar`, { method: "POST", body: file });
     }
+  },
+
+  async "the dataset of a run that was changed has the changes"() {
+    const core = new Core();
+    const run = await create(core, await load("/scenario.yaml"));
+    await core.call("Step", message({ 1: run, 2: 1000 }));
+    const change = `
+phones: {late: {supi: imsi-999700000900001, gnb: gnb-1}}
+timeline:
+  late-registers: {at: 0s, who: late, do: register}
+  second-crash: {at: 0s, do: restart, who: amf}`;
+    await core.call("ChangeRun", message({ 1: run, 2: change }));
+    await core.call("Step", message({ 1: run, 2: 1000 }));
+    const snapshot = new TextDecoder().decode(fields(await core.call("SaveRun", message({ 1: run })))[1]);
+    core.close();
+    const { checksum, file } = await Core.record({ snapshot });
+    await fetch("/changed.json", { method: "POST", body: snapshot });
+    await fetch("/changed.sum", { method: "POST", body: checksum });
+    await fetch("/changed.tar", { method: "POST", body: file });
   },
 
   async "a recording can be stopped"() {

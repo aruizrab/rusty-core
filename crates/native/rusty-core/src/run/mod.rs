@@ -1,6 +1,6 @@
 //! Runs the core on the clock, with real sockets for the radios outside.
 //!
-//! One thread runs all functions (ADR 15). Others only read the sockets.
+//! One thread runs all functions (ADR 15). Others only read the sockets and write the recording.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{self, Write};
@@ -24,8 +24,9 @@ use rusty_core_smf as smf;
 use rusty_core_transport::{Choice, Settings, Transport};
 use signal_hook::consts::{SIGINT, SIGTERM};
 
-use crate::record::{Readers, Recording};
-use crate::{explain, read, warn, warn_if_others_can_read};
+use crate::failure::Failure;
+use crate::record::{self, Options, Queue, Readers, Recording};
+use crate::{explain, read_input, warn, warn_if_others_can_read};
 use randomness::System;
 
 mod brevity;
@@ -58,11 +59,12 @@ pub(crate) fn run(
     configuration: &Path,
     keys: &Path,
     directory: Option<&Path>,
-) -> Result<(), String> {
-    let yaml = read(configuration)?;
-    let parsed = Configuration::parse(&yaml).map_err(|found| explain(configuration, &found))?;
-    let secrets = read(keys)?;
-    let secrets = KeyFile::parse(&secrets, &parsed).map_err(|found| explain(keys, &found))?;
+) -> Result<(), Failure> {
+    let wrong = |file, found: Vec<_>| Failure::wrong(explain(file, &found));
+    let yaml = read_input(configuration)?;
+    let parsed = Configuration::parse(&yaml).map_err(|found| wrong(configuration, found))?;
+    let secrets = read_input(keys)?;
+    let secrets = KeyFile::parse(&secrets, &parsed).map_err(|found| wrong(keys, found))?;
     warn_if_others_can_read(keys, "keys");
     warn_about_others(&parsed, configuration);
     if let Some(directory) = directory {
@@ -85,7 +87,7 @@ pub(crate) fn run(
     let started_at = SystemTime::now().duration_since(UNIX_EPOCH);
     let started_at = started_at.map_or(0, |time| time.as_secs());
     let mut core = LiveCore::new(&parsed, &secrets, System::default(), started_at)
-        .map_err(|error| format!("{}: {error}", keys.display()))?;
+        .map_err(|error| Failure::wrong(format!("{}: {error}", keys.display())))?;
     let subscribers: Vec<_> = secrets.subscribers.keys().copied().collect();
     drop(secrets);
     let transport = open_n2(&parsed)?;
@@ -100,10 +102,26 @@ pub(crate) fn run(
     let (names, addresses) = (core.names.clone(), core.addresses.clone());
     let start = |directory| {
         let subscribers = subscribers.iter().copied();
-        let new = |create| Recorder::live(&parsed, &yaml, subscribers, &names, &addresses, create);
-        let recording = Recording::start(directory, Readers::OnlyUser, new);
-        let recording = recording.map_err(|error| cannot_record(directory, &error))?;
-        Ok::<_, String>((directory, recording))
+        let new = |create| {
+            Recorder::live(
+                &parsed,
+                &yaml,
+                subscribers,
+                names.clone(),
+                addresses.clone(),
+                create,
+            )
+        };
+        let options = Options {
+            readers: Readers::OnlyUser,
+            limit: Some(parsed.capture.size_limit),
+            beside: (record::processors() > 1).then_some(Queue::live(parsed.capture.allow_gaps)),
+            is_made: false,
+        };
+        let recording = Recording::start(directory, &options, new);
+        let recording = recording
+            .map_err(|error| Failure::of(error.kind(), cannot_record(directory, &error)))?;
+        Ok::<_, Failure>((directory, recording))
     };
     let mut observers = Observers {
         printer: Brief::new(&names, io::BufWriter::new(io::stdout().lock())),
@@ -112,6 +130,7 @@ pub(crate) fn run(
         page: page.as_ref().map(|page| (page, CurrentMetrics::default())),
         names: &names,
         size_limit: parsed.capture.size_limit,
+        has_warned_of_gap: false,
         has_warned: false,
         failure: None,
     };
@@ -131,7 +150,7 @@ pub(crate) fn run(
         &mut observers,
     );
     // What happened before an error is worth keeping too.
-    result.and(observers.finish())
+    Ok(result.and(observers.finish())?)
 }
 
 fn cannot_record(directory: &Path, error: &io::Error) -> String {
@@ -142,7 +161,7 @@ fn cannot_record(directory: &Path, error: &io::Error) -> String {
 struct Observers<'a, W> {
     printer: Brief<'a, W>,
     /// With its directory.
-    recording: Option<(&'a Path, Recording<'a>)>,
+    recording: Option<(&'a Path, Recording)>,
     /// Has to know which phone has which address.
     gateway: Option<&'a Gateway>,
     /// What Prometheus gets, and what it is made from.
@@ -150,6 +169,8 @@ struct Observers<'a, W> {
     names: &'a BTreeMap<NodeId, String>,
     /// How many octets the files of the recording may have.
     size_limit: u64,
+    /// Whether the user knows that events are missing.
+    has_warned_of_gap: bool,
     /// Whether the user knows that recording has failed.
     has_warned: bool,
     /// Why the recording could not be completed when it was full.
@@ -173,7 +194,6 @@ impl<W: Write> Observer<AnyNode> for Observers<'_, W> {
         }
         if let Some((_, recording)) = &mut self.recording {
             recording.observer().event(event);
-            self.end_full_recording();
         }
     }
 }
@@ -188,33 +208,46 @@ impl<W: Write> Observers<'_, W> {
         {
             page.show(text);
         }
-        if !self.has_warned
-            && let Some((directory, recording)) = &self.recording
-            && let Some(problem) = recording.problem()
-        {
-            self.has_warned = true;
+        if let Some((directory, recording)) = &mut self.recording {
             let directory = directory.display();
-            warn(format_args!(
-                "nothing more is recorded in {directory}: {problem}"
-            ));
+            recording.flush();
+            if !self.has_warned
+                && let Some(problem) = recording.problem()
+            {
+                self.has_warned = true;
+                warn(format_args!(
+                    "nothing more is recorded in {directory}: {problem}"
+                ));
+            }
+            if !self.has_warned_of_gap && recording.has_gaps() {
+                self.has_warned_of_gap = true;
+                warn(format_args!(
+                    "events are left out of {directory}, because this machine cannot record them \
+                     as fast as they come. The core goes on. If the recording does not end before \
+                     them, `missing` in its manifest says which"
+                ));
+            }
         }
+        self.end_full_recording(", but the core goes on.");
         self.printer.flush().map_err(crate::cannot_write_output)
     }
 
-    /// Completes the recording if it is as large as it may get, so that nobody can fill the disk.
-    fn end_full_recording(&mut self) {
-        let is_full = |(_, recording): &mut (&Path, Recording<'_>)| {
-            recording.problem().is_none() && recording.size() >= self.size_limit
+    /// Says so if the recording was as large as it may get, and so is complete. `then` ends the
+    /// sentence.
+    fn end_full_recording(&mut self, then: &str) {
+        let Some((place, recording)) = &mut self.recording else {
+            return;
         };
-        let Some((place, recording)) = self.recording.take_if(is_full) else {
+        let Some(result) = recording.take_full() else {
             return;
         };
         let directory = place.display();
         let limit = self.size_limit >> 20;
-        match recording.finish() {
-            Ok(checksum) => warn(format_args!(
-                "the recording in {directory}, sha256:{checksum}, has reached {limit} MiB and ends \
-                 here, but the core goes on. For a longer one, raise size_limit_mib"
+        match result {
+            Ok(completed) => warn(format_args!(
+                "the recording in {directory}, sha256:{}, has reached {limit} MiB and ends \
+                 here{then} For a longer one, raise size_limit_mib",
+                completed.checksum
             )),
             Err(error) => {
                 warn(format_args!(
@@ -223,10 +256,15 @@ impl<W: Write> Observers<'_, W> {
                 self.failure = Some(cannot_record(place, &error));
             }
         }
+        self.recording = None;
     }
 
     /// Completes the recording, unless that has happened already.
-    fn finish(self) -> Result<(), String> {
+    fn finish(mut self) -> Result<(), String> {
+        if let Some((_, recording)) = &mut self.recording {
+            recording.catch_up();
+        }
+        self.end_full_recording(".");
         let printed = self.printer.finish().map_err(crate::cannot_write_output);
         if let Some(failure) = self.failure {
             return Err(failure);
@@ -234,12 +272,9 @@ impl<W: Write> Observers<'_, W> {
         let Some((directory, recording)) = self.recording else {
             return printed;
         };
-        let checksum = recording.finish();
-        let checksum = checksum.map_err(|error| cannot_record(directory, &error))?;
-        let place = directory.display();
-        printed.and(crate::print(format_args!(
-            "recorded in {place}, sha256:{checksum}\n"
-        )))
+        let completed = recording.finish(None);
+        let completed = completed.map_err(|error| cannot_record(directory, &error))?;
+        printed.and(crate::print_recorded(directory, &completed))
     }
 }
 
@@ -481,7 +516,8 @@ const fn personal_data(capture: &LiveCapture) -> &'static str {
     }
 }
 
-/// Warns if other machines can do or read more than somebody may expect.
+/// Warns if other machines or phones can do, read or reach more than somebody may expect. Other
+/// programs of this machine can attach as a gNB too, but that is the default, which nobody opened.
 fn warn_about_others(parsed: &Configuration, path: &Path) {
     if parsed.gnbs.is_none() && !is_local(parsed) {
         warn(format_args!(
@@ -490,16 +526,50 @@ fn warn_about_others(parsed: &Configuration, path: &Path) {
             path.display()
         ));
     }
+    if has_open_links(parsed) {
+        warn(format_args!(
+            "N2 and N3 are not encrypted, so whoever is on the way to a gNB can read the keys \
+             of phones, and read and change what they send and receive. To solve it, protect \
+             them as docs/run.md describes, and then set protected_links to true in {}",
+            path.display()
+        ));
+    }
     if let Some(metrics) = open_page(parsed) {
         warn(format_args!(
             "every machine that reaches {metrics} can read the measurements, see docs/run.md"
         ));
     }
+    if let Some(reach) = what_phones_reach(parsed) {
+        warn(format_args!("{reach}"));
+    }
+}
+
+/// Says what the configuration opens for phones, if anything. It cannot say what an entry of the
+/// user opens: some addresses stay closed, and which ones changes with those of the machine.
+fn what_phones_reach(configuration: &Configuration) -> Option<String> {
+    let n6 = &configuration.n6;
+    if n6.access == Access::Simulated {
+        return None;
+    }
+    let public = "phones can reach every public address";
+    if n6.allow.is_empty() {
+        return Some(format!("{public}, see docs/run.md"));
+    }
+    let allow: Vec<_> = n6.allow.iter().map(ToString::to_string).collect();
+    let allow = allow.join(", ");
+    Some(format!(
+        "{public}. These entries of n6.allow can open more, see docs/run.md: {allow}"
+    ))
 }
 
 /// Where others can read the measurements, if they can.
 fn open_page(configuration: &Configuration) -> Option<SocketAddr> {
     configuration.metrics.filter(|it| !it.ip().is_loopback())
+}
+
+/// Whether N2 and N3 leave this machine and nobody said that something protects them there.
+fn has_open_links(configuration: &Configuration) -> bool {
+    !configuration.protected_links && !is_local(configuration)
 }
 
 /// Whether only this machine can reach the core.
@@ -548,6 +618,20 @@ mod tests {
     }
 
     #[test]
+    fn links_to_other_machines_are_open_until_somebody_protects_them() {
+        let has_open_links = |more: &str| {
+            let yaml = format!("format: 1\nnetwork: {{plmn: 999-70, slices: [1]}}\n{more}");
+            has_open_links(&Configuration::parse(&yaml).unwrap())
+        };
+        assert!(!has_open_links(""));
+        assert!(has_open_links("n2: {addresses: [192.0.2.1]}"));
+        assert!(has_open_links("n3: {address: 192.0.2.1}"));
+        assert!(!has_open_links(
+            "n2: {addresses: [192.0.2.1]}\nprotected_links: true"
+        ));
+    }
+
+    #[test]
     fn a_page_on_loopback_is_not_open_to_others() {
         let open_page = |more: &str| {
             let yaml = format!("format: 1\nnetwork: {{plmn: 999-70, slices: [1]}}\n{more}");
@@ -558,6 +642,28 @@ mod tests {
         assert_eq!(open_page("metrics: {address: '::1'}"), None);
         let open = open_page("metrics: {address: 0.0.0.0}");
         assert_eq!(open.as_deref(), Some("0.0.0.0:9464"));
+    }
+
+    #[test]
+    fn what_the_configuration_opens_for_phones_is_named() {
+        let reach = |n6: &str| {
+            let yaml = format!("format: 1\nnetwork: {{plmn: 999-70, slices: [1]}}\nn6: {n6}");
+            what_phones_reach(&Configuration::parse(&yaml).unwrap())
+        };
+        assert_eq!(reach("{}"), None);
+        let public = "phones can reach every public address";
+        let alone = format!("{public}, see docs/run.md");
+        assert_eq!(reach("{access: sockets}").as_ref(), Some(&alone));
+        assert_eq!(
+            reach("{access: tun, device: rusty0}").as_ref(),
+            Some(&alone)
+        );
+        let more = "{access: sockets, allow: [192.168.1.0/24, 10.0.0.1]}";
+        let entries = "192.168.1.0/24, 10.0.0.1/32";
+        let expected = format!(
+            "{public}. These entries of n6.allow can open more, see docs/run.md: {entries}"
+        );
+        assert_eq!(reach(more), Some(expected));
     }
 
     /// The table in JSON Lines grows with each event.
@@ -587,6 +693,7 @@ mod tests {
             page: None,
             names: &names,
             size_limit: 0,
+            has_warned_of_gap: false,
             has_warned: false,
             failure: None,
         };
@@ -634,24 +741,46 @@ mod tests {
 
     #[test]
     fn a_flood_ends_a_recording_and_the_core_goes_on() {
-        ends_at_its_limit(FLOOD, 0, true);
+        for beside in [None, Some(Queue::live(false)), Some(Queue::live(true))] {
+            ends_at_its_limit(FLOOD, 0, true, beside, false);
+        }
+    }
+
+    /// Ctrl+C ends the core while so much waits to be recorded that it reaches the limit.
+    #[test]
+    fn a_recording_can_be_full_at_the_end() {
+        for can_complete in [true, false] {
+            for beside in [None, Some(Queue::live(false)), Some(Queue::live(true))] {
+                ends_at_its_limit(FLOOD, 2, can_complete, beside, true);
+            }
+        }
     }
 
     /// As on a disk that is full at the end. The core goes on, and the program says it when it ends.
     #[test]
     fn a_full_recording_that_cannot_be_completed_is_an_error_at_the_end() {
-        ends_at_its_limit(FLOOD, 1, false);
+        for beside in [None, Some(Queue::live(false)), Some(Queue::live(true))] {
+            ends_at_its_limit(FLOOD, 1, false, beside, false);
+        }
     }
 
     /// They are only written at the end, but count from the start.
     #[test]
     fn measurements_end_a_recording_and_the_core_goes_on() {
-        ends_at_its_limit("measure_every: 1ms", 10, true);
+        for beside in [None, Some(Queue::live(false)), Some(Queue::live(true))] {
+            ends_at_its_limit("measure_every: 1ms", 10, true, beside, false);
+        }
     }
 
     /// Between two packets of a flood pass so many milliseconds. It cannot be completed if its
     /// directory is gone.
-    fn ends_at_its_limit(capture: &str, pause: u64, can_complete: bool) {
+    fn ends_at_its_limit(
+        capture: &str,
+        pause: u64,
+        can_complete: bool,
+        beside: Option<Queue>,
+        is_interrupted: bool,
+    ) {
         let yaml = format!(
             "format: 1\nnetwork: {{plmn: 999-70, slices: [1]}}\n\
              capture: {{{capture}, size_limit_mib: 1}}\n"
@@ -660,10 +789,20 @@ mod tests {
         let secrets = KeyFile::parse(KEYS, &parsed).unwrap();
         let mut core = LiveCore::new(&parsed, &secrets, System::default(), 0).unwrap();
         let (names, addresses) = (core.names.clone(), core.addresses.clone());
-        let directory =
-            std::env::temp_dir().join(format!("rusty-core-limit-{pause}-{}", process::id()));
-        let new = |create| Recorder::live(&parsed, &yaml, [], &names, &addresses, create);
-        let recording = Recording::start(&directory, Readers::OnlyUser, new).unwrap();
+        let directory = std::env::temp_dir().join(format!(
+            "rusty-core-limit-{pause}-{}-{}",
+            beside.is_some(),
+            process::id()
+        ));
+        let options = Options {
+            readers: Readers::OnlyUser,
+            limit: Some(parsed.capture.size_limit),
+            beside,
+            is_made: false,
+        };
+        let new =
+            |create| Recorder::live(&parsed, &yaml, [], names.clone(), addresses.clone(), create);
+        let recording = Recording::start(&directory, &options, new).unwrap();
         let rights = fs::metadata(&directory).unwrap().permissions().mode();
         assert_eq!(rights & 0o777, 0o700);
         let mut printed = Vec::new();
@@ -674,6 +813,7 @@ mod tests {
             page: None,
             names: &names,
             size_limit: parsed.capture.size_limit,
+            has_warned_of_gap: false,
             has_warned: false,
             failure: None,
         };
@@ -685,23 +825,39 @@ mod tests {
         let peer = LiveCore::<System>::n3_peer(Ipv4Addr::new(192, 0, 2, 1));
         let packet = [0x30, 0xff, 0, 0, 0, 0, 0, 1];
         let mut sent = 0;
-        while observers.recording.is_some() {
+        while observers.recording.is_some() && !(is_interrupted && sent == 9_999) {
             sent += 1;
-            assert!(sent < 10_000);
+            // On its own thread, it can take longer until it is full.
+            assert!(sent < 10_000 || beside.is_some() && sent < 1_000_000);
             let message = Message::N3(TunnelDatagram::new(packet.to_vec()));
             core.sim.send(peer, UPF, message, &mut observers);
             let next = core.sim.now().after(Duration::from_millis(pause));
             core.sim.run_until(next, &mut observers);
-            observers.flush(core.sim.now()).unwrap();
+            if !is_interrupted {
+                observers.flush(core.sim.now()).unwrap();
+            }
+        }
+        if is_interrupted {
+            assert!(observers.recording.is_some());
+            let result = observers.finish();
+            assert_eq!(result.is_ok(), can_complete, "{result:?}");
+            let manifest = fs::read_to_string(directory.join("manifest.json"));
+            assert_eq!(manifest.is_ok(), can_complete);
+            if can_complete {
+                assert!(manifest.unwrap().contains("reached_limit"));
+                fs::remove_dir_all(&directory).unwrap();
+            }
+            return;
         }
         if can_complete {
-            let size = |name| fs::metadata(directory.join(name)).unwrap().len();
             let content = fs::read_dir(&directory).unwrap();
             let total: u64 = content
                 .map(|file| file.unwrap().metadata().unwrap().len())
                 .sum();
             assert!((1 << 20..9 << 17).contains(&total), "{total}");
-            assert!(size("manifest.json") > 0);
+            let manifest = fs::read_to_string(directory.join("manifest.json")).unwrap();
+            let manifest: serde_json::Value = serde_json::from_str(&manifest).unwrap();
+            assert_eq!(manifest["reached_limit"]["recording_octets"], 1 << 20);
             if capture == FLOOD {
                 let events = fs::read_to_string(directory.join("events.jsonl")).unwrap();
                 assert!(events.ends_with("}\n"));

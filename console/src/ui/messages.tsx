@@ -1,12 +1,13 @@
 import { useSignal } from "@preact/signals";
-import { useEffect, useLayoutEffect, useMemo, useRef } from "preact/hooks";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
+import { lineHeight } from "../canvas/touch.ts";
+import { type Part, partOf, partOfAll } from "../run/parts.ts";
 import { kindNumber as kinds, NONE, type Role, type Run } from "../run/run.ts";
-import { groupOf, lineOf, neverArrived } from "../run/view.ts";
+import { endOfLost, groupOf, lineOf, neverArrived } from "../run/view.ts";
 import { choose, current, phone, play, shown } from "../state.ts";
 import { count, duration, nameOf, seconds, sentence } from "../text.ts";
-import { Shape } from "./marks.tsx";
+import { Dot, Icon, Shape } from "./marks.tsx";
 
-const HEIGHT = 30;
 /** The names of the nodes, above the lines. The style sheet has this height too. */
 const HEAD = 50;
 /** Browsers stop at about 17 million pixels. Longer lists scroll faster than their scroll bar. */
@@ -16,10 +17,11 @@ const TALLEST = 8_000_000;
 interface Lane {
   name: string;
   role: Role | undefined;
+  part: Part | undefined;
 }
 
 /** From the radio to the data network, as a message travels. */
-const ORDER = ["amf", "ausf", "udm", "nssf", "pcf", "smf", "upf"];
+const ORDER = ["amf", "ausf", "udm", "eir", "nssf", "pcf", "smf", "upf"];
 
 function lanesOf(run: Run, lines: Int32Array): { lanes: Lane[]; laneOf: Map<number, number> } {
   const nodes = new Set<number>();
@@ -30,7 +32,7 @@ function lanesOf(run: Run, lines: Int32Array): { lanes: Lane[]; laneOf: Map<numb
   }
   const of = (role: Role) => [...nodes].filter((node) => run.roles[node] === role);
   const place = (node: number) => {
-    const at = ORDER.indexOf(run.nodes[node] as string);
+    const at = ORDER.indexOf(run.parts[node] as string);
     return at < 0 ? ORDER.length : at;
   };
   const lanes: Lane[] = [];
@@ -40,10 +42,11 @@ function lanesOf(run: Run, lines: Int32Array): { lanes: Lane[]; laneOf: Map<numb
       if (members.length > most) laneOf.set(node, lanes.length);
       else {
         laneOf.set(node, lanes.length);
-        lanes.push({ name: run.nodes[node] as string, role: run.roles[node] });
+        lanes.push({ name: run.nodes[node] as string, role: run.roles[node], part: partOf(run, node) });
       }
     }
-    if (members.length > most) lanes.push({ name: together, role: run.roles[members[0] as number] });
+    if (members.length > most)
+      lanes.push({ name: together, role: run.roles[members[0] as number], part: partOfAll(run, members) });
   };
   add(of("timeline"), 1, "timeline");
   add(of("phone"), 3, "phones");
@@ -59,11 +62,12 @@ function lanesOf(run: Run, lines: Int32Array): { lanes: Lane[]; laneOf: Map<numb
 export function Messages({ run }: { run: Run }) {
   const { lines, hidden } = shown.value;
   const { lanes, laneOf } = useMemo(() => lanesOf(run, lines), [run, lines]);
+  const [lineHigh] = useState(() => lineHeight(30));
   const box = useRef<HTMLDivElement>(null);
   const top = useSignal(0);
   const scrolled = useRef(0);
   const view = useSignal(600);
-  const total = lines.length * HEIGHT;
+  const total = lines.length * lineHigh;
   const height = Math.min(total, TALLEST);
 
   const goTo = (pixels: number) => {
@@ -91,7 +95,7 @@ export function Messages({ run }: { run: Run }) {
     const element = box.current;
     if (!element) return;
     const observer = new ResizeObserver(() => {
-      view.value = Math.max(element.clientHeight - HEAD, HEIGHT);
+      view.value = Math.max(element.clientHeight - HEAD, lineHigh);
     });
     observer.observe(element);
     return () => observer.disconnect();
@@ -101,27 +105,27 @@ export function Messages({ run }: { run: Run }) {
   useLayoutEffect(() => {
     const at = play.value?.at.value ?? NONE;
     const line = at === NONE ? NONE : lineOf(shown.value, play.value?.steps.value[at] as number);
-    goTo(line === NONE ? 0 : line * HEIGHT - view.value / 3);
+    goTo(line === NONE ? 0 : line * lineHigh - view.value / 3);
   }, [lines]);
   useEffect(() => {
     if (open === undefined) return;
     const line = lineOf(shown.value, open);
     if (line === NONE) return;
-    const from = line * HEIGHT;
-    if (from < top.value + HEIGHT || from > top.value + view.value - 2 * HEIGHT) goTo(from - view.value / 3);
+    const from = line * lineHigh;
+    if (from < top.value + lineHigh || from > top.value + view.value - 2 * lineHigh) goTo(from - view.value / 3);
   }, [open]);
 
   const step = (by: number) => {
     const current = open === undefined ? NONE : lineOf(shown.value, open);
     const isFar = Math.abs(by) >= lines.length;
-    const start = current === NONE && !isFar ? Math.floor(top.value / HEIGHT) : current + by;
+    const start = current === NONE && !isFar ? Math.floor(top.value / lineHigh) : current + by;
     let line = Math.min(Math.max(start, 0), lines.length - 1);
     if (lines[line] === NONE) line += by < 0 ? -1 : 1;
     const row = lines[line];
     if (row !== undefined && row !== NONE) choose(row);
   };
   const onKeyDown = (event: KeyboardEvent) => {
-    const page = Math.max(Math.floor(view.value / HEIGHT) - 2, 1);
+    const page = Math.max(Math.floor(view.value / lineHigh) - 2, 1);
     const steps: Record<string, number> = {
       ArrowDown: 1,
       ArrowUp: -1,
@@ -136,10 +140,10 @@ export function Messages({ run }: { run: Run }) {
     step(by);
   };
 
-  const first = Math.max(Math.floor(top.value / HEIGHT) - 5, 0);
+  const first = Math.max(Math.floor(top.value / lineHigh) - 5, 0);
   // The time stands where it changes, and at the top, so that it is always in sight.
-  const firstInSight = Math.ceil(top.value / HEIGHT);
-  const last = Math.min(Math.ceil((top.value + view.value) / HEIGHT) + 5, lines.length);
+  const firstInSight = Math.ceil(top.value / lineHigh);
+  const last = Math.min(Math.ceil((top.value + view.value) / lineHigh) + 5, lines.length);
   const activeLine = open === undefined ? NONE : lineOf(shown.value, open);
   const x = (lane: number) => ((lane + 0.5) / Math.max(lanes.length, 1)) * 100;
 
@@ -148,6 +152,7 @@ export function Messages({ run }: { run: Run }) {
       <div
         ref={box}
         class="scroll"
+        style={{ "--line-high": `${lineHigh}px` }}
         role="listbox"
         tabIndex={0}
         aria-label={`What happened ${phone.value === undefined ? "in the network" : `to ${run.nodes[phone.value]}`}`}
@@ -163,10 +168,10 @@ export function Messages({ run }: { run: Run }) {
           <span class="time">Seconds</span>
           <span class="on">On</span>
           <span class="name">What</span>
-          <svg class="lanes" width="100%" height="44">
-            <title>Nodes</title>
-            {lanes.map(({ name, role }, lane) => (
+          <svg class="lanes" width="100%" height="44" aria-hidden="true">
+            {lanes.map(({ name, role, part }, lane) => (
               <svg key={name} x={`${x(lane)}%`} overflow="visible" aria-hidden="true">
+                <title>{part ? `${name}\n${part.name}. ${part.does}` : name}</title>
                 {/* Names of neighbors are at different heights, because they are wider than a lane. */}
                 <text y={lane % 2 === 0 ? 11 : 25} text-anchor="middle">
                   {name.length > 12 ? `${name.slice(0, 11)}…` : name}
@@ -179,7 +184,7 @@ export function Messages({ run }: { run: Run }) {
           </svg>
         </div>
         <div class="all" style={{ height: `${height}px` }}>
-          <div class="lines" style={{ transform: `translateY(${scrolled.current - top.value + first * HEIGHT}px)` }}>
+          <div class="lines" style={{ transform: `translateY(${scrolled.current - top.value + first * lineHigh}px)` }}>
             {Array.from({ length: last - first }, (_, at) => {
               const line = first + at;
               const row = lines[line] as number;
@@ -276,13 +281,18 @@ function Line(props: {
         )}
         <Aside run={run} row={row} isLost={isLost} />
       </span>
-      <svg class="lanes" width="100%" height={HEIGHT} aria-hidden="true">
+      <svg class="lanes" width="100%" height="100%" aria-hidden="true">
         {Array.from({ length: lanes }, (_, lane) => {
           const at = `${((lane + 0.5) / lanes) * 100}%`;
           return <line key={lane} class="lane" x1={at} x2={at} y1="0" y2="100%" />;
         })}
         {isMessage && to !== undefined && from !== to ? (
-          <Arrow from={kind === kinds.sent ? from : to} to={kind === kinds.sent ? to : from} isLost={isLost} />
+          <Arrow
+            from={kind === kinds.sent ? from : to}
+            to={kind === kinds.sent ? to : from}
+            lane={100 / lanes}
+            isLost={isLost}
+          />
         ) : (
           <svg x={`${from}%`} y="50%" overflow="visible" aria-hidden="true">
             <Dot kind={kind as number} />
@@ -319,43 +329,30 @@ function Aside({ run, row, isLost }: { run: Run; row: number; isLost: boolean })
   return <i>{node}</i>;
 }
 
-function Arrow({ from, to, isLost }: { from: number; to: number; isLost: boolean }) {
+function Arrow({ from, to, lane, isLost }: { from: number; to: number; lane: number; isLost: boolean }) {
   const isRight = to > from;
-  const end = isLost ? (from + to) / 2 : to;
+  const end = isLost ? endOfLost(from, to, lane) : to;
+  const tip = isRight ? "M0 0-8-4.5V4.5Z" : "M0 0 8-4.5V4.5Z";
   return (
     <>
       <line class="arrow" x1={`${from}%`} x2={`${end}%`} y1="50%" y2="50%" />
+      {isLost && (
+        <g class="missed">
+          <line class="arrow" x1={`${end}%`} x2={`${to}%`} y1="50%" y2="50%" />
+        </g>
+      )}
       <svg x={`${end}%`} y="50%" overflow="visible" aria-hidden="true">
-        {isLost ? (
-          <path class="cross" d="M-4-4 4 4M4-4-4 4" />
-        ) : (
-          <path class="tip" d={isRight ? "M0 0-8-4.5V4.5Z" : "M0 0 8-4.5V4.5Z"} />
-        )}
+        {isLost ? <path class="cross" d="M-4-4 4 4M4-4-4 4" /> : <path class="tip" d={tip} />}
       </svg>
+      {/* Above the cross, because in a narrow list there is no room for both. */}
+      {isLost && (
+        <svg class="missed" x={`${to}%`} y="50%" overflow="visible" aria-hidden="true">
+          <path class="tip" d={tip} />
+        </svg>
+      )}
       <svg x={`${from}%`} y="50%" overflow="visible" aria-hidden="true">
         <circle class="tip" r="2.5" />
       </svg>
     </>
-  );
-}
-
-function Dot({ kind }: { kind: number }) {
-  if (kind === kinds.fault) return <path class="bolt" d="M1-8-5 1H-1L-2 8 5-2H1Z" />;
-  if (kind === kinds.timer_expired) {
-    return (
-      <>
-        <circle class="clock" r="6" />
-        <path class="hand" d="M0-3.5V0H3" />
-      </>
-    );
-  }
-  return <circle class="dot" r="3.5" />;
-}
-
-function Icon({ kind }: { kind: number }) {
-  return (
-    <svg width="18" height="18" viewBox="-9 -9 18 18" aria-hidden="true">
-      <Dot kind={kind} />
-    </svg>
   );
 }

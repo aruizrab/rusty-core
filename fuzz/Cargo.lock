@@ -651,6 +651,7 @@ dependencies = [
  "aes",
  "cmac",
  "ctr",
+ "curve25519-dalek",
  "hmac",
  "p256",
  "serde",
@@ -666,6 +667,16 @@ version = "0.3.0"
 dependencies = [
  "rusty-core-codec",
  "rusty-core-node",
+ "serde",
+]
+
+[[package]]
+name = "rusty-core-eir"
+version = "0.3.0"
+dependencies = [
+ "rusty-core-codec",
+ "rusty-core-node",
+ "rusty-core-types",
  "serde",
 ]
 
@@ -699,6 +710,14 @@ dependencies = [
  "rusty-core-crypto",
  "rusty-core-node",
  "rusty-core-types",
+ "serde",
+]
+
+[[package]]
+name = "rusty-core-limits"
+version = "0.3.0"
+dependencies = [
+ "rusty-core-node",
  "serde",
 ]
 
@@ -775,7 +794,9 @@ dependencies = [
  "rusty-core-codec",
  "rusty-core-crypto",
  "rusty-core-data-network",
+ "rusty-core-eir",
  "rusty-core-gnb",
+ "rusty-core-limits",
  "rusty-core-node",
  "rusty-core-nssf",
  "rusty-core-pcf",
@@ -815,6 +836,7 @@ dependencies = [
 name = "rusty-core-types"
 version = "0.3.0"
 dependencies = [
+ "libm",
  "serde",
 ]
 

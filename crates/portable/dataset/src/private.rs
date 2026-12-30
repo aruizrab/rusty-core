@@ -59,6 +59,7 @@ impl Privacy {
             | Message::N6(_)
             | Message::Namf(_)
             | Message::Nausf(_)
+            | Message::Neir(_)
             | Message::Nnssf(_)
             | Message::Npcf(_)
             | Message::Nsmf(_)
@@ -68,9 +69,12 @@ impl Privacy {
             | Message::SmfCommand(_)
             | Message::NssfCommand(_)
             | Message::PcfCommand(_)
+            | Message::GnbCommand(_)
             // The radio is outside, so these are only for simulated phones.
             | Message::Uplink(_)
-            | Message::Downlink(_) => message,
+            | Message::Downlink(_)
+            | Message::UplinkNotSent(_)
+            | Message::DownlinkNotSent(_) => message,
         }
     }
 }

@@ -7,6 +7,7 @@ use rusty_core_node::Time;
 use rusty_core_types::PduSessionId;
 use serde::{Deserialize, Serialize};
 
+use crate::traffic::Due;
 use crate::{Ctx, Event, Phone, SendFailure, State};
 
 /// How much can wait at once. This is our choice.
@@ -25,8 +26,8 @@ pub(crate) struct Unsent {
 pub(crate) enum What {
     /// To this host.
     Ping(Ipv4Addr),
-    /// A burst of the traffic of the phone.
-    Burst,
+    /// Something for one of its streams.
+    Traffic(Due),
 }
 
 impl Phone {
@@ -57,18 +58,6 @@ impl Phone {
         });
     }
 
-    /// Gives up the bursts that wait, because other traffic replaces them.
-    pub(crate) fn give_up_bursts(&mut self, ctx: &mut Ctx<'_>) {
-        for unsent in core::mem::take(&mut self.unsent) {
-            match unsent.what {
-                What::Ping(_) => self.unsent.push(unsent),
-                What::Burst => {
-                    self.burst_not_sent(unsent.session, SendFailure::NoUserPlane, ctx);
-                }
-            }
-        }
-    }
-
     /// Sends what can be sent by now, and gives up what cannot be any more.
     pub(crate) fn send_waiting(&mut self, ctx: &mut Ctx<'_>) {
         if self.unsent.is_empty() {
@@ -92,11 +81,19 @@ impl Phone {
             what,
             since,
         } = unsent;
-        match (what, self.way_out(session)) {
+        let way = self.way_out(session).map_err(|reason| match &self.state {
+            State::Registered(registered)
+                if reason == SendFailure::NoUserPlane && registered.asks_for_nothing() =>
+            {
+                SendFailure::Pausing
+            }
+            _ => reason,
+        });
+        match (what, way) {
             (What::Ping(to), Ok(way)) => self.ping((session, to), since, way, ctx),
-            (What::Burst, Ok(way)) => self.send_burst(session, way, ctx),
+            (What::Traffic(due), Ok(way)) => self.send_burst((session, due), way, ctx),
             (What::Ping(_), Err(reason)) => ctx.emit(|| Event::PingNotSent { session, reason }),
-            (What::Burst, Err(reason)) => self.burst_not_sent(session, reason, ctx),
+            (What::Traffic(due), Err(reason)) => self.burst_not_sent(due, reason, ctx),
         }
     }
 }

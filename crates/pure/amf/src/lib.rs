@@ -19,6 +19,11 @@
 //!  │── Registration Complete ─>│                            │
 //! ```
 //!
+//! If there is an equipment identity register ([`Config::eir`]), the AMF asks the phone for the
+//! IMEISV of its device after the security mode control, and asks the register before it tells
+//! the UDM (TS 23.502 §4.2.2.2.2, steps 11 and 12). It refuses a device that is not permitted
+//! with cause #6, and lets the phone in if the register does not answer, also after it was asked again.
+//!
 //! If there is an NSSF ([`Config::nssf`]), the AMF asks it which of these slices the phone gets,
 //! before it accepts the phone (TS 29.531 §5.2.2.2.2). It tells the NSSF which slices its gNBs
 //! support, and hears from it when one goes away or comes back (§5.3). It does not ask again
@@ -147,7 +152,12 @@
 //!
 //! The AMF sends a message again if the phone does not answer, and gives up after a
 //! while. Until a phone confirms its new temporary identity, it is also known by the old
-//! one (TS 24.501 §5.5.1.2.8).
+//! one (TS 24.501 §5.5.1.2.8). It also asks the AUSF, the UDM, the NSSF and the register again
+//! if a question about a phone gets no answer (TS 29.500 §5.2.8).
+//!
+//! It does not notice that a phone with a connection has been quiet for long, because only the gNB
+//! sees all of its traffic. If the gNB forgot the connection and could not say so, the AMF keeps it
+//! until the phone comes back or the AMF sends it something.
 //!
 //! If a phone says that the sequence number of its challenge does not fit, the UDM
 //! corrects the number and the phone gets a new challenge (TS 33.501 §6.1.3.3.2).
@@ -162,12 +172,28 @@
 //! While a registered phone switches to new keys, it cannot read messages with the old ones.
 //! What an SMF has for it waits until that is over.
 //!
+//! # What it tells the NSSF
+//!
+//! Each time a gNB comes or goes, the AMF reports which slices there are in each area, and then
+//! subscribes to changes. When the last gNB is gone, it has the NSSF delete the report (TS 29.531
+//! §5.3.2.6). It repeats each of these until the NSSF answers. If a change reaches a registered phone
+//! that is connected, the gNB learns the new slices with the same message. A phone that did not
+//! confirm them is told again when it next sends something.
+//!
 //! # When a gNB fails
 //!
 //! A gNB that lost what it knew about its phones resets them, or sets up again (TS 38.413
 //! §8.7.4 and §8.7.1). If its association is lost, whoever runs the AMF says so with
 //! [`Message::N2Lost`]. In each case the connections of these phones end. Those that are
 //! registered stay so and can come back, through any gNB.
+//!
+//! # When an SMF restarts
+//!
+//! The SMF has lost its sessions then. The next time it answers about any session, or has something
+//! for a phone, it says when it started, and the AMF drops all that this SMF had before (TS 23.527 §6.3.2). It has the gNBs release
+//! them, after a handover if one goes on. Only an SMF could tell the phones that a session ended, so
+//! each phone keeps it until it wants to use it, and then learns from the answer that it is gone (TS
+//! 24.501 §5.6.1.4.1). The AMF tells SMFs and the UDM when it started itself, for the same reason.
 //!
 //! # What it leaves out
 //!
@@ -179,8 +205,7 @@
 //! - If a phone moved while the AMF brings back its user planes, the AMF refuses the path switch.
 //!   The phone loses its connection and has to ask again.
 //! - A phone without any session cannot be handed over, because the messages for it name at
-//!   least one (TS 38.413 §9.2.3.4). If the new gNB takes a session and its SMF then does
-//!   not, the gNB is not told (issue #438).
+//!   least one (TS 38.413 §9.2.3.4).
 //! - Sessions for emergencies, over several accesses, or from another access or 4G.
 //! - It has the SMFs take the user plane down before it lets the gNB release a phone, but
 //!   does not wait for their answers, so that a slow SMF does not hold the radio. TS 23.502
@@ -188,19 +213,18 @@
 //!   give them the cause and the location of the phone (issue #381).
 //! - If another AMF could serve a phone better, the AMF only reports it. It cannot pass the phone
 //!   on (TS 23.502 §4.2.2.2.3, issue #487).
-//! - If a message between the AMF and the NSSF about which slices there are in the areas is lost, the
-//!   AMF does not ask again. Registered phones then learn nothing, and a slice can be refused for
-//!   another reason than the right one. The slices of a phone that registers still come from the NSSF.
-//! - If it loses its last gNB, it does not have the NSSF forget what it supports (TS 29.531
-//!   §5.3.2.6). There are no phones then, and the next gNB replaces that.
-//! - It does not tell the gNB that a phone gets other slices, before the phone connects again.
+//! - It checks the device only when a phone registers from the start, not when it updates its
+//!   registration or asks for a service. It does not tell the UDM, the SMF or a PCF which
+//!   device a phone uses (TS 23.502 §4.2.2.2.2). It asks the phone for it with an Identity Request,
+//!   not with the Security Mode Command (§4.2.2.2.1, issue #123).
 //! - When a phone updates its registration, the AMF does not bring back the user planes that
 //!   the phone wants with it. The phone has to ask for a service. Nor does it ask the UDM for
 //!   other slices than the phone got at first. Both are issue #401.
 //! - When a connected phone gets new keys, the gNB does not get a new one for the radio
 //!   (TS 33.501 §6.9.4.4, issue #141). The next gNB gets one if the phone is handed over.
-//! - It does not ask a PCF about the phone, so the steps with it are skipped (TS 23.502 §4.2.2.2.2, steps
-//!   15, 16 and 21b).
+//! - It asks the PCF only for the most that all sessions of a phone may use together (TS 23.502
+//!   §4.2.2.2.2, step 16), and does not wait for the answer. There is no policy for the phone
+//!   itself (step 21b).
 //! - It does not subscribe to changes in the UDM (step 14c).
 //! - It keeps the temporary identity and the keys of a phone without a connection, also if
 //!   the phone left by itself (TS 33.501 §6.8.1.1.1). They go when the phone is
@@ -224,6 +248,7 @@ mod authentication;
 mod availability;
 mod configuration;
 mod deregistration;
+mod equipment;
 mod handover;
 mod interface;
 mod n2;
@@ -232,6 +257,7 @@ mod ng_setup;
 mod paging;
 mod path_switch;
 mod phones;
+mod policy;
 mod reachability;
 mod refusal;
 mod registration;
@@ -249,10 +275,13 @@ use alloc::{
 
 use core::time::Duration;
 
-use rusty_core_codec::ngap::{self, EncodeError, NodeName};
+use rusty_core_codec::{
+    ngap::{self, EncodeError, NodeName},
+    sbi::{Peers, RecoveryTime},
+};
 use rusty_core_crypto::NasAlgorithm;
 use rusty_core_node::{Ctx, Input, Node, NodeId};
-use rusty_core_types::{Dnn, GnbId, Guami, Plmn, Snssai, Supi, Tac};
+use rusty_core_types::{Dnn, GnbId, Guami, PduSessionId, Plmn, Snssai, Supi, Tac};
 use serde::{Deserialize, Serialize};
 
 use availability::Availability;
@@ -260,6 +289,7 @@ pub use interface::{Command, Departure, Event, Failure, Message, Timer};
 use paging::Pages;
 use phones::Phones;
 pub use phones::Registration;
+use policy::Policies;
 pub use reachability::PERIODIC_UPDATE;
 use reachability::Silent;
 use sessions::contexts::Sessions;
@@ -287,6 +317,11 @@ pub struct Config {
     /// The NSSF to ask which slices a phone gets. If this is absent, the AMF decides it by
     /// itself.
     pub nssf: Option<NodeId>,
+    /// The equipment identity register to ask about the device of each phone that registers.
+    /// Without one, the AMF does not ask which device a phone uses.
+    pub eir: Option<NodeId>,
+    /// The PCF to ask what phones may do. If this is absent, the subscription decides it.
+    pub pcf: Option<NodeId>,
     /// The SMF for each slice. In a slice without one, no phone gets a data session.
     pub smfs: BTreeMap<Snssai, SmfChoice>,
     /// How many strangers can connect. Any number can if this is absent.
@@ -312,6 +347,8 @@ pub struct SmfChoice {
     pub smf: NodeId,
     /// The data network of a session for which the phone names none.
     pub default_dnn: Dnn,
+    /// Whether it is told which gNB a phone uses, which it needs to choose among several UPFs.
+    pub needs_gnb: bool,
 }
 
 /// A gNB that completed NG Setup.
@@ -337,8 +374,14 @@ pub struct Amf {
     /// The phones without a connection.
     silent: Silent,
     availability: Availability,
+    policies: Policies,
     /// The phones for which the UDM was told that this AMF serves them.
     known_to_udm: BTreeSet<Supi>,
+    /// When it started. This counts once it had its first input.
+    recovery_time: RecoveryTime,
+    has_started: bool,
+    /// When the SMFs started.
+    smfs: Peers,
 }
 
 impl Amf {
@@ -359,7 +402,11 @@ impl Amf {
             pages: Pages::default(),
             silent: Silent::default(),
             availability: Availability::default(),
+            policies: Policies::default(),
             known_to_udm: BTreeSet::new(),
+            recovery_time: RecoveryTime::ZERO,
+            has_started: false,
+            smfs: Peers::default(),
         })
     }
 
@@ -373,6 +420,11 @@ impl Amf {
     #[must_use]
     pub fn registration(&self, supi: Supi) -> Option<&Registration> {
         self.phones.registration(supi)
+    }
+
+    /// The data sessions for which an SMF has a context, whether they are accepted yet or not.
+    pub fn data_sessions(&self) -> impl Iterator<Item = (Supi, PduSessionId)> {
+        self.sessions.known()
     }
 
     /// Whether a phone is registered, connected or not.
@@ -400,6 +452,13 @@ impl Node for Amf {
     type Event = Event;
 
     fn handle(&mut self, input: Input<Message, Timer>, ctx: &mut Ctx<'_, Self>) {
+        // At the instant of a restart, a message can arrive before `Input::Start`.
+        if !self.has_started {
+            self.has_started = true;
+            self.recovery_time = RecoveryTime::at(ctx.now());
+            let first = self.recovery_time.first_number();
+            self.phones.count_questions_from(first);
+        }
         let registered = self.registered_phones();
         match input {
             // The gNB speaks first (TS 38.413 §8.7.1.1).
@@ -421,7 +480,17 @@ impl Node for Amf {
                 Message::Nnssf(message) if Some(from) == self.config.nssf => {
                     self.receive_nnssf(from, message, ctx);
                 }
-                Message::Nausf(_) | Message::Nudm(_) | Message::Nnssf(_) => {
+                Message::Neir(message) if Some(from) == self.config.eir => {
+                    self.receive_neir(message, ctx);
+                }
+                Message::Npcf(message) if Some(from) == self.config.pcf => {
+                    self.receive_npcf(from, message, ctx);
+                }
+                Message::Nausf(_)
+                | Message::Nudm(_)
+                | Message::Nnssf(_)
+                | Message::Npcf(_)
+                | Message::Neir(_) => {
                     ctx.emit(|| Event::Ignored);
                 }
             },

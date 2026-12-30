@@ -169,6 +169,8 @@ impl Amf {
             let accept = self.service_accept(id, supi, wish);
             self.send(id, accept, ctx);
             ctx.emit(|| Event::ServiceAccepted(id));
+            // They can have waited for the end of a handover, which the request ended.
+            self.update_slices(id, ctx);
         }
         self.renew_keys_if_needed(id, ctx);
     }
@@ -186,9 +188,13 @@ impl Amf {
     }
 
     /// Says which sessions there are, and which user planes did not come back (TS 24.501
-    /// §5.6.1.4.1).
+    /// §5.6.1.4.1). A phone that wants to use one that is gone learns it, also if it did not say
+    /// which it has.
     fn service_accept(&mut self, id: AmfUeNgapId, supi: Supi, wish: &Wish) -> ServiceAccept {
-        let sessions = wish.says_sessions.then(|| self.sessions.of(supi));
+        let mut wanted = wish.uplink_data.iter().flatten();
+        let wants_lost = wanted.any(|session| self.sessions.route(supi, *session).is_none());
+        let says_sessions = wish.says_sessions || wants_lost;
+        let sessions = says_sessions.then(|| self.sessions.of(supi));
         let not_reactivated = wish.uplink_data.as_ref().map(|wanted| {
             let wanted = wanted.iter().copied();
             wanted.filter(|it| self.is_missing(id, *it)).collect()

@@ -22,7 +22,9 @@ use super::{
     error::{Flaw, Header},
     ies::{self, Presence, Sending},
 };
-use crate::session::{Ambr, Arp, ArpPriority, BitRate, FiveQi, SessionType};
+use crate::session::{
+    Ambr, Arp, ArpPriority, BitRate, FiveQi, FlowRates, Protected, SecurityPolicy, SessionType,
+};
 
 /// `maxnoofPDUSessions` (TS 38.413 §9.4.7).
 pub(crate) const MAX_SESSIONS: usize = 256;
@@ -336,22 +338,25 @@ impl Aper for Tunnel {
     }
 }
 
-/// A flow without a guaranteed rate that the gNB has to set up
-/// (TS 38.413 §9.3.4.1).
+/// A flow that the gNB has to set up (TS 38.413 §9.3.4.1).
 ///
-/// A flow with a guaranteed rate, or one whose treatment is described instead of
-/// numbered, is not implemented and counts as not understood. These are dropped,
-/// because the gNB may do without them: values that replace those of the 5QI,
-/// hints for the gNB about the traffic, and the number of a 4G bearer.
-///
-/// A 5QI that needs a guaranteed rate ([`FiveQi::has_guaranteed_rate`]) is not refused
-/// here. A gNB that gets one reports that it could not set up the flow (§8.2.1.4).
+/// One whose treatment is described instead of numbered is not implemented and counts as not
+/// understood. These are dropped, because the gNB may do without them: values that replace those
+/// of the 5QI, hints for the gNB about the traffic, and the number of a 4G bearer. For a flow with
+/// a guaranteed rate, these are dropped as well: the wish to hear when the gNB cannot keep the
+/// promise, how many packets may get lost, and other rates to fall back to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct QosFlow {
     /// The flow.
     pub id: Qfi,
     /// How its traffic is treated.
     pub five_qi: FiveQi,
+    /// What it may send, if it has a guaranteed rate. A 5QI that needs one
+    /// ([`FiveQi::has_guaranteed_rate`]) can come without it. The gNB then reports that it could not
+    /// set up the flow (§8.2.1.4). For a 5QI that has none ([`FiveQi::has_no_guaranteed_rate`]), the
+    /// receiver ignores this (§9.3.1.12).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rates: Option<FlowRates>,
     /// Whether it goes first when there are not enough resources.
     pub arp: Arp,
 }
@@ -375,20 +380,52 @@ fn read_five_qi(from: &mut Decoder<'_>) -> Read<FiveQi> {
     })
 }
 
-/// Reads `QosFlowLevelQosParameters`.
-fn read_treatment(from: &mut Decoder<'_>, priorities: PriorityRange) -> Read<(FiveQi, Arp)> {
+/// `GBR-QosInformation` (§9.3.1.10), which is the same in `XnAP` (TS 38.423 §9.2.3.6).
+impl Aper for FlowRates {
+    fn read(from: &mut Decoder<'_>) -> Read<Self> {
+        from.sequence(|from, [wants_notice, downlink_loss, uplink_loss]| {
+            let rates = Self {
+                maximum_downlink: Aper::read(from)?,
+                maximum_uplink: Aper::read(from)?,
+                guaranteed_downlink: Aper::read(from)?,
+                guaranteed_uplink: Aper::read(from)?,
+            };
+            if wants_notice {
+                from.enumerated(1, 0)?;
+            }
+            for present in [downlink_loss, uplink_loss] {
+                if present {
+                    from.reader.unsigned(0, 1000, true)?;
+                }
+            }
+            Ok(rates)
+        })
+    }
+
+    fn write(&self, to: &mut Writer<'_>) -> Write {
+        begin_sequence(to, [false; 3]);
+        self.maximum_downlink.write(to)?;
+        self.maximum_uplink.write(to)?;
+        self.guaranteed_downlink.write(to)?;
+        self.guaranteed_uplink.write(to)
+    }
+}
+
+/// `QosFlowLevelQosParameters`.
+pub(crate) type Treatment = (FiveQi, Arp, Option<FlowRates>);
+
+pub(crate) fn read_treatment(from: &mut Decoder<'_>, priorities: PriorityRange) -> Read<Treatment> {
     from.sequence(|from, [has_rates, reflective, more_likely]| {
         let five_qi = read_five_qi(from)?;
         let arp = read_arp(from, priorities)?;
-        if has_rates {
-            return Err(Unreadable::NotUnderstood);
-        }
+        let rates = has_rates.then(|| Aper::read(from)).transpose()?;
         for present in [reflective, more_likely] {
             if present {
                 from.enumerated(1, 0)?;
             }
         }
-        Ok((five_qi, arp))
+        let rates = rates.filter(|_| !five_qi.has_no_guaranteed_rate());
+        Ok((five_qi, arp, rates))
     })
 }
 
@@ -396,11 +433,16 @@ impl QosFlow {
     pub(crate) fn read_with(from: &mut Decoder<'_>, priorities: PriorityRange) -> Read<Self> {
         from.sequence(|from, [has_bearer]| {
             let id = Aper::read(from)?;
-            let (five_qi, arp) = read_treatment(from, priorities)?;
+            let (five_qi, arp, rates) = read_treatment(from, priorities)?;
             if has_bearer {
                 from.reader.unsigned(0, 15, true)?;
             }
-            Ok(Self { id, five_qi, arp })
+            Ok(Self {
+                id,
+                five_qi,
+                rates,
+                arp,
+            })
         })
     }
 
@@ -409,13 +451,14 @@ impl QosFlow {
         self.write_fields(priorities, to)
     }
 
-    fn write_fields(self, priorities: PriorityRange, to: &mut Writer<'_>) -> Write {
+    pub(crate) fn write_fields(self, priorities: PriorityRange, to: &mut Writer<'_>) -> Write {
         self.id.write(to)?;
-        begin_sequence(to, [false; 3]);
+        begin_sequence(to, [self.rates.is_some(), false, false]);
         to.index(0, 3, false);
         begin_sequence(to, [false; 3]);
         to.unsigned(self.five_qi.get().into(), 0, 255, true)?;
-        write_arp(self.arp, priorities, to)
+        write_arp(self.arp, priorities, to)?;
+        self.rates.map_or(Ok(()), |rates| rates.write(to))
     }
 }
 
@@ -432,8 +475,13 @@ impl Aper for FlowToModify {
             if has_bearer {
                 from.reader.unsigned(0, 15, true)?;
             }
-            let (five_qi, arp) = treatment.ok_or(Unreadable::NotUnderstood)?;
-            Ok(Self(QosFlow { id, five_qi, arp }))
+            let (five_qi, arp, rates) = treatment.ok_or(Unreadable::NotUnderstood)?;
+            Ok(Self(QosFlow {
+                id,
+                five_qi,
+                rates,
+                arp,
+            }))
         })
     }
 
@@ -536,7 +584,7 @@ impl fmt::Display for TransferError {
             }
         })?;
         for element in &self.elements {
-            write!(f, ", element {} {:?}", element.id, element.error)?;
+            write!(f, ", {element}")?;
         }
         Ok(())
     }
@@ -554,6 +602,8 @@ pub struct SetupRequestTransfer {
     pub uplink: Tunnel,
     /// What the session carries.
     pub session_type: SessionType,
+    /// How the radio protects its packets. If absent, the gNB decides.
+    pub security: Option<SecurityPolicy>,
     /// Its flows, 1 to 64.
     pub flows: Vec<QosFlow>,
 }
@@ -562,6 +612,7 @@ impl SetupRequestTransfer {
     const AMBR: u16 = 130;
     const UPLINK: u16 = 139;
     const SESSION_TYPE: u16 = 134;
+    const SECURITY: u16 = 138;
     const FLOWS: u16 = 136;
 
     /// Only gives the errors something to point to. It is not part of the octets.
@@ -586,10 +637,17 @@ impl SetupRequestTransfer {
         let ambr = ies.value(Self::AMBR, Criticality::Reject, Presence::Optional)?;
         let uplink = required(&mut ies, Self::UPLINK)?;
         let session_type = required(&mut ies, Self::SESSION_TYPE)?;
+        let security = ies.value(Self::SECURITY, Criticality::Reject, Presence::Optional)?;
         let flows = required(&mut ies, Self::FLOWS)?;
         // What the sender wants to hear about has no place in the answer, and the
         // specification gives no element of this list that criticality.
-        ies.finish(&[Self::AMBR, Self::UPLINK, Self::SESSION_TYPE, Self::FLOWS])?;
+        ies.finish(&[
+            Self::AMBR,
+            Self::UPLINK,
+            Self::SESSION_TYPE,
+            Self::SECURITY,
+            Self::FLOWS,
+        ])?;
         let (Some(uplink), Some(session_type), Some(flows)) = (uplink, session_type, flows) else {
             // Never here, because `finish` fails if one is missing.
             return Err(ies.error(Fault::Elements).into());
@@ -598,6 +656,7 @@ impl SetupRequestTransfer {
             ambr,
             uplink,
             session_type,
+            security,
             flows,
         })
     }
@@ -627,6 +686,12 @@ impl SetupRequestTransfer {
             reject,
             required,
             Some(&self.session_type),
+        )?;
+        ies.value(
+            ("security", Self::SECURITY),
+            reject,
+            Presence::Optional,
+            self.security.as_ref(),
         )?;
         ies.value(("flows", Self::FLOWS), reject, required, Some(&self.flows))?;
         ies.elements().map(Transfer)
@@ -701,14 +766,16 @@ sequence_transfers! {
 
 /// The gNB set a session up (TS 38.413 §9.3.4.2).
 ///
-/// More than one tunnel, and a report about the protection of user traffic, answer
-/// requests that [`SetupRequestTransfer`] cannot make. They count as not understood.
+/// More than one tunnel answers a request that [`SetupRequestTransfer`] cannot make. It counts as
+/// not understood.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SetupResponseTransfer {
     /// Where the UPF sends what goes to the phone.
     pub downlink: Tunnel,
     /// The flows that use the tunnel, 1 to 64.
     pub flows: Vec<Qfi>,
+    /// How the gNB protects the packets. It has to say so if something was only preferred.
+    pub protected: Option<Protected>,
     /// The flows that could not be set up, and why, at most 64.
     pub failed_flows: Vec<(Qfi, Cause)>,
 }
@@ -773,28 +840,31 @@ pub(super) fn write_failed_flows(flows: &[(Qfi, Cause)], to: &mut Writer<'_>) ->
 
 impl Aper for SetupResponseTransfer {
     fn read(from: &mut Decoder<'_>) -> Read<Self> {
-        from.sequence(|from, [more_tunnels, security, has_failed]| {
+        from.sequence(|from, [more_tunnels, is_protected, has_failed]| {
             let (downlink, flows) = from.sequence(|from, []| {
                 let tunnel = Aper::read(from)?;
                 Ok((tunnel, from.list::<UsedBy>(MAX_FLOWS)?))
             })?;
-            if more_tunnels || security {
+            if more_tunnels {
                 return Err(Unreadable::NotUnderstood);
             }
             Ok(Self {
                 downlink,
                 flows: flows.into_iter().map(|UsedBy(flow)| flow).collect(),
+                protected: from.optional(is_protected)?,
                 failed_flows: read_failed_flows(from, has_failed)?,
             })
         })
     }
 
     fn write(&self, to: &mut Writer<'_>) -> Write {
-        begin_sequence(to, [false, false, !self.failed_flows.is_empty()]);
+        let has_failed = !self.failed_flows.is_empty();
+        begin_sequence(to, [false, self.protected.is_some(), has_failed]);
         begin_sequence(to, []);
         self.downlink.write(to)?;
         let flows: Vec<_> = self.flows.iter().copied().map(UsedBy).collect();
         write_list(&flows, MAX_FLOWS, to)?;
+        (self.protected.iter()).try_for_each(|protected| protected.write(to))?;
         write_failed_flows(&self.failed_flows, to)
     }
 }
@@ -826,7 +896,8 @@ impl Aper for SetupFailureTransfer {
     }
 }
 
-/// The SMF asks the gNB to release a session (TS 38.413 §9.3.4.12).
+/// The SMF asks the gNB to release a session (TS 38.413 §9.3.4.12), or the gNB let it go by itself
+/// (§9.3.4.13). Both types have the same fields.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ReleaseCommandTransfer {
     /// Why.

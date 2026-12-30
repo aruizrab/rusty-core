@@ -12,3 +12,4 @@ n6: {access: sockets, allow: [10.200.53.30]}
 gnbs:
   - {id: 00000001/32, addresses: [10.200.53.20]}
   - {id: 00000002/32, addresses: [10.200.53.22]}
+protected_links: true # They are only between containers of this machine.

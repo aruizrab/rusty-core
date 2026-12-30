@@ -13,6 +13,15 @@ export interface Content {
   data?: string;
 }
 
+/** How many octets of text one reading can take out of a file, because a small Parquet file can say a long one again and again. */
+export const MOST_TEXT = 1_000_000_000;
+
+export class TooMuchText extends Error {
+  constructor(file: string) {
+    super(`${file} has more text than fits into the memory of the page.`);
+  }
+}
+
 /** A span of time in nanoseconds, both ends included. */
 export interface Span {
   from: number;
@@ -45,4 +54,6 @@ export interface Source {
   content(place: number): Promise<Content>;
   /** Only `data` of many events, whose places have to rise. */
   data(places: number[]): Promise<(string | undefined)[]>;
+  /** The same for `octets`. */
+  octets(places: number[]): Promise<(Uint8Array | undefined)[]>;
 }

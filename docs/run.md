@@ -4,13 +4,14 @@
 outside. [UERANSIM](https://github.com/aligungr/UERANSIM) and
 [PacketRusher](https://github.com/HewlettPackard/PacketRusher) use it on every pull request.
 
-It needs Linux, and [a released program](../README.md#download-and-verify) after v0.2.0 or one that you built. **It is made for
+It needs Linux, and the program from the [install script](install.md). **It is made for
 experiments, not for a production network.** Nothing on the way to the radios is encrypted, so keep it on your own
 machine or in a network that only you use, or read [who may attach](#who-may-attach) first.
 
 ```sh
-sudo setcap cap_net_raw+p rusty-core    # Not needed as root, or if the kernel has SCTP. See docs/sctp.md.
-./rusty-core run core.yaml keys.yaml runs/first
+# Not needed as root, or if the kernel has SCTP. See docs/sctp.md.
+sudo setcap cap_net_raw+p "$(readlink -f ~/.local/bin/rusty-core)"
+rusty-core run core.yaml keys.yaml runs/first
 ```
 
 It also runs [in a container](container.md), where one command starts it with either of the two.
@@ -20,7 +21,21 @@ until it is interrupted with Ctrl+C or gets the signal TERM. With a directory at
 [records the run](datasets.md) there. A second Ctrl+C ends it at once, and then the recording is not complete.
 
 A recording also ends when its files have 10 GiB, or the `size_limit_mib` in the configuration. It is complete then, up to
-20 MiB larger because some of it is written only at the end, and the core goes on and says so.
+20 MiB larger because some of it is written only at the end, and the core goes on and says so. So does
+[`reached_limit`](datasets.md#runs-with-limits) in its manifest.
+
+If the machine has more than one processor, a thread of its own writes the recording, so the core slows down much
+less. [How much](performance.md#recording-in-real-time) depends on the traffic and on what is recorded. Up to about
+60 MiB of events can wait for the thread, for example while the disk is busy. If more come, `allow_gaps` in the
+configuration decides:
+
+- `false`: the core waits, so the recording is complete, but phones notice the wait.
+- `true`: the core goes on, and events are missing in the recording. The program says so once, and
+  [`missing`](datasets.md#repeat-a-run) in the manifest says which. Measurements are never missing. The core still waits
+  if what it prints goes to a file on a disk that is busy.
+
+With one processor, or if the system does not let the program start this thread, the core records by itself. Then it
+always waits. Its sockets need threads too, and without those it does not start.
 
 The program prints at most 100 lines in a second about each function of the core, 100 about the sockets of each
 interface, 100 about what all gNBs send on N2 and 100 about all who send packets on N3. So a flood on N3 does not hide
@@ -51,6 +66,7 @@ network:
   plmn: 999-70               # Mobile country code and network code.
   slices: [1, 2-0000FF]      # Type, and a differentiator if there is one. 1 to 16 slices.
   ciphering: nea2            # Encryption of the signaling of phones, or nea0 for none.
+  user_traffic: {integrity: required, ciphering: required} # What gNBs do with the packets of phones, see below.
   periodic_update: 1h        # How often sleeping phones say that they are there, see docs/scenarios.md.
 n2:
   addresses: [127.0.0.5]     # Where gNBs connect, on SCTP port 38412.
@@ -67,6 +83,7 @@ n6:
 gnbs:                        # Who may attach. Every gNB if absent.
   - id: 000001/24            # The number in hexadecimal, and its size in bits.
     addresses: [127.0.0.1]   # Those that it has on N2 and N3.
+protected_links: false       # Something protects N2 and N3 on the way to other machines, so do not warn.
 metrics:                     # Prometheus can ask for measurements. Not at all if absent.
   address: 127.0.0.5         # Where it asks.
   port: 9464
@@ -77,6 +94,7 @@ capture:
   real_identities: false     # Record who the phones are, and not others in their place.
   user_packets: false        # Record what the phones send and receive, and not zeros.
   size_limit_mib: 10240      # The recording ends when its files have this size.
+  allow_gaps: false          # If recording is too slow, leave out events, and do not let the core wait.
 ```
 
 The values are the defaults, except for the second slice, `n6`, the gNBs, `metrics` and the interfaces. With them, the core can only be reached
@@ -87,6 +105,15 @@ use one that others can reach, read [who may attach](#who-may-attach).
 
 There is one data network, `internet`. Phones get an IPv4 address there.
 
+The core tells gNBs to encrypt what phones send and receive over the radio, and to protect it against changes
+([the values](scenarios.md#protection-of-packets)). With `required`, a gNB that cannot do that refuses the data session. So a
+phone never does without protection. If a gNB cannot protect the integrity of packets, or a phone only up to 64 kbit/s
+(TS 24.501 §9.11.4.7), choose `integrity: preferred` or `not_needed`. The core believes what a gNB says about it, and between gNB and core, packets
+[need other protection](#links-to-other-machines).
+
+The core tells the phone and its gNB that each data session may receive 100 Mbit/s and send 50 Mbit/s, and tells the gNB
+that all those of a phone together may use 1 Gbit/s each way. It does not enforce that itself, but a gNB or phone may.
+
 ## Real networks
 
 With `access: sockets` under `n6`, phones reach real networks through ordinary sockets of the program. It needs no
@@ -95,12 +122,13 @@ If you may change the network of the machine, a [TUN device](#a-tun-device) carr
 
 **Phones reach only public addresses.** Closed are private networks, the machine itself with all of its addresses, the
 addresses where clouds and clusters tell their machines secrets, such as `169.254.169.254`, and all other special ranges
-(IETF RFC 6890 §2.2.2). To open more, list addresses or ranges under `allow`:
+(IETF RFC 6890 §2.2.2). To open more, list addresses or ranges under `allow`. When the program starts, it warns that
+phones can reach real networks, and names these entries:
 
 - A range opens only what it is about: `192.168.1.0/24` opens that network, but `0.0.0.0/0` opens nothing more.
 - An address of the machine itself has to be there on its own, such as `192.168.1.5`, also if its network is open.
-  With the setting `net.ipv4.ip_nonlocal_bind` of Linux, the program cannot tell which ones these are. Then every
-  address needs an entry of its own.
+  So `127.0.0.0/8` opens nothing. With the setting `net.ipv4.ip_nonlocal_bind` of Linux, the program cannot tell which
+  ones these are. Then every address needs an entry of its own.
 - The addresses under [`gnbs`](#who-may-attach) need such an entry too. The UDP port 2152, where gNBs take packets for
   phones, is closed at every address, because a gNB could take what a phone sends there for a packet of the core. If you
   open the network of your gNBs, list them.
@@ -180,14 +208,15 @@ undo that, except for `ip_forward`. If nothing else on the machine needs it, suc
 
 ## Who may attach
 
-**N2 and N3 are not encrypted, and nothing in them proves who a gNB is.** 3GPP asks for IPsec on both, unless the place is
-physically secure (TS 33.501 §9.2, §9.3). Usual simulators do not have it, and neither does the core. So whoever reaches
-the ports can be a gNB, gets the keys with which it talks to its phones, and reads what they send. Whoever can only
-listen reads that too.
+**N2 and N3 are not encrypted, and nothing in them proves who a gNB is.** 3GPP asks for IPsec on both, unless the place
+is physically secure (TS 33.501 §9.2, §9.3). Usual simulators do not have it, and neither does the core itself. So
+unless you [protect the links](#links-to-other-machines), whoever reaches the ports can be a gNB, gets the keys with
+which it talks to its phones, and reads what they send. Whoever can only listen reads that too.
 
 What the core does about it:
 
-- By default, only its own machine reaches it. It warns if others can, and there is no list of gNBs.
+- By default, only its own machine reaches it. If others can, it warns that the links are open, and also if there is no
+  list of gNBs.
 - With a list, it ends connections and drops packets from other addresses, and refuses gNBs of other networks or with
   other identities. The addresses are those that the core sees. A gNB also tells the core its address for N3, which has
   to be the same, so a router between them must not change addresses. The core does not check which gNB on the list has
@@ -204,29 +233,73 @@ What the core does about it:
 - It keeps a limited number of phones that did not prove yet who they are. Beyond that, it tells the gNB to let new ones
   go, and forgets them at once. They try again later. Phones that it knows can still come back.
 
-A list keeps mistakes out, but not an attacker who can forge an address or listen on the way. For that, put both into a
-tunnel, for example with [WireGuard](https://www.wireguard.com/quickstart/). On the machine of the core,
-`/etc/wireguard/wg0.conf`:
+A list keeps mistakes out, but not an attacker who can forge an address or listen on the way. If gNBs are on other
+machines, protect the links too.
 
-```ini
-[Interface]
-Address = 192.168.99.1/24
-ListenPort = 51820
-PrivateKey = <the private key of the core's machine>
-# Whatever is for the address of the tunnel has to come out of it.
-PostUp = iptables -I INPUT ! -i %i -d 192.168.99.1 -j DROP
-PostDown = iptables -D INPUT ! -i %i -d 192.168.99.1 -j DROP
+### Links to other machines
 
-[Peer]
-PublicKey = <the public key of the gNB's machine>
-AllowedIPs = 192.168.99.2/32
-```
+3GPP protects N2 and N3 with IPsec: ESP in tunnel mode, and IKEv2 with certificates (TS 33.501 §9.1.2). Another program at
+the edge of the core may do that, so [strongSwan](https://docs.strongswan.org/) does it here. The core and the gNB notice
+nothing and keep their addresses. The files are in
+[deploy/ipsec](https://github.com/aruizrab/rusty-core/tree/main/deploy/ipsec). For every pull request, UERANSIM connects
+through them to the core, and `scripts/check-ipsec.sh` checks that nothing between the two goes unencrypted and that a
+machine without a certificate gets no answer. That happens in containers. The steps for machines of your own, here with
+Ubuntu 24.04, use the same files, but nobody tried them on real machines yet.
 
-The machine of the gNB has the same the other way round, and an `Endpoint` with the usual address of the core's machine.
-Make the keys with `wg genkey`, start both with `wg-quick up wg0`, and use only the addresses of the tunnel: `192.168.99.1`
-for `n2` and `n3`, and `192.168.99.2` in the list of gNBs. WireGuard lets that address out of the tunnel only for the
-machine with this key, and the firewall rule drops packets that claim it outside of the tunnel. Without the rule, a
-machine in the same network could still send them.
+In these files, the core has the address `10.200.53.11` and the gNB `10.200.53.20`. Put yours in their place.
+
+1. On a machine that is neither of the two, make the certificates. This needs `openssl` 3.
+
+   ```sh
+   deploy/ipsec/certificates links 10.200.53.11 10.200.53.20
+   ```
+
+   Copy what is in `links/10.200.53.11` to `/etc/swanctl` on the machine of the core, and what is in
+   `links/10.200.53.20` to that of the gNB. Whoever has `links/authority.key` can become a gNB, so keep it away from
+   both.
+2. On both, install the packages:
+
+   ```sh
+   sudo apt install charon-systemd libstrongswan-standard-plugins nftables
+   ```
+
+3. Copy `core.conf` to `/etc/swanctl/swanctl.conf` on the machine of the core, and `radio.conf` to the same place on that of
+   the gNB. On both, copy `strongswan.conf` to `/etc/strongswan.d/radio-links.conf`, `firewall.nft` to
+   `/etc/radio-links.nft` and `radio-links.service` to `/etc/systemd/system`. Copy `nftables.conf` to
+   `/etc/systemd/system/nftables.service.d/radio-links.conf`, so that Ubuntu's own firewall keeps these rules.
+4. On both, start it, now and with the machine:
+
+   ```sh
+   sudo systemctl daemon-reload
+   sudo systemctl enable --now radio-links strongswan
+   sudo systemctl restart strongswan
+   ```
+
+Then set `protected_links: true` in the configuration of the core, so that it does not warn at every start. It cannot
+check that itself. The same setting fits links that need no IPsec, because the place is physically secure. Start the
+core and the gNB. `sudo swanctl --list-sas` shows the connection as soon as strongSwan runs on both, or at the latest
+once the gNB sent something, and `sudo nft list table inet radio_links` how many packets the firewall dropped.
+
+- **The firewall is not optional.** It drops everything for N2 and N3 that is not in IPsec. Without it, other machines
+  still reach the core without a certificate, and the two talk unencrypted if strongSwan does not run. It adds its own
+  rules and changes no others. But whatever deletes all rules, such as `nft flush ruleset` or loading Ubuntu's
+  `/etc/nftables.conf` by hand, deletes these too. Then `sudo systemctl restart radio-links` brings them back, and `sudo nft
+  list table inet radio_links` shows whether they are there.
+- The firewall sees only what the machine itself sends and receives, not what it passes on. So a core or gNB in a
+  container has to use the network of the machine, with `--network host`.
+- If strongSwan or one of the machines crashes, the link comes back by itself, seconds after strongSwan runs there again.
+  The gNB then has to connect to the core again, if that restarted too.
+- For another gNB, make its certificate with the same command and directory, and add a second connection with its address
+  to `core.conf`.
+- A certificate is valid for a year. For a new one, run the command again, copy the files to that machine as in step 1,
+  and run `sudo systemctl restart strongswan` there. That interrupts the link for a moment. With `reload`, a gNB keeps
+  the old one for a connection that is there. The two check each other's every day.
+- To shut a gNB out, take its connection out of `core.conf` and restart strongSwan. There are no lists of revoked
+  certificates, which TS 33.310 §6.1.3 wants. If you need them, use an authority of your own.
+- Between the two, nothing may change addresses, such as a router with NAT.
+- 3GPP also wants DTLS on N2, in addition to IPsec (TS 33.501 §9.2). The core does not have it yet, and
+  [ADR 25](adr/0025-protected-links.md) says why. If your radio needs it, say so in
+  [#1034](https://github.com/aruizrab/rusty-core/issues/1034).
 
 ## Prometheus
 
@@ -250,7 +323,7 @@ scrape_configs:
 **Whoever reaches the port can read the measurements**, without a password or encryption. They say how many phones and
 sessions there are, by slice, and how much traffic, but not who the phones are. By default only the same machine reaches
 it. To open it to others, name an address of the machine that they reach, or `0.0.0.0` for all, and let a firewall or a
-[tunnel](#who-may-attach) decide who gets there. The core then warns when it starts. At most 16 can ask at the same time.
+tunnel of your own decide who gets there. The core then warns when it starts. At most 16 can ask at the same time.
 
 ## What a recording says about people
 

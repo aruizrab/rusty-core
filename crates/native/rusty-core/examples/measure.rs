@@ -97,7 +97,7 @@ fn count_from(argument: &str) -> Result<NonZeroU32> {
 fn scenario(phones: NonZeroU32, concealment: &str, moving: bool, capture: bool) -> String {
     let mut yaml = format!(
         "\
-format: 1
+format: 2
 seed: 1
 network:
   plmn: 999-70
@@ -137,9 +137,9 @@ groups:
     count: {phones}
     first_supi: imsi-999700000000001
     gnbs: [{names}]
-    arrival: {{start: 1s, pattern: random, within: {arrivals}s}}
     open_session_after: 500ms
-{mobility}timeline: []
+{mobility}timeline:
+  arrive: {{at: 1s, who: phones, do: register, over: {arrivals}s}}
 capture: {{interfaces: [{interfaces}], export_keys: {capture}, tables: [parquet, jsonl]}}
 stop: {{at: {SECONDS}s}}
 "
@@ -149,9 +149,9 @@ stop: {{at: {SECONDS}s}}
 }
 
 /// People who walk around in the whole network.
-const MOBILITY: &str = "    mobility:
+const MOBILITY: &str = "    area: {from: {x: 0, y: 0}, to: {x: 4500, y: 2000}}
+    mobility:
       model: random_waypoint
-      area: {from: {x: 0, y: 0}, to: {x: 4500, y: 2000}}
       speed: 5km/h
       pause: 10s
 ";
@@ -221,15 +221,11 @@ fn record(
         let file = File::create_new(directory.join(name))?;
         Ok(BufWriter::with_capacity(1 << 16, file))
     };
-    let Simulation {
-        sim,
-        names,
-        addresses,
-        ..
-    } = simulation;
+    let names = std::mem::take(&mut simulation.names);
+    let addresses = std::mem::take(&mut simulation.addresses);
     let mut recorder = Recorder::new(scenario, yaml, names, addresses, create)?;
-    sim.run_until(end(), &mut recorder);
-    recorder.finish()?;
+    simulation.sim.run_until(end(), &mut recorder);
+    recorder.finish(Some(simulation))?;
     Ok(())
 }
 
@@ -245,8 +241,8 @@ fn check(simulation: &Simulation) -> Result<()> {
             sessions.extend(phone.data_sessions().map(|(session, _)| (id, session)));
         }
     }
-    let (registered_at_end, sessions_at_end) =
-        (&simulation.registered_at_end, &simulation.sessions_at_end);
+    let expected = simulation.expected();
+    let (registered_at_end, sessions_at_end) = (&expected.registered, &expected.sessions);
     if registered == *registered_at_end && sessions == *sessions_at_end {
         return Ok(());
     }
@@ -336,6 +332,7 @@ const fn kind(message: &Message) -> Option<&'static str> {
         Message::N2(_) => "N2",
         Message::Namf(_) => "Namf",
         Message::Nausf(_) => "Nausf",
+        Message::Neir(_) => "Neir",
         Message::Nnssf(_) => "Nnssf",
         Message::Npcf(_) => "Npcf",
         Message::Nsmf(_) => "Nsmf",
@@ -347,11 +344,14 @@ const fn kind(message: &Message) -> Option<&'static str> {
         Message::Uplink(_) => "radio, uplink",
         Message::Downlink(_) => "radio, downlink",
         Message::N2Lost
+        | Message::UplinkNotSent(_)
+        | Message::DownlinkNotSent(_)
         | Message::Command(_)
         | Message::AmfCommand(_)
         | Message::SmfCommand(_)
         | Message::NssfCommand(_)
-        | Message::PcfCommand(_) => {
+        | Message::PcfCommand(_)
+        | Message::GnbCommand(_) => {
             return None;
         }
     })

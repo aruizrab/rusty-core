@@ -10,16 +10,18 @@ use alloc::vec::Vec;
 use rusty_core_types::Guami;
 
 use super::{
-    AdmittedSession, AmfRegion, Cause, DecodeError, History, RefusedSession, Sender, TrackingAreas,
-    UeContext, UeXnapId,
+    Activity, AddedSession, AdmittedSession, Algorithms, AmfRegion, Bearers, Cause, Changed,
+    DecodeError, History, NotAdded, NotChanged, Outcome, PhoneChange, RefusedSession,
+    ReleasedSessions, Sender, SessionToAdd, TrackingAreas, UeContext, UeXnapId,
 };
 use crate::ngap::{
-    Criticality, CriticalityDiagnostics, EncodeError, Fault, GlobalCell, TimeToWait, Transfer,
-    TriggeringMessage,
+    Criticality, CriticalityDiagnostics, EncodeError, Fault, GlobalCell, KGnb, TimeToWait,
+    Transfer, TriggeringMessage,
     error::{Flaw, Header},
     ies::{self, Presence, Sending},
     table::messages,
 };
+use crate::session::Ambr;
 
 /// A message that was decoded.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -93,6 +95,219 @@ messages! {
         79 Reject Required target_id: UeXnapId,
     }
 
+    /// The first gNB asks another to serve a phone too (TS 38.423 §9.1.2.1).
+    SNodeAdditionRequest = 7 Initiating Reject {
+        /// The number that the first gNB gave the phone.
+        23 Reject Required first_id: UeXnapId,
+        /// The algorithms that the phone supports.
+        91 Reject Required algorithms: Algorithms,
+        /// The key for the second gNB, `K_SN` (TS 33.501 §6.10.3.2).
+        69 Reject Required key: KGnb,
+        /// The most that all sessions there may use together.
+        70 Reject Required ambr: Ambr,
+        /// The sessions, 1 to 256.
+        47 Reject Required sessions: Vec<SessionToAdd>,
+        /// What the first gNB says about the radio (`CG-ConfigInfo`, TS 38.331 §11.2.2).
+        24 Reject Required container: Transfer,
+        /// The numbers that the second gNB may give its bearers. It gets them with every session that
+        /// has bearers there, which is any that we have.
+        95 Reject Required bearers: Bearers,
+    }
+
+    /// The other gNB serves the phone too (TS 38.423 §9.1.2.2).
+    SNodeAdditionRequestAcknowledge = 7 SuccessfulOutcome Reject {
+        /// The number that the first gNB gave the phone.
+        23 Reject Required first_id: UeXnapId,
+        /// The number that the second gNB gave the phone.
+        71 Reject Required second_id: UeXnapId,
+        /// The sessions that it takes, 1 to 256.
+        34 Ignore Expected added: Vec<AddedSession>,
+        /// Those that it does not.
+        37 Ignore Optional not_added: NotAdded,
+        /// What the first gNB passes on to the phone (`CG-Config`, TS 38.331 §11.2.2).
+        72 Reject Required container: Transfer,
+        /// What the other gNB did not understand.
+        10 Ignore Optional diagnostics: CriticalityDiagnostics,
+    }
+
+    /// The other gNB does not serve the phone (TS 38.423 §9.1.2.3).
+    ///
+    /// It gives the phone a number all the same.
+    SNodeAdditionRequestReject = 7 UnsuccessfulOutcome Reject {
+        /// The number that the first gNB gave the phone.
+        23 Reject Required first_id: UeXnapId,
+        /// The number that the second gNB gave the phone.
+        71 Reject Required second_id: UeXnapId,
+        /// Why.
+        7 Ignore Expected cause: Cause,
+        /// What the other gNB did not understand.
+        10 Ignore Optional diagnostics: CriticalityDiagnostics,
+    }
+
+    /// The first gNB says whether the phone did what the second one wanted (TS 38.423 §9.1.2.4).
+    SNodeReconfigurationComplete = 8 Initiating Reject {
+        /// The number that the first gNB gave the phone.
+        23 Reject Required first_id: UeXnapId,
+        /// The number that the second gNB gave the phone.
+        71 Reject Required second_id: UeXnapId,
+        /// Whether it did.
+        60 Ignore Expected outcome: Outcome,
+    }
+
+    /// The first gNB changes what the second one does (TS 38.423 §9.1.2.5).
+    SNodeModificationRequest = 9 Initiating Reject {
+        /// The number that the first gNB gave the phone.
+        23 Reject Required first_id: UeXnapId,
+        /// The number that the second gNB gave the phone.
+        71 Reject Required second_id: UeXnapId,
+        /// Why.
+        7 Ignore Expected cause: Cause,
+        /// The changes.
+        85 Reject Optional change: PhoneChange,
+    }
+
+    /// The second gNB has done so (TS 38.423 §9.1.2.6).
+    SNodeModificationRequestAcknowledge = 9 SuccessfulOutcome Reject {
+        /// The number that the first gNB gave the phone.
+        23 Ignore Required first_id: UeXnapId,
+        /// The number that the second gNB gave the phone.
+        71 Ignore Required second_id: UeXnapId,
+        /// What it did.
+        36 Ignore Optional changed: Changed,
+        /// The sessions with which it could not.
+        38 Ignore Optional not_changed: NotChanged,
+        /// What the first gNB passes on to the phone, if anything.
+        72 Ignore Optional container: Transfer,
+        /// What the other gNB did not understand.
+        10 Ignore Optional diagnostics: CriticalityDiagnostics,
+    }
+
+    /// The second gNB changes nothing (TS 38.423 §9.1.2.7).
+    SNodeModificationRequestReject = 9 UnsuccessfulOutcome Reject {
+        /// The number that the first gNB gave the phone.
+        23 Ignore Required first_id: UeXnapId,
+        /// The number that the second gNB gave the phone.
+        71 Ignore Required second_id: UeXnapId,
+        /// Why.
+        7 Ignore Expected cause: Cause,
+        /// What the other gNB did not understand.
+        10 Ignore Optional diagnostics: CriticalityDiagnostics,
+    }
+
+    /// The second gNB wants to give sessions back (TS 38.423 §9.1.2.8).
+    ///
+    /// It could also change some, which is not implemented.
+    SNodeModificationRequired = 10 Initiating Reject {
+        /// The number that the first gNB gave the phone.
+        23 Reject Required first_id: UeXnapId,
+        /// The number that the second gNB gave the phone.
+        71 Reject Required second_id: UeXnapId,
+        /// Why.
+        7 Ignore Expected cause: Cause,
+        /// The sessions.
+        51 Ignore Optional released: ReleasedSessions,
+    }
+
+    /// The first gNB takes them back (TS 38.423 §9.1.2.9).
+    SNodeModificationConfirm = 10 SuccessfulOutcome Reject {
+        /// The number that the first gNB gave the phone.
+        23 Ignore Required first_id: UeXnapId,
+        /// The number that the second gNB gave the phone.
+        71 Ignore Required second_id: UeXnapId,
+        /// What the other gNB did not understand.
+        10 Ignore Optional diagnostics: CriticalityDiagnostics,
+    }
+
+    /// The first gNB does not (TS 38.423 §9.1.2.10).
+    SNodeModificationRefuse = 10 UnsuccessfulOutcome Reject {
+        /// The number that the first gNB gave the phone.
+        23 Ignore Required first_id: UeXnapId,
+        /// The number that the second gNB gave the phone.
+        71 Ignore Required second_id: UeXnapId,
+        /// Why.
+        7 Ignore Expected cause: Cause,
+        /// What the other gNB did not understand.
+        10 Ignore Optional diagnostics: CriticalityDiagnostics,
+    }
+
+    /// The first gNB no longer needs the second one (TS 38.423 §9.1.2.14).
+    SNodeReleaseRequest = 11 Initiating Reject {
+        /// The number that the first gNB gave the phone.
+        23 Reject Required first_id: UeXnapId,
+        /// The number that the second gNB gave the phone, if the first one knows it.
+        71 Reject Optional second_id: UeXnapId,
+        /// Why.
+        7 Ignore Expected cause: Cause,
+    }
+
+    /// The second gNB stops (TS 38.423 §9.1.2.15).
+    ///
+    /// It could also refuse, which is not implemented.
+    SNodeReleaseRequestAcknowledge = 11 SuccessfulOutcome Reject {
+        /// The number that the first gNB gave the phone.
+        23 Reject Required first_id: UeXnapId,
+        /// The number that the second gNB gave the phone, if the first one knows it.
+        71 Reject Optional second_id: UeXnapId,
+        /// What the other gNB did not understand.
+        10 Ignore Optional diagnostics: CriticalityDiagnostics,
+    }
+
+    /// The second gNB can no longer serve the phone (TS 38.423 §9.1.2.17).
+    SNodeReleaseRequired = 12 Initiating Reject {
+        /// The number that the first gNB gave the phone.
+        23 Reject Required first_id: UeXnapId,
+        /// The number that the second gNB gave the phone.
+        71 Reject Required second_id: UeXnapId,
+        /// Why.
+        7 Ignore Expected cause: Cause,
+    }
+
+    /// The first gNB does without it from now on (TS 38.423 §9.1.2.18).
+    SNodeReleaseConfirm = 12 SuccessfulOutcome Reject {
+        /// The number that the first gNB gave the phone.
+        23 Ignore Required first_id: UeXnapId,
+        /// The number that the second gNB gave the phone.
+        71 Ignore Required second_id: UeXnapId,
+        /// What the other gNB did not understand.
+        10 Ignore Optional diagnostics: CriticalityDiagnostics,
+    }
+
+    /// The second gNB wants a third one to take its place (TS 38.423 §9.1.2.11).
+    SNodeChangeRequired = 14 Initiating Reject {
+        /// The number that the first gNB gave the phone.
+        23 Reject Required first_id: UeXnapId,
+        /// The number that the second gNB gave the phone.
+        71 Reject Required second_id: UeXnapId,
+        /// The third one.
+        80 Reject Required target: Sender,
+        /// Why.
+        7 Ignore Expected cause: Cause,
+        /// What the second gNB says about the radio (`CG-Config`, TS 38.331 §11.2.2).
+        72 Reject Required container: Transfer,
+    }
+
+    /// The third gNB takes its place (TS 38.423 §9.1.2.12).
+    SNodeChangeConfirm = 14 SuccessfulOutcome Reject {
+        /// The number that the first gNB gave the phone.
+        23 Ignore Required first_id: UeXnapId,
+        /// The number that the second gNB gave the phone.
+        71 Ignore Required second_id: UeXnapId,
+        /// What the other gNB did not understand.
+        10 Ignore Optional diagnostics: CriticalityDiagnostics,
+    }
+
+    /// The third gNB does not (TS 38.423 §9.1.2.13).
+    SNodeChangeRefuse = 14 UnsuccessfulOutcome Reject {
+        /// The number that the first gNB gave the phone.
+        23 Ignore Required first_id: UeXnapId,
+        /// The number that the second gNB gave the phone.
+        71 Ignore Required second_id: UeXnapId,
+        /// Why.
+        7 Ignore Expected cause: Cause,
+        /// What the other gNB did not understand.
+        10 Ignore Optional diagnostics: CriticalityDiagnostics,
+    }
+
     /// A gNB introduces itself to another (TS 38.423 §9.1.3.1).
     ///
     /// The list of its cells is optional, and not implemented. Its criticality is "reject", so a
@@ -139,6 +354,19 @@ messages! {
         /// Details.
         10 Ignore Optional diagnostics: CriticalityDiagnostics,
     }
+
+    /// The second gNB says whether the phone sends and gets packets there (TS 38.423 §9.1.2.22).
+    ///
+    /// It can also say so for each session and flow, and that a page was in vain. Neither is
+    /// implemented, and both are ignored.
+    ActivityNotification = 24 Initiating Ignore {
+        /// The number that the first gNB gave the phone.
+        23 Ignore Required first_id: UeXnapId,
+        /// The number that the second gNB gave the phone.
+        71 Ignore Required second_id: UeXnapId,
+        /// What the phone does there.
+        92 Ignore Optional activity: Activity,
+    }
 }
 
 impl Message {
@@ -152,7 +380,25 @@ impl Message {
             | Self::HandoverRequestAcknowledge(_)
             | Self::HandoverPreparationFailure(_)
             | Self::HandoverCancel(_)
-            | Self::UeContextRelease(_) => true,
+            | Self::UeContextRelease(_)
+            | Self::SNodeAdditionRequest(_)
+            | Self::SNodeAdditionRequestAcknowledge(_)
+            | Self::SNodeAdditionRequestReject(_)
+            | Self::SNodeReconfigurationComplete(_)
+            | Self::SNodeModificationRequest(_)
+            | Self::SNodeModificationRequestAcknowledge(_)
+            | Self::SNodeModificationRequestReject(_)
+            | Self::SNodeModificationRequired(_)
+            | Self::SNodeModificationConfirm(_)
+            | Self::SNodeModificationRefuse(_)
+            | Self::SNodeReleaseRequest(_)
+            | Self::SNodeReleaseRequestAcknowledge(_)
+            | Self::SNodeReleaseRequired(_)
+            | Self::SNodeReleaseConfirm(_)
+            | Self::SNodeChangeRequired(_)
+            | Self::SNodeChangeConfirm(_)
+            | Self::SNodeChangeRefuse(_)
+            | Self::ActivityNotification(_) => true,
             Self::ErrorIndication(error) => error.source_id.is_some() || error.target_id.is_some(),
         }
     }

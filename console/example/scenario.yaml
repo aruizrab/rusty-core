@@ -1,5 +1,5 @@
 # The run that the console offers as an example, and that its tests read. README.md says how to record it again.
-format: 1
+format: 2
 seed: 7
 
 network:
@@ -29,29 +29,28 @@ groups:
     count: 2
     first_supi: imsi-999700000001001
     gnbs: [west, east]
-    arrival: { start: 2s, pattern: steady, every: 500ms }
     open_session_after: 1s
     traffic:
-      every: 10s
-      uplink: { packets: 2, octets: 200 }
-      downlink: { packets: 1, octets: 60 }
+      readings:
+        every: { each_time: { average: 10s } }
+        uplink: { packets: 2, octets: 200 }
+        downlink: { packets: 1, octets: 60 }
+    points: [{ x: 0, y: 30 }, { x: 600, y: 30 }]
     mobility:
       model: path
-      points: [{ x: 0, y: 30 }, { x: 600, y: 30 }]
       speed: 80km/h
 
 timeline:
-  - { at: 1s, phone: phone-1, do: register }
-  - { at: 20s, phone: phone-1, do: open_session }
-  - { at: 21s, phone: phone-1, do: ping }
-  - { at: 45s, phone: phone-1, do: deregister }
-
-faults:
+  join: { at: 1s, who: phone-1, do: register }
+  connect: { at: 20s, who: phone-1, do: open_session }
+  ping: { at: 21s, who: phone-1, do: ping }
+  leave: { at: 45s, who: phone-1, do: deregister }
+  bus-starts: { at: 2s, who: bus, do: register, gap: 500ms }
   # The first answer to phone-1 gets lost, so it has to try again.
-  lost-answer: { at: 1s, do: drop, interface: n2, from: amf, to: west, count: 1 }
-  slow-n4: { at: 19s, for: 5s, do: delay, by: 50ms, interface: n4 }
-  noise: { at: 21s, do: change, interface: n3, chance: "50%" }
-  crash: { at: 32s, do: restart, node: upf }
+  lost-answer: { at: 1s, who: { interface: n2, from: amf, to: west }, do: drop, count: 1 }
+  slow-n4: { at: 19s, for: 5s, who: { interface: n4 }, do: delay, by: 50ms }
+  noise: { at: 21s, who: { interface: n3 }, do: change, chance: "50%" }
+  crash: { at: 32s, who: upf, do: restart }
 
 stop:
   at: 48s

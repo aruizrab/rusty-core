@@ -3,6 +3,7 @@ import { readFile } from "node:fs/promises";
 import { describe, test } from "node:test";
 import { PROCEDURES } from "./derive.ts";
 import type { Dataset } from "./files.ts";
+import { openJsonl } from "./jsonl.ts";
 import { load, open, type Part } from "./load.ts";
 import type { Run } from "./run.ts";
 import { effectsOf, lostBefore, neverArrived, show } from "./view.ts";
@@ -123,7 +124,7 @@ describe("a part of a run", () => {
 
   test("has phones that sent nothing in it", async () => {
     for (const table of [{ parquet }, { jsonl }]) {
-      const { run } = await read(table, { span: { from: 30.6e9, to: 31.9e9 } });
+      const { run } = await read(table, { span: { from: 34.1e9, to: 38.9e9 } });
       const used = new Set(run.interface);
       assert.ok(!used.has(run.interfaces.indexOf("n1")) && !used.has(run.interfaces.indexOf("radio")));
       assert.deepEqual(
@@ -300,6 +301,12 @@ test("a report that no phone led to says the phone by its number", async () => {
 describe("a damaged recording", () => {
   const start = { id: 1, time_ns: 0, node: "amf", kind: "started" };
 
+  test("names the event of which the octets are not hexadecimal", async () => {
+    const source = await openJsonl(text(start, { ...start, id: 7, octets: "0g" }));
+    const second = JSON.stringify(start).length + 1;
+    await assert.rejects(source.octets([0, second]), /octets of event 7 are not hexadecimal/);
+  });
+
   test("opens as far as it was written", async () => {
     const cut = new File([(await jsonl.text()).slice(0, -10)], "events.jsonl");
     const { run: short, notes } = await read({ jsonl: cut });
@@ -324,7 +331,23 @@ describe("a damaged recording", () => {
       assert.match(about.notes.join(), /newer version/);
     }
     assert.deepEqual((await read({ parquet, manifest })).about.notes, []);
+    assert.deepEqual((await read({ jsonl, manifest })).about.notes, []);
+    // Cut right after a line, so that every line is whole.
+    const lines = (await jsonl.text()).split("\n").slice(0, 100);
+    const cut = new File([`${lines.join("\n")}\n`], "events.jsonl");
+    assert.match(
+      (await read({ jsonl: cut, manifest })).about.notes.join(),
+      /not have the size that manifest\.json says/,
+    );
     assert.equal((await read({ parquet })).source.schema, 2);
+    const { about, source } = await read({ parquet });
+    const after = { from: about.end + 1, to: about.end + 2 };
+    for (const searched of [undefined, 1]) {
+      await assert.rejects(
+        load(source, { span: after }, () => {}, undefined, searched),
+        /no event in this part of the run/,
+      );
+    }
   });
 
   test("is refused if it is no table of events", async () => {
@@ -335,10 +358,10 @@ describe("a damaged recording", () => {
     );
     await assert.rejects(read({ jsonl: text(start, start) }), /Two events have the number 1/);
     await assert.rejects(read({ jsonl: text({ ...start, time_ns: 5 }, { ...start, id: 2 }) }), /earlier than/);
-    await assert.rejects(read({ jsonl: text({ ...start, time_ns: "5" }) }), /earlier than|no time/);
+    await assert.rejects(read({ jsonl: text({ ...start, time_ns: "5" }) }), /does not say when it happened/);
     await assert.rejects(
       read({ jsonl: new File(['{"id":1,"time_ns":1e999,"node":"a","kind":"b"}\n'], "e.jsonl") }),
-      /earlier/,
+      /does not say when it happened/,
     );
     await assert.rejects(read({ jsonl: text({ ...start, id: 1.5 }) }), /not the number of an event/);
     await assert.rejects(read({ jsonl: text({ ...start, node: { a: 1 } }) }), /no node/);

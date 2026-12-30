@@ -22,6 +22,7 @@ use rusty_core_ue::{Command, Config, Downlink, Event, Failure, Message};
 
 use common::*;
 
+const T3540: Duration = Duration::from_secs(10);
 const REFUSED: GmmCause = GmmCause::NoNetworkSlicesAvailable;
 
 fn slices(types: &[u8]) -> Vec<Snssai> {
@@ -156,12 +157,18 @@ fn forgets_a_refusal_when_it_leaves_or_is_switched_off() {
         refused(2, SliceRefusal::NotAuthenticated),
         refused(3, SliceRefusal::NotInArea),
     ];
-    for (command, expected) in [
-        (Command::Deregister, &[1, 3][..]),
-        (Command::SwitchOff, &[1, 2, 3]),
+    for (command, is_registering, expected) in [
+        (Command::Deregister, false, &[1, 3][..]),
+        (Command::Deregister, true, &[1, 3]),
+        (Command::SwitchOff, false, &[1, 2, 3]),
+        (Command::SwitchOff, true, &[1, 2, 3]),
     ] {
         let mut bench = registered(others);
-        bench.radio(Downlink::Release);
+        if is_registering {
+            assert_eq!(asks_for(&mut bench), Some(slices(&[1])));
+        } else {
+            bench.radio(Downlink::Release);
+        }
         tell(&mut bench, command);
         assert_eq!(asks_for(&mut bench), Some(slices(expected)));
     }
@@ -399,7 +406,7 @@ fn registers_again_when_the_network_ends_the_connection() {
     let did = bench.protected(register_again());
     assert_eq!(did, [changed_to(&[]), confirmed()]);
     // It waits for the network, also with what the user wants.
-    assert_eq!(bench.wait(Duration::from_mins(5)), []);
+    assert_eq!(bench.wait(Duration::from_secs(9)), []);
     let did = bench.radio(Downlink::Release);
     // What it knew about its slices does not count any more.
     assert_eq!(updates_with(&mut bench, &did), Some(slices(&[1, 2, 3])));
@@ -409,6 +416,23 @@ fn registers_again_when_the_network_ends_the_connection() {
     bench.radio(Downlink::Release);
     let did = bench.send(USER, Message::Command(open_session()));
     assert!(matches!(did[..], [Did::Connected(_, Some(_), _)]));
+}
+
+/// T3540, §5.3.1.3 e.
+#[test]
+fn registers_again_although_it_missed_the_end_of_the_connection() {
+    let mut bench = Bench::registered();
+    bench.protected(register_again());
+    let did = bench.wait(T3540);
+    assert_eq!(did[0], Did::Left);
+    updates_with(&mut bench, &did[1..]);
+    // The timer stops with the connection.
+    let mut bench = Bench::registered();
+    bench.protected(register_again());
+    bench.wait(Duration::from_secs(9));
+    bench.radio(Downlink::Release);
+    bench.protected(accept_update());
+    assert_eq!(bench.wait(T3540), []);
 }
 
 /// A session that the user wants meanwhile waits for the slices.

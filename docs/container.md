@@ -6,21 +6,14 @@ machine.
 
 Each release after v0.2.0 has an image, for x86-64 and ARM64: `ghcr.io/aruizrab/rusty-core:v0.3.0` for that version, and
 `latest` for the newest official one. It holds the signed programs of the release, with the licenses of all that is in
-them. v0.2.0 has none, so these commands fail until a [newer official release](https://github.com/aruizrab/rusty-core/releases)
-is out. Until then, build it yourself as shown below.
+them.
 
 ```sh
 docker pull ghcr.io/aruizrab/rusty-core:latest
 docker tag ghcr.io/aruizrab/rusty-core:latest rusty-core # The name that the rest of this page uses.
 ```
 
-To build it yourself instead, you need Docker and a clone of this repository, and some minutes:
-
-```sh
-docker build --tag rusty-core .
-```
-
-With either, read [who may attach](run.md#who-may-attach) before others can reach the command [`run`](run.md).
+Read [who may attach](run.md#who-may-attach) before others can reach the command [`run`](run.md).
 
 ## Verify
 
@@ -54,9 +47,46 @@ docker run --rm --user "$(id -u):$(id -g)" --volume "$PWD/runs:/runs" --volume "
   rusty-core sim /mine/traffic.yaml runs/first
 ```
 
+## A program for each recording
+
+[`batch --then`](scenarios.md#a-program-of-your-own) starts a program of yours, which has to be in the image too. This one
+has no shell, so it only runs a program without libraries. For a script, take an image that has what the script needs,
+and add the core to it. In a new directory, save `send.sh` from [the example](scenarios.md#a-program-of-your-own), your
+scenarios in `scenarios`, and this as `Dockerfile`:
+
+```dockerfile
+FROM debian:trixie-slim
+COPY --from=rusty-core /rusty-core /usr/local/bin/
+COPY --chmod=755 send.sh /usr/local/bin/
+USER 65532:65532
+ENTRYPOINT ["rusty-core"]
+```
+
+With a static program instead, `FROM rusty-core` and one `COPY` are enough.
+
+```sh
+mkdir -p runs archive
+docker build --tag my-batch .
+docker run --rm --user "$(id -u):$(id -g)" --volume "$PWD/runs:/runs" --volume "$PWD/archive:/archive" --env ARCHIVE=/archive \
+  --volume "$PWD/scenarios:/scenarios:ro" my-batch \
+  batch --seeds 1-100 --record /runs/many --then send.sh --then-delete /scenarios/one-ping.yaml
+```
+
 ## Connect simulators
 
-[compose.yaml](../compose.yaml) has three profiles, for Docker Compose on Linux. Ctrl+C ends them. After an update of your clone, add `--build` once.
+[compose.yaml](../compose.yaml) has three profiles, for Docker Compose on Linux. This gets the files that they need and the image of the
+same release, under the names that Compose looks for:
+
+```sh
+tag=v0.3.0
+curl -fsSL https://github.com/aruizrab/rusty-core/archive/refs/tags/$tag.tar.gz | tar -xz
+cd rusty-core-${tag#v}
+docker pull ghcr.io/aruizrab/rusty-core:$tag
+docker tag ghcr.io/aruizrab/rusty-core:$tag rusty-core-core
+docker tag ghcr.io/aruizrab/rusty-core:$tag rusty-core-core-for-simulators
+```
+
+Without the last three lines, Compose builds the core from source. In that directory, start one of these. Ctrl+C ends it.
 
 | Command | Starts |
 |---|---|
@@ -117,3 +147,14 @@ docker run --rm --network host --user "$(id -u):$(id -g)" --cap-drop ALL --cap-a
 It runs as a normal user, number 65532 unless you choose another, and works with a file system that it cannot change.
 The only right that it can use is `NET_RAW`, for [its own SCTP](sctp.md). Docker grants it by default. Without it the
 container starts too, simulates, and can still use the SCTP of the kernel for radios.
+
+## Build it yourself
+
+To change Rusty Core, or for what is not in a release yet, build the image in a clone of this repository. It takes some minutes:
+
+```sh
+docker build --tag rusty-core .
+```
+
+Add `--build` once to `docker compose` after an update of your clone, and if you used the image of a release [with
+simulators](#connect-simulators) before. Otherwise it goes on with the image that it has.

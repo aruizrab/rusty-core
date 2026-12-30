@@ -28,10 +28,14 @@ pub mod v1alpha1 {
 pub const DEFINITION: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/definition.binpb"));
 
 use std::collections::BTreeMap;
+use std::fmt;
 use std::time::Duration;
 
 use prost::Message;
-use rusty_core_dataset::VERSION;
+use rusty_core_dataset::{ReachedLimit, VERSION};
+use rusty_core_node::Observer;
+use rusty_core_playback::Playback;
+use rusty_core_setup::AnyNode;
 
 pub use error::{Code, Error};
 use events::{Filter, MAX_SEEN};
@@ -49,20 +53,54 @@ pub struct Limits {
     pub gnbs: u32,
     /// Faults in one run. Each looks at every message, or keeps a copy of the node that it restarts.
     pub faults: u32,
+    /// What the steps of one run tell its phones, one by one. Few lines can mean very many.
+    pub phone_steps: u32,
     /// Points on the way of a phone. Each phone keeps all of its way.
     pub points: u32,
-    /// Entries in all lists of gNBs, those of groups and those for Xn. To find out which gNBs are
-    /// neighbors takes as long as gNBs times entries.
+    /// Entries in the lists of gNBs of groups and for Xn, and in all lists of UPFs, where a list that
+    /// is left out counts with all gNBs or servers. To find out which gNBs are neighbors takes as long
+    /// as gNBs times entries.
     pub listed_gnbs: u32,
     /// How often a phone turns in a whole run, roughly. If nobody has asked for long where it is,
     /// it makes up for all of its turns in one step.
     pub turns: u32,
     /// Messages and timers of one run that wait for their time.
     pub waiting: u32,
-    /// The length of a scenario file.
+    /// The length of a scenario file, with everything that is added to its run.
     pub scenario_octets: usize,
-    /// The memory for the events of one run, roughly. It can be up to twice as much.
+    /// The memory for the events of one run, roughly. It can be up to twice as much. With 0, they
+    /// are only counted, which is quicker.
     pub event_octets: usize,
+    /// How often something can be added to one run.
+    pub changes: u32,
+    /// Events of one run.
+    pub events: u64,
+    /// For how long one run can play or be restored, in real time.
+    pub time: Duration,
+    /// The memory for the phones of one run, what waits in it and its newest events, roughly.
+    pub memory_octets: u64,
+}
+
+impl Limits {
+    /// For somebody who has a core for themselves, and could run any scenario anyway. Nobody can
+    /// read events from it.
+    pub const NONE: Self = Self {
+        runs: u32::MAX,
+        phones: u32::MAX,
+        gnbs: u32::MAX,
+        faults: u32::MAX,
+        phone_steps: u32::MAX,
+        points: u32::MAX,
+        listed_gnbs: u32::MAX,
+        turns: u32::MAX,
+        waiting: u32::MAX,
+        scenario_octets: usize::MAX,
+        event_octets: 0,
+        changes: u32::MAX,
+        events: u64::MAX,
+        time: Duration::MAX,
+        memory_octets: u64::MAX,
+    };
 }
 
 impl Default for Limits {
@@ -72,13 +110,61 @@ impl Default for Limits {
             phones: 10_000,
             gnbs: 200,
             faults: 50,
+            phone_steps: 200_000,
             points: 1000,
             listed_gnbs: 5000,
             turns: 10_000,
             waiting: 200_000,
             scenario_octets: 1 << 20,
             event_octets: 64 << 20,
+            changes: 1000,
+            events: 1_000_000_000,
+            time: Duration::from_hours(24),
+            memory_octets: 512 << 20,
         }
+    }
+}
+
+impl Limits {
+    /// The limits of a run whose creator `wants` to allow less.
+    fn within(mut self, wants: Option<api::RunLimits>) -> Result<Self, Error> {
+        let api::RunLimits {
+            phones,
+            events,
+            seconds,
+            memory_octets,
+        } = wants.unwrap_or_default();
+        if let Some(phones) = less("phones", phones, self.phones)? {
+            self.phones = phones;
+        }
+        if let Some(events) = less("events", events, self.events)? {
+            self.events = events;
+        }
+        if let Some(seconds) = less("seconds", seconds, self.time.as_secs())? {
+            self.time = Duration::from_secs(seconds);
+        }
+        if let Some(octets) = less("memory_octets", memory_octets, self.memory_octets)? {
+            self.memory_octets = octets;
+        }
+        Ok(self)
+    }
+}
+
+/// A limit that somebody `wants`, which cannot be more than `most`.
+fn less<T: Copy + Ord + Default + fmt::Display>(
+    name: &str,
+    wants: Option<T>,
+    most: T,
+) -> Result<Option<T>, Error> {
+    match wants {
+        Some(wants) if wants == T::default() => {
+            let message = format!("the limit `{name}` has to be at least 1, or absent");
+            Err(Error::invalid(message))
+        }
+        Some(wants) if wants > most => Err(Error::invalid(format!(
+            "the limit `{name}` can be at most {most} here, and not {wants}"
+        ))),
+        wants => Ok(wants),
     }
 }
 
@@ -93,6 +179,7 @@ enum Unary {
     Play,
     Pause,
     Step,
+    ChangeRun,
     ForkRun,
     SaveRun,
     RestoreRun,
@@ -110,6 +197,7 @@ impl Unary {
             "Play" => Self::Play,
             "Pause" => Self::Pause,
             "Step" => Self::Step,
+            "ChangeRun" => Self::ChangeRun,
             "ForkRun" => Self::ForkRun,
             "SaveRun" => Self::SaveRun,
             "RestoreRun" => Self::RestoreRun,
@@ -174,6 +262,20 @@ impl Control {
     ///
     /// If the call is wrong or cannot be done. Then it has changed nothing.
     pub fn call(&mut self, method: &str, request: &[u8]) -> Result<Vec<u8>, Error> {
+        self.call_watched(method, request, &mut ())
+    }
+
+    /// Does the same, and shows `observer` what happens in the run meanwhile.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Control::call`].
+    pub fn call_watched(
+        &mut self,
+        method: &str,
+        request: &[u8],
+        observer: &mut impl Observer<AnyNode>,
+    ) -> Result<Vec<u8>, Error> {
         let method = Unary::named(method).ok_or_else(|| unknown_method(method))?;
         match method {
             Unary::Hello => {
@@ -181,12 +283,14 @@ impl Control {
                 Ok(self.hello().encode_to_vec())
             }
             Unary::CreateRun => {
-                let api::CreateRunRequest { scenario } = decode(request)?;
-                self.add(|control| Run::new(&scenario, &control.limits))
+                let api::CreateRunRequest { scenario, limits } = decode(request)?;
+                let limits = self.limits.within(limits)?;
+                self.add(|_| Run::new(&scenario, limits))
             }
             Unary::RestoreRun => {
-                let api::RestoreRunRequest { snapshot } = decode(request)?;
-                self.add(|control| Run::restore(&snapshot, &control.limits))
+                let api::RestoreRunRequest { snapshot, limits } = decode(request)?;
+                let limits = self.limits.within(limits)?;
+                self.add(|_| Run::restore(&snapshot, limits))
             }
             Unary::ForkRun => {
                 let api::ForkRunRequest { run } = decode(request)?;
@@ -202,8 +306,15 @@ impl Control {
                 let run = self.run_mut(&request.run)?;
                 run.step(request.to)?;
                 // Usually, it is there at once. Steps need no clock.
-                run.advance(Duration::ZERO, STEPS);
+                run.proceed(Duration::ZERO, STEPS, observer);
                 Ok(run.describe(request.run).encode_to_vec())
+            }
+            Unary::ChangeRun => {
+                let api::ChangeRunRequest { run: name, change } = decode(request)?;
+                let run = self.run_mut(&name)?;
+                let event = run.change(&change, observer)?.as_u64();
+                let run = Some(run.describe(name));
+                Ok(api::ChangeRunResponse { run, event }.encode_to_vec())
             }
             Unary::ListRuns => {
                 let _: api::ListRunsRequest = decode(request)?;
@@ -316,8 +427,19 @@ impl Control {
     ///
     /// Returns how long nothing has to be done if no call comes, or nothing if no run plays.
     pub fn advance(&mut self, now: Duration, inputs: u32) -> Option<Duration> {
+        self.advance_watched(now, inputs, &mut ())
+    }
+
+    /// Does the same, and shows `observer` what happens in all runs.
+    pub fn advance_watched(
+        &mut self,
+        now: Duration,
+        inputs: u32,
+        observer: &mut impl Observer<AnyNode>,
+    ) -> Option<Duration> {
         let runs = self.runs.values_mut();
-        runs.filter_map(|run| run.advance(now, inputs)).min()
+        let pauses = runs.filter_map(|run| run.advance(now, inputs, observer));
+        pauses.min()
     }
 
     /// Does the same, but only for runs that play with a speed. Whoever waited as long as
@@ -325,8 +447,21 @@ impl Control {
     /// call finds these runs where they were before the wait, and one that it pauses loses that time.
     pub fn keep_up(&mut self, now: Duration, inputs: u32) {
         for run in self.runs.values_mut().filter(|run| run.has_speed()) {
-            run.advance(now, inputs);
+            run.advance(now, inputs, &mut ());
         }
+    }
+
+    /// What there is to know about a run beyond the answers of the API, for a program that has
+    /// its core in itself.
+    #[must_use]
+    pub fn playback(&self, run: &str) -> Option<&Playback> {
+        self.run(run).ok().map(Run::playback)
+    }
+
+    /// The limit that a run has reached, so that it cannot go on.
+    #[must_use]
+    pub fn reached(&self, run: &str) -> Option<ReachedLimit> {
+        self.run(run).ok()?.reached()
     }
 
     fn hello(&self) -> api::HelloResponse {
@@ -335,18 +470,24 @@ impl Control {
             api::Capability::Play,
             api::Capability::Fork,
             api::Capability::Save,
+            api::Capability::Change,
         ];
         let Limits {
             runs,
             phones,
             gnbs,
             faults,
+            phone_steps,
             points,
             listed_gnbs,
             turns,
             waiting,
             scenario_octets,
             event_octets,
+            changes,
+            events,
+            time,
+            memory_octets,
         } = self.limits;
         api::HelloResponse {
             version: VERSION.to_owned(),
@@ -358,12 +499,17 @@ impl Control {
                 phones,
                 gnbs,
                 faults,
+                phone_steps,
                 points,
                 listed_gnbs,
                 turns,
                 waiting,
                 scenario_octets: scenario_octets as u64,
                 event_octets: event_octets as u64,
+                changes,
+                events,
+                seconds: time.as_secs(),
+                memory_octets,
             }),
         }
     }

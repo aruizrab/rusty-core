@@ -12,19 +12,31 @@ subscribers.
 
 | Tool | For |
 |---|---|
-| Git, [rustup](https://rustup.rs) and a C linker, such as the one in `build-essential` on Ubuntu | Building Rusty Core |
 | [Wireshark](https://www.wireshark.org/download.html) 4.2 or later, with its command `tshark` | Opening captures |
 | The [command line client of DuckDB](https://duckdb.org/docs/2.0/installation?environment=cli) | Querying tables |
 
-We check this guide on Ubuntu 24.04. It builds from source:
+You also need Linux on x86-64 or ARM64. We check this guide on Ubuntu 24.04. Install Rusty Core in your home directory,
+which needs no root:
 
 ```sh
-git clone https://github.com/aruizrab/rusty-core.git
-cd rusty-core
+tag=v0.3.0
+curl -fsSL https://raw.githubusercontent.com/aruizrab/rusty-core/main/install.sh | sh -s -- --version $tag
+export PATH="$PATH:$HOME/.local/bin"
 ```
 
-On Linux you can [download a release](../README.md#download-and-verify) instead of Git, rustup and the
-clone. Unpack it, go to its directory, and write `./rusty-core` in place of `cargo run --` below.
+If you did that already, as the readme says, go on with the next step. [Installing](install.md) says what the script changes and
+checks, how to remove it, and what works on other systems.
+
+Everything below happens in a new directory, with a copy of the example scenarios:
+
+```sh
+mkdir rusty-core-quick-start
+cd rusty-core-quick-start
+cp -r ~/.local/share/rusty-core/current/scenarios .
+```
+
+If you read this on the branch `main`, it can be ahead of that release. Then use
+[the guide of the release](https://github.com/aruizrab/rusty-core/blob/v0.3.0/docs/quick-start.md) instead.
 
 ## 2. Record a run
 
@@ -33,12 +45,11 @@ experiment. A phone registers through a base station (gNB), opens a data session
 twice.
 
 ```sh
-cargo run -- sim scenarios/one-ping.yaml runs/first
+rusty-core sim scenarios/one-ping.yaml runs/first
 ```
 
-The first time, this also builds the program, which takes a minute or more and about 3 GB of disk
-space with the Rust toolchain. The run itself takes less than a second, because its time is
-virtual. It prints one line for each thing that happens, and ends like this:
+The run takes less than a second, because its time is virtual. It prints one line for each thing
+that happens, and ends like this:
 
 ```text
 ...
@@ -58,6 +69,7 @@ The ping takes no time because nothing in this network is slow, until you
 | `n1-decrypted.pcapng` | A copy of N1 without encryption, because this scenario asks for it |
 | `events.parquet` | Everything that happened, as a table. A scenario can [ask for JSONL](datasets.md#events) too, or instead |
 | `metrics.txt` | What was measured every second, for Prometheus |
+| `validation.json` | Whether the dataset is [valid](datasets.md#is-the-dataset-valid), and why not |
 | `scenario.yaml`, `manifest.json` | What ran, and a checksum of each file |
 | `keys.json` | The test keys of the phone, because this scenario exports them |
 | `host.json` | When and on what kind of machine it ran |
@@ -152,17 +164,15 @@ at the end of a second still belongs to it.
 
 ## 5. Make something go wrong
 
-A scenario can have faults. Copy the file, and add one that delays the first packet from the gNB
-to the UPF by 20 milliseconds:
+A step of the timeline can also break something. Copy the file, and add a step to its end that delays the
+first packet from the gNB to the UPF by 20 milliseconds:
 
 ```sh
 cp scenarios/one-ping.yaml runs/late.yaml
 cat >>runs/late.yaml <<'END'
-
-faults:
-  slow-tunnel: {at: 3s, do: delay, by: 20ms, interface: n3, to: upf, count: 1}
+  slow-tunnel: {at: 3s, who: {interface: n3, to: upf}, do: delay, by: 20ms, count: 1}
 END
-cargo run -- sim runs/late.yaml runs/late
+rusty-core sim runs/late.yaml runs/late
 ```
 
 In the table of this run, each event that follows from the fault has a `label`, which is the
@@ -197,11 +207,11 @@ second later, has no label.
 
 ## 6. Repeat it
 
-The same scenario and commit of Rusty Core give the same bytes. The manifest has the
+The same scenario and version of Rusty Core give the same bytes. The manifest has the
 checksums of all other files except `host.json`, so it is enough to compare that:
 
 ```sh
-cargo run -- sim scenarios/one-ping.yaml runs/again
+rusty-core sim scenarios/one-ping.yaml runs/again
 cmp runs/first/manifest.json runs/again/manifest.json && echo "the same"
 ```
 
@@ -219,7 +229,6 @@ A run never overwrites another. To use a name again, delete its directory first.
   [`traffic.yaml`](../scenarios/traffic.yaml) are larger examples, and
   [`first-dataset.yaml`](../scenarios/first-dataset.yaml) has all of it with 1,000 phones.
 - [Datasets](datasets.md) describes the files and what each label means and misses.
-- [Speed and memory](performance.md) says how large a run can be. Build with `cargo run --release`
-  for those.
+- [Speed and memory](performance.md) says how large a run can be.
 - Something does not work, or this guide is unclear?
   [Open an issue](https://github.com/aruizrab/rusty-core/issues/new/choose).

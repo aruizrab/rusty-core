@@ -1,8 +1,11 @@
 use rusty_core_codec::{
     nas::sm::{FlowChange, ModificationCommand, ModificationCommandReject, ModificationComplete},
     ngap::{ModifyRequestTransfer, ModifyResponseTransfer, SetupFailureTransfer},
-    sbi::npcf::{
-        self, CreateSmPolicy, DeleteSmPolicy, SessionRule, SmPolicy, SmPolicyRef, UpdateNotify,
+    sbi::{
+        RecoveryTime,
+        npcf::{
+            self, CreateSmPolicy, DeleteSmPolicy, SessionRule, SmPolicy, SmPolicyRef, UpdateNotify,
+        },
     },
 };
 use rusty_core_node::Time;
@@ -158,7 +161,7 @@ impl Core {
         else {
             panic!("not created");
         };
-        let context = created.result.unwrap();
+        let context = created.result.unwrap().context;
         core.answer_transfer(
             &transfer_in(sent.next().unwrap()),
             Ok(Transferred::Initiated),
@@ -253,6 +256,7 @@ fn the_pcf_decides_what_a_new_session_may_do() {
         subscribed,
         notify,
         originated,
+        recovery_time,
     } = &request.operation;
     assert_eq!((*of, *session), (supi(1), number()));
     assert_eq!(*session_type, SessionType::Ipv4);
@@ -261,13 +265,14 @@ fn the_pcf_decides_what_a_new_session_may_do() {
     assert_eq!(*plmn, "999-70".parse().unwrap());
     assert_eq!(*subscribed, rule(100, 9));
     assert_eq!(*originated, core.network.now.since(Time::ZERO));
+    assert_eq!(*recovery_time, RecoveryTime::ZERO);
 
     core.decide(&request, Ok(rule(20, 8)));
     let mut sent = core.sent().into_iter().map(|(_, message)| message);
     let Some(Message::Nsmf(nsmf::Message::CreateSmContextResponse(created))) = sent.next() else {
         panic!("not created");
     };
-    assert_eq!(created.result, Ok(*notify));
+    assert_eq!(created.result.unwrap().context, *notify);
     let transfer = transfer_in(sent.next().unwrap()).operation;
     let (_, Body::EstablishmentAccept(accept)) = read(transfer.nas.as_ref()) else {
         panic!("{:?}", transfer.nas);
@@ -782,6 +787,7 @@ fn a_change_waits_for_the_end_of_a_handover() {
             user_plane: None,
             handover: Some(to),
             release: None,
+            after: None,
         };
         core.send_update(AMF, operation);
         let (answer, sent) = core.updated();
@@ -823,6 +829,7 @@ fn a_change_starts_when_a_handover_fails() {
                 user_plane: None,
                 handover: Some(HandoverState::Prepared),
                 release: None,
+                after: None,
             },
         );
         let (result, sent) = core.updated();
@@ -917,4 +924,62 @@ fn a_release_ends_a_change() {
     let sent = core.gnb_answers(context, gnb_released());
     assert_eq!(sent.iter().filter(|message| deletes(message)).count(), 1);
     assert_eq!(core.reported(), [released(1)]);
+}
+
+/// The phone moved while the session changed, and the change began again at the new gNB. Then the
+/// old gNB or the phone answers the first command, which must neither stop nor finish it.
+#[test]
+fn a_late_answer_is_not_about_the_next_change() {
+    let moving = CauseRadioNetwork::XnHandoverTriggered;
+    let reject = || {
+        let cause = SmCause::RequestRejectedUnspecified;
+        message(None, ModificationCommandReject { cause })
+    };
+    for (nas, gnb) in [
+        (None, Some(gnb_did_not(moving))),
+        (None, Some(gnb_did_not(CauseRadioNetwork::Unspecified))),
+        (None, Some(gnb_changed())),
+        (Some(message(None, ModificationComplete)), None),
+        (Some(reject()), None),
+    ] {
+        let (mut core, context) = Core::opened_by_policy();
+        let sent = core.want(context, rule(20, 9));
+        assert_eq!(sent.len(), 1);
+        let first = core.passed_on;
+        let (answer, mut sent) = core.gnb_says(context, has_moved(1));
+        answer.unwrap();
+        assert_eq!(offers(sent.remove(0)), both(rule(20, 9)));
+        assert_eq!(sent, []);
+        let second = core.passed_on;
+        for answered in [first, None] {
+            core.passed_on = answered;
+            core.update_from(AMF, context, nas.clone(), gnb.clone());
+            assert_eq!(core.updated().1, []);
+            assert_eq!(core.reported(), []);
+        }
+        core.passed_on = second;
+        assert_eq!(core.gnb_answers(context, gnb_changed()), []);
+        assert_eq!(core.reported(), []);
+        assert_eq!(limit(&core), 100);
+        assert_eq!(core.phone_changed(context), []);
+        assert_eq!(core.reported(), [changed(20, 9)]);
+        assert_eq!(limit(&core), 20);
+    }
+}
+
+/// The phone lost its connection, and the word of that is slower than the answer of its gNB.
+#[test]
+fn a_gnb_without_the_session_does_not_refuse_the_change() {
+    let (mut core, context) = Core::opened_by_policy();
+    core.want(context, rule(20, 9));
+    let unknown = gnb_did_not(CauseRadioNetwork::UnknownPduSessionId);
+    assert_eq!(core.gnb_answers(context, unknown), []);
+    assert_eq!(core.reported(), []);
+    core.suspend(context);
+    core.updated().0.unwrap();
+    core.activate(context);
+    core.updated().0.unwrap();
+    let (answer, mut sent) = core.gnb_says(context, gnb_is_ready());
+    assert_eq!(answer, DONE);
+    assert_eq!(offers(sent.remove(0)), both(rule(20, 9)));
 }

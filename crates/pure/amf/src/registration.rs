@@ -19,16 +19,16 @@ use rusty_core_codec::{
     },
 };
 use rusty_core_crypto::key::KGnb;
-use rusty_core_node::Ctx;
-use rusty_core_types::{Guti, Snssai, Tmsi};
+use rusty_core_node::{Ctx, NodeId};
+use rusty_core_types::{Guti, Snssai, Supi, Tmsi};
 
 use crate::{
-    Amf, Event, Failure, Message, Timer,
+    Amf, Event, Failure, Timer,
     configuration::Entitlement,
     deregistration::leaves_this_access,
     n2::send_ngap,
     nas_transport::{FirstRequest, first_request, read_unverified, uses_new_keys},
-    phones::{Registration, Repaired, Request, Step},
+    phones::{Asked, Question, Registration, Repaired, Request, Step},
     reachability::for_phones,
     refusal::{no_slices, refusal_by_ausf, refusal_by_udm},
     slices,
@@ -187,15 +187,31 @@ impl Amf {
             Ok(request) => request,
             Err(cause) => return self.reject(id, cause, ctx),
         };
-        let supi = self.phones.supi(id);
-        let (Some(security), Some(supi)) = (self.phones.security(id), supi) else {
+        let Some(supi) = self.phones.supi(id) else {
+            return;
+        };
+        self.report_still_registered(id, supi, true, ctx);
+        let Some(security) = self.phones.security(id) else {
             return;
         };
         if security.context.needs_new_keys() {
             return self.authenticate(id, SupiOrSuci::Supi(supi), request, None, ctx);
         }
         let k_gnb = security.k_gnb();
-        self.register_in_udm(id, request, k_gnb, ctx);
+        self.check_device(id, request, k_gnb, ctx);
+    }
+
+    /// A phone proved who it is, for an initial registration if `is_initial` (§5.5.1.2.8 f).
+    pub(crate) fn report_still_registered(
+        &self,
+        id: AmfUeNgapId,
+        supi: Supi,
+        is_initial: bool,
+        ctx: &mut Ctx<'_, Self>,
+    ) {
+        if is_initial && self.phones.is_registered(supi) {
+            ctx.emit(|| Event::StillRegistered(id));
+        }
     }
 
     /// Handles a request that arrives when the connection had one already
@@ -322,19 +338,26 @@ impl Amf {
             Some(Step::SecurityMode { request, new, eap }) if uses_new_keys(octets) => {
                 self.receive_security_mode(id, octets, request, new, eap, ctx);
             }
-            Some(step) => match self.read(id, octets, ctx) {
-                Some((nas::Message::RegistrationRequest(request), was_protected)) => {
-                    self.begin_again(id, octets, step, &request, was_protected, ctx);
+            Some(step) => {
+                let received = self.read(id, octets, ctx);
+                let is_heard = received.is_some();
+                match received {
+                    Some((nas::Message::RegistrationRequest(request), was_protected)) => {
+                        self.begin_again(id, octets, step, &request, was_protected, ctx);
+                    }
+                    Some((nas::Message::DeregistrationRequest(request), _)) => {
+                        self.receive_deregistration(id, step, &request, ctx);
+                    }
+                    Some((nas::Message::ServiceRequest(request), _)) => {
+                        self.serve_again(id, step, &request, ctx);
+                    }
+                    Some((message, _)) => self.receive_expected(id, step, message, ctx),
+                    None => self.phones.set_step(id, step),
                 }
-                Some((nas::Message::DeregistrationRequest(request), _)) => {
-                    self.receive_deregistration(id, step, &request, ctx);
+                if is_heard {
+                    self.remind_of_slices(id, ctx);
                 }
-                Some((nas::Message::ServiceRequest(request), _)) => {
-                    self.serve_again(id, step, &request, ctx);
-                }
-                Some((message, _)) => self.receive_expected(id, step, message, ctx),
-                None => self.phones.set_step(id, step),
-            },
+            }
         }
         self.renew_keys_if_needed(id, ctx);
     }
@@ -350,6 +373,9 @@ impl Amf {
         match (step, message) {
             (Step::Identity(request), nas::Message::IdentityResponse(response)) => {
                 self.receive_identity(id, response, request, ctx);
+            }
+            (Step::DeviceIdentity { request, k_gnb }, nas::Message::IdentityResponse(response)) => {
+                self.receive_device(id, &response, request, k_gnb, ctx);
             }
             (
                 Step::Answer {
@@ -524,6 +550,7 @@ impl Amf {
                 };
                 match (step, response.result) {
                     (Step::AccessData { request, k_gnb }, Ok(data)) => {
+                        self.keep_subscribed_limit(id, data.ue_ambr);
                         let slices = data.slices;
                         if let Some(nssf) = self.config.nssf {
                             return self.ask_slices(nssf, id, (request, slices), k_gnb, ctx);
@@ -598,12 +625,10 @@ impl Amf {
         let operation = RegisterAmf {
             supi,
             guami: self.config.guami,
+            recovery_time: self.recovery_time,
         };
-        let question = sbi::Request {
-            id: self.phones.ask(id),
-            operation,
-        };
-        self.ask_udm(nudm::Message::RegisterAmf(question), ctx);
+        let question = |id| Asked::Nudm(nudm::Message::RegisterAmf(sbi::Request { id, operation }));
+        self.ask(id, self.config.udm, question, ctx);
     }
 
     /// Asks the UDM what the phone may do (step 14b).
@@ -618,11 +643,10 @@ impl Amf {
             return;
         };
         self.enter(id, Step::AccessData { request, k_gnb }, ctx);
-        let question = sbi::Request {
-            id: self.phones.ask(id),
-            operation: GetAccessData { supi },
-        };
-        self.ask_udm(nudm::Message::GetAccessData(question), ctx);
+        let operation = GetAccessData { supi };
+        let question =
+            |id| Asked::Nudm(nudm::Message::GetAccessData(sbi::Request { id, operation }));
+        self.ask(id, self.config.udm, question, ctx);
     }
 
     /// The slices that both the AMF and the gNB support where the phone is, and that may be
@@ -690,12 +714,19 @@ impl Amf {
         if self.config.nssf.is_some()
             && let Some(connection) = self.phones.connection(id)
         {
-            let entitlement = Entitlement {
-                requested: request.slices.clone(),
+            // A phone that was registered still may not ask for what it was refused. It is told of that
+            // later, once it is there.
+            let had = self.phones.take_profile(id);
+            let had = had.map_or_default(|had| had.registration.allowed_slices);
+            let before = self.phones.entitlement(id).filter(|_| !had.is_empty());
+            let mut entitlement = Entitlement {
+                wanted: before.as_ref().map_or_default(|it| it.wanted.clone()),
                 subscribed: subscribed.clone(),
                 area: connection.tracking_area,
-                is_in_doubt: false,
+                is_in_doubt: before.is_some_and(|it| it.is_in_doubt),
             };
+            entitlement.ask(&request.slices, &had, &self.config.slices);
+            entitlement.is_in_doubt = false;
             self.phones.set_entitlement(id, entitlement);
         }
         self.accept(id, request, (allowed, default_slice), k_gnb, ctx);
@@ -743,6 +774,7 @@ impl Amf {
         }
         self.phones.begin_registration(id);
         ctx.emit(|| Event::RegistrationAccepted(id));
+        self.ask_policy(id, &registration.allowed_slices, ctx);
         let step = Step::Accepted {
             request,
             registration,
@@ -783,7 +815,8 @@ impl Amf {
         self.phones.use_key(id, k_gnb.clone());
     }
 
-    /// Sends a Registration Accept to a phone that the gNB can already serve.
+    /// Sends a Registration Accept to a phone that the gNB can already serve (TS 23.502
+    /// §4.2.2.2.2, step 21).
     pub(crate) fn send_accept(
         &mut self,
         id: AmfUeNgapId,
@@ -792,7 +825,7 @@ impl Amf {
         ctx: &mut Ctx<'_, Self>,
     ) {
         if let Some(accept) = self.accept_message(id, request, registration) {
-            self.send(id, accept, ctx);
+            self.send_with_slices(id, accept, &registration.allowed_slices, ctx);
         }
     }
 
@@ -816,12 +849,19 @@ impl Amf {
         })
     }
 
-    pub(crate) fn ask_ausf(&self, message: nausf::Message, ctx: &mut Ctx<'_, Self>) {
-        ctx.send(self.config.ausf, Message::Nausf(message));
-    }
-
-    pub(crate) fn ask_udm(&self, message: nudm::Message, ctx: &mut Ctx<'_, Self>) {
-        ctx.send(self.config.udm, Message::Nudm(message));
+    /// Asks another function something that the phone waits for. It is asked again if it does not
+    /// answer.
+    pub(crate) fn ask(
+        &mut self,
+        phone: AmfUeNgapId,
+        to: NodeId,
+        question: impl FnOnce(sbi::RequestId) -> Asked,
+        ctx: &mut Ctx<'_, Self>,
+    ) {
+        let id = self.phones.new_question();
+        let asked = question(id);
+        ctx.send(to, asked.clone().into());
+        self.phones.ask(phone, Question { id, to, asked });
     }
 }
 

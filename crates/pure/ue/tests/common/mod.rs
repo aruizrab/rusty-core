@@ -91,11 +91,13 @@ pub(crate) fn config() -> Config {
         gnb: GNB,
         supi: "imsi-999700000000001".parse().unwrap(),
         network: "999-70".parse().unwrap(),
+        device: "imeisv-0099970000000101".parse().unwrap(),
         k: K::from_bytes([1; 16]),
         opc: Opc::from_bytes([2; 16]),
         concealment_key: None,
         slices: Vec::new(),
         movement: None,
+        traffic: None,
     }
 }
 
@@ -200,9 +202,9 @@ impl Bench {
         let raw = recorder.done.into_iter();
         raw.map(|raw| match raw {
             Raw::Reported(event) => Did::Reported(event),
-            Raw::Sent(Uplink::Connect { cause, s_tmsi, nas }) => {
-                Did::Connected(cause, s_tmsi, nas.0)
-            }
+            Raw::Sent(Uplink::Connect {
+                cause, s_tmsi, nas, ..
+            }) => Did::Connected(cause, s_tmsi, nas.0),
             Raw::Sent(Uplink::Data {
                 session,
                 flow,

@@ -1,13 +1,10 @@
 //! What the gNB keeps about a phone to send it to another gNB without the AMF (TS 33.501
 //! §6.9.2.3.2).
 //!
-//! The radio is not encrypted, so the gNB uses the keys for nothing else, and the phone does not
-//! check them. They are what a real gNB would have.
+//! The radio is not encrypted. The gNB uses the keys only for that, and to recognize the phones that
+//! arrive from other gNBs.
 
-use rusty_core_codec::{
-    ngap::{self, ChainingCount, SecurityContext, UeSecurityCapabilities},
-    session::Ambr,
-};
+use rusty_core_codec::ngap::{self, ChainingCount, SecurityContext, UeSecurityCapabilities};
 use rusty_core_crypto::{
     TargetCell,
     key::{KGnb, NextHop, exposed},
@@ -23,14 +20,15 @@ pub(crate) struct Context {
     pub(crate) guami: Guami,
     /// The algorithms that the phone supports.
     pub(crate) capabilities: UeSecurityCapabilities,
-    /// The most that all its sessions may use together, if the AMF said so.
-    pub(crate) ambr: Option<Ambr>,
     #[serde(with = "exposed")]
     key: KGnb,
     /// Which key of the AMF that one comes from.
     chaining_count: ChainingCount,
     /// The key of the AMF for the next gNB.
     next: Option<Next>,
+    /// How many keys for a second gNB came from this one: `SN Counter` (TS 33.501 §6.10.3.1).
+    #[serde(default)]
+    second_keys: u32,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -45,25 +43,34 @@ impl Context {
     pub(crate) fn new(
         guami: Guami,
         capabilities: UeSecurityCapabilities,
-        ambr: Option<Ambr>,
-        key: &ngap::KGnb,
+        key: KGnb,
         chaining_count: ChainingCount,
     ) -> Self {
         Self {
             guami,
             capabilities,
-            ambr,
-            key: KGnb::from_bytes(*key.as_bytes()),
+            key,
             chaining_count,
             next: None,
+            second_keys: 0,
         }
     }
 
-    /// Makes the key for this gNB from what the AMF gave it (§6.9.2.3.3).
+    /// Starts to use another key of the AMF, which came while the phone is here.
     pub(crate) fn take_key(&mut self, from: &SecurityContext, here: TargetCell) {
-        self.key = NextHop::from_bytes(*from.next_hop.as_bytes()).for_target(here);
+        self.key = key_from(from, here);
         self.chaining_count = from.chaining_count;
         self.next = None;
+        self.second_keys = 0;
+    }
+
+    /// A new key for a second gNB, and the counter from which the phone makes it too (TS 33.501
+    /// §6.10.3). There is none after 65,536 of them. A real gNB would then change its own key first.
+    pub(crate) fn key_for_second(&mut self) -> Option<(u16, ngap::KGnb)> {
+        let counter = u16::try_from(self.second_keys).ok()?;
+        self.second_keys += 1;
+        let key = self.key.for_second_gnb(counter);
+        Some((counter, ngap::KGnb::from_bytes(*key.as_bytes())))
     }
 
     /// Keeps a key for the next gNB. It replaces one that was not used (§6.9.2.3.2).
@@ -83,6 +90,11 @@ impl Context {
         };
         (ngap::KGnb::from_bytes(*key.as_bytes()), chaining_count)
     }
+}
+
+/// Makes the key for this gNB from what the AMF gave it (§6.9.2.3.3).
+pub(crate) fn key_from(from: &SecurityContext, here: TargetCell) -> KGnb {
+    NextHop::from_bytes(*from.next_hop.as_bytes()).for_target(here)
 }
 
 impl Cell {

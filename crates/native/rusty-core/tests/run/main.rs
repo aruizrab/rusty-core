@@ -270,7 +270,7 @@ fn a_phone_outside_reaches_the_data_network(name: &str, has_module: bool) {
     lab.vm
         .run("ls out | tr '\\n' ' '; echo; grep repeatable out/manifest.json");
     let files = "configuration.yaml events.jsonl events.parquet host.json manifest.json \
-                 metrics.txt n2.pcapng n3.pcapng n4.pcapng";
+                 metrics.txt n2.pcapng n3.pcapng n4.pcapng validation.json";
     lab.wait_for_line(files);
     lab.wait_for_line("  \"repeatable\": false,");
 
@@ -321,7 +321,9 @@ fn over_our_own_sctp_to_a_real_network() {
     let vm = &mut run.lab.vm;
     vm.run("killall -TERM rusty-core; while pidof rusty-core; do sleep 0.1; done");
     vm.run("echo 1 0 >/proc/sys/net/ipv4/ping_group_range");
-    vm.run("user with /run/rusty-core run core.yaml keys.yaml 2>&1 | grep pings");
+    vm.run("user with /run/rusty-core run core.yaml keys.yaml 2>&1 | grep warning");
+    run.lab
+        .wait_for_line("warning: phones can reach every public address. These entries of n6.allow");
     run.lab
         .wait_for_line("warning: pings of phones will not be answered");
 }

@@ -12,12 +12,14 @@ mod capture;
 mod decrypt;
 mod keys;
 mod manifest;
+mod news;
 mod openmetrics;
 mod pcapng;
 mod private;
 mod sctp;
 mod tables;
 mod udp;
+mod validation;
 mod version;
 
 use std::borrow::Cow;
@@ -29,7 +31,9 @@ use rusty_core_crypto::Direction;
 use rusty_core_gnb::{Downlink, Uplink};
 use rusty_core_node::{EventKind, NodeId, Observed, Observer, RunEvent};
 use rusty_core_scenario::{Configuration, Interface, Scenario, TableFormat};
-use rusty_core_setup::{AnyNode, Event, Message, Timer, antennas, nas_ciphering, outside_name};
+use rusty_core_setup::{
+    AnyNode, Event, Message, Simulation, Timer, antennas, nas_ciphering, outside_name,
+};
 use rusty_core_types::Supi;
 use serde::Serialize;
 
@@ -37,13 +41,16 @@ use capture::{N1Capture, SctpCapture, UdpCapture};
 use decrypt::{Copy, Decrypter};
 use keys::{Authentications, KeyLog};
 use manifest::{Hashing, Manifest};
-pub use manifest::{Moment, Parent};
+pub use manifest::{Missing, Moment, Parent, ReachedLimit};
+pub use news::{Known, News, with_timeline};
 pub use openmetrics::CurrentMetrics;
 use openmetrics::OpenMetrics;
 use private::Privacy;
 use sctp::Protocol;
+pub use tables::Needed;
 pub use tables::{Content, INTERFACES, KINDS, Row, Rows};
 use tables::{Sent, Tables};
+use validation::{Captured, Lost, Seen};
 pub use version::VERSION;
 
 const SCENARIO: &str = "scenario.yaml";
@@ -58,7 +65,11 @@ const XN_U: &str = "xn-u.pcapng";
 const KEYS: &str = "keys.json";
 const JSONL: &str = "events.jsonl";
 const PARQUET: &str = "events.parquet";
+const PHONES_JSONL: &str = "phones.jsonl";
+const PHONES_PARQUET: &str = "phones.parquet";
 const METRICS: &str = "metrics.txt";
+const SNAPSHOT: &str = "snapshot.json";
+const VALIDATION: &str = "validation.json";
 const MANIFEST: &str = "manifest.json";
 
 /// Where a node receives GTP-U packets (TS 29.281 §4.4.2).
@@ -68,13 +79,14 @@ const PFCP_PORT: u16 = 8805;
 
 /// Writes every event of a run, and what else the scenario wants to have recorded.
 ///
-/// Let it watch the run from the start, then call [`Recorder::finish`].
+/// Let it watch the run from the start, then call [`Recorder::finish`]. If somebody changes the run
+/// in between, call [`Recorder::learn`] before it goes on.
 ///
 /// It creates each file with `F`, which gets the name.
-pub struct Recorder<'a, W: Write + Send, F> {
+pub struct Recorder<W: Write + Send, F> {
     create: F,
-    names: &'a BTreeMap<NodeId, String>,
-    addresses: &'a BTreeMap<NodeId, Ipv4Addr>,
+    names: BTreeMap<NodeId, String>,
+    addresses: BTreeMap<NodeId, Ipv4Addr>,
     manifest: Manifest,
     files: BTreeMap<&'static str, W>,
     /// `None` only once the run has ended.
@@ -91,6 +103,8 @@ pub struct Recorder<'a, W: Write + Send, F> {
     authentications: Option<Authentications>,
     keys: Option<KeyLog<Hashing<W>>>,
     privacy: Privacy,
+    /// What the run did, to judge at the end whether the dataset is valid.
+    seen: Seen,
     /// The first error. Nothing is written after it.
     result: io::Result<()>,
 }
@@ -103,9 +117,11 @@ pub struct Dataset<W> {
     /// SHA-256 of the manifest, in hexadecimal. The manifest has the checksums of
     /// all other files, so two datasets with the same value are the same.
     pub checksum: String,
+    /// Why the dataset is not valid, as `validation.json` says. Empty if it is.
+    pub problems: Vec<String>,
 }
 
-impl<'a, W: Write + Send, F: FnMut(&str) -> io::Result<W>> Recorder<'a, W, F> {
+impl<W: Write + Send, F: FnMut(&str) -> io::Result<W>> Recorder<W, F> {
     /// Starts a dataset. `yaml` is the text that `scenario` was parsed from, and
     /// `names` says what to call the nodes. `addresses` has those on N3 and N4
     /// of nodes that are not outside.
@@ -116,16 +132,25 @@ impl<'a, W: Write + Send, F: FnMut(&str) -> io::Result<W>> Recorder<'a, W, F> {
     pub fn new(
         scenario: &Scenario,
         yaml: &str,
-        names: &'a BTreeMap<NodeId, String>,
-        addresses: &'a BTreeMap<NodeId, Ipv4Addr>,
+        names: BTreeMap<NodeId, String>,
+        addresses: BTreeMap<NodeId, Ipv4Addr>,
         create: F,
     ) -> io::Result<Self> {
-        let faults = scenario.faults.keys().map(ToString::to_string).collect();
-        let rows = Rows::new(faults, antennas(scenario));
+        let steps = scenario.named_steps();
+        let rows = Rows::new(steps, antennas(scenario));
         let manifest = Manifest::new(scenario);
         let tables = &scenario.capture.tables;
         let mut recorder = Self::start(rows, tables, manifest, names, addresses, create)?;
         recorder.write(SCENARIO, yaml.as_bytes())?;
+        for format in tables {
+            let name = match format {
+                TableFormat::Jsonl => PHONES_JSONL,
+                TableFormat::Parquet => PHONES_PARQUET,
+            };
+            let file = Hashing::new((recorder.create)(name)?);
+            let file = tables::write_phones(scenario, *format, file)?;
+            recorder.complete(name, file)?;
+        }
         if scenario.capture.export_keys {
             let file = Hashing::new((recorder.create)(KEYS)?);
             recorder.keys = Some(KeyLog::new(scenario, file)?);
@@ -155,8 +180,8 @@ impl<'a, W: Write + Send, F: FnMut(&str) -> io::Result<W>> Recorder<'a, W, F> {
         configuration: &Configuration,
         yaml: &str,
         subscribers: impl IntoIterator<Item = Supi>,
-        names: &'a BTreeMap<NodeId, String>,
-        addresses: &'a BTreeMap<NodeId, Ipv4Addr>,
+        names: BTreeMap<NodeId, String>,
+        addresses: BTreeMap<NodeId, Ipv4Addr>,
         create: F,
     ) -> io::Result<Self> {
         let capture = &configuration.capture;
@@ -175,8 +200,8 @@ impl<'a, W: Write + Send, F: FnMut(&str) -> io::Result<W>> Recorder<'a, W, F> {
         rows: Rows,
         formats: &[TableFormat],
         manifest: Manifest,
-        names: &'a BTreeMap<NodeId, String>,
-        addresses: &'a BTreeMap<NodeId, Ipv4Addr>,
+        names: BTreeMap<NodeId, String>,
+        addresses: BTreeMap<NodeId, Ipv4Addr>,
         mut create: F,
     ) -> io::Result<Self> {
         let mut table = |format, name| {
@@ -188,7 +213,7 @@ impl<'a, W: Write + Send, F: FnMut(&str) -> io::Result<W>> Recorder<'a, W, F> {
         let tables = Tables::new(rows, jsonl, parquet)?;
         Ok(Self {
             create,
-            names,
+            names: with_timeline(names),
             addresses,
             manifest,
             files: BTreeMap::new(),
@@ -204,6 +229,7 @@ impl<'a, W: Write + Send, F: FnMut(&str) -> io::Result<W>> Recorder<'a, W, F> {
             authentications: None,
             keys: None,
             privacy: Privacy::default(),
+            seen: Seen::default(),
             result: Ok(()),
         })
     }
@@ -250,6 +276,16 @@ impl<'a, W: Write + Send, F: FnMut(&str) -> io::Result<W>> Recorder<'a, W, F> {
         self.metrics.octets() + self.tables.as_ref().map_or(0, Tables::waiting)
     }
 
+    /// Says that events are missing here, which came after the last one that was recorded. The
+    /// dataset then says so too. Those with measurements must not be among them, because totals
+    /// would be wrong.
+    pub fn missed(&mut self, missing: Missing) {
+        self.manifest.missing.push(missing);
+        if let Some(tables) = &mut self.tables {
+            tables.missed();
+        }
+    }
+
     /// Says that the run is a fork of another one. The dataset then names it.
     pub fn forked_from(&mut self, parent: Parent) {
         self.manifest.parent = Some(parent);
@@ -261,16 +297,40 @@ impl<'a, W: Write + Send, F: FnMut(&str) -> io::Result<W>> Recorder<'a, W, F> {
         self.manifest.stopped = Some(moment);
     }
 
-    /// Completes the dataset. The manifest comes last, so a dataset without a whole
-    /// one is not complete.
+    /// Says that the recording ends because of this limit, whether the run goes on or not.
+    pub const fn reached(&mut self, limit: ReachedLimit) {
+        self.manifest.reached_limit = Some(limit);
+    }
+
+    /// Says that something was added to the run so many times. `snapshot` is the content of a file
+    /// that has all of it, and where the run is now. The dataset gets it, because the scenario alone
+    /// gives another run.
+    ///
+    /// # Errors
+    ///
+    /// If the file cannot be written.
+    pub fn changed(&mut self, times: usize, snapshot: &str) -> io::Result<()> {
+        self.manifest.changes = times;
+        self.write(SNAPSHOT, snapshot.as_bytes())
+    }
+
+    /// Completes the dataset. `end` is the simulation that was recorded, as it is now. A core
+    /// for radios outside has none, so much less is checked. The manifest comes last, so a
+    /// dataset without a whole one is not complete.
     ///
     /// # Errors
     ///
     /// If anything could not be written, now or during the run.
-    pub fn finish(mut self) -> io::Result<Dataset<W>> {
+    pub fn finish(mut self, end: Option<&Simulation>) -> io::Result<Dataset<W>> {
         std::mem::replace(&mut self.result, Ok(()))?;
+        let lost = Lost {
+            stopped: self.manifest.stopped,
+            reached_limit: self.manifest.reached_limit,
+            missing: self.manifest.missing.iter().map(Missing::events).sum(),
+        };
+        let report = self.seen.judge(&self.captured(), lost, end);
         let mut metrics = Hashing::new((self.create)(METRICS)?);
-        let name = |node| node_name(self.names, node).into_owned();
+        let name = |node| node_name(&self.names, node).into_owned();
         self.metrics.finish(&mut metrics, name)?;
         self.complete(METRICS, metrics)?;
         if let Some(tables) = self.tables.take() {
@@ -305,6 +365,7 @@ impl<'a, W: Write + Send, F: FnMut(&str) -> io::Result<W>> Recorder<'a, W, F> {
         if let Some(keys) = self.keys.take() {
             self.complete(KEYS, keys.finish()?)?;
         }
+        self.write(VALIDATION, &json(&report)?)?;
         let mut manifest = Hashing::new((self.create)(MANIFEST)?);
         manifest.write_all(&json(&self.manifest)?)?;
         let (file, entry) = manifest.finish()?;
@@ -312,7 +373,31 @@ impl<'a, W: Write + Send, F: FnMut(&str) -> io::Result<W>> Recorder<'a, W, F> {
         Ok(Dataset {
             files: self.files,
             checksum: entry.into_sha256(),
+            problems: report.problems(),
         })
+    }
+
+    /// How many messages each capture has.
+    fn captured(&self) -> Vec<Captured> {
+        let n1 = self.n1.as_ref().map(|it| (N1, "n1", it.messages()));
+        let decrypted = self.decrypted.as_ref();
+        let decrypted = decrypted.map(|(_, it)| (N1_DECRYPTED, "n1", it.messages()));
+        let n2 = self.n2.as_ref().map(|it| (N2, "n2", it.messages()));
+        let n3 = self.n3.as_ref().map(|it| (N3, "n3", it.messages()));
+        let n4 = self.n4.as_ref().map(|it| (N4, "n4", it.messages()));
+        // Both files of Xn are on the same interface.
+        let xn = self.xn.as_ref().zip(self.xn_u.as_ref());
+        let xn = xn.map(|(xn, xn_u)| {
+            let both = "xn.pcapng and xn-u.pcapng";
+            (both, "xn", xn.messages() + xn_u.messages())
+        });
+        let all = [n1, decrypted, n2, n3, n4, xn].into_iter().flatten();
+        all.map(|(file, interface, messages)| Captured {
+            file,
+            interface,
+            messages,
+        })
+        .collect()
     }
 
     fn write(&mut self, name: &'static str, content: &[u8]) -> io::Result<()> {
@@ -329,7 +414,19 @@ impl<'a, W: Write + Send, F: FnMut(&str) -> io::Result<W>> Recorder<'a, W, F> {
     }
 }
 
-impl<W: Write + Send, F> Recorder<'_, W, F> {
+impl<W: Write + Send, F> Recorder<W, F> {
+    /// Learns what was added to the run, before anything of it is in an event.
+    pub fn learn(&mut self, news: News) {
+        let News { steps, names } = news;
+        if let Some(tables) = &mut self.tables {
+            tables.add_steps(steps);
+        }
+        if let Some(keys) = &mut self.keys {
+            keys.learn(names.iter().map(|(id, name)| (*id, name.as_str())));
+        }
+        self.names.extend(names);
+    }
+
     fn record(&mut self, event: &RunEvent<'_, Message, Timer, Event>) -> io::Result<()> {
         let mut message = None;
         if let EventKind::Sent { to, message: sent } = event.kind {
@@ -339,12 +436,20 @@ impl<W: Write + Send, F> Recorder<'_, W, F> {
         }
         if let EventKind::Reported(Event::Measured(measured)) = event.kind {
             let node = event.node;
-            let name = node_name(self.names, node);
+            let name = node_name(&self.names, node);
             self.metrics
                 .add(event.time.as_nanos(), node, &name, measured)?;
         }
+        self.seen.event(event);
         if let Some(tables) = &mut self.tables {
-            tables.add(event, message, self.names, self.privacy.names.as_mut())?;
+            let names = self.privacy.names.as_mut();
+            let interface = tables.add(event, message.as_mut(), &self.names, names)?;
+            // What tells of a lost association is no real message, so no capture has it.
+            if let EventKind::Sent { message, .. } = event.kind
+                && !matches!(message.with_keys(), Message::N2Lost)
+            {
+                self.seen.sent(interface);
+            }
         }
         Ok(())
     }
@@ -371,7 +476,7 @@ impl<W: Write + Send, F> Recorder<'_, W, F> {
             }
         }
         let when = (event.time, event.id);
-        let name = |id| node_name(self.names, id).into_owned();
+        let name = |id| node_name(&self.names, id).into_owned();
         match &hidden.message {
             Message::Uplink(Uplink::Connect { nas, .. } | Uplink::Nas(nas))
             | Message::Downlink(Downlink::Nas(nas)) => {
@@ -404,17 +509,17 @@ impl<W: Write + Send, F> Recorder<'_, W, F> {
             }
             Message::XnU(datagram) => {
                 if let Some(xn_u) = &mut self.xn_u {
-                    xn_u.sent(when, nodes, datagram.into(), self.addresses, name)?;
+                    xn_u.sent(when, nodes, datagram.into(), &self.addresses, name)?;
                 }
             }
             Message::N3(datagram) => {
                 if let Some(n3) = &mut self.n3 {
-                    n3.sent(when, nodes, datagram.into(), self.addresses, name)?;
+                    n3.sent(when, nodes, datagram.into(), &self.addresses, name)?;
                 }
             }
             Message::N4(datagram) => {
                 if let Some(n4) = &mut self.n4 {
-                    n4.sent(when, nodes, datagram.into(), self.addresses, name)?;
+                    n4.sent(when, nodes, datagram.into(), &self.addresses, name)?;
                 }
             }
             _ => {}
@@ -423,7 +528,7 @@ impl<W: Write + Send, F> Recorder<'_, W, F> {
     }
 }
 
-impl<W: Write + Send, F> Observer<AnyNode> for Recorder<'_, W, F> {
+impl<W: Write + Send, F> Observer<AnyNode> for Recorder<W, F> {
     fn wants_events(&self) -> bool {
         self.result.is_ok()
     }

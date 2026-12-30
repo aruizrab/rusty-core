@@ -1,5 +1,5 @@
-//! Phones that do what no honest one does: they replay, flood, talk nonsense, or use keys
-//! that nobody knows.
+//! Phones that do what no honest one does: they replay, flood, talk nonsense, use keys that
+//! nobody knows, or claim to be somebody else.
 //!
 //! The rest of the phone does not know about it, and goes on as if nothing happened.
 
@@ -57,6 +57,8 @@ pub(crate) struct Misbehaving {
     last: Option<Time>,
     /// When it registers after it misbehaved.
     comeback: Option<TimerId>,
+    /// The last identity with which it tried to get the connection of somebody else.
+    identity: u16,
 }
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
@@ -88,6 +90,12 @@ impl Phone {
     pub(crate) fn is_coming_back(&self) -> bool {
         let misbehaving = self.misbehaving.as_ref();
         misbehaving.is_some_and(|misbehaving| misbehaving.comeback.is_some())
+    }
+
+    /// Whether it ever sent something that no honest phone does.
+    pub(crate) fn has_misbehaved(&self) -> bool {
+        let misbehaving = self.misbehaving.as_ref();
+        misbehaving.is_some_and(|misbehaving| misbehaving.last.is_some())
     }
 
     /// Ends all misbehavior.
@@ -186,6 +194,7 @@ impl Phone {
             }
             Misbehavior::Malformed => self.send_malformed(ctx),
             Misbehavior::WrongKeys => self.send_with_wrong_keys(ctx),
+            Misbehavior::TakeOver => self.take_over(ctx),
         }
     }
 
@@ -276,6 +285,22 @@ impl Phone {
         self.send_somehow(protected.expect("short messages always fit"), ctx);
     }
 
+    /// Claims to be a phone that comes from another gNB. A gNB counts such phones, so this one tries
+    /// the numbers one by one. It can only guess the code.
+    fn take_over(&mut self, ctx: &mut Ctx<'_>) {
+        let misbehaving = self.misbehaving.get_or_insert_default();
+        misbehaving.identity = misbehaving.identity.wrapping_add(1);
+        let identity = misbehaving.identity;
+        let mut code = [0; 4];
+        ctx.fill_random(&mut code);
+        let arrive = Uplink::Arrive {
+            identity,
+            code,
+            stays: false,
+        };
+        ctx.send(self.gnb, Message::Uplink(arrive));
+    }
+
     /// The keys that the phone uses for its messages.
     const fn security(&mut self) -> Option<&mut Security> {
         match &mut self.state {
@@ -315,6 +340,7 @@ impl Phone {
             cause: RrcEstablishmentCause::MoSignalling,
             s_tmsi: self.guti().map(Guti::s_tmsi),
             nas: octets.into(),
+            can_use_two: self.can_use_two(),
         };
         ctx.send(self.gnb, Message::Uplink(connect));
     }

@@ -1,13 +1,15 @@
 // What the page knows, in one place. Everything on the screen follows from these signals.
 import { batch, computed, effect, signal, untracked } from "@preact/signals";
-import { Play } from "./canvas/play.ts";
+import type { Open } from "./canvas/between.ts";
+import { comesAfter, nextToFollow, Play } from "./canvas/play.ts";
+import type { More } from "./canvas/player.tsx";
 import { browserCore } from "./core/browser.ts";
 import { Live } from "./core/live.ts";
 import type { Dataset } from "./run/files.ts";
 import { type About, type Loaded, messageOf, type Part } from "./run/load.ts";
 import { Reader } from "./run/reader.ts";
 import { LIMIT, NONE } from "./run/run.ts";
-import { type Filter, type Group, show, spanOf } from "./run/view.ts";
+import { type Filter, firstToFollow, type Group, show, spanOf } from "./run/view.ts";
 
 export type Screen =
   | { is: "start" }
@@ -23,6 +25,8 @@ export const screen = signal<Screen>({ is: "start" });
 export const problem = signal<string | undefined>(undefined);
 
 export const phone = signal<number | undefined>(undefined);
+/** If somebody chose whom to follow. */
+let isOwnChoice = false;
 export const groups = signal<ReadonlySet<Group>>(new Set());
 export const procedure = signal<number | undefined>(undefined);
 export const span = signal<{ from: number; to: number }>({ from: 0, to: 0 });
@@ -98,6 +102,9 @@ effect(() => {
 
 /** Which parts of an open run are on the screen. */
 export const layout = signal<"network" | "both" | "messages">("both");
+
+/** The windows with messages on the canvas. They stay while the list alone is on the screen. */
+export const windows = signal<Open[]>([]);
 
 let reader: Reader | undefined;
 let live: Live | undefined;
@@ -194,6 +201,9 @@ async function goOn(): Promise<void> {
       const { from, to } = span.peek();
       // A span that somebody chose stays.
       if (to === spanOf(now.run).end) span.value = { from, to: spanOf(loaded.run).end };
+      const player = play.peek();
+      const next = isOwnChoice || !player ? undefined : nextToFollow(now.run, loaded.run, player);
+      if (next) phone.value = next.node;
       screen.value = { is: "run", about, part: {}, ...loaded, isLive: !isOver };
       isGoingOn.value = false;
     });
@@ -234,9 +244,10 @@ function showRun(about: About, part: Part, loaded: Loaded, isLive = false): void
   const { run } = loaded;
   const { start, end } = spanOf(run);
   const wanted = part.phones?.[0];
-  const first =
-    run.phones.find(({ node }) => run.nodes[node]?.toLowerCase() === wanted?.toLowerCase()) ?? run.phones[0];
-  phone.value = first?.node;
+  const found = run.phones.find(({ node }) => run.nodes[node]?.toLowerCase() === wanted?.toLowerCase());
+  phone.value = found ? found.node : firstToFollow(run);
+  isOwnChoice = found !== undefined;
+  windows.value = [];
   groups.value = new Set();
   procedure.value = undefined;
   span.value = { from: start, to: end };
@@ -247,6 +258,7 @@ function showRun(about: About, part: Part, loaded: Loaded, isLive = false): void
 }
 
 export function follow(node: number | undefined): void {
+  isOwnChoice = true;
   phone.value = node;
   const player = play.value;
   player?.stop();
@@ -256,6 +268,55 @@ export function follow(node: number | undefined): void {
   groups.value = new Set();
   procedure.value = undefined;
 }
+
+/** What a search that has found nothing can leave out: the filters if they hide something like that, and otherwise the phone. */
+export const moreToShow = computed<More | undefined>(() => {
+  const now = screen.value;
+  const player = play.value;
+  const until = player?.missing.value;
+  if (now.is !== "run" || !player || until === undefined) return undefined;
+  // Of a live run, the change can make a new playback.
+  const look = (change: () => void) => {
+    batch(change);
+    play.value?.runUntil(until);
+  };
+  const whole = spanOf(now.run);
+  // Without filters, the search has gone through all of this already.
+  const isFiltered =
+    groups.value.size > 0 ||
+    procedure.value !== undefined ||
+    span.value.from > whole.start ||
+    span.value.to < whole.end;
+  const free = {
+    phone: phone.value,
+    groups: new Set<Group>(),
+    procedure: undefined,
+    from: whole.start,
+    to: whole.end,
+    routine: routine.value,
+  };
+  if (
+    isFiltered &&
+    comesAfter(now.run, show(now.run, free).lines, player.moving.value?.row ?? player.row.value, until)
+  ) {
+    return {
+      problem: "The filters let nothing like that through any more.",
+      offer: "Look without filters",
+      look: () =>
+        look(() => {
+          groups.value = new Set();
+          procedure.value = undefined;
+          span.value = { from: whole.start, to: whole.end };
+        }),
+    };
+  }
+  if (phone.value === undefined) return undefined;
+  return {
+    problem: "Nothing like that comes for this phone any more.",
+    offer: "Look in the whole network",
+    look: () => look(() => follow(undefined)),
+  };
+});
 
 /** Goes to an event of a phone and shows only what belongs to the same procedure. */
 export function showProcedure(row: number): void {

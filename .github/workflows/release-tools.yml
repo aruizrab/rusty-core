@@ -1,0 +1,48 @@
+name: Release tools
+
+# Builds the tools of a release on main and keeps them in a cache, which every pull request can
+# read for its trial build. A release never reads it, and builds them itself. GitHub deletes a
+# cache that nobody used for a week, or when there are too many, so this looks every day.
+on:
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/release-tools.yml
+      - scripts/install-release-tools.sh
+      - rust-toolchain.toml
+  schedule:
+    - cron: "11 4 * * *"
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: release-tools-${{ github.ref }}
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build:
+    name: Keep the tools (${{ matrix.runner }})
+    if: github.ref == 'refs/heads/main'
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        id: tools
+        with:
+          # The same in release.yml, or it finds nothing.
+          path: ~/.cargo/bin/cargo-cyclonedx
+          key: release-tools-${{ matrix.runner }}-${{ hashFiles('scripts/install-release-tools.sh', 'rust-toolchain.toml') }}
+      - run: rustup toolchain install && scripts/install-release-tools.sh
+        if: steps.tools.outputs.cache-hit != 'true'

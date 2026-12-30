@@ -17,7 +17,7 @@ use rusty_core_codec::{
         RequestId,
         nsmf::{self, CreateSmContext, SmContextRef},
     },
-    traffic::{Amount, TunnelDatagram},
+    traffic::{TunnelDatagram, amount_of},
 };
 use rusty_core_gnb::{HandoverCause, ReleaseReason};
 use rusty_core_node::{EventId, EventKind, FaultEffect, Input, NodeId, RunEvent, Time};
@@ -28,7 +28,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     Event, Message, Timer,
-    core::{AMF, SMF, UPF},
+    core::{AMF, SMF},
 };
 use count::{Counter, Gauge, Now, Times};
 use handovers::Handovers;
@@ -202,7 +202,8 @@ pub(crate) struct Measurements {
     clock: Clock,
     amf: Registrations,
     smf: Sessions,
-    upf: Traffic,
+    /// For each UPF.
+    upfs: BTreeMap<NodeId, Traffic>,
     gnbs: Handovers,
 }
 
@@ -230,9 +231,14 @@ impl Clock {
 
 impl Measurements {
     /// Measures each interval of `every`. The last one ends at `stop`, if that is planned.
-    pub(crate) fn new(slices: &[Snssai], every: Duration, stop: Option<Duration>) -> Self {
+    pub(crate) fn new(
+        slices: &[Snssai],
+        upfs: impl Iterator<Item = NodeId>,
+        every: Duration,
+        stop: Option<Duration>,
+    ) -> Self {
         let nanos = |duration: Duration| u64::try_from(duration.as_nanos()).unwrap_or(u64::MAX);
-        // Slices that nobody asks for have values too, all of them 0.
+        // Slices that nobody asks for and UPFs that nobody uses have values too, all of them 0.
         Self {
             clock: Clock {
                 every: nanos(every),
@@ -243,6 +249,7 @@ impl Measurements {
                 slices: (slices.iter().map(|slice| (*slice, OfSlice::default()))).collect(),
                 ..Sessions::default()
             },
+            upfs: upfs.map(|upf| (upf, Traffic::default())).collect(),
             ..Self::default()
         }
     }
@@ -277,8 +284,9 @@ impl Measurements {
         self.smf.close(start, end, &mut |what, part, value| {
             add(SMF, what, part, value);
         });
-        self.upf
-            .close(&mut |what, part, value| add(UPF, what, part, value));
+        for (upf, traffic) in &mut self.upfs {
+            traffic.close(&mut |what, part, value| add(*upf, what, part, value));
+        }
         self.gnbs.close(&mut add);
         reports
     }
@@ -304,13 +312,14 @@ impl Measurements {
                 if let Message::Nsmf(nsmf::Message::CreateSmContextResponse(answer)) =
                     message.without_keys()
                 {
-                    let result = answer.result.map_err(|refusal| refusal.error);
+                    let created = answer.result.map(|created| created.context);
+                    let result = created.map_err(|refusal| refusal.error);
                     self.smf.answered(answer.id, result, now);
                 }
             }
-            (EventKind::Sent { message, .. }, UPF) => {
+            (EventKind::Sent { message, .. }, node) if let Some(upf) = self.upfs.get_mut(&node) => {
                 if let Message::N3(datagram) = message.without_keys() {
-                    self.upf.sent.add(&datagram, now);
+                    upf.sent.add(&datagram, now);
                 }
             }
             (EventKind::Input(Input::Message { message, .. }), SMF) => {
@@ -318,9 +327,11 @@ impl Measurements {
                     self.smf.received(&message, now);
                 }
             }
-            (EventKind::Input(Input::Message { message, .. }), UPF) => {
+            (EventKind::Input(Input::Message { message, .. }), node)
+                if let Some(upf) = self.upfs.get_mut(&node) =>
+            {
                 if let Message::N3(datagram) = message.without_keys() {
-                    self.upf.received.add(&datagram, now);
+                    upf.received.add(&datagram, now);
                 }
             }
             // What the node counted goes on in the measurements, but what it had is gone.
@@ -415,7 +426,7 @@ struct Sessions {
     failures: BTreeMap<nsmf::Error, Counter>,
     /// Requests that the SMF has not answered yet.
     #[serde(with = "pairs")]
-    asked: BTreeMap<RequestId, Asked>,
+    asked: BTreeMap<RequestId, Session>,
     /// Sessions that the SMF agreed to and that are not open yet.
     #[serde(with = "pairs")]
     opening: BTreeMap<SmContextRef, Session>,
@@ -434,14 +445,6 @@ struct OfSlice {
     requests: Counter,
     creations: Counter,
     times: Times,
-}
-
-/// A request to create a session.
-#[derive(Clone, Copy, Serialize, Deserialize)]
-struct Asked {
-    session: Session,
-    /// How many copies of it arrived that the SMF has not answered yet. It answers each one.
-    copies: u32,
 }
 
 /// A session that is being set up.
@@ -464,7 +467,7 @@ impl Sessions {
             asked: now.time,
             ready: None,
         };
-        self.asked.insert(id, Asked { session, copies: 0 });
+        self.asked.insert(id, session);
     }
 
     fn received(&mut self, message: &nsmf::Message, now: Now) {
@@ -472,13 +475,6 @@ impl Sessions {
             nsmf::Message::CreateSmContext(request) => {
                 let slice = self.slices.entry(request.operation.slice).or_default();
                 slice.requests.add(1, now);
-                // A copy can arrive after the answer to the first one.
-                if !self.asked.contains_key(&request.id) {
-                    self.asked(request.id, &request.operation, now);
-                }
-                if let Some(asked) = self.asked.get_mut(&request.id) {
-                    asked.copies += 1;
-                }
             }
             nsmf::Message::UpdateSmContext(request)
                 if matches!(request.operation.gnb, Some(nsmf::FromGnb::SetUp(_))) =>
@@ -493,14 +489,9 @@ impl Sessions {
 
     /// The SMF answered a request.
     fn answered(&mut self, id: RequestId, result: Result<SmContextRef, nsmf::Error>, now: Now) {
-        let Some(asked) = self.asked.get_mut(&id) else {
-            return; // The SMF only answers what it was asked.
+        let Some(session) = self.asked.remove(&id) else {
+            return; // The SMF only answers what it was asked, and only once.
         };
-        let session = asked.session;
-        asked.copies = asked.copies.saturating_sub(1);
-        if asked.copies == 0 {
-            self.asked.remove(&id);
-        }
         match result {
             Ok(context) => {
                 let slice = self.slices.entry(session.slice).or_default();
@@ -606,10 +597,7 @@ impl Volume {
         };
         // Every packet that this one stands for would have had such a header of its own.
         let header = (octets.len() - carried.len()) as u64;
-        let amount = stands_for.unwrap_or(Amount {
-            packets: 1,
-            octets: carried.len() as u64,
-        });
+        let amount = amount_of(*stands_for, carried.len());
         let headers = amount.packets.saturating_mul(header);
         self.packets.add(amount.packets, now);
         self.octets.add(amount.octets.saturating_add(headers), now);

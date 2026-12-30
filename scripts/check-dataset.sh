@@ -15,8 +15,9 @@ record() { # scenario, directory
 run=$work/run
 # Without its faults, the command fails if anyone who behaves is not served. With them, it
 # cannot tell.
-sed '/^faults:/,/^capture:/{/^capture:/!d}' "$scenario" >"$work/no-faults.yaml"
-if grep -q '^faults:' "$work/no-faults.yaml"; then
+faults='do: \(drop\|delay\|change\|duplicate\|disconnect\|restart\)\b'
+sed "/^  .*$faults/d" "$scenario" >"$work/no-faults.yaml"
+if cmp -s "$scenario" "$work/no-faults.yaml" || grep -q "$faults" "$work/no-faults.yaml"; then
   echo "error: the faults are still in the scenario" >&2
   exit 1
 fi
@@ -32,6 +33,7 @@ wait "$second"
 wait "$third" || { tail -n 2 "$work/no-faults.txt" >&2; exit 1; }
 wait "$fourth"
 cmp "$run/manifest.json" "$work/again/manifest.json"
+jq -e .valid "$run/validation.json" >/dev/null || { cat "$run/validation.json" >&2; exit 1; }
 cmp "$run/events.parquet" "$work/both/events.parquet"
 
 # The manifest has the right checksum of every other file, except host.json.

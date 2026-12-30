@@ -1,20 +1,25 @@
-import { useSignal } from "@preact/signals";
+import { type Signal, useSignal } from "@preact/signals";
 import { useLayoutEffect, useMemo, useRef } from "preact/hooks";
+import type { Capture, Messages } from "../run/capture.ts";
 import { kindNumber as kinds, NONE, type Run } from "../run/run.ts";
 import { causesOf, lostBefore } from "../run/view.ts";
 import { duration, nameOf } from "../text.ts";
+import { keyOf, type Open, opened } from "./between.ts";
 import { Card } from "./card.tsx";
 import { Hand } from "./fingers.ts";
 import { fitWithWords, roomFor, type View, wordsAt } from "./fit.ts";
 import { useFrom } from "./follow.ts";
 import { linesNow, linksOfPhones, strikesNow } from "./lines.ts";
 import { Aside, Away, Coverage, Crowd, Legend } from "./map.tsx";
-import { MarkOf, Now, nameAt, STILL, Struck, Wire } from "./marks.tsx";
+import { Grips, MarkOf, Now, nameAt, STILL, Struck, Wire } from "./marks.tsx";
+import { nearest } from "./nearest.ts";
 import { type Link, linkKey, type Mark, type Network, network, plan } from "./network.ts";
 import { changesOf, Past, type Status, statusOf } from "./past.ts";
 import type { Play } from "./play.ts";
 import { Sign } from "./sign.tsx";
+import { isForFingers } from "./touch.ts";
 import { phonesOnMap } from "./where.ts";
+import { Windows } from "./windows.tsx";
 
 export interface NetworkProps {
   play: Play;
@@ -26,12 +31,26 @@ export interface NetworkProps {
   onChoose?: (row: number) => void;
   /** Goes to the first event of a procedure and shows the rest of it, if the page has a list for that. */
   onProcedure?: (row: number) => void;
+  /** Makes a file of messages. Without it, the lines do not open. */
+  onSave?: (messages: Messages) => Promise<Capture>;
+  /** The open windows, for a page that takes the canvas away for a while. */
+  windows?: Signal<Open[]>;
   /** On a page with more than this, the wheel and a finger that goes up or down scroll the page. */
   isPart?: boolean;
 }
 
 /** The network of a run: where messages travel, what each node is doing, and where something went wrong. */
-export function NetworkCanvas({ play, phone, onFollow, chosen, onChoose, onProcedure, isPart = false }: NetworkProps) {
+export function NetworkCanvas({
+  play,
+  phone,
+  onFollow,
+  chosen,
+  onChoose,
+  onProcedure,
+  onSave,
+  windows: kept,
+  isPart = false,
+}: NetworkProps) {
   const { run } = play;
   const plans = useMemo(() => plan(run), [run]);
   const changes = useMemo(() => changesOf(run), [run]);
@@ -198,7 +217,7 @@ export function NetworkCanvas({ play, phone, onFollow, chosen, onChoose, onProce
       event.preventDefault();
       event.stopPropagation();
       hand.current.isMoving = false;
-      select(key);
+      choose(key);
       return;
     }
     const way = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] }[event.key];
@@ -235,10 +254,39 @@ export function NetworkCanvas({ play, phone, onFollow, chosen, onChoose, onProce
     const nearest = phones.reduce((one, other) => (far(other) < far(one) ? other : one));
     pick(nearest.node);
   };
+  /** Those that can be chosen. */
+  const lines = onChoose && onSave ? links : [];
+  const own = useSignal<Open[]>([]);
+  const windows = kept ?? own;
+  const openLine = ({ a, b }: Link) => {
+    if (hand.current.isMoving) {
+      hand.current.isMoving = false;
+      return;
+    }
+    windows.value = opened(windows.value, marks[a] as Mark, marks[b] as Mark);
+  };
+  /** A click beside the marks. A finger is less exact than the mouse, and many lines meet at a mark. */
+  const clickAt = (event: MouseEvent, hit?: Link) => {
+    if (hand.current.isMoving || !box.current) return select(undefined);
+    // The one of a screen reader is nowhere.
+    if (event.detail === 0 && hit) return openLine(hit);
+    const { left, top } = box.current.getBoundingClientRect();
+    const at = { x: (event.clientX - left - view.x) / view.zoom, y: (event.clientY - top - view.y) / view.zoom };
+    const reach = isForFingers() ? { mark: 22, line: 22 } : { mark: 0, line: 9 };
+    const { mark, link } = nearest(at, marks, lines, { mark: reach.mark / view.zoom, line: reach.line / view.zoom });
+    if (mark) choose(mark.key);
+    else if (link) openLine(link);
+    else select(undefined);
+  };
   const pick = (node: number) => {
     if (run.roles[node] === "gnb") apartGnb.value = node;
     else onFollow(node);
     selected.value = `node ${run.nodes[node]}`;
+  };
+  /** With the mouse or the keyboard. A phone that has a mark only while it does something keeps it by being followed. */
+  const choose = (key: string) => {
+    if (hand.current.isMoving || net.marks.some((mark) => mark.key === key)) select(key);
+    else pick(speaker);
   };
   const isLive = (at: number) => ends?.includes(at) ?? false;
   // Phones on the map stand in front of the gNBs.
@@ -264,13 +312,20 @@ export function NetworkCanvas({ play, phone, onFollow, chosen, onChoose, onProce
         onPointerDown={onPointerDown}
         onPointerMove={onPointerMove}
         onClick={(event) => {
-          if (!(event.target as Element).closest("[data-mark], [data-strike]")) select(undefined);
+          if (!(event.target as Element).closest("[data-mark], [data-strike]")) clickAt(event);
         }}
         onKeyDown={onKeyDown}
       >
         <g transform={`translate(${view.x} ${view.y}) scale(${view.zoom})`}>
           {net.plot && <Coverage plot={net.plot} />}
           {net.plot && <Aside marks={marks} words={words} />}
+          {lines.length > 0 && (
+            <Grips
+              links={lines}
+              marks={marks}
+              onOpen={(link, event) => (event ? clickAt(event, link) : openLine(link))}
+            />
+          )}
           <Crowd phones={phones} net={net} past={past} onPick={pickNear} />
           {next.map(({ key, from, to }) => (
             <line key={key} class="next" x1={from.x} y1={from.y} x2={to.x} y2={to.y} />
@@ -288,6 +343,7 @@ export function NetworkCanvas({ play, phone, onFollow, chosen, onChoose, onProce
           {order.map(([mark, at]) => (
             <MarkOf
               key={mark.key}
+              run={run}
               mark={mark}
               status={statuses[at] as Status}
               isSelected={mark.key === selected.value}
@@ -295,8 +351,7 @@ export function NetworkCanvas({ play, phone, onFollow, chosen, onChoose, onProce
               isLit={lit?.marks.has(at) ?? false}
               // A single column of groups next to the map has room for the words.
               isFar={isFar && !(net.plot && mark.isGroup && !hasColumns)}
-              // A phone that has a mark only while it does something keeps it by being followed.
-              onSelect={() => (at < net.marks.length || hand.current.isMoving ? select(mark.key) : pick(speaker))}
+              onSelect={() => choose(mark.key)}
             />
           ))}
           <Away marks={marks} />
@@ -363,6 +418,23 @@ export function NetworkCanvas({ play, phone, onFollow, chosen, onChoose, onProce
           onClose={() => {
             selected.value = undefined;
             box.current?.querySelector<SVGElement>(`[data-mark="${CSS.escape(active.key)}"]`)?.focus();
+          }}
+        />
+      )}
+      {onChoose && onSave && (
+        <Windows
+          open={windows}
+          run={run}
+          seen={seen}
+          current={moving ?? play.row.value}
+          phone={phone}
+          marks={marks}
+          room={size.value}
+          onChoose={onChoose}
+          onSave={onSave}
+          onClosed={({ key }) => {
+            const line = links.find(({ a, b }) => keyOf(marks[a] as Mark, marks[b] as Mark) === key);
+            box.current?.querySelector<SVGElement>(line ? `[data-line="${line.key}"]` : ".grip")?.focus();
           }}
         />
       )}

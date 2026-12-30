@@ -12,7 +12,7 @@ use rusty_core_codec::{
     },
     ngap::{self, Cause, CauseNas, CauseRadioNetwork, NasPdu, UeContextReleaseRequest},
     sbi::{
-        Response, nausf,
+        RecoveryTime, Response, nausf,
         nudm::{self, DeregisterAmf},
     },
 };
@@ -69,7 +69,14 @@ fn assert_udm_knows(log: &Log) {
     };
     let supi = supi();
     let guami = "999-70-010041".parse().unwrap();
-    assert_eq!(request.operation, DeregisterAmf { supi, guami });
+    assert_eq!(
+        request.operation,
+        DeregisterAmf {
+            supi,
+            guami,
+            recovery_time: RecoveryTime::ZERO
+        }
+    );
 }
 
 fn answers(log: &Log, phone: &mut SecurityContext) -> Vec<nas::Message> {
@@ -441,6 +448,7 @@ fn a_phone_that_changes_its_keys_is_only_disconnected() {
     // While it is authenticated, the old keys are still good.
     let mut other = Network {
         sim: copy(&network.sim),
+        smfs: network.smfs.clone(),
         ..network
     };
     let mut phone: SecurityContext =

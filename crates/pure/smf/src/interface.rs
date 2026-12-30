@@ -16,11 +16,13 @@ use rusty_core_codec::{
         nsmf::{self, SmContextRef},
         nudm,
     },
-    session::{Ambr, FiveQi},
+    session::{Ambr, FiveQi, Protected, TrafficProtection},
 };
 use rusty_core_node::{HideKeys, NodeId};
 use rusty_core_types::{PduSessionId, Supi};
 use serde::{Deserialize, Serialize};
+
+use crate::{NoUpf, UpfReason};
 
 /// What an operator tells the SMF.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -213,7 +215,6 @@ pub enum NotForwarded {
 /// A data session is what a phone has. The other events about sessions are about what a
 /// UPF has, and name it by the identifier that the SMF gave it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
-#[non_exhaustive]
 pub enum Event {
     /// A phone has a data session, and packets can go both ways.
     DataSessionOpened {
@@ -244,6 +245,35 @@ pub enum Event {
         session: PduSessionId,
         /// Why.
         reason: ChangeFailure,
+    },
+    /// A data session that a phone asked for waits until a UPF that restarted can be used again.
+    DataSessionWaits {
+        /// The phone.
+        supi: Supi,
+        /// The session, as the phone numbers it.
+        session: PduSessionId,
+    },
+    /// The SMF chose a UPF for a data session that is being set up. It only says so if it has more
+    /// than one UPF.
+    UpfChosen {
+        /// The phone.
+        supi: Supi,
+        /// The session, as the phone numbers it.
+        session: PduSessionId,
+        /// The UPF.
+        upf: NodeId,
+        /// Why this one.
+        reason: UpfReason,
+    },
+    /// No UPF can take a data session, so it is refused. It only says so if it has more than one
+    /// UPF.
+    NoUpf {
+        /// The phone.
+        supi: Supi,
+        /// The session, as the phone numbers it.
+        session: PduSessionId,
+        /// Why.
+        reason: NoUpf,
     },
     /// A phone does not get a data session.
     DataSessionRefused {
@@ -278,8 +308,36 @@ pub enum Event {
         /// Why.
         reason: NotForwarded,
     },
+    /// A gNB cannot protect the packets of a data session as required, so the session ends.
+    CannotProtect {
+        /// The phone.
+        supi: Supi,
+        /// The session, as the phone numbers it.
+        session: PduSessionId,
+    },
+    /// A gNB leaves out a protection of a data session that the SMF only prefers.
+    LessProtected {
+        /// The phone.
+        supi: Supi,
+        /// The session, as the phone numbers it.
+        session: PduSessionId,
+        /// What the gNB does.
+        protected: Protected,
+    },
+    /// A gNB that took over a data session was told by the old one to protect it in another way than
+    /// the SMF wants. The SMF corrects that (TS 33.501 §6.6.1).
+    WrongProtection {
+        /// The phone.
+        supi: Supi,
+        /// The session, as the phone numbers it.
+        session: PduSessionId,
+        /// What the gNB was told, if anything.
+        told: Option<TrafficProtection>,
+    },
     /// A UPF is ready for sessions.
     Associated(NodeId),
+    /// An AMF restarted. The sessions that it had asked for before end.
+    PeerRestarted(NodeId),
     /// A UPF refused an association. The SMF tries again later.
     AssociationRefused {
         /// The UPF.

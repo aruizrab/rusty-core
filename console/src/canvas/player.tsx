@@ -49,7 +49,14 @@ const UNTIL: [Until & string, string][] = [
   ["end", "the end"],
 ];
 
-export function Player({ play }: { play: Play }) {
+/** How the playback can show more than now, if it shows only a part: what the search says that has found nothing, and its offer, which searches again. */
+export interface More {
+  problem: string;
+  offer: string;
+  look: () => void;
+}
+
+export function Player({ play, more }: { play: Play; more?: More | undefined }) {
   useClock(play);
   const { run } = play;
   const steps = play.steps.value;
@@ -151,7 +158,16 @@ export function Player({ play }: { play: Play }) {
       </div>
       <p class="now" aria-live={isPlaying ? "off" : "polite"}>
         <span class="mono">{row === NONE ? "" : `${seconds(run.time[row] as number)} s`}</span>{" "}
-        {play.missing.value === until.value ? "Nothing like that comes after this. " : ""}
+        {play.missing.value === until.value && (
+          <>
+            {more?.problem ?? "Nothing like that comes after this."}{" "}
+            {more && (
+              <button type="button" class="link" onClick={more.look}>
+                {more.offer}
+              </button>
+            )}{" "}
+          </>
+        )}
         {isWaiting ? "The core goes on. " : ""}
         {now}
       </p>

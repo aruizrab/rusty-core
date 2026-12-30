@@ -13,7 +13,7 @@ use rusty_core_codec::{
     },
     xnap::CauseRadioNetwork as OnXnCause,
 };
-use rusty_core_node::NodeId;
+use rusty_core_node::{NodeId, Time};
 use rusty_core_types::PduSessionId;
 
 use crate::{
@@ -25,6 +25,9 @@ use crate::{
 const RELEASE_TIMEOUT: Duration = Duration::from_secs(5);
 /// At this expiry the gNB forgets the phone, instead of asking again. Our choice.
 const LAST_EXPIRY: u8 = 5;
+/// After how long without a signal the gNB takes a phone for gone. Our choice, because
+/// TS 38.331 §5.3.10.3 only says how the phone detects that its radio link failed.
+const SILENCE_TIMEOUT: Duration = Duration::from_secs(5);
 
 impl Gnb {
     /// Ends the connection of a phone that is gone, and asks the AMF to end it too
@@ -42,6 +45,8 @@ impl Gnb {
             };
             on_xn.cancel(cause, ctx);
         }
+        self.tell_old_gnb(ran_ue_id, reason, ctx);
+        self.end_second(ran_ue_id, OnXnCause::RadioConnectionWithUeLost, ctx);
         self.handovers.forget(ran_ue_id, ctx);
         let sessions = self.remove_sessions(ran_ue_id, false, ctx);
         if let Some(amf_ue_id) = connection.amf_id {
@@ -68,6 +73,23 @@ impl Gnb {
         }
         report_release(phone, ran_ue_id, reason, ctx);
         true
+    }
+
+    /// The signal of a phone is gone. The gNB waits, because it can come back.
+    pub(crate) fn hears_nothing(&self, phone: NodeId, ctx: &mut Ctx<'_>) {
+        // Otherwise it is not here yet, or the core let it go already.
+        if let Some(connection) = self.connections.of_phone(phone) {
+            // The first of several timers ends the connection, and the others find none.
+            ctx.set_timer(SILENCE_TIMEOUT, Timer::Silence(connection.ran_id));
+        }
+    }
+
+    /// A phone that connected again meanwhile has another number.
+    pub(crate) fn silence_expired(&mut self, id: RanUeNgapId, ctx: &mut Ctx<'_>) {
+        let connection = self.connections.of_ran_id(id);
+        if let Some(phone) = connection.and_then(|connection| connection.phone) {
+            self.lose(phone, ReleaseReason::PhoneSilent, ctx);
+        }
     }
 
     fn request_release(
@@ -127,8 +149,20 @@ impl Gnb {
         };
         if self.connections.last_used(id).is_none() {
             ctx.set_timer(limit, Timer::Inactivity(id));
+            self.guest_wakes_up(id, ctx);
         }
         self.connections.use_now(id, ctx.now());
+    }
+
+    /// When something for or from a phone was last under way here. What the gNB sent can still wait in the
+    /// cell, or have done so for long.
+    fn last_used(&self, id: RanUeNgapId, ctx: &Ctx<'_>) -> Option<Time> {
+        let last_used = self.connections.last_used(id)?;
+        let connection = self.connections.of_ran_id(id);
+        let phone = connection.and_then(|connection| connection.phone);
+        let phone = phone.or_else(|| self.guests.phone_of(id));
+        let underway = phone.and_then(|phone| ctx.last_underway(phone));
+        Some(underway.map_or(last_used, |time| time.max(last_used)))
     }
 
     /// A phone may have been quiet for long enough to let it go. Only the AMF can do that, so
@@ -141,7 +175,7 @@ impl Gnb {
             return;
         };
         // The phone may be gone already.
-        let Some(last_used) = self.connections.last_used(id) else {
+        let Some(last_used) = self.last_used(id, ctx) else {
             return;
         };
         let rest = last_used.after(limit).since(ctx.now());
@@ -149,9 +183,32 @@ impl Gnb {
             ctx.set_timer(rest, Timer::Inactivity(id));
             return;
         }
+        if self.guests.has(id) {
+            self.connections.note_quiet(id);
+            self.guest_is_quiet(id, ctx);
+            return;
+        }
         ctx.set_timer(limit, Timer::Inactivity(id));
+        self.let_quiet_phone_go(id, ctx);
+    }
+
+    /// The second gNB of a phone has said whether it hears of it. If neither does, the phone can go.
+    pub(crate) fn second_has_reported(&mut self, id: RanUeNgapId, ctx: &mut Ctx<'_>) {
+        let limit = self.config.inactivity_timer;
+        let quiet_from = (self.last_used(id, ctx))
+            .zip(limit)
+            .map(|(last, limit)| last.after(limit));
+        if quiet_from.is_some_and(|time| time <= ctx.now()) {
+            self.let_quiet_phone_go(id, ctx);
+        }
+    }
+
+    fn let_quiet_phone_go(&mut self, id: RanUeNgapId, ctx: &mut Ctx<'_>) {
         if self.handovers.has_left(id) || self.handovers.is_from_xn(id) {
             // It belongs to another gNB, or the AMF does not know yet that it is here.
+            return;
+        }
+        if self.seconds.is_used(id) {
             return;
         }
         let connection = self.connections.of_ran_id(id);
@@ -176,7 +233,9 @@ impl Gnb {
         let success = Cause::RadioNetwork(CauseRadioNetwork::SuccessfulHandover);
         let has_moved = reason == ReleaseReason::HandedOver
             || (self.handovers.has_left(id) && reason == ReleaseReason::Command(Some(success)));
+        self.end_second(id, OnXnCause::NormalRelease, ctx);
         let is_expected = self.handovers.stop_expecting(id);
+        self.tell_old_gnb(id, reason, ctx);
         self.handovers.forget(id, ctx);
         let mut sessions = self.remove_sessions(id, has_moved, ctx);
         let Some((Connection { phone, .. }, lost)) = self.connections.remove(id) else {

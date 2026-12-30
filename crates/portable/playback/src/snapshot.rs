@@ -1,5 +1,4 @@
 use std::fmt;
-use std::io::{self, Write};
 
 use rusty_core_dataset::{Parent, VERSION};
 use rusty_core_node::Observer;
@@ -7,11 +6,12 @@ use rusty_core_setup::AnyNode;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use crate::{Place, Playback, StartError};
+use crate::state::{Refused, StateHash};
+use crate::{ChangeError, Place, Playback, Recorded, StartError};
 
 /// Version of the file. A release needs another one if [`Snapshot`] is not what it was in the
 /// release before.
-const FORMAT: u32 = 1;
+const FORMAT: u32 = 2;
 
 /// A place in a run, to go on from there later or more than once.
 ///
@@ -29,6 +29,8 @@ pub struct Snapshot {
     parent: Option<Parent>,
     /// The text of the scenario.
     scenario: String,
+    /// What was added on the way.
+    actions: Vec<Recorded>,
     /// SHA-256 of all of the above, and then of the state of the run there.
     check: String,
 }
@@ -42,7 +44,7 @@ struct AnyFormat {
 
 /// The state of a run cannot be written down. That is a mistake in this program.
 #[derive(Debug)]
-pub struct SaveError(serde_json::Error);
+pub struct SaveError(Refused);
 
 impl fmt::Display for SaveError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -64,6 +66,13 @@ pub enum RestoreError {
     Version(String),
     /// Its scenario cannot run.
     Start(StartError),
+    /// Something was added that does not fit to the run.
+    Action {
+        /// Which of the additions, from 1.
+        number: usize,
+        /// What is wrong with it.
+        error: ChangeError,
+    },
     /// The run of its scenario never gets to its place, or its checksum does not fit.
     Changed,
     /// The state cannot be compared.
@@ -84,6 +93,9 @@ impl fmt::Display for RestoreError {
                  with it. This is {VERSION}"
             ),
             Self::Start(error) => write!(f, "the scenario in the snapshot cannot run: {error}"),
+            Self::Action { number, error } => {
+                write!(f, "change {number} in the snapshot does not fit to its run: {error}")
+            }
             Self::Changed => f.write_str(
                 "the snapshot was changed or damaged, or another program made it: its checksum does \
                  not fit the run of its scenario",
@@ -100,6 +112,12 @@ impl Snapshot {
     #[must_use]
     pub const fn place(&self) -> Place {
         self.place
+    }
+
+    /// What was added to the run before it was there, in order.
+    #[must_use]
+    pub fn actions(&self) -> &[Recorded] {
+        &self.actions
     }
 
     /// The text of the scenario.
@@ -159,17 +177,15 @@ impl Playback {
             place: self.place(),
             parent: self.parent().cloned(),
             scenario: self.yaml().to_owned(),
+            actions: self.actions().to_vec(),
             check: String::new(),
         };
-        let mut hash = Hash(Sha256::new());
-        hash.0.update(snapshot.to_json());
-        // It gets many short pieces, and hashing is faster in long ones.
-        let mut out = io::BufWriter::new(&mut hash);
-        serde_json::to_writer(&mut out, &self.simulation().sim)
-            .and_then(|()| out.flush().map_err(serde_json::Error::io))
+        let mut state = StateHash::new(Sha256::new_with_prefix(snapshot.to_json()));
+        self.simulation()
+            .sim
+            .serialize(&mut state)
             .map_err(SaveError)?;
-        drop(out);
-        snapshot.check = hexadecimal(&hash.0.finalize());
+        snapshot.check = hexadecimal(&state.finish().finalize());
         Ok(snapshot)
     }
 }
@@ -200,6 +216,9 @@ impl Restoring {
     /// Makes at most `most` steps, as in [`Playback::advance`], of the run that [`Restoring::start`]
     /// returned. Returns whether it is there now. `observer` sees everything that happens.
     ///
+    /// It also stops right after something was added to the run again, because that can give new
+    /// names to [`Simulation::names`](rusty_core_setup::Simulation::names).
+    ///
     /// # Errors
     ///
     /// If the run never gets there, or is in another state there. It stays where it is then.
@@ -210,7 +229,9 @@ impl Restoring {
         observer: &mut (impl Observer<AnyNode> + ?Sized),
     ) -> Result<bool, RestoreError> {
         let Self { snapshot } = self;
-        let place = snapshot.place;
+        // The run records what was added, so it knows how much of that was repeated.
+        let action = snapshot.actions.get(playback.actions().len());
+        let place = action.map_or(snapshot.place, |action| action.place);
         for _ in 0..most {
             let now = playback.place();
             if now == place {
@@ -234,6 +255,14 @@ impl Restoring {
         if playback.place() != place {
             return Ok(false);
         }
+        if let Some(action) = action {
+            let done = playback.change(&action.added, observer);
+            done.map_err(|error| RestoreError::Action {
+                number: playback.actions().len() + 1,
+                error,
+            })?;
+            return Ok(false);
+        }
         if playback.snapshot().map_err(RestoreError::State)? != *snapshot {
             return Err(RestoreError::Changed);
         }
@@ -244,18 +273,4 @@ impl Restoring {
 fn hexadecimal(octets: &[u8]) -> String {
     let digits: Vec<_> = octets.iter().map(|octet| format!("{octet:02x}")).collect();
     digits.concat()
-}
-
-/// Hashes what is written to it.
-struct Hash(Sha256);
-
-impl Write for Hash {
-    fn write(&mut self, octets: &[u8]) -> io::Result<usize> {
-        self.0.update(octets);
-        Ok(octets.len())
-    }
-
-    fn flush(&mut self) -> io::Result<()> {
-        Ok(())
-    }
 }

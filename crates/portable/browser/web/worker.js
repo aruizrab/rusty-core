@@ -1,7 +1,8 @@
 // The program of the Web Worker that runs the core. A page does not talk to it itself, but uses
 // core.js, which describes the messages.
 
-import init, { Core, Failure, recordScenario, recordSnapshot, tarHeader } from "./rusty_core_browser.js";
+import { failure, reply, stopped } from "./answers.js";
+import init, { Core, Failure } from "./rusty_core_browser.js";
 
 /** The core, once it has started. */
 let core;
@@ -22,7 +23,7 @@ again.port1.onmessage = play;
 
 const actions = {
   call({ id, method, request }) {
-    const answer = core.call(method, request);
+    const answer = core.call(method, request, performance.now());
     reply(id, { answer }, [answer.buffer]);
     // It may have started a run, or changed how fast one plays.
     look();
@@ -38,22 +39,6 @@ const actions = {
   cancel({ id }) {
     waiting.delete(id);
     core.cancel(id);
-  },
-  // This takes as long as the run needs, so core.js starts another worker for it.
-  record({ id, scenario, snapshot }) {
-    // Blobs are not in the memory of wasm, and a browser can move them to the disk.
-    const files = new Map();
-    const take = (name, octets) => {
-      if (!files.has(name)) files.set(name, []);
-      files.get(name).push(new Blob([octets]));
-    };
-    const checksum = scenario === undefined ? recordSnapshot(snapshot, take) : recordScenario(scenario, take);
-    const parts = [...files].flatMap(([name, content]) => {
-      const size = content.reduce((sum, { size }) => sum + size, 0);
-      return [tarHeader(`dataset/${name}`, BigInt(size)), ...content, new Uint8Array(-size & 511)];
-    });
-    const file = new Blob([...parts, new Uint8Array(1024)], { type: "application/x-tar" });
-    reply(id, { answer: { checksum, file } });
   },
 };
 
@@ -72,26 +57,9 @@ onmessage = async ({ data }) => {
   }
 };
 
-function reply(id, message, transfer = []) {
-  postMessage({ id, ...message }, transfer);
-}
-
 function failed(id, error) {
-  if (error instanceof Failure) {
-    reply(id, { error: { code: error.code(), message: error.message() } });
-    error.free();
-  } else if (!core) {
-    // Its file is missing or damaged, or the browser does not know something in it. 14 is UNAVAILABLE.
-    postMessage({ stopped: { code: 14, message: `the core cannot start: ${error}` } });
-    close();
-  } else {
-    // Wasm cannot go on after a panic, or when its memory is full, and does not say which it was.
-    // 13 is INTERNAL.
-    const used = (memory.buffer.byteLength / 2 ** 30).toFixed(1);
-    const message = `the core has stopped: ${error}. It used ${used} of at most 4 GiB of memory`;
-    postMessage({ stopped: { code: 13, message } });
-    close();
-  }
+  if (error instanceof Failure) failure(id, error);
+  else stopped(error, core && memory);
 }
 
 /** Answers the page if the stream has something new, or is over. */

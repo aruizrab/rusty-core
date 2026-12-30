@@ -21,14 +21,14 @@ use rusty_core_codec::{
         UlNasTransport,
         sm::{
             self, Body, Direction, EstablishmentAccept, EstablishmentReject, EstablishmentRequest,
-            Fault, FlowChange, FlowDescription, Matches, ModificationCommand,
+            Fault, FlowChange, FlowDescription, FlowParameters, Matches, ModificationCommand,
             ModificationCommandReject, ModificationComplete, PacketFilter, PduAddress, QosRule,
             ReleaseCommand, ReleaseComplete, ReleaseReject, ReleaseRequest, SmCause, Status,
             Transaction,
         },
     },
     ngap::RrcEstablishmentCause,
-    session::{Ambr, BitRate, FiveQi, SessionType, SscMode},
+    session::{Ambr, BitRate, FiveQi, FlowRates, SessionType, SscMode},
 };
 use rusty_core_crypto::NasAlgorithm;
 use rusty_core_sim::Sim;
@@ -43,6 +43,7 @@ const TIMER: Duration = Duration::from_secs(16);
 const MOMENT: Duration = Duration::from_nanos(1);
 /// How long a phone waits after some refusals if the network says no time.
 const LONG: Duration = Duration::from_mins(12);
+const T3540: Duration = Duration::from_secs(10);
 /// Not long enough for T3512, after which the phone says that it is still there.
 const NEARLY_T3512: Duration = Duration::from_mins(53);
 /// Longer than any time in these tests.
@@ -178,6 +179,7 @@ fn accept() -> EstablishmentAccept {
         flows: vec![FlowDescription {
             flow: Qfi::new(1).unwrap(),
             five_qi: FiveQi::new(9).unwrap(),
+            rates: None,
         }],
         dnn: Some(dnn("internet")),
     }
@@ -852,6 +854,7 @@ fn described(flow: u8, five_qi: u8) -> FlowDescription {
     FlowDescription {
         flow: Qfi::new(flow).unwrap(),
         five_qi: FiveQi::new(five_qi).unwrap(),
+        rates: None,
     }
 }
 
@@ -905,7 +908,13 @@ fn follows_a_change_of_a_session() {
     };
     let did = bench.smf(1, 0, only_flow);
     assert_eq!(did, [changed(first, &[described(1, 8)]), done()]);
-    for flows in [vec![], vec![FlowChange::Keep(described(1, 8).flow)]] {
+    for flows in [
+        vec![],
+        vec![FlowChange::Extend(
+            described(1, 8).flow,
+            FlowParameters::default(),
+        )],
+    ] {
         let nothing = ModificationCommand {
             flows,
             ..ModificationCommand::default()
@@ -936,7 +945,51 @@ fn refuses_a_change_that_makes_no_sense() {
     let did = bench.session_octets(1, with(&[0x79, 0, 3, 1, 0, 0]));
     let refused = not_changed(SmCause::SyntacticalQosError);
     assert_eq!(after_fault(&did, Fault::Qos), refused);
+    // Flow 2 gets 5QI 1, which needs a guaranteed rate.
+    let did = bench.session_octets(1, with(&[0x79, 0, 6, 2, 0b0010_0000, 0x41, 1, 1, 1]));
+    assert_eq!(did, refused);
     assert_eq!(bench.session(), &before);
+}
+
+/// TS 24.501 §6.3.2.4 b, case 8.
+#[test]
+fn closes_a_session_whose_default_flow_lacks_its_rate() {
+    let mut bench = Bench::open();
+    let command = vec![0x2E, 1, 0, 203, 0x79, 0, 6, 1, 0b0110_0000, 0x41, 1, 1, 1];
+    let cause = SmCause::SyntacticalQosError;
+    let request = ReleaseRequest { cause: Some(cause) };
+    let session = id(1);
+    let did = bench.session_octets(1, command);
+    let not_changed = Did::Reported(Event::SessionNotChanged { session, cause });
+    assert_eq!(did, [not_changed, said(1, 2, request)]);
+}
+
+/// TS 24.501 §9.11.4.12.
+#[test]
+fn a_flow_can_get_a_guaranteed_rate() {
+    let mut bench = Bench::open();
+    let rate = |bits| BitRate::new(bits).unwrap();
+    let voice = FlowDescription {
+        rates: Some(FlowRates {
+            guaranteed_downlink: rate(64_000),
+            guaranteed_uplink: rate(64_000),
+            maximum_downlink: rate(128_000),
+            maximum_uplink: rate(128_000),
+        }),
+        ..described(2, 1)
+    };
+    let command = ModificationCommand {
+        flows: vec![FlowChange::Create(voice)],
+        ..change()
+    };
+    let did = bench.smf(1, 0, command);
+    let flows = [described(1, 9), voice];
+    let ambr = change().ambr.unwrap();
+    assert_eq!(
+        did,
+        [changed(ambr, &flows), said(1, 0, ModificationComplete)]
+    );
+    assert_eq!(bench.session().flows, flows);
 }
 
 #[test]
@@ -1254,7 +1307,7 @@ fn repeats_requests_only_four_times() {
     // The phone gets none, and tries again only after a while.
     let has_none: fn(&mut Bench, &[Did]) -> Vec<Did> = |bench, did| {
         service_request(bench, did);
-        assert_eq!(bench.radio(Downlink::Reject), NOTHING);
+        assert_eq!(bench.radio(Downlink::Reject { wait: None }), NOTHING);
         assert_eq!(bench.wait(TIMER.checked_sub(MOMENT).unwrap()), NOTHING);
         bench.wait(MOMENT)
     };
@@ -1392,9 +1445,10 @@ fn asks_for_a_service_five_times_and_makes_a_pause() {
     let silent = SessionFailure::NoAnswer;
     assert_eq!(did, [not_opened(2, silent), Did::Left, no_answer()]);
 
-    assert_eq!(bench.ask(2), [not_opened(2, silent)]);
+    let pausing = SessionFailure::Pausing;
+    assert_eq!(bench.ask(2), [not_opened(2, pausing)]);
     assert_eq!(bench.wait(T3525.saturating_sub(MOMENT)), NOTHING);
-    assert_eq!(bench.close(1), [not_closed(1, silent)]);
+    assert_eq!(bench.close(1), [not_closed(1, pausing)]);
     assert_eq!(bench.wait(MOMENT), NOTHING);
 
     // The attempts still count, so the next one is followed by a pause again, however often.
@@ -1403,7 +1457,7 @@ fn asks_for_a_service_five_times_and_makes_a_pause() {
         service_request(&mut bench, &did);
         let did = bench.wait(T3517);
         assert_eq!(did[0], not_opened(2, silent));
-        assert_eq!(bench.ask(2), [not_opened(2, silent)]);
+        assert_eq!(bench.ask(2), [not_opened(2, pausing)]);
         bench.wait(T3525);
     }
 
@@ -1421,7 +1475,10 @@ fn asks_for_a_service_five_times_and_makes_a_pause() {
 #[test]
 fn gives_up_a_service_request_without_a_connection() {
     for (downlink, reason) in [
-        (Downlink::Reject, SessionFailure::NotConnected),
+        (
+            Downlink::Reject { wait: None },
+            SessionFailure::NotConnected,
+        ),
         (Downlink::Release, SessionFailure::ConnectionLost),
     ] {
         let mut bench = asking();
@@ -1485,6 +1542,7 @@ fn does_what_the_cause_of_a_service_reject_says() {
         let mut bench = asking();
         let did = bench.protected(refusal(cause));
         assert_eq!(did[1..], gone);
+        bench.radio(Downlink::Release);
         assert_eq!(bench.wait(FOREVER), NOTHING);
 
         let mut bench = asking();
@@ -1493,6 +1551,7 @@ fn does_what_the_cause_of_a_service_reject_says() {
         let [Did::Reported(Event::WillRetry { after })] = did[4..] else {
             panic!("does not doubt it: {did:?}");
         };
+        bench.radio(Downlink::Release);
         assert!(matches!(bench.wait(after)[..], [Did::Connected(..)]));
     }
 }
@@ -1518,8 +1577,10 @@ fn a_phone_that_is_refused_a_service_can_stay_registered() {
             assert!(bench.phone().is_registered());
             assert_eq!(bench.ask(2), [not_opened(2, refused)]);
             assert_eq!(bench.close(1), [not_closed(1, refused)]);
+            // The network does not end the connection.
+            assert_eq!(bench.wait(T3540), [Did::Left]);
             // T3247 lifts it if anyone could have sent the reject.
-            assert_eq!(bench.wait(NEARLY_T3512), NOTHING);
+            assert_eq!(bench.wait(NEARLY_T3512.saturating_sub(T3540)), NOTHING);
             let did = bench.close(1);
             if is_protected {
                 assert_eq!(did, [not_closed(1, refused)]);
@@ -1545,15 +1606,28 @@ fn a_phone_that_is_refused_a_service_can_stay_registered() {
             assert_eq!(did[0], service_rejected(cause));
         }
     }
-    for cause in [
-        GmmCause::RestrictedServiceArea,
-        GmmCause::NotAuthorizedForCag,
+    let no_connection = Downlink::Reject { wait: None };
+    for (cause, end) in [
+        (GmmCause::RestrictedServiceArea, Some(Downlink::Release)),
+        (
+            GmmCause::RestrictedServiceArea,
+            Some(Downlink::NoConnection),
+        ),
+        (GmmCause::RestrictedServiceArea, Some(no_connection)),
+        (GmmCause::RestrictedServiceArea, None),
+        (GmmCause::NotAuthorizedForCag, Some(Downlink::Release)),
     ] {
         let mut bench = asking();
         bench.protected(refusal(cause));
         assert!(bench.phone().is_registered());
         // After the first, it updates its registration.
-        let did = bench.radio(Downlink::Release);
+        let did = if let Some(end) = end {
+            bench.radio(end)
+        } else {
+            let mut did = bench.wait(T3540);
+            assert_eq!(did.remove(0), Did::Left);
+            did
+        };
         let updates = matches!(did[..], [Did::Connected(..)]);
         assert_eq!(updates, cause == GmmCause::RestrictedServiceArea);
         assert_eq!(bench.wait(MOMENT), NOTHING);
@@ -1592,6 +1666,29 @@ fn a_phone_that_is_refused_a_service_can_stay_registered() {
             bench.plain(reject);
         }
         assert_eq!(bench.sessions(), expected);
+    }
+}
+
+/// TS 24.501 §5.3.1.3 asks for that after most of these, in the cases a and d.
+#[test]
+fn ends_the_connection_after_a_refused_service() {
+    for cause in [
+        GmmCause::IllegalUe,
+        GmmCause::UeIdentityCannotBeDerived,
+        GmmCause::ImplicitlyDeregistered,
+        GmmCause::NoSuitableCells,
+        GmmCause::RestrictedServiceArea,
+        GmmCause::Congestion,
+    ] {
+        let mut bench = asking();
+        bench.protected(refusal(cause));
+        assert_eq!(bench.wait(T3540.saturating_sub(MOMENT)), NOTHING);
+        assert_eq!(bench.wait(MOMENT)[0], Did::Left, "{cause:?}");
+
+        let mut bench = asking();
+        bench.protected(refusal(cause));
+        bench.radio(Downlink::Release);
+        assert!(!bench.wait(T3540).contains(&Did::Left), "{cause:?}");
     }
 }
 
@@ -1672,6 +1769,7 @@ fn the_sessions_end_with_the_registration() {
         assert!(did.contains(&expected), "{did:?}");
     }
     assert_eq!(did.len(), 3);
+    bench.radio(Downlink::Release);
     assert_eq!(bench.wait(FOREVER), NOTHING);
 }
 
@@ -1809,6 +1907,7 @@ fn stops_waiting_if_the_phone_will_not_register() {
         not_opened_in(refused.protected(AuthenticationReject::default())),
         ended
     );
+    refused.radio(Downlink::Release);
     assert_eq!(refused.wait(FOREVER), NOTHING);
 }
 

@@ -1,12 +1,6 @@
 //! Tests of groups of phones against `scenarios/two-groups.yaml`.
 
-use std::collections::BTreeSet;
-use std::time::Duration;
-
-use rusty_core_scenario::{
-    Action, Authentication, Name, Phone, Problem, Scenario, Step, Subscription,
-};
-use rusty_core_types::PduSessionId;
+use rusty_core_scenario::{Authentication, Name, Phone, Problem, Scenario, Subscription};
 
 const EXAMPLE: &str = include_str!("../../../../scenarios/two-groups.yaml");
 
@@ -23,33 +17,12 @@ fn parse(yaml: &str) -> Scenario {
     Scenario::parse(yaml).expect("a valid scenario")
 }
 
-fn name(text: &str) -> Name {
-    text.parse().expect("a valid name")
-}
-
-/// What the phones of a group are and do.
-fn group(scenario: &Scenario, name: &str) -> (Vec<(Name, Phone)>, Vec<Step>) {
+/// The phones of a group.
+fn group(scenario: &Scenario, name: &str) -> Vec<(Name, Phone)> {
     let prefix = format!("{name}-");
-    let is_in = |phone: &Name| phone.as_str().starts_with(&prefix);
-    let phones = scenario.every_phone().into_iter();
-    let steps = scenario.every_step().into_iter();
-    (
-        phones.filter(|(name, _)| is_in(name)).collect(),
-        steps.filter(|step| is_in(&step.phone)).collect(),
-    )
-}
-
-/// When each phone of a group registers, by its number.
-fn arrivals(scenario: &Scenario, group: &str) -> Vec<Duration> {
-    let steps = scenario.every_step();
-    let count = scenario.groups[group].count;
-    let of = |number| {
-        let phone = name(&format!("{group}-{number}"));
-        let mut steps = steps.iter();
-        let step = steps.find(|step| step.phone == phone && step.action == Action::Register);
-        step.expect("every phone registers").at
-    };
-    (1..=count).map(of).collect()
+    let mut phones = scenario.every_phone();
+    phones.retain(|phone, _| phone.as_str().starts_with(&prefix));
+    phones.into_iter().collect()
 }
 
 /// Expects one problem, at the line that starts like this and with this in its message.
@@ -107,139 +80,188 @@ fn phones_ask_for_the_slices_of_their_group() {
 }
 
 #[test]
-fn phones_arrive_in_the_pattern_of_their_group() {
-    let start = Duration::from_secs(2);
-    let steady = arrivals(&parse(EXAMPLE), "sensors");
-    let expected = (0..30).map(|index| start + Duration::from_millis(100) * index);
-    assert!(steady.iter().copied().eq(expected), "{steady:?}");
-
-    let together = edited("steady\n      every: 100ms", "together");
-    let together = arrivals(&parse(&together), "sensors");
-    assert_eq!(together, [start; 30]);
-
-    let random = arrivals(&parse(EXAMPLE), "people");
-    let range = Duration::from_secs(1)..Duration::from_secs(9);
-    assert!(random.iter().all(|at| range.contains(at)), "{random:?}");
-    let different: BTreeSet<_> = random.iter().collect();
-    assert_eq!(different.len(), random.len());
-}
-
-/// With 4,000 phones, each quarter has 1,000 of them, give or take 27 (one standard
-/// deviation).
-#[test]
-fn random_arrivals_are_spread_evenly() {
-    let scenario = parse(
-        &edited("count: 20", "count: 4000").replace("imsi-999700000001001", "imsi-999700000009001"),
-    );
-    let mut quarters = [0_u32; 4];
-    for at in arrivals(&scenario, "people") {
-        let quarter = (at.as_secs() - 1) / 2;
-        quarters[usize::try_from(quarter).unwrap()] += 1;
-    }
-    let is_near = |count: &u32| (850..=1150).contains(count);
-    assert!(quarters.iter().all(is_near), "{quarters:?}");
-}
-
-/// Changing this value changes every run with a random group, so do it only on purpose and
-/// say so in the changelog. Computed with `sha256sum`.
-#[test]
-fn random_times_stay_the_same_between_versions() {
-    let first = arrivals(&parse(EXAMPLE), "people")[0];
-    assert_eq!(first, Duration::from_nanos(8_321_762_129));
-}
-
-#[test]
-fn a_phone_opens_its_session_after_it_registers() {
-    let (_, steps) = group(&parse(EXAMPLE), "sensors");
-    let steps: Vec<_> = steps
-        .into_iter()
-        .filter(|step| step.phone == name("sensors-2"))
-        .collect();
-    let [register, open] = &steps[..] else {
-        panic!("{steps:?}")
-    };
-    assert_eq!(register.at, Duration::from_millis(2100));
-    assert_eq!(register.action, Action::Register);
-    assert_eq!(open.at, Duration::from_millis(3100));
-    let session = PduSessionId::new(1).unwrap();
-    assert!(
-        matches!(&open.action, Action::OpenSession(open) if open.session == session),
-        "{open:?}"
-    );
-
-    let without = edited("    open_session_after: 1s\n", "");
-    let (_, steps) = group(&parse(&without), "sensors");
-    assert_eq!(steps.len(), 30);
-    assert!(steps.iter().all(|step| step.action == Action::Register));
-}
-
-#[test]
-fn changing_one_group_leaves_the_others_as_they_were() {
+fn changing_one_group_leaves_the_phones_of_the_others() {
     let original = parse(EXAMPLE);
     let people = group(&original, "people");
-    let sensors = "count: 30\n    first_supi: imsi-999700000001001\n    gnbs: [gnb-2]";
     for (from, to) in [
         ("count: 30", "count: 3"),
-        (
-            sensors,
-            "count: 40\n    first_supi: imsi-999700000005001\n    gnbs: [gnb-1]",
-        ),
+        ("imsi-999700000001001", "imsi-999700000005001"),
+        ("gnbs: [gnb-2]", "gnbs: [gnb-1]"),
         ("    slice: \"3\"\n", ""),
-        ("steady\n      every: 100ms", "random\n      within: 1s"),
-        ("open_session_after: 1s", "open_session_after: 2s"),
-        ("  sensors:", "  cameras:"),
+        ("sensors", "cameras"),
     ] {
-        let changed = parse(&edited(from, to));
-        assert_ne!(changed.every_phone().len() + changed.every_step().len(), 0);
-        assert_ne!(changed, original, "{to}");
+        assert!(EXAMPLE.contains(from), "{from}");
+        let changed = parse(&EXAMPLE.replace(from, to));
+        assert_ne!(changed.every_phone(), original.every_phone(), "{to}");
         assert_eq!(group(&changed, "people"), people, "{to}");
     }
 }
 
 #[test]
 fn a_larger_group_keeps_the_phones_that_it_had() {
-    let (phones, steps) = group(&parse(EXAMPLE), "people");
-    let larger = parse(&edited("count: 20", "count: 25"));
-    let (more_phones, more_steps) = group(&larger, "people");
-    assert_eq!(more_phones.len(), 25);
-    assert!(phones.iter().all(|phone| more_phones.contains(phone)));
-    assert!(steps.iter().all(|step| more_steps.contains(step)));
+    let phones = group(&parse(EXAMPLE), "people");
+    let more = group(&parse(&edited("count: 20", "count: 25")), "people");
+    assert_eq!(more.len(), 25);
+    assert!(phones.iter().all(|phone| more.contains(phone)));
 }
 
 #[test]
-fn the_seed_changes_random_arrivals_and_nothing_else() {
+fn the_seed_changes_neither_phones_nor_the_hash() {
     let (one, two) = (parse(EXAMPLE), parse(&edited("seed: 1", "seed: 2")));
     assert_eq!(one.every_phone(), two.every_phone());
-    assert_eq!(group(&one, "sensors"), group(&two, "sensors"));
-    assert_ne!(arrivals(&one, "people"), arrivals(&two, "people"));
     assert_eq!(one.hash(), two.hash());
 }
 
+/// The example, which goes on for a minute, with these steps for its sensors.
+fn sensors(steps: &str) -> String {
+    let own = "  sensors-start: {at: 2s, who: sensors, do: register, gap: 100ms}\n";
+    edited(own, steps).replace("at: 10s", "at: 60s")
+}
+
+/// Phones of a group do not all have the same steps in the same order.
 #[test]
-fn steps_of_groups_and_of_the_timeline_are_in_order() {
-    let listed = edited(
-        "phones: {}",
-        "phones:\n  one: {supi: imsi-999700000009000, gnb: gnb-1}",
-    )
-    .replace(
-        "timeline: []",
-        "timeline:\n  - {at: 2s, phone: one, do: register}\n  - {at: 2s, phone: one, do: ping}",
-    );
-    let steps = parse(&listed).every_step();
-    assert!(steps.is_sorted_by_key(|step| step.at));
-    let mut at_two = steps
-        .iter()
-        .filter(|step| step.at == Duration::from_secs(2));
-    assert_eq!(at_two.next().unwrap().action, Action::Register);
-    assert!(matches!(at_two.next().unwrap().action, Action::Ping(_)));
-    assert_eq!(at_two.next().unwrap().phone, name("sensors-1"));
+fn finds_steps_that_do_not_fit_for_each_phone() {
+    let register = "  a: {at: 2s, who: sensors, do: register, gap: 1s}\n";
+    let left = "no registration left";
+    for (steps, message) in [
+        // Sensor 3 registers at 4 s.
+        (
+            "  b: {at: 3s, who: sensors-3, do: deregister}\n",
+            Some(left),
+        ),
+        ("  b: {at: 4s, who: sensors-3, do: deregister}\n", None),
+        ("  b: {at: 5s, who: sensors-3, do: deregister}\n", None),
+        (
+            "  0: {at: 4s, who: sensors-3, do: deregister}\n",
+            Some("Steps at the same moment happen in the order of their names"),
+        ),
+        // The last one registers at 31 s.
+        ("  b: {at: 1s, who: sensors, do: deregister}\n", Some(left)),
+        ("  b: {at: 31s, who: sensors, do: deregister}\n", None),
+        (
+            "  b: {at: 3s, who: sensors, do: deregister, gap: 1s}\n",
+            None,
+        ),
+        // Chance decides what is first.
+        (
+            "  b: {at: 1s, who: sensors-3, do: deregister, over: 9s}\n",
+            None,
+        ),
+        (
+            "  b: {at: 1s, who: sensors-3, do: deregister, over: 3s}\n",
+            Some(left),
+        ),
+        (
+            "  b: {at: 40s, who: sensors, do: switch_off, over: 9s}\n  \
+             c: {at: 50s, who: sensors, do: close_session}\n",
+            Some("has no session 1"),
+        ),
+        (
+            "  b: {at: 40s, who: sensors, do: switch_off, over: 9s}\n  \
+             c: {at: 45s, who: sensors, do: close_session}\n",
+            None,
+        ),
+        // The very last moment at which one of them can have left.
+        (
+            "  b: {at: 40s, who: sensors, do: switch_off, over: 9s}\n  \
+             c: {at: 48999999999ns, who: sensors, do: close_session}\n",
+            None,
+        ),
+        (
+            "  b: {at: 40s, who: sensors, do: switch_off, over: 9s}\n  \
+             c: {at: 49s, who: sensors, do: close_session}\n",
+            Some("has no session 1"),
+        ),
+        ("  b: {at: 40s, who: sensors, do: close_session}\n", None),
+        (
+            "  b: {at: 40s, who: sensors, do: close_session}\n  \
+             c: {at: 41s, who: sensors, do: close_session}\n",
+            Some("sensors has no session 1"),
+        ),
+    ] {
+        let yaml = sensors(&format!("{register}{steps}"));
+        match (Scenario::parse(&yaml), message) {
+            (Ok(_), None) => {}
+            (Err(problems), Some(message)) => {
+                let [problem] = &problems[..] else {
+                    panic!("{steps}: {problems:?}")
+                };
+                assert!(problem.message.contains(message), "{steps}: {problem}");
+            }
+            (found, _) => panic!("{steps}: {:?}", found.map(|_| "accepted")),
+        }
+    }
+}
+
+#[test]
+fn rejects_steps_that_do_not_spread() {
+    for (keys, word, message) in [
+        ("gap: 0s", "0s", "`gap` has to be more than zero"),
+        ("over: 0s", "0s", "`over` has to be more than zero"),
+        (
+            "gap: 1ms, over: 1s",
+            "1ms",
+            "`gap` and `over` exclude each other",
+        ),
+        (
+            "gap: 2s",
+            "2s,",
+            "the run stops before all of these phones have done this",
+        ),
+        (
+            "over: 58000000001ns",
+            "2s,",
+            "the run stops before all of these phones have done this",
+        ),
+        (
+            "over: 2s, every: 1s",
+            "1s}",
+            "`over` cannot take longer than `every`, or rounds would overlap",
+        ),
+        (
+            "over: 2s, every: 1s, times: 2",
+            "1s,",
+            "`over` cannot take longer than `every`, or rounds would overlap",
+        ),
+        (
+            "gap: 100ms, every: 2899ms",
+            "2899ms",
+            "the whole queue of `gap` cannot take longer than `every`, or rounds would overlap",
+        ),
+    ] {
+        let yaml = sensors(&format!(
+            "  a: {{at: 2s, who: sensors, do: flood, {keys}}}\n"
+        ));
+        let problems = Scenario::parse(&yaml).expect_err(keys);
+        let [problem] = &problems[..] else {
+            panic!("{keys}: {problems:?}")
+        };
+        assert_eq!(problem.message, message, "{keys}");
+        let line = yaml.lines().nth(usize::try_from(problem.line).unwrap() - 1);
+        let column = usize::try_from(problem.column).unwrap() - 1;
+        let at = &line.unwrap_or_default()[column..];
+        assert!(at.starts_with(word), "{keys}: points at {at:?}");
+    }
+    for keys in [
+        "over: 58s",
+        "gap: 1999ms",
+        "over: 1s, every: 1s",
+        "gap: 100ms, every: 2900ms",
+        "over: 2s, every: 1s, times: 1",
+    ] {
+        let yaml = sensors(&format!(
+            "  a: {{at: 2s, who: sensors, do: flood, {keys}}}\n"
+        ));
+        assert!(Scenario::parse(&yaml).is_ok(), "{keys}");
+    }
 }
 
 #[test]
 fn hash_covers_groups() {
     let original = parse(EXAMPLE).hash();
+    let renamed = parse(&EXAMPLE.replace("sensors", "cameras"));
+    assert_ne!(renamed.hash(), original);
     for (from, to) in [
-        ("  sensors:", "  cameras:"),
         ("count: 30", "count: 29"),
         ("imsi-999700000001001", "imsi-999700000001002"),
         ("[gnb-1, gnb-2]", "[gnb-2, gnb-1]"),
@@ -249,11 +271,12 @@ fn hash_covers_groups() {
             "    slice: \"3\"\n",
             "    slice: \"3\"\n    requested_slices: [\"3\"]\n",
         ),
-        ("start: 2s", "start: 3s"),
-        ("every: 100ms", "every: 101ms"),
-        ("steady\n      every: 100ms", "together"),
-        ("steady\n      every: 100ms", "random\n      within: 100ms"),
-        ("within: 8s", "within: 7s"),
+        ("sensors-start", "sensors-begin"),
+        ("at: 2s", "at: 3s"),
+        ("gap: 100ms", "gap: 101ms"),
+        (", gap: 100ms", ""),
+        ("gap: 100ms", "over: 100ms"),
+        ("over: 8s", "over: 7s"),
         ("open_session_after: 1s", "open_session_after: 2s"),
         ("    open_session_after: 1s\n", ""),
         ("count: 30", "subscription: wrong_key\n    count: 30"),
@@ -278,15 +301,13 @@ fn a_scenario_without_groups_can_say_so() {
 #[test]
 fn rejects_groups_that_cannot_be() {
     let long = "x".repeat(61);
+    let renamed = EXAMPLE
+        .replace("sensors", &long)
+        .replace(&format!("{long}-start"), "start");
+    rejects(&renamed, "count: 30", "more than 63 characters");
     for (from, to, line, message) in [
         ("count: 30", "count: 0", "count: 0", "at least one phone"),
         ("count: 30", "count: -1", "count: -1", ""),
-        (
-            "  sensors:",
-            &format!("  {long}:"),
-            "count: 30",
-            "more than 63 characters",
-        ),
         (
             "imsi-999700000001001",
             "imsi-001010000001001",
@@ -333,42 +354,18 @@ fn rejects_groups_that_cannot_be() {
             "slice 9 is already on",
         ),
         (
-            "      every: 100ms\n",
-            "",
-            "pattern: steady",
-            "needs the key `every`",
-        ),
-        (
-            "      within: 8s\n",
-            "",
-            "pattern: random",
-            "needs the key `within`",
-        ),
-        (
-            "every: 100ms",
-            "every: 100ms\n      within: 1s",
-            "within: 1s",
-            "only belongs",
-        ),
-        (
-            "within: 8s",
-            "within: 8s\n      every: 1s",
-            "every: 1s",
-            "only belongs",
-        ),
-        (
-            "pattern: steady",
-            "pattern: poisson",
-            "pattern: poisson",
-            "unknown variant",
-        ),
-        (
             "open_session_after: 1s",
             "open_session_after:",
             "open_session_after:",
             "",
         ),
         ("count: 30", "size: 30", "size: 30", "unknown field"),
+        (
+            "count: 30",
+            "count: 30\n    arrival: {start: 1s, pattern: together}",
+            "arrival:",
+            "Remove `arrival`",
+        ),
     ] {
         rejects(&edited(from, to), line, message);
     }
@@ -396,16 +393,10 @@ fn rejects_phones_that_are_in_two_places() {
             "a phone in the group sensors is called sensors-30 too",
         ),
         (
-            "timeline: []",
-            "timeline: [{at: 9s, phone: sensors-30, do: ping}]",
             "timeline:",
-            "sensors-30 is in the group sensors",
-        ),
-        (
-            "timeline: []",
-            "timeline: [{at: 9s, phone: sensors-31, do: ping}]",
-            "timeline:",
-            "no phone named sensors-31",
+            "timeline:\n  a: {at: 9s, who: sensors-31, do: ping}",
+            "a:",
+            "no phone or group named sensors-31",
         ),
     ] {
         rejects(&edited(from, to), line, message);
@@ -417,7 +408,6 @@ fn accepts_groups_at_the_limits() {
     let long = "x".repeat(60);
     for (from, to) in [
         ("count: 30", "count: 499980"),
-        ("  sensors:", &format!("  {long}:")),
         ("imsi-999700000001001", "imsi-999709999999970"),
         ("imsi-999700000001001", "imsi-999700000000021"),
         (
@@ -426,10 +416,18 @@ fn accepts_groups_at_the_limits() {
              sensors-01: {supi: imsi-999700000001000, gnb: gnb-1}",
         ),
     ] {
-        let yaml = edited(from, to).replace("every: 100ms", "every: 1us");
+        let yaml = edited(from, to).replace("gap: 100ms", "gap: 1us");
         assert!(Scenario::parse(&yaml).is_ok(), "{to}");
     }
-    let too_many = edited("count: 30", "count: 499981").replace("every: 100ms", "every: 1us");
+    assert!(
+        Scenario::parse(
+            &EXAMPLE
+                .replace("sensors", &long)
+                .replace(&format!("{long}-start"), "s")
+        )
+        .is_ok()
+    );
+    let too_many = edited("count: 30", "count: 499981").replace("gap: 100ms", "gap: 1us");
     rejects(&too_many, "count: 499981", "at most 500000 phones");
 }
 
@@ -437,21 +435,21 @@ fn accepts_groups_at_the_limits() {
 /// people could do so just before 9.5 s.
 #[test]
 fn every_phone_has_to_be_done_before_the_run_stops() {
-    let message = "the run stops before all of these phones are done";
+    let message = "the run stops before all of these phones open their data sessions";
     let only_sensors = |stop: &str| {
-        let (before, rest) = EXAMPLE.split_once("  people:").expect("people");
-        let (_, after) = rest.split_once("  sensors:").expect("sensors");
-        format!("{before}  sensors:{after}").replace("at: 10s", &format!("at: {stop}"))
+        let own = "  people-arrive: {at: 1s, who: people, do: register, over: 8s}\n";
+        edited(own, "").replace("at: 10s", &format!("at: {stop}"))
     };
-    rejects(&only_sensors("5900ms"), "start: 2s", message);
+    rejects(&only_sensors("5900ms"), "sensors-start:", message);
     assert!(Scenario::parse(&only_sensors("5900001us")).is_ok());
 
-    rejects(&edited("at: 10s", "at: 9499ms"), "start: 1s", message);
+    rejects(&edited("at: 10s", "at: 9499ms"), "people-arrive:", message);
     assert!(Scenario::parse(&edited("at: 10s", "at: 9500ms")).is_ok());
 
     // Too long to compute.
-    let forever = edited("every: 100ms", "every: 5000000h").replace("30", "499980");
-    rejects(&forever, "start: 2s", message);
+    let forever = edited("gap: 100ms", "gap: 5000000h").replace("30", "499980");
+    let message = "the run stops before all of these phones have done this";
+    rejects(&forever, "sensors-start:", message);
 }
 
 #[test]

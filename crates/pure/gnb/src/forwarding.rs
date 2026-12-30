@@ -15,7 +15,7 @@ use core::time::Duration;
 use rusty_core_codec::{
     gtpu::{self, Packet, PduSessionContainer},
     ngap::{HandoverCommandTransfer, RanUeNgapId, SessionItem, Tunnel, TunnelAddress},
-    traffic::{Amount, TunnelDatagram},
+    traffic::{Amount, Example, TunnelDatagram, amount_of},
     xnap::{AdmittedSession, Forwarding},
 };
 use rusty_core_node::{NodeId, TimerId};
@@ -150,11 +150,10 @@ fn cancel(timer: Option<TimerId>, ctx: &mut Ctx<'_>) {
 /// The user packets in a datagram.
 fn amount((_, _, datagram): &Waiting) -> Amount {
     let octets = match Packet::decode(&datagram.octets).map(|packet| packet.message) {
-        Ok(gtpu::Message::Data(octets)) => octets.len() as u64,
+        Ok(gtpu::Message::Data(octets)) => octets.len(),
         _ => return Amount::default(),
     };
-    let one = Amount { packets: 1, octets };
-    datagram.stands_for.unwrap_or(one)
+    amount_of(datagram.stands_for, octets)
 }
 
 impl Gnb {
@@ -259,9 +258,12 @@ impl Gnb {
     pub(crate) fn keep(
         &mut self,
         (sender, downlink): (Sender, Teid),
-        waiting: Waiting,
+        mut waiting: Waiting,
         ctx: &mut Ctx<'_>,
     ) {
+        // Its packets go on together.
+        let example = &mut waiting.2.stands_for;
+        *example = example.map(Example::at_once);
         let is_coming = self.is_coming(downlink);
         let Some(here) = self.forwards.here.get_mut(&downlink) else {
             return;
@@ -475,6 +477,7 @@ impl Gnb {
     ) -> bool {
         if let Some(downlink) = self.sessions.get(id, session).map(|data| data.downlink) {
             self.end_forwarding(downlink, false, ctx);
+            self.seconds.note_end(id, session);
         }
         self.sessions.remove(id, session)
     }

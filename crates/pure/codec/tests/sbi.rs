@@ -11,12 +11,13 @@ use rusty_core_codec::{
     nas::NasContainer,
     ngap::Transfer,
     sbi::{
-        Challenge, Request, RequestId, Response, Resynchronization,
+        Challenge, RecoveryTime, Request, RequestId, Response, ResponseTo, Resynchronization,
         namf::{self, N1N2MessageTransfer, NotifyTransferFailure, Transferred},
         nausf::{self, Answer, AuthCtxId, Authentication, Confirm, Confirmation, EapStep, Method},
         nsmf::{
             self, CreateError, CreateSmContext, Error, FromGnb, NotifySmContextStatus,
-            ReleaseSmContext, SmContextRef, ToGnb, UpdateError, UpdateSmContext, Updated,
+            ReleaseError, ReleaseSmContext, SmContextCreated, SmContextRef, ToGnb, UpdateError,
+            UpdateSmContext, Updated,
         },
         nudm::{
             self, Allowed, AuthData, DefaultQos, DeregisterAmf, DeregisterSmf, EapVector,
@@ -153,6 +154,19 @@ fn eap_packets_are_saved_and_stay() {
     }
 }
 
+/// The answer to an update that failed.
+fn failed(error: Error, gnb: ToGnb) -> ResponseTo<UpdateSmContext> {
+    Response {
+        id: ID,
+        result: Err(UpdateError {
+            error,
+            nas: None,
+            gnb: Some(gnb),
+            recovery_time: RecoveryTime::ZERO,
+        }),
+    }
+}
+
 /// Everything that an AMF and an SMF ask for a data session.
 #[test]
 fn session_operations_are_saved_and_have_no_keys() {
@@ -168,6 +182,8 @@ fn session_operations_are_saved_and_have_no_keys() {
             slice: "1".parse().unwrap(),
             dnn: "internet".parse().unwrap(),
             nas: request(),
+            gnb: Some("000001/24".parse().unwrap()),
+            recovery_time: RecoveryTime::ZERO,
         },
     };
     let update = |gnb| Request {
@@ -179,18 +195,27 @@ fn session_operations_are_saved_and_have_no_keys() {
             user_plane: Some(nsmf::UserPlaneState::Deactivated),
             handover: Some(nsmf::HandoverState::Preparing),
             release: None,
+            after: Some(ID),
         },
     };
     let release = Request {
         id: ID,
         operation: ReleaseSmContext { context },
     };
-    let error = Error::DnnNotSupported;
-    let nas = Some(request());
+    let recovery_time = RecoveryTime::ZERO;
+    let refusal = CreateError {
+        error: Error::DnnNotSupported,
+        nas: Some(request()),
+        recovery_time,
+    };
+    let created = SmContextCreated {
+        context,
+        recovery_time,
+    };
     let updated = |gnb| update(None).respond(Ok(Updated { nas: None, gnb }));
     check_without_keys(vec![
-        nsmf::Message::CreateSmContextResponse(create.respond(Ok(context))),
-        nsmf::Message::CreateSmContextResponse(create.respond(Err(CreateError { error, nas }))),
+        nsmf::Message::CreateSmContextResponse(create.respond(Ok(created))),
+        nsmf::Message::CreateSmContextResponse(create.respond(Err(refusal))),
         nsmf::Message::CreateSmContext(create),
         nsmf::Message::UpdateSmContext(update(Some(FromGnb::SetUp(transfer())))),
         nsmf::Message::UpdateSmContext(update(Some(FromGnb::NotSetUp(transfer())))),
@@ -200,24 +225,30 @@ fn session_operations_are_saved_and_have_no_keys() {
         nsmf::Message::UpdateSmContext(update(Some(FromGnb::HandoverRefused(transfer())))),
         nsmf::Message::UpdateSmContext(update(Some(FromGnb::PathSwitch(transfer())))),
         nsmf::Message::UpdateSmContext(update(Some(FromGnb::NoPathSwitch(transfer())))),
+        nsmf::Message::UpdateSmContext(update(Some(FromGnb::LetGo(transfer())))),
         nsmf::Message::UpdateSmContextResponse(updated(None)),
         nsmf::Message::UpdateSmContextResponse(updated(Some(ToGnb::HandOver(transfer())))),
         nsmf::Message::UpdateSmContextResponse(updated(Some(ToGnb::SetUp(transfer())))),
-        nsmf::Message::UpdateSmContextResponse(update(None).respond(Err(UpdateError {
-            error: Error::ContextNotFound,
-            nas: None,
-            gnb: Some(ToGnb::Release(transfer())),
-        }))),
-        nsmf::Message::UpdateSmContextResponse(update(None).respond(Err(UpdateError {
-            error: Error::HandoverRefused,
-            nas: None,
-            gnb: Some(ToGnb::DoNotHandOver(transfer())),
-        }))),
+        nsmf::Message::UpdateSmContextResponse(failed(
+            Error::ContextNotFound,
+            ToGnb::Release(transfer()),
+        )),
+        nsmf::Message::UpdateSmContextResponse(failed(
+            Error::HandoverRefused,
+            ToGnb::DoNotHandOver(transfer()),
+        )),
         nsmf::Message::ReleaseSmContextResponse(release.respond(Ok(()))),
-        nsmf::Message::ReleaseSmContextResponse(release.respond(Err(Error::ContextNotFound))),
+        nsmf::Message::ReleaseSmContextResponse(release.respond(Err(ReleaseError {
+            error: Error::ContextNotFound,
+            recovery_time: RecoveryTime::ZERO,
+        }))),
         nsmf::Message::ReleaseSmContext(release),
     ]);
+}
 
+/// What an SMF asks a UDM.
+#[test]
+fn questions_about_a_subscription_are_saved_and_have_no_keys() {
     let get = Request {
         id: ID,
         operation: GetSessionData {
@@ -269,11 +300,13 @@ fn what_an_smf_starts_is_saved_and_has_no_keys() {
         operation: N1N2MessageTransfer {
             supi,
             session,
+            context: SmContextRef(7),
             slice,
             nas,
             gnb,
             skip_if_idle: true,
             notify: Some(SmContextRef(7)),
+            recovery_time: RecoveryTime::ZERO,
         },
     };
     let nas = Some(NasContainer(vec![0x2E, 5, 1, 0xC2]));
@@ -322,16 +355,25 @@ fn what_an_smf_starts_is_saved_and_has_no_keys() {
             slice,
             dnn: "internet".parse().unwrap(),
             plmn: "999-70".parse().unwrap(),
+            recovery_time: RecoveryTime::ZERO,
         },
     };
     let deregister = Request {
         id: ID,
-        operation: DeregisterSmf { supi, session },
+        operation: DeregisterSmf {
+            supi,
+            session,
+            recovery_time: RecoveryTime::ZERO,
+        },
     };
     let guami = "999-70-010041".parse().unwrap();
     let leave = Request {
         id: ID,
-        operation: DeregisterAmf { supi, guami },
+        operation: DeregisterAmf {
+            supi,
+            guami,
+            recovery_time: RecoveryTime::ZERO,
+        },
     };
     check_without_keys(vec![
         nudm::Message::DeregisterAmfResponse(leave.respond(Err(nudm::Error::InvalidGuami))),

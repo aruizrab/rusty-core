@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 use std::net::Ipv4Addr;
 
 use rusty_core_codec::ngap::{NodeName, TunnelAddress};
+use rusty_core_codec::session::Protected;
 use rusty_core_crypto::Profile;
 use rusty_core_gnb::{self as gnb, Gnb};
 use rusty_core_node::{NodeId, Time};
@@ -29,6 +30,10 @@ pub(crate) fn radio(
     radio.open_group(AMF.group());
     radio.open_group(UPF.group());
     let gnb = Gnb::new(gnb::Config {
+        protects: Protected {
+            integrity: true,
+            ciphering: true,
+        },
         amf: AMF,
         amf_address: TunnelAddress::V4(Ipv4Addr::LOCALHOST),
         cell: gnb::Cell {
@@ -43,12 +48,30 @@ pub(crate) fn radio(
         n3_address,
         upfs: BTreeMap::from([(configuration.n3_address, UPF)]),
         inactivity_timer: None,
+        most_phones: None,
         neighbors: std::collections::BTreeMap::new(),
     });
     radio
         .insert(GNB, AnyNode::Gnb(Box::new(gnb.unwrap())), Time::ZERO)
         .unwrap();
-    let supi: Supi = supi.parse().unwrap();
+    add_phone(
+        &mut radio,
+        PHONE,
+        configuration,
+        keys,
+        supi.parse().unwrap(),
+    );
+    radio
+}
+
+/// Adds a phone at the gNB that waits for commands.
+pub(crate) fn add_phone(
+    radio: &mut Sim<AnyNode, Between>,
+    id: NodeId,
+    configuration: &Configuration,
+    keys: &KeyFile,
+    supi: Supi,
+) {
     let concealment_key = keys.home_network.first_key_value().map(|(id, key)| {
         let public_key = key.private_key.public_key(Profile::B).unwrap();
         ConcealmentKey::new(*id, public_key).unwrap()
@@ -57,15 +80,16 @@ pub(crate) fn radio(
         gnb: GNB,
         supi,
         network: configuration.plmn,
+        device: "imeisv-0099970000000101".parse().unwrap(),
         k: keys.subscribers[&supi].k.clone(),
         opc: keys.subscribers[&supi].opc.clone(),
         concealment_key,
         slices: vec![],
         movement: None,
+        traffic: None,
     });
     let phone = AnyNode::Phone(Box::new(phone.unwrap()));
-    radio.insert(PHONE, phone, Time::ZERO).unwrap();
-    radio
+    radio.insert(id, phone, Time::ZERO).unwrap();
 }
 
 pub(crate) fn phone(radio: &Sim<AnyNode, Between>) -> &Phone {

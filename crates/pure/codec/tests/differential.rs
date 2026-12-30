@@ -133,6 +133,17 @@ fn tunnel(address: &[u8], teid: [u8; 4]) -> UPTransportLayerInformation<'static>
 fn flow_parameters(dropped: bool) -> [(u64, QosFlowLevelQosParameters); 2] {
     use PreEmptionCapability::{may_trigger_pre_emption, shall_not_trigger_pre_emption};
     use PreEmptionVulnerability::{not_pre_emptable, pre_emptable};
+    // Only flow 63 has a guaranteed rate, and the other one ignores it.
+    let guaranteed = |is_dropped: bool| GBRQosInformation {
+        maximum_flow_bit_rate_dl: BitRate(128_000),
+        maximum_flow_bit_rate_ul: BitRate(129_000),
+        guaranteed_flow_bit_rate_dl: BitRate(64_000),
+        guaranteed_flow_bit_rate_ul: BitRate(65_000),
+        notification_control: is_dropped.then_some(NotificationControl::notification_requested),
+        maximum_packet_loss_rate_dl: is_dropped.then_some(PacketLossRate(1000)),
+        maximum_packet_loss_rate_ul: is_dropped.then_some(PacketLossRate(0)),
+        ie_extensions: None,
+    };
     let parameters = |five_qi, level, capability, vulnerability| QosFlowLevelQosParameters {
         qos_characteristics: QosCharacteristics::nonDynamic5QI(NonDynamic5QIDescriptor {
             five_qi: FiveQI(five_qi),
@@ -147,7 +158,7 @@ fn flow_parameters(dropped: bool) -> [(u64, QosFlowLevelQosParameters); 2] {
             pre_emption_vulnerability: vulnerability,
             ie_extensions: None,
         },
-        gbr_qos_information: None,
+        gbr_qos_information: (dropped || five_qi == 254).then(|| guaranteed(dropped)),
         reflective_qos_attribute: dropped.then_some(ReflectiveQosAttribute::subject_to),
         additional_qos_flow_information: dropped
             .then_some(AdditionalQosFlowInformation::more_likely),
@@ -164,6 +175,43 @@ fn flow_parameters(dropped: bool) -> [(u64, QosFlowLevelQosParameters); 2] {
         ),
     ]
 }
+
+/// That of [`samples::security_policy`].
+fn security_indication() -> SecurityIndication {
+    let downlink = oxirush_ngap::encode(&MaximumIntegrityProtectedDataRate::bitrate64kbs);
+    let extension = ProtocolExtensionField {
+        id: ProtocolExtensionID(151),
+        criticality: Criticality::Ignore,
+        extension_value: downlink.unwrap().into(),
+    };
+    SecurityIndication {
+        integrity_protection_indication: IntegrityProtectionIndication::preferred,
+        confidentiality_protection_indication: ConfidentialityProtectionIndication::not_needed,
+        maximum_integrity_protected_data_rate_ul: Some(
+            MaximumIntegrityProtectedDataRate::maximum_UE_rate,
+        ),
+        ie_extensions: Some(ProtocolExtensionContainer(vec![extension])),
+    }
+}
+
+/// That of [`samples::path_switched_transfer`].
+fn all_required() -> SecurityIndication {
+    SecurityIndication {
+        integrity_protection_indication: IntegrityProtectionIndication::required,
+        confidentiality_protection_indication: ConfidentialityProtectionIndication::required,
+        maximum_integrity_protected_data_rate_ul: Some(
+            MaximumIntegrityProtectedDataRate::maximum_UE_rate,
+        ),
+        ie_extensions: None,
+    }
+}
+
+/// That of [`samples::PROTECTED`].
+const SECURITY_RESULT: SecurityResult = SecurityResult {
+    integrity_protection_result: IntegrityProtectionResult::performed,
+    confidentiality_protection_result: ConfidentialityProtectionResult::not_performed,
+    ie_extensions: None,
+};
 
 /// The part of [`samples::setup_request_transfer`], on request with everything set that
 /// is dropped.
@@ -192,6 +240,7 @@ fn setup_request_transfer(dropped: bool) -> Vec<u8> {
             [1, 2, 3, 4],
         )),
         ie::PDUSessionType::field_of::<Transfer>(PDUSessionType::ipv4v6),
+        ie::SecurityIndication::field_of::<Transfer>(security_indication()),
         ie::QosFlowSetupRequestList::field_of::<Transfer>(flows),
     ];
     let transfer = PDUSessionResourceSetupRequestTransfer {
@@ -222,7 +271,7 @@ fn setup_response_transfer(dropped: bool) -> Vec<u8> {
             ie_extensions: None,
         },
         additional_dl_qos_flow_per_tnl_information: None,
-        security_result: None,
+        security_result: Some(SECURITY_RESULT),
         qos_flow_failed_to_setup_list: Some(QosFlowListWithCause(vec![failed])),
         ie_extensions: None,
     })
@@ -369,7 +418,7 @@ fn handover_accepted_transfer() -> Vec<u8> {
     encoded(&HandoverRequestAcknowledgeTransfer {
         dl_ngu_up_tnl_information: tunnel(&[192, 0, 2, 2], [0xFF; 4]),
         dl_forwarding_up_tnl_information: Some(both_addresses()),
-        security_result: None,
+        security_result: Some(SECURITY_RESULT),
         qos_flow_setup_response_list: QosFlowListWithDataForwarding(vec![
             flow(1, true),
             flow(2, false),
@@ -727,6 +776,14 @@ fn handover() -> Vec<NGAPPDU<'static>> {
 }
 
 /// The messages about a path switch, for [`theirs`].
+fn security_information() -> UserPlaneSecurityInformation {
+    UserPlaneSecurityInformation {
+        security_result: SECURITY_RESULT,
+        security_indication: security_indication(),
+        ie_extensions: None,
+    }
+}
+
 fn path_switch() -> Vec<NGAPPDU<'static>> {
     let not_switched = || {
         encoded(&PathSwitchRequestSetupFailedTransfer {
@@ -757,7 +814,7 @@ fn path_switch() -> Vec<NGAPPDU<'static>> {
                     path_switch_request_transfer: encoded(&PathSwitchRequestTransfer {
                         dl_ngu_up_tnl_information: tunnel(&[192, 0, 2, 2], [0xFF; 4]),
                         dl_ngu_tnl_information_reused: None,
-                        user_plane_security_information: None,
+                        user_plane_security_information: Some(security_information()),
                         qos_flow_accepted_list: QosFlowAcceptedList(vec![
                             accepted(1),
                             accepted(63),
@@ -795,7 +852,7 @@ fn path_switch() -> Vec<NGAPPDU<'static>> {
                     path_switch_request_acknowledge_transfer: encoded(
                         &PathSwitchRequestAcknowledgeTransfer {
                             ul_ngu_up_tnl_information: Some(both_addresses()),
-                            security_indication: None,
+                            security_indication: Some(all_required()),
                             ie_extensions: None,
                         }
                     )
@@ -907,6 +964,15 @@ fn theirs() -> Vec<NGAPPDU<'static>> {
             UserLocationInformation(location()),
         ),
         build_ngap!(
+            NASNonDeliveryIndication,
+            AMF_UE_NGAP_ID(AMF_UE_ID),
+            RAN_UE_NGAP_ID(RAN_UE_ID),
+            NAS_PDU(NAS.to_vec()),
+            Cause(Cause::radioNetwork(
+                CauseRadioNetwork::xn_handover_triggered
+            )),
+        ),
+        build_ngap!(
             InitialContextSetupRequest,
             AMF_UE_NGAP_ID(AMF_UE_ID),
             RAN_UE_NGAP_ID(RAN_UE_ID),
@@ -924,6 +990,32 @@ fn theirs() -> Vec<NGAPPDU<'static>> {
         ),
         build_ngap!(
             InitialContextSetupFailure,
+            AMF_UE_NGAP_ID(AMF_UE_ID),
+            RAN_UE_NGAP_ID(RAN_UE_ID),
+            Cause(Cause::radioNetwork(
+                CauseRadioNetwork::radio_resources_not_available
+            )),
+            CriticalityDiagnostics(diagnostics()),
+        ),
+        build_ngap!(
+            UEContextModificationRequest,
+            AMF_UE_NGAP_ID(AMF_UE_ID),
+            RAN_UE_NGAP_ID(RAN_UE_ID),
+            UEAggregateMaximumBitRate(UEAggregateMaximumBitRate {
+                ue_aggregate_maximum_bit_rate_dl: downlink,
+                ue_aggregate_maximum_bit_rate_ul: uplink,
+                ie_extensions: None,
+            }),
+        ),
+        build_ngap!(
+            UEContextModificationResponse,
+            AMF_UE_NGAP_ID(AMF_UE_ID),
+            RAN_UE_NGAP_ID(RAN_UE_ID),
+            UserLocationInformation(location()),
+            CriticalityDiagnostics(diagnostics()),
+        ),
+        build_ngap!(
+            UEContextModificationFailure,
             AMF_UE_NGAP_ID(AMF_UE_ID),
             RAN_UE_NGAP_ID(RAN_UE_ID),
             Cause(Cause::radioNetwork(
@@ -1068,6 +1160,20 @@ fn theirs() -> Vec<NGAPPDU<'static>> {
             ])),
             UserLocationInformation(location()),
             CriticalityDiagnostics(diagnostics()),
+        ),
+        build_ngap!(
+            PDUSessionResourceNotify,
+            AMF_UE_NGAP_ID(AMF_UE_ID),
+            RAN_UE_NGAP_ID(RAN_UE_ID),
+            PDUSessionResourceReleasedListNot(PDUSessionResourceReleasedListNot(vec![
+                PDUSessionResourceReleasedItemNot {
+                    pdu_session_id: PDUSessionID(5),
+                    pdu_session_resource_notify_released_transfer: release_command_transfer()
+                        .into(),
+                    ie_extensions: None,
+                }
+            ])),
+            UserLocationInformation(location()),
         ),
         build_ngap!(
             NGReset,
@@ -1341,5 +1447,7 @@ proptest! {
         check!(command, HandoverCommandTransfer);
         let command = ours::ReleaseCommandTransfer { cause };
         check!(command, PDUSessionResourceReleaseCommandTransfer);
+        // It has the same fields.
+        check!(command, PDUSessionResourceNotifyReleasedTransfer);
     }
 }

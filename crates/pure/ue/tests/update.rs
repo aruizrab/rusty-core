@@ -191,7 +191,7 @@ fn tries_five_times_and_makes_a_pause() {
 #[test]
 fn tries_again_after_the_connection_failed() {
     for (downlink, failure) in [
-        (Downlink::Reject, Failure::NoConnection),
+        (Downlink::Reject { wait: None }, Failure::NoConnection),
         (Downlink::Release, Failure::ConnectionLost),
     ] {
         let mut bench = Bench::updating_anew();
@@ -205,6 +205,21 @@ fn tries_again_after_the_connection_failed() {
         let did = bench.wait(T3511);
         bench.assert_update(&did, &[1]);
     }
+}
+
+/// §5.5.1.3.7 b: no attempt counts.
+#[test]
+fn waits_until_the_gnb_has_room() {
+    let mut bench = Bench::updating_anew();
+    let after = Duration::from_secs(3);
+    for _ in 0..10 {
+        let wait = Some(3);
+        let did = bench.radio(Downlink::Reject { wait });
+        assert_eq!(did, [Did::Reported(Event::NoRoom { after })]);
+        let did = bench.wait(after);
+        bench.assert_update(&did, &[1]);
+    }
+    assert_eq!(bench.answer(accept_update()), [UPDATED]);
 }
 
 /// §5.5.1.3.5.
@@ -229,6 +244,7 @@ fn does_what_the_cause_of_a_reject_says() {
         gone(Departure::Removed(Some(cause))),
     ];
     assert_eq!(bench.answer(RegistrationReject::new(cause)), expected);
+    bench.radio(Downlink::Release);
     assert_eq!(bench.wait(T3502), NOTHING);
 
     // It may not use this area, and has no other.

@@ -113,6 +113,18 @@ messages! {
         121 Ignore Expected location: UserLocation,
     }
 
+    /// The gNB could not give a NAS message of the AMF to the phone (TS 38.413 §9.2.5.4).
+    NasNonDeliveryIndication = 19 Initiating Ignore {
+        /// The number that the AMF gave the phone.
+        10 Reject Required amf_ue_id: AmfUeNgapId,
+        /// The number that the gNB gave the phone.
+        85 Reject Required ran_ue_id: RanUeNgapId,
+        /// The message.
+        38 Ignore Expected nas: NasPdu,
+        /// Why.
+        15 Ignore Expected cause: Cause,
+    }
+
     /// The AMF gives the gNB what it needs to serve a phone, above all the key
     /// (TS 38.413 §9.2.2.1).
     InitialContextSetupRequest = 14 Initiating Reject {
@@ -144,6 +156,41 @@ messages! {
 
     /// The gNB cannot serve the phone (TS 38.413 §9.2.2.3).
     InitialContextSetupFailure = 14 UnsuccessfulOutcome Reject {
+        /// The number that the AMF gave the phone.
+        10 Ignore Required amf_ue_id: AmfUeNgapId,
+        /// The number that the gNB gave the phone.
+        85 Ignore Required ran_ue_id: RanUeNgapId,
+        /// Why.
+        15 Ignore Expected cause: Cause,
+        /// What the gNB did not understand in the request.
+        19 Ignore Optional diagnostics: CriticalityDiagnostics,
+    }
+
+    /// The AMF changes what the gNB has for a phone (TS 38.413 §9.2.2.7).
+    UeContextModificationRequest = 40 Initiating Reject {
+        /// The number that the AMF gave the phone.
+        10 Reject Required amf_ue_id: AmfUeNgapId,
+        /// The number that the gNB gave the phone.
+        85 Reject Required ran_ue_id: RanUeNgapId,
+        /// The most that all sessions of the phone may use together, for flows
+        /// without a guaranteed rate.
+        110 Ignore Optional ue_ambr: Ambr,
+    }
+
+    /// The gNB has changed it (TS 38.413 §9.2.2.8).
+    UeContextModificationResponse = 40 SuccessfulOutcome Reject {
+        /// The number that the AMF gave the phone.
+        10 Ignore Required amf_ue_id: AmfUeNgapId,
+        /// The number that the gNB gave the phone.
+        85 Ignore Required ran_ue_id: RanUeNgapId,
+        /// Where the phone is.
+        121 Ignore Optional location: UserLocation,
+        /// What the gNB did not understand in the request.
+        19 Ignore Optional diagnostics: CriticalityDiagnostics,
+    }
+
+    /// The gNB has not changed it (TS 38.413 §9.2.2.9).
+    UeContextModificationFailure = 40 UnsuccessfulOutcome Reject {
         /// The number that the AMF gave the phone.
         10 Ignore Required amf_ue_id: AmfUeNgapId,
         /// The number that the gNB gave the phone.
@@ -279,6 +326,20 @@ messages! {
         121 Ignore Optional location: UserLocation,
         /// What the gNB did not understand in the command.
         19 Ignore Optional diagnostics: CriticalityDiagnostics,
+    }
+
+    /// The gNB let sessions go by itself (TS 38.413 §9.2.1.7). The list of flows that it released or
+    /// cannot serve as promised is not supported (issue #946). A message with it is refused.
+    PduSessionResourceNotify = 30 Initiating Ignore {
+        /// The number that the AMF gave the phone.
+        10 Reject Required amf_ue_id: AmfUeNgapId,
+        /// The number that the gNB gave the phone.
+        85 Reject Required ran_ue_id: RanUeNgapId,
+        /// The sessions, 1 to 256, each with a
+        /// [`ReleaseCommandTransfer`](super::ReleaseCommandTransfer).
+        67 Ignore Optional released: Vec<SessionItem>,
+        /// Where the phone is.
+        121 Ignore Optional location: UserLocation,
     }
 
     /// One side lost what it knew about some or all phones, and the other has to forget
@@ -561,9 +622,13 @@ impl Message {
             Self::InitialUeMessage(_)
             | Self::DownlinkNasTransport(_)
             | Self::UplinkNasTransport(_)
+            | Self::NasNonDeliveryIndication(_)
             | Self::InitialContextSetupRequest(_)
             | Self::InitialContextSetupResponse(_)
             | Self::InitialContextSetupFailure(_)
+            | Self::UeContextModificationRequest(_)
+            | Self::UeContextModificationResponse(_)
+            | Self::UeContextModificationFailure(_)
             | Self::UeContextReleaseRequest(_)
             | Self::UeContextReleaseCommand(_)
             | Self::UeContextReleaseComplete(_)
@@ -573,6 +638,7 @@ impl Message {
             | Self::PduSessionResourceModifyResponse(_)
             | Self::PduSessionResourceReleaseCommand(_)
             | Self::PduSessionResourceReleaseResponse(_)
+            | Self::PduSessionResourceNotify(_)
             | Self::HandoverRequired(_)
             | Self::HandoverCommand(_)
             | Self::HandoverPreparationFailure(_)

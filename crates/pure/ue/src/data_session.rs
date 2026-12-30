@@ -9,8 +9,9 @@ use rusty_core_codec::{
         DlNasTransport, GmmCause, NasContainer, RequestType, Side, UlNasTransport,
         sm::{
             self, Body, DecodeError, EstablishmentAccept, EstablishmentRequest, FlowDescription,
-            ModificationCommand, ModificationCommandReject, ModificationComplete, PduAddress,
-            QosRule, ReleaseCommand, ReleaseComplete, ReleaseRequest, SmCause, Status, Transaction,
+            ModificationCommand, ModificationCommandReject, ModificationComplete, NotChanged,
+            PduAddress, QosRule, ReleaseCommand, ReleaseComplete, ReleaseRequest, SmCause, Status,
+            Transaction,
         },
     },
     session::{Ambr, SessionType, SscMode},
@@ -152,6 +153,11 @@ impl DataSessions {
     /// Whether an open session can carry packets.
     pub(crate) fn has_user_plane(&self, id: PduSessionId) -> bool {
         self.all.get(&id).is_some_and(|entry| entry.has_user_plane)
+    }
+
+    /// Whether any session can carry packets.
+    pub(crate) fn have_user_plane(&self) -> bool {
+        self.all.values().any(|entry| entry.has_user_plane)
     }
 
     /// The network brought the user plane of a session back.
@@ -877,6 +883,7 @@ impl Phone {
             has_user_plane: true,
         };
         registered.sessions.all.insert(id, entry);
+        self.leaves_second(id);
     }
 
     /// The network changes an open session (TS 24.501 §6.3.2). A command that cannot be
@@ -909,7 +916,7 @@ impl Phone {
             self.drop_message(ctx);
             return;
         };
-        let changed = command.and_then(|command| {
+        let changed = command.map_err(NotChanged::Refused).and_then(|command| {
             let DataSession {
                 qos_rules, flows, ..
             } = &**session;
@@ -919,7 +926,14 @@ impl Phone {
         self.waits.modified(dnn.clone());
         let (flows, ambr) = match changed {
             Ok(changed) => changed,
-            Err(cause) => {
+            Err(NotChanged::Released(cause)) => {
+                if let Some(entry) = registered.sessions.take(id, ctx) {
+                    ctx.emit(|| Event::SessionNotChanged { session: id, cause });
+                    self.start_closing(registered, id, entry, cause, ctx);
+                }
+                return;
+            }
+            Err(NotChanged::Refused(cause)) => {
                 let reject = ModificationCommandReject { cause };
                 self.tell(&mut registered.session, id, transaction, reject, ctx);
                 ctx.emit(|| Event::SessionNotChanged { session: id, cause });

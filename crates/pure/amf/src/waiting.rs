@@ -11,17 +11,22 @@ use rusty_core_codec::{
 };
 use rusty_core_node::Ctx;
 
-use crate::{Amf, Config, Event, Failure, Timer, handover, paging, phones::Step, reachability};
+use crate::{
+    Amf, Config, Event, Failure, Timer, availability, handover, paging,
+    phones::{Question, Step},
+    reachability,
+};
 
 /// T3522, T3550, T3555, T3560 and T3570 (TS 24.501 §10.2).
 pub(crate) const PHONE_TIMEOUT: Duration = Duration::from_secs(6);
 /// At this expiry the AMF gives up, instead of sending its message again
 /// (TS 24.501 §5.4.1.3.7 b, §5.4.2.7 b, §5.4.3.6 b, §5.4.4.6 a, §5.5.1.2.8 c and
-/// §5.5.2.3.5 a). For what it tells a gNB, this is our choice.
+/// §5.5.2.3.5 a). For what it tells a gNB or asks another function, this is our choice.
 pub(crate) const LAST_EXPIRY: u8 = 5;
-/// How long the AUSF or the UDM may take. Our choice: longer than the AUSF waits for
-/// the UDM, and shorter than a phone waits for the AMF (T3510).
-const FUNCTION_TIMEOUT: Duration = Duration::from_secs(10);
+/// How long the AUSF, the UDM, the NSSF or the 5G-EIR may take before they are asked again (TS 29.500 §5.2.8).
+/// Our choice: until the last expiry, that is longer than the AUSF waits for the UDM, and shorter
+/// than a phone waits for the AMF (T3510).
+const FUNCTION_TIMEOUT: Duration = Duration::from_secs(2);
 /// How long a gNB may take to let a phone go, before it is told again. Our choice.
 const RELEASE_TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -29,12 +34,13 @@ impl Timer {
     /// What to wait for in a step.
     const fn of(step: &Step, id: AmfUeNgapId) -> Option<Self> {
         Some(match step {
-            Step::Identity(_) => Self::Identity(id),
+            Step::Identity(_) | Step::DeviceIdentity { .. } => Self::Identity(id),
             Step::Answer { .. } | Step::SecurityMode { .. } => Self::Authentication(id),
             Step::Accepted { .. } => Self::Accept(id),
             Step::Removal(_) => Self::Removal(id),
             Step::Challenge { .. }
             | Step::Confirmation { .. }
+            | Step::EquipmentCheck { .. }
             | Step::UdmRegistration { .. }
             | Step::AccessData { .. }
             | Step::SliceSelection { .. } => Self::Function(id),
@@ -49,6 +55,7 @@ impl Timer {
                 PHONE_TIMEOUT
             }
             Self::Configuration(_) => PHONE_TIMEOUT,
+            Self::Report => availability::REPORT_TIMEOUT,
             Self::Function(_) => FUNCTION_TIMEOUT,
             Self::Release(_) => RELEASE_TIMEOUT,
             Self::Paging(_) => paging::ANSWER_TIMEOUT,
@@ -109,6 +116,7 @@ impl Amf {
     pub(crate) fn expired(&mut self, timer: Timer, ctx: &mut Ctx<'_, Self>) {
         let id = match timer {
             Timer::Configuration(id) => return self.configuration_expired(id, ctx),
+            Timer::Report => return self.report_expired(ctx),
             Timer::Paging(supi) => return self.not_answered(supi, ctx),
             Timer::Reachability(supi) => return self.still_silent(supi, ctx),
             Timer::Handover(id) => return self.handover_expired(id, ctx),
@@ -135,11 +143,27 @@ impl Amf {
                     self.give_up(id, ctx);
                 }
             }
+            // The question or the answer may be lost.
+            Timer::Function(_) if expiries < LAST_EXPIRY => {
+                self.wait_again(id, timer, ctx);
+                if let Some(Question { to, asked, .. }) = self.phones.question(id) {
+                    ctx.send(*to, asked.clone().into());
+                }
+            }
             Timer::Function(_) => {
                 if let Some(step) = self.phones.take_step(id) {
                     self.phones.drop_question(id);
-                    let cause = GmmCause::ProtocolErrorUnspecified;
-                    self.refuse(id, &step, cause, ctx);
+                    if let Step::EquipmentCheck {
+                        request,
+                        k_gnb,
+                        pei,
+                    } = step
+                    {
+                        self.skip_device_check(id, request, k_gnb, pei, ctx);
+                    } else {
+                        let cause = GmmCause::ProtocolErrorUnspecified;
+                        self.refuse(id, &step, cause, ctx);
+                    }
                 }
             }
             // The command or the answer may be lost. A gNB that has let the phone go already
@@ -153,7 +177,8 @@ impl Amf {
                 _ => self.forget(id, ctx),
             },
             // The connection does not wait for these.
-            Timer::Paging(_)
+            Timer::Report
+            | Timer::Paging(_)
             | Timer::Reachability(_)
             | Timer::Handover(_)
             | Timer::Configuration(_) => {}
@@ -171,6 +196,7 @@ impl Amf {
                 let identity = IdentityType::Suci;
                 self.send(id, IdentityRequest { identity }, ctx);
             }
+            Step::DeviceIdentity { .. } => self.ask_device(id, ctx),
             Step::Answer {
                 request,
                 authentication,
@@ -187,6 +213,7 @@ impl Amf {
             // The phone was not asked for anything.
             Step::Challenge { .. }
             | Step::Confirmation { .. }
+            | Step::EquipmentCheck { .. }
             | Step::UdmRegistration { .. }
             | Step::AccessData { .. }
             | Step::SliceSelection { .. }

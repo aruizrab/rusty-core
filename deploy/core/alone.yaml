@@ -3,3 +3,4 @@ format: 1
 network: {plmn: 999-70, slices: [1]}
 n2: {addresses: [10.200.53.10]}
 n3: {address: 10.200.53.10}
+protected_links: true # They are only between containers of this machine.

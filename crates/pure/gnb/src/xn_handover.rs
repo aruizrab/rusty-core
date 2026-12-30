@@ -14,17 +14,19 @@ use rusty_core_codec::{
         self, AmfUeNgapId, CauseTransport, CellIdentity, CriticalityDiagnostics, GlobalCell,
         PathNotSwitchedTransfer, PathSwitchRequest, PathSwitchRequestAcknowledge,
         PathSwitchRequestFailure, PathSwitchTransfer, PathSwitchedTransfer, RanUeNgapId,
-        SessionItem, SetupRequestTransfer, Transfer, Tunnel, TunnelAddress,
+        SessionItem, SetupRequestTransfer, Transfer,
     },
     rrc,
-    session::{Ambr, BitRate},
+    session::{Ambr, BitRate, SecurityPolicy},
     xnap::{
         AdmittedSession, Cause, CauseMisc, CauseProtocol, CauseRadioNetwork, HandoverCancel,
         HandoverPreparationFailure, HandoverRequest, HandoverRequestAcknowledge, History,
         RefusedSession, SessionToSetUp, UeContext, UeContextRelease, UeXnapId,
     },
 };
+use rusty_core_crypto::key::KGnb;
 use rusty_core_node::{NodeId, Time, TimerId};
+use rusty_core_types::PduSessionId;
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -32,7 +34,7 @@ use crate::{
     Setup, Timer,
     connections::Connection,
     context::Context,
-    handover::{Handovers, Stage, Stop},
+    handover::{Handovers, Reason, Stage, Stop},
     sessions::listed,
     user_plane::Link,
     xn::{WRONG_STATE, send_xn},
@@ -92,16 +94,6 @@ struct Switch {
 }
 
 impl Handovers {
-    fn new_source_id(&mut self) -> UeXnapId {
-        loop {
-            self.last_source_id = self.last_source_id.wrapping_add(1);
-            let id = UeXnapId(self.last_source_id);
-            if !self.asked.contains_key(&id) {
-                return id;
-            }
-        }
-    }
-
     /// The phone that another gNB names with the number of a try, if that gNB was asked.
     fn asked_for(&self, gnb: NodeId, source_id: UeXnapId) -> Option<(RanUeNgapId, OnXn)> {
         let id = *self.asked.get(&source_id)?;
@@ -119,7 +111,7 @@ impl Handovers {
 
     /// Notes that the gNB heard of a try of another one, by its request or its cancellation. Returns
     /// whether that was the first time.
-    fn is_new(&mut self, gnb: NodeId, source_id: UeXnapId, now: Time) -> bool {
+    pub(crate) fn is_new(&mut self, gnb: NodeId, source_id: UeXnapId, now: Time) -> bool {
         let tries = self.tries_of_others.entry(gnb).or_default();
         while (tries.front()).is_some_and(|(_, since)| now.since(*since) >= MEMORY) {
             tries.pop_front();
@@ -150,11 +142,27 @@ impl Handovers {
 }
 
 impl Gnb {
+    /// A new number for a phone about which this gNB talks to another one. It is no other's, also not
+    /// that of a phone with two gNBs.
+    pub(crate) fn new_xnap_id(&mut self) -> UeXnapId {
+        loop {
+            self.handovers.last_source_id = self.handovers.last_source_id.wrapping_add(1);
+            let id = UeXnapId(self.handovers.last_source_id);
+            let is_used = self.handovers.asked.contains_key(&id)
+                || self.seconds.uses(id)
+                || self.guests.uses(id);
+            if !is_used {
+                return id;
+            }
+        }
+    }
+
     /// Asks another gNB over Xn to take over a phone (§8.2.1.2). Returns whether that was possible.
     pub(crate) fn ask_over_xn(
         &mut self,
         connection: Connection,
         to: NodeId,
+        reason: Reason,
         ctx: &mut Ctx<'_>,
     ) -> bool {
         let neighbor = self.config.neighbors.get(&to);
@@ -172,10 +180,10 @@ impl Gnb {
             return false;
         };
         let history = History(self.history(connection, ctx.now()));
-        let source_id = self.handovers.new_source_id();
+        let source_id = self.new_xnap_id();
         let request = HandoverRequest {
             source_id,
-            cause: Cause::RadioNetwork(CauseRadioNetwork::HandoverDesirableForRadioReasons),
+            cause: reason.on_xn(),
             target,
             guami,
             context,
@@ -202,14 +210,8 @@ impl Gnb {
         let context = self.handovers.contexts.get(&connection.ran_id)?;
         let (key, chaining_count) = context.key_for(neighbor.cell.as_target()?);
         let sessions = self.sessions.of(connection.ran_id);
-        let sessions = sessions.map(|(session, data)| SessionToSetUp {
-            session,
-            slice: data.slice,
-            ambr: data.ambr,
-            uplink: data.uplink,
-            session_type: data.session_type,
-            flows: data.flows.clone(),
-            forwarding: data.flows.iter().map(|flow| flow.id).collect(),
+        let sessions = sessions.map(|(session, data)| {
+            data.to_set_up(session, data.flows.iter().map(|flow| flow.id).collect())
         });
         let no_limit = Ambr {
             downlink: BitRate::MAX,
@@ -221,9 +223,9 @@ impl Gnb {
             security_capabilities: context.capabilities,
             key,
             chaining_count,
-            ambr: context.ambr.unwrap_or(no_limit),
+            ambr: connection.limit.unwrap_or(no_limit),
             sessions: sessions.collect(),
-            rrc: Transfer(rrc::HANDOVER_PREPARATION.to_vec()),
+            rrc: Transfer(rrc::handover_preparation(connection.can_use_two).to_vec()),
         };
         Some((context.guami, for_other))
     }
@@ -256,7 +258,7 @@ impl Gnb {
         self.handovers.note_target_id(id, answer.target_id);
         let container = answer.container.as_ref();
         let command = container.and_then(|it| rrc::HandoverCommand::decode(&it.0));
-        let Some(rrc::HandoverCommand { identity, .. }) = command else {
+        let Some(command) = command else {
             self.cancel_handover(connection, gnb, Stop::Unreadable, ctx);
             return;
         };
@@ -264,10 +266,11 @@ impl Gnb {
         self.forward_to(gnb, phone, id, admitted);
         self.deliver_before_leaving(id, ctx);
         self.handovers.enter(id, Stage::Left, ctx);
+        self.end_second(id, CauseRadioNetwork::MnMobility, ctx);
         let without = self.stay_behind(id, |id| admitted.iter().any(|it| it.session == id));
         let downlink = Downlink::HandOver {
             to: gnb,
-            identity,
+            command,
             without,
         };
         ctx.send(phone, Message::Downlink(downlink));
@@ -300,6 +303,9 @@ impl Gnb {
         message: &UeContextRelease,
         ctx: &mut Ctx<'_>,
     ) {
+        if self.may_forget_guest(gnb, message, ctx) {
+            return;
+        }
         let asked = self.handovers.asked_for(gnb, message.source_id);
         // The gNB notes the number just before it sends the phone away.
         let asked = asked.filter(|(_, xn)| xn.target_id == Some(message.target_id));
@@ -326,12 +332,13 @@ impl Gnb {
             ctx.emit(|| Event::Unexpected { from: gnb });
             return;
         }
-        if let Err(cause) = self.can_take(gnb, &request) {
+        if let Err(cause) = self.can_take(gnb, &request, ctx) {
             refuse(gnb, source_id, cause, ignored, ctx);
             return;
         }
         let context = request.context;
         let ran_ue_id = self.connections.reserve();
+        let can_use_two = rrc::can_use_two(&context.rrc.0);
         let (admitted, refused) = self.take_sessions(ran_ue_id, context.sessions);
         if admitted.is_empty() {
             let cause = refused.first().and_then(|(session, _)| session.cause);
@@ -340,18 +347,24 @@ impl Gnb {
             return;
         }
         self.end_earlier_try(context.amf_ue_id, ctx);
-        (self.connections).expect(ran_ue_id, context.amf_ue_id, ctx.now());
+        (self.connections).expect(
+            ran_ue_id,
+            context.amf_ue_id,
+            context.ambr,
+            can_use_two,
+            ctx.now(),
+        );
         let (not_admitted, failed): (Vec<_>, Vec<_>) = refused.into_iter().unzip();
+        let key = KGnb::from_bytes(*context.key.as_bytes());
         let command = rrc::HandoverCommand {
-            identity: self.await_phone(ran_ue_id, ctx),
+            identity: self.await_phone(ran_ue_id, &key, ctx),
             chaining_count: context.chaining_count,
             has_new_key: false,
         };
         let kept = Context::new(
             request.guami,
             context.security_capabilities,
-            Some(context.ambr),
-            &context.key,
+            key,
             context.chaining_count,
         );
         self.handovers.contexts.insert(ran_ue_id, kept);
@@ -378,7 +391,12 @@ impl Gnb {
     }
 
     /// Why the gNB cannot take the phone. The specification leaves the causes to us.
-    fn can_take(&self, gnb: NodeId, request: &HandoverRequest) -> Result<(), Cause> {
+    fn can_take(
+        &mut self,
+        gnb: NodeId,
+        request: &HandoverRequest,
+        ctx: &mut Ctx<'_>,
+    ) -> Result<(), Cause> {
         let here = self.config.location();
         let cause = if self.setup != Setup::Complete || !self.links.is_up(gnb) {
             return Err(WRONG_STATE);
@@ -392,6 +410,8 @@ impl Gnb {
             // No two phones have the same number there. The gNB may still wait for the AMF to end
             // an older connection of this one, or for this one to come from another gNB.
             CauseRadioNetwork::Unspecified
+        } else if !self.finds_room(ctx) {
+            CauseRadioNetwork::NoRadioResourcesAvailableInTargetCell
         } else {
             return Ok(());
         };
@@ -400,7 +420,7 @@ impl Gnb {
 
     /// Sets up the sessions of a phone that is not there yet. Returns those that work, and those
     /// that do not with what to tell the SMF.
-    fn take_sessions(
+    pub(crate) fn take_sessions(
         &mut self,
         ran_ue_id: RanUeNgapId,
         sessions: Vec<SessionToSetUp>,
@@ -430,6 +450,7 @@ impl Gnb {
                     ambr: wanted.ambr,
                     uplink: wanted.uplink,
                     session_type: wanted.session_type,
+                    security: wanted.security,
                     flows: wanted.flows,
                 };
                 let outcome = self.admit(ran_ue_id, session, wanted.slice, transfer);
@@ -553,10 +574,8 @@ impl Gnb {
         let failed = listed(from.failed.clone());
         let sessions = self.sessions.of(id).filter_map(|(session, data)| {
             let transfer = PathSwitchTransfer {
-                downlink: Tunnel {
-                    address: TunnelAddress::V4(self.config.n3_address),
-                    teid: data.downlink,
-                },
+                downlink: self.tunnel_to(data.downlink),
+                security: data.security,
                 flows: data.flows.iter().map(|flow| flow.id).collect(),
             };
             // What the gNB says about a session is never too much for the encoder.
@@ -592,6 +611,21 @@ impl Gnb {
         }
     }
 
+    /// A phone that came over Xn is gone before the AMF has answered. Nobody needs what the old gNB
+    /// still has of it (TS 38.423 §8.2.7). If the AMF does not answer, it can still believe the phone
+    /// there, so the old gNB has to find out by itself.
+    pub(crate) fn tell_old_gnb(&self, id: RanUeNgapId, reason: ReleaseReason, ctx: &mut Ctx<'_>) {
+        let from = self.handovers.from_xn.get(&id);
+        let has_asked = from.filter(|from| from.switch.is_some());
+        if let Some(from) = has_asked.filter(|_| reason != ReleaseReason::PathNotSwitched) {
+            let release = UeContextRelease {
+                source_id: from.source_id,
+                target_id: target_id(id),
+            };
+            send_xn(from.gnb, release, ctx);
+        }
+    }
+
     /// The core sends the packets for the phone here now (TS 38.413 §8.4.4.2).
     pub(crate) fn path_switched(
         &mut self,
@@ -599,12 +633,12 @@ impl Gnb {
         ctx: &mut Ctx<'_>,
     ) {
         let connection = self.identify(answer.amf_ue_id, answer.ran_ue_id, ctx);
-        let Some(Connection {
-            ran_id,
-            phone: Some(phone),
-            ..
-        }) = connection
-        else {
+        let Some(Connection { ran_id, phone, .. }) = connection else {
+            return;
+        };
+        // The phone is gone since, or not here yet.
+        let Some(phone) = phone else {
+            self.unexpected(ctx);
             return;
         };
         let Some(from) = self.handovers.end_switch(ran_id, ctx) else {
@@ -615,20 +649,24 @@ impl Gnb {
         if let (Some(context), Some(here)) = (self.handovers.contexts.get_mut(&ran_id), here) {
             context.capabilities = answer.security_capabilities.unwrap_or(context.capabilities);
             if answer.has_new_key {
-                // The gNB should use it at once (TS 33.501 §6.9.2.3.2). The phone would have to be
-                // told, if its radio was encrypted.
+                // The gNB should use it at once (TS 33.501 §6.9.2.3.2).
                 context.take_key(&answer.security_context, here);
+                let new_key = Downlink::NewKey(answer.security_context.chaining_count);
+                ctx.send(phone, Message::Downlink(new_key));
             } else {
                 context.keep_next(&answer.security_context);
             }
         }
+        let mut unprotected = Vec::new();
         for SessionItem { session, transfer } in answer.switched.iter().flatten() {
-            let switched = PathSwitchedTransfer::decode(&transfer.0);
-            if let Ok(PathSwitchedTransfer {
-                uplink: Some(uplink),
-            }) = switched
-            {
+            let switched = PathSwitchedTransfer::decode(&transfer.0).unwrap_or_default();
+            if let Some(uplink) = switched.uplink {
                 self.sessions.change_uplink(ran_id, *session, uplink);
+            }
+            if let Some(policy) = switched.security
+                && let Err(cause) = self.change_protection((phone, ran_id), *session, policy, ctx)
+            {
+                unprotected.push((*session, ngap::Cause::RadioNetwork(cause)));
             }
         }
         for SessionItem { session, .. } in answer.released.iter().flatten() {
@@ -644,6 +682,34 @@ impl Gnb {
         };
         send_xn(from.gnb, release, ctx);
         ctx.emit(|| Event::PathSwitched { phone });
+        if let Some(connection) = connection {
+            for (session, cause) in unprotected {
+                self.let_go(connection, session, cause, ctx);
+            }
+        }
+    }
+
+    /// The old gNB said something else about the protection of a session than the SMF wants, which
+    /// counts from now on (TS 33.501 §6.6.1). If this gNB cannot do it, returns why.
+    fn change_protection(
+        &mut self,
+        (phone, id): (NodeId, RanUeNgapId),
+        session: PduSessionId,
+        policy: SecurityPolicy,
+        ctx: &mut Ctx<'_>,
+    ) -> Result<(), ngap::CauseRadioNetwork> {
+        let decision = self.config.protect(policy);
+        let Some(data) = self.sessions.get_mut(id, session) else {
+            return Ok(());
+        };
+        ctx.emit(|| Event::ProtectionChanged {
+            phone,
+            session,
+            wanted: policy.wanted,
+            protected: decision.ok(),
+        });
+        data.security = Some((policy, decision?));
+        Ok(())
     }
 
     /// The core does not send packets for the phone here, which has to connect again (TS 38.413
@@ -657,7 +723,8 @@ impl Gnb {
         let Some(Connection { ran_id, .. }) = connection else {
             return;
         };
-        if self.handovers.is_from_xn(ran_id) {
+        let from = self.handovers.from_xn.get(&ran_id);
+        if from.is_some_and(|from| from.switch.is_some()) {
             self.release(ran_id, ReleaseReason::PathNotSwitched, ctx);
         } else {
             self.unexpected(ctx);
@@ -695,6 +762,12 @@ fn on_xn(cause: ngap::Cause) -> Cause {
             Ng::InvalidQosCombination => CauseRadioNetwork::InvalidQosCombination,
             Ng::MultipleQosFlowIdInstances => CauseRadioNetwork::MultipleQosFlowIdInstances,
             Ng::MultiplePduSessionIdInstances => CauseRadioNetwork::MultiplePduSessionIdInstances,
+            Ng::UpIntegrityProtectionNotPossible => {
+                CauseRadioNetwork::UpIntegrityProtectionNotPossible
+            }
+            Ng::UpConfidentialityProtectionNotPossible => {
+                CauseRadioNetwork::UpConfidentialityProtectionNotPossible
+            }
             Ng::SliceNotSupported => CauseRadioNetwork::SliceNotSupportedByNgRan,
             _ => CauseRadioNetwork::Unspecified,
         }),

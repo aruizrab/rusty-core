@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use common::{
     AMF, Bench, Did, GNB, OTHER_PHONE, PHONE, amf_id, config, connect, downlink_nas, good, nas,
-    session, set_up, setup_response,
+    session, set_up, setup_response, with_ignored_element,
 };
 use rusty_core_codec::ngap::{
     self, AmfUeNgapId, Cause, CauseMisc, CauseNas, CauseProtocol, CauseRadioNetwork,
@@ -308,8 +308,11 @@ fn turns_phones_away_without_a_core() {
     assert_eq!(
         bench.phone(PHONE, connect()),
         [
-            Did::ToPhone(PHONE, Downlink::Reject),
-            Did::Reported(Event::PhoneRejected { phone: PHONE }),
+            Did::ToPhone(PHONE, Downlink::Reject { wait: None }),
+            Did::Reported(Event::PhoneRejected {
+                phone: PHONE,
+                wait: None
+            }),
         ]
     );
 }
@@ -348,6 +351,7 @@ fn turns_away_a_phone_whose_first_message_is_too_long() {
         cause: ngap::RrcEstablishmentCause::MoSignalling,
         s_tmsi: None,
         nas: too_long(),
+        can_use_two: false,
     };
     let unsendable = Did::Reported(Event::Unsendable(ngap::EncodeError::TooLong));
     let mut bench = Bench::ready();
@@ -355,8 +359,11 @@ fn turns_away_a_phone_whose_first_message_is_too_long() {
         bench.phone(PHONE, connect_with_too_much),
         [
             unsendable,
-            Did::ToPhone(PHONE, Downlink::Reject),
-            Did::Reported(Event::PhoneRejected { phone: PHONE }),
+            Did::ToPhone(PHONE, Downlink::Reject { wait: None }),
+            Did::Reported(Event::PhoneRejected {
+                phone: PHONE,
+                wait: None
+            }),
         ]
     );
     // It is not connected, and can try again.
@@ -387,6 +394,29 @@ fn a_phone_that_connects_again_gets_a_new_number() {
     assert!(matches!(did[..], [Did::ToAmf(_)]));
 }
 
+/// A radio does not repeat the message, but a fault can. Only a protected one says that it is a copy.
+#[test]
+fn a_copy_of_a_connection_request_changes_nothing() {
+    let connect_with = |octet| {
+        let mut request = connect();
+        if let Uplink::Connect { nas, .. } = &mut request {
+            // Protected, with this octet as its count.
+            *nas = rusty_core_codec::ngap::NasPdu(vec![0x7E, 1, 0, 0, 0, 0, octet, 0x7E, 0, 0x4C]);
+        }
+        request
+    };
+    let mut bench = Bench::ready();
+    bench.phone(PHONE, connect_with(1));
+    bench.amf(downlink_nas(7, 0));
+    let did = bench.phone(PHONE, connect_with(1));
+    assert_eq!(did, [Did::Reported(Event::Unexpected { from: PHONE })]);
+    let did = bench.phone(PHONE, Uplink::Nas(nas(0x57)));
+    assert!(matches!(did[..], [Did::ToAmf(_)]));
+
+    let did = bench.phone(PHONE, connect_with(2));
+    assert_eq!(did[1], released(PHONE, 0, ReleaseReason::Reconnected));
+}
+
 /// TS 38.413 §8.3.2.2 and §8.3.1.3.
 #[test]
 fn asks_the_amf_to_let_a_lost_phone_go() {
@@ -399,7 +429,13 @@ fn asks_the_amf_to_let_a_lost_phone_go() {
         ]
     );
     // What the AMF sent before it knew.
-    assert_eq!(bench.amf(downlink_nas(7, 0)), []);
+    let given_back = ngap::NasNonDeliveryIndication {
+        amf_ue_id: amf_id(7),
+        ran_ue_id: RanUeNgapId(0),
+        nas: Some(downlink_nas(7, 0).nas),
+        cause: release_request().cause,
+    };
+    assert_eq!(bench.amf(downlink_nas(7, 0)), [to_amf(given_back)]);
     let failure = ngap::InitialContextSetupFailure {
         amf_ue_id: amf_id(7),
         ran_ue_id: RanUeNgapId(0),
@@ -407,11 +443,47 @@ fn asks_the_amf_to_let_a_lost_phone_go() {
         diagnostics: None,
     };
     assert_eq!(bench.amf(context_request(7, 0)), [to_amf(failure)]);
-    assert_eq!(bench.phone(PHONE, Uplink::Release), [unexpected(PHONE)]);
+    // There is nothing left to end, which is normal if the phone did not hear of it.
+    assert_eq!(bench.phone(PHONE, Uplink::Release), []);
 
     assert_eq!(bench.amf(release(both())), [to_amf(release_complete())]);
     let did = bench.amf(release(both()));
     assert_eq!(did[1], Did::Reported(Event::WrongPhone(UNKNOWN)));
+}
+
+/// How long that takes is our choice.
+#[test]
+fn takes_a_phone_for_gone_that_it_does_not_hear() {
+    let mut bench = Bench::with_phone(7);
+    assert_eq!(bench.phone(PHONE, Uplink::Silence), []);
+    // The gNB still sends to it.
+    assert_ne!(bench.amf(downlink_nas(7, 0)), []);
+    bench.save_and_load();
+    assert_eq!(bench.run_until(seconds(4)), []);
+    assert_eq!(
+        bench.run_until(seconds(5)),
+        [
+            to_amf(release_request()),
+            released(PHONE, 0, ReleaseReason::PhoneSilent),
+        ]
+    );
+
+    // Nothing is left to do if it connected again, or the AMF let it go before.
+    let mut bench = Bench::with_phone(7);
+    bench.phone(PHONE, Uplink::Silence);
+    bench.phone(PHONE, connect());
+    bench.amf(release(both()));
+    assert_eq!(bench.run_until(seconds(100)), []);
+    assert_eq!(bench.gnb().known_phones(), 1);
+
+    let mut bench = Bench::with_phone(7);
+    bench.phone(PHONE, Uplink::Silence);
+    bench.amf(release(both()));
+    assert_eq!(bench.run_until(seconds(100)), []);
+
+    // Without a connection, the gNB cannot miss it.
+    assert_eq!(bench.phone(PHONE, Uplink::Silence), []);
+    assert_eq!(bench.run_until(seconds(200)), []);
 }
 
 #[test]
@@ -803,18 +875,6 @@ fn refuses_a_setup_that_the_amf_starts() {
     assert!(bench.gnb().is_ready());
 }
 
-/// Appends an element that nobody knows and whose sender wants to be told so.
-fn with_unknown_element(message: impl Into<ngap::Message>) -> Message {
-    let mut octets = message.into().encode().expect("a valid message");
-    // Choice and procedure, criticality, length, extension bit, count, elements.
-    assert!(octets[3] < 0x7B, "the length must fit in one octet");
-    octets[3] += 5;
-    octets[6] += 1;
-    // Identifier 65000, criticality "notify", one octet of content.
-    octets.extend([0xFD, 0xE8, 0x80, 1, 0]);
-    Message::N2(octets)
-}
-
 #[test]
 fn tells_the_amf_which_elements_it_ignored() {
     let ignored = |code, part, criticality| {
@@ -834,7 +894,7 @@ fn tells_the_amf_which_elements_it_ignored() {
     // In an Error Indication, if the message has no answer.
     let mut bench = Bench::new();
     bench.run_until(Time::ZERO);
-    let did = bench.send(AMF, with_unknown_element(setup_response()));
+    let did = bench.send(AMF, with_ignored_element(setup_response()));
     let mut told = error(None, None, notify);
     let part = TriggeringMessage::SuccessfulOutcome;
     told.diagnostics = ignored(21, part, ngap::Criticality::Reject);
@@ -842,7 +902,7 @@ fn tells_the_amf_which_elements_it_ignored() {
     assert!(bench.gnb().is_ready());
 
     bench.phone(PHONE, connect());
-    let did = bench.send(AMF, with_unknown_element(downlink_nas(7, 0)));
+    let did = bench.send(AMF, with_ignored_element(downlink_nas(7, 0)));
     let mut told = error(Some(7), Some(0), notify);
     let part = TriggeringMessage::Initiating;
     told.diagnostics = ignored(4, part, ngap::Criticality::Ignore);
@@ -852,14 +912,14 @@ fn tells_the_amf_which_elements_it_ignored() {
     );
 
     // In the answer, if there is one.
-    let did = bench.send(AMF, with_unknown_element(context_request(7, 0)));
+    let did = bench.send(AMF, with_ignored_element(context_request(7, 0)));
     let expected = ignored(14, part, ngap::Criticality::Reject);
     assert!(
         matches!(&did[1], Did::ToAmf(ngap::Message::InitialContextSetupResponse(r))
             if r.diagnostics == expected)
     );
     let command = release(UeNgapIds::Amf(amf_id(7)));
-    let did = bench.send(AMF, with_unknown_element(command));
+    let did = bench.send(AMF, with_ignored_element(command));
     let expected = ignored(41, part, ngap::Criticality::Reject);
     assert!(
         matches!(&did[2], Did::ToAmf(ngap::Message::UeContextReleaseComplete(r))

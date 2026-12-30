@@ -10,6 +10,7 @@ publish.workspace = true
 
 [dependencies]
 getrandom = { version = "0.4.4", features = ["sys_rng"] }
+prost = "0.14.6"
 rusty-core-amf = { path = "../../pure/amf" }
 rusty-core-ausf = { path = "../../pure/ausf" }
 rusty-core-codec = { path = "../../pure/codec" }
@@ -19,6 +20,7 @@ rusty-core-control = { path = "../../portable/control" }
 rusty-core-data-network = { path = "../../pure/data-network" }
 rusty-core-gnb = { path = "../../pure/gnb" }
 rusty-core-node.workspace = true
+rusty-core-eir = { path = "../../pure/eir" }
 rusty-core-nssf = { path = "../../pure/nssf" }
 rusty-core-pcf = { path = "../../pure/pcf" }
 rusty-core-playback = { path = "../../portable/playback" }
@@ -51,6 +53,10 @@ tun-rs = { version = "2.8.21", default-features = false }
 
 [dev-dependencies]
 rand_chacha.workspace = true
+tonic = { version = "0.14.11", default-features = false, features = ["channel", "codegen"] }
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+rustix = { version = "1.1.5", features = ["pty"] }
 
 [lints]
 workspace = true

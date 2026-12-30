@@ -17,13 +17,16 @@ use rusty_core_codec::{
     nas::{self, sm},
     ngap,
     sbi::Challenge,
-    session::{Ambr, Arp, ArpPriority, BitRate, FiveQi, SessionType, SscMode},
+    session::{
+        Ambr, Arp, ArpPriority, BitRate, CheckedRate, CheckedRates, FiveQi, FlowRates, Protected,
+        Protection, SecurityPolicy, SessionType, SscMode, TrafficProtection,
+    },
     xnap,
 };
 use rusty_core_types::{
-    AmfId, ConcealedMsin, Dnn, GnbId, Guami, Guti, Mcc, Mnc, Msin, PduSessionId, Plmn,
-    ProtectionScheme, Qfi, RoutingIndicator, STmsi, SchemeOutput, Sd, Snssai, Suci, Tac, Tai, Teid,
-    Tmsi,
+    AmfId, ConcealedMsin, Dnn, GnbId, Guami, Guti, Imei, Imeisv, Mcc, Mnc, Msin, PduSessionId,
+    Plmn, ProtectionScheme, Qfi, RoutingIndicator, STmsi, SchemeOutput, Sd, Snssai, Suci, Tac, Tai,
+    Teid, Tmsi,
 };
 
 fn plmn() -> impl Strategy<Value = Plmn> {
@@ -146,7 +149,20 @@ fn ambr(rate: impl Strategy<Value = u64> + Clone) -> impl Strategy<Value = Ambr>
 
 /// Any rate that NGAP can say, short and long ones.
 fn ngap_ambr() -> impl Strategy<Value = Ambr> {
-    ambr((0..42_u32, 0..=BitRate::MAX.get()).prop_map(|(shift, rate)| rate >> shift))
+    ambr(ngap_rate())
+}
+
+fn ngap_rate() -> impl Strategy<Value = u64> + Clone {
+    (0..42_u32, 0..=BitRate::MAX.get()).prop_map(|(shift, rate)| rate >> shift)
+}
+
+fn flow_rates(rate: impl Strategy<Value = u64> + Clone) -> impl Strategy<Value = FlowRates> {
+    (ambr(rate.clone()), ambr(rate)).prop_map(|(guaranteed, maximum)| FlowRates {
+        guaranteed_downlink: guaranteed.downlink,
+        guaranteed_uplink: guaranteed.uplink,
+        maximum_downlink: maximum.downlink,
+        maximum_uplink: maximum.uplink,
+    })
 }
 
 fn suci() -> impl Strategy<Value = Suci> {
@@ -289,33 +305,77 @@ fn tunnel() -> impl Strategy<Value = ngap::Tunnel> {
     })
 }
 
+fn protection() -> impl Strategy<Value = Protection> {
+    select(&[
+        Protection::Required,
+        Protection::Preferred,
+        Protection::NotNeeded,
+    ])
+}
+
+fn security_policy() -> impl Strategy<Value = SecurityPolicy> {
+    let rate = || select(&[CheckedRate::Kbps64, CheckedRate::Full]);
+    let rates = (rate(), rate()).prop_map(|(uplink, downlink)| CheckedRates { uplink, downlink });
+    (protection(), protection(), of(rates)).prop_map(|(integrity, ciphering, rates)| {
+        SecurityPolicy {
+            wanted: TrafficProtection {
+                integrity,
+                ciphering,
+            },
+            rates,
+        }
+    })
+}
+
+fn protected() -> impl Strategy<Value = Protected> {
+    (any::<bool>(), any::<bool>()).prop_map(|(integrity, ciphering)| Protected {
+        integrity,
+        ciphering,
+    })
+}
+
 pub(crate) fn setup_request_transfer() -> impl Strategy<Value = ngap::SetupRequestTransfer> {
     let arp = (1..=15_u8, any::<[bool; 2]>()).prop_map(|(level, [may_preempt, preemptable])| Arp {
         priority: ArpPriority::new(level).unwrap(),
         may_preempt,
         preemptable,
     });
-    let flow =
-        (flow(0), five_qi(), arp).prop_map(|(id, five_qi, arp)| ngap::QosFlow { id, five_qi, arp });
-    (of(ngap_ambr()), tunnel(), session_type(), vec(flow, 1..=64)).prop_map(
-        |(ambr, uplink, session_type, flows)| ngap::SetupRequestTransfer {
-            ambr,
-            uplink,
-            session_type,
-            flows,
+    let flow = (flow(0), five_qi(), of(flow_rates(ngap_rate())), arp).prop_map(
+        |(id, five_qi, rates, arp)| ngap::QosFlow {
+            id,
+            five_qi,
+            rates: rates.filter(|_| !five_qi.has_no_guaranteed_rate()),
+            arp,
         },
+    );
+    (
+        of(ngap_ambr()),
+        tunnel(),
+        session_type(),
+        of(security_policy()),
+        vec(flow, 1..=64),
     )
+        .prop_map(
+            |(ambr, uplink, session_type, security, flows)| ngap::SetupRequestTransfer {
+                security,
+                ambr,
+                uplink,
+                session_type,
+                flows,
+            },
+        )
 }
 
 pub(crate) fn setup_response_transfer() -> impl Strategy<Value = ngap::SetupResponseTransfer> {
     let failed = vec((flow(0), cause()), 0..=64);
-    (tunnel(), vec(flow(0), 1..=64), failed).prop_map(|(downlink, flows, failed_flows)| {
-        ngap::SetupResponseTransfer {
+    (tunnel(), of(protected()), vec(flow(0), 1..=64), failed).prop_map(
+        |(downlink, protected, flows, failed_flows)| ngap::SetupResponseTransfer {
+            protected,
             downlink,
             flows,
             failed_flows,
-        }
-    })
+        },
+    )
 }
 
 pub(crate) fn modify_request_transfer() -> impl Strategy<Value = ngap::ModifyRequestTransfer> {
@@ -375,13 +435,17 @@ pub(crate) fn handover_accepted_transfer() -> impl Strategy<Value = ngap::Handov
 {
     let failed = vec((flow(0), cause()), 0..=64);
     let bearers = bearer_forwarding();
-    (tunnel(), of(tunnel()), moved_flows(), failed, bearers).prop_map(
-        |(downlink, forwarding, flows, failed_flows, bearers)| ngap::HandoverAcceptedTransfer {
-            downlink,
-            forwarding,
-            flows,
-            failed_flows,
-            bearers,
+    let tunnels = (tunnel(), of(tunnel()));
+    (tunnels, of(protected()), moved_flows(), failed, bearers).prop_map(
+        |((downlink, forwarding), protected, flows, failed_flows, bearers)| {
+            ngap::HandoverAcceptedTransfer {
+                protected,
+                downlink,
+                forwarding,
+                flows,
+                failed_flows,
+                bearers,
+            }
         },
     )
 }
@@ -732,6 +796,41 @@ fn session_change() -> impl Strategy<Value = ngap::Message> {
     ]
 }
 
+fn context_changes() -> impl Strategy<Value = ngap::Message> {
+    prop_oneof![
+        (ue_ids(), of(ngap_ambr())).prop_map(|((amf_ue_id, ran_ue_id), ue_ambr)| {
+            ngap::UeContextModificationRequest {
+                amf_ue_id,
+                ran_ue_id,
+                ue_ambr,
+            }
+            .into()
+        }),
+        (ue_ids(), of(location()), of(diagnostics())).prop_map(
+            |((amf_ue_id, ran_ue_id), location, diagnostics)| {
+                ngap::UeContextModificationResponse {
+                    amf_ue_id,
+                    ran_ue_id,
+                    location,
+                    diagnostics,
+                }
+                .into()
+            }
+        ),
+        (ue_ids(), cause(), of(diagnostics())).prop_map(
+            |((amf_ue_id, ran_ue_id), cause, diagnostics)| {
+                ngap::UeContextModificationFailure {
+                    amf_ue_id,
+                    ran_ue_id,
+                    cause: Some(cause),
+                    diagnostics,
+                }
+                .into()
+            }
+        ),
+    ]
+}
+
 fn session_message() -> impl Strategy<Value = ngap::Message> {
     let nas = || nas_octets().prop_map(ngap::NasPdu);
     let to_set_up = (
@@ -795,6 +894,17 @@ fn session_message() -> impl Strategy<Value = ngap::Message> {
                     released: Some(released),
                     location,
                     diagnostics,
+                }
+                .into()
+            }
+        ),
+        (ue_ids(), of(session_items()), of(location())).prop_map(
+            |((amf_ue_id, ran_ue_id), released, location)| {
+                ngap::PduSessionResourceNotify {
+                    amf_ue_id,
+                    ran_ue_id,
+                    released,
+                    location,
                 }
                 .into()
             }
@@ -947,6 +1057,15 @@ fn other_ngap_message() -> impl Strategy<Value = ngap::Message> {
             }
             .into()
         }),
+        (ue_ids(), nas(), cause()).prop_map(|((amf_ue_id, ran_ue_id), nas, cause)| {
+            ngap::NasNonDeliveryIndication {
+                amf_ue_id,
+                ran_ue_id,
+                nas: Some(nas),
+                cause: Some(cause),
+            }
+            .into()
+        }),
         (
             ue_ids(),
             guami(),
@@ -988,6 +1107,7 @@ fn other_ngap_message() -> impl Strategy<Value = ngap::Message> {
                 .into()
             }
         ),
+        context_changes(),
         (ue_ids(), of(vec(session(), 1..=256)), cause()).prop_map(
             |((amf_ue_id, ran_ue_id), sessions, cause)| {
                 let listed = |ids: Vec<_>| ids.into_iter().map(ngap::ListedSession).collect();
@@ -1059,6 +1179,18 @@ fn identity() -> impl Strategy<Value = nas::MobileIdentity> {
         suci().prop_map(nas::MobileIdentity::Suci),
         guti().prop_map(nas::MobileIdentity::Guti),
     ]
+}
+
+/// What only an Identity Response can carry.
+fn device_identity() -> impl Strategy<Value = nas::MobileIdentity> {
+    (0..100_000_000_000_000_u64, 0..100_u8).prop_flat_map(|(number, version)| {
+        let imei: Imei = format!("{number:014}").parse().unwrap();
+        let imeisv = Imeisv::new(imei, version).unwrap();
+        prop_oneof![
+            Just(nas::MobileIdentity::Imei(imei)),
+            Just(nas::MobileIdentity::Imeisv(imeisv)),
+        ]
+    })
 }
 
 fn capability() -> impl Strategy<Value = nas::UeSecurityCapability> {
@@ -1253,7 +1385,8 @@ pub(crate) fn nas_message() -> impl Strategy<Value = nas::Message> {
             nas::AuthenticationFailure { cause, auts }.into()
         }),
         identity_type.prop_map(|identity| nas::IdentityRequest { identity }.into()),
-        of(identity()).prop_map(|identity| nas::IdentityResponse { identity }.into()),
+        of(prop_oneof![identity(), device_identity()])
+            .prop_map(|identity| nas::IdentityResponse { identity }.into()),
         (
             algorithm(),
             algorithm(),
@@ -1410,14 +1543,27 @@ fn qos_rules() -> impl Strategy<Value = Vec<sm::QosRule>> {
 
 /// Rates that NAS can say, as counts of the units 1 kbit/s, 4 kbit/s and so on up to 1 Gbit/s.
 fn nas_ambr() -> impl Strategy<Value = Ambr> {
+    ambr(nas_rate())
+}
+
+fn nas_rate() -> impl Strategy<Value = u64> + Clone {
     let units = [1_000, 4_000, 16_000, 256_000, 1_000_000, 64_000_000];
-    ambr((0..=62_500_u64, select(Vec::from(units))).prop_map(|(count, unit)| count * unit))
+    (0..=62_500_u64, select(Vec::from(units))).prop_map(|(count, unit)| count * unit)
 }
 
 fn flow_description() -> impl Strategy<Value = sm::FlowDescription> {
-    let five_qi =
-        five_qi().prop_filter("not implemented", |five_qi| !five_qi.has_guaranteed_rate());
-    (flow(1), five_qi).prop_map(|(flow, five_qi)| sm::FlowDescription { flow, five_qi })
+    let rates = flow_rates(nas_rate()).prop_filter("no maximum", |rates| {
+        rates.maximum_downlink.get() > 0 || rates.maximum_uplink.get() > 0
+    });
+    (flow(1), five_qi(), rates, any::<bool>()).prop_map(|(flow, five_qi, rates, has_rates)| {
+        let has_rates = five_qi.has_guaranteed_rate() || has_rates;
+        let rates = (has_rates && !five_qi.has_no_guaranteed_rate()).then_some(rates);
+        sm::FlowDescription {
+            flow,
+            five_qi,
+            rates,
+        }
+    })
 }
 
 fn accept() -> impl Strategy<Value = sm::EstablishmentAccept> {
@@ -1455,7 +1601,12 @@ fn accept() -> impl Strategy<Value = sm::EstablishmentAccept> {
                     let guaranteed = FiveQi::new(flow.get()).unwrap().has_guaranteed_rate();
                     if guaranteed && described.insert(flow) {
                         let five_qi = FiveQi::new(9).unwrap();
-                        flows.push(sm::FlowDescription { flow, five_qi });
+                        let rates = None;
+                        flows.push(sm::FlowDescription {
+                            flow,
+                            five_qi,
+                            rates,
+                        });
                     }
                 }
                 sm::EstablishmentAccept {
@@ -1478,10 +1629,27 @@ fn ssc_mode() -> impl Strategy<Value = SscMode> {
 }
 
 fn flow_change() -> impl Strategy<Value = sm::FlowChange> {
+    let rate = || of(nas_rate().prop_map(|rate| BitRate::new(rate).unwrap()));
+    let parameters = (of(five_qi()), rate(), rate(), rate(), rate());
+    let parameters = parameters.prop_map(
+        |(five_qi, guaranteed_downlink, guaranteed_uplink, maximum_downlink, maximum_uplink)| {
+            sm::FlowParameters {
+                five_qi,
+                guaranteed_downlink,
+                guaranteed_uplink,
+                maximum_downlink,
+                maximum_uplink,
+            }
+        },
+    );
+    let zero = |rate: Option<BitRate>| rate.is_some_and(|rate| rate.get() == 0);
+    let parameters = parameters.prop_filter("no maximum", move |all| {
+        !(zero(all.maximum_downlink) && zero(all.maximum_uplink))
+    });
     prop_oneof![
+        (flow(1), parameters).prop_map(|(flow, all)| sm::FlowChange::Extend(flow, all)),
         flow_description().prop_map(sm::FlowChange::Create),
         flow_description().prop_map(sm::FlowChange::Modify),
-        flow(1).prop_map(sm::FlowChange::Keep),
         flow(1).prop_map(sm::FlowChange::Delete),
     ]
 }
@@ -1547,15 +1715,16 @@ fn xnap_id() -> impl Strategy<Value = xnap::UeXnapId> {
     (any::<u32>(), 0..32_u32).prop_map(|(id, shift)| xnap::UeXnapId(id >> shift))
 }
 
-fn xnap_context() -> impl Strategy<Value = xnap::UeContext> {
-    let session = (
+fn xnap_session() -> impl Strategy<Value = xnap::SessionToSetUp> {
+    let parts = (
         session(),
         slice(),
         setup_request_transfer(),
         vec(flow(0), 0..=64),
     );
-    let session = session.prop_map(
+    parts.prop_map(
         |(session, slice, transfer, forwarding)| xnap::SessionToSetUp {
+            security: transfer.security,
             session,
             slice,
             ambr: transfer.ambr,
@@ -1564,8 +1733,11 @@ fn xnap_context() -> impl Strategy<Value = xnap::UeContext> {
             flows: transfer.flows,
             forwarding,
         },
-    );
-    let algorithms = any::<[u16; 4]>().prop_map(
+    )
+}
+
+fn xnap_algorithms() -> impl Strategy<Value = ngap::UeSecurityCapabilities> {
+    any::<[u16; 4]>().prop_map(
         |[
             nr_encryption,
             nr_integrity,
@@ -1579,10 +1751,27 @@ fn xnap_context() -> impl Strategy<Value = xnap::UeContext> {
                 eutra_integrity,
             }
         },
-    );
+    )
+}
+
+fn xnap_forwarding() -> impl Strategy<Value = xnap::Forwarding> {
+    (vec(flow(0), 1..=64), of(tunnel()))
+        .prop_map(|(flows, downlink)| xnap::Forwarding { flows, downlink })
+}
+
+fn xnap_failed_flows() -> impl Strategy<Value = Vec<(Qfi, Option<xnap::Cause>)>> {
+    vec((flow(0), of(xnap_cause())), 0..=64)
+}
+
+fn xnap_refused() -> impl Strategy<Value = xnap::RefusedSession> {
+    (session(), of(xnap_cause()))
+        .prop_map(|(session, cause)| xnap::RefusedSession { session, cause })
+}
+
+fn xnap_context() -> impl Strategy<Value = xnap::UeContext> {
     let key = (any::<[u8; 32]>(), 0..8_u8);
-    let phone = (ue_ids(), tunnel(), algorithms, key, ngap_ambr());
-    (phone, vec(session, 1..8), nas_octets()).prop_map(
+    let phone = (ue_ids(), tunnel(), xnap_algorithms(), key, ngap_ambr());
+    (phone, vec(xnap_session(), 1..8), nas_octets()).prop_map(
         |(((amf_ue_id, _), amf, security_capabilities, (key, count), ambr), sessions, rrc)| {
             xnap::UeContext {
                 amf_ue_id,
@@ -1617,13 +1806,11 @@ fn xnap_handover() -> impl Strategy<Value = xnap::Message> {
             }
             .into()
         });
-    let forwarding = (vec(flow(0), 1..=64), of(tunnel()))
-        .prop_map(|(flows, downlink)| xnap::Forwarding { flows, downlink });
     let admitted = (
         session(),
         vec(flow(0), 1..=64),
-        vec((flow(0), of(xnap_cause())), 0..=64),
-        of(forwarding),
+        xnap_failed_flows(),
+        of(xnap_forwarding()),
     )
         .prop_map(
             |(session, flows, failed_flows, forwarding)| xnap::AdmittedSession {
@@ -1633,12 +1820,10 @@ fn xnap_handover() -> impl Strategy<Value = xnap::Message> {
                 forwarding,
             },
         );
-    let refused = (session(), of(xnap_cause()))
-        .prop_map(|(session, cause)| xnap::RefusedSession { session, cause });
     let acknowledge = (
         (xnap_id(), xnap_id()),
         vec(admitted, 1..8),
-        of(vec(refused, 1..=256)),
+        of(vec(xnap_refused(), 1..=256)),
         nas_octets(),
         of(diagnostics()),
     )
@@ -1728,6 +1913,281 @@ fn xnap_refusal() -> impl Strategy<Value = xnap::Message> {
     )
 }
 
+fn xnap_added() -> impl Strategy<Value = xnap::AddedSession> {
+    let parts = (
+        session(),
+        tunnel(),
+        of(xnap_forwarding()),
+        xnap_failed_flows(),
+        of(protected()),
+    );
+    parts.prop_map(
+        |(session, downlink, forwarding, failed_flows, protected)| xnap::AddedSession {
+            protected,
+            session,
+            downlink,
+            forwarding,
+            failed_flows,
+        },
+    )
+}
+
+fn xnap_addition() -> impl Strategy<Value = xnap::Message> {
+    let sessions = vec(xnap_session().prop_map(xnap::SessionToAdd), 1..8);
+    let key = any::<[u8; 32]>().prop_map(ngap::KGnb::from_bytes);
+    let bearers = vec(1..=32_u8, 1..=32).prop_map(xnap::Bearers);
+    let phone = (xnap_id(), xnap_algorithms(), key, ngap_ambr());
+    let request = (phone, sessions, nas_octets(), bearers).prop_map(
+        |((first_id, algorithms, key, ambr), sessions, container, bearers)| {
+            xnap::SNodeAdditionRequest {
+                first_id,
+                algorithms: xnap::Algorithms(algorithms),
+                key,
+                ambr,
+                sessions,
+                container: container.into(),
+                bearers,
+            }
+            .into()
+        },
+    );
+    let acknowledge = (
+        (xnap_id(), xnap_id()),
+        vec(xnap_added(), 1..8),
+        of(vec(xnap_refused(), 1..=256)),
+        nas_octets(),
+        of(diagnostics()),
+    )
+        .prop_map(
+            |((first_id, second_id), added, not_added, container, diagnostics)| {
+                xnap::SNodeAdditionRequestAcknowledge {
+                    first_id,
+                    second_id,
+                    added: Some(added),
+                    not_added: not_added.map(xnap::NotAdded),
+                    container: container.into(),
+                    diagnostics,
+                }
+                .into()
+            },
+        );
+    prop_oneof![request, acknowledge]
+}
+
+fn xnap_modification() -> impl Strategy<Value = xnap::Message> {
+    let to_change = (
+        session(),
+        of(tunnel()),
+        setup_request_transfer(),
+        any::<bool>(),
+    )
+        .prop_map(
+            |(session, uplink, transfer, has_flows)| xnap::SessionToChange {
+                session,
+                ambr: transfer.ambr,
+                uplink,
+                flows: if has_flows {
+                    transfer.flows
+                } else {
+                    Vec::new()
+                },
+            },
+        );
+    let change = (
+        of(any::<[u8; 32]>().prop_map(ngap::KGnb::from_bytes)),
+        of(ngap_ambr()),
+        vec(xnap_session().prop_map(xnap::SessionToAdd), 0..4),
+        vec(to_change, 0..4),
+        vec(xnap_refused(), 0..=256),
+    )
+        .prop_map(
+            |(key, ambr, to_add, to_change, to_release)| xnap::PhoneChange {
+                key,
+                ambr,
+                to_add,
+                to_change,
+                to_release,
+            },
+        );
+    let ids = || (xnap_id(), xnap_id());
+    let request =
+        (ids(), xnap_cause(), of(change)).prop_map(|((first_id, second_id), cause, change)| {
+            xnap::SNodeModificationRequest {
+                first_id,
+                second_id,
+                cause: Some(cause),
+                change,
+            }
+            .into()
+        });
+    let sessions = || vec(session(), 0..=256);
+    let changed =
+        (vec(xnap_added(), 0..4), sessions(), sessions()).prop_map(|(added, changed, released)| {
+            xnap::Changed {
+                added,
+                changed,
+                released,
+            }
+        });
+    let acknowledge = (
+        ids(),
+        of(changed),
+        of(sessions()),
+        of(nas_octets()),
+        of(diagnostics()),
+    )
+        .prop_map(
+            |((first_id, second_id), changed, not_changed, container, diagnostics)| {
+                xnap::SNodeModificationRequestAcknowledge {
+                    first_id,
+                    second_id,
+                    changed,
+                    not_changed: not_changed.map(xnap::NotChanged),
+                    container: container.map(Into::into),
+                    diagnostics,
+                }
+                .into()
+            },
+        );
+    prop_oneof![request, acknowledge]
+}
+
+/// What refuses or confirms something about a phone with two gNBs.
+fn xnap_answer_of_two() -> impl Strategy<Value = xnap::Message> {
+    let parts = (xnap_id(), xnap_id(), of(xnap_cause()), of(diagnostics()));
+    (parts, 0..3_u8).prop_map(|((first_id, second_id, cause, diagnostics), kind)| {
+        if cause.is_none() {
+            return match kind {
+                0 => xnap::SNodeModificationConfirm {
+                    first_id,
+                    second_id,
+                    diagnostics,
+                }
+                .into(),
+                1 => xnap::SNodeReleaseConfirm {
+                    first_id,
+                    second_id,
+                    diagnostics,
+                }
+                .into(),
+                _ => xnap::SNodeChangeConfirm {
+                    first_id,
+                    second_id,
+                    diagnostics,
+                }
+                .into(),
+            };
+        }
+        match kind {
+            0 => xnap::SNodeModificationRequestReject {
+                first_id,
+                second_id,
+                cause,
+                diagnostics,
+            }
+            .into(),
+            1 => xnap::SNodeModificationRefuse {
+                first_id,
+                second_id,
+                cause,
+                diagnostics,
+            }
+            .into(),
+            _ => xnap::SNodeChangeRefuse {
+                first_id,
+                second_id,
+                cause,
+                diagnostics,
+            }
+            .into(),
+        }
+    })
+}
+
+/// What starts something about a phone with two gNBs, and is small.
+fn xnap_rest_of_two() -> impl Strategy<Value = xnap::Message> {
+    let ids = (xnap_id(), xnap_id(), any::<bool>());
+    let target = (plmn(), gnb_id()).prop_map(|(plmn, gnb)| ngap::GlobalGnbId { plmn, gnb });
+    let released = of(vec(session(), 1..=256));
+    let parts = (ids, xnap_cause(), target, released, nas_octets());
+    (parts, 0..8_u8).prop_map(
+        |(((first_id, second_id, is_known), reason, target, released, octets), kind)| {
+            let known = is_known.then_some(second_id);
+            let cause = Some(reason);
+            match kind {
+                0 => xnap::SNodeAdditionRequestReject {
+                    first_id,
+                    second_id,
+                    cause,
+                    diagnostics: None,
+                }
+                .into(),
+                1 => xnap::SNodeReleaseRequest {
+                    first_id,
+                    second_id: known,
+                    cause,
+                }
+                .into(),
+                2 => xnap::SNodeReleaseRequestAcknowledge {
+                    first_id,
+                    second_id: known,
+                    diagnostics: None,
+                }
+                .into(),
+                3 => xnap::SNodeReleaseRequired {
+                    first_id,
+                    second_id,
+                    cause,
+                }
+                .into(),
+                4 => xnap::SNodeModificationRequired {
+                    first_id,
+                    second_id,
+                    cause,
+                    released: released.map(xnap::ReleasedSessions),
+                }
+                .into(),
+                5 => xnap::SNodeChangeRequired {
+                    first_id,
+                    second_id,
+                    target: xnap::Sender(target),
+                    cause,
+                    container: octets.into(),
+                }
+                .into(),
+                6 => xnap::ActivityNotification {
+                    first_id,
+                    second_id,
+                    activity: Some(if is_known {
+                        xnap::Activity::Inactive
+                    } else {
+                        xnap::Activity::Reactivated
+                    }),
+                }
+                .into(),
+                _ => xnap::SNodeReconfigurationComplete {
+                    first_id,
+                    second_id,
+                    outcome: Some(if is_known {
+                        xnap::Outcome::Rejected(reason)
+                    } else {
+                        xnap::Outcome::Applied(released.map(|_| octets.into()))
+                    }),
+                }
+                .into(),
+            }
+        },
+    )
+}
+
 pub(crate) fn xnap_message() -> impl Strategy<Value = xnap::Message> {
-    prop_oneof![xnap_handover(), xnap_setup(), xnap_refusal()]
+    prop_oneof![
+        xnap_handover(),
+        xnap_setup(),
+        xnap_refusal(),
+        xnap_addition(),
+        xnap_modification(),
+        xnap_answer_of_two(),
+        xnap_rest_of_two()
+    ]
 }

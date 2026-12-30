@@ -8,8 +8,8 @@
 mod common;
 
 use common::{
-    Bench, Did, OTHER_PHONE, PHONE, amf_id, connect, downlink_nas, flow, good, item, nas, release,
-    session, set_up, uplink, wanted,
+    Bench, Did, OTHER_PHONE, PHONE, amf_id, connect, downlink_nas, flow, good, guaranteed, item,
+    nas, release, session, set_up, uplink, wanted,
 };
 use rusty_core_codec::{
     ngap::{
@@ -33,6 +33,7 @@ const INVALID_QOS: Cause = Cause::RadioNetwork(CauseRadioNetwork::InvalidQosComb
 fn answer(set_up: &[(u8, u32)], failed: &[(u8, Cause)]) -> Did {
     let set_up = set_up.iter().map(|(number, tunnel)| {
         let response = SetupResponseTransfer {
+            protected: None,
             downlink: Tunnel {
                 address: TunnelAddress::V4([192, 0, 2, 1].into()),
                 teid: Teid(*tunnel),
@@ -73,7 +74,12 @@ fn listed(
 
 fn is_up(phone: NodeId, number: u8) -> Did {
     let session = session(number);
-    Did::Reported(Event::SessionSetUp { phone, session })
+    Did::Reported(Event::SessionSetUp {
+        protected: None,
+        wanted: None,
+        phone,
+        session,
+    })
 }
 
 fn not_up(number: u8, cause: Cause) -> Did {
@@ -104,6 +110,7 @@ fn sets_up_a_session() {
         [is_up(PHONE, 5), to_phone(5), answer(&[(5, 1)], &[])]
     );
     let expected = DataSession {
+        security: None,
         slice: "1".parse().unwrap(),
         session_type: SessionType::Ipv4,
         downlink: Teid(1),
@@ -178,6 +185,17 @@ fn refuses_a_session_that_it_cannot_serve() {
             },
             Cause::Transport(CauseTransport::TransportResourceUnavailable),
         ),
+        // The gNB does not know the UPF there.
+        (
+            SetupRequestTransfer {
+                uplink: Tunnel {
+                    address: TunnelAddress::V4([192, 0, 2, 101].into()),
+                    ..wanted().uplink
+                },
+                ..wanted()
+            },
+            Cause::Transport(CauseTransport::TransportResourceUnavailable),
+        ),
         (
             SetupRequestTransfer {
                 flows: vec![flow(1, 9), flow(1, 8)],
@@ -223,6 +241,50 @@ fn sets_up_a_session_without_the_flows_that_it_cannot_serve() {
     assert_eq!(response.failed_flows, [failed]);
     let (_, session) = bench.gnb().data_sessions(PHONE).next().unwrap();
     assert_eq!(session.flows, [flow(1, 9)]);
+}
+
+/// 5QI 128 is the operator's own, and can have a guaranteed rate or none (TS 38.413 §8.2.1.4).
+#[test]
+fn flows_with_a_guaranteed_rate_have_to_say_it() {
+    let flows = [
+        flow(1, 9),
+        guaranteed(2, 1),
+        flow(3, 1),
+        flow(4, 128),
+        guaranteed(5, 128),
+    ];
+    let transfer = SetupRequestTransfer {
+        flows: flows.to_vec(),
+        ..wanted()
+    };
+    let mut bench = Bench::with_phone(7);
+    let did = bench.amf(set_up(vec![item(5, transfer.encode().unwrap())]));
+    let Some(Did::ToAmf(ngap::Message::PduSessionResourceSetupResponse(response))) = did.last()
+    else {
+        panic!("unexpected {did:?}");
+    };
+    let items = response.set_up.as_ref().unwrap();
+    let response = SetupResponseTransfer::decode(&items[0].transfer.0).unwrap();
+    let failed = (Qfi::new(3).unwrap(), INVALID_QOS);
+    assert_eq!(response.failed_flows, [failed]);
+    let (_, session) = bench.gnb().data_sessions(PHONE).next().unwrap();
+    let served = [flows[0], flows[1], flows[3], flows[4]];
+    assert_eq!(session.flows, served);
+
+    // Only flows without a guaranteed rate need to know how much they may use together.
+    for (flows, is_up) in [
+        (vec![guaranteed(2, 1)], true),
+        (vec![guaranteed(2, 1), flow(1, 9)], false),
+    ] {
+        let transfer = SetupRequestTransfer {
+            ambr: None,
+            flows,
+            ..wanted()
+        };
+        let mut bench = Bench::with_phone(7);
+        bench.amf(set_up(vec![item(5, transfer.encode().unwrap())]));
+        assert_eq!(bench.gnb().data_sessions(PHONE).count() == 1, is_up);
+    }
 }
 
 /// TS 38.413 §8.2.2.2 and §8.2.2.4.
@@ -282,12 +344,16 @@ fn names_the_sessions_of_a_lost_phone() {
     let did = bench.amf(set_up(vec![good(8)]));
     assert_eq!(did, [answer(&[], &[(8, cause)])]);
     let did = bench.amf(release(&[5]));
-    assert!(matches!(
-        did[..],
-        [Did::ToAmf(
-            ngap::Message::PduSessionResourceReleaseResponse(_)
-        )]
-    ));
+    assert!(
+        matches!(
+            did[..],
+            [
+                Did::ToAmf(ngap::Message::NasNonDeliveryIndication(_)),
+                Did::ToAmf(ngap::Message::PduSessionResourceReleaseResponse(_)),
+            ]
+        ),
+        "{did:?}"
+    );
 }
 
 #[test]
@@ -404,6 +470,8 @@ mod modification {
         ngap::{
             ModifyRequestTransfer, ModifyResponseTransfer, PduSessionResourceModifyRequest,
             PduSessionResourceModifyResponse, QosFlow, SessionToModify,
+            UeContextModificationFailure, UeContextModificationRequest,
+            UeContextModificationResponse,
         },
         session::{Ambr, BitRate},
     };
@@ -613,4 +681,89 @@ mod modification {
             "{did:?}"
         );
     }
+
+    fn limit(ue_ambr: Option<Ambr>) -> UeContextModificationRequest {
+        UeContextModificationRequest {
+            amf_ue_id: amf_id(7),
+            ran_ue_id: RanUeNgapId(0),
+            ue_ambr,
+        }
+    }
+
+    /// TS 38.413 §8.2.1.2 and §8.3.4.2.
+    #[test]
+    fn learns_how_much_a_phone_may_use() {
+        let mut bench = Bench::with_phone(7);
+        let limit_of = |bench: &Bench| bench.gnb().limit(PHONE);
+        bench.amf(set_up(vec![good(5)]));
+        assert_eq!(limit_of(&bench), None);
+        let request = PduSessionResourceSetupRequest {
+            ue_ambr: Some(rates(5000)),
+            ..set_up(vec![good(6)])
+        };
+        bench.amf(request);
+        assert_eq!(limit_of(&bench), Some(rates(5000)));
+        // This says nothing new.
+        bench.amf(set_up(vec![good(7)]));
+        assert_eq!(limit_of(&bench), Some(rates(5000)));
+
+        let response = UeContextModificationResponse {
+            amf_ue_id: amf_id(7),
+            ran_ue_id: RanUeNgapId(0),
+            location: None,
+            diagnostics: None,
+        };
+        let done = || Did::ToAmf(response.clone().into());
+        let limited = Event::PhoneLimited {
+            phone: PHONE,
+            limit: rates(6000),
+        };
+        let did = bench.amf(limit(Some(rates(6000))));
+        assert_eq!(did, [Did::Reported(limited), done()]);
+        assert_eq!(limit_of(&bench), Some(rates(6000)));
+        assert_eq!(bench.amf(limit(None)), [done()]);
+        assert_eq!(limit_of(&bench), Some(rates(6000)));
+        assert_eq!(bench.gnb().limit(OTHER_PHONE), None);
+    }
+
+    #[test]
+    fn does_not_limit_a_phone_that_is_gone() {
+        let mut bench = with_sessions(&[5]);
+        bench.phone(PHONE, Uplink::Release);
+        let failure = UeContextModificationFailure {
+            amf_ue_id: amf_id(7),
+            ran_ue_id: RanUeNgapId(0),
+            cause: Some(LOST),
+            diagnostics: None,
+        };
+        let did = bench.amf(limit(Some(rates(5000))));
+        assert_eq!(did, [Did::ToAmf(failure.into())]);
+        let unknown = UeContextModificationRequest {
+            ran_ue_id: RanUeNgapId(9),
+            ..limit(None)
+        };
+        let did = bench.amf(unknown);
+        assert!(
+            matches!(did[0], Did::ToAmf(ngap::Message::ErrorIndication(_))),
+            "{did:?}"
+        );
+    }
+}
+
+/// The phone would send into nothing if the core released a session without a word to it.
+#[test]
+fn tells_a_phone_that_the_radio_released_a_session() {
+    let mut bench = Bench::with_phone(7);
+    bench.amf(set_up(vec![good(5), good(6)]));
+    let command = ngap::PduSessionResourceReleaseCommand {
+        nas: None,
+        ..release(&[5, 9])
+    };
+    let did = bench.amf(command);
+    let released = Downlink::SessionReleased {
+        session: session(5),
+    };
+    let told = |did: &Did| matches!(did, Did::ToPhone(..));
+    let told: Vec<_> = did.into_iter().filter(told).collect();
+    assert_eq!(told, [Did::ToPhone(PHONE, released)]);
 }

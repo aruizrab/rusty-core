@@ -2,7 +2,7 @@
 #
 # Three groups of phones send different traffic through one gNB. Only some of the phones
 # send every packet. The format is described in docs/scenarios.md.
-format: 1
+format: 2
 seed: 1
 
 network:
@@ -24,10 +24,6 @@ groups:
     first_supi: imsi-999700000000001
     gnbs: [gnb-1]
     slice: "1"
-    arrival:
-      start: 1s
-      pattern: random
-      within: 5s
     open_session_after: 500ms
     device: smartphone
     real_packets: "10%"
@@ -36,9 +32,6 @@ groups:
     first_supi: imsi-999700000001001
     gnbs: [gnb-1]
     slice: "1"
-    arrival:
-      start: 1s
-      pattern: together
     open_session_after: 1s
     device: camera
     real_packets: "0%"
@@ -47,17 +40,16 @@ groups:
     first_supi: imsi-999700000002001
     gnbs: [gnb-1]
     slice: "3"
-    arrival:
-      start: 2s
-      pattern: steady
-      every: 100ms
     open_session_after: 1s
     traffic:
-      every: 5s
-      timing: steady
-      uplink: {packets: 2, octets: 200}
+      readings:
+        every: 5s
+        uplink: {packets: 2, octets: 200}
 
-timeline: []
+timeline:
+  people-arrive: {at: 1s, who: people, do: register, over: 5s}
+  cameras-start: {at: 1s, who: cameras, do: register}
+  meters-start: {at: 2s, who: meters, do: register, gap: 100ms}
 
 capture:
   interfaces: [n2, n3, n4]

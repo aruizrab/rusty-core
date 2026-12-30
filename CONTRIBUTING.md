@@ -5,8 +5,9 @@ an approach in an issue before writing a large change.
 
 ## Workflow
 
-1. Find or [open an issue](https://github.com/aruizrab/rusty-core/issues/new/choose).
-   [Tracking](docs/tracking.md) explains labels, status and when to comment.
+1. Find or [open an issue](https://github.com/aruizrab/rusty-core/issues/new/choose). A good one can be understood
+   and checked without asking its author. [Tracking](docs/tracking.md) says what it needs, explains labels and status,
+   and says when to comment.
 2. Branch from `main`, or from your fork.
 3. Open a pull request, as a draft while it is unfinished. Its description must
    say `Closes #N`. A draft gets only the quick checks.
@@ -18,14 +19,27 @@ an approach in an issue before writing a large change.
 7. It is squash-merged under the [merging rules](GOVERNANCE.md#merging). Nobody
    pushes to `main` directly.
 
+## Build and run
+
+You need Git, [rustup](https://rustup.rs) and a C linker, such as the one in `build-essential` on Ubuntu. Rustup
+installs the right version of Rust on first use. With that, the first build takes a minute or more and about 3 GB.
+
+```sh
+git clone https://github.com/aruizrab/rusty-core.git
+cd rusty-core
+cargo run -- sim scenarios/one-ping.yaml runs/first
+```
+
+In the documentation, write `cargo run --` in place of `rusty-core`, and `cargo run --release --` for large runs.
+
 ## What a change needs
 
 - **One purpose.** Split unrelated changes.
 - **Tests.** New behavior and bug fixes come with automated tests. A change that
   adds major functionality without them is not accepted.
 - **Documentation**, updated in the same pull request. If users
-  need to know more than the title says, write it under `Unreleased` in the
-  [changelog](CHANGELOG.md). A new interface or actor, or a secret in
+  need to know more than the title says, write it into a new file in
+  [`changelog/`](changelog/README.md), not into `CHANGELOG.md`. A new interface or actor, or a secret in
   a new place, goes into the [threat model](docs/threat-model.md).
 - **Spec references**, where code follows a 3GPP rule. [How to write
   them](#references-to-specifications).
@@ -69,6 +83,7 @@ scripts/check-layers.sh
 scripts/check-specs.sh        # After changing a reference to a specification.
 cargo shear --deny-warnings    # Needs cargo-shear.
 scripts/check-layers-tests.sh # After changing a rule.
+scripts/install-tests.sh      # After changing install.sh. Also with other shells: dash "busybox sh".
 scripts/release-tests.sh      # After changing how versions and changelogs are made.
 scripts/version-tests.sh      # After changing crates/portable/dataset/build.rs.
 scripts/isolated-tests.sh     # After changing scripts/isolated.sh. Also as root. Needs bubblewrap and Python.
@@ -81,12 +96,15 @@ scripts/check-tables.sh       # The same. Needs Python with duckdb.
 scripts/check-metrics.sh      # The same. Needs promtool, which is part of Prometheus.
 scripts/check-dataset.sh      # The same. Needs tshark, jq, promtool and Python with duckdb.
 scripts/check-quick-start.sh  # The same. Needs tshark and the client of DuckDB.
+scripts/check-skill.sh        # After changing user documentation or the skill. Needs Python with duckdb.
 scripts/fuzz.sh               # After changing the codec, SCTP, the AMF or the UPF. Needs cargo-fuzz. See docs/fuzzing.md.
 scripts/check-sctp.sh         # After changing SCTP or `run`. Needs Ubuntu, QEMU and what the script lists.
 scripts/build-release-image.sh # After changing the Dockerfile or the script. Needs Docker, skopeo and archives of a release.
 scripts/check-image.sh        # After changing the Dockerfile. Needs Docker.
 scripts/check-compose.sh      # After changing it, compose.yaml or deploy/core. Needs Docker.
+scripts/check-cluster.sh      # After changing it, deploy/batch or `batch`. Needs Docker, kind and kubectl.
 scripts/check-simulators.sh   # After changing it, compose.yaml or deploy. Needs Docker and a kernel with SCTP.
+scripts/check-ipsec.sh        # The same. Needs a kernel with IPsec too.
 (cd console && npm run check)  # After changing the console or the control API. Needs Node.js.
 scripts/measure-scale.sh      # After changing what a phone costs. Needs Linux, jq and valgrind.
 ```

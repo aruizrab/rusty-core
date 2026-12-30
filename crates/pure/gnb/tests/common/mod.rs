@@ -17,10 +17,11 @@ use rusty_core_codec::{
         SetupRequestTransfer, Transfer, Tunnel, TunnelAddress, UeSecurityCapabilities, VisitedCell,
     },
     rrc,
-    session::{Ambr, Arp, ArpPriority, BitRate, FiveQi, SessionType},
+    session::{Ambr, Arp, ArpPriority, BitRate, FiveQi, FlowRates, Protected, SessionType},
     traffic::TunnelDatagram,
     xnap::{self, CauseRadioNetwork, HandoverRequest, History, UeContext},
 };
+use rusty_core_crypto::key;
 use rusty_core_gnb::{Cell, Config, Downlink, Event, Gnb, Message, Neighbor, Timer, Uplink};
 use rusty_core_node::{EventKind, NodeId, Observer, RunEvent, Time};
 use rusty_core_sim::Sim;
@@ -84,7 +85,12 @@ impl Observer<Gnb> for Recorder {
                     Did::ToGnb(to, received.message)
                 }
                 Message::XnU(datagram) => Did::Forwarded(to, datagram.clone()),
-                Message::N2Lost | Message::Uplink(_) => panic!("a gNB sent {message:?}"),
+                Message::N2Lost
+                | Message::Uplink(_)
+                | Message::NotSent(_)
+                | Message::Command(_) => {
+                    panic!("a gNB sent {message:?}")
+                }
             },
             EventKind::Reported(event) => Did::Reported(event.clone()),
             _ => return,
@@ -100,6 +106,10 @@ pub(crate) fn decode(octets: &[u8]) -> ngap::Message {
 
 pub(crate) fn config() -> Config {
     Config {
+        protects: Protected {
+            integrity: true,
+            ciphering: true,
+        },
         amf: AMF,
         amf_address: TunnelAddress::V4([192, 0, 2, 3].into()),
         cell: Cell {
@@ -114,6 +124,7 @@ pub(crate) fn config() -> Config {
         n3_address: [192, 0, 2, 1].into(),
         upfs: [([192, 0, 2, 100].into(), UPF)].into(),
         inactivity_timer: None,
+        most_phones: None,
         neighbors: [(OTHER_GNB, neighbor()), (THIRD_GNB, neighbor())].into(),
     }
 }
@@ -191,6 +202,7 @@ pub(crate) fn connect() -> Uplink {
         cause: RrcEstablishmentCause::MoSignalling,
         s_tmsi: Some("004100000001".parse().expect("a valid identity")),
         nas: nas(0x41),
+        can_use_two: true,
     }
 }
 
@@ -228,11 +240,26 @@ pub(crate) fn flow(id: u8, five_qi: u8) -> QosFlow {
     QosFlow {
         id: Qfi::new(id).unwrap(),
         five_qi: FiveQi::new(five_qi).unwrap(),
+        rates: None,
         arp: Arp {
             priority: ArpPriority::new(8).unwrap(),
             may_preempt: false,
             preemptable: true,
         },
+    }
+}
+
+/// A flow that says how much it needs.
+pub(crate) fn guaranteed(id: u8, five_qi: u8) -> QosFlow {
+    let rate = |rate| BitRate::new(rate).unwrap();
+    QosFlow {
+        rates: Some(FlowRates {
+            guaranteed_downlink: rate(1),
+            guaranteed_uplink: rate(2),
+            maximum_downlink: rate(3),
+            maximum_uplink: rate(4),
+        }),
+        ..flow(id, five_qi)
     }
 }
 
@@ -247,6 +274,7 @@ pub(crate) fn uplink() -> Tunnel {
 pub(crate) fn wanted() -> SetupRequestTransfer {
     let rate = BitRate::new(1_000_000).unwrap();
     SetupRequestTransfer {
+        security: None,
         ambr: Some(Ambr {
             downlink: rate,
             uplink: rate,
@@ -302,6 +330,7 @@ pub(crate) fn handover_request() -> HandoverRequest {
         uplink,
         session_type,
         flows,
+        security,
     } = wanted();
     let algorithms = 0xC000;
     HandoverRequest {
@@ -325,6 +354,7 @@ pub(crate) fn handover_request() -> HandoverRequest {
             chaining_count: 0.try_into().unwrap(),
             ambr: ambr.unwrap(),
             sessions: vec![xnap::SessionToSetUp {
+                security,
                 session: session(5),
                 slice: config().slices[0],
                 ambr,
@@ -333,7 +363,7 @@ pub(crate) fn handover_request() -> HandoverRequest {
                 flows,
                 forwarding: vec![Qfi::new(1).unwrap()],
             }],
-            rrc: Transfer(rrc::HANDOVER_PREPARATION.to_vec()),
+            rrc: Transfer(rrc::handover_preparation(true).to_vec()),
         },
         history: Some(History(vec![VisitedCell {
             cell: GlobalCell {
@@ -346,10 +376,31 @@ pub(crate) fn handover_request() -> HandoverRequest {
     }
 }
 
+/// The phone comes from another gNB, and has this key.
+pub(crate) fn arrive_with(identity: u16, key: &key::KGnb) -> Uplink {
+    Uplink::Arrive {
+        identity,
+        code: *rrc::arrival_code(key).as_bytes(),
+        stays: false,
+    }
+}
+
 /// Gives an element that the receiver must understand a number that nobody uses.
 pub(crate) fn with_unknown_element(mut octets: Vec<u8>, id: u8) -> Vec<u8> {
     let at = octets.windows(3).position(|part| part == [0, id, 0]);
     let at = at.expect("the element is there and not optional");
     octets[at..at + 2].copy_from_slice(&[0x7F, 0xFF]);
     octets
+}
+
+/// Appends an element that nobody knows and whose sender wants to be told so.
+pub(crate) fn with_ignored_element(message: impl Into<ngap::Message>) -> Message {
+    let mut octets = message.into().encode().expect("a valid message");
+    // Choice and procedure, criticality, length, extension bit, count, elements.
+    assert!(octets[3] < 0x7B, "the length must fit in one octet");
+    octets[3] += 5;
+    octets[6] += 1;
+    // Identifier 65000, criticality "notify", one octet of content.
+    octets.extend([0xFD, 0xE8, 0x80, 1, 0]);
+    Message::N2(octets)
 }

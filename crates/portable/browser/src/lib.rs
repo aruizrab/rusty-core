@@ -1,21 +1,17 @@
 //! The core for the Web Worker of a page.
 //!
-//! It carries the octets of the control API between JavaScript and [`Control`], and records
-//! datasets in memory. `web/worker.js` is the program of the worker around it, and `web/core.js`
-//! is what a page uses. The worker reads the clock and says how much time has passed.
-//! `docs/browser.md` describes all of it.
-
-mod archive;
-mod recording;
+//! It carries the octets of the control API between JavaScript and [`Control`]. `web/worker.js` is
+//! the program of the worker around it, and `web/core.js` is what a page uses. The worker reads the
+//! clock and says how much time has passed. `docs/browser.md` describes all of it.
+//!
+//! Recording a dataset is in `crates/portable/browser-recorder`, so that a page loads it only when it
+//! records.
 
 use std::collections::BTreeMap;
 use std::time::Duration;
 
-use rusty_core_control::{Code, Control, Error, Limits, Next, Subscription};
+use rusty_core_control::{Control, Error, Limits, Next, Subscription};
 use wasm_bindgen::prelude::wasm_bindgen;
-
-pub use archive::tar_header;
-pub use recording::{record_scenario, record_snapshot};
 
 /// Inputs that nodes handle before the worker looks at its messages again. That takes some
 /// milliseconds.
@@ -35,19 +31,6 @@ pub struct Core {
 pub struct Failure {
     code: u8,
     message: String,
-}
-
-impl Failure {
-    #[expect(
-        clippy::needless_pass_by_value,
-        reason = "`map_err` gives the error away"
-    )]
-    fn new(code: Code, error: impl ToString) -> Self {
-        Self {
-            code: code as u8,
-            message: error.to_string(),
-        }
-    }
 }
 
 #[wasm_bindgen]
@@ -99,12 +82,14 @@ impl Core {
         }
     }
 
-    /// Answers a call that is not a stream.
+    /// Answers a call that is not a stream. `now` is the time as in [`Core::advance`]. Runs that
+    /// play with a speed get there first, because the last look at them may be long ago.
     ///
     /// # Errors
     ///
     /// Those of the API.
-    pub fn call(&mut self, method: &str, request: &[u8]) -> Result<Vec<u8>, Failure> {
+    pub fn call(&mut self, method: &str, request: &[u8], now: f64) -> Result<Vec<u8>, Failure> {
+        self.control.keep_up(since(now), SLICE);
         self.control.call(method, request).map_err(Failure::from)
     }
 
@@ -150,14 +135,21 @@ impl Core {
     ///
     /// Returns after how many milliseconds there is more to do, or nothing if no run plays.
     pub fn advance(&mut self, now: f64) -> Option<f64> {
-        let now = Duration::try_from_secs_f64(now / 1_000.0).unwrap_or_default();
-        let wait = self.control.advance(now, SLICE)?;
+        let wait = self.control.advance(since(now), SLICE)?;
         Some(wait.as_secs_f64() * 1_000.0)
     }
 }
 
+/// The time that has passed, from milliseconds.
+fn since(now: f64) -> Duration {
+    Duration::try_from_secs_f64(now / 1_000.0).unwrap_or_default()
+}
+
 impl From<Error> for Failure {
     fn from(error: Error) -> Self {
-        Self::new(error.code, error.message)
+        Self {
+            code: error.code as u8,
+            message: error.message,
+        }
     }
 }

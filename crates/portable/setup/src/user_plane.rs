@@ -1,7 +1,7 @@
 //! What a scenario and a configuration leave open about data sessions: the only data network, and how the SMF
-//! and the UPF are configured for it.
+//! and the UPFs are configured for it.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::net::Ipv4Addr;
 use std::time::Duration;
 
@@ -9,19 +9,25 @@ use rusty_core_amf::SmfChoice;
 use rusty_core_codec::{
     pfcp::{self, NetworkInstance, Timestamp},
     sbi::nudm::{Allowed, DefaultQos, SessionData},
-    session::{Ambr, Arp, ArpPriority, BitRate, FiveQi, SessionType, SscMode},
+    session::{
+        Ambr, Arp, ArpPriority, BitRate, FiveQi, Protected, Protection, SessionType, SscMode,
+        TrafficProtection,
+    },
 };
 use rusty_core_node::NodeId;
-use rusty_core_smf::{self as smf, AddressRange, DataNetwork, Smf};
-use rusty_core_types::{Dnn, SmallMap, Snssai};
+use rusty_core_scenario::{self as scenario, Name, UserTraffic};
+use rusty_core_smf::{self as smf, AddressRange, Anchor, DataNetwork, Smf, UpfChoice};
+use rusty_core_types::{Dnn, GnbId, SmallMap, Snssai};
 use rusty_core_upf::{self as upf, Gnbs};
+
+use crate::core::{INTERNET as INTERNET_NODE, UDM, UPF, UPF_NAME};
 
 /// The name of the data network, for people and in signaling.
 pub(crate) const INTERNET: &str = "internet";
 /// The host in it that answers pings, from a range for documentation (IETF RFC 5737).
 pub(crate) const HOST: Ipv4Addr = Ipv4Addr::new(198, 51, 100, 1);
 /// Private, and apart from the addresses of gNBs and phones, which are in 10.0.0.0/8.
-const N4_ADDRESS_OF_SMF: Ipv4Addr = Ipv4Addr::new(172, 16, 0, 1);
+pub(crate) const N4_ADDRESS_OF_SMF: Ipv4Addr = Ipv4Addr::new(172, 16, 0, 1);
 
 /// The address of the SMF for a UPF at this one. N4 stays inside the process, so it only has to
 /// be another.
@@ -32,24 +38,159 @@ pub(crate) fn n4_address_of_smf(upf: Ipv4Addr) -> Ipv4Addr {
         N4_ADDRESS_OF_SMF
     }
 }
-/// The address of the UPF in a simulation, on N3 and N4.
-pub(crate) const UPF_ADDRESS: Ipv4Addr = Ipv4Addr::new(172, 16, 0, 2);
+/// The address of the first UPF in a simulation, on N3 and N4. The others have the next ones.
+const UPF_ADDRESS: Ipv4Addr = Ipv4Addr::new(172, 16, 0, 2);
 
 /// A simulation begins on 1 January 1970, as in a capture.
 pub(crate) const EPOCH: Timestamp = Timestamp::from_unix(0);
-/// The bits of an address that phones in one slice have for themselves. That leaves room
-/// for 16 slices, as many as a scenario can have, below the addresses of gNBs.
-const PHONE_BITS: u32 = 19;
+/// The bits of an address that all phones have for themselves, below the addresses of gNBs.
+const ALL_PHONES_BITS: u32 = 23;
+/// The most bits of an address that phones in one slice and at one UPF have for themselves. That
+/// leaves room for 16 slices, as many as a scenario can have, with one UPF.
+const MAX_PHONE_BITS: u32 = 19;
+
+/// A UPF in a network, and what it reaches.
+pub(crate) struct UpfPlace {
+    pub(crate) node: NodeId,
+    pub(crate) name: String,
+    /// On N3 and N4.
+    pub(crate) address: Ipv4Addr,
+    pub(crate) gnbs: Gnbs,
+    /// The identities of these gNBs, if the network has other gNBs too.
+    pub(crate) gnb_ids: Option<BTreeSet<GnbId>>,
+    /// Hosts in the data network.
+    pub(crate) servers: BTreeSet<NodeId>,
+    /// The slices whose sessions it takes. All if absent.
+    pub(crate) slices: Option<BTreeSet<Snssai>>,
+    /// Its share of the sessions.
+    pub(crate) weight: u16,
+}
+
+/// A host in the data network that answers phones.
+pub(crate) struct Server {
+    pub(crate) node: NodeId,
+    pub(crate) name: String,
+    pub(crate) address: Ipv4Addr,
+}
+
+impl UpfPlace {
+    /// The only one of a network, which reaches everything.
+    pub(crate) fn only(gnbs: Gnbs, address: Ipv4Addr) -> Self {
+        Self {
+            node: UPF,
+            name: UPF_NAME.to_owned(),
+            address,
+            gnbs,
+            gnb_ids: None,
+            servers: [INTERNET_NODE].into(),
+            slices: None,
+            weight: 1,
+        }
+    }
+}
+
+impl Server {
+    /// The one that is always there.
+    pub(crate) fn internet() -> Self {
+        Self {
+            node: INTERNET_NODE,
+            name: INTERNET.to_owned(),
+            address: HOST,
+        }
+    }
+}
+
+/// The hosts in the data network of a scenario.
+pub(crate) fn servers(network: &scenario::Network) -> Vec<Server> {
+    let named = network
+        .servers
+        .iter()
+        .zip(1..)
+        .map(|(name, number)| Server {
+            node: NodeId::new(INTERNET_NODE.group(), number),
+            name: name.to_string(),
+            address: after(HOST, number),
+        });
+    [Server::internet()].into_iter().chain(named).collect()
+}
+
+/// The UPFs of a scenario, with the node, identity and address of each gNB.
+pub(crate) fn upfs(
+    network: &scenario::Network,
+    servers: &[Server],
+    gnbs: &BTreeMap<&Name, (NodeId, GnbId, Ipv4Addr)>,
+) -> Vec<UpfPlace> {
+    if network.upfs.is_empty() {
+        let gnbs = gnbs.values().map(|&(node, _, address)| (address, node));
+        let gnbs = Gnbs::Listed(gnbs.collect());
+        return vec![UpfPlace {
+            servers: servers.iter().map(|server| server.node).collect(),
+            ..UpfPlace::only(gnbs, UPF_ADDRESS)
+        }];
+    }
+    let places = network.upfs.iter().zip(0..).map(|((name, upf), number)| {
+        let reached = || upf.gnbs.iter().filter_map(|gnb| gnbs.get(gnb));
+        let servers = servers.iter();
+        let servers = servers.filter(|it| upf.servers.iter().any(|name| name.as_str() == it.name));
+        UpfPlace {
+            node: NodeId::new(UPF.group(), number),
+            name: name.to_string(),
+            address: after(UPF_ADDRESS, number),
+            gnbs: Gnbs::Listed(reached().map(|&(node, _, at)| (at, node)).collect()),
+            gnb_ids: Some(reached().map(|&(_, id, _)| id).collect()),
+            servers: servers.map(|server| server.node).collect(),
+            slices: upf.slices.clone(),
+            weight: upf.weight,
+        }
+    });
+    places.collect()
+}
+
+/// What decides which UPF a session gets.
+pub(crate) fn upf_choice(network: &scenario::Network) -> UpfChoice {
+    match network.upf_choice {
+        scenario::UpfChoice::Weighted => UpfChoice::Weighted,
+        // Others may be added.
+        _ => UpfChoice::Nearest,
+    }
+}
+
+/// For each gNB, the addresses and nodes of the UPFs that reach it.
+pub(crate) fn reached_by_gnbs(upfs: &[UpfPlace]) -> BTreeMap<NodeId, BTreeMap<Ipv4Addr, NodeId>> {
+    let mut reached: BTreeMap<_, BTreeMap<_, _>> = BTreeMap::new();
+    for upf in upfs {
+        // The others are not in this program.
+        if let Gnbs::Listed(gnbs) = &upf.gnbs {
+            for &gnb in gnbs.values() {
+                let of_gnb = reached.entry(gnb).or_default();
+                of_gnb.insert(upf.address, upf.node);
+            }
+        }
+    }
+    reached
+}
+
+fn after(address: Ipv4Addr, number: u32) -> Ipv4Addr {
+    Ipv4Addr::from_bits(address.to_bits().wrapping_add(number))
+}
 
 fn internet() -> Dnn {
     INTERNET.parse().expect("a valid name")
 }
 
 /// Every slice has the same SMF.
-pub(crate) fn smf_choices(slices: &[Snssai], smf: NodeId) -> BTreeMap<Snssai, SmfChoice> {
+pub(crate) fn smf_choices(
+    slices: &[Snssai],
+    smf: NodeId,
+    upfs: &[UpfPlace],
+) -> BTreeMap<Snssai, SmfChoice> {
     let choice = |slice: &Snssai| {
-        let default_dnn = internet();
-        (*slice, SmfChoice { smf, default_dnn })
+        let choice = SmfChoice {
+            smf,
+            default_dnn: internet(),
+            needs_gnb: upfs.iter().any(|upf| upf.gnb_ids.is_some()),
+        };
+        (*slice, choice)
     };
     slices.iter().map(choice).collect()
 }
@@ -74,19 +215,60 @@ pub(crate) fn data_networks(slices: &[Snssai]) -> SmallMap<Snssai, SmallMap<Dnn,
     slices.map(|slice| (slice, networks.clone())).collect()
 }
 
+/// What the SMF tells gNBs.
+pub(crate) const fn protection(wanted: UserTraffic) -> TrafficProtection {
+    const fn each(wanted: scenario::Protection) -> Protection {
+        match wanted {
+            scenario::Protection::Required => Protection::Required,
+            scenario::Protection::Preferred => Protection::Preferred,
+            scenario::Protection::NotNeeded => Protection::NotNeeded,
+        }
+    }
+    TrafficProtection {
+        integrity: each(wanted.integrity),
+        ciphering: each(wanted.ciphering),
+    }
+}
+
+/// What a gNB can do.
+pub(crate) fn protects(gnb: &scenario::Gnb) -> Protected {
+    let can = |what| !gnb.cannot_protect.contains(&what);
+    Protected {
+        integrity: can(scenario::RadioProtection::Integrity),
+        ciphering: can(scenario::RadioProtection::Ciphering),
+    }
+}
+
 /// `address` is the one on N4.
 pub(crate) fn smf(
     slices: &[Snssai],
     address: Ipv4Addr,
-    upf: NodeId,
-    udm: NodeId,
+    upfs: &[UpfPlace],
+    choice: UpfChoice,
     pcf: Option<NodeId>,
+    protection: TrafficProtection,
     epoch: Timestamp,
 ) -> Smf {
-    let networks = slices.iter().zip(0..).map(|(slice, number)| {
+    // A session cannot end at a UPF that reaches no server itself.
+    let anchors: Vec<_> = (upfs.iter().filter(|upf| !upf.servers.is_empty())).collect();
+    let of_slice = |slice: &Snssai| -> Vec<&UpfPlace> {
+        let anchors = anchors.iter().copied();
+        let serves = |upf: &UpfPlace| upf.slices.as_ref().is_none_or(|all| all.contains(slice));
+        anchors.filter(|upf| serves(upf)).collect()
+    };
+    let ranges = slices.iter().map(|slice| of_slice(slice).len()).sum();
+    let mut addresses = (0..).map(|number| phone_addresses(number, ranges));
+    let networks = slices.iter().map(|slice| {
+        let anchors = of_slice(slice).into_iter().zip(&mut addresses);
+        let anchors = anchors.map(|(upf, addresses)| Anchor {
+            upf: upf.node,
+            gnbs: upf.gnb_ids.clone(),
+            weight: upf.weight,
+            addresses,
+        });
         let network = DataNetwork {
-            upf,
-            addresses: phone_addresses(number),
+            anchors: anchors.collect(),
+            choice,
             default_qos: DefaultQos {
                 // For traffic without special needs (TS 23.501 §5.7.4).
                 five_qi: FiveQi::new(9).expect("a valid number"),
@@ -100,48 +282,61 @@ pub(crate) fn smf(
                 downlink: BitRate::new(100_000_000).expect("a valid rate"),
                 uplink: BitRate::new(50_000_000).expect("a valid rate"),
             },
+            protection,
         };
         (*slice, BTreeMap::from([(internet(), network)]))
     });
     Smf::new(smf::Config {
         name: pfcp::NodeId::Ipv4(address),
         address,
-        upfs: [upf].into(),
-        udm,
+        upfs: upfs.iter().map(|upf| upf.node).collect(),
+        udm: UDM,
         pcf,
         networks: networks.collect(),
         epoch,
     })
-    .expect("each slice has addresses of its own")
+    .expect("each slice and UPF has addresses of its own")
 }
 
-/// The addresses for phones in the slice with this position, all different. They are in
-/// 10.0.0.0/9, without the first and the last of each range, which could mean the network
-/// and all of its hosts.
-fn phone_addresses(slice: u32) -> AddressRange {
-    let first = Ipv4Addr::new(10, 0, 0, 0).to_bits() + (slice << PHONE_BITS);
-    let last = first + (1 << PHONE_BITS) - 1;
+/// One of so many ranges of addresses for phones, all different. They are in 10.0.0.0/9, without
+/// the first and the last of each range, which could mean the network and all of its hosts.
+///
+/// They do not get larger if there are few, so that a scenario with one UPF has the same whatever
+/// its slices are.
+fn phone_addresses(number: u32, ranges: usize) -> AddressRange {
+    let bits = ALL_PHONES_BITS - ranges.next_power_of_two().ilog2();
+    let bits = bits.min(MAX_PHONE_BITS);
+    let first = Ipv4Addr::new(10, 0, 0, 0).to_bits() + (number << bits);
+    let last = first + (1 << bits) - 1;
     let range = AddressRange::new((first + 1).into(), (last - 1).into());
     range.expect("the last address is higher than the first")
 }
 
 pub(crate) fn upf(
-    gnbs: Gnbs,
+    place: UpfPlace,
+    servers: &[Server],
     checks_senders: bool,
-    address: Ipv4Addr,
     smf: NodeId,
-    data_network: NodeId,
     epoch: Timestamp,
 ) -> upf::Config {
+    let reached = servers.iter().filter(|it| place.servers.contains(&it.node));
+    let parts = reached.map(|server| {
+        let part = upf::DataNetwork {
+            // The SMF names a data network by its DNN.
+            name: NetworkInstance(INTERNET.into()),
+            // Alone, it stands for everything.
+            hosts: (servers.len() > 1).then(|| [server.address].into()),
+        };
+        (server.node, part)
+    });
     upf::Config {
-        name: pfcp::NodeId::Ipv4(address),
-        n4_address: address,
-        n3_address: address,
+        name: pfcp::NodeId::Ipv4(place.address),
+        n4_address: place.address,
+        n3_address: place.address,
         smfs: [smf].into(),
-        gnbs,
+        data_networks: parts.collect(),
+        gnbs: place.gnbs,
         checks_senders,
-        // The SMF names a data network by its DNN.
-        data_networks: [(data_network, NetworkInstance(INTERNET.into()))].into(),
         // Neither restarts during a run.
         silence_after_start: Duration::ZERO,
         epoch,
@@ -161,7 +356,18 @@ mod tests {
             (1, range([10, 8, 0, 1], [10, 15, 255, 254])),
             (15, range([10, 120, 0, 1], [10, 127, 255, 254])),
         ] {
-            assert_eq!(Ok(phone_addresses(slice)), range);
+            assert_eq!(Ok(phone_addresses(slice, 16)), range);
+            assert_eq!(Ok(phone_addresses(slice, 1)), range);
         }
+    }
+
+    /// As many as a scenario can have.
+    #[test]
+    fn all_slices_and_upfs_have_room() {
+        let range = |first: [u8; 4], last: [u8; 4]| AddressRange::new(first.into(), last.into());
+        let first = range([10, 0, 0, 1], [10, 3, 255, 254]);
+        assert_eq!(Ok(phone_addresses(0, 17)), first);
+        let last = range([10, 127, 248, 1], [10, 127, 255, 254]);
+        assert_eq!(Ok(phone_addresses(4095, 4096)), last);
     }
 }

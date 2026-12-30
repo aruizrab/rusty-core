@@ -5,7 +5,10 @@ use rusty_core_codec::{
     nas::{self, sm},
     ngap, rrc,
     sbi::Challenge,
-    session::{Ambr, Arp, ArpPriority, BitRate, FiveQi, SessionType, SscMode},
+    session::{
+        Ambr, Arp, ArpPriority, BitRate, CheckedRate, CheckedRates, FiveQi, FlowRates, Protected,
+        Protection, SecurityPolicy, SessionType, SscMode, TrafficProtection,
+    },
     xnap,
 };
 use rusty_core_types::{
@@ -105,10 +108,41 @@ fn described(number: u8, five_qi: u8) -> sm::FlowDescription {
     sm::FlowDescription {
         flow: flow(number),
         five_qi: FiveQi::new(five_qi).unwrap(),
+        rates: None,
+    }
+}
+
+/// Rates that are all different.
+pub(crate) fn flow_rates() -> FlowRates {
+    let kbps = |rate: u64| BitRate::new(rate * 1000).unwrap();
+    FlowRates {
+        guaranteed_downlink: kbps(64),
+        guaranteed_uplink: kbps(65),
+        maximum_downlink: kbps(128),
+        maximum_uplink: kbps(129),
     }
 }
 
 /// Every part of a setup request, with every field set.
+/// Each value is another one.
+pub(crate) fn security_policy() -> SecurityPolicy {
+    SecurityPolicy {
+        wanted: TrafficProtection {
+            integrity: Protection::Preferred,
+            ciphering: Protection::NotNeeded,
+        },
+        rates: Some(CheckedRates {
+            uplink: CheckedRate::Full,
+            downlink: CheckedRate::Kbps64,
+        }),
+    }
+}
+
+pub(crate) const PROTECTED: Protected = Protected {
+    integrity: true,
+    ciphering: false,
+};
+
 pub(crate) fn setup_request_transfer() -> ngap::SetupRequestTransfer {
     let arp = |level, may_preempt, preemptable| Arp {
         priority: ArpPriority::new(level).unwrap(),
@@ -117,6 +151,7 @@ pub(crate) fn setup_request_transfer() -> ngap::SetupRequestTransfer {
     };
     let five_qi = |number| FiveQi::new(number).unwrap();
     ngap::SetupRequestTransfer {
+        security: Some(security_policy()),
         ambr: Some(ambr()),
         uplink: ngap::Tunnel {
             address: ngap::TunnelAddress::Both(
@@ -130,11 +165,13 @@ pub(crate) fn setup_request_transfer() -> ngap::SetupRequestTransfer {
             ngap::QosFlow {
                 id: flow(1),
                 five_qi: five_qi(9),
+                rates: None,
                 arp: arp(15, false, true),
             },
             ngap::QosFlow {
                 id: flow(63),
                 five_qi: five_qi(254),
+                rates: Some(flow_rates()),
                 arp: arp(1, true, false),
             },
         ],
@@ -143,6 +180,7 @@ pub(crate) fn setup_request_transfer() -> ngap::SetupRequestTransfer {
 
 pub(crate) fn setup_response_transfer() -> ngap::SetupResponseTransfer {
     ngap::SetupResponseTransfer {
+        protected: Some(PROTECTED),
         downlink: ngap::Tunnel {
             address: ngap::TunnelAddress::V4("192.0.2.2".parse().unwrap()),
             teid: Teid(0xFFFF_FFFF),
@@ -190,6 +228,7 @@ pub(crate) fn handover_required_transfer() -> ngap::HandoverRequiredTransfer {
 
 pub(crate) fn handover_accepted_transfer() -> ngap::HandoverAcceptedTransfer {
     ngap::HandoverAcceptedTransfer {
+        protected: Some(PROTECTED),
         downlink: setup_response_transfer().downlink,
         forwarding: Some(setup_request_transfer().uplink),
         flows: vec![moved(1, true), moved(2, false)],
@@ -239,6 +278,7 @@ pub(crate) fn handover_refused_transfer() -> ngap::HandoverRefusedTransfer {
 
 pub(crate) fn path_switch_transfer() -> ngap::PathSwitchTransfer {
     ngap::PathSwitchTransfer {
+        security: Some((security_policy(), PROTECTED)),
         downlink: setup_response_transfer().downlink,
         flows: vec![flow(1), flow(63)],
     }
@@ -246,6 +286,10 @@ pub(crate) fn path_switch_transfer() -> ngap::PathSwitchTransfer {
 
 pub(crate) fn path_switched_transfer() -> ngap::PathSwitchedTransfer {
     ngap::PathSwitchedTransfer {
+        security: Some(SecurityPolicy {
+            wanted: TrafficProtection::default(),
+            rates: Some(CheckedRates::default()),
+        }),
         uplink: Some(setup_request_transfer().uplink),
     }
 }
@@ -263,7 +307,7 @@ pub(crate) fn source_container() -> ngap::SourceContainer {
         cell: here.cell,
     };
     ngap::SourceContainer {
-        rrc: ngap::NasPdu(rrc::HANDOVER_PREPARATION.to_vec()),
+        rrc: ngap::NasPdu(rrc::handover_preparation(false).to_vec()),
         sessions: vec![
             ngap::SessionToMove {
                 session: session(5),
@@ -571,6 +615,15 @@ pub(crate) fn ngap() -> Vec<ngap::Message> {
             location: Some(location()),
         }
         .into(),
+        ngap::NasNonDeliveryIndication {
+            amf_ue_id,
+            ran_ue_id,
+            nas: Some(nas.clone()),
+            cause: Some(ngap::Cause::RadioNetwork(
+                ngap::CauseRadioNetwork::XnHandoverTriggered,
+            )),
+        }
+        .into(),
         ngap::InitialContextSetupRequest {
             amf_ue_id,
             ran_ue_id,
@@ -593,6 +646,28 @@ pub(crate) fn ngap() -> Vec<ngap::Message> {
         }
         .into(),
         ngap::InitialContextSetupFailure {
+            amf_ue_id,
+            ran_ue_id,
+            cause: Some(ngap::Cause::RadioNetwork(
+                ngap::CauseRadioNetwork::RadioResourcesNotAvailable,
+            )),
+            diagnostics: Some(diagnostics()),
+        }
+        .into(),
+        ngap::UeContextModificationRequest {
+            amf_ue_id,
+            ran_ue_id,
+            ue_ambr: Some(ambr()),
+        }
+        .into(),
+        ngap::UeContextModificationResponse {
+            amf_ue_id,
+            ran_ue_id,
+            location: Some(location()),
+            diagnostics: Some(diagnostics()),
+        }
+        .into(),
+        ngap::UeContextModificationFailure {
             amf_ue_id,
             ran_ue_id,
             cause: Some(ngap::Cause::RadioNetwork(
@@ -699,6 +774,13 @@ pub(crate) fn ngap() -> Vec<ngap::Message> {
             diagnostics: Some(diagnostics()),
         }
         .into(),
+        ngap::PduSessionResourceNotify {
+            amf_ue_id,
+            ran_ue_id,
+            released: Some(vec![item(5, release_command_transfer().encode().unwrap())]),
+            location: Some(location()),
+        }
+        .into(),
         ngap::NgReset {
             cause: Some(ngap::Cause::Misc(ngap::CauseMisc::HardwareFailure)),
             reset: ngap::ResetType::All,
@@ -780,10 +862,13 @@ pub(crate) fn sm() -> Vec<sm::Message> {
         cause: Some(sm::SmCause::OnlyIpv4Allowed),
         address: Some(sm::PduAddress::V4("10.0.0.1".parse().unwrap())),
         slice: Some(slices()[1]),
-        flows: vec![sm::FlowDescription {
-            flow: flow(1),
-            five_qi: FiveQi::new(9).unwrap(),
-        }],
+        flows: vec![
+            described(1, 9),
+            sm::FlowDescription {
+                rates: Some(flow_rates()),
+                ..described(63, 1)
+            },
+        ],
         dnn: Some("internet".parse().unwrap()),
     };
     let from_phone: Vec<sm::Body> = vec![
@@ -839,6 +924,14 @@ pub(crate) fn sm() -> Vec<sm::Message> {
                 sm::FlowChange::Create(described(2, 7)),
                 sm::FlowChange::Modify(described(1, 8)),
                 sm::FlowChange::Delete(flow(3)),
+                sm::FlowChange::Incomplete(flow(1), sm::FlowParameters::default()),
+                sm::FlowChange::Extend(
+                    flow(4),
+                    sm::FlowParameters {
+                        guaranteed_uplink: Some(flow_rates().guaranteed_uplink),
+                        ..sm::FlowParameters::default()
+                    },
+                ),
             ],
         }
         .into(),
@@ -1111,8 +1204,10 @@ fn xnap_handover_request() -> xnap::HandoverRequest {
         uplink,
         session_type,
         flows,
+        security,
     } = setup_request_transfer();
     let first = xnap::SessionToSetUp {
+        security,
         session: session(5),
         slice: slices()[1],
         ambr: session_ambr,
@@ -1125,6 +1220,7 @@ fn xnap_handover_request() -> xnap::HandoverRequest {
         session: session(15),
         slice: slices()[0],
         ambr: None,
+        security: None,
         forwarding: Vec::new(),
         ..first.clone()
     };
@@ -1156,10 +1252,6 @@ fn xnap_about_a_phone() -> Vec<xnap::Message> {
         identity: 0x1234,
         chaining_count: 5.try_into().unwrap(),
         has_new_key: false,
-    };
-    let refused = |number, cause| xnap::RefusedSession {
-        session: session(number),
-        cause,
     };
     vec![
         xnap_handover_request().into(),
@@ -1224,6 +1316,224 @@ fn xnap_about_a_phone() -> Vec<xnap::Message> {
     ]
 }
 
+/// The numbers that the first and the second gNB of a phone give it.
+const SECOND_IDS: (xnap::UeXnapId, xnap::UeXnapId) = (xnap::UeXnapId(1), xnap::UeXnapId(u32::MAX));
+
+const NO_RESOURCES: Option<xnap::Cause> = Some(xnap::Cause::RadioNetwork(
+    xnap::CauseRadioNetwork::NoRadioResourcesAvailableInTargetCell,
+));
+
+fn sessions_to_add() -> Vec<xnap::SessionToAdd> {
+    let sessions = xnap_handover_request().context.sessions;
+    sessions.into_iter().map(xnap::SessionToAdd).collect()
+}
+
+fn added_session() -> xnap::AddedSession {
+    let tunnel = setup_request_transfer().uplink;
+    xnap::AddedSession {
+        protected: Some(PROTECTED),
+        session: session(5),
+        downlink: tunnel,
+        forwarding: Some(xnap::Forwarding {
+            flows: vec![flow(1)],
+            downlink: Some(tunnel),
+        }),
+        failed_flows: vec![(flow(63), None)],
+    }
+}
+
+fn refused(number: u8, cause: Option<xnap::Cause>) -> xnap::RefusedSession {
+    xnap::RefusedSession {
+        session: session(number),
+        cause,
+    }
+}
+
+fn second_gnb_command() -> ngap::Transfer {
+    let command = rrc::SecondGnbCommand { identity: 0x1234 };
+    command.encode().to_vec().into()
+}
+
+/// How a phone gets a second gNB.
+fn xnap_addition() -> Vec<xnap::Message> {
+    use xnap::{Cause, CauseRadioNetwork};
+    let (first_id, second_id) = SECOND_IDS;
+    vec![
+        xnap::SNodeAdditionRequest {
+            first_id,
+            algorithms: xnap::Algorithms(capabilities()),
+            key: ngap::KGnb::from_bytes(KEY),
+            ambr: ambr(),
+            sessions: sessions_to_add(),
+            container: rrc::SECOND_GNB_REQUEST.to_vec().into(),
+            bearers: xnap::Bearers((1..=32).collect()),
+        }
+        .into(),
+        xnap::SNodeAdditionRequestAcknowledge {
+            first_id,
+            second_id,
+            added: Some(vec![added_session()]),
+            not_added: Some(xnap::NotAdded(vec![
+                refused(1, None),
+                refused(15, NO_RESOURCES),
+            ])),
+            container: second_gnb_command(),
+            diagnostics: Some(diagnostics()),
+        }
+        .into(),
+        xnap::SNodeAdditionRequestReject {
+            first_id,
+            second_id,
+            cause: NO_RESOURCES,
+            diagnostics: Some(diagnostics()),
+        }
+        .into(),
+        xnap::SNodeReconfigurationComplete {
+            first_id,
+            second_id,
+            outcome: Some(xnap::Outcome::Applied(Some(
+                rrc::SECOND_GNB_COMPLETE.to_vec().into(),
+            ))),
+        }
+        .into(),
+        xnap::SNodeReconfigurationComplete {
+            first_id,
+            second_id,
+            outcome: Some(xnap::Outcome::Rejected(Cause::RadioNetwork(
+                CauseRadioNetwork::RadioConnectionWithUeLost,
+            ))),
+        }
+        .into(),
+    ]
+}
+
+/// How a second gNB does more or less.
+fn xnap_modification() -> Vec<xnap::Message> {
+    use xnap::{Cause, CauseRadioNetwork};
+    let (first_id, second_id) = SECOND_IDS;
+    vec![
+        xnap::SNodeModificationRequest {
+            first_id,
+            second_id,
+            cause: Some(Cause::RadioNetwork(CauseRadioNetwork::Unspecified)),
+            change: Some(xnap::PhoneChange {
+                key: Some(ngap::KGnb::from_bytes(KEY)),
+                ambr: Some(ambr()),
+                to_add: sessions_to_add(),
+                to_change: vec![xnap::SessionToChange {
+                    session: session(1),
+                    ambr: setup_request_transfer().ambr,
+                    uplink: Some(setup_request_transfer().uplink),
+                    flows: setup_request_transfer().flows,
+                }],
+                to_release: vec![refused(2, NO_RESOURCES), refused(3, None)],
+            }),
+        }
+        .into(),
+        xnap::SNodeModificationRequestAcknowledge {
+            first_id,
+            second_id,
+            changed: Some(xnap::Changed {
+                added: vec![added_session()],
+                changed: vec![session(1)],
+                released: vec![session(2), session(3)],
+            }),
+            not_changed: Some(xnap::NotChanged(vec![session(15)])),
+            container: Some(second_gnb_command()),
+            diagnostics: Some(diagnostics()),
+        }
+        .into(),
+        xnap::SNodeModificationRequestReject {
+            first_id,
+            second_id,
+            cause: NO_RESOURCES,
+            diagnostics: Some(diagnostics()),
+        }
+        .into(),
+        xnap::SNodeModificationRequired {
+            first_id,
+            second_id,
+            cause: NO_RESOURCES,
+            released: Some(xnap::ReleasedSessions(vec![session(5), session(15)])),
+        }
+        .into(),
+        xnap::SNodeModificationConfirm {
+            first_id,
+            second_id,
+            diagnostics: Some(diagnostics()),
+        }
+        .into(),
+        xnap::SNodeModificationRefuse {
+            first_id,
+            second_id,
+            cause: NO_RESOURCES,
+            diagnostics: Some(diagnostics()),
+        }
+        .into(),
+    ]
+}
+
+/// How a second gNB stops, or a third one takes its place.
+fn xnap_end_of_second() -> Vec<xnap::Message> {
+    let (first_id, second_id) = SECOND_IDS;
+    vec![
+        xnap::SNodeReleaseRequest {
+            first_id,
+            second_id: Some(second_id),
+            cause: NO_RESOURCES,
+        }
+        .into(),
+        xnap::SNodeReleaseRequestAcknowledge {
+            first_id,
+            second_id: Some(second_id),
+            diagnostics: Some(diagnostics()),
+        }
+        .into(),
+        xnap::SNodeReleaseRequired {
+            first_id,
+            second_id,
+            cause: NO_RESOURCES,
+        }
+        .into(),
+        xnap::SNodeReleaseConfirm {
+            first_id,
+            second_id,
+            diagnostics: Some(diagnostics()),
+        }
+        .into(),
+        xnap::SNodeChangeRequired {
+            first_id,
+            second_id,
+            target: xnap::Sender(ngap::GlobalGnbId {
+                plmn: "999-70".parse().unwrap(),
+                gnb: GnbId::new(3, 24).unwrap(),
+            }),
+            cause: NO_RESOURCES,
+            container: second_gnb_command(),
+        }
+        .into(),
+        xnap::SNodeChangeConfirm {
+            first_id,
+            second_id,
+            diagnostics: Some(diagnostics()),
+        }
+        .into(),
+        xnap::SNodeChangeRefuse {
+            first_id,
+            second_id,
+            cause: NO_RESOURCES,
+            diagnostics: Some(diagnostics()),
+        }
+        .into(),
+        xnap::ActivityNotification {
+            first_id,
+            second_id,
+            activity: Some(xnap::Activity::Reactivated),
+        }
+        .into(),
+    ]
+}
+
 /// One message of every kind between gNBs, with every field set.
 pub(crate) fn xnap() -> Vec<xnap::Message> {
     let sender = |number| {
@@ -1266,5 +1576,8 @@ pub(crate) fn xnap() -> Vec<xnap::Message> {
         .into(),
     ];
     messages.extend(xnap_about_a_phone());
+    messages.extend(xnap_addition());
+    messages.extend(xnap_modification());
+    messages.extend(xnap_end_of_second());
     messages
 }

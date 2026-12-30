@@ -16,13 +16,13 @@ core=$PWD/target/release/rusty-core
 out=$(mktemp -d)
 "$core" sim scenarios/one-ping.yaml "$out/ping" | tail -n 5
 "$core" validate scenarios/one-ping.yaml                                 # Says that it is valid, and exits with 0.
-sed 's/^format: 1/format: 99/' scenarios/one-ping.yaml >"$out/bad.yaml"
-"$core" validate "$out/bad.yaml"                                         # Says what is wrong and where, and exits with 1.
+sed 's/^format: 2/format: 99/' scenarios/one-ping.yaml >"$out/bad.yaml"
+"$core" validate "$out/bad.yaml"                                         # Says what is wrong and where, and exits with 2.
 ```
 
 `sim` prints one line for each event, and a summary at the end. It exits with 0 if the run did what the scenario
-expects, 1 if the run or the file failed, and 2 for wrong usage. With faults it exits with 0 also when things go
-wrong. Then the last lines say what would be wrong without them. Take the scenario in `scenarios/` that is closest to
+expects, 3 if it did not, 2 if the command or the scenario is wrong, and 1 if something else was in the way. With faults it exits with 0 also when things go
+wrong, unless a step never began or was cut short. Then the last lines say what would be wrong without them. Take the scenario in `scenarios/` that is closest to
 the change, copy it to `$out`, and change the copy. [scenarios.md](../../../docs/scenarios.md) describes the format.
 
 `play`, `restore` and `fork` take commands from standard input, so a script can use them too:
@@ -53,12 +53,12 @@ Start with what the change is about, and take what fits:
 - **Files:** empty, binary, a directory, missing, a directory for the recording that exists or cannot be written.
 - **Timing:** two things at the same moment, the opposite order, something again while it still goes on, an end in the
   middle of it.
-- **Faults:** lose, delay or repeat each message that the change needs, with `faults:`. Restart a node halfway. To hit
-  one message, take its time from a run without faults, and write `at: 10400ms, for: 1ms` with `interface`, `from` and
-  `to`. gNBs and the core do not repeat or reorder messages on N2 by themselves, so say so if a problem needs that.
+- **Faults:** lose, delay or repeat each message that the change needs, with steps of the timeline. Restart a node halfway. To hit
+  one message, take its time from a run without faults, and write `at: 10400ms, for: 1ms` and `interface`, `from` and
+  `to` in `who`. gNBs and the core do not repeat or reorder messages on N2 by themselves, so say so if a problem needs that.
 - **Together:** the change with groups, traffic, moving phones and misbehaving phones, as in
-  `scenarios/first-dataset.yaml` and `scenarios/moving-phones.yaml`. The timeline cannot name a phone of a group, but
-  a group with `count: 1` is one phone.
+  `scenarios/first-dataset.yaml` and `scenarios/moving-phones.yaml`. A step can name
+  a group or one of its phones, such as `meters-3`.
 - **Off:** without the new option, everything is as before.
 - **Interrupted:** `timeout --preserve-status -s INT 0.1 "$core" sim ...` with a run that takes longer, and output
   into a closed pipe, such as `| head -n 1`.

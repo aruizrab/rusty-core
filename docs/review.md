@@ -8,8 +8,8 @@ seen how it was done.
 
 1. **Every pull request is reviewed**, once its checks pass, it was
    [tried](trying.md) if it has to be, and it is out of draft. The [release pull request](releasing.md#official-release) is the exception: a
-   script writes it, a check compares it with what the script makes, and only the
-   maintainer merges it.
+   script writes it, a check compares it with what the script makes, and
+   it brings nothing that was not reviewed when it landed. [GOVERNANCE.md](../GOVERNANCE.md#merging) says who may merge it.
 2. **The reviewer starts fresh.** It is a new agent that has not seen the
    author's conversation. It may inherit general project background from the tool
    that starts it, such as project notes and this repository's agent
@@ -50,6 +50,9 @@ explicitly, and send it exactly this:
 > Review pull request #N of aruizrab/rusty-core. First run
 > `gh api "repos/aruizrab/rusty-core/contents/docs/reviewer-prompt.md?ref=main" -H "Accept: application/vnd.github.raw"`
 > and follow what it prints.
+
+For a fix in the [private fork of an advisory](../SECURITY.md#how-a-fix-gets-out), put the name of
+the fork in place of `aruizrab/rusty-core` in the first sentence, and leave the rest as it is.
 
 With Claude Code this is the Agent tool with `subagent_type: general-purpose`
 and `model` set. This file is the instruction to use it. Start it from a

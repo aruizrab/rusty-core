@@ -66,7 +66,8 @@ pub struct Site {
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct Movement {
-    /// Where it is at each time.
+    /// Where it is at each time after it has registered for the first time, as if that was at the
+    /// start of the run.
     pub route: Route,
     /// The gNBs that it may use: keys of [`Scenario::gnbs`]. All phones of a group share them.
     pub gnbs: Arc<[Name]>,
@@ -114,7 +115,7 @@ impl Scenario {
     /// only go to the gNBs of their group.
     pub fn neighbors(&self, name: &Name) -> impl Iterator<Item = (&Name, bool)> {
         let groups = self.groups.values();
-        let moving = groups.filter(|group| group.mobility.is_some() && group.gnbs.contains(name));
+        let moving = groups.filter(|group| group.has_place() && group.gnbs.contains(name));
         let others: BTreeSet<&Name> = moving.flat_map(|group| &group.gnbs).collect();
         let wants = |one: &Name, other: &Name| {
             let wanted = self.gnbs.get(one).and_then(|gnb| gnb.xn.as_ref());

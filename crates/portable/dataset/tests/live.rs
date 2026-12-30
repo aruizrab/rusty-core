@@ -68,8 +68,8 @@ subscribers:
         &configuration,
         &yaml,
         subscribers,
-        &core.names,
-        &core.addresses,
+        core.names.clone(),
+        core.addresses.clone(),
         |_| Ok(Vec::new()),
     )
     .unwrap();
@@ -88,14 +88,14 @@ subscribers:
     });
     core.sim.send(AMF, AMF, command, &mut recorder);
     run(&mut core.sim, &mut radio, &mut recorder);
-    recorder.finish().unwrap()
+    recorder.finish(None).unwrap()
 }
 
 /// Runs both for half a second, and carries their messages.
 fn run(
     core: &mut Sim<AnyNode, Between, Seed>,
     radio: &mut Sim<AnyNode, Between>,
-    recorder: &mut Recorder<'_, Vec<u8>, impl FnMut(&str) -> std::io::Result<Vec<u8>>>,
+    recorder: &mut Recorder<Vec<u8>, impl FnMut(&str) -> std::io::Result<Vec<u8>>>,
 ) {
     for _ in 0..500 {
         let now = radio.now().after(Duration::from_millis(1));
@@ -234,6 +234,20 @@ fn user_packets_are_recorded_only_on_request() {
     );
     let manifest: Value = serde_json::from_slice(&shown.files["manifest.json"]).unwrap();
     assert!(manifest.get("hidden_user_packets").is_none());
+}
+
+/// A core for radios outside has no scenario that says what should happen.
+#[test]
+fn only_the_recording_of_a_live_core_is_checked() {
+    let dataset = record(BOTH);
+
+    let report: Value = serde_json::from_slice(&dataset.files["validation.json"]).unwrap();
+    assert_eq!(report["valid"], true, "{report}");
+    let result = |check: &str| report["checks"][check]["result"].clone();
+    assert_eq!(result("recording"), "passed");
+    for check in ["steps", "faults", "outcome"] {
+        assert_eq!(result(check), "not_checked", "{check}");
+    }
 }
 
 #[test]

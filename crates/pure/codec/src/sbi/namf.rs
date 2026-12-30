@@ -10,7 +10,7 @@ use rusty_core_types::{PduSessionId, Snssai, Supi};
 use serde::{Deserialize, Serialize};
 
 use super::{
-    Operation, Request, Response, ResponseTo,
+    Operation, RecoveryTime, Request, Response, ResponseTo,
     nsmf::{SmContextRef, ToGnb},
 };
 use crate::nas::NasContainer;
@@ -39,11 +39,13 @@ impl HideKeys for Message {
                     N1N2MessageTransfer {
                         supi: _,
                         session: _,
+                        context: _,
                         slice: _,
                         nas: _,
                         gnb: _,
                         skip_if_idle: _,
                         notify: _,
+                        recovery_time: _,
                     },
             })
             | Self::N1N2MessageTransferResponse(Response {
@@ -73,6 +75,9 @@ pub struct N1N2MessageTransfer {
     pub supi: Supi,
     /// The session.
     pub session: PduSessionId,
+    /// The name that the SMF gave the session. The phone can use its number again for another one,
+    /// for which a late message must not count. The specification has no attribute for that.
+    pub context: SmContextRef,
     /// Its slice, which the gNB has to know to set the session up.
     pub slice: Snssai,
     /// A message for the phone.
@@ -85,6 +90,8 @@ pub struct N1N2MessageTransfer {
     /// `n1n2FailureTxfNotifURI`: who wants to know if the phone does not answer when the AMF
     /// calls it. In the specification, that is an address of the SMF.
     pub notify: Option<SmContextRef>,
+    /// When the SMF started. The specification has it in the header `3gpp-Sbi-Binding`.
+    pub recovery_time: RecoveryTime,
 }
 
 impl Operation for N1N2MessageTransfer {
@@ -147,6 +154,9 @@ pub enum Error {
     /// `INSUFFICIENT_RESOURCES`: too much waits for the phone already, or it needs new keys
     /// and did not get them. The SMF may try again later.
     InsufficientResources,
+    /// `TIMED_OUT_REQUEST`: the SMF has asked for something else for this session since (TS 29.500
+    /// §6.11.2).
+    TimedOutRequest,
     /// `SYSTEM_FAILURE`: for example, the message is too long.
     SystemFailure,
 }

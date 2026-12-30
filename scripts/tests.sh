@@ -37,6 +37,34 @@ rest='18.5 KiB | 19.5 KiB | 46 | 4000000 | A |'
 expect "the newest measurement comes first" "| 2222222 | $times | 6300000 | $rest
 | 1111111 | $times |  | $rest" "$({ scale 11111111; scale 22222222 6300000; } | scripts/scale-table.sh | tail -n +3)"
 
+# shellcheck disable=SC2317,SC2329 # The script under test calls them.
+history() { # each file: its time, a branch, a repository, and its lines (date and commit, "broken" if it cannot be read)
+  local files
+  files=$(printf '%s\n' "$@")
+  export files
+  gh() {
+    if [[ $2 == */zip ]]; then
+      local id=${2%/zip}
+      sed -n "${id##*/}p" <<<"$files" | cut -d ' ' -f 4-
+    else
+      jq -rR -n "{artifacts: [inputs | split(\" \") | {id: input_line_number, created_at: .[0], expired: false,
+        workflow_run: {head_branch: .[1], repository_id: 1, head_repository_id: (.[2] | tonumber)}}]} | $4" <<<"$files"
+    fi
+  }
+  unzip() {
+    ! grep -q broken "$2" && tr ' ' '\n' <"$2" | jq -cR 'split("/") | {date: .[0], commit: .[1]}'
+  }
+  export -f gh unzip
+  { REPOSITORY=a/b scripts/scale-history.sh 2>/dev/null || echo refused; } | { jq -r .commit 2>/dev/null || echo refused; } | paste -sd ,
+  unset -f gh unzip
+  unset files
+}
+expect "a line that the newest history lacks is not lost" "a,b,c" "$(history "1 main 1 1/a" "2 main 1 1/a 2/b" "3 main 1 1/a 3/c")"
+expect "a branch or a fork cannot change the history" "a" "$(history "1 main 1 1/a" "2 other 1 2/b" "3 main 2 3/c")"
+expect "a history that cannot be read is left out" "a" "$(history "1 main 1 1/a" "2 main 1 broken")"
+expect "but not all of them" "refused" "$(history "1 main 1 broken" "2 main 1 broken")"
+expect "the newest twenty are enough" "$(seq -s , 2 21)" "$(mapfile -t many < <(for i in {10..30}; do echo "$i main 1 $i/$((i - 9))"; done); history "${many[@]}")"
+
 goals=$(mktemp)
 milestones() { # text below the heading
   printf '# Goals\n\n## Milestones\n%b\n## Rules\n\n### No milestone\n' "$1" >"$goals"
@@ -45,7 +73,7 @@ milestones() { # text below the heading
 expect "milestones end at the next chapter" $'One: Text\nTwo: More' "$(milestones 'Intro\n\n### One\n\nText\n\n### Two\n\nMore\n')"
 expect "a relative link in a milestone is refused" refused "$(milestones '\n### One\n\n[here](x.md)\n')"
 expect "a file without milestones is refused" refused "$(milestones 'Intro\n')"
-expect "the milestones in the goals can be copied" 26 "$(scripts/sync-milestones.sh --print | wc -l)"
+expect "the milestones in the goals can be copied" 28 "$(scripts/sync-milestones.sh --print | wc -l)"
 # shellcheck disable=SC2317,SC2329 # The script under test calls it.
 gh() { # stands in for GitHub, which has the first milestone and one that is not in the file
   if [[ $* == *per_page* ]]; then
@@ -60,10 +88,114 @@ export calls
 export -f gh
 synced=$(GH_REPO=a/b scripts/sync-milestones.sh)
 unset -f gh
-expect "a milestone is updated if it exists and created if not" "1 -X PATCH repos/a/b/milestones/7,25 -X POST repos/a/b/milestones" \
+expect "a milestone is updated if it exists and created if not" "1 -X PATCH repos/a/b/milestones/7,27 -X POST repos/a/b/milestones" \
   "$(sort "$calls" | uniq -c | sed 's/^ *//' | paste -sd ,)"
 expect "a milestone that is not in the file is reported" "::warning::Old is not in docs/goals.md. Was it renamed there?" "$(grep :: <<<"$synced")"
 rm "$goals" "$calls"
+
+labelled() { # state, labels, comments as author:id:body: what the check writes
+  # shellcheck disable=SC2317,SC2329 # The script under test calls it.
+  gh() {
+    if [[ $* == *'-X '* ]]; then
+      local call="$*" method path
+      method=${call#*-X } path=${method#* }
+      method=${method%% *} path=${path%% *}
+      echo "$method ${path#repos/a/b/issues/}" >&3
+      if [[ $method == DELETE ]]; then
+        [[ -z ${refused:-} ]] || { echo "gh: refused (HTTP $refused)" >&2; return 1; }
+        return 0
+      fi
+      [[ ${*: -1} == 'body=<!-- issue-labels -->'* ]] || echo "no marker" >&3
+      grep '^- ' <<<"${*: -1}" | tr -d '`' | cut -d' ' -f2- >&3
+    elif [[ $2 == --paginate ]]; then
+      jq -nc --arg all "$comments" '[$all | split(";")[] | split(":") | {user: {login: .[0]}, id: (.[1] | tonumber), body: .[2]}]' |
+        jq -r "${*: -1}"
+    else
+      jq -nc --arg state "$state" --arg labels "$labels" --argjson pr "${pr:-false}" \
+        '{$state, labels: [$labels | split(" ")[] | {name: .}]} + if $pr then {pull_request: {}} else {} end'
+    fi
+  }
+  export -f gh
+  local -x state=$1 labels=$2 comments=${3:-}
+  { GH_REPO=a/b bash -c 'scripts/check-issue-labels.sh 1' || echo failed >&3; } 3>&1 2>/dev/null | paste -sd ';'
+  unset -f gh
+}
+ours='github-actions[bot]:7:<!-- issue-labels -->'
+others='somebody:8:<!-- issue-labels -->;github-actions[bot]:9:a report'
+complete='status:ready type:bug priority:low area:amf area:smf'
+expect "an issue in triage may lack labels" "" "$(labelled open status:triage)"
+expect "also while the old status is still there" "" "$(labelled open 'status:ready status:triage')"
+expect "a complete issue gets no comment" "" "$(labelled open "$complete")"
+expect "what is missing is named" "POST 1/comments;exactly one type: label;exactly one priority: label;at least one area: label" \
+  "$(labelled open status:ready "$others")"
+expect "two types are one too many" "POST 1/comments;exactly one type: label" \
+  "$(labelled open 'status:ready type:bug type:docs priority:low area:amf')"
+expect "so are two priorities" "POST 1/comments;exactly one priority: label" \
+  "$(labelled open 'status:blocked type:bug priority:low priority:high area:amf')"
+expect "a label that is nowhere defined is named" "POST 1/comments;a label of .github/labels.json in place of area:gnb" \
+  "$(labelled open 'status:ready type:bug priority:low area:amf area:gnb')"
+expect "the comment is updated, not repeated" "PATCH comments/7;exactly one priority: label" \
+  "$(labelled open 'status:ready type:bug area:amf' "$others;$ours")"
+expect "only the own comments go when nothing is missing" "DELETE comments/7;DELETE comments/6" \
+  "$(labelled open "$complete" "$others;$ours;github-actions[bot]:6:<!-- issue-labels -->")"
+expect "a second comment of another run goes" "PATCH comments/7;exactly one priority: label;DELETE comments/6" \
+  "$(labelled open 'status:ready type:bug area:amf' "$ours;github-actions[bot]:6:<!-- issue-labels -->")"
+expect "a comment that another run removed is no failure" "DELETE comments/7" \
+  "$(refused=404 labelled open "$complete" "$ours")"
+expect "but any other refusal is" "DELETE comments/7;failed" "$(refused=403 labelled open "$complete" "$ours")"
+expect "an issue without a status is left alone" "" "$(labelled open type:bug)"
+expect "a closed issue is left alone" "" "$(labelled closed status:ready)"
+expect "so is a pull request" "" "$(pr=true labelled open status:ready)"
+
+tracked() { # action, label: what tracking writes and checks, in this order
+  # shellcheck disable=SC2317,SC2329 # The scripts under test call it.
+  gh() {
+    if [[ $* == *'-X '* ]]; then
+      echo wrote >&3
+    elif [[ $2 == repos/a/b/issues/1 ]]; then
+      echo checked >&3
+      [[ -z ${broken:-} ]] || return 1
+      echo '{"state": "closed", "labels": []}'
+    fi
+  }
+  export -f gh
+  { GH_REPO=a/b scripts/track-issue.sh "$1" 1 "$2" >/dev/null 2>&1 || echo failed >&3; } 3>&1 | paste -sd ';'
+  unset -f gh
+}
+expect "tracking has a new status checked" checked "$(tracked normalize status:ready)"
+expect "and one that it sets, once it is set" "wrote;checked" "$(tracked set status:in-review)"
+expect "but not a closed issue" "" "$(tracked clear "")"
+expect "a check that fails does not fail tracking" "wrote;checked" "$(broken=1 tracked set status:in-review)"
+
+# scripts/prepare-release.sh changes it in all of them.
+named() { grep --only-matching --with-filename --extended-regexp '(tag=|rusty-core:|rusty-core/blob/)v[0-9.]+' "$@" | sed -E 's/:.*v/ v/' | sort -u; }
+version=$(sed -nE 's/^tag=(v[0-9.]+).*/\1/p' docs/quick-start.md)
+expect "the pages that say how to get a release name the same one" "deploy/batch/job.yaml $version,docs/README.md $version,docs/container.md $version,docs/quick-start.md $version,site/index.html $version" \
+  "$(named deploy/batch/job.yaml docs/README.md docs/quick-start.md docs/container.md site/index.html | paste -sd ,)"
+# prepare-release.sh changes the address of such a link, but not its text.
+expect "no link to the documentation of a release has the version in its text" "" \
+  "$(grep -nE '(\[[^]]*v[0-9][^]]*\]\([^)]*|href="[^"]*)/blob/v[^)"]*/docs/[^)"]*(\)|"[^>]*>[^<]*v[0-9])' README.md docs/README.md docs/quick-start.md docs/container.md site/index.html || true)"
+expect "so does the readme" "$version" "$(sed -nE 's/^tag=(v[0-9.]+).*/\1/p' README.md | sort -u)"
+# People who only use Rusty Core get a release. Whoever adds a section here says in it why it needs a clone.
+builds() { # page...: the sections with a command that clones or builds, in a block of any kind
+  awk 'FNR == 1 {inside = 0; heading = "the beginning"} /^ *(```|~~~)/ {inside = !inside} /^## / && !inside {heading = substr($0, 4)}
+    inside && /git clone|gh repo clone|cargo |target\/(release|debug)|npm |scripts\/build-|docker build .*rusty-core |compose .*--build/ &&
+      !seen[FILENAME, heading]++ {print FILENAME ": " heading}' "$@" | paste -sd ,
+}
+page=$(mktemp)
+for command in 'git clone https://example.org/a' 'cargo build --release' 'target/release/rusty-core sim a.yaml' 'npm run dev' \
+  'scripts/build-site.sh' 'docker build --tag rusty-core .' 'docker compose --profile core up --build'; do
+  printf '%s\n' '```sh' rusty-core '```' '## Two' '```bash' "$command" '```' >"$page"
+  expect "a guide with '$command' is noticed" "$page: Two" "$(builds "$page")"
+done
+# shellcheck disable=SC2016 # It is Markdown.
+printf '%s\n' 'To build it, run `cargo build`.' '```sh' 'rusty-core sim a.yaml' 'docker build --tag my-batch .' '```' >"$page"
+expect "one that only uses a release is not" "" "$(builds "$page")"
+rm "$page"
+mapfile -t pages < <(sed -n '/^## Use it$/,/^## Understand it$/ s,^- \[[^]]*\](\([a-z-]*\.md\)).*,docs/\1,p' docs/README.md)
+expect "the guides for users build nothing, except in these sections" \
+  "docs/ai-agents.md: Build it from a clone,docs/browser.md: Build it,docs/performance.md: Repeat it,docs/performance.md: Phones that move,docs/performance.md: Packets of phones in real networks,docs/container.md: Build it yourself" \
+  "$(builds README.md "${pages[@]}")"
 
 guide=$(mktemp)
 follow() { # guide, with ~~~ around its blocks
@@ -148,6 +280,46 @@ expect "a release without a date is refused" refused "$(notes 1.0.0)"
 expect "a release without changes is refused" refused "$(notes 0.9.0)"
 expect "a release that the changelog does not have is refused" refused "$(notes 1.1)"
 
+expect "the entries for the next release can go into the changelog" "" "$(scripts/changelog-entries.sh 2>&1 >/dev/null)"
+mkdir -p "$specs/scripts" "$specs/changelog"
+cp scripts/changelog-entries.sh "$specs/scripts/"
+touch "$specs/changelog/README.md"
+unreleased() { printf '%s\n' '## [Unreleased]' "$@" >"$specs/CHANGELOG.md"; }
+unreleased '' '- Old' '' '## [0.1.0]' '- First'
+entry() { # name, text
+  printf '%b' "$2" >"$specs/changelog/$1"
+  "$specs/scripts/changelog-entries.sh" 2>/dev/null || echo refused
+  rm "$specs/changelog/$1"
+}
+expect "without entries, the changelog stays as it is" "" \
+  "$("$specs/scripts/changelog-entries.sh" | diff - "$specs/CHANGELOG.md")"
+expect "an entry is a list, and comes after what is not released" $'## [Unreleased]\n
+- Old\n- One\n  goes on\n\n  - with more\n- Two\n\n## [0.1.0]\n- First' \
+  "$(entry 1.md '- One\n  goes on\n\n  - with more\n- Two')"
+unreleased '## [0.1.0]'
+expect "it gets its empty lines" $'## [Unreleased]\n\n- One\n\n## [0.1.0]' "$(entry 1.md '- One\n')"
+unreleased '' '[Unreleased]: https://example.org'
+expect "it can be the first" $'## [Unreleased]\n\n- One\n\n[Unreleased]: https://example.org' "$(entry 1.md '- One\n')"
+unreleased
+expect "also in a changelog that has nothing else" $'## [Unreleased]\n\n- One' "$(entry 1.md '- One\n')"
+echo '# Changelog' >"$specs/CHANGELOG.md"
+expect "a changelog without a place for it is refused" refused "$(entry 1.md '- One\n' | tail -n 1)"
+unreleased
+for text in '' '\n- After a line' 'Text\n' '  - Too far in\n' '- One\n## Heading\n' '- One\n[a]: b\n' '- One\nText\n' '-One\n' '- \n'; do
+  expect "an entry like $text is refused" refused "$(entry 1.md "$text")"
+done
+for name in 1.txt .1.md '1 2.md'; do
+  expect "a file with the name $name is refused" refused "$(entry "$name" '- One\n')"
+done
+mkdir "$specs/changelog/2.md"
+expect "a directory is refused" refused "$(entry 1.md '- One\n')"
+rmdir "$specs/changelog/2.md"
+echo '- One' >"$specs/entry"
+ln -s ../entry "$specs/changelog/2.md"
+expect "a link is refused" refused "$(entry 1.md '- One\n')"
+rm "$specs/changelog/2.md"
+
+root=$PWD
 repo=$(mktemp -d)
 trap 'rm -rf "$repo" "$specs"' EXIT
 cp -R scripts "$repo/"
@@ -297,3 +469,106 @@ for line in '```' 'Do this' 'SECRET!'; do
   printf '%s\n' SECRET "$line" >report
   expect "a report with the line $line is refused" "" "$(announce '[]' 2>/dev/null || true)"
 done
+
+# An apt-get whose mirrors in the pattern $bad are too slow for the command $broken, or do $how.
+printf '#!/bin/sh\nexec "$@"\n' >bin/sudo
+cat >bin/apt-get <<'EOF'
+#!/usr/bin/env bash
+mirror=$(head -n 1 "$APT_MIRRORS" | cut -f 1)
+echo "$mirror $*" | sed 's/ -o APT.*//' >>calls
+if [[ $mirror == $bad && " $* " == *" $broken "* ]]; then eval "$how"; fi
+EOF
+chmod +x bin/sudo bin/apt-get
+packages() { # pattern of bad mirrors, command that is broken, what it does then, arguments
+  printf 'slow\tpriority:1\ngood\tpriority:2\nlast\tpriority:3\n' >mirrors
+  : >calls
+  PATH=$repo/bin:$PATH APT_MIRRORS=$repo/mirrors APT_SECONDS=1 bad=$1 broken=$2 how=$3 \
+    scripts/apt-get.sh "${@:4}" 2>log || echo failed
+  cut -d ' ' -f 1,2 calls | paste -sd ,
+}
+expect "a good mirror is kept" "slow update,slow install,slow install" "$(packages none update "" install x)"
+expect "a slow update goes to the next mirror" "slow update,good update,good install,good install" \
+  "$(packages slow update "sleep 60" install x)"
+expect "so does a slow download, before anything is installed" "slow update,slow install,good install,good install" \
+  "$(packages slow --download-only "sleep 60" install x)"
+expect "so does a mirror that fails" "slow download,good download" "$(packages slow download "exit 100" download x)"
+expect "the slow mirror comes last then" "good last slow" "$(cut -f 1 mirrors | paste -sd ' ')"
+# shellcheck disable=SC2016 # The apt-get above reads it.
+expect "so does an update that fails and says so only when asked" "slow update,good update,good install,good install" \
+  "$(packages slow update '[[ $* != *" -o APT::Update::Error-Mode=any"* ]] || exit 100' install x)"
+expect "the last mirror gets the time it needs" "slow download,good download,last download" \
+  "$(packages "*" download "sleep 2" download x)"
+expect "a package that no mirror has is an error" failed "$(packages "*" download "exit 100" download x | head -n 1)"
+
+# Cargo with two crates, of which the second has what $files says.
+crates=$(mktemp -d)
+export crates
+mkdir "$crates"/{a,b}
+echo "Text one" >"$crates/a/LICENSE"
+# shellcheck disable=SC2317,SC2329 # The script under test calls it.
+cargo() {
+  if [[ $1 == metadata ]]; then
+    jq -n --arg crates "$crates" '{packages: [("a", "b") | {name: ., version: "1.0.0", source: "registry", manifest_path: "\($crates)/\(.)/Cargo.toml"}]}'
+  else
+    printf '%s\n' "ours v1.0.0 (/here)" "a v1.0.0" "b v1.0.0 (proc-macro)" "a v1.0.0"
+  fi
+}
+export -f cargo
+licenses() { "$root/scripts/crate-licenses.sh" target ours 2>&1 | grep -E '^(  [ab] |Text|error)' | paste -sd , || true; }
+expect "a crate without a license is refused" "error: b v1.0.0 has no license text" "$(licenses)"
+mkdir "$crates/b/tests"
+echo "Notice" | tee "$crates/b/NOTICE" "$crates/b/COPYRIGHT" >"$crates/b/tests/LICENSE"
+echo " " >"$crates/b/LICENSE"
+expect "a notice, an empty file and the license of a part are no license" "error: b v1.0.0 has no license text" "$(licenses)"
+rm -r "$crates/b/"{COPYRIGHT,LICENSE,tests}
+cp "$crates/a/LICENSE" "$crates/b/LICENSE-MIT"
+mkdir "$crates/b/c" "$crates/b/.licenses"
+echo "Text five" >"$crates/b/.licenses/Somebody-MIT"
+echo "Text six: Permission is hereby granted" >"$crates/b/THANKS.md"
+echo "Text two" >"$crates/b/c/COPYING"
+echo "Text three" >"$crates/b/NOTICE"
+echo "Text four" >"$crates/b/ThirdPartyNotices.txt"
+expect "each text is there once, below all that have it" \
+  "  a v1.0.0: LICENSE ,  b v1.0.0: LICENSE-MIT ,Text one,  b v1.0.0: .licenses/Somebody-MIT ,Text five,  b v1.0.0: NOTICE ,Text three,  b v1.0.0: THANKS.md ,Text six: Permission is hereby granted,  b v1.0.0: ThirdPartyNotices.txt ,Text four,  b v1.0.0: c/COPYING ,Text two" "$(licenses)"
+printf '// Copyright (c) A\n// All of it.\n\n// What it does.\nfn f() {}\n' >"$crates/b/one.rs"
+printf '#![no_std]\n/* Portions\n * copyright B */\nint f;\n' >"$crates/b/two.c"
+cp "$crates/b/one.rs" "$crates/b/three.rs"
+printf '%s\n' '# Copyright 2015, C' 'code;' >"$crates/b/four.pl"
+printf 'About it.\n\nCopyright 2017 D\n\nRead the copyright.\n' >"$crates/b/README.md"
+expect "comments that name who has the copyright are there once" \
+  "  b v1.0.0:,Copyright 2017 D,,  b v1.0.0:,# Copyright 2015, C,,  b v1.0.0:,// Copyright (c) A,// All of it.,,  b v1.0.0:,/* Portions, * copyright B */" \
+  "$("$root/scripts/crate-licenses.sh" target ours | sed '1,/^Comments in the code/d' | sed '1{/^$/d}' | paste -sd ,)"
+unset -f cargo
+
+# A gh that knows runs on main, given as: workflow, commit, conclusion, event if it is not a push. The newest comes
+# first. Instead of a conclusion, "first" is a run that is not finished, and "again" one that runs again.
+state() {
+  export runs
+  runs=$(printf '%s\n' "$@")
+  # shellcheck disable=SC2317,SC2329 # The script under test calls it.
+  gh() {
+    jq -Rn --arg path "$2" '{workflow_runs: [inputs | split(" ") | (.[2] | IN("first", "again")) as $runs
+      | {name: .[0], head_sha: .[1], conclusion: (if $runs then null else .[2] end), event: (.[3] // "push"),
+        status: (if $runs then "in_progress" else "completed" end), run_attempt: (if .[2] == "again" then 2 else 1 end),
+        created_at: "2027-01-0\(9 - input_line_number)", head_commit: {message: "t\n\nmore"}, html_url: "u"}
+      | select(.name as $name | $path | contains("/\($name | ascii_downcase).yml/"))] | reverse}' <<<"$runs"
+  }
+  export -f gh
+  { "$root/scripts/main-state.sh" 2>&1 || echo refused; } | grep -oE 'passes.*|[A-Za-z]+ fails.*|no run of CI|refused' | paste -sd ,
+  unset -f gh
+}
+expect "main passes while newer checks run" "passes. Checks still run for 2 of its commits." \
+  "$(state "CI c first" "Security c first" "CI b first" "CI a success" "Security a success")"
+expect "a later commit that passes repairs main" "passes. Checks still run for 0 of its commits." \
+  "$(state "CI c success" "CI b failure" "CI a success")"
+expect "the first commit that fails is named, for each workflow" "CI fails since b t,Security fails since c t,refused" \
+  "$(state "CI d first" "CI c failure" "Security c timed_out" "CI b failure" "Security b success" "CI a success")"
+expect "a cancelled run does not count as passed" "CI fails since b t,refused" "$(state "CI b cancelled" "CI a success")"
+expect "a failed run that runs again does not hide the failure" "CI fails since b t,refused" "$(state "CI b again" "CI a success")"
+expect "Cluster counts too" "Cluster fails since a t,refused" "$(state "CI b success" "Cluster a failure")"
+expect "and a run that somebody started can repair it" "passes. Checks still run for 0 of its commits." \
+  "$(state "Cluster b success workflow_dispatch" "CI b success" "Cluster a failure")"
+expect "a weekly run counts too" "CI fails since b t,refused" "$(state "CI b failure schedule" "CI a success")"
+expect "a pull request from a branch called main says nothing about main" "passes. Checks still run for 0 of its commits." \
+  "$(state "CI f failure pull_request" "CI a success")"
+expect "without a finished run nothing is known" "no run of CI,refused" "$(state "CI a first" "Security a success")"

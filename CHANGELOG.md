@@ -8,6 +8,140 @@ says how a new section is made.
 
 ## [Unreleased]
 
+Rusty Core can be installed with one command, and everything that happens in a scenario is now a step with a name. Phones can
+have profiles and several apps at once, a network can have several UPFs, a run can have limits, and each dataset
+says itself whether it is valid.
+
+**If you used 0.3.0:** scenario files need changes, and scripts that start runs or read recordings may need some too.
+
+- **Scenario files** have `format: 2`, and files in `format: 1` are refused. `rusty-core validate` says for each place what
+  to write instead, and [Files in format 1](docs/scenarios.md#files-in-format-1) shows how in short. Some of it:
+  - A step has a name, and `who` says whom it is for. Faults and the arrival of groups are steps too.
+  - `traffic` holds streams with names. `every` is exact, `timing` is gone, and packets have at least 40 octets.
+  - The configuration of `run` and `serve` stays in format 1.
+- **Snapshots** that 0.3.0 saved cannot be restored.
+- **Exit codes:** a run that failed gives 3 and no longer 1. Wrong input, or a directory that exists, gives 2.
+- **Events:** the same table with the same columns, but some of the contents have other names or places:
+  - Each step is an event of the new kind `step`. The node `timeline` has no `started` row and no timers any more.
+  - In `CreateSmContextResponse`, `result.Ok` is now `result.Ok.context`.
+  - In `HandOver`, `identity` is now `command.identity`. `Arrive` was a number and has `identity` and `code` now.
+  - `StartTraffic` is gone, and traffic names its `stream`.
+  - The timer `PowerOff` of a phone that leaves is now `Release`.
+  - A phone that asks for nothing for a minute, after five requests without an answer, now gives the reason `Pausing`. For
+    pings and traffic it was `NoUserPlane`, and for data sessions `NoAnswer`. Both reasons remain for other cases.
+- **Control API:** steps are events of their own, and `NODE_KIND_TIMELINE` is gone. A run of `serve` that
+  plays for 24 hours, or gets very large, now fails at [a limit](docs/control-api.md#calls), which the configuration can raise.
+- **`run`:** the core asks gNBs to protect packets of phones on the radio. A gNB that cannot do that refuses the data
+  session, unless `user_traffic` in the [configuration](docs/run.md#configuration) allows less.
+- **The core in your own page:** serve `recorder.js` and its wasm file too, or the page cannot record.
+
+Everything that is new or different:
+
+- A network can keep [devices that are not allowed](docs/scenarios.md#devices-that-are-not-allowed) out, such as stolen
+  ones: `eir` in the section `network` of a scenario adds an equipment identity register (5G-EIR), and the core asks
+  each phone that registers which device it is.
+- Every recording has a report, [`validation.json`](docs/datasets.md#is-the-dataset-valid), that says whether
+  the dataset is valid, and why not. `sim` and `play` also print what is wrong, and `batch` names the invalid
+  datasets. Because of the new file, the checksum of a dataset differs from that of earlier versions.
+- `batch` has the new option [`--part`](docs/scenarios.md#several-machines), which splits the runs over several machines.
+  Next to each recording it writes [a line about the run](docs/scenarios.md#which-runs-there-are). Started again, it goes on
+  where it was, and no longer fails for each recording that is there.
+- `batch` has the new option [`--then`](docs/scenarios.md#a-program-of-your-own), which gives each recording to a program of
+  yours, for example to compress it and send it away. With `--then-delete`, the local copy is deleted afterwards.
+- [On servers and clusters](docs/clusters.md) has a service for a server and a job for Kubernetes that run a batch, and says what
+  programs that start many runs can rely on.
+- **Breaking:** scenario files have format 2, in which everything that happens is a step with a name in
+  [`timeline`](docs/scenarios.md#steps), and files in format 1 are refused. `rusty-core validate` says for each place in
+  an old file what to write instead, and [Files in format 1](docs/scenarios.md#files-in-format-1) lists the changes.
+  So `arrival` of groups and `faults` are gone, and phones of a group can do what single phones can. The
+  configuration of `run` and `serve` stays in format 1.
+- A [step](docs/scenarios.md#who-does-a-step) of a scenario can be for a list, for a share or number of a group, for the
+  phones at a gNB, or for those who did another step. It can happen all at once, over some time, in stages, or again and
+  again. Phones that open a data session by themselves (`open_session_after`) now do so after the steps of the same
+  moment, so a scenario can give another run than before.
+- A step of a scenario can begin at a random time in a range, after or with another step, or when something happens in
+  the run, such as the first handover. See [When a step begins](docs/scenarios.md#when-a-step-begins).
+- Phones and groups can [vanish](docs/scenarios.md#phones-that-vanish) without a word, as with an empty battery, and join
+  again, with the new step `vanish`. The gNB and the core notice it by themselves, and the event tables tell such a phone from
+  one that left. `scenarios/dead-battery.yaml` shows it.
+- Several steps can change the policy of a slice or of all phones, or take a slice away, at the same time. The newest one counts.
+- A [skill](docs/ai-agents.md) teaches AI agents, such as Claude Code, Codex, Gemini CLI and Kiro, to use Rusty Core from the
+  command line. It is in `skills/rusty-core`, and in the archive of each release.
+- **Breaking:** the events of a run have the new kind [`step`](docs/datasets.md#events), for each step that begins or is
+  undone, and it is the cause of what nodes do then. The `timeline` has no `started` row and no timers any more. In
+  the control API, steps are events of their own and `NODE_KIND_TIMELINE` is gone. `serve` limits how often phones
+  do a step in one run. The same scenario gives other bytes than before.
+- In the web console, a line of the network opens a window with its messages, which can be saved for Wireshark.
+- The web console says what is wrong with a recording that is damaged, or made to be too much for a browser, and does not freeze.
+- The web console opens a run in which something goes wrong on a phone that a fault strikes, and shows in the list where a lost
+  message was going.
+- In the web console, *Why it happened* says how strong a phone heard its gNB when it asked for another one, and takes
+  what repeats, such as a timer, as one line.
+- One command installs, updates and removes Rusty Core on Linux, without root. See [Installing](docs/install.md). The readme and
+  the landing page use it, and the quick start uses a released program too, so nobody has to build Rusty Core to try it.
+  [Building it yourself](CONTRIBUTING.md#build-and-run) is described for contributors.
+- A network can have [several UPFs and servers](docs/scenarios.md#upfs-and-servers), with the new keys `upfs` and `servers` in
+  the section `network`. Each phone uses a UPF that reaches its gNB, and `server` of a `ping` or a group says which
+  server it is for. In the events of a run with `upfs`, the message `CreateSmContext` also names the `gnb`.
+- With several UPFs, `slices` and `weight` of each one and `upf_choice` in the section `network` decide
+  [which one a data session gets](docs/scenarios.md#upfs-and-servers). The SMF reports `UpfChosen` with the reason, or `NoUpf`.
+- `sim` names the UPF that the SMF lost or cannot use, and says why.
+- A phone proves to its new gNB after a handover that it has the right key, so a mistake of the core with these keys
+  shows. A new way to [misbehave](docs/scenarios.md#misbehaving-phones), `take_over`, tries to get the connection of
+  another phone. In the events of a run, `HandOver` has a `command`, `Arrive` has a `code`, and the message `NewKey` on
+  the radio is new. A gNB reports `ArrivalRefused` for a phone without the key.
+- Phones, groups and steps, such as faults, can be [added to a run](docs/control-api.md) of `serve` while it plays,
+  also 20 more phones like those of a group that it has. Whatever follows from it has it as its cause, and a saved
+  run repeats it.
+- A run that `serve` or the core in a browser pauses in real time keeps the time that passed since its last event.
+- If a phone moves to another gNB before a message of the AMF has reached it, and its old gNB says so with a NAS Non
+  Delivery Indication, the AMF sends the message again through the new gNB. Before, it reported the indication as
+  `Unreadable`.
+- The new command `call` makes every call of the [control API](docs/control-api.md) from the command line,
+  one at a time for scripts or as a prompt, on this machine or another. See [Command line](docs/control-api.md#command-line).
+- `Step` of the [control API](docs/control-api.md) can go on by a number of `messages`.
+- Speeds of `play` go from 0.001 to 1000 now, as in the control API. Before, any speed above zero worked.
+- The PCF can also limit how much all data sessions of a phone may use together, with
+  [`phone_rate`](docs/scenarios.md#policies-that-change) in a step with `change_policy`. In the events of a run,
+  `PhonesLimited` and `LimitEnded` of the PCF, `PhoneLimited` of a gNB, and `LimitChanged`, `LimitNotChanged` and
+  `NoPolicy` of the AMF are new.
+- The core tells gNBs that all data sessions of a phone together may use 1 Gbit/s each way, in every scenario and with
+  the command `run`. Before, it told them nothing, which a gNB of another vendor may refuse, and after that a handover
+  said 4 Tbit/s.
+- When the SMF or the AMF restarts, the other functions notice it at the next contact and drop the sessions and
+  phones that it lost. Before, they kept them, a phone could go on sending into a session that nobody served, and
+  two phones could have the same address. See [Faults](docs/scenarios.md#faults). In the events of a run,
+  `PeerRestarted` of the AMF, the SMF, the UDM and the PCF, the message `SessionReleased` on the radio and
+  the field `recovery_time` in messages between the core functions are new.
+- The first data session after a restart of the UPF is no longer refused. It opens 5 seconds later, or at once at another
+  UPF that reaches the gNB. That one also takes it if the first UPF does not answer. In the events of a run,
+  `DataSessionWaits` of the SMF is new.
+- When the UPF does not know the tunnel of a session any more, the gNB lets the session go and tells the core with
+  the new message `PduSessionResourceNotify`. So the first packet after a restart of the UPF is enough to find out.
+- A message between core functions that arrives late does not undo what a later one did, and a copy does nothing.
+  Before, a late request could end a good data session, bring old limits back, or send packets to the old gNB after a
+  handover, without the phone knowing. In the events of a run, the SMF can answer `LateOverlappingRequest` and
+  `TimedOutRequest`, the AMF `TimedOutRequest`, and `N1N2MessageTransfer` names the `context`.
+- On a machine with more than one processor, recording hardly slows a core in real time, and recorded simulations take up to
+  40% less time. Only at the highest speed does recording [still cost](docs/performance.md#recording-in-real-time) a quarter
+  of it or more. If `run` gets more events than it can record, it waits, as before. With the new key `allow_gaps: true` under
+  `capture`, it goes on, and [`missing`](docs/datasets.md#repeat-a-run) in the manifest says which events are not there.
+- A phone that updates its registration or registers again while a slice is away gets the slice when it is back, or in an
+  area that has it.
+- A data session in a slice that a phone lost ends at once, also if the phone updates its registration twice in a row.
+  Before, the phone could keep it for 16 seconds, and got no answer in it.
+- A phone that asks for service while it is handed over learns which slices changed meanwhile. If it does that or updates its
+  registration then, its gNB learns a new rate limit too. Before, both waited for the next change.
+- When messages about [slices that go away](docs/scenarios.md#slices-that-go-away) are lost, the AMF tells the NSSF again
+  which slices its gNBs have, and asks a connected phone again that did not confirm its slices. The NSSF forgets what an
+  AMF had when its last gNB is gone, and a gNB learns the new slices of a phone that is connected.
+- The core repeats a request to the AUSF, the UDM or the NSSF that nobody answers during a registration.
+  So one lost message between them delays a phone by 1 or 2 seconds, where it kept it away for 12
+  minutes. A scenario with such faults gives another run.
+- `sim` tells everything in words, also what it showed as the inside of the program before. A phone that asks for nothing
+  for a minute after five requests without an answer now says so. In the events, the reason is then
+  `Pausing`. It was `NoUserPlane` for pings and traffic, and `NoAnswer` for data sessions.
+
 ## [0.3.0] - 2026-12-28
 
 Phones now move between gNBs, and sleep until something happens. Radios and phones from outside can use the core in real

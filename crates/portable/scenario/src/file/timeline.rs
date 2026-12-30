@@ -1,0 +1,1092 @@
+//! The section `timeline` as written.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::ptr;
+use std::time::Duration;
+
+use rusty_core_types::{Dnn, PduSessionId, Snssai, Tac};
+use schemars::JsonSchema;
+use serde::Deserialize;
+use serde_saphyr::Location;
+
+use super::moves::{Nowhere, ToFile};
+use super::radio::{AreaFile, MobilityFile, Points, PositionFile, Speed};
+use super::spread::{StageFile, check_more_than_zero};
+use super::start::{SpanFile, WhenFile, Window, Windows};
+use super::user_plane::{Gnbs, chosen_server};
+use super::values::{FiveQiNumber, Rate, TacText};
+use super::who::{Known, Link, Members, WhoFile};
+use super::{
+    DEFAULT_SESSION, DnnText, File, Percent, Problems, SliceText, TIMELINE, Time, Word, present,
+    without_default,
+};
+use crate::{
+    Action, FaultInterface, MessageEffect, MessageFault, Misbehavior, MisbehaviorKind, Name,
+    OpenSession, PhoneRate, Ping, PolicyChange, SessionType, Spread, Step, What, Who, Withdrawal,
+    events::Kind,
+    faults::{DATA_NETWORK, EIR, FUNCTIONS, NSSF, PCF, UPF},
+    spanned::Spanned,
+};
+
+/// The time between two messages of a phone that misbehaves only once does not matter.
+const ONLY_ONCE: Duration = Duration::from_millis(100);
+
+/// Something that happens.
+#[derive(Clone, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(super) struct StepFile {
+    /// It begins at this time since the start of the run, such as "250ms", or at a random one in a
+    /// range.
+    #[serde(default, deserialize_with = "present")]
+    #[schemars(with = "SpanFile", transform = without_default)]
+    pub(super) at: Option<Spanned<SpanFile>>,
+    /// It begins when this other step is over: all of the time that the file gives that one has
+    /// passed.
+    #[serde(default, deserialize_with = "present")]
+    #[schemars(with = "Name", transform = without_default)]
+    pub(super) after: Option<Spanned<Name>>,
+    /// It begins when this other step begins.
+    #[serde(default, deserialize_with = "present")]
+    #[schemars(with = "Name", transform = without_default)]
+    pub(super) with: Option<Spanned<Name>>,
+    /// Everybody who did this other step does this one too, each when their own part of that is
+    /// over.
+    #[serde(default, deserialize_with = "present")]
+    #[schemars(with = "Name", transform = without_default)]
+    pub(super) each_after: Option<Spanned<Name>>,
+    /// It begins when this happens. It looks from the start of the run, or from when `at`, `after`
+    /// or `with` says.
+    #[serde(default, deserialize_with = "present")]
+    #[schemars(with = "WhenFile", transform = without_default)]
+    pub(super) when: Option<Spanned<WhenFile>>,
+    /// It begins this much later than the other keys say, or a random time in a range.
+    #[serde(default, deserialize_with = "present")]
+    #[schemars(with = "SpanFile", transform = without_default)]
+    pub(super) wait: Option<Spanned<SpanFile>>,
+    /// How long it waits for what `when` says. Until the end of the run if absent.
+    #[serde(default, deserialize_with = "present")]
+    #[schemars(with = "Time", transform = without_default)]
+    pub(super) within: Option<Spanned<Time>>,
+    /// Whether it is fine if it never begins, because what it waits for does not happen.
+    #[serde(default)]
+    pub(super) optional: bool,
+    /// Who does it, or to whom it happens: phones, groups of phones, gNBs or core functions by
+    /// their names, some of them, or for `drop`, `delay`, `change` and `duplicate` a link. Only
+    /// with `each_after`, it can be absent: then it is for all who did that step.
+    #[serde(default, deserialize_with = "present")]
+    #[schemars(with = "WhoFile", transform = without_default)]
+    pub(super) who: Option<Spanned<WhoFile>>,
+    /// See [`File::find_members`].
+    #[serde(skip)]
+    pub(super) members: Members,
+    /// When it was added to a run that goes on. It cannot begin before that.
+    #[serde(skip)]
+    pub(super) not_before: Duration,
+    /// What happens.
+    #[serde(rename = "do")]
+    #[schemars(with = "ActionWord")]
+    pub(super) action: Spanned<Word<ActionWord>>,
+    /// After how long it is undone: messages are safe again, a slice comes back, a policy ends, or
+    /// each phone that vanished registers again, counted from its own turn. It can be a
+    /// range. Until the end of the run if absent.
+    #[serde(default, rename = "for", deserialize_with = "present")]
+    #[schemars(with = "SpanFile", transform = without_default)]
+    pub(super) lasts: Option<Spanned<SpanFile>>,
+    /// Whether it counts as a fault, so that the recording marks what follows from it. If absent,
+    /// that depends on what it does.
+    #[serde(default, deserialize_with = "present")]
+    #[schemars(with = "bool", transform = without_default)]
+    fault: Option<bool>,
+    /// They do it one after the other, in the order of their numbers, with this time in between.
+    #[serde(default, deserialize_with = "present")]
+    #[schemars(with = "Time", transform = without_default)]
+    pub(super) gap: Option<Spanned<Time>>,
+    /// Each one does it at a random time of its own before this much has passed.
+    #[serde(default, deserialize_with = "present")]
+    #[schemars(with = "Time", transform = without_default)]
+    pub(super) over: Option<Spanned<Time>>,
+    /// They do it in these parts, one after the other. Each one says how many have done it by
+    /// then.
+    #[serde(default, deserialize_with = "present")]
+    #[schemars(with = "Vec<StageFile>", length(min = 1), transform = without_default)]
+    pub(super) stages: Option<Spanned<Vec<StageFile>>>,
+    /// The whole step repeats, with this time from the beginning of one round to that of the
+    /// next.
+    #[serde(default, deserialize_with = "present")]
+    #[schemars(with = "Time", transform = without_default)]
+    pub(super) every: Option<Spanned<Time>>,
+    /// How many rounds there are. Until the end of the run if absent.
+    #[serde(default, deserialize_with = "present")]
+    #[schemars(with = "u32", range(min = 1), transform = without_default)]
+    pub(super) times: Option<Spanned<u32>>,
+    /// Number of the data session that `open_session`, `close_session`,
+    /// `network_close_session` or `ping` is about. 1 if absent.
+    #[serde(default, deserialize_with = "present")]
+    #[schemars(with = "u8", range(min = 1, max = 15), extend("default" = DEFAULT_SESSION.get()))]
+    session: Option<Spanned<PduSessionId>>,
+    /// Whether a phone still has its keys when it comes back after `vanish`. Without it, a phone
+    /// that was not deregistered before has lost them, as with an empty battery (TS 24.501 §4.4.2.1).
+    #[serde(default, deserialize_with = "present")]
+    #[schemars(with = "bool", extend("default" = false))]
+    keeps_keys: Option<Spanned<bool>>,
+    /// The server that has to answer a `ping`, by its name in `servers`. If absent, `internet`.
+    #[serde(default, deserialize_with = "present")]
+    #[schemars(with = "Name", extend("default" = DATA_NETWORK))]
+    server: Option<Spanned<Name>>,
+    /// Where `move` sends the phones: a position or an area, in which each goes to a random place.
+    /// They stay there. Or the gNB to which `hand_over` brings them.
+    #[serde(default, deserialize_with = "present")]
+    #[schemars(with = "ToFile", transform = without_default)]
+    pub(super) to: Option<Spanned<ToFile>>,
+    /// How fast phones go to the place in `to`, such as "50km/h".
+    #[serde(default, deserialize_with = "present")]
+    #[schemars(with = "Speed", transform = without_default)]
+    pub(super) speed: Option<Spanned<Speed>>,
+    /// How phones move after `move`, if they do not only go somewhere. `still` does not go here.
+    #[serde(default, deserialize_with = "present")]
+    #[schemars(with = "MobilityFile", transform = without_default)]
+    pub(super) mobility: Option<Spanned<MobilityFile>>,
+    /// Where phones move after `move` with `mobility` at random.
+    #[serde(default, deserialize_with = "present")]
+    #[schemars(with = "AreaFile", transform = without_default)]
+    pub(super) area: Option<Spanned<AreaFile>>,
+    /// The places that phones pass after `move` with `mobility`, for the model `path`.
+    #[serde(default, deserialize_with = "present")]
+    #[schemars(with = "Vec<PositionFile>", length(min = 2), transform = without_default)]
+    pub(super) points: Option<Points>,
+    /// What the session of `open_session` should carry. `ipv4` if absent.
+    #[serde(default, deserialize_with = "present")]
+    #[schemars(with = "SessionType", extend("default" = SessionType::default()))]
+    session_type: Option<Spanned<Word<SessionType>>>,
+    /// Name of the data network that `open_session` asks for, such as "internet". The
+    /// core chooses if it is absent.
+    #[serde(default, deserialize_with = "present")]
+    #[schemars(with = "DnnText", transform = without_default)]
+    dnn: Option<Spanned<Dnn>>,
+    /// The chance of each message on the link, such as "10%". More than zero.
+    #[serde(default, deserialize_with = "present")]
+    #[schemars(with = "Percent", extend("default" = "100%"))]
+    chance: Option<Spanned<Percent>>,
+    /// How many messages pass that would be struck otherwise, before the first one is. None if
+    /// absent.
+    #[serde(default, deserialize_with = "present")]
+    #[schemars(with = "u32", range(min = 1), transform = without_default)]
+    skip: Option<Spanned<u32>>,
+    /// The most messages that are struck. All if absent.
+    #[serde(default, deserialize_with = "present")]
+    #[schemars(with = "u32", range(min = 1), transform = without_default)]
+    count: Option<Spanned<u32>>,
+    /// How much later the message of `delay` or the copy of `duplicate` arrives. `delay` needs
+    /// it. Without it, the copy arrives right after the original.
+    #[serde(default, deserialize_with = "present")]
+    #[schemars(with = "Time", transform = without_default)]
+    by: Option<Spanned<Time>>,
+    /// The slice of `withdraw_slice` or `change_policy`, one of the network.
+    #[serde(default, deserialize_with = "present")]
+    #[schemars(with = "SliceText", transform = without_default)]
+    slice: Option<Spanned<Snssai>>,
+    /// The tracking areas where `withdraw_slice` takes the slice away. Everywhere if absent.
+    #[serde(default, deserialize_with = "present")]
+    #[schemars(
+        with = "Vec<TacText>",
+        length(min = 1),
+        extend("uniqueItems" = true),
+        transform = without_default
+    )]
+    tracking_areas: Option<Spanned<Vec<Spanned<Tac>>>>,
+    /// The most that a data session may send after `change_policy`. As before if absent.
+    #[serde(default, deserialize_with = "present")]
+    #[schemars(with = "Rate", transform = without_default)]
+    uplink: Option<Spanned<Rate>>,
+    /// The most that a data session may receive after `change_policy`. As before if absent.
+    #[serde(default, deserialize_with = "present")]
+    #[schemars(with = "Rate", transform = without_default)]
+    downlink: Option<Spanned<Rate>>,
+    /// The number that says how `change_policy` lets traffic be treated (5QI). As before if
+    /// absent.
+    #[serde(default, deserialize_with = "present")]
+    #[schemars(with = "FiveQiNumber", transform = without_default)]
+    five_qi: Option<Spanned<FiveQiNumber>>,
+    /// The most that all data sessions of a phone may use together after `change_policy`, for
+    /// all phones. In a step without `slice`.
+    #[serde(default, deserialize_with = "present")]
+    #[schemars(with = "PhoneRateFile", transform = without_default)]
+    phone_rate: Option<Spanned<PhoneRateFile>>,
+}
+
+/// What a phone may use in both directions. At least one of them.
+#[derive(Clone, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+#[schemars(rename = "PhoneRate")]
+struct PhoneRateFile {
+    /// The most that it may send. As before if absent.
+    #[serde(default, deserialize_with = "present")]
+    #[schemars(with = "Rate", transform = without_default)]
+    uplink: Option<Rate>,
+    /// The most that it may receive. As before if absent.
+    #[serde(default, deserialize_with = "present")]
+    #[schemars(with = "Rate", transform = without_default)]
+    downlink: Option<Rate>,
+}
+
+/// What a step does.
+#[derive(Clone, Copy, PartialEq, Eq, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+#[schemars(rename = "Action")]
+pub(super) enum ActionWord {
+    /// The phone starts an initial registration (TS 23.502 §4.2.2.2).
+    Register,
+    /// The phone deregisters and stays on (TS 24.501 §5.5.2.2).
+    Deregister,
+    /// The phone deregisters because it is being switched off, so it does not
+    /// wait for an answer (TS 24.501 §5.5.2.2).
+    SwitchOff,
+    /// The phone is gone from one moment to the next and tells nobody, as with an empty battery.
+    /// With `for`, it registers again after that time, if it was registered before or about to be.
+    Vanish,
+    /// The network deregisters the phone (TS 24.501 §5.5.2.3).
+    NetworkDeregister,
+    /// The phone asks for a data session (TS 24.501 §6.4.1).
+    OpenSession,
+    /// The phone asks to release a data session (TS 24.501 §6.4.3).
+    CloseSession,
+    /// The network releases a data session (TS 24.501 §6.3.3).
+    NetworkCloseSession,
+    /// The phone sends one ping to a server in the data network of a session.
+    Ping,
+    /// The phone moves in another way, or to another place. It starts from where it is.
+    Move,
+    /// The gNB of the phone hands it over to another one, whatever the phone hears (TS 23.502
+    /// §4.9.1).
+    HandOver,
+    /// The phone misbehaves: it sends again what it sent before.
+    Replay,
+    /// The phone misbehaves: it asks to be registered, each time on a new connection, and never
+    /// answers.
+    Flood,
+    /// The phone misbehaves: it sends damaged and random messages, also with valid protection.
+    Malformed,
+    /// The phone misbehaves: it protects messages with keys that the core does not have.
+    WrongKeys,
+    /// The phone misbehaves: it says that it comes from another gNB, to take over the connection of
+    /// a phone that does.
+    TakeOver,
+    /// Messages on the link do not arrive.
+    Drop,
+    /// Messages on the link arrive later. Others can overtake them.
+    Delay,
+    /// A random part of each message on the link is different when it arrives.
+    Change,
+    /// Messages on the link arrive twice.
+    Duplicate,
+    /// The core function or gNB loses its state and starts again at once.
+    Restart,
+    /// The N2 association of the gNB is lost.
+    Disconnect,
+    /// The NSSF says that a slice is not there.
+    WithdrawSlice,
+    /// The PCF lets the data sessions of a slice do more or less, or treats them in another way.
+    /// Needs at least one of `uplink`, `downlink` and `five_qi`. Or it lets whole phones do more
+    /// or less, with `phone_rate`.
+    ChangePolicy,
+}
+
+/// Whom a word is for.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum For {
+    Phones,
+    Links,
+    Nodes,
+    Gnbs,
+    Function(&'static str),
+}
+
+impl ActionWord {
+    pub(super) const fn is_for(self) -> For {
+        match self {
+            Self::Register
+            | Self::Deregister
+            | Self::SwitchOff
+            | Self::Vanish
+            | Self::NetworkDeregister
+            | Self::OpenSession
+            | Self::CloseSession
+            | Self::NetworkCloseSession
+            | Self::Ping
+            | Self::Move
+            | Self::HandOver
+            | Self::Replay
+            | Self::Flood
+            | Self::Malformed
+            | Self::WrongKeys
+            | Self::TakeOver => For::Phones,
+            Self::Drop | Self::Delay | Self::Change | Self::Duplicate => For::Links,
+            Self::Restart => For::Nodes,
+            Self::Disconnect => For::Gnbs,
+            Self::WithdrawSlice => For::Function(NSSF),
+            Self::ChangePolicy => For::Function(PCF),
+        }
+    }
+
+    pub(super) const fn misbehavior(self) -> Option<MisbehaviorKind> {
+        Some(match self {
+            Self::Replay => MisbehaviorKind::Replay,
+            Self::Flood => MisbehaviorKind::Flood,
+            Self::Malformed => MisbehaviorKind::Malformed,
+            Self::WrongKeys => MisbehaviorKind::WrongKeys,
+            Self::TakeOver => MisbehaviorKind::TakeOver,
+            _ => return None,
+        })
+    }
+
+    /// Whether it is a fault if the step does not say it.
+    const fn is_fault(self) -> bool {
+        self.misbehavior().is_some() || matches!(self.is_for(), For::Links | For::Nodes | For::Gnbs)
+    }
+
+    /// Whether `for` can undo it.
+    const fn can_end(self) -> bool {
+        matches!(self, Self::Vanish) || matches!(self.is_for(), For::Links | For::Function(_))
+    }
+}
+
+/// Between which nodes an interface is. On the SBI, everyone talks to everyone.
+fn ends(interface: FaultInterface) -> &'static [Kind] {
+    use Kind::{Gnb, Other, Phone, Server, Upf};
+    match interface {
+        FaultInterface::Radio => &[Phone, Gnb],
+        FaultInterface::N2 => &[Gnb, Other("amf")],
+        FaultInterface::N3 => &[Gnb, Upf],
+        FaultInterface::Xn => &[Gnb],
+        FaultInterface::N4 => &[Other("smf"), Upf],
+        FaultInterface::N6 => &[Upf, Server],
+        FaultInterface::Sbi => &[
+            Other("amf"),
+            Other("ausf"),
+            Other("udm"),
+            Other("smf"),
+            Other(NSSF),
+            Other(PCF),
+            Other(EIR),
+        ],
+    }
+}
+
+pub(super) fn place<T>(found: Option<&Spanned<T>>) -> Option<Location> {
+    found.map(|found| found.referenced)
+}
+
+pub(super) fn time(found: Option<&Spanned<Time>>) -> Option<Duration> {
+    found.map(|time| time.value.0)
+}
+
+impl StepFile {
+    pub(super) fn word(&self) -> ActionWord {
+        self.action.value.0
+    }
+
+    pub(super) fn session(&self) -> PduSessionId {
+        let written = self.session.as_ref().map(|session| session.value);
+        written.unwrap_or(DEFAULT_SESSION)
+    }
+
+    /// Whether it does everything at the moment when it begins.
+    pub(super) fn is_together(&self) -> bool {
+        self.spread() == Spread::Together && self.stages.is_none() && self.every.is_none()
+    }
+
+    /// Whether it strikes messages, or restarts or disconnects a node.
+    pub(super) fn interferes(&self) -> bool {
+        matches!(self.word().is_for(), For::Links | For::Nodes | For::Gnbs)
+    }
+
+    /// Whether it goes on until the run ends, so that it is never over.
+    pub(super) const fn goes_on(&self) -> bool {
+        self.every.is_some() && self.times.is_none()
+    }
+
+    /// How much later than the first round the last one begins, if there is a last one.
+    pub(super) fn last_round(&self) -> Duration {
+        let every = time(self.every.as_ref()).unwrap_or_default();
+        let times = self.times.as_ref().map_or(1, |times| times.value);
+        every.saturating_mul(times.saturating_sub(1))
+    }
+
+    /// Reports the keys that mean nothing in this step or are missing.
+    fn check_keys(&self, problems: &mut Problems) {
+        let word = self.word();
+        let opens = word == ActionWord::OpenSession;
+        let uses = matches!(
+            word,
+            ActionWord::CloseSession | ActionWord::NetworkCloseSession | ActionWord::Ping
+        );
+        let many = matches!(word.is_for(), For::Phones | For::Nodes | For::Gnbs);
+        let links = word.is_for() == For::Links;
+        let withdraws = word == ActionWord::WithdrawSlice;
+        let changes = word == ActionWord::ChangePolicy;
+        let of_many = "what phones do, and to `restart` and `disconnect`";
+        let of_links = "`drop`, `delay`, `change` and `duplicate`";
+        let of_sessions = "`open_session`, `close_session`, `network_close_session` and `ping`";
+        let ending = "`vanish`, `drop`, `delay`, `change`, `duplicate`, `withdraw_slice` and \
+                      `change_policy`";
+        let slices = "`withdraw_slice` and `change_policy`";
+        let policy = "`change_policy`";
+        for (key, found, allowed, only) in [
+            ("for", place(self.lasts.as_ref()), word.can_end(), ending),
+            ("gap", place(self.gap.as_ref()), many, of_many),
+            ("over", place(self.over.as_ref()), many, of_many),
+            ("stages", place(self.stages.as_ref()), many, of_many),
+            (
+                "session",
+                place(self.session.as_ref()),
+                opens || uses,
+                of_sessions,
+            ),
+            (
+                "server",
+                place(self.server.as_ref()),
+                word == ActionWord::Ping,
+                "`ping`, and to groups",
+            ),
+            (
+                "session_type",
+                place(self.session_type.as_ref()),
+                opens,
+                "`open_session`",
+            ),
+            ("dnn", place(self.dnn.as_ref()), opens, "`open_session`"),
+            (
+                "keeps_keys",
+                place(self.keeps_keys.as_ref()),
+                word == ActionWord::Vanish,
+                "`vanish`",
+            ),
+            ("chance", place(self.chance.as_ref()), links, of_links),
+            ("skip", place(self.skip.as_ref()), links, of_links),
+            ("count", place(self.count.as_ref()), links, of_links),
+            (
+                "by",
+                place(self.by.as_ref()),
+                matches!(word, ActionWord::Delay | ActionWord::Duplicate),
+                "`delay` and `duplicate`",
+            ),
+            (
+                "slice",
+                place(self.slice.as_ref()),
+                withdraws || changes,
+                slices,
+            ),
+            (
+                "tracking_areas",
+                place(self.tracking_areas.as_ref()),
+                withdraws,
+                "`withdraw_slice`",
+            ),
+            ("uplink", place(self.uplink.as_ref()), changes, policy),
+            ("downlink", place(self.downlink.as_ref()), changes, policy),
+            ("five_qi", place(self.five_qi.as_ref()), changes, policy),
+            (
+                "phone_rate",
+                place(self.phone_rate.as_ref()),
+                changes,
+                policy,
+            ),
+        ] {
+            if let Some(at) = found
+                && !allowed
+            {
+                problems.add(at, format!("`{key}` only belongs to {only}"));
+            }
+        }
+        self.check_combinations(problems);
+    }
+
+    /// Reports keys that need another one, or exclude it.
+    fn check_combinations(&self, problems: &mut Problems) {
+        self.check_spreading_keys(problems);
+        let word = self.word();
+        let changes = word == ActionWord::ChangePolicy;
+        let at = self.action.referenced;
+        if word == ActionWord::Delay && self.by.is_none() {
+            problems.add(at, "this step needs the key `by`".to_owned());
+        }
+        let rates = self.uplink.is_some() || self.downlink.is_some();
+        let for_sessions = rates || self.five_qi.is_some();
+        if let Some(rate) = self.phone_rate.as_ref().filter(|_| changes) {
+            if self.slice.is_some() || for_sessions {
+                let message = "`phone_rate` is about all data sessions of a phone, so it needs a \
+                               step without `slice`, `uplink`, `downlink` and `five_qi`";
+                problems.add(rate.referenced, message.to_owned());
+            }
+            if rate.value.uplink.is_none() && rate.value.downlink.is_none() {
+                let message = "this changes nothing, so add `uplink` or `downlink`";
+                problems.add(rate.referenced, message.to_owned());
+            }
+            return;
+        }
+        if word == ActionWord::WithdrawSlice && self.slice.is_none() {
+            problems.add(at, "this step needs the key `slice`".to_owned());
+        }
+        if changes && self.slice.is_none() {
+            let message = "this step needs the key `slice`, or `phone_rate` for whole phones";
+            problems.add(at, message.to_owned());
+        }
+        if changes && !for_sessions {
+            let message = "this changes nothing, so add `uplink`, `downlink` or `five_qi`";
+            problems.add(at, message.to_owned());
+        }
+    }
+
+    /// Reports numbers with which the step, or the key itself, would never do anything.
+    fn check_numbers(&self, problems: &mut Problems) {
+        if let Some(lasts) = self.lasts.as_ref()
+            && lasts.value.span().from.is_zero()
+        {
+            let message = "`for` has to be more than zero".to_owned();
+            problems.add(lasts.referenced, message);
+        }
+        for (key, found) in [
+            ("gap", &self.gap),
+            ("over", &self.over),
+            ("every", &self.every),
+        ] {
+            check_more_than_zero(key, found.as_ref(), problems);
+        }
+        if self.word() == ActionWord::Delay
+            && let Some(by) = self.by.as_ref().filter(|by| by.value.0.is_zero())
+        {
+            let message = "`by` has to be more than zero, or nothing happens".to_owned();
+            problems.add(by.referenced, message);
+        }
+        if let Some(chance) = self.chance.as_ref().filter(|chance| chance.value.0 == 0) {
+            let message = "`chance` has to be more than zero, or nothing happens".to_owned();
+            problems.add(chance.referenced, message);
+        }
+        for (key, found) in [
+            ("times", &self.times),
+            ("count", &self.count),
+            ("skip", &self.skip),
+        ] {
+            if let Some(found) = found.as_ref().filter(|found| found.value == 0) {
+                let message = if key == "skip" {
+                    "`skip` has to be more than zero. Leave it out to let none pass".to_owned()
+                } else {
+                    format!("`{key}` has to be more than zero, or nothing happens")
+                };
+                problems.add(found.referenced, message);
+            }
+        }
+    }
+
+    /// `None` if something is missing, which has been reported then.
+    fn action(&self) -> Option<Action> {
+        let misbehave = |how| {
+            Action::Misbehave(Misbehavior {
+                how,
+                times: match (&self.every, &self.times) {
+                    (None, _) => Some(1),
+                    (Some(_), times) => times.as_ref().map(|times| times.value),
+                },
+                every: time(self.every.as_ref()).unwrap_or(ONLY_ONCE),
+            })
+        };
+        Some(match self.word() {
+            ActionWord::Deregister => Action::Deregister,
+            ActionWord::SwitchOff => Action::SwitchOff,
+            ActionWord::Vanish => Action::Vanish {
+                keeps_keys: self.keeps_keys.as_ref().is_some_and(|keeps| keeps.value),
+            },
+            ActionWord::NetworkDeregister => Action::NetworkDeregister,
+            ActionWord::OpenSession => {
+                let session_type = self.session_type.as_ref();
+                Action::OpenSession(OpenSession {
+                    session: self.session(),
+                    session_type: session_type
+                        .map_or_else(SessionType::default, |found| found.value.0),
+                    dnn: self.dnn.as_ref().map(|dnn| dnn.value.clone()),
+                })
+            }
+            ActionWord::CloseSession => Action::CloseSession(self.session()),
+            ActionWord::NetworkCloseSession => Action::NetworkCloseSession(self.session()),
+            ActionWord::Move => Action::Move(self.movement()?),
+            ActionWord::Ping => Action::Ping(Ping {
+                session: self.session(),
+                server: chosen_server(self.server.clone()),
+            }),
+            word => word.misbehavior().map_or(Action::Register, misbehave),
+        })
+    }
+
+    /// `None` if something is missing or does not fit, which has been reported then.
+    ///
+    /// `inherited` are those who do it if it does not say so itself.
+    pub(super) fn into_step(self, inherited: Option<Who>) -> Option<Step> {
+        let word = self.word();
+        let by = time(self.by.as_ref());
+        let effect = match word {
+            ActionWord::Drop => Some(MessageEffect::Drop),
+            ActionWord::Delay => Some(MessageEffect::Delay(by?)),
+            ActionWord::Change => Some(MessageEffect::Change),
+            ActionWord::Duplicate => Some(MessageEffect::Duplicate(by.unwrap_or_default())),
+            _ => None,
+        };
+        let action = (word.is_for() == For::Phones)
+            .then(|| self.action())
+            .flatten();
+        let gnb = self.chosen_gnb().cloned();
+        let start = self.start();
+        let lasts = self.lasts.as_ref().map(|lasts| lasts.value.span());
+        let optional = self.optional;
+        let (spread, repeat) = (self.spread(), self.repeat());
+        let stages = Self::into_stages(self.stages)?;
+        let fault = self.fault.unwrap_or_else(|| word.is_fault());
+        let slice = self.slice.as_ref().map(|slice| slice.value);
+        let (who, link) = match self.who.map(|who| who.value) {
+            None => (inherited, None),
+            Some(WhoFile::Link(link)) => (None, Some(link)),
+            Some(WhoFile::Named(names)) => (Some(names.into_who()), None),
+            Some(WhoFile::Choice(choice)) => (Some(choice.into_who()), None),
+        };
+        let what = match word.is_for() {
+            For::Phones if word == ActionWord::HandOver => What::HandOver {
+                who: who?,
+                to: gnb?,
+            },
+            For::Phones => What::Phones {
+                who: who?,
+                action: action?,
+            },
+            For::Links => {
+                let link = link?;
+                What::Messages(MessageFault {
+                    effect: effect?,
+                    interface: link.interface.value.0,
+                    from: link.from.map(|name| name.value),
+                    to: link.to.map(|name| name.value),
+                    chance: self.chance.map_or(100, |chance| chance.value.0),
+                    skip: self.skip.map(|skip| skip.value),
+                    count: self.count.map(|count| count.value),
+                })
+            }
+            For::Nodes => What::Restart(who?),
+            For::Gnbs => What::Disconnect(who?),
+            For::Function(NSSF) => What::WithdrawSlice(Withdrawal {
+                slice: slice?,
+                tracking_areas: self.tracking_areas.map(|areas| {
+                    let areas = areas.value.into_iter().map(|area| area.value);
+                    areas.collect()
+                }),
+            }),
+            For::Function(_) => match self.phone_rate {
+                Some(rate) => What::ChangePhoneRate(PhoneRate {
+                    uplink: rate.value.uplink.map(|Rate(rate)| rate),
+                    downlink: rate.value.downlink.map(|Rate(rate)| rate),
+                }),
+                None => What::ChangePolicy(PolicyChange {
+                    slice: slice?,
+                    uplink: self.uplink.map(|rate| rate.value.0),
+                    downlink: self.downlink.map(|rate| rate.value.0),
+                    five_qi: self.five_qi.map(|number| number.value.0),
+                }),
+            },
+        };
+        Some(Step {
+            start,
+            lasts,
+            fault,
+            optional,
+            spread,
+            stages,
+            repeat,
+            what,
+        })
+    }
+}
+
+/// Why this phone or group cannot send a ping to this server, if it cannot. The last part says
+/// whether that needs all of its gNBs.
+type WaysOfOne<'a> = BTreeMap<(&'a Name, Option<Snssai>, &'a str, bool), Option<String>>;
+
+/// When the phones of this name with this profile first register. Phones without one have `None`.
+type FirstRegistrations<'a> = BTreeMap<(&'a Name, Option<&'a Name>), Duration>;
+
+/// How long some of those who do a step wait before they open their data sessions.
+struct Wait {
+    /// When they first register, if a step says that for sure.
+    first: Option<Duration>,
+    /// The longest wait of these and all after them.
+    of_any: Duration,
+    /// The same for those who send traffic.
+    of_senders: Option<Duration>,
+}
+
+/// Sorted by when they first register, with those of whom nobody knows it at the end.
+type Waits = Vec<Wait>;
+
+/// Who cannot send a ping where.
+#[derive(Default)]
+struct Ways<'a> {
+    of_one: WaysOfOne<'a>,
+    /// The same for all who do a step. Steps that name each other share them.
+    of_all: BTreeMap<(*const Known, &'a str, bool), Option<String>>,
+}
+
+/// Why some of these cannot do something. If only some of them have to, that is so only if none of
+/// them can.
+fn first_reason(
+    why_not: &mut impl Iterator<Item = Option<String>>,
+    all_have_to: bool,
+) -> Option<String> {
+    if all_have_to {
+        return why_not.find_map(|why_not| why_not);
+    }
+    let first = why_not.next().flatten();
+    first.filter(|_| why_not.all(|why_not| why_not.is_some()))
+}
+
+impl File {
+    pub(super) fn check_steps(&self, problems: &mut Problems) {
+        self.check_starts(problems);
+        let windows = self.windows();
+        let first_registrations = self.first_registrations(&windows);
+        let mut known = Ways::default();
+        let mut nowhere = Nowhere::default();
+        let mut waits = BTreeMap::new();
+        for (name, step) in &self.timeline {
+            let window = windows.get(name).copied();
+            if let Some(message) = window.and_then(|window| window.misses(self.stop.at.0)) {
+                problems.add(step.start_place(), message.to_owned());
+            }
+            step.check_keys(problems);
+            self.check_movement(step, &mut nowhere, problems);
+            step.check_numbers(problems);
+            self.check_who(name, step, &windows, problems);
+            if let Some(slice) = &step.slice {
+                self.check_slice(slice, problems);
+            }
+            self.check_areas(step, problems);
+            if let Some(window) = window {
+                self.check_spread(step, &window, problems);
+                self.check_ping(step, &mut known, problems);
+                self.check_waits(step, &window, &first_registrations, &mut waits, problems);
+            }
+        }
+    }
+
+    /// Reports a ping to a server to which there is no way. If the step is for some of many, that
+    /// is so only if none of them has one.
+    ///
+    /// Many steps can name the same large group, or be for the same phones, so `known` keeps what
+    /// was found for the steps before.
+    fn check_ping<'a>(&'a self, step: &'a StepFile, known: &mut Ways<'a>, problems: &mut Problems) {
+        if step.word() != ActionWord::Ping {
+            return;
+        }
+        let server = step.server.as_ref();
+        let at = server.map_or(step.action.referenced, |server| server.referenced);
+        let server = server.map_or(DATA_NETWORK, |server| server.value.as_str());
+        // Whoever is there when the step begins uses one of these.
+        let there = Gnbs::Any(step.chosen_gnbs());
+        if let Some(message) = self.why_no_server(server, &there, None) {
+            problems.add(at, message);
+            return;
+        }
+        let members = &step.members;
+        if !members.is_named {
+            return;
+        }
+        let of = std::ptr::from_ref(&*members.of);
+        let why_not = known.of_all.entry((of, server, members.is_sure));
+        let why_not =
+            why_not.or_insert_with(|| self.why_no_way(members, server, &mut known.of_one));
+        if let Some(message) = why_not {
+            problems.add(at, message.clone());
+        }
+    }
+
+    /// Why these cannot send a ping to this server.
+    fn why_no_way<'a>(
+        &'a self,
+        members: &'a Members,
+        server: &'a str,
+        known: &mut WaysOfOne<'a>,
+    ) -> Option<String> {
+        let is_sure = members.is_sure;
+        let mut why_not = members.of.present().map(|name| {
+            let who = self.moving_group_of(name).unwrap_or(name);
+            let slices = self.slices_of(name, &members.of.profiles);
+            let mut why_not = slices.into_iter().map(|slice| {
+                let known = known.entry((who, slice, server, is_sure));
+                let why_not = known.or_insert_with(|| {
+                    // Phones that do not exist are reported elsewhere.
+                    let gnbs = match self.gnbs_of(who)? {
+                        Gnbs::Each(gnbs) if !is_sure => Gnbs::Any(gnbs),
+                        gnbs => gnbs,
+                    };
+                    self.why_no_server(server, &gnbs, slice)
+                });
+                why_not.clone()
+            });
+            // Nobody knows here which slice one phone of a mixed group has.
+            first_reason(&mut why_not, is_sure && self.groups.contains_key(name))
+        });
+        first_reason(&mut why_not, is_sure)
+    }
+
+    /// The group of this phone if it moves. All phones of such a group use the same gNBs.
+    fn moving_group_of(&self, who: &Name) -> Option<&Name> {
+        let (name, group) = self.groups.get_key_value(&self.group_of(who)?)?;
+        group.place().is_some().then_some(name)
+    }
+
+    /// The gNBs that this phone or group uses, if it exists.
+    fn gnbs_of(&self, who: &Name) -> Option<Gnbs<'_>> {
+        if let Some(phone) = self.phones.get(who) {
+            return Some(Gnbs::Each(vec![&phone.gnb.value]));
+        }
+        if let Some(group) = self.groups.get(who) {
+            return Some(group.used_gnbs(None));
+        }
+        let (group, number) = who.as_phone_of_group()?;
+        Some(self.groups.get(&group)?.used_gnbs(Some(number)))
+    }
+
+    /// The slices in which phones of this name with one of these profiles, or any if there are none,
+    /// have their data sessions. `None` stands for a slice that is not known.
+    fn slices_of(&self, who: &Name, profiles: &[Name]) -> BTreeSet<Option<Snssai>> {
+        let portions = self.portions_of(who, profiles).into_iter();
+        let portions = portions.filter(|portion| portion.count > 0);
+        let slices: BTreeSet<_> = portions.map(|portion| portion.only_slice()).collect();
+        if slices.is_empty() {
+            return BTreeSet::from([None]);
+        }
+        slices
+    }
+
+    /// When each phone or group is told to register for the first time, at the latest. A step that
+    /// may leave out some of them does not count, nor one that can begin at any time.
+    fn first_registrations(&self, windows: &Windows<'_>) -> FirstRegistrations<'_> {
+        // Many steps can share those who do them, so each of these is looked at only once.
+        let mut earliest = BTreeMap::new();
+        for (name, step) in &self.timeline {
+            if step.word() != ActionWord::Register || !self.registers_all(step) {
+                continue;
+            }
+            let Some(window) = windows.get(name).filter(|window| !window.is_open) else {
+                continue;
+            };
+            let known = &*step.members.of;
+            let (_, at) = earliest
+                .entry(ptr::from_ref(known))
+                .or_insert((known, window.last));
+            *at = window.last.min(*at);
+        }
+        let mut first = BTreeMap::new();
+        for (known, last) in earliest.into_values() {
+            for who in known.present() {
+                let mut profiles = vec![None];
+                if self.groups.contains_key(who) {
+                    let portions = self.portions_of(who, &known.profiles).into_iter();
+                    let portions = portions.filter(|portion| portion.count > 0);
+                    profiles = portions.map(|portion| portion.name).collect();
+                }
+                for profile in profiles {
+                    let at = first.entry((who, profile)).or_insert(last);
+                    *at = last.min(*at);
+                }
+            }
+        }
+        first
+    }
+
+    /// Reports phones that would open their data session or send traffic too late. Whoever
+    /// registers again may do so shortly before the end, for example to see whether that works.
+    fn check_waits<'a>(
+        &'a self,
+        step: &'a StepFile,
+        window: &Window,
+        first_registrations: &FirstRegistrations<'a>,
+        waits: &mut BTreeMap<*const Known, Waits>,
+        problems: &mut Problems,
+    ) {
+        if step.word() != ActionWord::Register || self.have_registered(step) {
+            return;
+        }
+        let last = window.done.saturating_sub(step.last_round());
+        if last >= self.stop.at.0 {
+            // This has been reported already.
+            return;
+        }
+        let known = &*step.members.of;
+        let waits = waits.entry(ptr::from_ref(known));
+        let waits = waits.or_insert_with(|| self.waits(known, first_registrations));
+        // Those who have registered before this step do not count.
+        let new = waits.partition_point(|wait| wait.first.is_some_and(|at| at < window.first));
+        let Some(longest) = waits.get(new) else {
+            return;
+        };
+        let is_too_late =
+            |wait: Option<Duration>, end| wait.is_some_and(|wait| last.saturating_add(wait) >= end);
+        let message = if is_too_late(Some(longest.of_any), self.stop.at.0) {
+            "the run stops before all of these phones open their data sessions"
+        } else if is_too_late(longest.of_senders, self.traffic_end()) {
+            "not all of these phones can send traffic, because that ends one second before the run"
+        } else {
+            return;
+        };
+        problems.add(step.start_place(), message.to_owned());
+    }
+
+    /// How long these phones wait before they open their data sessions.
+    fn waits<'a>(&'a self, known: &'a Known, first: &FirstRegistrations<'a>) -> Waits {
+        let mut waits = Waits::new();
+        for who in known.present() {
+            let group = self.group_of(who);
+            for portion in self.portions_of(who, &known.profiles) {
+                let Some(wait) = &portion.keys.open_session_after else {
+                    continue;
+                };
+                if portion.count == 0 {
+                    continue;
+                }
+                let of_group = group.as_ref().map(|group| (group, portion.name));
+                let names = [Some((who, portion.name)), Some((who, None)), of_group];
+                let names = names.into_iter().flatten();
+                let first = names.filter_map(|name| first.get(&name).copied()).min();
+                waits.push(Wait {
+                    first,
+                    of_any: wait.value.0,
+                    of_senders: portion.keys.sends_at_once().then_some(wait.value.0),
+                });
+            }
+        }
+        waits.sort_by_key(|wait| (wait.first.is_none(), wait.first));
+        // From the last to the first, so that each has the longest of all after it.
+        let mut longest = (Duration::ZERO, None);
+        for wait in waits.iter_mut().rev() {
+            longest = (longest.0.max(wait.of_any), longest.1.max(wait.of_senders));
+            (wait.of_any, wait.of_senders) = longest;
+        }
+        waits
+    }
+
+    /// Reports senders and receivers that no message of the interface has.
+    pub(super) fn check_ends(&self, step: &StepFile, link: &Link, problems: &mut Problems) {
+        let interface = link.interface.value.0;
+        if interface == FaultInterface::Sbi && step.word() == ActionWord::Change {
+            let at = step.action.referenced;
+            let message = "messages on `sbi` have no octets that could change yet".to_owned();
+            problems.add(at, message);
+        }
+        if interface == FaultInterface::Xn && self.radio.is_none() {
+            let message = "`xn` needs the section `radio`, because only moving phones need it";
+            problems.add(link.interface.referenced, message.to_owned());
+        }
+        let mut found = Vec::new();
+        for name in link.from.iter().chain(&link.to) {
+            let Some(kind) = self.kind_of(&name.value) else {
+                let message = format!("there is no node named {}", name.value);
+                problems.add(name.referenced, message);
+                continue;
+            };
+            if ends(interface).contains(&kind) {
+                found.push((name.referenced, kind));
+            } else {
+                let message = format!("{} is not on this interface", name.value);
+                problems.add(name.referenced, message);
+            }
+        }
+        // On Xn, both are gNBs.
+        let is_one_gnb =
+            matches!((&link.from, &link.to), (Some(from), Some(to)) if from.value == to.value);
+        if let [(_, from), (at, to)] = found[..]
+            && from == to
+            && (interface != FaultInterface::Xn || is_one_gnb)
+        {
+            let message = "no message goes from such a node to another one here".to_owned();
+            problems.add(at, message);
+        }
+        // Which gNBs and servers a UPF reaches is up to the file.
+        if let (Some(from), Some(to)) = (&link.from, &link.to)
+            && let [(_, one), (at, other)] = found[..]
+            && matches!(interface, FaultInterface::N3 | FaultInterface::N6)
+            && one != other
+        {
+            let (upf, end) = if one == Kind::Upf {
+                (from, to)
+            } else {
+                (to, from)
+            };
+            if !self.is_connected(&upf.value, &end.value) {
+                let message = format!("{} does not reach {}", upf.value, end.value);
+                problems.add(at, message);
+            }
+        }
+    }
+
+    /// The names of the functions in this run, without the UPFs.
+    pub(super) fn functions(&self) -> impl Iterator<Item = &'static str> {
+        let nssf = self.network.nssf.as_ref().map(|_| NSSF);
+        let pcf = self.network.pcf.as_ref().map(|_| PCF);
+        let eir = self.network.eir.as_ref().map(|_| EIR);
+        FUNCTIONS.into_iter().chain(nssf).chain(pcf).chain(eir)
+    }
+
+    /// Whether a gNB, function or anything else that is no phone has this name.
+    pub(super) fn has_node(&self, name: &Name) -> bool {
+        let mut parts = self.functions().chain([DATA_NETWORK, TIMELINE, UPF]);
+        self.gnbs.contains_key(name)
+            || self.is_upf(name.as_str())
+            || self.network.servers.contains_key(name)
+            || parts.any(|part| part == name.as_str())
+    }
+
+    pub(super) fn kind_of(&self, name: &Name) -> Option<Kind> {
+        if self.gnbs.contains_key(name) {
+            return Some(Kind::Gnb);
+        }
+        if self.phones.contains_key(name) || self.group_of(name).is_some() {
+            return Some(Kind::Phone);
+        }
+        if self.is_upf(name.as_str()) {
+            return Some(Kind::Upf);
+        }
+        if self.is_server(name.as_str()) {
+            return Some(Kind::Server);
+        }
+        self.functions()
+            .find(|other| *other == name.as_str())
+            .map(Kind::Other)
+    }
+
+    /// The slice has to be one of the network.
+    fn check_slice(&self, slice: &Spanned<Snssai>, problems: &mut Problems) {
+        let mut slices = self.network.slices.value.iter();
+        if !slices.any(|known| known.value == slice.value) {
+            let message = format!("the network has no slice {}", slice.value);
+            problems.add(slice.referenced, message);
+        }
+    }
+
+    fn check_areas(&self, step: &StepFile, problems: &mut Problems) {
+        let Some(areas) = &step.tracking_areas else {
+            return;
+        };
+        if areas.value.is_empty() {
+            let message = "for all areas, leave out the key `tracking_areas`".to_owned();
+            problems.add(areas.referenced, message);
+        }
+        for area in &areas.value {
+            let mut gnbs = self.gnbs.values();
+            if !gnbs.any(|gnb| gnb.tracking_area.value == area.value) {
+                let message = format!("no gNB is in tracking area {}", area.value);
+                problems.add(area.referenced, message);
+            }
+        }
+        let each = areas.value.iter();
+        problems.repeats(
+            each.map(|area| (area.referenced, area.value)).collect(),
+            |area, place| format!("tracking area {area} is already {place}"),
+        );
+    }
+}

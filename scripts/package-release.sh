@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Build the binary for a target and put what a release has for it in a directory: an
-# archive with the binary, the licenses and the scenarios, and an SBOM.
+# archive with the binary, the licenses, the scenarios and the skill for AI agents, and an SBOM.
 # The target has to run on this machine, because the binary is tried.
-# Needs cargo-about, cargo-cyclonedx and musl-gcc, and rust-std for the target.
+# Needs cargo-cyclonedx and musl-gcc, and rust-std for the target.
 # Usage: scripts/package-release.sh <target> <directory>
 set -euo pipefail
 
@@ -28,8 +28,8 @@ binary=$(jq -er 'select(.reason == "compiler-artifact" and .target.name == "rust
 
 mkdir "$work/$name"
 cp -R "$binary" LICENSE CHANGELOG.md scenarios "$work/$name/"
-cargo about generate --config .github/release/about.toml --manifest-path "$crate" --locked --fail \
-  --target "$target" --output-file "$work/$name/THIRD-PARTY-CRATES.txt" .github/release/notices.hbs
+scripts/build-skill.sh --release "$work/$name/skills/rusty-core"
+scripts/crate-licenses.sh "$target" rusty-core >"$work/$name/THIRD-PARTY-CRATES.txt"
 cp "$(rustc --print sysroot)/share/doc/rust/COPYRIGHT-library.html" "$work/$name/RUST-STANDARD-LIBRARY.html"
 # Rust links its own copy of musl into the binary, and ships no license text for it. The
 # text here comes from the source of that version. libunwind, which it also links, asks
@@ -39,8 +39,6 @@ grep --quiet --text --fixed-strings "$musl" \
   "$(rustc --print sysroot)/lib/rustlib/$target/lib/self-contained/libc.a" ||
   { echo "error: Rust no longer links musl $musl, so its license text needs an update" >&2; exit 1; }
 cp ".github/release/musl-$musl-COPYRIGHT.txt" "$work/$name/MUSL-LIBC.txt"
-# The crate of the memory allocator has C code from Microsoft, but ships only the license of its bindings.
-cp .github/release/mimalloc-LICENSE.txt "$work/$name/MIMALLOC.txt"
 tar --create --sort=name --mtime="@$SOURCE_DATE_EPOCH" --owner=0 --group=0 --numeric-owner \
   --mode=u=rwX,go=rX --directory "$work" "$name" | gzip --no-name --best >"$output/$name.tar.gz"
 

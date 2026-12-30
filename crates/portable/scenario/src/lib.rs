@@ -2,6 +2,7 @@
 //!
 //! [`Scenario::parse`] turns a YAML file into a [`Scenario`] in which every
 //! reference is known to resolve. `docs/scenarios.md` describes the format.
+//! An [`OpenScenario`] can grow while it runs.
 //! [`Configuration`] and [`KeyFile`] are for a core that radios from outside connect to, and
 //! [`ServerConfiguration`] is for the server of the control API.
 
@@ -11,29 +12,52 @@ use std::fmt::{self, Write as _};
 use std::str::FromStr;
 use std::time::Duration;
 
-use rusty_core_codec::session::{BitRate, FiveQi};
+use rusty_core_radio::Mobility;
 use rusty_core_types::{Dnn, GnbId, PduSessionId, Plmn, Snssai, Supi, Tac};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize, Serializer};
 use sha2::{Digest, Sha256};
 
+pub mod chance;
+mod events;
 mod faults;
 mod file;
 mod groups;
 mod live;
+mod profile;
+mod protection;
 mod radio;
 mod server;
+mod spanned;
+mod start;
+mod timeline;
 mod traffic;
+mod user_plane;
+mod value;
 
-pub use faults::{Fault, FaultInterface, FaultKind, MessageEffect, MessageFault};
-pub use groups::{Arrival, ArrivalPattern, Group};
+pub use events::{
+    EXCHANGES, EventInterface, EventPattern, Exchange, Kind, REPORTS, Reports, SeenKind,
+};
+pub use faults::{FaultInterface, MessageEffect, MessageFault};
+pub use file::{Added, Growth, OpenScenario, duration};
+pub use groups::{Group, Member};
 pub use live::{
     Access, Block, Configuration, HomeNetworkKeySection, InvalidBlock, KeyFile, Limits,
     LiveCapture, N2, N6, SctpChoice, SubscriberSection,
 };
+pub use profile::{Mix, Portion, Profile};
+pub use protection::{Protection, RadioProtection, UserTraffic};
 pub use radio::{Movement, Radio, Site};
-pub use server::{ServerConfiguration, TlsFiles};
-pub use traffic::{Device, GroupTraffic, Timing, Traffic};
+pub use server::{RunLimitsConfiguration, ServerConfiguration, TlsFiles};
+pub use start::{Anchor, Span, Start, When};
+pub use timeline::{
+    NamedStep, Part, PhoneRate, PolicyChange, Repeat, Spread, Stage, Step, What, Who, Withdrawal,
+};
+pub use traffic::{
+    BurstSize, Device, FirstBurst, GroupStream, GroupTraffic, stream_key, traffic_key,
+};
+pub use user_plane::{Upf, UpfChoice};
+pub use value::Value;
 
 /// A validated experiment. Together with the version of the program, it
 /// determines every byte of a simulated run.
@@ -62,12 +86,8 @@ pub struct Scenario {
     /// Groups of simulated phones by name.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub groups: BTreeMap<Name, Group>,
-    /// What happens to the listed phones, in order. Steps at the same time keep this
-    /// order. [`Scenario::every_step`] also has those of the groups.
-    pub timeline: Vec<Step>,
-    /// What goes wrong on purpose, by name.
-    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
-    pub faults: BTreeMap<Name, Fault>,
+    /// Everything that happens, by the name of the step.
+    pub timeline: BTreeMap<Name, Step>,
     /// What to record.
     pub capture: Capture,
     /// When the run ends.
@@ -93,73 +113,42 @@ pub struct Network {
     /// opened.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pcf: Option<Pcf>,
-    /// How signaling is protected.
+    /// The register that keeps devices that are not allowed out of the network. Without it,
+    /// no phone is asked which device it is.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub eir: Option<Eir>,
+    /// The functions that forward packets, by name. If empty, there is one called `upf`, which
+    /// reaches every gNB and server.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub upfs: BTreeMap<Name, Upf>,
+    /// What decides which of them a data session gets.
+    #[serde(skip_serializing_if = "UpfChoice::is_default")]
+    pub upf_choice: UpfChoice,
+    /// The names of the servers in the data network, besides `internet`, which is always there.
+    #[serde(skip_serializing_if = "BTreeSet::is_empty")]
+    pub servers: BTreeSet<Name>,
+    /// How signaling and the packets of phones are protected.
     pub security: Security,
 }
 
-/// The network slice selection function (NSSF).
+/// The equipment identity register (5G-EIR).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 #[non_exhaustive]
-pub struct Nssf {
-    /// When slices are not there, sorted. No two take the same slice away in the same place at
-    /// the same time.
-    pub outages: Vec<Outage>,
+pub struct Eir {
+    /// The phones and groups whose devices are not allowed, such as stolen ones.
+    #[serde(skip_serializing_if = "BTreeSet::is_empty")]
+    pub prohibited: BTreeSet<Name>,
 }
 
-/// A time during which a slice is not there.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize)]
-#[non_exhaustive]
-pub struct Outage {
-    /// When it goes away, as time since the start of the run.
-    #[serde(serialize_with = "as_nanos")]
-    pub from: Duration,
-    /// When it comes back. Never if absent.
-    #[serde(
-        serialize_with = "as_nanos_if_there",
-        skip_serializing_if = "Option::is_none"
-    )]
-    pub until: Option<Duration>,
-    /// The slice, one of [`Network::slices`].
-    pub slice: Snssai,
-    /// The tracking areas where it goes away. Everywhere if absent.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub tracking_areas: Option<BTreeSet<Tac>>,
-}
-
-/// The policy control function (PCF).
+/// The network slice selection function (NSSF). Steps make slices go away.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 #[non_exhaustive]
-pub struct Pcf {
-    /// When it decides something else for a slice, sorted. No two are about the same slice at the
-    /// same time.
-    pub changes: Vec<PolicyChange>,
-}
+pub struct Nssf {}
 
-/// A time during which the data sessions of a slice may do something else.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+/// The policy control function (PCF). Steps make it decide something else.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 #[non_exhaustive]
-pub struct PolicyChange {
-    /// When it starts, as time since the start of the run.
-    #[serde(serialize_with = "as_nanos")]
-    pub from: Duration,
-    /// When it ends. Never if absent.
-    #[serde(
-        serialize_with = "as_nanos_if_there",
-        skip_serializing_if = "Option::is_none"
-    )]
-    pub until: Option<Duration>,
-    /// The slice, one of [`Network::slices`].
-    pub slice: Snssai,
-    /// The most that a data session may send, if that is different.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub uplink: Option<BitRate>,
-    /// The most that it may receive, if that is different.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub downlink: Option<BitRate>,
-    /// How its traffic is treated, if that is different.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub five_qi: Option<FiveQi>,
-}
+pub struct Pcf {}
 
 /// A simulated base station with one cell.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -181,6 +170,9 @@ pub struct Gnb {
     /// otherwise.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub site: Option<Site>,
+    /// What it cannot do for the packets of phones.
+    #[serde(skip_serializing_if = "BTreeSet::is_empty")]
+    pub cannot_protect: BTreeSet<RadioProtection>,
 }
 
 /// A simulated phone.
@@ -208,20 +200,6 @@ pub struct Phone {
     /// phone has it.
     #[serde(skip)]
     pub movement: Option<Box<Movement>>,
-}
-
-/// One entry of the timeline.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-#[non_exhaustive]
-pub struct Step {
-    /// Virtual time since the start of the run.
-    #[serde(serialize_with = "as_nanos")]
-    pub at: Duration,
-    /// The phone it concerns: a key of [`Scenario::every_phone`].
-    pub phone: Name,
-    /// What happens.
-    #[serde(rename = "do")]
-    pub action: Action,
 }
 
 /// When the run ends.
@@ -272,7 +250,8 @@ fn is_measured_by_default(every: &Duration) -> bool {
     *every == MEASURE_EVERY
 }
 
-/// How signaling is protected. Integrity protection is always 128-NIA2.
+/// How signaling and the packets of phones are protected. The integrity protection of signaling is
+/// always 128-NIA2.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 #[non_exhaustive]
@@ -283,6 +262,9 @@ pub struct Security {
     /// Concealment of the permanent identity when a phone sends it.
     #[serde(default, deserialize_with = "file::word")]
     pub concealment: Concealment,
+    /// Protection of the packets of phones on the radio.
+    #[serde(default, skip_serializing_if = "UserTraffic::is_default")]
+    pub user_traffic: UserTraffic,
 }
 
 /// Encryption of NAS signaling (TS 33.501 §5.5).
@@ -357,6 +339,11 @@ pub enum Action {
     /// The phone deregisters because it is being switched off, so it does not
     /// wait for an answer (TS 24.501 §5.5.2.2).
     SwitchOff,
+    /// The phone is gone from one moment to the next, and tells nobody.
+    Vanish {
+        /// Whether it still has its keys when it comes back.
+        keeps_keys: bool,
+    },
     /// The network deregisters the phone (TS 24.501 §5.5.2.3).
     NetworkDeregister,
     /// The phone asks for a data session (TS 24.501 §6.4.1).
@@ -365,11 +352,10 @@ pub enum Action {
     CloseSession(PduSessionId),
     /// The network releases this data session (TS 24.501 §6.3.3).
     NetworkCloseSession(PduSessionId),
-    /// The phone sends one ping in this data session.
-    Ping(PduSessionId),
-    /// The phone exchanges traffic with a host in the data network from now on. Only phones
-    /// in groups do this.
-    StartTraffic(Traffic),
+    /// The phone sends one ping.
+    Ping(Ping),
+    /// The phone moves like this from now on.
+    Move(Mobility),
     /// The phone does what no honest one does. Until it registers again, nobody can say in
     /// which state it is.
     Misbehave(Misbehavior),
@@ -381,8 +367,9 @@ pub enum Action {
 pub struct Misbehavior {
     /// What it does.
     pub how: MisbehaviorKind,
-    /// How many messages it sends.
-    pub count: u32,
+    /// How many messages it sends. Until the end of the run if absent.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub times: Option<u32>,
     /// The time between two messages.
     #[serde(serialize_with = "as_nanos")]
     pub every: Duration,
@@ -400,6 +387,30 @@ pub enum MisbehaviorKind {
     Malformed,
     /// It sends messages protected with keys that the core does not have.
     WrongKeys,
+    /// It says that it comes from another gNB, to take over the connection of a phone that does.
+    TakeOver,
+}
+
+/// A ping of a phone.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Ping {
+    /// The data session that it uses.
+    pub session: PduSessionId,
+    /// The server that has to answer: one of [`Network::servers`]. The one called `internet` if
+    /// absent.
+    pub server: Option<Name>,
+}
+
+/// Only the number of the session if there is no server, so that files without one keep their hash.
+impl Serialize for Ping {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let Self { session, server } = self;
+        match server {
+            None => session.serialize(serializer),
+            Some(server) => (session, server).serialize(serializer),
+        }
+    }
 }
 
 /// The data session that a phone asks for.
@@ -442,9 +453,9 @@ pub enum Interface {
     N1,
     /// Between gNB and AMF.
     N2,
-    /// Between gNB and UPF.
+    /// Between a gNB and a UPF.
     N3,
-    /// Between SMF and UPF.
+    /// Between the SMF and a UPF.
     N4,
     /// Between two gNBs.
     Xn,
@@ -457,14 +468,21 @@ pub struct Size {
     pub phones: u64,
     /// The gNBs.
     pub gnbs: usize,
-    /// The faults.
+    /// The steps that strike messages, or that restart or disconnect a node.
     pub faults: usize,
-    /// All entries in the lists of gNBs that groups and gNBs have.
+    /// What phones are told to do, one by one, and each round of steps for others that repeat.
+    pub phone_steps: u64,
+    /// All entries in the lists of gNBs that groups and gNBs have, and in the lists of UPFs. A list
+    /// that a UPF leaves out counts with all that it stands for.
     pub listed_gnbs: usize,
     /// The most points that a phone passes on its way.
     pub points: usize,
     /// Roughly how often a phone turns until the scenario ends, at most.
     pub turns: u64,
+    /// How many other gNBs all gNBs have to know together, at most, because phones can go there.
+    pub neighbors: u64,
+    /// The streams of traffic that all phones have together.
+    pub streams: u64,
 }
 
 /// A format of the event table. Each has the same rows.
@@ -479,6 +497,18 @@ pub enum TableFormat {
     Parquet,
 }
 
+impl OpenSession {
+    /// A data session with the usual properties.
+    #[must_use]
+    pub fn new(session: PduSessionId) -> Self {
+        Self {
+            session,
+            session_type: SessionType::default(),
+            dnn: None,
+        }
+    }
+}
+
 impl TableFormat {
     /// What a run writes without being asked.
     pub(crate) const DEFAULT: [Self; 1] = [Self::Parquet];
@@ -488,7 +518,7 @@ fn is_only_parquet(tables: &[TableFormat]) -> bool {
     tables == TableFormat::DEFAULT
 }
 
-/// Name of a gNB or phone: 1 to 63 lowercase letters, digits and hyphens.
+/// Name of a gNB, a UPF, a server, a phone, a group or a step: 1 to 63 lowercase letters, digits and hyphens.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, JsonSchema)]
 #[serde(try_from = "String")]
 #[schemars(!try_from)]
@@ -497,6 +527,11 @@ pub struct Name(#[schemars(regex(pattern = r"^[a-z0-9-]{1,63}$"))] String);
 impl Name {
     /// The most characters that a name has.
     const MAX_LENGTH: usize = 63;
+
+    /// One of our own, which has to be valid.
+    pub(crate) fn known(name: &str) -> Self {
+        Self(name.to_owned())
+    }
 
     /// The name as text.
     #[must_use]
@@ -572,14 +607,24 @@ impl Scenario {
         file::parse(yaml)
     }
 
+    /// Like [`Scenario::parse`], but also returns what is not wrong in the file, but probably not
+    /// what somebody wants, ordered by line.
+    ///
+    /// # Errors
+    ///
+    /// The same.
+    pub fn parse_with_hints(yaml: &str) -> Result<(Self, Vec<Problem>), Vec<Problem>> {
+        file::parse_with_hints(yaml)
+    }
+
     /// How much there is of what costs time and memory, before anybody looks whether it makes
     /// sense. That can take long for a scenario that is beyond all bounds.
     ///
     /// # Errors
     ///
-    /// Returns the first syntax or type error.
-    pub fn size(yaml: &str) -> Result<Size, Problem> {
-        file::size(yaml)
+    /// Returns the first syntax or type error, or what is different in an older format.
+    pub fn size(yaml: &str) -> Result<Size, Vec<Problem>> {
+        Growth::start(yaml).map(|growth| growth.size())
     }
 
     /// Like [`Scenario::parse`], but with this seed instead of the one in the file. Also returns

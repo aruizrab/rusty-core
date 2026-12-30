@@ -36,7 +36,7 @@ profiles:
       always: {spend: {browse: "100%"}}
   resident:
     open_session_after: 1s
-    mobility: {model: random_waypoint, speed: 5km/h, pause: 5m}
+    mobility: {model: random_waypoint, speed: 5km/h, pause: 5min}
     traffic: {pages: {every: {each_time: {average: 20s}}, uplink: {size: 2kB}, downlink: {size: 135kB}}}
 
 phones: {}
@@ -59,21 +59,21 @@ groups:
 
 timeline:
   # The town
-  afternoon: {at: 0s, who: residents, do: keep_online, average: "40%", stay: 30m, abrupt: "5%"}
-  evening:   {at: {from: 60m, to: 90m}, who: residents, do: keep_online, average: "70%", stay: 1h, abrupt: "5%", ramp: 30m}
+  afternoon: {at: 0s, who: residents, do: keep_online, average: "40%", stay: 30min, abrupt: "5%"}
+  evening:   {at: {from: 60min, to: 90min}, who: residents, do: keep_online, average: "70%", stay: 1h, abrupt: "5%", ramp: 30min}
 
   # The concert
-  doors: {at: 10m, who: fans, do: register, over: 40m}
-  show:  {after: doors, wait: 10m, who: {of: fans, share: "80%"}, do: change_traffic, behavior: stream, over: 10s}
-  calm:  {after: show, wait: 5m, who: {step: show}, do: resume_habits, over: 5m}
-  home:  {after: calm, wait: 45m, who: fans, do: deregister, over: 30m}
+  doors: {at: 10min, who: fans, do: register, over: 40min}
+  show:  {after: doors, wait: 10min, who: {of: fans, share: "80%"}, do: change_traffic, behavior: stream, over: 10s}
+  calm:  {after: show, wait: 5min, who: {step: show}, do: resume_habits, over: 5min}
+  home:  {after: calm, wait: 45min, who: fans, do: deregister, over: 30min}
 
   # What goes wrong
-  masts-die:  {after: show, wait: {from: 1m, to: 4m}, who: {of: stadium, count: 2}, do: fail}
-  masts-back: {after: masts-die, wait: 3m, who: {step: masts-die}, do: switch_on, gap: 30s}
+  masts-die:  {after: show, wait: {from: 1min, to: 4min}, who: {of: stadium, count: 2}, do: fail}
+  masts-back: {after: masts-die, wait: 3min, who: {step: masts-die}, do: switch_on, gap: 30s}
 
 expect:
-  streams-survive: {after: masts-back, wait: 1m, who: {step: show}, is: in_session, at_least: "95%"}
+  streams-survive: {after: masts-back, wait: 1min, who: {step: show}, is: in_session, at_least: "95%"}
   masts-return:    {who: stadium, is: running}
 
 capture:

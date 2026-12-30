@@ -69,7 +69,7 @@ function matcher(run: Run, { phone, groups, procedure, routine }: Filter): (row:
   const names = (list: string[]) => new Set(list.map((name) => run.names.indexOf(name)).filter((at) => at !== NONE));
   const quietMessages = names(["HeartbeatRequest", "HeartbeatResponse"]);
   // These start by themselves over and over. Other timers wait for an answer that did not come.
-  const quietTimers = names(["Heartbeat", "Measurement", "StepDue", "Burst", "Misbehave"]);
+  const quietTimers = names(["Heartbeat", "Measurement", "Burst", "Push", "Misbehave"]);
   const quietReports = names(["Measured"]);
   const signalReport = run.names.indexOf("HearsBetter");
   const groupNumbers = run.interfaces.map(groupOf);
@@ -102,6 +102,8 @@ function matcher(run: Run, { phone, groups, procedure, routine }: Filter): (row:
         return "Timers";
       case kinds.fault:
         return "Faults";
+      case kinds.step:
+        return "Commands";
       case kinds.sent:
       case kinds.received:
       case kinds.lost:
@@ -190,6 +192,22 @@ function firstRowAfter(run: Run, time: number): number {
   return low;
 }
 
+/** Whom to show first: the first phone that a fault strikes, or the whole network if faults strike no phone. */
+export function firstToFollow(run: Run): number | undefined {
+  let row = run.kind.indexOf(kinds.fault);
+  if (row < 0) return run.phones[0]?.node;
+  while (row >= 0 && run.phone[row] === NONE) row = run.kind.indexOf(kinds.fault, row + 1);
+  return row < 0 ? undefined : run.phone[row];
+}
+
+/**
+ * Where the cross of a lost message is, between the places of two nodes: right before the one that it was for. Halfway
+ * would often be at another node.
+ */
+export function endOfLost(from: number, to: number, lane: number): number {
+  return to > from ? to - lane / 2 : to + lane / 2;
+}
+
 /** The line of a row, or `NONE` if the filters hide it. */
 export function lineOf({ lines }: Shown, row: number): number {
   let low = 0;
@@ -227,6 +245,33 @@ export function causesOf(run: Run, row: number): { rows: number[]; isComplete: b
     from = run.cause[step] as number;
   }
   return { rows, isComplete: from === NONE };
+}
+
+/** What repeats is one line if it comes at least so many times, and has at least so many events. */
+const TIMES = 3;
+const REPEATED = 4;
+/** What repeats has at most so many events, such as a timer that is set and runs out, or a heartbeat with its answer. */
+const LONGEST = 8;
+
+/** The same rows, where those that repeat are together, with how many events come again and again. */
+export function withRepeats(run: Run, rows: number[]): { rows: number[]; every: number }[] {
+  const columns = [run.kind, run.node, run.name, run.peer];
+  const isSame = (one: number, other: number) =>
+    columns.every((column) => column[rows[one] as number] === column[rows[other] as number]);
+  const found: { rows: number[]; every: number }[] = [];
+  for (let at = 0; at < rows.length; ) {
+    let [end, every] = [at + 1, 1];
+    for (let length = 1; length <= LONGEST; length++) {
+      let to = at + length;
+      while (to < rows.length && isSame(to, to - length)) to += 1;
+      if (to - at < Math.max(REPEATED, TIMES * length)) continue;
+      [end, every] = [to, length];
+      break;
+    }
+    found.push({ rows: rows.slice(at, end), every });
+    at = end;
+  }
+  return found;
 }
 
 /** What an event led to directly. It is complete only if nothing after the last row could belong to it, such as a measurement. */
@@ -283,6 +328,7 @@ export function groupsIn(run: Run, phone: number | undefined): Group[] {
     else other.add(run.kind[row] as number);
   }
   const found = new Set<Group>([...on].map((number) => groupOf(run.interfaces[number])));
+  if (other.has(kinds.step)) found.add("Commands");
   if (other.has(kinds.reported)) found.add("Reports");
   if (other.has(kinds.timer_expired) || other.has(kinds.timer_set)) found.add("Timers");
   if (other.has(kinds.fault)) found.add("Faults");

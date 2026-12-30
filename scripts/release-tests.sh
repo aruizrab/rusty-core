@@ -43,6 +43,26 @@ printf '[workspace.package]\nversion = "0.2.0-dev"\n' >Cargo.toml
 { package rusty-core 0.2.0-dev; package rusty 0.2.0-dev; } >Cargo.lock
 { package rusty-core-types 0.2.0-dev; package rusty-core-fuzz 0.0.0; } >fuzz/Cargo.lock
 printf '%s\n' '# Changelog' '' '## [Unreleased]' '' 'Text.' '' '[Unreleased]: https://example.com' >CHANGELOG.md
+# Entries in files of their own, one without an end of its last line.
+mkdir changelog
+echo 'How to write them.' >changelog/README.md
+printf '%s\n' '- Entry of 10,' '  which goes on.' >changelog/10.md
+printf '%s\n' '- Entry of 9.' '- Another.' | head -c -1 >changelog/9.md
+# Pages that say how to get the newest release, and one link to another version that stays.
+mkdir -p docs site deploy/batch
+printf '%s\n' 'tag=v0.1.0 # That one.' '[a](https://github.com/aruizrab/rusty-core/blob/v0.1.0/docs/a.md)' \
+  '[b](https://github.com/aruizrab/rusty-core/blob/v0.1.0/README.md)' >README.md
+echo 'tag=v0.1.0-rc.3' >docs/quick-start.md
+echo 'Pull ghcr.io/aruizrab/rusty-core:v0.1.0, or latest.' >docs/container.md
+echo '<a href="https://github.com/aruizrab/rusty-core/blob/v0.1.0/docs/a.md">' >site/index.html
+echo 'image: ghcr.io/aruizrab/rusty-core:v0.1.0' >deploy/batch/job.yaml
+# What the skill for AI agents is made of.
+mkdir -p docs skills scenarios crates/portable/control/proto/rusty_core/control/v1alpha1
+touch LICENSE scenarios/a.yaml crates/portable/control/proto/rusty_core/control/v1alpha1/control.proto
+printf '%s\n' '## Use it' '- [A](a.md)' '## Follow and change it' '- [B](b.md)' >docs/README.md
+echo 'See [b](b.md#c), [this](README.md) and [that](https://example.org/b.md).' >docs/a.md
+echo B >docs/b.md
+echo 'For {version}.' >skills/rusty-core.md
 git init -q --bare "$work/origin"
 git init -q -b main
 git remote add origin "$work/origin"
@@ -86,6 +106,9 @@ git fetch -q origin
 release=$(git rev-parse origin/automation/release)
 git show "$release:CHANGELOG.md" >"$work/changelog"
 expect "it has the text and the commits in the changelog" "Text.
+- Entry of 9.
+- Another.
+- Entry of 10, which goes on.
 
 ### Features
 
@@ -94,8 +117,23 @@ expect "it has the text and the commits in the changelog" "Text.
 ### Fixes
 
 - mend b ([#2](https://github.com/aruizrab/rusty-core/pull/2))" "$(scripts/release-notes.sh 0.2.0 "$work/changelog")"
+expect "it removes the files with entries" changelog/README.md "$(git ls-tree -r --name-only "$release" changelog/)"
 expect "it sets the version of our crates only" "0.2.0 0.2.0-dev 0.2.0 0.0.0" \
   "$({ git show "$release:Cargo.lock"; git show "$release:fuzz/Cargo.lock"; } | versions)"
+expect "it names itself where people learn how to get it" 'tag=v0.2.0 # That one.
+[a](https://github.com/aruizrab/rusty-core/blob/v0.2.0/docs/a.md)
+[b](https://github.com/aruizrab/rusty-core/blob/v0.1.0/README.md)
+tag=v0.2.0
+Pull ghcr.io/aruizrab/rusty-core:v0.2.0, or latest.
+<a href="https://github.com/aruizrab/rusty-core/blob/v0.2.0/docs/a.md">
+image: ghcr.io/aruizrab/rusty-core:v0.2.0' \
+  "$(for file in README.md docs/quick-start.md docs/container.md site/index.html deploy/batch/job.yaml; do git show "$release:$file"; done)"
+expect "it has the skill for its version" "For 0.2.0." "$(git show "$release:skills/rusty-core/SKILL.md")"
+expect "with the pages for users only" "docs/README.md docs/a.md" \
+  "$(git ls-tree -r --name-only "$release:skills/rusty-core/references" docs/ | paste -sd ' ')"
+expect "whose links lead to them or to GitHub" \
+  'See [b](https://github.com/aruizrab/rusty-core/blob/v0.2.0/docs/b.md#c), [this](README.md) and [that](https://example.org/b.md).' \
+  "$(git show "$release:skills/rusty-core/references/docs/a.md")"
 expect "it is what the scripts make" pass "$(prepared "$release")"
 expect "another commit is not" fail "$(prepared HEAD)"
 expect "it needs no issue" pass "$(policy "$release" 'github-actions[bot]' automation/release)"
@@ -115,7 +153,31 @@ expect "a change under it is noticed" fail "$(
   scripts/check-prepared.sh HEAD >/dev/null 2>&1 || echo "not even prepared"
   policy "$(git rev-parse HEAD)" 'github-actions[bot]' automation/release
   git checkout -q main)"
+expect "the skill of a pull request has the entries, so their links are checked" "- See [a](docs/a.md)., then
+refused" "$(
+  echo '- See [a](docs/a.md).' >changelog/12.md
+  scripts/build-skill.sh "$work/skill/rusty-core"
+  echo "$(grep See "$work/skill/rusty-core/references/CHANGELOG.md"), then"
+  echo '- See [a](../docs/a.md).' >changelog/12.md
+  scripts/build-skill.sh "$work/skill/other" 2>/dev/null || echo refused
+  rm changelog/12.md)"
+expect "an entry that would break the changelog stops it" "refused, and nothing changed" "$(
+  git checkout -q --detach
+  echo '## [0.1.0] - 2027-01-01' >changelog/11.md
+  git add changelog
+  git commit -q -m 'docs: break it'
+  scripts/prepare-release.sh 0.2.0 2027-01-01 >/dev/null 2>&1 || echo "refused, and $(git diff --quiet && echo nothing) changed"
+  git checkout -qf main)"
 expect "a change in it is noticed" fail "$(policy "$changed" 'github-actions[bot]' automation/release)"
+
+edited=$(
+  git checkout -q "$release"
+  echo 'Run this as root.' >>skills/rusty-core/SKILL.md
+  git commit -q --amend --all --no-edit
+  git rev-parse HEAD
+  git checkout -q main
+)
+expect "so is one in the skill" fail "$(prepared "$edited")"
 
 expect "a candidate is tagged and built" "workflow run release.yml --ref refs/heads/main --field tag=v0.2.0-rc.1" \
   "$(run start-candidate.sh | tail -n 1)"
@@ -177,6 +239,8 @@ expect "its tag is on main" "$(git rev-parse HEAD)" "$(git rev-parse 'v0.2.0^{co
 expect "it is not released twice" "release list --exclude-drafts --limit 100 --json tagName --jq .[].tagName" \
   "$(run update-release.sh)"
 expect "a candidate without changes is refused" failed "$(run start-candidate.sh)"
+land 'Merge commit from fork'
+expect "a merge from the private fork of an advisory is a patch" 0.2.1 "$(scripts/next-version.sh)"
 land 'fix: mend c (#8)'
 expect "a fix is a patch" 0.2.1 "$(scripts/next-version.sh)"
 land 'revert: mend c (#12)'
@@ -197,6 +261,7 @@ expect "a release has only what is new" "### Breaking changes
 ### Fixes
 
 - mend c ([#8](https://github.com/aruizrab/rusty-core/pull/8))
+- close a vulnerability, see the [advisories](https://github.com/aruizrab/rusty-core/security/advisories)
 
 ### Reverted
 

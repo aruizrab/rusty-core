@@ -44,6 +44,7 @@ fn ngap(start: [u8; 3], elements: &[(u16, u8, &str)]) -> Vec<u8> {
 const DOWNLINK: [u8; 3] = [0, 4, 0x40];
 const SETUP: [u8; 3] = [0, 21, 0];
 const CONTEXT: [u8; 3] = [0, 14, 0];
+const CHANGE: [u8; 3] = [0, 40, 0];
 const REQUIRED: [u8; 3] = [0, 12, 0];
 const REQUEST: [u8; 3] = [0, 13, 0];
 
@@ -124,6 +125,12 @@ fn missing_element() {
         error.answer(),
         Some(Message::InitialContextSetupFailure(_))
     ));
+    let error = Message::decode(&ngap(CHANGE, &[AMF_ID, RAN_ID, (999, 0, "00")])).unwrap_err();
+    let Some(Message::UeContextModificationFailure(answer)) = error.answer() else {
+        panic!("{error:?}");
+    };
+    assert_eq!(answer.cause, Some(REJECT));
+    assert_eq!(answer.diagnostics.unwrap().elements, error.elements());
     let error = Message::decode(&ngap(REQUIRED, &[AMF_ID, RAN_ID])).unwrap_err();
     let Some(Message::HandoverPreparationFailure(answer)) = error.answer() else {
         panic!("{error:?}");
@@ -413,9 +420,15 @@ fn nas_faults() {
             E::InvalidMandatory,
             Some(GmmCause::InvalidMandatoryInformation),
         ),
-        // An Identity Response with an IMEI.
+        // A Registration Request with an IMEI, which only an Identity Response may carry here.
         (
-            "7E005C 0008 4B09515042000032",
+            "7E004179 0008 4B09515042000032",
+            E::UnsupportedIdentity,
+            Some(GmmCause::ProtocolErrorUnspecified),
+        ),
+        // An Identity Response with a MAC address.
+        (
+            "7E005C 0007 06010203040506",
             E::UnsupportedIdentity,
             Some(GmmCause::ProtocolErrorUnspecified),
         ),
@@ -645,8 +658,9 @@ fn session_message_faults() {
             }
             .into(),
         ),
-        // Flows with a guaranteed rate: 5QI 1 without a rate, 5QI 1 with one, 5QI 9 with
-        // one, and flow 1 without a description or with one that has no 5QI.
+        // Flows that lack a guaranteed rate: 5QI 1 without any, 5QI 1 with those that are
+        // guaranteed but not the maximum, 5QI 128 with one of four, and flow 1 without a
+        // description or with one that has no 5QI.
         (
             "2E0501C2 11 0009 01 0006 31 31 01 01 FF 05 06 060001 060001 79 0006 05 20 41 01 01 01",
             F::Qos,
@@ -658,7 +672,7 @@ fn session_message_faults() {
             sm::ReleaseRequest { cause: Some(qos) }.into(),
         ),
         (
-            "2E0501C2 11 0009 01 0006 31 31 01 01 FF 05 06 060001 060001 79 000B 05 20 42 01 01 09 05 03 01 0001",
+            "2E0501C2 11 0009 01 0006 31 31 01 01 FF 05 06 060001 060001 79 000B 05 20 42 01 01 80 05 03 01 0001",
             F::Qos,
             sm::ReleaseRequest { cause: Some(qos) }.into(),
         ),
@@ -804,11 +818,12 @@ fn flows_of_a_session() {
     let description = |flow, five_qi| sm::FlowDescription {
         flow: Qfi::new(flow).unwrap(),
         five_qi: FiveQi::new(five_qi).unwrap(),
+        rates: None,
     };
     assert_eq!(accept.flows, [description(5, 8)]);
 
-    // What a phone would refuse cannot be sent: a flow twice, one with a guaranteed
-    // rate, flow 0, and a rule for flow 1 without a description.
+    // What a phone would refuse cannot be sent: a flow twice, one without the
+    // rate that it needs, flow 0, and a rule for flow 1 without a description.
     let encode = |flow, flows: &[sm::FlowDescription]| {
         let mut accept = accept.clone();
         accept.qos_rules[0].flow = Qfi::new(flow).unwrap();

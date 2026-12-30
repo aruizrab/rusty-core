@@ -1,0 +1,899 @@
+//! Who does a step, as written.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
+use std::sync::Arc;
+
+use schemars::JsonSchema;
+use serde::de::value::{MapAccessDeserializer, StringDeserializer};
+use serde::de::{DeserializeSeed, IntoDeserializer as _, MapAccess, SeqAccess, Visitor};
+use serde::{Deserialize, Deserializer};
+use serde_saphyr::Location;
+
+use super::profiles::{PortionFile, no_profile, part_of};
+use super::start::Windows;
+use super::timeline::{ActionWord, For, StepFile};
+use super::{File, Percent, Problems, Word, no_gnb, present, without_default};
+use crate::{FaultInterface, Name, Part, Who, events::Kind, spanned::Spanned, start::in_order};
+
+/// Who does a step.
+#[derive(Clone, JsonSchema)]
+#[schemars(untagged, rename = "Who")]
+pub(super) enum WhoFile {
+    /// These.
+    Named(Names),
+    /// Some of them.
+    Choice(Box<ChoiceFile>),
+    /// All messages between some nodes.
+    Link(Link),
+}
+
+/// A name, or several.
+#[derive(Clone, JsonSchema)]
+#[schemars(untagged)]
+pub(super) enum Names {
+    /// One phone, group of phones, gNB or core function.
+    One(Name),
+    /// All of these. With `gap`, they queue in this order.
+    Several(
+        #[schemars(with = "Vec<Name>", length(min = 1), extend("uniqueItems" = true))]
+        Vec<Spanned<Name>>,
+    ),
+}
+
+/// Some of many. They are chosen when the step begins, and stay the same if it repeats.
+#[derive(Clone, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+#[schemars(rename = "Choice")]
+pub(super) struct ChoiceFile {
+    /// Only these: phones, groups of phones, gNBs or core functions by their names.
+    #[serde(default, deserialize_with = "present")]
+    #[schemars(with = "Names", transform = without_default)]
+    of: Option<Spanned<Names>>,
+    /// Only phones with one of these profiles. That is decided before `share` and `count`.
+    #[serde(default, deserialize_with = "present")]
+    #[schemars(with = "Names", transform = without_default)]
+    profile: Option<Spanned<Names>>,
+    /// Only phones that use one of these gNBs when the step begins.
+    #[serde(default, deserialize_with = "present")]
+    #[schemars(with = "Names", transform = without_default)]
+    at_gnb: Option<Spanned<Names>>,
+    /// Only those who have begun this other step.
+    #[serde(default, deserialize_with = "present")]
+    #[schemars(with = "Name", transform = without_default)]
+    step: Option<Spanned<Name>>,
+    /// Only those who have not begun this other step.
+    #[serde(default, deserialize_with = "present")]
+    #[schemars(with = "Name", transform = without_default)]
+    except: Option<Spanned<Name>>,
+    /// The chance of each one to be among them, such as "80%". More than zero. The seed and the
+    /// name of the step decide it, for each one alone.
+    #[serde(default, deserialize_with = "present")]
+    #[schemars(with = "Percent", transform = without_default)]
+    share: Option<Spanned<Percent>>,
+    /// Exactly so many of them. The seed and the name of the step decide which ones.
+    #[serde(default, deserialize_with = "present")]
+    #[schemars(with = "u32", range(min = 1), transform = without_default)]
+    count: Option<Spanned<u32>>,
+}
+
+/// Messages on one interface.
+#[derive(Clone, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Link {
+    /// The interface that they are on.
+    #[schemars(with = "FaultInterface")]
+    pub(super) interface: Spanned<Word<FaultInterface>>,
+    /// Only messages that this node sends: a gNB, a phone, a UPF, a server, `amf`, `ausf`, `udm`,
+    /// `smf`, `nssf`, `pcf` or `eir`. Any if absent.
+    #[serde(default, deserialize_with = "present")]
+    #[schemars(with = "Name", transform = without_default)]
+    pub(super) from: Option<Spanned<Name>>,
+    /// Only messages to this node. Any if absent.
+    #[serde(default, deserialize_with = "present")]
+    #[schemars(with = "Name", transform = without_default)]
+    pub(super) to: Option<Spanned<Name>>,
+}
+
+/// An untagged enum of Serde would lose the places of what is in it.
+impl<'de> Deserialize<'de> for WhoFile {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct Any;
+
+        impl<'de> Visitor<'de> for Any {
+            type Value = WhoFile;
+
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str(
+                    "a name in text, a list of names, a choice such as {of: fans, share: 80%}, or \
+                     a link such as {interface: n2, to: amf}",
+                )
+            }
+
+            fn visit_str<E: serde::de::Error>(self, name: &str) -> Result<WhoFile, E> {
+                ReadNames.visit_str(name).map(WhoFile::Named)
+            }
+
+            fn visit_seq<A: SeqAccess<'de>>(self, names: A) -> Result<WhoFile, A::Error> {
+                ReadNames.visit_seq(names).map(WhoFile::Named)
+            }
+
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<WhoFile, A::Error> {
+                let first = map.next_key::<String>()?;
+                let is_link = matches!(first.as_deref(), Some("interface" | "from" | "to"));
+                let map = MapAccessDeserializer::new(WithFirst { first, map });
+                if is_link {
+                    Link::deserialize(map).map(WhoFile::Link)
+                } else {
+                    let choice = ChoiceFile::deserialize(map)?;
+                    Ok(WhoFile::Choice(Box::new(choice)))
+                }
+            }
+        }
+
+        deserializer.deserialize_any(Any)
+    }
+}
+
+/// A map whose first key was read already.
+pub(super) struct WithFirst<A> {
+    pub(super) first: Option<String>,
+    pub(super) map: A,
+}
+
+impl<'de, A: MapAccess<'de>> MapAccess<'de> for WithFirst<A> {
+    type Error = A::Error;
+
+    fn next_key_seed<K: DeserializeSeed<'de>>(
+        &mut self,
+        seed: K,
+    ) -> Result<Option<K::Value>, A::Error> {
+        let Some(first) = self.first.take() else {
+            return self.map.next_key_seed(seed);
+        };
+        let first: StringDeserializer<A::Error> = first.into_deserializer();
+        seed.deserialize(first).map(Some)
+    }
+
+    fn next_value_seed<V: DeserializeSeed<'de>>(&mut self, seed: V) -> Result<V::Value, A::Error> {
+        self.map.next_value_seed(seed)
+    }
+}
+
+impl<'de> Deserialize<'de> for Names {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        deserializer.deserialize_any(ReadNames)
+    }
+}
+
+struct ReadNames;
+
+impl<'de> Visitor<'de> for ReadNames {
+    type Value = Names;
+
+    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("a name in text, or a list of names")
+    }
+
+    fn visit_str<E: serde::de::Error>(self, name: &str) -> Result<Names, E> {
+        let name = Name::try_from(name.to_owned()).map_err(E::custom)?;
+        Ok(Names::One(name))
+    }
+
+    fn visit_seq<A: SeqAccess<'de>>(self, mut names: A) -> Result<Names, A::Error> {
+        let mut found = Vec::new();
+        while let Some(name) = names.next_element()? {
+            found.push(name);
+        }
+        Ok(Names::Several(found))
+    }
+}
+
+/// Who a step may concern, as far as the file says it.
+#[derive(Clone)]
+pub(super) struct Members {
+    pub(super) of: Arc<Known>,
+    /// Whether all of them do it for sure.
+    pub(super) is_sure: bool,
+    /// Whether what happens in the run decides who does it.
+    pub(super) depends: bool,
+    /// Whether the file names them. Otherwise, it can be any phone.
+    pub(super) is_named: bool,
+}
+
+/// Phones, groups or nodes. Many steps can share them, so what they need of them is here.
+#[derive(Default)]
+pub(super) struct Known {
+    /// In the order in which they queue.
+    pub(super) names: Vec<Name>,
+    /// How many each of these is.
+    pub(super) counts: Vec<u32>,
+    sorted: BTreeSet<Name>,
+    /// How many these are.
+    pub(super) total: u32,
+    /// Only phones with one of these profiles, sorted. Any if empty.
+    pub(super) profiles: Vec<Name>,
+    /// Whether only the seed knows if one of them has such a profile.
+    varies: bool,
+}
+
+/// Those who have certain profiles, so that many steps for the same ones share them. The first part
+/// says among whom, if not among all.
+type ByProfile = BTreeMap<(Option<*const Known>, Vec<Name>), Arc<Known>>;
+
+impl Default for Members {
+    fn default() -> Self {
+        Self {
+            of: Arc::default(),
+            is_sure: true,
+            depends: false,
+            is_named: true,
+        }
+    }
+}
+
+impl Known {
+    /// Those of these names that stand for somebody. No phone of a group may have such a profile.
+    pub(super) fn present(&self) -> impl Iterator<Item = &Name> {
+        let all = self.names.iter().zip(&self.counts);
+        all.filter(|(_, count)| **count > 0).map(|(name, _)| name)
+    }
+
+    /// Whether nobody of these has a profile that is not among those of the others.
+    fn has_only_profiles_of(&self, others: &Self) -> bool {
+        let mut profiles = self.profiles.iter();
+        others.profiles.is_empty()
+            || !self.profiles.is_empty()
+                && profiles.all(|profile| others.profiles.contains(profile))
+    }
+}
+
+impl Names {
+    fn all(&self) -> Vec<&Name> {
+        match self {
+            Self::One(name) => vec![name],
+            Self::Several(names) => names.iter().map(|name| &name.value).collect(),
+        }
+    }
+
+    /// Each with its place in the file. One alone is at `place`.
+    fn places(&self, place: Location) -> Vec<(Location, &Name)> {
+        match self {
+            Self::One(name) => vec![(place, name)],
+            Self::Several(names) => names
+                .iter()
+                .map(|name| (name.referenced, &name.value))
+                .collect(),
+        }
+    }
+}
+
+impl Names {
+    pub(super) fn into_who(self) -> Who {
+        Who::all_of(self.into_names())
+    }
+
+    fn into_names(self) -> Vec<Name> {
+        match self {
+            Self::One(name) => vec![name],
+            Self::Several(names) => names.into_iter().map(|name| name.value).collect(),
+        }
+    }
+}
+
+impl ChoiceFile {
+    pub(super) fn into_who(self) -> Who {
+        let names = |of: Option<Spanned<Names>>| of.map_or_default(|of| of.value.into_names());
+        let share = self.share.map(|share| Part::Share(share.value.0));
+        let count = self.count.map(|count| Part::Count(count.value));
+        // Nobody queues by them, so their order means nothing.
+        let [mut at_gnb, mut profiles] = [self.at_gnb, self.profile].map(names);
+        at_gnb.sort();
+        profiles.sort();
+        Who {
+            of: names(self.of),
+            profiles,
+            at_gnb,
+            step: self.step.map(|step| step.value),
+            except: self.except.map(|step| step.value),
+            part: share.or(count),
+        }
+    }
+}
+
+impl StepFile {
+    fn choice(&self) -> Option<&ChoiceFile> {
+        match self.who.as_ref().map(|who| &who.value) {
+            Some(WhoFile::Choice(choice)) => Some(choice),
+            _ => None,
+        }
+    }
+
+    /// Where it says which profiles its phones have.
+    pub(super) fn names_profile(&self) -> Option<Location> {
+        let profile = self.choice()?.profile.as_ref()?;
+        Some(profile.referenced)
+    }
+
+    /// The profiles from which it chooses phones, sorted. Any if empty.
+    pub(super) fn chosen_profiles(&self) -> Vec<Name> {
+        let profile = self.choice().and_then(|choice| choice.profile.as_ref());
+        let profiles = profile.map_or_default(|names| names.value.all());
+        let mut profiles: Vec<Name> = profiles.into_iter().cloned().collect();
+        profiles.sort();
+        profiles.dedup();
+        profiles
+    }
+
+    /// How many do it at most, if the step says that.
+    pub(super) fn most_members(&self) -> Option<u32> {
+        let count = self.choice()?.count.as_ref();
+        count.map(|count| count.value)
+    }
+
+    /// The most who can do this step. `None` if that depends on the run.
+    pub(super) fn most(&self) -> Option<u32> {
+        let count = self.most_members().unwrap_or(u32::MAX);
+        (!self.members.depends).then(|| count.min(self.members.of.total))
+    }
+
+    /// Whether the file says exactly how many do this step.
+    pub(super) fn has_exact_number(&self) -> bool {
+        let is_by_chance = self.choice().is_some_and(|choice| choice.share.is_some());
+        !self.members.depends && !is_by_chance && self.reaches_all(self.members.of.total)
+    }
+
+    /// The names of those whom it may concern, if it says them itself. Otherwise, they are those of
+    /// its [`source`](Self::source), or can be any phone.
+    pub(super) fn whom(&self) -> Option<Vec<&Name>> {
+        match self.who.as_ref().map(|who| &who.value)? {
+            WhoFile::Named(names) => Some(names.all()),
+            WhoFile::Link(_) => Some(Vec::new()),
+            WhoFile::Choice(choice) => choice.of.as_ref().map(|of| of.value.all()),
+        }
+    }
+
+    /// The step whose members this one chooses from, if it does not say it itself, or to which its
+    /// own have to belong.
+    pub(super) fn source(&self) -> Option<&Name> {
+        let step = self.each_after.as_ref().or_else(|| {
+            let choice = self.choice().filter(|choice| choice.of.is_none());
+            choice.and_then(|choice| choice.step.as_ref())
+        });
+        step.map(|step| &step.value)
+    }
+
+    /// The gNBs at which it looks for phones, if it does.
+    pub(super) fn chosen_gnbs(&self) -> Vec<&Name> {
+        let gnbs = self.choice().and_then(|choice| choice.at_gnb.as_ref());
+        gnbs.map_or_default(|gnbs| gnbs.value.all())
+    }
+}
+
+impl File {
+    /// How many this name stands for.
+    pub(super) fn count_of(&self, name: &Name) -> u32 {
+        self.groups.get(name).map_or(1, |group| group.count.value)
+    }
+
+    /// Whether all who do this step have registered before: those at a gNB, or those who did a
+    /// step in which they registered.
+    pub(super) fn have_registered(&self, step: &StepFile) -> bool {
+        let choice = step.choice();
+        let other = choice.and_then(|choice| choice.step.as_ref());
+        let others = step.each_after.iter().chain(other);
+        let mut others = others.filter_map(|name| self.timeline.get(&name.value));
+        choice.is_some_and(|choice| choice.at_gnb.is_some())
+            || others.any(|step| step.word() == ActionWord::Register)
+    }
+
+    /// Whether all whom this step names have registered after it, if it is a registration. It can
+    /// leave out those who did another one, but nobody else.
+    pub(super) fn registers_all(&self, step: &StepFile) -> bool {
+        let leaves_out = match step.choice() {
+            Some(ChoiceFile {
+                of: Some(_),
+                profile: _,
+                at_gnb: None,
+                step: None,
+                except: Some(other),
+                share: None,
+                count: None,
+            }) if step.each_after.is_none() => self.timeline.get(&other.value),
+            _ => None,
+        };
+        let is_for_all = step.members.is_sure
+            || leaves_out.is_some_and(|other| other.word() == ActionWord::Register);
+        is_for_all && step.reaches_all(step.members.of.total)
+    }
+
+    /// Those of these who have one of these profiles, or all if there are none.
+    fn known<'a>(&self, names: impl IntoIterator<Item = &'a Name>, profiles: Vec<Name>) -> Known {
+        let mut varies = false;
+        let mut count = |name: &Name| {
+            if profiles.is_empty() {
+                return Some(self.count_of(name));
+            }
+            if let Some(group) = self.groups.get(name) {
+                let parts = profiles
+                    .iter()
+                    .filter_map(|profile| part_of(&group.parts, profile));
+                return parts
+                    .map(|part| part.count)
+                    .reduce(|one, other| one + other);
+            }
+            let fitting = self.portions_of(name, &profiles);
+            let among = self.count_of(&self.group_of(name)?);
+            let fitting: Vec<_> = fitting.iter().map(|portion| portion.count).collect();
+            let fitting = fitting.into_iter().reduce(|one, other| one + other)?;
+            varies |= 0 < fitting && fitting < among;
+            Some(fitting.min(1))
+        };
+        let names = names.into_iter();
+        let known = names.filter_map(|name| Some((name.clone(), count(name)?)));
+        let (names, counts): (Vec<_>, Vec<_>) = known.unzip();
+        Known {
+            total: counts.iter().copied().fold(0, u32::saturating_add),
+            sorted: names.iter().cloned().collect(),
+            names,
+            counts,
+            profiles,
+            varies,
+        }
+    }
+
+    /// The phones of this group with one of these profiles, sorted, or all if there are none. Of one phone
+    /// in a group, all that it can be.
+    pub(super) fn portions_of(&self, who: &Name, profiles: &[Name]) -> Vec<PortionFile<'_>> {
+        let of_phone = || self.groups.get(&self.group_of(who)?);
+        let group = self.groups.get(who).or_else(of_phone);
+        let Some(group) = group.filter(|_| !self.phones.contains_key(who)) else {
+            return Vec::new();
+        };
+        if profiles.is_empty() {
+            group.portions(&self.profiles)
+        } else {
+            group.portions_with(profiles, &self.profiles)
+        }
+    }
+
+    /// Those among `others` who also have one of these profiles.
+    fn known_among(
+        &self,
+        others: &Arc<Known>,
+        profiles: Vec<Name>,
+        all: &mut ByProfile,
+    ) -> Arc<Known> {
+        let known = all.entry((Some(Arc::as_ptr(others)), profiles));
+        let known = known.or_insert_with_key(|(_, profiles)| {
+            let mut both = profiles.clone();
+            if !others.profiles.is_empty() {
+                both.retain(|profile| others.profiles.contains(profile));
+            }
+            if both.is_empty() {
+                return Arc::default();
+            }
+            Arc::new(self.known(&others.names, both))
+        });
+        Arc::clone(known)
+    }
+
+    /// Finds out who may do each step.
+    pub(super) fn find_members(&mut self) {
+        let steps: Vec<_> = self.timeline.values().collect();
+        let numbers: BTreeMap<_, _> = self.timeline.keys().zip(0..).collect();
+        let sources = steps
+            .iter()
+            .map(|step| numbers.get(step.source()?).copied());
+        let sources: Vec<Option<usize>> = sources.collect();
+        let anyone = Members {
+            of: Arc::new(self.known(self.phones.keys().chain(self.groups.keys()), Vec::new())),
+            is_sure: false,
+            depends: true,
+            is_named: false,
+        };
+        // Steps that name each other in a circle are wrong, and keep this.
+        let mut found = vec![anyone.clone(); steps.len()];
+        let mut by_profile = ByProfile::new();
+        for number in in_order(&sources) {
+            let source = sources[number].map(|source| (steps[source], &found[source]));
+            found[number] = self.members_of(steps[number], source, &anyone, &mut by_profile);
+        }
+        for (step, members) in self.timeline.values_mut().zip(found) {
+            step.members = members;
+        }
+    }
+
+    /// `source` is the step that [`StepFile::source`] names, and `anyone` has all phones.
+    fn members_of(
+        &self,
+        step: &StepFile,
+        source: Option<(&StepFile, &Members)>,
+        anyone: &Members,
+        by_profile: &mut ByProfile,
+    ) -> Members {
+        let profiles = step.chosen_profiles();
+        let own = match step.who.as_ref().map(|who| &who.value) {
+            None => None,
+            Some(WhoFile::Link(_)) => return Members::default(),
+            Some(WhoFile::Named(names)) => Some(Arc::new(self.known(names.all(), Vec::new()))),
+            Some(WhoFile::Choice(choice)) => match &choice.of {
+                Some(of) => Some(Arc::new(self.known(of.value.all(), profiles.clone()))),
+                None if source.is_none() && !profiles.is_empty() => {
+                    let all = by_profile.entry((None, profiles.clone()));
+                    let all = all.or_insert_with_key(|(_, profiles)| {
+                        Arc::new(self.known(self.groups.keys(), profiles.clone()))
+                    });
+                    Some(Arc::clone(all))
+                }
+                None => None,
+            },
+        };
+        let mut members = match (source, &own) {
+            (Some((_, members)), _) => members.clone(),
+            (None, Some(_)) => Members::default(),
+            (None, None) => anyone.clone(),
+        };
+        if let Some((source, _)) = source.filter(|_| step.each_after.is_some()) {
+            // There can be fewer than the names say.
+            let is_all = source.choice().is_none() && source.stages.is_none();
+            members.is_sure &= is_all;
+            members.depends |= !is_all;
+        }
+        if let Some(own) = own {
+            // Only those who did that step do this one.
+            if source.is_some() {
+                let mut names = own.names.iter();
+                members.is_sure &= names.all(|name| self.is_among(name, &members.of))
+                    && own.has_only_profiles_of(&members.of);
+            }
+            members.of = own;
+            members.is_named = true;
+        } else if !profiles.is_empty() {
+            members.of = self.known_among(&members.of, profiles, by_profile);
+            members.is_named = true;
+        }
+        if members.of.varies {
+            members.is_sure = false;
+            members.depends = true;
+        }
+        if let Some(choice) = step.choice() {
+            members.depends |=
+                choice.at_gnb.is_some() || choice.step.is_some() || choice.except.is_some();
+            let share = choice.share.as_ref();
+            let count = choice.count.as_ref();
+            members.is_sure &= !members.depends
+                && share.is_none_or(|share| share.value.0 == 100)
+                && count.is_none_or(|count| count.value >= members.of.total);
+        }
+        members
+    }
+
+    /// Whether this phone or node is among these, or everybody in this group.
+    fn is_among(&self, name: &Name, known: &Known) -> bool {
+        let group = self.group_of(name);
+        known.sorted.contains(name) || group.is_some_and(|group| known.sorted.contains(&group))
+    }
+
+    /// Whether somebody can do both of these steps.
+    pub(super) fn can_share_members(&self, step: &StepFile, other: &StepFile) -> bool {
+        if step.who.is_none() {
+            return true;
+        }
+        let (one, two) = (&step.members, &other.members);
+        if step.word().is_for() == For::Links || other.word().is_for() == For::Links {
+            return false;
+        }
+        let is_phone = |step: &StepFile| step.word().is_for() == For::Phones;
+        if !one.is_named || !two.is_named {
+            return is_phone(step) == is_phone(other);
+        }
+        let shares = |these: &Known, others: &Known| {
+            let mut names = these.names.iter();
+            names.any(|name| self.is_among(name, others))
+        };
+        let mut profiles = one.of.profiles.iter();
+        let can_have_both = one.of.profiles.is_empty()
+            || two.of.profiles.is_empty()
+            || profiles.any(|profile| two.of.profiles.contains(profile));
+        can_have_both && (shares(&one.of, &two.of) || shares(&two.of, &one.of))
+    }
+
+    /// Those who do each step that does not say it itself.
+    pub(super) fn inherited(&self) -> BTreeMap<Name, Who> {
+        let steps = self.timeline.iter().filter(|(_, step)| step.who.is_none());
+        let who = steps.map(|(name, step)| {
+            let members = &step.members;
+            let of = members.of.names.iter().filter(|_| members.is_named);
+            (name.clone(), Who::all_of(of.cloned().collect()))
+        });
+        who.collect()
+    }
+
+    /// Reports a step for somebody who does not exist or cannot do it.
+    pub(super) fn check_who(
+        &self,
+        own: &Name,
+        step: &StepFile,
+        windows: &Windows<'_>,
+        problems: &mut Problems,
+    ) {
+        let is_for = step.word().is_for();
+        let Some(who) = &step.who else {
+            self.check_inherited(step, problems);
+            return;
+        };
+        let at = who.referenced;
+        let message = match (&who.value, is_for) {
+            (WhoFile::Link(link), For::Links) => {
+                self.check_ends(step, link, problems);
+                return;
+            }
+            (WhoFile::Link(_), _) => "this step is not for a link, so write a name here",
+            (_, For::Links) => {
+                "this step is for a link, such as `{interface: n2, from: amf, to: gnb-1}`"
+            }
+            (WhoFile::Choice(_), For::Function(_)) => {
+                "this step is for one function, so write its name here"
+            }
+            (WhoFile::Named(names), _) => {
+                self.check_named(names, at, is_for, problems);
+                return;
+            }
+            (WhoFile::Choice(choice), _) => {
+                self.check_choice((own, step), choice, windows, problems);
+                return;
+            }
+        };
+        problems.add(at, message.to_owned());
+    }
+
+    /// Reports a step that does not say who does it, if nothing else says it either.
+    fn check_inherited(&self, step: &StepFile, problems: &mut Problems) {
+        let is_for = step.word().is_for();
+        let before = step
+            .each_after
+            .as_ref()
+            .filter(|_| !matches!(is_for, For::Links | For::Function(_)));
+        let Some(before) = before else {
+            let message = "this step needs the key `who`".to_owned();
+            problems.add(step.action.referenced, message);
+            return;
+        };
+        let mut names = step.members.of.names.iter();
+        if names.any(|name| self.exists(name) && self.why_not(name, is_for, false).is_some()) {
+            let message = format!("not everybody who does {} can do this step", before.value);
+            problems.add(before.referenced, message);
+        }
+    }
+
+    /// Reports names that nobody has who can do such a step, and those that are there twice.
+    fn check_named(&self, names: &Names, at: Location, is_for: For, problems: &mut Problems) {
+        let places = names.places(at);
+        if places.is_empty() {
+            problems.add(at, "this list needs at least one name".to_owned());
+        }
+        let groups = places.iter().map(|(_, name)| *name);
+        let groups: BTreeSet<_> = groups
+            .filter(|name| self.groups.contains_key(*name))
+            .collect();
+        for &(at, name) in &places {
+            if let Some(message) = self.why_not(name, is_for, problems.has_known()) {
+                problems.add(at, message);
+            }
+            let group = self.group_of(name);
+            if group.is_some_and(|group| groups.contains(&group)) {
+                let message = format!("{name} is in one of these groups already");
+                problems.add(at, message);
+            }
+        }
+        problems.repeats(places, |name, place| format!("{name} is already {place}"));
+    }
+
+    /// Why nobody with this name can do a step of this kind.
+    fn why_not(&self, name: &Name, is_for: For, is_in_run: bool) -> Option<String> {
+        let is_group = self.groups.contains_key(name);
+        Some(match (is_for, self.kind_of(name)) {
+            (For::Phones, _) if is_group => return None,
+            (For::Phones, Some(Kind::Phone))
+            | (For::Gnbs, Some(Kind::Gnb))
+            | (For::Nodes, Some(Kind::Gnb | Kind::Upf | Kind::Other(_))) => return None,
+            (For::Function(function), Some(Kind::Other(other))) if other == function => {
+                return None;
+            }
+            (For::Phones, None) => format!("there is no phone or group named {name}"),
+            (For::Phones, Some(_)) => format!("{name} is no phone or group of phones"),
+            (For::Nodes, _) => format!("{name} is no gNB or core function, so it cannot restart"),
+            (For::Gnbs, _) => no_gnb(name),
+            (For::Function(function), _) if function != name.as_str() => {
+                format!("only `{function}` can do this")
+            }
+            (For::Function(_) | For::Links, _) if is_in_run => {
+                format!("the network of the run has no {name}, and that cannot change")
+            }
+            (For::Function(_) | For::Links, _) => {
+                format!("the network has no {name}, so add `{name}: {{}}` to `network`")
+            }
+        })
+    }
+
+    fn check_choice(
+        &self,
+        (own, step): (&Name, &StepFile),
+        choice: &ChoiceFile,
+        windows: &Windows<'_>,
+        problems: &mut Problems,
+    ) {
+        let is_for = step.word().is_for();
+        if step.each_after.is_some() {
+            for (key, found) in [
+                ("at_gnb", choice.at_gnb.as_ref().map(|gnbs| gnbs.referenced)),
+                ("step", choice.step.as_ref().map(|step| step.referenced)),
+                ("except", choice.except.as_ref().map(|step| step.referenced)),
+            ] {
+                let Some(at) = found else { continue };
+                let message = format!(
+                    "`{key}` does not go with `each_after`, because everybody begins at a moment \
+                     of their own"
+                );
+                problems.add(at, message);
+            }
+        } else if choice.of.is_none()
+            && choice.profile.is_none()
+            && choice.at_gnb.is_none()
+            && choice.step.is_none()
+        {
+            let message = "this does not say whom to choose from, so add `of`, `profile`, `at_gnb` or \
+                           `step`";
+            let at = step.who.as_ref().map(|who| who.referenced);
+            problems.add(at.unwrap_or(step.action.referenced), message.to_owned());
+        }
+        if choice.of.is_none() && choice.step.is_some() && is_for != For::Phones {
+            let message = "only phones can be chosen without `of`, so say there which gNBs or core \
+                           functions to choose from";
+            let at = step.who.as_ref().map(|who| who.referenced);
+            problems.add(at.unwrap_or(step.action.referenced), message.to_owned());
+        }
+        if let Some(of) = &choice.of {
+            self.check_named(&of.value, of.referenced, is_for, problems);
+        }
+        if let Some(profiles) = &choice.profile {
+            self.check_chosen_profiles(step, profiles, problems);
+        }
+        if let Some(gnbs) = &choice.at_gnb {
+            if is_for == For::Phones {
+                self.check_named(&gnbs.value, gnbs.referenced, For::Gnbs, problems);
+            } else {
+                let message = "only phones are at a gNB, and this step is not for them".to_owned();
+                problems.add(gnbs.referenced, message);
+            }
+        }
+        for (other, is_except) in [(&choice.step, false), (&choice.except, true)] {
+            if let Some(other) = other
+                && let Some(message) =
+                    self.why_no_step((own, step), &other.value, is_except, windows)
+            {
+                problems.add(other.referenced, message);
+            }
+        }
+        if let (Some(step), Some(except)) = (&choice.step, &choice.except)
+            && step.value == except.value
+        {
+            let message = format!("nobody has begun {} and also has not", step.value);
+            problems.add(except.referenced, message);
+        }
+        if let (Some(share), Some(_)) = (&choice.share, &choice.count) {
+            let message = "`share` and `count` exclude each other".to_owned();
+            problems.add(share.referenced, message);
+        }
+        let Known { names, total, .. } = &*step.members.of;
+        // If the names are wrong, how many there are would only confuse.
+        let is_known = step.members.is_named && names.iter().all(|name| self.exists(name));
+        let known = is_known.then_some(*total);
+        check_share(choice.share.as_ref(), known, problems);
+        check_count(choice.count.as_ref(), known, problems);
+    }
+
+    /// Reports profiles that nobody has who could do the step.
+    fn check_chosen_profiles(
+        &self,
+        step: &StepFile,
+        profiles: &Spanned<Names>,
+        problems: &mut Problems,
+    ) {
+        let at = profiles.referenced;
+        if step.word().is_for() != For::Phones {
+            let message = "only phones have a profile, and this step is not for them".to_owned();
+            problems.add(at, message);
+            return;
+        }
+        let places = profiles.value.places(at);
+        if places.is_empty() {
+            problems.add(at, "this list needs at least one name".to_owned());
+            return;
+        }
+        let mut all_exist = true;
+        for &(at, name) in &places {
+            if !self.profiles.contains_key(name) {
+                problems.add(at, no_profile(name));
+                all_exist = false;
+            }
+        }
+        problems.repeats(places, |name, place| format!("{name} is already {place}"));
+        let of = step.choice().and_then(|choice| choice.of.as_ref());
+        let mut named = of.map_or_default(|of| of.value.all()).into_iter();
+        if all_exist && step.members.of.names.is_empty() && named.all(|name| self.exists(name)) {
+            let message = "nobody who could do this step has such a profile".to_owned();
+            problems.add(at, message);
+        }
+    }
+
+    fn exists(&self, name: &Name) -> bool {
+        self.groups.contains_key(name) || self.kind_of(name).is_some()
+    }
+
+    /// Why a step can not ask who has begun the step `other`.
+    fn why_no_step(
+        &self,
+        (own, step): (&Name, &StepFile),
+        other: &Name,
+        is_except: bool,
+        windows: &Windows<'_>,
+    ) -> Option<String> {
+        if other == own {
+            return Some("a step cannot ask who has begun it itself".to_owned());
+        }
+        let Some(found) = self.timeline.get(other) else {
+            return Some(format!("there is no step named {other}"));
+        };
+        let is_of_phones = |step: &StepFile| match step.word().is_for() {
+            For::Phones => Some(true),
+            For::Nodes | For::Gnbs => Some(false),
+            For::Links | For::Function(_) => None,
+        };
+        if is_of_phones(found) != is_of_phones(step) {
+            return Some(format!(
+                "nobody who can do this step can have begun {other}"
+            ));
+        }
+        let [begins, own] = [other, own].map(|name| windows.get(name));
+        let (begins, own) = (begins?, own?);
+        let is_later = (begins.first, begins.rank) > (own.last, own.rank);
+        (is_later && !own.is_open && !is_except).then(|| {
+            format!(
+                "nobody has begun {other} by then. Steps at the same moment happen in the order \
+                 of their names"
+            )
+        })
+    }
+}
+
+/// Reports a share that is none. `of` is how many there are to choose from, if the file says it.
+pub(super) fn check_share(
+    share: Option<&Spanned<Percent>>,
+    of: Option<u32>,
+    problems: &mut Problems,
+) {
+    let Some(share) = share else { return };
+    let message = if share.value.0 == 0 {
+        "`share` has to be more than zero, or nothing happens"
+    } else if of == Some(1) {
+        "there is only one to choose from, who cannot do a share of it"
+    } else {
+        return;
+    };
+    problems.add(share.referenced, message.to_owned());
+}
+
+/// Reports a number that is not there, as [`check_share`] does.
+pub(super) fn check_count(count: Option<&Spanned<u32>>, of: Option<u32>, problems: &mut Problems) {
+    let Some(count) = count else { return };
+    let message = if count.value == 0 {
+        "`count` has to be more than zero, or nothing happens".to_owned()
+    } else if let Some(of) = of.filter(|of| count.value > *of) {
+        format!("there are only {of} to choose from")
+    } else {
+        return;
+    };
+    problems.add(count.referenced, message);
+}

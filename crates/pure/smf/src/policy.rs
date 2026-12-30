@@ -1,34 +1,55 @@
 //! Which session a phone gets: what it asks for, compared with its subscription and with
 //! what the operator configured.
 
-use alloc::collections::BTreeMap;
+use alloc::{
+    collections::{BTreeMap, BTreeSet},
+    vec::Vec,
+};
 use core::fmt;
 
 use rusty_core_codec::{
-    nas::sm::{EstablishmentReject, EstablishmentRequest, SmCause, SscModes},
+    nas::sm::{EstablishmentReject, EstablishmentRequest, IntegrityRate, SmCause, SscModes},
     pfcp,
     sbi::{
         npcf::{self, SessionRule},
         nsmf,
         nudm::{self, Allowed, DefaultQos, SessionData},
     },
-    session::{Ambr, SessionType, SscMode},
+    session::{
+        Ambr, CheckedRate, CheckedRates, Protection, SecurityPolicy, SessionType, SscMode,
+        TrafficProtection,
+    },
 };
 use rusty_core_node::NodeId;
-use rusty_core_types::{Dnn, Snssai};
+use rusty_core_types::{Dnn, GnbId, Snssai};
 use serde::{Deserialize, Serialize};
 
 use crate::AddressRange;
 
+/// A UPF that connects phones to a data network, the anchor of their sessions.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Anchor {
+    /// The UPF, one of those of the configuration.
+    pub upf: NodeId,
+    /// The gNBs that it reaches. All if absent.
+    pub gnbs: Option<BTreeSet<GnbId>>,
+    /// Its share of the sessions, compared with the others. One with 0 is a spare, which only gets
+    /// sessions if no other can.
+    pub weight: u16,
+    /// Addresses for the phones that use it. Networks with different names may share some,
+    /// because the UPF keeps them apart (TS 23.501 §5.6.12). So if two such networks reach each
+    /// other, give them different ones: the SMF cannot know that.
+    pub addresses: AddressRange,
+}
+
 /// What an operator decides about a data network in a slice.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DataNetwork {
-    /// The UPF that is connected to it, one of those of the configuration.
-    pub upf: NodeId,
-    /// Addresses for phones. Networks with different names may share some, because the UPF
-    /// keeps them apart (TS 23.501 §5.6.12). So if two such networks reach each other, give
-    /// them different ones: the SMF cannot know that.
-    pub addresses: AddressRange,
+    /// The UPFs that are connected to it. If the SMF has no reason to choose another one, it takes
+    /// the first.
+    pub anchors: Vec<Anchor>,
+    /// What decides between them.
+    pub choice: UpfChoice,
     /// How the first flow of a session is treated if the subscription does not say it. Its
     /// 5QI must not stand for a guaranteed rate. TS 23.501 §5.7.2.7 allows one here, but
     /// this SMF has no guaranteed rates yet.
@@ -36,15 +57,134 @@ pub struct DataNetwork {
     /// The most that a session may use if the subscription does not say it. The phone can
     /// only be told a rate of whole kbit/s (TS 24.501 §9.11.4.14).
     pub ambr: Ambr,
+    /// How the radio has to protect the packets. It counts for each session as long as that lasts
+    /// (TS 23.501 §5.10.3). The clause has a policy in the subscription go first, but this SMF does not
+    /// read one.
+    pub protection: TrafficProtection,
 }
 
-/// Two slices have the same data network, and addresses in common there. A packet for such an
-/// address could be for two phones.
+/// How the SMF chooses among the UPFs that reach a phone. The choice is up to the operator (TS 23.501
+/// §6.3.3.3).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum UpfChoice {
+    /// The nearest one, which is the one that reaches the fewest gNBs. Equally near ones share the
+    /// sessions by weight.
+    #[default]
+    Nearest,
+    /// All share the sessions by weight, however near they are.
+    Weighted,
+}
+
+/// Why a session got its UPF: what left only this one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum UpfReason {
+    /// No other one of the slice and data network reaches the gNB.
+    OnlyOneInReach,
+    /// The SMF cannot use the others now.
+    OnlyOneWorking,
+    /// The others have no address left.
+    OnlyOneWithAddresses,
+    /// The others are spares.
+    OnlyOneNotSpare,
+    /// It is the nearest.
+    Nearest,
+    /// With this one, it has the fewest sessions of the slice and data network for its weight, or as
+    /// few as the others and comes first.
+    FewestSessions,
+}
+
+/// Why there is no UPF for a session.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum NoUpf {
+    /// None of the slice and data network reaches the gNB.
+    OutOfReach,
+    /// The SMF cannot use any of those that do.
+    NotWorking,
+    /// Those that it can use have no address left.
+    NoAddresses,
+}
+
+impl DataNetwork {
+    /// The UPF for a session of a phone at this gNB, by what is usual: whether it reaches the phone
+    /// and works, how near it is and how much it has to do (TS 23.501 §6.3.3.3). `sessions` says how
+    /// many it has already, and each needs an address.
+    pub(crate) fn anchor_for(
+        &self,
+        gnb: Option<GnbId>,
+        is_usable: impl Fn(NodeId) -> bool,
+        sessions: impl Fn(NodeId) -> usize,
+    ) -> Result<(&Anchor, UpfReason), NoUpf> {
+        let in_reach = self.anchors.iter().filter(|anchor| match &anchor.gnbs {
+            None => true,
+            Some(gnbs) => gnb.is_some_and(|gnb| gnbs.contains(&gnb)),
+        });
+        let mut left: Vec<&Anchor> = in_reach.collect();
+        if left.is_empty() {
+            return Err(NoUpf::OutOfReach);
+        }
+        let mut reason = UpfReason::OnlyOneInReach;
+        let mut keep = |left: &mut Vec<&Anchor>, why, is_kept: &dyn Fn(&Anchor) -> bool| {
+            let before = left.len();
+            left.retain(|anchor| is_kept(anchor));
+            if left.len() < before {
+                reason = why;
+            }
+        };
+
+        keep(&mut left, UpfReason::OnlyOneWorking, &|it| {
+            is_usable(it.upf)
+        });
+        if left.is_empty() {
+            return Err(NoUpf::NotWorking);
+        }
+        keep(&mut left, UpfReason::OnlyOneWithAddresses, &|it| {
+            (sessions(it.upf) as u64) < it.addresses.len()
+        });
+        let are_spares = left.iter().all(|anchor| anchor.weight == 0);
+        if !are_spares {
+            keep(&mut left, UpfReason::OnlyOneNotSpare, &|it| it.weight > 0);
+        }
+        if self.choice == UpfChoice::Nearest {
+            let reach = |anchor: &Anchor| anchor.gnbs.as_ref().map_or(usize::MAX, BTreeSet::len);
+            let nearest = left.iter().map(|anchor| reach(anchor)).min();
+            keep(&mut left, UpfReason::Nearest, &|it| {
+                Some(reach(it)) == nearest
+            });
+        }
+        if left.len() > 1 {
+            reason = UpfReason::FewestSessions;
+        }
+        // Spares share the sessions equally.
+        let weight = |anchor: &Anchor| u64::from(anchor.weight.max(1));
+        // With the new session. The largest number of sessions is below 2^32, one for each address.
+        let load = |anchor: &Anchor| sessions(anchor.upf) as u64 + 1;
+        let chosen = left.into_iter().min_by(|one, other| {
+            // The loads for each unit of weight, without a fraction.
+            (load(one) * weight(other)).cmp(&(load(other) * weight(one)))
+        });
+        Ok((chosen.ok_or(NoUpf::NoAddresses)?, reason))
+    }
+
+    /// Whether no UPF can take a new session at this gNB now, but one that restarted soon can.
+    pub(crate) fn has_to_wait(
+        &self,
+        gnb: Option<GnbId>,
+        works: impl Fn(NodeId) -> bool,
+        returns: impl Fn(NodeId) -> bool,
+        sessions: impl Fn(NodeId) -> usize,
+    ) -> bool {
+        self.anchor_for(gnb, works, &sessions).is_err()
+            && self.anchor_for(gnb, returns, &sessions).is_ok()
+    }
+}
+
+/// Two slices, or two UPFs of one, have the same data network, and addresses in common there. A
+/// packet for such an address could be for two phones.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SharedAddresses {
     /// The name of the network.
     pub dnn: Dnn,
-    /// The slices.
+    /// The slices, in order. If it is twice the same one, two UPFs have the addresses.
     pub slices: [Snssai; 2],
 }
 
@@ -55,6 +195,12 @@ impl fmt::Display for SharedAddresses {
             slices: [one, other],
         } = self;
         let dnn = dnn.as_str();
+        if one == other {
+            return write!(
+                f,
+                "two UPFs have the same addresses for the slice {one} in the data network `{dnn}`"
+            );
+        }
         write!(
             f,
             "the slices {one} and {other} have the same addresses in the data network `{dnn}`"
@@ -64,22 +210,28 @@ impl fmt::Display for SharedAddresses {
 
 impl core::error::Error for SharedAddresses {}
 
-/// Checks that each address of a data network belongs to one slice, whichever UPFs they
-/// have.
+/// Checks that each address of a data network belongs to one slice and one UPF.
 pub(crate) fn check_addresses(
     networks: &BTreeMap<Snssai, BTreeMap<Dnn, DataNetwork>>,
 ) -> Result<(), SharedAddresses> {
-    for (position, (&slice, of_slice)) in networks.iter().enumerate() {
-        for (&earlier, of_earlier) in networks.iter().take(position) {
-            for (dnn, network) in of_slice {
-                if let Some(same) = of_earlier.get(dnn)
-                    && same.addresses.overlaps(network.addresses)
-                {
-                    return Err(SharedAddresses {
-                        dnn: dnn.clone(),
-                        slices: [earlier, slice],
-                    });
-                }
+    let mut by_name: BTreeMap<&Dnn, Vec<(AddressRange, Snssai)>> = BTreeMap::new();
+    for (&slice, of_slice) in networks {
+        for (dnn, network) in of_slice {
+            let ranges = network.anchors.iter().map(|it| (it.addresses, slice));
+            by_name.entry(dnn).or_default().extend(ranges);
+        }
+    }
+    for (dnn, mut ranges) in by_name {
+        // If any two overlap, then also two that are next to each other in this order.
+        ranges.sort_by_key(|(range, _)| range.first());
+        for pair in ranges.windows(2) {
+            if let &[(one, slice), (other, other_slice)] = pair
+                && one.overlaps(other)
+            {
+                return Err(SharedAddresses {
+                    dnn: dnn.clone(),
+                    slices: [slice.min(other_slice), slice.max(other_slice)],
+                });
             }
         }
     }
@@ -91,6 +243,7 @@ pub(crate) fn check_addresses(
 pub(crate) struct Wish {
     session_type: Option<SessionType>,
     ssc_mode: Option<SscMode>,
+    rates: CheckedRates,
 }
 
 impl From<EstablishmentRequest> for Wish {
@@ -98,7 +251,19 @@ impl From<EstablishmentRequest> for Wish {
         Self {
             session_type: request.session_type,
             ssc_mode: request.ssc_mode,
+            rates: CheckedRates {
+                uplink: checked_rate(request.integrity_rates.uplink),
+                downlink: checked_rate(request.integrity_rates.downlink),
+            },
         }
+    }
+}
+
+/// A gNB cannot be told that a phone checks nothing at all, so it gets the least.
+const fn checked_rate(rate: IntegrityRate) -> CheckedRate {
+    match rate {
+        IntegrityRate::Kbps64 | IntegrityRate::Null => CheckedRate::Kbps64,
+        IntegrityRate::Full => CheckedRate::Full,
     }
 }
 
@@ -110,6 +275,7 @@ pub(crate) struct Terms {
     pub(crate) cause: Option<SmCause>,
     pub(crate) qos: DefaultQos,
     pub(crate) ambr: Ambr,
+    pub(crate) security: SecurityPolicy,
 }
 
 impl Terms {
@@ -121,6 +287,7 @@ impl Terms {
             cause: self.cause,
             qos: default_qos,
             ambr,
+            security: self.security,
         })
     }
 }
@@ -215,7 +382,17 @@ pub(crate) fn decide(
         return Err(Refusal::new(error, SmCause::NetworkFailure));
     }
     let ambr = subscription.ambr.unwrap_or(network.ambr);
-    Ok(Terms { cause, qos, ambr })
+    let wanted = network.protection;
+    let is_checked = wanted.integrity != Protection::NotNeeded;
+    Ok(Terms {
+        cause,
+        qos,
+        ambr,
+        security: SecurityPolicy {
+            wanted,
+            rates: is_checked.then_some(wish.rates),
+        },
+    })
 }
 
 /// Whether the phone can have an IPv4 session. If so, returns what to tell it about that
@@ -277,7 +454,6 @@ fn check_mode(wish: Option<SscMode>, subscribed: &Allowed<SscMode>) -> Result<()
 
 #[cfg(test)]
 mod tests {
-    use alloc::vec::Vec;
     use core::net::Ipv4Addr;
 
     use rusty_core_codec::session::{Arp, ArpPriority, BitRate, FiveQi};
@@ -368,17 +544,24 @@ mod tests {
         let rate = BitRate::MAX;
         let address = Ipv4Addr::LOCALHOST;
         let network = |five_qi| DataNetwork {
-            upf: NodeId::new(1, 0),
-            addresses: AddressRange::new(address, address).unwrap(),
+            anchors: Vec::from([Anchor {
+                upf: NodeId::new(1, 0),
+                gnbs: None,
+                weight: 1,
+                addresses: AddressRange::new(address, address).unwrap(),
+            }]),
+            choice: UpfChoice::Nearest,
             default_qos: qos(five_qi),
             ambr: Ambr {
                 downlink: rate,
                 uplink: rate,
             },
+            protection: TrafficProtection::default(),
         };
         let wish = Wish {
             session_type: None,
             ssc_mode: None,
+            rates: CheckedRates::default(),
         };
         for (subscribed, local, is_allowed) in [
             (Some(9), 1, true),
@@ -395,5 +578,202 @@ mod tests {
             let result = decide(wish, &subscription, &network(local));
             assert_eq!(result.is_ok(), is_allowed, "{subscribed:?}, {local}");
         }
+    }
+
+    /// How many addresses an anchor has here.
+    const ADDRESSES: u16 = 1000;
+
+    /// An anchor with this number that reaches these gNBs, or all, and has this weight.
+    fn anchor(number: u8, gnbs: Option<&[u32]>, weight: u16) -> Anchor {
+        let address = Ipv4Addr::new(10, number, 0, 1);
+        let last = Ipv4Addr::from_bits(address.to_bits() + u32::from(ADDRESSES) - 1);
+        let id = |&gnb: &u32| GnbId::new(gnb, 24).unwrap();
+        Anchor {
+            upf: NodeId::new(5, u32::from(number)),
+            gnbs: gnbs.map(|gnbs| gnbs.iter().map(id).collect()),
+            weight,
+            addresses: AddressRange::new(address, last).unwrap(),
+        }
+    }
+
+    fn network(choice: UpfChoice, anchors: &[Anchor]) -> DataNetwork {
+        let rate = BitRate::MAX;
+        DataNetwork {
+            protection: TrafficProtection::default(),
+            anchors: anchors.to_vec(),
+            choice,
+            default_qos: DefaultQos {
+                five_qi: FiveQi::new(9).unwrap(),
+                arp: Arp {
+                    priority: ArpPriority::new(1).unwrap(),
+                    may_preempt: false,
+                    preemptable: false,
+                },
+            },
+            ambr: Ambr {
+                downlink: rate,
+                uplink: rate,
+            },
+        }
+    }
+
+    /// The number of the UPF for a session at this gNB, if these do not work and each has as many
+    /// sessions as it says.
+    fn chosen(
+        network: &DataNetwork,
+        gnb: Option<u32>,
+        down: &[u32],
+        sessions: &[usize],
+    ) -> Result<(u32, UpfReason), NoUpf> {
+        let gnb = gnb.map(|gnb| GnbId::new(gnb, 24).unwrap());
+        let sessions = |upf: NodeId| sessions.get(upf.index() as usize - 1).map_or(0, |&it| it);
+        let anchor = network.anchor_for(gnb, |upf| !down.contains(&upf.index()), sessions);
+        anchor.map(|(anchor, reason)| (anchor.upf.index(), reason))
+    }
+
+    /// The nearest UPF is the one with the fewest gNBs.
+    #[test]
+    fn a_session_gets_the_nearest_upf_that_reaches_its_gnb() {
+        let anchors = [
+            anchor(1, Some(&[1, 2, 3]), 1),
+            anchor(2, Some(&[1]), 1),
+            anchor(3, Some(&[2]), 1),
+            anchor(4, Some(&[2]), 1),
+        ];
+        let four = network(UpfChoice::Nearest, &anchors);
+        for (gnb, down, expected) in [
+            (Some(1), &[][..], Ok((2, UpfReason::Nearest))),
+            (Some(2), &[], Ok((3, UpfReason::FewestSessions))),
+            (Some(3), &[], Ok((1, UpfReason::OnlyOneInReach))),
+            (Some(4), &[], Err(NoUpf::OutOfReach)),
+            (None, &[], Err(NoUpf::OutOfReach)),
+            (Some(1), &[2], Ok((1, UpfReason::OnlyOneWorking))),
+            (Some(2), &[3], Ok((4, UpfReason::Nearest))),
+            (Some(1), &[1, 2], Err(NoUpf::NotWorking)),
+            (Some(3), &[1], Err(NoUpf::NotWorking)),
+            // Whether another one works that does not reach the gNB makes no difference.
+            (Some(3), &[2], Ok((1, UpfReason::OnlyOneInReach))),
+        ] {
+            let found = chosen(&four, gnb, down, &[]);
+            assert_eq!(found, expected, "at gNB {gnb:?} without {down:?}");
+        }
+        let anchors = [anchor(1, None, 1), anchor(2, Some(&[1]), 1)];
+        let everywhere = network(UpfChoice::Nearest, &anchors);
+        for (gnb, expected) in [
+            (None, Ok((1, UpfReason::OnlyOneInReach))),
+            (Some(1), Ok((2, UpfReason::Nearest))),
+            (Some(2), Ok((1, UpfReason::OnlyOneInReach))),
+        ] {
+            assert_eq!(chosen(&everywhere, gnb, &[], &[]), expected, "{gnb:?}");
+        }
+    }
+
+    #[test]
+    fn upfs_share_sessions_by_weight() {
+        let share = |weights: [u16; 3], down: &[u32], count| {
+            let anchors = [1, 2, 3].map(|number| {
+                let weight = weights[usize::from(number) - 1];
+                anchor(number, None, weight)
+            });
+            let network = network(UpfChoice::Nearest, &anchors);
+            let mut sessions = [0; 3];
+            let mut order = Vec::new();
+            for _ in 0..count {
+                let (upf, _) = chosen(&network, None, down, &sessions).unwrap();
+                sessions[upf as usize - 1] += 1;
+                order.push(upf);
+            }
+            (sessions, order)
+        };
+        assert_eq!(share([1, 1, 1], &[], 6).1, [1, 2, 3, 1, 2, 3]);
+        assert_eq!(share([7, 7, 7], &[], 6).1, [1, 2, 3, 1, 2, 3]);
+        assert_eq!(share([3, 1, 2], &[], 600).0, [300, 100, 200]);
+        assert_eq!(share([1, 65535, 1], &[], 100).0, [0, 100, 0]);
+        assert_eq!(share([0, 1, 0], &[], 10).0, [0, 10, 0]);
+        // Spares share what is left for them.
+        assert_eq!(share([0, 1, 0], &[2], 10).0, [5, 0, 5]);
+    }
+
+    #[test]
+    fn a_spare_only_helps_out() {
+        let anchors = [
+            anchor(1, None, 1),
+            anchor(2, None, 0),
+            anchor(3, Some(&[1]), 0),
+        ];
+        let nearest = network(UpfChoice::Nearest, &anchors);
+        for (gnb, down, expected) in [
+            // Also if it is nearer.
+            (1, &[][..], (1, UpfReason::OnlyOneNotSpare)),
+            (1, &[1], (3, UpfReason::Nearest)),
+            (1, &[1, 3], (2, UpfReason::OnlyOneWorking)),
+            (2, &[], (1, UpfReason::OnlyOneNotSpare)),
+        ] {
+            let found = chosen(&nearest, Some(gnb), down, &[100]);
+            assert_eq!(found, Ok(expected), "at gNB {gnb} without {down:?}");
+        }
+    }
+
+    #[test]
+    fn a_session_only_waits_for_a_upf_that_can_take_it() {
+        let anchors = [anchor(1, Some(&[1]), 1), anchor(2, None, 1)];
+        let two = network(UpfChoice::Nearest, &anchors);
+        let full = usize::from(ADDRESSES);
+        for (gnb, works, returns, sessions, expected) in [
+            (1, &[1][..], &[2][..], [0, 0], false),
+            // It has no address left.
+            (1, &[1], &[2], [full, 0], true),
+            (1, &[1], &[2], [full, full], false),
+            (1, &[], &[1], [0, 0], true),
+            (1, &[], &[], [0, 0], false),
+            // The one that comes back does not reach the gNB.
+            (2, &[], &[1], [0, 0], false),
+        ] {
+            let gnb = GnbId::new(gnb, 24).ok();
+            let is_in = |list: &'static [u32]| move |upf: NodeId| list.contains(&upf.index());
+            let sessions = |upf: NodeId| sessions[upf.index() as usize - 1];
+            let waits = two.has_to_wait(gnb, is_in(works), is_in(returns), sessions);
+            assert_eq!(waits, expected, "{gnb:?} {works:?} {returns:?}");
+        }
+    }
+
+    /// Others get its sessions, also farther ones and spares.
+    #[test]
+    fn a_upf_without_addresses_gets_no_sessions() {
+        let anchors = [
+            anchor(1, Some(&[1]), 1),
+            anchor(2, None, 1),
+            anchor(3, Some(&[1]), 0),
+        ];
+        let three = network(UpfChoice::Nearest, &anchors);
+        let (all, less) = (usize::from(ADDRESSES), usize::from(ADDRESSES) - 1);
+        for (sessions, expected) in [
+            ([less, 0, 0], Ok((1, UpfReason::Nearest))),
+            ([all, 0, 0], Ok((2, UpfReason::OnlyOneNotSpare))),
+            ([all, all, 0], Ok((3, UpfReason::OnlyOneWithAddresses))),
+            ([all, all, all], Err(NoUpf::NoAddresses)),
+        ] {
+            let found = chosen(&three, Some(1), &[], &sessions);
+            assert_eq!(found, expected, "{sessions:?}");
+        }
+        let found = chosen(&three, Some(1), &[1, 2], &[0, 0, all]);
+        assert_eq!(found, Err(NoUpf::NoAddresses));
+    }
+
+    #[test]
+    fn weights_can_count_more_than_nearness() {
+        let anchors = [
+            anchor(1, None, 2),
+            anchor(2, Some(&[1]), 1),
+            anchor(3, Some(&[2]), 1),
+        ];
+        let weighted = network(UpfChoice::Weighted, &anchors);
+        let why = UpfReason::FewestSessions;
+        for (sessions, expected) in [([0, 0], 1), ([1, 0], 1), ([2, 0], 2), ([2, 1], 1)] {
+            let found = chosen(&weighted, Some(1), &[], &sessions);
+            assert_eq!(found, Ok((expected, why)), "{sessions:?}");
+        }
+        let alone = chosen(&weighted, Some(3), &[], &[5]);
+        assert_eq!(alone, Ok((1, UpfReason::OnlyOneInReach)));
     }
 }

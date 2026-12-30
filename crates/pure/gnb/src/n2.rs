@@ -11,6 +11,7 @@ use rusty_core_codec::ngap::{
     UeContextReleaseCommand, UeContextReleaseComplete, UeContextReleaseRequest, UeNgapIds,
     UplinkNasTransport, UplinkRanStatusTransfer,
 };
+use rusty_core_crypto::key::KGnb;
 
 use crate::{
     Ctx, Downlink, Event, Gnb, HandoverCause, Message, ReleaseReason, Setup,
@@ -58,6 +59,9 @@ impl Gnb {
             }
             Ngap::InitialContextSetupRequest(request) => {
                 self.set_up_context(request, ignored, ctx);
+            }
+            Ngap::UeContextModificationRequest(request) => {
+                self.modify_context(&request, ignored, ctx);
             }
             Ngap::UeContextReleaseCommand(command) => {
                 self.release_by_command(&command, ignored, ctx);
@@ -192,7 +196,7 @@ impl Gnb {
 
     /// Tells the AMF about elements that were ignored, if it wants to know and the
     /// message has no answer that could say so (§10.3.4.2).
-    fn report_ignored(
+    pub(crate) fn report_ignored(
         &self,
         ids: UeIds,
         ignored: Option<CriticalityDiagnostics>,
@@ -254,10 +258,7 @@ impl Gnb {
         let Some(connection) = self.identify(amf_id, ran_id, ctx) else {
             return;
         };
-        // The AMF may not know yet that the phone is gone.
-        if let Some(phone) = connection.phone {
-            ctx.send(phone, Message::Downlink(Downlink::Nas(message.nas)));
-        }
+        self.send_nas(connection, message.nas, ctx);
         self.report_ignored((Some(amf_id), Some(ran_id)), ignored, ctx);
     }
 
@@ -288,8 +289,7 @@ impl Gnb {
             let context = Context::new(
                 request.guami,
                 request.security_capabilities,
-                None,
-                &request.key,
+                KGnb::from_bytes(*request.key.as_bytes()),
                 ChainingCount::default(),
             );
             self.handovers.contexts.insert(ran_ue_id, context);

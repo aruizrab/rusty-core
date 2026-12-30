@@ -120,16 +120,14 @@ impl Run {
                 _ if id == gnb => to_gnb.clone(),
                 _ => Loss::Numbers(0..0),
             };
-            // The test tells the phone what to do.
-            if !matches!(node, AnyNode::Timeline(_)) {
-                let node = Lossy {
-                    node: node.clone(),
-                    loss,
-                    from_start,
-                    count: 0,
-                };
-                sim.insert(id, node, Time::ZERO).unwrap();
-            }
+            let node = Lossy {
+                node: node.clone(),
+                loss,
+                from_start,
+                count: 0,
+            };
+            // Without the hook, only the test tells the phone what to do.
+            sim.insert(id, node, Time::ZERO).unwrap();
         }
         Self {
             sim,
@@ -222,6 +220,19 @@ fn a_gnb_connects_although_its_setup_is_lost() {
         let is_registered = matches!(phone, AnyNode::Phone(phone) if phone.is_registered());
         assert!(is_registered, "{losses:?}");
     }
+}
+
+/// The gNB never hears that the connection should end, only that the phone may leave. The phone
+/// ends the connection when T3540 expires (TS 24.501 §5.3.1.3 k).
+#[test]
+fn a_phone_that_left_ends_the_connection_itself() {
+    let run = Run::new(1, &[NOTHING, NOTHING], Departure::Deregister);
+    // The last message is the command to end the connection.
+    let command = run.received(run.gnb) - 1;
+    let losses = [NOTHING, Loss::Numbers(command..u32::MAX)];
+    let run = Run::new(1, &losses, Departure::Deregister);
+    assert!(run.received(run.gnb) > command + 4);
+    assert_eq!(run.connections()[0], 0);
 }
 
 /// More tries cannot help if none arrives. Then the AMF learns it when the phone comes back.
