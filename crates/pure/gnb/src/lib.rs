@@ -67,7 +67,8 @@
 //!   in a scenario makes a phone use two (issue #743). A handover ends the use of a second gNB,
 //!   although TS 37.340 §10.7 could keep it.
 //! - A second gNB without [`Config::inactivity_timer`] never says that a phone is quiet, so the
-//!   first one does not let it go.
+//!   first one does not let it go. One with a shorter time than the first says it earlier, and then the
+//!   phone goes earlier too, because each gNB only tells whether its own time has passed.
 
 #![no_std]
 

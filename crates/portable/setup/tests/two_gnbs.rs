@@ -285,13 +285,15 @@ fn all_agree_on_who_uses_two_gnbs() {
     }
 }
 
-/// Messages between gNBs get lost, come twice and overtake each other, and a gNB starts anew.
+/// Messages between gNBs get lost, come twice and overtake each other, and a gNB starts anew. That has
+/// to be over before the end of the scenario at 30 s, or it never ends: a gNB asks a second one to
+/// stop three times only.
 #[test]
 fn all_agree_after_faults() {
     let faults = "timeline:
-  loss: {at: 5s, who: {interface: xn}, do: drop, for: 30s, chance: \"4%\"}
-  copies: {at: 5s, who: {interface: xn}, do: duplicate, for: 30s, chance: \"4%\", by: 20ms}
-  slow: {at: 5s, who: {interface: xn}, do: delay, for: 30s, chance: \"30%\", by: 15ms}
+  loss: {at: 5s, who: {interface: xn}, do: drop, for: 24s, chance: \"4%\"}
+  copies: {at: 5s, who: {interface: xn}, do: duplicate, for: 24s, chance: \"4%\", by: 20ms}
+  slow: {at: 5s, who: {interface: xn}, do: delay, for: 24s, chance: \"30%\", by: 15ms}
   crash: {at: 20s, who: middle, do: restart}
 ";
     let yaml = EXAMPLE.replace("timeline:\n", faults);
