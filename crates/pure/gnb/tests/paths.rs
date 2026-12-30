@@ -247,6 +247,7 @@ mod first {
                 phone,
                 gnb,
                 sessions,
+                hears: true,
             },
         );
     }
@@ -278,6 +279,28 @@ mod first {
         let done = uses_second(&mut bench, &mut core);
         assert_eq!(done, ["core, send 5:2/5 6:2/6"]);
         (bench, core)
+    }
+
+    /// Whoever starts to record a run needs the numbers of both, also if the other gNB has forgotten its own.
+    #[test]
+    fn a_first_gnb_knows_the_numbers_of_its_second_one() {
+        let numbers = |bench: &Bench| {
+            let all = bench.gnb().as_first();
+            let all = all.map(|it| (it.other, it.first_id.0, it.second_id, it.phone));
+            all.collect::<Vec<_>>()
+        };
+        let mut bench = alone();
+        assert_eq!(numbers(&bench), []);
+        add(&mut bench, OTHER_GNB);
+        assert_eq!(numbers(&bench), [(OTHER_GNB, 1, None, Some(PHONE))]);
+        let (mut bench, mut core) = shared();
+        let both = [(OTHER_GNB, 1, Some(THERE), Some(PHONE))];
+        assert_eq!(numbers(&bench), both);
+        // It has not said yet that it stops.
+        release(&mut bench, &mut core);
+        assert_eq!(numbers(&bench), both);
+        says(&mut bench, OTHER_GNB, stopped());
+        assert_eq!(numbers(&bench), []);
     }
 
     fn moved() -> (Bench, Core) {
@@ -769,7 +792,14 @@ mod first {
         assert_eq!(upf(&mut bench, packet(1, 1)), ["phone gets 1"]);
         assert_eq!(says(&mut bench, OTHER_GNB, stopped()), ["other, forget"]);
         assert!(bench.gnb().is_settled());
+        // It would refuse again.
+        let hears = || Uplink::HearsSecond {
+            others: vec![OTHER_GNB],
+            is_weak: false,
+        };
+        assert_eq!(bench.phone(PHONE, hears()), []);
         assert_eq!(brief(&bench.run_until(after(60))), [""; 0]);
+        assert_ne!(bench.phone(PHONE, hears()), []);
     }
 
     /// Then the gNB asks three times.
@@ -1259,6 +1289,7 @@ mod first {
                 phone,
                 gnb: THIRD_GNB,
                 sessions: vec![],
+                hears: true,
             },
         );
         says(bench, THIRD_GNB, with_two(first_id, vec![added(5, teid)]));
@@ -1918,6 +1949,25 @@ mod second {
                 );
             }
         }
+    }
+
+    /// The first gNB can say nothing about the packets of a session (TS 38.423 §9.3.4).
+    #[test]
+    fn a_session_without_an_address_hides_no_other() {
+        let mut moved = AfterChange::from(wanted(&[5, 6]));
+        moved.0[0].forwarding = None;
+        let answer = SNodeChangeConfirm {
+            first_id: FIRST,
+            second_id: HERE,
+            moved: Some(moved),
+            diagnostics: None,
+        };
+        let mut bench = serving();
+        let gnb = OTHER_GNB;
+        operator(&mut bench, Command::ReplaceSecond { phone: PHONE, gnb });
+        says(&mut bench, OTHER_GNB, answer);
+        assert_eq!(upf(&mut bench, packet(1, 1)), ["phone gets 1"]);
+        assert_eq!(upf(&mut bench, packet(3, 2)), ["other gets 2 in 60"]);
     }
 
     /// TS 37.340 §10.3.2.

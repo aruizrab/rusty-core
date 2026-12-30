@@ -82,8 +82,9 @@
 //! - It learns at once that a phone is gone. If it does not, only `inactivity_timer` ends the
 //!   connection of a phone that has been quiet for long.
 //! - It says how it protects packets on the radio, but the simulated radio does nothing for that.
-//! - Nothing in a scenario makes a phone use two gNBs (issue #743). A handover ends the use of a second
-//!   gNB, although TS 37.340 §10.7 could keep it (issue #744).
+//! - A handover ends the use of a second gNB, although TS 37.340 §10.7 could keep it (issue #744).
+//! - The first gNB decides about every swap of the second one, also on the same channel, where TS 37.340 §7.2
+//!   leaves that to the second one (ADR 24).
 //! - All flows of a session go to the same gNB, although TS 37.340 §10.14 can split them, because the
 //!   simulated core has only one flow in each session (issue #1053).
 //! - What a full cell has not sent yet when a session leaves it stays there. The phone takes it for
@@ -139,7 +140,7 @@ use core::{net::Ipv4Addr, time::Duration};
 
 use rusty_core_codec::{
     ngap::{
-        self, CellIdentity, EncodeError, GlobalGnbId, HandoverTarget, InitialUeMessage,
+        self, CellIdentity, EncodeError, GlobalGnbId, HandoverTarget, InitialUeMessage, NasPdu,
         NgSetupRequest, NodeName, PagingDrx, TunnelAddress, UplinkNasTransport, UserLocation,
     },
     session::{Ambr, Protected},
@@ -316,6 +317,19 @@ pub struct OnN2 {
     pub on_xn: Option<(UeXnapId, Option<UeXnapId>)>,
 }
 
+/// A phone with two gNBs, as one of them knows it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct OverTwo {
+    /// The other one.
+    pub other: NodeId,
+    /// What the first gNB calls the phone on Xn.
+    pub first_id: UeXnapId,
+    /// What the second one calls it, if this gNB knows that.
+    pub second_id: Option<UeXnapId>,
+    /// The phone, if this gNB knows it.
+    pub phone: Option<NodeId>,
+}
+
 /// The tunnels of a data session at a gNB.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Tunnels {
@@ -427,7 +441,8 @@ impl Gnb {
         })
     }
 
-    /// The tunnels of one of its [`Self::connections`], in the order of the numbers of its sessions.
+    /// The tunnels of one of its [`Self::connections`] or [`Self::as_second`], in the order of the numbers of its
+    /// sessions.
     pub fn tunnels(&self, connection: ngap::RanUeNgapId) -> impl Iterator<Item = Tunnels> {
         let sessions = self.sessions.of(connection);
         sessions.map(|(session, data)| Tunnels {
@@ -573,34 +588,16 @@ impl Gnb {
                     reject(phone, ctx);
                 }
             }
-            Uplink::Nas(nas) => {
-                let connection = self.connections.of_phone(phone);
-                if let Some((ran_ue_id, amf_ue_id)) =
-                    connection.and_then(|c| Some((c.ran_id, c.amf_id?)))
-                {
-                    let message = UplinkNasTransport {
-                        amf_ue_id,
-                        ran_ue_id,
-                        nas,
-                        location: Some(self.config.location()),
-                    };
-                    self.send_n2(message, ctx);
-                    self.use_connection(ran_ue_id, ctx);
-                    return;
-                }
-                // Without the number that the AMF gives the phone, there is no way
-                // to pass the message on.
-                if connection.is_none() {
-                    ctx.send(phone, Message::Downlink(Downlink::NoConnection));
-                }
-                ctx.emit(|| Event::Unexpected { from: phone });
-            }
+            Uplink::Nas(nas) => self.pass_on_nas(phone, nas, ctx),
             Uplink::Data {
                 session,
                 flow,
                 packet,
             } => self.receive_from_phone(phone, session, flow, &packet, ctx),
             Uplink::HearsBetter(gnb) => self.hears_better(phone, gnb, ctx),
+            Uplink::HearsSecond { others, is_weak } => {
+                self.hears_second(phone, &others, is_weak, ctx);
+            }
             Uplink::Arrive {
                 identity,
                 code,
@@ -623,6 +620,28 @@ impl Gnb {
             }
             Uplink::Release => self.phone_releases(phone, ctx),
         }
+    }
+
+    /// A phone says something to the AMF.
+    fn pass_on_nas(&mut self, phone: NodeId, nas: NasPdu, ctx: &mut Ctx<'_>) {
+        let connection = self.connections.of_phone(phone);
+        if let Some((ran_ue_id, amf_ue_id)) = connection.and_then(|c| Some((c.ran_id, c.amf_id?))) {
+            let message = UplinkNasTransport {
+                amf_ue_id,
+                ran_ue_id,
+                nas,
+                location: Some(self.config.location()),
+            };
+            self.send_n2(message, ctx);
+            self.use_connection(ran_ue_id, ctx);
+            return;
+        }
+        // Without the number that the AMF gives the phone, there is no way
+        // to pass the message on.
+        if connection.is_none() {
+            ctx.send(phone, Message::Downlink(Downlink::NoConnection));
+        }
+        ctx.emit(|| Event::Unexpected { from: phone });
     }
 
     /// A phone gives its connection up.
