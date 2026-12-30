@@ -41,6 +41,10 @@ pub(super) struct GnbGroupFile {
     #[serde(default, deserialize_with = "present")]
     #[schemars(with = "Time", transform = without_default)]
     inactivity_timer: Option<Spanned<Time>>,
+    /// As for a single gNB, for each of them. The name of the group itself stands for all others in it.
+    #[serde(default, deserialize_with = "present")]
+    #[schemars(with = "Vec<Name>", extend("uniqueItems" = true), transform = without_default)]
+    pub(super) xn: Option<Spanned<Vec<Spanned<Name>>>>,
     /// Where their antennas are. Needed with the section `radio`, and only possible then.
     #[serde(default, deserialize_with = "present")]
     #[schemars(with = "GridFile", transform = without_default)]
@@ -93,17 +97,21 @@ impl GnbGroupFile {
         }
     }
 
-    /// The gNB with this number, from 0. Nothing if it cannot exist.
-    fn gnb(&self, index: u32) -> Option<GnbFile> {
+    /// The gNB with this number, from 0, and this name. Nothing if it cannot exist.
+    fn gnb(&self, index: u32, name: &Name) -> Option<GnbFile> {
         let position = match &self.grid {
             Some(grid) => Some(Spanned::new(grid.value.position(index)?, grid.referenced)),
             None => None,
         };
+        let xn = self.xn.as_ref().map(|xn| {
+            let others = xn.value.iter().filter(|other| other.value != *name);
+            Spanned::new(others.cloned().collect(), xn.referenced)
+        });
         Some(GnbFile {
             id: Spanned::new(self.id(index)?, self.first_id.referenced),
             tracking_area: self.tracking_area.clone(),
             inactivity_timer: self.inactivity_timer.clone(),
-            xn: None,
+            xn,
             position,
             height: self.height.clone(),
             cannot_protect: self.cannot_protect.clone(),
@@ -199,8 +207,11 @@ impl File {
         problems.into_result()?;
 
         let mut problems = Problems::default();
-        self.add_gnbs(&mut problems);
         let groups = &self.gnb_groups;
+        let mut lists: Vec<_> = groups.values().map(|group| group.xn.clone()).collect();
+        for xn in lists.iter_mut().flatten() {
+            unfold(&mut xn.value, groups, &mut problems);
+        }
         for gnb in self.gnbs.values_mut() {
             if let Some(xn) = &mut gnb.xn {
                 unfold(&mut xn.value, groups, &mut problems);
@@ -219,6 +230,10 @@ impl File {
                 unfold(gnbs, groups, &mut problems);
             }
         }
+        for (group, xn) in self.gnb_groups.values_mut().zip(lists) {
+            group.xn = xn;
+        }
+        self.add_gnbs(&mut problems);
         problems.into_result()
     }
 
@@ -226,8 +241,11 @@ impl File {
         let ids = self.gnbs.values();
         let mut ids: BTreeMap<_, _> = ids.map(|gnb| (gnb.id.value, gnb.id.referenced)).collect();
         for (name, group) in &self.gnb_groups {
-            let gnbs = (0..group.count.value)
-                .filter_map(|index| Some((name.of_member(index), group.gnb(index)?)));
+            let gnbs = (0..group.count.value).filter_map(|index| {
+                let name = name.of_member(index);
+                let gnb = group.gnb(index, &name)?;
+                Some((name, gnb))
+            });
             let at = group.first_id.referenced;
             let mut why_not = None;
             for (name, gnb) in gnbs {

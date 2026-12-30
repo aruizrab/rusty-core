@@ -184,7 +184,13 @@ impl Growth {
         let xn = file.gnbs.values().filter_map(|gnb| gnb.xn.as_ref());
         let in_gnbs =
             xn.map(|xn| gnb_groups::count(xn.value.iter().map(|it| &it.value), &all.gnb_groups));
-        let in_gnbs = in_gnbs.fold(0, usize::saturating_add);
+        // Each gNB of a group has its own list.
+        let of_groups = file.gnb_groups.values().filter_map(|group| {
+            let listed = group.xn.as_ref()?.value.iter().map(|it| &it.value);
+            let listed = gnb_groups::count(listed, &all.gnb_groups);
+            Some(listed.saturating_mul(group.count.value as usize))
+        });
+        let in_gnbs = in_gnbs.chain(of_groups).fold(0, usize::saturating_add);
         let in_groups = gnb_groups::count(all.gnb_groups.keys(), &all.gnb_groups);
         let gnbs = file.gnbs.len().saturating_add(in_groups);
         let by_upfs = file.listed_by_upfs(gnbs, &all.gnb_groups);
@@ -228,12 +234,11 @@ impl Growth {
         self.listed_phones = self.listed_phones.saturating_add(phones as u64);
         for (name, group) in groups {
             self.size.points = self.size.points.max(group.points());
+            let gnbs = group.gnbs.value.iter().map(|gnb| &gnb.value);
+            let gnbs = gnb_groups::count(gnbs, &self.gnb_groups);
             if group.place().is_some() {
                 let pairs = |gnbs: usize| (gnbs as u64).saturating_mul(gnbs as u64);
-                let neighbors = self
-                    .size
-                    .neighbors
-                    .saturating_add(pairs(group.listed_gnbs()));
+                let neighbors = self.size.neighbors.saturating_add(pairs(gnbs));
                 // Several groups can go to the same gNBs.
                 self.size.neighbors = neighbors.min(pairs(self.size.gnbs));
             }
@@ -258,8 +263,6 @@ impl Growth {
                 });
                 parts.collect()
             };
-            let gnbs = group.gnbs.value.iter().map(|gnb| &gnb.value);
-            let gnbs = gnb_groups::count(gnbs, &self.gnb_groups);
             let size = GroupSize::new(parts, mix, gnbs);
             self.add_group(name, size);
         }

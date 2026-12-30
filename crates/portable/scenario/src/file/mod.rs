@@ -730,23 +730,44 @@ fn check_repeated_slices(slices: &Spanned<Vec<Spanned<Snssai>>>, problems: &mut 
     );
 }
 
+/// Whether one of these has both.
+fn have_both(all: &[BTreeSet<&Name>], one: &Name, other: &Name) -> bool {
+    (all.iter()).any(|gnbs| gnbs.contains(one) && gnbs.contains(other))
+}
+
 impl File {
     /// What each gNB says about its connections, where that is not the default, which can also be
     /// spelled out.
     fn chosen_xn(&self) -> BTreeMap<Name, BTreeSet<Name>> {
+        let moving = self.gnbs_of_moving_phones();
         let chosen = self.gnbs.iter().filter_map(|(name, gnb)| {
             let others = gnb.xn.as_ref()?.value.iter();
             let others: BTreeSet<_> = others.map(|other| other.value.clone()).collect();
             let mut all = self.gnbs.keys().filter(|other| *other != name);
             let is_default =
-                all.all(|other| others.contains(other) || !self.share_moving_phones(name, other));
+                all.all(|other| others.contains(other) || !have_both(&moving, name, other));
             (!is_default).then(|| (name.clone(), others))
         });
         chosen.collect()
     }
 
+    /// For each group of phones that can go from one gNB to another, those that they can use.
+    fn gnbs_of_moving_phones(&self) -> Vec<BTreeSet<&Name>> {
+        let moving = self.groups.values().filter(|group| group.place().is_some());
+        let gnbs = moving.map(|group| group.gnbs.value.iter().map(|gnb| &gnb.value).collect());
+        gnbs.collect()
+    }
+
     /// Reports gNBs that cannot be connected as they say.
     fn check_xn(&self, problems: &mut Problems) {
+        let moving = self.gnbs_of_moving_phones();
+        let wanted = self.gnbs.iter().filter_map(|(name, gnb)| {
+            let others = gnb.xn.as_ref()?.value.iter();
+            Some((name, others.map(|other| &other.value).collect()))
+        });
+        let wanted: BTreeMap<&Name, BTreeSet<&Name>> = wanted.collect();
+        // One name in the file can stand for a whole group of gNBs.
+        let mut reported = BTreeSet::new();
         for (name, gnb) in &self.gnbs {
             let Some(others) = &gnb.xn else { continue };
             if self.radio.is_none() {
@@ -764,14 +785,14 @@ impl File {
             for other in others {
                 let message = if other.value == *name {
                     "a gNB has no connection to itself".to_owned()
-                } else if let Some(peer) = self.gnbs.get(&other.value) {
-                    let wanted = peer.xn.as_ref().map(|xn| &xn.value);
-                    if wanted.is_some_and(|xn| xn.iter().all(|it| it.value != *name)) {
+                } else if self.gnbs.contains_key(&other.value) {
+                    let wanted = wanted.get(&other.value);
+                    if wanted.is_some_and(|wanted| !wanted.contains(name)) {
                         format!(
                             "both gNBs have to want the connection, but {} does not name {name}",
                             other.value
                         )
-                    } else if self.radio.is_none() || self.share_moving_phones(name, &other.value) {
+                    } else if self.radio.is_none() || have_both(&moving, name, &other.value) {
                         continue;
                     } else {
                         format!(
@@ -782,7 +803,9 @@ impl File {
                 } else {
                     self.no_gnb(&other.value)
                 };
-                problems.add(other.referenced, message);
+                if reported.insert((other.referenced.line(), other.referenced.column())) {
+                    problems.add(other.referenced, message);
+                }
             }
         }
     }
@@ -907,6 +930,8 @@ impl File {
             .chain(groups)
             .chain(upfs)
             .chain(servers);
+        // The gNBs of a group are all at one place.
+        let mut reported = BTreeSet::new();
         for (kind, name, at) in kinds {
             let taken = |name: &str| {
                 self.functions()
@@ -931,7 +956,9 @@ impl File {
             } else {
                 continue;
             };
-            problems.add(at, other);
+            if reported.insert((at.line(), at.column())) {
+                problems.add(at, other);
+            }
         }
     }
 

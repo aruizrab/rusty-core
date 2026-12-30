@@ -252,6 +252,43 @@ const WRONG: &[(&str, &str, u64, &str)] = &[
         8,
         "this gNB and something else are both called masts-4",
     ),
+    (
+        "slices: [\"1\"]",
+        "slices: [\"1\"], upfs: {upf: {gnbs: [town]}}",
+        8,
+        "no UPF reaches masts-1, so add it to `gnbs` of one",
+    ),
+    (
+        "slices: [\"1\"]",
+        "slices: [\"1\"], upfs: {upf: {gnbs: [town], upfs: [e]}, e: {gnbs: [masts], servers: []}}",
+        8,
+        "masts-1 gets to a server only through a second UPF, and the core cannot send packets from \
+         one UPF to another yet",
+    ),
+    (
+        "  masts:",
+        "  fans:",
+        8,
+        "this gNB is called fans-1, like a phone in the group fans",
+    ),
+    (
+        "  masts: {",
+        "  masts: {xn: [masts, town, masts-2], ",
+        8,
+        "masts-2 is already on line 8",
+    ),
+    (
+        "  town: {",
+        "  town: {xn: [], id: 000009/24, tracking_area: \"000001\", position: {x: 9, y: 0}}\n  other: {xn: [masts, town], ",
+        7,
+        "no group with `area` or `points` has both other and masts-1, so they need no connection",
+    ),
+    (
+        "  masts: {",
+        "  masts: {xn: [nowhere], ",
+        8,
+        "there is no gNB named nowhere",
+    ),
 ];
 
 /// Each is reported once, not for each gNB.
@@ -277,6 +314,7 @@ fn rejects_groups_that_cannot_be() {
 fn groups_count_with_all_their_gnbs() {
     let size = Scenario::size(NETWORK).unwrap();
     assert_eq!((size.gnbs, size.listed_gnbs), (6, 6));
+    assert_eq!(size.neighbors, 6 * 6);
     let upfs = edited(&[(
         "slices: [\"1\"]",
         "slices: [\"1\"], upfs: {a: {gnbs: [masts], servers: []}, b: {servers: []}}",
@@ -297,4 +335,29 @@ fn groups_count_with_all_their_gnbs() {
         .scenario();
     let listed = |group: &str| grown.groups[&group.parse::<Name>().unwrap()].gnbs.len();
     assert_eq!((listed("more"), listed("copy")), (5, 6));
+}
+
+/// Also with the most gNBs there can be. Looking through a list for each pair of them would take minutes.
+#[test]
+fn a_group_says_to_whom_it_is_connected() {
+    let xn = |list: &str| {
+        let with = format!("  masts: {{xn: {list}, ");
+        let scenario = Scenario::parse(&edited(&[("  masts: {", &with)])).expect("valid");
+        let xn = scenario.gnbs["masts-2"].xn.clone();
+        xn.map(|others| others.iter().map(ToString::to_string).collect::<Vec<_>>())
+    };
+    assert_eq!(xn("[]"), Some(vec![]));
+    assert_eq!(xn("[town]"), Some(vec!["town".to_owned()]));
+    let others = ["masts-1", "masts-3", "masts-4", "masts-5"].map(str::to_owned);
+    assert_eq!(xn("[masts]"), Some(others.to_vec()));
+    // As without the key.
+    assert_eq!(xn("[town, masts]"), None);
+
+    let many = [("  masts: {count: 5", "  masts: {xn: [masts], count: 1000")];
+    let many = edited(&many);
+    assert_eq!(
+        Scenario::size(&many).unwrap().listed_gnbs,
+        1001 + 1000 * 1000
+    );
+    Scenario::parse(&many).expect("valid");
 }

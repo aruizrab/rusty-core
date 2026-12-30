@@ -953,6 +953,7 @@ timeline:
 | `tracking_area` | The tracking area of all of them | Required |
 | `grid` | Where they are: the place of the first one, the `spacing` between neighbors in whole meters, and how many `columns` are in a row. The first row goes to the east, and each further one is north of the one before | Required with the section `radio`, and only possible then |
 | `inactivity_timer`, `height`, `cannot_protect` | The same as in `gnbs`, for all of them | As in `gnbs` |
+| `xn` | To which gNBs each of them is connected over Xn, as in `gnbs`. The name of the group itself stands for all others in it, and `[]` for no connection | All gNBs that share a group of moving phones |
 
 - **They are called like the group**, with a hyphen and their number from 1, and behave like gNBs in `gnbs`.
 - **In a list of gNBs, the group stands for all of them.** That is so in `gnbs` of groups and UPFs, and in `xn`. Where only
@@ -960,6 +961,8 @@ timeline:
 - **Steps can name the group or one of its gNBs**, and so can `node` and `peer` of [`when`](#waiting-for-something-to-happen).
 - **More gNBs take more time.** Phones that move or stay at a place measure all gNBs that they can use, so list only those
   that are near.
+- **Many gNBs that share moving phones make many connections over Xn**: with 1000, about half a million, which fill the
+  recording. `xn: []` leaves them out. Handovers then go through the AMF.
 - `gnbs` stays required. If all gNBs are in groups, write `gnbs: {}`.
 
 ### Profiles

@@ -631,6 +631,14 @@
           "description": "Tracking area code of all their cells: six hexadecimal digits.",
           "pattern": "^[0-9A-Fa-f]{6}$",
           "type": "string"
+        },
+        "xn": {
+          "description": "As for a single gNB, for each of them. The name of the group itself stands for all others in it.",
+          "items": {
+            "$ref": "#/$defs/Name"
+          },
+          "type": "array",
+          "uniqueItems": true
         }
       },
       "required": [

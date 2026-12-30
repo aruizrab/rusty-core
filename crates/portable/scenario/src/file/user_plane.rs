@@ -405,6 +405,8 @@ impl File {
                 problems.add(upf.referenced, message);
             }
         }
+        // The gNBs of a group are all at one place.
+        let mut reported = BTreeSet::new();
         for (gnb, of_gnb) in &self.gnbs {
             let reached_by = reach.gnbs.of(gnb.as_str());
             let message = if reached_by.is_empty() {
@@ -420,7 +422,10 @@ impl File {
                 // The UPFs have been reported.
                 continue;
             };
-            problems.add(of_gnb.id.referenced, message);
+            let at = of_gnb.id.referenced;
+            if reported.insert((at.line(), at.column())) {
+                problems.add(at, message);
+            }
         }
     }
 

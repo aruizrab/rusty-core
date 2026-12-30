@@ -289,13 +289,6 @@ impl GroupFile {
 }
 
 impl File {
-    /// Whether phones can go from one gNB to the other.
-    pub(super) fn share_moving_phones(&self, one: &Name, other: &Name) -> bool {
-        self.groups
-            .values()
-            .any(|group| group.place().is_some() && group.uses(one) && group.uses(other))
-    }
-
     pub(super) fn check_groups(&self, problems: &mut Problems) {
         for (name, group) in &self.groups {
             self.check_group(name, group, problems);
