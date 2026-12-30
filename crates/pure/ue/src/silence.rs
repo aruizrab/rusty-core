@@ -80,6 +80,11 @@ impl Phone {
         if self.gnb == gnb && !ctx.is_off(gnb) {
             // The gNB does not know who listens.
             self.listening = None;
+            // It can have got weaker while it was off.
+            self.look_again(ctx);
+            if self.has_weak_gnb() {
+                return;
+            }
             self.hears_its_gnb(ctx);
             self.find_cell(ctx);
         }

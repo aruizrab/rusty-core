@@ -670,6 +670,10 @@ impl StepFile {
     fn check_by(&self, problems: &mut Problems) {
         let Some(by) = &self.by else { return };
         let weakens = self.word() == ActionWord::Weaken;
+        // Any other one has no use for it, which is a mistake of its own.
+        if !weakens && !matches!(self.word(), ActionWord::Delay | ActionWord::Duplicate) {
+            return;
+        }
         let message = match by.value {
             ByFile::Later(_) if weakens => {
                 "`by` has to be a whole number of dB here, such as 20".to_owned()
@@ -1096,7 +1100,7 @@ impl File {
                 waits.push(Wait {
                     first,
                     of_any: wait.value.0,
-                    of_senders: portion.keys.sends().then_some(wait.value.0),
+                    of_senders: portion.keys.sends_at_once().then_some(wait.value.0),
                 });
             }
         }

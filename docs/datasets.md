@@ -170,7 +170,7 @@ What the report does not say:
 - **That a step had an effect.** Some steps can do nothing without anybody saying so, such as a
   `network_close_session` of a session that does not exist.
 - **That a step was finished.** A step ran once it began and everyone whom it was for was told. The end of the run can cut off what it started,
-  such as a `flood` that has many messages left, or the traffic of a group that has not sent yet.
+  such as a `flood` that has many messages left.
 - **That a recording of `run` reached the end of the run.** One that ended at its
   [size limit](run.md) passes, because what it has is complete. `reached_limit` in the manifest says that it ended there.
 - **That the data suits your study.** Whether there is enough of something, or too much, depends on what you
@@ -315,7 +315,7 @@ the names of the new `phones`, `groups` and `steps`.
 | `Failed` | The gNB [is off](scenarios.md#gnbs-that-fail) from now on. It is the cause of what the phones and the core make of it |
 | `Started` | The gNB was off, and starts again without its state |
 | `Weakened` | The gNB [sends weaker](scenarios.md#gnbs-that-get-weaker), or as strong as usual again. In `data`, `by` is how much weaker than usual in hundredths of dB, and `over_ns` how long it takes to get there |
-| `Disconnected` | The node and `peer` lost their association. Both get an `N2Lost`, which is no real message, except an AMF that restarts at that moment |
+| `Disconnected` | The node and `peer` lost their association. Both get an `N2Lost`, which is no real message, except an AMF that restarts at that moment, and a gNB that is off. If `node` is the AMF, only it gets one: the gNB had failed, and is on again without a link |
 | `LostUnderWay` | A message to `peer` was lost with the association, or still waited in the cell of a gNB that restarted, or it reached a gNB that is off. `request` in `data` is the row that would have caused its arrival, and `cause` is the `Disconnected`, `Restarted` or `Failed` row |
 
 | `interface` | Between | Content |
@@ -352,7 +352,7 @@ the phones that the scenario lists, then those of each group by their numbers.
 | `group` | Text | Its group, if it is in one |
 | `profile` | Text | Its [profile](scenarios.md#profiles), if it has one |
 | `preset` | Text | Always empty for now. Presets will come with [#717](https://github.com/aruizrab/rusty-core/issues/717) |
-| `values` | JSON | What the seed decided for this phone once and for the whole run, by the key in the scenario. For now, that is whether it sends `real_packets`, if just a share of its group does, and its `position` if it stays at a random place, in centimeters to the east (`x`) and north (`y`) |
+| `values` | JSON | What the seed decided for this phone once and for the whole run, by the key in the scenario. That is whether it sends `real_packets`, if just a share of its group does; its `position` if it stays at a random place, in centimeters to the east (`x`) and north (`y`); and the numbers of its [traffic](scenarios.md#traffic) that it drew once, by the way to each, such as `traffic/video/downlink/rate`: times in nanoseconds, sizes in octets, rates in bits per second |
 
 This counts the messages that phones of each profile sent:
 

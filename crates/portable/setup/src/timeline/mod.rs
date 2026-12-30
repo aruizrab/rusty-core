@@ -12,6 +12,7 @@ mod tests;
 use std::collections::{BTreeMap, BTreeSet, VecDeque, btree_map::Entry};
 use std::time::Duration;
 
+use rusty_core_amf as amf;
 use rusty_core_gnb::{self as gnb, Downlink};
 use rusty_core_node::{EventId, EventKind, FaultEffect, NodeId, RunEvent, Time};
 use rusty_core_scenario::{Name, Scenario};
@@ -23,12 +24,13 @@ use serde::{Deserialize, Serialize};
 
 pub(crate) use people::{ByPhone, Directory, Row};
 pub(crate) use steps::Order;
-use steps::{Does, Habit, Members, Pace, Planned};
+use steps::{Does, Members, Pace, Planned, habit};
 
 use crate::{
     AnyNode, Between, Event, Expected, Faults, Message, SetupError, Timer,
     changes::{Changes, Setting},
     core::AMF,
+    simulation::gnb_node,
     waiting::{self, Missing, Never, Next, Waiters, Waiting},
 };
 
@@ -156,7 +158,8 @@ pub(crate) struct Addition {
     /// See [`Scenario::ranks`]. They come after those that a run has already.
     ranks: Vec<u32>,
     waiters: Waiters,
-    habits: ByPhone<Habit>,
+    /// After how long phones open a data session by themselves once they register.
+    habits: ByPhone<Duration>,
     /// The profile of each phone with one.
     profiles: ByPhone<Name>,
     /// How the nodes start that one of the steps can restart.
@@ -187,16 +190,9 @@ impl Addition {
             let portions = group.portions.iter();
             let names = portions.map(|portion| portion.name.clone()).collect();
             profiles.insert_mixed(row, mix.clone(), names);
-            let own = group.portions.iter().map(|portion| {
-                let Some(wait) = portion.profile.open_session_after else {
-                    return Ok(None);
-                };
-                let traffic = portion.profile.traffic.as_ref();
-                let to = directory.host(traffic.and_then(|traffic| traffic.server.as_ref()))?;
-                let until = scenario.traffic_end();
-                Ok(Some(Habit::new(wait, traffic, to, until)))
-            });
-            habits.insert_mixed(row, mix, own.collect::<Result<_, SetupError>>()?);
+            let portions = group.portions.iter();
+            let waits = portions.map(|portion| portion.profile.open_session_after);
+            habits.insert_mixed(row, mix, waits.collect());
         }
         let find = |name: &Name| {
             if name.as_str() == TIMELINE_NAME {
@@ -233,7 +229,8 @@ pub(crate) struct Timeline {
     ranks: Vec<u32>,
     waiting: Waiting,
     changes: Changes,
-    habits: ByPhone<Habit>,
+    /// After how long phones open a data session by themselves once they register.
+    habits: ByPhone<Duration>,
     /// The profile of each phone with one.
     profiles: ByPhone<Name>,
     gnbs: Vec<NodeId>,
@@ -278,7 +275,10 @@ pub(crate) struct Timeline {
     returning: BTreeMap<NodeId, u64>,
     /// The gNBs that are off.
     #[serde(default)]
-    off: BTreeMap<NodeId, Off>,
+    off: BTreeSet<NodeId>,
+    /// The gNBs of which the AMF has yet to notice that they failed, also if they are on again.
+    #[serde(default)]
+    unheard: BTreeMap<NodeId, Unheard>,
     /// The gNBs without a link to the AMF, and the step that took it.
     #[serde(default)]
     cut: BTreeMap<NodeId, u32>,
@@ -299,13 +299,12 @@ pub(crate) struct Timeline {
     news: BTreeMap<NodeId, EventId>,
 }
 
-/// How a gNB went off.
+/// How a gNB went off that the AMF has not accepted since.
 #[derive(Clone, Copy, Serialize, Deserialize)]
-struct Off {
+struct Unheard {
     step: u32,
-    at: Time,
-    /// The event, once it has a number.
-    event: Option<EventId>,
+    since: Time,
+    event: EventId,
 }
 
 /// How the signal of a gNB changes, in hundredths of a dB below what is usual.
@@ -336,8 +335,8 @@ impl Weaker {
     }
 }
 
-/// After how long the AMF notices that a gNB is gone without a word. With the SCTP of the kernel, `run`
-/// takes 15 to 20 seconds for it (docs/run.md).
+/// After how long the AMF notices that a gNB is gone without a word. `run`
+/// takes 15 to 20 seconds for it with the SCTP of the kernel, or while a message waits for its confirmation.
 const AMF_NOTICES_AFTER: Duration = Duration::from_secs(20);
 
 /// How a step began.
@@ -447,6 +446,12 @@ enum Due {
         /// Whether the AMF learns of it, and not only the gNB. An AMF that restarts at the same
         /// time does not, because its new life never had this association.
         tells_amf: bool,
+    },
+    /// The AMF gives up its association with a gNB that is on again and knows nothing of it.
+    GivenUp {
+        step: u32,
+        cause: Option<EventId>,
+        gnb: NodeId,
     },
     Failed {
         step: u32,
@@ -905,6 +910,16 @@ impl Timeline {
                 node,
                 event: Incident::Restart(self.fresh.get(&node)?.clone()),
             },
+            Due::GivenUp { step, cause, gnb } => Action::Strike {
+                fault: step,
+                cause,
+                node: AMF,
+                event: Incident::Disconnect {
+                    from: gnb,
+                    tells_other: false,
+                    notice: Message::N2Lost,
+                },
+            },
             Due::Failed { step, cause, gnb } => Action::Strike {
                 fault: step,
                 cause,
@@ -1197,7 +1212,7 @@ impl Timeline {
                 self.cut.remove(&node);
                 return Some(self.say(number, node, StepEvent::Undone(name)));
             }
-            Does::Fail => self.off.contains_key(&node),
+            Does::Fail => self.off.contains(&node),
             Does::Weaken(..) => true,
             _ => {
                 matches!(nodes.node(node), Some(AnyNode::Phone(own)) if own.has_vanished_from_network())
@@ -1289,7 +1304,7 @@ impl Timeline {
                     if let Some(Does::Weaken(_, ramp)) = self.step(step).map(|step| &step.does) {
                         return self.weaken((node, 0, *ramp), step, cause);
                     }
-                    if self.off.remove(&node).is_some() {
+                    if self.off.remove(&node) {
                         let gnb = node;
                         self.due.push_back(Due::Started { step, cause, gnb });
                         return;
@@ -1333,7 +1348,7 @@ impl Timeline {
                     let message = gnb::Command::HandOver {
                         phone: node,
                         to,
-                        hears: phone.can_hear(to),
+                        hears: phone.can_hear(to, self.now, self.weaker_by(self.now, to)),
                     };
                     self.due.push_back(Due::Told {
                         cause,
@@ -1347,14 +1362,14 @@ impl Timeline {
                 self.due.push_back(Due::Told { cause, to, message });
             }
             // It has nothing to lose.
-            Does::Restart if self.off.contains_key(&node) => {}
+            Does::Restart if self.off.contains(&node) => {}
             Does::Restart => {
                 if node == AMF {
                     // Nothing is left of its associations.
                     self.amf_restarted = Some(self.now);
                     let gnbs = self.gnbs.iter();
-                    let gnbs = gnbs
-                        .filter(|gnb| !self.off.contains_key(gnb) && !self.cut.contains_key(gnb));
+                    let gnbs =
+                        gnbs.filter(|gnb| !self.off.contains(gnb) && !self.cut.contains_key(gnb));
                     let gnbs = gnbs.map(|&gnb| Due::Disconnected {
                         step,
                         cause,
@@ -1369,18 +1384,12 @@ impl Timeline {
                 // If it is off already, the newest step says when it is back.
                 self.returning.remove(&node);
                 let gnb = node;
-                let now = Off {
-                    step,
-                    at: self.now,
-                    event: None,
-                };
-                if let Entry::Vacant(entry) = self.off.entry(gnb) {
-                    entry.insert(now);
+                if self.off.insert(gnb) {
                     self.due.push_back(Due::Failed { step, cause, gnb });
                 }
             }
             Does::Disconnect => {
-                let had_link = !self.off.contains_key(&node) && !self.cut.contains_key(&node);
+                let had_link = !self.off.contains(&node) && !self.cut.contains_key(&node);
                 if lasts.is_some() {
                     self.relinking.remove(&node);
                     self.cut.insert(node, step);
@@ -1450,7 +1459,7 @@ impl Timeline {
 
     /// Whether this gNB has no link to the AMF now, because a step says so.
     pub(crate) fn is_cut_off(&self, gnb: NodeId) -> bool {
-        self.off.contains_key(&gnb) || self.cut.contains_key(&gnb)
+        self.off.contains(&gnb) || self.cut.contains_key(&gnb)
     }
 
     /// Whether this gNB started after it was off, and the core has yet to accept it.
@@ -1464,18 +1473,27 @@ impl Timeline {
         let (gnb, now) = (event.node, event.time);
         let cause = match &event.kind {
             EventKind::Fault {
+                fault,
                 effect: FaultEffect::Failed,
-                ..
             } => {
                 self.starting_gnbs.remove(&gnb);
-                if let Some(off) = self.off.get_mut(&gnb) {
-                    off.event = Some(event.id);
-                }
-                let at = now.after(AMF_NOTICES_AFTER);
-                if at < self.stop && !self.cut.contains_key(&gnb) {
-                    self.enqueue(at, Turn::Notices, 0, Happens::N2Silent(gnb, now));
+                // One that failed before is silent since then.
+                if let Entry::Vacant(entry) = self.unheard.entry(gnb) {
+                    entry.insert(Unheard {
+                        step: *fault,
+                        since: now,
+                        event: event.id,
+                    });
+                    let at = now.after(AMF_NOTICES_AFTER);
+                    if at < self.stop {
+                        self.enqueue(at, Turn::Notices, 0, Happens::N2Silent(gnb, now));
+                    }
                 }
                 event.id
+            }
+            EventKind::Reported(Event::Amf(amf::Event::GnbAccepted(gnb))) => {
+                self.unheard.remove(&gnb_node(gnb.gnb));
+                return;
             }
             EventKind::Fault {
                 effect: FaultEffect::Started,
@@ -1507,7 +1525,7 @@ impl Timeline {
             };
             for gnb in phone.noticed_gnbs() {
                 if let Some(&cause) = news.get(&gnb) {
-                    let signal = if self.off.contains_key(&gnb) {
+                    let signal = if self.off.contains(&gnb) {
                         Downlink::Silence
                     } else {
                         Downlink::Signal
@@ -1524,19 +1542,26 @@ impl Timeline {
         }
     }
 
-    /// The AMF gives up its association with a gNB that is still off since then. An AMF that restarted
-    /// meanwhile can have none.
+    /// The AMF gives up its association with a gNB that failed then, unless it has accepted it anew. It can
+    /// have none, because it restarted or a step took the link.
     fn tell_amf(&mut self, gnb: NodeId, since: Time, nodes: &dyn Nodes<AnyNode>) {
-        let Some(&Off { step, at, event }) = self.off.get(&gnb) else {
+        let of_then = self.unheard.get(&gnb).filter(|it| it.since == since);
+        let Some(&Unheard { step, event, .. }) = of_then else {
             return;
         };
+        self.unheard.remove(&gnb);
         let is_known = matches!(nodes.node(AMF), Some(AnyNode::Amf(amf)) if amf.gnb(gnb).is_some());
-        if at == since && is_known && !self.restarts_amf_now(nodes) {
-            self.due.push_back(Due::Disconnected {
-                step,
-                cause: event,
-                gnb,
-                tells_amf: true,
+        if is_known && !self.restarts_amf_now(nodes) {
+            let cause = Some(event);
+            self.due.push_back(if self.off.contains(&gnb) {
+                Due::Disconnected {
+                    step,
+                    cause,
+                    gnb,
+                    tells_amf: true,
+                }
+            } else {
+                Due::GivenUp { step, cause, gnb }
             });
         }
     }
@@ -1563,9 +1588,9 @@ impl Timeline {
             }
         }
         if *order == Order::Phone(Command::Register)
-            && let Some(habit) = self.habits.get(phone)
+            && let Some(&wait) = self.habits.get(phone)
         {
-            let at = self.now.after(habit.wait);
+            let at = self.now.after(wait);
             let number = self.enqueue(at, Turn::Habits, 0, Happens::Opens(phone, cause));
             self.opening.insert(phone, (number, self.now));
         }
@@ -1575,14 +1600,9 @@ impl Timeline {
         self.due.push_back(Due::Told { cause, to, message });
     }
 
-    /// A phone opens its data session by itself, and sends what it always sends.
+    /// A phone opens its data session by itself.
     fn open(&mut self, phone: NodeId, cause: Option<EventId>, expected: &mut Expected) {
-        let habit = self.habits.get(phone);
-        let orders = habit.map(|habit| habit.orders(self.seed, phone, self.now));
-        let orders: Vec<_> = orders.into_iter().flatten().collect();
-        for order in orders {
-            self.tell(phone, &order, cause, expected);
-        }
+        self.tell(phone, &habit(), cause, expected);
     }
 
     /// What else is in the queue for this moment.

@@ -17,11 +17,11 @@ out=$(mktemp -d)
 "$core" sim scenarios/one-ping.yaml "$out/ping" | tail -n 5
 "$core" validate scenarios/one-ping.yaml                                 # Says that it is valid, and exits with 0.
 sed 's/^format: 2/format: 99/' scenarios/one-ping.yaml >"$out/bad.yaml"
-"$core" validate "$out/bad.yaml"                                         # Says what is wrong and where, and exits with 1.
+"$core" validate "$out/bad.yaml"                                         # Says what is wrong and where, and exits with 2.
 ```
 
 `sim` prints one line for each event, and a summary at the end. It exits with 0 if the run did what the scenario
-expects, 1 if the run or the file failed, and 2 for wrong usage. With faults it exits with 0 also when things go
+expects, 3 if it did not, 2 if the command or the scenario is wrong, and 1 if something else was in the way. With faults it exits with 0 also when things go
 wrong, unless a step never began or was cut short. Then the last lines say what would be wrong without them. Take the scenario in `scenarios/` that is closest to
 the change, copy it to `$out`, and change the copy. [scenarios.md](../../../docs/scenarios.md) describes the format.
 

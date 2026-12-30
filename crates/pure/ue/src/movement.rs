@@ -238,11 +238,17 @@ impl Registered {
 }
 
 impl Phone {
-    /// Whether the phone moves and can use this gNB, however far away it is now.
+    /// Whether the phone moves, may use this gNB, and hears it well enough where it is now. That does not
+    /// tell whether the gNB is on. `weaker_by` is as for [`Ctx::weaker_by`].
     #[must_use]
-    pub fn can_hear(&self, gnb: NodeId) -> bool {
-        let moving = self.moving.as_ref();
-        moving.is_some_and(|moving| moving.movement.cells.target(gnb).is_some())
+    pub fn can_hear(&self, gnb: NodeId, now: Time, weaker_by: u16) -> bool {
+        self.moving.as_ref().is_some_and(|moving| {
+            let position = moving.clone().position(now);
+            let cells = &moving.movement.cells;
+            let mut levels = cells.map.all_rsrp(position).enumerate();
+            let level = levels.find(|(number, _)| cells.gnb(*number) == Some(gnb));
+            level.is_some_and(|(_, level)| level.lowered(weaker_by) >= cells.lowest)
+        })
     }
 
     /// Whether the phone can use its gNB: it is on, and strong enough when the phone last looked.
@@ -631,7 +637,8 @@ impl Phone {
         }
         let triggered = moving.better.triggered().filter_map(|other| {
             let other = usize::try_from(other).ok()?;
-            heard.get(other).copied()
+            // Those that are off are missing.
+            heard.iter().find(|(number, _)| *number == other).copied()
         });
         let triggered: Vec<_> = triggered.collect();
         // Nor does it want to go where it was refused. In a real network, the gNB knows that from the

@@ -8,6 +8,7 @@
 use std::collections::BTreeMap;
 use std::time::Duration;
 
+use rusty_core_gnb as gnb;
 use rusty_core_node::{EventKind, FaultEffect, NodeId, Observer, RunEvent, Time};
 use rusty_core_scenario::Scenario;
 use rusty_core_setup::{AnyNode, Event, Message, Simulation, Timer};
@@ -63,6 +64,10 @@ impl Observer<AnyNode> for Log {
                 ue::Event::PingAnswered { .. } => "answered",
                 _ => return,
             },
+            EventKind::Reported(Event::Gnb(gnb::Event::HandoverNotStarted { why, .. })) => {
+                assert_eq!(*why, gnb::WhyNoHandover::NotHeard);
+                "not started"
+            }
             _ => return,
         };
         self.said.push((at, said));
@@ -85,14 +90,19 @@ fn run(gnbs: &str, steps: &[&str]) -> (Simulation, Log) {
     run_all(&format!("{}  {steps}\n", TWO.replacen("GNBS", gnbs, 1)))
 }
 
-fn run_all(yaml: &str) -> (Simulation, Log) {
-    let scenario = Scenario::parse(yaml).unwrap();
-    let mut simulation = Simulation::new(&scenario).unwrap();
-    let mut log = Log {
-        names: simulation.names.clone(),
+fn start(yaml: &str) -> (Simulation, Log) {
+    let simulation = Simulation::new(&Scenario::parse(yaml).unwrap()).unwrap();
+    let names = simulation.names.clone();
+    let log = Log {
+        names,
         ..Log::default()
     };
-    let end = Time::ZERO.after(scenario.stop.at);
+    (simulation, log)
+}
+
+fn run_all(yaml: &str) -> (Simulation, Log) {
+    let (mut simulation, mut log) = start(yaml);
+    let end = Time::ZERO.after(Duration::from_secs(60));
     simulation.sim.run_until(end, &mut log);
     assert_eq!(simulation.outcome().1, [""; 0], "{yaml}");
     assert_eq!(simulation.wrong_steps(), [""; 0], "{yaml}");
@@ -142,6 +152,53 @@ fn a_phone_without_another_gnb_waits() {
 }
 
 /// The phone notices it only after a while, and uses its connection until then.
+#[test]
+fn nobody_is_handed_over_to_a_gnb_that_is_too_weak() {
+    let steps = [
+        "ice: {at: 5s, for: 10s, who: east, do: weaken, by: 80}",
+        "early: {at: 7s, who: one, do: hand_over, to: east}",
+        "later: {at: 17s, who: one, do: hand_over, to: east}",
+    ];
+    let (_, log) = run("[west, east]", &steps);
+    let after: Vec<_> = log.said.iter().skip(1).take(2).copied().collect();
+    assert_eq!(after, [(7000, "not started"), (17_000, "handed over")]);
+}
+
+#[test]
+fn a_gnb_that_is_on_again_but_too_weak_is_no_network() {
+    let steps = [
+        "ice: {at: 3s, who: west, do: weaken, by: 80}",
+        "off: {at: 6s, for: 5s, who: west, do: fail}",
+        "thaw: {at: 20s, who: west, do: weaken, by: 0}",
+    ];
+    let (_, log) = run("[west]", &steps);
+    let found: Vec<_> = (log.said.iter())
+        .filter(|(_, said)| said.contains("cell"))
+        .collect();
+    assert_eq!(found.len(), 2, "{found:?}");
+    assert_eq!(found[0].1, "no cell");
+    assert!(found[1].0 >= 20_000, "{found:?}");
+}
+
+/// Such a mistake in the file must not go unnoticed.
+#[test]
+fn a_phone_that_never_has_a_network_fails_the_run() {
+    let far = TWO.replacen("GNBS", "[west, east]", 1);
+    let far = far.replace("x: 100,", "x: 50000,");
+    let wrong = |yaml: &str| {
+        let (mut simulation, mut log) = start(yaml);
+        let end = Time::ZERO.after(Duration::from_secs(60));
+        simulation.sim.run_until(end, &mut log);
+        assert_eq!(log.said, [(1000, "no cell")]);
+        simulation.outcome().1
+    };
+    let failed = wrong(&far);
+    let why = "is not registered, because it hears no gNB that it may use";
+    assert!(failed.iter().any(|it| it.ends_with(why)), "{failed:?}");
+    let ice = "  ice: {at: 5s, who: west, do: weaken, by: 1}\n";
+    assert_eq!(wrong(&format!("{far}{ice}")), [""; 0]);
+}
+
 #[test]
 fn a_short_dip_does_no_harm() {
     let steps = ["ice: {at: 10s, for: 900ms, who: west, do: weaken, by: 80}"];
@@ -211,8 +268,6 @@ fn a_phone_that_is_too_far_away_has_no_network() {
         "{x: 50000, y: 0}, to: {x: 50000, y: 0}",
         1,
     );
-    let (_, log) = run_all(&yaml);
-    assert_eq!(log.said, [(1000, "no cell")]);
     let steps = "  home: {at: 20s, who: one, do: move, to: {x: 100, y: 0}, speed: 500km/h}\n";
     let yaml = yaml.replacen("50000", "3000", 2);
     let (_, log) = run_all(&format!("{yaml}{steps}"));

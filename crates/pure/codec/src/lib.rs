@@ -14,7 +14,7 @@
 //! - [`gtpu`]: what carries the packets of users between a gNB and the UPF
 //!   (TS 29.281 and TS 38.415).
 //! - [`traffic`]: the packets of users themselves, with the pings ([`icmp`]) and
-//!   the test traffic ([`load`]) among them.
+//!   the test traffic ([`load`] and [`stream`]) among them.
 //! - [`session`]: values that several of them use to describe a data session.
 //! - [`damage`]: random damage to any of them, for tests.
 //!
@@ -50,6 +50,7 @@ pub mod pfcp;
 pub mod rrc;
 pub mod sbi;
 pub mod session;
+pub mod stream;
 pub mod traffic;
 pub mod udp;
 pub mod xnap;

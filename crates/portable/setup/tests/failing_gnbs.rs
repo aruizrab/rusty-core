@@ -41,6 +41,8 @@ timeline:
 struct Log {
     names: BTreeMap<NodeId, String>,
     said: Vec<(u128, String, String)>,
+    /// The handovers, with the new gNB.
+    moves: Vec<(u128, NodeId)>,
     /// The cause of each event, and what it was if it is of interest.
     causes: BTreeMap<EventId, (Option<EventId>, Option<String>)>,
 }
@@ -69,6 +71,10 @@ impl Observer<AnyNode> for Log {
             _ => None,
         };
         let what = what.map(str::to_owned);
+        if let EventKind::Reported(Event::Phone(ue::Event::HandedOver { to })) = &event.kind {
+            let at = event.time.since(Time::ZERO).as_millis();
+            self.moves.push((at, *to));
+        }
         if let Some(what) = &what {
             let at = event.time.since(Time::ZERO).as_millis();
             let name = self.names.get(&event.node).cloned().unwrap_or_default();
@@ -268,6 +274,24 @@ fn the_amf_loses_a_gnb_once() {
     }
 }
 
+/// Also if the gNB is on again by then, or failed once more, because the AMF hears nothing of that without
+/// a link.
+#[test]
+fn the_amf_notices_a_failure_behind_a_lost_link() {
+    let gone = "gone: {at: 20s, for: 5s, who: gnb-1, do: fail}";
+    let cut = "cut: {at: 22s, for: 4min, who: gnb-1, do: disconnect}";
+    let again = "gone-again: {at: 28s, who: gnb-1, do: fail}";
+    let (simulation, log) = run(&[gone, cut]);
+    assert_eq!(log.times("amf", "disconnected"), [40_000]);
+    assert_eq!(log.times("gnb-1", "disconnected"), [0; 0]);
+    assert!(log.all_follow("failed", "disconnected"));
+    assert_eq!(associations(&simulation), 2);
+    let (simulation, log) = run(&[gone, cut, again]);
+    assert_eq!(log.times("gnb-1", "disconnected"), [40_000]);
+    assert_eq!(log.times("amf", "disconnected"), [0; 0]);
+    assert_eq!(associations(&simulation), 1);
+}
+
 /// All messages between the gNB and the AMF are lost for that time.
 #[test]
 fn a_gnb_loses_its_link_for_a_while() {
@@ -387,6 +411,52 @@ fn phones_find_another_gnb() {
             assert_ne!(names[&phone.gnb()], "middle");
         }
     }
+}
+
+/// Phones that hear another gNB better go there, whichever other gNBs are off.
+#[test]
+fn a_gnb_far_away_that_fails_changes_no_handover() {
+    let yaml = |step: &str| {
+        format!(
+            "format: 2
+seed: 1
+network: {{plmn: 999-70, slices: [\"1\"]}}
+radio: {{environment: urban_macro}}
+gnbs:
+  a-far: {{id: 000001/24, tracking_area: \"000001\", position: {{x: -3000, y: 0}}}}
+  b-middle: {{id: 000002/24, tracking_area: \"000001\", position: {{x: 0, y: 0}}}}
+  c-east: {{id: 000003/24, tracking_area: \"000001\", position: {{x: 800, y: 0}}}}
+  d-remote: {{id: 000004/24, tracking_area: \"000001\", position: {{x: 800, y: 3000}}}}
+phones: {{}}
+groups:
+  bus:
+    count: 3
+    first_supi: imsi-999700000001001
+    gnbs: [a-far, b-middle, c-east, d-remote]
+    open_session_after: 1s
+    points: [{{x: 100, y: 30}}, {{x: 750, y: 30}}]
+    mobility: {{model: path, speed: 50km/h}}
+capture: {{interfaces: []}}
+stop: {{at: 45s}}
+timeline:
+  go: {{at: 1s, who: bus, do: register}}
+{step}"
+        )
+    };
+    let way = |step| {
+        let mut simulation = ready(&yaml(step));
+        let mut log = Log::default();
+        let end = Time::ZERO.after(Duration::from_secs(45));
+        simulation.sim.run_until(end, &mut log);
+        assert_eq!(simulation.outcome().1, [""; 0]);
+        log.moves
+            .iter()
+            .map(|(at, to)| (*at, simulation.names[to].clone()))
+            .collect::<Vec<_>>()
+    };
+    let usual = way("");
+    assert!(usual.len() >= 3, "{usual:?}");
+    assert_eq!(way("  gone: {at: 5s, who: a-far, do: fail}\n"), usual);
 }
 
 /// gNBs fail, start again, get weak and lose their link at any time, while phones move and other parts of the

@@ -43,9 +43,10 @@ groups:
       model: random_waypoint
       speed: 5km/h
     traffic:
-      every: 1s
-      uplink: {packets: 1, octets: 200}
-      downlink: {packets: 5, octets: 1000}
+      data:
+        every: 1s
+        uplink: {packets: 1, octets: 200}
+        downlink: {packets: 5, octets: 1000}
   meter:
     count: 1
     first_supi: imsi-999700000001001

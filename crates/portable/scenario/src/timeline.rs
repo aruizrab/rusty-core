@@ -4,7 +4,7 @@ use std::collections::BTreeSet;
 use std::time::Duration;
 
 use rusty_core_codec::session::{BitRate, FiveQi};
-use rusty_core_types::{Snssai, Tac};
+use rusty_core_types::{Snssai, Tac, below};
 use serde::{Deserialize, Serialize};
 
 use crate::{Action, MessageFault, Name, Scenario, Span, Start, as_nanos, chance, is_off};
@@ -117,7 +117,7 @@ impl Decibels {
     pub fn draw(self, purpose: &str, seed: u64, step: &str) -> u16 {
         let [from, to] = [self.from, self.to].map(|number| u64::from(number) * 100);
         let bits = chance::bits(&format!("step {step}/{purpose}"), seed, &"all");
-        let drawn = from + chance::below(to.saturating_sub(from), bits);
+        let drawn = from + below(to.saturating_sub(from), bits);
         u16::try_from(drawn).unwrap_or(u16::MAX)
     }
 }
