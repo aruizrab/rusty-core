@@ -642,6 +642,10 @@ state() {
   runs=$(printf '%s\n' "$@")
   # shellcheck disable=SC2317,SC2329 # The script under test calls it.
   gh() {
+    if [[ $2 == */issues/938 ]]; then
+      printf '%s\n' "${order:-# Order}" "1. Next"
+      return
+    fi
     jq -Rn --arg path "$2" '{workflow_runs: [inputs | split(" ") | (.[2] | IN("first", "again")) as $runs
       | {name: .[0], head_sha: .[1], conclusion: (if $runs then null else .[2] end), event: (.[3] // "push"),
         status: (if $runs then "in_progress" else "completed" end), run_attempt: (if .[2] == "again" then 2 else 1 end),
@@ -649,7 +653,7 @@ state() {
       | select(.name as $name | $path | contains("/\($name | ascii_downcase).yml/"))] | reverse}' <<<"$runs"
   }
   export -f gh
-  { "$root/scripts/main-state.sh" 2>&1 || echo refused; } | grep -oE 'passes.*|[A-Za-z]+ fails.*|no run of CI|refused' | paste -sd ,
+  { "$root/scripts/main-state.sh" 2>&1 || echo refused; } | grep -oE 'passes.*|[A-Za-z]+ fails.*|no run of CI|refused|STOP.*|Only this|Next' | paste -sd ,
   unset -f gh
 }
 expect "main passes while newer checks run" "passes. Checks still run for 2 of its commits." \
@@ -666,4 +670,8 @@ expect "and a run that somebody started can repair it" "passes. Checks still run
 expect "a weekly run counts too" "CI fails since b t,refused" "$(state "CI b failure schedule" "CI a success")"
 expect "a pull request from a branch called main says nothing about main" "passes. Checks still run for 0 of its commits." \
   "$(state "CI f failure pull_request" "CI a success")"
+export order=$'# STOP: wait\n\nOnly this.\n\n# Order'
+expect "a stop is shown without the order below it" "passes. Checks still run for 0 of its commits.,STOP: wait,Only this" \
+  "$(state "CI a success")"
+unset order
 expect "without a finished run nothing is known" "no run of CI,refused" "$(state "CI a first" "Security a success")"
