@@ -51,15 +51,17 @@
 //!   the AMF did.
 //! - Its radio does not number packets, so it does not tell the next gNB which one is next (TS 38.413
 //!   §8.4.6), and ignores what another says about that.
+//! - It takes a Handover Command that comes after its handover was cancelled for the answer to the next
+//!   handover, if it already waits for one. Nothing in the command names its request, and N2 keeps
+//!   the order (TS 38.413 §8.4.1.3, §8.4.5), so only a fault can make one that late.
 //! - It knows how much the data sessions of a phone may use, but does not limit the rate of
 //!   packets, and treats all flows alike.
-//! - The AMF only hears of a NAS message that did not reach a phone if that left while the message waited in
-//!   a full cell, and not if it had left before (issue #499).
 //! - It takes every flow with a guaranteed rate, also if it could not keep the promise, and a change of
 //!   a session cannot remove a flow.
 //! - Pages go out at once, not only when a phone listens (TS 38.304 §7.1), and never get lost in a
 //!   full cell.
 //! - It learns at once that a phone is gone.
+//! - It says how it protects packets on the radio, but the simulated radio does nothing for that.
 //! - The packets of a phone with two gNBs still all go through the first one (issue #741), and
 //!   nothing in a scenario makes a phone use two (issue #743). A handover ends the use of a second
 //!   gNB, although TS 37.340 §10.7 could keep it.
@@ -78,6 +80,7 @@ mod message;
 mod modification;
 mod n2;
 mod paging;
+mod protection;
 mod release;
 mod reset;
 mod second;
@@ -100,7 +103,7 @@ use rusty_core_codec::{
         self, CellIdentity, EncodeError, GlobalGnbId, HandoverTarget, InitialUeMessage,
         NgSetupRequest, NodeName, PagingDrx, TunnelAddress, UplinkNasTransport, UserLocation,
     },
-    session::Ambr,
+    session::{Ambr, Protected},
     traffic::Amount,
     xnap::CauseRadioNetwork,
 };
@@ -159,6 +162,8 @@ pub struct Config {
     /// The most phones that can be connected. Emergency calls, priority users and phones that the network
     /// calls get in anyway. If absent, there is no limit.
     pub most_phones: Option<u32>,
+    /// How it can protect the packets of phones on the radio.
+    pub protects: Protected,
     /// The gNBs to which it can send phones.
     pub neighbors: BTreeMap<NodeId, Neighbor>,
 }
@@ -389,6 +394,9 @@ impl Gnb {
         }
         match uplink {
             Uplink::Connect { .. } if !self.is_ready() => reject(phone, ctx),
+            Uplink::Connect { nas, .. } if self.connections.is_copy(phone, &nas) => {
+                ctx.emit(|| Event::Unexpected { from: phone });
+            }
             Uplink::Connect {
                 cause, s_tmsi, nas, ..
             } => {
@@ -398,7 +406,7 @@ impl Gnb {
                     turn_away(phone, ctx);
                     return;
                 }
-                let ran_ue_id = self.connections.add(phone, ctx.now());
+                let ran_ue_id = self.connections.add(phone, &nas, ctx.now());
                 let message = InitialUeMessage {
                     ran_ue_id,
                     nas,
@@ -450,6 +458,7 @@ impl Gnb {
             Uplink::LostSecond { identity } => self.lost_second(phone, identity, ctx),
             Uplink::Listen(identity) => self.listeners.add(identity, phone),
             Uplink::StopListening(identity) => self.listeners.remove(identity, phone),
+            Uplink::Silence => self.hears_nothing(phone, ctx),
             Uplink::Release => {
                 let was_guest =
                     self.leave_phone(phone, CauseRadioNetwork::RadioConnectionWithUeLost, ctx);
@@ -475,7 +484,14 @@ impl Node for Gnb {
     /// The phones in the cell still listen. They do not tell the gNB so again, because in a real
     /// cell it does not have to know them. Neighbors that an operator added belong to its
     /// configuration.
+    ///
+    /// It keeps on a disk which numbers it gave last, and goes on from there. So a message from before
+    /// the restart matches nothing, and no other phone gets it. TS 23.007 §15A.1.1 recommends this to an
+    /// eNodeB for its tunnels.
     fn restart_after(&mut self, before: &Self) {
+        self.connections.count_on_from(&before.connections);
+        self.sessions.count_on_from(&before.sessions);
+        self.handovers.count_on_from(&before.handovers);
         self.listeners.clone_from(&before.listeners);
         // A limit can be set after the state for a restart was made.
         self.config.most_phones = before.config.most_phones;
@@ -497,6 +513,7 @@ impl Node for Gnb {
                 self.request_setup(ctx);
             }
             Input::Timer(Timer::Release(id)) => self.release_expired(id, ctx),
+            Input::Timer(Timer::Silence(id)) => self.silence_expired(id, ctx),
             Input::Timer(Timer::Inactivity(id)) => self.inactivity_expired(id, ctx),
             Input::Timer(Timer::Handover(id)) => self.handover_expired(id, ctx),
             Input::Timer(Timer::PathSwitch(id)) => self.switch_expired(id, ctx),

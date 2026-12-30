@@ -1,62 +1,163 @@
 //! How much there is in a scenario, also once something was added to it.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 use std::time::Duration;
 
 use super::open::PieceFile;
+use super::profiles::{MixFile, ProfileFile, Profiles};
 use super::timeline::{ActionWord, For, StepFile};
 use super::{File, GroupFile, read, read_scenario};
-use crate::{Name, Problem, Size, start::in_order};
+use crate::{Name, Problem, Size, spanned::Spanned, start::in_order};
 
 /// How much there is in a scenario and in what is added to it, known before anybody adds it. That
 /// could take long for a piece that is beyond all bounds.
 #[derive(Clone)]
 pub struct Growth {
     size: Size,
+    profiles: Arc<Profiles>,
     groups: BTreeMap<Name, GroupSize>,
     /// The phones that are in no group.
     listed_phones: u64,
-    /// How many each step names, unless it can be any phone.
-    members: BTreeMap<Name, Option<Crowd>>,
+    /// Whom each step names, unless it can be any phone.
+    members: BTreeMap<Name, Option<Whom>>,
     end: Duration,
 }
 
 /// What steps and copies of a group multiply.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 struct GroupSize {
-    count: u32,
+    /// All of its phones.
+    all: Crowd,
+    /// Which profiles the phones have, for copies.
+    mix: Option<Arc<Spanned<MixFile>>>,
+    /// Those with each profile, sorted by its name. Only one part, without a name, if they have none.
+    parts: Arc<[PartSize]>,
     listed_gnbs: usize,
-    opens_sessions: bool,
-    sends: bool,
+}
+
+/// The phones of a group that have the same profile.
+struct PartSize {
+    name: Option<Name>,
+    count: u32,
+    /// How many things each of them does by itself after it registers, at most 2.
+    habits: usize,
+    /// How often each of them turns until the end of the run, at most.
+    turns: u64,
 }
 
 /// Those whom a step may concern.
+#[derive(Clone)]
+struct Whom {
+    names: Arc<[Name]>,
+    /// Only phones with one of these profiles. Any if this is `None`.
+    profiles: Option<Vec<Name>>,
+    crowd: Crowd,
+}
+
+/// How many some phones or nodes are, and what they do.
 #[derive(Clone, Copy, Default)]
 struct Crowd {
     names: u64,
-    /// How many these are.
-    members: u64,
-    /// How many things all of them do by themselves after they register.
-    habits: u64,
-    /// The most that one of them does.
-    most_habits: u64,
+    /// How many of these do nothing by themselves after they register, one thing, or two.
+    by_habits: [u64; 3],
 }
 
 impl Crowd {
-    /// Adds what one name stands for.
-    fn add(&mut self, count: u64, habits: u64) {
-        self.names += 1;
-        self.members = self.members.saturating_add(count);
-        self.habits = self.habits.saturating_add(count.saturating_mul(habits));
-        self.most_habits = self.most_habits.max(habits);
+    /// Adds some that all do the same.
+    fn add(&mut self, count: u64, habits: usize) {
+        if let Some(all) = self.by_habits.get_mut(habits) {
+            *all = all.saturating_add(count);
+        }
+    }
+
+    /// Adds those of another crowd.
+    fn join(&mut self, other: Self) {
+        for (all, others) in self.by_habits.iter_mut().zip(other.by_habits) {
+            *all = all.saturating_add(others);
+        }
+    }
+
+    /// How many these are.
+    fn members(&self) -> u64 {
+        (self.by_habits.iter()).fold(0, |all, count| all.saturating_add(*count))
+    }
+
+    /// The most things that one of these does by itself, if there is somebody.
+    fn most_habits(&self) -> Option<usize> {
+        self.by_habits.iter().rposition(|count| *count > 0)
+    }
+
+    /// The most things that this many of them do if each does `own`, and what it does by itself if
+    /// `with_habits`.
+    fn things(&self, mut limit: u64, own: u64, with_habits: bool) -> u64 {
+        let mut things = 0_u64;
+        // Those who do most come first, because they may be the ones who are chosen.
+        for (habits, count) in (0_u32..3).zip(self.by_habits).rev() {
+            let count = count.min(limit);
+            limit -= count;
+            let each = own + if with_habits { u64::from(habits) } else { 0 };
+            things = things.saturating_add(count.saturating_mul(each));
+        }
+        things
     }
 }
 
 impl GroupSize {
-    /// How many things each phone does by itself after it registers.
-    fn habits(&self) -> u64 {
-        u64::from(self.opens_sessions) + u64::from(self.opens_sessions && self.sends)
+    fn new(parts: Vec<PartSize>, mix: Option<Arc<Spanned<MixFile>>>, listed_gnbs: usize) -> Self {
+        let mut all = Crowd::default();
+        for part in &parts {
+            all.add(part.count.into(), part.habits);
+        }
+        Self {
+            all,
+            mix,
+            parts: parts.into(),
+            listed_gnbs,
+        }
     }
+
+    /// The same phones, but this many.
+    fn copy(&self, count: u32) -> Self {
+        let counts: Vec<_> = match &self.mix {
+            Some(mix) => {
+                let parts = mix.value.parts(mix.referenced, count);
+                parts.into_iter().map(|part| part.count).collect()
+            }
+            None => vec![count],
+        };
+        // The number of phones does not change the order of the parts.
+        let parts = self.parts.iter().zip(counts);
+        let parts = parts.map(|(part, count)| PartSize {
+            name: part.name.clone(),
+            count,
+            habits: part.habits,
+            turns: part.turns,
+        });
+        Self::new(parts.collect(), self.mix.clone(), self.listed_gnbs)
+    }
+
+    /// Those with one of these profiles, or all if there are none.
+    fn with(&self, profiles: Option<&[Name]>) -> Crowd {
+        let Some(profiles) = profiles else {
+            return self.all;
+        };
+        let mut crowd = Crowd::default();
+        for profile in profiles {
+            let place =
+                (self.parts).binary_search_by_key(&Some(profile), |part| part.name.as_ref());
+            if let Some(part) = place.ok().and_then(|place| self.parts.get(place)) {
+                crowd.add(part.count.into(), part.habits);
+            }
+        }
+        crowd
+    }
+}
+
+/// How many things a phone with these keys does by itself after it registers.
+fn habits(keys: &ProfileFile) -> usize {
+    let opens = keys.open_session_after.is_some();
+    usize::from(opens) + usize::from(opens && keys.sends())
 }
 
 impl Growth {
@@ -66,9 +167,10 @@ impl Growth {
     ///
     /// Returns the first syntax or type error, or what is different in an older format.
     pub fn start(yaml: &str) -> Result<Self, Vec<Problem>> {
-        let file: File = read_scenario(yaml)?;
+        let mut file: File = read_scenario(yaml)?;
         let mut all = Self {
             size: Size::default(),
+            profiles: Arc::new(std::mem::take(&mut file.profiles)),
             groups: BTreeMap::new(),
             listed_phones: 0,
             members: BTreeMap::new(),
@@ -100,10 +202,11 @@ impl Growth {
         for (name, copy) in &piece.copies.named {
             // Without an original, adding it fails.
             if let Some(original) = self.groups.get(&copy.of.value) {
-                let count = copy.count.value;
-                // Its phones go as far as those of the original.
-                all.add_group(name, GroupSize { count, ..*original });
+                all.add_group(name, original.copy(copy.count.value));
             }
+        }
+        if !piece.profiles.named.is_empty() {
+            Arc::make_mut(&mut all.profiles).extend(piece.profiles.named);
         }
         all.add_phones(piece.phones.named.len(), &piece.groups.named);
         all.add_steps(&piece.timeline.named);
@@ -115,21 +218,40 @@ impl Growth {
         self.listed_phones = self.listed_phones.saturating_add(phones as u64);
         for (name, group) in groups {
             self.size.points = self.size.points.max(group.points());
-            self.size.turns = self.size.turns.max(group.turns(self.end));
-            let size = GroupSize {
-                count: group.count.value,
-                listed_gnbs: group.listed_gnbs(),
-                opens_sessions: group.open_session_after.is_some(),
-                sends: group.sends(),
+            let mix = group.profile.clone().map(Arc::new);
+            let parts = if mix.is_none() {
+                vec![PartSize {
+                    name: None,
+                    count: group.count.value,
+                    habits: habits(&group.own),
+                    turns: group.turns(&group.own, self.end),
+                }]
+            } else {
+                let parts = group.parts.iter().map(|part| {
+                    // One that does not exist is reported elsewhere.
+                    let keys = self.profiles.get(&part.name);
+                    PartSize {
+                        name: Some(part.name.clone()),
+                        count: part.count,
+                        habits: keys.map_or(0, |keys| habits(&keys.value)),
+                        turns: keys.map_or(0, |keys| group.turns(&keys.value, self.end)),
+                    }
+                });
+                parts.collect()
             };
+            let size = GroupSize::new(parts, mix, group.listed_gnbs());
             self.add_group(name, size);
         }
     }
 
     fn add_group(&mut self, name: &Name, group: GroupSize) {
         let size = &mut self.size;
-        size.phones = size.phones.saturating_add(group.count.into());
+        size.phones = size.phones.saturating_add(group.all.members());
         size.listed_gnbs = size.listed_gnbs.saturating_add(group.listed_gnbs);
+        // A copy can be the first in which somebody has a profile.
+        let present = group.parts.iter().filter(|part| part.count > 0);
+        let turns = present.map(|part| part.turns).max();
+        size.turns = size.turns.max(turns.unwrap_or(0));
         self.groups.insert(name.clone(), group);
     }
 
@@ -140,38 +262,71 @@ impl Growth {
             let source = step.source().filter(|_| step.whom().is_none())?;
             numbers.get(source).copied()
         });
+        let groups = self.groups.keys().cloned().collect();
         // Steps that name each other in a circle are wrong. What they do does not matter.
         for number in in_order(&sources.collect::<Vec<_>>()) {
             let (name, step) = all[number];
-            let crowd = match step.whom() {
-                Some(names) => Some(self.crowd(&names)),
-                None => step
-                    .source()
-                    .and_then(|other| self.members.get(other).copied())
-                    .flatten(),
-            };
-            self.members.insert(name.clone(), crowd);
+            let whom = self.whom(step, &groups);
+            self.members.insert(name.clone(), whom);
         }
         for (name, step) in steps {
-            let crowd = self.members.get(name).copied().flatten();
+            let whom = self.members.get(name).and_then(Option::as_ref);
+            let crowd = whom.map(|whom| whom.crowd);
             let told = self.phone_steps(step, crowd);
             self.size.phone_steps = self.size.phone_steps.saturating_add(told);
             self.size.faults += usize::from(step.interferes());
         }
     }
 
-    fn crowd(&self, names: &[&Name]) -> Crowd {
-        let mut crowd = Crowd::default();
-        for &name in names {
+    /// Those whom a step may concern, unless it can be any phone. `groups` has all groups.
+    fn whom(&self, step: &StepFile, groups: &Arc<[Name]>) -> Option<Whom> {
+        let profiles = step.chosen_profiles();
+        let mut profiles = Some(profiles).filter(|profiles| !profiles.is_empty());
+        let names = if let Some(names) = step.whom() {
+            names.into_iter().cloned().collect()
+        } else {
+            let source = step.source().and_then(|other| self.members.get(other));
+            let source = source.and_then(Option::as_ref);
+            let Some(profiles) = &mut profiles else {
+                return source.cloned();
+            };
+            if let Some(others) = source.and_then(|source| source.profiles.as_ref()) {
+                profiles.retain(|profile| others.contains(profile));
+            }
+            Arc::clone(source.map_or(groups, |source| &source.names))
+        };
+        let crowd = self.crowd(&names, profiles.as_deref());
+        Some(Whom {
+            names,
+            profiles,
+            crowd,
+        })
+    }
+
+    /// Those of these with one of these profiles, or all if there are none.
+    fn crowd(&self, names: &[Name], profiles: Option<&[Name]>) -> Crowd {
+        let mut crowd = Crowd {
+            names: names.len() as u64,
+            ..Crowd::default()
+        };
+        for name in names {
             if let Some(group) = self.groups.get(name) {
-                crowd.add(group.count.into(), group.habits());
+                crowd.join(group.with(profiles));
                 continue;
             }
             let group = name.as_phone_of_group().and_then(|(name, number)| {
                 let group = self.groups.get(&name)?;
-                (number <= group.count).then_some(group)
+                (u64::from(number) <= group.all.members()).then_some(group)
             });
-            crowd.add(1, group.map_or(0, GroupSize::habits));
+            match group.map(|group| group.with(profiles)) {
+                // It can be any of these.
+                Some(those) => {
+                    if let Some(most) = those.most_habits() {
+                        crowd.add(1, most);
+                    }
+                }
+                None => crowd.add(1, 0),
+            }
         }
         crowd
     }
@@ -181,7 +336,7 @@ impl Growth {
         let mut crowd = Crowd::default();
         crowd.add(self.listed_phones, 0);
         for group in self.groups.values() {
-            crowd.add(group.count.into(), group.habits());
+            crowd.join(group.all);
         }
         crowd
     }
@@ -195,14 +350,11 @@ impl Growth {
             let nodes = crowd.map_or(1, |crowd| crowd.names.max(1));
             return step.repeat().map_or(0, |_| rounds.saturating_mul(nodes));
         }
-        let mut crowd = crowd.unwrap_or_else(|| self.everybody());
-        if step.word() != ActionWord::Register {
-            (crowd.habits, crowd.most_habits) = (0, 0);
-        }
-        let all = crowd.members.saturating_add(crowd.habits);
-        let limit = step.most_members();
-        let limit = limit.map(|most| u64::from(most).saturating_mul(1 + crowd.most_habits));
-        let round = all.min(limit.unwrap_or(u64::MAX));
+        let crowd = crowd.unwrap_or_else(|| self.everybody());
+        let comes_back = step.word() == ActionWord::Vanish && step.lasts.is_some();
+        let limit = step.most_members().map_or(u64::MAX, u64::from);
+        let registers = step.word() == ActionWord::Register || comes_back;
+        let round = crowd.things(limit, 1 + u64::from(comes_back), registers);
         round.saturating_mul(rounds)
     }
 }

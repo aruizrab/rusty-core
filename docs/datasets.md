@@ -24,6 +24,7 @@ breaks messages.
 | `configuration.yaml` | A copy of the [configuration](run.md#configuration), and never of the keys | By `run` |
 | `events.parquet` | [Everything that happened](#events), as a table | Always, unless `tables` in `capture` leaves it out |
 | `events.jsonl` | The same table as lines of JSON | If `tables` in `capture` has `jsonl` |
+| `phones.parquet`, `phones.jsonl` | [What each phone is](#phones), as a table in the same formats as the events | By `sim` |
 | `metrics.txt` | The [measurements](#measurements) for Prometheus | Always |
 | `n1.pcapng` | The messages between phones and the AMF (NAS) | If `interfaces` in `capture` has `n1` |
 | `n1-decrypted.pcapng` | The same, [without encryption](#encrypted-messages) | If `decrypted_n1` in `capture` is `true` |
@@ -229,10 +230,22 @@ node, and `reason` is what left only this one after all the steps above it:
 | `NotWorking` | Some do, but the SMF cannot use any of them, for example because they do not answer |
 | `NoAddresses` | Those that it can use have no address left for a phone |
 
+A phone that leaves and one that vanishes differ:
+
+| In the tables | A phone that left | One that [vanished](scenarios.md#phones-that-vanish) |
+|---|---|---|
+| The phone reports | `Deregistered` | `Vanished`, and `CameBack` when it registers again |
+| The gNB reports | `PhoneReleased` with the reason `Command`, because the AMF asked for it | `PhoneReleased` with the reason `PhoneSilent`, after five seconds |
+| The AMF reports | `Deregistered` with `Wanted` or `SwitchedOff` | `Deregistered` with `Silent` when it gives the phone up, or `StillRegistered` if the phone is back before |
+
+Without a `StillRegistered`, the network did not count the phone that is back as registered any more, or not yet. The phone reports `NotHeard` for what is sent to
+it while it is away. On the radio, the message `Silence` is not a real one: it stands for the end of its signal.
+
 `name` of a `step` is `Began`, `Undone`, `NeverBegan` or `CutShort`, or `NextRound` or `NextStage` for each later
 [round](scenarios.md#steps-that-repeat) or [stage](scenarios.md#many-phones-in-one-step). `data` has the name of the step in
 the scenario as `step`, and whether it is a `fault`. `node` is `timeline`, or the NSSF or PCF if something of theirs is undone, or the gNB if it is
 about the limits of its cell.
+For phones that [vanish](scenarios.md#phones-that-vanish), each one that comes back has an `Undone` of its own.
 What the step makes nodes do has the row of its part as its cause, so the rows with this cause also say who did it. A step that
 is over at once, or only at the end of the run, has no row with `Undone`. Nor has one that ends while a
 [newer change of the same slice](scenarios.md#slices-that-go-away) counts, or another one that takes the slice away in the
@@ -292,6 +305,31 @@ people](run.md#what-a-recording-says-about-people) lists what it still reveals.
 `schema` in the manifest, and `rusty_core.schema` in the metadata of the Parquet file,
 change when a column does, or what it means. The values of `name` and the fields in `data`
 follow the program and can change with every version until 1.0.
+
+### Phones
+
+A recording of a simulation has a second table, with one row for each phone, in the same formats as the events. First come
+the phones that the scenario lists, then those of each group by their numbers.
+
+| Column | Type | Holds |
+|---|---|---|
+| `phone` | Text | What the phone is called, as `node` in the events |
+| `supi` | Text | Its permanent identity |
+| `group` | Text | Its group, if it is in one |
+| `profile` | Text | Its [profile](scenarios.md#profiles), if it has one |
+| `preset` | Text | Always empty for now. Presets will come with [#717](https://github.com/aruizrab/rusty-core/issues/717) |
+| `values` | JSON | What the seed decided for this phone once and for the whole run, by the key in the scenario. For now, that is whether it sends `real_packets`, if just a share of its group does, and its `position` if it stays at a random place, in centimeters to the east (`x`) and north (`y`) |
+
+This counts the messages that phones of each profile sent:
+
+```sql
+SELECT profile, count(*) AS messages
+FROM 'runs/first/events.parquet' JOIN 'runs/first/phones.parquet' ON node = phone
+WHERE kind = 'sent' GROUP BY profile;
+```
+
+Phones that were [added to a live run](control-api.md#calls) are not in it. `rusty_core.schema` in the metadata of
+the Parquet file is the version of its columns, always 1 for now.
 
 ### Limits
 

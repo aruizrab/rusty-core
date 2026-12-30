@@ -92,6 +92,12 @@ impl Phone {
         misbehaving.is_some_and(|misbehaving| misbehaving.comeback.is_some())
     }
 
+    /// Whether it ever sent something that no honest phone does.
+    pub(crate) fn has_misbehaved(&self) -> bool {
+        let misbehaving = self.misbehaving.as_ref();
+        misbehaving.is_some_and(|misbehaving| misbehaving.last.is_some())
+    }
+
     /// Ends all misbehavior.
     pub(crate) fn behave(&mut self, ctx: &mut Ctx<'_>) {
         let Some(misbehaving) = &mut self.misbehaving else {

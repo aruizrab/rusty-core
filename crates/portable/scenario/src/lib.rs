@@ -24,6 +24,8 @@ mod file;
 mod groups;
 mod limits;
 mod live;
+mod profile;
+mod protection;
 mod radio;
 mod server;
 mod spanned;
@@ -38,7 +40,7 @@ pub use events::{
 };
 pub use faults::{FaultInterface, MessageEffect, MessageFault};
 pub use file::{Added, Growth, OpenScenario};
-pub use groups::Group;
+pub use groups::{Group, Member};
 pub use limits::{
     CellChange, CellLimits, FunctionChange, FunctionLimits, LimitChange, Limited, LinkChange,
     LinkLimits, NetworkLimits, NewLimit, Quantity, UserPlaneChange, UserPlaneLimits,
@@ -47,6 +49,8 @@ pub use live::{
     Access, Block, Configuration, HomeNetworkKeySection, InvalidBlock, KeyFile, Limits,
     LiveCapture, N2, N6, SctpChoice, SubscriberSection,
 };
+pub use profile::{Mix, Portion, Profile};
+pub use protection::{Protection, RadioProtection, UserTraffic};
 pub use radio::{Movement, Radio, Site};
 pub use server::{ServerConfiguration, TlsFiles};
 pub use start::{Anchor, Span, Start, When};
@@ -115,8 +119,6 @@ pub struct Network {
     pub pcf: Option<Pcf>,
     /// The register that keeps devices that are not allowed out of the network. Without it,
     /// no phone is asked which device it is.
-    ///
-    /// The file format has no words for it yet (issue #766).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub eir: Option<Eir>,
     /// The functions that forward packets, by name. If empty, there is one called `upf`, which
@@ -129,7 +131,7 @@ pub struct Network {
     /// The names of the servers in the data network, besides `internet`, which is always there.
     #[serde(skip_serializing_if = "BTreeSet::is_empty")]
     pub servers: BTreeSet<Name>,
-    /// How signaling is protected.
+    /// How signaling and the packets of phones are protected.
     pub security: Security,
 }
 
@@ -137,8 +139,9 @@ pub struct Network {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 #[non_exhaustive]
 pub struct Eir {
-    /// The subscribers whose simulated devices are not allowed, such as stolen ones.
-    pub prohibited: BTreeSet<Supi>,
+    /// The phones and groups whose devices are not allowed, such as stolen ones.
+    #[serde(skip_serializing_if = "BTreeSet::is_empty")]
+    pub prohibited: BTreeSet<Name>,
 }
 
 /// The network slice selection function (NSSF). Steps make slices go away.
@@ -175,6 +178,9 @@ pub struct Gnb {
     /// [`Scenario::limits`] says.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub limits: Option<Limited>,
+    /// What it cannot do for the packets of phones.
+    #[serde(skip_serializing_if = "BTreeSet::is_empty")]
+    pub cannot_protect: BTreeSet<RadioProtection>,
 }
 
 /// A simulated phone.
@@ -252,7 +258,8 @@ fn is_measured_by_default(every: &Duration) -> bool {
     *every == MEASURE_EVERY
 }
 
-/// How signaling is protected. Integrity protection is always 128-NIA2.
+/// How signaling and the packets of phones are protected. The integrity protection of signaling is
+/// always 128-NIA2.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 #[non_exhaustive]
@@ -263,6 +270,9 @@ pub struct Security {
     /// Concealment of the permanent identity when a phone sends it.
     #[serde(default, deserialize_with = "file::word")]
     pub concealment: Concealment,
+    /// Protection of the packets of phones on the radio.
+    #[serde(default, skip_serializing_if = "UserTraffic::is_default")]
+    pub user_traffic: UserTraffic,
 }
 
 /// Encryption of NAS signaling (TS 33.501 §5.5).
@@ -337,6 +347,11 @@ pub enum Action {
     /// The phone deregisters because it is being switched off, so it does not
     /// wait for an answer (TS 24.501 §5.5.2.2).
     SwitchOff,
+    /// The phone is gone from one moment to the next, and tells nobody.
+    Vanish {
+        /// Whether it still has its keys when it comes back.
+        keeps_keys: bool,
+    },
     /// The network deregisters the phone (TS 24.501 §5.5.2.3).
     NetworkDeregister,
     /// The phone asks for a data session (TS 24.501 §6.4.1).
@@ -587,6 +602,16 @@ impl Scenario {
     /// between parts of the file, ordered by line.
     pub fn parse(yaml: &str) -> Result<Self, Vec<Problem>> {
         file::parse(yaml)
+    }
+
+    /// Like [`Scenario::parse`], but also returns what is not wrong in the file, but probably not
+    /// what somebody wants, ordered by line.
+    ///
+    /// # Errors
+    ///
+    /// The same.
+    pub fn parse_with_hints(yaml: &str) -> Result<(Self, Vec<Problem>), Vec<Problem>> {
+        file::parse_with_hints(yaml)
     }
 
     /// How much there is of what costs time and memory, before anybody looks whether it makes

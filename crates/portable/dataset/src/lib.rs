@@ -63,6 +63,8 @@ const XN_U: &str = "xn-u.pcapng";
 const KEYS: &str = "keys.json";
 const JSONL: &str = "events.jsonl";
 const PARQUET: &str = "events.parquet";
+const PHONES_JSONL: &str = "phones.jsonl";
+const PHONES_PARQUET: &str = "phones.parquet";
 const METRICS: &str = "metrics.txt";
 const VALIDATION: &str = "validation.json";
 const MANIFEST: &str = "manifest.json";
@@ -137,6 +139,15 @@ impl<W: Write + Send, F: FnMut(&str) -> io::Result<W>> Recorder<W, F> {
         let mut recorder = Self::start(rows, tables, manifest, names, addresses, create)?;
         recorder.seen = Seen::new(scenario);
         recorder.write(SCENARIO, yaml.as_bytes())?;
+        for format in tables {
+            let name = match format {
+                TableFormat::Jsonl => PHONES_JSONL,
+                TableFormat::Parquet => PHONES_PARQUET,
+            };
+            let file = Hashing::new((recorder.create)(name)?);
+            let file = tables::write_phones(scenario, *format, file)?;
+            recorder.complete(name, file)?;
+        }
         if scenario.capture.export_keys {
             let file = Hashing::new((recorder.create)(KEYS)?);
             recorder.keys = Some(KeyLog::new(scenario, file)?);

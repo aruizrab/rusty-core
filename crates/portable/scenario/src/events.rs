@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     Name,
-    faults::{NSSF, PCF},
+    faults::{EIR, NSSF, PCF},
 };
 
 /// An event, in the words of the event tables. What is absent can be anything.
@@ -260,7 +260,7 @@ const UDM: Kind = Kind::Other("udm");
 const SMF: Kind = Kind::Other("smf");
 const THE_NSSF: Kind = Kind::Other(NSSF);
 const THE_PCF: Kind = Kind::Other(PCF);
-const EIR: Kind = Kind::Other("eir");
+const THE_EIR: Kind = Kind::Other(EIR);
 
 /// What the recording calls the one who tells the others what to do.
 pub(crate) const TIMELINE: &str = "timeline";
@@ -353,6 +353,7 @@ pub const EXCHANGES: &[Exchange] = &[
             "LostSecond",
             NOT_SENT,
             "Release",
+            "Silence",
             "StopListening",
             "UsesSecond",
         ],
@@ -394,11 +395,13 @@ pub const EXCHANGES: &[Exchange] = &[
             "InitialContextSetupResponse",
             "InitialUeMessage",
             "N2Lost",
+            "NasNonDeliveryIndication",
             "NgReset",
             "NgResetAcknowledge",
             "NgSetupRequest",
             "PathSwitchRequest",
             "PduSessionResourceModifyResponse",
+            "PduSessionResourceNotify",
             "PduSessionResourceReleaseResponse",
             "PduSessionResourceSetupResponse",
             "UeContextModificationFailure",
@@ -574,10 +577,15 @@ pub const EXCHANGES: &[Exchange] = &[
         ],
     ),
     exchange(EventInterface::Nnssf, THE_NSSF, AMF, &["Notify"]),
-    exchange(EventInterface::Neir, AMF, EIR, &["CheckEquipmentIdentity"]),
     exchange(
         EventInterface::Neir,
-        EIR,
+        AMF,
+        THE_EIR,
+        &["CheckEquipmentIdentity"],
+    ),
+    exchange(
+        EventInterface::Neir,
+        THE_EIR,
         AMF,
         &["CheckEquipmentIdentityResponse"],
     ),
@@ -700,6 +708,7 @@ pub const EXCHANGES: &[Exchange] = &[
             "Register",
             "StartTraffic",
             "SwitchOff",
+            "Vanish",
         ],
     ),
     exchange(EventInterface::Command, THE_TIMELINE, AMF, &["Deregister"]),
@@ -789,6 +798,7 @@ pub const REPORTS: &[Reports] = &[
             "SlicesAvailable",
             "SlicesChanged",
             "SlicesNotConfirmed",
+            "StillRegistered",
             "TransferRefused",
             "UnexpectedNas",
             "Unreadable",
@@ -831,6 +841,7 @@ pub const REPORTS: &[Reports] = &[
             "AssociationLost",
             "AssociationRefused",
             "AssociationReleased",
+            "CannotProtect",
             "DataSessionChanged",
             "DataSessionNotChanged",
             "DataSessionOpened",
@@ -838,6 +849,7 @@ pub const REPORTS: &[Reports] = &[
             "DataSessionReleased",
             "DataSessionWaits",
             "Ignored",
+            "LessProtected",
             "NoUpf",
             "NodeReport",
             "NotAssociated",
@@ -854,6 +866,7 @@ pub const REPORTS: &[Reports] = &[
             "SessionReport",
             "Unreadable",
             "UpfChosen",
+            "WrongProtection",
         ],
     },
     Reports {
@@ -887,7 +900,7 @@ pub const REPORTS: &[Reports] = &[
         ],
     },
     Reports {
-        node: EIR,
+        node: THE_EIR,
         names: &["Checked", "Ignored"],
     },
     Reports {
@@ -942,6 +955,7 @@ pub const REPORTS: &[Reports] = &[
             "PhoneRejected",
             "PhoneReleased",
             "PhoneSentAway",
+            "ProtectionChanged",
             "ReleaseNotAnswered",
             "ReportedByAmf",
             "ReportedByGnb",
@@ -981,6 +995,7 @@ pub const REPORTS: &[Reports] = &[
         names: &[
             "BurstNotSent",
             "BurstSent",
+            "CameBack",
             "ChallengeRefused",
             "Deregistered",
             "Disconnected",
@@ -992,6 +1007,7 @@ pub const REPORTS: &[Reports] = &[
             "NetworkAuthenticated",
             "NoRoom",
             "NotArrived",
+            "NotHeard",
             "NotSent",
             "NothingToLeave",
             "NothingToReplay",
@@ -1024,6 +1040,7 @@ pub const REPORTS: &[Reports] = &[
             "Unexpected",
             "Untrusted",
             "UsesSecondGnb",
+            "Vanished",
             "WillRetry",
         ],
     },

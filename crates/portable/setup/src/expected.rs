@@ -98,6 +98,7 @@ impl Told {
                 Command::CloseSession(_)
                 | Command::Deregister
                 | Command::SwitchOff
+                | Command::Vanish { .. }
                 | Command::Misbehave { .. },
             )
             | Order::NetworkDeregister
@@ -176,7 +177,8 @@ impl Expected {
             // The AMF hears of the removal before a registration that starts at the
             // same time, which then goes on (TS 24.501 §5.5.2.3.5 d).
             Order::NetworkDeregister if is_registering => {}
-            Order::Phone(Command::Deregister | Command::SwitchOff) | Order::NetworkDeregister => {
+            Order::Phone(Command::Deregister | Command::SwitchOff | Command::Vanish { .. })
+            | Order::NetworkDeregister => {
                 self.expect_gone(node);
             }
             Order::Phone(Command::OpenSession { session, .. }) => {
@@ -213,7 +215,8 @@ impl Expected {
         }
     }
 
-    /// Whether the core refuses this phone, because its subscription is not valid.
+    /// Whether the core refuses this phone, because its subscription is not valid or its device
+    /// is not allowed.
     #[must_use]
     pub fn is_refused(&self, phone: NodeId) -> bool {
         self.refused.get(phone).is_some()
@@ -346,6 +349,7 @@ fn interrupts(order: &Order, session: PduSessionId) -> bool {
             Command::Register
             | Command::Deregister
             | Command::SwitchOff
+            | Command::Vanish { .. }
             | Command::Misbehave { .. } => true,
             Command::CloseSession(closed) => *closed == session,
             Command::OpenSession { .. } | Command::Ping { .. } | Command::StartTraffic { .. } => {

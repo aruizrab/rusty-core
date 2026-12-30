@@ -147,3 +147,6 @@ that you downloaded above. These links stay on the branch that you are reading, 
 not cover patents held by others on the 3GPP standards, and anyone who deploys
 a 5G network should take their own advice on those.
 [Why this license](docs/adr/0001-license.md).
+
+3GPP is a trademark of ETSI, registered for its members and the 3GPP Organizational Partners. Rust is a trademark of the
+Rust Foundation. Rusty Core is independent, and neither affiliated with nor endorsed by any of them.

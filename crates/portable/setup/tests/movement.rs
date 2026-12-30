@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use std::net::Ipv4Addr;
 use std::time::Duration;
 
-use rusty_core_codec::ngap::{Cause, CauseRadioNetwork};
+use rusty_core_codec::ngap::{self, Cause, CauseRadioNetwork};
 use rusty_core_gnb as gnb;
 use rusty_core_node::{EventKind, Input, NodeId, Observer, RunEvent, Time};
 use rusty_core_radio::Position;
@@ -453,7 +453,8 @@ groups:
     gnbs: [west, east]
     open_session_after: 1s
     traffic: {{every: 20ms, timing: steady, uplink: {{packets: 1, octets: 100}}, downlink: {{packets: 5, octets: 200}}}}
-    mobility: {{model: path, points: [{{x: 100, y: 30}}, {{x: 900, y: 30}}], speed: 300km/h}}
+    points: [{{x: 100, y: 30}}, {{x: 900, y: 30}}]
+    mobility: {{model: path, speed: 300km/h}}
 timeline:
   start: {{at: 1s, who: bus, do: register}}
   lost: {{at: 4s, do: drop, who: {{interface: n4, to: {to}}}, count: 1}}
@@ -528,7 +529,8 @@ groups:
     first_supi: imsi-999700000001001
     gnbs: [west, east]
     open_session_after: 10080ms
-    mobility: {model: path, points: [{x: 0, y: 30}, {x: 500, y: 30}], speed: 30m/s}
+    points: [{x: 0, y: 30}, {x: 500, y: 30}]
+    mobility: {model: path, speed: 30m/s}
 timeline:
   start: {at: 1s, who: bus, do: register}
   slow: {at: 10s, for: 3s, do: delay, by: 100ms, who: {interface: n2, from: west}}
@@ -927,7 +929,8 @@ groups:
     gnbs: [west, middle, east]
     slice: "3"
     open_session_after: 1s
-    mobility: {model: path, points: [{x: 0, y: 30}, {x: 2000, y: 30}], speed: 20m/s}
+    points: [{x: 0, y: 30}, {x: 2000, y: 30}]
+    mobility: {model: path, speed: 20m/s}
 timeline:
   arrive: {at: 1s, who: bus, do: register}
   no-slice: {at: 0s, who: nssf, do: withdraw_slice, slice: "3", tracking_areas: ["000002"]}
@@ -969,5 +972,117 @@ fn a_sleeping_phone_survives_an_area_without_its_slice() {
             assert!(silent_for < 60, "at {seconds} s");
         }
         assert!(refusals > 0);
+    }
+}
+
+/// A phone with a session goes from one gNB to the other at 9.6 s, and does this meanwhile.
+fn while_a_phone_goes(steps: &str) -> String {
+    format!(
+        "format: 2
+seed: 1
+network: {{plmn: 999-70, slices: [\"1\"]}}
+radio: {{environment: urban_macro, measure_every: 100ms}}
+gnbs:
+  west: {{id: 000001/24, tracking_area: \"000001\", position: {{x: 0, y: 0}}}}
+  east: {{id: 000002/24, tracking_area: \"000001\", position: {{x: 600, y: 0}}}}
+phones: {{}}
+groups:
+  w:
+    count: 1
+    first_supi: imsi-999700000001001
+    gnbs: [west, east]
+    points: [{{x: 50, y: 10}}, {{x: 550, y: 10}}]
+    mobility: {{model: path, speed: 30m/s}}
+timeline:
+  a: {{at: 1s, who: w-1, do: register}}
+  b: {{at: 1500ms, who: w-1, do: open_session}}
+{steps}capture: {{interfaces: []}}
+stop: {{at: 13s}}
+"
+    )
+}
+
+/// Issue #982. Whoever ends the session, and however far the handover is, the phone hears of it as soon
+/// as it is at the new gNB, and can open the session again.
+#[test]
+fn a_session_can_end_while_its_phone_goes_to_another_gnb() {
+    let scenario = |lag: &str, action: &str, at: u32| {
+        while_a_phone_goes(&format!(
+            "  shut: {{at: {at}ms, who: w-1, do: {action}}}
+  again: {{at: 9800ms, who: w-1, do: open_session}}
+  ping: {{at: 12s, who: w-1, do: ping}}
+{lag}"
+        ))
+    };
+    let slow = "  lag: {at: 0s, who: {interface: radio}, do: delay, by: 20ms, fault: false}\n";
+    let mut given_back = 0;
+    for lag in ["", slow] {
+        for action in ["close_session", "network_close_session"] {
+            for at in (9590..=9660).step_by(10) {
+                let yaml = scenario(lag, action, at);
+                let mut simulation = Simulation::new(&Scenario::parse(&yaml).unwrap()).unwrap();
+                let mut log = GivenBack::default();
+                let end = Time::ZERO.after(Duration::from_secs(13));
+                simulation.sim.run_until(end, &mut log);
+                let AnyNode::Phone(phone) = simulation.sim.node(node(&simulation, "w-1")).unwrap()
+                else {
+                    panic!("not a phone");
+                };
+                assert_eq!(phone.answered_pings(), 1, "{yaml}");
+                assert_eq!(log.lost, [], "{yaml}");
+                given_back += log.count;
+            }
+        }
+    }
+    // The old gNB had something for a phone that was gone.
+    assert!(given_back >= 8, "{given_back}");
+}
+
+/// What gNBs give back to the AMF, and the connections that end for another reason than a handover.
+#[derive(Default)]
+struct GivenBack {
+    count: u32,
+    lost: Vec<gnb::ReleaseReason>,
+}
+
+impl Observer<AnyNode> for GivenBack {
+    fn event(&mut self, event: &RunEvent<'_, Message, Timer, Event>) {
+        match event.kind {
+            EventKind::Sent {
+                to: AMF, message, ..
+            } => {
+                if let Message::N2(octets) = message.without_keys() {
+                    let message = ngap::Message::decode(&octets).expect("it was sent").message;
+                    let is_back = matches!(message, ngap::Message::NasNonDeliveryIndication(_));
+                    self.count += u32::from(is_back);
+                }
+            }
+            EventKind::Reported(Event::Gnb(gnb::Event::PhoneReleased { reason, .. }))
+                if *reason != gnb::ReleaseReason::HandedOver =>
+            {
+                self.lost.push(*reason);
+            }
+            _ => {}
+        }
+    }
+}
+
+/// The old gNB refuses the session, because the phone is on its way, so the new one is asked.
+#[test]
+fn a_session_can_open_while_its_phone_goes_to_another_gnb() {
+    for at in (9560..=9660).step_by(10) {
+        let yaml = while_a_phone_goes(&format!(
+            "  lag: {{at: 0s, who: {{interface: radio}}, do: delay, by: 20ms, fault: false}}
+  open: {{at: {at}ms, who: w-1, do: open_session, session: 2}}
+"
+        ));
+        let mut simulation = Simulation::new(&Scenario::parse(&yaml).unwrap()).unwrap();
+        let end = Time::ZERO.after(Duration::from_secs(13));
+        simulation.sim.run_until(end, &mut ());
+        let phone = simulation.sim.node(node(&simulation, "w-1")).unwrap();
+        let AnyNode::Phone(phone) = phone else {
+            panic!("not a phone");
+        };
+        assert_eq!(phone.data_sessions().count(), 2, "{yaml}");
     }
 }

@@ -15,8 +15,8 @@ use serde_saphyr::options::MergeKeyPolicy;
 use serde_saphyr::{Budget, Location, UserMessageFormatter};
 
 use crate::{
-    Authentication, Capture, Gnb, Interface, MEASURE_EVERY, Name, Network, Nssf, Pcf, Phone,
-    Problem, Scenario, Security, Stop, Subscription, TableFormat, UpfChoice,
+    Authentication, Capture, Eir, Gnb, Interface, MEASURE_EVERY, Name, Network, Nssf, Pcf, Phone,
+    Problem, RadioProtection, Scenario, Security, Stop, Subscription, TableFormat, UpfChoice,
     events::TIMELINE,
     faults::{DATA_NETWORK, UPF},
     groups::traffic_end,
@@ -30,6 +30,7 @@ mod limits;
 mod old;
 mod open;
 mod order;
+mod profiles;
 mod radio;
 mod spread;
 mod start;
@@ -42,6 +43,7 @@ use groups::GroupFile;
 pub use growth::Growth;
 use limits::{GnbLimitsFile, LimitsFile};
 pub use open::{Added, OpenScenario};
+use profiles::Profiles;
 use radio::{PositionFile, RadioFile};
 use timeline::StepFile;
 use user_plane::{MAX_SERVERS, MAX_UPFS, Reach, ServerFile, ServerFiles, UpfFile, UpfFiles};
@@ -94,8 +96,13 @@ pub(crate) struct File {
     gnbs: BTreeMap<Name, GnbFile>,
     /// Simulated phones by name.
     phones: BTreeMap<Name, PhoneFile>,
+    /// What phones of groups are and do by themselves, by the name of the profile.
+    #[serde(default)]
+    #[schemars(with = "BTreeMap<Name, profiles::ProfileFile>")]
+    profiles: Profiles,
     /// Groups of simulated phones by name.
     #[serde(default)]
+    #[schemars(with = "BTreeMap<Name, groups::WrittenGroup>")]
     groups: BTreeMap<Name, GroupFile>,
     /// Everything that happens, by the name of the step. Steps at the same time happen in the
     /// order of their names.
@@ -126,6 +133,11 @@ struct NetworkFile {
     #[serde(default, deserialize_with = "present")]
     #[schemars(with = "NssfFile", transform = without_default)]
     nssf: Option<NssfFile>,
+    /// The equipment identity register (5G-EIR), which keeps devices out of the network. If
+    /// absent, the network has none, and no phone is asked which device it is.
+    #[serde(default, deserialize_with = "present")]
+    #[schemars(with = "EirFile", transform = without_default)]
+    eir: Option<EirFile>,
     /// How often a phone without a connection says that it is still there, which is every hour
     /// if absent. If it is silent for longer, the core gives it up.
     #[serde(default, deserialize_with = "present")]
@@ -155,7 +167,7 @@ struct NetworkFile {
     #[serde(default)]
     #[schemars(with = "BTreeMap<Name, ServerFile>", extend("maxProperties" = MAX_SERVERS))]
     servers: ServerFiles,
-    /// How signaling is protected.
+    /// How signaling and the packets of phones are protected.
     #[serde(default)]
     security: Security,
 }
@@ -165,6 +177,27 @@ struct NetworkFile {
 #[serde(deny_unknown_fields)]
 #[schemars(rename = "Nssf")]
 struct NssfFile {}
+
+/// The register of devices that are not allowed.
+#[derive(Clone, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+#[schemars(rename = "Eir")]
+struct EirFile {
+    /// The phones and groups whose devices are not allowed, such as stolen ones. The core
+    /// refuses them when they register.
+    #[serde(default)]
+    #[schemars(with = "Vec<Name>", extend("uniqueItems" = true))]
+    prohibited: Vec<Spanned<Name>>,
+}
+
+impl EirFile {
+    fn into_eir(self) -> Eir {
+        let prohibited = self.prohibited.into_iter().map(|name| name.value);
+        Eir {
+            prohibited: prohibited.collect(),
+        }
+    }
+}
 
 /// The function that tells the core what data sessions may do.
 #[derive(Clone, Deserialize, JsonSchema)]
@@ -210,6 +243,11 @@ struct GnbFile {
     #[serde(default, deserialize_with = "present")]
     #[schemars(with = "GnbLimitsFile", transform = without_default)]
     limits: Option<GnbLimitsFile>,
+    /// What it cannot do for the packets of phones on the radio. It refuses data sessions that
+    /// require it.
+    #[serde(default)]
+    #[schemars(with = "Vec<RadioProtection>", extend("uniqueItems" = true))]
+    cannot_protect: Vec<Spanned<Word<RadioProtection>>>,
 }
 
 #[derive(Clone, Deserialize, JsonSchema)]
@@ -444,6 +482,23 @@ fn read_scenario(yaml: &str) -> Result<File, Vec<Problem>> {
 
 pub(crate) fn parse(yaml: &str) -> Result<Scenario, Vec<Problem>> {
     checked(read_scenario(yaml)?)
+}
+
+/// Also says what is not wrong, but probably not what somebody wants, in the order of the file.
+pub(crate) fn parse_with_hints(yaml: &str) -> Result<(Scenario, Vec<Problem>), Vec<Problem>> {
+    let file = read_scenario(yaml)?;
+    let mut hints = Problems::default();
+    file.profile_hints(&mut hints);
+    let chosen = file.chosen_profiles();
+    let scenario = checked(file)?;
+    for step in scenario.for_nobody() {
+        if let Some(at) = chosen.get(step) {
+            let message = "nobody who could do this step gets such a profile".to_owned();
+            hints.add(*at, message);
+        }
+    }
+    let hints = hints.into_result().err().unwrap_or_default();
+    Ok((scenario, hints))
 }
 
 fn checked(file: File) -> Result<Scenario, Vec<Problem>> {
@@ -720,7 +775,7 @@ impl File {
                         continue;
                     } else {
                         format!(
-                            "no group with `mobility` has both {name} and {}, so they need no connection",
+                            "no group with `area` or `points` has both {name} and {}, so they need no connection",
                             other.value
                         )
                     }
@@ -755,6 +810,11 @@ impl File {
                 let message = "`inactivity_timer` has to be at least `1s`".to_owned();
                 problems.add(timer.referenced, message);
             }
+            let missing = gnb.cannot_protect.iter();
+            problems.repeats(
+                missing.map(|it| (it.referenced, it.value.0)).collect(),
+                |_, place| format!("this protection is already {place}"),
+            );
         }
         self.check_xn(problems);
         self.check_user_plane(problems);
@@ -787,6 +847,7 @@ impl File {
                 check_requested_slices(requested, problems);
             }
         }
+        self.check_profiles(problems);
         self.check_groups(problems);
         self.check_radio(problems);
         self.check_limits(problems);
@@ -797,7 +858,33 @@ impl File {
             problems.add(every.referenced, message);
         }
         self.check_names(problems);
+        self.check_prohibited(problems);
         self.check_steps(problems);
+    }
+
+    /// The register can only forbid the devices of phones and groups that the file has.
+    fn check_prohibited(&self, problems: &mut Problems) {
+        let names = self.network.eir.iter().flat_map(|eir| &eir.prohibited);
+        problems.repeats(
+            names
+                .clone()
+                .map(|name| (name.referenced, &name.value))
+                .collect(),
+            |name, place| format!("{name} is already listed {place}"),
+        );
+        for name in names {
+            let value = &name.value;
+            if self.phones.contains_key(value) || self.groups.contains_key(value) {
+                continue;
+            }
+            let message = match self.group_of(value) {
+                Some(group) => format!(
+                    "{value} is a phone of the group {group}, of which only all phones can be listed"
+                ),
+                None => format!("there is no phone or group called {value}"),
+            };
+            problems.add(name.referenced, message);
+        }
     }
 
     /// Reports things that have the same name, because a step names only one of them.
@@ -876,6 +963,7 @@ impl File {
                 inactivity_timer: gnb.inactivity_timer.as_ref().map(|time| time.value.0),
                 site: gnb.site(radio.as_ref()),
                 limits: gnb.own_limits(&limits.all),
+                cannot_protect: gnb.cannot_protect.iter().map(|it| it.value.0).collect(),
                 id: gnb.id.value,
                 tracking_area: gnb.tracking_area.value,
             };
@@ -894,7 +982,7 @@ impl File {
             (name, phone)
         });
         let groups = self.groups.into_iter();
-        let groups = groups.map(|(name, group)| (name, group.into_group()));
+        let groups = groups.map(|(name, group)| (name, group.into_group(&self.profiles)));
         let timeline = self.timeline.into_iter().filter_map(|(name, step)| {
             let inherited = inherited.remove(&name);
             Some((name, step.into_step(inherited, &functions)?))
@@ -906,7 +994,7 @@ impl File {
                 plmn: self.network.plmn,
                 slices,
                 nssf: self.network.nssf.map(|NssfFile {}| Nssf {}),
-                eir: None,
+                eir: self.network.eir.map(EirFile::into_eir),
                 periodic_update: other_than_usual(self.network.periodic_update),
                 pcf: self.network.pcf.map(|PcfFile {}| Pcf {}),
                 upfs,
