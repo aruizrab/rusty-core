@@ -682,6 +682,7 @@ impl Sent {
                 | Uplink::Arrive { .. }
                 | Uplink::Listen(_)
                 | Uplink::StopListening(_)
+                | Uplink::Silence
                 | Uplink::Release) => in_words("radio", tagged(&uplink)?),
             },
             Message::Downlink(downlink) => match downlink {

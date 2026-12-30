@@ -324,6 +324,11 @@ pub enum Action {
     /// The phone deregisters because it is being switched off, so it does not
     /// wait for an answer (TS 24.501 §5.5.2.2).
     SwitchOff,
+    /// The phone is gone from one moment to the next, and tells nobody.
+    Vanish {
+        /// Whether it still has its keys when it comes back.
+        keeps_keys: bool,
+    },
     /// The network deregisters the phone (TS 24.501 §5.5.2.3).
     NetworkDeregister,
     /// The phone asks for a data session (TS 24.501 §6.4.1).

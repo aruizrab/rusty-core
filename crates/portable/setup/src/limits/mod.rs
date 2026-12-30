@@ -486,17 +486,20 @@ impl Limits {
         let Some(has_left) = has_left else {
             return;
         };
+        // A gNB goes on sending to a phone that is silent, because it does not know yet.
+        let is_silent = matches!(carried.message, Message::Uplink(Uplink::Silence));
         let mut is_old = false;
-        if !matches!(carried.message, Message::Uplink(Uplink::Release)) {
+        if !is_silent && !matches!(carried.message, Message::Uplink(Uplink::Release)) {
             let newest = self.arrived_with.entry(phone).or_insert(carried.cause);
             is_old = carried.cause < *newest;
             *newest = carried.cause.max(*newest);
         }
         // Only cells in which something waits have to act.
-        let left = self
-            .wakes
-            .iter()
-            .filter(|&&(_, gnb, _)| has_left(gnb, carried.to) && (!is_old || gnb == carried.to));
+        let left = self.wakes.iter().filter(|&&(_, gnb, direction)| {
+            has_left(gnb, carried.to)
+                && (!is_old || gnb == carried.to)
+                && (!is_silent || direction == Direction::Up)
+        });
         // In the order of the cells. This type of set exists already, so it adds little to the program.
         let mut in_order = BTreeSet::new();
         in_order.extend(left.map(|&(_, gnb, direction)| (now, gnb, direction)));
@@ -725,7 +728,7 @@ fn returned(
 const fn cells_left(carried: &Carried<Message>) -> Option<fn(NodeId, NodeId) -> bool> {
     match carried.message {
         Message::Uplink(Uplink::Arrive { .. }) => Some(|gnb, to| gnb != to),
-        Message::Uplink(Uplink::Release) => Some(|gnb, to| gnb == to),
+        Message::Uplink(Uplink::Release | Uplink::Silence) => Some(|gnb, to| gnb == to),
         // It drops what it had.
         Message::Uplink(Uplink::Connect { .. }) => Some(|_, _| true),
         _ => None,
@@ -735,7 +738,9 @@ const fn cells_left(carried: &Carried<Message>) -> Option<fn(NodeId, NodeId) -> 
 /// The gNB, the phone and the direction of a message on the radio. Those that no radio has take no part.
 const fn place(carried: &Carried<Message>) -> Option<(NodeId, NodeId, Direction)> {
     match carried.message {
-        Message::Uplink(Uplink::Listen(_) | Uplink::StopListening(_) | Uplink::Release) => None,
+        Message::Uplink(
+            Uplink::Listen(_) | Uplink::StopListening(_) | Uplink::Silence | Uplink::Release,
+        ) => None,
         Message::Uplink(_) => Some((carried.to, carried.from, Direction::Up)),
         Message::Downlink(_) => Some((carried.from, carried.to, Direction::Down)),
         _ => None,

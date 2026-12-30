@@ -444,6 +444,7 @@ fn uplink_name(uplink: &gnb::Uplink) -> String {
         gnb::Uplink::Arrive { .. } => "arrival from another gNB",
         gnb::Uplink::Listen(_) => "phone listens for pages",
         gnb::Uplink::StopListening(_) => "phone ignores pages",
+        gnb::Uplink::Silence => "silence of the phone",
         gnb::Uplink::Release => "loss of the radio connection",
     }
     .to_owned()
@@ -525,6 +526,7 @@ fn command_name(command: &ue::Command) -> String {
         ue::Command::Register => "command to register".to_owned(),
         ue::Command::Deregister => "command to leave the network".to_owned(),
         ue::Command::SwitchOff => "command to switch off".to_owned(),
+        ue::Command::Vanish { .. } => "command to vanish".to_owned(),
         ue::Command::OpenSession { session, .. } => {
             format!("command to open data session {session}")
         }
@@ -638,6 +640,10 @@ fn amf_event(event: &amf::Event, names: &BTreeMap<NodeId, String>) -> String {
         amf::Event::Recognized(phone) => {
             format!("recognized phone {} by its keys", phone.get())
         }
+        amf::Event::StillRegistered(phone) => format!(
+            "still had a registration of phone {}, which starts anew",
+            phone.get()
+        ),
         amf::Event::RegistrationRequested {
             phone,
             kind,
@@ -1398,10 +1404,8 @@ fn phone_event(event: &ue::Event, names: &BTreeMap<NodeId, String>) -> Option<St
         ue::Event::ChallengeRefused(cause) => refused_challenge(&format!("{cause:?}")),
         ue::Event::EapChallengeRefused(refusal) => refused_challenge(eap_refusal(*refusal)),
         ue::Event::Secured { ciphering } => {
-            format!(
-                "protects its messages from now on, {}",
-                encryption(*ciphering)
-            )
+            let how = encryption(*ciphering);
+            format!("protects its messages from now on, {how}")
         }
         ue::Event::SecurityRefused(cause) => {
             format!("refuses to protect its messages in this way: {cause:?}")
@@ -1473,10 +1477,8 @@ fn phone_event(event: &ue::Event, names: &BTreeMap<NodeId, String>) -> Option<St
             format!("could not send a ping in data session {session}: {reason}")
         }
         ue::Event::BurstSent { session, amount } => {
-            format!(
-                "sent {} of traffic in data session {session}",
-                size(*amount)
-            )
+            let amount = size(*amount);
+            format!("sent {amount} of traffic in data session {session}")
         }
         ue::Event::BurstNotSent { session, reason } => {
             format!("could not send traffic in data session {session}: {reason}")
@@ -1486,6 +1488,9 @@ fn phone_event(event: &ue::Event, names: &BTreeMap<NodeId, String>) -> Option<St
         }
         ue::Event::HandedOver { to } => format!("moves to {}", name(names, *to)),
         ue::Event::NotArrived { at } => format!("got no answer from {}", name(names, *at)),
+        ue::Event::Vanished => "vanished without a word".to_owned(),
+        ue::Event::CameBack => "is back after it vanished".to_owned(),
+        ue::Event::NotHeard => "did not hear that, because it vanished".to_owned(),
         ue::Event::Misbehaves(how) => format!("starts to {}", misbehavior(*how)),
         ue::Event::NothingToReplay => "has sent nothing that it could replay".to_owned(),
         ue::Event::PacketDropped { session } => {

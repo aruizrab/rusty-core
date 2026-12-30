@@ -51,6 +51,7 @@ impl Log {
             | Uplink::Arrive { .. }
             | Uplink::Listen(_)
             | Uplink::StopListening(_)
+            | Uplink::Silence
             | Uplink::Release
             | Uplink::Data { .. } => None,
         });
