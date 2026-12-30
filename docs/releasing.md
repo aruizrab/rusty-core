@@ -37,8 +37,8 @@ the program knows its version, and `main` keeps the changelog for the official r
 After each merge, once CI has passed on `main`, the workflow updates the
 [release pull request](https://github.com/aruizrab/rusty-core/pulls?q=is%3Aopen+head%3Aautomation%2Frelease).
 It holds the next version, its changelog and the [skill](ai-agents.md) for it. The readme, the
-quick start, [container.md](container.md) and the landing page get the version too, so that `main` always shows how to try
-the newest release and links to the quick start that fits it.
+quick start, [container.md](container.md), the [job for Kubernetes](clusters.md#kubernetes) and the landing page get the
+version too, so that `main` always shows how to try the newest release and links to the quick start that fits it.
 From the merge until the release is published, the quick start names a file that is not there yet. The
 [install script](install.md) asks for the newest release, so it goes on installing the one before.
 

@@ -14,6 +14,8 @@ use rusty_core_dataset::VERSION;
 use rusty_core_scenario::Scenario;
 use serde::{Deserialize, Serialize};
 
+use crate::failure::Failure;
+use crate::files::{is_one_file, sync, sync_directory};
 use crate::record::Completed;
 
 /// Below the directory of the batch, where the processes that work there have what is unfinished.
@@ -117,20 +119,21 @@ impl Store {
 
     /// How a run ended that is finished already, if it is. The error says why this run cannot be
     /// recorded here.
-    pub(super) fn find(&self, name: &str, scenario: &Scenario) -> Result<Option<Record>, String> {
+    pub(super) fn find(&self, name: &str, scenario: &Scenario) -> Result<Option<Record>, Failure> {
         self.look(name, &scenario.hash(), scenario.seed)
     }
 
-    fn look(&self, name: &str, scenario: &str, seed: u64) -> Result<Option<Record>, String> {
+    fn look(&self, name: &str, scenario: &str, seed: u64) -> Result<Option<Record>, Failure> {
         let path = self.record_of(name);
         let text = match fs::read_to_string(&path) {
             Ok(text) => text,
             Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
-            Err(error) => return Err(format!("cannot read {}: {error}", path.display())),
+            Err(error) => return Err(format!("cannot read {}: {error}", path.display()).into()),
         };
         let path = path.display();
-        let found: Record = serde_json::from_str(&text)
-            .map_err(|error| format!("{path} does not say how a run ended: {error}"))?;
+        let found: Record = serde_json::from_str(&text).map_err(|error| {
+            Failure::ran(format!("{path} does not say how a run ended: {error}"))
+        })?;
         let other = if found.version != VERSION {
             format!("version {}", found.version)
         } else if found.scenario != scenario {
@@ -141,23 +144,23 @@ impl Store {
         } else {
             return Ok(Some(found));
         };
-        Err(format!(
+        Err(Failure::ran(format!(
             "{path} is of a run of {other}, so record in another directory"
-        ))
+        )))
     }
 
     /// Gives a dataset its name, and writes down how its run ended. Returns what is written there.
     ///
     /// If the run is finished already, that stays as it is. This dataset is deleted then, and also
     /// if anything goes wrong.
-    pub(super) fn keep(&self, record: Record) -> Result<Record, String> {
+    pub(super) fn keep(&self, record: Record) -> Result<Record, Failure> {
         let name = record.name.clone();
         let result = self.publish(record);
         self.discard(&name);
         result
     }
 
-    fn publish(&self, record: Record) -> Result<Record, String> {
+    fn publish(&self, record: Record) -> Result<Record, Failure> {
         let unfinished = self.unfinished(&record.name);
         let directory = self.directory.join(&record.name);
         let cannot = |error| format!("cannot record in {}: {error}", directory.display());
@@ -171,14 +174,14 @@ impl Store {
         }
         if let Err(error) = fs::rename(&unfinished, &directory) {
             if !directory.exists() {
-                return Err(cannot(error));
+                return Err(cannot(error).into());
             }
             // Whatever the reason was, only the same dataset may be there.
             if !has_files_of(&directory, &unfinished).map_err(cannot)? {
-                return Err(format!(
+                return Err(Failure::ran(format!(
                     "{} holds something else, so record in another directory",
                     directory.display()
-                ));
+                )));
             }
         }
         // Whoever finds the record relies on the dataset, also after a power failure.
@@ -212,7 +215,8 @@ impl Store {
         let cannot = |error| Left::NotTaken(format!("cannot lock {}: {error}", path.display()));
         // Another process may do the same now, and only replaces this file while it has this lock.
         let _lock = lock_current(&path).map_err(cannot)?;
-        let found = self.find(name, scenario).map_err(Left::NotTaken)?;
+        let found = self.find(name, scenario);
+        let found = found.map_err(|failure| Left::NotTaken(failure.message))?;
         let mut record = found.ok_or_else(|| cannot(ErrorKind::NotFound.into()))?;
         let dataset = self.directory.join(name);
         // If it is gone, somebody took it, maybe this very program before it was cut short.
@@ -278,19 +282,6 @@ fn lock_current(path: &Path) -> io::Result<File> {
     }
 }
 
-/// Only Unix says it. Elsewhere, this takes them for the same.
-fn is_one_file(one: &File, other: &File) -> io::Result<bool> {
-    let [one, other] = [one.metadata()?, other.metadata()?];
-    #[cfg(unix)]
-    let is_one = {
-        use std::os::unix::fs::MetadataExt as _;
-        (one.dev(), one.ino()) == (other.dev(), other.ino())
-    };
-    #[cfg(not(unix))]
-    let is_one = one.is_file() == other.is_file();
-    Ok(is_one)
-}
-
 /// Whether a directory has each file of a dataset. Only `host.json` may differ, as it always does.
 fn has_files_of(directory: &Path, dataset: &Path) -> io::Result<bool> {
     for entry in fs::read_dir(dataset)? {
@@ -323,22 +314,6 @@ fn is_same(one: File, other: File) -> io::Result<bool> {
         one.consume(length);
         other.consume(length);
     }
-}
-
-/// Waits until the files in a directory are on the disk.
-fn sync(directory: &Path) -> io::Result<()> {
-    for entry in fs::read_dir(directory)? {
-        File::open(entry?.path())?.sync_all()?;
-    }
-    sync_directory(directory)
-}
-
-/// Waits until the names in a directory are on the disk, where the system can do that.
-fn sync_directory(directory: &Path) -> io::Result<()> {
-    if cfg!(unix) {
-        File::open(directory)?.sync_all()?;
-    }
-    Ok(())
 }
 
 /// A directory that only this process uses, and that goes away with it.
@@ -563,7 +538,7 @@ mod tests {
             (String::new(), "does not say how a run ended"),
         ] {
             fs::write(&path, &there).unwrap();
-            let error = store.keep(make(&store, "a")).unwrap_err();
+            let error = store.keep(make(&store, "a")).unwrap_err().message;
             assert!(error.contains(expected), "{error}");
             assert_eq!(fs::read_to_string(&path).unwrap(), there);
             assert!(!root.join("run").exists());
@@ -603,7 +578,7 @@ mod tests {
         // As if the first had been killed before it wrote this down.
         fs::remove_file(root.join("run.json")).unwrap();
 
-        let error = second.keep(other).unwrap_err();
+        let error = second.keep(other).unwrap_err().message;
 
         assert!(error.contains("holds something else"), "{error}");
         assert_eq!(fs::read(root.join("run/manifest.json")).unwrap(), b"a");

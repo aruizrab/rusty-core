@@ -1,6 +1,7 @@
 //! Records a run in a directory.
 
 mod beside;
+mod whole;
 
 use std::env::consts;
 use std::fs::{self, File};
@@ -22,6 +23,7 @@ use crate::STACK;
 
 use beside::Beside;
 pub(crate) use beside::Queue;
+pub(crate) use whole::Unfinished;
 
 /// A run that is being recorded.
 pub(crate) struct Recording {
@@ -185,14 +187,12 @@ pub(crate) fn record<T>(
     jobs: usize,
     simulation: &mut Simulation,
     run: impl FnOnce(&mut Simulation, &mut Recording) -> T,
-) -> Result<(T, Completed), String> {
-    let cannot_record = |error| format!("cannot record in {}: {error}", directory.display());
+) -> io::Result<(T, Completed)> {
     let (names, addresses) = (simulation.names.clone(), simulation.addresses.clone());
     let new = |create| Recorder::new(scenario, yaml, names, addresses, create);
-    let mut recording =
-        Recording::start(directory, &Options::simulation(jobs), new).map_err(cannot_record)?;
+    let mut recording = Recording::start(directory, &Options::simulation(jobs), new)?;
     let result = run(simulation, &mut recording);
-    let completed = recording.finish(Some(simulation)).map_err(cannot_record)?;
+    let completed = recording.finish(Some(simulation))?;
     Ok((result, completed))
 }
 

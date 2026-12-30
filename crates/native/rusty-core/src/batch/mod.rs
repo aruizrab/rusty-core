@@ -25,6 +25,7 @@ mod store;
 use program::Program;
 use store::{Left, Record, Store};
 
+use crate::failure::{Failure, Kind};
 use crate::{STACK, cannot_write_output, problems_in, record, sim};
 
 /// What to run, as the command line says it.
@@ -151,14 +152,15 @@ impl Batch {
     /// # Errors
     ///
     /// If anything failed. The other runs are done even then, unless the output cannot be written.
-    pub(crate) fn run(&self) -> Result<(), String> {
+    pub(crate) fn run(&self) -> Result<(), Failure> {
         let sources = self.sources()?;
         let count = self
             .seeds_per_file()
             .and_then(|seeds| seeds.checked_mul(sources.len()))
-            .ok_or("these are more runs than this machine can count")?;
+            .ok_or_else(|| Failure::wrong("these are more runs than this machine can count"))?;
         let count = self.part.map_or(count, |part| part.count(count));
-        let program = self.then.as_deref().map(Program::find).transpose()?;
+        let program = self.then.as_deref().map(Program::find).transpose();
+        let program = program.map_err(Failure::wrong)?;
         let store = self.directory.as_deref().map(Store::open).transpose()?;
         let target = store.map(|store| Target { store, program });
         let jobs = self.jobs.or_else(|| thread::available_parallelism().ok());
@@ -169,6 +171,8 @@ impl Batch {
         let mut invalid = Vec::new();
         let (mut not_taken, mut not_finished) = (Vec::new(), Vec::new());
         let mut simulated = Duration::ZERO;
+        // Whether another try can bring more than this one.
+        let mut can_help = false;
         let mut out = io::stdout().lock();
         let threads = side_by_side(
             count,
@@ -190,6 +194,7 @@ impl Batch {
                         if !ended.is_valid {
                             invalid.push(name.clone());
                         }
+                        can_help |= ended.left.is_some();
                         let why = ended.left.map(|left| match left {
                             Left::NotTaken(why) => {
                                 not_taken.push(name.clone());
@@ -205,7 +210,10 @@ impl Batch {
                             Some(why) => (format!("{why}, after {}", ended.text), false),
                         }
                     }
-                    Err(problem) => (problem, false),
+                    Err(failure) => {
+                        can_help |= failure.kind == Kind::Hindered;
+                        (failure.message, false)
+                    }
                 };
                 failed += usize::from(!is_right);
                 let verdict = if is_right { "" } else { "failed: " };
@@ -241,6 +249,22 @@ impl Batch {
         if failed == 0 {
             return Ok(());
         }
+        let problems = self.explain(failed, count, &not_taken, &not_finished);
+        Err(if can_help {
+            problems.into()
+        } else {
+            Failure::ran(problems)
+        })
+    }
+
+    /// What went wrong in the whole batch.
+    fn explain(
+        &self,
+        failed: usize,
+        count: usize,
+        not_taken: &[String],
+        not_finished: &[String],
+    ) -> String {
         let mut problems = vec![format!("{failed} of {count} runs failed")];
         if let Some(program) = self.then.as_ref().filter(|_| !not_taken.is_empty()) {
             let (program, names) = (program.display(), not_taken.join(" "));
@@ -252,7 +276,7 @@ impl Batch {
                 "these datasets were taken, but that could not be noted or they could not be deleted: {names}"
             ));
         }
-        Err(problems.join("\n"))
+        problems.join("\n")
     }
 
     /// The place in the whole batch of a run of this part.
@@ -261,25 +285,25 @@ impl Batch {
     }
 
     /// Reads the files. One that cannot be read only makes its own runs fail.
-    fn sources(&self) -> Result<Vec<Source>, String> {
+    fn sources(&self) -> Result<Vec<Source>, Failure> {
         let mut names = BTreeMap::new();
         let mut sources = Vec::new();
         for path in &self.files {
             let stem = path.file_stem().unwrap_or(path.as_os_str());
             let name = stem.to_string_lossy().into_owned();
             if let Some(other) = names.insert(name.clone(), path) {
-                return Err(format!(
+                return Err(Failure::wrong(format!(
                     "the runs of {} and {} would both be called {name}",
                     other.display(),
                     path.display()
-                ));
+                )));
             }
             if self.directory.is_some() && self.seeds.is_none() && !store::is_free(&name) {
-                return Err(format!(
+                return Err(Failure::wrong(format!(
                     "the run of {} cannot be called {name}, because batch has files of its own \
                      with such names",
                     path.display()
-                ));
+                )));
             }
             let yaml = fs::read_to_string(path).map_err(|error| error.to_string());
             sources.push(Source { name, yaml });
@@ -325,17 +349,19 @@ impl Batch {
         target: Option<&Target>,
         index: usize,
         jobs: usize,
-    ) -> Result<Ended, String> {
+    ) -> Result<Ended, Failure> {
         let (source, seed) = self.find(sources, index);
         let yaml = source.yaml.as_ref().map_err(Clone::clone)?;
         let parsed = match seed {
             Some(seed) => Scenario::parse_with_seed(yaml, seed),
             None => Scenario::parse(yaml).map(|scenario| (yaml.clone(), scenario)),
         };
-        let (yaml, scenario) = parsed.map_err(|problems| problems_in(&problems, "", "; "))?;
+        let (yaml, scenario) =
+            parsed.map_err(|problems| Failure::ran(problems_in(&problems, "", "; ")))?;
         let simulated = scenario.stop.at;
         let Some(Target { store, program }) = target else {
-            let mut simulation = Simulation::new(&scenario).map_err(|error| error.to_string())?;
+            let mut simulation =
+                Simulation::new(&scenario).map_err(|error| Failure::ran(error.to_string()))?;
             simulation
                 .sim
                 .run_until(Time::ZERO.after(simulated), &mut ());
@@ -353,7 +379,8 @@ impl Batch {
             let left = self.hand_over(&name, &scenario, store, program.as_ref());
             return Ok(ended(&found, None, left));
         }
-        let mut simulation = Simulation::new(&scenario).map_err(|error| error.to_string())?;
+        let mut simulation =
+            Simulation::new(&scenario).map_err(|error| Failure::ran(error.to_string()))?;
         let directory = store.unfinished(&name);
         let recorded = record::record(
             &directory,
@@ -367,7 +394,10 @@ impl Batch {
             },
         );
         // Half a dataset is of no use, and the disk may be full.
-        let ((), completed) = recorded.inspect_err(|_| store.discard(&name))?;
+        let ((), completed) = recorded.map_err(|error| {
+            store.discard(&name);
+            format!("cannot record in {}: {error}", directory.display())
+        })?;
         let (text, is_right) = outcome(&scenario, &simulation);
         let record = Record::new(&name, &scenario, is_right, text, completed);
         let record = store.keep(record)?;
@@ -489,8 +519,8 @@ impl fmt::Display for Speed {
 fn side_by_side<T: Send>(
     count: usize,
     jobs: usize,
-    work: impl Fn(usize) -> Result<T, String> + Sync,
-    mut done: impl FnMut(usize, Result<T, String>) -> Result<(), String>,
+    work: impl Fn(usize) -> Result<T, Failure> + Sync,
+    mut done: impl FnMut(usize, Result<T, Failure>) -> Result<(), String>,
 ) -> Result<usize, String> {
     let next = AtomicUsize::new(0);
     let stopped = AtomicBool::new(false);
@@ -503,7 +533,7 @@ fn side_by_side<T: Send>(
             }
             // Nothing that the work changed is used after a panic, because it is all its own.
             let result = panic::catch_unwind(AssertUnwindSafe(|| work(index)));
-            let result = result.unwrap_or_else(|panic| Err(what_panicked(&*panic)));
+            let result = result.unwrap_or_else(|panic| Err(Failure::ran(what_panicked(&*panic))));
             if sender.send((index, result)).is_err() {
                 break;
             }
@@ -646,7 +676,7 @@ mod tests {
             last_is_done.fetch_or(index == 9, Ordering::Relaxed);
             assert_ne!(index, 4, "four is bad");
             if index == 6 {
-                return Err("no six".to_owned());
+                return Err(Failure::ran("no six"));
             }
             Ok(index)
         };
@@ -659,8 +689,8 @@ mod tests {
         for (place, (index, result)) in found.iter().enumerate() {
             assert_eq!(*index, place);
             match (index, result) {
-                (4, Err(text)) => assert!(text.contains("four is bad"), "{text}"),
-                (6, Err(text)) => assert_eq!(text, "no six"),
+                (4, Err(it)) => assert!(it.message.contains("four is bad"), "{it:?}"),
+                (6, Err(it)) => assert_eq!(it.message, "no six"),
                 (_, result) => assert_eq!(*result, Ok(place)),
             }
         }

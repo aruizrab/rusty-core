@@ -5,7 +5,7 @@ use std::ffi::OsString;
 use std::fmt;
 use std::fs;
 use std::io::{self, Write as _};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use rusty_core_node::{Observer, Time};
@@ -15,6 +15,8 @@ use rusty_core_setup::{AnyNode, Simulation};
 mod batch;
 mod call;
 mod describe;
+mod failure;
+mod files;
 mod play;
 mod record;
 #[cfg(target_os = "linux")]
@@ -24,6 +26,7 @@ mod sim;
 
 use batch::Batch;
 use call::End;
+use failure::Failure;
 
 /// That of musl lets only one thread at a time allocate, so runs side by side would wait for each
 /// other most of the time.
@@ -53,7 +56,8 @@ const STACK: usize = 8 << 20;
 const USAGE: &str = concat!(
     "\
 Usage:
-  rusty-core sim <file> [<directory>]  Run a scenario on virtual time, and record
+  rusty-core sim [--seed <number>] <file> [<directory>]
+                                       Run a scenario on virtual time, and record
                                        it in a new directory
   rusty-core batch [--seeds <first>-<last>] [--jobs <count>]
                    [--part <index>/<count>] [--record <directory>]
@@ -97,8 +101,13 @@ fn main() -> ExitCode {
         end_on_signals();
     }
     let result = match words[..] {
-        [Some("sim"), _] => simulate(Path::new(&args[1]), None),
-        [Some("sim"), _, _] => simulate(Path::new(&args[1]), Some(Path::new(&args[2]))),
+        [Some("sim"), _, ..] => match Sim::parse(&args[1..]) {
+            Ok(sim) => sim.run(),
+            Err(message) => {
+                eprintln!("{message}\n{USAGE}");
+                return ExitCode::from(2);
+            }
+        },
         [Some("play"), _] => play::play(Path::new(&args[1]), None),
         [Some("play"), _, _] => play::play(Path::new(&args[1]), Some(Path::new(&args[2]))),
         [Some("restore"), _] => play::restore(Path::new(&args[1]), None, false),
@@ -108,16 +117,18 @@ fn main() -> ExitCode {
         [Some("fork"), _] => play::restore(Path::new(&args[1]), None, true),
         [Some("fork"), _, _] => play::restore(Path::new(&args[1]), Some(Path::new(&args[2])), true),
         #[cfg(target_os = "linux")]
-        [Some("run"), _, _] => run::run(Path::new(&args[1]), Path::new(&args[2]), None),
+        [Some("run"), _, _] => {
+            run::run(Path::new(&args[1]), Path::new(&args[2]), None).map_err(Failure::from)
+        }
         #[cfg(target_os = "linux")]
         [Some("run"), _, _, _] => {
             let directory = Some(Path::new(&args[3]));
-            run::run(Path::new(&args[1]), Path::new(&args[2]), directory)
+            run::run(Path::new(&args[1]), Path::new(&args[2]), directory).map_err(Failure::from)
         }
         #[cfg(not(target_os = "linux"))]
-        [Some("run"), ..] => Err(NO_RUN.to_owned()),
-        [Some("serve")] => serve::serve(None),
-        [Some("serve"), _] => serve::serve(Some(Path::new(&args[1]))),
+        [Some("run"), ..] => Err(NO_RUN.to_owned().into()),
+        [Some("serve")] => serve::serve(None).map_err(Failure::from),
+        [Some("serve"), _] => serve::serve(Some(Path::new(&args[1]))).map_err(Failure::from),
         [Some("batch"), ..] => match Batch::parse(&args[1..]) {
             Ok(batch) => batch.run(),
             Err(message) => {
@@ -127,16 +138,17 @@ fn main() -> ExitCode {
         },
         [Some("call"), ..] => match call::call(&args[1..]) {
             Ok(()) => Ok(()),
-            Err(End::Failed(message)) => Err(message),
+            Err(End::Failed(message)) => Err(message.into()),
             Err(End::Usage(message)) => {
                 eprintln!("{message}\nSee `rusty-core call --help`.");
                 return ExitCode::from(2);
             }
         },
         [Some("validate"), _] => validate(Path::new(&args[1])),
-        [Some("schema")] => print(format_args!("{}", json_schema())),
-        [Some("--version")] => print(format_args!("rusty-core {}\n", rusty_core_dataset::VERSION)),
-        [Some("--help")] => print(format_args!("{USAGE}\n")),
+        [Some("schema")] => print(format_args!("{}", json_schema())).map_err(Failure::from),
+        [Some("--version")] => print(format_args!("rusty-core {}\n", rusty_core_dataset::VERSION))
+            .map_err(Failure::from),
+        [Some("--help")] => print(format_args!("{USAGE}\n")).map_err(Failure::from),
         _ => {
             eprintln!("{USAGE}");
             return ExitCode::from(2);
@@ -144,9 +156,9 @@ fn main() -> ExitCode {
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,
-        Err(message) => {
-            eprintln!("{message}");
-            ExitCode::FAILURE
+        Err(failure) => {
+            eprintln!("{}", failure.message);
+            failure.code()
         }
     }
 }
@@ -167,23 +179,79 @@ fn end_on_signals() {
     }
 }
 
-/// Runs a scenario, and records it if there is a directory.
-fn simulate(path: &Path, directory: Option<&Path>) -> Result<(), String> {
-    let (yaml, scenario) = load(path)?;
-    let new = Simulation::new(&scenario);
-    let mut simulation = new.map_err(|error| format!("{}: {error}", path.display()))?;
-    let Some(directory) = directory else {
-        note_nothing_is_recorded(&scenario);
-        return print_run(path, &scenario, &mut simulation, ());
-    };
+/// What the command `sim` runs.
+#[derive(Debug, PartialEq, Eq)]
+struct Sim {
+    file: PathBuf,
+    /// Where to record it.
+    directory: Option<PathBuf>,
+    /// In place of the one in the file.
+    seed: Option<u64>,
+}
 
-    // A run that did not end as it should is worth keeping too.
-    let run = |simulation: &mut _, recording: &mut record::Recording| {
-        print_run(path, &scenario, simulation, recording.observer())
-    };
-    let (result, completed) = record::record(directory, &scenario, &yaml, 1, &mut simulation, run)?;
-    let printed = print_recorded(directory, &completed);
-    result.and(printed)
+impl Sim {
+    /// Reads the arguments of the command. The error says what is wrong with them.
+    fn parse(args: &[OsString]) -> Result<Self, String> {
+        let (mut paths, mut seed) = (Vec::new(), None);
+        let mut args = args.iter();
+        while let Some(arg) = args.next() {
+            if arg == "--seed" {
+                let value = args.next().ok_or("--seed needs a value")?.to_string_lossy();
+                let number = value.parse();
+                let number = number.map_err(|_| {
+                    format!("--seed {value}: expected a number from 0 to {}", u64::MAX)
+                })?;
+                if seed.replace(number).is_some() {
+                    return Err("--seed is there twice".to_owned());
+                }
+            } else if arg.as_encoded_bytes().starts_with(b"--") {
+                return Err(format!("sim has no option {}", arg.display()));
+            } else {
+                paths.push(PathBuf::from(arg));
+            }
+        }
+        let mut paths = paths.into_iter();
+        let file = paths.next().ok_or("sim needs a scenario")?;
+        let directory = paths.next();
+        if paths.next().is_some() {
+            return Err("sim takes one scenario and one directory. For more, use batch".to_owned());
+        }
+        Ok(Self {
+            file,
+            directory,
+            seed,
+        })
+    }
+
+    /// Runs the scenario, and records it if there is a directory.
+    fn run(&self) -> Result<(), Failure> {
+        let path = &*self.file;
+        let (yaml, scenario) = match self.seed {
+            None => load(path)?,
+            Some(seed) => Scenario::parse_with_seed(&read(path)?, seed)
+                .map_err(|problems| Failure::wrong(explain(path, &problems)))?,
+        };
+        let new = Simulation::new(&scenario);
+        let mut simulation =
+            new.map_err(|error| Failure::wrong(format!("{}: {error}", path.display())))?;
+        let Some(directory) = &self.directory else {
+            note_nothing_is_recorded(&scenario);
+            return print_run(path, &scenario, &mut simulation, ());
+        };
+
+        let cannot_record = |error| format!("cannot record in {}: {error}", directory.display());
+        let unfinished = record::Unfinished::start(directory)?;
+        // A run that did not end as it should is worth keeping too.
+        let run = |simulation: &mut _, recording: &mut record::Recording| {
+            print_run(path, &scenario, simulation, recording.observer())
+        };
+        let place = unfinished.directory();
+        let (result, completed) = record::record(place, &scenario, &yaml, 1, &mut simulation, run)
+            .map_err(cannot_record)?;
+        unfinished.complete().map_err(cannot_record)?;
+        let printed = print_recorded(directory, &completed);
+        result.and(printed.map_err(Failure::from))
+    }
 }
 
 /// Says where a run is recorded, and why the dataset is not valid if it is not.
@@ -215,7 +283,7 @@ fn print_run(
     scenario: &Scenario,
     simulation: &mut Simulation,
     observer: impl Observer<AnyNode>,
-) -> Result<(), String> {
+) -> Result<(), Failure> {
     let end = Time::ZERO.after(scenario.stop.at);
     let mut out = io::BufWriter::new(io::stdout().lock());
     let wrong = writeln!(out, "{}", identity(scenario))
@@ -225,7 +293,7 @@ fn print_run(
 }
 
 /// Says whether a run ended as it should, or what was `wrong`.
-fn judge(path: &Path, scenario: &Scenario, wrong: sim::Wrong) -> Result<(), String> {
+fn judge(path: &Path, scenario: &Scenario, wrong: sim::Wrong) -> Result<(), Failure> {
     let (failed, excused) = wrong.judge(scenario);
     if !excused.is_empty() {
         let wrong = excused.join(", ");
@@ -237,7 +305,9 @@ fn judge(path: &Path, scenario: &Scenario, wrong: sim::Wrong) -> Result<(), Stri
         return Ok(());
     }
     let (path, wrong) = (path.display(), failed.join(", "));
-    Err(format!("{path}: the run did not end as it should: {wrong}"))
+    Err(Failure::ran(format!(
+        "{path}: the run did not end as it should: {wrong}"
+    )))
 }
 
 /// What is wrong with a file, one problem per line.
@@ -288,10 +358,10 @@ fn cannot_write_output(error: io::Error) -> String {
     format!("cannot write output: {error}")
 }
 
-fn validate(path: &Path) -> Result<(), String> {
+fn validate(path: &Path) -> Result<(), Failure> {
     let (_, scenario) = load(path)?;
     let (file, identity) = (path.display(), identity(&scenario));
-    print(format_args!("{file}: valid\n{identity}\n"))
+    Ok(print(format_args!("{file}: valid\n{identity}\n"))?)
 }
 
 /// What identifies a run, together with the version.
@@ -305,9 +375,10 @@ fn identity(scenario: &Scenario) -> String {
 
 /// Reads a scenario and its text, or says what is wrong with it, one problem per
 /// line.
-fn load(path: &Path) -> Result<(String, Scenario), String> {
+fn load(path: &Path) -> Result<(String, Scenario), Failure> {
     let yaml = read(path)?;
-    let scenario = Scenario::parse(&yaml).map_err(|problems| explain(path, &problems))?;
+    let scenario =
+        Scenario::parse(&yaml).map_err(|problems| Failure::wrong(explain(path, &problems)))?;
     Ok((yaml, scenario))
 }
 

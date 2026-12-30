@@ -18,6 +18,13 @@ says how a new section is made.
   yours, for example to compress it and send it away. With `--then-delete`, the local copy is deleted afterwards.
 - [On servers and clusters](docs/clusters.md) has a service for a server and a job for Kubernetes that run a batch, and says what
   programs that start many runs can rely on.
+- **Breaking:** the [exit code](docs/command-line.md#what-they-have-in-common) says whether trying again can help. It is 3
+  instead of 1 if a run of `sim`, `play`, `restore`, `fork` or `batch` failed, and 2 instead of 1 if the scenario or snapshot is wrong, also for
+  `validate`, or if the directory exists already. A script that only asks whether it is 0 needs no change. One that looks
+  for 1 to find failed runs has to look for 3.
+- `sim` has the new option `--seed`, which takes the place of the seed in the file.
+- `sim` gives a recording [its name only once it is complete](docs/scenarios.md#run), so what a killed run left is no longer in
+  the way of the next.
 - **Breaking:** scenario files have format 2, in which everything that happens is a step with a name in
   [`timeline`](docs/scenarios.md#steps), and files in format 1 are refused. `rusty-core validate` says for each place in
   an old file what to write instead, and [Files in format 1](docs/scenarios.md#files-in-format-1) lists the changes.

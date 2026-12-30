@@ -23,6 +23,7 @@ use rusty_core_node::{Observer, Time};
 use rusty_core_playback::{Playback, Snapshot};
 use rusty_core_setup::AnyNode;
 
+use crate::failure::Failure;
 use crate::{
     cannot_write_output, identity, judge, load, note_nothing_is_recorded, print, print_recorded,
     record::{Options, Recording},
@@ -52,29 +53,30 @@ const WAIT: Duration = Duration::from_millis(50);
 const FRAME: Duration = Duration::from_millis(20);
 
 /// Plays a scenario from its start, and records it if there is a directory.
-pub(crate) fn play(path: &Path, directory: Option<&Path>) -> Result<(), String> {
+pub(crate) fn play(path: &Path, directory: Option<&Path>) -> Result<(), Failure> {
     let (scenario, _) = load(path)?;
     let core = Core::new("CreateRun", &api::CreateRunRequest { scenario });
-    let core = core.map_err(|error| format!("{}: {error}", path.display()))?;
+    let core = core.map_err(|error| Failure::wrong(format!("{}: {error}", path.display())))?;
     session(path, core, false, directory)
 }
 
 /// Goes on from a snapshot. As a fork, the run names the saved one as its parent.
-pub(crate) fn restore(path: &Path, directory: Option<&Path>, is_fork: bool) -> Result<(), String> {
+pub(crate) fn restore(path: &Path, directory: Option<&Path>, is_fork: bool) -> Result<(), Failure> {
     let explain = |error: &dyn fmt::Display| format!("{}: {error}", path.display());
     let snapshot = fs::read_to_string(path).map_err(|error| explain(&error))?;
-    let saved = Snapshot::from_json(snapshot.as_bytes()).map_err(|error| explain(&error))?;
+    let saved = Snapshot::from_json(snapshot.as_bytes())
+        .map_err(|error| Failure::wrong(explain(&error)))?;
     // A recorder learns at the start which nodes there are, and a dataset has one scenario.
     if !saved.actions().is_empty() {
-        return Err(explain(
+        return Err(Failure::wrong(explain(
             &"something was added to this run while it was running, which only `serve` can restore",
-        ));
+        )));
     }
     drop(saved);
     let core = Core::new("RestoreRun", &api::RestoreRunRequest { snapshot });
     session(
         path,
-        core.map_err(|error| explain(&error))?,
+        core.map_err(|error| Failure::wrong(explain(&error)))?,
         is_fork,
         directory,
     )
@@ -132,7 +134,7 @@ impl Core {
         is_fork: bool,
         recording: Option<&mut Recording>,
         interrupted: &AtomicBool,
-    ) -> Result<(), String> {
+    ) -> Result<(), Failure> {
         let mut recorder = recording.map(Recording::observer);
         let mut nobody = ();
         let observer: &mut dyn Observer<AnyNode> = match &mut recorder {
@@ -141,13 +143,15 @@ impl Core {
         };
         while self.advance(observer).is_some() {
             if interrupted.load(Ordering::Relaxed) {
-                return Err("interrupted before the run was where it was saved".to_owned());
+                return Err("interrupted before the run was where it was saved"
+                    .to_owned()
+                    .into());
             }
         }
         let run = self.run.clone();
         let now: api::Run = self.call("GetRun", &api::GetRunRequest { run }, &mut ())?;
         if !now.problem.is_empty() {
-            return Err(now.problem);
+            return Err(Failure::wrong(now.problem));
         }
         if is_fork {
             let run = self.run.clone();
@@ -166,7 +170,7 @@ fn session(
     mut core: Core,
     is_fork: bool,
     directory: Option<&Path>,
-) -> Result<(), String> {
+) -> Result<(), Failure> {
     let playback = core.playback();
     let scenario = playback.scenario().clone();
     let yaml = playback.yaml().to_owned();
@@ -177,7 +181,12 @@ fn session(
     let steps = playback.simulation().steps.clone();
     let cannot_record = |error: io::Error| {
         let directory = directory.unwrap_or(path);
-        format!("cannot record in {}: {error}", directory.display())
+        let message = format!("cannot record in {}: {error}", directory.display());
+        // Then the command names a directory that is there, and it will be there again.
+        if error.kind() == io::ErrorKind::AlreadyExists {
+            return Failure::wrong(message);
+        }
+        message.into()
     };
     let start = |directory| {
         let new = |create| Recorder::new(&scenario, &yaml, names.clone(), addresses, create);
@@ -190,11 +199,12 @@ fn session(
         note_nothing_is_recorded(&scenario);
     }
 
-    if let Err(error) = core.arrive(is_fork, recording.as_mut(), &interrupted) {
+    if let Err(failure) = core.arrive(is_fork, recording.as_mut(), &interrupted) {
         // There is no run that anybody could want to keep.
         let abandoned = recording.map_or(Ok(()), Recording::abandon);
         abandoned.map_err(cannot_record)?;
-        return Err(format!("{}: {error}", path.display()));
+        let message = format!("{}: {}", path.display(), failure.message);
+        return Err(Failure { message, ..failure });
     }
     let out = BufWriter::new(io::stdout().lock());
     let mut session = Session {
@@ -208,6 +218,7 @@ fn session(
     };
     // From here on, whatever happens, what was recorded is worth keeping.
     let ended = print(format_args!("{}\n", identity(&scenario))).and_then(|()| session.serve());
+    let mut result = ended.map_err(Failure::from);
     let Session {
         core,
         printer,
@@ -216,11 +227,10 @@ fn session(
     } = session;
     drop(printer);
     let playback = core.playback();
-    let mut result = ended;
     if playback.has_ended() && result.is_ok() {
         let out = BufWriter::new(io::stdout().lock());
         result = conclude(playback.simulation(), out)
-            .map_err(cannot_write_output)
+            .map_err(|error| cannot_write_output(error).into())
             .and_then(|wrong| judge(path, &scenario, wrong));
     }
     let (Some(directory), Some(mut recording)) = (directory, recording.take()) else {
@@ -238,7 +248,7 @@ fn session(
     let end = Some(playback.simulation());
     let completed = recording.finish(end).map_err(cannot_record)?;
     let printed = print_recorded(directory, &completed);
-    result.and(printed)
+    result.and(printed.map_err(Failure::from))
 }
 
 /// What somebody can enter.
