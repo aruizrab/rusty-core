@@ -7,7 +7,7 @@ use rusty_core_codec::{
     nas::{self, SecurityContext, UlNasTransport},
     ngap::{self, AmfUeNgapId, Cause, CauseNas, HandoverCancel, NasPdu, Transfer},
     sbi::{
-        RecoveryTime, Request, RequestId,
+        RecoveryTime, Request,
         namf::{self, N1N2MessageTransfer, Transferred},
         nausf,
         nsmf::{
@@ -337,6 +337,7 @@ fn transfer_in(network: &mut Network, number: u8, recovery_time: RecoveryTime) -
     let operation = N1N2MessageTransfer {
         supi: supi(),
         session: session(number),
+        context: CURRENT,
         slice: "1".parse().unwrap(),
         nas: None,
         gnb: Some(ToGnb::SetUp(Transfer(vec![3]))),
@@ -344,9 +345,7 @@ fn transfer_in(network: &mut Network, number: u8, recovery_time: RecoveryTime) -
         notify: None,
         recovery_time,
     };
-    let id = RequestId(7);
-    let message = namf::Message::N1N2MessageTransfer(Request { id, operation });
-    network.send(SMF, Sent::Namf(message))
+    network.transfer(SMF, operation)
 }
 
 /// It means the session that had the number before.
