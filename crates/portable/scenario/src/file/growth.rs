@@ -5,10 +5,10 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use super::open::PieceFile;
-use super::profiles::{ProfileFile, Profiles};
+use super::profiles::{MixFile, Part, ProfileFile, Profiles, part_of};
 use super::timeline::{ActionWord, For, StepFile};
 use super::{File, GroupFile, read, read_scenario};
-use crate::{Name, Problem, Size, start::in_order};
+use crate::{Name, Problem, Size, spanned::Spanned, start::in_order};
 
 /// How much there is in a scenario and in what is added to it, known before anybody adds it. That
 /// could take long for a piece that is beyond all bounds.
@@ -28,8 +28,10 @@ pub struct Growth {
 #[derive(Clone)]
 struct GroupSize {
     count: u32,
-    /// How many phones have each profile.
-    portions: Arc<[(Name, u32)]>,
+    /// Which profiles the phones have, for copies.
+    mix: Option<Arc<Spanned<MixFile>>>,
+    /// How many have each of them.
+    parts: Arc<[Part]>,
     listed_gnbs: usize,
     opens_sessions: bool,
     sends: bool,
@@ -107,13 +109,12 @@ impl Growth {
             // Without an original, adding it fails.
             if let Some(original) = self.groups.get(&copy.of.value) {
                 let count = copy.count.value;
-                // Adding it works out the mix. Until then, each profile can have all of them.
-                let portions = original.portions.iter();
-                let portions = portions.map(|(name, _)| (name.clone(), count)).collect();
+                let mix = original.mix.as_ref();
+                let parts = mix.map_or_default(|mix| mix.value.parts(mix.referenced, count));
                 // Its phones go as far as those of the original.
                 let size = GroupSize {
                     count,
-                    portions,
+                    parts: parts.into(),
                     ..original.clone()
                 };
                 all.add_group(name, size);
@@ -139,9 +140,8 @@ impl Growth {
             let mut sending = opening.clone();
             let size = GroupSize {
                 count: group.count.value,
-                portions: (portions.iter())
-                    .filter_map(|portion| Some((portion.name?.clone(), portion.count)))
-                    .collect(),
+                mix: group.profile.clone().map(Arc::new),
+                parts: group.parts.as_slice().into(),
                 listed_gnbs: group.listed_gnbs(),
                 opens_sessions: opening.any(|keys| keys.open_session_after.is_some()),
                 sends: sending.any(ProfileFile::sends),
@@ -196,12 +196,12 @@ impl Growth {
         let mut crowd = Crowd::default();
         for name in names {
             if let Some(group) = self.groups.get(name) {
-                let portions = group.portions.iter();
-                let fitting = portions.filter(|(profile, _)| profiles.contains(profile));
+                let fitting = profiles.iter();
+                let fitting = fitting.filter_map(|profile| part_of(&group.parts, profile));
                 let count = if profiles.is_empty() {
                     group.count.into()
                 } else {
-                    fitting.map(|(_, count)| u64::from(*count)).sum()
+                    fitting.map(|part| u64::from(part.count)).sum()
                 };
                 crowd.add(count, group.habits());
                 continue;

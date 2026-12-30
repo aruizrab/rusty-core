@@ -10,7 +10,7 @@ use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_saphyr::Location;
 
-use super::profiles::{MixFile, ProfileFile, Profiles, with_profile_keys, without_traffic};
+use super::profiles::{MixFile, Part, ProfileFile, Profiles, with_profile_keys, without_traffic};
 use super::radio::{AreaFile, MobilityFile, Place, Points, PositionFile};
 use super::user_plane::Gnbs;
 use super::{
@@ -80,12 +80,19 @@ pub(super) struct GroupFile {
     points: Option<Arc<Points>>,
     pub(super) real_packets: Option<Spanned<Percent>>,
     pub(super) profile: Option<Spanned<MixFile>>,
+    /// How many phones get each profile of this mix. Many steps need it.
+    pub(super) parts: Vec<Part>,
     /// The keys of a profile that it has itself.
     pub(super) own: ProfileFile,
 }
 
+fn parts(mix: Option<&Spanned<MixFile>>, count: u32) -> Vec<Part> {
+    mix.map_or_default(|mix| mix.value.parts(mix.referenced, count))
+}
+
 impl From<WrittenGroup> for GroupFile {
     fn from(group: WrittenGroup) -> Self {
+        let parts = parts(group.profile.as_ref(), group.count.value);
         Self {
             count: group.count,
             first_supi: group.first_supi,
@@ -94,6 +101,7 @@ impl From<WrittenGroup> for GroupFile {
             points: group.points.map(Arc::new),
             real_packets: group.real_packets,
             profile: group.profile,
+            parts,
             own: ProfileFile {
                 subscription: group.subscription,
                 authentication: group.authentication,
@@ -216,6 +224,7 @@ impl GroupFile {
     /// Other phones like these.
     pub(super) fn copy(&self, count: Spanned<u32>, first_supi: Spanned<Supi>) -> Self {
         let mut copy = self.clone();
+        copy.parts = parts(copy.profile.as_ref(), count.value);
         copy.count = count;
         copy.first_supi = first_supi;
         copy

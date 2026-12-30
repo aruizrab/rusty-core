@@ -222,6 +222,10 @@ fn steps_of<'a>(
         }
         let mut before = 0_u32;
         for (who, &count) in members.of.names.iter().zip(&members.of.counts) {
+            if count == 0 {
+                // Nobody in this group has the profile.
+                continue;
+            }
             let part = Part {
                 before,
                 count,
@@ -254,17 +258,17 @@ fn steps_of<'a>(
     Some((by_who, of_any))
 }
 
-/// The profiles of each group that has several, without those that no phone gets.
+/// The profiles of each group that names several, without those that no phone gets.
 fn mixes(file: &File) -> BTreeMap<&Name, Vec<&Name>> {
-    let groups = file.groups.iter();
+    let groups = file
+        .groups
+        .iter()
+        .filter(|(_, group)| group.parts.len() > 1);
     let mixes = groups.map(|(name, group)| {
-        let portions = group.portions(&file.profiles).into_iter();
-        let portions = portions.filter(|portion| portion.count > 0);
-        (name, portions.filter_map(|portion| portion.name).collect())
+        let parts = group.parts.iter().filter(|part| part.count > 0);
+        (name, parts.map(|part| &part.name).collect())
     });
-    mixes
-        .filter(|(_, mix): &(_, Vec<_>)| mix.len() > 1)
-        .collect()
+    mixes.collect()
 }
 
 fn place(at: Location) -> (u64, u64) {

@@ -38,8 +38,8 @@ In the documentation, write `cargo run --` in place of `rusty-core`, and `cargo 
 - **Tests.** New behavior and bug fixes come with automated tests. A change that
   adds major functionality without them is not accepted.
 - **Documentation**, updated in the same pull request. If users
-  need to know more than the title says, write it under `Unreleased` in the
-  [changelog](CHANGELOG.md). A new interface or actor, or a secret in
+  need to know more than the title says, write it into a new file in
+  [`changelog/`](changelog/README.md), not into `CHANGELOG.md`. A new interface or actor, or a secret in
   a new place, goes into the [threat model](docs/threat-model.md).
 - **Spec references**, where code follows a 3GPP rule. [How to write
   them](#references-to-specifications).

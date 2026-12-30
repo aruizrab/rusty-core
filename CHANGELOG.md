@@ -32,9 +32,6 @@ says how a new section is made.
 - Phones and groups can [vanish](docs/scenarios.md#phones-that-vanish) without a word, as with an empty battery, and join
   again, with the new step `vanish`. The gNB and the core notice it by themselves, and the event tables tell such a phone from
   one that left. `scenarios/dead-battery.yaml` shows it.
-- The phones of a group can have different [profiles](docs/scenarios.md#profiles), in exact shares, and a step can be for the phones
-  with one of them. A recording has the new table [`phones`](docs/datasets.md#phones), which says what each phone is. `area` and
-  `points` are now keys of the group, next to `mobility`, and `validate` gives hints about a file that is valid.
 - Several steps can change the policy of a slice or of all phones, or take a slice away, at the same time. The newest one counts.
 - A [skill](docs/ai-agents.md) teaches AI agents, such as Claude Code, Codex, Gemini CLI and Kiro, to use Rusty Core from the
   command line. It is in `skills/rusty-core`, and in the archive of each release.
@@ -89,6 +86,10 @@ says how a new section is made.
   `DataSessionWaits` of the SMF is new.
 - When the UPF does not know the tunnel of a session any more, the gNB lets the session go and tells the core with
   the new message `PduSessionResourceNotify`. So the first packet after a restart of the UPF is enough to find out.
+- A message between core functions that arrives late does not undo what a later one did, and a copy does nothing.
+  Before, a late request could end a good data session, bring old limits back, or send packets to the old gNB after a
+  handover, without the phone knowing. In the events of a run, the SMF can answer `LateOverlappingRequest` and
+  `TimedOutRequest`, the AMF `TimedOutRequest`, and `N1N2MessageTransfer` names the `context`.
 - On a machine with more than one processor, recording hardly slows a core in real time, and recorded simulations take up to
   40% less time. Only at the highest speed does recording [still cost](docs/performance.md#recording-in-real-time) a quarter
   of it or more. If `run` gets more events than it can record, it waits, as before. With the new key `allow_gaps: true` under

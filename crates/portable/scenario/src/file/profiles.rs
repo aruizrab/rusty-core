@@ -156,6 +156,61 @@ impl<'de> Deserialize<'de> for MixFile {
     }
 }
 
+/// The phones of a group that get one of the profiles of its mix.
+#[derive(Clone)]
+pub(super) struct Part {
+    pub(super) name: Name,
+    at: Location,
+    /// How many there are in this part and all before it.
+    until: u32,
+    pub(super) count: u32,
+}
+
+impl MixFile {
+    /// Its parts for a group with this many phones, sorted by their names. `at` is where the mix is.
+    pub(super) fn parts(&self, at: Location, all: u32) -> Vec<Part> {
+        let mut parts: Vec<_> = match self {
+            Self::One(name) => vec![(name, at, 1)],
+            Self::Equal(names) => {
+                let names = names.iter();
+                names
+                    .map(|name| (&name.value, name.referenced, 1))
+                    .collect()
+            }
+            Self::Shares(shares) => {
+                let shares = shares.iter();
+                shares
+                    .map(|(name, share)| (&name.value, name.referenced, share.value.0.into()))
+                    .collect()
+            }
+        };
+        parts.sort_by_key(|(name, ..)| *name);
+        let whole = parts.iter().map(|(_, _, part)| *part).sum::<u32>().max(1);
+        let mut part_until = 0;
+        let mut before = 0;
+        let parts = parts.into_iter().map(|(name, at, part)| {
+            part_until += part;
+            let until = rounded(all, part_until, whole);
+            let count = until - before;
+            before = until;
+            Part {
+                name: name.clone(),
+                at,
+                until,
+                count,
+            }
+        });
+        parts.collect()
+    }
+}
+
+/// The one with this name among parts that are sorted by it. Many steps look for the same few, so
+/// this must not go through all.
+pub(super) fn part_of<'a>(parts: &'a [Part], name: &Name) -> Option<&'a Part> {
+    let place = parts.binary_search_by_key(&name, |part| &part.name);
+    parts.get(place.ok()?)
+}
+
 /// Some phones of a group that are alike, or all of them.
 #[derive(Clone, Copy)]
 pub(super) struct PortionFile<'a> {
@@ -275,50 +330,44 @@ impl GroupFile {
     /// Its phones by what they are and do, in the order in which they get a profile. A profile that does not
     /// exist is left out.
     pub(super) fn portions<'a>(&'a self, profiles: &'a Profiles) -> Vec<PortionFile<'a>> {
-        let all = self.count.value;
-        let alone = |name, at, keys| PortionFile {
-            name,
-            at,
-            until: all,
-            count: all,
+        if self.profile.is_none() {
+            let all = self.count.value;
+            return vec![PortionFile {
+                name: None,
+                at: self.gnbs.referenced,
+                until: all,
+                count: all,
+                group: &self.own,
+                keys: &self.own,
+            }];
+        }
+        let parts = self.parts.iter();
+        parts
+            .filter_map(|part| self.portion(part, profiles))
+            .collect()
+    }
+
+    /// Those of its [`portions`](Self::portions) that have one of these profiles, which are sorted.
+    pub(super) fn portions_with<'a>(
+        &'a self,
+        chosen: &[Name],
+        profiles: &'a Profiles,
+    ) -> Vec<PortionFile<'a>> {
+        let parts = chosen.iter().filter_map(|name| part_of(&self.parts, name));
+        parts
+            .filter_map(|part| self.portion(part, profiles))
+            .collect()
+    }
+
+    fn portion<'a>(&'a self, part: &'a Part, profiles: &'a Profiles) -> Option<PortionFile<'a>> {
+        Some(PortionFile {
+            name: Some(&part.name),
+            at: part.at,
+            until: part.until,
+            count: part.count,
             group: &self.own,
-            keys,
-        };
-        let Some(mix) = &self.profile else {
-            return vec![alone(None, self.gnbs.referenced, &self.own)];
-        };
-        let mut parts: Vec<_> = match &mix.value {
-            MixFile::One(name) => vec![(name, mix.referenced, 1)],
-            MixFile::Equal(names) => {
-                let names = names.iter();
-                names
-                    .map(|name| (&name.value, name.referenced, 1))
-                    .collect()
-            }
-            MixFile::Shares(shares) => {
-                let shares = shares.iter();
-                shares
-                    .map(|(name, share)| (&name.value, name.referenced, share.value.0.into()))
-                    .collect()
-            }
-        };
-        parts.sort_by_key(|(name, ..)| *name);
-        let whole = parts.iter().map(|(_, _, part)| *part).sum::<u32>().max(1);
-        let mut part_until = 0;
-        let mut before = 0;
-        let portions = parts.into_iter().filter_map(|(name, at, part)| {
-            part_until += part;
-            let until = rounded(all, part_until, whole);
-            let count = until - before;
-            before = until;
-            let keys = &profiles.get(name)?.value;
-            Some(PortionFile {
-                until,
-                count,
-                ..alone(Some(name), at, keys)
-            })
-        });
-        portions.collect()
+            keys: &profiles.get(&part.name)?.value,
+        })
     }
 
     pub(super) fn into_portions(self, profiles: &Profiles) -> Vec<Portion> {

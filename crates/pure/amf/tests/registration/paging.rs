@@ -7,7 +7,7 @@ use rusty_core_codec::{
     nas::{self, RegistrationComplete, ServiceAccept, ServiceType},
     ngap::{self, Paging, PagingAreas, PagingIdentity, Transfer},
     sbi::{
-        RecoveryTime, Request, RequestId, Response,
+        RecoveryTime, Request, Response,
         namf::{self, N1N2MessageTransfer, NotifyTransferFailure, Transferred},
         nsmf::{SmContextRef, ToGnb},
     },
@@ -34,6 +34,7 @@ pub(crate) fn packets_wait(network: &mut Network, number: u8) -> Log {
     let operation = N1N2MessageTransfer {
         supi: supi(),
         session: session(number),
+        context: CURRENT,
         slice: "1".parse().unwrap(),
         nas: None,
         gnb: Some(ToGnb::SetUp(Transfer(vec![number]))),
@@ -41,9 +42,7 @@ pub(crate) fn packets_wait(network: &mut Network, number: u8) -> Log {
         notify: Some(notify),
         recovery_time: RecoveryTime::ZERO,
     };
-    let id = RequestId(7);
-    let message = namf::Message::N1N2MessageTransfer(Request { id, operation });
-    network.send(SMF, Sent::Namf(message))
+    network.transfer(SMF, operation)
 }
 
 /// Both gNBs of the tracking area have to call the phone.
