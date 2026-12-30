@@ -9,7 +9,8 @@ cd "$(dirname "$0")/.."
 
 phones=${1:-100000}
 work=$(mktemp -d)
-trap 'rm -rf "$work"' EXIT
+other=
+trap 'if [[ $other ]]; then pkill --parent "$other" || true; fi; rm -rf "$work"' EXIT
 
 cargo build --release --locked --example measure >&2
 measure=target/release/examples/measure
@@ -39,6 +40,7 @@ count phones phones "$counted" &
 other=$!
 count traffic traffic "$counted_traffic"
 wait "$other"
+other=
 
 jq --null-input --compact-output \
   --arg commit "$(git rev-parse HEAD)" \

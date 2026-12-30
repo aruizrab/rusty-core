@@ -58,7 +58,7 @@ much longer on another. Instructions do not have that problem: Valgrind counts n
 same on every runner, 5.0 million for each of 1,000 recorded phones, and the limit is 5.1 million.
 About 2.25 million of these are for SHA-256, which Valgrind counts without the instructions that
 processors have for it. With them it takes only about 5% of the time.
-With traffic it is 143,000 for each packet that a phone sends or gets, and the limit is 148,000. That is for the way
+With traffic it is about 144,000 for each packet that one of 100 recorded phones sends or gets, and the limit is 148,000. That is for the way
 through the network, from the phone over gNB and UPF to the host or back, and for writing the events and the captures.
 That finds code that does more. It does not find code that waits for memory or the disk, or that
 only many phones make slower. For those there is the time.
