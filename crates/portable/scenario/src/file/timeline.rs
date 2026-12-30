@@ -8,6 +8,8 @@ use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_saphyr::Location;
 
+use super::moves::{Nowhere, ToFile};
+use super::radio::{AreaFile, MobilityFile, Points, PositionFile, Speed};
 use super::spread::{StageFile, check_more_than_zero};
 use super::start::{SpanFile, WhenFile, Window, Windows};
 use super::user_plane::{Gnbs, chosen_server};
@@ -130,6 +132,27 @@ pub(super) struct StepFile {
     #[serde(default, deserialize_with = "present")]
     #[schemars(with = "Name", extend("default" = DATA_NETWORK))]
     server: Option<Spanned<Name>>,
+    /// Where `move` sends the phones: a position or an area, in which each goes to a random place.
+    /// They stay there. Or the gNB to which `hand_over` brings them.
+    #[serde(default, deserialize_with = "present")]
+    #[schemars(with = "ToFile", transform = without_default)]
+    pub(super) to: Option<Spanned<ToFile>>,
+    /// How fast phones go to the place in `to`, such as "50km/h".
+    #[serde(default, deserialize_with = "present")]
+    #[schemars(with = "Speed", transform = without_default)]
+    pub(super) speed: Option<Spanned<Speed>>,
+    /// How phones move after `move`, if they do not only go somewhere. `still` does not go here.
+    #[serde(default, deserialize_with = "present")]
+    #[schemars(with = "MobilityFile", transform = without_default)]
+    pub(super) mobility: Option<Spanned<MobilityFile>>,
+    /// Where phones move after `move` with `mobility` at random.
+    #[serde(default, deserialize_with = "present")]
+    #[schemars(with = "AreaFile", transform = without_default)]
+    pub(super) area: Option<Spanned<AreaFile>>,
+    /// The places that phones pass after `move` with `mobility`, for the model `path`.
+    #[serde(default, deserialize_with = "present")]
+    #[schemars(with = "Vec<PositionFile>", length(min = 2), transform = without_default)]
+    pub(super) points: Option<Points>,
     /// What the session of `open_session` should carry. `ipv4` if absent.
     #[serde(default, deserialize_with = "present")]
     #[schemars(with = "SessionType", extend("default" = SessionType::default()))]
@@ -230,6 +253,11 @@ pub(super) enum ActionWord {
     NetworkCloseSession,
     /// The phone sends one ping to a server in the data network of a session.
     Ping,
+    /// The phone moves in another way, or to another place. It starts from where it is.
+    Move,
+    /// The gNB of the phone hands it over to another one, whatever the phone hears (TS 23.502
+    /// §4.9.1).
+    HandOver,
     /// The phone misbehaves: it sends again what it sent before.
     Replay,
     /// The phone misbehaves: it asks to be registered, each time on a new connection, and never
@@ -284,6 +312,8 @@ impl ActionWord {
             | Self::CloseSession
             | Self::NetworkCloseSession
             | Self::Ping
+            | Self::Move
+            | Self::HandOver
             | Self::Replay
             | Self::Flood
             | Self::Malformed
@@ -546,7 +576,8 @@ impl StepFile {
         }
     }
 
-    fn action(&self) -> Action {
+    /// `None` if something is missing, which has been reported then.
+    fn action(&self) -> Option<Action> {
         let misbehave = |how| {
             Action::Misbehave(Misbehavior {
                 how,
@@ -557,7 +588,7 @@ impl StepFile {
                 every: time(self.every.as_ref()).unwrap_or(ONLY_ONCE),
             })
         };
-        match self.word() {
+        Some(match self.word() {
             ActionWord::Deregister => Action::Deregister,
             ActionWord::SwitchOff => Action::SwitchOff,
             ActionWord::Vanish => Action::Vanish {
@@ -575,12 +606,13 @@ impl StepFile {
             }
             ActionWord::CloseSession => Action::CloseSession(self.session()),
             ActionWord::NetworkCloseSession => Action::NetworkCloseSession(self.session()),
+            ActionWord::Move => Action::Move(self.movement()?),
             ActionWord::Ping => Action::Ping(Ping {
                 session: self.session(),
                 server: chosen_server(self.server.clone()),
             }),
             word => word.misbehavior().map_or(Action::Register, misbehave),
-        }
+        })
     }
 
     /// `None` if something is missing or does not fit, which has been reported then.
@@ -596,7 +628,10 @@ impl StepFile {
             ActionWord::Duplicate => Some(MessageEffect::Duplicate(by.unwrap_or_default())),
             _ => None,
         };
-        let action = (word.is_for() == For::Phones).then(|| self.action());
+        let action = (word.is_for() == For::Phones)
+            .then(|| self.action())
+            .flatten();
+        let gnb = self.chosen_gnb().cloned();
         let start = self.start();
         let lasts = self.lasts.as_ref().map(|lasts| lasts.value.span());
         let optional = self.optional;
@@ -611,6 +646,10 @@ impl StepFile {
             Some(WhoFile::Choice(choice)) => (Some(choice.into_who()), None),
         };
         let what = match word.is_for() {
+            For::Phones if word == ActionWord::HandOver => What::HandOver {
+                who: who?,
+                to: gnb?,
+            },
             For::Phones => What::Phones {
                 who: who?,
                 action: action?,
@@ -696,12 +735,14 @@ impl File {
         let windows = self.windows();
         let first_registrations = self.first_registrations(&windows);
         let mut known = Ways::default();
+        let mut nowhere = Nowhere::default();
         for (name, step) in &self.timeline {
             let window = windows.get(name).copied();
             if let Some(message) = window.and_then(|window| window.misses(self.stop.at.0)) {
                 problems.add(step.start_place(), message.to_owned());
             }
             step.check_keys(problems);
+            self.check_movement(step, &mut nowhere, problems);
             step.check_numbers(problems);
             self.check_who(name, step, &windows, problems);
             if let Some(slice) = &step.slice {

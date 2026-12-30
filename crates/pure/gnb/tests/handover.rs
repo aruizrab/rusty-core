@@ -37,10 +37,10 @@ use rusty_core_codec::{
 };
 use rusty_core_crypto::{TargetCell, key};
 use rusty_core_gnb::{
-    Cell, Config, Downlink, DropReason, Event, Gnb, HandoverCause, HandoverPath, Message,
-    ReleaseReason, Uplink,
+    Cell, Command, Config, Downlink, DropReason, Event, Gnb, HandoverCause, HandoverPath, Message,
+    ReleaseReason, Uplink, WhyNoHandover,
 };
-use rusty_core_node::Time;
+use rusty_core_node::{NodeId, Time};
 use rusty_core_sim::Sim;
 use rusty_core_types::{Qfi, Tai, Teid};
 
@@ -1268,4 +1268,61 @@ fn a_phone_that_goes_on_gets_what_waits_first() {
     let position = done.iter().position(left);
     assert!(position > Some(0), "{done:?}");
     assert_eq!(bench.gnb().lost_between_gnbs().count(), 0);
+}
+
+fn order(bench: &mut Bench, phone: NodeId, to: NodeId) -> Vec<Did> {
+    let command = Command::HandOver { phone, to };
+    bench.send(NodeId::new(0, 0), Message::Command(command))
+}
+
+const fn not_started(to: NodeId, why: WhyNoHandover) -> Did {
+    let phone = PHONE;
+    Did::Reported(Event::HandoverNotStarted { phone, to, why })
+}
+
+/// The operator does not wait until the phone hears the other gNB better, or until it is time for
+/// another try.
+#[test]
+fn an_operator_can_hand_a_phone_over() {
+    let mut bench = with_session();
+    let done = order(&mut bench, PHONE, OTHER_GNB);
+    let [Did::ToAmf(Ngap::HandoverRequired(request)), asked] = &done[..] else {
+        panic!("{done:?}");
+    };
+    // TS 38.413 §9.3.1.2 has no cause for that.
+    assert_eq!(request.cause, Some(failed(CauseRadioNetwork::Unspecified)));
+    assert_eq!(*asked, requested());
+    // What the phone hears changes nothing now, and the operator hears why.
+    assert_eq!(bench.phone(PHONE, BETTER), []);
+    assert_eq!(
+        order(&mut bench, PHONE, OTHER_GNB),
+        [not_started(OTHER_GNB, WhyNoHandover::Busy)]
+    );
+
+    bench.amf(HandoverPreparationFailure {
+        amf_ue_id: amf_id(7),
+        ran_ue_id: HERE,
+        cause: Some(failed(CauseRadioNetwork::HoTargetNotAllowed)),
+        diagnostics: None,
+    });
+    assert_eq!(bench.phone(PHONE, BETTER), []);
+    assert_eq!(order(&mut bench, PHONE, OTHER_GNB)[1], requested());
+}
+
+#[test]
+fn an_operator_hears_why_a_phone_stays() {
+    let mut bench = Bench::with_phone(7);
+    for (to, why) in [
+        (OTHER_GNB, WhyNoHandover::NoSession),
+        (GNB, WhyNoHandover::AlreadyThere),
+        (NodeId::new(9, 9), WhyNoHandover::NotNeighbor),
+    ] {
+        assert_eq!(order(&mut bench, PHONE, to), [not_started(to, why)]);
+    }
+    let [Did::Reported(Event::HandoverNotStarted { phone, why, .. })] =
+        order(&mut bench, OTHER_PHONE, OTHER_GNB)[..]
+    else {
+        panic!("it says why");
+    };
+    assert_eq!((phone, why), (OTHER_PHONE, WhyNoHandover::NoConnection));
 }

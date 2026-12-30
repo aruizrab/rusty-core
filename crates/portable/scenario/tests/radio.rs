@@ -3,8 +3,8 @@
 use std::time::Duration;
 
 use rusty_core_node::Time;
-use rusty_core_radio::{A3Event, Environment, Level, Position};
-use rusty_core_scenario::{Movement, Name, Problem, Scenario};
+use rusty_core_radio::{A3Event, Area, Environment, Level, Mobility, Position};
+use rusty_core_scenario::{Action, Movement, Name, Problem, Scenario, What};
 
 const EXAMPLE: &str = include_str!("../../../../scenarios/moving-phones.yaml");
 
@@ -333,5 +333,247 @@ fn messages_on_xn_are_between_two_gnbs() {
         let problems = parse(ends).expect_err(ends);
         assert_eq!(problems.len(), 1, "{problems:?}");
         assert_eq!(problems[0].message, message);
+    }
+}
+
+const ON_THE_MOVE: &str = include_str!("../../../../scenarios/on-the-move.yaml");
+
+/// The example with this step.
+fn with_step(step: &str) -> Result<Scenario, Vec<Problem>> {
+    let steps = format!("timeline:\n  x: {{at: 9s, {step}}}");
+    Scenario::parse(&ON_THE_MOVE.replacen("timeline:", &steps, 1))
+}
+
+fn what(step: &str) -> What {
+    let scenario = with_step(step).expect(step);
+    let name: Name = "x".parse().expect("a name");
+    scenario.timeline[&name].what.clone()
+}
+
+#[test]
+fn steps_send_phones_somewhere() {
+    let moves = |step: &str| match what(step) {
+        What::Phones {
+            action: Action::Move(mobility),
+            ..
+        } => mobility,
+        other => panic!("{other:?}"),
+    };
+    let place = |x: i32, y: i32| Position {
+        x: x * 100,
+        y: y * 100,
+    };
+    let to = |from, to| Mobility::To {
+        area: Area { from, to },
+        speed: 10_000,
+    };
+    assert_eq!(
+        moves("who: bus, do: move, to: {x: 5, y: -7}, speed: 10m/s"),
+        to(place(5, -7), place(5, -7))
+    );
+    // In any order.
+    assert_eq!(
+        moves("who: bus-2, do: move, to: {to: {y: 9, x: 8}, from: {x: 1, y: 2}}, speed: 36km/h"),
+        to(place(1, 2), place(8, 9))
+    );
+    assert_eq!(
+        moves(
+            "who: bus, do: move, mobility: {model: path, speed: 10m/s}, points: [{x: 1, y: 0}, {x: 2, y: 0}]"
+        ),
+        Mobility::Path {
+            places: vec![place(1, 0), place(2, 0)],
+            speed: 10_000
+        }
+    );
+    assert_eq!(
+        moves(
+            "who: {at_gnb: west}, do: move, mobility: {model: random_waypoint, speed: 10m/s, pause: 1s}, \
+             area: {from: {x: 1, y: 2}, to: {x: 8, y: 9}}"
+        ),
+        Mobility::RandomWaypoint {
+            area: Area {
+                from: place(1, 2),
+                to: place(8, 9)
+            },
+            speed: 10_000,
+            pause: Duration::from_secs(1)
+        }
+    );
+    let What::HandOver { who, to } = what("who: bus-1, do: hand_over, to: west") else {
+        panic!("a handover");
+    };
+    assert_eq!((who.of[0].as_str(), to.as_str()), ("bus-1", "west"));
+}
+
+#[test]
+fn rejects_ways_that_cannot_be() {
+    let area = "{from: {x: 0, y: 0}, to: {x: 9, y: 9}}";
+    let random = "mobility: {model: random_waypoint, speed: 1m/s}";
+    for (step, messages) in [
+        (
+            "who: bus, do: move",
+            &["needs the key `to`, or `mobility`"][..],
+        ),
+        (
+            "who: bus, do: move, to: {x: 1, y: 1}",
+            &["needs the key `speed`"],
+        ),
+        (
+            "who: bus, do: move, to: west, speed: 1m/s",
+            &["and `hand_over` to a gNB"],
+        ),
+        (
+            "who: bus, do: move, to: {x: 100001, y: 1}, speed: 1m/s",
+            &["more than 100000 meters"],
+        ),
+        (
+            "who: bus, do: move, to: {from: {x: 1, y: 0}, to: {x: 0, y: 0}}, speed: 1m/s",
+            &["in the south-west"],
+        ),
+        (
+            "who: bus, do: move, to: {x: 1}, speed: 1m/s",
+            &["missing field `y`"],
+        ),
+        (
+            "who: bus, do: move, to: {x: 1, z: 1}, speed: 1m/s",
+            &["unknown field `z`"],
+        ),
+        (
+            "who: bus, do: move, to: [1, 2], speed: 1m/s",
+            &["a position such as"],
+        ),
+        (
+            &format!("who: bus, do: move, to: {{x: 1, y: 1}}, speed: 1m/s, area: {area}"),
+            &["`area` belongs to `mobility`"],
+        ),
+        (
+            &format!("who: bus, do: move, to: {{x: 1, y: 1}}, {random}, area: {area}"),
+            &["exclude each other"],
+        ),
+        (
+            &format!("who: bus, do: move, {random}"),
+            &["needs the key `area` in this step"],
+        ),
+        (
+            &format!("who: bus, do: move, {random}, area: {area}, speed: 2m/s"),
+            &["write this `speed` into `mobility`"],
+        ),
+        (
+            &format!("who: bus, do: move, {random}, area: {area}, points: []"),
+            &["`points` means nothing", "at least two points"],
+        ),
+        (
+            &format!(
+                "who: bus, do: move, {random}, area: {{from: {{x: 1, y: 1}}, to: {{x: 1, y: 1}}}}"
+            ),
+            &["nowhere to go"],
+        ),
+        (
+            &format!("who: bus, do: move, mobility: {{model: still}}, area: {area}"),
+            &["write `to` and `speed` instead"],
+        ),
+        ("who: bus, do: hand_over", &["needs the name of a gNB"]),
+        (
+            "who: bus, do: hand_over, to: {x: 1, y: 1}",
+            &["needs the name of a gNB"],
+        ),
+        (
+            "who: bus, do: hand_over, to: nowhere",
+            &["there is no gNB named nowhere"],
+        ),
+        (
+            "who: bus, do: hand_over, to: east, speed: 1m/s",
+            &["`speed` only belongs to `move`"],
+        ),
+        (
+            "who: bus, do: register, to: east",
+            &["`to` only belongs to `move` and `hand_over`"],
+        ),
+    ] {
+        let problems = with_step(step).expect_err(step);
+        let found: Vec<_> = problems.iter().map(Problem::to_string).collect();
+        assert_eq!(found.len(), messages.len(), "{step}: {found:?}");
+        for (found, message) in found.iter().zip(messages) {
+            assert!(found.contains(message), "{step}: {found}");
+        }
+    }
+}
+
+#[test]
+fn only_phones_with_a_place_can_go_somewhere() {
+    let base = ON_THE_MOVE.replacen(
+        "phones: {}",
+        "phones:\n  alone: {supi: imsi-999700000009001, gnb: west}",
+        1,
+    );
+    let base = base.replacen(
+        "groups:\n",
+        "groups:\n  far: {count: 2, first_supi: imsi-999700000008001, gnbs: [west], open_session_after: 1s}\n  \
+         near: {count: 2, first_supi: imsi-999700000007001, gnbs: [west], open_session_after: 1s, \
+         area: {from: {x: 0, y: 0}, to: {x: 1, y: 1}}}\n",
+        1,
+    );
+    let go = "do: move, to: {x: 1, y: 1}, speed: 1m/s";
+    let hand = "do: hand_over, to: east";
+    for (who, does, message) in [
+        (
+            "alone",
+            go,
+            Some("alone is nowhere, because only phones of a group"),
+        ),
+        (
+            "[bus, far-2]",
+            go,
+            Some("far-2 is nowhere, because its group has no"),
+        ),
+        ("{at_gnb: west}", go, None),
+        ("[near, bus]", go, None),
+        (
+            "[bus, near]",
+            hand,
+            Some("near cannot use east, which is not in the `gnbs`"),
+        ),
+        ("{at_gnb: west}", hand, Some("near cannot use east")),
+    ] {
+        let steps = format!(
+            "timeline:\n  a: {{at: 1s, who: [alone, far, near], do: register}}\n  \
+             x: {{at: 9s, who: {who}, {does}}}"
+        );
+        let found = Scenario::parse(&base.replacen("timeline:", &steps, 1));
+        match (found, message) {
+            (Ok(_), None) => {}
+            (Err(problems), Some(message)) => {
+                assert_eq!(problems.len(), 1, "{who}: {problems:?}");
+                assert!(problems[0].to_string().contains(message), "{}", problems[0]);
+            }
+            (found, _) => panic!("{who}, {does}: {found:?}"),
+        }
+    }
+    // Nobody has a place here.
+    let yaml = include_str!("../../../../scenarios/two-groups.yaml");
+    let steps = format!("timeline:\n  x: {{at: 9s, who: {{at_gnb: gnb-1}}, {go}}}");
+    let problems = Scenario::parse(&yaml.replacen("timeline:", &steps, 1)).expect_err("nobody");
+    assert!(problems[0].to_string().contains("no phone has a place"));
+}
+
+#[test]
+fn a_handover_needs_a_phone_with_a_session() {
+    for (from, to, message) in [
+        (
+            "[bus, visitors, camera]",
+            "[bus, visitors]",
+            "camera is not registered",
+        ),
+        (
+            "to: {x: 290, y: 0}}\n    open_session_after: 1s",
+            "to: {x: 290, y: 0}}",
+            "camera has no data session",
+        ),
+    ] {
+        assert!(ON_THE_MOVE.contains(from), "{from}");
+        let yaml = ON_THE_MOVE.replacen(from, to, 1);
+        let problems = Scenario::parse(&yaml).expect_err(message);
+        assert_eq!(problems.len(), 1, "{problems:?}");
+        assert!(problems[0].to_string().contains(message), "{}", problems[0]);
     }
 }

@@ -1056,3 +1056,16 @@ fn the_smf_hears_which_sessions_do_not_work_here() {
     let failed = request.failed.as_ref().unwrap();
     assert_eq!(failed[0].session, session(6));
 }
+
+/// TS 38.423 §9.2.3.2 has no cause for what an operator wants.
+#[test]
+fn an_operator_can_hand_a_phone_over() {
+    let mut bench = with_session();
+    let command = rusty_core_gnb::Command::HandOver {
+        phone: PHONE,
+        to: OTHER_GNB,
+    };
+    let done = bench.send(NodeId::new(0, 0), Message::Command(command));
+    let request = request(&done, OTHER_GNB);
+    assert_eq!(request.cause, radio(CauseRadioNetwork::Unspecified));
+}

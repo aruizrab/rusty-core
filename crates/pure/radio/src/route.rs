@@ -40,14 +40,21 @@ pub enum Mobility {
         /// How long it waits.
         pause: Duration,
     },
+    /// It goes to a random place in the area in a straight line, and stays there.
+    To {
+        /// Where it goes.
+        area: Area,
+        /// How fast it is, in mm/s.
+        speed: u32,
+    },
 }
 
 impl Mobility {
-    /// The smallest area that the phone never leaves.
+    /// The smallest area that the phone never leaves, once it is there.
     #[must_use]
     pub fn area(&self) -> Area {
         match self {
-            Self::Still(area) | Self::RandomWaypoint { area, .. } => *area,
+            Self::Still(area) | Self::RandomWaypoint { area, .. } | Self::To { area, .. } => *area,
             Self::Path { places, .. } => {
                 let areas = places.iter().map(|place| Area {
                     from: *place,
@@ -68,7 +75,7 @@ impl Mobility {
             Duration::from_nanos(nanos.unwrap_or(u64::MAX)).max(SHORTEST_LEG)
         };
         let (time, turns) = match self {
-            Self::Still(_) => return 0,
+            Self::Still(_) | Self::To { .. } => return 0,
             Self::Path { places, speed } => {
                 let legs = places.windows(2).map(|ends| match ends {
                     [from, to] => leg(from.distance(*to), *speed),
@@ -127,10 +134,24 @@ impl Route {
         route
     }
 
-    /// The phone, which is still at its first place, moves from this moment on instead.
+    /// The phone, which has not left the place where it is, moves from this moment on instead.
     pub fn start(&mut self, now: Time) {
         self.departure = now;
         self.arrival = now.after(self.duration());
+    }
+
+    /// The phone moves like this from now on, and begins where it is. If it does so already, it goes
+    /// to its next place at once. Returns where it goes first.
+    pub fn change(&mut self, mobility: Mobility, key: u64, now: Time) -> Position {
+        let here = self.position(now);
+        let is_same = self.key == key && self.mobility == mobility;
+        let goes_on = is_same && !matches!(self.mobility, Mobility::Path { .. });
+        self.turns = if goes_on { self.turns + 1 } else { 0 };
+        (self.mobility, self.key) = (mobility, key);
+        self.from = here;
+        self.to = self.place(self.turns);
+        self.start(now);
+        self.to
     }
 
     /// Where the phone is. Ask in the order of time, because the phone forgets where it was.
@@ -170,6 +191,7 @@ impl Route {
     fn pause(&self) -> Duration {
         match self.mobility {
             Mobility::RandomWaypoint { pause, .. } => pause,
+            Mobility::To { .. } => Duration::MAX,
             Mobility::Still(_) | Mobility::Path { .. } => Duration::ZERO,
         }
     }
@@ -178,7 +200,9 @@ impl Route {
     fn duration(&self) -> Duration {
         let speed = match self.mobility {
             Mobility::Still(_) => 0,
-            Mobility::Path { speed, .. } | Mobility::RandomWaypoint { speed, .. } => speed,
+            Mobility::Path { speed, .. }
+            | Mobility::RandomWaypoint { speed, .. }
+            | Mobility::To { speed, .. } => speed,
         };
         let millimeters = u128::from(self.from.distance(self.to)) * 10;
         let nanos = (millimeters * 1_000_000_000).checked_div(speed.into());
@@ -190,7 +214,9 @@ impl Route {
     fn place(&self, number: u64) -> Position {
         match &self.mobility {
             Mobility::Still(area) => area.random(self.key),
-            Mobility::RandomWaypoint { area, .. } => area.random(mix(self.key ^ number)),
+            Mobility::RandomWaypoint { area, .. } | Mobility::To { area, .. } => {
+                area.random(mix(self.key ^ number))
+            }
             Mobility::Path { places, .. } => {
                 // There and back again: 0, 1, 2, 1, 0, 1 and so on.
                 let last = (places.len() as u64).saturating_sub(1);
@@ -389,6 +415,71 @@ mod tests {
         // Three standard errors are 87 cm.
         assert!((sum / count.cast_signed() - 5_000).abs() < 87);
         assert!(lowest < -4_900 && highest > 4_900);
+    }
+
+    #[test]
+    fn a_phone_goes_somewhere_from_where_it_is_and_stays() {
+        let at = |x, y| Position { x, y };
+        let mut route = Route::new(Mobility::Still(SQUARE), 3, START);
+        let here = route.position(START);
+        let to = |place| Mobility::To {
+            area: Area {
+                from: place,
+                to: place,
+            },
+            speed: 10_000,
+        };
+        let there = at(here.x + 3_000, here.y + 4_000);
+        assert_eq!(route.change(to(there), 1, later(10)), there);
+        for (tenths, x, y) in [(10, 0, 0), (35, 1_500, 2_000), (60, 3_000, 4_000)] {
+            assert_eq!(route.position(later(tenths)), at(here.x + x, here.y + y));
+        }
+        assert_eq!(route.position(Time::MAX), there);
+
+        // Halfway to the next place, it turns around.
+        let mut route = Route::new(to(here), 1, START);
+        route.change(to(there), 1, START);
+        assert_eq!(route.change(to(here), 1, later(25)), here);
+        assert_eq!(route.position(later(35)), at(here.x + 900, here.y + 1_200));
+    }
+
+    #[test]
+    fn whoever_is_told_the_same_again_goes_to_another_place() {
+        let mobility = Mobility::To {
+            area: SQUARE,
+            speed: 100_000,
+        };
+        let mut route = walk(1);
+        let mut places: Vec<_> = (1..5)
+            .map(|round| route.change(mobility.clone(), 9, later(round * 1_000)))
+            .collect();
+        let mut other = walk(2);
+        assert_eq!(other.change(mobility, 9, later(1)), places[0]);
+        places.dedup();
+        assert_eq!(places.len(), 4);
+    }
+
+    #[test]
+    fn a_path_begins_where_the_phone_is() {
+        let at = |x| Position { x, y: 0 };
+        let line = |from, to| Mobility::Path {
+            places: vec![at(from), at(to)],
+            speed: 10_000,
+        };
+        let mut route = Route::new(line(0, 9_000), 1, START);
+        for _ in 0..2 {
+            route.change(line(2_000, 4_000), 1, later(0));
+            for (tenths, x) in [
+                (10, 1_000),
+                (20, 2_000),
+                (30, 3_000),
+                (40, 4_000),
+                (50, 3_000),
+            ] {
+                assert_eq!(route.position(later(tenths)), at(x), "{tenths}");
+            }
+            route = Route::new(line(0, 9_000), 1, START);
+        }
     }
 
     /// A scenario cannot say this, but it must not hang.

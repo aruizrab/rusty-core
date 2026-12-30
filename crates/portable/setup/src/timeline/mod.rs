@@ -12,6 +12,7 @@ mod tests;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::time::Duration;
 
+use rusty_core_gnb as gnb;
 use rusty_core_node::{EventId, EventKind, NodeId, RunEvent, Time};
 use rusty_core_scenario::{Name, Scenario};
 use rusty_core_sim::{Action, Incident, Nodes, Report, Sim};
@@ -1031,7 +1032,7 @@ impl Timeline {
                 faults.stop(number);
                 TIMELINE
             }
-            Does::Tell(_) | Does::Restart | Does::Disconnect => TIMELINE,
+            Does::Tell(_) | Does::HandOver(_) | Does::Restart | Does::Disconnect => TIMELINE,
         };
         Some(self.say(number, node, StepEvent::Undone(name)))
     }
@@ -1150,6 +1151,16 @@ impl Timeline {
         let step = number;
         match does {
             Does::Tell(order) => self.tell(node, &order, cause, expected),
+            Does::HandOver(to) => {
+                if let Some(AnyNode::Phone(phone)) = nodes.node(node) {
+                    let message = gnb::Command::HandOver { phone: node, to };
+                    self.due.push_back(Due::Told {
+                        cause,
+                        to: phone.gnb(),
+                        message: Message::GnbCommand(message),
+                    });
+                }
+            }
             Does::Set(setting) => {
                 let (to, message) = (node, self.changes.begin(step, &setting));
                 self.due.push_back(Due::Told { cause, to, message });

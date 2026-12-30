@@ -12,6 +12,7 @@ use std::fmt::{self, Write as _};
 use std::str::FromStr;
 use std::time::Duration;
 
+use rusty_core_radio::Mobility;
 use rusty_core_types::{Dnn, GnbId, PduSessionId, Plmn, Snssai, Supi, Tac};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize, Serializer};
@@ -341,6 +342,8 @@ pub enum Action {
     NetworkCloseSession(PduSessionId),
     /// The phone sends one ping.
     Ping(Ping),
+    /// The phone moves like this from now on.
+    Move(Mobility),
     /// The phone does what no honest one does. Until it registers again, nobody can say in
     /// which state it is.
     Misbehave(Misbehavior),

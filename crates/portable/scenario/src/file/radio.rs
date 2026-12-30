@@ -117,7 +117,7 @@ pub(super) struct PositionFile {
 
 impl PositionFile {
     /// The place in centimeters. One that is too far away is somewhere else.
-    fn position(self) -> Position {
+    pub(super) fn position(self) -> Position {
         let [x, y] = [self.x, self.y].map(|meters| meters.clamp(-FURTHEST, FURTHEST) * 100);
         Position { x, y }
     }
@@ -164,11 +164,7 @@ pub(super) struct Place<'a> {
 
 impl Place<'_> {
     fn area(&self) -> Option<Area> {
-        let AreaFile { from, to } = self.area?.value;
-        Some(Area {
-            from: from.position(),
-            to: to.position(),
-        })
+        Some(self.area?.value.area())
     }
 
     /// For phones that stay somewhere.
@@ -207,10 +203,10 @@ pub(super) struct AreaFile {
 #[derive(Clone, Copy, Deserialize, JsonSchema)]
 #[serde(try_from = "String")]
 #[schemars(!try_from)]
-struct Speed(
+pub(super) struct Speed(
     /// In mm/s.
     #[schemars(with = "String", regex(pattern = r"^0*[1-9][0-9]*(m/s|km/h)$"))]
-    u32,
+    pub(super) u32,
 );
 
 impl TryFrom<String> for Speed {
@@ -340,6 +336,21 @@ impl MobilityFile {
         })
     }
 
+    /// Whether the phones stay at a place.
+    pub(super) fn is_still(&self) -> bool {
+        self.model.value.0 == ModelWord::Still
+    }
+
+    /// The name of the model, and the key with the place that it needs.
+    pub(super) fn needs(&self) -> (&'static str, &'static str) {
+        let model = self.model.value.0;
+        let key = match model {
+            ModelWord::Path => "points",
+            ModelWord::Still | ModelWord::RandomWaypoint => "area",
+        };
+        (model.name(), key)
+    }
+
     /// Reports keys that are missing, or that mean nothing with this model.
     pub(super) fn check(&self, problems: &mut Problems) {
         let model = self.model.value.0;
@@ -384,7 +395,7 @@ impl ModelWord {
     }
 }
 
-fn check_distance(position: PositionFile, at: Location, problems: &mut Problems) {
+pub(super) fn check_distance(position: PositionFile, at: Location, problems: &mut Problems) {
     if position.is_too_far() {
         let message = format!("this place is more than {FURTHEST} meters from the origin");
         problems.add(at, message);
@@ -454,17 +465,8 @@ impl File {
                 problems.add(at, format!("`{key}` needs the section `radio`"));
             }
         }
-        if let Some(&Spanned {
-            value: AreaFile { from, to },
-            referenced: at,
-        }) = place.area
-        {
-            check_distance(from, at, problems);
-            check_distance(to, at, problems);
-            if from.x > to.x || from.y > to.y {
-                let message = "`from` has to be in the south-west of `to`".to_owned();
-                problems.add(at, message);
-            }
+        if let Some(area) = place.area {
+            area.value.check(area.referenced, problems);
         }
         if let Some(points) = place.points {
             check_points(points, problems);
@@ -525,12 +527,29 @@ impl File {
 }
 
 impl AreaFile {
-    const fn is_a_point(&self) -> bool {
+    pub(super) fn area(&self) -> Area {
+        Area {
+            from: self.from.position(),
+            to: self.to.position(),
+        }
+    }
+
+    pub(super) fn check(&self, at: Location, problems: &mut Problems) {
+        let Self { from, to } = *self;
+        check_distance(from, at, problems);
+        check_distance(to, at, problems);
+        if from.x > to.x || from.y > to.y {
+            let message = "`from` has to be in the south-west of `to`".to_owned();
+            problems.add(at, message);
+        }
+    }
+
+    pub(super) const fn is_a_point(&self) -> bool {
         self.from.x == self.to.x && self.from.y == self.to.y
     }
 }
 
-fn check_points(points: &Points, problems: &mut Problems) {
+pub(super) fn check_points(points: &Points, problems: &mut Problems) {
     for point in &points.value {
         check_distance(point.value, point.referenced, problems);
     }

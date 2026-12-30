@@ -48,6 +48,13 @@ pub enum What {
         /// What each of them does.
         action: Action,
     },
+    /// The gNB of each phone hands it over to another one (TS 23.502 §4.9.1).
+    HandOver {
+        /// Which phones.
+        who: Who,
+        /// The other gNB: a key of [`Scenario::gnbs`].
+        to: Name,
+    },
     /// Something happens to messages on their way.
     Messages(MessageFault),
     /// Core functions or gNBs lose their state and start again.
@@ -199,6 +206,7 @@ impl Step {
         match self.what {
             What::Messages(_) | What::Restart(_) | What::Disconnect(_) => true,
             What::Phones { .. }
+            | What::HandOver { .. }
             | What::WithdrawSlice(_)
             | What::ChangePolicy(_)
             | What::ChangePhoneRate(_) => false,

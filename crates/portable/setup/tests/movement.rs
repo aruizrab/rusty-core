@@ -974,3 +974,39 @@ fn a_sleeping_phone_survives_an_area_without_its_slice() {
         assert!(refusals > 0);
     }
 }
+
+const ON_THE_MOVE: &str = include_str!("../../../../scenarios/on-the-move.yaml");
+
+/// Runs until the end, and checks that nobody lost a packet or a session.
+fn run_moves(yaml: &str) -> (Simulation, Handovers) {
+    let scenario = Scenario::parse(yaml).unwrap_or_else(|error| panic!("{yaml}{error:?}"));
+    let mut simulation = Simulation::new(&scenario).expect("a scenario that can run");
+    let mut log = Handovers::default();
+    let end = Time::ZERO.after(scenario.stop.at);
+    simulation.sim.run_until(end, &mut log);
+    assert_eq!(simulation.outcome().1, [""; 0]);
+    assert_eq!(simulation.wrong_steps(), [""; 0]);
+    assert_eq!(missed(&simulation), 0);
+    assert_eq!((&log.failed[..], &log.lost[..]), (&[][..], &[][..]));
+    (simulation, log)
+}
+
+/// The radio decides about the bus, and the operator about the camera.
+#[test]
+fn a_step_leads_phones_to_another_gnb_during_heavy_traffic() {
+    let unconnected = ON_THE_MOVE.replace("    tracking_area", "    xn: []\n    tracking_area");
+    for (yaml, over_xn) in [(ON_THE_MOVE, true), (&unconnected, false)] {
+        let (simulation, log) = run_moves(yaml);
+        let east = node(&simulation, "east");
+        for phone in ["bus-1", "bus-2", "bus-3", "bus-4", "bus-5", "camera-1"] {
+            let phone = node(&simulation, phone);
+            assert!(log.done.contains(&(phone, east)), "{phone}");
+        }
+        assert_eq!(log.paths[usize::from(!over_xn)], 0);
+        assert!(log.paths[usize::from(over_xn)] >= 6);
+    }
+    let stays = ON_THE_MOVE.replace("  camera-changes", "  # camera-changes");
+    let (simulation, log) = run_moves(&stays);
+    let camera = node(&simulation, "camera-1");
+    assert!(log.done.iter().all(|(phone, _)| *phone != camera));
+}

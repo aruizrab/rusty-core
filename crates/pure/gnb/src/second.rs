@@ -35,6 +35,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     Command, Ctx, Downlink, Event, Gnb, Message, Timer,
+    handover::Reason,
     xn::{WRONG_STATE, send_xn},
 };
 
@@ -253,6 +254,11 @@ impl Gnb {
     pub(crate) fn obey(&mut self, command: Command, ctx: &mut Ctx<'_>) {
         match command {
             Command::AddNeighbor { gnb, neighbor } => self.add_neighbor(gnb, neighbor, ctx),
+            Command::HandOver { phone, to } => {
+                if let Err(why) = self.hand_over(phone, to, Reason::Operator, ctx) {
+                    ctx.emit(|| Event::HandoverNotStarted { phone, to, why });
+                }
+            }
             Command::AddSecond {
                 phone,
                 gnb,

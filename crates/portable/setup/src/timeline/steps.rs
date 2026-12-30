@@ -4,6 +4,7 @@ use std::{collections::BTreeMap, net::Ipv4Addr, time::Duration};
 
 use rusty_core_node::{NodeId, Time};
 use rusty_core_pcf as pcf;
+use rusty_core_radio::Mobility;
 use rusty_core_scenario::{
     self as scenario, Action, GroupTraffic, MisbehaviorKind, Name, PhoneRate, PolicyChange, Repeat,
     Span, Spread, Step, What, Withdrawal, chance,
@@ -67,6 +68,8 @@ pub(super) enum Does {
     Tell(Order),
     Restart,
     Disconnect,
+    /// The gNB of each phone hands it over to this one.
+    HandOver(NodeId),
     /// Only one function has this setting.
     Set(Setting),
     /// It strikes messages. That is done elsewhere, see [`crate::Faults`].
@@ -82,6 +85,13 @@ pub(crate) enum Order {
         how: ue::Misbehavior,
         times: Option<u32>,
         every: Duration,
+    },
+    /// Each phone goes to random places of its own, if there are any. The seed and the purpose
+    /// decide which.
+    Move {
+        mobility: Mobility,
+        purpose: String,
+        seed: u64,
     },
     NetworkDeregister,
     NetworkCloseSession(PduSessionId),
@@ -109,9 +119,11 @@ impl Planned {
     ) -> Result<Self, SetupError> {
         let choice = |who| Choice::new(who, directory, &number);
         let (who, does) = match &step.what {
-            What::Phones { who, action } => {
-                (choice(who)?, Does::Tell(Order::new(action, directory)?))
-            }
+            What::Phones { who, action } => (
+                choice(who)?,
+                Does::Tell(Order::new(action, directory, (name, seed))?),
+            ),
+            What::HandOver { who, to } => (choice(who)?, Does::HandOver(directory.node(to)?)),
             What::Restart(who) => (choice(who)?, Does::Restart),
             What::Disconnect(who) => (choice(who)?, Does::Disconnect),
             What::Messages(_) => (Choice::default(), Does::Strike),
@@ -421,7 +433,11 @@ impl Pace {
 }
 
 impl Order {
-    fn new(action: &Action, directory: &Directory) -> Result<Self, SetupError> {
+    fn new(
+        action: &Action,
+        directory: &Directory,
+        (step, seed): (&Name, u64),
+    ) -> Result<Self, SetupError> {
         Ok(Self::Phone(match action {
             Action::Register => Command::Register,
             Action::Deregister => Command::Deregister,
@@ -435,6 +451,17 @@ impl Order {
                 session: ping.session,
                 to: directory.host(ping.server.as_ref())?,
             },
+            Action::Move(mobility) => {
+                let dice = Dice {
+                    seed,
+                    step: step.as_str(),
+                };
+                return Ok(Self::Move {
+                    mobility: mobility.clone(),
+                    purpose: dice.purpose("move"),
+                    seed,
+                });
+            }
             Action::NetworkDeregister => return Ok(Self::NetworkDeregister),
             Action::NetworkCloseSession(session) => {
                 return Ok(Self::NetworkCloseSession(*session));
@@ -487,6 +514,17 @@ impl Order {
                     how: *how,
                     count: times.unwrap_or_else(|| rounds(stop.since(now), *every)),
                     every: *every,
+                };
+                (phone, command.into())
+            }
+            Self::Move {
+                mobility,
+                purpose,
+                seed,
+            } => {
+                let command = Command::Move {
+                    mobility: mobility.clone(),
+                    key: chance::bits(purpose, *seed, &Identity(phone)),
                 };
                 (phone, command.into())
             }
