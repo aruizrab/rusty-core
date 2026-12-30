@@ -55,7 +55,6 @@ hmac.opt-level = 3
 itoa.opt-level = 3
 oxirush-nas.opt-level = "z"
 oxirush-pfcp.opt-level = "z"
-parquet.opt-level = 3
 prost.opt-level = "z"
 rand_chacha.opt-level = 3
 rusty-core-ausf.opt-level = "z"

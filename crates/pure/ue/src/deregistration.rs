@@ -71,11 +71,7 @@ impl Phone {
         ctx: &mut Ctx<'_>,
     ) -> State {
         if switch_off {
-            self.waits.switched_off();
-            self.refusals.switched_off(ctx);
-            self.slices.switched_off();
-            self.stop_waiting_for_room(ctx);
-            self.forget_refused_areas();
+            self.forget_until_switched_on(ctx);
         }
         let known = match state {
             State::Deregistered(mut deregistered) => {
@@ -125,6 +121,15 @@ impl Phone {
             State::Leaving(_) => return state,
         };
         self.connect_to_leave(known, switch_off, ctx)
+    }
+
+    /// Forgets what counts only until the phone is switched off.
+    pub(crate) fn forget_until_switched_on(&mut self, ctx: &mut Ctx<'_>) {
+        self.waits.switched_off();
+        self.refusals.switched_off(ctx);
+        self.slices.switched_off();
+        self.stop_waiting_for_room(ctx);
+        self.forget_refused_areas();
     }
 
     fn request_to_leave(
