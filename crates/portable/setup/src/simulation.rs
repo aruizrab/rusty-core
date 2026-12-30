@@ -138,6 +138,7 @@ impl Simulation {
             checks_senders: false,
             upfs,
             upf_choice: user_plane::upf_choice(network),
+            user_traffic: network.security.user_traffic,
             servers,
             smf_address: N4_ADDRESS_OF_SMF,
             epoch: EPOCH,
@@ -160,6 +161,7 @@ impl Simulation {
                 upfs: reached.remove(&gnb_node(gnb.id)).unwrap_or_default(),
                 inactivity_timer: gnb.inactivity_timer,
                 most_phones: None,
+                protects: user_plane::protects(gnb),
                 neighbors: neighbors(scenario, name).collect(),
             })?;
             let id = gnb_node(gnb.id);

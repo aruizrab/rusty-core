@@ -21,8 +21,8 @@ use rusty_core_node::{Ctx, NodeId, Time};
 use rusty_core_types::{Dnn, PduSessionId, Supi};
 
 use super::{
-    Asker, DataSession, End, Offer, Stage, UserPlane, Way, answer_other_session, answer_unreadable,
-    encode, modification::is_handover, update_error,
+    Asker, DataSession, End, Offer, Stage, Switched, UserPlane, Way, answer_other_session,
+    answer_unreadable, encode, modification::is_handover, protection::is_unprotected, update_error,
 };
 use crate::{
     DataNetwork, Event, NoUpf, NotSent, Smf, Timer,
@@ -572,8 +572,8 @@ impl Smf {
         response: Option<&SetupResponseTransfer>,
         ctx: &mut Ctx<'_, Self>,
     ) {
-        let session = self.data_sessions.contexts.get_mut(&id);
-        match session.map(|session| (&mut session.stage, session.user_plane)) {
+        let session = self.data_sessions.contexts.get(&id);
+        match session.map(|session| (&session.stage, session.user_plane)) {
             // A call for the phone can arrive when it has come back by itself. Then the AMF has the
             // gNB make another tunnel, and the one that the SMF knows is gone.
             Some((
@@ -584,12 +584,15 @@ impl Smf {
                 | Stage::Connecting { .. }),
                 Some(seid),
             )) => {
-                let Some(tunnel) = response.and_then(rules::downlink_tunnel) else {
+                let is_busy = matches!(stage, Stage::Connecting { .. });
+                let accepted = response
+                    .filter(|response| self.accepts_protection(id, response.protected, ctx));
+                let Some(tunnel) = accepted.and_then(rules::downlink_tunnel) else {
                     let error = nsmf::Error::N2SmError;
                     self.answer_update(update, Err(update_error(error)), ctx);
                     return self.release_from_network(id, SmCause::NetworkFailure, ctx);
                 };
-                if matches!(stage, Stage::Connecting { .. }) {
+                if is_busy {
                     return self.connect_next(id, (update, tunnel, Way::SetUp), ctx);
                 }
                 self.connect(id, seid, tunnel, (update, Way::SetUp), ctx);
@@ -613,7 +616,7 @@ impl Smf {
     ) {
         let stage = Stage::Connecting {
             update,
-            is_switch: way == Way::Switched,
+            switch: way.switch(),
             then_suspend: None,
             then_activate: None,
             then_connect: None,
@@ -637,6 +640,7 @@ impl Smf {
         ctx: &mut Ctx<'_, Self>,
     ) {
         self.gnb_was_asked(id, ctx);
+        let is_unprotected = cause.is_some_and(is_unprotected);
         let Some(session) = self.data_sessions.contexts.get_mut(&id) else {
             return;
         };
@@ -649,8 +653,14 @@ impl Smf {
             Stage::Offering(_) => {
                 let cause = SmCause::InsufficientResources;
                 let nas = session.reject(EstablishmentReject::new(cause));
+                if is_unprotected {
+                    self.tell_unprotected(id, ctx);
+                }
                 self.answer_update(update, Ok(Updated { nas, gnb: None }), ctx);
                 self.close(id, End::Refused(cause), ctx);
+            }
+            Stage::Activating | Stage::Active | Stage::Connecting { .. } if is_unprotected => {
+                self.release_unprotected(id, update, ctx);
             }
             // TS 29.502 §5.2.2.3.2.2, step 3.
             Stage::Activating => {
@@ -678,17 +688,17 @@ impl Smf {
     }
 
     /// Steps 16b to 17: packets can go both ways, for the first time or again. If the phone moved
-    /// without the AMF (`is_switch`), its new gNB learns that.
+    /// without the AMF (`switch`), its new gNB learns that.
     pub(super) fn user_plane_connected(
         &mut self,
         id: SmContextRef,
-        (update, is_switch): (Asker, bool),
+        (update, switch): (Asker, Option<Switched>),
         ctx: &mut Ctx<'_, Self>,
     ) {
         let Some(session) = self.data_sessions.contexts.get_mut(&id) else {
             return;
         };
-        let gnb = session.path_switched().filter(|_| is_switch);
+        let gnb = switch.and_then(|switch| session.path_switched(switch));
         if session.is_registered {
             self.enter(id, Stage::Active, None, ctx);
             return self.answer_update(update, Ok(Updated { nas: None, gnb }), ctx);

@@ -17,7 +17,7 @@ use rusty_core_codec::{
         SessionItem, SetupRequestTransfer, Transfer,
     },
     rrc,
-    session::{Ambr, BitRate},
+    session::{Ambr, BitRate, SecurityPolicy},
     xnap::{
         AdmittedSession, Cause, CauseMisc, CauseProtocol, CauseRadioNetwork, HandoverCancel,
         HandoverPreparationFailure, HandoverRequest, HandoverRequestAcknowledge, History,
@@ -26,6 +26,7 @@ use rusty_core_codec::{
 };
 use rusty_core_crypto::key::KGnb;
 use rusty_core_node::{NodeId, Time, TimerId};
+use rusty_core_types::PduSessionId;
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -442,6 +443,7 @@ impl Gnb {
                     ambr: wanted.ambr,
                     uplink: wanted.uplink,
                     session_type: wanted.session_type,
+                    security: wanted.security,
                     flows: wanted.flows,
                 };
                 let outcome = self.admit(ran_ue_id, session, wanted.slice, transfer);
@@ -566,6 +568,7 @@ impl Gnb {
         let sessions = self.sessions.of(id).filter_map(|(session, data)| {
             let transfer = PathSwitchTransfer {
                 downlink: self.tunnel_to(data.downlink),
+                security: data.security,
                 flows: data.flows.iter().map(|flow| flow.id).collect(),
             };
             // What the gNB says about a session is never too much for the encoder.
@@ -647,13 +650,16 @@ impl Gnb {
                 context.keep_next(&answer.security_context);
             }
         }
+        let mut unprotected = Vec::new();
         for SessionItem { session, transfer } in answer.switched.iter().flatten() {
-            let switched = PathSwitchedTransfer::decode(&transfer.0);
-            if let Ok(PathSwitchedTransfer {
-                uplink: Some(uplink),
-            }) = switched
-            {
+            let switched = PathSwitchedTransfer::decode(&transfer.0).unwrap_or_default();
+            if let Some(uplink) = switched.uplink {
                 self.sessions.change_uplink(ran_id, *session, uplink);
+            }
+            if let Some(policy) = switched.security
+                && let Err(cause) = self.change_protection((phone, ran_id), *session, policy, ctx)
+            {
+                unprotected.push((*session, ngap::Cause::RadioNetwork(cause)));
             }
         }
         for SessionItem { session, .. } in answer.released.iter().flatten() {
@@ -669,6 +675,34 @@ impl Gnb {
         };
         send_xn(from.gnb, release, ctx);
         ctx.emit(|| Event::PathSwitched { phone });
+        if let Some(connection) = connection {
+            for (session, cause) in unprotected {
+                self.let_go(connection, session, cause, ctx);
+            }
+        }
+    }
+
+    /// The old gNB said something else about the protection of a session than the SMF wants, which
+    /// counts from now on (TS 33.501 §6.6.1). If this gNB cannot do it, returns why.
+    fn change_protection(
+        &mut self,
+        (phone, id): (NodeId, RanUeNgapId),
+        session: PduSessionId,
+        policy: SecurityPolicy,
+        ctx: &mut Ctx<'_>,
+    ) -> Result<(), ngap::CauseRadioNetwork> {
+        let decision = self.config.protect(policy);
+        let Some(data) = self.sessions.get_mut(id, session) else {
+            return Ok(());
+        };
+        ctx.emit(|| Event::ProtectionChanged {
+            phone,
+            session,
+            wanted: policy.wanted,
+            protected: decision.ok(),
+        });
+        data.security = Some((policy, decision?));
+        Ok(())
     }
 
     /// The core does not send packets for the phone here, which has to connect again (TS 38.413
@@ -721,6 +755,12 @@ fn on_xn(cause: ngap::Cause) -> Cause {
             Ng::InvalidQosCombination => CauseRadioNetwork::InvalidQosCombination,
             Ng::MultipleQosFlowIdInstances => CauseRadioNetwork::MultipleQosFlowIdInstances,
             Ng::MultiplePduSessionIdInstances => CauseRadioNetwork::MultiplePduSessionIdInstances,
+            Ng::UpIntegrityProtectionNotPossible => {
+                CauseRadioNetwork::UpIntegrityProtectionNotPossible
+            }
+            Ng::UpConfidentialityProtectionNotPossible => {
+                CauseRadioNetwork::UpConfidentialityProtectionNotPossible
+            }
             Ng::SliceNotSupported => CauseRadioNetwork::SliceNotSupportedByNgRan,
             _ => CauseRadioNetwork::Unspecified,
         }),

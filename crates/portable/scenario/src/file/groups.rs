@@ -281,16 +281,10 @@ impl GroupFile {
         })
     }
 
-    /// Roughly how often one of its phones turns in this time, at most.
-    pub(super) fn turns(&self, profiles: &Profiles, during: Duration) -> u64 {
-        let Some(place) = self.place() else { return 0 };
-        let portions = self.portions(profiles).into_iter();
-        let turns = portions.filter(|portion| portion.count > 0);
-        let turns = turns.filter_map(|portion| {
-            let mobility = portion.keys.mobility(place)?;
-            Some(mobility.turns(during))
-        });
-        turns.max().unwrap_or(0)
+    /// Roughly how often one of its phones turns in this time, if it moves as these keys say.
+    pub(super) fn turns(&self, keys: &ProfileFile, during: Duration) -> u64 {
+        let mobility = self.place().and_then(|place| keys.mobility(place));
+        mobility.map_or(0, |mobility| mobility.turns(during))
     }
 
     /// How many points its phones pass on their way.

@@ -16,7 +16,7 @@ use serde_saphyr::{Budget, Location, UserMessageFormatter};
 
 use crate::{
     Authentication, Capture, Eir, Gnb, Interface, MEASURE_EVERY, Name, Network, Nssf, Pcf, Phone,
-    Problem, Scenario, Security, Stop, Subscription, TableFormat, UpfChoice,
+    Problem, RadioProtection, Scenario, Security, Stop, Subscription, TableFormat, UpfChoice,
     events::TIMELINE,
     faults::{DATA_NETWORK, UPF},
     groups::traffic_end,
@@ -159,7 +159,7 @@ struct NetworkFile {
     #[serde(default)]
     #[schemars(with = "BTreeMap<Name, ServerFile>", extend("maxProperties" = MAX_SERVERS))]
     servers: ServerFiles,
-    /// How signaling is protected.
+    /// How signaling and the packets of phones are protected.
     #[serde(default)]
     security: Security,
 }
@@ -231,6 +231,11 @@ struct GnbFile {
     #[serde(default, deserialize_with = "present")]
     #[schemars(with = "u8", range(min = 10, max = 150), transform = without_default)]
     height: Option<Spanned<u8>>,
+    /// What it cannot do for the packets of phones on the radio. It refuses data sessions that
+    /// require it.
+    #[serde(default)]
+    #[schemars(with = "Vec<RadioProtection>", extend("uniqueItems" = true))]
+    cannot_protect: Vec<Spanned<Word<RadioProtection>>>,
 }
 
 #[derive(Clone, Deserialize, JsonSchema)]
@@ -782,6 +787,11 @@ impl File {
                 let message = "`inactivity_timer` has to be at least `1s`".to_owned();
                 problems.add(timer.referenced, message);
             }
+            let missing = gnb.cannot_protect.iter();
+            problems.repeats(
+                missing.map(|it| (it.referenced, it.value.0)).collect(),
+                |_, place| format!("this protection is already {place}"),
+            );
         }
         self.check_xn(problems);
         self.check_user_plane(problems);
@@ -926,6 +936,7 @@ impl File {
                 xn: xn.remove(&name),
                 inactivity_timer: gnb.inactivity_timer.as_ref().map(|time| time.value.0),
                 site: gnb.site(radio.as_ref()),
+                cannot_protect: gnb.cannot_protect.iter().map(|it| it.value.0).collect(),
                 id: gnb.id.value,
                 tracking_area: gnb.tracking_area.value,
             };

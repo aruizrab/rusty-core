@@ -540,6 +540,14 @@
     "GnbFile": {
       "additionalProperties": false,
       "properties": {
+        "cannot_protect": {
+          "description": "What it cannot do for the packets of phones on the radio. It refuses data sessions that\nrequire it.",
+          "items": {
+            "$ref": "#/$defs/RadioProtection"
+          },
+          "type": "array",
+          "uniqueItems": true
+        },
         "height": {
           "description": "Height of its antenna above the ground in meters. If absent, what is usual in the\n`environment`: 35, 25 or 10.",
           "format": "uint8",
@@ -885,7 +893,7 @@
             "ciphering": "nea2",
             "concealment": "profile_a"
           },
-          "description": "How signaling is protected."
+          "description": "How signaling and the packets of phones are protected."
         },
         "servers": {
           "additionalProperties": false,
@@ -1078,6 +1086,26 @@
       },
       "type": "object"
     },
+    "Protection": {
+      "description": "Whether the radio has to do something for the packets of a data session (TS 23.501 §5.10.3).",
+      "oneOf": [
+        {
+          "const": "required",
+          "description": "A gNB that cannot do it refuses the session.",
+          "type": "string"
+        },
+        {
+          "const": "preferred",
+          "description": "A gNB that cannot do it says so, and serves the session without it.",
+          "type": "string"
+        },
+        {
+          "const": "not_needed",
+          "description": "No gNB does it.",
+          "type": "string"
+        }
+      ]
+    },
     "RadioFile": {
       "additionalProperties": false,
       "description": "How well phones hear the gNBs, by the model of TR 38.901.",
@@ -1117,6 +1145,21 @@
       ],
       "type": "object"
     },
+    "RadioProtection": {
+      "description": "Something that a gNB can do for the packets of data sessions.",
+      "oneOf": [
+        {
+          "const": "integrity",
+          "description": "Nobody can change them.",
+          "type": "string"
+        },
+        {
+          "const": "ciphering",
+          "description": "Nobody can read them.",
+          "type": "string"
+        }
+      ]
+    },
     "Rate": {
       "description": "How much may be sent: a whole number from 1 to 65535 and one of the units kbps, Mbps, Gbps\nand Tbps. At most 4Tbps.\n\nAny such rate fits the message to the phone, but 65537kbps does not (TS 24.501 §9.11.4.14).",
       "pattern": "^[1-9][0-9]{0,4}(kbps|Mbps|Gbps|Tbps)$",
@@ -1124,7 +1167,7 @@
     },
     "Security": {
       "additionalProperties": false,
-      "description": "How signaling is protected. Integrity protection is always 128-NIA2.",
+      "description": "How signaling and the packets of phones are protected. The integrity protection of signaling is\nalways 128-NIA2.",
       "properties": {
         "ciphering": {
           "$ref": "#/$defs/Ciphering",
@@ -1135,6 +1178,10 @@
           "$ref": "#/$defs/Concealment",
           "default": "profile_a",
           "description": "Concealment of the permanent identity when a phone sends it."
+        },
+        "user_traffic": {
+          "$ref": "#/$defs/UserTraffic",
+          "description": "Protection of the packets of phones on the radio."
         }
       },
       "type": "object"
@@ -1630,6 +1677,23 @@
           "type": "string"
         }
       ]
+    },
+    "UserTraffic": {
+      "additionalProperties": false,
+      "description": "How gNBs have to protect the packets of data sessions on the radio (TS 33.501 §6.6.1). The\nsimulated radio only signals it.",
+      "properties": {
+        "ciphering": {
+          "$ref": "#/$defs/Protection",
+          "default": "required",
+          "description": "Whether nobody can read them."
+        },
+        "integrity": {
+          "$ref": "#/$defs/Protection",
+          "default": "required",
+          "description": "Whether nobody can change the packets."
+        }
+      },
+      "type": "object"
     },
     "Who": {
       "anyOf": [

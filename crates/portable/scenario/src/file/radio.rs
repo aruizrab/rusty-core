@@ -518,7 +518,7 @@ impl File {
             && area.value.is_a_point()
             && models
                 .iter()
-                .any(|(model, ..)| *model == ModelWord::RandomWaypoint)
+                .any(|(model, _, is_there)| *is_there && *model == ModelWord::RandomWaypoint)
         {
             let message = "there is nowhere to go in this area".to_owned();
             problems.add(area.referenced, message);
