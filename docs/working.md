@@ -44,9 +44,9 @@ These find them:
 
 - **Compile and test after each merge of `main`**, also if Git finds no conflict. A new field or variant on one side and a new use on the
   other merge cleanly and do not build.
-- **Look where your changelog entry is after a merge.** If a release came out meanwhile, Git can put it into the section of that
-  release without a conflict. Write a new entry between others and not at the end, where everybody adds theirs, because a
-  conflict costs [another review](review.md#after-the-review).
+- **Write a changelog entry into [a file of its own](../changelog/README.md).** In `CHANGELOG.md` it conflicts with others, which
+  costs [another review](review.md#after-the-review). If yours is still there, look where it is after a merge: if a release came out
+  meanwhile, Git can put it into the section of that release without a conflict.
 - **Move a branch that stands on another one** with `git rebase --onto origin/main OLD_BASE` once the other is merged. It is
   squashed on `main`, so a merge would conflict with its own commits.
 - **If the check `pr-policy` was cancelled**, because the description changed right after a push, run it again.
@@ -66,5 +66,18 @@ These find them:
   reviewers and testers leave in the temporary directory.
 - **Without SCTP in the kernel**, as in most cloud containers, use [`check-sctp.sh`](../scripts/check-sctp.sh). It starts a
   virtual machine, also without KVM. Do not load the module on a machine that tests our own SCTP, because it ends those connections.
+- **kind in a cloud container** needs `KIND_PATCH` for [`check-cluster.sh`](../scripts/check-cluster.sh), a file with these lines,
+  if the container has cgroups v1 and may not protect a process from being killed when memory runs out:
+
+  ```yaml
+  kubeadmConfigPatches:
+  - |
+    kind: KubeletConfiguration
+    failCgroupV1: false
+  containerdConfigPatches:
+  - |-
+    [plugins."io.containerd.cri.v1.runtime"]
+      restrict_oom_score_adj = true
+  ```
 - **Compare two builds by their event tables**, not by snapshots, which fit only the build that wrote them.
 - **Measure speed several times in turn**, old and new. Equal runs differ by up to 20%.

@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Set a version in Cargo.toml, both lock files and the pages that say how to get it, and write
-# its section of the changelog: the text under Unreleased, then the commits since the last release.
+# its section of the changelog: the text under Unreleased and that of the files in changelog/, which it
+# removes, then the commits since the last release.
 # Then make the skill for AI agents in skills/rusty-core again, from the documentation of this commit.
 # The result depends only on the commit, its tags and the arguments.
 # Usage: scripts/prepare-release.sh <version> <YYYY-MM-DD>
@@ -17,6 +18,10 @@ if grep -qF "## [$version]" CHANGELOG.md; then
 fi
 [[ $(grep -cxF '## [Unreleased]' CHANGELOG.md) == 1 ]] ||
   { echo "error: the changelog needs one heading '## [Unreleased]'" >&2; exit 1; }
+
+scripts/changelog-entries.sh >CHANGELOG.md.new || { rm CHANGELOG.md.new; exit 1; }
+mv CHANGELOG.md.new CHANGELOG.md
+find changelog -type f ! -name README.md -delete
 
 commits=$(scripts/release-commits.sh)
 section=$(mktemp)
@@ -61,7 +66,7 @@ old='v[0-9]+\.[0-9]+\.[0-9]+(-rc\.[0-9]+)?'
 sed -i -E "s,^tag=$old,tag=v$version,
   s,(ghcr\.io/aruizrab/rusty-core:)$old,\1v$version,g
   s,(rusty-core/blob/)$old/docs/,\1v$version/docs/,g" \
-  README.md docs/README.md docs/quick-start.md docs/container.md site/index.html
+  README.md docs/README.md docs/quick-start.md docs/container.md site/index.html deploy/batch/job.yaml
 
 rm -rf skills/rusty-core
 scripts/build-skill.sh --release skills/rusty-core

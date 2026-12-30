@@ -1,0 +1,36 @@
+#!/bin/sh
+# Make a certificate for the machine at each of these addresses, with what TS 33.310 §6.1.3 wants except for a list of
+# revoked certificates, and an authority that signs them (§6.1.4). It is made only once, so that machines can be
+# added later.
+# Usage: certificates DIRECTORY ADDRESS...
+# What is in DIRECTORY/ADDRESS belongs into /etc/swanctl of that machine. DIRECTORY/authority.key signs new machines,
+# so whoever has it can be a radio or the core: keep it away from both. Needs openssl 3.
+set -eu
+umask 077
+mkdir -p "$1"
+cd "$1"
+shift
+make() { # name for the files, days, arguments of openssl...
+  name=$1
+  days=$2
+  shift 2
+  openssl req -x509 -new -newkey ec -pkeyopt ec_paramgen_curve:P-256 -noenc -sha256 -utf8 -days "$days" \
+    -keyout "$name.key.new" -out "$name.pem.new" "$@" 2>openssl.log || { cat openssl.log >&2; exit 1; }
+  rm openssl.log
+  # The certificate comes last, so that nobody takes half of the work for all of it.
+  mv "$name.key.new" "$name.key"
+  mv "$name.pem.new" "$name.pem"
+}
+if [ ! -e authority.pem ]; then
+  make authority 3650 -subj "/O=Rusty Core/CN=Radio links" \
+    -addext "basicConstraints=critical,CA:TRUE,pathlen:0" -addext "keyUsage=critical,keyCertSign,cRLSign"
+fi
+for address; do
+  make machine 365 -subj "/O=Rusty Core/CN=$address" -CA authority.pem -CAkey authority.key \
+    -addext "basicConstraints=CA:FALSE" -addext "keyUsage=critical,digitalSignature" \
+    -addext "subjectAltName=IP:$address"
+  mkdir -p "$address/private" "$address/x509" "$address/x509ca"
+  cp authority.pem "$address/x509ca"
+  mv machine.key "$address/private/machine.pem"
+  mv machine.pem "$address/x509"
+done

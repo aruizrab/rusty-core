@@ -16,6 +16,8 @@ says how a new section is made.
   where it was, and no longer fails for each recording that is there.
 - `batch` has the new option [`--then`](docs/scenarios.md#a-program-of-your-own), which gives each recording to a program of
   yours, for example to compress it and send it away. With `--then-delete`, the local copy is deleted afterwards.
+- [On servers and clusters](docs/clusters.md) has a service for a server and a job for Kubernetes that run a batch, and says what
+  programs that start many runs can rely on.
 - **Breaking:** scenario files have format 2, in which everything that happens is a step with a name in
   [`timeline`](docs/scenarios.md#steps), and files in format 1 are refused. `rusty-core validate` says for each place in
   an old file what to write instead, and [Files in format 1](docs/scenarios.md#files-in-format-1) lists the changes.
@@ -35,11 +37,11 @@ says how a new section is made.
   the control API, steps are events of their own and `NODE_KIND_TIMELINE` is gone. `serve` limits how often phones
   do a step in one run. The same scenario gives other bytes than before.
 - In the web console, a line of the network opens a window with its messages, which can be saved for Wireshark.
-- The archives and the container image have all license, notice and copyright texts of the crates in the program, in `THIRD-PARTY-CRATES.txt`.
-  A few were missing, and `MIMALLOC.txt` is part of it now. The [core for a browser](docs/browser.md) comes with such files too.
 - The web console says what is wrong with a recording that is damaged, or made to be too much for a browser, and does not freeze.
 - The web console opens a run in which something goes wrong on a phone that a fault strikes, and shows in the list where a lost
   message was going.
+- In the web console, *Why it happened* says how strong a phone heard its gNB when it asked for another one, and takes
+  what repeats, such as a timer, as one line.
 - One command installs, updates and removes Rusty Core on Linux, without root. See [Installing](docs/install.md). The readme and
   the landing page use it, and the quick start uses a released program too, so nobody has to build Rusty Core to try it.
   [Building it yourself](CONTRIBUTING.md#build-and-run) is described for contributors.
