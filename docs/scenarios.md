@@ -1341,13 +1341,15 @@ limits:
 | `{each_time: {average: 10ms}}` | often short and sometimes long, from an exponential distribution. One in 20 is above 30 ms |
 | `{each_time: {median: 9ms, average: 10ms}}` | usually about 9 ms, and rarely much longer, from a log-normal distribution. The further the average is above the median, the more it varies |
 
-The last two can have `at_most`. Without it, a few messages can take many times the average, and timers of phones and
+The last two can have `at_most`. What is more than that becomes that, which lowers the average: with
+`{average: 10ms, at_most: 11ms}`, it is only about 7 ms. Without `at_most`, a few messages can take many times the average, and timers of phones and
 core functions can expire.
 
 - **Nothing overtakes**, as on real links that keep the order: neither on a link nor between a phone and its gNB. So the
   delay does not jump from message to message, but moves up and down, as when the queues of a real network fill and empty.
-  Messages that are sent close together take about the same time, and those that are sent about ten standard deviations
-  of the delay apart have nothing to do with each other. That is 23 ms for `{from: 4ms, to: 12ms}`.
+  Messages that are sent close together take about the same time. The further apart they are, the less their times have to
+  do with each other, and nothing at all from 20 standard deviations of the delay on. That is 46 ms for
+  `{from: 4ms, to: 12ms}`.
 - **At each moment, the delay has the distribution that you write**, however much is sent.
 - **Each direction of each link has delays of its own**, and so does each phone in a cell. What is the same for all of
   them is only how they are distributed.

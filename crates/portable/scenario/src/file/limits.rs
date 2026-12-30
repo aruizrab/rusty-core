@@ -246,6 +246,9 @@ impl Value for Delay {
         let delay = drawn(map, drawn::time).map_err(|(_, message)| message)?;
         match (problem_of(&delay), delay) {
             (Some(problem), _) => Err(problem),
+            (None, crate::Value::EachTime(Random::Exponential { average: 0, .. })) => {
+                Err("`average` has to be more than zero".to_owned())
+            }
             (None, crate::Value::EachTime(random)) => Ok(Self(random)),
             (None, _) => Err(
                 "a delay that varies does so all the time, so write it as {each_time: {from: 4ms, to: 9ms}}"

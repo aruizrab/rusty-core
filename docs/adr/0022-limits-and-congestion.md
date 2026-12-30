@@ -163,7 +163,8 @@ A `delay` of a cell or link can be random, with the words that [traffic](../scen
   time have independent, normally distributed numbers, and between two points there is their weighted sum, with weights
   whose squares add up to 1. So at each moment it is distributed normally too, and the place of this number in the normal
   distribution is that of the delay in the one that the scenario asks for.
-- **The points are ten standard deviations of the delay apart.** A real queue empties at most as fast as time
+- **The points are ten standard deviations of the delay apart**, or five times `at_most` if that is less. So moments
+  that are twice as far apart have independent delays. A real queue empties at most as fast as time
   passes. Where the delay falls faster than that, messages arrive together, a little later than drawn. In a simulation of
   400,000 messages on a busy link, this changed the average by less than 1% for a range, an exponential distribution
   and a log-normal one with an average of 1.25 times the median, and by 12% for an average of 4 times the median. With

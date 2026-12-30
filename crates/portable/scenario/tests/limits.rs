@@ -262,6 +262,10 @@ fn rejects_delays_that_make_no_sense() {
             "{each_time: {average: 5ms, at_most: 5ms}}",
             "`at_most` has to be more than `average`",
         ),
+        (
+            "{each_time: {average: 0s}}",
+            "`average` has to be more than zero",
+        ),
     ] {
         let yaml = with("n2: {delay: 5ms}", &format!("n2: {{delay: {delay}}}"));
         rejects(&yaml, "{", message);
