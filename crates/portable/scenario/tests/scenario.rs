@@ -696,7 +696,7 @@ const WORDS: [(&str, &str, &str, &str); 23] = [
 fn rejects_a_map_in_place_of_a_word() {
     let schema = serde_json::from_str(&json_schema()).expect("a schema in JSON");
     let mut tested = BTreeSet::from(WORDS.map(|(place, ..)| place.to_owned()));
-    for kind in ["Rate", "Size", "Time", "Phones"] {
+    for kind in ["Rate", "Size", "Delay", "Phones"] {
         tested.insert(format!("/$defs/{kind}OrNone/anyOf/1"));
         tested.insert(format!("/$defs/Changed{kind}/anyOf/2"));
     }
@@ -723,7 +723,13 @@ fn rejects_a_map_in_place_of_a_word() {
             assert!(Scenario::parse(&edited(from, &to(&format!("{key}: none")))).is_ok());
             let yaml = edited(from, &to(&format!("{key}: {{none: }}")));
             let problems = Scenario::parse(&yaml).expect_err(&yaml);
-            let expected = "invalid type: map, expected a limit or `none`";
+            let expected = if key == "delay" {
+                // It can be a map with other keys.
+                "unknown field `none`, expected one of `from`, `to`, `one_of`, `each_time`, `median`, \
+                 `average`, `at_most`"
+            } else {
+                "invalid type: map, expected a limit or `none`"
+            };
             assert_eq!(problems[0].message, expected);
         }
     }

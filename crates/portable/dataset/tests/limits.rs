@@ -8,6 +8,7 @@ use rusty_core_scenario::Scenario;
 use rusty_core_setup::{
     AnyNode, CellLimits, Event, LinkKind, LinkLimits, Message, NetworkLimits, Simulation, Timer,
 };
+use rusty_core_types::Random;
 use serde_json::{Value, json};
 
 /// A row, as far as it matters here.
@@ -58,7 +59,7 @@ fn the_tables_say_what_waited_and_what_was_dropped() {
     let limits = CellLimits {
         downlink: None,
         uplink: NonZeroU64::new(5_000_000),
-        delay: Duration::ZERO,
+        delay: Random::Fixed(0),
         queue: Some(100_000),
         phones: None,
     };
@@ -149,7 +150,7 @@ fn the_tables_name_both_ends_of_a_link() {
     let mut simulation = Simulation::new(&Scenario::parse(yaml).unwrap()).unwrap();
     let link = |rate, queue| LinkLimits {
         rate: NonZeroU64::new(rate),
-        delay: Duration::from_millis(5),
+        delay: Random::Fixed(5_000_000),
         queue: Some(queue),
     };
     let limits = NetworkLimits {
@@ -215,7 +216,7 @@ fn parts_on_their_way_say_the_same_after_a_restart() {
         let limits = CellLimits {
             downlink: NonZeroU64::new(1_000_000),
             uplink: None,
-            delay: Duration::from_millis(100),
+            delay: Random::Fixed(100_000_000),
             queue: Some(2_000_000),
             phones: None,
         };
@@ -324,7 +325,7 @@ fn every_part_has_the_label_of_the_fault_behind_it() {
     let limits = CellLimits {
         downlink: NonZeroU64::new(2_000_000),
         uplink: None,
-        delay: Duration::from_millis(100),
+        delay: Random::Fixed(100_000_000),
         queue: None,
         phones: None,
     };

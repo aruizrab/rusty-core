@@ -1,12 +1,13 @@
 //! How steps of a scenario change limits during a run.
 
-use std::{collections::BTreeMap, num::NonZeroU64, time::Duration};
+use std::{collections::BTreeMap, num::NonZeroU64};
 
 use rusty_core_codec::session::BitRate;
 use rusty_core_node::NodeId;
 use rusty_core_scenario::{
     CellChange, FaultInterface, LimitChange, LinkChange, Name, NewLimit, Quantity, Scenario, What,
 };
+use rusty_core_types::Random;
 use serde::{Deserialize, Serialize};
 
 use super::{CellLimits, LinkKind, LinkLimits, links::Place};
@@ -47,7 +48,7 @@ pub(super) enum About {
 struct OfCell {
     downlink: Option<New>,
     uplink: Option<New>,
-    delay: Option<New>,
+    delay: Option<NewDelay>,
     queue: Option<New>,
     phones: Option<New>,
 }
@@ -55,16 +56,24 @@ struct OfCell {
 #[derive(Clone, Copy, Serialize, Deserialize)]
 struct OfLink {
     rate: Option<New>,
-    delay: Option<New>,
+    delay: Option<NewDelay>,
     queue: Option<New>,
 }
 
-/// A number while a step holds. Times are in nanoseconds.
+/// A number while a step holds.
 #[derive(Clone, Copy, Serialize, Deserialize)]
 enum New {
     Share(u16),
     Is(u64),
     NoLimit,
+}
+
+/// A delay while a step holds.
+#[derive(Clone, Copy, Serialize, Deserialize)]
+enum NewDelay {
+    Share(u16),
+    Is(Random),
+    None,
 }
 
 impl Changes {
@@ -209,7 +218,7 @@ impl From<&CellChange> for OfCell {
         Self {
             downlink: change.downlink.map(|new| New::of(new, BitRate::get)),
             uplink: change.uplink.map(|new| New::of(new, BitRate::get)),
-            delay: change.delay.map(|new| New::of(new, nanos)),
+            delay: change.delay.map(NewDelay::from),
             queue: change.queue.map(|new| New::of(new, |octets| octets)),
             phones: change.phones.map(|new| New::of(new, u64::from)),
         }
@@ -220,7 +229,7 @@ impl From<&LinkChange> for OfLink {
     fn from(change: &LinkChange) -> Self {
         Self {
             rate: change.rate.map(|new| New::of(new, BitRate::get)),
-            delay: change.delay.map(|new| New::of(new, nanos)),
+            delay: change.delay.map(NewDelay::from),
             queue: change.queue.map(|new| New::of(new, |octets| octets)),
         }
     }
@@ -232,6 +241,16 @@ impl New {
             NewLimit::Share(percent) => Self::Share(percent),
             NewLimit::Is(value) => Self::Is(number(value)),
             NewLimit::None => Self::NoLimit,
+        }
+    }
+}
+
+impl From<NewLimit<Random>> for NewDelay {
+    fn from(new: NewLimit<Random>) -> Self {
+        match new {
+            NewLimit::Share(percent) => Self::Share(percent),
+            NewLimit::Is(delay) => Self::Is(delay),
+            NewLimit::None => Self::None,
         }
     }
 }
@@ -255,13 +274,11 @@ fn change_rate(
     change_number(now, usual, new).and_then(NonZeroU64::new)
 }
 
-fn change_delay(now: Duration, usual: Duration, new: Option<New>) -> Duration {
-    // No time and no delay are the same.
-    let there = |delay| Some(nanos(delay)).filter(|&nanos| nanos > 0);
-    let nanos = change_number(there(now), there(usual), new);
-    Duration::from_nanos(nanos.unwrap_or(0))
-}
-
-fn nanos(time: Duration) -> u64 {
-    u64::try_from(time.as_nanos()).unwrap_or(u64::MAX)
+fn change_delay(now: Random, usual: Random, new: Option<NewDelay>) -> Random {
+    match new {
+        None => now,
+        Some(NewDelay::Share(percent)) => usual.share(percent),
+        Some(NewDelay::Is(delay)) => delay,
+        Some(NewDelay::None) => Random::default(),
+    }
 }

@@ -4,9 +4,10 @@ use std::collections::BTreeMap;
 use std::time::Duration;
 
 use rusty_core_codec::session::BitRate;
-use serde::Serialize;
+use rusty_core_types::Random;
+use serde::{Serialize, Serializer};
 
-use crate::{FaultInterface, Name, as_nanos, as_nanos_if_there};
+use crate::{FaultInterface, Name, as_nanos};
 
 /// After how long something that waits makes a limit full, if the scenario does not say it. This is our choice.
 const FULL_AFTER: Duration = Duration::from_millis(100);
@@ -45,12 +46,12 @@ pub struct CellLimits {
     /// The rate from such phones.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub uplink: Option<BitRate>,
-    /// How long everything takes from when it is sent until it arrives.
+    /// How long everything takes from when it is sent until it arrives, in nanoseconds.
     #[serde(
-        serialize_with = "as_nanos_if_there",
+        serialize_with = "delay_if_there",
         skip_serializing_if = "Option::is_none"
     )]
-    pub delay: Option<Duration>,
+    pub delay: Option<Random>,
     /// How many octets of a phone can wait in each direction.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub queue: Option<u64>,
@@ -66,12 +67,12 @@ pub struct LinkLimits {
     /// Its rate.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub rate: Option<BitRate>,
-    /// How long everything takes from when it is sent until it arrives.
+    /// How long everything takes from when it is sent until it arrives, in nanoseconds.
     #[serde(
-        serialize_with = "as_nanos_if_there",
+        serialize_with = "delay_if_there",
         skip_serializing_if = "Option::is_none"
     )]
-    pub delay: Option<Duration>,
+    pub delay: Option<Random>,
     /// How many octets can wait.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub queue: Option<u64>,
@@ -114,8 +115,11 @@ pub struct CellChange {
     pub downlink: Option<NewLimit<BitRate>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub uplink: Option<NewLimit<BitRate>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub delay: Option<NewLimit<Duration>>,
+    #[serde(
+        serialize_with = "new_delay_if_there",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub delay: Option<NewLimit<Random>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub queue: Option<NewLimit<u64>>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -129,8 +133,11 @@ pub struct CellChange {
 pub struct LinkChange {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub rate: Option<NewLimit<BitRate>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub delay: Option<NewLimit<Duration>>,
+    #[serde(
+        serialize_with = "new_delay_if_there",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub delay: Option<NewLimit<Random>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub queue: Option<NewLimit<u64>>,
 }
@@ -236,8 +243,8 @@ impl LinkLimits {
     }
 }
 
-fn takes_time(delay: Option<Duration>) -> bool {
-    delay.is_some_and(|delay| !delay.is_zero())
+fn takes_time(delay: Option<Random>) -> bool {
+    delay.is_some_and(|delay| delay != Random::Fixed(0))
 }
 
 fn change<T: Quantity>(usual: Option<T>, by: Option<NewLimit<T>>) -> Option<T> {
@@ -271,6 +278,59 @@ impl Quantity for BitRate {
 impl Quantity for Duration {
     fn share(self, percent: u16) -> Self {
         self * u32::from(percent) / 100
+    }
+}
+
+/// Each number becomes this share. So does the average, and how much it varies.
+impl Quantity for Random {
+    fn share(self, percent: u16) -> Self {
+        let of = |nanos| {
+            let share = u128::from(nanos) * u128::from(percent) / 100;
+            u64::try_from(share).unwrap_or(u64::MAX)
+        };
+        match self {
+            Self::Fixed(nanos) => Self::Fixed(of(nanos)),
+            Self::Uniform { from, to } => Self::Uniform {
+                from: of(from),
+                to: of(to),
+            },
+            Self::Exponential { average, at_most } => Self::Exponential {
+                average: of(average),
+                at_most: at_most.map(of),
+            },
+            Self::LogNormal {
+                median,
+                average,
+                at_most,
+            } => Self::LogNormal {
+                median: of(median),
+                average: of(average),
+                at_most: at_most.map(of),
+            },
+        }
+    }
+}
+
+/// One that is always the same is only a number, as in files from before others were possible, so their hash stays.
+#[expect(clippy::ref_option, reason = "serde calls it like this")]
+fn delay_if_there<S: Serializer>(delay: &Option<Random>, serializer: S) -> Result<S::Ok, S::Error> {
+    match delay {
+        Some(Random::Fixed(nanos)) => serializer.serialize_u64(*nanos),
+        delay => delay.serialize(serializer),
+    }
+}
+
+/// See [`delay_if_there`].
+#[expect(clippy::ref_option, reason = "serde calls it like this")]
+fn new_delay_if_there<S: Serializer>(
+    delay: &Option<NewLimit<Random>>,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    match delay {
+        Some(NewLimit::Is(Random::Fixed(nanos))) => {
+            NewLimit::Is(Duration::from_nanos(*nanos)).serialize(serializer)
+        }
+        delay => delay.serialize(serializer),
     }
 }
 

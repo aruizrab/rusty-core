@@ -2140,7 +2140,9 @@ dependencies = [
 name = "rusty-core-limits"
 version = "0.4.0"
 dependencies = [
+ "libm",
  "rusty-core-node",
+ "rusty-core-types",
  "serde",
  "serde_json",
 ]

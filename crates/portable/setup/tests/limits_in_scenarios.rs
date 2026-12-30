@@ -81,6 +81,8 @@ impl Observer<AnyNode> for Log {
                 let (on, octets) = match message.with_keys() {
                     Message::N2(_) => ("n2", 0),
                     Message::N3(_) => ("n3", 0),
+                    Message::N4(_) => ("n4", 0),
+                    Message::N6(_) => ("n6", 0),
                     Message::Namf(_) | Message::Nausf(_) | Message::Nudm(_) => ("sbi", 0),
                     Message::Downlink(Downlink::Data { packet, .. }) => {
                         ("radio", packet.amount().octets)
@@ -202,6 +204,88 @@ fn links_take_time_and_a_step_changes_it() {
     }
     let n2 = log.on("n2", ["amf", ""]).map(|it| it.at.since(it.sent));
     assert_eq!(n2.min(), Some(millis(5)));
+}
+
+/// The example where nothing else than delays makes messages wait.
+fn with_delays(delay: &str) -> String {
+    let from = EXAMPLE.find("limits:\n").unwrap();
+    let to = EXAMPLE.find("\ngnbs:\n").unwrap();
+    let links = ["n2", "n3", "n4", "n6", "sbi"];
+    let links = links.map(|link| format!("    {link}: {{delay: {delay}}}\n"));
+    let start = &EXAMPLE[..from];
+    let own = "    limits:\n      cell: {downlink: 80Mbps, uplink: 5Mbps, phones: 18}\n";
+    let end = EXAMPLE[to..].replace(own, "");
+    let digger = end.find("  # The packets to the phones").unwrap();
+    let capture = end.find("capture:").unwrap();
+    format!(
+        "{start}limits:\n  cell: {{delay: {delay}}}\n  links:\n{}{}\n{}",
+        links.concat(),
+        &end[..digger],
+        &end[capture..]
+    )
+}
+
+#[test]
+fn delays_vary_and_nothing_overtakes() {
+    let yaml = with_delays("{each_time: {from: 2ms, to: 8ms}}");
+    // Every packet for itself.
+    let yaml = yaml.replace("real_packets: \"10%\"", "real_packets: \"100%\"");
+    let yaml = yaml.replace("packets: 200", "packets: 10");
+    let log = run(&yaml);
+    for on in ["radio", "n2", "n3", "n4", "n6", "sbi"] {
+        let mut last = BTreeMap::new();
+        let mut taken = BTreeSet::new();
+        // In the order in which they arrive.
+        for it in log.on(on, ["", ""]) {
+            let took = it.at.since(it.sent);
+            assert!(
+                (Duration::from_millis(2)..=Duration::from_millis(8)).contains(&took),
+                "{on}: {took:?}"
+            );
+            taken.insert(took);
+            let last = last.entry(&it.ends).or_insert(Time::ZERO);
+            assert!(it.sent >= *last, "{on}: something was overtaken");
+            *last = it.sent;
+        }
+        assert!(taken.len() > 50, "{on}: only {} times", taken.len());
+    }
+}
+
+#[test]
+fn the_seed_decides_the_delays() {
+    let words = |yaml: &str| {
+        let (mut simulation, mut log) = simulation(yaml);
+        log.events = Some(Vec::new());
+        simulation.sim.run_until(seconds(5), &mut log);
+        log.events.unwrap()
+    };
+    let yaml = with_delays("{each_time: {average: 5ms, at_most: 60ms}}");
+    let same = words(&yaml);
+    assert!(same == words(&yaml), "too many to show");
+    let seed = yaml.lines().find(|line| line.starts_with("seed:")).unwrap();
+    assert!(
+        same != words(&yaml.replacen(seed, "seed: 987", 1)),
+        "too many to show"
+    );
+}
+
+/// The step also makes the delay vary where it did not.
+#[test]
+fn a_step_makes_a_delay_vary() {
+    let step = "at: 2s, for: 5s, who: {interface: n2}, do: change_limits, \
+         delay: {each_time: {from: 20ms, to: 40ms}}";
+    let log = run(&with(&[step]));
+    let during = |from, to| -> BTreeSet<_> {
+        let sent = log
+            .on("n2", ["", ""])
+            .filter(|it| (seconds(from)..seconds(to)).contains(&it.sent));
+        sent.map(|it| it.at.since(it.sent)).collect()
+    };
+    assert_eq!(during(0, 2), [Duration::from_millis(5)].into());
+    let varied = during(2, 7);
+    assert!(varied.len() > 5, "{varied:?}");
+    let all = Duration::from_millis(20)..=Duration::from_millis(40);
+    assert!(varied.iter().all(|took| all.contains(took)), "{varied:?}");
 }
 
 #[test]
@@ -330,7 +414,12 @@ fn a_step_waits_for_what_a_cell_gives_back() {
 /// Also while a step holds, and while messages wait.
 #[test]
 fn a_saved_run_goes_on_as_the_original() {
-    let (mut simulation, mut log) = simulation(EXAMPLE);
+    goes_on(EXAMPLE);
+    goes_on(&with_delays("{each_time: {average: 9ms}}"));
+}
+
+fn goes_on(yaml: &str) {
+    let (mut simulation, mut log) = simulation(yaml);
     simulation.sim.run_until(seconds(12), &mut log);
     let saved = serde_json::to_string(&simulation.sim).unwrap();
     let mut restored: Sim<AnyNode, Between> = serde_json::from_str(&saved).unwrap();

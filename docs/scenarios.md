@@ -1267,8 +1267,9 @@ of the phones have the name of the stream.
 
 ## Limits of the network
 
-Usually every message arrives at once, however much there is. With the section `limits`, cells and links can carry only
-so much, as in a real network. Then messages wait for each other, get lost, or a gNB turns phones away. Try
+Usually every message arrives at once, however much there is. With the section `limits`, messages can take [time on their
+way](#delays-that-vary), and cells and links can carry only so much, as in a real network. Then messages wait for each
+other, get lost, or a gNB turns phones away. Try
 [`crowded-cell.yaml`](../scenarios/crowded-cell.yaml).
 
 ```yaml
@@ -1292,7 +1293,7 @@ gnbs:
 | Key | Says | If absent |
 |---|---|---|
 | `downlink`, `uplink` | What it carries to and from phones with the best signal. The phones share it, and a weaker signal takes more of it, for groups that [move](#movement) | No limit |
-| `delay` | How long everything takes from when it is sent until it arrives | No time |
+| `delay` | How long everything takes from when it is sent until it arrives. It can [vary](#delays-that-vary) | No time |
 | `queue` | How much can wait for each phone, and how much from it. What finds no room is lost, but never signaling. At least `2kB` | No limit |
 | `phones` | The most phones that can be connected. The gNB sends others away for 1 to 16 seconds. Emergency calls, priority users and phones that the network calls get in anyway | No limit |
 
@@ -1302,7 +1303,7 @@ holds for every link of this kind, and each direction has all of it for itself:
 | Key | Says | If absent |
 |---|---|---|
 | `rate` | What it carries, with the headers of tunnels | No limit |
-| `delay` | How long everything takes from when it is sent until it arrives. This is the only key of `sbi` | No time |
+| `delay` | How long everything takes from when it is sent until it arrives. It can [vary](#delays-that-vary). This is the only key of `sbi` | No time |
 | `queue` | How much can wait. What finds no room is lost. On `n2` and `xn`, signaling is sent again later. At least `2kB` | No limit |
 
 - **Each number can be there alone.** `limits: {links: {n2: {delay: 5ms}}}` only makes messages on N2 take time.
@@ -1320,6 +1321,39 @@ holds for every link of this kind, and each direction has all of it for itself:
 As with faults, `sim` cannot say what should come out of a run with limits. So it exits with 0, and says what would be
 wrong without them.
 
+### Delays that vary
+
+Messages in a real network do not all take the same time. A `delay` can say so, in the same words as
+[traffic](#traffic):
+
+```yaml
+limits:
+  cell: {delay: {each_time: {from: 4ms, to: 12ms}}}
+  links:
+    n2: {delay: {each_time: {median: 9ms, average: 10ms, at_most: 100ms}}}
+    sbi: {delay: 500us}
+```
+
+| Written | The delay is |
+|---|---|
+| `5ms` | always the same |
+| `{each_time: {from: 4ms, to: 12ms}}` | between these two, each time with the same chance |
+| `{each_time: {average: 10ms}}` | often short and sometimes long, from an exponential distribution. One in 20 is above 30 ms |
+| `{each_time: {median: 9ms, average: 10ms}}` | usually about 9 ms, and rarely much longer, from a log-normal distribution. The further the average is above the median, the more it varies |
+
+The last two can have `at_most`. Without it, a few messages can take many times the average, and timers of phones and
+core functions can expire.
+
+- **Nothing overtakes**, as on real links that keep the order: neither on a link nor between a phone and its gNB. So the
+  delay does not jump from message to message, but moves up and down, as when the queues of a real network fill and empty.
+  Messages that are sent close together take about the same time, and those that are sent about ten standard deviations
+  of the delay apart have nothing to do with each other. That is 23 ms for `{from: 4ms, to: 12ms}`.
+- **At each moment, the delay has the distribution that you write**, however much is sent.
+- **Each direction of each link has delays of its own**, and so does each phone in a cell. What is the same for all of
+  them is only how they are distributed.
+- **The seed decides them.** The same seed gives the same delays.
+- **They are chosen, not measured**, so take numbers that fit your network.
+
 ### Limits that change
 
 A step with `change_limits` changes numbers for a while:
@@ -1334,8 +1368,9 @@ timeline:
 The step can [repeat](#steps-that-repeat). A gNB as `who` means its cell, and a step is for one gNB. Links are named as for a [fault](#faults), also without `from` or `to` for all of them. The
 keys are the same as above, and a number that the step does not name stays as it is. Each can be:
 
-- **a new value**, also where there was no limit;
-- **a share** from `"1%"` to `"1000%"` of what holds without any step, if there is a limit;
+- **a new value**, also where there was no limit. A `delay` can [vary](#delays-that-vary) here too;
+- **a share** from `"1%"` to `"1000%"` of what holds without any step, if there is a limit. Of a delay that varies, it
+  is a share of every number in it;
 - **`none`** for no limit.
 
 What waits already is not lost, but goes on at the new rate. If `phones` falls, nobody has to leave. Nothing overtakes
