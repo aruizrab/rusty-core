@@ -116,6 +116,8 @@ fn a_user_plane_that_two_sides_want_is_set_up_once() {
         let log = packets_wait(&mut network, 5);
         assert_eq!(log.smf, transferred(Ok(Transferred::Initiated)));
         assert_set_up_again(&log.n2[0], 5);
+        // The answer is late.
+        network.smfs.are_silent = true;
         network.wait(Duration::from_secs(after));
         let log = answer_update(&mut network, &asked[0], Ok(activated(second)));
         assert_eq!(log.n2.is_empty(), is_same, "{:?}", log.n2);

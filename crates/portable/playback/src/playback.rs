@@ -198,7 +198,8 @@ impl Playback {
         }
         if !self.actions.is_empty() {
             let snapshot = self.snapshot().map_err(io::Error::other)?;
-            recorder.changed(self.actions.len(), &snapshot.to_json())?;
+            let (times, snapshot) = (self.actions.len(), snapshot.to_json());
+            recorder.changed(times, &snapshot, &self.scenario, &self.open.scenario())?;
         }
         if !self.has_ended() {
             recorder.stopped_at(self.moment());

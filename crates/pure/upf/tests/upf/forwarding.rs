@@ -33,10 +33,10 @@ pub(crate) const HTTPS: u16 = 443;
 pub(crate) const AT_GNB: u32 = 0x77;
 
 /// Numbers of rules. A pair of detection and forwarding rule has the same number.
-const UPLINK: u16 = 1;
+pub(crate) const UPLINK: u16 = 1;
 pub(crate) const DOWNLINK: u16 = 2;
 
-fn qfi(number: u8) -> Qfi {
+pub(crate) fn qfi(number: u8) -> Qfi {
     Qfi::new(number).unwrap()
 }
 
@@ -52,7 +52,7 @@ pub(crate) fn udp(source: (Ipv4Addr, u16), destination: (Ipv4Addr, u16)) -> Vec<
     packet
 }
 
-fn from_phone() -> Vec<u8> {
+pub(crate) fn from_phone() -> Vec<u8> {
     udp((PHONE, 40_000), (SERVER, DNS))
 }
 
@@ -74,7 +74,7 @@ pub(crate) fn in_tunnel(
     packet.encode().unwrap()
 }
 
-fn uplink_flow(flow: u8) -> PduSessionContainer {
+pub(crate) fn uplink_flow(flow: u8) -> PduSessionContainer {
     PduSessionContainer::Uplink(Uplink::new(qfi(flow)))
 }
 
@@ -118,7 +118,7 @@ fn forward_to_gnb(id: u16, teid: u32) -> CreateFar {
     })
 }
 
-fn qer(id: u32, flow: u8) -> CreateQer {
+pub(crate) fn qer(id: u32, flow: u8) -> CreateQer {
     CreateQer {
         id: QerId(id),
         correlation: None,
@@ -181,7 +181,7 @@ impl Running {
     }
 
     /// The phone sends a packet in flow 9.
-    fn uplink(&mut self, packet: &[u8]) -> Vec<(NodeId, Message)> {
+    pub(crate) fn uplink(&mut self, packet: &[u8]) -> Vec<(NodeId, Message)> {
         let tunnel = self.tunnel;
         self.n3(in_tunnel(
             tunnel,
@@ -199,7 +199,7 @@ impl Running {
     }
 
     #[track_caller]
-    fn forwards_uplink(&mut self, packet: &[u8]) {
+    pub(crate) fn forwards_uplink(&mut self, packet: &[u8]) {
         assert_eq!(self.uplink(packet), [on_n6(INTERNET, packet)]);
         assert_eq!(self.bench.events, []);
     }
@@ -213,13 +213,18 @@ impl Running {
     }
 
     #[track_caller]
-    fn drops_uplink(&mut self, packet: &[u8], reason: DropReason) {
+    pub(crate) fn drops_uplink(&mut self, packet: &[u8], reason: DropReason) {
         assert_eq!(self.uplink(packet), []);
         self.dropped(Some(self.id), reason, packet.len());
     }
 
     #[track_caller]
-    fn drops_downlink(&mut self, packet: Vec<u8>, session: Option<Seid>, reason: DropReason) {
+    pub(crate) fn drops_downlink(
+        &mut self,
+        packet: Vec<u8>,
+        session: Option<Seid>,
+        reason: DropReason,
+    ) {
         let length = packet.len();
         assert_eq!(self.downlink(packet), []);
         self.dropped(session, reason, length);
@@ -271,7 +276,7 @@ impl Running {
 }
 
 /// A packet as it goes to a data network.
-fn on_n6(to: NodeId, packet: &[u8]) -> (NodeId, Message) {
+pub(crate) fn on_n6(to: NodeId, packet: &[u8]) -> (NodeId, Message) {
     let packet = IpPacket {
         octets: packet.to_vec(),
         stands_for: None,

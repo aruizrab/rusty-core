@@ -53,6 +53,12 @@ impl IpPacket {
     pub fn amount(&self) -> Amount {
         amount_of(self.stands_for, self.octets.len())
     }
+
+    /// The packets that it stands for, also if that is only itself.
+    #[must_use]
+    pub fn traffic(&self) -> Example {
+        self.stands_for.unwrap_or_else(|| self.amount().into())
+    }
 }
 
 /// How much traffic a user packet with so many octets is, or the example that it is.
@@ -86,6 +92,12 @@ impl Example {
     #[must_use]
     pub const fn at_once(self) -> Self {
         Self { over_ns: 0, ..self }
+    }
+
+    /// Only the first of its packets.
+    #[must_use]
+    pub const fn first(self, amount: Amount) -> Self {
+        Self { amount, ..self }
     }
 }
 
@@ -139,6 +151,15 @@ impl Amount {
         Self {
             packets: self.packets.saturating_add(other.packets),
             octets: self.octets.saturating_add(other.octets),
+        }
+    }
+
+    /// What is left without a part of it.
+    #[must_use]
+    pub const fn minus(self, part: Self) -> Self {
+        Self {
+            packets: self.packets.saturating_sub(part.packets),
+            octets: self.octets.saturating_sub(part.octets),
         }
     }
 }

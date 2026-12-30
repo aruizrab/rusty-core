@@ -103,6 +103,7 @@ fn demand() -> nas::Message {
         register_again: false,
         access: AccessType::ThreeGpp,
         cause: Some(CAUSE),
+        wait: None,
     }
     .into()
 }
@@ -584,7 +585,12 @@ fn phones_that_come_and_go_do_not_add_up() {
         let request = wish(&network, round % 2 == 0);
         network.uplink(protected(&mut phone, request));
         network.assert_released();
-        let mut saved = serde_json::to_value(network.amf()).unwrap().to_string();
+        // The SMF answers.
+        network.wait(Duration::from_secs(2));
+        let mut saved = serde_json::to_value(network.amf()).unwrap();
+        // The questions of the last minute.
+        saved["sessions"]["created"].take();
+        let mut saved = saved.to_string();
         // Without the counters and the random temporary identity.
         saved.retain(|character| !character.is_ascii_hexdigit());
         states.push(saved);

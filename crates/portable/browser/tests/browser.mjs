@@ -5,7 +5,40 @@ import { readFile, readdir } from "node:fs/promises";
 import { createServer } from "node:http";
 import { dirname, extname, join } from "node:path";
 
-const TYPES = { "": "text/html", ".css": "text/css", ".html": "text/html", ".js": "text/javascript", ".svg": "image/svg+xml", ".wasm": "application/wasm" };
+const TYPES = { "": "text/html", ".css": "text/css", ".html": "text/html", ".js": "text/javascript", ".json": "application/json", ".svg": "image/svg+xml", ".wasm": "application/wasm", ".woff2": "font/woff2" };
+
+/** Options that every browser here is started with. */
+export const FLAGS = ["--headless", "--no-sandbox", "--disable-gpu"];
+
+export function findBrowser() {
+  const chrome = process.env.CHROME ?? ["/usr/bin/google-chrome", "/usr/bin/chromium", "/opt/pw-browsers/chromium"].find(existsSync);
+  if (!chrome) throw new Error("found no browser, so say in CHROME where it is");
+  return chrome;
+}
+
+/**
+ * Serves what `file` returns for a path, on a free port. If it fails, the browser gets a 404.
+ * `keep` gets what a page posts.
+ */
+export async function serve(file, keep = () => {}) {
+  const server = createServer(async (request, response) => {
+    const { pathname } = new URL(request.url, "http://localhost");
+    if (request.method === "POST") {
+      const chunks = [];
+      for await (const chunk of request) chunks.push(chunk);
+      await keep(pathname, Buffer.concat(chunks));
+      return response.end();
+    }
+    try {
+      const content = await file(pathname);
+      response.writeHead(200, { "Content-Type": TYPES[extname(pathname)] ?? "text/plain" }).end(content);
+    } catch {
+      response.writeHead(404).end();
+    }
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  return server;
+}
 
 /**
  * Reads the browser once, so that it is in memory. The first read of its files can take seconds on
@@ -42,33 +75,18 @@ async function readBrowser(chrome) {
  * @param {string[]} [options.flags] More options for the browser.
  */
 export async function openPage({ file, keep, profile, flags = [] }) {
-  const chrome = process.env.CHROME ?? ["/usr/bin/google-chrome", "/usr/bin/chromium", "/opt/pw-browsers/chromium"].find(existsSync);
-  if (!chrome) throw new Error("found no browser, so say in CHROME where it is");
+  const chrome = findBrowser();
   await readBrowser(chrome);
 
   let report;
   const reported = new Promise((resolve) => (report = resolve));
-  const server = createServer(async (request, response) => {
-    const { pathname } = new URL(request.url, "http://localhost");
-    if (request.method === "POST") {
-      const chunks = [];
-      for await (const chunk of request) chunks.push(chunk);
-      const body = Buffer.concat(chunks);
-      if (pathname === "/report") report(JSON.parse(body));
-      else await keep(pathname, body);
-      return response.end();
-    }
-    try {
-      const content = await file(pathname);
-      response.writeHead(200, { "Content-Type": TYPES[extname(pathname)] ?? "text/plain" }).end(content);
-    } catch {
-      response.writeHead(404).end();
-    }
+  const server = await serve(file, async (path, body) => {
+    if (path === "/report") report(JSON.parse(body));
+    else await keep(path, body);
   });
-  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
 
   const browser = spawn(chrome, [
-    "--headless", "--no-sandbox", "--disable-gpu", `--user-data-dir=${profile}`, ...flags,
+    ...FLAGS, `--user-data-dir=${profile}`, ...flags,
     `http://127.0.0.1:${server.address().port}/`,
   ], { stdio: ["ignore", "ignore", "pipe"] });
   let complaints = "";

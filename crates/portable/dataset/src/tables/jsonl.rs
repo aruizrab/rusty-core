@@ -1,6 +1,7 @@
 //! The table as lines of JSON.
 
-use std::io::{self, BufWriter, IntoInnerError, Write};
+use std::borrow::Cow;
+use std::io::{self, BufWriter, Write};
 
 use super::Row;
 use super::phones::{COLUMNS, PhoneRow};
@@ -38,29 +39,43 @@ impl<W: Write> Lines<W> {
     }
 }
 
-/// Writes the whole table of phones.
-pub(super) fn write_phones<W: Write>(
+/// The table of phones.
+pub(super) struct PhoneLines<W> {
     out: W,
-    phones: impl IntoIterator<Item = io::Result<PhoneRow>>,
-) -> io::Result<W> {
-    let mut out = BufWriter::with_capacity(MAX_WAITING, out);
-    let mut line = Vec::new();
-    for row in phones {
-        for (name, value) in COLUMNS.iter().zip(row?) {
-            let Some(value) = value else { continue };
-            let start = if line.is_empty() { '{' } else { ',' };
-            write!(line, "{start}\"{name}\":")?;
-            if *name == "values" {
-                line.extend(value.as_bytes());
-            } else {
-                text(&mut line, b"", Some(&value))?;
-            }
-        }
-        line.extend(b"}\n");
-        out.write_all(&line)?;
-        line.clear();
+}
+
+impl<W: Write> PhoneLines<W> {
+    pub(super) const fn new(out: W) -> Self {
+        Self { out }
     }
-    out.into_inner().map_err(IntoInnerError::into_error)
+
+    pub(super) fn add(
+        &mut self,
+        phones: impl Iterator<Item = io::Result<PhoneRow>>,
+    ) -> io::Result<()> {
+        let mut out = BufWriter::with_capacity(MAX_WAITING, &mut self.out);
+        let mut line = Vec::new();
+        for row in phones {
+            for (name, value) in COLUMNS.iter().zip(row?) {
+                let Some(value) = value else { continue };
+                let start = if line.is_empty() { '{' } else { ',' };
+                write!(line, "{start}\"{name}\":")?;
+                if *name == "values" {
+                    line.extend(value.as_bytes());
+                } else {
+                    text(&mut line, b"", Some(&value))?;
+                }
+            }
+            line.extend(b"}\n");
+            out.write_all(&line)?;
+            line.clear();
+        }
+        out.flush()
+    }
+
+    pub(super) fn finish(self) -> W {
+        self.out
+    }
 }
 
 /// Serde could do this too, but takes several times as long, and this is most of what a recorded
@@ -78,7 +93,10 @@ fn write_row(line: &mut Vec<u8>, row: &Row<'_>) -> io::Result<()> {
     number(line, br#","expires_ns":"#, row.expires_ns)?;
     let content = &row.content;
     word(line, br#","interface":"#, content.interface);
-    text(line, br#","name":"#, content.name.as_deref())?;
+    match &content.name {
+        Some(Cow::Borrowed(name)) => word(line, br#","name":"#, Some(name)),
+        name => text(line, br#","name":"#, name.as_deref())?,
+    }
     if let Some(octets) = &content.octets {
         line.extend(br#","octets":""#);
         hexadecimal(line, octets);
@@ -173,7 +191,7 @@ mod tests {
             expires_ns: Some(3),
             content: Content {
                 interface: Some("n2"),
-                name: Some("Ä".into()),
+                name: Some("Ä\"".to_owned().into()),
                 octets: Some(vec![0x0F, 0xA0]),
                 data: Some("{\"x\":1}".to_owned()),
             },
@@ -187,7 +205,7 @@ mod tests {
             serde_json::from_slice::<Value>(line).unwrap(),
             json!({ "id": 7, "cause": 6, "label": 5, "time_ns": u64::MAX, "node": "a \"b\"\\\n",
                 "kind": "sent", "peer": "gnb-1", "timer": 4, "expires_ns": 3, "interface": "n2",
-                "name": "Ä", "octets": "0fa0", "data": { "x": 1 } })
+                "name": "Ä\"", "octets": "0fa0", "data": { "x": 1 } })
         );
     }
 }

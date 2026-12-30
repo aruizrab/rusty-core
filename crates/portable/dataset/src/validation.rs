@@ -6,7 +6,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use rusty_core_node::{EventKind, FaultEffect, NodeId, RunEvent, Time};
-use rusty_core_setup::{Event, Message, Simulation, StepEvent, Timer};
+use rusty_core_scenario::{LimitChange, NamedStep, Scenario};
+use rusty_core_setup::{Event, Message, Simulation, StepEvent, Timer, phone_supi};
 use rusty_core_types::Snssai;
 use rusty_core_ue as ue;
 use serde::Serialize;
@@ -77,7 +78,7 @@ impl Undone {
 /// What could be why a phone could not do something, as it was when the phone said so.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 struct Excuses {
-    /// A fault had struck.
+    /// A fault had struck, or the network had limits.
     struck: bool,
     /// The phone had misbehaved since it was last told to register.
     misbehaved: bool,
@@ -90,6 +91,10 @@ struct Excuses {
 pub(crate) struct Seen {
     /// The numbers of the steps that struck something.
     struck: BTreeSet<u32>,
+    /// Whether the network has limits, or had some because of a step.
+    limited: bool,
+    /// The names of the steps that set a limit.
+    limiting: BTreeSet<String>,
     /// The names of the steps that began, and had nobody to do them.
     nobody: BTreeSet<String>,
     /// The ends of an N2 association that has carried something since it was last cut.
@@ -105,6 +110,24 @@ pub(crate) struct Seen {
 }
 
 impl Seen {
+    /// Before a run of this scenario.
+    pub(crate) fn new(scenario: &Scenario) -> Self {
+        let mut seen = Self {
+            limited: scenario.starts_with_limits(),
+            ..Self::default()
+        };
+        seen.learn(&scenario.named_steps());
+        seen
+    }
+
+    /// Learns steps before anything happens because of them.
+    pub(crate) fn learn(&mut self, steps: &[NamedStep]) {
+        let sets_limit =
+            |step: &&NamedStep| step.limits.as_ref().is_some_and(LimitChange::sets_limit);
+        let limiting = steps.iter().filter(sets_limit);
+        self.limiting.extend(limiting.map(|step| step.name.clone()));
+    }
+
     pub(crate) fn event(&mut self, event: &RunEvent<'_, Message, Timer, Event>) {
         match &event.kind {
             EventKind::Sent { to, message } => match message.with_keys() {
@@ -132,12 +155,11 @@ impl Seen {
                 }
             }
             EventKind::Reported(Event::Step(said)) => match said {
-                StepEvent::Began {
-                    step,
-                    members: Some(0),
-                    ..
-                } => {
-                    self.nobody.insert(step.step.clone());
+                StepEvent::Began { step, members, .. } => {
+                    self.limited |= self.limiting.contains(&step.step);
+                    if *members == Some(0) {
+                        self.nobody.insert(step.step.clone());
+                    }
                 }
                 // A later part of the step has somebody after all.
                 StepEvent::NextStage { step, members, .. } if *members > 0 => {
@@ -153,7 +175,7 @@ impl Seen {
     fn phone(&mut self, phone: NodeId, time: Time, report: &ue::Event) {
         if let Some(undone) = Undone::of(report) {
             let excuses = Excuses {
-                struck: !self.struck.is_empty(),
+                struck: self.limited || !self.struck.is_empty(),
                 misbehaved: self.misbehaved.contains(&phone),
                 gone: self.gone.len(),
             };
@@ -169,14 +191,15 @@ impl Seen {
         }
     }
 
-    /// `end` is the simulation as it is now, and absent for a core for radios outside.
+    /// `phones` has how many phones are in each table of them. `end` is the simulation as it is now, and absent for a core for radios outside.
     pub(crate) fn judge(
         &self,
         captured: &[Captured],
+        phones: &[(&'static str, u64)],
         lost: Lost,
         end: Option<&Simulation>,
     ) -> Report {
-        let recording = self.recording(captured, lost);
+        let recording = self.recording(captured, phones, lost, end);
         let (steps, faults, outcome) = match end {
             Some(end) => (
                 self.steps(end),
@@ -202,7 +225,13 @@ impl Seen {
         }
     }
 
-    fn recording(&self, captured: &[Captured], lost: Lost) -> Check {
+    fn recording(
+        &self,
+        captured: &[Captured],
+        phones: &[(&'static str, u64)],
+        lost: Lost,
+        end: Option<&Simulation>,
+    ) -> Check {
         let mut problems = Found::default();
         if let missing @ 1.. = lost.missing {
             problems.add(|| {
@@ -234,6 +263,16 @@ impl Seen {
                          {interface}"
                     )
                 });
+            }
+        }
+        if let Some(end) = end {
+            // Those that were added are there too, and so are those that have left.
+            let nodes = end.names.keys();
+            let there = nodes.filter(|node| phone_supi(**node).is_some()).count() as u64;
+            for (file, rows) in phones {
+                if *rows != there {
+                    problems.add(|| format!("{file} has {rows} phones, and the run has {there}"));
+                }
             }
         }
         Check::new(problems, Found::default())
@@ -439,7 +478,7 @@ mod tests {
             ..Lost::default()
         };
 
-        let report = Seen::default().judge(&[], lost, None);
+        let report = Seen::default().judge(&[], &[], lost, None);
 
         assert!(!report.valid);
         assert_eq!(
@@ -460,8 +499,8 @@ mod tests {
             messages,
         };
 
-        assert!(seen.judge(&[capture(2)], Lost::default(), None).valid);
-        let report = seen.judge(&[capture(1)], Lost::default(), None);
+        assert!(seen.judge(&[capture(2)], &[], Lost::default(), None).valid);
+        let report = seen.judge(&[capture(1)], &[], Lost::default(), None);
 
         assert!(!report.valid);
         assert_eq!(

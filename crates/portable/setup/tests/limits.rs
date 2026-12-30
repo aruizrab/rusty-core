@@ -444,9 +444,8 @@ fn a_gnb_that_restarts_loses_what_waits_in_its_cell() {
     );
     // Five times as much as the cell can carry.
     let yaml = yaml.replace(
-        "    device: smartphone\n",
-        "    traffic: {app: {every: 4s, uplink: {packets: 1, octets: 100}, \
-         downlink: {packets: 100, octets: 1358}}}\n",
+        "open_session_after: 500ms}",
+        "open_session_after: 500ms, traffic: {app: {every: 4s, uplink: {packets: 1, octets: 100}}}}",
     );
     let limits = CellLimits {
         downlink: megabits(1),

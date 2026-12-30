@@ -77,6 +77,7 @@ pub(crate) fn smf_config() -> smf::Config {
         udm: UDM,
         pcf: None,
         networks: BTreeMap::new(),
+        inactivity_timer: None,
         epoch: EPOCH,
     }
 }
@@ -89,6 +90,7 @@ pub(crate) fn upf_config() -> upf::Config {
         smfs: [SMF].into(),
         gnbs: Gnbs::Listed(BTreeMap::from([(GNB_ADDRESS, GNB)])),
         checks_senders: false,
+        enforces_rates: false,
         data_networks: [(
             INTERNET,
             DataNetwork::whole(NetworkInstance(b"internet".into())),

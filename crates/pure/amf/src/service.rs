@@ -164,7 +164,15 @@ impl Amf {
         sessions: Option<BTreeSet<PduSessionId>>,
         ctx: &mut Ctx<'_, Self>,
     ) {
-        self.send(id, ServiceReject { cause, sessions }, ctx);
+        self.send(
+            id,
+            ServiceReject {
+                cause,
+                sessions,
+                wait: None,
+            },
+            ctx,
+        );
         ctx.emit(|| Event::ServiceRefused { phone: id, cause });
         self.release(id, Cause::Nas(CauseNas::NormalRelease), ctx);
     }

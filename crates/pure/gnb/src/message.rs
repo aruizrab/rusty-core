@@ -9,9 +9,10 @@ use rusty_core_codec::{
         self, Cause, ChainingCount, DecodeError, EncodeError, NasPdu, NodeName, RanUeNgapId,
         RrcEstablishmentCause,
     },
+    rate::Way,
     rrc::{HandoverCommand, SecondGnbCommand},
     session::{Ambr, Protected, TrafficProtection},
-    traffic::{IpPacket, TunnelDatagram},
+    traffic::{Amount, IpPacket, TunnelDatagram},
     xnap,
 };
 use rusty_core_node::{HideKeys, NodeId};
@@ -135,6 +136,8 @@ pub enum Command {
         /// The other gNB.
         gnb: NodeId,
     },
+    /// It takes this many phones from now on, or any number. If there are more, they stay.
+    TakePhones(Option<u32>),
 }
 
 /// What a phone tells the gNB over the radio.
@@ -151,6 +154,10 @@ pub enum Uplink {
         s_tmsi: Option<STmsi>,
         /// Its first message to the core.
         nas: NasPdu,
+        /// A number of its own, if it dropped a connection to this gNB before. The gNB answers with
+        /// [`Downlink::Heard`].
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        attempt: Option<u8>,
         /// Whether it can use a second gNB (TS 37.340 §4.1.3.3). A real gNB asks for that, and the
         /// phone answers with its `UECapabilityInformation` (TS 38.331 §5.6.1.3).
         #[serde(default, skip_serializing_if = "Not::not")]
@@ -218,6 +225,7 @@ impl HideKeys for Uplink {
                 cause: _,
                 s_tmsi: _,
                 nas: NasPdu(_),
+                attempt: _,
                 can_use_two: _,
             }
             | Self::Nas(NasPdu(_))
@@ -245,6 +253,11 @@ impl HideKeys for Uplink {
 /// What the gNB tells a phone over the radio. See [`Uplink`].
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Downlink {
+    /// The gNB has heard that the phone connects, with this number. What the phone hears before this belongs to a
+    /// connection that it has dropped. It stands for the contention resolution of the random access, which repeats
+    /// what the phone said of itself (TS 38.300 §8.1, §9.2.6, TS 38.331 §5.3.3.3). Only a phone that
+    /// may still hear something old needs it.
+    Heard(u8),
     /// The phone cannot connect, because the gNB cannot pass its first message on or has no room (TS 38.331
     /// §5.3.15).
     Reject {
@@ -332,7 +345,8 @@ pub enum Downlink {
 impl HideKeys for Downlink {
     fn without_keys(&self) -> Self {
         match self {
-            Self::Reject { .. }
+            Self::Heard(_)
+            | Self::Reject { .. }
             | Self::Nas(NasPdu(_))
             | Self::SessionReady { .. }
             | Self::SessionReleased { .. }
@@ -738,6 +752,19 @@ pub enum Event {
     Unsendable(EncodeError),
     /// A packet to or from a phone was dropped.
     PacketDropped(DropReason),
+    /// Packets were dropped, because the phone may not use more.
+    AboveRate {
+        /// The phone.
+        phone: NodeId,
+        /// The session that they are in.
+        session: PduSessionId,
+        /// Whether they are from or for the phone.
+        way: Way,
+        /// Which limit they are above.
+        rate: Rate,
+        /// How much was dropped.
+        amount: Amount,
+    },
     /// A UPF or another gNB sent a packet in a tunnel that cannot be read. It was answered if the specification asks
     /// for that.
     UnreadableTunnelPacket(gtpu::DecodeError),
@@ -786,6 +813,15 @@ pub enum HandoverCause {
     N2(Cause),
     /// One of the two gNBs said so on Xn.
     Xn(xnap::Cause),
+}
+
+/// What limits all data sessions of a phone together: the lower one of these two (TS 23.501 §5.7.2.6).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+pub enum Rate {
+    /// What the AMF said for the phone (UE-AMBR).
+    Phone,
+    /// The sum of what the SMF said for each session (Session-AMBR).
+    Sessions,
 }
 
 /// Why a packet was dropped.

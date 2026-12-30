@@ -30,7 +30,7 @@ use std::net::Ipv4Addr;
 use rusty_core_crypto::Direction;
 use rusty_core_gnb::{Downlink, Uplink};
 use rusty_core_node::{EventKind, NodeId, Observed, Observer, RunEvent};
-use rusty_core_scenario::{Configuration, Interface, Scenario, TableFormat};
+use rusty_core_scenario::{Configuration, Interface, Preset, Scenario, TableFormat};
 use rusty_core_setup::{
     AnyNode, Event, Message, Simulation, Timer, antennas, nas_ciphering, outside_name,
 };
@@ -49,11 +49,12 @@ use private::Privacy;
 use sctp::Protocol;
 pub use tables::Needed;
 pub use tables::{Content, INTERFACES, KINDS, Row, Rows};
-use tables::{Sent, Tables};
+use tables::{PhoneTable, Sent, Tables};
 use validation::{Captured, Lost, Seen};
 pub use version::VERSION;
 
 const SCENARIO: &str = "scenario.yaml";
+const SCENARIO_FULL: &str = "scenario-full.yaml";
 const CONFIGURATION: &str = "configuration.yaml";
 const N1: &str = "n1.pcapng";
 const N1_DECRYPTED: &str = "n1-decrypted.pcapng";
@@ -91,6 +92,8 @@ pub struct Recorder<W: Write + Send, F> {
     files: BTreeMap<&'static str, W>,
     /// `None` only once the run has ended.
     tables: Option<Tables<Hashing<W>>>,
+    /// With their names. A core for radios outside has none.
+    phones: Vec<(&'static str, PhoneTable<Hashing<W>>)>,
     metrics: OpenMetrics,
     n1: Option<N1Capture<Hashing<W>>>,
     decrypted: Option<(Decrypter, N1Capture<Hashing<W>>)>,
@@ -141,15 +144,20 @@ impl<W: Write + Send, F: FnMut(&str) -> io::Result<W>> Recorder<W, F> {
         let manifest = Manifest::new(scenario);
         let tables = &scenario.capture.tables;
         let mut recorder = Self::start(rows, tables, manifest, names, addresses, create)?;
+        recorder.seen = Seen::new(scenario);
         recorder.write(SCENARIO, yaml.as_bytes())?;
+        if let Some(full) = Preset::write_out(yaml) {
+            recorder.write(SCENARIO_FULL, full.as_bytes())?;
+        }
         for format in tables {
             let name = match format {
                 TableFormat::Jsonl => PHONES_JSONL,
                 TableFormat::Parquet => PHONES_PARQUET,
             };
             let file = Hashing::new((recorder.create)(name)?);
-            let file = tables::write_phones(scenario, *format, file)?;
-            recorder.complete(name, file)?;
+            let mut table = PhoneTable::new(*format, file)?;
+            table.add(scenario.members())?;
+            recorder.phones.push((name, table));
         }
         if scenario.capture.export_keys {
             let file = Hashing::new((recorder.create)(KEYS)?);
@@ -218,6 +226,7 @@ impl<W: Write + Send, F: FnMut(&str) -> io::Result<W>> Recorder<W, F> {
             manifest,
             files: BTreeMap::new(),
             tables: Some(tables),
+            phones: Vec::new(),
             metrics: OpenMetrics::default(),
             n1: None,
             decrypted: None,
@@ -304,13 +313,23 @@ impl<W: Write + Send, F: FnMut(&str) -> io::Result<W>> Recorder<W, F> {
 
     /// Says that something was added to the run so many times. `snapshot` is the content of a file
     /// that has all of it, and where the run is now. The dataset gets it, because the scenario alone
-    /// gives another run.
+    /// gives another run. The table of phones gets those that are in the `grown` scenario, and not in the
+    /// one from `before`.
     ///
     /// # Errors
     ///
     /// If the file cannot be written.
-    pub fn changed(&mut self, times: usize, snapshot: &str) -> io::Result<()> {
+    pub fn changed(
+        &mut self,
+        times: usize,
+        snapshot: &str,
+        before: &Scenario,
+        grown: &Scenario,
+    ) -> io::Result<()> {
         self.manifest.changes = times;
+        for (_, table) in &mut self.phones {
+            table.add(grown.members_since(before))?;
+        }
         self.write(SNAPSHOT, snapshot.as_bytes())
     }
 
@@ -328,7 +347,15 @@ impl<W: Write + Send, F: FnMut(&str) -> io::Result<W>> Recorder<W, F> {
             reached_limit: self.manifest.reached_limit,
             missing: self.manifest.missing.iter().map(Missing::events).sum(),
         };
-        let report = self.seen.judge(&self.captured(), lost, end);
+        let phones: Vec<_> = self
+            .phones
+            .iter()
+            .map(|(name, it)| (*name, it.rows()))
+            .collect();
+        let report = self.seen.judge(&self.captured(), &phones, lost, end);
+        for (name, table) in std::mem::take(&mut self.phones) {
+            self.complete(name, table.finish()?)?;
+        }
         let mut metrics = Hashing::new((self.create)(METRICS)?);
         let name = |node| node_name(&self.names, node).into_owned();
         self.metrics.finish(&mut metrics, name)?;
@@ -418,6 +445,7 @@ impl<W: Write + Send, F> Recorder<W, F> {
     /// Learns what was added to the run, before anything of it is in an event.
     pub fn learn(&mut self, news: News) {
         let News { steps, names } = news;
+        self.seen.learn(&steps);
         if let Some(tables) = &mut self.tables {
             tables.add_steps(steps);
         }
@@ -430,7 +458,7 @@ impl<W: Write + Send, F> Recorder<W, F> {
     fn record(&mut self, event: &RunEvent<'_, Message, Timer, Event>) -> io::Result<()> {
         let mut message = None;
         if let EventKind::Sent { to, message: sent } = event.kind {
-            let hidden = Sent::new(self.privacy.apply(sent.without_keys()));
+            let hidden = Sent::hidden(sent, &mut self.privacy);
             self.capture(event, to, sent, &hidden)?;
             message = Some(hidden);
         }

@@ -132,6 +132,32 @@ async function visit() {
     button("Look in the whole network").click();
     await until("it does not show the whole network", () => page.querySelector(".phones .entry[aria-current=true]").innerText.includes("Whole network"));
 
+    // The line under a resting mouse is highlighted, also when the view moves below it.
+    const sheet = page.querySelector(".sheet");
+    const underIt = () => page.querySelector(".grip.under")?.dataset.line;
+    const [spot, line] = [...page.querySelectorAll(".grip")].map((one) => {
+      const { left, top, width, height } = one.getBoundingClientRect();
+      const at = { clientX: left + width / 2, clientY: top + height / 2 };
+      return [at, page.elementFromPoint(at.clientX, at.clientY)?.closest(".grip")?.dataset.line];
+    }).find(([, line]) => line) ?? [];
+    sheet.dispatchEvent(new frame.contentWindow.PointerEvent("pointermove", { ...spot, pointerType: "mouse", bubbles: true }));
+    await until(`the line ${line} is not highlighted`, () => line && underIt());
+    // It moves along when the view is dragged, and is highlighted again once the button is up.
+    const drag = (type, by, buttons) => sheet.dispatchEvent(new frame.contentWindow.PointerEvent(type, {
+      clientX: spot.clientX + by, clientY: spot.clientY + by, pointerType: "mouse", isPrimary: true, buttons, bubbles: true }));
+    // The browser knows no such pointer.
+    sheet.setPointerCapture = () => {};
+    drag("pointerdown", 0, 1);
+    drag("pointermove", 30, 1);
+    await until("a line is highlighted while the view is dragged", () => !underIt());
+    drag("pointerup", 30, 0);
+    await until("no line is highlighted after the view was dragged", underIt);
+    drag("pointermove", 30, 0);
+    for (let step = 0; step < 30; step++) {
+      sheet.dispatchEvent(new frame.contentWindow.KeyboardEvent("keydown", { key: "ArrowDown", shiftKey: true, bubbles: true }));
+    }
+    await until("a line stays highlighted that is no longer under the mouse", () => !underIt());
+
     // The causes of a handover say in a few lines why the phone wanted it, and what repeats can be opened.
     button("Open another").click();
     await until("the start page is not there", () => button("Write your own"));

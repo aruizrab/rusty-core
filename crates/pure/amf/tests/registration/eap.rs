@@ -173,7 +173,8 @@ fn rejects_a_phone_if_the_home_network_cannot_go_on() {
         log.plain(),
         RegistrationReject {
             cause,
-            refused_slices: vec![]
+            refused_slices: vec![],
+            wait: None
         }
         .into()
     );
