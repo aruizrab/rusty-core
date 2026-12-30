@@ -150,9 +150,9 @@ fn rejects_what_cannot_be() {
                 without_radio,
                 without_radio,
                 "`height` needs the section `radio`",
-                "`mobility` needs the section `radio`",
-                "`mobility` needs the section `radio`",
-                "`mobility` needs the section `radio`",
+                "`area` needs the section `radio`",
+                "`points` needs the section `radio`",
+                "`area` needs the section `radio`",
             ][..],
         ),
         (
@@ -191,9 +191,9 @@ fn rejects_what_cannot_be() {
             "model: still",
             "model: path",
             &[
-                "`path` needs the key `points`",
+                "`area` means nothing here",
                 "`path` needs the key `speed`",
-                "`area` means nothing for the model `path`",
+                "`path`, so the group needs the key `points`",
             ],
         ),
         (
@@ -246,7 +246,9 @@ fn rejects_connections_that_cannot_be() {
         (
             "{x: 500, y: 0}",
             "{x: 500, y: 0}\n  other:\n    id: 000004/24\n    tracking_area: \"000001\"\n    position: {x: 9, y: 0}\n    xn: [middle]",
-            &["no group with `mobility` has both other and middle, so they need no connection"],
+            &[
+                "no group with `area` or `points` has both other and middle, so they need no connection",
+            ],
         ),
     ] {
         rejects(from, to, messages);

@@ -5,6 +5,7 @@
 mod jsonl;
 mod labels;
 pub(crate) mod parquet;
+mod phones;
 mod variant;
 
 use std::borrow::Cow;
@@ -23,7 +24,7 @@ use rusty_core_codec::{
 };
 use rusty_core_gnb::{self as gnb, Downlink, Uplink};
 use rusty_core_node::{EventId, EventKind, FaultEffect, Input, NodeId, Observed, RunEvent};
-use rusty_core_scenario::NamedStep;
+use rusty_core_scenario::{NamedStep, Scenario, TableFormat};
 use rusty_core_setup::{Antenna, Change, Event, Limit, LimitEvent, Measured, Message, Part, Timer};
 use serde::Serialize;
 use serde_json::{Map, Value, json};
@@ -85,6 +86,19 @@ pub struct Content {
     pub octets: Option<Vec<u8>>,
     /// JSON.
     pub data: Option<String>,
+}
+
+/// Writes the table of phones in this format.
+pub(crate) fn write_phones<W: Write + Send>(
+    scenario: &Scenario,
+    format: TableFormat,
+    out: W,
+) -> io::Result<W> {
+    let rows = phones::rows(scenario);
+    match format {
+        TableFormat::Jsonl => jsonl::write_phones(out, rows),
+        TableFormat::Parquet => parquet::write_phones(out, rows),
+    }
 }
 
 /// What a node sent, without what must not be recorded.
@@ -374,6 +388,11 @@ impl<W: Write + Send> Tables<W> {
             jsonl: jsonl.map(Lines::new),
             parquet,
         })
+    }
+
+    /// As [`Rows::add_steps`].
+    pub(crate) fn add_steps(&mut self, steps: Vec<NamedStep>) {
+        self.rows.add_steps(steps);
     }
 
     /// `sent` is what a node sent, without what must not be recorded, if the event is that.
@@ -685,8 +704,11 @@ impl Sent {
                 }
                 uplink @ (Uplink::HearsBetter(_)
                 | Uplink::Arrive { .. }
+                | Uplink::UsesSecond { .. }
+                | Uplink::LostSecond { .. }
                 | Uplink::Listen(_)
                 | Uplink::StopListening(_)
+                | Uplink::Silence
                 | Uplink::Release) => in_words("radio", tagged(uplink)?),
             },
             Message::Downlink(downlink) => match downlink {
@@ -714,6 +736,9 @@ impl Sent {
                 | Downlink::HandOver { .. }
                 | Downlink::NewKey(_)
                 | Downlink::Arrived
+                | Downlink::UseSecond { .. }
+                | Downlink::SecondServes(_)
+                | Downlink::LeaveSecond
                 | Downlink::Page(_)
                 | Downlink::Release
                 | Downlink::NoConnection) => in_words("radio", tagged(downlink)?),

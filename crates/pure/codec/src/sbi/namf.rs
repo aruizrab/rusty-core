@@ -39,6 +39,7 @@ impl HideKeys for Message {
                     N1N2MessageTransfer {
                         supi: _,
                         session: _,
+                        context: _,
                         slice: _,
                         nas: _,
                         gnb: _,
@@ -74,6 +75,9 @@ pub struct N1N2MessageTransfer {
     pub supi: Supi,
     /// The session.
     pub session: PduSessionId,
+    /// The name that the SMF gave the session. The phone can use its number again for another one,
+    /// for which a late message must not count. The specification has no attribute for that.
+    pub context: SmContextRef,
     /// Its slice, which the gNB has to know to set the session up.
     pub slice: Snssai,
     /// A message for the phone.
@@ -150,6 +154,9 @@ pub enum Error {
     /// `INSUFFICIENT_RESOURCES`: too much waits for the phone already, or it needs new keys
     /// and did not get them. The SMF may try again later.
     InsufficientResources,
+    /// `TIMED_OUT_REQUEST`: the SMF has asked for something else for this session since (TS 29.500
+    /// §6.11.2).
+    TimedOutRequest,
     /// `SYSTEM_FAILURE`: for example, the message is too long.
     SystemFailure,
 }

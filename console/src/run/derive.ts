@@ -75,7 +75,7 @@ export function derive(table: Table, earlier = new Glimpses(), goesOn = false): 
 }
 
 /** The functions of the core, and what stands for the data network. Some do nothing in a small run. */
-const FUNCTIONS = new Set(["amf", "ausf", "udm", "nssf", "pcf", "smf", "upf", "internet"]);
+const FUNCTIONS = new Set(["amf", "ausf", "udm", "eir", "nssf", "pcf", "smf", "upf", "internet"]);
 
 // What a node does, as bits.
 const ON_RADIO = 1;

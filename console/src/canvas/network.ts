@@ -213,6 +213,7 @@ const HOME = new Map<string, Place>([
   ["amf", [480, MIDDLE]],
   ["smf", [670, MIDDLE]],
   ["nssf", [860, MIDDLE]],
+  ["eir", [860, 365]],
   ["upf", [480, 365]],
   ["internet", [670, 365]],
 ]);
@@ -223,6 +224,7 @@ const HOME_BY_MAP = new Map<string, Place>([
   ["udm", [830, -30]],
   ["amf", [480, 90]],
   ["nssf", [860, 110]],
+  ["eir", [670, 90]],
   ["smf", [670, MIDDLE]],
   ["pcf", [860, 250]],
   ["upf", [480, 340]],

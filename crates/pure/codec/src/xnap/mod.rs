@@ -1,5 +1,5 @@
-//! `XnAP`, the protocol between two gNBs (TS 38.423, Release 17), as far as a phone that moves from one
-//! to the other needs it.
+//! `XnAP`, the protocol between two gNBs (TS 38.423, Release 17), as far as a phone needs it that moves
+//! from one to the other, or that uses both.
 //!
 //! ```
 //! use rusty_core_codec::xnap::{Message, UeContextRelease, UeXnapId};
@@ -27,18 +27,28 @@ mod elements;
 mod error;
 mod hide;
 mod messages;
+mod second;
 
 pub use cause::{Cause, CauseMisc, CauseRadioNetwork};
 pub use elements::{
-    AdmittedSession, AmfRegion, Forwarding, History, RefusedSession, Sender, SessionToSetUp,
-    TrackingAreas, UeContext, UeXnapId,
+    AdmittedSession, Algorithms, AmfRegion, Forwarding, History, RefusedSession, Sender,
+    SessionToSetUp, TrackingAreas, UeContext, UeXnapId,
 };
 pub use error::DecodeError;
 pub use hide::without_keys;
 pub use messages::{
     ErrorIndication, HandoverCancel, HandoverPreparationFailure, HandoverRequest,
-    HandoverRequestAcknowledge, Message, Received, UeContextRelease, XnSetupFailure,
-    XnSetupRequest, XnSetupResponse,
+    HandoverRequestAcknowledge, Message, Received, SNodeAdditionRequest,
+    SNodeAdditionRequestAcknowledge, SNodeAdditionRequestReject, SNodeChangeConfirm,
+    SNodeChangeRefuse, SNodeChangeRequired, SNodeModificationConfirm, SNodeModificationRefuse,
+    SNodeModificationRequest, SNodeModificationRequestAcknowledge, SNodeModificationRequestReject,
+    SNodeModificationRequired, SNodeReconfigurationComplete, SNodeReleaseConfirm,
+    SNodeReleaseRequest, SNodeReleaseRequestAcknowledge, SNodeReleaseRequired, UeContextRelease,
+    XnSetupFailure, XnSetupRequest, XnSetupResponse,
+};
+pub use second::{
+    AddedSession, Bearers, Changed, NotAdded, NotChanged, Outcome, PhoneChange, ReleasedSessions,
+    SessionToAdd, SessionToChange,
 };
 
 pub use crate::ngap::{

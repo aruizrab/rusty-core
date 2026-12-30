@@ -29,8 +29,9 @@ metrics, and it has a half-written Parquet file. A dataset that starts in the mi
 - **A fork in memory copies the state.** It takes no replay, and no file is involved.
 - **What was added to a run belongs in the snapshot.** Phones and steps can be
   [added](../control-api.md#calls) while it runs. The snapshot lists the text of each addition and the place where the run was, and
-  restoring adds it there again. The commands `restore` and `fork` refuse such a file: a recorder learns at the start
-  which nodes there are, and a dataset holds one scenario.
+  restoring adds it there again. A recorder learns the new nodes and steps right after each addition, and
+  [the dataset](../datasets.md#runs-that-somebody-changed) holds a snapshot of its end, because the scenario alone gives another
+  run.
 
 ## Consequences
 

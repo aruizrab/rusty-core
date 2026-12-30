@@ -41,6 +41,8 @@ export interface NetworkProps {
   isPart?: boolean;
 }
 
+type Pointed = Pick<MouseEvent, "clientX" | "clientY">;
+
 /** The network of a run: where messages travel, what each node is doing, and where something went wrong. */
 export function NetworkCanvas({
   play,
@@ -223,18 +225,23 @@ export function NetworkCanvas({
     windows.value = opened(windows.value, marks[a] as Mark, marks[b] as Mark);
   };
   /** What a click beside the marks means. A finger is less exact than the mouse, and many lines meet at a mark. */
-  const meant = (event: MouseEvent, sheet: SVGSVGElement) => {
+  const meant = ({ clientX, clientY }: Pointed, sheet: SVGSVGElement) => {
     const { left, top } = sheet.getBoundingClientRect();
-    const at = { x: (event.clientX - left - view.x) / view.zoom, y: (event.clientY - top - view.y) / view.zoom };
+    const at = { x: (clientX - left - view.x) / view.zoom, y: (clientY - top - view.y) / view.zoom };
     const reach = isForFingers() ? { mark: 22, line: 22 } : { mark: 0, line: 9 };
     return nearest(at, marks, lines, { mark: reach.mark / view.zoom, line: reach.line / view.zoom });
   };
   /** The line that a click would open where the mouse is. */
   const under = useSignal<string | undefined>(undefined);
-  const lookUnder = (event: PointerEvent & { currentTarget: SVGSVGElement }) => {
-    const isOnLine = event.pointerType === "mouse" && event.buttons === 0 && (event.target as Element).closest(".grip");
-    under.value = isOnLine ? meant(event, event.currentTarget).link?.key : undefined;
+  /** Where the mouse is on the canvas while no button is down. */
+  const mouse = useRef<Pointed | undefined>(undefined);
+  const lookUnder = () => {
+    const [at, sheet] = [mouse.current, box.current];
+    const isOnLine = at && document.elementFromPoint(at.clientX, at.clientY)?.closest(".grip");
+    under.value = isOnLine && sheet ? meant(at, sheet).link?.key : undefined;
   };
+  // Not only the mouse moves: the keys and the wheel move the view, and phones move on the map.
+  useLayoutEffect(lookUnder);
   const clickAt = (event: MouseEvent, hit?: Link) => {
     if (hand.current.isMoving || !box.current) return select(undefined);
     // The one of a screen reader is nowhere.
@@ -278,10 +285,13 @@ export function NetworkCanvas({
         onPointerDown={onPointerDown}
         onPointerMove={(event) => {
           onPointerMove(event);
-          lookUnder(event);
+          const { clientX, clientY } = event;
+          mouse.current = event.pointerType === "mouse" && event.buttons === 0 ? { clientX, clientY } : undefined;
+          lookUnder();
         }}
         onPointerLeave={() => {
-          under.value = undefined;
+          mouse.current = undefined;
+          lookUnder();
         }}
         onClick={(event) => {
           if (!(event.target as Element).closest("[data-mark], [data-strike]")) clickAt(event);

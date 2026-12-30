@@ -34,9 +34,9 @@ groups:
     first_supi: imsi-999700000001001
     gnbs: [west, east]
     open_session_after: 1s
+    points: [{x: 0, y: 0}, {x: 500, y: 0}]
     mobility:
       model: path
-      points: [{x: 0, y: 0}, {x: 500, y: 0}]
       speed: 100km/h
 
 timeline:

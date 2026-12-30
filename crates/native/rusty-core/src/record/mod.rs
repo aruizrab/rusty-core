@@ -12,7 +12,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::thread;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
-use rusty_core_dataset::{Missing, Recorder};
+use rusty_core_dataset::{Missing, News, Recorder};
 use rusty_core_node::{Observer, RunEvent};
 use rusty_core_scenario::Scenario;
 use rusty_core_setup::{AnyNode, Event, Message, Simulation, Timer};
@@ -296,6 +296,15 @@ impl Recording {
         self
     }
 
+    /// Learns what was added to the run, before that goes on.
+    pub(crate) fn learn(&mut self, news: News) {
+        match &mut self.place {
+            Some(Place::Here(keeper)) => keeper.learn(news),
+            Some(Place::Beside(beside)) => beside.learn(news),
+            None => {}
+        }
+    }
+
     /// Records what was seen so far, unless that is happening already.
     pub(crate) fn flush(&mut self) {
         if let Some(Place::Beside(beside)) = &mut self.place {
@@ -403,6 +412,12 @@ impl Keeper {
             if self.is_full() {
                 self.full = Some(self.finish(None));
             }
+        }
+    }
+
+    fn learn(&mut self, news: News) {
+        if let Some(recorder) = &mut self.recorder {
+            recorder.learn(news);
         }
     }
 

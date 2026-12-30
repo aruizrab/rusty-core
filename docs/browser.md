@@ -13,7 +13,8 @@ scripts/build-browser.sh target/browser
 
 The directory then has all that a page needs: `core.js`, which the page imports, `worker.js`, and the core with
 the code that loads it. Keep them together and serve them from the origin of the page, with the type
-`application/wasm` for the file that ends in `.wasm`.
+`application/wasm` for the file that ends in `.wasm`. `licenses/` has our license and those of the crates and the standard
+library in the core. They ask whoever passes the core on, as a public page does, to pass these texts on too.
 
 ## Browsers
 
@@ -73,8 +74,8 @@ link.download = "dataset.tar";
 
 `file` is a tar archive with the files that [Datasets](datasets.md) describes, except `host.json`. `checksum` is the one
 that `rusty-core sim` prints. The second argument can be left out. Its `signal` ends the recording early.
-The snapshot of a run that somebody changed while it was running cannot be recorded yet, because a dataset has one
-scenario from its start to its end.
+If somebody added phones or faults to the run of the snapshot, the dataset has
+[these too](datasets.md#runs-that-somebody-changed).
 
 If the scenario has `export_keys: true`, the dataset has the keys of the simulated phones, as everywhere else. The
 control API never returns them.
@@ -89,7 +90,7 @@ and use it like smartphones for up to a minute:
 
 | What | Measured | Limit in CI |
 | --- | --- | --- |
-| Download, compressed with Brotli | 1.55 MB | 1.7 MB |
+| Download, compressed with Brotli | 1.64 MB | 1.7 MB |
 | From `new Core()` to its first answer, files from the same machine | 0.07 s | 1 s |
 | 60 seconds of 2,000 phones, as fast as possible | 8 s | 30 s |
 | Slowest answer to another call meanwhile | 0.06 s | 0.3 s |

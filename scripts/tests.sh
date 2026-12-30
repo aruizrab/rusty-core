@@ -232,6 +232,46 @@ expect "a release without a date is refused" refused "$(notes 1.0.0)"
 expect "a release without changes is refused" refused "$(notes 0.9.0)"
 expect "a release that the changelog does not have is refused" refused "$(notes 1.1)"
 
+expect "the entries for the next release can go into the changelog" "" "$(scripts/changelog-entries.sh 2>&1 >/dev/null)"
+mkdir -p "$specs/scripts" "$specs/changelog"
+cp scripts/changelog-entries.sh "$specs/scripts/"
+touch "$specs/changelog/README.md"
+unreleased() { printf '%s\n' '## [Unreleased]' "$@" >"$specs/CHANGELOG.md"; }
+unreleased '' '- Old' '' '## [0.1.0]' '- First'
+entry() { # name, text
+  printf '%b' "$2" >"$specs/changelog/$1"
+  "$specs/scripts/changelog-entries.sh" 2>/dev/null || echo refused
+  rm "$specs/changelog/$1"
+}
+expect "without entries, the changelog stays as it is" "" \
+  "$("$specs/scripts/changelog-entries.sh" | diff - "$specs/CHANGELOG.md")"
+expect "an entry is a list, and comes after what is not released" $'## [Unreleased]\n
+- Old\n- One\n  goes on\n\n  - with more\n- Two\n\n## [0.1.0]\n- First' \
+  "$(entry 1.md '- One\n  goes on\n\n  - with more\n- Two')"
+unreleased '## [0.1.0]'
+expect "it gets its empty lines" $'## [Unreleased]\n\n- One\n\n## [0.1.0]' "$(entry 1.md '- One\n')"
+unreleased '' '[Unreleased]: https://example.org'
+expect "it can be the first" $'## [Unreleased]\n\n- One\n\n[Unreleased]: https://example.org' "$(entry 1.md '- One\n')"
+unreleased
+expect "also in a changelog that has nothing else" $'## [Unreleased]\n\n- One' "$(entry 1.md '- One\n')"
+echo '# Changelog' >"$specs/CHANGELOG.md"
+expect "a changelog without a place for it is refused" refused "$(entry 1.md '- One\n' | tail -n 1)"
+unreleased
+for text in '' '\n- After a line' 'Text\n' '  - Too far in\n' '- One\n## Heading\n' '- One\n[a]: b\n' '- One\nText\n' '-One\n' '- \n'; do
+  expect "an entry like $text is refused" refused "$(entry 1.md "$text")"
+done
+for name in 1.txt .1.md '1 2.md'; do
+  expect "a file with the name $name is refused" refused "$(entry "$name" '- One\n')"
+done
+mkdir "$specs/changelog/2.md"
+expect "a directory is refused" refused "$(entry 1.md '- One\n')"
+rmdir "$specs/changelog/2.md"
+echo '- One' >"$specs/entry"
+ln -s ../entry "$specs/changelog/2.md"
+expect "a link is refused" refused "$(entry 1.md '- One\n')"
+rm "$specs/changelog/2.md"
+
+root=$PWD
 repo=$(mktemp -d)
 trap 'rm -rf "$repo" "$specs"' EXIT
 cp -R scripts "$repo/"
@@ -411,3 +451,43 @@ expect "so does an update that fails and says so only when asked" "slow update,g
 expect "the last mirror gets the time it needs" "slow download,good download,last download" \
   "$(packages "*" download "sleep 2" download x)"
 expect "a package that no mirror has is an error" failed "$(packages "*" download "exit 100" download x | head -n 1)"
+
+# Cargo with two crates, of which the second has what $files says.
+crates=$(mktemp -d)
+export crates
+mkdir "$crates"/{a,b}
+echo "Text one" >"$crates/a/LICENSE"
+# shellcheck disable=SC2317,SC2329 # The script under test calls it.
+cargo() {
+  if [[ $1 == metadata ]]; then
+    jq -n --arg crates "$crates" '{packages: [("a", "b") | {name: ., version: "1.0.0", source: "registry", manifest_path: "\($crates)/\(.)/Cargo.toml"}]}'
+  else
+    printf '%s\n' "ours v1.0.0 (/here)" "a v1.0.0" "b v1.0.0 (proc-macro)" "a v1.0.0"
+  fi
+}
+export -f cargo
+licenses() { "$root/scripts/crate-licenses.sh" ours target 2>&1 | grep -E '^(  [ab] |Text|error)' | paste -sd , || true; }
+expect "a crate without a license is refused" "error: b v1.0.0 has no license text" "$(licenses)"
+mkdir "$crates/b/tests"
+echo "Notice" | tee "$crates/b/NOTICE" "$crates/b/COPYRIGHT" >"$crates/b/tests/LICENSE"
+echo " " >"$crates/b/LICENSE"
+expect "a notice, an empty file and the license of a part are no license" "error: b v1.0.0 has no license text" "$(licenses)"
+rm -r "$crates/b/"{COPYRIGHT,LICENSE,tests}
+cp "$crates/a/LICENSE" "$crates/b/LICENSE-MIT"
+mkdir "$crates/b/c" "$crates/b/.licenses"
+echo "Text five" >"$crates/b/.licenses/Somebody-MIT"
+echo "Text six: Permission is hereby granted" >"$crates/b/THANKS.md"
+echo "Text two" >"$crates/b/c/COPYING"
+echo "Text three" >"$crates/b/NOTICE"
+echo "Text four" >"$crates/b/ThirdPartyNotices.txt"
+expect "each text is there once, below all that have it" \
+  "  a v1.0.0: LICENSE ,  b v1.0.0: LICENSE-MIT ,Text one,  b v1.0.0: .licenses/Somebody-MIT ,Text five,  b v1.0.0: NOTICE ,Text three,  b v1.0.0: THANKS.md ,Text six: Permission is hereby granted,  b v1.0.0: ThirdPartyNotices.txt ,Text four,  b v1.0.0: c/COPYING ,Text two" "$(licenses)"
+printf '// Copyright (c) A\n// All of it.\n\n// What it does.\nfn f() {}\n' >"$crates/b/one.rs"
+printf '#![no_std]\n/* Portions\n * copyright B */\nint f;\n' >"$crates/b/two.c"
+cp "$crates/b/one.rs" "$crates/b/three.rs"
+printf '%s\n' '# Copyright 2015, C' 'code;' >"$crates/b/four.pl"
+printf 'About it.\n\nCopyright 2017 D\n\nRead the copyright.\n' >"$crates/b/README.md"
+expect "comments that name who has the copyright are there once" \
+  "  b v1.0.0:,Copyright 2017 D,,  b v1.0.0:,# Copyright 2015, C,,  b v1.0.0:,// Copyright (c) A,// All of it.,,  b v1.0.0:,/* Portions, * copyright B */" \
+  "$("$root/scripts/crate-licenses.sh" ours target | sed '1,/^Comments in the code/d' | sed '1{/^$/d}' | paste -sd ,)"
+unset -f cargo

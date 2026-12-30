@@ -17,7 +17,7 @@ use rusty_core_node::{Ctx, NodeId};
 use rusty_core_types::Supi;
 use serde::{Deserialize, Serialize};
 
-use crate::{Event, Notices, Pcf};
+use crate::{Event, Notices, Pcf, is_older};
 
 /// How much all data sessions of a phone may use together, as far as it is different from the
 /// subscription.
@@ -55,8 +55,8 @@ struct Phone {
     amf: NodeId,
     /// What its subscription allows, if that has a limit. Otherwise the PCF decides nothing.
     subscribed: Option<Ambr>,
-    /// When the AMF asked.
-    originated: Duration,
+    /// When the AMF asked, and the number of its request.
+    asked: (Duration, RequestId),
     /// The last notice about it, if that has no answer yet.
     notice: Option<u64>,
 }
@@ -92,7 +92,7 @@ impl Pcf {
     pub(crate) fn create_for_phone(
         &mut self,
         from: NodeId,
-        request: &CreateAmPolicy,
+        request: &Request<CreateAmPolicy>,
         ctx: &mut Ctx<'_, Self>,
     ) -> Result<AmPolicy, AmError> {
         let &CreateAmPolicy {
@@ -100,7 +100,8 @@ impl Pcf {
             originated,
             recovery_time,
             ..
-        } = request;
+        } = &request.operation;
+        let asked = (originated, request.id);
         match self.peers.heard(from, recovery_time) {
             Life::Current => {}
             Life::New => {
@@ -110,12 +111,12 @@ impl Pcf {
             Life::Former => return Err(AmError::LateOverlappingRequest),
         }
         let known = self.phones.known.get(&supi);
-        if known.is_some_and(|known| known.originated > originated) {
+        if known.is_some_and(|known| is_older(asked, from, known.asked, known.amf)) {
             return Err(AmError::LateOverlappingRequest);
         }
         // The same request again means the same registration. After another one, the AMF may still
         // want to delete what it had before.
-        let repeated = known.filter(|known| (known.amf, known.originated) == (from, originated));
+        let repeated = known.filter(|known| (known.amf, known.asked) == (from, asked));
         let number = repeated.map_or(self.next_association, |known| known.number);
         if repeated.is_none() {
             self.next_association += 1;
@@ -124,14 +125,17 @@ impl Pcf {
         let phone = Phone {
             number,
             amf: from,
-            subscribed: request.ue_ambr,
-            originated,
+            subscribed: request.operation.ue_ambr,
+            asked,
             notice: None,
         };
         self.phones.known.insert(supi, phone);
         Ok(AmPolicy {
             reference: AmPolicyRef { supi, number },
-            ue_ambr: request.ue_ambr.map(|it| self.phones.limit.apply(it)),
+            ue_ambr: request
+                .operation
+                .ue_ambr
+                .map(|it| self.phones.limit.apply(it)),
         })
     }
 

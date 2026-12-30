@@ -49,8 +49,11 @@ impl Log {
             Uplink::Nas(NasPdu(octets)) => Some((false, &octets[..])),
             Uplink::HearsBetter(_)
             | Uplink::Arrive { .. }
+            | Uplink::UsesSecond { .. }
+            | Uplink::LostSecond { .. }
             | Uplink::Listen(_)
             | Uplink::StopListening(_)
+            | Uplink::Silence
             | Uplink::Release
             | Uplink::Data { .. } => None,
         });
@@ -192,7 +195,7 @@ fn a_phone_that_wants_a_connection_of_another_tries_every_number() {
     let log = misbehave(&mut bench.sim, Misbehavior::TakeOver, 100, 2);
     let mut codes = std::collections::BTreeSet::new();
     for ((_, uplink), number) in log.sent.iter().zip(1..) {
-        let Uplink::Arrive { identity, code } = uplink else {
+        let Uplink::Arrive { identity, code, .. } = uplink else {
             panic!("{uplink:?}");
         };
         assert_eq!(*identity, number);

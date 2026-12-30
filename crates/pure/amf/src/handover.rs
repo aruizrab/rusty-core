@@ -30,6 +30,7 @@ use crate::{
     Amf, Event, Timer,
     n2::{report_ignored, send_ngap},
     phones::{Connection, ToldLimit},
+    sessions::contexts::Owner,
 };
 
 /// How long the SMFs may take each time, before the phone moves without the sessions of those that
@@ -71,6 +72,8 @@ pub(crate) struct Handover {
     questions: Vec<RequestId>,
     /// The sessions whose SMF prepares to move them.
     moving: Vec<PduSessionId>,
+    /// The sessions that the old gNB named, and once the new one has answered, those that it took.
+    taken: Vec<(PduSessionId, Owner)>,
     /// What was not understood in the request of the old gNB, which its answer has to say
     /// (TS 38.413 §10.3.4.2).
     ignored: Option<CriticalityDiagnostics>,
@@ -201,6 +204,7 @@ impl Amf {
             },
             questions: Vec::new(),
             moving: Vec::new(),
+            taken: Vec::new(),
             ignored,
             staying: Vec::new(),
             limit: None,
@@ -211,6 +215,9 @@ impl Amf {
             if handover.moving.contains(&session) || handover.staying.iter().any(is_same) {
                 continue;
             }
+            let route = self.sessions.route(supi, session);
+            let owner = route.and_then(|route| route.owner());
+            handover.taken.extend(owner.map(|owner| (session, owner)));
             let said = Some(FromGnb::HandoverRequired(transfer));
             let state = HandoverState::Preparing;
             if let Some(question) = self.report_handover(supi, session, state, said, ctx) {
@@ -383,6 +390,11 @@ impl Amf {
             container: answer.container,
             sessions: Vec::new(),
         };
+        let admits = |session| {
+            let mut admitted = answer.admitted.iter().flatten();
+            admitted.any(|item| item.session == session)
+        };
+        handover.taken.retain(|(session, _)| admits(*session));
         let asked_for = handover.moving.clone();
         self.phones.expect(new_id, connection);
         let mut questions = Vec::new();
@@ -506,7 +518,7 @@ impl Amf {
         else {
             return ctx.emit(|| Event::Ignored);
         };
-        let Some(handover) = self.phones.end_handover(id) else {
+        let Some(mut handover) = self.phones.end_handover(id) else {
             return;
         };
         ctx.cancel_timer(handover.timer);
@@ -520,6 +532,15 @@ impl Amf {
             new_number: new_id,
             gnb,
         });
+        for (session, owner) in handover.taken {
+            let has_ended = !self.sessions.is_current(supi, session, owner);
+            if has_ended || !handover.moving.contains(&session) {
+                self.release_what_did_not_move(new_id, session, ctx);
+            }
+            if has_ended {
+                handover.moving.retain(|other| *other != session);
+            }
+        }
         for session in handover.moving {
             self.report_handover(supi, session, HandoverState::Completed, None, ctx);
         }
@@ -532,6 +553,23 @@ impl Amf {
             *told = ToldLimit::new(handover.limit);
         }
         self.resume_deliveries(new_id, ctx);
+    }
+
+    /// The new gNB took a session that its SMF did not move, or that has ended since. It lets go of
+    /// it, unless the SMF already has that done.
+    fn release_what_did_not_move(
+        &mut self,
+        id: AmfUeNgapId,
+        session: PduSessionId,
+        ctx: &mut Ctx<'_, Self>,
+    ) {
+        if self.phones.holds_release(id, session) {
+            return;
+        }
+        if let Some(radio) = self.phones.radio(id) {
+            radio.is_at_gnb(session);
+        }
+        self.release_at_gnb(id, session, ctx);
     }
 
     /// Execution, steps 6a and 14a: lets the old gNB forget the phone once the last packets have had
@@ -671,9 +709,16 @@ impl Amf {
         send_ngap(connection.gnb, &failure.into(), ctx);
     }
 
-    /// Sends what waited for the end of a handover.
+    /// Sends what waited for the end of a handover. If the phone updates its registration meanwhile,
+    /// it waits for that too.
     pub(crate) fn resume_deliveries(&mut self, id: AmfUeNgapId, ctx: &mut Ctx<'_, Self>) {
         self.repeat_not_delivered(id, ctx);
+        if self.phones.is_updating(id) {
+            // This is only for the gNB, so it does not wait.
+            self.release_lost_sessions(id, ctx);
+            self.update_limit(id, ctx);
+            return;
+        }
         let held = self.phones.take_held(id);
         self.deliver_held(held, ctx);
         self.release_lost_sessions(id, ctx);
