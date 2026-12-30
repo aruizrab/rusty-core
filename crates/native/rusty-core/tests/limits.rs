@@ -91,7 +91,7 @@ fn a_run_ends_at_its_limit_and_its_dataset_says_so() {
     for (number, name) in [(1, "first"), (2, "second")] {
         let cut = place(name);
         let output = run(&["sim", "--max-events", "100", PING, &cut]);
-        assert_eq!(output.status.code(), Some(1), "{number}");
+        assert_eq!(output.status.code(), Some(3), "{number}");
         let problem = format!("{PING}: the run has reached the limit of 100 events\n");
         assert_eq!(text(&output.stderr), problem);
 
@@ -150,7 +150,7 @@ fn each_limit_ends_a_run() {
         args.extend(limit.split(' '));
         let output = run(&args);
         let printed = text(&output.stderr);
-        assert_eq!(output.status.code(), Some(1), "{limit}: {printed}");
+        assert_eq!(output.status.code(), Some(3), "{limit}: {printed}");
         assert!(printed.contains(problem), "{limit}: {printed}");
         let manifest = read(&dataset, "manifest.json");
         assert!(!manifest["reached_limit"][key].is_null(), "{manifest}");
@@ -181,7 +181,9 @@ fn a_scenario_that_cannot_fit_is_refused_at_once() {
     ] {
         for command in ["sim", "batch", "play"] {
             let output = run(&[&[command, &*crowd][..], &limit].concat());
-            assert_eq!(output.status.code(), Some(1));
+            // The batch itself is right, and others of its runs may be too.
+            let code = if command == "batch" { 3 } else { 2 };
+            assert_eq!(output.status.code(), Some(code), "{command}");
             let printed = [text(&output.stdout), text(&output.stderr)].concat();
             assert!(printed.contains(expected), "{command}: {printed}");
         }
@@ -196,7 +198,7 @@ fn a_scenario_that_cannot_fit_is_refused_at_once() {
     )
     .unwrap();
     let output = run(&["sim", &long, "--max-memory-mib", "2"]);
-    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(output.status.code(), Some(2));
     let printed = text(&output.stderr);
     assert!(
         printed.contains("octets of text, which need about"),
@@ -223,7 +225,7 @@ fn an_option_is_never_a_directory() {
     }
     for command in ["sim", "batch"] {
         let output = run(&[command, PING, "--max-events=100"]);
-        assert_eq!(output.status.code(), Some(1));
+        assert_eq!(output.status.code(), Some(3));
         let printed = [text(&output.stdout), text(&output.stderr)].concat();
         assert!(printed.contains("limit of 100 events"), "{printed}");
     }
@@ -247,7 +249,7 @@ fn measurements_that_wait_count_as_memory() {
     let file = measured(&place);
     let dataset = place("dataset");
     let output = run(&["sim", &file, &dataset, "--max-memory-mib", "2"]);
-    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(output.status.code(), Some(3));
     let printed = text(&output.stderr);
     assert!(printed.contains("limit of 2 MiB of memory"), "{printed}");
     let size = fs::metadata(Path::new(&dataset).join("metrics.txt")).unwrap();
@@ -303,7 +305,7 @@ fn limits_hold_for_play_restore_and_fork() {
     let cut = place("cut");
     let args = ["play", PING, &cut, "--max-events", "100"];
     let output = enter("play 1000\n", &args);
-    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(output.status.code(), Some(3));
     let printed = text(&output.stderr);
     let problem = "the run has reached the limit of 100 events";
     assert!(printed.contains(problem), "{printed}");
@@ -316,7 +318,7 @@ fn limits_hold_for_play_restore_and_fork() {
     for command in ["restore", "fork"] {
         let output = enter("play 1000\n", &[command, &saved, "--max-events", "100"]);
         let printed = text(&output.stderr);
-        assert_eq!(output.status.code(), Some(1), "{printed}");
+        assert_eq!(output.status.code(), Some(3), "{printed}");
         assert!(printed.contains(problem), "{command}: {printed}");
         let output = enter("play 1000\n", &[command, &saved, "--max-events", "100000"]);
         assert!(output.status.success(), "{}", text(&output.stderr));
@@ -327,12 +329,12 @@ fn limits_hold_for_play_restore_and_fork() {
 fn play_and_restore_know_the_other_limits_too() {
     let place = directory("others");
     let output = enter("play 0.001\n", &["play", PING, "--max-time", "1ms"]);
-    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(output.status.code(), Some(3));
     let printed = text(&output.stderr);
     assert!(printed.contains("0.001 s of real time"), "{printed}");
     let pings = many_pings(&place);
     let output = enter("play 1000\n", &["play", &pings, "--max-memory-mib", "1"]);
-    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(output.status.code(), Some(3));
     let printed = text(&output.stderr);
     assert!(printed.contains("1 MiB of memory"), "{printed}");
 
@@ -341,7 +343,7 @@ fn play_and_restore_know_the_other_limits_too() {
     let output = enter(&format!("save {saved}\nquit\n"), &["play", &groups]);
     assert!(output.status.success(), "{}", text(&output.stderr));
     let output = enter("quit\n", &["restore", &saved, "--max-phones", "49"]);
-    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(output.status.code(), Some(2));
     let printed = text(&output.stderr);
     let problem = "the scenario has 50 phones, and the limit is 49";
     assert!(printed.contains(problem), "{printed}");
@@ -360,7 +362,7 @@ fn a_limit_that_is_passed_in_the_last_step_counts_everywhere() {
     let events = fs::read_to_string(Path::new(&whole).join("events.jsonl")).unwrap();
     let events = events.lines().count();
 
-    for (most, code) in [(events, 0), (events - 1, 1)] {
+    for (most, code) in [(events, 0), (events - 1, 3)] {
         let [simulated, played] = ["sim", "play"].map(|command| {
             let dataset = place(&format!("{command}-{most}"));
             let limit = format!("--max-events={most}");
@@ -399,7 +401,7 @@ fn a_recording_is_limited_before_the_run_is_where_it_was_saved() {
             let dataset = place("dataset");
             let output = enter("quit\n", &[command, &saved, &dataset, option, most]);
             let printed = text(&output.stderr);
-            assert_eq!(output.status.code(), Some(1), "{command}: {printed}");
+            assert_eq!(output.status.code(), Some(2), "{command}: {printed}");
             let problem = format!("{saved}: the run has reached the limit of {limit}");
             assert!(printed.contains(&problem), "{command}: {printed}");
             // Nobody has seen anything of it yet.
@@ -408,6 +410,27 @@ fn a_recording_is_limited_before_the_run_is_where_it_was_saved() {
         let dataset = place(&format!("whole-{time}"));
         let output = enter("quit\n", &["restore", &saved, &dataset, option, "1000"]);
         assert!(output.status.success(), "{}", text(&output.stderr));
+    }
+}
+
+/// The same command can be faster the next time.
+#[test]
+fn too_little_real_time_to_restore_is_no_mistake() {
+    let place = directory("too-slow");
+    let saved = place("saved.json");
+    let input = format!("to 4.9\nsave {saved}\nquit\n");
+    // Nobody looks at the clock after each step, so there have to be many.
+    let played = enter(&input, &["play", &many_pings(&place)]);
+    assert!(played.status.success());
+    let dataset = place("dataset");
+    for command in ["restore", "fork"] {
+        for (limit, code) in [("--max-time=1ns", 1), ("--max-events=20", 2)] {
+            let output = enter("quit\n", &[command, &saved, &dataset, limit]);
+            let printed = text(&output.stderr);
+            assert_eq!(output.status.code(), Some(code), "{command}: {printed}");
+            assert!(printed.contains("has reached the limit of"), "{printed}");
+            assert!(!Path::new(&dataset).exists());
+        }
     }
 }
 

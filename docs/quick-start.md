@@ -15,22 +15,28 @@ subscribers.
 | [Wireshark](https://www.wireshark.org/download.html) 4.2 or later, with its command `tshark` | Opening captures |
 | The [command line client of DuckDB](https://duckdb.org/docs/2.0/installation?environment=cli) | Querying tables |
 
-You also need Linux on x86-64 or ARM64. We check this guide on Ubuntu 24.04. Download the release and go to its
-directory, where everything below happens:
+You also need Linux on x86-64 or ARM64. We check this guide on Ubuntu 24.04. Install Rusty Core in your home directory,
+which needs no root:
 
 ```sh
 tag=v0.3.0
-name=rusty-core-$tag-$(uname -m)-unknown-linux-musl
-curl -fLO https://github.com/aruizrab/rusty-core/releases/download/$tag/$name.tar.gz
-tar -xzf $name.tar.gz
-cd $name
+curl -fsSL https://raw.githubusercontent.com/aruizrab/rusty-core/main/install.sh | sh -s -- --version $tag
+export PATH="$PATH:$HOME/.local/bin"
+```
+
+If you did that already, as the readme says, go on with the next step. [Installing](install.md) says what the script changes and
+checks, how to remove it, and what works on other systems.
+
+Everything below happens in a new directory, with a copy of the example scenarios:
+
+```sh
+mkdir rusty-core-quick-start
+cd rusty-core-quick-start
+cp -r ~/.local/share/rusty-core/current/scenarios .
 ```
 
 If you read this on the branch `main`, it can be ahead of that release. Then use
-[the guide of the release](https://github.com/aruizrab/rusty-core/blob/v0.3.0/docs/quick-start.md) instead. The [install script](install.md) gets the newest
-release instead, and puts it in your `PATH`. You can
-[check the download](../README.md#download-and-verify) before you run it, or
-[build the program yourself](../CONTRIBUTING.md#build-and-run).
+[the guide of the release](https://github.com/aruizrab/rusty-core/blob/v0.3.0/docs/quick-start.md) instead.
 
 ## 2. Record a run
 
@@ -39,7 +45,7 @@ experiment. A phone registers through a base station (gNB), opens a data session
 twice.
 
 ```sh
-./rusty-core sim scenarios/one-ping.yaml runs/first
+rusty-core sim scenarios/one-ping.yaml runs/first
 ```
 
 The run takes less than a second, because its time is virtual. It prints one line for each thing
@@ -166,7 +172,7 @@ cp scenarios/one-ping.yaml runs/late.yaml
 cat >>runs/late.yaml <<'END'
   slow-tunnel: {at: 3s, who: {interface: n3, to: upf}, do: delay, by: 20ms, count: 1}
 END
-./rusty-core sim runs/late.yaml runs/late
+rusty-core sim runs/late.yaml runs/late
 ```
 
 In the table of this run, each event that follows from the fault has a `label`, which is the
@@ -205,7 +211,7 @@ The same scenario and version of Rusty Core give the same bytes. The manifest ha
 checksums of all other files except `host.json`, so it is enough to compare that:
 
 ```sh
-./rusty-core sim scenarios/one-ping.yaml runs/again
+rusty-core sim scenarios/one-ping.yaml runs/again
 cmp runs/first/manifest.json runs/again/manifest.json && echo "the same"
 ```
 

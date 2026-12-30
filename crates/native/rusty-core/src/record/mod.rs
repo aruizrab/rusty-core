@@ -2,6 +2,7 @@
 
 mod beside;
 mod shelf;
+mod whole;
 
 use std::env::consts;
 use std::fs::{self, File};
@@ -25,6 +26,7 @@ use crate::STACK;
 use beside::Beside;
 pub(crate) use beside::Queue;
 pub(crate) use shelf::Shelf;
+pub(crate) use whole::Unfinished;
 
 /// A run that is being recorded.
 pub(crate) struct Recording {
@@ -91,6 +93,9 @@ pub(crate) struct Options {
     pub(crate) beside: Option<Queue>,
     /// The first event, if the recording starts in the middle of a run.
     pub(crate) joined: Option<EventId>,
+    /// Whether the directory is there already, empty and only for this recording. Then whoever made
+    /// it also removes it.
+    pub(crate) is_made: bool,
 }
 
 impl Options {
@@ -103,6 +108,7 @@ impl Options {
             limit: None,
             beside: is_idle.then_some(Queue::SIMULATION),
             joined: None,
+            is_made: false,
         }
     }
 }
@@ -205,24 +211,21 @@ pub(crate) struct Completed {
     pub(crate) apparent_problems: Vec<String>,
 }
 
-/// Records a simulation in a new directory while `run` runs it, and returns what that returned
-/// and what there is to say about the recording. `yaml` is the text of the scenario, and `jobs`
-/// how many simulations go on at the same time.
+/// Records a simulation in a directory while `run` runs it, and returns what that returned and what
+/// there is to say about the recording. `yaml` is the text of the scenario.
 pub(crate) fn record<T>(
     directory: &Path,
     scenario: &Scenario,
     yaml: &str,
-    jobs: usize,
+    options: &Options,
     simulation: &mut Simulation,
     run: impl FnOnce(&mut Simulation, &mut Recording) -> T,
-) -> Result<(T, Completed), String> {
-    let cannot_record = |error| format!("cannot record in {}: {error}", directory.display());
+) -> io::Result<(T, Completed)> {
     let (names, addresses) = (simulation.names.clone(), simulation.addresses.clone());
     let new = |create| Recorder::new(scenario, yaml, names, addresses, create);
-    let mut recording =
-        Recording::start(directory, &Options::simulation(jobs), new).map_err(cannot_record)?;
+    let mut recording = Recording::start(directory, options, new)?;
     let result = run(simulation, &mut recording);
-    let completed = recording.finish(Some(simulation)).map_err(cannot_record)?;
+    let completed = recording.finish(Some(simulation))?;
     Ok((result, completed))
 }
 
@@ -291,7 +294,7 @@ fn parents(directory: &Path) -> impl Iterator<Item = &Path> {
 }
 
 impl Recording {
-    /// Creates the directory, which must not exist yet, so that no run is ever
+    /// Creates the directory, which must not exist yet unless the options say so. So no run is ever
     /// overwritten or mixed with another.
     ///
     /// `new` starts the recorder, which creates its files through what it is given.
@@ -305,8 +308,9 @@ impl Recording {
             limit,
             beside,
             joined,
+            is_made,
         } = *options;
-        let above = create(directory, |it| {
+        let make = |it: &Path| {
             // Those above are of the user, and may hold other things.
             let readers = if it == directory {
                 readers
@@ -314,7 +318,12 @@ impl Recording {
                 Readers::Usual
             };
             create_for(readers, it)
-        })?;
+        };
+        let above = if is_made {
+            Vec::new()
+        } else {
+            create(directory, make)?
+        };
         let directory = directory.to_owned();
         let files = directory.clone();
         let size = Size::default();
@@ -343,7 +352,7 @@ impl Recording {
             Ok(place) => place,
             Err(error) => {
                 // What cannot be removed either is not worse than the first problem.
-                if fs::remove_dir_all(&directory).is_ok() {
+                if !is_made && fs::remove_dir_all(&directory).is_ok() {
                     remove_empty(&above);
                 }
                 return Err(error);

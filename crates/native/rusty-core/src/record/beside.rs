@@ -310,6 +310,7 @@ mod tests {
             limit: None,
             beside,
             joined: None,
+            is_made: false,
         };
         let new = |create| Recorder::new(&scenario, yaml, names, addresses, create);
         let recording = Recording::start(directory, &options, new).unwrap();
@@ -400,6 +401,7 @@ timeline: {late-registers: {at: 0s, who: late, do: register}}
                 limit: None,
                 beside,
                 joined: None,
+                is_made: false,
             };
             let mut recording = join(&directory, options, &run, &history).unwrap();
             let until = Until::Steps(200);
