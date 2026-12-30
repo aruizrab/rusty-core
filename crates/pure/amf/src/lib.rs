@@ -201,8 +201,7 @@
 //! - If a phone moved while the AMF brings back its user planes, the AMF refuses the path switch.
 //!   The phone loses its connection and has to ask again.
 //! - A phone without any session cannot be handed over, because the messages for it name at
-//!   least one (TS 38.413 §9.2.3.4). If the new gNB takes a session and its SMF then does
-//!   not, the gNB is not told (issue #438).
+//!   least one (TS 38.413 §9.2.3.4).
 //! - Sessions for emergencies, over several accesses, or from another access or 4G.
 //! - It has the SMFs take the user plane down before it lets the gNB release a phone, but
 //!   does not wait for their answers, so that a slow SMF does not hold the radio. TS 23.502
@@ -212,7 +211,8 @@
 //!   on (TS 23.502 §4.2.2.2.3, issue #487).
 //! - It checks the device only when a phone registers from the start, not when it updates its
 //!   registration or asks for a service. It does not tell the UDM, the SMF or a PCF which
-//!   device a phone uses (TS 23.502 §4.2.2.2.2).
+//!   device a phone uses (TS 23.502 §4.2.2.2.2). It asks the phone for it with an Identity Request,
+//!   not with the Security Mode Command (§4.2.2.2.1, issue #123).
 //! - When a phone updates its registration, the AMF does not bring back the user planes that
 //!   the phone wants with it. The phone has to ask for a service. Nor does it ask the UDM for
 //!   other slices than the phone got at first. Both are issue #401.

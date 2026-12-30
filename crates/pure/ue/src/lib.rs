@@ -74,7 +74,11 @@
 //! - It ignores a time that the network sets when it makes the phone leave or does not serve
 //!   it (T3346, issue #376).
 //! - What arrives over the radio does not say to which connection it belongs. If a phone
-//!   connects again, it takes a late message for the old connection as one for the new.
+//!   connects again, it takes a late message for the old connection as one for the new, also the end
+//!   of the old one. A real phone has another identity on the radio (C-RNTI) in each connection. Here
+//!   only a fault makes a message late, or keeps the end of a connection from the phone. For the same
+//!   reason, a gNB takes a late copy of the message of an earlier connection for a new one, and ends the
+//!   connection that the phone has by then.
 //! - It believes a Registration Reject without protection that has cause 81 or 82,
 //!   against TS 24.501 §4.4.4.2, because the codec reads both as an unspecified
 //!   error.
