@@ -237,6 +237,11 @@ expect "presets of a release that stay are fine" pass "$(checksums "1a  a/1" "1b
 expect "so are new ones and new versions" pass "$(checksums "1a  a/1" "2a  a/2" "1b  b/1" "1c  c/1")"
 expect "a preset of a release cannot change" fail "$(checksums "2a  a/1" "1b  b/1")"
 expect "it cannot go away" fail "$(checksums "1a  a/1")"
+clone=$(mktemp -d)
+git clone -q "file://$presets" "$clone/all" 2>/dev/null
+cp "$presets/scripts/check-presets.sh" "$clone/all/scripts"
+"$clone/all/scripts/check-presets.sh"
+expect "a clone keeps its history" 2 "$(git -C "$clone/all" rev-list --count HEAD)"
 
 specs=$(mktemp -d)
 mkdir -p "$specs/docs/specs/clauses"

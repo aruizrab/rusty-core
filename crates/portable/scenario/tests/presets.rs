@@ -111,6 +111,12 @@ fn a_file_with_its_presets_written_out_means_the_same() {
     assert!(!full.contains("preset:"), "{full}");
     assert_eq!(Preset::write_out(&full), None);
 
+    // Without its tag, a value in quotes would be a text.
+    let tagged = yaml.replace("seed: 1", "seed: !!int \"5\"");
+    assert_ne!(tagged, yaml);
+    let full = Preset::write_out(&tagged).unwrap();
+    assert_eq!(parse(&tagged), parse(&full));
+
     // Without the section `profiles`.
     let yaml = with("", "profile: [simple_phone/1, simple_sensor/1]").replace("profiles: {}\n", "");
     let full = Preset::write_out(&yaml).unwrap();

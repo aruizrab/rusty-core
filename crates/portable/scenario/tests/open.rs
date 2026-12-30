@@ -685,3 +685,24 @@ fn many_steps_can_name_each_other() {
     assert_eq!(more, 3 * STEPS as u64);
     assert!(example().add(&steps, NOW).is_ok());
 }
+
+/// The file can be of a newer version, with the values of a preset written out that this one lacks.
+#[test]
+fn a_new_group_can_have_a_profile_of_the_run_with_the_name_of_an_unknown_preset() {
+    let profile = "profiles: {simple_phone/9: {based_on: simple_phone/9, open_session_after: 1s}}";
+    let yaml = EXAMPLE.replace("timeline:", &format!("{profile}\n{GROUP}timeline:"));
+    let open = OpenScenario::parse(&yaml).expect("it is a scenario");
+    let piece = "groups: {new: {count: 1, first_supi: imsi-999700000000200, gnbs: [gnb-1], \
+                 profile: simple_phone/9}}";
+    let added = open.add(piece, NOW).expect("the run has this profile");
+    assert_eq!(added.new.groups.len(), 1);
+    let growth = Growth::start(&yaml).expect("the same");
+    assert_eq!(growth.with(piece).expect("the same").size().phones, 5);
+
+    let unknown = piece.replace("profile: simple_phone/9", "profile: simple_phone/8");
+    let said = problems(&open, &unknown);
+    assert!(
+        said[0].contains("there is no preset simple_phone/8"),
+        "{said:?}"
+    );
+}

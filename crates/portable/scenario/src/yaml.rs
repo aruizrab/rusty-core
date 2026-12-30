@@ -224,6 +224,8 @@ impl Node {
                     let end = start.checked_add(usize::try_from(length).ok()?)?;
                     yaml.get(start..end)
                 });
+                // A tag can make a number of a text in quotes. Without the tag, it would be a text again.
+                let written = written.filter(|text| !text.starts_with(['"', '\'', '|', '>']));
                 self.written = written.map(ToOwned::to_owned);
             }
         }

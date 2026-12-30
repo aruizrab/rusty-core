@@ -200,7 +200,7 @@ impl Growth {
     ///
     /// Returns the first syntax or type error, or all of these in the profiles.
     pub fn with(&self, yaml: &str) -> Result<Self, Vec<Problem>> {
-        let piece = PieceFile::read(yaml)?;
+        let piece = PieceFile::read(yaml, &self.profiles)?;
         let mut all = self.clone();
         for (name, copy) in &piece.copies.named {
             // Without an original, adding it fails.

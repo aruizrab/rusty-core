@@ -6,7 +6,10 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 checksums=crates/portable/scenario/presets/checksums.txt
-git fetch --quiet --depth 1 "${1:-origin}" 'refs/tags/v*:refs/tags/v*'
+# CI has only the last commit. A clone with the whole history has to keep it.
+depth=()
+[[ $(git rev-parse --is-shallow-repository) == false ]] || depth=(--depth 1)
+git fetch --quiet "${depth[@]}" "${1:-origin}" 'refs/tags/v*:refs/tags/v*'
 failed=
 while read -r tag; do
   # Older releases have no presets.

@@ -171,7 +171,7 @@ impl OpenScenario {
         // Empty lines in front of it make its places unique.
         let mut text = "\n".repeat(usize::try_from(known_lines).unwrap_or(usize::MAX));
         text.push_str(yaml);
-        let mut piece = PieceFile::read(&text).map_err(shift_all)?;
+        let mut piece = PieceFile::read(&text, &self.file.profiles).map_err(shift_all)?;
         let mut problems = Problems::default();
         self.file.fill_copies(&mut piece, &mut problems);
         piece.move_to(now);
@@ -265,7 +265,8 @@ fn extend<T, N: Ord + Display>(
 
 impl PieceFile {
     /// Fails at the first thing that it does not understand, or with all of that in the profiles.
-    pub(super) fn read(yaml: &str) -> Result<Self, Vec<Problem>> {
+    /// `known` are the profiles of the run.
+    pub(super) fn read(yaml: &str, known: &Profiles) -> Result<Self, Vec<Problem>> {
         let mut tree = read_tree(yaml).map_err(|problem| vec![problem])?;
         if tree.value.is_empty() {
             // Nothing at all is fine too, and reported elsewhere.
@@ -273,7 +274,7 @@ impl PieceFile {
         }
         let mut piece: Self = read_type(&tree).map_err(|problem| vec![problem])?;
         let written = tree.value.get("profiles");
-        let read = ReadProfiles::new(written, piece.groups.named.values())?;
+        let read = ReadProfiles::new(written, piece.groups.named.values(), known)?;
         piece.profiles = read.own;
         piece.presets = read.presets;
         Ok(piece)

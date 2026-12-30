@@ -489,7 +489,7 @@ fn read_file(tree: &Node) -> Result<File, Vec<Problem>> {
         return Err(Vec::new());
     }
     let written = tree.value.get("profiles");
-    let read = ReadProfiles::new(written, file.groups.values())?;
+    let read = ReadProfiles::new(written, file.groups.values(), &Profiles::new())?;
     file.profiles = read.presets;
     file.profiles.extend(read.own.named);
     Ok(file)

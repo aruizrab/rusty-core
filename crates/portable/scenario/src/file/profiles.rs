@@ -126,12 +126,13 @@ pub(super) struct ReadProfiles {
 }
 
 impl ReadProfiles {
-    /// Reads the section `profiles`.
+    /// Reads the section `profiles`. `known` are those of the run to which this is added.
     ///
     /// A profile can only be read as such once the values of its preset are in it.
     pub(super) fn new<'a>(
         written: Option<&Node>,
         groups: impl Iterator<Item = &'a GroupFile>,
+        known: &Profiles,
     ) -> Result<Self, Vec<Problem>> {
         let mut read = Self::default();
         let mut problems = Problems::default();
@@ -148,7 +149,8 @@ impl ReadProfiles {
         for group in groups {
             let Some(mix) = &group.profile else { continue };
             for (at, name) in mix.value.names(mix.referenced) {
-                if name.preset().is_some() && !read.own.named.contains_key(name) {
+                let is_known = read.own.named.contains_key(name) || known.contains_key(name);
+                if name.preset().is_some() && !is_known {
                     read.add_preset(at, name, &mut presets, &mut problems);
                 }
             }

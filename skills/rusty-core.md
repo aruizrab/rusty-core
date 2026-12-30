@@ -197,7 +197,7 @@ In the documents, `scenarios/` is `references/scenarios/`.
 |---|---|
 | Commands, exit codes, output | `docs/command-line.md` |
 | A guided first run | `docs/quick-start.md` |
-| Typical phones to start from, instead of numbers of your own | `docs/presets.md`, `rusty-core presets` |
+| Typical phones to start from, which `rusty-core presets` lists | `docs/presets.md` |
 | Keys of a scenario, steps, groups, traffic, movement, faults, misbehaving phones, and what cannot be simulated | `docs/scenarios.md`, `docs/scenario.schema.json` |
 | Examples of scenarios | `scenarios/` |
 | Files, columns, labels and measurements of a recording | `docs/datasets.md` |
