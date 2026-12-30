@@ -17,7 +17,7 @@ use rusty_core_codec::{
 use rusty_core_data_network::{self as data_network, DataNetwork};
 use rusty_core_eir::{self as eir, Eir};
 use rusty_core_gnb::{self as gnb, Downlink, Gnb, Uplink};
-use rusty_core_node::{Ctx, HideKeys, Input, Node, NodeId};
+use rusty_core_node::{Ctx, Effect, HideKeys, Input, Node, NodeId};
 use rusty_core_nssf::{self as nssf, Nssf};
 use rusty_core_pcf::{self as pcf, Pcf};
 use rusty_core_smf::{self as smf, Smf};
@@ -312,6 +312,11 @@ pub enum Event {
     /// cell.
     Limit(LimitEvent),
 }
+
+const _: () = assert!(
+    size_of::<Effect<Message, Timer, Event>>() <= 128,
+    "the compiler calls a function to copy it, each time that a node does something"
+);
 
 impl Node for AnyNode {
     type Message = Message;
