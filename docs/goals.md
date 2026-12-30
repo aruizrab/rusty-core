@@ -529,8 +529,8 @@ In a container, the core is independent of the kernel that runs it. It never nee
 
 The plan does not deliver every goal as written. These are all the differences known today. The maintainer went
 through them one by one and accepted them on 2026-12-25, and on 2026-12-28 those on roles, the Gym-style wrapper, the
-exporter of training text and gaps that no goal needs. A new one is only a proposal until the maintainer accepts
-it.
+exporter of training text and gaps that no goal needs, and on 2026-12-30 the one on DTLS. A new one is only a proposal
+until the maintainer accepts it.
 
 ### Narrower than the goal
 
@@ -548,7 +548,7 @@ it.
 | Hardening | A scenario can export keys into the dataset, but only keys that the simulation generated itself, never configured ones | Encrypted signaling cannot be read without them. [#290](https://github.com/aruizrab/rusty-core/issues/290) adds a decrypted copy that needs no keys |
 | Core functions | Not every procedure and option of the 3GPP specifications will be there. Every gap gets an issue when it is found, and one that no goal needs [stays outside the milestones](tracking.md#what-belongs-to-a-goal) | The specifications are too large for this project |
 | Hardening, Real bytes | Security algorithms based on SNOW 3G and ZUC are missing, and the documentation says so | Both need a signed undertaking and a fee, and ZUC a patent license too. [#41](https://github.com/aruizrab/rusty-core/issues/41) stays open for when that changes |
-| Hardening, Outside simulators | DTLS on N2 is missing, which TS 33.501 §9.2 wants in addition to IPsec. [IPsec](run.md#links-to-other-machines) outside of the program protects N2 and N3 ([ADR 25](adr/0025-protected-links.md)) | The DTLS that 3GPP names today limits the size of messages, its successor is still a draft at the IETF, and no simulator that we know could test it. [#1034](https://github.com/aruizrab/rusty-core/issues/1034) stays open for when the successor is final, or somebody's radio needs DTLS |
+| Hardening, Outside simulators | DTLS on N2 is missing, which TS 33.501 §9.2 wants in addition to IPsec. [IPsec](run.md#links-to-other-machines) outside of the program protects N2 and N3 ([ADR 25](adr/0025-protected-links.md)) | The DTLS that 3GPP names today limits the size of messages, its successor is still a draft at the IETF, and none of the outside radios that we plan for has it on N2 (OCUDU has it on other links). [#1034](https://github.com/aruizrab/rusty-core/issues/1034) stays open for when the successor is final, or somebody's radio needs DTLS |
 | Scale | With everything recorded and `profile_b` concealment, which is not the default, a run misses the target for time | It takes about twice as long as a recorded run with the default. The target stays, and [#313](https://github.com/aruizrab/rusty-core/issues/313) plans it. [performance.md](performance.md) has the numbers for the other cases |
 
 `unsafe` is not a deviation: it is forbidden in every crate, and only the maintainer can grant an exception.

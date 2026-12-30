@@ -1,4 +1,4 @@
-# 25. IPsec outside of the program protects N2, N3 and N4, and DTLS comes later
+# 25. IPsec outside of the program protects N2 and N3, and DTLS comes later
 
 Date: 2026-12-30. Status: accepted. The maintainer decided to leave DTLS out for now.
 
@@ -22,6 +22,10 @@ DTLS as in RFC 6083 has two problems. It limits a message to 16,384 octets, and 
 [successor](https://datatracker.ietf.org/doc/draft-ietf-tsvwg-sctp-dtls-chunk/) without that limit, which was a draft in
 version 07 on the day of this decision.
 
+Of the outside radios that the goals name, UERANSIM and PacketRusher have no DTLS. OCUDU has the one of RFC 6083 since
+release 26.10, but [only between its own parts and to other gNBs](https://gitlab.com/ocudu/ocudu/-/tree/28e90928c728ccc2a13982007be309744198b529/configs/dtls)
+(F1-C, E1 and Xn-C), not on N2. That is from its source on the day of this decision, nobody ran it.
+
 ## Decision
 
 - **IPsec is the job of another program**, a gateway as the specification allows, not of ours. That meets what it asks of
@@ -43,13 +47,16 @@ version 07 on the day of this decision.
   IPsec of the kernel.
 - Whoever connects radios on other machines has one more program to set up, and a mistake there is not seen by the core. The
   firewall of the setup drops what is not in IPsec, so a mistake breaks the link instead of opening it.
-- A radio that has only DTLS and no IPsec cannot be protected. We know of none: UERANSIM and PacketRusher have neither.
+- A radio that insists on DTLS cannot connect. We know of none. One without IPsec of its own needs a gateway on its side,
+  as UERANSIM has it in our setup.
 - Lists of revoked certificates are missing in our setup. An authority of the user's own can have them.
 
 ## Alternatives
 
-- **DTLS as in RFC 6083 now.** It would follow the text of today. But both of our SCTP transports would need
-  authenticated chunks, no simulator that we know could test it, and its successor is meant to replace it.
+- **DTLS as in RFC 6083 now.** It would follow the text of today. But our own SCTP would need
+  authenticated chunks, our program would need access to those of the kernel, and the successor is meant to replace it.
+  None of the three radios has it on N2, so an unmodified one could not test ours. OCUDU may be a small step away from
+  that, because its N2 uses the same SCTP code as its links with DTLS.
 - **IPsec in our program, in user space.** Much code that decides about security, for little use in research, while programs
   for it exist. It would also need a raw socket.
 - **WireGuard.** Easier to set up, but 3GPP does not name it.
