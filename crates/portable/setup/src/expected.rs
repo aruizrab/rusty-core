@@ -94,11 +94,13 @@ impl Told {
             ) => Self::UseSession,
             Order::Phone(
                 Command::CloseSession(_)
+                | Command::Move { .. }
                 | Command::Deregister
                 | Command::SwitchOff
                 | Command::Vanish { .. }
                 | Command::Misbehave { .. },
             )
+            | Order::Move { .. }
             | Order::NetworkDeregister
             | Order::NetworkCloseSession(_)
             | Order::Misbehave { .. } => Self::Other,
@@ -131,6 +133,10 @@ impl Expected {
     /// A phone, or the network about it, is told this. `is_reaction` says whether that is because
     /// of something that happened at this very moment.
     pub(crate) fn told(&mut self, time: Time, is_reaction: bool, node: NodeId, order: &Order) {
+        if matches!(order, Order::Move { .. }) {
+            // It changes nothing for its registration and sessions.
+            return;
+        }
         if time != self.now.time {
             self.now = Now {
                 time,
@@ -196,6 +202,7 @@ impl Expected {
                     self.uncounted_traffic.insert(node);
                 }
             }
+            Order::Phone(Command::Move { .. }) | Order::Move { .. } => {}
             Order::Phone(Command::Misbehave { .. }) | Order::Misbehave { .. } => {
                 self.expect_anything(node);
             }
@@ -340,6 +347,7 @@ impl Expected {
 fn interrupts(order: &Order, session: PduSessionId) -> bool {
     match order {
         Order::NetworkDeregister | Order::Misbehave { .. } => true,
+        Order::Move { .. } => false,
         Order::NetworkCloseSession(closed) => *closed == session,
         Order::Phone(command) => match command {
             Command::Register
@@ -348,9 +356,10 @@ fn interrupts(order: &Order, session: PduSessionId) -> bool {
             | Command::Vanish { .. }
             | Command::Misbehave { .. } => true,
             Command::CloseSession(closed) => *closed == session,
-            Command::OpenSession { .. } | Command::Ping { .. } | Command::StartTraffic { .. } => {
-                false
-            }
+            Command::OpenSession { .. }
+            | Command::Ping { .. }
+            | Command::StartTraffic { .. }
+            | Command::Move { .. } => false,
         },
     }
 }

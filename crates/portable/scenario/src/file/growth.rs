@@ -218,6 +218,15 @@ impl Growth {
         self.listed_phones = self.listed_phones.saturating_add(phones as u64);
         for (name, group) in groups {
             self.size.points = self.size.points.max(group.points());
+            if group.place().is_some() {
+                let pairs = |gnbs: usize| (gnbs as u64).saturating_mul(gnbs as u64);
+                let neighbors = self
+                    .size
+                    .neighbors
+                    .saturating_add(pairs(group.listed_gnbs()));
+                // Several groups can go to the same gNBs.
+                self.size.neighbors = neighbors.min(pairs(self.size.gnbs));
+            }
             let mix = group.profile.clone().map(Arc::new);
             let parts = if mix.is_none() {
                 vec![PartSize {
@@ -275,6 +284,9 @@ impl Growth {
             let told = self.phone_steps(step, crowd);
             self.size.phone_steps = self.size.phone_steps.saturating_add(told);
             self.size.faults += usize::from(step.interferes());
+            self.size.points = self.size.points.max(step.points());
+            let turns = step.movement().map_or(0, |it| it.turns(self.end));
+            self.size.turns = self.size.turns.max(turns);
         }
     }
 

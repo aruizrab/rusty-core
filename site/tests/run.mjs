@@ -32,7 +32,7 @@ for (const [, target] of html.matchAll(/(?:href|src|srcset)="([^"]+)"/g)) {
 /** Files that do not come until page.js says so, by the start of their path. */
 const LATE = {
   "/late/": "network.yaml", "/later/": "network.yaml", "/stopped/": "network.yaml", "/refused/": "network.yaml", "/late-core/": "core/core.js",
-  "/held-worker/": "core/worker.js",
+  "/held-recorder/": "core/recorder.js",
 };
 const releases = new Map();
 const late = new Map(Object.keys(LATE).map((path) => [path, new Promise((resolve) => releases.set(path, resolve))]));
@@ -41,7 +41,6 @@ let requests = 0;
 let refusals = 0;
 let held = 0;
 let afterStop = 0;
-let workers = 0;
 const isMissing = new Set();
 const { error, failures = [] } = await openPage({
   file: async (path) => {
@@ -49,11 +48,9 @@ const { error, failures = [] } = await openPage({
     if (path === "/page.js") return readFile(join(here, "page.js"));
     // Below /without/ is the same page, but without a file of the core, or in a browser without
     // `Promise.withResolvers` or WebGL, or in one that asks to save data or for no motion.
-    const [, missing, name] = path.match(/^\/(?:site|late|later|late-core|refused|stopped|held|held-worker|without\/([^/]+))\/(.*)$/) ?? [];
+    const [, missing, name] = path.match(/^\/(?:site|late|later|late-core|refused|stopped|held|held-recorder|without\/([^/]+))\/(.*)$/) ?? [];
     const start = path.slice(0, path.indexOf("/", 1) + 1);
-    // The first worker is the live core, and the second one records.
-    const isFree = path === "/held-worker/core/worker.js" && workers++ === 0;
-    if (path === start + LATE[start] && !isFree) await late.get(start);
+    if (path === start + LATE[start]) await late.get(start);
     if (path === "/late/network.yaml") requests += 1;
     // Only the first answer comes, and it comes late.
     if (path === "/stopped/network.yaml" && afterStop++ > 0) await new Promise(() => {});

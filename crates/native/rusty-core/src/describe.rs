@@ -314,6 +314,7 @@ fn gnb_command_name(command: &gnb::Command) -> String {
         gnb::Command::AddNeighbor { neighbor, .. } => {
             return format!("command to let phones go to gNB {} too", neighbor.id);
         }
+        gnb::Command::HandOver { .. } => "command to hand over a phone",
         gnb::Command::AddSecond { .. } => "command to use a second gNB",
         gnb::Command::MoveSessions { .. } => "command to move sessions between two gNBs",
         gnb::Command::ReleaseSecond { .. } => "command to stop using a second gNB",
@@ -564,7 +565,21 @@ fn command_name(command: &ue::Command) -> String {
         ue::Command::StartTraffic { session, to, .. } => {
             format!("command to exchange traffic with {to} in data session {session}")
         }
+        ue::Command::Move { .. } => "command to move".to_owned(),
         ue::Command::Misbehave { how, .. } => format!("command to {}", misbehavior(*how)),
+    }
+}
+
+const fn no_handover(why: gnb::WhyNoHandover) -> &'static str {
+    use gnb::WhyNoHandover;
+    match why {
+        WhyNoHandover::AlreadyThere => "the phone is there already",
+        WhyNoHandover::NoConnection => "the phone has no connection",
+        WhyNoHandover::NoSession => "the phone has no data session",
+        WhyNoHandover::NotHeard => "the phone never hears that gNB",
+        WhyNoHandover::NotNeighbor => "phones cannot go there from here",
+        WhyNoHandover::Busy => "another handover is under way",
+        WhyNoHandover::NotSent => "the AMF cannot be asked",
     }
 }
 
@@ -1451,6 +1466,12 @@ fn gnb_event(event: &gnb::Event, names: &BTreeMap<NodeId, String>) -> String {
                 name(to)
             )
         }
+        gnb::Event::HandoverNotStarted { phone, to, why } => format!(
+            "does not hand {} over to {}: {}",
+            name(phone),
+            name(to),
+            no_handover(*why)
+        ),
         gnb::Event::HandoverFailed { phone, cause } => {
             let cause = cause.map_or_else(|| reason(None), why_not);
             format!("keeps {}: {cause}", name(phone))
@@ -1743,6 +1764,8 @@ fn phone_event(event: &ue::Event, names: &BTreeMap<NodeId, String>) -> Option<St
         ue::Event::UsesSecondGnb { gnb } => format!("uses {} too", name(names, *gnb)),
         ue::Event::LostSecondGnb => "lost its second gNB".to_owned(),
         ue::Event::HandedOver { to } => format!("moves to {}", name(names, *to)),
+        ue::Event::Moves { from, to } => format!("leaves {from} for {to}"),
+        ue::Event::NotMoved => "cannot move, because it has no place".to_owned(),
         ue::Event::NotArrived { at } => format!("got no answer from {}", name(names, *at)),
         ue::Event::Vanished => "vanished without a word".to_owned(),
         ue::Event::CameBack => "is back after it vanished".to_owned(),

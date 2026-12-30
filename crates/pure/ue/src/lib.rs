@@ -530,6 +530,7 @@ impl Phone {
                 self.give_up_bursts(ctx);
                 self.traffic.start(session, to, (traffic, until), ctx);
             }
+            Command::Move { mobility, key } => self.move_on(mobility, key, ctx),
             Command::Misbehave { how, count, every } => {
                 self.start_misbehaving(how, count, every, ctx);
             }
