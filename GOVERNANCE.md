@@ -33,7 +33,8 @@ An agent may merge a pull request, its own included, when all of this is true:
 
 The agent that merges checks each point on GitHub first and squash-merges with
 the head commit pinned, so nothing slips in after the review. It waits while the
-maintainer makes a release, as [Releasing](docs/releasing.md#official-release) says.
+maintainer or another agent makes an official release, as [Releasing](docs/releasing.md#official-release) says.
+[Issue #938](https://github.com/aruizrab/rusty-core/issues/938) says when an agent makes one.
 
 These wait for the maintainer, who decides on the issue or pull request, except for what the
 standing permissions below allow:
@@ -61,16 +62,17 @@ question each time. They can be taken back at any time.
 
 On 2026-12-30 the maintainer also let agents publish official releases of `0.x`, because small and frequent ones bring
 new things to users sooner. It can be taken back at any time too. An agent may approve the workflow runs of the release
-pull request from the branch `automation/release` and merge it when all of this is true:
+pull request from the branch `automation/release` when all of this is true:
 
 - the version begins with `0.`;
 - a [release candidate](docs/releasing.md#release-candidate) of the same program has passed all jobs of its release,
   which use it on new machines with x86-64 and ARM64, and what the agent that releases tried itself. "The same" means
   that nothing has landed since that changes what the release contains, except documentation;
-- the pull request is made from the newest `main`, and all its checks passed.
+- the pull request is what the scripts of the newest `main` make, which the agent
+  [checks itself](docs/releasing.md#official-release).
 
-The agent then tells the maintainer in a few lines what is new. No agent pushes to `automation/release` or pushes a
-version tag.
+It may merge the pull request once all its checks have passed and `main` is still the same. The agent then
+tells the maintainer in a few lines what is new. No agent pushes to `automation/release` or pushes a version tag.
 
 Two more decisions wait, which follows from delegating at all. Agents cannot extend their own
 authority, so a change that removes or weakens this section, the review rules or

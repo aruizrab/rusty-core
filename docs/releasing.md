@@ -46,8 +46,9 @@ the newest release and links to the quick start that fits it.
 From the merge until the release is published, the quick start names a file that is not there yet. The
 [install script](install.md) asks for the newest release, so it goes on installing the one before.
 
-Start with a [release candidate](#release-candidate), and use it as its users would. An agent has to, and
-[GOVERNANCE.md](../GOVERNANCE.md#merging) says what else.
+Start with a [release candidate](#release-candidate), and use it as its users would. Only the maintainer can leave that out,
+for example to get the fix of a vulnerability out sooner. [GOVERNANCE.md](../GOVERNANCE.md#merging) says what else an
+agent has to do.
 
 1. Open it and tap **Approve workflows to run**. GitHub asks for this because a workflow
    wrote the pull request.
@@ -56,8 +57,11 @@ Start with a [release candidate](#release-candidate), and use it as its users wo
    pull request again, and you would start over. One after it can cancel the waiting run that
    makes the tag.
 
-An agent does the same with the API: `POST .../actions/runs/<id>/approve` for each waiting run, and a squash merge with
-the head commit pinned. It first checks that the pull request is one commit on top of the newest `main`.
+An agent first writes on [issue #938](https://github.com/aruizrab/rusty-core/issues/938) that it makes a release, so that
+others stop merging, and there again when the tag exists. On the newest `main`, it fetches the pull request, looks
+whether its parent is that commit, and runs `scripts/check-prepared.sh <head commit>`. The script fails if anything in it is not from our scripts, for example in the workflows
+that the approval would start. Then it does the same as above with the API: `POST .../actions/runs/<id>/approve` for each
+waiting run, and a squash merge with that head commit pinned.
 
 CI then runs once more on `main`, and the release is published about a quarter of an hour after
 the merge. The pull request is not reviewed: the check `pr-policy` makes its commit
