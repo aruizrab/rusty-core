@@ -273,7 +273,8 @@ fn judge(path: &Path, simulation: &Simulation, wrong: sim::Wrong) -> Result<(), 
     if !excused.is_empty() {
         let wrong = excused.join(", ");
         print(format_args!(
-            "without faults, this would be wrong: {wrong}\n"
+            "{}, this would be wrong: {wrong}\n",
+            sim::without(simulation)
         ))?;
     }
     if failed.is_empty() {

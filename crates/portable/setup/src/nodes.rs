@@ -206,6 +206,7 @@ impl HideKeys for Message {
                     neighbor: _,
                 }
                 | gnb::Command::HandOver { .. }
+                | gnb::Command::TakePhones(_)
                 | gnb::Command::AddSecond { .. }
                 | gnb::Command::MoveSessions { .. }
                 | gnb::Command::ReleaseSecond { .. }
@@ -838,6 +839,7 @@ fn downlink_to_phone(downlink: Downlink) -> ue::Downlink {
         },
         Downlink::NewKey(count) => ue::Downlink::NewKey(count),
         Downlink::Arrived => ue::Downlink::Arrived,
+        Downlink::Heard(attempt) => ue::Downlink::Heard(attempt),
         Downlink::UseSecond {
             gnb,
             command,
@@ -883,6 +885,7 @@ fn downlink_from_phone(downlink: ue::Downlink) -> Downlink {
         },
         ue::Downlink::NewKey(count) => Downlink::NewKey(count),
         ue::Downlink::Arrived => Downlink::Arrived,
+        ue::Downlink::Heard(attempt) => Downlink::Heard(attempt),
         ue::Downlink::UseSecond {
             gnb,
             command,
@@ -908,11 +911,13 @@ fn uplink_from_phone(uplink: ue::Uplink) -> Uplink {
             cause,
             s_tmsi,
             nas,
+            attempt,
             can_use_two,
         } => Uplink::Connect {
             cause,
             s_tmsi,
             nas,
+            attempt,
             can_use_two,
         },
         ue::Uplink::Nas(nas) => Uplink::Nas(nas),
@@ -950,11 +955,13 @@ fn uplink_to_phone(uplink: Uplink) -> ue::Uplink {
             cause,
             s_tmsi,
             nas,
+            attempt,
             can_use_two,
         } => ue::Uplink::Connect {
             cause,
             s_tmsi,
             nas,
+            attempt,
             can_use_two,
         },
         Uplink::Nas(nas) => ue::Uplink::Nas(nas),
@@ -1006,6 +1013,12 @@ impl From<amf::Message> for Message {
 impl From<amf::Command> for Message {
     fn from(command: amf::Command) -> Self {
         Self::AmfCommand(command)
+    }
+}
+
+impl From<gnb::Command> for Message {
+    fn from(command: gnb::Command) -> Self {
+        Self::GnbCommand(command)
     }
 }
 

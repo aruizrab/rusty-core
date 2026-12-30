@@ -415,7 +415,10 @@ fn outcome(simulation: &Simulation, ended: Result<(), Stopped>) -> (String, bool
         return (wrong, false);
     }
     let text = match shorten(&excused) {
-        Some(wrong) => format!("{totals}, without faults this would be wrong: {wrong}"),
+        Some(wrong) => {
+            let without = sim::without(simulation);
+            format!("{totals}, {without} this would be wrong: {wrong}")
+        }
         None => totals.to_string(),
     };
     (text, true)

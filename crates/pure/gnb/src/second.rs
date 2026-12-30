@@ -279,6 +279,7 @@ impl Gnb {
                     ctx.emit(|| Event::HandoverNotStarted { phone, to, why });
                 }
             }
+            Command::TakePhones(most) => self.set_most_phones(most),
             Command::AddSecond {
                 phone,
                 gnb,

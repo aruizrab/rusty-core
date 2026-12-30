@@ -367,10 +367,18 @@ fn a_phone_without_a_list_of_areas_says_nothing() {
     );
 }
 
+/// A gNB says at the end that it heard the phone, if the phone waits for that.
 fn run(sim: &mut Sim<Phone>, seconds: u64) -> Log {
     let mut log = Log::default();
     let end = sim.now().after(Duration::from_secs(seconds));
     sim.run_until(end, &mut log);
+    if let Some((gnb, Uplink::Connect { attempt, .. })) = log.sent.last()
+        && let Some(attempt) = *attempt
+    {
+        let heard = Message::Downlink(Downlink::Heard(attempt));
+        sim.send(*gnb, PHONE, heard, &mut ());
+        sim.run_until(end, &mut log);
+    }
     log
 }
 
@@ -494,6 +502,26 @@ fn drops_the_connection_of_the_old_gnb_before_it_uses_another() {
     assert_eq!(log.sent[0], (WEST, Uplink::Release));
     assert_eq!(connected_to(&log), [EAST]);
     assert_eq!(log.sent.len(), 2);
+}
+
+/// What the first gNB sent may still be on its way when the phone comes back from another one.
+#[test]
+fn a_connection_has_a_number_at_each_gnb_where_it_dropped_one() {
+    let mut sim = moving();
+    let mut log = Log::default();
+    for seconds in [0, 60, 160] {
+        sim.run_until(Time::ZERO.after(Duration::from_secs(seconds)), &mut log);
+        sim.send(USER, PHONE, Message::Command(Command::Register), &mut log);
+    }
+    sim.run_until(sim.now(), &mut log);
+
+    let connections = log.sent.iter().filter_map(|(gnb, uplink)| match uplink {
+        Uplink::Connect { attempt, .. } => Some((*gnb, attempt.is_some())),
+        _ => None,
+    });
+    let mut connections: Vec<_> = connections.collect();
+    connections.dedup_by_key(|(gnb, _)| *gnb);
+    assert_eq!(connections, [(WEST, false), (EAST, false), (WEST, true)]);
 }
 
 #[test]

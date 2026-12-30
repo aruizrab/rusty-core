@@ -9,9 +9,12 @@ use serde::de::value::MapAccessDeserializer;
 use serde::de::{Deserialize, Deserializer, Error, MapAccess, Visitor};
 
 use super::radio::{AreaFile, Place, PositionFile, check_distance, check_points};
-use super::timeline::{ActionWord, StepFile, place};
 use super::who::{Known, WithFirst};
 use super::{File, Problems};
+use super::{
+    place,
+    timeline::{ActionWord, StepFile},
+};
 use crate::{Name, spanned::Spanned};
 
 /// Where a step sends phones.

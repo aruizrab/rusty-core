@@ -263,9 +263,48 @@ pub struct Phone {
     listening: Option<(NodeId, STmsi)>,
     /// T302. While it runs, the gNB has no room for the phone.
     no_room: Option<TimerId>,
+    attempt: Attempt,
     /// A connection that it does not use any more.
     remainder: Option<Remainder>,
     state: State,
+}
+
+/// How a phone that connects again tells what belongs to its new connection.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+struct Attempt {
+    /// The gNBs whose connections it dropped, so that something from there may still be on its way.
+    dropped: Vec<NodeId>,
+    last: u8,
+    /// The gNB has not said yet that it heard the last one.
+    is_unheard: bool,
+}
+
+impl Attempt {
+    /// The phone drops its connection to this gNB.
+    fn drops(&mut self, gnb: NodeId) {
+        if !self.dropped.contains(&gnb) {
+            self.dropped.push(gnb);
+        }
+    }
+
+    /// The number to connect with, if it needs one.
+    fn next(&mut self, gnb: NodeId) -> Option<u8> {
+        let dropped = self.dropped.iter().position(|dropped| *dropped == gnb);
+        self.is_unheard = dropped.is_some();
+        self.dropped.swap_remove(dropped?);
+        self.last = self.last.wrapping_add(1);
+        Some(self.last)
+    }
+
+    /// Whether this belongs to a connection that the phone has dropped, or only says that the gNB has heard it.
+    fn has_to_ignore(&mut self, downlink: &Downlink) -> bool {
+        if let Downlink::Heard(attempt) = downlink {
+            self.is_unheard &= *attempt != self.last;
+            return true;
+        }
+        // The network calls a phone without a connection, so a page belongs to none.
+        self.is_unheard && !matches!(downlink, Downlink::Page(_))
+    }
 }
 
 /// The states of TS 24.501 §5.1.3.2.1 that are implemented.
@@ -397,6 +436,7 @@ impl Phone {
             moving: movement.map(|movement| Box::new(Moving::new(movement))),
             listening: None,
             no_room: None,
+            attempt: Attempt::default(),
             remainder: None,
             state: State::Deregistered(Deregistered::default()),
         })
@@ -543,7 +583,7 @@ impl Phone {
 
     /// Ends whatever goes on, without a word to the network. Returns what the phone can use
     /// for the next registration.
-    fn stop_everything(&self, state: State, ctx: &mut Ctx<'_>) -> Known {
+    fn stop_everything(&mut self, state: State, ctx: &mut Ctx<'_>) -> Known {
         match state {
             State::Deregistered(mut deregistered) => {
                 deregistered.stop_waiting(ctx);
@@ -566,10 +606,16 @@ impl Phone {
         }
     }
 
-    fn handle_downlink(&mut self, downlink: Downlink, ctx: &mut Ctx<'_>) {
+    /// Whether this says nothing about the connection that the phone has or makes.
+    fn has_to_ignore(&mut self, downlink: &Downlink) -> bool {
         // The answer to a packet that overtook the phone. The gNB refuses the phone itself with a
         // release.
-        if downlink == Downlink::NoConnection && self.is_arriving() {
+        let has_overtaken = *downlink == Downlink::NoConnection && self.is_arriving();
+        self.attempt.has_to_ignore(downlink) || has_overtaken
+    }
+
+    fn handle_downlink(&mut self, downlink: Downlink, ctx: &mut Ctx<'_>) {
+        if self.has_to_ignore(&downlink) {
             return;
         }
         // Whatever it says, its gNB knows it.
@@ -646,7 +692,8 @@ impl Phone {
             ) => deregistration::gone(leaving.end(ctx), Departure::Wanted, ctx),
             (
                 state,
-                Downlink::Nas(_)
+                Downlink::Heard(_)
+                | Downlink::Nas(_)
                 | Downlink::SessionReady { .. }
                 | Downlink::SessionReleased { .. }
                 | Downlink::Reject { .. }
@@ -942,7 +989,8 @@ impl Phone {
         self.listening = wanted;
     }
 
-    fn drop_connection(&self, ctx: &mut Ctx<'_>) {
+    fn drop_connection(&mut self, ctx: &mut Ctx<'_>) {
+        self.attempt.drops(self.gnb);
         ctx.send(self.gnb, Message::Uplink(Uplink::Release));
     }
 
@@ -982,16 +1030,17 @@ impl Phone {
     }
 
     /// Sends the first message of a connection, or a later one.
-    fn send_signaling(&mut self, uplink: Uplink, ctx: &mut Ctx<'_>) {
-        if let Some(misbehaving) = &mut self.misbehaving {
-            misbehaving.remember(&uplink);
-        }
-        if matches!(uplink, Uplink::Connect { .. }) {
+    fn send_signaling(&mut self, mut uplink: Uplink, ctx: &mut Ctx<'_>) {
+        if let Uplink::Connect { attempt, .. } = &mut uplink {
             self.stop_arriving(ctx);
             self.forget_second(ctx);
             self.choose_gnb(ctx.now());
             self.replace_remainder(ctx);
             self.tries_here();
+            *attempt = self.attempt.next(self.gnb);
+        }
+        if let Some(misbehaving) = &mut self.misbehaving {
+            misbehaving.remember(&uplink);
         }
         ctx.send(self.gnb, Message::Uplink(uplink));
     }

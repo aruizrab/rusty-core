@@ -1434,6 +1434,7 @@ fn cannot_use_two() -> Uplink {
         s_tmsi,
         nas,
         can_use_two: false,
+        attempt: None,
     }
 }
 
