@@ -37,6 +37,7 @@ impl Gnb {
         ctx: &mut Ctx<'_>,
     ) {
         let connection = self.connections.of_phone(phone);
+        let is_own = connection.is_some();
         let guest = || self.guests.id_of(phone);
         let Some(id) = connection.map(|it| it.ran_id).or_else(guest) else {
             // It missed that its connection ended.
@@ -54,7 +55,14 @@ impl Gnb {
                 }
                 self.use_connection(id, ctx);
             }
-            Err(reason) => ctx.emit(|| Event::PacketDropped(reason)),
+            Err(reason) => {
+                // It missed that the radio of its session ended. A second gNB does not have all of them.
+                if reason == DropReason::UnknownSession && is_own {
+                    let released = Downlink::SessionReleased { session };
+                    ctx.send(phone, Message::Downlink(released));
+                }
+                ctx.emit(|| Event::PacketDropped(reason));
+            }
         }
     }
 

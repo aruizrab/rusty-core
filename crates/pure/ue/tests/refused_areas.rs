@@ -489,6 +489,21 @@ fn a_refused_phone_that_vanishes_on_its_way_to_another_area_comes_back() {
 /// A handover takes it to an area where it may try, but its old connection is still there.
 #[test]
 fn a_refused_phone_that_is_handed_over_waits_for_the_end_of_its_connection() {
+    let mut bench = is_handed_over_after_a_refusal();
+    // It is about to register there, so it opens the session after that.
+    assert_eq!(opens_a_session(&mut bench), []);
+    release_in_the_east(&mut bench);
+    let (_, did) = until_it_connects(&mut bench);
+    assert_eq!(kind(&mut bench, &did), Some(RegistrationKind::Initial));
+
+    // So it also does that when it is back after it vanished.
+    let mut bench = is_handed_over_after_a_refusal();
+    let vanish = Command::Vanish { keeps_keys: false };
+    bench.send(USER, Message::Command(vanish));
+    assert!(bench.sim.node(PHONE).unwrap().has_vanished_from_network());
+}
+
+fn is_handed_over_after_a_refusal() -> Bench {
     let mut bench = Bench::registering_with(two_area_config(70)).secure();
     bench.protected(RegistrationReject::new(GmmCause::NoSuitableCells));
     bench.radio(Downlink::HandOver {
@@ -503,9 +518,7 @@ fn a_refused_phone_that_is_handed_over_waits_for_the_end_of_its_connection() {
     assert_eq!(gnb(&bench), EAST);
     let arrived = Message::Downlink(Downlink::Arrived);
     assert_eq!(bench.send(EAST, arrived), []);
-    release_in_the_east(&mut bench);
-    let (_, did) = until_it_connects(&mut bench);
-    assert_eq!(kind(&mut bench, &did), Some(RegistrationKind::Initial));
+    bench
 }
 
 /// The gNB in the west would not hear of the new connection.

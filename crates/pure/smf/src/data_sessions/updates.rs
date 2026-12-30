@@ -85,7 +85,7 @@ impl Smf {
                 self.gnb_not_modified(context, update, &transfer, ctx);
             }
             // What this says more than its kind changes nothing.
-            (None, Some(FromGnb::Released(_))) => self.gnb_released(context, update, ctx),
+            (None, Some(FromGnb::Released(_))) => self.gnb_let_go(context, update, ctx),
             (None, Some(FromGnb::PathSwitch(transfer))) => {
                 self.switch_path(context, update, &transfer, ctx);
             }

@@ -77,6 +77,7 @@ pub(crate) fn smf_config() -> smf::Config {
         udm: UDM,
         pcf: None,
         networks: BTreeMap::new(),
+        inactivity_timer: None,
         epoch: EPOCH,
     }
 }
