@@ -1,0 +1,256 @@
+//! Core functions that need time for messages, in whole networks.
+
+#![expect(
+    clippy::unwrap_used,
+    reason = "clippy.toml allows it in tests, but not in what tests call"
+)]
+
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    time::Duration,
+};
+
+use rusty_core_node::{EventId, EventKind, FaultEffect, Input, NodeId, Observer, RunEvent, Time};
+use rusty_core_scenario::Scenario;
+use rusty_core_setup::{AnyNode, Event, Limit, LimitEvent, Message, Simulation, Timer};
+
+const EXAMPLE: &str = include_str!("../../../../scenarios/busy-core.yaml");
+const END: Time = Time::from_nanos(45_000_000_000);
+
+/// When each node handled which messages.
+#[derive(Default)]
+struct Seen {
+    events: Vec<String>,
+    /// When a message was sent, and to whom.
+    sent: BTreeMap<EventId, (Time, NodeId)>,
+    /// How long the messages to each node were under way, in the order in which it handled them.
+    took: BTreeMap<NodeId, Vec<Duration>>,
+    /// When each node handled something.
+    handled: BTreeMap<NodeId, Vec<Time>>,
+    dropped: BTreeMap<(NodeId, Limit), u64>,
+    waited: BTreeMap<(NodeId, Limit), u64>,
+    full: BTreeSet<(NodeId, Limit)>,
+    /// When something got full and free, in milliseconds.
+    turns: Vec<(&'static str, u64)>,
+    lost: u64,
+}
+
+impl Observer<AnyNode> for Seen {
+    fn event(&mut self, event: &RunEvent<'_, Message, Timer, Event>) {
+        self.events.push(format!("{event:?}"));
+        match &event.kind {
+            EventKind::Sent { to, .. } => {
+                self.sent.insert(event.id, (event.time, *to));
+            }
+            EventKind::Input(Input::Message { .. }) => {
+                let sent = event.cause.and_then(|cause| self.sent.get(&cause));
+                if let Some((sent, to)) = sent {
+                    assert_eq!(*to, event.node);
+                    let took = event.time.since(*sent);
+                    self.took.entry(event.node).or_default().push(took);
+                }
+                self.handled.entry(event.node).or_default().push(event.time);
+            }
+            EventKind::Reported(Event::Limit(said)) => {
+                let at = (event.node, said.limit());
+                let millis = event.time.as_nanos() / 1_000_000;
+                match said {
+                    LimitEvent::Dropped { amount, .. } => {
+                        *self.dropped.entry(at).or_default() += amount.packets;
+                    }
+                    LimitEvent::Waited { .. } => *self.waited.entry(at).or_default() += 1,
+                    LimitEvent::Full { .. } => {
+                        self.turns.push(("full", millis));
+                        assert!(self.full.insert(at), "{at:?} twice");
+                    }
+                    LimitEvent::Free { .. } => {
+                        self.turns.push(("free", millis));
+                        assert!(self.full.remove(&at), "{at:?} was not");
+                    }
+                    LimitEvent::Returned { .. } | LimitEvent::SentAgain { .. } => {}
+                }
+            }
+            EventKind::Fault {
+                effect: FaultEffect::LostUnderWay { .. },
+                ..
+            } => self.lost += 1,
+            _ => {}
+        }
+    }
+}
+
+fn simulation(yaml: &str) -> Simulation {
+    let scenario = Scenario::parse(yaml).unwrap_or_else(|problems| panic!("{problems:?}\n{yaml}"));
+    Simulation::new(&scenario).unwrap()
+}
+
+fn run(yaml: &str) -> (Simulation, Seen) {
+    let mut simulation = simulation(yaml);
+    let mut seen = Seen::default();
+    simulation.sim.run_until(END, &mut seen);
+    (simulation, seen)
+}
+
+/// The node with this name.
+fn node(simulation: &Simulation, name: &str) -> NodeId {
+    let mut names = simulation.names.iter();
+    *names.find(|(_, other)| *other == name).unwrap().0
+}
+
+/// The example with these functions, and only a few phones.
+fn small(functions: &str, timeline: &str) -> String {
+    let (start, rest) = EXAMPLE.split_once("  functions:\n").unwrap();
+    let (_, rest) = rest.split_once("\ngnbs:").unwrap();
+    let (rest, end) = rest.split_once("timeline:\n").unwrap();
+    let (_, end) = end.split_once("\ncapture:").unwrap();
+    let rest = rest.replacen("count: 100", "count: 20", 1);
+    format!(
+        "{start}  functions: {functions}\n\ngnbs:{rest}timeline:\n  on: {{at: 1s, who: people, do: \
+         register}}\n{timeline}\ncapture:{end}"
+    )
+}
+
+#[test]
+fn a_function_answers_when_its_time_is_over() {
+    let (simulation, seen) = run(&small("{ausf: {at_once: none, time: 3ms}}", ""));
+    let (ausf, amf) = (node(&simulation, "ausf"), node(&simulation, "amf"));
+    let took = &seen.took[&ausf];
+    assert!(took.len() > 20);
+    assert!(took.iter().all(|took| *took == Duration::from_millis(3)));
+    // The others still need no time, and nothing has to wait.
+    assert!(seen.took[&amf].iter().all(Duration::is_zero));
+    assert!(seen.waited.is_empty() && seen.full.is_empty());
+}
+
+#[test]
+fn a_function_handles_only_so_many_at_once() {
+    for at_once in [1, 3] {
+        let functions = format!("{{amf: {{at_once: {at_once}, time: 2ms}}}}");
+        let (simulation, seen) = run(&small(&functions, ""));
+        let amf = node(&simulation, "amf");
+        let handled = &seen.handled[&amf];
+        // Of any that many and one more, the last comes at least one time later than the first. Commands take no time.
+        let pairs = handled.iter().zip(&handled[at_once..]);
+        for (first, last) in pairs {
+            assert!(last.since(*first) >= Duration::from_millis(2), "{first:?}");
+        }
+        assert!(seen.waited[&(amf, Limit::Function)] > 0);
+        assert!(seen.dropped.is_empty());
+    }
+}
+
+#[test]
+fn some_messages_take_another_time() {
+    let functions = "{amf: {at_once: none, time: 1ms, times: {InitialUeMessage: 9ms}}}";
+    let (simulation, seen) = run(&small(functions, ""));
+    let took: BTreeSet<_> = (seen.took[&node(&simulation, "amf")].iter())
+        .map(Duration::as_millis)
+        .collect();
+    assert_eq!(took, [1, 9].into());
+}
+
+/// Those who ask again make a slow function slower.
+#[test]
+fn repeated_requests_make_a_slow_function_slower() {
+    let asked = |time: &str| {
+        let functions = format!("{{udm: {{time: {time}}}}}");
+        let (simulation, seen) = run(&small(&functions, ""));
+        let udm = node(&simulation, "udm");
+        seen.sent.values().filter(|(_, to)| *to == udm).count()
+    };
+    assert!(asked("900ms") > asked("1ms"));
+}
+
+#[test]
+fn a_full_function_loses_messages_and_says_so() {
+    let (simulation, seen) = run(EXAMPLE);
+    let (amf, upf) = (node(&simulation, "amf"), node(&simulation, "upf"));
+    assert!(seen.dropped[&(amf, Limit::Function)] > 0);
+    assert!(seen.dropped[&(upf, Limit::UserPlane)] > 0);
+    assert!(seen.full.is_empty(), "{:?}", seen.full);
+}
+
+/// It counts how long something waited, and not how long it takes then.
+#[test]
+fn a_function_is_full_while_something_waits_for_too_long() {
+    let turns = |functions: &str, step: &str| {
+        let yaml = small(functions, step).replacen("count: 20", "count: 2", 1);
+        run(&yaml.replacen("do: register}", "do: register, gap: 100ms}", 1))
+            .1
+            .turns
+    };
+    // The first phone asks for its session a moment after 2 s, and the second one 100 ms later. The AMF would ask
+    // again after 2 s.
+    let slow = "{smf: {times: {CreateSmContext: 900ms}}}";
+    // Then it handles the second request, and the answer of the UDM for the first one waits.
+    let both = [
+        ("full", 2200),
+        ("free", 2900),
+        ("full", 3000),
+        ("free", 3800),
+    ];
+    assert_eq!(turns(slow, ""), both);
+    let step = "  help: {at: 2500ms, who: smf, do: change_limits, at_once: none}\n";
+    assert_eq!(turns(slow, step), [("full", 2200), ("free", 2500)]);
+}
+
+#[test]
+fn what_waits_in_a_function_is_lost_with_its_state() {
+    let crash = "  crash: {at: 1010ms, who: amf, do: restart}\n";
+    let (simulation, seen) = run(&small("{amf: {time: 5ms}}", crash));
+    assert!(seen.lost > 0);
+    let amf = node(&simulation, "amf");
+    let handled = &seen.handled[&amf];
+    let crash = Time::from_nanos(1_010_000_000);
+    let first = handled.iter().find(|time| **time >= crash).unwrap();
+    assert!(first.since(crash) >= Duration::from_millis(5));
+}
+
+#[test]
+fn a_step_makes_a_function_slower_and_it_recovers() {
+    let functions = "{ausf: {at_once: none, time: 1ms, times: {Confirm: 2ms}}}";
+    let took = |change: &str| {
+        let step =
+            format!("  slow: {{at: 500ms, for: 10s, who: ausf, do: change_limits, {change}}}\n");
+        let yaml = small(functions, &step);
+        let one_by_one = yaml.replacen("do: register}", "do: register, gap: 1s}", 1);
+        let (simulation, seen) = run(&one_by_one);
+        let took = seen.took[&node(&simulation, "ausf")].iter();
+        took.map(Duration::as_millis).collect::<BTreeSet<_>>()
+    };
+    // A share counts for every message.
+    assert_eq!(took("time: \"1000%\""), [1, 2, 10, 20].into());
+    assert_eq!(took("time: 7ms"), [1, 2, 7].into());
+    assert_eq!(took("time: none"), [0, 1, 2].into());
+}
+
+#[test]
+fn a_step_can_limit_a_function_without_limits() {
+    let step = "  slow: {at: 500ms, who: amf, do: change_limits, time: 5ms, queue: 3}\n";
+    let (simulation, seen) = run(&small("{}", step));
+    assert!(seen.dropped[&(node(&simulation, "amf"), Limit::Function)] > 0);
+}
+
+/// A saved run goes on in the same way, and the same seed gives the same events.
+#[test]
+fn a_run_can_be_saved_while_messages_wait() {
+    let (_, whole) = run(EXAMPLE);
+    let mut first = simulation(EXAMPLE);
+    let mut seen = Seen::default();
+    for seconds in [1, 2, 3, 31, 33] {
+        first.sim.run_until(
+            Time::from_nanos(seconds * 1_000_000_000 + 300_000_000),
+            &mut seen,
+        );
+        let saved = serde_json::to_string(&first.sim).unwrap();
+        first.sim = serde_json::from_str(&saved).unwrap();
+    }
+    first.sim.run_until(END, &mut seen);
+    let different = seen
+        .events
+        .iter()
+        .zip(&whole.events)
+        .find(|(one, other)| one != other);
+    assert_eq!(different, None);
+    assert_eq!(seen.events.len(), whole.events.len());
+}

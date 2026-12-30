@@ -2,7 +2,6 @@
 
 use std::collections::BTreeMap;
 use std::fmt;
-use std::marker::PhantomData;
 use std::time::Duration;
 
 use rusty_core_codec::session::BitRate;
@@ -11,6 +10,7 @@ use serde::de::{Error as _, Visitor};
 use serde::{Deserialize, Deserializer};
 use serde_saphyr::Location;
 
+use super::functions::{FunctionChangeFile, FunctionFile, Room};
 use super::values::{Rate, Size};
 use super::{File, GnbFile, NO_XN, Problems, Time, place, present, without_default};
 use crate::{
@@ -25,7 +25,7 @@ const NONE: &str = "none";
 /// The highest share in percent. This is our choice too.
 const MAX_SHARE: u16 = 1000;
 
-/// What cells and links can carry. Everything that is absent has no limit, and takes no time.
+/// What cells and links can carry, and what core functions can do. Everything that is absent has no limit, and takes no time.
 #[derive(Clone, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 #[schemars(rename = "Limits")]
@@ -36,6 +36,10 @@ pub(super) struct LimitsFile {
     /// What the links can carry that the messages between nodes use.
     #[serde(default)]
     links: LinksFile,
+    /// How much time the core functions need, by their names: `amf`, `ausf`, `udm`, `smf`, `nssf`, `pcf`, and the UPFs.
+    #[serde(default)]
+    #[schemars(with = "BTreeMap<Name, FunctionFile>")]
+    pub(super) functions: BTreeMap<Name, Spanned<FunctionFile>>,
     /// A limit counts as full when it drops something, or when something waits there for longer than this.
     #[serde(default, deserialize_with = "present")]
     #[schemars(with = "Time", extend("default" = "100ms"))]
@@ -156,7 +160,7 @@ pub(super) struct Phones(#[schemars(range(min = 1))] u32);
 
 /// A limit, or `none`.
 #[derive(Clone, Copy)]
-enum OrNone<T> {
+pub(super) enum OrNone<T> {
     Is(T),
     None,
 }
@@ -278,27 +282,44 @@ impl<T: Value> Changed<T> {
     }
 }
 
-impl<'de, T: Value> Deserialize<'de> for Changed<T> {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        struct TextOrNumber<T>(PhantomData<T>);
+/// What the file has in the place of a limit. It is read in the same way for all of them, because everybody who runs a core
+/// in the browser downloads what is there for each.
+enum Written {
+    Text(String),
+    Number(u64),
+}
 
-        impl<T: Value> Visitor<'_> for TextOrNumber<T> {
-            type Value = Changed<T>;
+impl<'de> Deserialize<'de> for Written {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct TextOrNumber;
+
+        impl Visitor<'_> for TextOrNumber {
+            type Value = Written;
 
             fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
                 f.write_str("a limit or `none`")
             }
 
-            fn visit_str<E: serde::de::Error>(self, text: &str) -> Result<Changed<T>, E> {
-                Changed::read(text).map_err(E::custom)
+            fn visit_str<E: serde::de::Error>(self, text: &str) -> Result<Written, E> {
+                Ok(Written::Text(text.to_owned()))
             }
 
-            fn visit_u64<E: serde::de::Error>(self, number: u64) -> Result<Changed<T>, E> {
-                T::read_number(number).map(Changed::Is).map_err(E::custom)
+            fn visit_u64<E: serde::de::Error>(self, number: u64) -> Result<Written, E> {
+                Ok(Written::Number(number))
             }
         }
 
-        deserializer.deserialize_any(TextOrNumber(PhantomData))
+        deserializer.deserialize_any(TextOrNumber)
+    }
+}
+
+impl<'de, T: Value> Deserialize<'de> for Changed<T> {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let read = match Written::deserialize(deserializer)? {
+            Written::Text(text) => Self::read(&text),
+            Written::Number(number) => T::read_number(number).map(Self::Is),
+        };
+        read.map_err(D::Error::custom)
     }
 }
 
@@ -345,7 +366,7 @@ pub(super) enum ChangedSchema<T> {
 }
 
 /// What the file says about a limit, or what holds if it says nothing.
-fn or_usual<T: Value>(
+pub(super) fn or_usual<T: Value>(
     written: Option<&Spanned<OrNone<T>>>,
     usual: Option<T::Number>,
 ) -> Option<T::Number> {
@@ -357,7 +378,7 @@ fn or_usual<T: Value>(
 }
 
 /// So that it makes no difference whether a file spells out that something takes no time.
-fn time_or_usual(
+pub(super) fn time_or_usual(
     written: Option<&Spanned<OrNone<Time>>>,
     usual: Option<Duration>,
 ) -> Option<Duration> {
@@ -504,7 +525,7 @@ fn with_limits(
 }
 
 impl File {
-    /// What holds for cells and links that say nothing themselves.
+    /// What holds without any step, for gNBs that say nothing themselves.
     pub(super) fn usual_limits(&self) -> NetworkLimits {
         let Some(limits) = &self.limits else {
             return NetworkLimits::default();
@@ -512,11 +533,13 @@ impl File {
         let usual = NetworkLimits::default().full_after;
         NetworkLimits {
             all: limits.limits(),
+            functions: self.function_limits(),
             full_after: (limits.full_after.as_ref()).map_or(usual, |time| time.value.0),
         }
     }
 
     pub(super) fn check_limits(&self, problems: &mut Problems) {
+        self.check_function_limits(problems);
         let usual = self.usual_limits().all;
         let mut links = Vec::new();
         if let Some(limits) = &self.limits {
@@ -562,18 +585,20 @@ impl GnbFile {
     }
 }
 
-/// The keys of a step with `change_limits`, for a cell or for links.
+/// The keys of a step with `change_limits`.
 #[derive(Clone, Copy)]
 pub(super) struct ChangeFile<'a> {
     pub(super) downlink: Option<&'a Spanned<Changed<Rate>>>,
     pub(super) uplink: Option<&'a Spanned<Changed<Rate>>>,
     pub(super) rate: Option<&'a Spanned<Changed<Rate>>>,
     pub(super) delay: Option<&'a Spanned<Changed<Time>>>,
-    pub(super) queue: Option<&'a Spanned<Changed<Size>>>,
+    pub(super) queue: Option<&'a Spanned<Changed<Room>>>,
     pub(super) phones: Option<&'a Spanned<Changed<Phones>>>,
+    /// The others, which only a function has, and again its `queue`.
+    pub(super) of_function: FunctionChangeFile<'a>,
 }
 
-/// Which messages a step is about.
+/// What a step is about.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Place<'a> {
     Cell(&'a Name),
@@ -582,17 +607,19 @@ pub(super) enum Place<'a> {
         from: Option<&'a Name>,
         to: Option<&'a Name>,
     },
+    Function(&'a Name),
 }
 
-fn new<T: Value>(written: Option<&Spanned<Changed<T>>>) -> Option<NewLimit<T::Number>> {
+pub(super) fn new<T: Value>(written: Option<&Spanned<Changed<T>>>) -> Option<NewLimit<T::Number>> {
     written.map(|written| written.value.into_limit())
 }
 
 impl Place<'_> {
-    /// Whether both are about the same cell, or about links of the same kind.
+    /// Whether both are about the same cell or function, or about links of the same kind.
     pub(super) fn is_like(&self, other: &Self) -> bool {
         match (self, other) {
-            (Self::Cell(gnb), Self::Cell(other)) => gnb == other,
+            (Self::Cell(node), Self::Cell(other))
+            | (Self::Function(node), Self::Function(other)) => node == other,
             (
                 Self::Links { interface, .. },
                 Self::Links {
@@ -632,16 +659,33 @@ impl ChangeFile<'_> {
             ("delay", place(self.delay)),
             ("queue", place(self.queue)),
             ("phones", place(self.phones)),
+            ("at_once", place(self.of_function.at_once)),
+            ("time", place(self.of_function.time)),
+            ("user_plane", place(self.of_function.user_plane)),
         ];
         keys.into_iter().filter_map(|(key, at)| Some((key, at?)))
     }
 
-    /// Reports keys that do not fit the place, and a step that has none.
-    pub(super) fn check_keys(&self, of: Place<'_>, at: Location, problems: &mut Problems) {
+    /// Reports keys that do not fit the place, and a step that has none. `is_upf` counts for a function.
+    pub(super) fn check_keys(
+        &self,
+        of: Place<'_>,
+        is_upf: bool,
+        at: Location,
+        problems: &mut Problems,
+    ) {
         let (known, message): (&[&str], _) = match of {
             Place::Cell(_) => (
                 &["downlink", "uplink", "delay", "queue", "phones"],
-                "a cell has `downlink` and `uplink` instead of `rate`",
+                "a cell only has `downlink`, `uplink`, `delay`, `queue` and `phones`",
+            ),
+            Place::Function(_) => (
+                if is_upf {
+                    &["at_once", "time", "queue", "user_plane"]
+                } else {
+                    &["at_once", "time", "queue"]
+                },
+                "a function only has `at_once`, `time`, `queue` and, if it is a UPF, `user_plane`",
             ),
             Place::Links {
                 interface: FaultInterface::Sbi,
@@ -665,11 +709,11 @@ impl ChangeFile<'_> {
         }
     }
 
-    /// Whether it sets a rate, for which messages can wait.
+    /// Whether it sets something for which messages can wait.
     pub(super) fn has_rate(&self) -> bool {
         let rates = [self.downlink, self.uplink, self.rate];
         let mut rates = rates.into_iter().filter_map(new);
-        rates.any(|rate| rate != NewLimit::None)
+        rates.any(|rate| rate != NewLimit::None) || self.of_function.makes_wait()
     }
 
     /// Reports what makes no sense for a cell or link that has these limits without the step. `of` names it. Another
@@ -730,6 +774,11 @@ impl ChangeFile<'_> {
             }
         }
         let Some(at) = place(self.queue) else { return };
+        if let Some(Changed::Is(Room::Messages(_))) = self.queue.map(|queue| queue.value) {
+            let message = "the queue of a cell or link needs a unit (B, kB, MB, GB), such as 2MB";
+            problems.add(at, message.to_owned());
+            return;
+        }
         if queue.is_some_and(|queue| queue < MIN_QUEUE) {
             problems.add(at, short_queue());
         }
@@ -750,7 +799,7 @@ pub(super) enum Usual<'a> {
     Link(&'a LinkLimits),
 }
 
-fn share<T: Value>(written: Option<&Spanned<Changed<T>>>) -> Option<Location> {
+pub(super) fn share<T: Value>(written: Option<&Spanned<Changed<T>>>) -> Option<Location> {
     written
         .filter(|written| matches!(written.value, Changed::Share(_)))
         .map(|written| written.referenced)
