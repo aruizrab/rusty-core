@@ -1,6 +1,6 @@
 // What people did in a run, and what it was before each change of that. It knows nothing of a page.
 import { kindNumber as kinds, type Run } from "../run/run.ts";
-import type { Action, Plan } from "./live.ts";
+import type { Action } from "./live.ts";
 
 /** All that the list of actions was, one after the other. */
 export interface Acts {
@@ -26,6 +26,7 @@ export function hasTaken({ lists, at }: Acts): boolean {
 
 /** The row in which an action strikes its node, or the one that stands for the action while that has not happened. */
 export function rowOf(run: Run, { node, events }: Pick<Action, "node" | "events">): number {
+  if (node === undefined) return events;
   const own = run.nodes.indexOf(node);
   for (let row = events + 1; row < run.count; row++) {
     if (run.kind[row] !== kinds.fault || run.node[row] !== own) continue;
@@ -34,26 +35,4 @@ export function rowOf(run: Run, { node, events }: Pick<Action, "node" | "events"
     if (from === events) return row;
   }
   return events;
-}
-
-/** A name for a step that neither the scenario nor an action has. */
-export function newStep(scenario: string, actions: readonly Action[]): string {
-  const texts = [scenario, ...actions.map(({ change }) => change)];
-  for (let number = actions.length + 1; ; number++) {
-    const name = `by-hand-${number}`;
-    if (!texts.some((text) => text.includes(name))) return name;
-  }
-}
-
-/** The core functions that can lose their state and start again, as docs/scenarios.md says. */
-const RESTARTED = new Set(["amf", "ausf", "udm", "smf", "nssf", "pcf", "upf"]);
-
-/** If a step can restart a node. `part` is what kind of function it is. */
-export const canRestart = (role: string, part: string | undefined): boolean =>
-  role === "gnb" || (role === "function" && RESTARTED.has(part ?? ""));
-
-/** A change that restarts a node now. */
-export function restart(node: string, step: string): Plan {
-  const change = `timeline:\n  ${step}: {at: 0s, who: ${JSON.stringify(node)}, do: restart}\n`;
-  return { title: `${node} restarted`, node, change };
 }

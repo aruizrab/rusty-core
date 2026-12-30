@@ -1,13 +1,16 @@
 import { computed } from "@preact/signals";
 import { useEffect, useRef } from "preact/hooks";
-import { NetworkCanvas } from "../canvas/drawing.tsx";
+import { type Hands, NetworkCanvas } from "../canvas/drawing.tsx";
 import { Player, playerKey } from "../canvas/player.tsx";
-import { canRestart } from "../core/history.ts";
+import { armedIn, breakLine, deedsOf } from "../core/faults.ts";
+import { actionsOf } from "../core/history.ts";
 import type { About, Loaded, Part } from "../run/load.ts";
-import { LIMIT, type Run } from "../run/run.ts";
+import { LIMIT } from "../run/run.ts";
 import { spanOf } from "../run/view.ts";
 import {
+  act,
   acts,
+  canAct,
   choose,
   chosen,
   follow,
@@ -17,7 +20,6 @@ import {
   phone,
   play,
   problem,
-  restartNode,
   screen,
   showProcedure,
   windows,
@@ -48,7 +50,7 @@ export function OpenRun({ about, run, part, isCut, notes: problems }: { about: A
   useEffect(() => {
     if (!player) return;
     const onKey = (event: KeyboardEvent) => {
-      if (isLive.value && undoKey(event)) return;
+      if (canAct.value && undoKey(event)) return;
       if (layout.value !== "messages" || isLive.value) playerKey(player, event);
     };
     window.addEventListener("keydown", onKey);
@@ -88,11 +90,11 @@ export function OpenRun({ about, run, part, isCut, notes: problems }: { about: A
               onProcedure={showProcedure}
               onSave={(messages) => openReader().capture(messages)}
               windows={windows}
-              onRestart={isLive.value ? restarts(run) : undefined}
+              hands={canAct.value ? { ...HANDS, armed: armed.value } : undefined}
             />
           )}
           {player && hasPlayer && <Player play={player} more={moreToShow.value} />}
-          {isLive.value && <Acts run={run} />}
+          {canAct.value && <Acts run={run} />}
           <Filters run={run} />
           {layout.value !== "network" && <Messages run={run} />}
         </div>
@@ -102,11 +104,13 @@ export function OpenRun({ about, run, part, isCut, notes: problems }: { about: A
   );
 }
 
-/** What restarts a node, if something can. */
-const restarts = (run: Run) => (node: number) =>
-  canRestart(run.roles[node] as string, run.parts[node])
-    ? () => void restartNode(run.nodes[node] as string)
-    : undefined;
+/** What people can do in a live run. */
+const HANDS: Omit<Hands, "armed"> = {
+  deeds: deedsOf,
+  onDeed: ({ plan }) => void act(plan),
+  onBreak: (line, wish) => void act((step) => breakLine(line, wish, step)),
+};
+const armed = computed(() => (screen.value.is === "run" ? armedIn(screen.value.run, actionsOf(acts.value)) : []));
 
 const LAYOUTS = [
   ["network", "Network"],
@@ -178,7 +182,7 @@ export function RunFacts({ about }: { about: About }) {
         </dl>
         {!manifest && <p>There was no manifest.json that could be read, so it is not known what ran.</p>}
         {manifest && !manifest.repeatable && <p>Radios outside took part, so this run cannot be repeated.</p>}
-        {isLive.value && acts.value.at > 0 && (
+        {actionsOf(acts.value).length > 0 && (
           <p>You did something in it, so the scenario and the seed alone give another run.</p>
         )}
         {manifest?.isFork && <p>It is a fork of another run.</p>}

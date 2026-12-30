@@ -1,6 +1,12 @@
 // A run that goes on while somebody looks at it. The view leads: the core stays a little ahead of what is
 // shown, and stands still when that is enough.
-import { ControlService, type Run as CoreRun, RunState } from "../generated/rusty_core/control/v1alpha1/control_pb.js";
+import {
+  Capability,
+  ControlService,
+  type Run as CoreRun,
+  type HelloResponse,
+  RunState,
+} from "../generated/rusty_core/control/v1alpha1/control_pb.js";
 import type { Appended } from "../run/live.ts";
 import type { Manifest } from "../run/manifest.ts";
 import { Client, type Transport } from "./client.ts";
@@ -24,7 +30,7 @@ const PIECE = 5_000;
 const { method } = ControlService;
 
 /** An action that has not happened yet. */
-export type Plan = Pick<Action, "title" | "node" | "change">;
+export type Plan = Pick<Action, "title" | "node" | "line" | "change">;
 
 /** Takes the events of a run, one answer after the other. */
 export interface Sink {
@@ -37,8 +43,14 @@ export interface Sink {
 export interface Action {
   /** What it did, for people. */
   readonly title: string;
-  /** To whom. */
-  readonly node: string;
+  /** To whom, if it strikes a node. */
+  readonly node?: string;
+  /** Where, if it strikes messages: between which nodes, and how many of them or for how long, if it ends before the run. */
+  readonly line?: {
+    readonly nodes: readonly [string, string];
+    readonly strikes: number | undefined;
+    readonly seconds: number | undefined;
+  };
   /** A piece of a scenario, whose times count from the moment of the action. */
   readonly change: string;
   /** The number of the event after which it happened. Without one, it happened at the start. */
@@ -57,6 +69,8 @@ export class Live {
   #followed = new AbortController();
   /** The answer that the sink takes now. */
   #taking: Promise<unknown> = Promise.resolve();
+  /** If the core can change a run that goes on. */
+  readonly canChange: boolean;
   /** After how many events the last change of `actions` made it another run. */
   firstOther = 0;
   /** What people did in it until now, in this order. */
@@ -76,17 +90,19 @@ export class Live {
 
   static async start(transport: Transport, scenario: string, sink: Sink): Promise<Live> {
     const client = new Client(transport);
-    const { version } = await client.call(method.hello, {});
+    const hello = await client.call(method.hello, {});
     const run = await client.call(method.createRun, { scenario });
-    return new Live(client, transport.place, version, scenario, run, sink);
+    return new Live(client, transport.place, hello, scenario, run, sink);
   }
 
-  private constructor(client: Client, place: string, version: string, scenario: string, run: CoreRun, sink: Sink) {
+  private constructor(client: Client, place: string, hello: HelloResponse, scenario: string, run: CoreRun, sink: Sink) {
     this.#client = client;
     this.place = place;
     this.#run = run;
+    this.canChange = hello.capabilities.includes(Capability.CHANGE);
     this.#scenario = scenario;
     this.#sink = sink;
+    const { version } = hello;
     const commit = version.split("+")[1];
     this.manifest = {
       version,
@@ -137,12 +153,12 @@ export class Live {
    * Does something right after an event, or at the start of the run. From there on it is another run, so what the core
    * did after that event is gone, with later actions. If the core refuses, everything stays as it was.
    */
-  async act({ title, node, change }: Plan, event: number | undefined): Promise<void> {
+  async act(plan: Plan, event: number | undefined): Promise<void> {
     const kept = this.actions.filter((action) => event !== undefined && action.event <= event);
     await this.#replace(kept, async (start) => {
       const place = await this.#stepTo(start, event);
-      const done = await this.#client.call(method.changeRun, { run: place.run, change });
-      const action = { title, node, change, after: event, events: Number(place.events), event: Number(done.event) };
+      const done = await this.#client.call(method.changeRun, { run: place.run, change: plan.change });
+      const action = { ...plan, after: event, events: Number(place.events), event: Number(done.event) };
       return { run: done.run ?? place, events: action.events, actions: [...kept, action] };
     });
   }

@@ -93,10 +93,14 @@ The canvas plays what the filters let through, and nothing else.
 ## Act on a run
 
 A run on a core in the browser can be changed while you look at it. Choose a core function or a gNB on the canvas and press *Restart it now*: it
-loses its state and starts again, as with the step [`restart`](scenarios.md#faults).
+loses its state and starts again. *Cut its N2 now* lets a gNB lose its connection to the core. Or choose a line and press *Break it*, to lose, delay, damage or
+repeat messages on it. These are the [faults](scenarios.md#faults) that a scenario can have too.
 
 - **It happens at the moment that you see,** also if the core was further already. The run goes another way from there, and the playback goes
-  to where the restart strikes. In a silence, it happens at the start of it. After the last moment of a run, nothing can be done any more.
+  to where a restart strikes. In a silence, it happens at the start of it. After the last moment of a run, nothing can be done any more.
+- **A fault on a line** waits there for messages, as a ⚡ in a dashed circle, until its time is over or it has struck. It strikes the next message, all,
+  or each with a chance, in one direction or both. It is about one node at each end or about all, so on the line of a group it also strikes the
+  phones that are not in the group, and the window says so. A line between core functions has no octets to damage.
 - **What you did** is below the playback. Choose something there to go to it. What follows from it has it as its first cause.
 - **Undo** and *Redo*, or Ctrl+Z and Ctrl+Shift+Z, make the run as it was before, event by event. If you act before something that
   you did, that goes away with all that came later, and *Undo* brings it back.

@@ -14,7 +14,7 @@ import {
 import { LiveSource } from "../run/live.ts";
 import { load } from "../run/load.ts";
 import type { Transport } from "./client.ts";
-import { actionsOf, canRestart, did, hasTaken, newStep, nothingDone, restart, rowOf } from "./history.ts";
+import { actionsOf, did, hasTaken, nothingDone, rowOf } from "./history.ts";
 import { Live, type Plan } from "./live.ts";
 
 const { method } = ControlService;
@@ -232,24 +232,6 @@ describe("the history of actions", () => {
     assert.ok(!hasTaken({ ...other, at: 0 }));
   });
 
-  test("names each step anew", () => {
-    const first = restart("amf", newStep("", []));
-    assert.equal(first.change, 'timeline:\n  by-hand-1: {at: 0s, who: "amf", do: restart}\n');
-    const action = { ...first, after: 1, events: 2, event: 2 };
-    assert.equal(newStep("", [action]), "by-hand-2");
-    assert.equal(newStep("timeline: {by-hand-2: {}}", [action]), "by-hand-3");
-  });
-
-  test("restarts gNBs and the functions that a scenario can restart", () => {
-    assert.deepEqual(
-      ["amf", "ausf", "udm", "smf", "nssf", "pcf", "upf", "eir", "internet", undefined].map((part) =>
-        canRestart("function", part),
-      ),
-      [true, true, true, true, true, true, true, false, false, false],
-    );
-    assert.deepEqual([canRestart("gnb", undefined), canRestart("phone", "upf")], [true, false]);
-  });
-
   test("shows where an action strikes, and not another fault", async () => {
     const source = new LiveSource();
     const rows: [string, string, number | undefined][] = [
@@ -268,5 +250,6 @@ describe("the history of actions", () => {
     assert.equal(rowOf(run, { node: "amf", events: 1 }), 5);
     assert.equal(rowOf(run, { node: "gnb", events: 1 }), 4);
     assert.equal(rowOf(run, { node: "smf", events: 1 }), 1);
+    assert.equal(rowOf(run, { events: 1 }), 1, "a fault on a line strikes no node");
   });
 });

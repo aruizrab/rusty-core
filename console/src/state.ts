@@ -5,8 +5,9 @@ import type { Open } from "./canvas/between.ts";
 import { comesAfter, nextToFollow, Play } from "./canvas/play.ts";
 import type { More } from "./canvas/player.tsx";
 import { browserCore } from "./core/browser.ts";
-import { type Acts, actionsOf, did, newStep, nothingDone, restart, rowOf } from "./core/history.ts";
-import { Live } from "./core/live.ts";
+import { newStep } from "./core/faults.ts";
+import { type Acts, actionsOf, did, nothingDone, rowOf } from "./core/history.ts";
+import { Live, type Plan } from "./core/live.ts";
 import type { Dataset } from "./run/files.ts";
 import { type About, type Loaded, messageOf, type Part } from "./run/load.ts";
 import { Reader } from "./run/reader.ts";
@@ -35,6 +36,8 @@ export const draft = signal<Draft | undefined>(undefined);
 export const source = signal<{ name: string; text: string } | undefined>(undefined);
 /** What people did in the live run that is open. */
 export const acts = signal<Acts>(nothingDone);
+/** If people can do something in the run that is open. */
+export const canAct = signal(false);
 /** Why the core did not do the last action. */
 export const refusal = signal<string | undefined>(undefined);
 /** Why the last attempt to open something failed. */
@@ -145,6 +148,7 @@ export function close(): void {
   isGoingOn.value = false;
   isActing.value = false;
   acts.value = nothingDone;
+  canAct.value = false;
   refusal.value = undefined;
   problem.value = undefined;
   source.value = undefined;
@@ -205,6 +209,7 @@ export async function runScenario(name: string, load: () => string | Promise<str
     const loaded = await own.load({}, () => {});
     if (reader !== own) return;
     source.value = { name, text: scenario };
+    canAct.value = started.canChange;
     showRun(aboutLive(name, started, loaded), {}, loaded, !started.isOver);
   } catch (error) {
     if (reader === own) fail(error);
@@ -246,11 +251,11 @@ async function goOn(): Promise<void> {
   }
 }
 
-/** Restarts a function or a gNB at the moment that is shown. */
-export function restartNode(node: string): Promise<void> {
+/** Does something at the moment that is shown. `plan` gets a name for its step. */
+export function act(plan: (step: string) => Plan): Promise<void> {
   const { text } = source.value ?? { text: "" };
   const before = acts.value;
-  const action = restart(node, newStep(text, actionsOf(before)));
+  const action = plan(newStep(text, actionsOf(before)));
   return change(async (core, event) => {
     await core.act(action, event);
     return did(before, core.actions);
@@ -268,7 +273,7 @@ export function undo(by: 1 | -1 = -1): Promise<void> {
 }
 
 /** Changes the run that is open, by something that people did. It gets the event after which it happens. */
-async function change(act: (core: Live, event: number | undefined) => Promise<Acts>): Promise<void> {
+async function change(how: (core: Live, event: number | undefined) => Promise<Acts>): Promise<void> {
   const [own, core, player] = [reader, live, play.peek()];
   if (!own || !core || !player || isActing.peek()) return;
   isActing.value = true;
@@ -285,7 +290,7 @@ async function change(act: (core: Live, event: number | undefined) => Promise<Ac
     const { actions } = core;
     let next: Acts;
     try {
-      next = await act(core, event);
+      next = await how(core, event);
     } catch (error) {
       // Half of another run cannot be shown.
       if (core.actions !== actions) throw error;

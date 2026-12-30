@@ -100,7 +100,10 @@ export function Legend({ run }: { run: Run }) {
                 Refused, not connected, or a message that never arrived. In the list, the rest of its way is faded.
               </dd>
               <dt class="bad">⚡&#xFE0E;</dt>
-              <dd>A fault of the scenario struck here.</dd>
+              <dd>
+                A fault struck here. In a dashed circle: one that you set waits here for messages, or still strikes
+                them.
+              </dd>
               <dt>
                 <b>Bold</b>
               </dt>

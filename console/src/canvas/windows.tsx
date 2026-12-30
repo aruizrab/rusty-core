@@ -1,11 +1,13 @@
 import { type Signal, useSignal } from "@preact/signals";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
+import { type Line, lineBetween, type Wish } from "../core/faults.ts";
 import { type Capture, canCapture, endsOfMessage, type Messages, messagesOf } from "../run/capture.ts";
 import { messageOf } from "../run/load.ts";
 import { NONE, type Run } from "../run/run.ts";
 import { groupOf, neverArrived } from "../run/view.ts";
 import { count, nameOf, seconds, sentence } from "../text.ts";
 import { type Between, countUntil, endsNow, inside, messagesBetween, type Open, sharesWith } from "./between.ts";
+import { Break } from "./break.tsx";
 import type { Mark } from "./network.ts";
 import { saveFile } from "./save.ts";
 import { Sign } from "./sign.tsx";
@@ -28,6 +30,7 @@ interface Shared {
   room: { width: number; height: number };
   onChoose: (row: number) => void;
   onSave: (messages: Messages) => Promise<Capture>;
+  onBreak: ((line: Line, wish: Wish) => void) | undefined;
 }
 
 /** The messages of lines on the canvas, each in a window. */
@@ -90,12 +93,18 @@ function MessageWindow(
     onClose,
     onChoose,
     onSave,
+    onBreak,
   } = props;
   const isOnly = useSignal(true);
-  const line = useRef<Between>(window);
-  line.current = endsNow(line.current, marks);
-  const ends = line.current;
+  const last = useRef<Between>(window);
+  last.current = endsNow(last.current, marks);
+  const ends = last.current;
+  const isBreaking = useSignal(false);
   const all = useMemo(() => messagesBetween(run, ends), [run, ends]);
+  const line = useMemo(
+    () => (onBreak && all[0] !== undefined ? lineBetween(run, ends.a, ends.b, all[0]) : undefined),
+    [run, all, ends, onBreak],
+  );
   const ofPhone = useMemo(() => all.filter((row) => run.phone[row] === phone), [run, all, phone]);
   // It does not depend on what there is, because more can come and must not change the rule of an open window.
   const hasChoice = phone !== undefined && sharesWith(run, ends, phone);
@@ -201,6 +210,15 @@ function MessageWindow(
         of={hasChoice && isOnly.value ? run.nodes[phone] : undefined}
         onChoose={choose}
       />
+      {line && isBreaking.value && (
+        <Break
+          line={line}
+          onBreak={(wish) => {
+            isBreaking.value = false;
+            onBreak?.(line, wish);
+          }}
+        />
+      )}
       <footer>
         <span>
           {shown === rows.length
@@ -218,6 +236,18 @@ function MessageWindow(
             />
             Only {run.nodes[phone as number]}
           </label>
+        )}
+        {line && (
+          <button
+            type="button"
+            aria-expanded={isBreaking.value}
+            title="Let messages here go wrong"
+            onClick={() => {
+              isBreaking.value = !isBreaking.value;
+            }}
+          >
+            Break it
+          </button>
         )}
       </footer>
     </section>
