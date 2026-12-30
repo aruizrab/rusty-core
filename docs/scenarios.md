@@ -869,7 +869,8 @@ timeline:
   its profiles has the same key. A group with one kind of phones needs no profile.
 - **Where phones are is up to the group**, and how they move to the profile. So one group can have cameras that stand
   still and people who walk, in the same `area`.
-- **Phones in `phones` have no profile.** For a single phone with one, make a group with `count: 1`.
+- **Phones in `phones` have no profile yet** ([#990](https://github.com/aruizrab/rusty-core/issues/990)). For a single phone with one, make a
+  group with `count: 1`.
 
 The dataset says [which phone has which profile](datasets.md#phones).
 
