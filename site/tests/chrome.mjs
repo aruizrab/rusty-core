@@ -49,7 +49,11 @@ export async function openBrowser(directory, profile) {
   const listeners = new Map();
   socket.onmessage = ({ data }) => {
     const { id, sessionId, method, params, result, error } = JSON.parse(data);
-    if (id === undefined) return listeners.get(sessionId)?.(method, params);
+    if (id === undefined) {
+      const listener = listeners.get(sessionId);
+      if (typeof listener === "function") listener(method, params);
+      return;
+    }
     const { resolve, reject } = waiting.get(id);
     waiting.delete(id);
     if (error) reject(new Error(error.message));
