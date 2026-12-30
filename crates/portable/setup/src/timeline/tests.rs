@@ -126,7 +126,9 @@ impl Run {
                 StepEvent::Began { members, .. } => (1, 1, members),
                 StepEvent::NextRound { round, members, .. } => (round, 1, members),
                 StepEvent::NextStage { stage, members, .. } => (1, stage, Some(members)),
-                StepEvent::Undone(_) => return None,
+                StepEvent::Undone(_)
+                | StepEvent::NeverBegan { .. }
+                | StepEvent::CutShort { .. } => return None,
             };
             Some((at.as_millis(), round, stage, members))
         });
@@ -714,4 +716,57 @@ fn what_a_link_suffers_repeats() {
     let expected = [1, 21, 41].map(|at| [(at, false), (at + 2, true)]);
     assert_eq!(said, expected.concat());
     assert_eq!(run.rows("a")[0], (1000, 1, 1, None));
+}
+
+/// The seed draws it once, and the table says what it was.
+#[test]
+fn a_stage_can_wait_for_a_random_time() {
+    let steps = "timeline:
+  part: {at: 6s, who: people, do: ping,
+         stages: [{count: 5}, {count: 20, wait: {from: 100ms, to: 900ms}}]}
+  then: {after: part, who: people-1, do: ping}";
+    let yaml = edited(TWO_GROUPS, "timeline:", steps);
+    let waits = [1, 2, 3].map(|seed| {
+        let run = Run::new(&edited(&yaml, "seed: 1", &format!("seed: {seed}")));
+        let (at, wait) = run
+            .said
+            .iter()
+            .find_map(|(at, said)| match said {
+                StepEvent::NextStage { wait_ns, .. } => Some((*at, wait_ns.unwrap())),
+                _ => None,
+            })
+            .unwrap();
+        let wait = Duration::from_nanos(wait);
+        assert!((Duration::from_millis(100)..Duration::from_millis(900)).contains(&wait));
+        assert_eq!(at, Duration::from_secs(6) + wait);
+        assert_eq!(run.rows("then")[0].0, at.as_millis());
+        wait
+    });
+    assert!(waits[0] != waits[1] && waits[1] != waits[2], "{waits:?}");
+}
+
+/// A step without `who` is for all who did the one before, whoever that was.
+#[test]
+fn a_step_can_follow_whoever_did_another() {
+    let steps = "timeline:
+  some: {at: 6s, who: {of: people, share: \"50%\"}, do: ping, over: 1s}
+  each: {each_after: some, wait: 1s, do: ping, over: 500ms}";
+    let run = Run::new(&edited(TWO_GROUPS, "timeline:", steps));
+    let [some, each] = ["some", "each"].map(|step| {
+        let own = run.told.iter().filter(|told| told.step == step);
+        own.map(|told| (told.phone.clone(), told.at))
+            .collect::<BTreeMap<_, _>>()
+    });
+    assert!((1..20).contains(&some.len()), "{}", some.len());
+    assert!(some.keys().eq(each.keys()));
+    let waits = some
+        .values()
+        .zip(each.values())
+        .map(|(one, two)| two.saturating_sub(*one));
+    let second = Duration::from_secs(1);
+    assert!(
+        waits
+            .clone()
+            .all(|wait| (second..second * 3 / 2).contains(&wait))
+    );
 }

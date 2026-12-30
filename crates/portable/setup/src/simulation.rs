@@ -180,10 +180,19 @@ impl Simulation {
         }
     }
 
-    /// What has not happened yet of the steps: when, the number of the step, and whom it was to
-    /// tell. Nobody is named for a step, a round or a stage that has not begun.
-    pub fn steps_to_come(&self) -> impl Iterator<Item = (Time, u32, Option<NodeId>)> {
+    /// What has not happened yet of the steps that are not optional: when, the number of the step,
+    /// and whom it was to tell. Nobody is named for a step, a round or a stage that has not begun,
+    /// and there is no moment for a step that still waits for something. [`Self::wrong_steps`] says
+    /// what the end of the run cuts short. Once the run is over, this is empty.
+    #[must_use]
+    pub fn steps_to_come(&self) -> Vec<(Option<Time>, u32, Option<NodeId>)> {
         self.sim.hook().timeline.to_come()
+    }
+
+    /// Whether nobody minds if the step with this number does not happen or strikes nothing.
+    #[must_use]
+    pub fn is_optional(&self, step: u32) -> bool {
+        self.sim.hook().timeline.is_optional(step)
     }
 
     /// Remembers what a change can ask for later: what every phone sent last, so that it can
@@ -265,7 +274,8 @@ impl Simulation {
         let now = self.sim.now();
         let between = self.sim.hook_mut();
         between.faults.add(faults);
-        between.timeline.add(steps, now, Some(event));
+        let never = between.timeline.add(steps, now, Some(event));
+        between.timeline.never_begin(never, &mut between.expected);
         between.timeline.add_subscribers(&subscribers);
         between.expected.change(&all, refused, now);
         Ok(event)
