@@ -121,13 +121,16 @@ missing, so:
   - `nodes` has everything but phones, each with its name (`node`) and the `number` that `data` in the event table calls it. A
     node on N3 or N4 also has its `address`, and a gNB says whether the AMF had accepted it (`ready`) and [where it is](#where-phones-are) (`antenna`).
   - `phones` has each phone with its `node`, `number` and `supi`, whether it takes itself for `registered`, and its `gnb`, or the
-    last one. If it is connected, `connection` has the numbers that N2 calls it by. `data_sessions` has the
-    `number`, `address`, `data_network` and `slice` of each open session, what N4 calls it (`n4`), and the numbers of its tunnel on N3
-    (`n3`), which it only has while the phone is connected.
+    last one. If it is connected, `connection` has the numbers that N2 calls it by, that of the AMF only once the gNB knows it.
+    `data_sessions` has the `number`, `address`, `data_network` and `slice` of each session, what N4 calls it (`n4`), and the numbers
+    of its tunnel on N3 (`n3`), which it only has while the phone is connected. The phone and the SMF can disagree, because a session is
+    just being opened or a message was lost. `only_in_network` is `true` if the SMF has one that the phone does not know of. If only the
+    phone has it, `n4` is missing.
 - **`cause` and `label` can name events that are not there.** Their numbers are lower than `next_event` in `started`. The same goes for
   `timer`.
 - **`keys.json` has the authentications that still matter.** These are the ones with whose keys a phone can still protect messages.
-- **The first [measurements](#measurements) can cover time before the start,** because each is about a whole interval.
+- **The first [measurements](#measurements) can cover time before the start,** because each is about a whole interval. For the same
+  reason there are none of the interval in which the recording ended. Counters in `metrics.txt` begin at 0 with the recording.
 - **Captures begin like those of a new association,** so the numbers of SCTP start at 1.
 
 `snapshot.json` leads to the rest: [`restore`](playing.md#save-and-restore) with it and a new directory records the run from its
@@ -169,7 +172,8 @@ many there are.
 | `outcome` | At the end, something is not as it [should be](scenarios.md#run). A stopped run has no such end, so this is `not_checked` |
 
 That a recording is only [a part of a run](#a-part-of-a-run) does not make it invalid. What went wrong before it started is not
-held against it, and a fault that struck before has struck. If it ended while the run could go on, nobody knows what comes, so
+held against it, nor is a step that never began or a fault that struck nothing, if its time was over by then. A fault that struck
+before has struck. If it ended while the run could go on, nobody knows what comes, so
 `faults` and `outcome` are `not_checked`, and `steps` only looks at what phones could not do and at steps that had nobody.
 
 With `optional: true`, a step is fine that never ran, was cut short, or had nobody to do it. The same is true for the steps
@@ -560,7 +564,7 @@ prometheus --config.file=runs/prometheus.yml --storage.tsdb.path=runs/prometheus
 
 A name is made of `fivegs`, what is measured, and the name of the measurement in lower case, such as
 `fivegs_amffunction_rm_reginitreq_total`. [Open5GS](https://open5gs.org) does it the same way.
-A counter goes on over the whole run, so ask for the `rate` or `increase` of it. Labels are `node`, and
+A counter goes on over the whole recording, so ask for the `rate` or `increase` of it. Labels are `node`, and
 `snssai` for the slice or `cause`.
 
 A core in real time also [answers Prometheus while it runs](run.md#prometheus).

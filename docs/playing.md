@@ -51,6 +51,7 @@ printf 'to 2\nrecord runs/part\nto 3.5\nstop\nend\n' | rusty-core play scenarios
 Such a dataset has everything from there on, and [says what there was](datasets.md#a-part-of-a-run) when it started. One recording
 goes on at a time, and any number can follow each other. A directory after the scenario records from the start, and `stop`
 ends that recording too. One that goes on when the program ends is completed then.
+Names of files are taken as they are, also `~` and quotes, because no shell reads these lines.
 
 ## Save and restore
 
