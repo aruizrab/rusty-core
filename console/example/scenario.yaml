@@ -34,9 +34,9 @@ groups:
       every: 10s
       uplink: { packets: 2, octets: 200 }
       downlink: { packets: 1, octets: 60 }
+    points: [{ x: 0, y: 30 }, { x: 600, y: 30 }]
     mobility:
       model: path
-      points: [{ x: 0, y: 30 }, { x: 600, y: 30 }]
       speed: 80km/h
 
 timeline:

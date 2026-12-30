@@ -22,7 +22,7 @@ env:
   # are built, such as a profile or a feature, it restores builds that Cargo cannot use, in
   # every run until something else changes its key. So set RUST_CACHE_GENERATION: 1 here in
   # the same pull request, or raise it: names that start with RUST are part of the key.
-  RUST_CACHE_GENERATION: 2
+  RUST_CACHE_GENERATION: 3
 
 # A draft cannot be merged. So it gets only the quick jobs, and all of them once it is ready for
 # review, because all branches together share 20 machines.
@@ -49,8 +49,10 @@ jobs:
       - run: cargo run --locked -- sim scenarios/one-gnb.yaml
       - run: cargo run --locked -- sim scenarios/one-registration.yaml
       - run: cargo run --locked -- sim scenarios/one-ping.yaml
+      - run: cargo run --locked -- sim scenarios/mixed-group.yaml
       - run: cargo run --locked -- sim scenarios/two-groups.yaml
       - run: cargo run --locked -- sim scenarios/crowd.yaml
+      - run: cargo run --locked -- sim scenarios/dead-battery.yaml
       - run: cargo run --locked -- sim scenarios/slices.yaml
       - run: cargo run --locked -- sim scenarios/slice-outages.yaml
       - run: cargo run --locked -- sim scenarios/policy-changes.yaml
@@ -269,12 +271,15 @@ jobs:
       - run: scripts/check-compose.sh
       - run: scripts/check-simulators.sh
       - run: COMPOSE_FILE=compose.yaml:deploy/core-in-vm/compose.yaml scripts/check-simulators.sh
+      - run: scripts/check-ipsec.sh
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         # What the core sent and got, and what the programs printed. The keys in it are public.
         if: ${{ failure() }}
         with:
           name: simulators
-          path: target/simulators
+          path: |
+            target/simulators
+            target/ipsec
           if-no-files-found: ignore
 
   unused:

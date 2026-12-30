@@ -426,6 +426,9 @@ impl Order {
             Action::Register => Command::Register,
             Action::Deregister => Command::Deregister,
             Action::SwitchOff => Command::SwitchOff,
+            Action::Vanish { keeps_keys } => Command::Vanish {
+                keeps_keys: *keeps_keys,
+            },
             Action::OpenSession(open) => open_session(open),
             Action::CloseSession(session) => Command::CloseSession(*session),
             Action::Ping(ping) => Command::Ping {
@@ -457,8 +460,22 @@ impl Order {
         matches!(
             self,
             Self::NetworkDeregister
-                | Self::Phone(Command::Register | Command::Deregister | Command::SwitchOff)
+                | Self::Phone(
+                    Command::Register
+                        | Command::Deregister
+                        | Command::SwitchOff
+                        | Command::Vanish { .. }
+                )
         )
+    }
+
+    /// Whether this counts for a phone that vanished, instead of what was to happen to it later.
+    pub(super) const fn decides_over_vanished(&self) -> bool {
+        match self {
+            Self::Misbehave { .. } => true,
+            Self::NetworkDeregister => false,
+            _ => self.ends_registration(),
+        }
     }
 
     /// Whom to tell what, if this is about `phone`. The run ends at `stop`.
@@ -533,17 +550,14 @@ impl Habit {
     ) -> impl Iterator<Item = Order> {
         let open = open_session(&scenario::OpenSession::new(SESSION_OF_GROUP));
         let traffic = self.traffic.as_ref().filter(|_| now < self.until);
-        let traffic = traffic.map(|(traffic, real_percent)| {
-            let bits = chance::bits("real packets", seed, &Identity(phone));
-            Command::StartTraffic {
-                session: SESSION_OF_GROUP,
-                to: self.to,
-                traffic: ue::Traffic {
-                    real: chance::is_in_share(*real_percent, bits),
-                    ..*traffic
-                },
-                until: self.until,
-            }
+        let traffic = traffic.map(|(traffic, real_percent)| Command::StartTraffic {
+            session: SESSION_OF_GROUP,
+            to: self.to,
+            traffic: ue::Traffic {
+                real: chance::sends_real_packets(*real_percent, seed, &Identity(phone)),
+                ..*traffic
+            },
+            until: self.until,
         });
         [Some(open), traffic]
             .into_iter()

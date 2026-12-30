@@ -65,11 +65,13 @@ or opens a new one.
 | `fix`, `perf`, `revert` or `build` | 0.2.0 to 0.2.1 | 1.2.0 to 1.2.1 |
 | Only other types | No release | No release |
 
-- **More than a title:** write it under `Unreleased` in the [changelog](../CHANGELOG.md),
+- **More than a title:** write it into a new file in [`changelog/`](../changelog/README.md),
   for example what users have to change, or the advisory of a fixed vulnerability. It
-  comes first in the next release.
+  comes first in the next release, after any text that is still under `Unreleased` in the
+  [changelog](../CHANGELOG.md). Preparing the release removes the files.
 - **A merge from the private fork of an advisory:** GitHub gives it the title `Merge commit from fork`. It counts as a
-  `fix`, so [a release comes after it](../SECURITY.md#how-a-fix-gets-out).
+  `fix`, so [a release comes after it](../SECURITY.md#how-a-fix-gets-out). If the fix breaks something for users, it
+  also has to choose the version itself, as the next point says, because that title cannot say so.
 - **Another version:** set a higher one in `Cargo.toml` and both lock files, such as `1.0.0-dev`.
   The maintainer decides on 1.0.
 
@@ -114,7 +116,7 @@ The maintainer sets these once under
 
 | File | What it is |
 |---|---|
-| `rusty-core-<tag>-<target>.tar.gz` | The static Linux binary, our license, those of the crates, Rust's standard library, musl and mimalloc in it, the changelog, scenarios and the [skill for AI agents](ai-agents.md) |
+| `rusty-core-<tag>-<target>.tar.gz` | The static Linux binary, our license, those of the crates, Rust's standard library and musl in it, the changelog, scenarios and the [skill for AI agents](ai-agents.md) |
 | `rusty-core-<tag>-<target>.cdx.json` | The SBOM of that binary, in CycloneDX |
 | `SHA256SUMS` | The checksums of these files |
 | `rusty-core-<tag>.sigstore.json` | The signed provenance of all of them, for tools that do not ask GitHub |

@@ -33,6 +33,8 @@ npm run build     # Write the page to dist/.
   each of these commands except the first and `format`. It is not in the repository.
 - Tests are next to the code, as `*.test.ts`. Node.js runs them as they are, so types must be
   [erasable](https://nodejs.org/api/typescript.html#type-stripping): no `enum`, no `namespace`.
+- `licenses.mjs` writes the licenses of the packages in the page to `dist/licenses.txt`, which whoever serves the page has
+  to pass on. The build fails if a package has none.
 - Text from a run can come from a stranger. Show it only through Preact, which never takes it for HTML. The page also has a
   content security policy in `src/index.html`.
 

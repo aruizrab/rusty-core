@@ -13,7 +13,7 @@ use rusty_core_gnb::{self as gnb, Gnb};
 use rusty_core_node::{EventId, NodeId, Observer, Time};
 use rusty_core_radio::RadioMap;
 use rusty_core_scenario::{
-    Added, Gnb as GnbSection, Name, NamedStep, Phone as PhoneSection, Radio, Scenario,
+    Added, Gnb as GnbSection, Group, Name, NamedStep, Phone as PhoneSection, Radio, Scenario,
     Subscription, What,
 };
 use rusty_core_sim::{DuplicateNode, Report, Sim};
@@ -53,6 +53,8 @@ pub struct Simulation {
     pub sim: Sim<AnyNode, Between>,
     /// What to call each node in front of people.
     pub names: BTreeMap<NodeId, String>,
+    /// The phones that were added while the run went on, in the order in which they came.
+    pub added: Vec<NodeId>,
     /// The addresses of the nodes that have one on N3 or N4.
     pub addresses: BTreeMap<NodeId, Ipv4Addr>,
     /// How to call the steps, each at the place of its number. Faults have the numbers of steps.
@@ -109,6 +111,7 @@ impl Simulation {
         let mut simulation = Self {
             sim: Sim::with_hook(scenario.seed, Between::default()),
             names: BTreeMap::new(),
+            added: Vec::new(),
             addresses: BTreeMap::from([(SMF, N4_ADDRESS_OF_SMF)]),
             steps: scenario.named_steps(),
         };
@@ -138,6 +141,7 @@ impl Simulation {
             checks_senders: false,
             upfs,
             upf_choice: user_plane::upf_choice(network),
+            user_traffic: network.security.user_traffic,
             servers,
             smf_address: N4_ADDRESS_OF_SMF,
             epoch: EPOCH,
@@ -160,6 +164,7 @@ impl Simulation {
                 upfs: reached.remove(&gnb_node(gnb.id)).unwrap_or_default(),
                 inactivity_timer: gnb.inactivity_timer,
                 most_phones: None,
+                protects: user_plane::protects(gnb),
                 neighbors: neighbors(scenario, name).collect(),
             })?;
             let id = gnb_node(gnb.id);
@@ -187,6 +192,13 @@ impl Simulation {
     #[must_use]
     pub fn steps_to_come(&self) -> Vec<(Option<Time>, u32, Option<NodeId>)> {
         self.sim.hook().timeline.to_come()
+    }
+
+    /// Whether a step gets in the way of nodes that do what they should, also one that was added. Then
+    /// nobody can say what comes out of the run.
+    #[must_use]
+    pub fn has_interference(&self) -> bool {
+        self.steps.iter().any(|step| step.interferes)
     }
 
     /// Whether nobody minds if the step with this number does not happen or strikes nothing.
@@ -250,6 +262,7 @@ impl Simulation {
         self.names.insert(TIMELINE, TIMELINE_NAME.to_owned());
         let names = nodes.iter().map(|(id, name, _)| (*id, name.clone()));
         self.names.extend(names);
+        self.added.extend(nodes.iter().map(|(id, ..)| *id));
         self.steps.extend(new.named_steps());
         let change = Report {
             node: TIMELINE,
@@ -332,25 +345,35 @@ fn directory(scenario: &Scenario, names: &BTreeMap<NodeId, String>) -> Directory
 
 /// The phones that the core does not know, or not with their key.
 fn refused(scenario: &Scenario, directory: &Directory) -> Result<ByPhone<()>, SetupError> {
-    let phones = scenario.phones.iter();
-    let phones = phones.map(|(name, phone)| (name, phone.subscription));
-    let groups = scenario.groups.iter();
-    let groups = groups.map(|(name, group)| (name, group.subscription));
+    let is_refused = |subscription| subscription != Subscription::Valid;
+    // Nor does the core let in who is in a device that its register does not allow.
+    let eir = scenario.network.eir.as_ref();
+    let is_prohibited = |name| eir.is_some_and(|eir| eir.prohibited.contains(name));
     let mut refused = ByPhone::default();
-    for (name, subscription) in phones.chain(groups) {
-        if subscription != Subscription::Valid {
+    for (name, phone) in &scenario.phones {
+        if is_refused(phone.subscription) || is_prohibited(name) {
             refused.insert(directory.find(name)?, ());
         }
     }
-    // Nor does the core let in who is in a device that its register does not allow.
-    let eir = scenario.network.eir.iter();
-    for node in eir
-        .flat_map(|eir| &eir.prohibited)
-        .map(|supi| phone_node(*supi))
-    {
-        // One that is refused already may be in the middle of a group, which stays as it is.
-        if refused.get(node).is_none() {
-            refused.insert(Row::one(node), ());
+    for (name, group) in &scenario.groups {
+        let row = directory.find(name)?;
+        let portions = group.portions.iter();
+        let portions = portions.map(|portion| is_refused(portion.profile.subscription));
+        let portions: Vec<_> = portions.collect();
+        if is_prohibited(name) || portions.iter().all(|is_refused| *is_refused) {
+            refused.insert(row, ());
+        } else if portions.contains(&true) {
+            // They can be anywhere in the group.
+            let mix = group.mix(scenario.seed);
+            let phones = (0..row.count).filter(|index| {
+                portions
+                    .get(mix.portion(*index))
+                    .copied()
+                    .unwrap_or_default()
+            });
+            for index in phones {
+                refused.insert(Row::one(row.node(index)), ());
+            }
         }
     }
     Ok(refused)
@@ -403,13 +426,11 @@ fn concealment_key((id, key): &(NonZeroU8, HomeNetworkKey)) -> ConcealmentKey {
 
 /// The devices that the register of the scenario knows as not allowed, if it has one.
 fn prohibited_devices(scenario: &Scenario) -> Result<Option<BTreeSet<Imei>>, InvalidIdentifier> {
-    let Some(eir) = &scenario.network.eir else {
+    if scenario.network.eir.is_none() {
         return Ok(None);
-    };
-    let devices = eir
-        .prohibited
-        .iter()
-        .map(|supi| device(*supi).map(Imeisv::imei));
+    }
+    let devices = scenario.with_prohibited_devices();
+    let devices = devices.map(|supi| device(supi).map(Imeisv::imei));
     devices.collect::<Result<_, _>>().map(Some)
 }
 
@@ -474,7 +495,10 @@ fn radio_map(scenario: &Scenario) -> Option<RadioMap> {
 
     let mut map = scenario.radio_map()?;
     let groups = scenario.groups.values();
-    let moving = groups.filter_map(|group| Some((group.mobility.as_ref()?.area(), group.count)));
+    let portions = groups.flat_map(Group::counts);
+    let portions = portions.filter(|(_, count)| *count > 0);
+    let moving = portions
+        .filter_map(|(portion, count)| Some((portion.profile.mobility.as_ref()?.area(), count)));
     let all = moving
         .reduce(|(area, count), (other, more)| (area.union(other), count.saturating_add(more)));
     if let Some((area, count)) = all {
@@ -551,7 +575,7 @@ pub(crate) struct Identity(pub(crate) NodeId);
 impl fmt::Display for Identity {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let node = self.0;
-        if node.group() & FIRST_PHONE_GROUP == 0 {
+        if !is_phone(node) {
             return node.fmt(f);
         }
         // The reverse of `phone_node`.
@@ -559,6 +583,16 @@ impl fmt::Display for Identity {
         let value = u64::from(node.group() & 0x3_FFFF) << 32 | u64::from(node.index());
         write!(f, "imsi-{value:0length$}")
     }
+}
+
+const fn is_phone(node: NodeId) -> bool {
+    node.group() & FIRST_PHONE_GROUP != 0
+}
+
+/// The permanent identity of a node that is a phone.
+#[must_use]
+pub fn phone_supi(node: NodeId) -> Option<Supi> {
+    is_phone(node).then(|| supi(node))
 }
 
 /// The SUPI of a phone: the reverse of [`phone_node`].

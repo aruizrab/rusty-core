@@ -149,6 +149,7 @@ impl Gnb {
             diagnostics: ignored,
         };
         self.send_n2(response, ctx);
+        self.go_on(ran_ue_id, ctx);
     }
 
     fn modify_session(
@@ -168,6 +169,7 @@ impl Gnb {
         let request = ModifyRequestTransfer::decode(&wanted.transfer.0)
             .map_err(|error| error.setup_failure())?;
         let response = change(data, &request)?;
+        self.seconds.note_change(ran_ue_id, session);
         ctx.emit(|| Event::SessionModified { phone, session });
         if let Some(nas) = wanted.nas {
             ctx.send(phone, Message::Downlink(Downlink::Nas(nas)));

@@ -23,7 +23,7 @@ fn parse(yaml: &str) -> Scenario {
 }
 
 fn traffic(scenario: &Scenario, group: &str) -> Option<GroupTraffic> {
-    scenario.groups[group].traffic.clone()
+    scenario.groups[group].portions[0].profile.traffic.clone()
 }
 
 /// Expects one problem, at the line that starts like this and with this in its message.
@@ -68,15 +68,21 @@ fn phones_send_what_their_group_or_device_says() {
         assert_eq!(traffic.downlink, downlink, "{group}");
         assert_eq!(traffic.real_percent, real_percent, "{group}");
     }
-    assert_eq!(scenario.groups["cameras"].device, Some(Device::Camera));
-    assert_eq!(scenario.groups["meters"].device, None);
+    assert_eq!(
+        scenario.groups["cameras"].portions[0].profile.device,
+        Some(Device::Camera)
+    );
+    assert_eq!(scenario.groups["meters"].portions[0].profile.device, None);
 }
 
 #[test]
 fn a_group_can_change_the_traffic_of_its_device() {
     let yaml = edited("    traffic:\n", "    device: sensor\n    traffic:\n");
     let changed = parse(&yaml);
-    assert_eq!(changed.groups["meters"].device, Some(Device::Sensor));
+    assert_eq!(
+        changed.groups["meters"].portions[0].profile.device,
+        Some(Device::Sensor)
+    );
     let original = parse(EXAMPLE);
     assert_eq!(traffic(&changed, "meters"), traffic(&original, "meters"));
 

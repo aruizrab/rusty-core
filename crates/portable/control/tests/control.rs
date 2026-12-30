@@ -430,7 +430,7 @@ fn what_cannot_run_is_refused_and_leaves_nothing_behind() {
 }
 
 /// A scenario in which 100 phones move between gNBs that all know each other.
-fn moving(gnbs: usize, mobility: &str, more: &str) -> String {
+fn moving(gnbs: usize, movement: &str, more: &str) -> String {
     let names: Vec<_> = (0..gnbs).map(|number| format!("g{number}")).collect();
     let lines = names.iter().zip(1..).map(|(name, id)| {
         format!(
@@ -442,7 +442,7 @@ fn moving(gnbs: usize, mobility: &str, more: &str) -> String {
          radio: {{environment: urban_macro}}\ngnbs:\n{}phones: {{}}\n\
          capture: {{interfaces: []}}\nstop: {{at: 1h}}\ngroups:\n  walkers:\n    count: 100\n    \
          first_supi: imsi-999700000000001\n    gnbs: [{}]\n    \
-         mobility: {{{mobility}}}\ntimeline:\n  start: {{at: 0s, who: walkers, do: register}}\n{more}",
+         {movement}\ntimeline:\n  start: {{at: 0s, who: walkers, do: register}}\n{more}",
         lines.collect::<String>(),
         names.join(", ")
     )
@@ -459,11 +459,12 @@ fn nothing_in_a_scenario_is_without_a_limit() {
     };
     let path = |points: usize| {
         let points = vec!["{x: 0, y: 0}, {x: 9, y: 0}"; points / 2].join(", ");
-        format!("model: path, speed: 5km/h, points: [{points}]")
+        format!("points: [{points}]\n    mobility: {{model: path, speed: 5km/h}}")
     };
     let place = |far: u32| {
         format!(
-            "model: random_waypoint, speed: 500km/h, area: {{from: {{x: 0, y: 0}}, to: {{x: {far}, y: 0}}}}"
+            "area: {{from: {{x: 0, y: 0}}, to: {{x: {far}, y: 0}}}}\n    \
+             mobility: {{model: random_waypoint, speed: 500km/h}}"
         )
     };
     let faults = |count: usize| {
@@ -561,7 +562,7 @@ fn flood() -> String {
 #[test]
 fn single_steps_do_not_get_past_the_limit_of_what_waits() {
     let limits = Limits {
-        waiting: 500,
+        waiting: 200,
         ..Limits::default()
     };
     // Where it is too much for the first time.
@@ -581,7 +582,7 @@ fn single_steps_do_not_get_past_the_limit_of_what_waits() {
             }
         };
         assert_eq!((last.state(), last.steps), (RunState::Failed, steps));
-        assert!(last.problem.contains("the limit is 500"), "{last:?}");
+        assert!(last.problem.contains("the limit is 200"), "{last:?}");
     }
 
     // A run that is restored gets there with its last step.
@@ -603,7 +604,7 @@ fn single_steps_do_not_get_past_the_limit_of_what_waits() {
 #[test]
 fn a_run_with_too_much_under_way_fails() {
     let mut control = Control::new(Limits {
-        waiting: 500,
+        waiting: 200,
         ..Limits::default()
     });
     create(&mut control, &flood()).unwrap();
@@ -612,7 +613,7 @@ fn a_run_with_too_much_under_way_fails() {
     assert_eq!(control.advance(Duration::ZERO, u32::MAX), None);
     let run = get(&mut control, "run-1").unwrap();
     assert_eq!(run.state(), RunState::Failed);
-    assert!(run.problem.contains("the limit is 500"), "{}", run.problem);
+    assert!(run.problem.contains("the limit is 200"), "{}", run.problem);
     let error = play(&mut control, "run-1", None, None).unwrap_err();
     assert_eq!(error.code, Code::FailedPrecondition);
     assert!(error.message.contains(&run.problem), "{error}");
@@ -1521,13 +1522,13 @@ fn changes_have_limits_too() {
     let one_more =
         "timeline: {a: {at: 0s, do: restart, who: amf}, b: {at: 0s, do: restart, who: smf}}";
     refused(&mut control, one_more, too_much, "would have 2 faults");
-    let moving = |mobility: &str| {
-        let mobility = format!("mobility: {{speed: 500km/h, {mobility}}}, gnbs");
+    let moving = |model: &str, place: &str| {
+        let mobility = format!("mobility: {{model: {model}, speed: 500km/h}}, {place}, gnbs");
         group(1).replace("gnbs", &mobility)
     };
     refused(
         &mut control,
-        &moving("model: path, points: [{x: 0, y: 0}, {x: 9, y: 0}, {x: 0, y: 0}]"),
+        &moving("path", "points: [{x: 0, y: 0}, {x: 9, y: 0}, {x: 0, y: 0}]"),
         too_much,
         "3 points on a path",
     );
@@ -1540,9 +1541,12 @@ fn changes_have_limits_too() {
     // The run is short, so even this phone does not turn often enough in it.
     refused(
         &mut control,
-        &moving("model: random_waypoint, area: {from: {x: 0, y: 0}, to: {x: 1, y: 0}}"),
+        &moving(
+            "random_waypoint",
+            "area: {from: {x: 0, y: 0}, to: {x: 1, y: 0}}",
+        ),
         Code::InvalidArgument,
-        "`mobility` needs the section `radio`",
+        "`area` needs the section `radio`",
     );
     change(&mut control, &run, CHANGE).unwrap();
     let step = "timeline: {go: {at: 0s, who: late, do: register}}";
@@ -1568,19 +1572,18 @@ fn changes_have_limits_too() {
 #[test]
 fn what_is_added_cannot_turn_without_end() {
     let mut control = Control::default();
-    let area = |edge: u32| {
+    let area = |edge: u32, next: &str| {
         format!(
-            "model: random_waypoint, speed: 500km/h, \
-             area: {{from: {{x: 0, y: 0}}, to: {{x: {edge}, y: 0}}}}"
+            "area: {{from: {{x: 0, y: 0}}, to: {{x: {edge}, y: 0}}}}{next}\
+             mobility: {{model: random_waypoint, speed: 500km/h}}"
         )
     };
-    let run = create(&mut control, &moving(1, &area(100_000), ""))
+    let run = create(&mut control, &moving(1, &area(100_000, "\n    "), ""))
         .unwrap()
         .run;
     let group = format!(
-        "groups: {{more: {{count: 1, first_supi: imsi-999700000001000, gnbs: [g0], \
-         mobility: {{{}}}}}}}",
-        area(1)
+        "groups: {{more: {{count: 1, first_supi: imsi-999700000001000, gnbs: [g0], {}}}}}",
+        area(1, ", ")
     );
     let error = change(&mut control, &run, &group).unwrap_err();
     assert_eq!(error.code, Code::ResourceExhausted);

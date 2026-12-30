@@ -21,7 +21,7 @@ use rusty_core_codec::{
         SessionToMove, SourceContainer, TargetContainer, VisitedCell,
     },
     rrc,
-    xnap::{self, UeXnapId},
+    xnap::{self, CauseRadioNetwork as SecondCause, UeXnapId},
 };
 use rusty_core_crypto::key::{KGnb, MacI, exposed};
 use rusty_core_node::{NodeId, Time, TimerId};
@@ -126,6 +126,12 @@ pub(crate) enum Stage {
 }
 
 impl Handovers {
+    /// Gives no number again that was given before a restart.
+    pub(crate) const fn count_on_from(&mut self, before: &Self) {
+        self.last_source_id = before.last_source_id;
+        self.last_identity = before.last_identity;
+    }
+
     /// How many phones are on their way.
     pub(crate) fn coming(&self) -> usize {
         self.coming.len()
@@ -144,6 +150,15 @@ impl Handovers {
                 return self.last_identity;
             }
         }
+    }
+
+    /// Lets a phone come that has this key, and returns the identity that it has to show. The gNB
+    /// must not expect it already: to look for that here would take long if many are on their way.
+    pub(crate) fn expect_key(&mut self, id: RanUeNgapId, key: &KGnb) -> u16 {
+        let identity = self.new_identity();
+        let code = rrc::arrival_code(key);
+        self.coming.insert(identity, Coming { id, code });
+        identity
     }
 
     /// Whether the phone was sent to another gNB.
@@ -323,6 +338,9 @@ impl Gnb {
         if is_busy || !has_sessions {
             return;
         }
+        if self.stop_asking(ran_ue_id, SecondCause::MnMobility, ctx) {
+            self.go_on(ran_ue_id, ctx);
+        }
         if self.ask_over_xn(connection, to, ctx) {
             let path = HandoverPath::Xn;
             ctx.emit(|| Event::HandoverRequested { phone, to, path });
@@ -448,6 +466,7 @@ impl Gnb {
         self.forward_through_upf(phone, ran_ue_id, moving);
         self.deliver_before_leaving(ran_ue_id, ctx);
         self.handovers.enter(ran_ue_id, Stage::Left, ctx);
+        self.end_second(ran_ue_id, SecondCause::MnMobility, ctx);
         let without = self.stay_behind(ran_ue_id, |id| moving.iter().any(|it| it.session == id));
         let downlink = Downlink::HandOver {
             to,
@@ -588,7 +607,8 @@ impl Gnb {
     }
 
     /// Another gNB wants to send a phone here (§8.4.2). This one can take it if at least
-    /// one of its sessions works, and not too many others are on their way.
+    /// one of its sessions works, and not too many others are on their way. If none works, it
+    /// gives the cause of the first one.
     pub(crate) fn expect_phone(
         &mut self,
         request: &HandoverRequest,
@@ -618,9 +638,10 @@ impl Gnb {
         // A container that this gNB cannot read has nothing that it needs.
         let source = SourceContainer::decode(&request.container.0).ok();
         let to_move = source.as_ref().map(|source| &source.sessions[..]);
-        let (admitted, failed) = self.take_over(ran_ue_id, request, to_move.unwrap_or_default());
+        let (admitted, failed, why) =
+            self.take_over(ran_ue_id, request, to_move.unwrap_or_default());
         if admitted.is_empty() {
-            self.refuse_phone(amf_ue_id, FAILED, ignored, ctx);
+            self.refuse_phone(amf_ue_id, why.unwrap_or(FAILED), ignored, ctx);
             return;
         }
         self.connections
@@ -664,19 +685,13 @@ impl Gnb {
         key: &KGnb,
         ctx: &mut Ctx<'_>,
     ) -> u16 {
-        let identity = self.handovers.new_identity();
         let lost = Lost {
             timer: ctx.set_timer(ARRIVAL_TIMEOUT, Timer::Release(ran_ue_id)),
             expired: 0,
             sessions: Vec::new(),
         };
         self.connections.wait_for(ran_ue_id, lost);
-        let coming = Coming {
-            id: ran_ue_id,
-            code: rrc::arrival_code(key),
-        };
-        self.handovers.coming.insert(identity, coming);
-        identity
+        self.handovers.expect_key(ran_ue_id, key)
     }
 
     /// Keeps what the next gNB of a phone has to know, if there can be one on Xn.
@@ -711,14 +726,15 @@ impl Gnb {
     }
 
     /// Sets up the sessions of a phone that is not there yet. Returns those that work, and those
-    /// that do not (§8.4.2.2).
+    /// that do not (§8.4.2.2), and why the first of these does not.
     fn take_over(
         &mut self,
         ran_ue_id: RanUeNgapId,
         request: &HandoverRequest,
         to_move: &[SessionToMove],
-    ) -> (Vec<SessionItem>, Vec<SessionItem>) {
+    ) -> (Vec<SessionItem>, Vec<SessionItem>, Option<Cause>) {
         let (mut admitted, mut failed) = (Vec::new(), Vec::new());
+        let mut why = None;
         for wanted in &request.sessions {
             let session = wanted.session;
             let same = request.sessions.iter().filter(|it| it.session == session);
@@ -751,17 +767,21 @@ impl Gnb {
                         downlink,
                         flows: flows.collect(),
                         forwarding: forwarding.and_then(|it| it.downlink),
+                        protected: admitted_session.protected,
                         failed_flows: admitted_session.failed_flows,
                         bearers: Vec::new(),
                     };
                     (&mut admitted, accepted.encode())
                 }
-                Err(refusal) => (&mut failed, refusal.encode()),
+                Err(refusal) => {
+                    why.get_or_insert(refusal.cause);
+                    (&mut failed, refusal.encode())
+                }
             };
             // What the gNB says about a session is never too much for the encoder.
             list.extend(transfer.map(|transfer| SessionItem { session, transfer }));
         }
-        (admitted, failed)
+        (admitted, failed, why)
     }
 
     /// A phone comes from another gNB (§8.4.3). If it is not expected any more, it has to connect
@@ -776,7 +796,7 @@ impl Gnb {
         code: [u8; 4],
         ctx: &mut Ctx<'_>,
     ) {
-        let is_here = self.connections.of_phone(phone).is_some();
+        let is_here = self.connections.of_phone(phone).is_some() || self.guests.is_here(phone);
         let is_expected = self.handovers.is_expected(identity, code);
         let refused = if self.handovers.coming.contains_key(&identity) {
             Event::ArrivalRefused { phone }
@@ -790,6 +810,14 @@ impl Gnb {
         self.lose(phone, ReleaseReason::Reconnected, ctx);
         let coming = &mut self.handovers.coming;
         let coming = is_expected.then(|| coming.remove(&identity)).flatten();
+        if let Some(Coming { id, .. }) = coming
+            && self.guests.has(id)
+        {
+            self.guest_arrives(id, phone, ctx);
+            return;
+        }
+        // It cannot use this gNB twice.
+        self.leave_phone(phone, SecondCause::MnMobility, ctx);
         let arrived = coming.and_then(|it| self.connections.arrive(it.id, phone, ctx.now()));
         let Some((amf_ue_id, ran_ue_id, lost)) = arrived else {
             ctx.send(phone, Message::Downlink(Downlink::Release));
@@ -813,7 +841,7 @@ impl Gnb {
         ctx.emit(|| Event::PhoneArrived { phone, ran_ue_id });
         let sessions: Vec<PduSessionId> = self.sessions.of(ran_ue_id).map(|(id, _)| id).collect();
         for session in sessions {
-            ctx.emit(|| Event::SessionSetUp { phone, session });
+            self.tell_set_up(phone, ran_ue_id, session, ctx);
         }
         self.deliver_forwarded(phone, ran_ue_id, ctx);
     }

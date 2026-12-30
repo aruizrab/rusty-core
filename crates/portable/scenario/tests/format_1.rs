@@ -318,3 +318,13 @@ fn a_file_with_many_equal_entries_is_refused_soon() {
     let last = &found.last().expect("a problem").message;
     assert!(last.contains("`withdraw-slice-100000: {"), "{last}");
 }
+
+#[test]
+fn a_place_moves_out_of_the_movement() {
+    let place = "arrival: {start: 1s, pattern: together}\n    \
+                 mobility: {model: path, points: [{x: 0, y: 0}, {x: 9, y: 0}], speed: 1m/s}";
+    let yaml = OLD.replace("arrival: {start: 3s, pattern: together}", place);
+    let found = problems(&yaml);
+    let message = "`points` belongs into the group, next to `gnbs`";
+    assert!(found.iter().any(|it| it.message == message), "{found:?}");
+}

@@ -1,5 +1,6 @@
 //! What is left after a function restarted: nothing that another one lost, and phones that
-//! came before, come during and come long after the restart can all use the network.
+//! came before, come during and come long after the restart can all use the network. And what is
+//! left after messages between functions came late or twice.
 
 #![expect(
     clippy::unwrap_used,
@@ -12,9 +13,10 @@ use std::{
     time::Duration,
 };
 
-use rusty_core_node::Time;
+use rusty_core_gnb as gnb;
+use rusty_core_node::{EventKind, Observer, RunEvent, Time};
 use rusty_core_scenario::Scenario;
-use rusty_core_setup::{AnyNode, Simulation};
+use rusty_core_setup::{AnyNode, Event, Message, Simulation, Timer};
 use rusty_core_types::{PduSessionId, Supi};
 
 const FUNCTIONS: [&str; 7] = ["amf", "ausf", "udm", "nssf", "pcf", "smf", "upf"];
@@ -261,14 +263,15 @@ groups:
     gnbs: [west, east]
     open_session_after: 1s
     traffic: {{every: 3s, timing: steady, uplink: {{packets: 1, octets: 100}}, downlink: {{packets: 1, octets: 100}}}}
+    points: [{{x: 0, y: 30}}, {{x: 300, y: 30}}]
     mobility:
       model: path
-      points: [{{x: 0, y: 30}}, {{x: 300, y: 30}}]
       speed: 200km/h
 timeline:
   arrive: {{at: 1s, who: runners, do: register, over: 5s}}
   join: {{at: 100s, who: last, do: register}}
   connect: {{at: 102s, who: last, do: open_session}}
+  ping-all: {{at: 110s, who: runners, do: ping}}
   connect-again: {{at: 120s, who: last, do: open_session}}
   ping: {{at: 121s, who: last, do: ping}}
 {faults}
@@ -305,6 +308,25 @@ fn stays_consistent(seed: u64, xn: &str, faults: &str) -> usize {
             for (session, _) in gnb.data_sessions(*id) {
                 assert!(sessions.contains(&(supi, session)), "{context}: {name}");
             }
+        }
+        let AnyNode::Udm(udm) = run.node("udm") else {
+            panic!("no UDM");
+        };
+        for id in (1..=15).map(|id| PduSessionId::new(id).unwrap()) {
+            if udm.serving_smf(supi, id).is_some() {
+                assert!(
+                    sessions.contains(&(supi, id)),
+                    "{context}: {name} at the UDM"
+                );
+            }
+        }
+        // Its session works, if both sides have it.
+        let has_session = sessions.iter().any(|(other, _)| *other == supi);
+        if has_session && let Some((_, session)) = run.phone(&name).data_sessions().next() {
+            assert_eq!(run.phone(&name).answered_pings(), 1, "{context}: {name}");
+            // It has the same limits as one that is new.
+            let (_, new) = run.phone("last").data_sessions().next().unwrap();
+            assert_eq!(session.ambr, new.ambr, "{context}: {name}");
         }
     }
     sessions.len()
@@ -448,4 +470,379 @@ fn a_late_answer_of_a_upf_does_not_end_a_new_session() {
     run.until(30_000);
     assert_eq!(run.pings()["phone"], 2);
     assert_eq!(run.all_agree(faults), [run.supi("phone")]);
+}
+
+/// Faults between these functions, one after the other.
+fn on_sbi(from: &str, to: &str, at: u32, what: &str) -> String {
+    let who = format!("{{interface: sbi, from: {from}, to: {to}}}");
+    format!("  late: {{at: {at}ms, for: 1ms, who: {who}, count: 1, {what}}}\n")
+}
+
+/// The phone asks again, and the request that it does not wait for any more comes after that.
+#[test]
+fn a_late_request_does_not_end_the_session_that_the_next_one_opened() {
+    let phone = [(1000, "register"), (2000, "open_session"), (30_000, "ping")];
+    let timeline = in_order(steps("p1", &phone));
+    for by in [15, 17, 20, 40] {
+        let fault = on_sbi("amf", "smf", 2000, &format!("do: delay, by: {by}s"));
+        let mut run = Run::new(&["p1"], &timeline, &fault, 60);
+        run.until(60_000);
+        assert_eq!(run.pings()["p1"], 1, "{by}");
+        assert_eq!(run.all_agree(&format!("{by}")).len(), 1);
+    }
+}
+
+/// Each message about a session comes twice, at once or later, while a phone opens it, uses it, and
+/// closes it. In between, the phone sleeps and is called.
+#[test]
+fn copies_do_no_harm() {
+    let phone = [
+        (1000, "register"),
+        (2000, "open_session"),
+        (3000, "ping"),
+        (40_000, "ping"),
+        (50_000, "close_session"),
+        (51_000, "open_session"),
+        (52_000, "ping"),
+        (53_000, "deregister"),
+        (54_000, "register"),
+        (55_000, "open_session"),
+        (56_000, "ping"),
+    ];
+    let timeline = in_order(steps("p1", &phone));
+    for by in ["0ms", "1ms", "500ms", "1500ms", "4s", "17s", "70s"] {
+        for interface in ["sbi", "sbi, from: smf", "sbi, to: smf"] {
+            let fault = format!(
+                "  copy: {{at: 0s, for: 160s, who: {{interface: {interface}}}, do: duplicate, by: {by}}}\n"
+            );
+            let mut run = Run::new(&["p1"], &timeline, &fault, 160);
+            run.until(160_000);
+            let context = format!("{interface}, {by}");
+            assert_eq!(run.pings()["p1"], 4, "{context}");
+            assert_eq!(run.all_agree(&context).len(), 1, "{context}");
+        }
+    }
+}
+
+/// Messages between functions are slow at random while phones open sessions, move, sleep and come
+/// back, so that later ones overtake them everywhere.
+#[test]
+fn slow_messages_undo_nothing() {
+    for (seed, xn, who, by) in [
+        (2, XN[0], ", from: smf, to: amf", "17s"),
+        (10, XN[0], ", from: smf, to: amf", "17s"),
+        (4, XN[0], "", "17s"),
+        (7, XN[0], "", "17s"),
+        (5, XN[0], "", "4s"),
+        (4, XN[1], "", "4s"),
+        (12, XN[1], "", "4s"),
+    ] {
+        let who = format!("{{interface: sbi{who}}}");
+        let fault = format!(
+            "  slow: {{at: 5s, for: 60s, who: {who}, do: delay, by: {by}, chance: \"20%\"}}\n"
+        );
+        stays_consistent(seed, xn, &fault);
+    }
+}
+
+/// The same while the limits of the sessions change.
+#[test]
+fn slow_messages_leave_no_old_limits() {
+    let change = "who: pcf, do: change_policy, slice: \"1\", uplink: 2Mbps, downlink: 7Mbps";
+    for (seed, xn, by) in [
+        (2, XN[0], "4s"),
+        (6, XN[1], "4s"),
+        (8, XN[1], "17s"),
+        (16, XN[1], "4s"),
+    ] {
+        let who = "{interface: sbi, from: amf, to: smf}";
+        let steps = format!(
+            "  slow: {{at: 5s, for: 60s, who: {who}, do: delay, by: {by}, chance: \"20%\"}}
+  first: {{at: 9s, for: 11s, {change}}}
+  second: {{at: 31s, for: 9s, {change}}}
+"
+        );
+        stays_consistent(seed, xn, &steps);
+    }
+}
+
+/// The first change of a policy arrives when the SMF has gone back to what was before.
+#[test]
+fn a_late_change_of_a_policy_does_not_bring_old_limits_back() {
+    // The ping keeps it connected, or it would get the limits when it comes back.
+    let phone = [(1000, "register"), (2000, "open_session"), (15_000, "ping")];
+    let change = "do: change_policy, slice: \"1\", uplink: 1Mbps, downlink: 5Mbps";
+    let timeline = format!(
+        "{}  slower: {{at: 6s, for: 6s, who: pcf, {change}}}\n",
+        in_order(steps("p1", &phone))
+    );
+    let fault = on_sbi("smf", "amf", 6000, "do: delay, by: 17s");
+    let mut run = Run::new(&["p1"], &timeline, &fault, 30);
+    let limits = |run: &Run| run.phone("p1").data_sessions().next().unwrap().1.ambr;
+    run.until(5000);
+    let before = limits(&run);
+    run.until(30_000);
+    assert_eq!(limits(&run), before);
+    run.all_agree("in the end");
+}
+
+/// The AMF gives up after a second, and the phone comes back over the new gNB. Then the request
+/// arrives that would have packets go to the tunnel from before.
+#[test]
+fn a_late_path_switch_does_not_cut_a_phone_off() {
+    let yaml = "format: 2
+seed: 1
+network: {plmn: 999-70, slices: [\"1\"]}
+radio: {environment: urban_macro, measure_every: 100ms}
+gnbs:
+  west: {id: 000001/24, tracking_area: \"000001\", position: {x: 0, y: 0}}
+  east: {id: 000002/24, tracking_area: \"000001\", position: {x: 600, y: 0}}
+phones: {}
+groups:
+  bus:
+    count: 1
+    first_supi: imsi-999700000000001
+    gnbs: [west, east]
+    open_session_after: 500ms
+    traffic: {every: 200ms, timing: steady, uplink: {packets: 1, octets: 100}, downlink: {packets: 1, octets: 100}}
+    points: [{x: 0, y: 30}, {x: 600, y: 30}]
+    mobility: {model: path, speed: 36km/h}
+timeline:
+  go: {at: 1s, who: bus, do: register}
+";
+    let end = "capture: {interfaces: []}\nstop: {at: 80s}\n";
+    for by in ["900ms", "1100ms", "1500ms", "4s"] {
+        let fault = on_sbi("amf", "smf", 31_700, &format!("do: delay, by: {by}"));
+        let scenario = Scenario::parse(&format!("{yaml}{fault}{end}")).unwrap();
+        let mut run = Run {
+            simulation: Simulation::new(&scenario).unwrap(),
+            phones: Vec::new(),
+        };
+        run.until(40_000);
+        let received = |run: &Run| run.phone("bus-1").traffic().received.packets;
+        let before = received(&run);
+        run.until(60_000);
+        assert_eq!(received(&run) - before, 100, "{by}");
+    }
+}
+
+/// The AMF hears that packets wait for a phone when it is back already and has its tunnel. The phone
+/// goes on to send, so nothing repairs its tunnel by itself.
+#[test]
+fn a_late_call_does_not_cut_a_phone_off() {
+    let mut phone = vec![(1000, "register"), (2000, "open_session"), (3000, "ping")];
+    phone.push((30_100, "ping"));
+    phone.extend((32..62).step_by(2).map(|at| (at * 1000, "ping")));
+    let timeline = in_order(steps("p1", &phone));
+    for by in ["150ms", "200ms", "1s", "5s"] {
+        // The answer to the first ping comes while the phone sleeps.
+        let faults = format!(
+            "  slow: {{at: 2500ms, for: 1s, who: {{interface: n6, to: upf}}, do: delay, by: 27s}}
+  late: {{at: 29900ms, for: 200ms, who: {{interface: sbi, from: smf, to: amf}}, count: 1, do: delay, by: {by}}}
+"
+        );
+        let mut run = Run::new(&["p1"], &timeline, &faults, 70);
+        run.until(70_000);
+        // The first one took too long, and the call can cost the next one.
+        assert!(run.pings()["p1"] >= 15, "{by}: {:?}", run.pings());
+        assert_eq!(run.all_agree(by).len(), 1, "{by}");
+    }
+}
+
+/// Counts how often the SMF changed a session.
+#[derive(Default)]
+struct Changes(usize);
+
+impl Observer<AnyNode> for Changes {
+    fn event(&mut self, event: &RunEvent<'_, Message, Timer, Event>) {
+        let changed = matches!(
+            event.kind,
+            EventKind::Reported(Event::Smf(rusty_core_smf::Event::DataSessionChanged { .. }))
+        );
+        self.0 += usize::from(changed);
+    }
+}
+
+/// The old gNB refused a change because the phone was leaving, and the SMF hears of it when it has
+/// begun the change again at the new one.
+#[test]
+fn a_late_refusal_does_not_stop_the_next_change() {
+    let yaml = "format: 2
+seed: 1
+network: {plmn: 999-70, slices: [\"1\"], pcf: {}}
+radio: {environment: urban_macro, measure_every: 100ms}
+gnbs:
+  west: {id: 000001/24, tracking_area: \"000001\", position: {x: 0, y: 0}}
+  east: {id: 000002/24, tracking_area: \"000001\", position: {x: 600, y: 0}}
+phones: {}
+groups:
+  bus:
+    count: 1
+    first_supi: imsi-999700000000001
+    gnbs: [west, east]
+    open_session_after: 500ms
+    traffic: {every: 200ms, timing: steady, uplink: {packets: 1, octets: 100}, downlink: {packets: 1, octets: 100}}
+    points: [{x: 0, y: 30}, {x: 600, y: 30}]
+    mobility: {model: path, speed: 36km/h}
+timeline:
+  go: {at: 1s, who: bus, do: register}
+  slower: {at: 31700ms, who: pcf, do: change_policy, slice: \"1\", uplink: 1Mbps, downlink: 5Mbps}
+  sbi: {at: 20s, for: 40s, who: {interface: sbi}, do: delay, by: 10ms}
+  amf: {at: 20s, for: 40s, who: {interface: n2, from: amf}, do: delay, by: 10ms}
+  west-n2: {at: 20s, for: 40s, who: {interface: n2, from: west}, do: delay, by: 10ms}
+  east-n2: {at: 20s, for: 40s, who: {interface: n2, from: east}, do: delay, by: 50ms}
+  xn: {at: 20s, for: 40s, who: {interface: xn}, do: delay, by: 10ms}
+";
+    let end = "capture: {interfaces: []}\nstop: {at: 80s}\n";
+    for by in ["50ms", "70ms", "90ms"] {
+        let late = format!(
+            "  late: {{at: 31735ms, for: 10ms, who: {{interface: sbi, from: amf, to: smf}}, count: 1, do: delay, by: {by}}}\n"
+        );
+        let scenario = Scenario::parse(&format!("{yaml}{late}{end}")).unwrap();
+        let mut simulation = Simulation::new(&scenario).unwrap();
+        let mut changes = Changes::default();
+        let end = Time::ZERO.after(Duration::from_secs(80));
+        simulation.sim.run_until(end, &mut changes);
+        assert_eq!(changes.0, 1, "{by}");
+    }
+}
+
+/// A phone that sleeps after this many seconds without traffic.
+fn sleepy(seconds: u32, timeline: &str) -> Run {
+    let yaml = format!(
+        "format: 2
+seed: 1
+network: {{plmn: 999-70, slices: [\"1\"], pcf: {{}}}}
+gnbs:
+  gnb: {{id: 000001/24, tracking_area: \"000001\", inactivity_timer: {seconds}s}}
+phones:
+  p1: {{supi: imsi-999700000000001, gnb: gnb}}
+timeline:
+  register: {{at: 1s, who: p1, do: register}}
+  open: {{at: 2s, who: p1, do: open_session}}
+{timeline}
+capture: {{interfaces: []}}
+stop: {{at: 60s}}
+"
+    );
+    Run {
+        simulation: Simulation::new(&Scenario::parse(&yaml).unwrap()).unwrap(),
+        phones: vec!["p1".to_owned()],
+    }
+}
+
+/// The first change reaches the phone when the SMF has given it up and wants the old limits back. That
+/// one is late too, and finds the phone asleep.
+#[test]
+fn a_late_change_is_not_taken_for_the_next_one() {
+    let timeline = "
+  slower: {at: 4s, for: 2s, who: pcf, do: change_policy, slice: \"1\", uplink: 1Mbps, downlink: 5Mbps}
+  first: {at: 4s, for: 1ms, who: {interface: sbi, from: smf, to: amf}, count: 1, do: delay, by: 6s}
+  back: {at: 9s, who: p1, do: ping}
+  second: {at: 9s, for: 1ms, who: {interface: sbi, from: smf, to: amf}, skip: 2, count: 1, do: delay, by: 6s}
+  again: {at: 30s, who: p1, do: ping}";
+    let mut run = sleepy(3, timeline);
+    let limits = |run: &Run| run.phone("p1").data_sessions().next().unwrap().1.ambr;
+    run.until(3000);
+    let before = limits(&run);
+    // The phone follows the late one, and then nobody has told it anything else yet.
+    run.until(14_000);
+    assert_ne!(limits(&run), before);
+    run.until(60_000);
+    assert_eq!(limits(&run), before);
+}
+
+/// The phone asks for its session again in the moment in which the late answer about the first one
+/// arrives, so the SMF asks the PCF twice at the same time. The first question is late.
+#[test]
+fn a_late_question_does_not_take_the_policy_away() {
+    let timeline = "
+  first: {at: 2s, for: 1ms, who: {interface: sbi, from: udm, to: smf}, count: 1, do: delay, by: 2s}
+  second: {at: 4s, for: 1ms, who: {interface: sbi, from: smf, to: pcf}, count: 1, do: delay, by: 3s}
+  ping: {at: 10s, who: p1, do: ping}";
+    let mut run = sleepy(2, timeline);
+    run.until(60_000);
+    assert_eq!(run.all_agree("in the end").len(), 1);
+}
+
+/// The registration at the UDM arrives when what it was for is over.
+#[test]
+fn a_late_registration_at_the_udm_leaves_nothing_there() {
+    let closes = [
+        (1000, "register"),
+        (2000, "open_session"),
+        (4000, "close_session"),
+    ];
+    let leaves = [(1000, "register"), (1200, "switch_off")];
+    let late = |from: &str, at: u32, skip: &str| {
+        on_sbi(from, "udm", at, &format!("{skip}do: delay, by: 8s"))
+    };
+    for (phone, fault) in [
+        (&closes[..], late("smf", 2000, "skip: 1, ")),
+        (&leaves[..], late("amf", 1000, "")),
+    ] {
+        let mut run = Run::new(&["p1"], &in_order(steps("p1", phone)), &fault, 30);
+        run.until(30_000);
+        assert_eq!(run.all_agree(&fault), []);
+        let AnyNode::Udm(udm) = run.node("udm") else {
+            panic!("no UDM");
+        };
+        let is_registered = run.phone("p1").is_registered();
+        let is_served = udm.serving_amf(run.supi("p1")).is_some();
+        assert_eq!(is_served, is_registered, "{fault}");
+    }
+}
+
+/// Whom the gNBs let go, and which phones got a packet that is not for them.
+#[derive(Default)]
+struct Mistakes(Vec<Event>);
+
+impl Observer<AnyNode> for Mistakes {
+    fn event(&mut self, event: &RunEvent<'_, Message, Timer, Event>) {
+        if let EventKind::Reported(
+            reported @ (Event::Gnb(gnb::Event::PhoneReleased { .. })
+            | Event::Phone(rusty_core_ue::Event::PacketDropped { .. })),
+        ) = event.kind
+        {
+            self.0.push(reported.clone());
+        }
+    }
+}
+
+/// The gNB gives its numbers in a new order, and what was under way when it crashed fits nobody
+/// (issue #966).
+#[test]
+fn late_messages_for_a_phone_do_not_reach_another_one() {
+    let slow = |interface, at, length| {
+        let who = format!("{{interface: {interface}, to: gnb-1}}");
+        let at = format!("at: {at}ms, for: {length}ms");
+        format!("  slow: {{{at}, who: {who}, do: delay, by: 500ms}}\n")
+    };
+    let register = (1000, "register");
+    let other = [(2000, "register"), (5100, "open_session"), (7000, "ping")];
+    for (fault, mine) in [
+        // The answer to a ping, over N3.
+        (
+            slow("n3", 5000, 9),
+            [register, (3000, "open_session"), (5000, "ping")],
+        ),
+        // The end of a session, over N2.
+        (
+            slow("n2", 5000, 1),
+            [
+                register,
+                (3000, "open_session"),
+                (5000, "network_close_session"),
+            ],
+        ),
+    ] {
+        let timeline = in_order([steps("mine", &mine), steps("other", &other)].concat());
+        let crash = "  crash: {at: 5010ms, who: gnb-1, do: restart}\n";
+        let mut run = Run::new(&["mine", "other"], &timeline, &(fault + crash), 10);
+        let mut mistakes = Mistakes::default();
+        let end = Time::ZERO.after(Duration::from_secs(10));
+        run.simulation.sim.run_until(end, &mut mistakes);
+        assert_eq!(mistakes.0, []);
+        assert_eq!(run.pings()["other"], 1);
+    }
 }

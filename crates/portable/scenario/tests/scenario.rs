@@ -5,8 +5,8 @@ use std::time::Duration;
 
 use regex_lite::Regex;
 use rusty_core_scenario::{
-    Action, Anchor, Interface, MisbehaviorKind, Name, Scenario, SessionType, Subscription,
-    TableFormat, What, json_schema,
+    Action, Anchor, Interface, MisbehaviorKind, Name, Protection, Scenario, SessionType,
+    Subscription, TableFormat, What, json_schema,
 };
 use rusty_core_types::{Dnn, PduSessionId};
 use serde_json::Value;
@@ -523,7 +523,7 @@ fn places_of_words(schema: &Value, at: &str) -> BTreeSet<String> {
 }
 
 /// Where the schema expects a word, how to get a word there in the example, and one of them.
-const WORDS: [(&str, &str, &str, &str); 18] = [
+const WORDS: [(&str, &str, &str, &str); 24] = [
     (
         "/$defs/StepFile/properties/session_type",
         "do: deregister",
@@ -559,6 +559,24 @@ const WORDS: [(&str, &str, &str, &str); 18] = [
         "  slices:",
         "  security: {concealment: WORD}\n  slices:",
         "none",
+    ),
+    (
+        "/$defs/UserTraffic/properties/integrity",
+        "  slices:",
+        "  security: {user_traffic: {integrity: WORD}}\n  slices:",
+        "preferred",
+    ),
+    (
+        "/$defs/UserTraffic/properties/ciphering",
+        "  slices:",
+        "  security: {user_traffic: {ciphering: WORD}}\n  slices:",
+        "not_needed",
+    ),
+    (
+        "/$defs/GnbFile/properties/cannot_protect/items",
+        "gnb-1:\n",
+        "gnb-1:\n    cannot_protect: [WORD]\n",
+        "integrity",
     ),
     (
         "/$defs/NetworkFile/properties/upf_choice",
@@ -600,6 +618,24 @@ const WORDS: [(&str, &str, &str, &str); 18] = [
         "camera",
     ),
     (
+        "/$defs/ProfileFile/properties/subscription",
+        "timeline:",
+        "profiles:\n  a: {subscription: WORD}\ntimeline:",
+        "wrong_key",
+    ),
+    (
+        "/$defs/ProfileFile/properties/authentication",
+        "timeline:",
+        "profiles:\n  a: {authentication: WORD}\ntimeline:",
+        "5g_aka",
+    ),
+    (
+        "/$defs/ProfileFile/properties/device",
+        "timeline:",
+        "profiles:\n  a: {open_session_after: 1ms, device: WORD}\ntimeline:",
+        "camera",
+    ),
+    (
         "/$defs/TrafficFile/properties/timing",
         "timeline:",
         "groups:\n  a: {count: 1, first_supi: imsi-999700000000002, gnbs: [gnb-1], \
@@ -636,8 +672,8 @@ const WORDS: [(&str, &str, &str, &str); 18] = [
         "gnbs:\n  gnb-1:",
         "radio: {environment: rural_macro}\n\
              groups:\n  a: {count: 1, first_supi: imsi-999700000000002, gnbs: [gnb-1], \
-             mobility: {model: WORD, \
-             area: {from: {x: 0, y: 0}, to: {x: 1, y: 1}}}}\n\
+             mobility: {model: WORD}, \
+             area: {from: {x: 0, y: 0}, to: {x: 1, y: 1}}}\n\
              gnbs:\n  gnb-1:\n    position: {x: 0, y: 0}",
         "still",
     ),
@@ -920,6 +956,40 @@ fn identifiers_need_no_quotes() {
     assert_eq!(area("0001e2").get(), 0x1e2);
 }
 
+/// TS 33.501 §6.6.1. Scenarios from before these keys mean the same as ever.
+#[test]
+fn user_traffic_is_protected_unless_the_file_says_otherwise() {
+    let parse = |yaml: &str| Scenario::parse(yaml).unwrap();
+    let original = parse(EXAMPLE);
+    let traffic = original.network.security.user_traffic;
+    let required = [Protection::Required; 2];
+    assert_eq!([traffic.integrity, traffic.ciphering], required);
+    assert!(original.gnbs["gnb-1"].cannot_protect.is_empty());
+    for (from, to) in [
+        ("slices:", "security: {user_traffic: {}}\n  slices:"),
+        (
+            "slices:",
+            "security: {user_traffic: {integrity: required, ciphering: required}}\n  slices:",
+        ),
+        ("gnb-1:\n", "gnb-1:\n    cannot_protect: []\n"),
+    ] {
+        assert_eq!(parse(&edited(from, to)).hash(), original.hash(), "{to}");
+    }
+    let yaml = edited(
+        "gnb-1:\n",
+        "gnb-1:\n    cannot_protect: [ciphering, integrity]\n",
+    );
+    assert_eq!(parse(&yaml).gnbs["gnb-1"].cannot_protect.len(), 2);
+    let yaml = yaml.replace("integrity]", "ciphering]");
+    let problems = Scenario::parse(&yaml).unwrap_err();
+    assert!(
+        problems[0]
+            .message
+            .starts_with("this protection is already"),
+        "{problems:?}"
+    );
+}
+
 #[test]
 fn hash_changes_with_the_meaning() {
     let original = Scenario::parse(EXAMPLE).unwrap().hash();
@@ -928,6 +998,11 @@ fn hash_changes_with_the_meaning() {
         ("[\"1\"]", "[\"2\"]"),
         ("slices:", "security: {ciphering: nea0}\n  slices:"),
         ("slices:", "security: {concealment: none}\n  slices:"),
+        (
+            "slices:",
+            "security: {user_traffic: {ciphering: preferred}}\n  slices:",
+        ),
+        ("gnb-1:\n", "gnb-1:\n    cannot_protect: [ciphering]\n"),
         ("000001/24", "0000001/25"),
         ("\"000001\"", "\"000002\""),
         ("supi: imsi-999700000000001", "supi: imsi-999700000000002"),
@@ -1127,4 +1202,22 @@ fn knows_how_large_a_file_is_before_checking_it() {
     // Only an answer about a file that makes no sense, but quickly.
     let huge = traffic.replace("count: 20", "count: 4000000000");
     assert_eq!(size(&huge).phone_steps, (4_000_000_000 + 34) * 3);
+}
+
+#[test]
+fn refuses_devices_that_it_cannot_list() {
+    let groups =
+        "groups:\n  pair: {first_supi: imsi-999700000001001, gnbs: [gnb-1], count: 2}\ntimeline:";
+    for (names, message) in [
+        ("nobody", "there is no phone or group called nobody"),
+        ("gnb-1", "there is no phone or group called gnb-1"),
+        ("pair-2", "pair-2 is a phone of the group pair"),
+        ("pair-3", "there is no phone or group called pair-3"),
+        ("phone-1, phone-1", "phone-1 is already listed"),
+    ] {
+        let register = format!("network:\n  eir: {{prohibited: [{names}]}}\n");
+        let yaml = edited("timeline:", groups).replace("network:\n", &register);
+        let problems = Scenario::parse(&yaml).expect_err(message);
+        assert!(problems[0].message.contains(message), "{}", problems[0]);
+    }
 }
