@@ -27,6 +27,11 @@ Usage:
                                        Go on from where `save` in `play` saved a run
   rusty-core fork <snapshot> [<directory>]
                                        The same, as a new run that names the saved one
+    --max-phones <count>, --max-events <count>, --max-time <time>,
+    --max-memory-mib <count>, --max-recording-mib <count>
+                                       With sim, batch, play, restore and fork: end a
+                                       run that goes beyond, such as one from a file
+                                       of somebody else
   rusty-core serve [<configuration>]   Offer the control API, with which programs
                                        create and watch runs, until it is interrupted
   rusty-core call [<option>...] [<call> [<field>=<value>...]]

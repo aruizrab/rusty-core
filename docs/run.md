@@ -20,7 +20,8 @@ until it is interrupted with Ctrl+C or gets the signal TERM. With a directory at
 [records the run](datasets.md) there. A second Ctrl+C ends it at once, and then the recording is not complete.
 
 A recording also ends when its files have 10 GiB, or the `size_limit_mib` in the configuration. It is complete then, up to
-20 MiB larger because some of it is written only at the end, and the core goes on and says so.
+20 MiB larger because some of it is written only at the end, and the core goes on and says so. So does
+[`reached_limit`](datasets.md#runs-with-limits) in its manifest.
 
 If the machine has more than one processor, a thread of its own writes the recording, so the core slows down much
 less. [How much](performance.md#recording-in-real-time) depends on the traffic and on what is recorded. Up to about

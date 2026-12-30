@@ -61,6 +61,12 @@ impl Events {
         }
     }
 
+    /// How much memory the events take that are kept. It counts them with the most that they can
+    /// need, which is twice their octets.
+    pub(crate) const fn memory(&self) -> u64 {
+        2 * self.octets as u64
+    }
+
     /// How many events there were so far.
     pub(crate) fn count(&self) -> u64 {
         self.dropped + self.kept.len() as u64

@@ -10,9 +10,11 @@ use rusty_core_scenario::NamedStep;
 use rusty_core_setup::{AnyNode, Event, Message, Simulation, Timer, outside_name};
 
 use crate::describe::describe;
+use crate::limits::{RunLimits, Stopped};
+use crate::record::Recording;
 
-/// Runs until `end` and writes what happens to `out`, while `observer` watches too. Then does
-/// what [`conclude`] says.
+/// Runs until `end`, or until a limit, and writes what happens to `out`, while `recording` watches too. Then
+/// does what [`conclude`] says, or only writes a summary if there was a limit.
 ///
 /// # Errors
 ///
@@ -20,17 +22,23 @@ use crate::describe::describe;
 pub(crate) fn run(
     simulation: &mut Simulation,
     end: Time,
+    limits: &RunLimits,
+    recording: Option<&mut Recording>,
     out: impl Write,
-    observer: impl Observer<AnyNode>,
-) -> io::Result<Wrong> {
-    let printer = Printer::new(&simulation.names, &simulation.steps, out);
-    let mut observers = (printer, observer);
-    simulation.sim.run_until(end, &mut observers);
+) -> io::Result<Result<Wrong, Stopped>> {
+    let mut printer = Printer::new(&simulation.names, &simulation.steps, out);
+    let ended = limits.run(&mut simulation.sim, end, recording, &mut printer);
     let Printer {
         mut out, result, ..
-    } = observers.0;
+    } = printer;
     result?;
-    conclude(simulation, &mut out)
+    if let Err(stopped) = ended {
+        let (totals, _) = simulation.outcome();
+        writeln!(out, "{}  stopped: {totals}", simulation.sim.now())?;
+        out.flush()?;
+        return Ok(Err(stopped));
+    }
+    conclude(simulation, &mut out).map(Ok)
 }
 
 /// Writes a summary of a run that has ended.
@@ -161,6 +169,12 @@ mod tests {
 
     use super::*;
 
+    /// Without limits and a recording.
+    fn run(simulation: &mut Simulation, end: Time, out: impl Write) -> io::Result<Wrong> {
+        let limits = RunLimits::default();
+        super::run(simulation, end, &limits, None, out).map(|ended| ended.expect("no limit"))
+    }
+
     const EXAMPLE: &str = include_str!("../../../../scenarios/one-registration.yaml");
     const END: Time = Time::from_nanos(2_000_000_000);
 
@@ -176,7 +190,7 @@ mod tests {
         let scenario = Scenario::parse(&example.replacen("timeline:", fault, 1));
         let mut simulation = Simulation::new(&scenario.unwrap()).unwrap();
         let end = Time::from_nanos(500_000_000);
-        let failed = run(&mut simulation, end, Vec::new(), ()).unwrap().nodes;
+        let failed = run(&mut simulation, end, Vec::new()).unwrap().nodes;
         let of_gnbs = failed.iter().filter(|it| it.contains("over Xn"));
         let expected = [
             "west is not connected over Xn to middle, east",
@@ -200,7 +214,7 @@ mod tests {
         simulation.sim = without_amf;
         let mut out = Vec::new();
 
-        let failed = run(&mut simulation, END, &mut out, ()).unwrap().nodes;
+        let failed = run(&mut simulation, END, &mut out).unwrap().nodes;
 
         let expected = [
             "gnb-1 is not connected to the core",
@@ -268,7 +282,7 @@ mod tests {
             let mut simulation = Simulation::new(&scenario).unwrap();
             let end = Time::ZERO.after(Duration::from_secs(seconds));
             let mut out = Vec::new();
-            let failed = run(&mut simulation, end, &mut out, ()).unwrap().nodes;
+            let failed = run(&mut simulation, end, &mut out).unwrap().nodes;
             let text = String::from_utf8(out).unwrap();
             let last = text.lines().last().unwrap();
             if registered {
@@ -313,7 +327,7 @@ mod tests {
         let mut simulation = Simulation::new(&scenario).unwrap();
         let end = Time::from_nanos(3_500_000_000);
         let mut out = Vec::new();
-        let failed = run(&mut simulation, end, &mut out, ()).unwrap().nodes;
+        let failed = run(&mut simulation, end, &mut out).unwrap().nodes;
         // Some phones are still to come.
         let is_about_traffic = |problem: &String| problem.contains("traffic");
         assert!(!failed.iter().any(is_about_traffic), "{failed:?}");
@@ -339,7 +353,7 @@ mod tests {
             }
         }
         simulation.sim = without;
-        let failed = run(&mut simulation, end, Vec::new(), ()).unwrap().nodes;
+        let failed = run(&mut simulation, end, Vec::new()).unwrap().nodes;
         let expected = "cameras-1 got 0 of 5 packets of the traffic that it asked for".to_owned();
         assert!(failed.contains(&expected), "{failed:?}");
     }
@@ -360,12 +374,7 @@ mod tests {
         let yaml = yaml.replace("timeline:", slow);
         let mut simulation = Simulation::new(&Scenario::parse(&yaml).unwrap()).unwrap();
         let mut out = Vec::new();
-        let failed = run(
-            &mut simulation,
-            Time::from_nanos(30_000_000_000),
-            &mut out,
-            (),
-        );
+        let failed = run(&mut simulation, Time::from_nanos(30_000_000_000), &mut out);
         assert_eq!(failed.unwrap(), Wrong::default());
         let text = String::from_utf8(out).unwrap();
         let last = text.lines().last().unwrap();
@@ -381,7 +390,7 @@ mod tests {
         let mut simulation = Simulation::new(&scenario.unwrap()).unwrap();
         let mut out = Vec::new();
 
-        let failed = run(&mut simulation, END, &mut out, ()).unwrap();
+        let failed = run(&mut simulation, END, &mut out).unwrap();
 
         assert_eq!(failed.nodes, ["phone-1 does not have data session 1"]);
         let text = String::from_utf8(out).unwrap();
@@ -407,7 +416,7 @@ mod tests {
             }
         }
 
-        let error = run(&mut example(), END, Full, ()).unwrap_err();
+        let error = run(&mut example(), END, Full).unwrap_err();
 
         assert_eq!(error.kind(), io::ErrorKind::StorageFull);
     }
