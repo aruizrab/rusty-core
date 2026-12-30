@@ -15,6 +15,7 @@ use serde::{Deserialize, Serialize};
 use crate::{
     Ctx, Departure, Deregistered, Event, Failure, Known, Phone, Registered, SessionFailure, State,
     Timer, Uplink,
+    barring::wait_for_core,
     data_session::Wanted,
     refusals::{forbids_area, is_about_area},
 };
@@ -315,6 +316,8 @@ impl Phone {
             return State::Registered(registered);
         }
         ctx.emit(|| Event::Paged);
+        // The core has time for this (§5.6.2.2.1).
+        self.stop_waiting_for_core(ctx);
         let is_served = !registered.may_not_update();
         let service = registered.service.get_or_insert_default();
         service.is_called = is_served;
@@ -511,17 +514,31 @@ impl Phone {
         reject: ServiceReject,
         ctx: &mut Ctx<'_>,
     ) -> State {
-        let ServiceReject { cause, sessions } = reject;
+        let ServiceReject {
+            cause,
+            sessions,
+            wait,
+        } = reject;
         ctx.emit(|| Event::ServiceRejected(cause));
         if registered.session.is_protected() {
             registered.sessions.keep_only(sessions.as_ref(), ctx);
+        }
+        if let Some(wait) = wait_for_core(cause, wait) {
+            // The phone asks again after this if it still wants something.
+            let is_protected = registered.session.is_protected();
+            self.start_waiting_for_core(wait, is_protected, ctx);
+            if let Some(service) = &mut registered.service {
+                service.attempts = 0;
+            }
+            registered.postpone_service(ctx);
+            return self.refused(registered, ctx);
         }
         let mut registered = match self.not_served(registered, cause, ctx) {
             ControlFlow::Break(state) => return state,
             ControlFlow::Continue(registered) => registered,
         };
         // The phone stays registered and may ask again (§5.6.1.7 i). For 22 that is so
-        // without T3346 (issue #376). The others that §5.6.1.5 treats, such as 31 or 78,
+        // without T3346. The others that §5.6.1.5 treats, such as 31 or 78,
         // are for phones, cells or accesses of a kind that is not there.
         if let Some(service) = &mut registered.service {
             service.attempts = 0;

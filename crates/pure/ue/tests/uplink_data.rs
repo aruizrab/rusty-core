@@ -246,7 +246,11 @@ fn says_what_it_could_not_send() {
     ] {
         let mut bench = asking();
         let sessions = None;
-        let did = bench.protected(ServiceReject { cause, sessions });
+        let did = bench.protected(ServiceReject {
+            cause,
+            sessions,
+            wait: None,
+        });
         assert_eq!(did.last(), Some(&no_user_plane()));
         let did = bench.ping(1);
         assert_eq!(matches!(did[..], [Did::Connected(..)]), asks_again);
@@ -257,6 +261,7 @@ fn says_what_it_could_not_send() {
     let did = bench.protected(ServiceReject {
         cause: GmmCause::ImplicitlyDeregistered,
         sessions: None,
+        wait: None,
     });
     let not_registered = not_sent(1, SendFailure::NotRegistered);
     assert_eq!(did.last(), Some(&not_registered));
@@ -464,6 +469,7 @@ fn does_not_answer_where_it_may_not_be_served() {
     bench.protected(ServiceReject {
         cause: GmmCause::NoSuitableCells,
         sessions: None,
+        wait: None,
     });
     assert_eq!(bench.radio(Downlink::Page(guti().s_tmsi())), [PAGED]);
 }
@@ -477,6 +483,7 @@ fn answers_in_a_restricted_area() {
     bench.protected(ServiceReject {
         cause: GmmCause::RestrictedServiceArea,
         sessions: None,
+        wait: None,
     });
     // It cannot update its registration either.
     bench.radio(Downlink::Release);

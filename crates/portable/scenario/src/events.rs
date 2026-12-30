@@ -899,6 +899,7 @@ pub const REPORTS: &[Reports] = &[
             "CameBack",
             "CellFound",
             "ChallengeRefused",
+            "CoreIsBusy",
             "Deregistered",
             "Disconnected",
             "EapChallengeRefused",

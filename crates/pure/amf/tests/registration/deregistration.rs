@@ -103,6 +103,7 @@ fn demand() -> nas::Message {
         register_again: false,
         access: AccessType::ThreeGpp,
         cause: Some(CAUSE),
+        wait: None,
     }
     .into()
 }

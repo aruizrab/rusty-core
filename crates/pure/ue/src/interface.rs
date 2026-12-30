@@ -443,6 +443,8 @@ pub enum Timer {
     NoRoom,
     /// T310: the phone has heard nothing from its gNB for too long.
     Silence,
+    /// T3346: the core may have time for the phone now.
+    CoreIsBusy,
 }
 
 /// Why a phone refuses a challenge that comes with EAP (TS 24.501 §5.4.1.2.2.4).
@@ -615,6 +617,11 @@ pub enum Event {
     },
     /// The gNB has no room for the phone, which waits before it asks for a connection again.
     NoRoom {
+        /// How long at most.
+        after: Duration,
+    },
+    /// The core has too much to do, so the phone waits before it asks for anything again.
+    CoreIsBusy {
         /// How long at most.
         after: Duration,
     },
