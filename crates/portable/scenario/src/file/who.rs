@@ -727,6 +727,7 @@ impl File {
             (For::Phones, _) => format!("{name} is no phone or group of phones"),
             (For::Nodes, _) => format!("{name} is no gNB or core function, so it cannot restart"),
             (For::Gnbs, _) => no_gnb(name),
+            (For::Limits, _) if are_gnbs => self.no_gnb(name),
             (For::Limits, _) => format!(
                 "{name} is no gNB, and only a cell or a link such as `{{interface: n3}}` has limits"
             ),

@@ -194,6 +194,24 @@ const WRONG: &[(&str, &str, u64, &str)] = &[
     ),
     (
         "columns: 3",
+        "columns: 1001",
+        8,
+        "`columns` can be at most 1000",
+    ),
+    (
+        "count: 5, first_id: 0000ff/24, tracking_area: \"000002\", grid: {from: {x: -100, y: 50}, spacing: 200",
+        "count: 1, first_id: 0000ff/24, tracking_area: \"000002\", grid: {from: {x: -100, y: 50}, spacing: 200001",
+        8,
+        "`spacing` can be at most 200000",
+    ),
+    (
+        "timeline:\n",
+        "timeline:\n  c: {at: 1s, who: masts, do: change_limits, phones: 3}\n",
+        13,
+        "masts is a group of gNBs, so write one of them, such as masts-1",
+    ),
+    (
+        "columns: 3",
         "columns: 0",
         8,
         "`columns` has to be more than zero",

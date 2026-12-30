@@ -173,9 +173,16 @@ impl GnbGroupFile {
 
 impl GridFile {
     fn check(self, at: Location, last: u32, problems: &mut Problems) {
-        for (key, value) in [("spacing", self.spacing), ("columns", self.columns)] {
+        for (key, value, most) in [
+            ("spacing", self.spacing, 2 * FURTHEST.unsigned_abs()),
+            ("columns", self.columns, MAX_GNBS),
+        ] {
             if value == 0 {
                 problems.add(at, format!("`{key}` has to be more than zero"));
+                return;
+            }
+            if value > most {
+                problems.add(at, format!("`{key}` can be at most {most}"));
                 return;
             }
         }
