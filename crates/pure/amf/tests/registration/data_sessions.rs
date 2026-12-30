@@ -1350,7 +1350,7 @@ pub(crate) fn activations(sent: &[Sent]) -> Vec<Request<UpdateSmContext>> {
 
 /// The phone wants to send something in the first two of its sessions, and in one that nobody
 /// knows.
-fn wants_to_send(network: &Network) -> nas::ServiceRequest {
+pub(crate) fn wants_to_send(network: &Network) -> nas::ServiceRequest {
     let sessions = [5, 6, 9].map(session);
     nas::ServiceRequest {
         kind: nas::ServiceType::Data,

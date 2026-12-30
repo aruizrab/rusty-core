@@ -66,7 +66,7 @@ pub use handover::{
     HandoverType, SecurityContext, SessionToMove, SessionToTakeOver, SourceContainer,
     TargetContainer, VisitedCell,
 };
-pub use hide::{with_other_identities, without_keys};
+pub use hide::{Kind, readable_without_keys, with_other_identities, without_keys};
 pub use messages::{
     DownlinkNasTransport, DownlinkRanStatusTransfer, ErrorIndication, HandoverCancel,
     HandoverCancelAcknowledge, HandoverCommand, HandoverFailure, HandoverNotify,

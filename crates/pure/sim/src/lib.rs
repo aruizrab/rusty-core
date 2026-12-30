@@ -220,6 +220,11 @@ impl<N: Node, H: Hook<N>, R: Randomness> Sim<N, H, R> {
         self.queue.len() + self.hook.keeps()
     }
 
+    /// The messages and timers on their way, without what the hook keeps.
+    pub fn inputs(&self) -> impl ExactSizeIterator<Item = &Input<N::Message, N::Timer>> {
+        self.queue.values().map(|pending| &pending.input)
+    }
+
     /// The number that the next event gets. Every event so far has a lower one.
     #[must_use]
     pub const fn next_event(&self) -> EventId {

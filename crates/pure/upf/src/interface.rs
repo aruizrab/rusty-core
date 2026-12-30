@@ -94,6 +94,8 @@ pub enum DropReason {
     GateClosed,
     /// The SMF allowed only so much traffic or time, and that is used up.
     QuotaUsedUp,
+    /// They are more than the maximum rate of a rule for quality of service.
+    AboveRate,
     /// They are not IPv4 packets.
     NotIpv4,
     /// The rules send them to a gNB or a data network that the UPF does not know.

@@ -203,17 +203,6 @@ impl KAmf {
         self.for_mobility(0x00, uplink_nas_count)
     }
 
-    /// Both keys of Annex A.8 for NAS, with 128-NIA2 for integrity. They have the same input key, so
-    /// this takes three quarters of the time of two derivations.
-    #[must_use]
-    pub fn nas_keys(&self, ciphering: NasAlgorithm) -> (KNasEnc, KNasInt) {
-        let mac = hmac_sha256(self.as_bytes());
-        (
-            KNasEnc::from_bytes(algorithm_key(mac.clone(), 0x01, ciphering)),
-            KNasInt::from_bytes(algorithm_key(mac, 0x02, NasAlgorithm::Aes)),
-        )
-    }
-
     fn for_mobility(&self, direction: u8, count: u32) -> Self {
         let (direction, count) = ([direction], count.to_be_bytes());
         let inputs = [Input::fixed(&direction), Input::fixed(&count)];
@@ -221,25 +210,46 @@ impl KAmf {
     }
 }
 
+impl KAmf {
+    /// Both keys of NAS, as [`KNasEnc::derive`] and [`KNasInt::derive`] give them. Preparing
+    /// `K_AMF` is half of the work of each, and this does it once.
+    #[must_use]
+    pub fn nas_keys(&self, ciphering: NasAlgorithm, integrity: NasAlgorithm) -> (KNasEnc, KNasInt) {
+        let key = hmac_sha256(self.as_bytes());
+        let encryption = algorithm_key_from(key.clone(), KNasEnc::DISTINGUISHER, ciphering);
+        let integrity = algorithm_key_from(key, KNasInt::DISTINGUISHER, integrity);
+        (
+            KNasEnc::from_bytes(encryption),
+            KNasInt::from_bytes(integrity),
+        )
+    }
+}
+
 impl KNasEnc {
+    /// `N-NAS-enc-alg` of Table A.8-1.
+    const DISTINGUISHER: u8 = 0x01;
+
     /// Annex A.8, with the type distinguisher for NAS encryption.
     #[must_use]
     pub fn derive(k_amf: &KAmf, algorithm: NasAlgorithm) -> Self {
         Self::from_bytes(algorithm_key(
-            hmac_sha256(k_amf.as_bytes()),
-            0x01,
+            k_amf.as_bytes(),
+            Self::DISTINGUISHER,
             algorithm,
         ))
     }
 }
 
 impl KNasInt {
+    /// `N-NAS-int-alg` of Table A.8-1.
+    const DISTINGUISHER: u8 = 0x02;
+
     /// Annex A.8, with the type distinguisher for NAS integrity.
     #[must_use]
     pub fn derive(k_amf: &KAmf, algorithm: NasAlgorithm) -> Self {
         Self::from_bytes(algorithm_key(
-            hmac_sha256(k_amf.as_bytes()),
-            0x02,
+            k_amf.as_bytes(),
+            Self::DISTINGUISHER,
             algorithm,
         ))
     }
@@ -249,11 +259,7 @@ impl KRrcEnc {
     /// Annex A.8, with the type distinguisher for the encryption of radio signaling.
     #[must_use]
     pub fn derive(k_gnb: &KGnb, algorithm: NasAlgorithm) -> Self {
-        Self::from_bytes(algorithm_key(
-            hmac_sha256(k_gnb.as_bytes()),
-            0x03,
-            algorithm,
-        ))
+        Self::from_bytes(algorithm_key(k_gnb.as_bytes(), 0x03, algorithm))
     }
 }
 
@@ -261,11 +267,7 @@ impl KRrcInt {
     /// Annex A.8, with the type distinguisher for the integrity of radio signaling.
     #[must_use]
     pub fn derive(k_gnb: &KGnb, algorithm: NasAlgorithm) -> Self {
-        Self::from_bytes(algorithm_key(
-            hmac_sha256(k_gnb.as_bytes()),
-            0x04,
-            algorithm,
-        ))
+        Self::from_bytes(algorithm_key(k_gnb.as_bytes(), 0x04, algorithm))
     }
 }
 
@@ -273,11 +275,7 @@ impl KUpEnc {
     /// Annex A.8, with the type distinguisher for the encryption of user traffic.
     #[must_use]
     pub fn derive(k_gnb: &KGnb, algorithm: NasAlgorithm) -> Self {
-        Self::from_bytes(algorithm_key(
-            hmac_sha256(k_gnb.as_bytes()),
-            0x05,
-            algorithm,
-        ))
+        Self::from_bytes(algorithm_key(k_gnb.as_bytes(), 0x05, algorithm))
     }
 }
 
@@ -285,11 +283,7 @@ impl KUpInt {
     /// Annex A.8, with the type distinguisher for the integrity of user traffic.
     #[must_use]
     pub fn derive(k_gnb: &KGnb, algorithm: NasAlgorithm) -> Self {
-        Self::from_bytes(algorithm_key(
-            hmac_sha256(k_gnb.as_bytes()),
-            0x06,
-            algorithm,
-        ))
+        Self::from_bytes(algorithm_key(k_gnb.as_bytes(), 0x06, algorithm))
     }
 }
 
@@ -352,11 +346,16 @@ fn target_key(key: &[u8; 32], cell: TargetCell) -> KGnb {
 }
 
 /// Annex A.8. A key of 128 bits is the second half of the output.
-fn algorithm_key(mac: Hmac<Sha256>, distinguisher: u8, algorithm: NasAlgorithm) -> [u8; 16] {
+fn algorithm_key(key: &[u8; 32], distinguisher: u8, algorithm: NasAlgorithm) -> [u8; 16] {
+    algorithm_key_from(hmac_sha256(key), distinguisher, algorithm)
+}
+
+/// `key` is that of [`algorithm_key`], as [`hmac_sha256`] prepares it.
+fn algorithm_key_from(key: Hmac<Sha256>, distinguisher: u8, algorithm: NasAlgorithm) -> [u8; 16] {
     let identity = [algorithm as u8];
     let distinguisher = [distinguisher];
     let inputs = [Input::fixed(&distinguisher), Input::fixed(&identity)];
-    low_half(&derive(mac, 0x69, &inputs))
+    low_half(&kdf_from(key, 0x69, &inputs))
 }
 
 /// CK || IK, or IK' || CK'.
@@ -408,11 +407,11 @@ pub(crate) fn hmac_sha256(key: &[u8; 32]) -> Hmac<Sha256> {
 /// The key derivation function of TS 33.220 §B.2: HMAC-SHA-256 over the
 /// function code, then each input followed by its length.
 fn kdf(key: &[u8; 32], function_code: u8, inputs: &[Input<'_>]) -> Zeroizing<[u8; 32]> {
-    derive(hmac_sha256(key), function_code, inputs)
+    kdf_from(hmac_sha256(key), function_code, inputs)
 }
 
-/// The same with a key that is prepared already, for several derivations from one.
-fn derive(mut mac: Hmac<Sha256>, function_code: u8, inputs: &[Input<'_>]) -> Zeroizing<[u8; 32]> {
+/// `mac` is what [`hmac_sha256`] makes of the key.
+fn kdf_from(mut mac: Hmac<Sha256>, function_code: u8, inputs: &[Input<'_>]) -> Zeroizing<[u8; 32]> {
     use hmac::digest::FixedOutput as _;
 
     mac.update(&[function_code]);

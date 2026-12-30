@@ -262,7 +262,7 @@ groups:
     first_supi: imsi-999700000000001
     gnbs: [west, east]
     open_session_after: 1s
-    traffic: {{every: 3s, timing: steady, uplink: {{packets: 1, octets: 100}}, downlink: {{packets: 1, octets: 100}}}}
+    traffic: {{app: {{every: 3s, uplink: {{packets: 1, octets: 100}}, downlink: {{packets: 1, octets: 100}}}}}}
     points: [{{x: 0, y: 30}}, {{x: 300, y: 30}}]
     mobility:
       model: path
@@ -604,7 +604,7 @@ groups:
     first_supi: imsi-999700000000001
     gnbs: [west, east]
     open_session_after: 500ms
-    traffic: {every: 200ms, timing: steady, uplink: {packets: 1, octets: 100}, downlink: {packets: 1, octets: 100}}
+    traffic: {data: {every: 200ms, uplink: {packets: 1, octets: 100}, downlink: {packets: 1, octets: 100}}}
     points: [{x: 0, y: 30}, {x: 600, y: 30}]
     mobility: {model: path, speed: 36km/h}
 timeline:
@@ -681,7 +681,7 @@ groups:
     first_supi: imsi-999700000000001
     gnbs: [west, east]
     open_session_after: 500ms
-    traffic: {every: 200ms, timing: steady, uplink: {packets: 1, octets: 100}, downlink: {packets: 1, octets: 100}}
+    traffic: {data: {every: 200ms, uplink: {packets: 1, octets: 100}, downlink: {packets: 1, octets: 100}}}
     points: [{x: 0, y: 30}, {x: 600, y: 30}]
     mobility: {model: path, speed: 36km/h}
 timeline:

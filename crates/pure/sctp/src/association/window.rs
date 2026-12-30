@@ -22,6 +22,10 @@ pub(super) struct Window {
     single: bool,
     /// The next packet may exceed the window (RFC 9260 §7.2.4, step 3).
     may_exceed: bool,
+    /// Whether the peer has said since the last timeout that it has no room for what is on its
+    /// way, which then only tests that (a zero window probe). If it is not acknowledged in time,
+    /// neither the peer nor the path has failed (RFC 9260 §6.1, rule A).
+    pub(super) refused: bool,
     /// When new data was last sent.
     last_used: Time,
 }
@@ -38,6 +42,7 @@ impl Window {
             in_flight: 0,
             single: false,
             may_exceed: false,
+            refused: false,
             last_used: now,
         }
     }
@@ -129,6 +134,7 @@ impl Window {
         self.size = config.max_chunks();
         self.single = true;
         self.may_exceed = false;
+        self.refused = false;
         self.in_flight = 0;
     }
 
