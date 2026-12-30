@@ -654,6 +654,15 @@ impl Problems {
             }
         }
     }
+
+    /// Reports what a gNB, or each of a group, cannot do and that is in its list more than once.
+    fn repeated_protection(&mut self, cannot_protect: &[Spanned<Word<RadioProtection>>]) {
+        let missing = cannot_protect.iter();
+        self.repeats(
+            missing.map(|it| (it.referenced, it.value.0)).collect(),
+            |_, place| format!("this protection is already {place}"),
+        );
+    }
 }
 
 pub(crate) fn foreign_supi(plmn: Plmn) -> String {
@@ -836,11 +845,7 @@ impl File {
                 let message = "`inactivity_timer` has to be at least `1s`".to_owned();
                 problems.add(timer.referenced, message);
             }
-            let missing = gnb.cannot_protect.iter();
-            problems.repeats(
-                missing.map(|it| (it.referenced, it.value.0)).collect(),
-                |_, place| format!("this protection is already {place}"),
-            );
+            problems.repeated_protection(&gnb.cannot_protect);
         }
         self.check_xn(problems);
         self.check_user_plane(problems);

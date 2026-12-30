@@ -232,7 +232,7 @@
       "properties": {
         "at_gnb": {
           "$ref": "#/$defs/Names",
-          "description": "Only phones that use one of these gNBs when the step begins."
+          "description": "Only phones that use one of these gNBs, or one of a group of gNBs, when the step begins."
         },
         "count": {
           "description": "Exactly so many of them. The seed and the name of the step decide which ones.",
@@ -246,7 +246,7 @@
         },
         "of": {
           "$ref": "#/$defs/Names",
-          "description": "Only these: phones, groups of phones, gNBs or core functions by their names."
+          "description": "Only these: phones, gNBs, groups of either, or core functions by their names."
         },
         "profile": {
           "$ref": "#/$defs/Names",
@@ -377,7 +377,7 @@
         },
         "node": {
           "$ref": "#/$defs/Name",
-          "description": "The node that it happens to, or a group of phones for any of them."
+          "description": "The node that it happens to, or a group of phones or gNBs for any of them."
         },
         "nth": {
           "default": 1,
@@ -959,7 +959,7 @@
       "anyOf": [
         {
           "$ref": "#/$defs/Name",
-          "description": "One phone, group of phones, gNB or core function."
+          "description": "One phone, gNB, group of either, or core function."
         },
         {
           "description": "All of these. With `gap`, they queue in this order.",
@@ -2023,7 +2023,7 @@
         },
         "who": {
           "$ref": "#/$defs/Who",
-          "description": "Who does it, or to whom it happens: phones, groups of phones, gNBs or core functions by\ntheir names, some of them, or for `drop`, `delay`, `change` and `duplicate` a link. Only\nwith `each_after`, it can be absent: then it is for all who did that step."
+          "description": "Who does it, or to whom it happens: phones, gNBs, groups of either, or core functions by\ntheir names, some of them, or for `drop`, `delay`, `change` and `duplicate` a link. Only\nwith `each_after`, it can be absent: then it is for all who did that step."
         },
         "with": {
           "$ref": "#/$defs/Name",

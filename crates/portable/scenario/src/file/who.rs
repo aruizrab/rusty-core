@@ -32,7 +32,7 @@ pub(super) enum WhoFile {
 #[derive(Clone, JsonSchema)]
 #[schemars(untagged)]
 pub(super) enum Names {
-    /// One phone, group of phones, gNB or core function.
+    /// One phone, gNB, group of either, or core function.
     One(Name),
     /// All of these. With `gap`, they queue in this order.
     Several(
@@ -46,7 +46,7 @@ pub(super) enum Names {
 #[serde(deny_unknown_fields)]
 #[schemars(rename = "Choice")]
 pub(super) struct ChoiceFile {
-    /// Only these: phones, groups of phones, gNBs or core functions by their names.
+    /// Only these: phones, gNBs, groups of either, or core functions by their names.
     #[serde(default, deserialize_with = "present")]
     #[schemars(with = "Names", transform = without_default)]
     of: Option<Spanned<Names>>,
@@ -54,7 +54,7 @@ pub(super) struct ChoiceFile {
     #[serde(default, deserialize_with = "present")]
     #[schemars(with = "Names", transform = without_default)]
     profile: Option<Spanned<Names>>,
-    /// Only phones that use one of these gNBs when the step begins.
+    /// Only phones that use one of these gNBs, or one of a group of gNBs, when the step begins.
     #[serde(default, deserialize_with = "present")]
     #[schemars(with = "Names", transform = without_default)]
     at_gnb: Option<Spanned<Names>>,

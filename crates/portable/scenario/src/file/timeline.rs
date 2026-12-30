@@ -70,7 +70,7 @@ pub(super) struct StepFile {
     /// Whether it is fine if it never begins, because what it waits for does not happen.
     #[serde(default)]
     pub(super) optional: bool,
-    /// Who does it, or to whom it happens: phones, groups of phones, gNBs or core functions by
+    /// Who does it, or to whom it happens: phones, gNBs, groups of either, or core functions by
     /// their names, some of them, or for `drop`, `delay`, `change` and `duplicate` a link. Only
     /// with `each_after`, it can be absent: then it is for all who did that step.
     #[serde(default, deserialize_with = "present")]

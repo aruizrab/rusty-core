@@ -361,3 +361,25 @@ fn a_group_says_to_whom_it_is_connected() {
     );
     Scenario::parse(&many).expect("valid");
 }
+
+#[test]
+fn a_long_list_is_refused_before_each_gnb_gets_a_copy() {
+    let list = vec!["integrity"; 1000].join(", ");
+    let group = format!(
+        "first_id: 000101/22, inactivity_timer: 1ms, cannot_protect: [{list}], tracking_area"
+    );
+
+    let found = problems(&[
+        ("count: 5", "count: 900"),
+        ("first_id: 0000ff/24, tracking_area", &group),
+    ]);
+
+    // The timer is too short as well, but only the gNBs themselves are checked for that.
+    assert_eq!(found.len(), 999);
+    let place = "this protection is already on line 8";
+    assert!(
+        found.iter().all(|(_, message)| message.starts_with(place)),
+        "{:?}",
+        found.first()
+    );
+}

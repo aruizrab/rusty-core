@@ -120,6 +120,8 @@ impl GnbGroupFile {
 
     /// Reports what makes gNBs impossible, whatever else is in the file.
     fn check(&self, name: &Name, has_radio: bool, problems: &mut Problems) {
+        // Every gNB gets a copy of this list, so it has to be short before that.
+        problems.repeated_protection(&self.cannot_protect);
         let count = &self.count;
         let last = match count.value.checked_sub(1) {
             Some(last) if last < MAX_GNBS => last,

@@ -91,7 +91,7 @@ pub(super) struct WhenFile {
     #[serde(default, deserialize_with = "present")]
     #[schemars(with = "String", transform = without_default)]
     name: Option<Spanned<String>>,
-    /// The node that it happens to, or a group of phones for any of them.
+    /// The node that it happens to, or a group of phones or gNBs for any of them.
     #[serde(default, deserialize_with = "present")]
     #[schemars(with = "Name", transform = without_default)]
     node: Option<Spanned<Name>>,
