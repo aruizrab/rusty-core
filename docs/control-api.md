@@ -328,7 +328,9 @@ counts, also if it is not for phones. A run in which more than 200,000 messages 
 beyond its [own limits](#calls) does. `Hello` lists all limits of runs. What one phone does again and again by itself, such as a
 `flood` with many `times`, counts once: it takes time, but the run ends at its limits.
 All runs together can need about 4.5 GB: 512 MiB each, unless `limits` in the configuration says less, and what the program needs
-itself. A run that failed keeps its memory until it is deleted. After that, the program does not give all of it back to the
+itself. Recordings come on top: measurements stay in memory until the end, because their format wants all of a kind together, and up
+to about 60 MiB of events can wait for the disk. A recording with 840 MB of measurements, from `measure_every: 1ms`, took about 200 MB, so with
+the usual `size_limit_mib` eight of them can take about 2 GB. A run that failed keeps its memory until it is deleted. After that, the program does not give all of it back to the
 system, but uses it for the next runs.
 Besides that, calls together can hold about 64 MiB: their requests until they are answered, and the answers until the
 clients have them. Beyond it, calls fail with `RESOURCE_EXHAUSTED` until others are done. A connection with only one such
