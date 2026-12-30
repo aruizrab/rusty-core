@@ -14,7 +14,7 @@ use rusty_core_codec::{
         RecoveryTime, Request, RequestId, Response,
         namf::{self, Error, N1N2MessageTransfer, Transferred},
         nausf,
-        nsmf::{self, NotifySmContextStatus, ToGnb},
+        nsmf::{self, NotifySmContextStatus, SmContextRef, ToGnb},
     },
 };
 use rusty_core_types::PduSessionId;
@@ -26,7 +26,7 @@ use crate::{
     service,
 };
 
-const ID: RequestId = RequestId(7);
+const ID: RequestId = TRANSFER;
 const LOST: Cause = Cause::RadioNetwork(CauseRadioNetwork::Unspecified);
 
 fn session() -> PduSessionId {
@@ -61,6 +61,7 @@ fn with_nas(gnb: impl Into<Option<ToGnb>>) -> N1N2MessageTransfer {
     N1N2MessageTransfer {
         supi: supi(),
         session: session(),
+        context: CURRENT,
         slice: "2".parse().unwrap(),
         nas: Some(payload()),
         gnb: gnb.into(),
@@ -71,9 +72,7 @@ fn with_nas(gnb: impl Into<Option<ToGnb>>) -> N1N2MessageTransfer {
 }
 
 fn transfer(network: &mut Network, operation: N1N2MessageTransfer) -> Log {
-    let request = Request { id: ID, operation };
-    let message = namf::Message::N1N2MessageTransfer(request);
-    network.send(SMF, Sent::Namf(message))
+    network.transfer(SMF, operation)
 }
 
 fn answer(result: Result<Transferred, Error>) -> Sent {
@@ -519,4 +518,56 @@ fn learns_that_a_session_is_gone() {
             .map(|()| Event::SessionReleased { supi, session });
         assert_eq!(log.reported, Vec::from_iter(reported));
     }
+}
+
+/// With this number, and from the context that the SMF named last for the session.
+fn numbered(network: &mut Network, id: u64, operation: N1N2MessageTransfer) -> Log {
+    let id = RequestId(id);
+    let message = namf::Message::N1N2MessageTransfer(Request { id, operation });
+    network.send(SMF, Sent::Namf(message))
+}
+
+/// The SMF went back to what was before, and that arrived first.
+#[test]
+fn a_late_message_of_an_smf_does_not_undo_a_later_one() {
+    let (mut network, _) = with_session();
+    let change = N1N2MessageTransfer {
+        context: FIRST,
+        ..with_nas(modify())
+    };
+    let log = numbered(&mut network, 20, change.clone());
+    assert_eq!(log.n2.len(), 1);
+    let log = numbered(&mut network, 19, change.clone());
+    assert_refused(&log, Error::TimedOutRequest);
+    let log = numbered(&mut network, 21, change);
+    assert_eq!(log.n2.len(), 1);
+}
+
+/// The copy gets the answer of the first one, also if that comes later.
+#[test]
+fn a_copy_of_a_message_of_an_smf_is_not_sent_on() {
+    let (mut network, _) = with_session();
+    let change = N1N2MessageTransfer {
+        context: FIRST,
+        ..with_nas(modify())
+    };
+    let first = numbered(&mut network, 20, change.clone());
+    assert_eq!(first.n2.len(), 1);
+    let copy = numbered(&mut network, 20, change);
+    assert_eq!((copy.n2, copy.reported), (vec![], vec![]));
+    assert_eq!(copy.smf, first.smf);
+    assert_eq!(copy.transfers, first.transfers);
+}
+
+/// The phone uses the number of the session for another one since.
+#[test]
+fn a_message_about_a_former_session_does_not_reach_the_new_one() {
+    let (mut network, _) = with_session();
+    let SmContextRef(name) = FIRST;
+    let former = N1N2MessageTransfer {
+        context: SmContextRef(name + 1),
+        ..with_nas(release())
+    };
+    let log = transfer(&mut network, former);
+    assert_refused(&log, Error::ContextNotFound);
 }
