@@ -1067,6 +1067,7 @@ timeline:
   same time, so nobody gets another contract because of them.
 - **With `contracts`, everybody keeps to all rates**, as [Rates that are kept](#rates-that-are-kept) says. For a phone
   without a contract, these are the usual ones.
+- **A phone with a contract cannot have `slice` yet**, because contracts will say themselves which slices it may use.
 - **A step `change_policy` wins over the contract**, for the time that it holds and only for what it says.
 - **A phone with one data session never gets more than its `session_rate`**, also if `phone_rate` is higher. `validate`
   prints a hint about that.

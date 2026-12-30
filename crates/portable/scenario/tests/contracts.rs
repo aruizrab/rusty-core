@@ -160,8 +160,7 @@ fn a_mix_has_one_hash() {
 
 #[test]
 fn rejects_contracts_that_cannot_be() {
-    let slices =
-        "a phone with a contract cannot have `slice` too, because both say which slices it may use";
+    let slices = "a phone with a contract cannot have `slice` yet, because contracts will say themselves which slices it may use";
     let none = "there is no contract named gold";
     for (keys, expected) in [
         ("contract: gold", &[("gold", none)][..]),
@@ -236,8 +235,9 @@ fn says_what_is_probably_not_wanted() {
             ("{}", "nobody has the contract spare"),
             (
                 "{downlink: 400Mbps",
-                "`downlink` is more than one data session may use, so a phone with one session \
-                 never gets it. Maybe `session_rate` has to be higher too",
+                "`phone_rate` of the contract fast has a higher `downlink` than one data session may \
+                 use, so a phone with one session never gets that much. Maybe `session_rate` has to be \
+                 higher too",
             ),
             (
                 "fast}",

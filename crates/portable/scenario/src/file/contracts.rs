@@ -200,8 +200,9 @@ impl File {
                 .collect();
             if !too_high.is_empty() {
                 let message = format!(
-                    "{} is more than one data session may use, so a phone with one session never \
-                     gets it. Maybe `session_rate` has to be higher too",
+                    "`phone_rate` of the contract {name} has a higher {} than one data session may \
+                     use, so a phone with one session never gets that much. Maybe `session_rate` has to be \
+                     higher too",
                     too_high.join(" and ")
                 );
                 hints.add(rates.referenced, message);
@@ -211,7 +212,7 @@ impl File {
 }
 
 fn both_say_slices() -> String {
-    "a phone with a contract cannot have `slice` too, because both say which slices it may use"
+    "a phone with a contract cannot have `slice` yet, because contracts will say themselves which slices it may use"
         .to_owned()
 }
 
