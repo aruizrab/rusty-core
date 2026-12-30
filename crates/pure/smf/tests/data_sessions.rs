@@ -44,7 +44,10 @@ use rusty_core_codec::{
         },
         nudm::{self, Allowed, DefaultQos, SessionData},
     },
-    session::{Ambr, Arp, ArpPriority, BitRate, FiveQi, SessionType, SscMode},
+    session::{
+        Ambr, Arp, ArpPriority, BitRate, CheckedRate, CheckedRates, FiveQi, Protected, Protection,
+        SecurityPolicy, SessionType, SscMode, TrafficProtection,
+    },
     traffic::{IpPacket, TunnelDatagram},
 };
 use rusty_core_node::NodeId;
@@ -58,6 +61,10 @@ use rusty_core_upf as upf;
 /// The PCF decides what a session may do, and changes that.
 #[path = "data_sessions/policy.rs"]
 mod policy;
+
+/// gNBs have to protect the packets of a session on the radio.
+#[path = "data_sessions/protection.rs"]
+mod protection;
 
 const AMF: NodeId = NodeId::new(6, 0);
 const OTHER_AMF: NodeId = NodeId::new(6, 1);
@@ -73,6 +80,22 @@ const NEW_GNB: Ipv4Addr = Ipv4Addr::new(192, 0, 2, 2);
 /// Of the first request of a phone and of the one to release its session.
 const OPENING: Option<Transaction> = Transaction::new(1);
 const CLOSING: Option<Transaction> = Transaction::new(2);
+
+/// What the SMF wants if nobody says otherwise, and a gNB that does it.
+const STRICT: SecurityPolicy = SecurityPolicy {
+    wanted: TrafficProtection {
+        integrity: Protection::Required,
+        ciphering: Protection::Required,
+    },
+    rates: Some(CheckedRates {
+        uplink: CheckedRate::Full,
+        downlink: CheckedRate::Full,
+    }),
+};
+const PROTECTED: Protected = Protected {
+    integrity: true,
+    ciphering: true,
+};
 
 const SECONDS: Duration = Duration::from_secs(1);
 
@@ -106,6 +129,7 @@ fn ambr(megabits: u64) -> Ambr {
 /// The local policy of a network with room for two phones.
 fn internet() -> DataNetwork {
     DataNetwork {
+        protection: TrafficProtection::default(),
         anchors: vec![Anchor {
             upf: UPF,
             gnbs: None,
@@ -181,6 +205,7 @@ fn reject(cause: SmCause) -> (Option<Transaction>, Body) {
 /// How a gNB answers that it set a session up.
 fn set_up(address: TunnelAddress, flow: u8) -> FromGnb {
     let response = SetupResponseTransfer {
+        protected: None,
         downlink: ngap::Tunnel {
             address,
             teid: AT_GNB,
@@ -265,6 +290,9 @@ impl Core {
                     | Event::DataSessionNotChanged { .. }
                     | Event::UpfChosen { .. }
                     | Event::NoUpf { .. }
+                    | Event::CannotProtect { .. }
+                    | Event::LessProtected { .. }
+                    | Event::WrongProtection { .. }
             )
         });
         events
@@ -3110,6 +3138,7 @@ fn wants_to_move() -> FromGnb {
 /// The new gNB takes the session, and has a tunnel for this flow.
 fn takes_over(flow: u8) -> FromGnb {
     let accepted = HandoverAcceptedTransfer {
+        protected: None,
         downlink: ngap::Tunnel {
             address: TunnelAddress::V4(NEW_GNB),
             teid: Teid(78),
@@ -3371,6 +3400,7 @@ fn wants_packets(address: TunnelAddress, flows: &[u8]) -> FromGnb {
         is_forwarded: flows.contains(&id),
     };
     let accepted = HandoverAcceptedTransfer {
+        protected: None,
         downlink: ngap::Tunnel {
             address: TunnelAddress::V4(NEW_GNB),
             teid: Teid(78),
@@ -3916,6 +3946,7 @@ fn a_upf_that_stops_cannot_pass_packets_on() {
 /// flow.
 fn has_moved(flow: u8) -> FromGnb {
     let transfer = PathSwitchTransfer {
+        security: Some((STRICT, PROTECTED)),
         downlink: ngap::Tunnel {
             address: TunnelAddress::V4(NEW_GNB),
             teid: Teid(78),
@@ -3941,6 +3972,7 @@ fn the_tunnel_follows_a_phone_that_moved() {
         nas: None,
         gnb: Some(ToGnb::PathSwitched(
             PathSwitchedTransfer {
+                security: None,
                 uplink: Some(uplink),
             }
             .encode()

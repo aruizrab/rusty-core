@@ -80,6 +80,37 @@ impl<'a> Decoder<'a> {
         &mut self,
         fields: impl FnOnce(&mut Self, [bool; OPTIONAL]) -> Read<T>,
     ) -> Read<T> {
+        self.sequence_with(fields, |_| Ok(false))
+    }
+
+    /// Reads a SEQUENCE of which one extension is implemented, the one with this number. If a later
+    /// release gave it another value, it is ignored like the others.
+    pub(crate) fn sequence_with_extension<const OPTIONAL: usize, T, E: Aper>(
+        &mut self,
+        id: u16,
+        fields: impl FnOnce(&mut Self, [bool; OPTIONAL]) -> Read<T>,
+    ) -> Read<(T, Option<E>)> {
+        let mut found = None;
+        let value = self.sequence_with(fields, |field| {
+            if field.id != id {
+                return Ok(false);
+            }
+            found = match Decoder::whole(&field.value) {
+                Ok((value, _)) => Some(value),
+                Err(Unreadable::NotUnderstood) => return Ok(false),
+                Err(malformed) => return Err(malformed),
+            };
+            Ok(true)
+        })?;
+        Ok((value, found))
+    }
+
+    /// Like [`Self::sequence`]. `extension` gets each extension and says whether it is implemented.
+    fn sequence_with<const OPTIONAL: usize, T>(
+        &mut self,
+        fields: impl FnOnce(&mut Self, [bool; OPTIONAL]) -> Read<T>,
+        extension: impl FnMut(&RawField<'a>) -> Read<bool>,
+    ) -> Read<T> {
         let extended = self.reader.bit()?;
         let mut present = [false; OPTIONAL];
         for bit in &mut present {
@@ -88,7 +119,7 @@ impl<'a> Decoder<'a> {
         let has_extensions = self.reader.bit()?;
         let value = fields(self, present)?;
         if has_extensions {
-            self.extensions()?;
+            self.extensions(extension)?;
         }
         if extended {
             self.reader.skip_additions()?;
@@ -96,10 +127,13 @@ impl<'a> Decoder<'a> {
         Ok(value)
     }
 
-    /// Skips the extensions of a SEQUENCE. None is implemented here.
-    fn extensions(&mut self) -> Read<()> {
+    /// Skips the extensions of a SEQUENCE that `extension` does not know.
+    fn extensions(&mut self, mut extension: impl FnMut(&RawField<'a>) -> Read<bool>) -> Read<()> {
         for _ in 0..self.reader.size(1, MAX_FIELDS)? {
             let field = RawField::read(self)?;
+            if extension(&field)? {
+                continue;
+            }
             if field.criticality != Criticality::Ignore && self.not_understood.len() < MAX_REPORTED
             {
                 self.not_understood.push(IeDiagnostics {
@@ -196,6 +230,22 @@ pub(crate) fn begin_sequence<const OPTIONAL: usize>(
         to.bit(bit);
     }
     to.bit(false);
+}
+
+/// Writes the only extension of a SEQUENCE, whose bit for extensions has to be set.
+pub(crate) fn write_extension(
+    id: u16,
+    criticality: Criticality,
+    value: &impl Aper,
+    to: &mut Writer<'_>,
+) -> Write {
+    to.size(1, 1, MAX_FIELDS)?;
+    to.unsigned(id.into(), 0, u16::MAX.into(), false)?;
+    criticality.write(to)?;
+    let start = to.begin_open_type();
+    value.write(to)?;
+    to.end_open_type(start);
+    Ok(())
 }
 
 pub(crate) fn write_list<T: Aper>(items: &[T], max: usize, to: &mut Writer<'_>) -> Write {

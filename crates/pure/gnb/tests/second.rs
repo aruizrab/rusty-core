@@ -127,6 +127,7 @@ fn second_key(counter: u16) -> KGnb {
 fn to_set_up(number: u8) -> SessionToAdd {
     let wanted = wanted();
     SessionToAdd(SessionToSetUp {
+        security: None,
         session: session(number),
         slice: "1".parse().unwrap(),
         ambr: wanted.ambr,
@@ -154,6 +155,7 @@ fn request(first_id: u32, counter: u16, sessions: &[u8]) -> SNodeAdditionRequest
 
 fn added_session(number: u8) -> AddedSession {
     AddedSession {
+        protected: None,
         session: session(number),
         downlink: Tunnel {
             address: TunnelAddress::V4([192, 0, 2, 2].into()),

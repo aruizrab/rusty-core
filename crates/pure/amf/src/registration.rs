@@ -20,7 +20,7 @@ use rusty_core_codec::{
 };
 use rusty_core_crypto::key::KGnb;
 use rusty_core_node::{Ctx, NodeId};
-use rusty_core_types::{Guti, Snssai, Tmsi};
+use rusty_core_types::{Guti, Snssai, Supi, Tmsi};
 
 use crate::{
     Amf, Event, Failure, Timer,
@@ -187,8 +187,11 @@ impl Amf {
             Ok(request) => request,
             Err(cause) => return self.reject(id, cause, ctx),
         };
-        let supi = self.phones.supi(id);
-        let (Some(security), Some(supi)) = (self.phones.security(id), supi) else {
+        let Some(supi) = self.phones.supi(id) else {
+            return;
+        };
+        self.report_still_registered(id, supi, true, ctx);
+        let Some(security) = self.phones.security(id) else {
             return;
         };
         if security.context.needs_new_keys() {
@@ -196,6 +199,19 @@ impl Amf {
         }
         let k_gnb = security.k_gnb();
         self.check_device(id, request, k_gnb, ctx);
+    }
+
+    /// A phone proved who it is, for an initial registration if `is_initial` (§5.5.1.2.8 f).
+    pub(crate) fn report_still_registered(
+        &self,
+        id: AmfUeNgapId,
+        supi: Supi,
+        is_initial: bool,
+        ctx: &mut Ctx<'_, Self>,
+    ) {
+        if is_initial && self.phones.is_registered(supi) {
+            ctx.emit(|| Event::StillRegistered(id));
+        }
     }
 
     /// Handles a request that arrives when the connection had one already

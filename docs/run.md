@@ -64,6 +64,7 @@ network:
   plmn: 999-70               # Mobile country code and network code.
   slices: [1, 2-0000FF]      # Type, and a differentiator if there is one. 1 to 16 slices.
   ciphering: nea2            # Encryption of the signaling of phones, or nea0 for none.
+  user_traffic: {integrity: required, ciphering: required} # What gNBs do with the packets of phones, see below.
   periodic_update: 1h        # How often sleeping phones say that they are there, see docs/scenarios.md.
 n2:
   addresses: [127.0.0.5]     # Where gNBs connect, on SCTP port 38412.
@@ -100,6 +101,12 @@ gNBs are told the addresses, so each has to be one that the machine has, and "an
 use one that others can reach, read [who may attach](#who-may-attach).
 
 There is one data network, `internet`. Phones get an IPv4 address there.
+
+The core tells gNBs to encrypt what phones send and receive over the radio, and to protect it against changes
+([the values](scenarios.md#protection-of-packets)). With `required`, a gNB that cannot do that refuses the data session. So a
+phone never does without protection. If a gNB cannot protect the integrity of packets, or a phone only up to 64 kbit/s
+(TS 24.501 §9.11.4.7), choose `integrity: preferred` or `not_needed`. The core believes what a gNB says about it, and between gNB and core, packets
+[need other protection](#links-to-other-machines).
 
 The core tells the phone and its gNB that each data session may receive 100 Mbit/s and send 50 Mbit/s, and tells the gNB
 that all those of a phone together may use 1 Gbit/s each way. It does not enforce that itself, but a gNB or phone may.

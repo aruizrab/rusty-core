@@ -9,15 +9,18 @@ use rusty_core_amf::SmfChoice;
 use rusty_core_codec::{
     pfcp::{self, NetworkInstance, Timestamp},
     sbi::nudm::{Allowed, DefaultQos, SessionData},
-    session::{Ambr, Arp, ArpPriority, BitRate, FiveQi, SessionType, SscMode},
+    session::{
+        Ambr, Arp, ArpPriority, BitRate, FiveQi, Protected, Protection, SessionType, SscMode,
+        TrafficProtection,
+    },
 };
 use rusty_core_node::NodeId;
-use rusty_core_scenario::{self as scenario, Name};
+use rusty_core_scenario::{self as scenario, Name, UserTraffic};
 use rusty_core_smf::{self as smf, AddressRange, Anchor, DataNetwork, Smf, UpfChoice, Waypoint};
 use rusty_core_types::{Dnn, GnbId, SmallMap, Snssai};
 use rusty_core_upf::{self as upf, Gnbs};
 
-use crate::core::{INTERNET as INTERNET_NODE, UPF, UPF_NAME};
+use crate::core::{INTERNET as INTERNET_NODE, UDM, UPF, UPF_NAME};
 
 /// The name of the data network, for people and in signaling.
 pub(crate) const INTERNET: &str = "internet";
@@ -221,14 +224,38 @@ pub(crate) fn data_networks(slices: &[Snssai]) -> SmallMap<Snssai, SmallMap<Dnn,
     slices.map(|slice| (slice, networks.clone())).collect()
 }
 
+/// What the SMF tells gNBs.
+pub(crate) const fn protection(wanted: UserTraffic) -> TrafficProtection {
+    const fn each(wanted: scenario::Protection) -> Protection {
+        match wanted {
+            scenario::Protection::Required => Protection::Required,
+            scenario::Protection::Preferred => Protection::Preferred,
+            scenario::Protection::NotNeeded => Protection::NotNeeded,
+        }
+    }
+    TrafficProtection {
+        integrity: each(wanted.integrity),
+        ciphering: each(wanted.ciphering),
+    }
+}
+
+/// What a gNB can do.
+pub(crate) fn protects(gnb: &scenario::Gnb) -> Protected {
+    let can = |what| !gnb.cannot_protect.contains(&what);
+    Protected {
+        integrity: can(scenario::RadioProtection::Integrity),
+        ciphering: can(scenario::RadioProtection::Ciphering),
+    }
+}
+
 /// `address` is the one on N4.
 pub(crate) fn smf(
     slices: &[Snssai],
     address: Ipv4Addr,
     upfs: &[UpfPlace],
     choice: UpfChoice,
-    udm: NodeId,
     pcf: Option<NodeId>,
+    protection: TrafficProtection,
     epoch: Timestamp,
 ) -> Smf {
     // A session cannot end at a UPF that reaches no server itself.
@@ -264,6 +291,7 @@ pub(crate) fn smf(
                 downlink: BitRate::new(100_000_000).expect("a valid rate"),
                 uplink: BitRate::new(50_000_000).expect("a valid rate"),
             },
+            protection,
         };
         (*slice, BTreeMap::from([(internet(), network)]))
     });
@@ -281,7 +309,7 @@ pub(crate) fn smf(
         address,
         upfs: upfs.iter().map(|upf| upf.node).collect(),
         waypoints: waypoints.collect(),
-        udm,
+        udm: UDM,
         pcf,
         networks: networks.collect(),
         epoch,
