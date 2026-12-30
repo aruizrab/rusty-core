@@ -61,6 +61,7 @@ impl Bench {
             smfs: [SMF, OTHER_SMF].into(),
             gnbs: Gnbs::Listed([(GNB_ADDRESS, GNB)].into()),
             checks_senders: false,
+            enforces_rates: false,
             data_networks: [(
                 INTERNET,
                 DataNetwork::whole(NetworkInstance(b"internet".into())),

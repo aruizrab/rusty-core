@@ -1,0 +1,343 @@
+# Speed and memory
+
+This page compares a run with the scale target: 100,000 phones on 50 gNBs register and open
+a data session within 60 seconds, on one processor core and in 1 GiB of memory.
+
+**All targets hold with the default settings, also with everything recorded.** But a recorded
+run has little room: on a slow or busy machine it can miss 60 s, as in one of seven runs here.
+
+| Target | Nothing recorded | Everything recorded |
+|---|---|---|
+| At most 60 s for 100,000 phones | 19 to 31 s | 42 to 48 s in five of seven runs, 56 and 63 s in the others |
+| At most 1 GiB of memory | 0.88 GiB | 0.91 GiB |
+
+The other two targets are measured without recording:
+
+| Target | Measured |
+|---|---|
+| At least 50,000 messages per second | 150,000 to 250,000, or 80,000 to 130,000 without the calls between core functions |
+| At least 2 million scheduler events per second (inputs that reach a node) | 4.7 to 5.0 million, for the scheduler alone |
+
+Measured on 25 December 2026, the memory a day later, on a shared cloud machine with an Intel Xeon at 2.3 GHz. What else
+runs there can make a run half as long again, so the short times are those that say what the
+program needs, and a slower or busy machine can miss 60 s. A run uses one thread, and a second one if it is [recorded](#a-thread-for-the-recording). It ends as
+soon as it can and does not wait for the 60 seconds of virtual time.
+
+## Repeat it
+
+These measurements have a program of their own, which is not in the releases, so this needs [a clone](https://github.com/aruizrab/rusty-core/blob/v0.4.0/CONTRIBUTING.md#build-and-run):
+
+```sh
+cargo build --release --example measure
+target/release/examples/measure phones 100000            # Nothing recorded
+target/release/examples/measure phones 100000 runs/scale # Everything recorded
+target/release/examples/measure concealment profile_b 100000
+target/release/examples/measure messages 100000
+target/release/examples/measure scheduler 100000
+```
+
+This needs Linux. The run that records everything also writes its scenario, which
+`rusty-core sim` can run. The phones arrive at random times over 57 seconds and open a data
+session half a second later. They send no traffic. `scripts/measure-scale.sh` runs all of
+these but `concealment`, and counts instructions, for which it needs `valgrind`.
+
+CI does the same for every pull request and every commit on `main`. The summary of the CI
+run has a table with this run and the last ones on `main`. The job fails
+
+- if a run misses a target of time or memory, recorded or not;
+- if messages or the instructions of a recorded run grow by more than a few percent.
+
+The limits of time are for the runners of CI. A slower machine can miss them although nothing got
+worse.
+
+The runners differ and share their machines, so the same program can take 34 s on one of them and
+much longer on another. Instructions do not have that problem: Valgrind counts nearly the
+same on every runner, 5.0 million for each of 1,000 recorded phones, and the limit is 5.1 million.
+About 2.25 million of these are for SHA-256, which Valgrind counts without the instructions that
+processors have for it. With them it takes only about 5% of the time.
+That finds code that does more. It does not find code that waits for memory or the disk, or that
+only many phones make slower. For those there is the time.
+
+## Per phone
+
+The target leaves 600 microseconds and about 10 KiB for each phone, with its share of the
+core and the radio.
+
+| | Time | Memory | 100,000 phones |
+|---|---|---|---|
+| Nothing recorded | 190 to 305 µs | 9.3 KiB | 19 to 31 s, 0.88 GiB |
+| Everything recorded | 425 to 635 µs | 9.5 KiB | 42 to 63 s, 0.91 GiB, and 3.6 GB of files |
+
+Everything means the events in both formats, N1, N2, N3, N4 and the keys. The tables take most of the time that
+recording adds, and nearly all of the space: 2.9 GB as JSONL and 0.2 GB as Parquet. A run
+only writes JSONL if its scenario [asks for it](datasets.md#events), so by default all files together take 0.7 GB. Of the memory,
+3.6 KiB is there before the run starts.
+
+The table is older than [#927](https://github.com/aruizrab/rusty-core/issues/927), which took 5 to 10% from the
+time of recorded runs: with 100,000 phones on one machine, 518 to 528 µs for each instead of 576 to 581, and on
+the slowest processor of CI, an AMD EPYC 7763, 558 to 564 µs instead of 573 to 604.
+
+A [decrypted copy of N1](datasets.md#encrypted-messages) is off by default and not in these numbers. With
+20,000 phones it adds 0.3 KiB for each phone, for the keys, and less than a tenth to the time.
+
+Two things change the time:
+
+- **How phones hide their identity.** This is about half of the work. With `profile_a`,
+  the default, 100,000 phones take 19 s. Without it (`none`), they take 10 s, and with
+  `profile_b` 47 s.
+- **The build.** The static binaries of a release are built with musl. Its memory allocator lets only one
+  thread at a time allocate, so these binaries use [mimalloc](https://github.com/microsoft/mimalloc) instead.
+  On another machine than above, 100,000 phones took 29 s and 0.94 GiB with it, and 35 s and 0.96 GiB
+  without it.
+
+## Phones that move
+
+Phones [with a place](scenarios.md#movement) measure all cells five times per second unless the scenario says
+otherwise. This is the scenario from above, but the gNBs are 500 m apart and the phones walk between them, so
+that they are also handed over. A phone is there for half of the run on average, and measures
+50 cells 140 times. On 27 December 2026, on a shared cloud machine that needs 21 s for phones
+without a place, this took:
+
+| | Time | Per phone | Memory |
+|---|---|---|---|
+| Nothing recorded | 121 to 127 s | 1.2 to 1.3 ms | 1.03 GiB |
+| Everything recorded | 170 s | 1.7 ms | 1.07 GiB, and 13 GB of files |
+
+**The targets of time and memory do not have to hold for phones that move.** They are about phones that register and
+open a data session. The maintainer accepted about 2 minutes for 100,000 moving phones on 28 December 2026
+([#409](https://github.com/aruizrab/rusty-core/issues/409)), until large runs of this kind matter more. A longer
+`measure_every` makes a run faster nearly in proportion.
+
+About half of the added time goes into the levels of the cells, although the map of the radio works out all obstacles
+of the area before the run, with at most 64 MiB. The rest goes into waking up the phones: each one waits in
+memory that the processor has long forgotten. CI does not measure this scenario. In the clone [from above](#repeat-it), repeat it with
+
+```sh
+target/release/examples/measure moving 100000            # Nothing recorded
+target/release/examples/measure moving 100000 runs/moving # Everything recorded
+```
+
+## A run with everything
+
+The numbers above are for phones that send no traffic. In
+[`first-dataset.yaml`](../scenarios/first-dataset.yaml), 1,000 phones on 4 gNBs also send
+traffic for a minute, with faults and with phones that misbehave:
+
+| | Time | Per phone | Memory | Per phone |
+|---|---|---|---|---|
+| Nothing recorded | 0.34 to 0.43 s | 0.34 to 0.43 ms | 20 MiB | 20 KiB |
+| Everything recorded | 0.87 to 1.18 s | 0.87 to 1.18 ms | 38 MiB | 39 KiB, and 134 KB of files |
+| The same without JSONL, the default | 0.89 to 1.00 s | 0.89 to 1.00 ms | 40 MiB | 41 KiB, and 24 KB of files |
+
+This is the whole program, measured from outside in five runs of each kind,
+on 25 December 2026, on another machine than the numbers above. It includes what does not
+depend on the number of phones, which counts for more with only 1,000 of them. So do not
+multiply it. The run has 332,000 events, 332 for each phone. The last line is from 27 December, on yet another
+machine, where the run had 376,000 events and took 1.03 to 1.23 s with JSONL. Repeat it with GNU time:
+
+```sh
+/usr/bin/time -v rusty-core sim scenarios/first-dataset.yaml runs/first-dataset >/dev/null
+```
+
+## Many runs at once
+
+[`batch`](scenarios.md#many-at-once) runs scenarios side by side, one on each processor. These are 24 runs of
+[`first-dataset.yaml`](../scenarios/first-dataset.yaml) with different seeds, and 12 when recorded. Each has 1,000 phones
+for 60 s of virtual time:
+
+| At a time | Nothing recorded | Recorded |
+|---|---|---|
+| 1 | 8.5 to 9.0 s, 165 times real time | 9.7 to 9.8 s, 74 times real time |
+| 2 | 4.4 to 5.2 s, 300 times real time | 4.7 to 5.2 s, 147 times real time |
+| 4 | 2.3 to 2.7 s, 570 times real time | 2.5 to 2.8 s, 277 times real time |
+
+So four processors do three and a half times the work of one, and the memory grows with the runs that go on at the same time,
+here by about 35 MiB for each recorded one. With the allocator of [a release](#per-phone), the 24 runs took 2.9 s on four processors. With
+that of musl they took 15.5 s, more than on one.
+
+Since then, `batch` also waits until each recording is on the disk, so that it survives a power failure. That adds
+0.1 to 1.6 s to the 12 recorded runs on four processors, as the disk allows.
+
+Measured on 27 December 2026 on a shared cloud machine with 4 processors, an Intel Xeon at 2.1 GHz. To
+repeat it:
+
+```sh
+rusty-core batch --seeds 1-24 --jobs 4 scenarios/first-dataset.yaml | tail -n 1
+rusty-core batch --seeds 1-12 --jobs 4 --record runs/many scenarios/first-dataset.yaml | tail -n 1
+```
+
+## A thread for the recording
+
+If there is a second processor, `sim`, `play` and `run` write the recording on a thread of its own, and
+[`batch`](#many-runs-at-once) does so if there are two processors for each run that goes on at the same time. The files are the same. The numbers
+above and in the next section are for one thread. These are for the whole program `sim`, on the same machine before and after:
+
+| Recorded run | One thread | Two threads | Memory |
+|---|---|---|---|
+| 100,000 phones as above, everything recorded | 52 s | 33 s | 995 and 1,001 MiB |
+| [`first-dataset.yaml`](../scenarios/first-dataset.yaml) | 0.9 s | 0.7 s | 42 and 60 MiB |
+| 200 cameras as below, Parquet | 6.0 to 6.7 s | 4.2 to 5.0 s | 46 and 69 MiB |
+| 200 cameras as below, Parquet, N2, N3 and N4 | 7.9 to 8.2 s | 5.4 to 5.5 s | 46 and 68 MiB |
+
+With much traffic, the recording takes longer than the run, which then waits for it. Copying the packets for the other
+thread also costs something: both together need up to a third more processor time. With one processor there is no second thread.
+
+Measured on 28 December 2026 on a shared cloud machine with 4 processors, an Intel Xeon at 2.3 GHz, the first line once and
+the others twice. To get the numbers for one thread, start the program with `taskset -c 0`.
+
+## Recording traffic
+
+Phones that send much make a recording large, because every packet is in the event table. This is 200 cameras on
+4 gNBs for 30 s of virtual time. They exchange 0.58 million packets of up to 1,358 octets.
+
+| Recorded | Time | Events | Captures | Memory |
+|---|---|---|---|---|
+| Nothing | 2.3 to 2.6 s | | | 12 MiB |
+| Parquet | 6.1 to 6.2 s | 0.11 GB | | 42 MiB |
+| Parquet, the default, N2, N3 and N4 | 7.9 to 8.1 s | 0.11 GB | 0.80 GB | 42 MiB |
+| JSONL, N2, N3 and N4 | 10.9 to 11.2 s | 5.10 GB | 0.80 GB | 12 MiB |
+| Both, N2, N3 and N4 | 14.5 to 15.3 s | 5.21 GB | 0.80 GB | 43 MiB |
+
+So Parquet alone, [the default](datasets.md#events), saves 85% of the space and almost half of the time of both here. Every packet is in the
+events three times, because three nodes send it on its way, and JSONL has each of its octets as two digits. The data
+in simulated packets is zeros, which Parquet compresses to almost nothing. That is why it is smaller than the capture
+of N3, too.
+
+Measured on 27 December 2026 in two runs of each kind, on a shared cloud machine with 4 processors. To repeat it, change
+[`traffic.yaml`](../scenarios/traffic.yaml): four gNBs, and as its only group `count: 200`, all four in `gnbs`,
+`open_session_after: 500ms`, `device: camera` and
+`real_packets: "100%"`. Its phones register at `0s` with `over: 1s`.
+
+## Messages
+
+| Between | Messages per phone |
+|---|---|
+| Phone and gNB | 9 |
+| gNB and AMF (N2) | 11 |
+| SMF and UPF (N4) | 4 |
+| **Without calls between core functions** | **24** |
+| Core functions: UDM 12, AUSF 4, SMF 4, AMF 2 | 22 |
+| **All** | **46** |
+
+Setting up the gNBs adds less than 0.01 to these numbers. A phone causes 51 inputs to nodes (messages,
+timers and commands) and 156 events in all.
+
+The scheduler was measured with nodes that only ask each other, answer, and set and cancel a
+timer. In a real run, the nodes need most of the time, so it delivers about 150,000 to
+200,000 inputs per second.
+
+## What would have to change
+
+**Memory:** 9% is left when recording. Features that store more for each phone will
+need it. The parts that are there before the run starts, 3.6 KiB per phone, are the next
+candidates.
+
+**Time:** nothing for the default on the machines that we saw. When a run is recorded, most of the
+rest goes to checksums, to the operating system, and to the Parquet file.
+
+## What helped
+
+Until 25 December 2026, a recorded run took 64 s and 1.05 GiB on this machine, for the same files:
+
+- The compiler optimizes the whole program at once (`lto` in `Cargo.toml`). This takes a tenth off
+  every run.
+- Curve25519 uses tables that are computed in advance. This takes another tenth off a run without
+  recording.
+- The program writes the lines of `events.jsonl` itself instead of through Serde.
+- It writes `keys.json` during the run instead of keeping all keys until the end.
+
+One day later, less copying took another tenth off a recorded run, again for the same files: memory for
+captured packets is used again, hexadecimal digits are written many at a time, and a message
+on N2 is read once for the capture and the tables.
+
+A `BTreeMap` reserves room for eleven entries as soon as it has one. For the few things that
+each phone has, use `SmallMap` from the crate `types` instead. That took a run from 1.78 GiB
+to 0.92 GiB.
+
+An enum is as large as its largest variant. The one for all kinds of nodes was as large as the AMF,
+for each phone too. Now the large ones have memory of their own, which saves 0.9 KiB per phone.
+
+## Packets of phones in real networks
+
+With [`run`](run.md#real-networks), one TCP connection of a phone, through the tunnel of the gNB, the core and N6 to a host:
+
+| Way | From the phone | To the phone |
+|---|---|---|
+| Ordinary sockets | 1.7 to 2.1 Gbit/s | 1.4 to 1.7 Gbit/s |
+| A TUN device | 1.8 to 2.3 Gbit/s | 1.5 to 1.7 Gbit/s |
+
+One thread of the core handles the packets of all phones and all signaling. It is busy nearly all the time at these speeds, so
+all phones share them, and more connections do not make it faster. Threads that read and write add up to 90% of another processor core.
+
+Measured on 27 December 2026 with a release build, with the radio, the phone and the host on the same machine with four processor cores
+(Intel Xeon at 2.1 GHz), in six runs with sockets and four with a TUN device. Such a machine varies much: the version before, which put every
+packet into words also when it did not [print](run.md) them, had 1.4 to 1.7 and 1.0 to 1.3 Gbit/s with sockets in runs in between, about a fifth
+less. A real radio is much slower, so usually it sets the limit. Recording needs more time for each packet and is not in these numbers.
+
+If a phone sends much at once, the kernel drops what the socket of N3 has no room for, and a connection can fall from Gbit/s to
+less than 10 Mbit/s. So the program asks for 4 MiB, and gets at most what `net.core.rmem_max` allows. The usual 208 KiB were enough on
+this machine, because Linux gives twice of what is asked for. With 64 KiB they were not. `run` warns at the start if it gets less than usual. If a phone is far slower than you expect,
+allow more:
+
+```sh
+sudo sysctl net.core.rmem_max=4194304
+```
+
+This is one of our tests, so it needs [a clone](https://github.com/aruizrab/rusty-core/blob/v0.4.0/CONTRIBUTING.md#build-and-run). To repeat it on a machine whose kernel has no SCTP loaded:
+
+```sh
+cargo test --release -p rusty-core --test speed --no-run     # Prints the name of the program.
+sudo target/release/build/.../speed-... --ignored --nocapture tcp_of_a_phone
+
+# Also with a recording, and phones that register:
+sudo RECORD=yes CAPTURE="capture: {interfaces: [n2, n3, n4]}" target/release/build/.../speed-... --ignored --nocapture tcp_of_a_phone
+sudo RECORD=yes PHONES=10000 WITHIN=0 target/release/build/.../speed-... --ignored --nocapture many_phones
+
+# With a TUN device, and a host at an address of this machine:
+sudo ip tuntap add rusty0 mode tun
+sudo ip link set rusty0 up
+sudo ip route add 10.0.0.0/9 dev rusty0
+sudo ip address add 192.0.2.9/32 dev lo
+sudo ACCESS="access: tun, device: rusty0" HOST=192.0.2.9 target/release/build/.../speed-... --ignored --nocapture tcp_of_a_phone
+sudo ip link delete rusty0
+sudo ip address delete 192.0.2.9/32 dev lo
+```
+
+### Recording in real time
+
+The same connection with ordinary sockets, on another machine than above:
+
+| Recorded | From the phone | To the phone | Events that are missing |
+|---|---|---|---|
+| Nothing | 2.3 to 2.6 Gbit/s | 2.3 to 2.6 Gbit/s | |
+| The events | 1.8 to 1.9 Gbit/s | 1.8 to 2.0 Gbit/s | None |
+| The same with `allow_gaps: true` | 1.9 to 2.0 Gbit/s | 1.9 to 2.0 Gbit/s | None to 13% |
+| The events, N2, N3 and N4 | 1.3 to 1.6 Gbit/s | 1.3 to 1.6 Gbit/s | None |
+| The same with `allow_gaps: true` | 1.7 to 1.9 Gbit/s | 1.6 to 2.1 Gbit/s | 10 to 30% |
+| The events on the thread of the core, as with one processor | 1.1 Gbit/s | 1.1 Gbit/s | None |
+| The same on that thread with N2, N3 and N4 | 0.9 to 1.0 Gbit/s | 0.9 Gbit/s | None |
+
+So at the highest speed, writing the recording takes longer than what the core does. The core then waits, or [events are
+missing](run.md) with `allow_gaps: true`. That gains little with the events alone, and about a quarter with the captures. More than half of the
+time of the second thread goes to the Parquet file.
+
+Tried with an earlier version: with the allocator of [a release](#per-phone) and `allow_gaps: true`, up to 7% of the events were missing, and
+about 30% with the captures. When the disk stopped for three seconds, also with `allow_gaps: true`, the connection kept its speed, and what
+happened then was missing. Without the second thread, it fell to a quarter.
+
+### Phones that register
+
+These phones conceal their identity with `profile_b`, register and open a data session. All of them are at one gNB, over our own SCTP:
+
+| Phones | Recorded | All have a session after | One phone needs (median, 99%) |
+|---|---|---|---|
+| 10,000 at once | Nothing | 3.5 to 3.6 s | 0.07 s, 0.09 s |
+| 10,000 at once | The events, N2, N3 and N4 | 3.4 to 3.7 s | 0.07 s, 0.08 to 0.09 s |
+| 10,000 at once | The same on the thread of the core | 3.5 s | 0.09 to 0.10 s, 0.19 to 0.22 s |
+| 1,000 in each second | Nothing, or the events, N2, N3 and N4 | | 0.01 s, 0.01 s |
+
+"At once" is as fast as the simulated radio of the test can: about 2,800 phones in a second. So it sets the limit here. The thread
+with the functions of the core needs 0.23 ms for a phone, with or without a recording beside it, and 0.34 ms if it also writes it. So
+it would be busy all the time at about 4,300 and 3,000 phones in a second. On slower machines, the core comes to its limit earlier.
+
+Measured on 28 December 2026, mostly in two runs of each kind, on a shared cloud machine with 4 processors, an Intel Xeon at 2.3 GHz.

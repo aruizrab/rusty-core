@@ -182,7 +182,7 @@ groups:
     first_supi: imsi-999700000000910
     gnbs: [gnb-1]
     open_session_after: 100ms
-    traffic: {every: 200ms, uplink: {packets: 2, octets: 100}}
+    traffic: {app: {every: {each_time: {average: 200ms}}, uplink: {packets: 2, octets: 100}}}
 timeline:
   crowd-arrives: {at: 10ms, who: crowd, do: register, over: 100ms}
 ";
@@ -699,6 +699,20 @@ fn each_outage_does_the_same_when_it_is_added_later() {
 #[test]
 fn each_group_that_moves_does_the_same_when_it_is_added_later() {
     assert_eq!(each_step_later(MOVING), 3);
+}
+
+#[test]
+fn each_move_does_the_same_when_it_is_added_later() {
+    let moves = "timeline:
+  b-go: {at: 12s, who: walkers, do: move, to: {from: {x: 900, y: 0}, to: {x: 990, y: 9}}, speed: 90km/h, over: 5s}
+  c-line: {at: 13s, who: bus, do: move, mobility: {model: path, speed: 9m/s}, points: [{x: 1, y: 1}, {x: 9, y: 9}]}
+  d-hand: {at: 14s, who: {of: sensors, count: 3}, do: hand_over, to: middle, every: 3s, times: 2}
+";
+    let yaml = MOVING.replacen("timeline:\n", moves, 1);
+    let yaml = yaml.replace("{at: 1s, who", "{at: 0s, who");
+    let yaml = yaml.replace("model: still", "model: still\n    open_session_after: 1s");
+    let yaml = yaml.replace("{at: 5s, who: sensors", "{at: 0s, who: sensors");
+    assert_eq!(each_step_later(&yaml), 3);
 }
 
 #[test]

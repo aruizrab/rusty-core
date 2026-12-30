@@ -13,22 +13,23 @@ mod online;
 
 use std::{collections::BTreeSet, time::Duration};
 
-use common::{Bench, Did, KEY_SET, guti};
+use common::{Bench, Did, KEY_SET, config, guti};
 use online::{HOST, accept, id};
 use rusty_core_codec::{
     icmp::Echo,
-    load::{Burst, LoadPacket},
+    load::LoadPacket,
     nas::{
         ConfigurationUpdateCommand, GmmCause, InitialMessage, KeySet, Message as Nas,
         ServiceAccept, ServiceReject, ServiceRequest, ServiceType,
     },
     ngap::RrcEstablishmentCause,
     session::SessionType,
+    stream::{First, Size, Stream},
 };
 use rusty_core_node::Time;
-use rusty_core_types::PduSessionId;
+use rusty_core_types::{PduSessionId, Random};
 use rusty_core_ue::{
-    Command, Downlink, Event, Failure, SendFailure, SessionFailure, Timing, Traffic,
+    App, Command, Config, Downlink, Event, Failure, SendFailure, SessionFailure, Traffic,
 };
 
 const SERVED: Did = Did::Reported(Event::ServiceAccepted);
@@ -43,7 +44,16 @@ fn set(numbers: &[u8]) -> BTreeSet<PduSessionId> {
 impl Bench {
     /// A phone with the sessions 1 and 2, which lost its connection.
     fn cut_off() -> Self {
-        let mut bench = Self::online();
+        Self::cut_off_with(None)
+    }
+
+    fn cut_off_with(traffic: Option<Traffic>) -> Self {
+        let config = Config {
+            traffic,
+            ..config()
+        };
+        let mut bench = Self::registered_with(config);
+        bench.open(1, 1, accept());
         bench.open(2, 2, accept());
         assert_eq!(bench.radio(Downlink::Release), NOTHING);
         bench
@@ -301,20 +311,24 @@ fn keeps_what_it_wants_to_send_until_it_has_asked_too_often() {
 /// Bursts wait as well, but not too many of them.
 #[test]
 fn traffic_goes_on_where_it_stopped() {
-    let mut bench = Bench::cut_off();
-    let traffic = Traffic {
-        uplink: Burst::new(1, 100).unwrap(),
-        downlink: None,
-        every: SECOND / 4,
-        timing: Timing::Steady,
-        real: false,
-    };
-    bench.tell(Command::StartTraffic {
+    let app = App {
+        name: "app".into(),
+        key: 1,
         session: id(1),
-        to: HOST,
-        traffic,
+        stream: Stream {
+            every: Random::Fixed(250_000_000),
+            first: First::Every,
+            uplink: Some(Size::Octets(Random::Fixed(100))),
+            downlink: None,
+        },
+    };
+    let mut bench = Bench::cut_off_with(Some(Traffic {
+        host: HOST,
+        apps: [app].into(),
+        key: 1,
+        real: false,
         until: Time::MAX,
-    });
+    }));
     let did = bench.wait(SECOND / 4);
     bench.request(&did[0]);
     assert_eq!(bench.wait(SECOND / 2), NOTHING);
@@ -330,6 +344,7 @@ fn traffic_goes_on_where_it_stopped() {
     let reason = SendFailure::NoUserPlane;
     let failed = Event::BurstNotSent {
         session: id(1),
+        stream: "app".into(),
         reason,
     };
     assert_eq!(bench.wait(SECOND / 4), [Did::Reported(failed)]);
@@ -339,40 +354,6 @@ fn traffic_goes_on_where_it_stopped() {
     assert_eq!(bench.ping(2), [not_sent(2, SendFailure::NoUserPlane)]);
     let did = bench.accept(Some(&[1, 2]), &[1]);
     assert!(did.contains(&later_request(&[2])), "{did:?}");
-}
-
-/// Other traffic replaces it, also in another session or to another host.
-#[test]
-fn bursts_that_are_replaced_are_reported() {
-    let start = |session, bytes| Command::StartTraffic {
-        session: id(session),
-        to: HOST,
-        traffic: Traffic {
-            uplink: Burst::new(1, bytes).unwrap(),
-            downlink: None,
-            every: SECOND,
-            timing: Timing::Steady,
-            real: false,
-        },
-        until: Time::MAX,
-    };
-    for session in [1, 2] {
-        let mut bench = Bench::cut_off();
-        bench.tell(start(1, 100));
-        let did = bench.wait(SECOND * 2);
-        bench.request(&did[0]);
-        bench.ping(1);
-        let failed = || {
-            Did::Reported(Event::BurstNotSent {
-                session: id(1),
-                reason: SendFailure::NoUserPlane,
-            })
-        };
-        assert_eq!(bench.tell(start(session, 200)), [failed(), failed()]);
-        assert_eq!(bench.phone().traffic().bursts_not_sent, 2);
-        // The ping still waits.
-        assert_eq!(pings(&bench.ready(1)), [id(1)]);
-    }
 }
 
 /// Nothing is left to send in the second session.

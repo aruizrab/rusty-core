@@ -56,8 +56,9 @@
 //! - It takes a Handover Command that comes after its handover was cancelled for the answer to the next
 //!   handover, if it already waits for one. Nothing in the command names its request, and N2 keeps
 //!   the order (TS 38.413 §8.4.1.3, §8.4.5), so only a fault can make one that late.
-//! - It knows how much the data sessions of a phone may use, but does not limit the rate of
-//!   packets, and treats all flows alike.
+//! - It only limits the rate of packets if [`Config::enforces_rates`] says so, and treats all flows alike.
+//!   It does not limit phones for which it is the second gNB, and the first one does not share the limit
+//!   with it (TS 37.340 §8.1, issue #1051).
 //! - It takes every flow with a guaranteed rate, also if it could not keep the promise, and a change of
 //!   a session cannot remove a flow.
 //! - Pages go out at once, not only when a phone listens (TS 38.304 §7.1), and never get lost in a
@@ -87,6 +88,7 @@ mod modification;
 mod n2;
 mod paging;
 mod protection;
+mod rates;
 mod release;
 mod reset;
 mod second;
@@ -96,8 +98,8 @@ mod xn;
 mod xn_handover;
 
 pub use message::{
-    Command, Downlink, DropReason, Event, HandoverCause, HandoverPath, Message, ReleaseReason,
-    Timer, Uplink,
+    Command, Downlink, DropReason, Event, HandoverCause, HandoverPath, Message, Rate,
+    ReleaseReason, Timer, Uplink, WhyNoHandover,
 };
 pub use sessions::DataSession;
 
@@ -170,6 +172,9 @@ pub struct Config {
     pub most_phones: Option<u32>,
     /// How it can protect the packets of phones on the radio.
     pub protects: Protected,
+    /// Whether it drops what is more than the data sessions of a phone may use together. A real one
+    /// always does (TS 23.501 §5.7.1.8).
+    pub enforces_rates: bool,
     /// The gNBs to which it can send phones.
     pub neighbors: BTreeMap<NodeId, Neighbor>,
 }

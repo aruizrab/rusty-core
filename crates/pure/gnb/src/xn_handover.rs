@@ -34,7 +34,7 @@ use crate::{
     Setup, Timer,
     connections::Connection,
     context::Context,
-    handover::{Handovers, Stage, Stop},
+    handover::{Handovers, Reason, Stage, Stop},
     sessions::listed,
     user_plane::Link,
     xn::{WRONG_STATE, send_xn},
@@ -162,6 +162,7 @@ impl Gnb {
         &mut self,
         connection: Connection,
         to: NodeId,
+        reason: Reason,
         ctx: &mut Ctx<'_>,
     ) -> bool {
         let neighbor = self.config.neighbors.get(&to);
@@ -182,7 +183,7 @@ impl Gnb {
         let source_id = self.new_xnap_id();
         let request = HandoverRequest {
             source_id,
-            cause: Cause::RadioNetwork(CauseRadioNetwork::HandoverDesirableForRadioReasons),
+            cause: reason.on_xn(),
             target,
             guami,
             context,

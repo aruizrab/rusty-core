@@ -54,10 +54,12 @@ jobs:
       - run: cargo run --locked -- sim scenarios/two-groups.yaml
       - run: cargo run --locked -- sim scenarios/crowd.yaml
       - run: cargo run --locked -- sim scenarios/dead-battery.yaml
+      - run: cargo run --locked -- sim scenarios/on-the-move.yaml
       - run: cargo run --locked -- sim scenarios/slices.yaml
       - run: cargo run --locked -- sim scenarios/slice-outages.yaml
       - run: cargo run --locked -- sim scenarios/policy-changes.yaml
       - run: cargo run --locked -- sim scenarios/traffic.yaml
+      - run: cargo run --locked -- sim scenarios/apps.yaml
       - run: cargo run --locked -- sim scenarios/several-upfs.yaml
       - run: cargo run --locked -- sim scenarios/moving-phones.yaml
       - run: cargo run --locked -- sim scenarios/crash-at-handover.yaml
@@ -200,10 +202,6 @@ jobs:
   scale:
     name: Speed and memory with 100,000 phones
     if: ${{ !github.event.pull_request.draft }}
-    # On main one waits for the other, because each adds a line to the history that the one before it kept.
-    concurrency:
-      group: scale-${{ github.ref == 'refs/heads/main' && 'main' || github.run_id }}
-      queue: max # Cancels none that waits.
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     permissions:
@@ -217,25 +215,14 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      # Each run on main adds a line to what the one before it kept, so the file outlives
-      # the 90 days that GitHub keeps each copy.
+      # Each run on main adds a line to what earlier ones kept, so the file outlives the 90 days that
+      # GitHub keeps each copy. Runs do not wait for each other, which would hold up `ci`.
       - name: Get the results of earlier runs on main
         id: earlier
         env:
           GH_TOKEN: ${{ github.token }}
           REPOSITORY: ${{ github.repository }}
-        run: |
-          mkdir history
-          touch history/scale.jsonl
-          # Others can use this name too, but only on their own branches.
-          id=$(gh api "repos/$REPOSITORY/actions/artifacts?name=scale-history&per_page=100" --jq '
-            [.artifacts[] | select(.expired | not) | select(.workflow_run |
-              .head_branch == "main" and .head_repository_id == .repository_id)]
-            | max_by(.created_at).id // empty')
-          if [[ -n $id ]]; then
-            gh api "repos/$REPOSITORY/actions/artifacts/$id/zip" >history.zip
-            unzip -o -q history.zip scale.jsonl -d history
-          fi
+        run: mkdir history && scripts/scale-history.sh >history/scale.jsonl
       - run: scripts/apt-get.sh install valgrind
       - run: scripts/measure-scale.sh >>history/scale.jsonl
       - name: Show the results

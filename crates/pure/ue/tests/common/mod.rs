@@ -97,6 +97,8 @@ pub(crate) fn config() -> Config {
         concealment_key: None,
         slices: Vec::new(),
         movement: None,
+        enforces_rates: false,
+        traffic: None,
     }
 }
 
