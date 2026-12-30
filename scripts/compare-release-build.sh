@@ -64,7 +64,7 @@ jq --raw-input --slurp --compact-output '
   | {build: .[0].build, runs: .[0].runs, seconds: (map(.seconds) | min), mebibytes: (map(.mebibytes) | max)}
 ' "$work/times" | tee "$work/results"
 
-# When this was written, the release took 1.04 times the time and 1.05 times the memory on Intel. Before
+# When this was written, the release took 0.95 times the time on ARM64 and up to 1.15 times on x86-64. Before
 # issue 1089, it was 1.37 times and nearly twice.
 jq --raw-output --slurp '
   group_by(.runs)[] | (.[] | select(.build == "source")) as $source | .[] | select(.build == "release") |

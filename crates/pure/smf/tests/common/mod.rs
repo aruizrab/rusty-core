@@ -407,6 +407,7 @@ pub(crate) fn new_session() -> NewSession {
             paging_policy: None,
             averaging_window: None,
         }],
+        urrs: Vec::new(),
     }
 }
 
