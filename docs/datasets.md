@@ -122,7 +122,7 @@ missing, so:
   - `nodes` has everything but phones, each with its name (`node`) and the `number` that `data` in the event table calls it. A
     node on N3 or N4 also has its `address`, and a gNB says whether the AMF had accepted it (`ready`) and [where it is](#where-phones-are) (`antenna`).
   - `phones` has each phone with its `node`, `number` and `supi`, whether it takes itself for `registered`, and its `gnb`, or the
-    last one. If it is connected, `connection` has the numbers that N2 calls it by, that of the AMF only once the gNB knows it.
+    last one. A phone that has [vanished](scenarios.md#phones-that-vanish) and is still away has `vanished: true`. If it is connected, `connection` has the numbers that N2 calls it by, that of the AMF only once the gNB knows it.
     `data_sessions` has the `number`, `address`, `data_network` and `slice` of each session, what N4 calls it (`n4`), and the numbers
     of its tunnel on N3 (`n3`), which it only has while the phone is connected. The phone and the SMF can disagree, because a session is
     just being opened or a message was lost. `only_in_network` is `true` if the SMF has one that the phone does not know of. If only the
