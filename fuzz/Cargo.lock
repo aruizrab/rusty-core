@@ -730,6 +730,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "rusty-core-nsacf"
+version = "0.3.0"
+dependencies = [
+ "rusty-core-codec",
+ "rusty-core-node",
+ "rusty-core-types",
+ "serde",
+]
+
+[[package]]
 name = "rusty-core-nssf"
 version = "0.3.0"
 dependencies = [
@@ -798,6 +808,7 @@ dependencies = [
  "rusty-core-gnb",
  "rusty-core-limits",
  "rusty-core-node",
+ "rusty-core-nsacf",
  "rusty-core-nssf",
  "rusty-core-pcf",
  "rusty-core-radio",

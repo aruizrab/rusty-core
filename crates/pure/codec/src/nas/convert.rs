@@ -16,6 +16,7 @@ use super::{
     AccessType, DecodeError, EncodeError, GmmCause, IdentityType, KeySet, MobileIdentity,
     RefusedSlice, RegistrationKind, RequestType, ServiceType, SliceRefusal, Timer,
     UeSecurityCapability,
+    sm::{back_off_from_wire, back_off_to_wire},
 };
 
 /// Slices in an allowed or requested NSSAI (TS 24.501 §9.11.3.37).
@@ -397,19 +398,89 @@ pub(super) fn refused_to_wire(
 ) -> Result<Option<wire::RejectedNssai>, EncodeError> {
     use wire::RejectedNssaiCause as Cause;
 
+    const INVALID: EncodeError = EncodeError::Invalid("refused_slices");
     if refused.is_empty() {
         return Ok(None);
     }
     let slices: Vec<_> = refused.iter().map(|it| slice_to_wire(it.slice)).collect();
     let causes = refused.iter().map(|it| match it.reason {
-        SliceRefusal::NotInNetwork => Cause::NotAvailableInPlmnOrSnpn,
-        SliceRefusal::NotInArea => Cause::NotAvailableInRegistrationArea,
-        SliceRefusal::NotAuthenticated => Cause::AuthenticationOrAuthorizationFailedOrRevoked,
+        SliceRefusal::NotInNetwork => Ok(Cause::NotAvailableInPlmnOrSnpn),
+        SliceRefusal::NotInArea => Ok(Cause::NotAvailableInRegistrationArea),
+        SliceRefusal::NotAuthenticated => Ok(Cause::AuthenticationOrAuthorizationFailedOrRevoked),
+        SliceRefusal::TooManyPhones { .. } => Err(INVALID),
     });
-    let entries: Vec<_> = causes.zip(&slices).collect();
+    let causes = causes.collect::<Result<Vec<_>, _>>()?;
+    let entries: Vec<_> = causes.into_iter().zip(&slices).collect();
     wire::RejectedNssai::from_entries(&entries)
         .map(Some)
-        .map_err(|_| EncodeError::Invalid("refused_slices"))
+        .map_err(|_| INVALID)
+}
+
+/// Reads the first 8 slices of an extended list (§9.11.3.75), like [`refused_from_wire`].
+pub(super) fn refused_from_extended(refused: &wire::ExtendedRejectedNssai) -> Vec<RefusedSlice> {
+    use wire::ExtendedRejectedSNssaiCause as Cause;
+
+    let mut slices = Vec::new();
+    for list in refused.partial_lists() {
+        let back_off = list.back_off_timer.as_ref().and_then(back_off_from_wire);
+        slices.extend(list.rejected.iter().filter_map(|it| {
+            let slice = it.parsed_s_nssai()?;
+            Some(RefusedSlice {
+                slice: slice_from_parts(slice.sst, slice.sd)?,
+                reason: match it.cause_value()? {
+                    Cause::NotAvailableInPlmn => SliceRefusal::NotInNetwork,
+                    Cause::NotAvailableInRegArea => SliceRefusal::NotInArea,
+                    Cause::FailedOrRevokedAuth => SliceRefusal::NotAuthenticated,
+                    Cause::MaxUesReached => SliceRefusal::TooManyPhones { back_off },
+                    _ => return None,
+                },
+            })
+        }));
+    }
+    slices
+}
+
+/// Writes up to 8 slices into an extended list, in parts with the same time to wait. Without any slice,
+/// there is no element.
+pub(super) fn refused_to_extended(
+    refused: &[RefusedSlice],
+) -> Result<Option<wire::ExtendedRejectedNssai>, EncodeError> {
+    use wire::ExtendedRejectedSNssaiCause as Cause;
+
+    const INVALID: EncodeError = EncodeError::Invalid("refused_slices");
+    if refused.is_empty() {
+        return Ok(None);
+    }
+    let back_off = |it: &RefusedSlice| match it.reason {
+        SliceRefusal::TooManyPhones { back_off } => back_off,
+        SliceRefusal::NotInNetwork | SliceRefusal::NotInArea | SliceRefusal::NotAuthenticated => {
+            None
+        }
+    };
+    let parts = refused.chunk_by(|one, next| back_off(one) == back_off(next));
+    let parts = parts.map(|part| {
+        let rejected = part.iter().map(|it| wire::ExtendedRejectedSNssai {
+            cause: match it.reason {
+                SliceRefusal::NotInNetwork => Cause::NotAvailableInPlmn,
+                SliceRefusal::NotInArea => Cause::NotAvailableInRegArea,
+                SliceRefusal::NotAuthenticated => Cause::FailedOrRevokedAuth,
+                SliceRefusal::TooManyPhones { .. } => Cause::MaxUesReached,
+            }
+            .into(),
+            s_nssai: slice_to_wire(it.slice).value.to_vec(),
+        });
+        let timer = part.first().and_then(back_off);
+        let timer = timer.map(back_off_to_wire).transpose()?;
+        let kind = u8::from(timer.is_some());
+        let rejected = rejected.collect();
+        Ok(wire::ExtendedRejectedNssaiPartialList::new(
+            kind, timer, rejected,
+        ))
+    });
+    let parts = parts.collect::<Result<Vec<_>, EncodeError>>()?;
+    wire::ExtendedRejectedNssai::from_partial_lists(&parts)
+        .map(Some)
+        .map_err(|_| INVALID)
 }
 
 fn area_from_wire(area: &wire_id::Tai5gs) -> Option<Tai> {

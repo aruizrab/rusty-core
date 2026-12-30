@@ -220,6 +220,7 @@ impl Phone {
             return self.registers_anew(registered, ctx);
         };
         let request = RegistrationRequest {
+            reads_extended_refusals: self.knows_full_slices,
             kind: if is_periodic {
                 RegistrationKind::PeriodicUpdate
             } else {
@@ -402,7 +403,10 @@ impl Phone {
             self.attempts.saturating_add(1)
         };
         let (after, timer) = if has_no_slices || self.attempts >= MAX_ATTEMPTS {
-            (LONG_PAUSE, Timer::LongPause)
+            // The first is for a slice that is only full.
+            let room = self.slices.time_until_room(ctx.now());
+            let room = room.filter(|room| has_no_slices && *room < LONG_PAUSE);
+            (room.unwrap_or(LONG_PAUSE), Timer::LongPause)
         } else {
             (SHORT_PAUSE, Timer::ShortPause)
         };

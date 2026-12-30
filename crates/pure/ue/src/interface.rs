@@ -433,6 +433,8 @@ pub enum Timer {
     ReleaseForUpdate,
     /// T302: the gNB may have room for the phone now.
     NoRoom,
+    /// T3526: a slice that was full may have room for the phone now.
+    FullSlice,
 }
 
 /// Why a phone refuses a challenge that comes with EAP (TS 24.501 §5.4.1.2.2.4).

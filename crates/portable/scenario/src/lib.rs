@@ -9,6 +9,7 @@
 use std::borrow::Borrow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::{self, Write as _};
+use std::num::NonZeroU32;
 use std::str::FromStr;
 use std::time::Duration;
 
@@ -131,6 +132,10 @@ pub struct Network {
     /// no phone is asked which device it is.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub eir: Option<Eir>,
+    /// The function that keeps phones and data sessions out of slices that are full. Without it, slices
+    /// take any number.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub nsacf: Option<Nsacf>,
     /// The functions that forward packets, by name. If empty, there is one called `upf`, which
     /// reaches every gNB and server.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
@@ -152,6 +157,26 @@ pub struct Eir {
     /// The phones and groups whose devices are not allowed, such as stolen ones.
     #[serde(skip_serializing_if = "BTreeSet::is_empty")]
     pub prohibited: BTreeSet<Name>,
+}
+
+/// The network slice admission control function (NSACF).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+#[non_exhaustive]
+pub struct Nsacf {
+    /// The slices that can be full, each once, in order.
+    pub slices: Vec<(Snssai, SliceLimits)>,
+}
+
+/// How many may use a slice at the same time.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
+#[non_exhaustive]
+pub struct SliceLimits {
+    /// Phones that are registered in it. Any number if absent.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub phones: Option<NonZeroU32>,
+    /// Data sessions. Any number if absent.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sessions: Option<NonZeroU32>,
 }
 
 /// The network slice selection function (NSSF). Steps make slices go away.

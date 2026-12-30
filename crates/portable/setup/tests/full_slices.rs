@@ -1,0 +1,167 @@
+//! Slices that take only so many phones and data sessions (TS 23.501 §5.15.11), through the whole core, against
+//! `scenarios/full-slice.yaml`.
+
+#![expect(
+    clippy::unwrap_used,
+    reason = "clippy.toml allows it in tests, but not in what tests call"
+)]
+
+use std::collections::BTreeSet;
+
+use rusty_core_amf as amf;
+use rusty_core_node::{EventKind, NodeId, Observer, RunEvent, Time};
+use rusty_core_nsacf as nsacf;
+use rusty_core_scenario::Scenario;
+use rusty_core_setup::{AnyNode, Event, Message, Simulation, Timer};
+use rusty_core_smf as smf;
+use rusty_core_types::Supi;
+use rusty_core_ue as ue;
+
+const EXAMPLE: &str = include_str!("../../../../scenarios/full-slice.yaml");
+const LIMITS: &str = "  nsacf:\n    slices:\n      \"2\": {phones: 6, sessions: 8}\n";
+
+#[derive(Default)]
+struct Log {
+    /// The most phones and sessions in the slice at one time.
+    most: [usize; 2],
+    /// The phones that found it full.
+    turned_away: BTreeSet<Supi>,
+    /// The phones that got into it, now or earlier.
+    admitted: BTreeSet<Supi>,
+    sessions_refused: usize,
+    /// How many phones and sessions went on without an answer.
+    not_counted: [usize; 2],
+    messages: usize,
+    /// The phones that are registered now.
+    registered: BTreeSet<NodeId>,
+}
+
+impl Observer<AnyNode> for Log {
+    fn event(&mut self, event: &RunEvent<'_, Message, Timer, Event>) {
+        match &event.kind {
+            EventKind::Reported(Event::Nsacf(nsacf::Event::Admitted { member, count, .. })) => {
+                let most = &mut self.most[usize::from(member.session.is_some())];
+                *most = (*most).max(*count);
+                self.admitted.insert(member.supi);
+            }
+            EventKind::Reported(Event::Nsacf(nsacf::Event::Full { member, .. })) => {
+                if member.session.is_some() {
+                    self.sessions_refused += 1;
+                } else {
+                    self.turned_away.insert(member.supi);
+                }
+            }
+            EventKind::Reported(Event::Amf(amf::Event::SlicesNotCounted(_))) => {
+                self.not_counted[0] += 1;
+            }
+            EventKind::Reported(Event::Smf(smf::Event::DataSessionNotCounted { .. })) => {
+                self.not_counted[1] += 1;
+            }
+            EventKind::Reported(Event::Phone(ue::Event::Registered { .. })) => {
+                self.registered.insert(event.node);
+            }
+            EventKind::Sent { message, .. }
+                if matches!(message.with_keys(), Message::Nnsacf(_)) =>
+            {
+                self.messages += 1;
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Runs a scenario to its end, and says what is wrong then.
+fn run(yaml: &str) -> (Log, Vec<String>) {
+    let scenario = Scenario::parse(yaml).unwrap_or_else(|problems| panic!("{problems:?}"));
+    let mut simulation = Simulation::new(&scenario).unwrap();
+    let mut log = Log::default();
+    let end = Time::ZERO.after(scenario.stop.at);
+    simulation.sim.run_until(end, &mut log);
+    let (_, wrong) = simulation.outcome();
+    (log, wrong)
+}
+
+fn with_step(step: &str) -> String {
+    EXAMPLE.replace("timeline:\n", &format!("timeline:\n  {step}\n"))
+}
+
+#[test]
+fn a_full_slice_takes_others_when_some_have_left() {
+    let (log, wrong) = run(EXAMPLE);
+    assert_eq!(wrong, Vec::<String>::new());
+    assert_eq!(log.most, [6, 8]);
+    assert_eq!(log.registered.len(), 10);
+    assert_eq!(log.turned_away.len(), 4);
+    assert_eq!(log.sessions_refused, 4);
+    // Two of the four are not among those who left, and got in later.
+    assert_eq!(log.turned_away.intersection(&log.admitted).count(), 2);
+}
+
+#[test]
+fn nobody_is_counted_without_limits() {
+    let without = EXAMPLE.replace(LIMITS, "");
+    assert_ne!(without, EXAMPLE);
+    let (log, wrong) = run(&without);
+    assert_eq!((wrong.len(), log.messages), (0, 0));
+    // Then the slice also takes all.
+    assert_eq!(log.registered.len(), 10);
+}
+
+/// Each of both limits works without the other, and then nobody asks about the other.
+#[test]
+fn one_limit_alone_counts_only_that() {
+    let (phones, wrong) = run(&EXAMPLE.replace(", sessions: 8", ""));
+    assert_eq!((wrong.len(), phones.most), (0, [6, 0]));
+    let (sessions, wrong) = run(&EXAMPLE.replace("phones: 6, ", ""));
+    assert_eq!((wrong.len(), sessions.most), (0, [0, 8]));
+}
+
+/// Otherwise nobody could use the slice while the function is away.
+#[test]
+fn a_function_that_does_not_answer_keeps_nobody_out() {
+    let (log, wrong) = run(&with_step(
+        "silent: {at: 0s, who: {interface: sbi, from: nsacf}, do: drop}",
+    ));
+    assert_eq!(wrong, Vec::<String>::new());
+    // Its first answers are lost too, so nobody hears that the slice is full.
+    assert!(
+        log.not_counted.iter().all(|count| *count > 0),
+        "{:?}",
+        log.not_counted
+    );
+    assert_eq!(log.registered.len(), 10);
+}
+
+/// It counts from nothing then, as it keeps nothing. Those whom it has forgotten do not come again by themselves.
+#[test]
+fn a_function_that_restarts_goes_on_from_nothing() {
+    let (log, wrong) = run(&with_step("crash: {at: 5s, who: nsacf, do: restart}"));
+    assert_eq!(wrong, Vec::<String>::new());
+    assert_eq!(log.turned_away.len(), 4);
+    assert!(log.turned_away.is_subset(&log.admitted));
+}
+
+/// Whatever of the messages is lost, late or doubled, all phones get in, and there are never too many.
+#[test]
+fn faults_keep_nobody_out_and_let_not_too_many_in() {
+    for fault in [
+        "chance: \"30%\", do: drop",
+        "chance: \"50%\", do: duplicate, by: 700ms",
+        "chance: \"50%\", do: delay, by: 700ms",
+    ] {
+        for from in ["nsacf", "amf", "smf"] {
+            for seed in 1..=5 {
+                let yaml = with_step(&format!(
+                    "fault: {{at: 0s, who: {{interface: sbi, from: {from}}}, for: 50s, {fault}}}"
+                ));
+                let yaml = yaml.replace("seed: 1", &format!("seed: {seed}"));
+                let (log, wrong) = run(&yaml);
+                let which = format!("{fault} from {from}, seed {seed}: {:?} {wrong:?}", log.most);
+                assert!(log.most[0] <= 6 && log.most[1] <= 8, "{which}");
+                assert_eq!(log.registered.len(), 10, "{which}");
+                // Requests about sessions that are lost for good cost some of them.
+                assert!(wrong.is_empty() || fault.ends_with("drop"), "{which}");
+            }
+        }
+    }
+}

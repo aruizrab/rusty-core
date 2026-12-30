@@ -21,6 +21,7 @@ rusty-core-data-network = { path = "../../pure/data-network" }
 rusty-core-gnb = { path = "../../pure/gnb" }
 rusty-core-node.workspace = true
 rusty-core-eir = { path = "../../pure/eir" }
+rusty-core-nsacf = { path = "../../pure/nsacf" }
 rusty-core-nssf = { path = "../../pure/nssf" }
 rusty-core-pcf = { path = "../../pure/pcf" }
 rusty-core-playback = { path = "../../portable/playback" }

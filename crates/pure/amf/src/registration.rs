@@ -24,6 +24,7 @@ use rusty_core_types::{Guti, Snssai, Supi, Tmsi};
 
 use crate::{
     Amf, Event, Failure, Timer,
+    admission::Admission,
     configuration::Entitlement,
     deregistration::leaves_this_access,
     n2::send_ngap,
@@ -269,6 +270,7 @@ impl Amf {
             old_key_set,
             slices: request.requested_slices.clone().unwrap_or_default(),
             refused_slices: Vec::new(),
+            reads_extended_refusals: request.reads_extended_refusals,
             resend,
             whole: octets_of(request),
             says_sessions: false,
@@ -694,7 +696,8 @@ impl Amf {
         let allowed = subscribed.select(&request.slices, available);
         let in_network = slices::in_network(subscribed, &self.config.slices);
         request.refused_slices = slices::refused(&request.slices, &in_network, available);
-        self.accept_allowed(id, request, allowed, subscribed, k_gnb, ctx);
+        let admission = Admission::new(request, allowed, subscribed.clone());
+        self.admit(id, admission, k_gnb, ctx);
     }
 
     /// Accepts the phone with these slices, unless there are none.
@@ -709,9 +712,9 @@ impl Amf {
     ) {
         let Some(default_slice) = slices::for_sessions(&allowed, subscribed) else {
             let cause = no_slices(&request.slices);
-            return self.reject_slices(id, cause, request.refused_slices, ctx);
+            return self.reject_slices(id, cause, &request, ctx);
         };
-        if self.config.nssf.is_some()
+        if (self.config.nssf.is_some() || self.config.nsacf.is_some())
             && let Some(connection) = self.phones.connection(id)
         {
             // A phone that was registered still may not ask for what it was refused. It is told of that
@@ -775,6 +778,7 @@ impl Amf {
         self.phones.begin_registration(id);
         ctx.emit(|| Event::RegistrationAccepted(id));
         self.ask_policy(id, &registration.allowed_slices, ctx);
+        self.leave_other_slices(id, &registration.allowed_slices, ctx);
         let step = Step::Accepted {
             request,
             registration,
@@ -845,6 +849,7 @@ impl Amf {
             tracking_areas: Some(vec![area]),
             allowed_slices: Some(registration.allowed_slices.clone()),
             refused_slices: request.refused_slices.clone(),
+            extended_refusals: request.is_refused_at_length(),
             sessions: supi.map(|supi| self.sessions.of(supi).into_iter().collect()),
             periodic_update_timer: Some(for_phones(self.config.periodic_update)),
         })

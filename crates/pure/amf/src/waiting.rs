@@ -23,7 +23,7 @@ pub(crate) const PHONE_TIMEOUT: Duration = Duration::from_secs(6);
 /// (TS 24.501 §5.4.1.3.7 b, §5.4.2.7 b, §5.4.3.6 b, §5.4.4.6 a, §5.5.1.2.8 c and
 /// §5.5.2.3.5 a). For what it tells a gNB or asks another function, this is our choice.
 pub(crate) const LAST_EXPIRY: u8 = 5;
-/// How long the AUSF, the UDM, the NSSF or the 5G-EIR may take before they are asked again (TS 29.500 §5.2.8).
+/// How long the AUSF, the UDM, the NSSF, the NSACF or the 5G-EIR may take before they are asked again (TS 29.500 §5.2.8).
 /// Our choice: until the last expiry, that is longer than the AUSF waits for the UDM, and shorter
 /// than a phone waits for the AMF (T3510).
 const FUNCTION_TIMEOUT: Duration = Duration::from_secs(2);
@@ -43,7 +43,8 @@ impl Timer {
             | Step::EquipmentCheck { .. }
             | Step::UdmRegistration { .. }
             | Step::AccessData { .. }
-            | Step::SliceSelection { .. } => Self::Function(id),
+            | Step::SliceSelection { .. }
+            | Step::Admission { .. } => Self::Function(id),
             Step::Release => Self::Release(id),
             Step::Registered { .. } => return None,
         })
@@ -160,6 +161,8 @@ impl Amf {
                     } = step
                     {
                         self.skip_device_check(id, request, k_gnb, pei, ctx);
+                    } else if let Step::Admission { admission, k_gnb } = step {
+                        self.skip_admission(id, admission, &k_gnb, ctx);
                     } else {
                         let cause = GmmCause::ProtocolErrorUnspecified;
                         self.refuse(id, &step, cause, ctx);
@@ -217,6 +220,7 @@ impl Amf {
             | Step::UdmRegistration { .. }
             | Step::AccessData { .. }
             | Step::SliceSelection { .. }
+            | Step::Admission { .. }
             | Step::Registered { .. }
             | Step::Release => {}
         }

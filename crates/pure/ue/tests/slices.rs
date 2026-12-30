@@ -13,7 +13,7 @@ use std::time::Duration;
 use rusty_core_codec::nas::{
     ConfigurationUpdateCommand, ConfigurationUpdateComplete, GmmCause, InitialMessage,
     Message as Nas, NasContainer, RefusedSlice, RegistrationAccept, RegistrationKind,
-    RegistrationReject, RegistrationRequest, SecurityModeComplete, SliceRefusal,
+    RegistrationReject, RegistrationRequest, SecurityModeComplete, SliceRefusal, Timer,
 };
 use rusty_core_codec::session::SessionType;
 use rusty_core_crypto::NasAlgorithm;
@@ -198,6 +198,141 @@ fn forgets_a_refusal_when_it_has_to_register_from_the_start() {
     assert!(!is_known(&bench));
 }
 
+/// The slice has no room, for so long.
+fn full(sst: u8, back_off: Option<Timer>) -> RefusedSlice {
+    refused(sst, SliceRefusal::TooManyPhones { back_off })
+}
+
+/// A phone that knows of full slices, and got this answer.
+fn told_of_full(answer: impl Into<Nas>) -> (Bench, Vec<Did>) {
+    let mut bench = Bench::registering_with(Config {
+        slices: slices(&[1, 2, 3]),
+        knows_full_slices: true,
+        ..config()
+    });
+    let (challenge, expected) = challenge(1);
+    bench.plain(challenge);
+    bench.network = Some(expected.security(NasAlgorithm::Aes));
+    let did = bench.protected(command(NasAlgorithm::Aes));
+    let Did::Said(Nas::SecurityModeComplete(complete)) = &did[0] else {
+        panic!("unexpected {did:?}");
+    };
+    let whole = Nas::decode(&complete.container.as_ref().unwrap().0);
+    let Ok(Nas::RegistrationRequest(whole)) = whole else {
+        panic!("unexpected {whole:?}");
+    };
+    assert!(whole.reads_extended_refusals);
+    let did = bench.protected(answer);
+    (bench, did)
+}
+
+fn accept_with_full(allowed: &[u8], refused: &[RefusedSlice]) -> RegistrationAccept {
+    RegistrationAccept {
+        extended_refusals: true,
+        ..accept_with(allowed, refused)
+    }
+}
+
+/// T3526, §4.6.2.2 and §5.5.1.3.2 w.
+#[test]
+fn a_registered_phone_asks_for_a_full_slice_again_after_some_time() {
+    let seconds = |seconds| Some(Timer::Seconds(seconds));
+    let accept = accept_with_full(&[1], &[full(2, seconds(40)), full(3, seconds(50))]);
+    let (mut bench, _) = told_of_full(accept);
+    assert_eq!(asks_for(&mut bench), Some(slices(&[1])));
+    bench.protected(accept_with(&[1], &[]));
+    assert_eq!(bench.wait(Duration::from_secs(39)), []);
+    let asked = |did: &[Did]| match did {
+        [Did::Said(Nas::RegistrationRequest(request))] => request.requested_slices.clone(),
+        _ => panic!("unexpected {did:?}"),
+    };
+    let did = bench.wait(Duration::from_secs(1));
+    assert_eq!(asked(&did), Some(slices(&[1, 2])));
+    // Still full.
+    bench.protected(accept_with_full(&[1], &[full(2, seconds(40))]));
+    let did = bench.wait(Duration::from_secs(10));
+    assert_eq!(asked(&did), Some(slices(&[1, 3])));
+    bench.protected(accept_with(&[1, 3], &[]));
+    // Also without a connection.
+    bench.radio(Downlink::Release);
+    let did = bench.wait(Duration::from_secs(30));
+    let [Did::Connected(_, Some(_), octets)] = &did[..] else {
+        panic!("unexpected {did:?}");
+    };
+    let request = bench.network.as_mut().unwrap().open_initial(octets);
+    let Ok(InitialMessage::Registration(request)) = request else {
+        panic!("unexpected {request:?}");
+    };
+    assert_eq!(request.requested_slices, Some(slices(&[1, 2, 3])));
+    assert_eq!(request.kind, RegistrationKind::MobilityUpdate);
+    bench.protected(accept_with(&[1, 2, 3], &[]));
+    assert_eq!(bench.wait(Duration::from_secs(600)), []);
+}
+
+/// §5.5.1.2.5, cause 62.
+#[test]
+fn a_phone_that_got_no_slice_registers_again_after_some_time() {
+    let back_off = Some(Timer::Seconds(40));
+    let reject = |refused_slices| RegistrationReject {
+        cause: REFUSED,
+        refused_slices,
+        extended_refusals: true,
+    };
+    let all = [1, 2, 3].map(|slice| full(slice, back_off));
+    let (mut bench, did) = told_of_full(reject(all.to_vec()));
+    let failed = Event::RegistrationFailed(Failure::Rejected(REFUSED));
+    let after = Duration::from_secs(40);
+    let expected = [
+        Event::SlicesRefused(all.to_vec()),
+        failed,
+        Event::WillRetry { after },
+    ];
+    assert_eq!(did, expected.map(Did::Reported));
+    bench.radio(Downlink::Release);
+    assert_eq!(bench.wait(Duration::from_secs(39)), []);
+    let did = bench.wait(Duration::from_secs(1));
+    assert!(matches!(did[..], [Did::Connected(..)]), "{did:?}");
+
+    // Not if it was switched off since, or if time changes nothing.
+    let (mut bench, _) = told_of_full(reject(all.to_vec()));
+    bench.radio(Downlink::Release);
+    tell(&mut bench, Command::SwitchOff);
+    assert_eq!(bench.wait(Duration::from_secs(600)), []);
+    let never = [1, 2, 3].map(|slice| full(slice, Some(Timer::Deactivated)));
+    let (mut bench, did) = told_of_full(reject(never.to_vec()));
+    assert_eq!(did.len(), 2, "{did:?}");
+    bench.radio(Downlink::Release);
+    assert_eq!(bench.wait(Duration::from_mins(100)), []);
+}
+
+/// The network may name no time, or one that is over at once (§5.5.1.2.4).
+#[test]
+fn the_time_of_a_full_slice_can_be_absent_or_nothing() {
+    let refused = [full(2, None), full(3, Some(Timer::Seconds(0)))];
+    let (mut bench, _) = told_of_full(accept_with_full(&[1], &refused));
+    assert_eq!(asks_for(&mut bench), Some(slices(&[1, 3])));
+    bench.protected(accept_with(&[1, 3], &[]));
+    assert_eq!(bench.wait(Duration::from_secs(59)), []);
+    let did = bench.wait(Duration::from_secs(1));
+    assert!(matches!(did[..], [Did::Said(Nas::RegistrationRequest(_))]));
+}
+
+/// Nothing says so to the network until it answers what it was asked first.
+#[test]
+fn a_slice_can_get_room_during_a_registration() {
+    let refused = [full(2, Some(Timer::Seconds(10)))];
+    let (mut bench, _) = told_of_full(accept_with_full(&[1, 3], &refused));
+    bench.wait(Duration::from_secs(5));
+    assert_eq!(asks_for(&mut bench), Some(slices(&[1, 3])));
+    assert_eq!(bench.wait(Duration::from_secs(5)), []);
+    let did = bench.protected(accept_with(&[1, 3], &[]));
+    let request = did.into_iter().find_map(|did| match did {
+        Did::Said(Nas::RegistrationRequest(request)) => Some(request),
+        _ => None,
+    });
+    assert_eq!(request.unwrap().requested_slices, Some(slices(&[1, 2, 3])));
+}
+
 /// Otherwise a network could fill its memory.
 #[test]
 fn does_not_keep_refusals_of_slices_that_it_does_not_want() {
@@ -236,6 +371,7 @@ fn a_phone_that_gets_no_slice_learns_why() {
         let did = bench.protected(RegistrationReject {
             cause,
             refused_slices: refused_slices.clone(),
+            extended_refusals: false,
         });
         let failed = Event::RegistrationFailed(Failure::Rejected(cause));
         let expected_events = [Event::SlicesRefused(refused_slices), failed];
@@ -255,6 +391,7 @@ fn a_reject_without_protection_takes_no_slices() {
     let did = bench.plain(RegistrationReject {
         cause: REFUSED,
         refused_slices: vec![refused(1, SliceRefusal::NotInNetwork)],
+        extended_refusals: false,
     });
     let failed = Event::RegistrationFailed(Failure::Rejected(REFUSED));
     assert_eq!(did[0], Did::Reported(failed));
@@ -277,6 +414,7 @@ fn change(allowed: &[u8], others: &[RefusedSlice]) -> ConfigurationUpdateCommand
         tracking_areas: None,
         allowed_slices: Some(slices(allowed)),
         refused_slices: others.to_vec(),
+        extended_refusals: false,
     }
 }
 

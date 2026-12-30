@@ -14,7 +14,7 @@ use rusty_core_codec::{
     sbi::{
         RequestId, SubscribedSlices, SupiOrSuci,
         nausf::{self, AuthCtxId, Authentication},
-        neir, nnssf, nudm,
+        neir, nnsacf, nnssf, nudm,
     },
     session::Ambr,
 };
@@ -25,6 +25,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     Message,
+    admission::Admission,
     configuration::{Entitlement, SliceChange},
     handover::Handover,
     path_switch::PathSwitch,
@@ -163,6 +164,8 @@ impl Phone {
 pub(crate) struct Profile {
     /// The algorithms that the phone supports.
     pub capability: UeSecurityCapability,
+    /// See [`Request::reads_extended_refusals`].
+    pub reads_extended_refusals: bool,
     pub registration: Registration,
 }
 
@@ -173,8 +176,10 @@ impl Profile {
             Step::Accepted { registration, .. } => registration,
             other => other.registration()?,
         };
+        let request = step.request()?;
         Some(Self {
-            capability: step.request()?.capability.clone(),
+            capability: request.capability.clone(),
+            reads_extended_refusals: request.reads_extended_refusals,
             registration: registration.clone(),
         })
     }
@@ -242,6 +247,7 @@ pub(crate) struct Question {
 pub(crate) enum Asked {
     Nausf(nausf::Message),
     Neir(neir::Message),
+    Nnsacf(nnsacf::Message),
     Nnssf(nnssf::Message),
     Nudm(nudm::Message),
 }
@@ -251,6 +257,7 @@ impl From<Asked> for Message {
         match asked {
             Asked::Nausf(message) => Self::Nausf(message),
             Asked::Neir(message) => Self::Neir(message),
+            Asked::Nnsacf(message) => Self::Nnsacf(message),
             Asked::Nnssf(message) => Self::Nnssf(message),
             Asked::Nudm(message) => Self::Nudm(message),
         }
@@ -322,6 +329,12 @@ pub(crate) enum Step {
         /// Whether the NSSF knew the area when it was asked.
         is_known: bool,
     },
+    /// The NSACF was asked whether the slices of the phone have room for it.
+    Admission {
+        admission: Admission,
+        #[serde(with = "exposed")]
+        k_gnb: KGnb,
+    },
     /// The phone was accepted, and has to say that it got its temporary identity.
     Accepted {
         request: Request,
@@ -351,6 +364,10 @@ impl Step {
             | Self::UdmRegistration { request, .. }
             | Self::AccessData { request, .. }
             | Self::SliceSelection { request, .. }
+            | Self::Admission {
+                admission: Admission { request, .. },
+                ..
+            }
             | Self::Accepted { request, .. }
             | Self::Registered { request, .. } => Some(request),
             Self::Removal(_) | Self::Release => None,
@@ -379,6 +396,10 @@ impl Step {
             | Self::UdmRegistration { request, .. }
             | Self::AccessData { request, .. }
             | Self::SliceSelection { request, .. }
+            | Self::Admission {
+                admission: Admission { request, .. },
+                ..
+            }
             | Self::Accepted { request, .. } => request.registered.as_mut(),
             Self::Removal(_) | Self::Release => None,
         }
@@ -471,6 +492,8 @@ pub(crate) struct Request {
     pub slices: Vec<Snssai>,
     /// Those of them that it may not use, once that is decided.
     pub refused_slices: Vec<RefusedSlice>,
+    /// Whether the phone can learn that a slice is full (ER-NSSAI, TS 24.501 §9.11.3.1).
+    pub reads_extended_refusals: bool,
     /// Whether it has to send the request again, because this one was protected with
     /// keys that the AMF does not have.
     pub resend: bool,

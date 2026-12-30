@@ -72,6 +72,7 @@ const fn kind(node: &AnyNode) -> api::NodeKind {
         AnyNode::Nssf(_) => api::NodeKind::Nssf,
         AnyNode::Pcf(_) => api::NodeKind::Pcf,
         AnyNode::Eir(_) => api::NodeKind::Eir,
+        AnyNode::Nsacf(_) => api::NodeKind::Nsacf,
         AnyNode::Smf(_) => api::NodeKind::Smf,
         AnyNode::Upf(_) => api::NodeKind::Upf,
         AnyNode::DataNetwork(_) => api::NodeKind::DataNetwork,
@@ -100,6 +101,7 @@ fn describe(simulation: &Simulation, id: NodeId, node: &AnyNode) -> api::Node {
         | AnyNode::Nssf(_)
         | AnyNode::Pcf(_)
         | AnyNode::Eir(_)
+        | AnyNode::Nsacf(_)
         | AnyNode::Smf(_)
         | AnyNode::DataNetwork(_) => None,
     };

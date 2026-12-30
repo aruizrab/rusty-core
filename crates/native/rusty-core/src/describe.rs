@@ -24,7 +24,7 @@ use rusty_core_codec::{
     sbi::{
         Response, namf, nausf,
         neir::{self, EquipmentStatus},
-        nnssf, npcf, nsmf, nudm,
+        nnsacf, nnssf, npcf, nsmf, nudm,
     },
     session::{Ambr, BitRate, Protected, Protection, SessionType, TrafficProtection},
     traffic::{Amount, IpPacket},
@@ -35,6 +35,7 @@ use rusty_core_data_network as data_network;
 use rusty_core_eir as eir;
 use rusty_core_gnb as gnb;
 use rusty_core_node::{EventKind, FaultEffect, NodeId};
+use rusty_core_nsacf as nsacf;
 use rusty_core_nssf as nssf;
 use rusty_core_pcf as pcf;
 use rusty_core_scenario::NamedStep;
@@ -71,6 +72,7 @@ pub(crate) fn describe(
         EventKind::Reported(Event::Nssf(event)) => nssf_event(event),
         EventKind::Reported(Event::Pcf(event)) => pcf_event(event, names),
         EventKind::Reported(Event::Eir(event)) => eir_event(event),
+        EventKind::Reported(Event::Nsacf(event)) => nsacf_event(event, names),
         EventKind::Reported(Event::Smf(event)) => smf_event(event, names),
         EventKind::Reported(Event::Upf(event)) => upf_event(event, names),
         EventKind::Reported(Event::DataNetwork(event)) => data_network_event(event, names),
@@ -224,6 +226,7 @@ fn message_name(message: &Message) -> String {
         Message::Nsmf(message) => nsmf_name(message).to_owned(),
         Message::Nausf(message) => nausf_name(message).to_owned(),
         Message::Neir(message) => neir_name(message).to_owned(),
+        Message::Nnsacf(message) => nnsacf_name(message).to_owned(),
         Message::Nnssf(message) => nnssf_name(message).to_owned(),
         Message::Npcf(message) => npcf_name(message).to_owned(),
         Message::Nudm(message) => nudm_name(message).to_owned(),
@@ -372,6 +375,17 @@ const fn neir_name(message: &neir::Message) -> &'static str {
     match message {
         neir::Message::CheckEquipmentIdentity(_) => "equipment check request",
         neir::Message::CheckEquipmentIdentityResponse(_) => "equipment check response",
+    }
+}
+
+const fn nnsacf_name(message: &nnsacf::Message) -> &'static str {
+    match message {
+        nnsacf::Message::UpdatePhones(_) => "update of the phones in slices",
+        nnsacf::Message::UpdatePhonesResponse(_) => "answer to the update of the phones in slices",
+        nnsacf::Message::UpdateSessions(_) => "update of the data sessions in a slice",
+        nnsacf::Message::UpdateSessionsResponse(_) => {
+            "answer to the update of the data sessions in a slice"
+        }
     }
 }
 
@@ -676,6 +690,14 @@ fn amf_event(event: &amf::Event, names: &BTreeMap<NodeId, String>) -> String {
         amf::Event::NoPolicy { error, .. } => {
             format!("got no policy for a phone: {error:?}")
         }
+        amf::Event::SlicesFull { phone, slices } => {
+            let slices = all_slices(slices);
+            format!("found no room for phone {} in {slices}", phone.get())
+        }
+        amf::Event::SlicesNotCounted(phone) => format!(
+            "lets phone {} in without knowing whether its slices have room, because nobody answers",
+            phone.get()
+        ),
         amf::Event::SlicesNotConfirmed(phone) => {
             format!(
                 "got no answer from phone {} about its new slices",
@@ -906,6 +928,56 @@ fn eir_event(event: &eir::Event) -> String {
     }
 }
 
+fn nsacf_event(event: &nsacf::Event, names: &BTreeMap<NodeId, String>) -> String {
+    let who = |member: &nsacf::Member| match member.session {
+        Some(session) => format!("session {session} of a phone"),
+        None => "a phone".to_owned(),
+    };
+    let count = |member: &nsacf::Member, count: usize| {
+        let kind = match (member.session, count) {
+            (Some(_), 1) => "session",
+            (Some(_), _) => "sessions",
+            (None, 1) => "phone",
+            (None, _) => "phones",
+        };
+        format!("{count} {kind}")
+    };
+    match event {
+        nsacf::Event::Admitted {
+            slice,
+            member,
+            count: now,
+        } => format!(
+            "let {} into slice {slice}, which has {} now",
+            who(member),
+            count(member, *now)
+        ),
+        nsacf::Event::Full {
+            slice,
+            member,
+            count: now,
+        } => format!(
+            "has no room for {} in slice {slice}, which has {}",
+            who(member),
+            count(member, *now)
+        ),
+        nsacf::Event::Left {
+            slice,
+            member,
+            count: now,
+        } => format!(
+            "knows that {} left slice {slice}, which has {} now",
+            who(member),
+            count(member, *now)
+        ),
+        nsacf::Event::PeerRestarted(peer) => format!(
+            "noticed that {} restarted, and counts nothing of before",
+            name(names, *peer)
+        ),
+        nsacf::Event::Ignored => "ignored a message that it does not expect".to_owned(),
+    }
+}
+
 /// What the register says about a device.
 const fn word(status: EquipmentStatus) -> &'static str {
     match status {
@@ -1051,6 +1123,9 @@ fn smf_event(event: &smf::Event, names: &BTreeMap<NodeId, String>) -> String {
         smf::Event::DataSessionWaits { session, .. } => {
             format!("lets session {session} of a phone wait for a UPF that restarted")
         }
+        smf::Event::DataSessionNotCounted { session, .. } => format!(
+            "lets session {session} of a phone in without knowing whether its slice has room, because nobody answers"
+        ),
         smf::Event::DataSessionRefused { session, cause, .. } => {
             format!("refused session {session} of a phone: {cause:?}")
         }
@@ -1819,6 +1894,7 @@ fn refused_slices(slices: &[RefusedSlice]) -> String {
             SliceRefusal::NotInNetwork => "in this network",
             SliceRefusal::NotInArea => "in this area",
             SliceRefusal::NotAuthenticated => "without authentication",
+            SliceRefusal::TooManyPhones { .. } => "while it is full",
         };
         format!("slice {} {reason}", refused.slice)
     });

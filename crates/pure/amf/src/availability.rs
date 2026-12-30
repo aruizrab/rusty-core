@@ -25,6 +25,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     Amf, Event, Message, Timer,
+    admission::Admission,
     phones::{Asked, Request, Step},
     waiting::LAST_EXPIRY,
 };
@@ -370,6 +371,7 @@ impl Amf {
             .collect();
         refused_slices.sort_by_key(|refused| refused.slice);
         request.refused_slices = refused_slices;
-        self.accept_allowed(id, request, allowed, subscribed, k_gnb, ctx);
+        let admission = Admission::new(request, allowed, subscribed.clone());
+        self.admit(id, admission, k_gnb, ctx);
     }
 }

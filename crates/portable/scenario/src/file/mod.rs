@@ -23,6 +23,8 @@ use crate::{
     spanned::Spanned,
 };
 
+mod admission;
+mod by_slice;
 mod contracts;
 mod drawn;
 mod flows;
@@ -44,6 +46,7 @@ mod values;
 mod who;
 mod yaml;
 
+use admission::NsacfFile;
 use contracts::ContractFiles;
 use groups::GroupFile;
 pub use growth::Growth;
@@ -149,6 +152,11 @@ struct NetworkFile {
     #[serde(default, deserialize_with = "present")]
     #[schemars(with = "EirFile", transform = without_default)]
     eir: Option<EirFile>,
+    /// The network slice admission control function (NSACF), which counts the phones and data sessions
+    /// in slices and lets nobody in once a slice is full. If absent, slices take any number.
+    #[serde(default, deserialize_with = "present")]
+    #[schemars(with = "NsacfFile", transform = without_default)]
+    nsacf: Option<NsacfFile>,
     /// How often a phone without a connection says that it is still there, which is every hour
     /// if absent. If it is silent for longer, the core gives it up.
     #[serde(default, deserialize_with = "present")]
@@ -901,6 +909,7 @@ impl File {
         }
         self.check_names(problems);
         self.check_prohibited(problems);
+        self.check_admission(problems);
         self.check_steps(problems);
     }
 
@@ -1037,6 +1046,7 @@ impl File {
                 slices,
                 nssf: self.network.nssf.map(|NssfFile {}| Nssf {}),
                 eir: self.network.eir.map(EirFile::into_eir),
+                nsacf: self.network.nsacf.map(NsacfFile::into_nsacf),
                 periodic_update: other_than_usual(self.network.periodic_update),
                 pcf: self.network.pcf.map(|PcfFile {}| Pcf {}),
                 upfs,

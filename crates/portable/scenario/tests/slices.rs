@@ -1,6 +1,7 @@
 //! Tests of slices that go away against `scenarios/slice-outages.yaml`.
 
 use std::collections::BTreeSet;
+use std::num::NonZeroU32;
 use std::time::Duration;
 
 use rusty_core_scenario::{Anchor, Problem, Scenario, Span, Step, What, Withdrawal};
@@ -201,4 +202,68 @@ fn a_withdrawal_comes_after_another_as_a_whole() {
     );
     let after = with(&[first, "slice: 2, after: s1, for: 1s"]);
     assert!(Scenario::parse(&after).is_ok());
+}
+
+/// The example whose network has this as `nsacf`.
+fn with_nsacf(nsacf: &str) -> String {
+    let yaml = include_str!("../../../../scenarios/full-slice.yaml");
+    let limits = "  nsacf:\n    slices:\n      \"2\": {phones: 6, sessions: 8}\n";
+    assert!(yaml.contains(limits));
+    yaml.replace(limits, &format!("  nsacf: {nsacf}\n"))
+}
+
+#[test]
+fn a_slice_can_have_limits() {
+    let limits = |yaml: &str| {
+        let scenario = Scenario::parse(yaml).unwrap();
+        let slices = scenario.network.nsacf.unwrap().slices.into_iter();
+        let slices = slices.map(|(slice, limits)| {
+            let limits = [limits.phones, limits.sessions].map(|limit| limit.map(NonZeroU32::get));
+            (slice.to_string(), limits)
+        });
+        slices.collect::<Vec<_>>()
+    };
+    assert_eq!(
+        limits(&with_nsacf(
+            "{slices: {\"2\": {phones: 1}, \"1\": {phones: 4000000000, sessions: 3}}}"
+        )),
+        [
+            ("1".to_owned(), [Some(4_000_000_000), Some(3)]),
+            ("2".to_owned(), [Some(1), None]),
+        ]
+    );
+}
+
+#[test]
+fn rejects_limits_of_slices_that_cannot_be() {
+    for (nsacf, expected) in [
+        ("{}", "missing field `slices`"),
+        ("{slices: {}}", "`slices` needs at least one slice"),
+        (
+            "{slices: {\"3\": {phones: 1}}}",
+            "the network has no slice 3",
+        ),
+        (
+            "{slices: {\"2\": {}}}",
+            "the limit of slice 2 needs `phones`, `sessions` or both",
+        ),
+        (
+            "{slices: {\"2\": {phones: 1}, \"02\": {phones: 1}}}",
+            "the limit of slice 2 is already on line",
+        ),
+        ("{slices: {\"2\": {phones: 0}}}", "nonzero"),
+        ("{slices: {\"2\": {phones: -1}}}", ""),
+        ("{slices: {\"2\": {sessions: 5000000000}}}", ""),
+        ("{slices: {\"2\": {sessions: null}}}", ""),
+        ("{slices: {\"2\": {phone: 1}}}", "unknown field `phone`"),
+    ] {
+        let problems = Scenario::parse(&with_nsacf(nsacf)).expect_err(nsacf);
+        println!("{nsacf}: {}", problems[0]);
+        assert_eq!(problems.len(), 1, "{problems:?}");
+        assert!(problems[0].message.contains(expected), "{}", problems[0]);
+    }
+    // Nobody but the function can have its name then.
+    let named = with_nsacf("{slices: {\"2\": {phones: 1}}}").replace("cameras", "nsacf");
+    let problems = Scenario::parse(&named).expect_err("a name of its own");
+    println!("{}", problems[0]);
 }

@@ -6,7 +6,7 @@
 use alloc::{boxed::Box, collections::BTreeSet, vec, vec::Vec};
 
 use rusty_core_codec::{
-    nas::{ConfigurationUpdateCommand, RefusedSlice},
+    nas::{ConfigurationUpdateCommand, RefusedSlice, SliceRefusal},
     ngap::{AmfUeNgapId, Cause, CauseNas},
     sbi::{SubscribedSlices, nsmf},
 };
@@ -78,6 +78,8 @@ struct NewSlices {
     /// Empty if the AMF has none for the phone, which has to register again then.
     allowed: Vec<Snssai>,
     refused: Vec<RefusedSlice>,
+    /// Whether the phone reads [`ConfigurationUpdateCommand::extended_refusals`].
+    is_extended: bool,
 }
 
 /// A change that the phone has not confirmed yet.
@@ -107,6 +109,7 @@ impl NewSlices {
             tracking_areas: self.names_area.then(|| vec![self.area]),
             allowed_slices: Some(self.allowed.clone()),
             refused_slices: self.refused.clone(),
+            extended_refusals: self.is_extended && !self.refused.is_empty(),
         }
     }
 }
@@ -130,6 +133,10 @@ impl Amf {
         let Some(slices) = self.new_slices(id) else {
             return;
         };
+        if self.ask_for_seats(id, &slices.allowed, ctx) {
+            // This happens again after the answer.
+            return;
+        }
         self.send_with_slices(id, slices.command(), &slices.allowed, ctx);
         // Without a count for that, the connection ends.
         if self.phones.is_released(id) {
@@ -160,7 +167,10 @@ impl Amf {
             // The NSSF can have chosen others for the phone than those that the AMF would.
             return None;
         }
-        let available = self.slices_at(id);
+        let mut available = self.slices_at(id);
+        let full = self.full_for(id);
+        available.retain(|slice| !full.contains(slice));
+        let is_extended = (self.phones.profile(id)).is_some_and(|it| it.reads_extended_refusals);
         let in_network = &self.config.slices;
         let entitlement = self.phones.entitlement(id)?;
         let Entitlement {
@@ -177,6 +187,13 @@ impl Amf {
             &slices::in_network(subscribed, in_network),
             &available,
         );
+        let refused = refused.into_iter().map(|mut refused| {
+            if is_extended && full.contains(&refused.slice) {
+                refused.reason = SliceRefusal::TooManyPhones { back_off: None };
+            }
+            refused
+        });
+        let refused = refused.collect();
         let has: BTreeSet<_> = (self.phones.registration_at(id)?.allowed_slices)
             .iter()
             .copied()
@@ -187,6 +204,7 @@ impl Amf {
             names_area,
             allowed,
             refused,
+            is_extended,
         })
     }
 
@@ -306,6 +324,7 @@ impl Amf {
         allowed: Vec<Snssai>,
         ctx: &mut Ctx<'_, Self>,
     ) {
+        self.leave_slices(supi, &allowed, ctx);
         let entitlement = self.phones.entitlement(id);
         let default = entitlement.and_then(|it| slices::for_sessions(&allowed, &it.subscribed));
         let Some(default_slice) = default else {

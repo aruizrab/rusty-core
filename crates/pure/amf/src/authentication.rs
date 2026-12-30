@@ -345,6 +345,7 @@ impl Amf {
                 Ok(whole) => {
                     request.whole = octets_of(&whole);
                     request.slices = whole.requested_slices.unwrap_or_default();
+                    request.reads_extended_refusals = whole.reads_extended_refusals;
                 }
                 Err(cause) => return self.reject(id, cause, ctx),
             },

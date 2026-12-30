@@ -27,7 +27,7 @@ use crate::{
     Misbehavior, MisbehaviorKind, Name, OpenSession, PhoneRate, Ping, PolicyChange, SessionType,
     Spread, Step, What, Who, Withdrawal,
     events::Kind,
-    faults::{DATA_NETWORK, EIR, FUNCTIONS, NSSF, PCF, UPF},
+    faults::{DATA_NETWORK, EIR, FUNCTIONS, NSACF, NSSF, PCF, UPF},
     spanned::Spanned,
 };
 
@@ -439,6 +439,7 @@ fn ends(interface: FaultInterface) -> &'static [Kind] {
             Other(NSSF),
             Other(PCF),
             Other(EIR),
+            Other(NSACF),
         ],
     }
 }
@@ -1221,7 +1222,9 @@ impl File {
         let nssf = self.network.nssf.as_ref().map(|_| NSSF);
         let pcf = self.network.pcf.as_ref().map(|_| PCF);
         let eir = self.network.eir.as_ref().map(|_| EIR);
-        FUNCTIONS.into_iter().chain(nssf).chain(pcf).chain(eir)
+        let nsacf = self.network.nsacf.as_ref().map(|_| NSACF);
+        let others = nssf.into_iter().chain(pcf).chain(eir).chain(nsacf);
+        FUNCTIONS.into_iter().chain(others)
     }
 
     /// Whether a gNB, function or anything else that is no phone has this name.

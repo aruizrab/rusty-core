@@ -172,6 +172,7 @@ fn rejects_a_phone_if_the_home_network_cannot_go_on() {
     assert_eq!(
         log.plain(),
         RegistrationReject {
+            extended_refusals: false,
             cause,
             refused_slices: vec![]
         }

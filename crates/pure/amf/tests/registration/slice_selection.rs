@@ -296,6 +296,7 @@ fn a_phone_gets_its_default_slice_if_the_gnb_has_no_other() {
             let reject = RegistrationReject {
                 cause: GmmCause::NoNetworkSlicesAvailable,
                 refused_slices,
+                extended_refusals: false,
             };
             assert_eq!(phone.open(log.nas()), Ok(reject.into()));
         }
@@ -351,6 +352,7 @@ fn a_phone_without_any_slice_is_rejected() {
         let reject = RegistrationReject {
             cause,
             refused_slices: refused_slices.to_vec(),
+            extended_refusals: false,
         };
         assert_eq!(phone.open(log.nas()), Ok(reject.into()));
         assert_eq!(log.failure(), Failure::Rejected(cause));

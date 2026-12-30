@@ -8,6 +8,7 @@
     reason = "clippy.toml allows it in tests, but not in what tests call"
 )]
 
+mod admission;
 mod counted;
 mod data_sessions;
 mod deregistration;
@@ -507,6 +508,7 @@ fn a_phone_only_gets_slices_that_the_area_has() {
                 let reject = RegistrationReject {
                     cause,
                     refused_slices,
+                    extended_refusals: false,
                 };
                 assert_eq!(phone.open(log.nas()), Ok(reject.into()));
                 network.assert_released();

@@ -9,6 +9,7 @@ use rusty_core_codec::{
     sbi::{
         namf, nausf,
         neir::{self, EquipmentStatus},
+        nnsacf,
         nnssf::{self, AreaSlices},
         npcf, nsmf, nudm,
     },
@@ -46,6 +47,8 @@ pub enum Message {
     Nausf(nausf::Message),
     /// To or from the equipment identity register.
     Neir(neir::Message),
+    /// The AMF asks the NSACF whether slices have room for a phone.
+    Nnsacf(nnsacf::Message),
     /// To or from the NSSF.
     Nnssf(nnssf::Message),
     /// To or from the PCF.
@@ -76,6 +79,7 @@ impl HideKeys for Message {
             Self::Namf(message) => Self::Namf(message.without_keys()),
             Self::Nausf(message) => Self::Nausf(message.without_keys()),
             Self::Neir(message) => Self::Neir(message.without_keys()),
+            Self::Nnsacf(message) => Self::Nnsacf(message.without_keys()),
             Self::Nnssf(message) => Self::Nnssf(message.without_keys()),
             Self::Npcf(message) => Self::Npcf(message.without_keys()),
             Self::Nsmf(message) => Self::Nsmf(message.without_keys()),
@@ -95,6 +99,7 @@ impl fmt::Debug for Message {
             Self::Namf(message) => message.fmt(f),
             Self::Nausf(message) => message.fmt(f),
             Self::Neir(message) => message.fmt(f),
+            Self::Nnsacf(message) => message.fmt(f),
             Self::Nnssf(message) => message.fmt(f),
             Self::Npcf(message) => message.fmt(f),
             Self::Nsmf(message) => message.fmt(f),
@@ -252,6 +257,15 @@ pub enum Event {
     /// A phone did not confirm such a change, although it was told several times. It loses the
     /// slices that went away, but gets no new ones before it is told again.
     SlicesNotConfirmed(AmfUeNgapId),
+    /// The NSACF said that these slices have no room for a phone.
+    SlicesFull {
+        /// The phone.
+        phone: AmfUeNgapId,
+        /// The slices.
+        slices: Vec<Snssai>,
+    },
+    /// The NSACF did not answer, and the phone gets its slices without being counted.
+    SlicesNotCounted(AmfUeNgapId),
     /// Another set of AMFs has all slices of a phone. This AMF serves the phone all the same,
     /// with those that it has.
     BetterServedBy {
