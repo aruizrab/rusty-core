@@ -33,9 +33,9 @@ impl Settling {
         self.within
     }
 
-    /// There can be delays with which it takes so long.
-    pub(crate) fn allow(&mut self, within: Duration) {
-        self.within = self.within.max(within);
+    /// With the delays of the scenario, it takes so long.
+    pub(crate) const fn set(&mut self, within: Duration) {
+        self.within = within;
     }
 
     /// Whether something may still go on that began then.

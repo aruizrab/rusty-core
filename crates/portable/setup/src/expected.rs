@@ -2,6 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::slice;
+use std::time::Duration;
 
 use rusty_core_node::{NodeId, RunEvent, Time};
 use rusty_core_scenario::{Phone, Scenario, What};
@@ -133,9 +134,18 @@ impl Expected {
             has_limits: scenario.has_limits(),
             ..Self::default()
         };
-        expected.settling.allow(scenario.settles_within());
+        expected.settle(scenario);
         expected.expect_outages(scenario);
         expected
+    }
+
+    /// Only what is judged needs time to settle. With limits, everything that differs is worth a note.
+    fn settle(&mut self, scenario: &Scenario) {
+        self.settling.set(if self.has_limits {
+            Duration::ZERO
+        } else {
+            scenario.settles_within()
+        });
     }
 
     /// Something is added to the run now. `all` has everything, and the others are about the new
@@ -149,7 +159,7 @@ impl Expected {
     ) {
         self.refused.extend(refused);
         self.has_limits |= all.has_limits();
-        self.settling.allow(all.settles_within());
+        self.settle(all);
         self.traffic.extend(traffic);
         self.expect_outages(all);
         if self.now.time == now {
