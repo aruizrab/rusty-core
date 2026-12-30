@@ -528,3 +528,18 @@ fn a_phone_that_comes_and_goes_gets_no_copies() {
     assert!(counts.received.packets > 2 * 300 * 45, "{counts:?}");
     assert_eq!(counts.repeated, Amount::default());
 }
+
+/// The hosts do not learn that it is gone, and go on. It orders the streams anew when it is back.
+#[test]
+fn a_phone_that_vanishes_gets_its_streams_again() {
+    let steps = "  dead: {at: 60s, who: g, do: vanish, for: 10s}\n";
+    let stream = "every: 1s, downlink: {packets: 1, octets: 100}";
+    let run = two_streams("", [stream; 2], steps, 120);
+    let counts = run.phones["g-1"];
+    // It is away for ten seconds, and opens its session a little later.
+    assert!(
+        (2 * 100..2 * 112).contains(&counts.received.packets),
+        "{counts:?}"
+    );
+    assert_eq!(counts.repeated, Amount::default());
+}

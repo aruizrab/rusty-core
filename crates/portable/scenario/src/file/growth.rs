@@ -194,12 +194,17 @@ impl Growth {
             return step.repeat().map_or(0, |_| rounds.saturating_mul(nodes));
         }
         let mut crowd = crowd.unwrap_or_else(|| self.everybody());
-        if step.word() != ActionWord::Register {
+        let comes_back = step.word() == ActionWord::Vanish && step.lasts.is_some();
+        if step.word() != ActionWord::Register && !comes_back {
             (crowd.habits, crowd.most_habits) = (0, 0);
         }
-        let all = crowd.members.saturating_add(crowd.habits);
+        let own = 1 + u64::from(comes_back);
+        let all = crowd
+            .members
+            .saturating_mul(own)
+            .saturating_add(crowd.habits);
         let limit = step.most_members();
-        let limit = limit.map(|most| u64::from(most).saturating_mul(1 + crowd.most_habits));
+        let limit = limit.map(|most| u64::from(most).saturating_mul(own + crowd.most_habits));
         let round = all.min(limit.unwrap_or(u64::MAX));
         round.saturating_mul(rounds)
     }

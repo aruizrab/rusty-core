@@ -158,6 +158,7 @@ impl HideKeys for Message {
                 Command::Register
                 | Command::Deregister
                 | Command::SwitchOff
+                | Command::Vanish { .. }
                 | Command::OpenSession { .. }
                 | Command::CloseSession(_)
                 | Command::Ping { .. }
@@ -922,6 +923,7 @@ fn uplink_from_phone(uplink: ue::Uplink) -> Uplink {
         ue::Uplink::LostSecond { identity } => Uplink::LostSecond { identity },
         ue::Uplink::Listen(identity) => Uplink::Listen(identity),
         ue::Uplink::StopListening(identity) => Uplink::StopListening(identity),
+        ue::Uplink::Silence => Uplink::Silence,
         ue::Uplink::Release => Uplink::Release,
     }
 }
@@ -953,6 +955,7 @@ fn uplink_to_phone(uplink: Uplink) -> ue::Uplink {
         Uplink::LostSecond { identity } => ue::Uplink::LostSecond { identity },
         Uplink::Listen(identity) => ue::Uplink::Listen(identity),
         Uplink::StopListening(identity) => ue::Uplink::StopListening(identity),
+        Uplink::Silence => ue::Uplink::Silence,
         Uplink::Release => ue::Uplink::Release,
     }
 }

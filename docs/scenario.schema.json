@@ -19,6 +19,11 @@
           "type": "string"
         },
         {
+          "const": "vanish",
+          "description": "The phone is gone from one moment to the next and tells nobody, as with an empty battery.\nWith `for`, it registers again after that time, if it was registered before or about to be.",
+          "type": "string"
+        },
+        {
           "const": "network_deregister",
           "description": "The network deregisters the phone (TS 24.501 §5.5.2.3).",
           "type": "string"
@@ -1660,11 +1665,16 @@
         },
         "for": {
           "$ref": "#/$defs/TimeOrRange",
-          "description": "After how long it is undone: messages are safe again, a slice comes back, or a policy\nends. It can be a range. Until the end of the run if absent."
+          "description": "After how long it is undone: messages are safe again, a slice comes back, a policy ends, or\neach phone that vanished registers again, counted from its own turn. It can be a\nrange. Until the end of the run if absent."
         },
         "gap": {
           "$ref": "#/$defs/Time",
           "description": "They do it one after the other, in the order of their numbers, with this time in between."
+        },
+        "keeps_keys": {
+          "default": false,
+          "description": "Whether a phone still has its keys when it comes back after `vanish`. Without it, a phone\nthat was not deregistered before has lost them, as with an empty battery (TS 24.501 §4.4.2.1).",
+          "type": "boolean"
         },
         "optional": {
           "default": false,

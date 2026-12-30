@@ -257,6 +257,8 @@ pub(crate) struct Timeline {
     /// The phones that will open a data session by themselves, with the number of that in the
     /// queue, and when they were told to register.
     opening: BTreeMap<NodeId, (u64, Time)>,
+    /// The phones that vanished and will come back, with the number of that in the queue.
+    returning: BTreeMap<NodeId, u64>,
 }
 
 /// How a step began.
@@ -318,6 +320,8 @@ enum Happens {
     Ends(u32),
     /// This phone opens its data session by itself, because of this event.
     Opens(NodeId, Option<EventId>),
+    /// This phone comes back, which vanished because of the step with this number.
+    Returns(NodeId, u32),
     /// The run is over.
     Stops,
 }
@@ -333,6 +337,8 @@ struct Line {
     left: Vec<(Time, NodeId)>,
     /// What to tell them, if that was clear before.
     message: Option<Message>,
+    /// After how long it is undone for each one, if everybody has a moment of their own for that.
+    lasts: Option<Duration>,
 }
 
 /// Something that happens at once.
@@ -481,6 +487,7 @@ impl Timeline {
                 | Happens::Joins(..)
                 | Happens::Ends(_)
                 | Happens::Opens(..)
+                | Happens::Returns(..)
                 | Happens::Stops => {}
             }
         }
@@ -568,6 +575,13 @@ impl Timeline {
                     if own == Some(place.number) {
                         self.opening.remove(&phone);
                         self.open(phone, cause, expected);
+                    }
+                }
+                Happens::Returns(phone, step) => {
+                    // Unless another step said meanwhile what the phone does.
+                    if self.returning.get(&phone) == Some(&place.number) {
+                        self.returning.remove(&phone);
+                        return self.bring_back(phone, step, nodes);
                     }
                 }
             }
@@ -866,7 +880,11 @@ impl Timeline {
         let members = (!is_link && !step.does.is_of_function()).then_some(nodes.len());
         let name = step.name.clone();
         let lasts = step.lasts(round, self.seed);
-        let end = lasts.map(|(lasts, _)| now.after(lasts));
+        let is_for_each = matches!(step.does, Does::Tell(_));
+        let of_each = lasts.map(|(lasts, _)| lasts).filter(|_| is_for_each);
+        let end = lasts
+            .filter(|_| !is_for_each)
+            .map(|(lasts, _)| now.after(lasts));
         let for_ns = lasts.and_then(|(lasts, is_drawn)| is_drawn.then(|| nanoseconds(lasts)));
         let rounds = step.repeat.and_then(|(_, rounds)| rounds);
         let next = step.repeat.and_then(|(every, rounds)| {
@@ -893,7 +911,7 @@ impl Timeline {
             let next_round = Happens::NextRound(round.saturating_add(1), number, nodes);
             self.enqueue(now.after(every), Turn::Begun, self.rank(number), next_round);
         }
-        self.announce(number, false, times, None);
+        self.announce(number, false, times, None, of_each);
         Some(self.say(
             number,
             TIMELINE,
@@ -932,6 +950,8 @@ impl Timeline {
         let times = own.pace.times(&nodes, now, 1, step.dice(self.seed));
         let name = step.name.clone();
         let wait_ns = own.is_drawn.then(|| nanoseconds(own.wait));
+        let lasts = step.lasts(1, self.seed);
+        let for_ns = lasts.and_then(|(lasts, is_drawn)| is_drawn.then(|| nanoseconds(lasts)));
         let next = step.stage(stage.saturating_add(1));
         let next = next.map(|next| now.after(next.wait));
         let is_cut = next.is_some_and(|next| next >= self.stop);
@@ -941,7 +961,7 @@ impl Timeline {
             let next_stage = Happens::NextStage(stage.saturating_add(1), number, parts);
             self.enqueue(next, Turn::Begun, self.rank(number), next_stage);
         }
-        self.announce(number, false, times, None);
+        self.announce(number, false, times, None, lasts.map(|(lasts, _)| lasts));
         let members = nodes.len();
         Some(self.say(
             number,
@@ -953,7 +973,7 @@ impl Timeline {
                     follows: self.waiting.follows(number),
                     event: self.waiting.event(number),
                     wait_ns: self.waiting.drawn_wait(number).map(nanoseconds),
-                    for_ns: None,
+                    for_ns,
                 }
             } else {
                 StepEvent::NextStage {
@@ -978,7 +998,7 @@ impl Timeline {
                 // If newer ones count, nothing goes back.
                 let message = self.changes.end(number)?;
                 if !is_replaced {
-                    self.announce(number, true, vec![(self.now, node)], Some(message));
+                    self.announce(number, true, vec![(self.now, node)], Some(message), None);
                 }
                 node
             }
@@ -989,6 +1009,23 @@ impl Timeline {
             Does::Tell(_) | Does::Restart | Does::Disconnect => TIMELINE,
         };
         Some(self.say(number, node, StepEvent::Undone(name)))
+    }
+
+    /// What the step did to this phone is undone now. It registers again if it was registered before,
+    /// or about to be. Otherwise it stays away, and nothing is undone.
+    fn bring_back(
+        &mut self,
+        phone: NodeId,
+        number: u32,
+        nodes: &dyn Nodes<AnyNode>,
+    ) -> Option<Action<AnyNode>> {
+        let name = self.step(number)?.name.clone();
+        let is_due = matches!(nodes.node(phone), Some(AnyNode::Phone(own)) if own.has_vanished_from_network());
+        if !is_due {
+            return None;
+        }
+        self.announce(number, true, vec![(self.now, phone)], None, None);
+        Some(self.say(number, phone, StepEvent::Undone(name)))
     }
 
     /// The only cause is what added the step. It never names what it waited for, or what waits for
@@ -1008,6 +1045,7 @@ impl Timeline {
         undoes: bool,
         left: Vec<(Time, NodeId)>,
         message: Option<Message>,
+        lasts: Option<Duration>,
     ) {
         let Some((first, _)) = left.last() else {
             return;
@@ -1022,6 +1060,7 @@ impl Timeline {
             cause: None,
             left,
             message,
+            lasts,
         };
         self.lines.insert(line, line_of_step);
     }
@@ -1038,7 +1077,7 @@ impl Timeline {
             return;
         };
         let (step, undoes, cause) = (line.step, line.undoes, line.cause);
-        let message = line.message.clone();
+        let (message, lasts) = (line.message.clone(), line.lasts);
         let next = line.left.pop();
         if let Some((at, _)) = line.left.last() {
             let place = Place { at: *at, ..place };
@@ -1050,8 +1089,20 @@ impl Timeline {
             (Some((_, to)), Some(message)) => {
                 self.due.push_back(Due::Told { cause, to, message });
             }
-            (Some((_, node)), None) if !undoes => self.apply(step, node, cause, nodes, expected),
-            _ => {}
+            (Some((_, node)), None) if undoes => {
+                self.tell(node, &Order::Phone(Command::Register), cause, expected);
+            }
+            (Some((_, node)), None) => {
+                self.apply(step, node, cause, nodes, expected);
+                if let Some(end) = lasts.map(|lasts| self.now.after(lasts))
+                    && end < self.stop
+                {
+                    let returns = Happens::Returns(node, step);
+                    let number = self.enqueue(end, Turn::Undone, self.rank(step), returns);
+                    self.returning.insert(node, number);
+                }
+            }
+            (None, _) => {}
         }
     }
 
@@ -1113,6 +1164,9 @@ impl Timeline {
         cause: Option<EventId>,
         expected: &mut Expected,
     ) {
+        if order.decides_over_vanished() {
+            self.returning.remove(&phone);
+        }
         if order.ends_registration() {
             // A registration wins over a removal by the network at the same moment.
             let is_new = self
@@ -1203,6 +1257,7 @@ impl Timeline {
                 | Happens::Joins(..)
                 | Happens::Ends(_)
                 | Happens::Opens(..)
+                | Happens::Returns(..)
                 | Happens::Stops => false,
             })
     }

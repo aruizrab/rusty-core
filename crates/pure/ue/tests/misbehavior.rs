@@ -53,6 +53,7 @@ impl Log {
             | Uplink::LostSecond { .. }
             | Uplink::Listen(_)
             | Uplink::StopListening(_)
+            | Uplink::Silence
             | Uplink::Release
             | Uplink::Data { .. } => None,
         });
