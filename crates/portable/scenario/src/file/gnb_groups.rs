@@ -8,6 +8,7 @@ use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_saphyr::Location;
 
+use super::limits::GnbLimitsFile;
 use super::radio::{FURTHEST, PositionFile};
 use super::{File, GnbFile, Problems, Time, Word, no_gnb, present, without_default};
 use crate::{GnbGroup, Name, RadioProtection, spanned::Spanned};
@@ -53,6 +54,10 @@ pub(super) struct GnbGroupFile {
     #[serde(default, deserialize_with = "present")]
     #[schemars(with = "u8", range(min = 10, max = 150), transform = without_default)]
     height: Option<Spanned<u8>>,
+    /// As for a single gNB, for each of them.
+    #[serde(default, deserialize_with = "present")]
+    #[schemars(with = "GnbLimitsFile", transform = without_default)]
+    limits: Option<GnbLimitsFile>,
     /// As for a single gNB.
     #[serde(default)]
     #[schemars(with = "Vec<RadioProtection>", extend("uniqueItems" = true))]
@@ -114,6 +119,7 @@ impl GnbGroupFile {
             xn,
             position,
             height: self.height.clone(),
+            limits: self.limits.clone(),
             cannot_protect: self.cannot_protect.clone(),
         })
     }

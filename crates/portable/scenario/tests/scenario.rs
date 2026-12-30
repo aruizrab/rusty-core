@@ -702,8 +702,12 @@ const WORDS: [(&str, &str, &str, &str); 24] = [
 #[test]
 fn rejects_a_map_in_place_of_a_word() {
     let schema = serde_json::from_str(&json_schema()).expect("a schema in JSON");
-    let tested = WORDS.map(|(place, ..)| place.to_owned());
-    assert_eq!(places_of_words(&schema, ""), BTreeSet::from(tested));
+    let mut tested = BTreeSet::from(WORDS.map(|(place, ..)| place.to_owned()));
+    for kind in ["Rate", "Size", "Time", "Phones"] {
+        tested.insert(format!("/$defs/{kind}OrNone/anyOf/1"));
+        tested.insert(format!("/$defs/Changed{kind}/anyOf/2"));
+    }
+    assert_eq!(places_of_words(&schema, ""), tested);
 
     for (_, from, to, word) in WORDS {
         let written = |value: &str| edited(from, &to.replace("WORD", value));
@@ -712,6 +716,22 @@ fn rejects_a_map_in_place_of_a_word() {
             let yaml = written(&format!("{{{word}:{nothing}}}"));
             let problems = Scenario::parse(&yaml).expect_err(&yaml);
             assert_eq!(problems[0].message, "expected string scalar");
+        }
+    }
+    // The word of limits, which stands among numbers.
+    let cell = |new: &str| format!("limits: {{cell: {{{new}}}}}\ngnbs:");
+    let step =
+        |new: &str| format!("timeline:\n  a: {{at: 1s, who: gnb-1, do: change_limits, {new}}}");
+    for key in ["downlink", "queue", "delay", "phones"] {
+        for (from, to) in [
+            ("gnbs:", &cell as &dyn Fn(&str) -> String),
+            ("timeline:", &step),
+        ] {
+            assert!(Scenario::parse(&edited(from, &to(&format!("{key}: none")))).is_ok());
+            let yaml = edited(from, &to(&format!("{key}: {{none: }}")));
+            let problems = Scenario::parse(&yaml).expect_err(&yaml);
+            let expected = "invalid type: map, expected a limit or `none`";
+            assert_eq!(problems[0].message, expected);
         }
     }
     let block = edited("do: register", "do:\n      register:");

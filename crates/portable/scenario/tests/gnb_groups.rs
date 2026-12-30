@@ -383,3 +383,17 @@ fn a_long_list_is_refused_before_each_gnb_gets_a_copy() {
         found.first()
     );
 }
+
+#[test]
+fn each_gnb_of_a_group_has_its_limits() {
+    let with = |limits: &str| edited(&[("count: 5", &format!("count: 5, limits: {limits}"))]);
+    let scenario = Scenario::parse(&with("{cell: {phones: 2}}")).expect("valid");
+    let phones = |gnb: &str| scenario.gnbs[gnb].limits.as_ref()?.cell.phones;
+    assert_eq!(phones("masts-1"), Some(2));
+    assert_eq!(phones("masts-5"), Some(2));
+    assert_eq!(phones("town"), None);
+
+    // What is wrong is said once.
+    let found = Scenario::parse(&with("{cell: {queue: 1MB}}")).expect_err("wrong");
+    assert_eq!(found.len(), 1, "{found:?}");
+}

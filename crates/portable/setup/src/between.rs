@@ -8,8 +8,10 @@ use rusty_core_ue as ue;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    AnyNode, Event, Expected, Faults, Message, Timer, limits::Limits, measurements::Measurements,
-    timeline::Timeline,
+    AnyNode, Event, Expected, Faults, Message, Timer,
+    limits::Limits,
+    measurements::Measurements,
+    timeline::{Links, Timeline},
 };
 
 /// Makes the steps of a scenario happen, lets messages wait where the network is full, and measures the nodes. It is
@@ -38,8 +40,11 @@ impl Hook<AnyNode> for Between {
     }
 
     fn act(&mut self, now: Time, nodes: &dyn Nodes<AnyNode>) -> Option<Action<AnyNode>> {
-        self.timeline
-            .act(now, nodes, &mut self.faults, &mut self.expected)
+        let links = &mut Links {
+            faults: &mut self.faults,
+            limits: &mut self.limits,
+        };
+        self.timeline.act(now, nodes, links, &mut self.expected)
     }
 
     fn leave(

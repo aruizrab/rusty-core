@@ -95,6 +95,7 @@ fn some_get_in_anyway() {
                 cause,
                 s_tmsi,
                 nas,
+                attempt: None,
                 can_use_two: false,
             },
         );

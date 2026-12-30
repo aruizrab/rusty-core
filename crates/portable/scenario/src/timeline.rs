@@ -7,7 +7,10 @@ use rusty_core_codec::session::{BitRate, FiveQi};
 use rusty_core_types::{Snssai, Tac};
 use serde::{Deserialize, Serialize};
 
-use crate::{Action, MessageFault, Name, ProfileName, Scenario, Span, Start, as_nanos, is_off};
+use crate::{
+    Action, LimitChange, Limited, MessageFault, Name, ProfileName, Scenario, Span, Start, as_nanos,
+    is_off,
+};
 
 /// Something that happens, under its name in [`Scenario::timeline`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -70,6 +73,8 @@ pub enum What {
     /// All phones may use something else in all their data sessions together. No two steps do that
     /// at the same time.
     ChangePhoneRate(PhoneRate),
+    /// A cell or links carry something else. If several steps change the same number, the one that began last counts.
+    ChangeLimits(LimitChange),
 }
 
 /// Who does a step. They are chosen when it begins, and have to fit to everything here.
@@ -194,7 +199,9 @@ pub struct NamedStep {
     /// Whether what it does says itself that something strikes or misbehaves. Otherwise, the step
     /// is all that says so.
     pub shows_itself: bool,
-    /// As [`Step::interferes`].
+    /// The limit that it changes, if it does that.
+    pub limits: Option<LimitChange>,
+    /// As [`Step::interferes`], but not if it changes a limit.
     pub interferes: bool,
 }
 
@@ -204,7 +211,9 @@ impl Step {
     #[must_use]
     pub const fn interferes(&self) -> bool {
         match self.what {
-            What::Messages(_) | What::Restart(_) | What::Disconnect(_) => true,
+            What::Messages(_) | What::Restart(_) | What::Disconnect(_) | What::ChangeLimits(_) => {
+                true
+            }
             What::Phones { .. }
             | What::HandOver { .. }
             | What::WithdrawSlice(_)
@@ -238,6 +247,23 @@ impl Who {
 }
 
 impl Scenario {
+    /// Whether something in the network has a limit or takes time, from the start or because of a step.
+    #[must_use]
+    pub fn has_limits(&self) -> bool {
+        let mut steps = self.timeline.values();
+        self.starts_with_limits()
+            || steps
+                .any(|step| matches!(&step.what, What::ChangeLimits(change) if change.sets_limit()))
+    }
+
+    /// The same, but only from the start.
+    #[must_use]
+    pub fn starts_with_limits(&self) -> bool {
+        let own = self.gnbs.values().filter_map(|gnb| gnb.limits.as_ref());
+        let mut limits = own.chain([&self.limits.all]);
+        limits.any(Limited::limits_something)
+    }
+
     /// How the recording calls each step, at the place of its number.
     #[must_use]
     pub fn named_steps(&self) -> Vec<NamedStep> {
@@ -245,15 +271,19 @@ impl Scenario {
         let steps = steps.map(|(name, step)| NamedStep {
             name: name.to_string(),
             fault: step.fault,
-            interferes: step.interferes(),
-            shows_itself: step.interferes()
-                || matches!(
-                    step.what,
-                    What::Phones {
-                        action: Action::Misbehave(_),
-                        ..
-                    }
-                ),
+            limits: match &step.what {
+                What::ChangeLimits(change) => Some(change.clone()),
+                _ => None,
+            },
+            interferes: step.interferes() && !matches!(step.what, What::ChangeLimits(_)),
+            shows_itself: match step.what {
+                What::Phones {
+                    action: Action::Misbehave(_),
+                    ..
+                } => true,
+                What::ChangeLimits(_) => false,
+                _ => step.interferes(),
+            },
         });
         steps.collect()
     }
