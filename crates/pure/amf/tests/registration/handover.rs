@@ -28,7 +28,7 @@ use rusty_core_codec::{
 };
 use rusty_core_crypto::key::{KGnb, NextHop};
 use rusty_core_node::NodeId;
-use rusty_core_types::GnbId;
+use rusty_core_types::{GnbId, PduSessionId};
 
 use crate::{
     data_sessions::{
@@ -461,6 +461,18 @@ fn a_phone_moves_without_a_session_that_stays() {
     assert_eq!(log.n2, []);
 }
 
+/// The sessions that the new gNB is told to let go of.
+fn released_by_new_gnb(log: &Log) -> Vec<PduSessionId> {
+    let sessions = |message: &ngap::Message| match message {
+        ngap::Message::PduSessionResourceReleaseCommand(command) => {
+            assert_eq!(command.ran_ue_id, NEW_RAN_ID);
+            command.sessions.iter().map(|it| it.session).collect()
+        }
+        _ => Vec::new(),
+    };
+    log.n2.iter().flat_map(sessions).collect()
+}
+
 /// Its SMF knows nothing of the handover (TS 23.502 §4.9.1.3.3).
 #[test]
 fn a_new_session_with_the_number_of_one_that_moved_did_not_move() {
@@ -473,22 +485,14 @@ fn a_new_session_with_the_number_of_one_that_moved_did_not_move() {
         .map(|it| it.operation.context)
         .collect();
     assert_eq!(completed, [FIRST]);
+    // The new gNB still has the one before.
+    assert_eq!(released_by_new_gnb(&log), [session(6)]);
 }
 
 /// The new gNB lets go of what it took if it does not move, or has ended meanwhile. Else it would
 /// refuse it later (TS 38.413 §8.2.1.4).
 #[test]
 fn the_new_gnb_releases_what_did_not_move() {
-    let released = |log: &Log| -> Vec<_> {
-        let sessions = |message: &ngap::Message| match message {
-            ngap::Message::PduSessionResourceReleaseCommand(command) => {
-                assert_eq!(command.ran_ue_id, NEW_RAN_ID);
-                command.sessions.iter().map(|it| it.session).collect()
-            }
-            _ => Vec::new(),
-        };
-        log.n2.iter().flat_map(sessions).collect()
-    };
     // Its SMF refuses after the new gNB took it.
     let (mut network, _) = with_sessions();
     let id = prepare(&mut network).amf_ue_id;
@@ -496,7 +500,7 @@ fn the_new_gnb_releases_what_did_not_move() {
     let answers = [for_gnb(ToGnb::HandOver(Transfer(vec![5]))), stays()];
     answer_all(&mut network, &asked, answers);
     let log = network.n2_from(OTHER_GNB, arrived(id));
-    assert_eq!(released(&log), [session(6)]);
+    assert_eq!(released_by_new_gnb(&log), [session(6)]);
     assert_eq!(updates(&log.smf).len(), 2);
     // So it can get the session again.
     let log = transfer(&mut network, SMF, 6, ToGnb::SetUp(Transfer(vec![4])));
@@ -511,7 +515,7 @@ fn the_new_gnb_releases_what_did_not_move() {
     let id = commanded(&mut network);
     gone(&mut network);
     let log = network.n2_from(OTHER_GNB, arrived(id));
-    assert_eq!(released(&log), [session(6)]);
+    assert_eq!(released_by_new_gnb(&log), [session(6)]);
     assert_eq!(told(&log.smf), [(1, HandoverState::Completed, None)]);
 
     // Its SMF has it released already.
@@ -520,7 +524,7 @@ fn the_new_gnb_releases_what_did_not_move() {
     transfer(&mut network, SMF, 6, ToGnb::Release(Transfer(vec![3])));
     gone(&mut network);
     let log = network.n2_from(OTHER_GNB, arrived(id));
-    assert_eq!(released(&log), [session(6)]);
+    assert_eq!(released_by_new_gnb(&log), [session(6)]);
 }
 
 /// Nothing is left of a handover that did not get far.

@@ -572,7 +572,11 @@ fn a_phone_that_is_lost_during_the_path_switch_is_forgotten_everywhere() {
         },
         cause: Some(ngap::Cause::Nas(ngap::CauseNas::Deregister)),
     };
-    assert_eq!(is_told(&bench.amf(let_go)), 1);
+    assert_eq!(is_told(&bench.amf(let_go.clone())), 1);
+    // It has not arrived, so the old gNB still has it.
+    let mut bench = connected();
+    accept(&mut bench);
+    assert_eq!(is_told(&bench.amf(let_go)), 0);
     // Not if the AMF has answered.
     let mut bench = arrived();
     bench.amf(switched());
