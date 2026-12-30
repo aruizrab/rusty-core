@@ -152,9 +152,8 @@ impl control::Recordings for Shelf {
                             .abandon()
                             .map_err(|error| self.cannot_record(&error))?;
                         return Err(full(format!(
-                            "the list of what there is alone goes beyond the {} MiB that the \
-                             recording may have",
-                            limit >> 20
+                            "the list of what there is alone goes beyond the {limit} octets that \
+                             the recording may have"
                         )));
                     }
                     let place = Same::new(recording.directory());
@@ -528,7 +527,10 @@ mod tests {
         let mut shelf = shelf("start", MEBIBYTE, 10 * MEBIBYTE);
         let error = shelf.start(&run, &history, None).err().unwrap();
         assert_eq!(error.code, Code::ResourceExhausted);
-        assert!(error.message.contains("beyond the 1 MiB"), "{error}");
+        assert!(
+            error.message.contains("beyond the 1048576 octets"),
+            "{error}"
+        );
         assert_eq!(fs::read_dir(&shelf.directory).unwrap().count(), 0);
         shelf.limits.each = 5 * MEBIBYTE;
         assert!(shelf.start(&run, &history, None).is_ok());
