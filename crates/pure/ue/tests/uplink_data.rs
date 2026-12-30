@@ -527,3 +527,20 @@ fn a_session_without_a_radio_part_is_asked_for_again() {
     assert_eq!(bench.ping(1), [not_sent(1, SendFailure::NotOpen)]);
     assert_eq!(pings(&bench.ping(2)), [id(2)]);
 }
+
+/// TS 23.502 §4.3.7. The connection stays, and so does the other session.
+#[test]
+fn a_session_without_radio_can_come_back() {
+    let mut bench = Bench::online();
+    bench.open(2, 2, accept());
+    let released = |session| Downlink::SessionReleased {
+        session: id(session),
+    };
+    assert_eq!(bench.radio(released(1)), NOTHING);
+    // One that it does not have changes nothing.
+    assert_eq!(bench.radio(released(9)), NOTHING);
+    assert_eq!(pings(&bench.ping(2)), [id(2)]);
+    assert_eq!(bench.ping(1), [later_request(&[1])]);
+    assert_eq!(pings(&bench.ready(1)), [id(1)]);
+    assert_eq!(bench.accept(None, &[]), [SERVED]);
+}

@@ -517,7 +517,8 @@ impl Phone {
             State::Registering(_) => true,
             State::Deregistered(deregistered) => {
                 deregistered.will_register()
-                    || deregistered.register_elsewhere && self.will_go_elsewhere()
+                    || deregistered.register_elsewhere
+                        && (self.is_elsewhere() || self.will_go_elsewhere())
                     || self.is_coming_back()
             }
             State::Registered(_) | State::Leaving(_) => false,

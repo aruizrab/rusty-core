@@ -8,7 +8,7 @@ use rusty_core_codec::{
     gtpu::{Downlink, Message as TunnelMessage, Packet, PduSessionContainer},
     pfcp::{
         ApplyAction, CreatePdr, Direction, ForwardingParameters, LocalTunnel, NetworkInstance,
-        OuterHeaderCreation, Pdi, PhoneTraffic, Seid, SourceInterface, Tunnel,
+        OuterHeaderCreation, Pdi, PdrId, PhoneTraffic, Seid, SourceInterface, Tunnel,
     },
     rate::Way,
     traffic::{Amount, Example, IpPacket, Ipv4Header, TunnelDatagram, amount_of},
@@ -138,6 +138,10 @@ impl Session {
         });
         if !is_open {
             return Err(DropReason::GateClosed);
+        }
+
+        if (self.usage.as_ref()).is_some_and(|usage| usage.is_used_up(&pdr.urrs)) {
+            return Err(DropReason::QuotaUsedUp);
         }
 
         // These rules also mark the packets with their flow (TS 29.244 §5.4.2).
@@ -388,6 +392,7 @@ impl Upf {
                             }
                             Ok(Decision::Buffer(data, notifies)) => {
                                 let pdr = pdr.id;
+                                self.hear_session(id, ctx);
                                 return self.buffer(id, pdr, (data, notifies), packet, ctx);
                             }
                             Err(reason) => Err(reason),
@@ -396,6 +401,9 @@ impl Upf {
                 }
             }
         };
+        if let Some(id) = session {
+            self.hear_session(id, ctx);
+        }
         match (result, session, matched) {
             (Ok(sent), Some(id), Some(pdr)) => self.sent((id, pdr, way), packet, sent, ctx),
             (Err(reason), ..) => self.drop(session, reason, packet.amount(), ctx),
@@ -404,7 +412,13 @@ impl Upf {
         }
     }
 
-    pub(crate) fn count_forwarded(&mut self, id: Seid, way: Way, amount: Amount) {
+    pub(crate) fn count_forwarded(
+        &mut self,
+        id: Seid,
+        pdr: PdrId,
+        (way, amount): (Way, Amount),
+        ctx: &mut Ctx<'_, Self>,
+    ) {
         if let Some(session) = self.sessions.get_mut(&id) {
             session.count(|traffic| {
                 let sum = match way {
@@ -413,6 +427,7 @@ impl Upf {
                 };
                 *sum = sum.plus(amount);
             });
+            self.measure(id, pdr, (way, amount), ctx);
         }
     }
 

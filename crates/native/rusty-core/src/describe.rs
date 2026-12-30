@@ -1057,6 +1057,9 @@ fn smf_event(event: &smf::Event, names: &BTreeMap<NodeId, String>) -> String {
             let five_qi = five_qi.get();
             format!("changed session {session} of a phone to {up} up, {down} down, 5QI {five_qi}")
         }
+        smf::Event::DataSessionQuiet { session, .. } => {
+            format!("gives the radio of session {session} of a phone back, because nothing comes")
+        }
         smf::Event::DataSessionNotChanged {
             session, reason, ..
         } => {
@@ -1167,6 +1170,9 @@ fn upf_event(event: &upf::Event, names: &BTreeMap<NodeId, String>) -> String {
         upf::Event::SessionEstablished(session) => format!("created session {:#x}", session.0),
         upf::Event::SessionModified(session) => format!("changed session {:#x}", session.0),
         upf::Event::SessionDeleted(session) => format!("deleted session {:#x}", session.0),
+        upf::Event::SessionInactive(session) => {
+            format!("noticed that nothing comes in session {:#x}", session.0)
+        }
         upf::Event::Dropped {
             session, reason, ..
         } => {
@@ -1248,6 +1254,7 @@ const fn dropped_by_upf(reason: upf::DropReason) -> &'static str {
         upf::DropReason::NoMatch => "no rule is about it",
         upf::DropReason::Rule => "a rule says so",
         upf::DropReason::GateClosed => "nothing may pass in this direction",
+        upf::DropReason::QuotaUsedUp => "the session has used up what it may",
         upf::DropReason::AboveRate => "they are more than the highest rate",
         upf::DropReason::NotIpv4 => "it is not an IPv4 packet",
         upf::DropReason::NoRoute => "the UPF does not know where it should go",
@@ -2219,6 +2226,10 @@ timeline:
             (
                 smf::Event::DataSessionReleased { supi, session },
                 "ended session 1 of a phone",
+            ),
+            (
+                smf::Event::DataSessionQuiet { supi, session },
+                "gives the radio of session 1 of a phone back, because nothing comes",
             ),
             (
                 smf::Event::NothingToRelease { supi, session },
