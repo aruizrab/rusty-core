@@ -848,10 +848,11 @@
     position: fixed;
     top: 0;
     left: 0;
-    width: 100%;
-    max-width: none;
-    height: 50dvh;
-    max-height: none;
+    /* Also if somebody gave it another size when the page was wider. */
+    min-width: 100%;
+    max-width: 100%;
+    min-height: 50dvh;
+    max-height: 50dvh;
     resize: none;
   }
 
@@ -868,13 +869,15 @@
     position: fixed;
     top: 0;
     left: 0;
-    width: 50%;
-    height: 100dvh;
-    max-height: none;
+    min-width: 50%;
+    max-width: 50%;
+    min-height: 100dvh;
+    max-height: 100dvh;
     resize: none;
   }
 
   .run:has(> .detail:not(.empty)) .window {
-    height: 65dvh;
+    min-height: 65dvh;
+    max-height: 65dvh;
   }
 }

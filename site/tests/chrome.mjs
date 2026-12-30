@@ -15,13 +15,17 @@ class NoAnswer extends Error {}
 
 /** Serves a directory, and starts a browser with `profile` as its own. */
 export async function openBrowser(directory, profile) {
+  if (!directory) throw new Error("say in SITE where the built site is");
   const chrome = findBrowser();
   const server = await serve((path) => readFile(join(directory, path.endsWith("/") ? `${path}index.html` : path)));
 
   const browser = spawn(chrome, [
     ...FLAGS, "--remote-debugging-port=0", `--user-data-dir=${profile}`, "about:blank",
   ], { stdio: ["ignore", "ignore", "pipe"] });
-  const ended = new Promise((resolve) => browser.on("exit", resolve));
+  const ended = new Promise((resolve) => {
+    browser.on("exit", resolve);
+    browser.on("error", (error) => resolve(error.message));
+  });
   const address = await new Promise((resolve, reject) => {
     let said = "";
     browser.stderr.on("data", (text) => {
@@ -30,6 +34,10 @@ export async function openBrowser(directory, profile) {
       if (found) resolve(found);
     });
     ended.then((code) => reject(new Error(`the browser ended with ${code}\n${said}`)));
+  }).catch((error) => {
+    // Otherwise the server keeps the tests from ending.
+    server.close();
+    throw error;
   });
   const socket = new WebSocket(address);
   await new Promise((resolve, reject) => {
@@ -114,6 +122,7 @@ class Page {
       const { text, exception } = params.exceptionDetails;
       this.problems.push(exception?.description ?? text);
     }
+    if (method === "Runtime.consoleAPICalled" && params.type === "error") this.problems.push(params.args.map((one) => one.value ?? one.description).join(" "));
     if (method === "Log.entryAdded" && params.entry.level === "error") this.problems.push(`${params.entry.text} ${params.entry.url ?? ""}`);
   }
 
@@ -181,6 +190,28 @@ class Page {
     await this.send("Input.dispatchMouseEvent", { type: "mousePressed", ...at(0), ...mouse });
     for (let step = 1; step <= steps; step++) await this.send("Input.dispatchMouseEvent", { type: "mouseMoved", ...at(step), ...mouse });
     await this.send("Input.dispatchMouseEvent", { type: "mouseReleased", ...at(steps), ...mouse, buttons: 0 });
+  }
+
+  /** Moves two fingers away from each other, from 40 to 120 px. */
+  async pinch([x, y]) {
+    const at = (way) => [{ x: x - way, y, id: 1 }, { x: x + way, y, id: 2 }];
+    await this.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: at(20) });
+    for (let way = 25; way <= 60; way += 5) await this.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: at(way) });
+    await this.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+  }
+
+  async turnWheel([x, y], down) {
+    await this.send("Input.dispatchMouseEvent", { type: "mouseWheel", x, y, deltaX: 0, deltaY: down });
+  }
+
+  /** Drops files or directories of this computer on the page. */
+  async drop([x, y], files) {
+    const data = { items: [], files, dragOperationsMask: 1 };
+    for (const type of ["dragEnter", "dragOver", "dragOver", "drop"]) {
+      await this.send("Input.dispatchDragEvent", { type, x, y, data });
+      // The browser only drops them once it knows that the page takes them.
+      await wait(200);
+    }
   }
 
   /** What a screen reader gets: the role and the name of everything. */

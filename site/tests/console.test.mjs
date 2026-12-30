@@ -29,6 +29,8 @@ const middle = (page, selector, nth = 0) =>
   }, selector, nth);
 const now = (page) => page.do(() => document.querySelector(".now")?.innerText);
 const focused = (page) => page.do(() => {
+  // Its text is that of everything.
+  if (document.activeElement === document.body) return "nothing";
   const { ariaLabel, innerText = "", className, tagName } = document.activeElement;
   return `${tagName}.${className.baseVal ?? className}: ${ariaLabel ?? innerText.trim()}`;
 });
@@ -120,6 +122,8 @@ describe("the console", { concurrency: 3 }, () => {
         const page = await browser.open("/console/?run=one-ping", { ...size, isDark });
         await page.until("the scenario runs", () => document.querySelector(".canvas [data-mark]"));
         await check(page, "a live run", size);
+        const [red] = await page.do(() => getComputedStyle(document.body).backgroundColor.match(/\d+/g).map(Number));
+        assert.ok(isDark ? red < 80 : red > 175, `the page is ${red} of 255 bright`);
         await page.do(() => {
           const until = document.querySelector(".until select");
           until.value = "end";
@@ -180,6 +184,13 @@ describe("the console", { concurrency: 3 }, () => {
     const before = await now(page);
     await page.press("Enter");
     await page.until("one step", (before) => document.querySelector(".now").innerText !== before, before);
+    const atRest = await page.do(() => document.querySelector(".play").innerText);
+    await page.do(() => document.activeElement.blur());
+    await page.press(" ");
+    await page.until("Space plays", (atRest) => document.querySelector(".play").innerText !== atRest, atRest);
+    await page.press(" ");
+    await page.until("Space stops it", (atRest) => document.querySelector(".play").innerText === atRest, atRest);
+    for (const button of [/What is what/, /About this run/, /Open another/]) await tabTo(page, button);
     assert.deepEqual(page.problems, []);
   });
 
@@ -338,7 +349,53 @@ stop: {at: 200s}
       assert.deepEqual([next[0] - sizeNow[0], next[1] - sizeNow[1]], by, `the size of a window follows Shift and ${key}`);
       sizeNow = next;
     }
+    await page.send("Emulation.setDeviceMetricsOverride", { ...PHONE, deviceScaleFactor: 1, mobile: false });
+    await page.until("the window fits on a narrow page", () => {
+      const { left, right } = document.querySelector(".window").getBoundingClientRect();
+      return left === 0 && right === innerWidth;
+    });
     assert.deepEqual(page.problems, []);
+  });
+
+  /** How far the first two marks are from each other. */
+  const spread = async (page) => {
+    const [a, b] = [await placeOf(page, "[data-mark]"), await placeOf(page, "[data-mark]", 1)];
+    return Math.hypot(a[0] - b[0], a[1] - b[1]);
+  };
+
+  test("zooms with the wheel, two fingers and the buttons", async () => {
+    const page = await openExample(LAPTOP);
+    const start = await spread(page);
+    await page.turnWheel(await middle(page, ".sheet"), -100);
+    const near = await spread(page);
+    assert.ok(near > start * 1.1, `the wheel zooms from ${start} to ${near}`);
+    const press = async (name) => page.click(await middle(page, `[aria-label='${name}']`));
+    await press("Zoom out");
+    const far = await spread(page);
+    assert.ok(far < near * 0.9, `the button zooms out from ${near} to ${far}`);
+    await press("Zoom in");
+    assert.ok((await spread(page)) > far * 1.1, "the button zooms in");
+    await press("Tidy up");
+    assert.ok(Math.abs((await spread(page)) - start) < 3, "everything is back");
+    assert.deepEqual(page.problems, []);
+
+    const phone = await openExample(PHONE);
+    const before = await spread(phone);
+    await phone.pinch(await middle(phone, ".sheet"));
+    const after = await spread(phone);
+    assert.ok(after > before * 1.5, `two fingers zoom from ${before} to ${after}`);
+    assert.deepEqual(phone.problems, []);
+  });
+
+  test("opens a recorded run that is dropped on the page", async () => {
+    const example = join(import.meta.dirname, "../../console/example");
+    for (const dropped of [[example], ["events.parquet", "manifest.json"].map((name) => join(example, name))]) {
+      const page = await browser.open("/console/", LAPTOP);
+      await middle(page, ".runs button");
+      await page.drop([600, 400], dropped);
+      await page.until("the run", () => document.querySelector(".canvas [data-mark]") && document.querySelector(".messages .line"));
+      assert.deepEqual(page.problems, []);
+    }
   });
 
   test("chooses a time and a speed by dragging and with the keys", async () => {
