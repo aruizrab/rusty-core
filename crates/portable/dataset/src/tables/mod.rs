@@ -699,6 +699,8 @@ impl Sent {
                 }
                 uplink @ (Uplink::HearsBetter(_)
                 | Uplink::Arrive { .. }
+                | Uplink::UsesSecond { .. }
+                | Uplink::LostSecond { .. }
                 | Uplink::Listen(_)
                 | Uplink::StopListening(_)
                 | Uplink::Release) => in_words("radio", tagged(uplink)?),
@@ -728,6 +730,9 @@ impl Sent {
                 | Downlink::HandOver { .. }
                 | Downlink::NewKey(_)
                 | Downlink::Arrived
+                | Downlink::UseSecond { .. }
+                | Downlink::SecondServes(_)
+                | Downlink::LeaveSecond
                 | Downlink::Page(_)
                 | Downlink::Release
                 | Downlink::NoConnection) => in_words("radio", tagged(downlink)?),

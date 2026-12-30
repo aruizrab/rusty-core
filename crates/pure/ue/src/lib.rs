@@ -121,6 +121,7 @@ mod ping;
 mod radio_keys;
 mod refusals;
 mod registration;
+mod second_gnb;
 mod service;
 mod session;
 mod sim_card;
@@ -566,19 +567,15 @@ impl Phone {
         }
         // Whatever it says, its gNB knows it.
         self.stop_arriving(ctx);
-        let downlink = match downlink {
-            Downlink::Data {
-                session, packet, ..
-            } => return self.receive_packet(session, &packet, ctx),
-            Downlink::HandOver {
-                to,
-                command,
-                without,
-            } => return self.hand_over(to, command, &without, ctx),
-            Downlink::NewKey(count) => return self.take_new_key(count, ctx),
-            Downlink::SessionReleased { session } => return self.lose_user_plane(session),
-            Downlink::Arrived => return self.check_area(ctx),
-            other => other,
+        if let Downlink::Data {
+            session, packet, ..
+        } = downlink
+        {
+            self.receive_packet(session, &packet, ctx);
+            return;
+        }
+        let Some(downlink) = self.obey_gnb(downlink, ctx) else {
+            return;
         };
         if self.has_heard_about_room(&downlink, ctx) {
             return;
@@ -661,6 +658,9 @@ impl Phone {
                 | Downlink::HandOver { .. }
                 | Downlink::NewKey(_)
                 | Downlink::Arrived
+                | Downlink::UseSecond { .. }
+                | Downlink::SecondServes(_)
+                | Downlink::LeaveSecond
                 | Downlink::Data { .. },
             ) => {
                 let from = phone.gnb;
@@ -668,6 +668,33 @@ impl Phone {
                 state
             }
         });
+    }
+
+    /// Does what a gNB says about gNBs and the keys for them. Returns the message if it is about
+    /// something else.
+    fn obey_gnb(&mut self, downlink: Downlink, ctx: &mut Ctx<'_>) -> Option<Downlink> {
+        match downlink {
+            Downlink::HandOver {
+                to,
+                command,
+                without,
+            } => self.hand_over(to, command, &without, ctx),
+            Downlink::NewKey(count) => self.take_new_key(count, ctx),
+            Downlink::SessionReleased { session } => self.lose_user_plane(session),
+            Downlink::Arrived => self.check_area(ctx),
+            Downlink::UseSecond {
+                gnb,
+                command,
+                counter,
+                sessions,
+            } => self.use_second(gnb, command, counter, sessions, ctx),
+            Downlink::SecondServes(sessions) => self.second_serves(sessions, ctx),
+            Downlink::LeaveSecond => {
+                self.forget_second(ctx);
+            }
+            other => return Some(other),
+        }
+        None
     }
 
     /// The phone finds out why when it wants to use the session. In any other state, it has given
@@ -684,6 +711,7 @@ impl Phone {
             Timer::SuciLifetime => return self.identity.forget_suci(ctx),
             Timer::Measurement => return self.measure_again(ctx),
             Timer::Arrival => return self.not_arrived(ctx),
+            Timer::SecondArrival => return self.lose_second(ctx),
             Timer::Misbehave => return self.misbehave(ctx),
             Timer::NoRoom => return self.try_again_for_room(ctx),
             _ => {}
@@ -963,6 +991,7 @@ impl Phone {
         }
         if matches!(uplink, Uplink::Connect { .. }) {
             self.stop_arriving(ctx);
+            self.forget_second(ctx);
             self.choose_gnb(ctx.now());
             self.tries_here();
         }
@@ -984,12 +1013,16 @@ impl Node for Phone {
                 Message::Downlink(downlink) if from == self.gnb => {
                     self.handle_downlink(downlink, ctx);
                 }
+                Message::Downlink(downlink) if self.is_second_gnb(from) => {
+                    self.hear_second(&downlink, ctx);
+                }
                 Message::NotSent(uplink) => self.send_there(from, uplink, ctx),
                 Message::Downlink(_) | Message::Uplink(_) => {
                     ctx.emit(|| Event::Unexpected { from });
                 }
             },
         }
+        self.forget_second_if_idle(ctx);
         self.open_wanted(ctx);
         self.send_waiting(ctx);
         self.listen_if_idle(ctx);
