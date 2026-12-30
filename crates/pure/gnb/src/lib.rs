@@ -53,10 +53,11 @@
 //!   the AMF did.
 //! - Its radio does not number packets, so it does not tell the next gNB which one is next (TS 38.413
 //!   §8.4.6), and ignores what another says about that.
+//! - It takes a Handover Command that comes after its handover was cancelled for the answer to the next
+//!   handover, if it already waits for one. Nothing in the command names its request, and N2 keeps
+//!   the order (TS 38.413 §8.4.1.3, §8.4.5), so only a fault can make one that late.
 //! - It knows how much the data sessions of a phone may use, but does not limit the rate of
 //!   packets, and treats all flows alike.
-//! - The AMF only hears of a NAS message that did not reach a phone if that left while the message waited in
-//!   a full cell, and not if it had left before (issue #499).
 //! - It takes every flow with a guaranteed rate, also if it could not keep the promise, and a change of
 //!   a session cannot remove a flow.
 //! - Pages go out at once, not only when a phone listens (TS 38.304 §7.1), and never get lost in a
@@ -386,6 +387,9 @@ impl Gnb {
     fn handle_uplink(&mut self, phone: NodeId, uplink: Uplink, ctx: &mut Ctx<'_>) {
         match uplink {
             Uplink::Connect { .. } if !self.is_ready() => reject(phone, ctx),
+            Uplink::Connect { nas, .. } if self.connections.is_copy(phone, &nas) => {
+                ctx.emit(|| Event::Unexpected { from: phone });
+            }
             Uplink::Connect {
                 cause,
                 s_tmsi,
@@ -398,7 +402,7 @@ impl Gnb {
                     turn_away(phone, ctx);
                     return;
                 }
-                let ran_ue_id = self.connections.add(phone, can_use_two, ctx.now());
+                let ran_ue_id = self.connections.add(phone, &nas, can_use_two, ctx.now());
                 let message = InitialUeMessage {
                     ran_ue_id,
                     nas,
@@ -475,7 +479,14 @@ impl Node for Gnb {
     /// The phones in the cell still listen. They do not tell the gNB so again, because in a real
     /// cell it does not have to know them. Neighbors that an operator added belong to its
     /// configuration.
+    ///
+    /// It keeps on a disk which numbers it gave last, and goes on from there. So a message from before
+    /// the restart matches nothing, and no other phone gets it. TS 23.007 §15A.1.1 recommends this to an
+    /// eNodeB for its tunnels.
     fn restart_after(&mut self, before: &Self) {
+        self.connections.count_on_from(&before.connections);
+        self.sessions.count_on_from(&before.sessions);
+        self.handovers.count_on_from(&before.handovers);
         self.listeners.clone_from(&before.listeners);
         // A limit can be set after the state for a restart was made.
         self.config.most_phones = before.config.most_phones;
