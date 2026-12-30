@@ -63,7 +63,22 @@ expect "a line that the newest history lacks is not lost" "a,b,c" "$(history "1 
 expect "a branch or a fork cannot change the history" "a" "$(history "1 main 1 1/a" "2 other 1 2/b" "3 main 2 3/c")"
 expect "a history that cannot be read is left out" "a" "$(history "1 main 1 1/a" "2 main 1 broken")"
 expect "but not all of them" "refused" "$(history "1 main 1 broken" "2 main 1 broken")"
+expect "without any history there is nothing" "" "$(history "1 other 1 1/a")"
 expect "the newest twenty are enough" "$(seq -s , 2 21)" "$(mapfile -t many < <(for i in {10..30}; do echo "$i main 1 $i/$((i - 9))"; done); history "${many[@]}")"
+
+# The names are the same for two runs of a pull request, but not for two of main, or for a draft and what it becomes.
+groups() { # the groups that ci.yml has, or those that it should have
+  local job
+  if [[ $1 == has ]]; then
+    grep -A 2 'concurrency:' .github/workflows/ci.yml | grep -v '^--'
+  else
+    for job in $(sed -n 's/^    needs: \[\(.*, .*\)\]$/\1/p' .github/workflows/ci.yml | tr -d ,); do
+      printf '    concurrency:\n      group: ci-%s-%s-%s\n      cancel-in-progress: true\n' "$job" \
+        "\${{ github.event.pull_request.number || github.run_id }}" "\${{ github.event.pull_request.draft }}"
+    done
+  fi
+}
+expect "a new run cancels each job that ci needs, and only for the same pull request" "$(groups should)" "$(groups has)"
 
 goals=$(mktemp)
 milestones() { # text below the heading
