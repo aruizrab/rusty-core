@@ -829,14 +829,16 @@ mod first {
             core.0 = None;
             let done = bench.run_until(after(second));
             core.note(&done);
-            // What came in the new tunnel has waited for what may come in the old one.
-            assert_eq!(brief(&done)[0], "core, send 5:1/3 6:1/5", "{second}");
-            let done = brief(&bench.run_until(after(second + 29)));
-            assert!(!done.iter().any(|did| did.contains("refused")), "{done:?}");
+            assert_eq!(brief(&done), ["core, send 5:1/3 6:1/5"], "{second}");
+            assert_eq!(brief(&bench.run_until(after(second + 27))), [""; 0]);
             let sequence = u8::try_from(second / 30).unwrap();
             for tunnel in [1, 3] {
-                let done = upf(&mut bench, packet(tunnel, sequence));
-                assert!(!done.iter().any(|did| did.contains("lost")), "{done:?}");
+                // It may wait a moment for packets of the other gNB that could come before it.
+                let mut done = upf(&mut bench, packet(tunnel, sequence));
+                done.extend(brief(
+                    &bench.run_until(after(second + if tunnel == 1 { 28 } else { 29 })),
+                ));
+                assert_eq!(done, [format!("phone gets {sequence}")]);
             }
         }
         assert_eq!(core.refuses(&mut bench), [""; 0]);
@@ -1440,12 +1442,14 @@ mod second {
         assert!(added[0].forwarding.is_some());
     }
 
-    /// Then only the first gNB can get the packets to the phone, once it has said where.
+    /// Then only the first gNB can get the packets to the phone, once it has said where. Until then, they wait here,
+    /// and so does the end marker behind them.
     #[test]
     fn packets_go_back_if_the_phone_is_gone() {
         let mut bench = serving();
         bench.phone(PHONE, Uplink::Release);
-        assert_eq!(upf(&mut bench, packet(1, 1)), ["lost, BetweenGnbs"]);
+        assert_eq!(upf(&mut bench, packet(1, 1)), [""; 0]);
+        assert_eq!(upf(&mut bench, packet(3, 3)), [""; 0]);
         let confirm = |released| SNodeReleaseConfirm {
             first_id: FIRST,
             second_id: HERE,
@@ -1454,9 +1458,26 @@ mod second {
         };
         let addresses = Some(AfterRelease(wanted(&[5])));
         let done = says(&mut bench, OTHER_GNB, confirm(addresses));
-        assert_eq!(done, [""; 0]);
+        assert_eq!(done, ["other gets 1 in 50"]);
         assert_eq!(upf(&mut bench, packet(1, 2)), ["other gets 2 in 50"]);
-        assert_eq!(upf(&mut bench, packet(3, 3)), ["lost, BetweenGnbs"]);
+        // Nobody has said where this one should go, until all is over.
+        let forget = UeContextRelease {
+            source_id: HERE,
+            target_id: FIRST,
+        };
+        let done = says(&mut bench, OTHER_GNB, forget);
+        assert_eq!(done, ["lost, BetweenGnbs"]);
+    }
+
+    /// So many packets wait for the first gNB to say where it wants them, and not more.
+    #[test]
+    fn only_so_many_packets_wait_to_go_back() {
+        let mut bench = serving();
+        bench.phone(PHONE, Uplink::Release);
+        for _ in 0..1024 {
+            assert_eq!(upf(&mut bench, packet(1, 1)), [""; 0]);
+        }
+        assert_eq!(upf(&mut bench, packet(1, 1)), ["lost, BetweenGnbs"]);
     }
 
     /// The phone went to another first gNB while they waited for their turn in the cell.
@@ -1590,8 +1611,9 @@ mod second {
         says(&mut bench, OTHER_GNB, STOP);
         bench.run_until(after(10));
         says(&mut bench, OTHER_GNB, STOP);
+        bench.run_until(after(39));
         assert_eq!(bench.gnb().known_guests(), 1);
-        bench.run_until(after(15));
+        bench.run_until(after(40));
         assert_eq!(bench.gnb().known_guests(), 0);
     }
 

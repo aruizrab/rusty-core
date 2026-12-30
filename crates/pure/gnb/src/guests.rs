@@ -50,6 +50,10 @@ const OVERALL_TIMEOUT: Duration = Duration::from_secs(15);
 /// How long a session stays that goes back to the first gNB, while the guest has others here. Our
 /// choice: longer than the core takes to send the packets there, also if a message is lost.
 const LONGEST_FORWARDING: Duration = Duration::from_secs(15);
+/// How long the gNB passes on what still comes for a guest that it does not serve any more, if the first gNB does
+/// not say that it needs nothing more. Our choice: until that one has asked the core a second time (see
+/// `paths.rs`), because the answer to the first request can be lost.
+const LONGEST_FORWARDING_FOR_ALL: Duration = Duration::from_secs(40);
 /// How often the gNB says that it stops, before it forgets the guest. Our choice. The specification
 /// says so once.
 const RELEASE_TRIES: u8 = 3;
@@ -155,6 +159,12 @@ impl Guests {
         self.all.get(&id)?.phone
     }
 
+    /// Whether this was a guest that is not here any more, while the first gNB may still want its packets.
+    pub(crate) fn has_gone(&self, id: RanUeNgapId) -> bool {
+        let guest = self.all.get(&id);
+        guest.is_some_and(|guest| guest.phone.is_none() && !guest.is_served())
+    }
+
     /// The guest that another gNB talks about. It may not know the number from here yet.
     fn find(
         &mut self,
@@ -212,7 +222,12 @@ impl Guest {
             stage => stage,
         };
         if self.stage != Stage::Served {
-            self.timer = Some(ctx.set_timer(OVERALL_TIMEOUT, Timer::Guest(id)));
+            let time = if self.stage == Stage::Left {
+                LONGEST_FORWARDING_FOR_ALL
+            } else {
+                OVERALL_TIMEOUT
+            };
+            self.timer = Some(ctx.set_timer(time, Timer::Guest(id)));
         }
     }
 

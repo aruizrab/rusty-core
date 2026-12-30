@@ -452,9 +452,9 @@ fn the_first_gnb_ends_it() {
     // Nobody says that the gNB may forget the phone.
     let mut bench = serving();
     xn(&mut bench, OTHER_GNB, stop(None));
-    assert_eq!(bench.run_until(after(14)), []);
+    assert_eq!(bench.run_until(after(39)), []);
     assert_eq!(bench.gnb().known_guests(), 1);
-    assert_eq!(bench.run_until(after(15)), []);
+    assert_eq!(bench.run_until(after(40)), []);
     assert_forgotten(&mut bench);
 }
 
@@ -515,9 +515,9 @@ fn the_gnb_ends_it() {
     operator(&mut bench, release());
     bench.run_until(after(10));
     xn(&mut bench, OTHER_GNB, MAY_STOP);
-    assert_eq!(bench.run_until(after(24)), []);
+    assert_eq!(bench.run_until(after(49)), []);
     assert_eq!(bench.gnb().known_guests(), 1);
-    assert_eq!(bench.run_until(after(25)), []);
+    assert_eq!(bench.run_until(after(50)), []);
     assert_forgotten(&mut bench);
 }
 

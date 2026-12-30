@@ -30,7 +30,7 @@ use rusty_core_codec::{
     xnap::{SessionForwarding, UeContextRelease},
 };
 use rusty_core_node::{NodeId, TimerId};
-use rusty_core_types::PduSessionId;
+use rusty_core_types::{PduSessionId, Teid};
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -45,9 +45,9 @@ const CORE_TIMEOUT: Duration = Duration::from_secs(30);
 const PAUSE: Duration = Duration::from_secs(1);
 /// How often the gNB asks the core before it changes its mind. Our choice.
 const CORE_TRIES: u8 = 3;
-/// How long a session that came back keeps its old tunnel after each request to the core, if no end marker
-/// comes. Our choice: until the gNB asks again if there is no answer, and a little longer.
-const OLD_TUNNEL: Duration = Duration::from_secs(40);
+/// How long the packets in the old tunnel of a session that came back still go to the former second gNB, so that
+/// they stay behind those before them. Our choice: that gNB forgets the phone later.
+const OLD_WAY: Duration = Duration::from_secs(10);
 
 /// The end of a tunnel from the UPF.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -135,6 +135,16 @@ impl Gnb {
         paths.elsewhere.contains_key(&session) && !is_wanted
     }
 
+    /// The tunnel that a session has now, if the core may still send its packets in this one. It looks through all
+    /// phones that use two gNBs, because that is rare: the core has not answered for a while.
+    pub(crate) fn replaced_by(&self, old: Teid) -> Option<Teid> {
+        self.seconds.paths.iter().find_map(|(id, paths)| {
+            let is_it = |end: &End| end.gnb.is_none() && end.tunnel.teid == old;
+            let (session, _) = paths.elsewhere.iter().find(|(_, end)| is_it(end))?;
+            Some(self.sessions.get(*id, *session)?.downlink)
+        })
+    }
+
     /// From now on, packets for the sessions of the second gNB go there (TS 37.340 §10.2.2, step 8).
     pub(crate) fn pass_on(&mut self, id: RanUeNgapId, ctx: &mut Ctx<'_>) {
         let phone = self.connections.of_ran_id(id).and_then(|it| it.phone);
@@ -188,7 +198,7 @@ impl Gnb {
             let downlink = self.sessions.new_tunnel(&self.forwards);
             self.sessions.change_downlink(id, session, downlink);
             self.forwards.note_end(before, false);
-            self.end_later(before, OLD_TUNNEL, ctx);
+            self.end_later(before, OLD_WAY, ctx);
             let forwarding = self.accept_forwarding(&flows, &flows, (Link::Xn, downlink));
             addresses.extend(forwarding.map(|forwarding| SessionForwarding {
                 session,
@@ -286,21 +296,12 @@ impl Gnb {
         let Some(paths) = self.seconds.paths.get_mut(&id) else {
             return;
         };
-        // Until the core answers, packets can come in the old tunnels as well.
-        let coming_back = wanted.iter().filter(|(_, end)| end.gnb.is_none());
-        let old = coming_back.filter_map(|(session, _)| paths.elsewhere.get(session));
-        let old: Vec<_> = (old.filter(|end| end.gnb.is_none()))
-            .map(|end| end.tunnel.teid)
-            .collect();
         paths.asked = Some(Asked {
             wanted,
             is_refused: false,
             timer,
             tries,
         });
-        for downlink in old {
-            self.end_later(downlink, OLD_TUNNEL, ctx);
-        }
     }
 
     /// The core has answered (TS 38.413 §8.2.5.2).

@@ -89,15 +89,18 @@ The simulated radio has no layers. A phone and a gNB exchange whole messages and
 - In a swap, packets go from the old second gNB to the new one through the first (TS 37.340
   §10.5.2). So the two need no tunnel between them.
 - The first gNB tells a second one to forget the phone only when the core has moved all tunnels away
-  from it, or when the phone is gone. Without that word, the second one forgets the phone after 15
-  seconds.
+  from it, or when the phone is gone. Without that word, the second one forgets the phone after 40
+  seconds, so that packets still get through if one answer of the core is lost.
+- If a phone leaves its second gNB before the first one has said where it wants the packets, as when it is
+  handed over to that same gNB, they wait there until it has.
 - If the core refuses to send packets to the second gNB, the session goes back. If it refuses to
   send them back to the first, that one asks up to three times, a second apart, and then gives up.
 - If the core does not answer, the first gNB asks again every 30 seconds. It never takes silence for a
   refusal, because the core may have moved the packets. If they were to go to the second gNB, the session
   goes back after three times. For packets that have to come back, the first gNB asks until it gets an
-  answer, and takes them in the old tunnel and in the new one until then. A refusal does not end that,
-  because it does not say in which of the two they come.
+  answer. Until then it takes them in the old tunnel and in the new one, and for 40 seconds also those that
+  the second gNB still gets. A refusal does not end that, because it does not say in which of the two they
+  come.
 - An answer has to name all sessions of the request (TS 38.413 §8.2.5.2). If it does not, it belongs to
   another request, and the first gNB goes on waiting. Requests have no numbers, so if a scenario delays a
   copy of a request until after a later one, the core takes the copy for the newest wish. The packets then

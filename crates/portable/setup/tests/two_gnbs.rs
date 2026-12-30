@@ -602,30 +602,100 @@ fn packets_follow_after_late_copies() {
 fn packets_follow_after(fault: &str, start: u64, release_after: Option<u64>) {
     let yaml = slow_network().replace("timeline:\n", &format!("timeline:\n{fault}"));
     let mut simulation = simulation(&yaml);
-    let node = |name: &str| {
-        let mut names = simulation.names.iter();
-        *names.find(|(_, it)| *it == name).expect("a node").0
-    };
-    let [phone, west, east] = ["bus-1", "west", "east"].map(node);
+    let [phone, west, east] = ["bus-1", "west", "east"].map(|name| node(&simulation, name));
     let add = Command::AddSecond {
         phone,
         gnb: east,
         sessions: vec![],
     };
-    let mut found = Seen::default();
-    wait(&mut simulation, start, &mut found);
+    let mut all = PingCount::default();
+    ping_until(&mut simulation, phone, start, 250, &mut all);
     let message = gnb::Message::Command(add).into();
-    simulation.sim.send(west, west, message, &mut found);
+    simulation.sim.send(west, west, message, &mut all);
     if let Some(millis) = release_after {
-        wait(&mut simulation, millis, &mut found);
+        ping_until(&mut simulation, phone, start + millis, 250, &mut all);
         let message = gnb::Message::Command(Command::ReleaseSecond { phone }).into();
-        simulation.sim.send(west, west, message, &mut found);
+        simulation.sim.send(west, west, message, &mut all);
     }
-    wait(&mut simulation, 150_000, &mut found);
-    if release_after.is_none_or(|millis| millis >= 100) {
-        assert!(found.0.contains("SecondGnbAdded"), "{fault}");
+    ping_until(&mut simulation, phone, 160_000, 250, &mut all);
+    all.are_complete(&mut simulation, &format!("{fault} {release_after:?}"));
+}
+
+/// No packet is lost when a phone goes to a gNB that it uses already, or to another one.
+#[test]
+fn a_phone_goes_to_its_second_gnb() {
+    for to in ["east", "middle"] {
+        for pause in [100, 1000] {
+            let mut simulation = simulation(&slow_network());
+            let [phone, west, east, to] =
+                ["bus-1", "west", "east", to].map(|name| node(&simulation, name));
+            let add = Command::AddSecond {
+                phone,
+                gnb: east,
+                sessions: vec![],
+            };
+            let go = Command::HandOver {
+                phone,
+                to,
+                hears: true,
+            };
+            let mut all = PingCount::default();
+            wait(&mut simulation, 5000, &mut Seen::default());
+            for (command, until) in [(add, 5000 + pause), (go, 8000)] {
+                let message = gnb::Message::Command(command).into();
+                simulation.sim.send(west, west, message, &mut all);
+                ping_until(&mut simulation, phone, until, 1, &mut all);
+            }
+            all.are_complete(&mut simulation, &format!("{pause}"));
+        }
     }
-    let phone = BTreeSet::from([phone]);
-    let gnbs = ping(&mut simulation, &phone, 1100);
-    assert!(!gnbs.is_empty(), "{fault} {release_after:?}");
+}
+
+fn node(simulation: &Simulation, name: &str) -> NodeId {
+    let mut names = simulation.names.iter();
+    *names.find(|(_, it)| *it == name).expect("a node").0
+}
+
+/// How many pings a phone sent and how many answers it got.
+#[derive(Default)]
+struct PingCount {
+    phone: Option<NodeId>,
+    sent: u32,
+    answered: u32,
+}
+
+impl Observer<AnyNode> for PingCount {
+    fn event(&mut self, event: &RunEvent<'_, Message, Timer, Event>) {
+        let is_answer = matches!(
+            event.kind,
+            EventKind::Reported(Event::Phone(ue::Event::PingAnswered { .. }))
+        );
+        self.answered += u32::from(is_answer && self.phone == Some(event.node));
+    }
+}
+
+impl PingCount {
+    fn are_complete(mut self, simulation: &mut Simulation, case: &str) {
+        let end = simulation.sim.now().after(Duration::from_secs(5));
+        simulation.sim.run_until(end, &mut self);
+        assert!(self.sent > 500, "{case}");
+        assert_eq!(self.answered, self.sent, "{case}");
+    }
+}
+
+/// The phone pings a host all the time until then. It has a session after five seconds.
+fn ping_until(simulation: &mut Simulation, phone: NodeId, end: u64, gap: u64, all: &mut PingCount) {
+    all.phone = Some(phone);
+    while simulation.sim.now() < Time::from_nanos(end * 1_000_000) {
+        if simulation.sim.now() >= Time::from_nanos(5_000_000_000) {
+            let ping = ue::Command::Ping {
+                session: PduSessionId::new(1).expect("a valid number"),
+                to: Ipv4Addr::new(198, 51, 100, 1),
+            };
+            simulation.sim.send(phone, phone, ping.into(), all);
+            all.sent += 1;
+        }
+        let next = simulation.sim.now().after(Duration::from_millis(gap));
+        simulation.sim.run_until(next, all);
+    }
 }

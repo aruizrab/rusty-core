@@ -124,7 +124,14 @@ impl Gnb {
         };
         match packet.message {
             gtpu::Message::Data(_) | gtpu::Message::EndMarker => {
-                let Some((sender, downlink)) = self.downlink(link, packet.teid) else {
+                let is_end = packet.message == gtpu::Message::EndMarker;
+                let known = self.downlink(link, packet.teid);
+                let known = known.or_else(|| {
+                    let downlink = self.replaced_by(packet.teid);
+                    let downlink = downlink.filter(|_| link == Link::N3 && !is_end);
+                    Some((Sender::Upf, downlink?))
+                });
+                let Some((sender, downlink)) = known else {
                     self.refuse_packet((link, from), &packet, ctx);
                     return;
                 };
@@ -138,10 +145,16 @@ impl Gnb {
                 };
                 if is_early {
                     self.keep((sender, downlink), (link, from, datagram), ctx);
-                } else if packet.message == gtpu::Message::EndMarker {
+                } else if is_end {
                     self.end_tunnel(sender, downlink, (&packet, &datagram), ctx);
                 } else {
-                    self.receive_for_phone(downlink, &packet, &datagram, ctx);
+                    let receiver = self.sessions.of_tunnel(downlink);
+                    let has_gone = receiver.is_some_and(|(id, _)| self.guests.has_gone(id));
+                    if has_gone && !self.forwards.is_away(downlink) {
+                        self.keep_for_other(downlink, (link, from, datagram), ctx);
+                    } else {
+                        self.receive_for_phone(downlink, &packet, &datagram, ctx);
+                    }
                 }
             }
             gtpu::Message::EchoRequest => {

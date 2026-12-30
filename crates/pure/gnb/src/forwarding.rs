@@ -59,6 +59,10 @@ pub(crate) struct Forwards {
     /// The tunnels in which the UPF does not send any more, although nobody else has the session yet.
     #[serde(default)]
     ended: BTreeSet<Teid>,
+    /// What came from the UPF for phones that are not here any more, until another gNB says where it wants
+    /// that.
+    #[serde(default)]
+    left_behind: BTreeMap<Teid, VecDeque<Waiting>>,
 }
 
 /// Where the packets of a session go.
@@ -290,6 +294,10 @@ impl Gnb {
             timer: None,
         };
         self.forwards.away.insert(downlink, away);
+        let left_behind = self.forwards.left_behind.remove(&downlink);
+        for (link, from, datagram) in left_behind.unwrap_or_default() {
+            self.receive_in_tunnel(link, from, datagram, ctx);
+        }
         if self.forwards.ended.contains(&downlink) {
             // The end marker came before the news from the other gNB.
             let end = Packet {
@@ -381,6 +389,17 @@ impl Gnb {
         } else {
             here.from_upf.push_back(waiting);
             self.wait_no_longer(downlink, ctx);
+        }
+    }
+
+    /// Keeps a datagram for a guest that is not here any more, because its other gNB is about to say where it
+    /// wants that.
+    pub(crate) fn keep_for_other(&mut self, downlink: Teid, waiting: Waiting, ctx: &mut Ctx<'_>) {
+        let queue = self.forwards.left_behind.entry(downlink).or_default();
+        if queue.len() < MAX_WAITING {
+            queue.push_back(waiting);
+        } else {
+            self.lose_waiting(downlink, [waiting], ctx);
         }
     }
 
@@ -658,6 +677,9 @@ impl Gnb {
             return;
         }
         self.stop_forwarding(downlink, ctx);
+        if let Some(waiting) = self.forwards.left_behind.remove(&downlink) {
+            self.lose_waiting(downlink, waiting, ctx);
+        }
         if let Some(here) = self.forwards.here.remove(&downlink) {
             self.forwards.from_gnbs.remove(&here.tunnel);
             cancel(here.timer, ctx);
