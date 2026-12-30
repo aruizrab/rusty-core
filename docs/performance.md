@@ -171,6 +171,63 @@ rusty-core batch --seeds 1-24 --jobs 4 scenarios/first-dataset.yaml | tail -n 1
 rusty-core batch --seeds 1-12 --jobs 4 --record runs/many scenarios/first-dataset.yaml | tail -n 1
 ```
 
+## Runs per hour
+
+How many runs a machine makes in an hour follows from the scenario and the machine:
+
+> **Runs per hour = 3600 × runs at once ÷ seconds of one run**
+>
+> **Runs at once** = the processors, or the memory ÷ the memory of one run if that is less
+
+**The seconds of one run** are a sum. Count how often each of these happens in the run, multiply by its microseconds, add
+all up and divide by a million:
+
+| Microseconds for each | `batch` | `batch`, recorded | The same with N2, N3 and N4 | `sim` | `sim`, recorded |
+|---|---|---|---|---|---|
+| Phone that registers and opens a data session | 215 | 385 | 410 | 305 | 490 |
+| Packet of traffic, in either direction | 3.6 | 12 | 15 | 7.6 | 17 |
+| Burst of traffic, in addition to its packets | 4 | 10 | 9 | 7.5 | 15 |
+| Phone that wakes up after it was [quiet](scenarios.md#quiet-phones) | 80 | 155 | 165 | 140 | 215 |
+| Measurement of a phone with a [place](scenarios.md#movement) | 0.95 | 2.9 | 2.9 | 0.9 | 3.2 |
+| The same, for each gNB in the scenario | 0.05 | 0.06 | 0.06 | 0.05 | 0.05 |
+| Handover | 65 | 140 | 145 | 110 | 185 |
+
+- **Phones:** one that registers again counts again, for example after a restart of the AMF.
+- **Packets:** without `real_packets`, a burst counts as two packets, however large it is.
+- **Measurements:** phones × seconds that they are there × 5, or whatever `measure_every` says. If few phones share a large
+  area, each gNB costs three to five times as much. That begins at fewer than 0.8 phones for each gNB and km².
+- **Handovers:** in a city, about one for each 60 m that a phone goes, plus five times the way between two measurements.
+
+**The memory of one run** is 10 MiB with `batch` and 20 MiB with `sim`, or 70 and 105 MiB if recorded, and 12 KiB for each
+phone, or 15 with a recorded `sim`. The map of the radio adds up to 64 MiB if phones move.
+
+**What makes no difference:** gNBs, if no phone has a place: 200 of them took 2% longer than one. Time in which nothing happens:
+an hour took as long as a minute, or a fifth longer if recorded. The size of packets makes at most a tenth, and a quarter if recorded.
+
+**An example:** 1,000 phones on 10 gNBs for 10 minutes, each with a burst of 20 packets every 10 seconds, recorded with `batch`. That is
+about 58,000 bursts and 1.16 million packets. So 1,000 × 385 + 1,160,000 × 12 + 58,000 × 10 microseconds are 14.9 seconds, and four
+processors make 3600 × 4 ÷ 14.9 = 970 runs per hour. Measured: 14.9 seconds. Each run needs 82 MiB, so 330 MiB in all.
+
+**How exact it is:** the script below made up scenarios that the numbers were not fitted to, with 100 to 3,300 phones, 2 to 40
+gNBs, traffic, movement or both, 66 measurements in all. In each column, the formula was off by at most 11% for half of them,
+and by 32% for the worst one. The [reference batch](https://github.com/aruizrab/rusty-core/issues/1048) of our weekly trial, with faults and a restart of the AMF, took
+5 to 14% less.
+
+- **Your processors have another speed.** Make one run of yours first, and correct the seconds by how far off they are. A
+  processor of a cloud is often only half a core, which this machine does not show.
+- **Runs side by side do not slow each other down** here, with up to four on four processors. We have not measured larger machines.
+- **The disk can be the limit.** The events take about 190 octets for each packet, 220 MB for each run of the example. With N3, the packets
+  themselves [come on top](#recording-traffic). `batch` waits until all of it is on the disk.
+- **`batch` needs less than `sim`,** because `sim` prints a line for each message, also if nobody reads them.
+- Not in the formula: `jsonl`, `profile_b`, [limits of the network](scenarios.md#limits-of-the-network), and what [contracts and policies](scenarios.md#policies-that-change) do.
+
+Measured on 30 December 2026 with the downloaded v0.4.0 for x86-64, on a shared cloud machine with 4 processors, an Intel Xeon. Each version
+has other numbers. To measure another one, in [a clone](../CONTRIBUTING.md#build-and-run):
+
+```sh
+scripts/measure-runs.py path/to/rusty-core --only batch,batch-events
+```
+
 ## A thread for the recording
 
 If there is a second processor, `sim`, `play` and `run` write the recording on a thread of its own, and
