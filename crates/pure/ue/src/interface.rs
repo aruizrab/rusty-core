@@ -587,7 +587,8 @@ pub enum Event {
         /// How long at most.
         after: Duration,
     },
-    /// The phone sent a burst of its traffic.
+    /// The phone sent a burst of its traffic, or as much of it as the session may send. Nothing
+    /// says so if that is nothing, but [`Event::AboveRate`] does.
     BurstSent {
         /// The session that it was sent in.
         session: PduSessionId,
