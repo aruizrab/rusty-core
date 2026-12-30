@@ -247,6 +247,33 @@ export function causesOf(run: Run, row: number): { rows: number[]; isComplete: b
   return { rows, isComplete: from === NONE };
 }
 
+/** What repeats is one line if it comes at least so many times, and has at least so many events. */
+const TIMES = 3;
+const REPEATED = 4;
+/** What repeats has at most so many events, such as a timer that is set and runs out, or a heartbeat with its answer. */
+const LONGEST = 8;
+
+/** The same rows, where those that repeat are together, with how many events come again and again. */
+export function withRepeats(run: Run, rows: number[]): { rows: number[]; every: number }[] {
+  const columns = [run.kind, run.node, run.name, run.peer];
+  const isSame = (one: number, other: number) =>
+    columns.every((column) => column[rows[one] as number] === column[rows[other] as number]);
+  const found: { rows: number[]; every: number }[] = [];
+  for (let at = 0; at < rows.length; ) {
+    let [end, every] = [at + 1, 1];
+    for (let length = 1; length <= LONGEST; length++) {
+      let to = at + length;
+      while (to < rows.length && isSame(to, to - length)) to += 1;
+      if (to - at < Math.max(REPEATED, TIMES * length)) continue;
+      [end, every] = [to, length];
+      break;
+    }
+    found.push({ rows: rows.slice(at, end), every });
+    at = end;
+  }
+  return found;
+}
+
 /** What an event led to directly. It is complete only if nothing after the last row could belong to it, such as a measurement. */
 export function effectsOf(run: Run, row: number, most: number): { rows: number[]; more: number; isComplete: boolean } {
   const arrival = run.kind[row] === kinds.sent ? (run.message[row] as number) : NONE;

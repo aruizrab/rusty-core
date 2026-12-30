@@ -26,6 +26,9 @@ pub(crate) struct Context {
     chaining_count: ChainingCount,
     /// The key of the AMF for the next gNB.
     next: Option<Next>,
+    /// How many keys for a second gNB came from this one: `SN Counter` (TS 33.501 §6.10.3.1).
+    #[serde(default)]
+    second_keys: u32,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -49,6 +52,7 @@ impl Context {
             key,
             chaining_count,
             next: None,
+            second_keys: 0,
         }
     }
 
@@ -57,6 +61,16 @@ impl Context {
         self.key = key_from(from, here);
         self.chaining_count = from.chaining_count;
         self.next = None;
+        self.second_keys = 0;
+    }
+
+    /// A new key for a second gNB, and the counter from which the phone makes it too (TS 33.501
+    /// §6.10.3). There is none after 65,536 of them. A real gNB would then change its own key first.
+    pub(crate) fn key_for_second(&mut self) -> Option<(u16, ngap::KGnb)> {
+        let counter = u16::try_from(self.second_keys).ok()?;
+        self.second_keys += 1;
+        let key = self.key.for_second_gnb(counter);
+        Some((counter, ngap::KGnb::from_bytes(*key.as_bytes())))
     }
 
     /// Keeps a key for the next gNB. It replaces one that was not used (§6.9.2.3.2).
