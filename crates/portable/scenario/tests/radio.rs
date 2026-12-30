@@ -533,7 +533,8 @@ fn only_phones_with_a_place_can_go_somewhere() {
             hand,
             Some("near cannot use east, which is not in the `gnbs`"),
         ),
-        ("{at_gnb: west}", hand, Some("near cannot use east")),
+        // The bus can.
+        ("{at_gnb: west}", hand, None),
     ] {
         let steps = format!(
             "timeline:\n  a: {{at: 1s, who: [alone, far, near], do: register}}\n  \

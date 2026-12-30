@@ -252,13 +252,13 @@ impl File {
                 let mut names = who.of.names.iter();
                 return names.find_map(|name| self.why_stuck(name, gnb));
             }
-            // It can be any phone that is somewhere.
-            let mut groups = self.groups.iter().filter(|(_, it)| it.place().is_some());
-            let mut stuck = groups.clone();
-            match groups.next() {
-                None => Some(NOBODY.to_owned()),
-                Some(_) => stuck.find_map(|(name, _)| self.why_stuck(name, gnb)),
+            // It can be any phone, and those who cannot say so during the run. So one group is enough.
+            let groups = self.groups.iter().filter(|(_, it)| it.place().is_some());
+            let mut why = Some(NOBODY.to_owned());
+            for (name, _) in groups {
+                why = Some(self.why_stuck(name, gnb)?);
             }
+            why
         });
         if let Some(message) = message {
             let at = step.who.as_ref().map(|who| who.referenced);
