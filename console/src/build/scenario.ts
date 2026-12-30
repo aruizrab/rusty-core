@@ -41,8 +41,10 @@ export interface Position {
 export interface Step {
   readonly name: string;
   readonly who: string;
-  /** As in the file, such as `2s`. */
+  /** As in the file, such as `2s`. Empty if it does not begin at one time. */
   readonly at: string;
+  /** When it begins instead. */
+  readonly start?: string;
   readonly does: string;
 }
 
@@ -54,6 +56,7 @@ const ACTIONS = {
   close_session: "disconnects",
   deregister: "leaves",
   switch_off: "switches-off",
+  vanish: "vanishes",
 } as const;
 export type Action = keyof typeof ACTIONS;
 
@@ -63,7 +66,7 @@ export class Refusal extends Error {}
 const KINDS: readonly Kind[] = ["gnbs", "phones", "groups"];
 const NAME = /^[a-z0-9-]{1,63}$/;
 /** What the core and the network already have. */
-const TAKEN = new Set(["amf", "ausf", "udm", "smf", "upf", "nssf", "pcf", "internet", "timeline"]);
+const TAKEN = new Set(["amf", "ausf", "udm", "smf", "upf", "nssf", "pcf", "eir", "internet", "timeline"]);
 
 /** A network without gNBs and phones. */
 export const EMPTY = `format: 2
@@ -123,7 +126,7 @@ export function read(text: string): Content {
   const file = open(text, lines);
   const pieces = KINDS.flatMap((kind) => entries(file, kind).map(([name, node]) => pieceOf(kind, name, node)));
   const network = file.get("network", true);
-  const extra = ["nssf", "pcf"].filter((name) => isMap(network) && network.has(name));
+  const extra = ["nssf", "pcf", "eir"].filter((name) => isMap(network) && network.has(name));
   const lineOf = (place: number | undefined) => (place === undefined ? Number.NaN : lines.linePos(place).line);
   return {
     pieces,
@@ -131,9 +134,10 @@ export function read(text: string): Content {
     steps: entries(file, "timeline")
       .flatMap(([name, node]) => {
         const [who, at, does] = [wordOf(node, "who"), wordOf(node, "at"), wordOf(node, "do")];
-        return who === undefined ? [] : [{ name, who, at: at ?? "", does: does ?? "" }];
+        const start = startOf(node);
+        return who === undefined ? [] : [{ name, who, at: at ?? "", ...(start && { start }), does: does ?? "" }];
       })
-      .sort((a, b) => secondsOf(a.at) - secondsOf(b.at)),
+      .sort((a, b) => Number(!!a.start) - Number(!!b.start) || secondsOf(a.at) - secondsOf(b.at)),
     end: wordOf(file.get("stop", true), "at") ?? "",
     core: {
       functions: ["ausf", "udm", "amf", "smf", ...extra],
@@ -279,10 +283,17 @@ export function remove(text: string, name: string): string {
     const isGone = (word: string | undefined) =>
       word === name || (kind === "groups" && word !== undefined && numberIn(word, name) !== undefined);
     take(file, kind, name);
+    const stolen = stolenIn(file);
+    if (stolen) stolen.items = stolen.items.filter((one) => !isGone(wordIn(one)));
+    // Whatever is left of a list goes on.
+    const isEmptied = (node: unknown) => {
+      if (!isSeq(node)) return isGone(wordIn(node));
+      const before = node.items.length;
+      node.items = node.items.filter((one) => !isGone(wordIn(one)));
+      return before > 0 && node.items.length === 0;
+    };
     for (const [step, node] of entries(file, "timeline")) {
-      const who = node?.get("who", true);
-      const ends = isMap(who) ? [wordOf(who, "from"), wordOf(who, "to")] : [wordIn(who)];
-      if (ends.some(isGone)) take(file, "timeline", step);
+      if (peopleIn(node).map(isEmptied).includes(true)) takeStep(file, step);
     }
     if (kind !== "gnbs") return;
     for (const [, node] of entries(file, "groups")) {
@@ -317,7 +328,10 @@ export function addStep(text: string, who: string, does: Action): string {
 export function removeStep(text: string, step: string): string {
   return edit(text, (file) => {
     stepIn(file, step);
-    take(file, "timeline", step);
+    const [next] = entries(file, "timeline").find(([, node]) => STARTS.some((key) => wordOf(node, key) === step)) ?? [];
+    if (next !== undefined)
+      throw new Refusal(`The step ${next} begins with or after this one. Change that in the text first.`);
+    takeStep(file, step);
   });
 }
 
@@ -571,6 +585,46 @@ function without(all: YAMLSeq, name: string): void {
   all.items = all.items.filter((one) => wordIn(one) !== name);
 }
 
+/** What names the step that decides when another one begins. */
+const STARTS = ["after", "with", "each_after"] as const;
+
+/** When a step begins, in words, if the file does not only say one time. */
+function startOf(step: YAMLMap | undefined): string | undefined {
+  if (step?.has("when")) return "when something happens";
+  const key = STARTS.find((one) => step?.has(one));
+  if (key) return `${key === "with" ? "with" : "after"} ${wordOf(step, key)}`;
+  const at = step?.get("at", true);
+  return isMap(at) ? `${wordOf(at, "from")} to ${wordOf(at, "to")}` : undefined;
+}
+
+/** Takes a step away, and those that cannot be without it. */
+function takeStep(file: Document, name: string): void {
+  if (!entries(file, "timeline").some(([one]) => one === name)) return;
+  take(file, "timeline", name);
+  for (const [other, node] of entries(file, "timeline")) {
+    const who = node?.get("who", true);
+    if (isMap(who) && wordOf(who, "except") === name) who.delete("except");
+    if (wordOf(who, "step") === name || STARTS.some((key) => wordOf(node, key) === name)) takeStep(file, other);
+  }
+}
+
+/** Where a step names gNBs, phones, groups or functions: each a word or a list of them. */
+function peopleIn(step: YAMLMap | undefined): unknown[] {
+  const [who, when] = [step?.get("who", true), step?.get("when", true)];
+  return [
+    ...(isMap(who) ? ["from", "to", "of", "at_gnb"].map((key) => who.get(key, true)) : [who]),
+    ...(isMap(when) ? ["node", "peer"].map((key) => when.get(key, true)) : []),
+  ].filter((one) => one !== undefined);
+}
+
+/** The list of those whose devices are not allowed. */
+function stolenIn(file: Document): YAMLSeq | undefined {
+  const network = file.get("network", true);
+  const register = isMap(network) ? network.get("eir", true) : undefined;
+  const all = isMap(register) ? register.get("prohibited", true) : undefined;
+  return isSeq(all) ? all : undefined;
+}
+
 /** Every place that names a gNB, phone or group, except where it is described. */
 function namesIn(file: Document): Scalar[] {
   const found: unknown[] = [];
@@ -588,10 +642,9 @@ function namesIn(file: Document): Scalar[] {
     if (isSeq(gnbs)) found.push(...gnbs.items);
   }
   for (const [, node] of entries(file, "timeline")) {
-    const who = node?.get("who", true);
-    if (isMap(who)) found.push(who.get("from", true), who.get("to", true));
-    else found.push(who);
+    for (const one of peopleIn(node)) found.push(...(isSeq(one) ? one.items : [one]));
   }
+  found.push(...(stolenIn(file)?.items ?? []));
   return found.filter((one): one is Scalar => isScalar(one));
 }
 

@@ -238,6 +238,48 @@ describe("a scenario that people build", () => {
     assert.match(remove(west, "east"), /gnbs: {}\n[\s\S]*gnbs: \[east\]\n/);
   });
 
+  it("follows what other steps say about something", () => {
+    const text = `${SMALL.replace("  plmn: 999-70\n", "  plmn: 999-70\n  eir: {prohibited: [bus-2, anna]}\n")}\
+  leave: {after: board, who: {of: [bus, anna], at_gnb: west, except: third}, do: deregister}
+  both: {with: start, who: [anna, bus-1], do: vanish, for: 1s}
+  seen: {when: {kind: sent, node: west, peer: bus}, who: anna, do: ping}
+  same: {at: 9s, who: {of: anna, step: both}, do: register}
+`;
+    assert.deepEqual(
+      read(`${text}  some: {at: {from: 1s, to: 2s}, who: anna, do: ping}\n`).steps.map(({ name, start }) => [
+        name,
+        start,
+      ]),
+      [
+        ["start", undefined],
+        ["board", undefined],
+        ["third", undefined],
+        ["seen", "when something happens"],
+        ["some", "1s to 2s"],
+      ],
+    );
+    const renamed = rename(rename(rename(text, "bus", "tram"), "west", "north"), "anna", "ben");
+    for (const line of [
+      "eir: {prohibited: [tram-2, ben]}",
+      "leave: {after: board, who: {of: [tram, ben], at_gnb: north, except: third}, do: deregister}",
+      "both: {with: start, who: [ben, tram-1], do: vanish, for: 1s}",
+      "when: {kind: sent, node: north, peer: tram}, who: ben",
+      "who: {of: ben, step: both}",
+    ]) {
+      assert.ok(renamed.includes(line), line);
+    }
+    // The step "both" begins with one that only anna did, and "same" is about who did "both".
+    const annaless = remove(text, "anna");
+    assert.doesNotMatch(annaless, /anna|both|seen|same/);
+    assert.match(annaless, /prohibited: \[bus-2\]/);
+    assert.match(annaless, /leave: {after: board, who: {of: \[bus\], at_gnb: west, except: third}/);
+    assert.match(remove(text, "bus"), /eir: {prohibited: \[anna\]}[\s\S]*both: {with: start, who: \[anna\]/);
+    assert.doesNotMatch(remove(text, "bus"), /leave|seen/);
+    assert.doesNotMatch(remove(text, "west"), /leave|seen/);
+    assert.match(removeStep(text, "third"), /at_gnb: west}, do: deregister/);
+    assert.throws(() => removeStep(text, "board"), /The step leave begins with or after this one/);
+  });
+
   it("finds what an error of the core is about", () => {
     const { pieceAt } = read(SMALL);
     const lineOf = (text: string) => SMALL.split("\n").findIndex((line) => line.includes(text)) + 1;
@@ -311,6 +353,7 @@ describe("a scenario that people build", () => {
     });
     assert.ok(read(example("slice-outages.yaml")).core.functions.includes("nssf"));
     assert.ok(read(example("policy-changes.yaml")).core.functions.includes("pcf"));
+    assert.ok(read(SMALL.replace("999-70", "999-70\n  eir: {}")).core.functions.includes("eir"));
   });
 
   it("goes back and forth between its texts", () => {
