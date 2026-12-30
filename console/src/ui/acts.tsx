@@ -1,13 +1,15 @@
 // What somebody did in a live run, and the way back.
+import { saveFile } from "../canvas/save.ts";
 import { actionsOf, hasTaken, rowOf } from "../core/history.ts";
+import { messageOf } from "../run/load.ts";
 import type { Run } from "../run/run.ts";
-import { acts, choose, isActing, refusal, undo } from "../state.ts";
+import { acts, choose, isActing, refusal, savedRun, undo } from "../state.ts";
 import { count, seconds } from "../text.ts";
 
 /** Of more actions, only the last ones fit. */
 const MOST = 4;
 
-export function Acts({ run }: { run: Run }) {
+export function Acts({ run, name }: { run: Run; name: string }) {
   const { lists, at } = acts.value;
   if (lists.length === 1 && !isActing.value && refusal.value === undefined) return null;
   const actions = actionsOf(acts.value);
@@ -18,10 +20,10 @@ export function Acts({ run }: { run: Run }) {
         {isActing.value && "The core makes the run again. "}
         {refusal.value !== undefined && (
           <>
-            <b class="bad">Nothing changed.</b> The core says: {refusal.value}.{" "}
+            <b class="bad">Nothing changed.</b> {refusal.value}{" "}
           </>
         )}
-        {actions.length > 0 ? "You did: " : "You did nothing in this run. "}
+        {actions.length > 0 ? "You did: " : refusal.value === undefined && "You did nothing in this run. "}
         {actions.length > last.length && `${count(actions.length - last.length, "action")} before, `}
         {last.map((action) => (
           <button
@@ -47,8 +49,23 @@ export function Acts({ run }: { run: Run }) {
       >
         Redo
       </button>
+      <button
+        type="button"
+        title="Save the run with what you did, to open it here again or to give it to somebody"
+        onClick={() => void save(name)}
+      >
+        Save
+      </button>
     </section>
   );
+}
+
+async function save(name: string): Promise<void> {
+  try {
+    saveFile(await savedRun(), `${name}.run.json`);
+  } catch (error) {
+    refusal.value = `The run could not be saved: ${messageOf(error)}.`;
+  }
 }
 
 /** Undo and redo with the keys. Returns if it was one of them. */

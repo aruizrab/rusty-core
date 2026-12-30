@@ -33,6 +33,16 @@ async function visit() {
     element.value = value;
     element.dispatchEvent(new Event(event, { bubbles: true }));
   };
+  const choose = async (name, content, place = -1) => {
+    button("Open another")?.click();
+    await until("the start page is not there", () => button("Choose files"));
+    const { DataTransfer, File, Event } = frame.contentWindow;
+    const chosen = new DataTransfer();
+    chosen.items.add(new File([content], name));
+    const input = [...page.querySelectorAll("input[type=file]")].at(place);
+    input.files = chosen.files;
+    input.dispatchEvent(new Event("change", { bubbles: true }));
+  };
   try {
     await until("the run did not start", () => button("Play"));
     button("One step on").click();
@@ -181,11 +191,14 @@ async function visit() {
 
     // Somebody restarts functions, one of them before the other, and takes it all back.
     const did = () => page.querySelector(".done")?.innerText ?? "";
-    const restart = async (name) => {
+    const pick = async (name) => {
       const mark = [...page.querySelectorAll("[data-mark]")].find((one) => one.dataset.mark === `node ${name}`);
       mark.focus();
       mark.dispatchEvent(new page.defaultView.KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
       await until(`${name} cannot be restarted`, () => page.querySelector(".card h2")?.innerText === name && button("Restart it now"));
+    };
+    const restart = async (name) => {
+      await pick(name);
       button("Restart it now").click();
       await until(`${name} did not restart`, () => now().includes(`A fault strikes ${name}: Restarted`));
     };
@@ -228,8 +241,31 @@ async function visit() {
     set(".until select", "trouble", "change");
     button("Run until").click();
     await until("the fault does not strike", () => /never arrives/.test(now()));
+    // The run is saved with the fault, and opened again.
+    const saved = new Promise((resolve) => {
+      const { URL } = frame.contentWindow;
+      const make = URL.createObjectURL;
+      URL.createObjectURL = (blob) => {
+        URL.createObjectURL = make;
+        resolve(blob.text());
+        return make.call(URL, new Blob());
+      };
+    });
+    const strikes = now();
+    button("Save").click();
+    const file = await saved;
     button("Undo").click();
     await until("the fault is not gone", () => !page.querySelector(".trap") && /You did nothing/.test(did()));
+
+    await choose("mine.run.json", file);
+    await until("the saved run does not open", () => page.querySelector(".bar h1")?.innerText === "mine" && button("Run until"));
+    if (!/This run was saved/.test(page.querySelector(".notes")?.innerText)) failures.push("it does not say that the run was saved");
+    set(".until select", "trouble", "change");
+    button("Run until").click();
+    await until("the fault is not in the saved run", () => now() === strikes);
+    await pick("amf");
+    button("Restart it now").click();
+    await until("what was saved can be changed", () => /can only be changed after what is in the file/.test(did()));
 
     // The bar has room for all buttons and the name of a live run at each width, and for all of the name in a wide window.
     button("Open another").click();
@@ -248,16 +284,6 @@ async function visit() {
     frame.width = 1280;
 
     // A recording from a stranger is text, whatever it says.
-    const choose = async (name, content, place = -1) => {
-      button("Open another")?.click();
-      await until("the start page is not there", () => button("Choose files"));
-      const { DataTransfer, File, Event } = frame.contentWindow;
-      const chosen = new DataTransfer();
-      chosen.items.add(new File([content], name));
-      const input = [...page.querySelectorAll("input[type=file]")].at(place);
-      input.files = chosen.files;
-      input.dispatchEvent(new Event("change", { bubbles: true }));
-    };
     const attacks = [
       "<img src=/hostile onerror=top.isHarmed=1>",
       // With a backslash, because this function is itself in a script of the page.

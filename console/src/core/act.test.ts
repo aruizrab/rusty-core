@@ -15,7 +15,7 @@ import { LiveSource } from "../run/live.ts";
 import { load } from "../run/load.ts";
 import type { Transport } from "./client.ts";
 import { actionsOf, did, hasTaken, nothingDone, rowOf } from "./history.ts";
-import { Live, type Plan } from "./live.ts";
+import { Live, type Origin, type Plan } from "./live.ts";
 
 const { method } = ControlService;
 /** One step in each second, with two events. */
@@ -46,10 +46,22 @@ class Telling implements Transport {
       this.runs.set(run.run, { run, changes: [], events: [] });
       return toBinary(RunSchema, run);
     }
+    if (name === "RestoreRun") {
+      const { changes, count } = JSON.parse(fromBinary(method.restoreRun.input, request).snapshot);
+      const run = create(RunSchema, { run: `run-${++this.#number}`, endNs: BigInt(STEPS * 1e9) });
+      run.state = RunState.RESTORING;
+      this.runs.set(run.run, { run, changes, events: [] });
+      this.#until.set(run.run, count);
+      return toBinary(RunSchema, run);
+    }
     const { run: key } = fromBinary(method.getRun.input, request);
     const own = this.runs.get(key);
     if (!own) throw new Error(`there is no ${key}`);
     const { run, changes, events } = own;
+    if (name === "SaveRun") {
+      const snapshot = JSON.stringify({ changes, count: Number(run.steps) });
+      return toBinary(method.saveRun.output, create(method.saveRun.output, { snapshot }));
+    }
     if (name === "DeleteRun") {
       this.runs.delete(key);
       return new Uint8Array();
@@ -105,13 +117,13 @@ class Telling implements Transport {
 
 const plan = (change: string): Plan => ({ title: change, node: "amf", change });
 
-async function begin(core = new Telling()) {
+async function begin(core = new Telling(), origin: Origin = { scenario: "" }) {
   const source = new LiveSource();
   const sink = {
     append: async (answer: Uint8Array) => source.append(answer),
     cut: (events: number) => source.cut(events),
   };
-  const live = await Live.start(core, "", sink);
+  const live = await Live.start(core, origin, sink);
   /** What the page has of the run: the name of each event, without repeating the last one. */
   const told = async () => {
     const { run } = await load(source, {}, () => {});
@@ -201,6 +213,36 @@ describe("an action in a live run", () => {
       [104, "a,b"],
     ]);
   });
+
+  for (const atOnce of [Number.POSITIVE_INFINITY, 300]) {
+    test(`can come after a run that was saved, with ${atOnce} steps at once`, async (t) => {
+      const first = await begin(new Telling(atOnce));
+      t.after(() => first.live.close());
+      await first.live.goOn();
+      assert.equal(first.live.saved, undefined);
+      await first.live.act(plan("a"), undefined);
+      await first.live.goOn();
+      const snapshot = await first.live.save();
+      const { count } = JSON.parse(snapshot);
+
+      const { live, source, told, core } = await begin(new Telling(atOnce), { snapshot });
+      t.after(() => live.close());
+      assert.deepEqual([source.events, live.since, live.saved], [2 * count, 2 * count, count * 1e9]);
+      await live.goOn();
+      assert.ok(source.events > live.since, "it goes on from there");
+      await live.act(plan("b"), live.since + 1);
+      await live.goOn();
+      const at = live.since + 2;
+      assert.deepEqual(await told(), [
+        [0, "a"],
+        [at, "Changed"],
+        [at + 1, "a,b"],
+      ]);
+      await live.repeat([]);
+      await live.goOn();
+      assert.deepEqual([await told(), core.runs.size], [[[0, "a"]], 1]);
+    });
+  }
 
   test("that the core refuses changes nothing", async (t) => {
     const { core, live, source, told } = await begin();

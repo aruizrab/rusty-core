@@ -94,7 +94,7 @@ export function OpenRun({ about, run, part, isCut, notes: problems }: { about: A
             />
           )}
           {player && hasPlayer && <Player play={player} more={moreToShow.value} />}
-          {canAct.value && <Acts run={run} />}
+          {canAct.value && <Acts run={run} name={about.name} />}
           <Filters run={run} />
           {layout.value !== "network" && <Messages run={run} />}
         </div>
