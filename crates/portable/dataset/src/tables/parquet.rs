@@ -212,37 +212,52 @@ impl<W: Write + Send> ParquetTable<W> {
     }
 }
 
-/// Writes the whole table of phones.
-pub(super) fn write_phones<W: Write + Send>(
-    out: W,
-    phones: impl IntoIterator<Item = io::Result<PhoneRow>>,
-) -> io::Result<W> {
-    let schema = Arc::new(parse_message_type(PHONES)?);
-    let mut properties = properties(phones::SCHEMA);
-    for name in ["phone", "supi"] {
-        // Each is there once.
-        properties = properties.set_column_dictionary_enabled(ColumnPath::from(name), false);
+/// The table of phones.
+pub(super) struct PhoneGroups<W: Write + Send> {
+    file: SerializedFileWriter<W>,
+}
+
+impl<W: Write + Send> PhoneGroups<W> {
+    pub(super) fn new(out: W) -> io::Result<Self> {
+        let schema = Arc::new(parse_message_type(PHONES)?);
+        let mut properties = properties(phones::SCHEMA);
+        for name in ["phone", "supi"] {
+            // Each is there once.
+            properties = properties.set_column_dictionary_enabled(ColumnPath::from(name), false);
+        }
+        let file = SerializedFileWriter::new(out, schema, Arc::new(properties.build()))?;
+        Ok(Self { file })
     }
-    let mut file = SerializedFileWriter::new(out, schema, Arc::new(properties.build()))?;
-    let mut columns = phones::COLUMNS.map(|_| Texts::default());
-    let mut values = Vec::new();
-    let mut phones = phones.into_iter().peekable();
-    while phones.peek().is_some() {
-        for row in phones.by_ref().take(MAX_ROWS) {
-            let row = row?;
-            for (column, value) in columns.iter_mut().zip(row) {
-                column.add(value.as_deref().map(str::as_bytes));
+
+    /// Writes these phones as groups of their own.
+    pub(super) fn add(
+        &mut self,
+        phones: impl Iterator<Item = io::Result<PhoneRow>>,
+    ) -> io::Result<()> {
+        let mut columns = phones::COLUMNS.map(|_| Texts::default());
+        let mut values = Vec::new();
+        let mut phones = phones.peekable();
+        while phones.peek().is_some() {
+            for row in phones.by_ref().take(MAX_ROWS) {
+                let row = row?;
+                for (column, value) in columns.iter_mut().zip(row) {
+                    column.add(value.as_deref().map(str::as_bytes));
+                }
             }
+            let mut group = self.file.next_row_group()?;
+            for column in &mut columns {
+                column.write(&mut group, &mut values).map_err(as_it_was)?;
+            }
+            let written = group.close();
+            written.map_err(|error| as_it_was(error.into()))?;
         }
-        let mut group = file.next_row_group()?;
-        for column in &mut columns {
-            column.write(&mut group, &mut values).map_err(as_it_was)?;
-        }
-        let written = group.close();
-        written.map_err(|error| as_it_was(error.into()))?;
+        Ok(())
     }
-    let out = file.into_inner();
-    out.map_err(|error| as_it_was(error.into()))
+
+    pub(super) fn finish(self) -> io::Result<W> {
+        let out = self.file.into_inner();
+        out.map_err(|error| as_it_was(error.into()))
+    }
 }
 
 /// What all our files have in common. `schema` is the version of the columns.
