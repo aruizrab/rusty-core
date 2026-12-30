@@ -276,9 +276,13 @@ pub(crate) struct Timeline {
     /// The gNBs that are off.
     #[serde(default)]
     off: BTreeSet<NodeId>,
-    /// The gNBs of which the AMF has yet to notice that they failed, also if they are on again.
+    /// The gNBs that failed and have not reached the AMF since, also if they are on again.
     #[serde(default)]
     unheard: BTreeMap<NodeId, Unheard>,
+    /// What the AMF handles now goes back to this event, such as the sending of a message. Only known while
+    /// a gNB is unheard. Nobody saves a run in the middle of that.
+    #[serde(skip)]
+    amf_handles: Option<EventId>,
     /// The gNBs without a link to the AMF, and the step that took it.
     #[serde(default)]
     cut: BTreeMap<NodeId, u32>,
@@ -299,12 +303,15 @@ pub(crate) struct Timeline {
     news: BTreeMap<NodeId, EventId>,
 }
 
-/// How a gNB went off that the AMF has not accepted since.
+/// How a gNB went off that has not reached the AMF since.
 #[derive(Clone, Copy, Serialize, Deserialize)]
 struct Unheard {
     step: u32,
-    since: Time,
     event: EventId,
+    /// When it last went off or on. What it sent before that says nothing about it now.
+    latest: EventId,
+    /// Since when the AMF hears nothing, until it notices.
+    since: Option<Time>,
 }
 
 /// How the signal of a gNB changes, in hundredths of a dB below what is usual.
@@ -1472,27 +1479,51 @@ impl Timeline {
     fn follow_gnbs(&mut self, event: &RunEvent<'_, Message, Timer, Event>) {
         let (gnb, now) = (event.node, event.time);
         let cause = match &event.kind {
+            EventKind::Input(_) => {
+                if gnb == AMF && !self.unheard.is_empty() {
+                    self.amf_handles = event.cause;
+                }
+                return;
+            }
             EventKind::Fault {
                 fault,
                 effect: FaultEffect::Failed,
             } => {
                 self.starting_gnbs.remove(&gnb);
-                // One that failed before is silent since then.
-                if let Entry::Vacant(entry) = self.unheard.entry(gnb) {
-                    entry.insert(Unheard {
-                        step: *fault,
-                        since: now,
-                        event: event.id,
-                    });
-                    let at = now.after(AMF_NOTICES_AFTER);
-                    if at < self.stop {
-                        self.enqueue(at, Turn::Notices, 0, Happens::N2Silent(gnb, now));
+                match self.unheard.entry(gnb) {
+                    // It is silent since the first time.
+                    Entry::Occupied(mut entry) => entry.get_mut().latest = event.id,
+                    Entry::Vacant(entry) => {
+                        entry.insert(Unheard {
+                            step: *fault,
+                            event: event.id,
+                            latest: event.id,
+                            since: None,
+                        });
+                        self.hears_nothing_from(gnb, now);
                     }
                 }
                 event.id
             }
-            EventKind::Reported(Event::Amf(amf::Event::GnbAccepted(gnb))) => {
-                self.unheard.remove(&gnb_node(gnb.gnb));
+            EventKind::Reported(Event::Amf(amf::Event::GnbAccepted(accepted))) => {
+                let gnb = gnb_node(accepted.gnb);
+                if let Some(unheard) = self.unheard.get(&gnb) {
+                    if self.amf_handles.is_some_and(|sent| sent > unheard.latest) {
+                        self.unheard.remove(&gnb);
+                    } else if unheard.since.is_none() {
+                        // The request was so late that the AMF had noticed the failure already.
+                        self.hears_nothing_from(gnb, now);
+                    }
+                }
+                return;
+            }
+            EventKind::Fault {
+                effect: FaultEffect::Restarted,
+                ..
+            } => {
+                if let Some(unheard) = self.unheard.get_mut(&gnb) {
+                    unheard.latest = event.id;
+                }
                 return;
             }
             EventKind::Fault {
@@ -1500,6 +1531,9 @@ impl Timeline {
                 ..
             } => {
                 self.starting_gnbs.insert(gnb, event.id);
+                if let Some(unheard) = self.unheard.get_mut(&gnb) {
+                    unheard.latest = event.id;
+                }
                 return;
             }
             EventKind::Reported(Event::Gnb(gnb::Event::SetupComplete { .. })) => {
@@ -1514,6 +1548,18 @@ impl Timeline {
             self.enqueue(now, Turn::Notices, 0, Happens::Noticed);
         }
         self.news.insert(gnb, cause);
+    }
+
+    /// The AMF notices in a while that this gNB does not answer.
+    fn hears_nothing_from(&mut self, gnb: NodeId, now: Time) {
+        if let Some(unheard) = self.unheard.get_mut(&gnb) {
+            unheard.since = Some(now);
+        }
+        let at = now.after(AMF_NOTICES_AFTER);
+        if at < self.stop {
+            let happens = Happens::N2Silent(gnb, now);
+            self.enqueue(at, Turn::Notices, 0, happens);
+        }
     }
 
     /// Tells the phones what they hear now of the gNBs that went off or on.
@@ -1542,14 +1588,15 @@ impl Timeline {
         }
     }
 
-    /// The AMF gives up its association with a gNB that failed then, unless it has accepted it anew. It can
+    /// The AMF gives up its association with a gNB that failed then, unless it has heard from it since. It can
     /// have none, because it restarted or a step took the link.
     fn tell_amf(&mut self, gnb: NodeId, since: Time, nodes: &dyn Nodes<AnyNode>) {
-        let of_then = self.unheard.get(&gnb).filter(|it| it.since == since);
-        let Some(&Unheard { step, event, .. }) = of_then else {
+        let of_then = (self.unheard.get_mut(&gnb)).filter(|it| it.since == Some(since));
+        let Some(unheard) = of_then else {
             return;
         };
-        self.unheard.remove(&gnb);
+        unheard.since = None;
+        let Unheard { step, event, .. } = *unheard;
         let is_known = matches!(nodes.node(AMF), Some(AnyNode::Amf(amf)) if amf.gnb(gnb).is_some());
         if is_known && !self.restarts_amf_now(nodes) {
             let cause = Some(event);
