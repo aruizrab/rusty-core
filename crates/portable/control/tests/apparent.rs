@@ -38,7 +38,7 @@ fn call<A: Message + Default>(control: &mut Control, name: &str, request: &impl 
 fn create(control: &mut Control, scenario: &str) {
     let request = CreateRunRequest {
         scenario: scenario.to_owned(),
-        record: false,
+        ..CreateRunRequest::default()
     };
     let _: Run = call(control, "CreateRun", &request);
 }
@@ -168,7 +168,7 @@ fn requests() -> BTreeMap<String, Option<Vec<u8>>> {
             "CreateRun",
             CreateRunRequest {
                 scenario: secretive(),
-                record: false,
+                ..CreateRunRequest::default()
             }
             .encode_to_vec(),
         ),

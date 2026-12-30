@@ -43,7 +43,7 @@ pub use history::History;
 use history::{Secrets, on_n1};
 use keys::{Authentications, KeyLog};
 use manifest::{Hashing, Manifest};
-pub use manifest::{Missing, Moment, Parent};
+pub use manifest::{Missing, Moment, Parent, ReachedLimit};
 pub use news::{Known, News, with_timeline};
 pub use openmetrics::CurrentMetrics;
 use openmetrics::OpenMetrics;
@@ -350,6 +350,11 @@ impl<W: Write + Send, F: FnMut(&str) -> io::Result<W>> Recorder<W, F> {
         self.manifest.ended = Some(moment);
     }
 
+    /// Says that the recording ends because of this limit, whether the run goes on or not.
+    pub const fn reached(&mut self, limit: ReachedLimit) {
+        self.manifest.reached_limit = Some(limit);
+    }
+
     /// Whether it did not start with the run.
     pub const fn has_joined(&self) -> bool {
         self.manifest.started.is_some()
@@ -378,6 +383,7 @@ impl<W: Write + Send, F: FnMut(&str) -> io::Result<W>> Recorder<W, F> {
         std::mem::replace(&mut self.result, Ok(()))?;
         let lost = Lost {
             stopped: self.manifest.stopped,
+            reached_limit: self.manifest.reached_limit,
             has_ended: self.manifest.ended.is_some(),
             missing: self.manifest.missing.iter().map(Missing::events).sum(),
         };

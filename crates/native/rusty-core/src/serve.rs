@@ -55,7 +55,13 @@ pub(crate) fn serve(path: Option<&Path>) -> Result<(), String> {
     });
     let server = server.map_err(cannot_listen)?;
     let address = server.address().map_err(cannot_listen)?;
-    let mut control = Control::new(Limits::default());
+    let usual = Limits::default();
+    let mut control = Control::new(Limits {
+        events: parsed.limits.events.unwrap_or(usual.events),
+        time: parsed.limits.time.unwrap_or(usual.time),
+        memory_octets: parsed.limits.memory.unwrap_or(usual.memory_octets),
+        ..usual
+    });
     // Written at once, because a program may stop to read once it knows the address and the token.
     let mut lines = format!("listening at {scheme}://{address}\n{shown}\n");
     if let Some(recordings) = &parsed.recordings {

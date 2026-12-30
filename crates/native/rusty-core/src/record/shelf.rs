@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use rusty_core_control::{self as control, Code, Error, Recorded, RecordingLimits, State};
-use rusty_core_dataset::{History, News};
+use rusty_core_dataset::{History, News, ReachedLimit};
 use rusty_core_node::{Observer as _, RunEvent};
 use rusty_core_playback::{Playback, Rest};
 use rusty_core_scenario::RecordingsConfiguration;
@@ -111,8 +111,9 @@ impl control::Recordings for Shelf {
         &mut self,
         run: &Playback,
         history: &History,
+        most: Option<u64>,
     ) -> Result<Box<dyn control::Recording>, Error> {
-        let limit = self.room()?;
+        let limit = self.room()?.min(most.unwrap_or(u64::MAX));
         let options = Options::simulation(1);
         for number in (self.next().map_err(|error| cannot_record(&error))?..).take(ATTEMPTS) {
             let name = format!("{NAME}{number}");
@@ -125,6 +126,7 @@ impl control::Recordings for Shelf {
                         keep_free: self.keep_free,
                         name,
                         open: self.open.clone(),
+                        reached: None,
                     }));
                 }
                 // Another program that records here was faster.
@@ -145,6 +147,8 @@ struct Reel {
     keep_free: u64,
     name: String,
     open: Open,
+    /// The limit that it has reached.
+    reached: Option<ReachedLimit>,
 }
 
 impl control::Recording for Reel {
@@ -185,20 +189,26 @@ impl control::Recording for Reel {
             return State::Failed;
         };
         if recording.problem().is_some() {
-            State::Failed
-        } else if recording.octets() >= self.limit
+            return State::Failed;
+        }
+        if recording.octets() >= self.limit {
+            self.reached = Some(ReachedLimit::RecordingOctets(self.limit));
+        } else if !has_free(recording.directory(), self.keep_free).unwrap_or(true) {
             // If nobody can tell, writing will fail once the disk is full.
-            || !has_free(recording.directory(), self.keep_free).unwrap_or(true)
-        {
-            State::Full
-        } else {
-            State::Open
+            self.reached = Some(ReachedLimit::FreeDiskOctets(self.keep_free));
+        }
+        match self.reached {
+            Some(_) => State::Full,
+            None => State::Open,
         }
     }
 
     fn finish(mut self: Box<Self>, run: &Playback, rest: Rest) -> Result<Recorded, String> {
         let recording = self.recording.take();
-        let recording = recording.ok_or_else(|| "it has ended already".to_owned())?;
+        let mut recording = recording.ok_or_else(|| "it has ended already".to_owned())?;
+        if let Some((limit, recorder)) = self.reached.zip(recording.recorder()) {
+            recorder.reached(limit);
+        }
         let size = recording.size();
         let completed = complete(recording, run, rest);
         let completed = completed.map_err(|error| format!("cannot write it: {error}"))?;
@@ -296,7 +306,7 @@ mod tests {
 
     fn start(shelf: &mut Shelf) -> Result<Box<dyn control::Recording>, Error> {
         let (run, history) = run(PING);
-        shelf.start(&run, &history)
+        shelf.start(&run, &history, None)
     }
 
     #[test]
@@ -392,7 +402,7 @@ mod tests {
         let state = |limit: u64, keep_free: u64| {
             let mut shelf = shelf(&format!("full-{limit}-{keep_free}"), limit, u64::MAX);
             let (mut run, history) = run(TRAFFIC);
-            let mut recording = shelf.start(&run, &history).unwrap();
+            let mut recording = shelf.start(&run, &history, None).unwrap();
             assert_eq!(recording.state(), State::Open);
             run.advance(Until::Steps(3000), u64::MAX, &mut Watch(&mut *recording));
             recording.rest();
@@ -425,7 +435,7 @@ mod tests {
     fn some_of_the_disk_stays_free() {
         let mut shelf = shelf("free", 100 * MEBIBYTE, 1000 * MEBIBYTE);
         let (run, history) = run(PING);
-        let recording = shelf.start(&run, &history);
+        let recording = shelf.start(&run, &history, None);
         assert!(recording.is_ok_and(|mut it| it.state() == State::Open));
         shelf.keep_free = u64::MAX;
         let error = start(&mut shelf).err().unwrap();
@@ -441,6 +451,7 @@ mod tests {
             keep_free: u64::MAX,
             name: "other".to_owned(),
             open: shelf.open.clone(),
+            reached: None,
         };
         assert_eq!(control::Recording::state(&mut reel), State::Full);
         remove(&shelf);

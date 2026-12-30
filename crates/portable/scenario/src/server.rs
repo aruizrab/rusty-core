@@ -1,11 +1,12 @@
 //! The configuration of the server of the control API.
 
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::time::Duration;
 
 use serde::Deserialize;
 
 use crate::Problem;
-use crate::file::{self, Problems, present};
+use crate::file::{self, Problems, Time, present};
 use crate::live::{Mebibytes, check_format};
 use crate::spanned::Spanned;
 
@@ -29,6 +30,20 @@ pub struct ServerConfiguration {
     pub tls: Option<TlsFiles>,
     /// Where it records runs, if callers may ask for that.
     pub recordings: Option<RecordingsConfiguration>,
+    /// The most that one run may use, where this differs from what a core usually allows.
+    pub limits: RunLimitsConfiguration,
+}
+
+/// The most that one run may use. A limit that is absent is the usual one.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct RunLimitsConfiguration {
+    /// How many events it may have.
+    pub events: Option<u64>,
+    /// For how long it may play, in real time.
+    pub time: Option<Duration>,
+    /// How many octets of memory it may take, roughly.
+    pub memory: Option<u64>,
 }
 
 /// Where a server records runs, and how much that may take. All sizes are in octets.
@@ -65,6 +80,7 @@ impl Default for ServerConfiguration {
             token_file: None,
             tls: None,
             recordings: None,
+            limits: RunLimitsConfiguration::default(),
         }
     }
 }
@@ -87,6 +103,52 @@ struct File {
     tls: Option<TlsFiles>,
     #[serde(default, deserialize_with = "present")]
     recordings: Option<RecordingsFile>,
+    #[serde(default, deserialize_with = "present")]
+    limits: Option<LimitsFile>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LimitsFile {
+    #[serde(default, deserialize_with = "present")]
+    events: Option<Spanned<u64>>,
+    #[serde(default, deserialize_with = "present")]
+    time: Option<Spanned<Time>>,
+    #[serde(default, deserialize_with = "present")]
+    memory_mib: Option<Spanned<Mebibytes>>,
+}
+
+impl LimitsFile {
+    fn into_configuration(self, problems: &mut Problems) -> RunLimitsConfiguration {
+        let Self {
+            events,
+            time,
+            memory_mib,
+        } = self;
+        if let Some(events) = events.as_ref().filter(|it| it.value == 0) {
+            problems.add(
+                events.referenced,
+                "`events` has to be at least 1".to_owned(),
+            );
+        }
+        // Clients see it in seconds.
+        let is_whole = |time: Duration| !time.is_zero() && time.subsec_nanos() == 0;
+        if let Some(time) = time.as_ref().filter(|it| !is_whole(it.value.0)) {
+            let message = "`time` has to be a number of whole seconds, and at least one";
+            problems.add(time.referenced, message.to_owned());
+        }
+        if let Some(memory) = memory_mib.as_ref().filter(|it| it.value.0 == 0) {
+            problems.add(
+                memory.referenced,
+                "`memory_mib` has to be at least 1".to_owned(),
+            );
+        }
+        RunLimitsConfiguration {
+            events: events.map(|it| it.value),
+            time: time.map(|it| it.value.0),
+            memory: memory_mib.map(|it| octets(it.value.0)),
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -167,6 +229,8 @@ impl ServerConfiguration {
         }
         let recordings = file.recordings;
         let recordings = recordings.map(|it| it.into_configuration(&mut problems));
+        let limits = file.limits.unwrap_or_default();
+        let limits = limits.into_configuration(&mut problems);
         problems.into_result()?;
         let names = file.names.into_iter();
         Ok(Self {
@@ -175,6 +239,7 @@ impl ServerConfiguration {
             token_file: file.token_file,
             tls: file.tls,
             recordings,
+            limits,
         })
     }
 }

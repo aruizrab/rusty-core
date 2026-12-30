@@ -320,7 +320,7 @@ mod tests {
         let scenario = include_str!("../../../../scenarios/one-gnb.yaml");
         let run = v1alpha1::CreateRunRequest {
             scenario: scenario.to_owned(),
-            record: false,
+            ..v1alpha1::CreateRunRequest::default()
         };
         let message = run.encode_to_vec().into();
         Request { message, held }
@@ -446,7 +446,7 @@ mod tests {
         let scenario = include_str!("../../../../scenarios/two-groups.yaml").to_owned();
         let create = v1alpha1::CreateRunRequest {
             scenario,
-            record: false,
+            ..v1alpha1::CreateRunRequest::default()
         };
         call(&mut control, "CreateRun", &request(&create)).unwrap();
         let mut play = v1alpha1::PlayRequest::default();
@@ -495,7 +495,7 @@ mod tests {
         let scenario = include_str!("../../../../scenarios/one-ping.yaml").to_owned();
         let create = v1alpha1::CreateRunRequest {
             scenario,
-            record: false,
+            ..v1alpha1::CreateRunRequest::default()
         };
         call(&mut control, "CreateRun", &request(&create)).unwrap();
         let (core, commands) = connect();

@@ -46,11 +46,14 @@ const FIRST_GNB_GROUP: u32 = 100;
 /// Phones fill the groups from this one up to twice its number.
 const FIRST_PHONE_GROUP: u32 = 1 << 22;
 
+/// The nodes of a simulation, and what goes on between them.
+pub type Network = Sim<AnyNode, Between>;
+
 /// A run that is ready to start.
 #[derive(Clone)]
 pub struct Simulation {
     /// The nodes, none of which has started.
-    pub sim: Sim<AnyNode, Between>,
+    pub sim: Network,
     /// What to call each node in front of people.
     pub names: BTreeMap<NodeId, String>,
     /// The addresses of the nodes that have one on N3 or N4.

@@ -33,6 +33,8 @@ struct Seen {
     learned: Vec<usize>,
     /// The next event of the run when it began.
     began: u64,
+    /// The size at which its run wants it to end.
+    most: Option<u64>,
     /// How it ended, and where the run was then.
     ended: Option<(Rest, u64)>,
     rests: u32,
@@ -69,12 +71,14 @@ impl Recordings for Owner {
         &mut self,
         run: &Playback,
         _: &History,
+        most: Option<u64>,
     ) -> Result<Box<dyn rusty_core_control::Recording>, Error> {
         if *self.refuses.lock().unwrap() {
             return Err(Error::new(Code::ResourceExhausted, "no room".to_owned()));
         }
         let seen = Shared::default();
         seen.lock().unwrap().began = run.moment().next_event.as_u64();
+        seen.lock().unwrap().most = most;
         let mut made = self.made.lock().unwrap();
         made.push(Arc::clone(&seen));
         let name = format!("tape-{}", made.len());
@@ -155,8 +159,12 @@ fn call<A: Message + Default>(
 }
 
 fn create(control: &mut Control, record: bool) -> Result<Run, Error> {
-    let scenario = PING.to_owned();
-    call(control, "CreateRun", &CreateRunRequest { scenario, record })
+    let request = CreateRunRequest {
+        scenario: PING.to_owned(),
+        record,
+        ..CreateRunRequest::default()
+    };
+    call(control, "CreateRun", &request)
 }
 
 /// Calls that only need the name of a run, which all of their messages have in the same place.
@@ -310,6 +318,7 @@ fn a_restored_run_is_recorded_with_its_past() {
     let restore = RestoreRunRequest {
         snapshot: saved.snapshot,
         record: true,
+        ..RestoreRunRequest::default()
     };
     let run: Run = call(&mut control, "RestoreRun", &restore).unwrap();
     assert_eq!(run.state(), RunState::Restoring);
@@ -335,7 +344,7 @@ fn a_run_on_its_way_to_where_it_was_saved_cannot_be_joined() {
     let saved: SavedRun = call(&mut control, "SaveRun", &SaveRunRequest { run }).unwrap();
     let restore = RestoreRunRequest {
         snapshot: saved.snapshot,
-        record: false,
+        ..RestoreRunRequest::default()
     };
     let _: Run = call(&mut control, "RestoreRun", &restore).unwrap();
     let refused = ask(&mut control, "StartRecording", "run-2").unwrap_err();

@@ -39,7 +39,7 @@ fn create(control: &mut Control, scenario: &str) -> Result<Run, Error> {
         "CreateRun",
         &CreateRunRequest {
             scenario,
-            record: false,
+            ..CreateRunRequest::default()
         },
     )
 }
@@ -1204,7 +1204,7 @@ fn restore(control: &mut Control, snapshot: String) -> Result<Run, Error> {
         "RestoreRun",
         &RestoreRunRequest {
             snapshot,
-            record: false,
+            ..RestoreRunRequest::default()
         },
     )
 }

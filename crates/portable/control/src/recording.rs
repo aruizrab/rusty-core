@@ -12,13 +12,19 @@ pub trait Recordings: Send {
     /// What it refuses to go beyond.
     fn limits(&self) -> RecordingLimits;
 
-    /// Starts to record a run as it is now.
+    /// Starts to record a run as it is now. The recording ends once it has `most` octets, or less if there
+    /// is a stricter limit. One that says nothing here has only that one.
     ///
     /// # Errors
     ///
     /// If that is not possible. The caller learns why, so this should not tell what only the owner
     /// may know, such as a path.
-    fn start(&mut self, run: &Playback, history: &History) -> Result<Box<dyn Recording>, Error>;
+    fn start(
+        &mut self,
+        run: &Playback,
+        history: &History,
+        most: Option<u64>,
+    ) -> Result<Box<dyn Recording>, Error>;
 }
 
 /// What recordings may take, in octets. Each can be a little more.

@@ -1,13 +1,14 @@
 //! The manifest, and the checksums in it.
 
 use std::collections::BTreeMap;
-use std::fmt::Write as _;
+use std::fmt::{self, Write as _};
 use std::io::{self, Write};
+use std::time::Duration;
 
 use rusty_core_node::{EventId, HideKeys, RunEvent, Time};
 use rusty_core_scenario::{LiveCapture, Scenario, TableFormat};
 use rusty_core_setup::Simulation;
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize, Serializer};
 use sha2::{Digest, Sha256};
 
 use crate::tables::{self, parquet};
@@ -45,6 +46,60 @@ pub struct Parent {
     pub snapshot: String,
     /// Up to when the two are the same.
     pub until: Moment,
+}
+
+/// What a run or its recording had to stay within, and did not. Whoever started the run chose it, or the program
+/// did. The numbers are the limits, not what there was.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReachedLimit {
+    /// How many events there may be.
+    Events(u64),
+    /// For how long it may go on, in real time. This one strikes at another place each time.
+    #[serde(serialize_with = "as_seconds")]
+    Seconds(Duration),
+    /// How much memory it may take, roughly.
+    MemoryOctets(u64),
+    /// How many messages and timers may wait for their time.
+    Waiting(u64),
+    /// How large the recording may get.
+    RecordingOctets(u64),
+    /// How much of the disk has to stay free.
+    FreeDiskOctets(u64),
+}
+
+impl fmt::Display for ReachedLimit {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match *self {
+            Self::Events(1) => f.write_str("1 event"),
+            Self::Events(count) => write!(f, "{count} events"),
+            Self::Seconds(time) => write!(f, "{} s of real time", time.as_secs_f64()),
+            Self::MemoryOctets(octets) => write!(f, "{} of memory", Octets(octets)),
+            Self::Waiting(count) => write!(f, "{count} messages and timers that wait"),
+            Self::RecordingOctets(octets) => write!(f, "{} for a recording", Octets(octets)),
+            Self::FreeDiskOctets(octets) => {
+                write!(f, "{} of the disk that stay free", Octets(octets))
+            }
+        }
+    }
+}
+
+struct Octets(u64);
+
+impl fmt::Display for Octets {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let Self(octets) = *self;
+        let units = [("GiB", 30), ("MiB", 20), ("KiB", 10)];
+        let whole = |(_, shift): &(&str, u32)| octets > 0 && octets.trailing_zeros() >= *shift;
+        match units.into_iter().find(whole) {
+            Some((unit, shift)) => write!(f, "{} {unit}", octets >> shift),
+            None => write!(f, "{octets} octets"),
+        }
+    }
+}
+
+fn as_seconds<S: Serializer>(time: &Duration, serializer: S) -> Result<S::Ok, S::Error> {
+    serializer.serialize_f64(time.as_secs_f64())
 }
 
 /// Events in a row that were not recorded, because the run did not wait for that.
@@ -128,6 +183,9 @@ pub(crate) struct Manifest {
     /// Where somebody stopped it, if that was before the scenario ended.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) stopped: Option<Moment>,
+    /// The limit at which that was, if it was at one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) reached_limit: Option<ReachedLimit>,
     /// How often somebody added something to it, if anybody did.
     #[serde(skip_serializing_if = "is_zero")]
     pub(crate) changes: usize,
@@ -190,6 +248,7 @@ impl Manifest {
             started: None,
             ended: None,
             stopped: None,
+            reached_limit: None,
             changes: 0,
             missing: Vec::new(),
             tables: Tables {

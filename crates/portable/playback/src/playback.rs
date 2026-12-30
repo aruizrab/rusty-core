@@ -1,7 +1,7 @@
 use std::fmt;
 use std::io::{self, Write};
 
-use rusty_core_dataset::{Moment, Parent, Recorder};
+use rusty_core_dataset::{Moment, Parent, ReachedLimit, Recorder};
 use rusty_core_node::{EventId, EventKind, Input, Observer, RunEvent, Time};
 use rusty_core_scenario::{OpenScenario, Problem, Scenario};
 use rusty_core_setup::{AnyNode, Event, Message, SetupError, Simulation, Timer};
@@ -70,6 +70,8 @@ pub enum Until {
 pub enum Rest {
     /// It never happens, because the run stops too.
     Never,
+    /// It never happens, because the run has reached this limit.
+    Beyond(ReachedLimit),
     /// It can happen, but this recording does not have it.
     Unrecorded,
 }
@@ -213,6 +215,10 @@ impl Playback {
         if !self.has_ended() {
             match rest {
                 Rest::Never => recorder.stopped_at(self.moment()),
+                Rest::Beyond(limit) => {
+                    recorder.stopped_at(self.moment());
+                    recorder.reached(limit);
+                }
                 Rest::Unrecorded => recorder.ended_at(self.moment()),
             }
         }

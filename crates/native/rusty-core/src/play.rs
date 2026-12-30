@@ -16,15 +16,17 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use prost::Message;
+use rusty_core_control::Control;
 use rusty_core_control::v1alpha1::{self as api, step_request::To};
-use rusty_core_control::{Control, Limits};
-use rusty_core_dataset::Known;
+use rusty_core_dataset::{Known, ReachedLimit};
 use rusty_core_node::{Observer, Time};
 use rusty_core_playback::{Playback, Rest, Snapshot};
 use rusty_core_setup::AnyNode;
 
 use crate::{
-    cannot_write_output, identity, judge, load, note_nothing_is_recorded, print, print_recorded,
+    cannot_write_output, identity, judge,
+    limits::{RunLimits, Stopped},
+    load_within, note_nothing_is_recorded, print, print_recorded,
     record::{Options, Recording, complete, join},
     sim::{Printer, conclude},
 };
@@ -54,26 +56,31 @@ const WAIT: Duration = Duration::from_millis(50);
 const FRAME: Duration = Duration::from_millis(20);
 
 /// Plays a scenario from its start, and records it if there is a directory.
-pub(crate) fn play(path: &Path, directory: Option<&Path>) -> Result<(), String> {
-    let (scenario, _) = load(path)?;
+pub(crate) fn play(path: &Path, directory: Option<&Path>, limits: RunLimits) -> Result<(), String> {
+    let (scenario, _) = load_within(path, &limits)?;
     let create = api::CreateRunRequest {
         scenario,
-        record: false,
+        ..api::CreateRunRequest::default()
     };
-    let core = Core::new("CreateRun", &create);
+    let core = Core::new(limits, "CreateRun", &create);
     let core = core.map_err(|error| format!("{}: {error}", path.display()))?;
     session(path, core, false, directory)
 }
 
 /// Goes on from a snapshot. As a fork, the run names the saved one as its parent.
-pub(crate) fn restore(path: &Path, directory: Option<&Path>, is_fork: bool) -> Result<(), String> {
+pub(crate) fn restore(
+    path: &Path,
+    directory: Option<&Path>,
+    is_fork: bool,
+    limits: RunLimits,
+) -> Result<(), String> {
     let explain = |error: &dyn fmt::Display| format!("{}: {error}", path.display());
     let snapshot = fs::read_to_string(path).map_err(|error| explain(&error))?;
     let restore = api::RestoreRunRequest {
         snapshot,
-        record: false,
+        ..api::RestoreRunRequest::default()
     };
-    let core = Core::new("RestoreRun", &restore);
+    let core = Core::new(limits, "RestoreRun", &restore);
     session(
         path,
         core.map_err(|error| explain(&error))?,
@@ -89,15 +96,17 @@ struct Core {
     /// The name of the run.
     run: String,
     since: Instant,
+    limits: RunLimits,
 }
 
 impl Core {
     /// With the run that this call makes.
-    fn new(method: &str, request: &impl Message) -> Result<Self, String> {
+    fn new(limits: RunLimits, method: &str, request: &impl Message) -> Result<Self, String> {
         let mut core = Self {
-            control: Control::new(Limits::NONE),
+            control: Control::new(limits.of_core()),
             run: String::new(),
             since: Instant::now(),
+            limits,
         };
         let made: api::Run = core.call(method, request, &mut ())?;
         core.run = made.run;
@@ -120,6 +129,11 @@ impl Core {
     fn advance(&mut self, mut observer: &mut dyn Observer<AnyNode>) -> Option<Duration> {
         let now = self.since.elapsed();
         self.control.advance_watched(now, SLICE, &mut observer)
+    }
+
+    /// Why the run cannot go on, if it has reached a limit.
+    fn stopped(&self) -> Option<Stopped> {
+        self.control.reached(&self.run).map(Stopped)
     }
 
     /// Starts to record the run as it is now, in a new directory.
@@ -241,7 +255,10 @@ fn session(
     };
     let directory = recording.directory().to_owned();
     // A run that did not end as it should is worth keeping too.
-    let completed = complete(recording, core.playback(), Rest::Never);
+    let rest = core
+        .stopped()
+        .map_or(Rest::Never, |Stopped(limit)| Rest::Beyond(limit));
+    let completed = complete(recording, core.playback(), rest);
     let completed = completed.map_err(|error| cannot_record(&directory, &error))?;
     let printed = print_recorded(&directory, &completed);
     result.and(printed)
@@ -425,7 +442,19 @@ impl Session<'_> {
             recording.flush();
         }
         let problem = self.recording.as_mut().and_then(Recording::problem);
-        problem.map_or(Ok(done), |error| Err(format!("cannot record: {error}")))
+        if let Some(error) = problem {
+            return Err(format!("cannot record: {error}"));
+        }
+        let recording = self.recording.as_mut();
+        if let Some(limit) = recording.and_then(|it| self.core.limits.too_large(it)) {
+            tell(&format!("the recording has reached the limit of {limit}"));
+            self.end_recording(Some(limit))?;
+        }
+        // Whoever plays it cannot do anything more.
+        match self.core.stopped() {
+            Some(stopped) => Err(stopped.to_string()),
+            None => Ok(done),
+        }
     }
 
     /// Plays until the run ends or somebody enters something, and returns that.
@@ -484,10 +513,20 @@ impl Session<'_> {
 
     /// Ends the recording, if there is one.
     fn stop(&mut self) -> Result<(), String> {
-        let Some(recording) = self.recording.take() else {
+        if self.recording.is_none() {
             tell("nothing is recorded, but `record` can start that");
+        }
+        self.end_recording(None)
+    }
+
+    /// Completes the recording, if there is one. If it has `reached` a limit, it says so.
+    fn end_recording(&mut self, reached: Option<ReachedLimit>) -> Result<(), String> {
+        let Some(mut recording) = self.recording.take() else {
             return Ok(());
         };
+        if let Some((limit, recorder)) = reached.zip(recording.recorder()) {
+            recorder.reached(limit);
+        }
         let directory = recording.directory().to_owned();
         let completed = complete(recording, self.core.playback(), Rest::Unrecorded);
         let completed = completed.map_err(|error| cannot_record(&directory, &error))?;

@@ -60,7 +60,7 @@ service ControlService {
   }
 
   // Makes another run that is in the same place and has the same past. It is paused, and what
-  // happens in one changes nothing in the other.
+  // happens in one changes nothing in the other. It has the same limits, but its own time.
   rpc ForkRun(ForkRunRequest) returns (Run) {
     option (google.api.http) = {post: "/v1alpha1/runs/{run}:fork" body: "*"};
   }
@@ -183,6 +183,26 @@ message Limits {
   uint64 recording_octets = 13;
   // How much disk space all recordings may take, also those that were made before.
   uint64 all_recordings_octets = 14;
+  // Events in one run. A run with more fails, as with the two that follow.
+  uint64 events = 15;
+  // For how many seconds of real time one run may play or be restored. While it is paused, none pass.
+  uint64 seconds = 16;
+  // How much memory one run may take, roughly: its phones, what waits in it and the events that are kept.
+  uint64 memory_octets = 17;
+}
+
+// Limits of one run, each at least 1 and at most as in Limits, which counts for those that are absent.
+message RunLimits {
+  // Phones, with those that are added later.
+  optional uint32 phones = 1;
+  // Events. A run with more fails, as with the two that follow, and `problem` names the limit.
+  optional uint64 events = 2;
+  // Seconds of real time in which it plays or is restored. While it is paused, none pass.
+  optional uint64 seconds = 3;
+  // Octets of memory for its phones, what waits in it and the events that are kept, roughly.
+  optional uint64 memory_octets = 4;
+  // Octets on the disk for each recording of it, roughly. It ends there, and the run goes on.
+  optional uint64 recording_octets = 5;
 }
 
 message CreateRunRequest {
@@ -191,6 +211,8 @@ message CreateRunRequest {
   string scenario = 1;
   // Record it from its start, as StartRecording does. If that is not possible, there is no run.
   bool record = 2;
+  // To allow less than this core does.
+  RunLimits limits = 3;
 }
 
 // One simulation.
@@ -226,6 +248,8 @@ message Run {
   uint32 changes = 16;
   // The recording that goes on, or else the last one. Absent if there was none.
   Recording recording = 17;
+  // What it may use. `recording_octets` is absent if this core does not record.
+  RunLimits limits = 18;
 }
 
 // A dataset that the core writes while a run goes on.
@@ -352,6 +376,8 @@ message RestoreRunRequest {
   string snapshot = 1;
   // Record it, with everything from its start. If that is not possible, there is no run.
   bool record = 2;
+  // To allow less than this core does. A saved run knows no limits.
+  RunLimits limits = 3;
 }
 
 message StartRecordingRequest {

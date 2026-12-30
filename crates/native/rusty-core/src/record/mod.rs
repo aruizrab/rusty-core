@@ -13,7 +13,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::thread;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
-use rusty_core_dataset::{History, Missing, News, Recorder};
+use rusty_core_dataset::{History, Missing, News, ReachedLimit, Recorder};
 use rusty_core_node::{EventId, Observer, RunEvent};
 use rusty_core_playback::{Playback, Rest};
 use rusty_core_scenario::Scenario;
@@ -493,7 +493,10 @@ impl Keeper {
     fn event(&mut self, event: &RunEvent<'_, Message, Timer, Event>) {
         if let Some(recorder) = &mut self.recorder {
             recorder.event(event);
-            if self.is_full() {
+            if let Some(limit) = self.limit.filter(|_| self.is_full()) {
+                if let Some(recorder) = &mut self.recorder {
+                    recorder.reached(ReachedLimit::RecordingOctets(limit));
+                }
                 self.full = Some(self.finish(None));
             }
         }

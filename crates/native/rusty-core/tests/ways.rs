@@ -683,6 +683,7 @@ async fn the_same_calls_lead_to_the_same_events() {
     let request = api::CreateRunRequest {
         scenario: scenario.clone(),
         record: false,
+        limits: None,
     };
     ask(&mut client, "CreateRun", &request).await.unwrap();
     let request = api::StepRequest {
