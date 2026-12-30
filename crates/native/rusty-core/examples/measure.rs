@@ -149,9 +149,9 @@ stop: {{at: {SECONDS}s}}
 }
 
 /// People who walk around in the whole network.
-const MOBILITY: &str = "    mobility:
+const MOBILITY: &str = "    area: {from: {x: 0, y: 0}, to: {x: 4500, y: 2000}}
+    mobility:
       model: random_waypoint
-      area: {from: {x: 0, y: 0}, to: {x: 4500, y: 2000}}
       speed: 5km/h
       pause: 10s
 ";

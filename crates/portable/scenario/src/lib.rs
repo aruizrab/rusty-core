@@ -23,6 +23,7 @@ mod faults;
 mod file;
 mod groups;
 mod live;
+mod profile;
 mod radio;
 mod server;
 mod spanned;
@@ -36,11 +37,12 @@ pub use events::{
 };
 pub use faults::{FaultInterface, MessageEffect, MessageFault};
 pub use file::{Added, Growth, OpenScenario};
-pub use groups::Group;
+pub use groups::{Group, Member};
 pub use live::{
     Access, Block, Configuration, HomeNetworkKeySection, InvalidBlock, KeyFile, Limits,
     LiveCapture, N2, N6, SctpChoice, SubscriberSection,
 };
+pub use profile::{Mix, Portion, Profile};
 pub use radio::{Movement, Radio, Site};
 pub use server::{ServerConfiguration, TlsFiles};
 pub use start::{Anchor, Span, Start, When};
@@ -579,6 +581,16 @@ impl Scenario {
     /// between parts of the file, ordered by line.
     pub fn parse(yaml: &str) -> Result<Self, Vec<Problem>> {
         file::parse(yaml)
+    }
+
+    /// Like [`Scenario::parse`], but also returns what is not wrong in the file, but probably not
+    /// what somebody wants, ordered by line.
+    ///
+    /// # Errors
+    ///
+    /// The same.
+    pub fn parse_with_hints(yaml: &str) -> Result<(Self, Vec<Problem>), Vec<Problem>> {
+        file::parse_with_hints(yaml)
     }
 
     /// How much there is of what costs time and memory, before anybody looks whether it makes

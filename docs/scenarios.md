@@ -226,7 +226,8 @@ that support JSON Schema use it for completion when the file starts with:
 | `radio` | How well phones hear the gNBs, for groups that [move](#movement). Can be absent |
 | `gnbs` | Simulated base stations, by name |
 | `phones` | Simulated phones, by name, and whether the core knows them |
-| `groups` | [Groups](#groups) of phones that are alike. Can be absent |
+| `profiles` | What phones of groups are and do by themselves, by the name of the [profile](#profiles). Can be absent |
+| `groups` | [Groups](#groups) of phones that belong together. Can be absent |
 | `timeline` | What happens and when, as [steps](#steps) with names: what phones do, what goes [wrong](#faults) on purpose, and what the operator of the network changes |
 | `capture` | Interfaces to record, whether to export the test keys, whether to add a [decrypted copy](datasets.md#encrypted-messages) of N1, how often to [measure](datasets.md#measurements), and in which [formats](datasets.md#events) to write the events |
 | `stop` | When the run ends |
@@ -235,7 +236,7 @@ Quote identifiers that consist only of digits, such as `"1"` or `"000001"`.
 `validate` also reads them without quotes, but an editor takes them for numbers
 and marks them as wrong.
 
-Every section but `radio` and `groups` is required, and unknown keys are errors, so a file never relies
+Every section but `radio`, `profiles` and `groups` is required, and unknown keys are errors, so a file never relies
 on something that this version ignores.
 
 Everything needs a name of its own, because steps and the output only have that to tell things apart. So a gNB, a
@@ -244,7 +245,7 @@ phone, a group, a UPF and a server cannot share a name. Nor can one be called `a
 be called `upf`.
 
 Subscriber keys are not in the file. They are generated from the seed. Every
-phone may use all slices of the network, at most 16, unless its group has a `slice`. The
+phone may use all slices of the network, at most 16, unless its group or its profile has a `slice`. The
 lowest one is its default, which it gets when it does not ask for a slice.
 
 [Slices](#slices) says how a phone asks for others.
@@ -663,12 +664,14 @@ timeline:
 | `[fans, meters-1]` | All of these, which can be phones and groups, or gNBs and core functions |
 | `{of: fans, share: "80%"}` | A share of them |
 | `{of: fans, count: 20}` | Exactly so many of them. More than the group has are refused |
+| `{of: village, profile: resident}` | Those of them who have this [profile](#profiles). With a list, one of these |
 | `{at_gnb: north}` | The phones that are registered and use this gNB at the moment when the step begins. With a list, one of these |
 | `{step: stream}` | Those who have begun the step `stream` by then |
 | `{of: fans, except: stream}` | Those who have not. Both keys take the name of one step |
 
 The keys of a choice work together: `{of: fans, at_gnb: north, share: "50%"}` is about half of the fans that are there.
-With `at_gnb` or `step` alone, all phones and groups count. To choose from gNBs or core functions, always say `of`.
+`share` and `count` choose last, from those who are left by the others.
+With `profile`, `at_gnb` or `step` alone, all phones and groups count. To choose from gNBs or core functions, always say `of`.
 `share`, `count` and `except` need one of the other keys.
 
 - **A `share` is the chance of each one**, so a small group can miss it: 80% of 200 fans were 154 in the example.
@@ -839,16 +842,18 @@ timeline:
 |---|---|---|
 | `count` | How many phones it has. All groups together have at most 500,000 | Required |
 | `first_supi` | Permanent identity of the first phone. Each other one is one higher than the one before | Required |
-| `gnbs` | The gNBs that the phones connect to, in turn. With `mobility`, each phone can use all of them and takes the one that it hears best | Required |
-| `subscription` | What the core knows about the phones, as in `phones` | `valid` |
-| `authentication` | How they prove who they are, as in `phones` | `5g_aka` |
-| `slice` | The only slice in their subscription | All slices of the network |
-| `requested_slices` | The slices that each phone asks for, up to 8. They need not be in the subscription or the network | The core chooses |
-| `open_session_after` | Time from when a phone starts to register until it opens data session 1, with IPv4, each time that the timeline makes it register. More than zero. If it is not registered by then, it opens the session as soon as it is. If the timeline makes it register again or leave before, it does not | No data session by itself |
-| `device` | Kind of [device](#traffic), which decides what the phones send | No kind |
-| `traffic` | What the phones send, instead of what the `device` does | That of the `device`, or none |
-| `server` | The [server](#upfs-and-servers) that the phones exchange this traffic with | `internet` |
-| `mobility` | How the phones [move](#movement) | They always hear their gNB |
+| `gnbs` | The gNBs that the phones connect to, in turn. With `area` or `points`, each phone can use all of them and takes the one that it hears best | Required |
+| `area`, `points` | Where the phones are, see [Movement](#movement) | They always hear their gNB |
+| `profile` | The [profiles](#profiles) of its phones | The group itself has the keys that are marked with P |
+| `subscription` P | What the core knows about the phones, as in `phones` | `valid` |
+| `authentication` P | How they prove who they are, as in `phones` | `5g_aka` |
+| `slice` P | The only slice in their subscription | All slices of the network |
+| `requested_slices` P | The slices that each phone asks for, up to 8. They need not be in the subscription or the network | The core chooses |
+| `open_session_after` P | Time from when a phone starts to register until it opens data session 1, with IPv4, each time that the timeline makes it register. More than zero. If it is not registered by then, it opens the session as soon as it is. If the timeline makes it register again or leave before, it does not | No data session by itself |
+| `device` P | Kind of [device](#traffic), which decides what the phones send | No kind |
+| `traffic` P | What the phones send, instead of what the `device` does | That of the `device`, or none |
+| `server` P | The [server](#upfs-and-servers) that the phones exchange this traffic with | `internet` |
+| `mobility` P | How the phones [move](#movement) | They stay where they are |
 | `real_packets` | Which share of the phones sends every packet, such as `"10%"` | `"100%"` |
 
 The phones have the name of the group and a number: `sensors-1`, `sensors-2` and so on. They do nothing before the
@@ -862,6 +867,51 @@ What a phone is and when it does something depends only on the seed, its group a
 SUPI. So changing a group, or adding phones to it, leaves the other phones as they were.
 What the core gives a phone, such as its IP address, can still change, because all phones
 share the core.
+
+### Profiles
+
+A profile says what a phone is and does by itself. The phones of a group can have different ones, so that all kinds of
+phones come and go together, with numbers in a row. Try [`mixed-group.yaml`](../scenarios/mixed-group.yaml).
+
+```yaml
+profiles:
+  resident:
+    open_session_after: 1s
+    traffic: {every: 20s, uplink: {packets: 20, octets: 100}}
+    mobility: {model: random_waypoint, speed: 5km/h}
+  meter:
+    slice: "3"
+
+groups:
+  village:
+    # and everything else that a group needs
+    area: {from: {x: -500, y: -500}, to: {x: 2000, y: 500}}
+    profile: {resident: "90%", meter: "10%"}
+
+timeline:
+  start: {at: 1s, who: village, do: register}
+  bedtime: {at: 1h, who: {profile: resident}, do: switch_off}
+```
+
+| `profile` of a group | Its phones |
+|---|---|
+| `resident` | All have this one |
+| `[resident, meter]` | Each profile has the same number of phones, or one more than others |
+| `{resident: "90%", meter: "10%"}` | Each profile has its share. All shares together are 100% |
+
+- **How many phones have a profile is exact**, and never off by a whole phone. Which ones these are is random, and
+  depends only on the seed and their SUPIs. If a group gets one more phone, few others change their profile.
+- **A share can be too small for a group.** 1% of 20 phones is none. `validate` then prints a hint, and the file is
+  valid all the same. It also does that for a step that is for a profile that none of its phones got. A group can have up to 100 profiles.
+- **A profile can have the keys that are marked with P** in the table above. A group with `profile` can't have them, with
+  one exception: `subscription`, `authentication`, `slice`, `requested_slices` and `server` can be in the group if none of
+  its profiles has the same key. A group with one kind of phones needs no profile.
+- **Where phones are is up to the group**, and how they move to the profile. So one group can have cameras that stand
+  still and people who walk, in the same `area`.
+- **Phones in `phones` have no profile yet** ([#990](https://github.com/aruizrab/rusty-core/issues/990)). For a single phone with one, make a
+  group with `count: 1`.
+
+The dataset says [which phone has which profile](datasets.md#phones).
 
 ### Movement
 
@@ -883,9 +933,9 @@ groups:
   walkers:
     # and everything else that a group needs
     gnbs: [west, east]
+    area: {from: {x: -200, y: -200}, to: {x: 1200, y: 200}}
     mobility:
       model: random_waypoint
-      area: {from: {x: -200, y: -200}, to: {x: 1200, y: 200}}
       speed: 5km/h
       pause: 10s
 ```
@@ -904,11 +954,16 @@ antenna in meters, from 10 to 150, is optional.
 
 An antenna is 35 m high by default for `rural_macro`, 25 m for `urban_macro` and 10 m for `urban_micro`.
 
-| `model` | The phones | Needs |
-|---|---|---|
-| `still` | each stay at a random place in the `area` | `area` |
-| `path` | all go along the lines between the `points`, then back, and so on | `points`, `speed` |
-| `random_waypoint` | each go to a random place in the `area`, wait for the time `pause` (zero if absent), and go to the next one | `area`, `speed` |
+The group says where its phones are, and `mobility` how they move. Without `mobility`, each stays at a random place in the
+`area`. Without `area` and `points`, the phones are nowhere: they always hear their gNB, and `mobility` changes nothing.
+
+| `model` | The phones | Needs in the group | Needs in `mobility` |
+|---|---|---|---|
+| `still` | each stay at a random place in the `area` | `area` | |
+| `path` | all go along the lines between the `points`, then back, and so on | `points` | `speed` |
+| `random_waypoint` | each go to a random place in the `area`, wait for the time `pause` (zero if absent), and go to the next one | `area` | `speed` |
+
+If some [profiles](#profiles) of a group need the `area` and others the `points`, the group has both.
 
 A `speed` is a whole number of `m/s` or `km/h`, up to 500 km/h. A phone starts to move when it
 registers for the first time. So with `path`, the `gap` or `over` of that step decides the distance between two phones.
@@ -943,7 +998,7 @@ The new gNB takes the phone only if it proves that it has the right key. Both ma
 
 <a id="xn"></a>
 
-gNBs connect to each other over Xn if a group with `mobility` uses both. To leave some of these connections
+gNBs connect to each other over Xn if a group with `area` or `points` uses both. To leave some of these connections
 out, give a gNB the key `xn` with those that it connects to, or `xn: []` for none. Both gNBs have to want the
 connection, and those without the key want all. A capture of `xn` has their messages.
 
@@ -1123,6 +1178,7 @@ short:
 | `arrival: {start: 1s, pattern: steady, every: 2s}` | `{at: 1s, who: sensors, do: register, gap: 2s}` |
 | `arrival: {start: 1s, pattern: random, within: 9s}` | `{at: 1s, who: sensors, do: register, over: 9s}` |
 | `outages` of `nssf`, `changes` of `pcf` | `nssf: {}` or `pcf: {}`, and steps with `withdraw_slice` or `change_policy` |
+| `area` and `points` in `mobility` | The same keys in the group, next to `mobility` |
 | `from` and `until` | `at` and `for`, which is the time in between |
 | `count` of a phone that misbehaves, which was 1 if absent, and `every`, which was `100ms` | `times` and `every`. Without both, it sends one message |
 
@@ -1166,7 +1222,8 @@ The hash identifies what a scenario means. It stays the same when you change:
 
 - formatting, comments or the order of keys, names, slices, interfaces and formats;
 - how a time is written, such as `1s` or `1000ms`;
-- whether a default is spelled out.
+- whether a default is spelled out;
+- the shares of [profiles](#profiles), if each still has the same number of phones.
 
 It also leaves out the seed, so runs of one scenario with several seeds share a
 hash. Record both. A new version of Rusty Core may change the hash of a file

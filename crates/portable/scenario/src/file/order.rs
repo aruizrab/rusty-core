@@ -1,6 +1,7 @@
 //! Whether the steps of one phone make sense one after the other.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::slice;
 use std::time::Duration;
 
 use rusty_core_types::PduSessionId;
@@ -111,13 +112,91 @@ struct Possible {
 /// The steps of one phone or group.
 type Steps<'a> = Vec<((&'a StepFile, Window), Part)>;
 
+/// The steps of each phone and group, also of those of a group with one of its profiles.
+type StepsBy<'a> = BTreeMap<(&'a Name, Option<&'a Name>), Steps<'a>>;
+
 /// Reports what a phone cannot do because of its steps before that, such as to leave a network in
 /// which it is not. A step for some of many is wrong only if none of them could do it, because the
 /// others may be those who are left out.
 pub(super) fn check(file: &File, problems: &mut Problems) {
     let windows = file.windows();
     let end = file.stop.at.0;
-    let mut by_who = BTreeMap::<&Name, Steps<'_>>::new();
+    let mixes = mixes(file);
+    let Some((by_who, of_any)) = steps_of(file, &windows, &mixes) else {
+        return;
+    };
+    // By their place, because a step of a group can be wrong for several who have steps of
+    // their own.
+    let mut found = BTreeMap::new();
+    let mut left = MOST_IN_ALL;
+    let mut possible_for_some = BTreeSet::new();
+    let mut is_complete = true;
+    for (&(who, profile), own) in &by_who {
+        if profile.is_none() && mixes.contains_key(who) {
+            continue;
+        }
+        let group = file.group_of(who);
+        let is_alone = file.phones.contains_key(who);
+        let mut steps = own.clone();
+        if !is_alone && let Some(group) = &group {
+            let position = who.as_phone_of_group().map_or(0, |(_, number)| number - 1);
+            let with_group = by_who.get(&(group, None)).into_iter().flatten();
+            steps.extend(with_group.map(|&(step, part)| {
+                let before = part.before.saturating_add(position);
+                let part = Part {
+                    before,
+                    count: 1,
+                    ..part
+                };
+                (step, part)
+            }));
+        } else if !is_alone && !file.groups.contains_key(who) {
+            // This has been reported already.
+            continue;
+        }
+        steps.extend(&of_any);
+        let steps = steps.into_iter();
+        let steps = steps.flat_map(|(step, part)| Planned::rounds(step, part, end));
+        let portions = file.portions_of(who, profile.map_or_default(slice::from_ref));
+        let mut portions = portions.iter();
+        let opens_by_itself = portions.any(|portion| portion.keys.open_session_after.is_some());
+        let who = match profile {
+            Some(profile) => format!("{who} with the profile {profile}"),
+            None => who.to_string(),
+        };
+        // One more than there may be shows that there are too many.
+        let steps: Vec<_> = steps.take(left.saturating_add(1)).collect();
+        let Some(others) = left.checked_sub(steps.len()) else {
+            // Somebody who has not been looked at could do the steps for some of many.
+            is_complete = false;
+            break;
+        };
+        left = others;
+        let checked = check_steps(&who, steps, opens_by_itself);
+        for (at, message, is_for_some) in checked.found {
+            found.entry(place(at)).or_insert((at, message, is_for_some));
+        }
+        possible_for_some.extend(checked.possible_for_some.into_iter().map(place));
+    }
+    for (place, (at, message, is_for_some)) in found {
+        if !possible_for_some.contains(&place) && (is_complete || !is_for_some) {
+            problems.add(at, message);
+        }
+    }
+}
+
+/// The steps of each phone and group, and those for whoever is at a gNB. Nothing if there are too
+/// many to look at.
+fn steps_of<'a>(
+    file: &'a File,
+    windows: &BTreeMap<&'a Name, Window>,
+    mixes: &BTreeMap<&'a Name, Vec<&'a Name>>,
+) -> Option<(StepsBy<'a>, Steps<'a>)> {
+    // Phones of a group with different profiles can have different steps, so each profile counts
+    // alone. Without a profile, a mixed group is there only for its phones that have steps of their
+    // own.
+    let mut by_who = StepsBy::new();
+    let mut entries = 0_usize;
     // Steps for whoever is at a gNB.
     let mut of_any = Vec::new();
     for (name, step) in &file.timeline {
@@ -142,8 +221,7 @@ pub(super) fn check(file: &File, problems: &mut Problems) {
             continue;
         }
         let mut before = 0_u32;
-        for who in &members.of.names {
-            let count = file.count_of(who);
+        for (who, &count) in members.of.names.iter().zip(&members.of.counts) {
             let part = Part {
                 before,
                 count,
@@ -152,59 +230,41 @@ pub(super) fn check(file: &File, problems: &mut Problems) {
                 most,
             };
             before = before.saturating_add(count);
-            by_who.entry(who).or_default().push(((step, window), part));
+            let profiles = &members.of.profiles;
+            let mix = mixes.get(who).map_or(&[][..], Vec::as_slice);
+            let mut is_for_all = true;
+            for &profile in mix {
+                if profiles.is_empty() || profiles.contains(profile) {
+                    let own = by_who.entry((who, Some(profile))).or_default();
+                    own.push(((step, window), part));
+                } else {
+                    is_for_all = false;
+                }
+            }
+            entries = entries.saturating_add(1 + mix.len());
+            if entries > MOST_IN_ALL {
+                return None;
+            }
+            let is_sure = part.is_sure && is_for_all;
+            let part = Part { is_sure, ..part };
+            let all = by_who.entry((who, None)).or_default();
+            all.push(((step, window), part));
         }
     }
-    // By their place, because a step of a group can be wrong for several who have steps of
-    // their own.
-    let mut found = BTreeMap::new();
-    let mut left = MOST_IN_ALL;
-    let mut possible_for_some = BTreeSet::new();
-    let mut is_complete = true;
-    for (&who, own) in &by_who {
-        let group = file.group_of(who);
-        let is_alone = file.phones.contains_key(who);
-        let mut steps = own.clone();
-        if !is_alone && let Some(group) = &group {
-            let position = who.as_phone_of_group().map_or(0, |(_, number)| number - 1);
-            let with_group = by_who.get(group).into_iter().flatten();
-            steps.extend(with_group.map(|&(step, part)| {
-                let before = part.before.saturating_add(position);
-                let part = Part {
-                    before,
-                    count: 1,
-                    ..part
-                };
-                (step, part)
-            }));
-        } else if !is_alone && !file.groups.contains_key(who) {
-            // This has been reported already.
-            continue;
-        }
-        steps.extend(&of_any);
-        let steps = steps.into_iter();
-        let steps = steps.flat_map(|(step, part)| Planned::rounds(step, part, end));
-        let group = file.groups.get(group.as_ref().unwrap_or(who));
-        let opens_by_itself = group.is_some_and(|group| group.open_session_after.is_some());
-        // One more than there may be shows that there are too many.
-        let steps: Vec<_> = steps.take(left.saturating_add(1)).collect();
-        let Some(others) = left.checked_sub(steps.len()) else {
-            // Somebody who has not been looked at could do the steps for some of many.
-            is_complete = false;
-            break;
-        };
-        left = others;
-        let checked = check_steps(who, steps, opens_by_itself);
-        for (at, message, is_for_some) in checked.found {
-            found.entry(place(at)).or_insert((at, message, is_for_some));
-        }
-        possible_for_some.extend(checked.possible_for_some.into_iter().map(place));
-    }
-    for (place, (at, message, is_for_some)) in found {
-        if !possible_for_some.contains(&place) && (is_complete || !is_for_some) {
-            problems.add(at, message);
-        }
-    }
+    Some((by_who, of_any))
+}
+
+/// The profiles of each group that has several, without those that no phone gets.
+fn mixes(file: &File) -> BTreeMap<&Name, Vec<&Name>> {
+    let groups = file.groups.iter();
+    let mixes = groups.map(|(name, group)| {
+        let portions = group.portions(&file.profiles).into_iter();
+        let portions = portions.filter(|portion| portion.count > 0);
+        (name, portions.filter_map(|portion| portion.name).collect())
+    });
+    mixes
+        .filter(|(_, mix): &(_, Vec<_>)| mix.len() > 1)
+        .collect()
 }
 
 fn place(at: Location) -> (u64, u64) {
@@ -222,7 +282,7 @@ struct Checked {
 
 /// Finds steps that `who` cannot do because of what comes before them. If the order of two steps
 /// depends on chance, or differs between phones, anything goes for these two.
-fn check_steps(who: &Name, mut steps: Vec<Planned<'_>>, opens_by_itself: bool) -> Checked {
+fn check_steps(who: &str, mut steps: Vec<Planned<'_>>, opens_by_itself: bool) -> Checked {
     steps.sort_by_key(|step| (step.first, step.rank));
     let mut possible = Possible::default();
     let mut checked = Checked::default();
@@ -257,7 +317,7 @@ impl Possible {
     /// stays possible.
     fn after(
         &mut self,
-        who: &Name,
+        who: &str,
         step: &Planned<'_>,
         is_in_order: bool,
         opens_by_itself: bool,

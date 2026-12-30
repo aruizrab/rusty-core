@@ -1,6 +1,6 @@
 //! The section `timeline` as written.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
 use rusty_core_types::{Dnn, PduSessionId, Snssai, Tac};
@@ -664,7 +664,10 @@ impl StepFile {
 
 /// Why this phone or group cannot send a ping to this server, if it cannot. The last part says
 /// whether that needs all of its gNBs.
-type WaysOfOne<'a> = BTreeMap<(&'a Name, &'a str, bool), Option<String>>;
+type WaysOfOne<'a> = BTreeMap<(&'a Name, Option<Snssai>, &'a str, bool), Option<String>>;
+
+/// When the phones of this name with this profile first register. Phones without one have `None`.
+type FirstRegistrations<'a> = BTreeMap<(&'a Name, Option<&'a Name>), Duration>;
 
 /// Who cannot send a ping where.
 #[derive(Default)]
@@ -672,6 +675,19 @@ struct Ways<'a> {
     of_one: WaysOfOne<'a>,
     /// The same for all who do a step. Steps that name each other share them.
     of_all: BTreeMap<(*const Known, &'a str, bool), Option<String>>,
+}
+
+/// Why some of these cannot do something. If only some of them have to, that is so only if none of
+/// them can.
+fn first_reason(
+    why_not: &mut impl Iterator<Item = Option<String>>,
+    all_have_to: bool,
+) -> Option<String> {
+    if all_have_to {
+        return why_not.find_map(|why_not| why_not);
+    }
+    let first = why_not.next().flatten();
+    first.filter(|_| why_not.all(|why_not| why_not.is_some()))
 }
 
 impl File {
@@ -739,50 +755,60 @@ impl File {
         known: &mut WaysOfOne<'a>,
     ) -> Option<String> {
         let is_sure = members.is_sure;
-        let mut why_not = members.of.names.iter().map(|who| {
-            let who = self.moving_group_of(who).unwrap_or(who);
-            let why_not = known.entry((who, server, is_sure)).or_insert_with(|| {
-                // Phones that do not exist are reported elsewhere.
-                let (gnbs, slice) = self.gnbs_and_slice_of(who)?;
-                let gnbs = match gnbs {
-                    Gnbs::Each(gnbs) if !is_sure => Gnbs::Any(gnbs),
-                    gnbs => gnbs,
-                };
-                self.why_no_server(server, &gnbs, slice)
+        let mut why_not = members.of.names.iter().map(|name| {
+            let who = self.moving_group_of(name).unwrap_or(name);
+            let slices = self.slices_of(name, &members.of.profiles);
+            let mut why_not = slices.into_iter().map(|slice| {
+                let known = known.entry((who, slice, server, is_sure));
+                let why_not = known.or_insert_with(|| {
+                    // Phones that do not exist are reported elsewhere.
+                    let gnbs = match self.gnbs_of(who)? {
+                        Gnbs::Each(gnbs) if !is_sure => Gnbs::Any(gnbs),
+                        gnbs => gnbs,
+                    };
+                    self.why_no_server(server, &gnbs, slice)
+                });
+                why_not.clone()
             });
-            why_not.clone()
+            // Nobody knows here which slice one phone of a mixed group has.
+            first_reason(&mut why_not, is_sure && self.groups.contains_key(name))
         });
-        if is_sure {
-            why_not.find_map(|why_not| why_not)
-        } else {
-            let first = why_not.next().flatten();
-            first.filter(|_| why_not.all(|why_not| why_not.is_some()))
-        }
+        first_reason(&mut why_not, is_sure)
     }
 
     /// The group of this phone if it moves. All phones of such a group use the same gNBs.
     fn moving_group_of(&self, who: &Name) -> Option<&Name> {
         let (name, group) = self.groups.get_key_value(&self.group_of(who)?)?;
-        group.mobility.is_some().then_some(name)
+        group.place().is_some().then_some(name)
     }
 
-    /// The gNBs that this phone or group uses, if it exists, and the slice of all of its data sessions
-    /// if that is known.
-    fn gnbs_and_slice_of(&self, who: &Name) -> Option<(Gnbs<'_>, Option<Snssai>)> {
+    /// The gNBs that this phone or group uses, if it exists.
+    fn gnbs_of(&self, who: &Name) -> Option<Gnbs<'_>> {
         if let Some(phone) = self.phones.get(who) {
-            return Some((Gnbs::Each(vec![&phone.gnb.value]), None));
+            return Some(Gnbs::Each(vec![&phone.gnb.value]));
         }
         if let Some(group) = self.groups.get(who) {
-            return Some((group.used_gnbs(None), group.only_slice()));
+            return Some(group.used_gnbs(None));
         }
         let (group, number) = who.as_phone_of_group()?;
-        let group = self.groups.get(&group)?;
-        Some((group.used_gnbs(Some(number)), group.only_slice()))
+        Some(self.groups.get(&group)?.used_gnbs(Some(number)))
+    }
+
+    /// The slices in which phones of this name with one of these profiles, or any if there are none,
+    /// have their data sessions. `None` stands for a slice that is not known.
+    fn slices_of(&self, who: &Name, profiles: &[Name]) -> BTreeSet<Option<Snssai>> {
+        let portions = self.portions_of(who, profiles).into_iter();
+        let portions = portions.filter(|portion| portion.count > 0);
+        let slices: BTreeSet<_> = portions.map(|portion| portion.only_slice()).collect();
+        if slices.is_empty() {
+            return BTreeSet::from([None]);
+        }
+        slices
     }
 
     /// When each phone or group is told to register for the first time, at the latest. A step that
     /// may leave out some of them does not count, nor one that can begin at any time.
-    fn first_registrations(&self, windows: &Windows<'_>) -> BTreeMap<&Name, Duration> {
+    fn first_registrations(&self, windows: &Windows<'_>) -> FirstRegistrations<'_> {
         let mut first = BTreeMap::new();
         for (name, step) in &self.timeline {
             let members = &step.members;
@@ -793,8 +819,15 @@ impl File {
                 continue;
             };
             for who in &members.of.names {
-                let at = first.entry(who).or_insert(window.last);
-                *at = window.last.min(*at);
+                let mut profiles = vec![None];
+                if self.groups.contains_key(who) {
+                    let portions = self.portions_of(who, &members.of.profiles).into_iter();
+                    profiles = portions.map(|portion| portion.name).collect();
+                }
+                for profile in profiles {
+                    let at = first.entry((who, profile)).or_insert(window.last);
+                    *at = window.last.min(*at);
+                }
             }
         }
         first
@@ -806,7 +839,7 @@ impl File {
         &self,
         step: &StepFile,
         window: &Window,
-        first_registrations: &BTreeMap<&Name, Duration>,
+        first_registrations: &FirstRegistrations<'_>,
         problems: &mut Problems,
     ) {
         if step.word() != ActionWord::Register || self.have_registered(step) {
@@ -817,27 +850,38 @@ impl File {
             // This has been reported already.
             return;
         }
-        for who in &step.members.of.names {
+        let Known {
+            names, profiles, ..
+        } = &*step.members.of;
+        for who in names {
             let group = self.group_of(who);
-            let first = [Some(who), group.as_ref()].into_iter().flatten();
-            let mut first = first.filter_map(|name| first_registrations.get(name));
-            if first.any(|first| *first < window.first) {
-                continue;
+            for portion in self.portions_of(who, profiles) {
+                let Some(wait) = &portion.keys.open_session_after else {
+                    continue;
+                };
+                let of_group = group.as_ref().map(|group| (group, portion.name));
+                let first = [Some((who, portion.name)), Some((who, None)), of_group];
+                let mut first = first.into_iter().flatten();
+                if portion.count == 0
+                    || first.any(|name| {
+                        let first = first_registrations.get(&name);
+                        first.is_some_and(|first| *first < window.first)
+                    })
+                {
+                    continue;
+                }
+                let opens = last.saturating_add(wait.value.0);
+                let message = if opens >= self.stop.at.0 {
+                    "the run stops before all of these phones open their data sessions"
+                } else if portion.keys.sends() && opens >= self.traffic_end() {
+                    "not all of these phones can send traffic, because that ends one second before \
+                     the run"
+                } else {
+                    continue;
+                };
+                problems.add(step.start_place(), message.to_owned());
+                return;
             }
-            let group = self.groups.get(group.as_ref().unwrap_or(who));
-            let wait = group.and_then(|group| Some((group, group.open_session_after.as_ref()?)));
-            let Some((group, wait)) = wait else { continue };
-            let opens = last.saturating_add(wait.value.0);
-            let message = if opens >= self.stop.at.0 {
-                "the run stops before all of these phones open their data sessions"
-            } else if group.sends() && opens >= self.traffic_end() {
-                "not all of these phones can send traffic, because that ends one second before the \
-                 run"
-            } else {
-                continue;
-            };
-            problems.add(step.start_place(), message.to_owned());
-            return;
         }
     }
 

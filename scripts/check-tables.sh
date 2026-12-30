@@ -60,5 +60,19 @@ if lost:
     sys.exit(f"error: the causes of these events are not in the table: {lost}")
 
 [(rows,)] = db.sql("SELECT count(*) FROM parquet").fetchall()
+phones = {name: "VARCHAR" for name in ("phone", "supi", "group", "profile", "preset")} | {"values": "JSON"}
+db.sql(f"CREATE TABLE phones AS FROM read_parquet('{directory}/phones.parquet')")
+found = {name: str(kind) for name, kind, *_ in db.sql("DESCRIBE phones").fetchall()}
+if found != phones:
+    sys.exit(f"error: the columns of the table of phones are {found}")
+db.sql(f"""CREATE TABLE same_phones AS FROM
+    read_json('{directory}/phones.jsonl', format = 'newline_delimited', columns = {phones})""")
+[(differing_phones,)] = db.sql("""SELECT count(*) FROM (
+    (FROM phones EXCEPT ALL FROM same_phones) UNION ALL (FROM same_phones EXCEPT ALL FROM phones))""").fetchall()
+[(unknown,)] = db.sql("""SELECT count(*) FROM phones
+    WHERE phone NOT IN (SELECT node FROM parquet)""").fetchall()
+if differing_phones or unknown:
+    sys.exit(f"error: {differing_phones} phones differ, and {unknown} are not in the events")
+
 print(f"DuckDB reads the same {rows} events in both tables")
 END

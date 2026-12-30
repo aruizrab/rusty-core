@@ -28,6 +28,7 @@ mod growth;
 mod old;
 mod open;
 mod order;
+mod profiles;
 mod radio;
 mod spread;
 mod start;
@@ -39,6 +40,7 @@ mod who;
 use groups::GroupFile;
 pub use growth::Growth;
 pub use open::{Added, OpenScenario};
+use profiles::Profiles;
 use radio::{PositionFile, RadioFile};
 use timeline::StepFile;
 use user_plane::{MAX_SERVERS, MAX_UPFS, Reach, ServerFile, ServerFiles, UpfFile, UpfFiles};
@@ -85,8 +87,13 @@ pub(crate) struct File {
     gnbs: BTreeMap<Name, GnbFile>,
     /// Simulated phones by name.
     phones: BTreeMap<Name, PhoneFile>,
+    /// What phones of groups are and do by themselves, by the name of the profile.
+    #[serde(default)]
+    #[schemars(with = "BTreeMap<Name, profiles::ProfileFile>")]
+    profiles: Profiles,
     /// Groups of simulated phones by name.
     #[serde(default)]
+    #[schemars(with = "BTreeMap<Name, groups::WrittenGroup>")]
     groups: BTreeMap<Name, GroupFile>,
     /// Everything that happens, by the name of the step. Steps at the same time happen in the
     /// order of their names.
@@ -433,6 +440,23 @@ pub(crate) fn parse(yaml: &str) -> Result<Scenario, Vec<Problem>> {
     checked(read_scenario(yaml)?)
 }
 
+/// Also says what is not wrong, but probably not what somebody wants, in the order of the file.
+pub(crate) fn parse_with_hints(yaml: &str) -> Result<(Scenario, Vec<Problem>), Vec<Problem>> {
+    let file = read_scenario(yaml)?;
+    let mut hints = Problems::default();
+    file.profile_hints(&mut hints);
+    let chosen = file.chosen_profiles();
+    let scenario = checked(file)?;
+    for step in scenario.for_nobody() {
+        if let Some(at) = chosen.get(step) {
+            let message = "nobody who could do this step gets such a profile".to_owned();
+            hints.add(*at, message);
+        }
+    }
+    let hints = hints.into_result().err().unwrap_or_default();
+    Ok((scenario, hints))
+}
+
 fn checked(file: File) -> Result<Scenario, Vec<Problem>> {
     let mut problems = Problems::default();
     file.check(&mut problems);
@@ -696,7 +720,7 @@ impl File {
                         continue;
                     } else {
                         format!(
-                            "no group with `mobility` has both {name} and {}, so they need no connection",
+                            "no group with `area` or `points` has both {name} and {}, so they need no connection",
                             other.value
                         )
                     }
@@ -763,6 +787,7 @@ impl File {
                 check_requested_slices(requested, problems);
             }
         }
+        self.check_profiles(problems);
         self.check_groups(problems);
         self.check_radio(problems);
         if let Some(every) = &self.capture.measure_every
@@ -866,7 +891,7 @@ impl File {
             (name, phone)
         });
         let groups = self.groups.into_iter();
-        let groups = groups.map(|(name, group)| (name, group.into_group()));
+        let groups = groups.map(|(name, group)| (name, group.into_group(&self.profiles)));
         let timeline = self.timeline.into_iter().filter_map(|(name, step)| {
             let inherited = inherited.remove(&name);
             Some((name, step.into_step(inherited)?))

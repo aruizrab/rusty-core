@@ -1,9 +1,11 @@
 //! How much there is in a scenario, also once something was added to it.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 use std::time::Duration;
 
 use super::open::PieceFile;
+use super::profiles::{ProfileFile, Profiles};
 use super::timeline::{ActionWord, For, StepFile};
 use super::{File, GroupFile, read, read_scenario};
 use crate::{Name, Problem, Size, start::in_order};
@@ -13,6 +15,7 @@ use crate::{Name, Problem, Size, start::in_order};
 #[derive(Clone)]
 pub struct Growth {
     size: Size,
+    profiles: Arc<Profiles>,
     groups: BTreeMap<Name, GroupSize>,
     /// The phones that are in no group.
     listed_phones: u64,
@@ -22,9 +25,11 @@ pub struct Growth {
 }
 
 /// What steps and copies of a group multiply.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 struct GroupSize {
     count: u32,
+    /// How many phones have each profile.
+    portions: Arc<[(Name, u32)]>,
     listed_gnbs: usize,
     opens_sessions: bool,
     sends: bool,
@@ -66,9 +71,10 @@ impl Growth {
     ///
     /// Returns the first syntax or type error, or what is different in an older format.
     pub fn start(yaml: &str) -> Result<Self, Vec<Problem>> {
-        let file: File = read_scenario(yaml)?;
+        let mut file: File = read_scenario(yaml)?;
         let mut all = Self {
             size: Size::default(),
+            profiles: Arc::new(std::mem::take(&mut file.profiles)),
             groups: BTreeMap::new(),
             listed_phones: 0,
             members: BTreeMap::new(),
@@ -101,9 +107,20 @@ impl Growth {
             // Without an original, adding it fails.
             if let Some(original) = self.groups.get(&copy.of.value) {
                 let count = copy.count.value;
+                // Adding it works out the mix. Until then, each profile can have all of them.
+                let portions = original.portions.iter();
+                let portions = portions.map(|(name, _)| (name.clone(), count)).collect();
                 // Its phones go as far as those of the original.
-                all.add_group(name, GroupSize { count, ..*original });
+                let size = GroupSize {
+                    count,
+                    portions,
+                    ..original.clone()
+                };
+                all.add_group(name, size);
             }
+        }
+        if !piece.profiles.named.is_empty() {
+            Arc::make_mut(&mut all.profiles).extend(piece.profiles.named);
         }
         all.add_phones(piece.phones.named.len(), &piece.groups.named);
         all.add_steps(&piece.timeline.named);
@@ -115,12 +132,19 @@ impl Growth {
         self.listed_phones = self.listed_phones.saturating_add(phones as u64);
         for (name, group) in groups {
             self.size.points = self.size.points.max(group.points());
-            self.size.turns = self.size.turns.max(group.turns(self.end));
+            self.size.turns = self.size.turns.max(group.turns(&self.profiles, self.end));
+            // If only some of its phones do something by themselves, that counts for all of them.
+            let portions = group.portions(&self.profiles);
+            let mut opening = portions.iter().map(|portion| portion.keys);
+            let mut sending = opening.clone();
             let size = GroupSize {
                 count: group.count.value,
+                portions: (portions.iter())
+                    .filter_map(|portion| Some((portion.name?.clone(), portion.count)))
+                    .collect(),
                 listed_gnbs: group.listed_gnbs(),
-                opens_sessions: group.open_session_after.is_some(),
-                sends: group.sends(),
+                opens_sessions: opening.any(|keys| keys.open_session_after.is_some()),
+                sends: sending.any(ProfileFile::sends),
             };
             self.add_group(name, size);
         }
@@ -143,8 +167,12 @@ impl Growth {
         // Steps that name each other in a circle are wrong. What they do does not matter.
         for number in in_order(&sources.collect::<Vec<_>>()) {
             let (name, step) = all[number];
+            let profiles = step.chosen_profiles();
             let crowd = match step.whom() {
-                Some(names) => Some(self.crowd(&names)),
+                Some(names) => Some(self.crowd(names, &profiles)),
+                None if step.source().is_none() && !profiles.is_empty() => {
+                    Some(self.crowd(self.groups.keys(), &profiles))
+                }
                 None => step
                     .source()
                     .and_then(|other| self.members.get(other).copied())
@@ -160,11 +188,19 @@ impl Growth {
         }
     }
 
-    fn crowd(&self, names: &[&Name]) -> Crowd {
+    /// Those of these with one of these profiles, or all if there are none.
+    fn crowd<'a>(&self, names: impl IntoIterator<Item = &'a Name>, profiles: &[Name]) -> Crowd {
         let mut crowd = Crowd::default();
-        for &name in names {
+        for name in names {
             if let Some(group) = self.groups.get(name) {
-                crowd.add(group.count.into(), group.habits());
+                let portions = group.portions.iter();
+                let fitting = portions.filter(|(profile, _)| profiles.contains(profile));
+                let count = if profiles.is_empty() {
+                    group.count.into()
+                } else {
+                    fitting.map(|(_, count)| u64::from(*count)).sum()
+                };
+                crowd.add(count, group.habits());
                 continue;
             }
             let group = name.as_phone_of_group().and_then(|(name, number)| {

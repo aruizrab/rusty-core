@@ -32,6 +32,9 @@ says how a new section is made.
 - Phones and groups can [vanish](docs/scenarios.md#phones-that-vanish) without a word, as with an empty battery, and join
   again, with the new step `vanish`. The gNB and the core notice it by themselves, and the event tables tell such a phone from
   one that left. `scenarios/dead-battery.yaml` shows it.
+- The phones of a group can have different [profiles](docs/scenarios.md#profiles), in exact shares, and a step can be for the phones
+  with one of them. A recording has the new table [`phones`](docs/datasets.md#phones), which says what each phone is. `area` and
+  `points` are now keys of the group, next to `mobility`, and `validate` gives hints about a file that is valid.
 - Several steps can change the policy of a slice or of all phones, or take a slice away, at the same time. The newest one counts.
 - A [skill](docs/ai-agents.md) teaches AI agents, such as Claude Code, Codex, Gemini CLI and Kiro, to use Rusty Core from the
   command line. It is in `skills/rusty-core`, and in the archive of each release.
