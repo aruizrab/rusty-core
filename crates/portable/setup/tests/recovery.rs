@@ -282,23 +282,32 @@ fn nothing_happens_once_everyone_is_registered() {
 }
 
 /// A phone comes back after a pause, and the first messages of one node get lost, or already the one
-/// that ended its connection. It pings all the time, and gets answers again in the end.
+/// that ended its connection. It pings all the time, and gets answers again in the end. The same if only
+/// the session was quiet, and the connection stays.
 #[test]
 fn a_session_gets_its_user_plane_back_after_lost_messages() {
-    let gnb = "tracking_area: \"000001\"";
-    for (interface, from, start) in [
-        ("radio", "gnb-1", 19),
-        ("radio", "gnb-1", 5),
-        ("n2", "gnb-1", 19),
-        ("n2", "amf", 19),
+    let area = "tracking_area: \"000001\"";
+    comes_back(area, &format!("{area}\n    inactivity_timer: 5s"));
+    comes_back("network:", "network:\n  session_inactivity_timer: 5s");
+}
+
+fn comes_back(key: &str, with_timer: &str) {
+    for (interface, from, start, most) in [
+        ("radio", "gnb-1", 19, 5),
+        ("radio", "gnb-1", 5, 5),
+        ("n2", "gnb-1", 19, 5),
+        ("n2", "amf", 19, 5),
+        // After four tries without an answer, the AMF gives the session up on both sides.
+        ("sbi", "amf", 19, 3),
+        ("sbi", "smf", 19, 3),
     ] {
-        for count in 1..=5 {
+        for count in 1..=most {
             let fault = format!(
                 "timeline:\n  loss: {{at: {start}s, do: drop, who: {{interface: {interface}, from: {from}}}, count: {count}}}"
             );
             let scenario = ONE_REGISTRATION
                 .replacen("timeline:", &fault, 1)
-                .replace(gnb, &format!("{gnb}\n    inactivity_timer: 5s"))
+                .replace(key, with_timer)
                 .replace("at: 2s", "at: 1h");
             let scenario = Scenario::parse(&scenario).unwrap();
             let Simulation { mut sim, names, .. } = Simulation::new(&scenario).unwrap();
@@ -327,7 +336,7 @@ fn a_session_gets_its_user_plane_back_after_lost_messages() {
             assert_eq!(
                 log.count(is_answer),
                 10,
-                "{interface} from {from} at {start} s, {count}"
+                "{with_timer}, {interface} from {from} at {start} s, {count}"
             );
         }
     }

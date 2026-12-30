@@ -21,9 +21,7 @@ use super::{
     DEFAULT_SESSION, File, MAX_REQUESTED_SLICES, Percent, Problems, SliceText, Time, Word, present,
     without_default,
 };
-use crate::{
-    Authentication, Device, Group, Name, Subscription, faults::DATA_NETWORK, spanned::Spanned,
-};
+use crate::{Authentication, Group, Name, Subscription, faults::DATA_NETWORK, spanned::Spanned};
 
 /// The most phones that all groups can have together. This is our choice: so many can have
 /// a data session at once, whatever slices they use, if the slices times the UPFs are at most 16.
@@ -111,10 +109,10 @@ impl From<WrittenGroup> for GroupFile {
                 slice: group.slice,
                 requested_slices: group.requested_slices,
                 open_session_after: group.open_session_after,
-                device: group.device,
                 traffic: group.traffic,
                 server: group.server,
                 mobility: group.mobility,
+                ..ProfileFile::default()
             },
         }
     }
@@ -330,11 +328,6 @@ impl File {
                 if is_opened || portion.name.is_some() && !reported.insert(session) {
                     continue;
                 }
-                let key = if portion.keys.traffic.is_some() {
-                    "traffic"
-                } else {
-                    "device"
-                };
                 let whose = portion
                     .name
                     .map_or_default(|name| format!(" of the profile {name}"));
@@ -344,7 +337,7 @@ impl File {
                     ""
                 };
                 let message = format!(
-                    "`{key}`{whose} needs {first}a step with `do: open_session` for data session \
+                    "`traffic`{whose} needs {first}a step with `do: open_session` for data session \
                      {session}"
                 );
                 problems.add(portion.name.map_or(stream, |_| portion.at), message);

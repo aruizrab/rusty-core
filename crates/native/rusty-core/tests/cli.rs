@@ -111,6 +111,32 @@ fn prints_the_published_schema() {
 }
 
 #[test]
+fn lists_and_prints_presets() {
+    let text = |args: &[&str]| {
+        let output = run(args);
+        assert!(output.status.success());
+        String::from_utf8(output.stdout).unwrap()
+    };
+    let list = text(&["presets"]);
+    assert_eq!(list.lines().count(), 3, "{list}");
+    for line in list.lines() {
+        let (name, about) = line.split_once(' ').unwrap();
+        let profile = text(&["presets", name]);
+        let title = format!("# {name}: {}.\n", about.trim());
+        assert!(profile.starts_with(&title), "{profile}");
+        assert!(
+            profile.contains(&format!("\nbased_on: {name}\n")),
+            "{profile}"
+        );
+    }
+
+    let output = run(&["presets", "simple_phone"]);
+    assert_eq!(output.status.code(), Some(2));
+    let error = String::from_utf8(output.stderr).unwrap();
+    assert!(error.contains("write simple_phone/1"), "{error}");
+}
+
+#[test]
 fn accepts_a_valid_scenario() {
     let output = run(&["validate", EXAMPLE]);
 
@@ -168,7 +194,7 @@ fn runs_a_scenario_and_tells_what_happens() {
 0.000000000  smf       sends AssociationSetupRequest (25 octets) to upf
 0.000000000  gnb-1     connected to AMF amf
 0.000000000  upf       works for smf
-0.000000000  upf       sends AssociationSetupResponse (36 octets) to smf
+0.000000000  upf       sends AssociationSetupResponse (38 octets) to smf
 0.000000000  upf       sends HeartbeatRequest (16 octets) to smf
 0.000000000  smf       can use upf
 0.000000000  smf       sends HeartbeatResponse (16 octets) to upf

@@ -24,8 +24,7 @@ pub(super) fn row(phone: Member<'_>) -> io::Result<PhoneRow> {
         Some(phone.supi.to_string()),
         phone.group.map(ToString::to_string),
         phone.profile.map(ToString::to_string),
-        // There are no presets yet.
-        None,
+        phone.preset.map(ToString::to_string),
         values.transpose()?,
     ])
 }

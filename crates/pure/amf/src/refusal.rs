@@ -31,6 +31,7 @@ impl Amf {
         let reject = RegistrationReject {
             cause,
             refused_slices,
+            wait: None,
         };
         self.send(id, reject, ctx);
         let reason = Failure::Rejected(cause);

@@ -10,6 +10,7 @@ What they describe and your release lacks comes with the next one. Only to use i
 - [Quick start](quick-start.md): record a run, open it in Wireshark, query it as a table, add a fault.
 - [Command line](command-line.md): every command, and what they have in common.
 - [Scenarios](scenarios.md): the file that describes an experiment, and its [JSON Schema](scenario.schema.json).
+- [Presets](presets.md): typical phones that a scenario can name.
 - [Playing](playing.md): pause, step, save and fork a run, or watch it in real time.
 - [Datasets](datasets.md): the files of a recorded run, every column and measurement, and what labels miss.
 - [Control API](control-api.md): create, play and watch runs from other programs, over gRPC or REST.
