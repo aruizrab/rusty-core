@@ -106,8 +106,6 @@ const WAYS: &[Way] = &[
         ],
         offers: Offers::AllBut(&[
             ("ListRuns", "its core has one run until #61"),
-            ("Step", "to come with #64"),
-            ("ChangeRun", "to come with #65"),
             ("ForkRun", "to come with #66"),
             ("SaveRun", "to come with #64"),
             ("RestoreRun", "to come with #64"),
