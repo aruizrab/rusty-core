@@ -1,23 +1,22 @@
 //! Groups of phones, and the phones that they stand for.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::time::Duration;
 
 use rusty_core_node::Time;
-use rusty_core_radio::{Mobility, Route};
-use rusty_core_types::{Snssai, Supi};
-use serde::Serialize;
+use rusty_core_radio::{Mobility, Position, Route};
+use rusty_core_types::Supi;
+use serde::{Serialize, Serializer};
+use serde_json::{Value, json};
 
-use crate::{
-    Authentication, Device, GroupTraffic, Movement, Name, Phone, Scenario, Subscription, chance,
-};
+use crate::{Movement, Name, Phone, Portion, Profile, Scenario, Subscription, What, chance};
 
-/// Phones that have the same configuration.
+/// Phones that belong together.
 ///
 /// They are numbered from 1. The phone with number 7 in the group `sensors` is called
 /// `sensors-7`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct Group {
     /// How many phones it has.
@@ -25,39 +24,67 @@ pub struct Group {
     /// Permanent identity of its first phone. Each other one is one higher than the one
     /// before.
     pub first_supi: Supi,
-    /// The gNBs that its phones connect to, in turn: keys of [`Scenario::gnbs`]. Phones with
-    /// [`mobility`](Self::mobility) can use each of them instead.
+    /// The gNBs that its phones connect to, in turn: keys of [`Scenario::gnbs`]. Phones that are
+    /// somewhere can use each of them instead.
     pub gnbs: Vec<Name>,
-    /// What the core knows about its phones.
-    pub subscription: Subscription,
-    /// How its phones and the core authenticate each other.
-    #[serde(skip_serializing_if = "Authentication::is_default")]
-    pub authentication: Authentication,
-    /// The only slice in their subscription. If absent, they may use every slice of the
-    /// network.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub slice: Option<Snssai>,
-    /// The slices that its phones ask for, up to 8. If absent, they ask for none, and the core
-    /// gives them the default one.
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub requested_slices: Vec<Snssai>,
-    /// How long after it starts to register each phone opens a data session, or later once it is
-    /// registered. That is each time that it registers. If absent, it does not.
-    #[serde(
-        serialize_with = "optional_nanos",
-        skip_serializing_if = "Option::is_none"
-    )]
-    pub open_session_after: Option<Duration>,
-    /// What kind of device its phones are. This is only a label, because `traffic` says what
-    /// they send.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub device: Option<Device>,
-    /// What each phone sends once it opens its data session. If absent, nothing.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub traffic: Option<GroupTraffic>,
-    /// How its phones move. If absent, they are nowhere, and always hear their gNB.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub mobility: Option<Mobility>,
+    /// Its phones by what they are and do, at least one portion. Each has a name if there are
+    /// several, and they are in the order of these names.
+    pub portions: Vec<Portion>,
+}
+
+/// A phone, and what it got from its group and the seed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Member<'a> {
+    /// What the phone is called.
+    pub name: Name,
+    /// Its permanent identity.
+    pub supi: Supi,
+    /// Its group, if it is in one.
+    pub group: Option<&'a Name>,
+    /// Its profile, if it has one.
+    pub profile: Option<&'a Name>,
+    /// What the seed decided for it once and for the whole run, by the key in the file. The place
+    /// of a phone that stays there is its `position`, in centimeters.
+    pub values: BTreeMap<&'static str, Value>,
+}
+
+/// If the group says itself what its phones are, the hash has that without a portion around it.
+impl Serialize for Group {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        #[derive(Serialize)]
+        struct Written<'a> {
+            count: u32,
+            first_supi: Supi,
+            gnbs: &'a [Name],
+            #[serde(flatten)]
+            phones: Phones<'a>,
+        }
+
+        #[derive(Serialize)]
+        #[serde(untagged)]
+        enum Phones<'a> {
+            Alike(&'a Profile),
+            Mixed { portions: &'a [Portion] },
+        }
+
+        Written {
+            count: self.count,
+            first_supi: self.first_supi,
+            gnbs: &self.gnbs,
+            phones: match self.portions.as_slice() {
+                [
+                    Portion {
+                        name: None,
+                        profile,
+                        ..
+                    },
+                ] => Phones::Alike(profile),
+                portions => Phones::Mixed { portions },
+            },
+        }
+        .serialize(serializer)
+    }
 }
 
 /// When the phones stop sending traffic in a run that ends then.
@@ -76,12 +103,35 @@ impl Group {
         supi.expect("a valid scenario has enough identities")
     }
 
-    /// How the phone with this position moves.
-    fn movement(&self, seed: u64, index: u32, gnbs: &Arc<[Name]>) -> Option<Box<Movement>> {
-        let mobility = self.mobility.clone()?;
+    /// Where the phone with this position is and goes.
+    fn route(&self, profile: &Profile, seed: u64, index: u32) -> Option<Route> {
+        let mobility = profile.mobility.clone()?;
         let key = chance::bits("movement", seed, &self.supi(index));
+        Some(Route::new(mobility, key, Time::ZERO))
+    }
+
+    /// What the seed decides once for the phone with this position, by the key in the file.
+    fn drawn(&self, profile: &Profile, seed: u64, index: u32) -> BTreeMap<&'static str, Value> {
+        let mut values = profile.drawn(seed, self.supi(index));
+        if let Some(Mobility::Still(_)) = profile.mobility
+            && let Some(mut route) = self.route(profile, seed, index)
+        {
+            let Position { x, y } = route.position(Time::ZERO);
+            values.insert("position", json!({ "x": x, "y": y }));
+        }
+        values
+    }
+
+    /// How the phone with this position moves.
+    fn movement(
+        &self,
+        profile: &Profile,
+        seed: u64,
+        index: u32,
+        gnbs: &Arc<[Name]>,
+    ) -> Option<Box<Movement>> {
         Some(Box::new(Movement {
-            route: Route::new(mobility, key, Time::ZERO),
+            route: self.route(profile, seed, index)?,
             gnbs: Arc::clone(gnbs),
         }))
     }
@@ -104,21 +154,96 @@ impl Scenario {
         let mut phones = self.phones.clone();
         for (group_name, group) in &self.groups {
             let all: Arc<[Name]> = group.gnbs.as_slice().into();
+            let mix = group.mix(self.seed);
             let gnbs = group.gnbs.iter().cycle();
-            phones.extend((0..group.count).zip(gnbs).map(|(index, gnb)| {
+            phones.extend((0..group.count).zip(gnbs).filter_map(|(index, gnb)| {
+                let Portion { profile, .. } = group.portions.get(mix.portion(index))?;
                 let phone = Phone {
                     supi: group.supi(index),
                     gnb: gnb.clone(),
-                    subscription: group.subscription,
-                    authentication: group.authentication,
-                    slice: group.slice,
-                    requested_slices: group.requested_slices.clone(),
-                    movement: group.movement(self.seed, index, &all),
+                    subscription: profile.subscription,
+                    authentication: profile.authentication,
+                    slice: profile.slice,
+                    requested_slices: profile.requested_slices.clone(),
+                    movement: group.movement(profile, self.seed, index, &all),
                 };
-                (group_name.of_phone(index), phone)
+                Some((group_name.of_phone(index), phone))
             }));
         }
         phones
+    }
+
+    /// All phones, one after the other: those that the file lists, and then those of each group by
+    /// their numbers.
+    ///
+    /// # Panics
+    ///
+    /// Never for a scenario that comes unchanged from [`Scenario::parse`].
+    pub fn members(&self) -> impl Iterator<Item = Member<'_>> {
+        let listed = self.phones.iter().map(|(name, phone)| Member {
+            name: name.clone(),
+            supi: phone.supi,
+            group: None,
+            profile: None,
+            values: BTreeMap::new(),
+        });
+        let seed = self.seed;
+        let of_groups = self.groups.iter().flat_map(move |(name, group)| {
+            let mix = group.mix(seed);
+            (0..group.count).filter_map(move |index| {
+                let portion = group.portions.get(mix.portion(index))?;
+                let supi = group.supi(index);
+                Some(Member {
+                    name: name.of_phone(index),
+                    supi,
+                    group: Some(name),
+                    profile: portion.name.as_ref(),
+                    values: group.drawn(&portion.profile, seed, index),
+                })
+            })
+        });
+        listed.chain(of_groups)
+    }
+
+    /// The steps that choose phones by their profile, although nobody has one of these.
+    pub(crate) fn for_nobody(&self) -> impl Iterator<Item = &Name> {
+        let mut mixes = BTreeMap::new();
+        let of_groups = self.groups.iter().map(|(name, group)| {
+            let there = group.counts().filter(|(_, count)| *count > 0);
+            let there = there.filter_map(|(portion, _)| portion.name.as_ref());
+            (name, there.collect::<BTreeSet<_>>())
+        });
+        let of_groups: BTreeMap<_, _> = of_groups.collect();
+        let of_all: BTreeSet<_> = of_groups.values().flatten().copied().collect();
+        let steps = self.timeline.iter().filter(move |(_, step)| {
+            let What::Phones { who, .. } = &step.what else {
+                return false;
+            };
+            if who.profiles.is_empty() {
+                return false;
+            }
+            let mut has_it = |of: &Name| {
+                if let Some(there) = of_groups.get(of) {
+                    return who.profiles.iter().any(|name| there.contains(name));
+                }
+                let Some((name, number)) = of.as_phone_of_group() else {
+                    return false;
+                };
+                let Some(group) = self.groups.get(&name) else {
+                    return false;
+                };
+                let mix = mixes.entry(name).or_insert_with(|| group.mix(self.seed));
+                let portion = group.portions.get(mix.portion(number.saturating_sub(1)));
+                let name = portion.and_then(|portion| portion.name.as_ref());
+                name.is_some_and(|name| who.profiles.contains(name))
+            };
+            if who.of.is_empty() {
+                !who.profiles.iter().any(|name| of_all.contains(name))
+            } else {
+                !who.of.iter().any(&mut has_it)
+            }
+        });
+        steps.map(|(name, _)| name)
     }
 
     /// How many phones it has, with those of the groups. This takes no time, however many there
@@ -150,7 +275,8 @@ impl Scenario {
         let (group, number) = phone.as_phone_of_group()?;
         let group = self.groups.get(&group)?;
         let index = number.checked_sub(1).filter(|index| *index < group.count)?;
-        Some((group.supi(index), group.subscription))
+        let portion = group.portions.get(group.mix(self.seed).portion(index))?;
+        Some((group.supi(index), portion.profile.subscription))
     }
 }
 
@@ -170,12 +296,4 @@ impl Name {
         }
         Some((Self(group.to_owned()), number.parse().ok()?))
     }
-}
-
-#[expect(clippy::ref_option, reason = "serde passes a reference to the field")]
-fn optional_nanos<S: serde::Serializer>(
-    value: &Option<Duration>,
-    serializer: S,
-) -> Result<S::Ok, S::Error> {
-    value.map(|value| value.as_nanos()).serialize(serializer)
 }

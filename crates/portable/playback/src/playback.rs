@@ -1,6 +1,7 @@
 use std::fmt;
+use std::io::{self, Write};
 
-use rusty_core_dataset::{Moment, Parent};
+use rusty_core_dataset::{Moment, Parent, Recorder};
 use rusty_core_node::{EventId, EventKind, Input, Observer, RunEvent, Time};
 use rusty_core_scenario::{OpenScenario, Problem, Scenario};
 use rusty_core_setup::{AnyNode, Event, Message, SetupError, Simulation, Timer};
@@ -180,6 +181,29 @@ impl Playback {
             time: self.simulation.sim.now(),
             next_event: self.simulation.sim.next_event(),
         }
+    }
+
+    /// Tells the recorder of this run, right before [`Recorder::finish`], where the run comes from,
+    /// what was added to it and whether it stops before its scenario ends.
+    ///
+    /// # Errors
+    ///
+    /// If this cannot be written, or those of [`Playback::snapshot`].
+    pub fn describe<W: Write + Send, F: FnMut(&str) -> io::Result<W>>(
+        &self,
+        recorder: &mut Recorder<W, F>,
+    ) -> io::Result<()> {
+        if let Some(parent) = &self.parent {
+            recorder.forked_from(parent.clone());
+        }
+        if !self.actions.is_empty() {
+            let snapshot = self.snapshot().map_err(io::Error::other)?;
+            recorder.changed(self.actions.len(), &snapshot.to_json())?;
+        }
+        if !self.has_ended() {
+            recorder.stopped_at(self.moment());
+        }
+        Ok(())
     }
 
     /// Adds a piece of a scenario to the run, with some of the sections `phones`, `groups`,
