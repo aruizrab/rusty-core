@@ -291,11 +291,17 @@ fn modify_request_transfer(dropped: bool) -> Vec<u8> {
         pdu_session_aggregate_maximum_bit_rate_ul: uplink,
         ie_extensions: None,
     };
+    let released = QosFlowWithCauseItem {
+        qos_flow_identifier: QosFlowIdentifier(3),
+        cause: Cause::radioNetwork(CauseRadioNetwork::unspecified),
+        ie_extensions: None,
+    };
     let elements = [
         ie::PDUSessionAggregateMaximumBitRate::field_of::<Transfer>(ambr),
         ie::QosFlowAddOrModifyRequestList::field_of::<Transfer>(QosFlowAddOrModifyRequestList(
             flows.into(),
         )),
+        ie::QosFlowToReleaseList::field_of::<Transfer>(QosFlowListWithCause(vec![released])),
     ];
     let transfer = PDUSessionResourceModifyRequestTransfer {
         protocol_ies: ProtocolIEContainer(elements.map(Result::unwrap).into()),

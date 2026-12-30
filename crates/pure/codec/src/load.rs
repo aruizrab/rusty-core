@@ -14,6 +14,7 @@ use core::{fmt, net::SocketAddrV4};
 
 use serde::{Deserialize, Serialize};
 
+use crate::session::PacketsOf;
 use crate::traffic::{Amount, IpPacket, checksum};
 use crate::udp::{Datagram, UDP, sent_sum, udp_sum};
 
@@ -32,6 +33,16 @@ pub fn port_of(stream: u8) -> u16 {
 #[must_use]
 pub fn stream_of(port: u16) -> Option<u8> {
     port.checked_sub(PORT)?.try_into().ok()
+}
+
+/// The packets of a stream, those that a phone sends for it and those that come back.
+#[must_use]
+pub fn packets_of(stream: u8) -> PacketsOf {
+    PacketsOf {
+        protocol: Some(UDP),
+        phone_port: Some(port_of(stream)),
+        ..PacketsOf::default()
+    }
 }
 
 /// Packets of the same length that are sent at once. Only the last one can have another length.

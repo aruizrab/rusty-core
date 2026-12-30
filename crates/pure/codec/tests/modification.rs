@@ -13,12 +13,14 @@ use rusty_core_codec::{
     nas::{
         Side,
         sm::{
-            self, Fault, FlowChange, FlowDescription, FlowParameters, Message, ModificationCommand,
-            ModificationCommandReject, NotChanged, SmCause, Status,
+            self, Direction, Fault, FlowChange, FlowDescription, FlowParameters, Matches, Message,
+            ModificationCommand, ModificationCommandReject, NotChanged, PacketFilter, QosRule,
+            RuleChange, SmCause, Status,
         },
     },
     ngap,
-    session::{BitRate, FiveQi, FlowRates, SessionType},
+    session::{BitRate, FiveQi, FlowRates, PacketsOf, SessionType},
+    traffic::Ipv4Header,
 };
 use rusty_core_types::Qfi;
 
@@ -65,6 +67,12 @@ fn flows(changes: &[FlowChange]) -> ModificationCommand {
         flows: changes.to_vec(),
         ..ModificationCommand::default()
     }
+}
+
+fn only_flows(
+    changed: Result<(Vec<QosRule>, Vec<FlowDescription>), NotChanged>,
+) -> Result<Vec<FlowDescription>, NotChanged> {
+    changed.map(|(_, flows)| flows)
 }
 
 /// TS 24.501 §9.11.4.12.
@@ -191,7 +199,8 @@ fn a_command_can_change_one_rate() {
     assert_eq!(sent.encode().unwrap(), octets(message));
 
     let apply = |command: &ModificationCommand, before| {
-        command.change(&[], &[description(2, 7), before], SessionType::Ipv4)
+        let flows = [description(2, 7), before];
+        only_flows(command.change(&[], &flows, SessionType::Ipv4))
     };
     let expected = FlowDescription {
         rates: Some(FlowRates {
@@ -256,13 +265,23 @@ fn a_phone_refuses_faulty_commands() {
             Fault::Qos,
             syntax,
         ),
-        // Any change of the rules.
-        ("7A 0004 02 0001 40", Fault::RuleChange, rules),
+        // Each change of a rule that stays: filters are added, replaced and deleted, and none of it.
         (
-            "7A 0009 01 0006 31 31 01 01 FF 09",
+            "7A 0009 01 0006 61 31 01 01 FF 09",
             Fault::RuleChange,
             rules,
         ),
+        (
+            "7A 0009 01 0006 81 31 01 01 FF 09",
+            Fault::RuleChange,
+            rules,
+        ),
+        ("7A 0007 01 0004 A1 01 FF 09", Fault::RuleChange, rules),
+        ("7A 0006 01 0003 C0 FF 09", Fault::RuleChange, rules),
+        // Rule 0, a reserved operation, and one that is deleted with filters.
+        ("7A 0004 00 0001 40", Fault::Qos, syntax),
+        ("7A 0006 01 0003 E0 FF 09", Fault::Qos, syntax),
+        ("7A 0005 02 0002 41 01", Fault::Qos, syntax),
     ] {
         for transaction in ["00", "01"] {
             let error = command(&format!("2E05{transaction}CB {message}")).unwrap_err();
@@ -380,7 +399,7 @@ fn a_phone_works_out_the_new_flows() {
         rules
     };
     let change = |of, before: &[FlowDescription], changes: &[FlowChange]| {
-        flows(changes).change(&rules(flow(of)), before, SessionType::Ipv4)
+        only_flows(flows(changes).change(&rules(flow(of)), before, SessionType::Ipv4))
     };
     let (first, second) = (description(1, 9), description(2, 7));
     let before = [first, second];
@@ -449,10 +468,242 @@ fn a_phone_works_out_the_new_flows() {
     // A deviation from case 16 (issue #158): a session of unstructured data has one flow.
     let unstructured = |new| {
         let changes = flows(&[Create(new)]);
-        changes.change(&rules(flow(1)), &[first], SessionType::Unstructured)
+        only_flows(changes.change(&rules(flow(1)), &[first], SessionType::Unstructured))
     };
     assert_eq!(unstructured(second), semantic);
     assert_eq!(unstructured(description(1, 8)), Ok(vec![description(1, 8)]));
+}
+
+fn rule(id: u8, precedence: u8, matches: Matches) -> QosRule {
+    QosRule {
+        id,
+        default: false,
+        filters: vec![PacketFilter {
+            id: 0,
+            direction: Direction::Both,
+            matches,
+        }],
+        precedence,
+        flow: flow(id),
+    }
+}
+
+/// TS 24.501 §9.11.4.13.
+#[test]
+fn what_a_command_says_about_rules() {
+    let udp = Matches::Components(vec![0x30, 17]);
+    let message = "2E0500CB 7A 0010 02 0007 21 30 02 3011 09 02 03 0001 40";
+    let message = message.replace("7A 0010", "7A 000E");
+    let rules = vec![RuleChange::Create(rule(2, 9, udp)), RuleChange::Delete(3)];
+    let expected = ModificationCommand {
+        rules,
+        ..ModificationCommand::default()
+    };
+    assert_eq!(command(&message), Ok(expected));
+}
+
+/// TS 24.501 §6.3.2.4 a and b.
+#[test]
+fn a_phone_works_out_the_new_rules() {
+    use RuleChange::{Create, Delete};
+    let port = |port| Matches::Components(vec![0x50, 0, port]);
+    let usual = QosRule {
+        default: true,
+        ..rule(1, 255, Matches::All)
+    };
+    let (dns, web) = (rule(5, 10, port(53)), rule(6, 11, port(80)));
+    let change = |changes: &[RuleChange]| {
+        let command = ModificationCommand {
+            rules: changes.to_vec(),
+            ..ModificationCommand::default()
+        };
+        let before = [usual.clone(), dns.clone()];
+        // The numbers of the flows 1 and 2 stand for guaranteed rates.
+        let flows = [description(1, 9)];
+        let changed = command.change(&before, &flows, SessionType::Ipv4);
+        changed.map(|(rules, _)| rules)
+    };
+    let other = rule(5, 12, port(80));
+    for (changes, expected) in [
+        (vec![], vec![&usual, &dns]),
+        (vec![Create(web.clone())], vec![&usual, &dns, &web]),
+        // Case 7: the later rule counts.
+        (vec![Create(other.clone())], vec![&usual, &other]),
+        (vec![Delete(5)], vec![&usual]),
+        // Case 11: it is gone already.
+        (vec![Delete(9)], vec![&usual, &dns]),
+        // One after the other, so that a precedence can be used again.
+        (
+            vec![Delete(5), Create(rule(6, 10, port(80)))],
+            vec![
+                &usual,
+                &QosRule {
+                    precedence: 10,
+                    ..web.clone()
+                },
+            ],
+        ),
+    ] {
+        let expected = expected.into_iter().cloned().collect();
+        assert_eq!(change(&changes), Ok(expected), "{changes:?}");
+    }
+
+    let semantic = Err(NotChanged::Refused(SmCause::SemanticQosError));
+    let syntactical = Err(NotChanged::Refused(SmCause::SyntacticalQosError));
+    let released = Err(NotChanged::Released(SmCause::SemanticQosError));
+    for (changes, expected) in [
+        // Cases 3 and 7: another default rule, also in place of the one that there is.
+        (
+            vec![Create(QosRule {
+                default: true,
+                ..web.clone()
+            })],
+            semantic.clone(),
+        ),
+        (
+            vec![Create(QosRule {
+                precedence: 9,
+                ..usual.clone()
+            })],
+            semantic.clone(),
+        ),
+        (
+            vec![Create(QosRule {
+                id: 1,
+                ..web.clone()
+            })],
+            semantic.clone(),
+        ),
+        // Case 4.
+        (vec![Delete(1)], released.clone()),
+        // Case 5, with the default rule and, deviating (issue #158), with another one.
+        (
+            vec![Create(QosRule {
+                precedence: 255,
+                ..web.clone()
+            })],
+            released,
+        ),
+        (
+            vec![Create(QosRule {
+                precedence: 10,
+                ..web.clone()
+            })],
+            semantic.clone(),
+        ),
+        // Case 18.
+        (vec![Create(rule(6, 11, Matches::All))], semantic.clone()),
+        // Case 1 of b.
+        (
+            vec![Create(QosRule {
+                filters: vec![],
+                ..web.clone()
+            })],
+            syntactical.clone(),
+        ),
+        // Case 7 A of b: the 5QI of flow 1 needs a rate, and nothing says it.
+        (
+            vec![Create(QosRule {
+                flow: flow(2),
+                ..web.clone()
+            })],
+            syntactical,
+        ),
+    ] {
+        assert_eq!(change(&changes), expected, "{changes:?}");
+    }
+    // Case 10, deviating (issue #158).
+    let command = ModificationCommand {
+        rules: vec![Create(web)],
+        ..ModificationCommand::default()
+    };
+    let changed = command.change(&[usual], &[description(1, 9)], SessionType::Unstructured);
+    assert_eq!(changed, Err(NotChanged::Refused(SmCause::SemanticQosError)));
+}
+
+/// The phone, the UPF and whoever writes the filters have to mean the same packets.
+#[test]
+fn a_phone_finds_the_packets_of_a_filter() {
+    let packet = Ipv4Header {
+        traffic_class: 0xB9,
+        protocol: 17,
+        source: [10, 0, 0, 2].into(),
+        destination: [192, 0, 2, 7].into(),
+        ports: Some((40_000, 53)),
+    };
+    for (components, expected) in [
+        (&[0x30, 17][..], true),
+        (&[0x30, 6], false),
+        (&[0x10, 192, 0, 2, 0, 255, 255, 255, 0], true),
+        (&[0x10, 192, 0, 3, 0, 255, 255, 255, 0], false),
+        (&[0x10, 10, 0, 0, 2, 255, 255, 255, 255], false),
+        (&[0x11, 10, 0, 0, 2, 255, 255, 255, 255], true),
+        (&[0x11, 10, 0, 0, 3, 255, 255, 255, 255], false),
+        (&[0x40, 0x9C, 0x40], true),
+        (&[0x40, 0, 53], false),
+        (&[0x41, 0x9C, 0x3F, 0x9C, 0x40], true),
+        (&[0x41, 0x9C, 0x41, 0x9C, 0x50], false),
+        (&[0x50, 0, 53], true),
+        (&[0x50, 0x9C, 0x40], false),
+        (&[0x51, 0, 53, 0, 60], true),
+        (&[0x51, 0, 1, 0, 52], false),
+        (&[0x70, 0xB8, 0xFC], true),
+        (&[0x70, 0xB8, 0xFF], false),
+        // All of them have to fit.
+        (&[0x30, 17, 0x50, 0, 53], true),
+        (&[0x30, 17, 0x50, 0, 54], false),
+        (&[0x30, 6, 0x50, 0, 53], false),
+        // An IPv6 flow label, and components that end too early.
+        (&[0x80, 0, 0, 0], false),
+        (&[0x50, 0], false),
+        (&[0x10, 192], false),
+    ] {
+        let matches = Matches::Components(components.to_vec());
+        assert_eq!(matches.fit_from_phone(&packet), expected, "{components:X?}");
+    }
+    assert!(Matches::All.fit_from_phone(&packet));
+    // Without ports, as in a ping, no port fits.
+    let ping = Ipv4Header {
+        ports: None,
+        ..packet
+    };
+    assert!(!Matches::Components(vec![0x50, 0, 53]).fit_from_phone(&ping));
+
+    let everything = PacketsOf::default();
+    assert_eq!(
+        everything.description(),
+        "permit out ip from any to assigned"
+    );
+    assert_eq!(Matches::from(everything), Matches::All);
+    let one = PacketsOf {
+        protocol: Some(17),
+        remote: Some(packet.destination),
+        remote_port: Some(53),
+        phone_port: Some(40_000),
+    };
+    let expected = "permit out 17 from 192.0.2.7 53 to assigned 40000";
+    assert_eq!(one.description(), expected);
+    assert!(Matches::from(one).fit_from_phone(&packet));
+    for other in [
+        PacketsOf {
+            protocol: Some(6),
+            ..one
+        },
+        PacketsOf {
+            remote: Some(packet.source),
+            ..one
+        },
+        PacketsOf {
+            remote_port: Some(54),
+            ..one
+        },
+        PacketsOf {
+            phone_port: Some(53),
+            ..one
+        },
+    ] {
+        assert!(!Matches::from(other).fit_from_phone(&packet), "{other:?}");
+    }
 }
 
 /// What a gNB cannot do yet, it has to refuse (TS 38.413 §9.3.4.3).
@@ -460,13 +711,13 @@ fn a_phone_works_out_the_new_flows() {
 fn a_gnb_refuses_what_it_does_not_understand() {
     use ngap::{Fault, ModifyRequestTransfer};
     let ngap::Transfer(sent) = samples::modify_request_transfer().encode().unwrap();
-    // Element 135, the flows, becomes 137, which are flows to release.
-    let place = sent.windows(3).position(|part| part == [0, 135, 0]);
+    // Element 137, the flows to release, becomes 140, which is a tunnel to move.
+    let place = sent.windows(3).position(|part| part == [0, 137, 0]);
     let mut other = sent.clone();
-    other[place.unwrap() + 1] = 137;
+    other[place.unwrap() + 1] = 140;
     let error = ModifyRequestTransfer::decode(&other).unwrap_err();
     assert_eq!(error.fault(), Fault::Elements);
-    assert_eq!(error.elements()[0].id, 137);
+    assert_eq!(error.elements()[0].id, 140);
     assert!(error.setup_failure().encode().is_ok());
 
     let long = vec![0; rusty_core_codec::MAX_MESSAGE_LEN + 1];
@@ -481,5 +732,8 @@ fn a_gnb_refuses_what_it_does_not_understand() {
 
     let mut many = samples::modify_request_transfer();
     many.flows = vec![many.flows[0]; 65];
+    assert!(many.encode().is_err());
+    let mut many = samples::modify_request_transfer();
+    many.released = vec![many.released[0]; 65];
     assert!(many.encode().is_err());
 }

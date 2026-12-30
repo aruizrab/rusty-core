@@ -10,7 +10,8 @@ use core::net::{Ipv4Addr, SocketAddrV4};
 use rusty_core_codec::{
     load::{self, Burst, LoadPacket, port_of, stream_of},
     stream::{Key, ORDER_PORT, Order, Schedule},
-    traffic::{Amount, IpPacket},
+    traffic::{Amount, IpPacket, Ipv4Header},
+    udp::UDP,
 };
 use rusty_core_node::{Time, TimerId};
 use rusty_core_types::{PduSessionId, Qfi, mix};
@@ -198,6 +199,21 @@ impl Phone {
         }
     }
 
+    /// What a flow is chosen by for a burst or an order.
+    pub(crate) fn header_of(&self, due: Due) -> Ipv4Header {
+        let own = self.traffic.as_ref();
+        let app = own.and_then(|own| own.app(due.stream));
+        let is_order = app.is_some_and(|(app, _)| app.stream.uplink.is_none());
+        let port = if is_order { ORDER_PORT } else { load::PORT };
+        Ipv4Header {
+            traffic_class: 0,
+            protocol: UDP,
+            source: Ipv4Addr::UNSPECIFIED,
+            destination: own.map_or(Ipv4Addr::UNSPECIFIED, |own| own.traffic.host),
+            ports: Some((port_of(due.stream), port)),
+        }
+    }
+
     /// Sends a burst, or tells the host to begin a stream.
     pub(crate) fn send_burst(
         &mut self,
@@ -285,8 +301,7 @@ impl Phone {
         packet: &IpPacket,
         ctx: &mut Ctx<'_>,
     ) -> bool {
-        let (Ok((address, _)), Some(load)) =
-            (self.way_out(session), LoadPacket::decode(&packet.octets))
+        let (Ok(address), Some(load)) = (self.way_out(session), LoadPacket::decode(&packet.octets))
         else {
             return false;
         };

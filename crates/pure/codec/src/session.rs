@@ -4,7 +4,12 @@
 //! [`nas::sm`](crate::nas::sm), [`ngap`](crate::ngap) and [`sbi`](crate::sbi) use
 //! these types, so that the SMF can pass a value from one to the other.
 
-use core::{fmt, num::NonZeroU64};
+use alloc::{
+    borrow::ToOwned,
+    format,
+    string::{String, ToString},
+};
+use core::{fmt, net::Ipv4Addr, num::NonZeroU64};
 
 use serde::{Deserialize, Serialize};
 
@@ -127,6 +132,36 @@ pub struct FlowRates {
     pub maximum_downlink: BitRate,
     /// The same from the phone.
     pub maximum_uplink: BitRate,
+}
+
+/// Says which packets of a session with IPv4 belong together, for example those of one app: all of
+/// the values that are there have to fit, in both directions. That is what the filters of 3GPP have in
+/// common, which are text for the UPF and octets for the phone.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct PacketsOf {
+    /// The protocol, such as 17 for UDP.
+    pub protocol: Option<u8>,
+    /// The address of the host.
+    pub remote: Option<Ipv4Addr>,
+    /// The port of the host. Only for a protocol with ports.
+    pub remote_port: Option<u16>,
+    /// The port of the phone. The same holds for it.
+    pub phone_port: Option<u16>,
+}
+
+impl PacketsOf {
+    /// The description of these packets on their way to the phone, as an `IPFilterRule` (TS 29.212
+    /// §5.4.2). It holds for the other direction too, with both ends swapped.
+    #[must_use]
+    pub fn description(&self) -> String {
+        let protocol = self.protocol.map(|protocol| protocol.to_string());
+        let protocol = protocol.unwrap_or_else(|| "ip".to_owned());
+        let remote = self.remote.map(|remote| remote.to_string());
+        let remote = remote.unwrap_or_else(|| "any".to_owned());
+        let port = |port: Option<u16>| port.map(|port| format!(" {port}")).unwrap_or_default();
+        let (from, to) = (port(self.remote_port), port(self.phone_port));
+        format!("permit out {protocol} from {remote}{from} to assigned{to}")
+    }
 }
 
 /// Number that stands for how traffic is treated, from 1 to 254

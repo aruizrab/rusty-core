@@ -435,6 +435,7 @@ fn in_core(sim: &mut World, index: u64, number: u8, step: InCore, events: &mut S
             let transfer = ModifyRequestTransfer {
                 ambr: None,
                 flows: vec![flow(1, five_qi)],
+                released: vec![],
             };
             PduSessionResourceModifyRequest {
                 amf_ue_id,

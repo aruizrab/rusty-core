@@ -321,6 +321,7 @@ fn a_change_of_the_sessions_comes_first() {
         let transfer = ngap::ModifyRequestTransfer {
             ambr,
             flows: vec![],
+            released: vec![],
         };
         ngap::PduSessionResourceModifyRequest {
             amf_ue_id: amf_id(7),
