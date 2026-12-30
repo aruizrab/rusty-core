@@ -96,6 +96,7 @@ fn arrive_with(identity: u16, key: &KGnb) -> Uplink {
     Uplink::Arrive {
         identity,
         code: *arrival_code(key).as_bytes(),
+        stays: false,
     }
 }
 

@@ -287,7 +287,12 @@ impl Phone {
         let identity = misbehaving.identity;
         let mut code = [0; 4];
         ctx.fill_random(&mut code);
-        ctx.send(self.gnb, Message::Uplink(Uplink::Arrive { identity, code }));
+        let arrive = Uplink::Arrive {
+            identity,
+            code,
+            stays: false,
+        };
+        ctx.send(self.gnb, Message::Uplink(arrive));
     }
 
     /// The keys that the phone uses for its messages.

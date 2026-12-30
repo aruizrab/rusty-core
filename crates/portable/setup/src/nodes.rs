@@ -200,7 +200,11 @@ impl HideKeys for Message {
                     gnb: _,
                     neighbor: _,
                 }
-                | gnb::Command::TakePhones(_),
+                | gnb::Command::TakePhones(_)
+                | gnb::Command::AddSecond { .. }
+                | gnb::Command::MoveSessions { .. }
+                | gnb::Command::ReleaseSecond { .. }
+                | gnb::Command::ReplaceSecond { .. },
             ) => self.clone(),
         }
     }
@@ -786,6 +790,19 @@ fn downlink_to_phone(downlink: Downlink) -> ue::Downlink {
         Downlink::NewKey(count) => ue::Downlink::NewKey(count),
         Downlink::Arrived => ue::Downlink::Arrived,
         Downlink::Heard(attempt) => ue::Downlink::Heard(attempt),
+        Downlink::UseSecond {
+            gnb,
+            command,
+            counter,
+            sessions,
+        } => ue::Downlink::UseSecond {
+            gnb,
+            command,
+            counter,
+            sessions,
+        },
+        Downlink::SecondServes(sessions) => ue::Downlink::SecondServes(sessions),
+        Downlink::LeaveSecond => ue::Downlink::LeaveSecond,
         Downlink::Page(identity) => ue::Downlink::Page(identity),
         Downlink::Release => ue::Downlink::Release,
         Downlink::NoConnection => ue::Downlink::NoConnection,
@@ -819,6 +836,19 @@ fn downlink_from_phone(downlink: ue::Downlink) -> Downlink {
         ue::Downlink::NewKey(count) => Downlink::NewKey(count),
         ue::Downlink::Arrived => Downlink::Arrived,
         ue::Downlink::Heard(attempt) => Downlink::Heard(attempt),
+        ue::Downlink::UseSecond {
+            gnb,
+            command,
+            counter,
+            sessions,
+        } => Downlink::UseSecond {
+            gnb,
+            command,
+            counter,
+            sessions,
+        },
+        ue::Downlink::SecondServes(sessions) => Downlink::SecondServes(sessions),
+        ue::Downlink::LeaveSecond => Downlink::LeaveSecond,
         ue::Downlink::Page(identity) => Downlink::Page(identity),
         ue::Downlink::Release => Downlink::Release,
         ue::Downlink::NoConnection => Downlink::NoConnection,
@@ -849,7 +879,17 @@ fn uplink_from_phone(uplink: ue::Uplink) -> Uplink {
             packet,
         },
         ue::Uplink::HearsBetter(gnb) => Uplink::HearsBetter(gnb),
-        ue::Uplink::Arrive { identity, code } => Uplink::Arrive { identity, code },
+        ue::Uplink::Arrive {
+            identity,
+            code,
+            stays,
+        } => Uplink::Arrive {
+            identity,
+            code,
+            stays,
+        },
+        ue::Uplink::UsesSecond { identity } => Uplink::UsesSecond { identity },
+        ue::Uplink::LostSecond { identity } => Uplink::LostSecond { identity },
         ue::Uplink::Listen(identity) => Uplink::Listen(identity),
         ue::Uplink::StopListening(identity) => Uplink::StopListening(identity),
         ue::Uplink::Release => Uplink::Release,
@@ -880,7 +920,17 @@ fn uplink_to_phone(uplink: Uplink) -> ue::Uplink {
             packet,
         },
         Uplink::HearsBetter(gnb) => ue::Uplink::HearsBetter(gnb),
-        Uplink::Arrive { identity, code } => ue::Uplink::Arrive { identity, code },
+        Uplink::Arrive {
+            identity,
+            code,
+            stays,
+        } => ue::Uplink::Arrive {
+            identity,
+            code,
+            stays,
+        },
+        Uplink::UsesSecond { identity } => ue::Uplink::UsesSecond { identity },
+        Uplink::LostSecond { identity } => ue::Uplink::LostSecond { identity },
         Uplink::Listen(identity) => ue::Uplink::Listen(identity),
         Uplink::StopListening(identity) => ue::Uplink::StopListening(identity),
         Uplink::Release => ue::Uplink::Release,

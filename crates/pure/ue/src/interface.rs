@@ -1,7 +1,7 @@
 //! What a phone exchanges with others and reports about itself.
 
 use alloc::vec::Vec;
-use core::{fmt, net::Ipv4Addr, time::Duration};
+use core::{fmt, net::Ipv4Addr, ops::Not, time::Duration};
 
 use rusty_core_codec::{
     load::Burst,
@@ -10,7 +10,7 @@ use rusty_core_codec::{
         sm::{self, FlowDescription, PduAddress, SmCause},
     },
     ngap::{ChainingCount, NasPdu, RrcEstablishmentCause},
-    rrc::HandoverCommand,
+    rrc::{HandoverCommand, SecondGnbCommand},
     session::{Ambr, SessionType},
     traffic::{Amount, IpPacket},
 };
@@ -72,6 +72,8 @@ impl HideKeys for Message {
                 | Uplink::Nas(NasPdu(_))
                 | Uplink::HearsBetter(_)
                 | Uplink::Arrive { .. }
+                | Uplink::UsesSecond { .. }
+                | Uplink::LostSecond { .. }
                 | Uplink::Listen(_)
                 | Uplink::StopListening(_)
                 | Uplink::Release,
@@ -85,6 +87,9 @@ impl HideKeys for Message {
                 | Downlink::HandOver { .. }
                 | Downlink::NewKey(_)
                 | Downlink::Arrived
+                | Downlink::UseSecond { .. }
+                | Downlink::SecondServes(_)
+                | Downlink::LeaveSecond
                 | Downlink::Page(_)
                 | Downlink::Release
                 | Downlink::NoConnection,
@@ -256,6 +261,22 @@ pub enum Uplink {
         /// Shows that it has the key for this gNB, see
         /// [`arrival_code`](rusty_core_codec::rrc::arrival_code).
         code: [u8; 4],
+        /// Whether it keeps its first gNB, for which this one is the second. Only the radio needs to know,
+        /// because the gNB finds that by the identity.
+        #[serde(default, skip_serializing_if = "Not::not")]
+        stays: bool,
+    },
+    /// The phone uses the second gNB that it was told about. It stands for the
+    /// `RRCReconfigurationComplete` for that one (TS 38.331 §5.3.5.3).
+    UsesSecond {
+        /// The identity that the phone has there.
+        identity: u16,
+    },
+    /// The phone cannot use its second gNB. It stands for `SCGFailureInformation` (TS 38.331
+    /// §5.7.3).
+    LostSecond {
+        /// The identity that the phone has there.
+        identity: u16,
     },
     /// The phone has no connection, and listens for pages with this identity from now on. There
     /// is no such message in RRC: a real gNB sends a page to nobody in particular, and everyone
@@ -324,6 +345,24 @@ pub enum Downlink {
     /// The phone, which came from another gNB, has its connection here now. It stands for the end
     /// of the random access (TS 38.331 §5.3.5.3).
     Arrived,
+    /// The phone also uses another gNB from now on. It stands for a reconfiguration with a secondary
+    /// cell group (TS 38.331 §5.3.5.3).
+    UseSecond {
+        /// The other gNB.
+        gnb: NodeId,
+        /// What that one says to the phone.
+        command: SecondGnbCommand,
+        /// From which the phone makes the key for that gNB (TS 33.501 §6.10.3.1).
+        counter: u16,
+        /// The sessions that it has there.
+        sessions: Vec<PduSessionId>,
+    },
+    /// The second gNB of the phone has these sessions from now on. It stands for a reconfiguration
+    /// (TS 38.331 §5.3.5.3).
+    SecondServes(Vec<PduSessionId>),
+    /// The phone does not use its second gNB any more. It stands for a reconfiguration that releases
+    /// the secondary cell group (TS 38.331 §5.3.5.4).
+    LeaveSecond,
     /// The core looks for the phone with this identity (TS 38.331 §5.3.2). It is for phones
     /// without a connection.
     Page(STmsi),
@@ -368,6 +407,8 @@ pub enum Timer {
     Measurement,
     /// T304: the gNB to which the phone was handed over did not answer.
     Arrival,
+    /// T304: the second gNB did not answer.
+    SecondArrival,
     /// Time for the next message of a phone that misbehaves, or to register after that.
     Misbehave,
     /// The phone was switched off, and the network did not end its connection.
@@ -580,6 +621,13 @@ pub enum Event {
         /// That gNB.
         at: NodeId,
     },
+    /// The phone uses a second gNB, which has answered.
+    UsesSecondGnb {
+        /// The second gNB.
+        gnb: NodeId,
+    },
+    /// The second gNB did not answer or does not know the phone, which told the first one.
+    LostSecondGnb,
     /// The phone misbehaves on purpose. What it sends next is a part of that.
     Misbehaves(Misbehavior),
     /// The phone was told to replay messages, but does not know any that it sent.
