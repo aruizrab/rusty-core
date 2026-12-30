@@ -14,10 +14,10 @@ export class Checker {
   async check(scenario: string): Promise<string | undefined> {
     this.#client ??= this.#open().then((transport) => new Client(transport));
     const client = await this.#client;
-    const { createRun, deleteRun } = ControlService.method;
+    const { method } = ControlService;
     try {
-      const { run } = await client.call(createRun, { scenario });
-      await client.call(deleteRun, { run });
+      const { run } = await client.call(method.createRun, { scenario });
+      await client.call(method.deleteRun, { run });
       return undefined;
     } catch (error) {
       return error instanceof Error ? error.message : String(error);
