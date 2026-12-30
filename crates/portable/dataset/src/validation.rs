@@ -311,11 +311,6 @@ impl Seen {
     }
 }
 
-/// Whether a step gets in the way of nodes that do what they should.
-fn is_interfered(end: &Simulation) -> bool {
-    end.steps.iter().any(|step| step.interferes)
-}
-
 /// Whether the run ended as its scenario says. A run that was stopped did not get there.
 fn outcome(end: &Simulation, stopped: Option<Moment>) -> Check {
     if stopped.is_some() {
@@ -326,7 +321,7 @@ fn outcome(end: &Simulation, stopped: Option<Moment>) -> Check {
         found.add(|| wrong);
     }
     // With interference, nobody can say what should happen.
-    if is_interfered(end) {
+    if end.has_interference() {
         Check::new(Found::default(), found)
     } else {
         Check::new(found, Found::default())
