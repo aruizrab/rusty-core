@@ -345,6 +345,8 @@ mod tests {
         let mut on_radio = [variants(gnb, "Uplink"), variants(gnb, "Downlink")].concat();
         // The NAS messages are on N1.
         on_radio.retain(|name| !["Connect", "Nas"].contains(&name.as_str()));
+        // What a cell gives back.
+        on_radio.push("NotSent".to_owned());
         on_radio.sort_unstable();
         on_radio.dedup();
         assert_eq!(known("radio"), on_radio.iter().collect::<Vec<_>>());

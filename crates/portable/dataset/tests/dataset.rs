@@ -1429,12 +1429,15 @@ fn record_copies(yaml: &str, left_out: Range<u64>) -> Dataset<Vec<u8>> {
     copies.recorder.finish(Some(&simulation)).unwrap()
 }
 
-/// If a fault struck a message, the row of its arrival needs it.
+/// If a fault struck a message, the row of its arrival needs it, or if a limit split it.
 #[test]
 fn copies_of_events_give_the_same_dataset() {
     let traffic = include_str!("../../../../scenarios/traffic.yaml");
     let moving = include_str!("../../../../scenarios/moving-phones.yaml");
-    for yaml in [REGISTRATION, PING, FAULTS, MISBEHAVIOR, traffic, moving] {
+    let crowded = include_str!("../../../../scenarios/crowded-cell.yaml");
+    let limited = [crowded];
+    let others = [REGISTRATION, PING, FAULTS, MISBEHAVIOR, traffic, moving];
+    for yaml in others.into_iter().chain(limited) {
         let copied = record_copies(yaml, 0..0).checksum;
         assert_eq!(copied, record(yaml, ()).checksum, "{yaml}");
     }

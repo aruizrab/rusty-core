@@ -74,6 +74,8 @@ struct Retry {
     sent: Time,
     at: Time,
     path: usize,
+    /// Our address that it went out from.
+    source: Option<IpAddr>,
     /// How often it was repeated.
     count: u32,
 }
@@ -85,6 +87,7 @@ impl Retry {
             sent: now,
             at: now,
             path,
+            source: None,
             count: 0,
         }
     }
@@ -777,6 +780,7 @@ impl Association {
         if let Some(retry) = self.phase.retry_mut() {
             let path = &self.paths[retry.path];
             retry.sent = ctx.now;
+            retry.source = path.source;
             retry.at = ctx.now.after(path.timeout());
             if let Some(other) = other {
                 let both = packet.clone().with(other);
@@ -796,7 +800,7 @@ impl Association {
             return Continue(());
         };
         retry.count += 1;
-        self.paths[retry.path].failed(&local.addresses, config);
+        self.paths[retry.path].failed(retry.source, &local.addresses, config);
         let has_failed = if is_opening {
             retry.count > config.max_setup_retries
         } else {
@@ -903,7 +907,8 @@ impl Association {
                 if self.paths[path].window.refused {
                     self.paths[path].back_off(config);
                 } else {
-                    self.paths[path].failed(&local.addresses, config);
+                    let source = self.outbound.earliest_source(path);
+                    self.paths[path].failed(source, &local.addresses, config);
                     self.failures += 1;
                 }
                 let other = self.paths.other_than(path);
