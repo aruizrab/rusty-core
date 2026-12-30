@@ -853,6 +853,9 @@ impl Sent {
                 | Downlink::HandOver { .. }
                 | Downlink::NewKey(_)
                 | Downlink::Arrived
+                | Downlink::UseSecond { .. }
+                | Downlink::SecondServes(_)
+                | Downlink::LeaveSecond
                 | Downlink::Page(_)
                 | Downlink::Release
                 | Downlink::NoConnection) => in_words("radio", tagged(downlink)?),
@@ -931,6 +934,8 @@ fn from_phone(uplink: &mut Uplink) -> io::Result<Content> {
         }
         uplink @ (Uplink::HearsBetter(_)
         | Uplink::Arrive { .. }
+        | Uplink::UsesSecond { .. }
+        | Uplink::LostSecond { .. }
         | Uplink::Listen(_)
         | Uplink::StopListening(_)
         | Uplink::Release) => in_words("radio", tagged(uplink)?),

@@ -374,6 +374,7 @@ pub(crate) fn arrive_with(identity: u16, key: &key::KGnb) -> Uplink {
     Uplink::Arrive {
         identity,
         code: *rrc::arrival_code(key).as_bytes(),
+        stays: false,
     }
 }
 
