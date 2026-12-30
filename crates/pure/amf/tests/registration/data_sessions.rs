@@ -1042,6 +1042,13 @@ fn a_context_that_comes_too_late_is_released() {
     assert_eq!(notify(&mut network, SMF, 5, FIRST), gone);
     let log = transfer(&mut network, OTHER_SMF, 5, set_up());
     assert_eq!(log.other_smf, transferred(Ok(Transferred::Initiated)));
+
+    // A copy of an answer that was used opened no other session, also once that one ended.
+    assert_eq!(notify(&mut network, OTHER_SMF, 5, FIRST), Ok(()));
+    let request = creation(&second.other_smf);
+    let log = answer_creation(&mut network, OTHER_SMF, request, Ok(FIRST));
+    log.assert_silent();
+    assert_eq!(log.reported, [Event::Ignored]);
 }
 
 #[test]

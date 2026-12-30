@@ -1319,6 +1319,11 @@ A few things to know:
 - A request between core functions that arrives after a later one of the same sender about the same session, or about who
   serves a phone, does nothing, and neither does a copy. A late request to open a session for which the phone asked again gets
   `LateOverlappingRequest` (TS 29.502 §5.2.3.3.1), and others that came too late get `TimedOutRequest` (TS 29.500 §6.11.2).
+- The AMF repeats a request about a data session after 2, 6 and 14 seconds until the SMF answers, and the SMF answers a
+  copy as it did the first. After 24 seconds the session ends on both sides, with the event `SmfSilent` of the AMF. The
+  phone gets its own message back, or learns it when it wants to use the session. That a session ended is repeated for
+  minutes, by the AMF and also by the SMF to the AMF, the UDM and the PCF. The SMF also repeats the requests with
+  which the PCF and the UDM get to know a session.
 - Messages of a procedure often happen at the same time. To hit one of them, use `skip` and `count`. For
   example, `skip: 2, count: 1` strikes only the third.
 - `drop` on `n2` or `xn` also drops what SCTP would send again, so it stands for a worse failure
