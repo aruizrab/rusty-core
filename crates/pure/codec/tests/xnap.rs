@@ -266,7 +266,7 @@ fn a_faulty_release_gets_an_error_indication() {
     };
     assert_eq!(diagnostics.procedure_code, Some(6));
     let text = "XnAP message misses elements, or has some that are not understood \
-                (procedure 6, element 73 Missing)";
+                (procedure 6, element 73 is missing)";
     assert_eq!(error.to_string(), text);
 }
 

@@ -1,5 +1,7 @@
 //! Why something was refused or released (TS 38.423 §9.2.3.2).
 
+use core::fmt;
+
 use oxirush_aper::Writer;
 use serde::{Deserialize, Serialize};
 
@@ -21,6 +23,17 @@ pub enum Cause {
     Protocol(CauseProtocol),
     /// Everything else.
     Misc(CauseMisc),
+}
+
+impl fmt::Display for Cause {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::RadioNetwork(cause) => write!(f, "radio cause {cause:?}"),
+            Self::Transport(cause) => write!(f, "transport cause {cause:?}"),
+            Self::Protocol(cause) => write!(f, "protocol cause {cause:?}"),
+            Self::Misc(cause) => write!(f, "other cause {cause:?}"),
+        }
+    }
 }
 
 impl Aper for Cause {
