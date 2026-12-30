@@ -112,7 +112,8 @@ fn outcome(simulation: &Simulation) -> (Totals, Vec<String>) {
                 totals.phones += 1;
                 let is_registered = simulation.is_registered(phone);
                 totals.registered += u32::from(is_registered);
-                let is_predictable = !expected.unpredictable.contains(&id);
+                let was_turned_away = expected.was_turned_away(id);
+                let is_predictable = !was_turned_away && !expected.unpredictable.contains(&id);
                 match (is_registered, expected.registered.contains(&id)) {
                     _ if !is_predictable => {}
                     (false, true) if phone.is_registered() => {
@@ -132,7 +133,7 @@ fn outcome(simulation: &Simulation) -> (Totals, Vec<String>) {
                 let answers = phone.answered_pings();
                 totals.answers += answers;
                 let wanted = expected.answered_pings.get(&id).copied().unwrap_or(0);
-                let is_counted = !expected.has_dropped;
+                let is_counted = !expected.has_dropped && !was_turned_away;
                 if is_counted && answers != wanted && !expected.uncounted_pings.contains(&id) {
                     let name = name();
                     failed.push(format!(
@@ -162,12 +163,17 @@ fn outcome(simulation: &Simulation) -> (Totals, Vec<String>) {
             | AnyNode::Nssf(_)
             | AnyNode::Pcf(_)
             | AnyNode::Eir(_)
+            | AnyNode::Nsacf(_)
             | AnyNode::Smf(_)
             | AnyNode::Upf(_)
             | AnyNode::DataNetwork(_) => {}
         }
     }
-    failed.extend(wrong_sessions(&expected.sessions, &sessions, names));
+    let wanted = (expected.sessions.iter())
+        .filter(|(phone, _)| !expected.was_turned_away(*phone))
+        .copied()
+        .collect();
+    failed.extend(wrong_sessions(&wanted, &sessions, names));
     (totals, failed)
 }
 

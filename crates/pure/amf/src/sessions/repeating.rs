@@ -28,7 +28,7 @@ const LAST_EXPIRY: u8 = 4;
 /// The same for the end of a session, for which nobody waits. Our choice: the pauses go on to grow,
 /// so that an SMF that is out of reach for up to four minutes still hears of it. An SMF that does
 /// not know the request any more does not have the session either.
-const LAST_EXPIRY_OF_RELEASE: u8 = 8;
+pub(crate) const LAST_EXPIRY_OF_RELEASE: u8 = 8;
 
 impl Amf {
     /// Asks an SMF something, and waits for the answer.

@@ -437,6 +437,8 @@ pub enum Timer {
     NoRoom,
     /// T3346: the core may have time for the phone now.
     CoreIsBusy,
+    /// T3526: a slice that was full may have room for the phone now.
+    FullSlice,
 }
 
 /// Why a phone refuses a challenge that comes with EAP (TS 24.501 §5.4.1.2.2.4).

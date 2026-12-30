@@ -317,13 +317,15 @@ impl Seen {
             if expected.is_refused(node) {
                 continue;
             }
-            // Nobody can say what a phone can do once it has misbehaved, or its slice has gone.
+            // Nobody can say what a phone can do once it has misbehaved, or its slice has gone
+            // or was full.
             // That it has nothing to replay is about the step itself. Nobody is told to send a
             // burst, so it is no step that a phone does not send one.
             let gone = self.gone.get(..excuses.gone).unwrap_or_default();
             let slice = expected.slice_that_goes_away(node);
             let is_open = undone == Undone::Burst
                 || excuses.struck
+                || expected.was_turned_away(node)
                 || (excuses.misbehaved && undone != Undone::Replay)
                 || slice.is_some_and(|slice| gone.contains(&slice));
             let found = if is_open { &mut notes } else { &mut problems };

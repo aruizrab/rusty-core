@@ -82,10 +82,11 @@
 //! - It believes a Registration Reject without protection that has cause 81 or 82,
 //!   against TS 24.501 §4.4.4.2, because the codec reads both as an unspecified
 //!   error.
-//! - It does not send its 5GMM capability. So the network does not know which features it has.
+//! - It sends its 5GMM capability only to say that it reads why a slice is full, and only if it is set
+//!   up for that. So the network does not know which other features it has.
 //! - It never names a slice for a data session, and the network chooses one of those that the
 //!   phone may use. After a refusal it does not ask for other slices by itself (TS 24.501
-//!   §5.5.1.2.5, cause 62).
+//!   §5.5.1.2.5, cause 62), only again for one that was full.
 //! - It does not ask for a slice that was refused in its area if it is told to register while it is
 //!   registered, because it is still in that area.
 //! - Without a connection, it asks for a service to open or close a data session, to send user
@@ -203,6 +204,9 @@ pub struct Config {
     pub concealment_key: Option<ConcealmentKey>,
     /// The slices that it asks for, at most 8. Without any, the network chooses.
     pub slices: Vec<Snssai>,
+    /// Whether the network can tell it that a slice is full. Then it asks for the slice again later.
+    /// Otherwise it is told something else (TS 24.501 §4.6.2.5).
+    pub knows_full_slices: bool,
     /// How it moves. Without this, it is nowhere, and always hears its gNB.
     pub movement: Option<Movement>,
     /// Whether it drops what is more than a data session may send. A real one always does
@@ -241,6 +245,8 @@ pub struct Phone {
     /// The number of the last transaction about a data session, or 0 before the first.
     last_transaction: u8,
     slices: Slices,
+    #[serde(default)]
+    knows_full_slices: bool,
     #[serde(default)]
     enforces_rates: bool,
     update_every: UpdateEvery,
@@ -359,6 +365,8 @@ enum Occasion {
     Release,
     /// Its gNB may have room for it, and the core time.
     MayConnect,
+    /// A slice that was full may have room for it.
+    Slice,
 }
 
 impl Deregistered {
@@ -429,6 +437,7 @@ impl Phone {
             opc,
             concealment_key,
             slices,
+            knows_full_slices,
             movement,
             enforces_rates,
             traffic,
@@ -444,6 +453,7 @@ impl Phone {
             refusals: Refusals::default(),
             last_transaction: 0,
             slices: Slices::new(slices),
+            knows_full_slices,
             enforces_rates,
             update_every: UpdateEvery::default(),
             waits: Waits::default(),
@@ -787,6 +797,7 @@ impl Phone {
             Timer::SecondArrival => return self.lose_second(ctx),
             Timer::Misbehave => return self.misbehave(ctx),
             Timer::NoRoom => return self.try_again_for_room(ctx),
+            Timer::FullSlice => return self.slice_may_have_room(ctx),
             Timer::Burst(stream) => return self.burst_is_due(stream, ctx),
             Timer::Count(stream) => return self.count_on(stream, ctx),
             Timer::Release => return self.not_released(ctx),

@@ -28,7 +28,7 @@ use super::{
     update_error,
 };
 use crate::{
-    DataNetwork, Event, NoUpf, NotSent, Smf, Timer,
+    DataNetwork, Event, NoUpf, NotSent, Smf,
     policy::{self, Anchor, Refusal, Terms, Wish},
     pool::Pool,
     rules::{self, PlaneChange},
@@ -117,18 +117,19 @@ impl Smf {
             supi,
             session,
             slice,
-            dnn: dnn.clone(),
+            dnn,
             plmn: guami.plmn,
             gnb,
             transaction,
             stage: Stage::Checking { create, wish },
-            timer: Some(ctx.set_timer(UDM_TIMEOUT, Timer::DataSession(id))),
+            timer: None,
             question: None,
             data_waits: false,
             call: None,
             user_plane: None,
             for_gnb: None,
             registration: None,
+            is_counted: false,
             policy: None,
             handover: None,
             relay: None,
@@ -136,6 +137,23 @@ impl Smf {
         self.data_sessions.contexts.insert(id, data);
         let of_phone = self.data_sessions.by_phone.entry(supi).or_default();
         of_phone.insert(session, id);
+        self.count_or_check(id, create, wish, ctx);
+    }
+
+    /// Asks the UDM what the phone may have.
+    pub(super) fn check(
+        &mut self,
+        id: SmContextRef,
+        create: Asker,
+        wish: Wish,
+        ctx: &mut Ctx<'_, Self>,
+    ) {
+        let Some(session) = self.data_sessions.contexts.get(&id) else {
+            return;
+        };
+        let (supi, slice, dnn) = (session.supi, session.slice, session.dnn.clone());
+        let stage = Stage::Checking { create, wish };
+        self.enter(id, stage, Some(UDM_TIMEOUT), ctx);
         let operation = GetSessionData { supi, slice, dnn };
         let request = |id| nudm::Message::GetSessionData(Request { id, operation }).into();
         self.ask(id, self.config.udm, request, ctx);
@@ -453,7 +471,10 @@ impl Smf {
             return;
         };
         let Refusal { error, reject } = refusal;
-        if let Stage::Checking { create, .. } | Stage::Authorizing { create, .. } = data.stage {
+        if let Stage::Counting { create, .. }
+        | Stage::Checking { create, .. }
+        | Stage::Authorizing { create, .. } = data.stage
+        {
             let nas = data.reject(reject);
             self.answer_creation(create, Err((error, nas)), ctx);
         }

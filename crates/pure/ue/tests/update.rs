@@ -470,6 +470,7 @@ fn slices_after_a_reject(is_protected: bool) -> (Vec<Did>, Vec<Snssai>) {
         cause: GmmCause::Congestion,
         refused_slices: vec![refused_slice()],
         wait: None,
+        extended_refusals: false,
     };
     let answer = if is_protected {
         bench.protected(reject)
@@ -514,6 +515,7 @@ fn a_reject_that_ends_the_registration_ends_the_refusals() {
         cause: GmmCause::ImplicitlyDeregistered,
         refused_slices: vec![refused_slice()],
         wait: None,
+        extended_refusals: false,
     });
     assert!(!bench.phone().is_registered());
     // It registers again by itself when the connection ends.

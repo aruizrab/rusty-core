@@ -5,7 +5,7 @@ use std::slice;
 
 use rusty_core_node::{NodeId, Time};
 use rusty_core_scenario::{Phone, Scenario, What};
-use rusty_core_types::{PduSessionId, Snssai};
+use rusty_core_types::{PduSessionId, Snssai, Supi};
 use rusty_core_ue::Command;
 use serde::{Deserialize, Serialize};
 
@@ -60,6 +60,9 @@ pub struct Expected {
     /// Whether packets of phones were dropped because of a rate, so that nobody can say how much of what they send and
     /// ask for arrives.
     pub(crate) has_dropped: bool,
+    /// The phones that found a slice full, or that got no data session there. Nobody can say here who
+    /// comes too late, nor when there is room again.
+    turned_away: BTreeSet<NodeId>,
     now: Now,
 }
 
@@ -237,6 +240,17 @@ impl Expected {
     #[must_use]
     pub fn slice_that_goes_away(&self, phone: NodeId) -> Option<Snssai> {
         self.without_slices.get(&phone).copied()
+    }
+
+    /// Whether a slice was full for the phone at some time, so that nobody can say what it could do.
+    #[must_use]
+    pub fn was_turned_away(&self, phone: NodeId) -> bool {
+        self.turned_away.contains(&phone)
+    }
+
+    /// A slice has no room for this phone or its data session.
+    pub(crate) fn turned_away(&mut self, phone: Supi) {
+        self.turned_away.insert(phone_node(phone));
     }
 
     fn expect_open(&mut self, session: (NodeId, PduSessionId)) {

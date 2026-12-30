@@ -1,0 +1,435 @@
+//! Asks the NSACF whether slices have room for a phone (TS 23.501 §5.15.11.1, TS 23.502
+//! §4.2.11.2).
+
+use alloc::{
+    collections::{BTreeMap, BTreeSet},
+    vec::Vec,
+};
+
+use rusty_core_codec::{
+    nas::{RefusedSlice, SliceRefusal, Timer as BackOff},
+    ngap::AmfUeNgapId,
+    sbi::{
+        self, RequestId,
+        nnsacf::{self, Change, Refusal, UpdatePhones},
+        nudm::SubscribedSlices,
+    },
+};
+use rusty_core_crypto::key::KGnb;
+use rusty_core_node::{Ctx, NodeId, TimerId};
+use rusty_core_types::{Snssai, Supi};
+use serde::{Deserialize, Serialize};
+
+use crate::{
+    Amf, Event, Message, Timer,
+    phones::{Asked, Request, Step},
+    sessions::repeating::{FIRST_PAUSE, LAST_EXPIRY_OF_RELEASE},
+};
+
+/// A registration, or an update of it, while the slices of the phone are decided.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct Admission {
+    pub request: Request,
+    /// The slices that the phone gets if they have room.
+    pub allowed: Vec<Snssai>,
+    /// Those that it may use at all.
+    pub subscribed: SubscribedSlices,
+}
+
+impl Admission {
+    pub(crate) const fn new(
+        request: Request,
+        allowed: Vec<Snssai>,
+        subscribed: SubscribedSlices,
+    ) -> Self {
+        Self {
+            request,
+            allowed,
+            subscribed,
+        }
+    }
+}
+
+/// What the NSACF knows of the phones here. Those without a slice that can be full are absent.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct Seats {
+    of_phones: BTreeMap<Supi, Vec<(Snssai, Seat)>>,
+    /// Who waits for which answer without a registration that goes on. One question for each phone
+    /// at most.
+    asked: BTreeMap<RequestId, AmfUeNgapId>,
+    /// What the NSACF did not confirm yet. If it never heard of it, the places would stay taken.
+    left: BTreeMap<RequestId, Leave>,
+}
+
+/// That a phone does not have some slices any more.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+struct Leave {
+    operation: UpdatePhones,
+    timer: TimerId,
+    expiries: u8,
+}
+
+/// Whether a phone counts in a slice.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+enum Seat {
+    /// The NSACF was asked, so it may count the phone.
+    Asked,
+    /// It does.
+    Taken,
+    /// There was no room.
+    None,
+}
+
+impl Seats {
+    fn set(&mut self, supi: Supi, slices: &[Snssai], seat: Seat) {
+        let seats = self.of_phones.entry(supi).or_default();
+        seats.retain(|(slice, _)| !slices.contains(slice));
+        seats.extend(slices.iter().map(|slice| (*slice, seat)));
+        seats.shrink_to_fit();
+    }
+
+    /// Goes by an answer about all slices for which it was asked.
+    fn answered(&mut self, supi: Supi, full: &[Snssai]) {
+        for (slice, seat) in self.of_phones.entry(supi).or_default() {
+            if *seat == Seat::Asked {
+                *seat = if full.contains(slice) {
+                    Seat::None
+                } else {
+                    Seat::Taken
+                };
+            }
+        }
+    }
+}
+
+impl Request {
+    /// Whether the phone reads in an extended list why it does not get some slices (TS 24.501
+    /// §5.5.1.2.4).
+    pub(crate) const fn is_refused_at_length(&self) -> bool {
+        self.reads_extended_refusals && !self.refused_slices.is_empty()
+    }
+}
+
+impl Amf {
+    /// Goes on with a registration or an update once the slices of the phone have room for it.
+    ///
+    /// The AMF always asks before it accepts the phone, as if early admission control was active in
+    /// all slices (TS 24.501 §4.6.2.5).
+    pub(crate) fn admit(
+        &mut self,
+        id: AmfUeNgapId,
+        admission: Admission,
+        k_gnb: &KGnb,
+        ctx: &mut Ctx<'_, Self>,
+    ) {
+        let Some(supi) = self.phones.supi(id) else {
+            return;
+        };
+        // It may try again.
+        if let Some(seats) = self.seats.of_phones.get_mut(&supi) {
+            seats.retain(|(_, seat)| *seat != Seat::None);
+        }
+        self.admit_to(id, supi, admission, k_gnb, ctx);
+    }
+
+    fn admit_to(
+        &mut self,
+        id: AmfUeNgapId,
+        supi: Supi,
+        admission: Admission,
+        k_gnb: &KGnb,
+        ctx: &mut Ctx<'_, Self>,
+    ) {
+        let missing = self.missing_seats(supi, &admission.allowed);
+        let Some((nsacf, operation)) = self.request_seats(supi, &missing) else {
+            return self.accept_admitted(id, admission, k_gnb, ctx);
+        };
+        let k_gnb = k_gnb.clone();
+        self.enter(id, Step::Admission { admission, k_gnb }, ctx);
+        let question = |id| {
+            Asked::Nnsacf(nnsacf::Message::UpdatePhones(sbi::Request {
+                id,
+                operation,
+            }))
+        };
+        self.ask(id, nsacf, question, ctx);
+    }
+
+    /// Those of these slices that can be full, and in which the phone does not count for certain.
+    fn missing_seats(&self, supi: Supi, slices: &[Snssai]) -> Vec<Snssai> {
+        let Some(choice) = &self.config.nsacf else {
+            return Vec::new();
+        };
+        let seats = self.seats.of_phones.get(&supi);
+        let has = |slice| seats.is_some_and(|seats| seats.contains(&(slice, Seat::Taken)));
+        let slices = slices.iter().copied();
+        slices
+            .filter(|slice| choice.slices.contains(slice) && !has(*slice))
+            .collect()
+    }
+
+    /// What to ask for seats in these slices, and whom. `None` if there are none.
+    fn request_seats(&mut self, supi: Supi, slices: &[Snssai]) -> Option<(NodeId, UpdatePhones)> {
+        let nsacf = self.config.nsacf.as_ref()?.nsacf;
+        if slices.is_empty() {
+            return None;
+        }
+        self.seats.set(supi, slices, Seat::Asked);
+        let slices = slices.iter().map(|slice| (*slice, Change::Enter));
+        let operation = UpdatePhones {
+            supi,
+            slices: slices.collect(),
+            recovery_time: self.recovery_time,
+        };
+        Some((nsacf, operation))
+    }
+
+    pub(crate) fn receive_nnsacf(&mut self, message: nnsacf::Message, ctx: &mut Ctx<'_, Self>) {
+        let nnsacf::Message::UpdatePhonesResponse(response) = message else {
+            return ctx.emit(|| Event::Ignored);
+        };
+        // An NSACF that knows this AMF only from a later life has no use for the answer either.
+        let refused = response.result.unwrap_or_default();
+        // A slice that the NSACF does not know has no limit there.
+        let full = refused.into_iter().filter_map(|(slice, why)| match why {
+            Refusal::TooManyPhones => Some(slice),
+            Refusal::UnknownSlice | Refusal::TooManySessions => None,
+        });
+        let full: Vec<_> = full.collect();
+        if let Some(id) = self.seats.asked.remove(&response.id) {
+            // If the phone has no connection any more, this is asked again when it is back.
+            if let Some(supi) = self.phones.supi(id) {
+                self.seats.answered(supi, &full);
+                report_full(id, full, ctx);
+                self.update_slices(id, ctx);
+            }
+            return;
+        }
+        if let Some(leave) = self.seats.left.remove(&response.id) {
+            return ctx.cancel_timer(leave.timer);
+        }
+        // Nobody waits for the answer about a phone that is gone.
+        let Some(id) = self.phones.answered(response.id) else {
+            return;
+        };
+        let (Some(step), Some(supi)) = (self.phones.take_step(id), self.phones.supi(id)) else {
+            return;
+        };
+        let Step::Admission { admission, k_gnb } = step else {
+            return self.wrong_answer(id, step, ctx);
+        };
+        self.seats.answered(supi, &full);
+        report_full(id, full.clone(), ctx);
+        self.admit_without(id, supi, admission, &full, &k_gnb, ctx);
+    }
+
+    /// Goes on without the slices that are full.
+    fn admit_without(
+        &mut self,
+        id: AmfUeNgapId,
+        supi: Supi,
+        mut admission: Admission,
+        full: &[Snssai],
+        k_gnb: &KGnb,
+        ctx: &mut Ctx<'_, Self>,
+    ) {
+        let Admission {
+            request,
+            allowed,
+            subscribed,
+        } = &mut admission;
+        allowed.retain(|slice| !full.contains(slice));
+        // It is only refused what it asked for (TS 24.501 §4.6.2.2).
+        let asked_for = full.iter().filter(|slice| request.slices.contains(slice));
+        let asked_for: Vec<_> = asked_for.copied().collect();
+        if !asked_for.is_empty() {
+            let reason = if request.reads_extended_refusals {
+                let back_off = Some(back_off(ctx));
+                SliceRefusal::TooManyPhones { back_off }
+            } else {
+                // What TS 24.501 §5.5.1.2.4 proposes for a phone that does not know the other one.
+                SliceRefusal::NotInArea
+            };
+            let refused = asked_for
+                .into_iter()
+                .map(|slice| RefusedSlice { slice, reason });
+            request.refused_slices.extend(refused);
+            request.refused_slices.sort_by_key(|refused| refused.slice);
+        }
+        if allowed.is_empty() {
+            // The default slices that have room (TS 23.502 §4.2.11.2, step 4). They may have to be asked
+            // for too, which ends because each can be full only once.
+            let is_full = self.full_for(id);
+            let mut available = self.slices_at(id);
+            available.retain(|slice| !is_full.contains(slice));
+            *allowed = subscribed.select(&[], &available);
+        }
+        self.admit_to(id, supi, admission, k_gnb, ctx);
+    }
+
+    /// Goes on without an answer of the NSACF, as if there was room. This is our choice: a function
+    /// that fails should not keep everyone out.
+    pub(crate) fn skip_admission(
+        &mut self,
+        id: AmfUeNgapId,
+        admission: Admission,
+        k_gnb: &KGnb,
+        ctx: &mut Ctx<'_, Self>,
+    ) {
+        ctx.emit(|| Event::SlicesNotCounted(id));
+        if let Some(supi) = self.phones.supi(id) {
+            // It may count the phone all the same.
+            self.seats.answered(supi, &[]);
+        }
+        self.accept_admitted(id, admission, k_gnb, ctx);
+    }
+
+    fn accept_admitted(
+        &mut self,
+        id: AmfUeNgapId,
+        admission: Admission,
+        k_gnb: &KGnb,
+        ctx: &mut Ctx<'_, Self>,
+    ) {
+        if admission.request.registered.is_some() {
+            return self.accept_update(id, admission, k_gnb, ctx);
+        }
+        let Admission {
+            request,
+            allowed,
+            subscribed,
+        } = admission;
+        self.accept_allowed(id, request, allowed, &subscribed, k_gnb, ctx);
+    }
+
+    /// The slices that had no room for a phone when it was last asked.
+    pub(crate) fn full_for(&self, id: AmfUeNgapId) -> BTreeSet<Snssai> {
+        let seats = self.phones.supi(id);
+        let seats = seats.and_then(|supi| self.seats.of_phones.get(&supi));
+        let seats = seats.into_iter().flatten();
+        let full = seats.filter(|(_, seat)| *seat == Seat::None);
+        full.map(|(slice, _)| *slice).collect()
+    }
+
+    /// Asks for room in slices that a registered phone gets back. Returns whether it has to wait. If
+    /// the answer is lost, this happens again when the slices change again or the phone updates its
+    /// registration.
+    pub(crate) fn ask_for_seats(
+        &mut self,
+        id: AmfUeNgapId,
+        slices: &[Snssai],
+        ctx: &mut Ctx<'_, Self>,
+    ) -> bool {
+        let Some(supi) = self.phones.supi(id) else {
+            return false;
+        };
+        let missing = self.missing_seats(supi, slices);
+        let Some((nsacf, operation)) = self.request_seats(supi, &missing) else {
+            return false;
+        };
+        let question = self.phones.new_question();
+        let phones = &self.phones;
+        let is_other = |other| other != id && phones.supi(other).is_some();
+        self.seats.asked.retain(|_, other| is_other(*other));
+        self.seats.asked.insert(question, id);
+        let request = sbi::Request {
+            id: question,
+            operation,
+        };
+        ctx.send(
+            nsacf,
+            Message::Nnsacf(nnsacf::Message::UpdatePhones(request)),
+        );
+        true
+    }
+
+    /// The phone has these slices now. It counts in no others any more.
+    pub(crate) fn leave_other_slices(
+        &mut self,
+        id: AmfUeNgapId,
+        allowed: &[Snssai],
+        ctx: &mut Ctx<'_, Self>,
+    ) {
+        if let Some(supi) = self.phones.supi(id) {
+            self.leave_slices(supi, allowed, ctx);
+        }
+    }
+
+    /// Tells the NSACF that a phone does not have other slices than these any more. It hears
+    /// that again until it answers, but nothing waits for it.
+    pub(crate) fn leave_slices(&mut self, supi: Supi, allowed: &[Snssai], ctx: &mut Ctx<'_, Self>) {
+        let (Some(choice), Some(seats)) = (&self.config.nsacf, self.seats.of_phones.get_mut(&supi))
+        else {
+            return;
+        };
+        let mut left = Vec::new();
+        seats.retain(|(slice, seat)| {
+            let stays = allowed.contains(slice);
+            if !stays && *seat != Seat::None {
+                left.push((*slice, Change::Leave));
+            }
+            // What was full stays known until the phone tries again or is gone.
+            stays || (*seat == Seat::None && !allowed.is_empty())
+        });
+        if seats.is_empty() {
+            self.seats.of_phones.remove(&supi);
+        }
+        if left.is_empty() {
+            return;
+        }
+        let nsacf = choice.nsacf;
+        let id = self.phones.new_question();
+        let operation = UpdatePhones {
+            supi,
+            slices: left,
+            recovery_time: self.recovery_time,
+        };
+        let leave = Leave {
+            operation: operation.clone(),
+            timer: ctx.set_timer(FIRST_PAUSE, Timer::Leave(id)),
+            expiries: 0,
+        };
+        self.seats.left.insert(id, leave);
+        let request = sbi::Request { id, operation };
+        ctx.send(
+            nsacf,
+            Message::Nnsacf(nnsacf::Message::UpdatePhones(request)),
+        );
+    }
+
+    /// The NSACF did not confirm that a phone left. After about four minutes, the AMF gives up, as for the
+    /// end of a session. If the phone is back meanwhile, that was a later request, which counts.
+    pub(crate) fn nsacf_is_silent(&mut self, id: RequestId, ctx: &mut Ctx<'_, Self>) {
+        let (Some(choice), Some(leave)) = (&self.config.nsacf, self.seats.left.get_mut(&id)) else {
+            return;
+        };
+        leave.expiries += 1;
+        if leave.expiries == LAST_EXPIRY_OF_RELEASE {
+            self.seats.left.remove(&id);
+            return;
+        }
+        leave.timer = ctx.set_timer(FIRST_PAUSE * (1 << leave.expiries), Timer::Leave(id));
+        let operation = leave.operation.clone();
+        let request = sbi::Request { id, operation };
+        ctx.send(
+            choice.nsacf,
+            Message::Nnsacf(nnsacf::Message::UpdatePhones(request)),
+        );
+    }
+}
+
+fn report_full(phone: AmfUeNgapId, slices: Vec<Snssai>, ctx: &mut Ctx<'_, Amf>) {
+    if !slices.is_empty() {
+        ctx.emit(|| Event::SlicesFull { phone, slices });
+    }
+}
+
+/// How long a phone waits before it asks for a full slice again: between 32 and 62 seconds. That is our
+/// choice. It differs between phones, so that they do not all come back at once (TS 24.501
+/// §5.5.1.2.4).
+fn back_off(ctx: &mut Ctx<'_, Amf>) -> BackOff {
+    let mut random = [0];
+    ctx.fill_random(&mut random);
+    let [random] = random;
+    BackOff::Seconds(32 + 2 * u64::from(random % 16))
+}

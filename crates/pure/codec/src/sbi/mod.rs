@@ -4,6 +4,7 @@
 //! - [`namf`]: what the SMF asks the AMF (TS 29.518).
 //! - [`nausf`]: what the AMF asks the AUSF (TS 29.509).
 //! - [`neir`]: what the AMF asks the equipment identity register (TS 29.511).
+//! - [`nnsacf`]: what the AMF and the SMF ask the NSACF about slices with limits (TS 29.536).
 //! - [`nnssf`]: what the AMF asks the NSSF, and what the NSSF tells the AMF about the slices of
 //!   an area (TS 29.531).
 //! - [`npcf`]: what the SMF asks the PCF, and what the PCF tells the SMF when the policy for a
@@ -27,6 +28,7 @@ mod answered;
 pub mod namf;
 pub mod nausf;
 pub mod neir;
+pub mod nnsacf;
 pub mod nnssf;
 pub mod npcf;
 pub mod nsmf;

@@ -776,6 +776,11 @@
           "type": "string"
         },
         {
+          "const": "nnsacf",
+          "description": "With the service of the NSACF.",
+          "type": "string"
+        },
+        {
           "const": "nnssf",
           "description": "With the service of the NSSF.",
           "type": "string"
@@ -837,7 +842,7 @@
         },
         {
           "const": "sbi",
-          "description": "Between the AMF, AUSF, UDM, SMF, NSSF, PCF and 5G-EIR.",
+          "description": "Between the AMF, AUSF, UDM, SMF, NSSF, PCF, 5G-EIR and NSACF.",
           "type": "string"
         }
       ]
@@ -1240,7 +1245,7 @@
       "properties": {
         "from": {
           "$ref": "#/$defs/Name",
-          "description": "Only messages that this node sends: a gNB, a phone, a UPF, a server, `amf`, `ausf`, `udm`,\n`smf`, `nssf`, `pcf` or `eir`. Any if absent."
+          "description": "Only messages that this node sends: a gNB, a phone, a UPF, a server, `amf`, `ausf`, `udm`,\n`smf`, `nssf`, `pcf`, `eir` or `nsacf`. Any if absent."
         },
         "interface": {
           "$ref": "#/$defs/FaultInterface",
@@ -1408,6 +1413,10 @@
           "$ref": "#/$defs/Eir",
           "description": "The equipment identity register (5G-EIR), which keeps devices out of the network. If\nabsent, the network has none, and no phone is asked which device it is."
         },
+        "nsacf": {
+          "$ref": "#/$defs/Nsacf",
+          "description": "The network slice admission control function (NSACF), which counts the phones and data sessions\nin slices and lets nobody in once a slice is full. If absent, slices take any number."
+        },
         "nssf": {
           "$ref": "#/$defs/Nssf",
           "description": "The network slice selection function (NSSF), as `{}`. If absent, the network has none, and\nthe AMF decides by itself which slices a phone gets."
@@ -1488,6 +1497,27 @@
         "none"
       ],
       "type": "string"
+    },
+    "Nsacf": {
+      "additionalProperties": false,
+      "description": "The function that counts who uses a slice, and lets nobody in once it is full.",
+      "properties": {
+        "slices": {
+          "additionalProperties": false,
+          "description": "The slices that can be full.",
+          "minProperties": 1,
+          "patternProperties": {
+            "^[0-9]{1,3}(-[0-9A-Fa-f]{6})?$": {
+              "$ref": "#/$defs/SliceLimits"
+            }
+          },
+          "type": "object"
+        }
+      },
+      "required": [
+        "slices"
+      ],
+      "type": "object"
     },
     "Nssf": {
       "additionalProperties": false,
@@ -2371,6 +2401,26 @@
           "$ref": "#/$defs/NoLimit"
         }
       ]
+    },
+    "SliceLimits": {
+      "additionalProperties": false,
+      "description": "How many may use a slice at the same time. At least one of both is needed.",
+      "minProperties": 1,
+      "properties": {
+        "phones": {
+          "description": "Phones that are registered in it. Any number if absent.",
+          "format": "uint32",
+          "minimum": 1,
+          "type": "integer"
+        },
+        "sessions": {
+          "description": "Data sessions. Any number if absent.",
+          "format": "uint32",
+          "minimum": 1,
+          "type": "integer"
+        }
+      },
+      "type": "object"
     },
     "SliceText": {
       "description": "A slice: its type (SST) in decimal, optionally followed by a hyphen and a\ndifferentiator (SD) of six hexadecimal digits. Examples: \"1\", \"1-0000FF\".",

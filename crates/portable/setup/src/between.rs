@@ -1,6 +1,7 @@
 //! What stands between the nodes of a run.
 
 use rusty_core_node::{EventKind, Input, NodeId, RunEvent, Time};
+use rusty_core_nsacf as nsacf;
 use rusty_core_sim::{
     Action, Carried, Hook, Interference, Nodes, Released, Report, Reports, Sending,
 };
@@ -109,6 +110,9 @@ impl Hook<AnyNode> for Between {
             }
             EventKind::Reported(report) if report.is_above_rate() => {
                 self.expected.has_dropped = true;
+            }
+            EventKind::Reported(Event::Nsacf(nsacf::Event::Full { member, .. })) => {
+                self.expected.turned_away(member.supi);
             }
             EventKind::Input(Input::Message { from, message }) => {
                 let message = message.with_keys();

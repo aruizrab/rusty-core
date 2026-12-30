@@ -58,6 +58,10 @@ use rusty_core_smf::{
 use rusty_core_types::{Dnn, PduSessionId, Qfi, Supi, Teid};
 use rusty_core_upf as upf;
 
+/// The NSACF counts sessions.
+#[path = "data_sessions/counting.rs"]
+mod counting;
+
 /// The PCF wants flows for some packets of a session.
 #[path = "data_sessions/flows.rs"]
 mod flows;
@@ -329,6 +333,7 @@ impl Core {
                 Event::DataSessionOpened { .. }
                     | Event::DataSessionWaits { .. }
                     | Event::DataSessionRefused { .. }
+                    | Event::DataSessionNotCounted { .. }
                     | Event::DataSessionReleased { .. }
                     | Event::NothingToRelease { .. }
                     | Event::DataSessionChanged { .. }

@@ -104,17 +104,28 @@ fn slice() -> impl Strategy<Value = Snssai> {
         .prop_map(|(sst, sd)| Snssai::new(sst, sd.map(|sd| Sd::new(sd).unwrap())))
 }
 
-fn refused_slices() -> impl Strategy<Value = Vec<nas::RefusedSlice>> {
+/// Refused slices, and whether they are in an extended list, which has one reason more.
+fn refused_slices() -> impl Strategy<Value = (Vec<nas::RefusedSlice>, bool)> {
     let reason = select(&[
         nas::SliceRefusal::NotInNetwork,
         nas::SliceRefusal::NotInArea,
         nas::SliceRefusal::NotAuthenticated,
     ]);
-    let refused = (slice(), reason);
-    vec(
-        refused.prop_map(|(slice, reason)| nas::RefusedSlice { slice, reason }),
-        0..=8,
-    )
+    let full = of(back_off()).prop_map(|back_off| nas::SliceRefusal::TooManyPhones { back_off });
+    let refused = |(slice, reason)| nas::RefusedSlice { slice, reason };
+    prop_oneof![
+        (
+            vec((slice(), reason.clone()).prop_map(refused), 0..=8),
+            Just(false)
+        ),
+        (
+            vec(
+                (slice(), prop_oneof![reason, full]).prop_map(refused),
+                1..=8
+            ),
+            Just(true)
+        ),
+    ]
 }
 
 fn slices(max: usize) -> impl Strategy<Value = Vec<Snssai>> {
@@ -1320,12 +1331,21 @@ pub(crate) fn nas_message() -> impl Strategy<Value = nas::Message> {
             of(key_set()),
             identity(),
             of(capability()),
-            of(slices(8)),
+            (of(slices(8)), any::<bool>()),
             of(session_set()),
             container()
         )
             .prop_map(
-                |(kind, follow_on, key_set, identity, capability, slices, sessions, container)| {
+                |(
+                    kind,
+                    follow_on,
+                    key_set,
+                    identity,
+                    capability,
+                    (slices, reads_extended_refusals),
+                    sessions,
+                    container,
+                )| {
                     nas::RegistrationRequest {
                         kind,
                         follow_on,
@@ -1333,6 +1353,7 @@ pub(crate) fn nas_message() -> impl Strategy<Value = nas::Message> {
                         identity,
                         security_capability: capability,
                         requested_slices: slices,
+                        reads_extended_refusals,
                         sessions,
                         container,
                     }
@@ -1354,7 +1375,7 @@ pub(crate) fn nas_message() -> impl Strategy<Value = nas::Message> {
                     guti,
                     tracking_areas,
                     allowed_slices,
-                    refused_slices,
+                    (refused_slices, extended_refusals),
                     sessions,
                     timer,
                 )| {
@@ -1364,6 +1385,7 @@ pub(crate) fn nas_message() -> impl Strategy<Value = nas::Message> {
                         tracking_areas,
                         allowed_slices,
                         refused_slices,
+                        extended_refusals,
                         sessions,
                         periodic_update_timer: timer,
                     }
@@ -1371,10 +1393,12 @@ pub(crate) fn nas_message() -> impl Strategy<Value = nas::Message> {
                 }
             ),
         Just(nas::RegistrationComplete.into()),
-        (gmm_cause(), refused_slices(), of(wait())).prop_map(|(cause, refused_slices, wait)| {
+        (gmm_cause(), refused_slices(), of(wait())).prop_map(|(cause, refused, wait)| {
+            let (refused_slices, extended_refusals) = refused;
             nas::RegistrationReject {
                 cause,
                 refused_slices,
+                extended_refusals,
                 wait,
             }
             .into()
@@ -1386,13 +1410,19 @@ pub(crate) fn nas_message() -> impl Strategy<Value = nas::Message> {
             refused_slices()
         )
             .prop_map(
-                |([acknowledge, register], tracking_areas, allowed_slices, refused_slices)| {
+                |(
+                    [acknowledge, register],
+                    tracking_areas,
+                    allowed_slices,
+                    (refused_slices, extended_refusals),
+                )| {
                     nas::ConfigurationUpdateCommand {
                         acknowledge,
                         register,
                         tracking_areas,
                         allowed_slices,
                         refused_slices,
+                        extended_refusals,
                     }
                     .into()
                 }

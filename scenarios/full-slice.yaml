@@ -1,0 +1,44 @@
+# yaml-language-server: $schema=../docs/scenario.schema.json
+#
+# Ten cameras ask for slice 2, which the operator sold for at most six devices and eight data sessions. The other four
+# hear that it is full, and get slice 1 for now. They ask again after the time that the network tells
+# them, and get in once half of the cameras have left after 60 s. Then they lose their sessions in slice 1.
+# Each camera also wants a second data session. In slice 2, only two of them get one.
+# The event table has a row of the kind "Full" from the NSACF for each time that there was no room.
+# The format is described in docs/scenarios.md.
+format: 2
+seed: 1
+
+network:
+  plmn: 999-70 # Country code 999 is for internal use, so it matches no operator.
+  slices: ["1", "2"]
+  nsacf:
+    slices:
+      "2": {phones: 6, sessions: 8}
+
+gnbs:
+  gnb-1:
+    id: 000001/24
+    tracking_area: "000001"
+
+phones: {}
+
+groups:
+  cameras:
+    count: 10
+    first_supi: imsi-999700000000001
+    gnbs: [gnb-1]
+    requested_slices: ["2"]
+
+timeline:
+  start: {at: 1s, who: cameras, do: register, over: 2s}
+  stream: {at: 10s, who: cameras, do: open_session}
+  second: {at: 15s, who: cameras, do: open_session, session: 2}
+  leave: {at: 60s, who: {of: cameras, count: 5}, do: deregister}
+
+capture:
+  interfaces: [n1, n2, n4]
+  export_keys: true
+
+stop:
+  at: 100s

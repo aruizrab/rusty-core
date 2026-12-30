@@ -103,6 +103,7 @@ pub(crate) fn config() -> Config {
         opc: Opc::from_bytes([2; 16]),
         concealment_key: None,
         slices: Vec::new(),
+        knows_full_slices: false,
         movement: None,
         enforces_rates: false,
         traffic: None,
@@ -358,6 +359,7 @@ pub(crate) fn accept() -> RegistrationAccept {
         tracking_areas: None,
         allowed_slices: None,
         refused_slices: Vec::new(),
+        extended_refusals: false,
         sessions: None,
         periodic_update_timer: None,
     }
@@ -373,6 +375,7 @@ pub(crate) fn update(sessions: &[u8]) -> RegistrationRequest {
         identity: MobileIdentity::Guti(guti()),
         security_capability: Some(CAPABILITY),
         requested_slices: None,
+        reads_extended_refusals: false,
         sessions: Some(sessions.iter().map(session).collect()),
         container: None,
     }

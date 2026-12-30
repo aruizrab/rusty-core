@@ -122,7 +122,11 @@ impl Network {
                     let sessions = gnb.data_sessions(self.node("phone-1")).count();
                     assert!(is_registered || sessions == 0);
                 }
-                AnyNode::Nssf(_) | AnyNode::Pcf(_) | AnyNode::Eir(_) | AnyNode::DataNetwork(_) => {}
+                AnyNode::Nssf(_)
+                | AnyNode::Pcf(_)
+                | AnyNode::Eir(_)
+                | AnyNode::Nsacf(_)
+                | AnyNode::DataNetwork(_) => {}
             }
         }
         [of_phone, of_smf, of_upf]

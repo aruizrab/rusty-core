@@ -410,6 +410,8 @@ pub enum Error {
     SscNotSupported,
     /// `CONTEXT_NOT_FOUND`: the one that was asked does not know the session.
     ContextNotFound,
+    /// `INSUFFICIENT_RESOURCES_SLICE`: the slice has as many sessions as it may have.
+    InsufficientSliceResources,
     /// `INSUFFICIENT_RESOURCES_SLICE_DNN`: for example, no address is free.
     InsufficientResources,
     /// `HANDOVER_RESOURCE_ALLOCATION_FAILURE`: the new gNB does not take the session.

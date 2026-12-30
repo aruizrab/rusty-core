@@ -382,6 +382,7 @@ const fn kind(message: &Message) -> Option<&'static str> {
         Message::Namf(_) => "Namf",
         Message::Nausf(_) => "Nausf",
         Message::Neir(_) => "Neir",
+        Message::Nnsacf(_) => "Nnsacf",
         Message::Nnssf(_) => "Nnssf",
         Message::Npcf(_) => "Npcf",
         Message::Nsmf(_) => "Nsmf",

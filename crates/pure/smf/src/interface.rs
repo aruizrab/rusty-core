@@ -12,7 +12,7 @@ use rusty_core_codec::{
         delivery::{Datagram, Failure, Unanswered},
     },
     sbi::{
-        RequestId, namf, npcf,
+        RequestId, namf, nnsacf, npcf,
         nsmf::{self, SmContextRef},
         nudm,
     },
@@ -55,6 +55,8 @@ pub enum Message {
     Npcf(npcf::Message),
     /// The SMF asks the UDM about a phone.
     Nudm(nudm::Message),
+    /// The SMF asks the NSACF whether a slice has room for a data session.
+    Nnsacf(nnsacf::Message),
 }
 
 impl HideKeys for Message {
@@ -71,6 +73,7 @@ impl HideKeys for Message {
             Self::Namf(message) => Self::Namf(message.without_keys()),
             Self::Npcf(message) => Self::Npcf(message.without_keys()),
             Self::Nudm(message) => Self::Nudm(message.without_keys()),
+            Self::Nnsacf(message) => Self::Nnsacf(message.without_keys()),
         }
     }
 }
@@ -108,6 +111,12 @@ impl From<npcf::Message> for Message {
 impl From<nudm::Message> for Message {
     fn from(message: nudm::Message) -> Self {
         Self::Nudm(message)
+    }
+}
+
+impl From<nnsacf::Message> for Message {
+    fn from(message: nnsacf::Message) -> Self {
+        Self::Nnsacf(message)
     }
 }
 
@@ -330,6 +339,13 @@ pub enum Event {
         session: PduSessionId,
         /// Why.
         reason: NoUpf,
+    },
+    /// The NSACF did not say whether the slice has room for a data session, so the phone gets it anyway.
+    DataSessionNotCounted {
+        /// The phone.
+        supi: Supi,
+        /// The session, as the phone numbers it.
+        session: PduSessionId,
     },
     /// The UPF counted what a data session used, since it did so last. Only if the PCF wants to know,
     /// and ours does not yet.

@@ -156,6 +156,7 @@ impl Network {
             upfs: [UPF].into(),
             udm,
             pcf: None,
+            nsacf: None,
             networks: BTreeMap::from([(
                 slice,
                 BTreeMap::from([

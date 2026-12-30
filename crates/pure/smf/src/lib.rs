@@ -102,6 +102,15 @@
 //!  │── confirmed ─────>│── Update ───────>│── Session Modification ─────>│
 //! ```
 //!
+//! If a slice has room only for so many sessions, the SMF asks the NSACF first of all, and tells it when the
+//! session is gone (TS 23.502 §4.2.11.4). Without an answer, the phone gets the session anyway.
+//!
+//! ```text
+//! phone, gNB          AMF                 SMF           NSACF           UPF
+//!  │── request ───────>│── Create ───────>│── Enter ─────>│              │
+//!  │<─ refusal ────────│<─ created ───────│<──────── full │              │
+//! ```
+//!
 //! The PCF can also ask how much a session uses, in both directions together (TS 29.512 §4.2.6.5.3).
 //! The UPF counts that, over all handovers, also while the phone sleeps. The SMF passes on each report
 //! at once and keeps no sums, so only what was used since the last one is lost with a UPF or an SMF that
@@ -206,6 +215,8 @@ pub struct Config {
     pub udm: NodeId,
     /// Decides what sessions may do. Without one, that is what the subscription says.
     pub pcf: Option<NodeId>,
+    /// Counts the sessions in some slices. Without one, no slice is ever full.
+    pub nsacf: Option<NsacfChoice>,
     /// The data networks that phones can reach in each slice. The same name in two slices
     /// means the same network, so the two need different addresses.
     pub networks: BTreeMap<Snssai, BTreeMap<Dnn, DataNetwork>>,
@@ -215,6 +226,15 @@ pub struct Config {
     /// The date at the start of the run. Peers notice a restart if it happens at least a
     /// second after the last start.
     pub epoch: Timestamp,
+}
+
+/// The NSACF, and what it is asked about.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NsacfChoice {
+    /// The function.
+    pub nsacf: NodeId,
+    /// The slices that have room only for so many data sessions.
+    pub slices: BTreeSet<Snssai>,
 }
 
 /// The state of an SMF.
@@ -419,6 +439,7 @@ impl Node for Smf {
                 Message::Namf(message) => self.receive_namf(from, &message, ctx),
                 Message::Npcf(message) => self.receive_npcf(from, message, ctx),
                 Message::Nudm(message) => self.receive_nudm(from, message, ctx),
+                Message::Nnsacf(message) => self.receive_nnsacf(from, message, ctx),
             },
             Input::Timer(timer) => match timer {
                 Timer::Unanswered(timer) => {
