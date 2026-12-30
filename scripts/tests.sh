@@ -25,17 +25,18 @@ expect "a bad title fails" fail "$(policy 'Add x' 'Closes #1' alex false)"
 expect "a missing issue fails" fail "$(policy 'fix: x' '' alex false)"
 expect "dependabot needs no issue" pass "$(policy 'build: bump x' '' 'dependabot[bot]' false)"
 
-scale() { # commit, instructions if they were counted
+scale() { # commit, and instructions if they and the traffic were measured
   jq -nc --arg commit "$1" --argjson counted "${2:-null}" '{phones: {microseconds_per_phone: 300, kibibytes_per_phone: 18.5},
     messages: {messages_per_phone: 46}, scheduler: {inputs_per_second: 4000000},
     recorded: ({microseconds_per_phone: 380, kibibytes_per_phone: 19.5}
       + if $counted then {instructions_per_phone: $counted} else {} end),
+    traffic: (if $counted then {instructions_per_packet: 143000, mebibytes_at_peak: 51.5} else null end),
     $commit, date: "2026-12-25T04:00:00+00:00", processor: "A"}'
 }
 times='2026-12-25 | 300 µs | 380 µs'
-rest='18.5 KiB | 19.5 KiB | 46 | 4000000 | A |'
-expect "the newest measurement comes first" "| 2222222 | $times | 6300000 | $rest
-| 1111111 | $times |  | $rest" "$({ scale 11111111; scale 22222222 6300000; } | scripts/scale-table.sh | tail -n +3)"
+rest='18.5 KiB | 19.5 KiB | 46 | 4000000'
+expect "the newest measurement comes first" "| 2222222 | $times | 6300000 | $rest | 143000 | 51.5 MiB | A |
+| 1111111 | $times |  | $rest |  |  | A |" "$({ scale 11111111; scale 22222222 6300000; } | scripts/scale-table.sh | tail -n +3)"
 
 # shellcheck disable=SC2317,SC2329 # The script under test calls them.
 history() { # each file: its time, a branch, a repository, and its lines (date and commit, "broken" if it cannot be read)
