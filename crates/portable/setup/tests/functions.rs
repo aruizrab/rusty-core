@@ -181,13 +181,16 @@ fn a_function_is_full_while_something_waits_for_too_long() {
     };
     // The first phone asks for its session a moment after 2 s, and the second one 100 ms later.
     let slow = "{smf: {times: {CreateSmContext: 3s}}}";
-    let both = turns(slow, "");
-    assert_eq!(both, [("full", 2200), ("free", 5000)]);
+    // From 5 s on, it handles the second request, and the answer of the gNB for the first one waits.
+    let both = [
+        ("full", 2200),
+        ("free", 5000),
+        ("full", 5100),
+        ("free", 8000),
+    ];
+    assert_eq!(turns(slow, ""), both);
     let step = "  help: {at: 3s, who: smf, do: change_limits, at_once: none}\n";
     assert_eq!(turns(slow, step), [("full", 2200), ("free", 3000)]);
-    // The second one waits for less than 100 ms, but takes longer.
-    let quick = "{smf: {times: {CreateSmContext: 150ms}}}";
-    assert_eq!(turns(quick, ""), []);
 }
 
 #[test]

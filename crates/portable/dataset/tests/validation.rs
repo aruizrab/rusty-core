@@ -460,6 +460,27 @@ fn limits_do_not_make_a_run_invalid() {
     );
 }
 
+/// A limit excuses only what failed after it was there, and one that limits nothing excuses nothing.
+#[test]
+fn what_failed_before_a_limit_makes_a_run_invalid() {
+    let early = "  early: {at: 500ms, who: phone-1, do: ping}";
+    let failed = "phone-1 could not send a ping at 0.500000000 s";
+    let change = "do: change_limits, phones";
+    for step in [
+        format!("  z: {{at: 900ms, who: gnb-1, {change}: 7}}"),
+        format!("  z: {{at: 100ms, who: gnb-1, {change}: none}}"),
+        format!("  z: {{{NEVER}, optional: true, who: gnb-1, {change}: 7}}"),
+    ] {
+        let (problems, _) = steps(&with_steps(&format!("{early}\n{step}")));
+        assert_eq!(problems, json!([failed]), "{step}");
+    }
+    let limited = with_steps(early).replacen("\ngnbs:", "\nlimits: {cell: {phones: 7}}\ngnbs:", 1);
+    let step = format!("{early}\n  a: {{at: 400ms, who: gnb-1, {change}: 7}}");
+    for yaml in [limited, with_steps(&step)] {
+        assert_eq!(steps(&yaml), (json!([]), json!([failed])), "{yaml}");
+    }
+}
+
 /// Phone 1 registers only once, so what waits for a second time never comes.
 const NEVER: &str = "when: {kind: reported, node: phone-1, name: Registered, nth: 2}";
 

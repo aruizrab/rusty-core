@@ -1065,6 +1065,10 @@ impl File {
             let Some(place) = step.limited(is_function) else {
                 continue;
             };
+            // It is no cell, so nothing more can be said about its keys.
+            if matches!(place, Place::Cell(name) if !own.contains_key(name)) {
+                continue;
+            }
             let limits = step.limits();
             let mut others = self.timeline.values();
             let may_get_rate = others.any(|other| {

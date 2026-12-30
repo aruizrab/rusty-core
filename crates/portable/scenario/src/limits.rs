@@ -261,6 +261,37 @@ impl Limited {
     }
 }
 
+impl LimitChange {
+    /// Whether it limits something that had no limit. A share only is of a limit that there is.
+    #[must_use]
+    pub fn sets_limit(&self) -> bool {
+        match self {
+            Self::Cell { change, .. } => !CellLimits::default().changed(change).is_empty(),
+            Self::Links { change, .. } => {
+                LinkLimits::default().changed(change) != LinkLimits::default()
+            }
+            Self::Function { change, .. } => {
+                let FunctionChange {
+                    at_once,
+                    time,
+                    queue,
+                    user_plane,
+                } = change;
+                is_new(*at_once)
+                    || is_new(*time)
+                    || is_new(*queue)
+                    || is_new(user_plane.packets)
+                    || is_new(user_plane.rate)
+                    || is_new(user_plane.queue)
+            }
+        }
+    }
+}
+
+const fn is_new<T: Copy>(change: Option<NewLimit<T>>) -> bool {
+    matches!(change, Some(NewLimit::Is(_)))
+}
+
 impl CellLimits {
     fn is_empty(&self) -> bool {
         *self == Self::default()

@@ -13,7 +13,7 @@ use std::{
 use rusty_core_gnb::{self as gnb, Downlink};
 use rusty_core_node::{EventId, EventKind, FaultEffect, Input, NodeId, Observer, RunEvent, Time};
 use rusty_core_scenario::Scenario;
-use rusty_core_setup::{AnyNode, Between, Event, Message, Simulation, Timer};
+use rusty_core_setup::{AnyNode, Between, Event, Message, Simulation, StepEvent, Timer};
 use rusty_core_sim::Sim;
 
 const EXAMPLE: &str = include_str!("../../../../scenarios/crowded-cell.yaml");
@@ -45,6 +45,10 @@ struct Log {
     counts: Vec<(Time, usize)>,
     /// In which seconds the village learned how many phones it takes.
     told: Vec<(u64, u32)>,
+    /// The first message that a cell gave back.
+    given_back: Option<EventId>,
+    /// The event for which a step waited.
+    waited_for: Option<EventId>,
 }
 
 impl Observer<AnyNode> for Log {
@@ -57,7 +61,15 @@ impl Observer<AnyNode> for Log {
             EventKind::Sent { .. } => {
                 self.sent.insert(event.id, event.time);
             }
+            EventKind::Reported(Event::Step(StepEvent::Began {
+                event: Some(it), ..
+            })) => {
+                self.waited_for = Some(*it);
+            }
             EventKind::Input(Input::Message { from, message }) => {
+                if message.without_keys().name() == Some("NotSent") {
+                    self.given_back.get_or_insert(event.id);
+                }
                 if is_village
                     && let Message::GnbCommand(gnb::Command::TakePhones(most)) = message.with_keys()
                 {
@@ -287,6 +299,32 @@ fn the_newest_change_of_a_number_counts() {
         log.told,
         [(0, 7), (3, 2), (8, 7), (12, 18), (13, 12), (14, 9)]
     );
+}
+
+/// Nobody sends such a message, so a step can only wait until it arrives.
+#[test]
+fn a_step_waits_for_what_a_cell_gives_back() {
+    let moving = include_str!("../../../../scenarios/moving-phones.yaml");
+    let yaml = moving
+        .replacen(
+            "\nradio:\n",
+            "\nlimits: {cell: {downlink: 1Mbps, uplink: 100kbps}}\nradio:\n",
+            1,
+        )
+        .replacen(
+            "\ntimeline:\n",
+            "\ntimeline:\n  back: {when: {kind: received, name: NotSent}, who: udm, do: restart}\n",
+            1,
+        )
+        .replacen(
+            "    device: smartphone\n",
+            "    traffic: {every: 1s, timing: steady, uplink: {packets: 5, octets: 1000}, downlink: \
+             {packets: 50, octets: 1300}}\n",
+            1,
+        );
+    let log = run(&yaml);
+    assert!(log.given_back.is_some());
+    assert_eq!(log.waited_for, log.given_back);
 }
 
 /// Also while a step holds, and while messages wait.
