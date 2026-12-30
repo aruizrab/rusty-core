@@ -229,6 +229,26 @@ impl Rows {
         self.steps.extend(steps);
     }
 
+    /// Follows the next event without its row. What of it arrives later has to be read again then.
+    /// `names` says what the nodes are called.
+    pub(crate) fn follow(
+        &mut self,
+        event: &RunEvent<'_, Message, Timer, Event>,
+        names: &BTreeMap<NodeId, String>,
+    ) {
+        if self.has_waited(event, names) {
+            self.labels.next(event, &self.steps, None);
+        } else {
+            self.limited(event);
+            self.label(event, names);
+        }
+    }
+
+    /// Forgets the names of what is under way, which are found out again when it arrives.
+    pub(crate) fn forget_names(&mut self) {
+        self.under_way.clear();
+    }
+
     /// The row of the next event, or `None` if it is told in the row of a later one. `names` says
     /// what to call the nodes.
     ///
@@ -257,24 +277,7 @@ impl Rows {
         sent: Option<&mut Sent>,
         names: &'a BTreeMap<NodeId, String>,
     ) -> io::Result<bool> {
-        if let EventKind::Reported(Event::Limit(LimitEvent::Waited {
-            limit,
-            nanos,
-            part,
-            more,
-            ..
-        })) = event.kind
-            && let Some(cause) = event.cause
-        {
-            let steps = place_of(event).map(|place| self.held.at(place, &self.steps, names));
-            let turn = Turn {
-                limit: *limit,
-                waited: *nanos,
-                part: *part,
-                more: *more,
-                steps: steps.unwrap_or_default(),
-            };
-            self.add_turn(cause, turn);
+        if self.has_waited(event, names) {
             // They count the parts that are under way.
             self.labels.next(event, &self.steps, None);
             return Ok(false);
@@ -295,25 +298,61 @@ impl Rows {
                 ("stands_for", json!(part)),
             ])?;
         }
-        self.held.follow(event);
-        let place = place_of(event);
-        let from_limit = place
-            .filter(|_| {
-                !matches!(
-                    event.kind,
-                    EventKind::Reported(Event::Limit(LimitEvent::Returned { .. }))
-                )
-            })
-            .and_then(|place| self.held.label(place, &self.steps, names));
-        row.label = self
-            .labels
-            .next(event, &self.steps, from_limit)
-            .filter(|_| row.cause.is_some() || from_limit.is_some());
+        let (label, is_of_limit) = self.label(event, names);
+        row.label = label.filter(|_| row.cause.is_some() || is_of_limit);
         if matches!(event.kind, EventKind::Sent { .. }) {
             let called = (row.content.interface, row.content.name.clone());
             self.under_way.insert(event.id, called);
         }
         Ok(true)
+    }
+
+    /// Remembers that a message waited at a limit, if the event says that, for the row of its arrival.
+    fn has_waited(
+        &mut self,
+        event: &RunEvent<'_, Message, Timer, Event>,
+        names: &BTreeMap<NodeId, String>,
+    ) -> bool {
+        let EventKind::Reported(Event::Limit(LimitEvent::Waited {
+            limit,
+            nanos,
+            part,
+            more,
+            ..
+        })) = event.kind
+        else {
+            return false;
+        };
+        let Some(cause) = event.cause else {
+            return false;
+        };
+        let steps = place_of(event).map(|place| self.held.at(place, &self.steps, names));
+        let turn = Turn {
+            limit: *limit,
+            waited: *nanos,
+            part: *part,
+            more: *more,
+            steps: steps.unwrap_or_default(),
+        };
+        self.add_turn(cause, turn);
+        true
+    }
+
+    /// The label of an event, and whether it comes from a step that holds for its limit.
+    fn label(
+        &mut self,
+        event: &RunEvent<'_, Message, Timer, Event>,
+        names: &BTreeMap<NodeId, String>,
+    ) -> (Option<u64>, bool) {
+        self.held.follow(event);
+        let returned = matches!(
+            event.kind,
+            EventKind::Reported(Event::Limit(LimitEvent::Returned { .. }))
+        );
+        let place = place_of(event).filter(|_| !returned);
+        let of_limit = place.and_then(|place| self.held.label(place, &self.steps, names));
+        let label = self.labels.next(event, &self.steps, of_limit);
+        (label, of_limit.is_some())
     }
 
     /// The names of these steps, or null if there are none.
@@ -584,6 +623,12 @@ impl<W: Write + Send> Tables<W> {
         })
     }
 
+    /// Goes on with what somebody else has followed. Nothing may be in the files yet.
+    pub(crate) fn go_on_from(&mut self, rows: Rows) {
+        self.rows = rows;
+        self.missed();
+    }
+
     /// As [`Rows::add_steps`].
     pub(crate) fn add_steps(&mut self, steps: Vec<NamedStep>) {
         self.rows.add_steps(steps);
@@ -617,7 +662,7 @@ impl<W: Write + Send> Tables<W> {
     /// Events are missing. Messages under way may have arrived in them, and must not be remembered
     /// forever. The names of the others are found out again when they arrive.
     pub(crate) fn missed(&mut self) {
-        self.rows.under_way.clear();
+        self.rows.forget_names();
     }
 
     /// How many octets the files get only at the end, besides rows that wait.
