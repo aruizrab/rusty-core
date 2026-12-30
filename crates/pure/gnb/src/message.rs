@@ -10,7 +10,7 @@ use rusty_core_codec::{
         RrcEstablishmentCause,
     },
     rrc::{HandoverCommand, SecondGnbCommand},
-    session::Ambr,
+    session::{Ambr, Protected, TrafficProtection},
     traffic::{IpPacket, TunnelDatagram},
     xnap,
 };
@@ -433,6 +433,22 @@ pub enum Event {
         phone: NodeId,
         /// The session.
         session: PduSessionId,
+        /// How the SMF wants its packets protected on the radio, if it says that.
+        wanted: Option<TrafficProtection>,
+        /// How the gNB protects them. The simulated radio only signals it.
+        protected: Option<Protected>,
+    },
+    /// The SMF wants the packets of a session protected in another way than the old gNB of the phone
+    /// said (TS 33.501 §6.6.1).
+    ProtectionChanged {
+        /// The phone.
+        phone: NodeId,
+        /// The session.
+        session: PduSessionId,
+        /// What the SMF wants.
+        wanted: TrafficProtection,
+        /// What the gNB does now. Absent if it cannot do what is wanted, so that it lets the session go.
+        protected: Option<Protected>,
     },
     /// The gNB cannot serve a data session of a phone, and told the SMF why.
     SessionNotSetUp {

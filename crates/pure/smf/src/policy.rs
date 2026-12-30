@@ -8,14 +8,17 @@ use alloc::{
 use core::fmt;
 
 use rusty_core_codec::{
-    nas::sm::{EstablishmentReject, EstablishmentRequest, SmCause, SscModes},
+    nas::sm::{EstablishmentReject, EstablishmentRequest, IntegrityRate, SmCause, SscModes},
     pfcp,
     sbi::{
         npcf::{self, SessionRule},
         nsmf,
         nudm::{self, Allowed, DefaultQos, SessionData},
     },
-    session::{Ambr, SessionType, SscMode},
+    session::{
+        Ambr, CheckedRate, CheckedRates, Protection, SecurityPolicy, SessionType, SscMode,
+        TrafficProtection,
+    },
 };
 use rusty_core_node::NodeId;
 use rusty_core_types::{Dnn, GnbId, Snssai};
@@ -57,6 +60,10 @@ pub struct DataNetwork {
     /// The most that a session may use if the subscription does not say it. The phone can
     /// only be told a rate of whole kbit/s (TS 24.501 §9.11.4.14).
     pub ambr: Ambr,
+    /// How the radio has to protect the packets. It counts for each session as long as that lasts
+    /// (TS 23.501 §5.10.3). The clause has a policy in the subscription go first, but this SMF does not
+    /// read one.
+    pub protection: TrafficProtection,
 }
 
 /// How the SMF chooses among the UPFs that reach a phone. The choice is up to the operator (TS 23.501
@@ -237,6 +244,7 @@ pub(crate) fn check_addresses(
 pub(crate) struct Wish {
     session_type: Option<SessionType>,
     ssc_mode: Option<SscMode>,
+    rates: CheckedRates,
 }
 
 impl From<EstablishmentRequest> for Wish {
@@ -244,7 +252,19 @@ impl From<EstablishmentRequest> for Wish {
         Self {
             session_type: request.session_type,
             ssc_mode: request.ssc_mode,
+            rates: CheckedRates {
+                uplink: checked_rate(request.integrity_rates.uplink),
+                downlink: checked_rate(request.integrity_rates.downlink),
+            },
         }
+    }
+}
+
+/// A gNB cannot be told that a phone checks nothing at all, so it gets the least.
+const fn checked_rate(rate: IntegrityRate) -> CheckedRate {
+    match rate {
+        IntegrityRate::Kbps64 | IntegrityRate::Null => CheckedRate::Kbps64,
+        IntegrityRate::Full => CheckedRate::Full,
     }
 }
 
@@ -256,6 +276,7 @@ pub(crate) struct Terms {
     pub(crate) cause: Option<SmCause>,
     pub(crate) qos: DefaultQos,
     pub(crate) ambr: Ambr,
+    pub(crate) security: SecurityPolicy,
 }
 
 impl Terms {
@@ -267,6 +288,7 @@ impl Terms {
             cause: self.cause,
             qos: default_qos,
             ambr,
+            security: self.security,
         })
     }
 }
@@ -361,7 +383,17 @@ pub(crate) fn decide(
         return Err(Refusal::new(error, SmCause::NetworkFailure));
     }
     let ambr = subscription.ambr.unwrap_or(network.ambr);
-    Ok(Terms { cause, qos, ambr })
+    let wanted = network.protection;
+    let is_checked = wanted.integrity != Protection::NotNeeded;
+    Ok(Terms {
+        cause,
+        qos,
+        ambr,
+        security: SecurityPolicy {
+            wanted,
+            rates: is_checked.then_some(wish.rates),
+        },
+    })
 }
 
 /// Whether the phone can have an IPv4 session. If so, returns what to tell it about that
@@ -525,10 +557,12 @@ mod tests {
                 downlink: rate,
                 uplink: rate,
             },
+            protection: TrafficProtection::default(),
         };
         let wish = Wish {
             session_type: None,
             ssc_mode: None,
+            rates: CheckedRates::default(),
         };
         for (subscribed, local, is_allowed) in [
             (Some(9), 1, true),
@@ -566,6 +600,7 @@ mod tests {
     fn network(choice: UpfChoice, anchors: &[Anchor]) -> DataNetwork {
         let rate = BitRate::MAX;
         DataNetwork {
+            protection: TrafficProtection::default(),
             anchors: anchors.to_vec(),
             choice,
             default_qos: DefaultQos {

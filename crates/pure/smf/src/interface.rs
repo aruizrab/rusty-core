@@ -16,7 +16,7 @@ use rusty_core_codec::{
         nsmf::{self, SmContextRef},
         nudm,
     },
-    session::{Ambr, FiveQi},
+    session::{Ambr, FiveQi, Protected, TrafficProtection},
 };
 use rusty_core_node::{HideKeys, NodeId};
 use rusty_core_types::{PduSessionId, Supi};
@@ -310,6 +310,32 @@ pub enum Event {
         session: PduSessionId,
         /// Why.
         reason: NotForwarded,
+    },
+    /// A gNB cannot protect the packets of a data session as required, so the session ends.
+    CannotProtect {
+        /// The phone.
+        supi: Supi,
+        /// The session, as the phone numbers it.
+        session: PduSessionId,
+    },
+    /// A gNB leaves out a protection of a data session that the SMF only prefers.
+    LessProtected {
+        /// The phone.
+        supi: Supi,
+        /// The session, as the phone numbers it.
+        session: PduSessionId,
+        /// What the gNB does.
+        protected: Protected,
+    },
+    /// A gNB that took over a data session was told by the old one to protect it in another way than
+    /// the SMF wants. The SMF corrects that (TS 33.501 §6.6.1).
+    WrongProtection {
+        /// The phone.
+        supi: Supi,
+        /// The session, as the phone numbers it.
+        session: PduSessionId,
+        /// What the gNB was told, if anything.
+        told: Option<TrafficProtection>,
     },
     /// A UPF is ready for sessions.
     Associated(NodeId),

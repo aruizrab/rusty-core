@@ -22,7 +22,9 @@ use super::{
     error::{Flaw, Header},
     ies::{self, Presence, Sending},
 };
-use crate::session::{Ambr, Arp, ArpPriority, BitRate, FiveQi, FlowRates, SessionType};
+use crate::session::{
+    Ambr, Arp, ArpPriority, BitRate, FiveQi, FlowRates, Protected, SecurityPolicy, SessionType,
+};
 
 /// `maxnoofPDUSessions` (TS 38.413 §9.4.7).
 pub(crate) const MAX_SESSIONS: usize = 256;
@@ -600,6 +602,8 @@ pub struct SetupRequestTransfer {
     pub uplink: Tunnel,
     /// What the session carries.
     pub session_type: SessionType,
+    /// How the radio protects its packets. If absent, the gNB decides.
+    pub security: Option<SecurityPolicy>,
     /// Its flows, 1 to 64.
     pub flows: Vec<QosFlow>,
 }
@@ -608,6 +612,7 @@ impl SetupRequestTransfer {
     const AMBR: u16 = 130;
     const UPLINK: u16 = 139;
     const SESSION_TYPE: u16 = 134;
+    const SECURITY: u16 = 138;
     const FLOWS: u16 = 136;
 
     /// Only gives the errors something to point to. It is not part of the octets.
@@ -632,10 +637,17 @@ impl SetupRequestTransfer {
         let ambr = ies.value(Self::AMBR, Criticality::Reject, Presence::Optional)?;
         let uplink = required(&mut ies, Self::UPLINK)?;
         let session_type = required(&mut ies, Self::SESSION_TYPE)?;
+        let security = ies.value(Self::SECURITY, Criticality::Reject, Presence::Optional)?;
         let flows = required(&mut ies, Self::FLOWS)?;
         // What the sender wants to hear about has no place in the answer, and the
         // specification gives no element of this list that criticality.
-        ies.finish(&[Self::AMBR, Self::UPLINK, Self::SESSION_TYPE, Self::FLOWS])?;
+        ies.finish(&[
+            Self::AMBR,
+            Self::UPLINK,
+            Self::SESSION_TYPE,
+            Self::SECURITY,
+            Self::FLOWS,
+        ])?;
         let (Some(uplink), Some(session_type), Some(flows)) = (uplink, session_type, flows) else {
             // Never here, because `finish` fails if one is missing.
             return Err(ies.error(Fault::Elements).into());
@@ -644,6 +656,7 @@ impl SetupRequestTransfer {
             ambr,
             uplink,
             session_type,
+            security,
             flows,
         })
     }
@@ -673,6 +686,12 @@ impl SetupRequestTransfer {
             reject,
             required,
             Some(&self.session_type),
+        )?;
+        ies.value(
+            ("security", Self::SECURITY),
+            reject,
+            Presence::Optional,
+            self.security.as_ref(),
         )?;
         ies.value(("flows", Self::FLOWS), reject, required, Some(&self.flows))?;
         ies.elements().map(Transfer)
@@ -747,14 +766,16 @@ sequence_transfers! {
 
 /// The gNB set a session up (TS 38.413 §9.3.4.2).
 ///
-/// More than one tunnel, and a report about the protection of user traffic, answer
-/// requests that [`SetupRequestTransfer`] cannot make. They count as not understood.
+/// More than one tunnel answers a request that [`SetupRequestTransfer`] cannot make. It counts as
+/// not understood.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SetupResponseTransfer {
     /// Where the UPF sends what goes to the phone.
     pub downlink: Tunnel,
     /// The flows that use the tunnel, 1 to 64.
     pub flows: Vec<Qfi>,
+    /// How the gNB protects the packets. It has to say so if something was only preferred.
+    pub protected: Option<Protected>,
     /// The flows that could not be set up, and why, at most 64.
     pub failed_flows: Vec<(Qfi, Cause)>,
 }
@@ -819,28 +840,31 @@ pub(super) fn write_failed_flows(flows: &[(Qfi, Cause)], to: &mut Writer<'_>) ->
 
 impl Aper for SetupResponseTransfer {
     fn read(from: &mut Decoder<'_>) -> Read<Self> {
-        from.sequence(|from, [more_tunnels, security, has_failed]| {
+        from.sequence(|from, [more_tunnels, is_protected, has_failed]| {
             let (downlink, flows) = from.sequence(|from, []| {
                 let tunnel = Aper::read(from)?;
                 Ok((tunnel, from.list::<UsedBy>(MAX_FLOWS)?))
             })?;
-            if more_tunnels || security {
+            if more_tunnels {
                 return Err(Unreadable::NotUnderstood);
             }
             Ok(Self {
                 downlink,
                 flows: flows.into_iter().map(|UsedBy(flow)| flow).collect(),
+                protected: from.optional(is_protected)?,
                 failed_flows: read_failed_flows(from, has_failed)?,
             })
         })
     }
 
     fn write(&self, to: &mut Writer<'_>) -> Write {
-        begin_sequence(to, [false, false, !self.failed_flows.is_empty()]);
+        let has_failed = !self.failed_flows.is_empty();
+        begin_sequence(to, [false, self.protected.is_some(), has_failed]);
         begin_sequence(to, []);
         self.downlink.write(to)?;
         let flows: Vec<_> = self.flows.iter().copied().map(UsedBy).collect();
         write_list(&flows, MAX_FLOWS, to)?;
+        (self.protected.iter()).try_for_each(|protected| protected.write(to))?;
         write_failed_flows(&self.failed_flows, to)
     }
 }
