@@ -544,7 +544,7 @@ What `do` can say depends on `who`:
 |---|---|
 | A phone, such as `phone-1`, a group, or a phone of a group, such as `sensors-7` | [What phones do](#what-phones-do) |
 | A link, such as `{interface: n2, from: amf}` | `drop`, `delay`, `change`, `duplicate`, see [Faults](#faults) |
-| A gNB, a [group of gNBs](#groups-of-gnbs), or one of its gNBs, such as `masts-3` | `switch_on` and `switch_off`, see [gNBs that come and go](#gnbs-that-come-and-go), and `restart`, `fail` and `disconnect`, see [Faults](#faults) |
+| A gNB, a [group of gNBs](#groups-of-gnbs), or one of its gNBs, such as `masts-3` | `switch_on` and `switch_off`, see [gNBs that come and go](#gnbs-that-come-and-go), `keep_online` for whole groups, see [Averages](#averages), and `restart`, `fail` and `disconnect`, see [Faults](#faults) |
 | A core function, such as a UPF | `restart`, see [Faults](#faults) |
 | `nssf` | `withdraw_slice`, see [Slices that go away](#slices-that-go-away) |
 | `pcf` | `change_policy`, see [Policies that change](#policies-that-change) |
@@ -633,6 +633,7 @@ fault of messages, it counts its rounds. A phone that misbehaves repeats that by
 | `deregister` | leaves the network and stays on |
 | `switch_off` | leaves the network because it is switched off |
 | `vanish` | is gone without a word, as with an empty battery. See [Phones that vanish](#phones-that-vanish) |
+| `keep_online` | comes and goes by itself, so that many of its group are there [on average](#averages) |
 | `network_deregister` | is removed by the network, because it may not use it |
 | `open_session` | asks for a data session |
 | `close_session` | asks to release a data session |
@@ -759,6 +760,50 @@ gNBs are on from the start, unless they have `on_at_start: false`. `for` undoes 
 - **A gNB that is off on purpose** cannot fail, restart or lose its link. If it fails while it lets its phones go, it is off at once,
   and for as long as the `switch_off` says.
 
+### Averages
+
+Often it is enough to say how busy a network is. Then nobody needs a time to come or go. Try
+[`day-and-night.yaml`](../scenarios/day-and-night.yaml), a town in the morning.
+
+```yaml
+timeline:
+  night: {at: 0s, who: residents, do: keep_online, average: "30%", stay: 20min, abrupt: "10%", every: 24h}
+  day: {at: 8h, who: residents, do: keep_online, average: {from: "80%", to: "90%"}, stay: 2h, ramp: 30min, every: 24h}
+  cells: {at: 0s, who: street, do: keep_online, average: 6, stay: 5h, abrupt: "50%"}
+```
+
+`keep_online` is for whole groups of phones or [of gNBs](#groups-of-gnbs). Each of them comes and goes by itself from then on, and
+the seed decides when.
+
+| Key | Says | If absent |
+|---|---|---|
+| `average` | How many are there on average: a share such as `"30%"`, a number, or a range such as `{from: "80%", to: "90%"}`, from which the seed draws one for each round | Required |
+| `stay` | How long one stays before it leaves, on average | Required |
+| `abrupt` | How many of those who leave do so without a word: phones that [vanish](#phones-that-vanish) and gNBs that [fail](#gnbs-that-fail). The others deregister, or are switched off | None |
+| `ramp` | How long the average takes to get from the old value to the new one, in a straight line | It changes at once |
+
+- **The number moves around the average** as it does by chance. With 30% of 1,000 phones, it is between 270 and 330 for 95% of the time, and
+  with 30% of 10, everything from 0 to 6 is usual.
+- **How long one stays is random**, and so is how long it is away. Both follow an exponential distribution: many short times, and a few that
+  are much longer than the average. The time away is `stay × (1 − share) ÷ share` on average, so 47 minutes with 30% and 20 minutes.
+- **A new average holds at once.** With a change from 30% to 85%, so many phones register at that moment. Use `ramp` to spread
+  them. Those who don't change sides get a new random time too. While the average falls or rises, some leave earlier than after
+  `stay`, or are back earlier.
+- **Before their first average**, all phones of the group are away, and gNBs are as they were.
+- **The newest average counts** until the end of the run, also if the one before has not got to its value yet. With `"0%"`, everybody leaves, and
+  with `"100%"`, nobody does.
+- **All averages of a group are for the same groups.** After one for `[homes, shops]`, there cannot be another one for `homes` alone.
+- **No other step can make them come or go for good**, because the average would soon undo that: `register`, `deregister`,
+  `switch_off`, `switch_on`, `vanish`, `fail` and `network_deregister` are refused for them. With `for`, those that can have it are
+  fine, as for a power cut: the average waits until then, and after that, those come who should be there by now.
+- **Phones can do everything else**, such as `ping`, `open_session` or `move`. If one is away, nothing comes of it. One that
+  [misbehaves](#misbehaving-phones) does so for as long as its step says, and then registers again or leaves.
+- **A gNB that fails** by `abrupt` is a [fault](datasets.md#labels) each time, and so is what follows, until it is on again. A
+  phone that vanishes is not, because that is everyday life.
+- **At the end**, `sim` does not check whether phones with an average are registered, because chance decides that. With `abrupt` for
+  gNBs, it only notes what is wrong with other phones, as with every fault.
+- `keep_online` can repeat with `every`, but has no `for`, `over`, `gap` or `stages`. A step `after` it begins once the `ramp` is over.
+
 ### Who does a step
 
 `who` can name one, several or some of many. Try [`crowd.yaml`](../scenarios/crowd.yaml).
@@ -823,7 +868,7 @@ With `every`, the whole step happens again after this time: `every: 15min`. `tim
 and without it, it repeats until the run ends. Each round is for the same ones, and with `over`, each has a new random
 time in it. The end of the run can cut the last round short.
 
-- `over`, `for` and the whole queue of a `gap` have to fit into `every`, so that one round is over before the next.
+- `over`, `for`, `ramp` and the whole queue of a `gap` have to fit into `every`, so that one round is over before the next.
   For phones that [vanish](#phones-that-vanish), `for` comes on top of the others, because each one is away for so long.
   If only the run decides who is in the queue, as with `at_gnb`, nobody checks that, and rounds can overlap.
 - Links, `withdraw_slice` and `change_policy` need `for` too, because otherwise nothing would end between two rounds.

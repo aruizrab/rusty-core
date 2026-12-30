@@ -132,6 +132,11 @@
           "const": "change_policy",
           "description": "The PCF lets the data sessions of a slice do more or less, or treats them in another way.\nNeeds at least one of `uplink`, `downlink` and `five_qi`. Or it lets whole phones do more\nor less, with `phone_rate`.",
           "type": "string"
+        },
+        {
+          "const": "keep_online",
+          "description": "The phones or gNBs of whole groups come and go by themselves, so that `average` of them are\nthere. Needs `average` and `stay`.",
+          "type": "string"
         }
       ]
     },
@@ -168,6 +173,17 @@
           "type": "string"
         }
       ]
+    },
+    "Average": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/HowMany"
+        },
+        {
+          "$ref": "#/$defs/HowManyRange"
+        }
+      ],
+      "description": "How many are there on average: a share such as \"30%\", a number, or a range from which the seed\ndraws one for everybody in each round."
     },
     "Burst": {
       "additionalProperties": false,
@@ -843,6 +859,35 @@
           "description": "How long that has to last. At most `5120ms`."
         }
       },
+      "type": "object"
+    },
+    "HowMany": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Percent"
+        },
+        {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      ]
+    },
+    "HowManyRange": {
+      "additionalProperties": false,
+      "description": "Any from the first to the last one.",
+      "properties": {
+        "from": {
+          "$ref": "#/$defs/HowMany"
+        },
+        "to": {
+          "$ref": "#/$defs/HowMany"
+        }
+      },
+      "required": [
+        "from",
+        "to"
+      ],
       "type": "object"
     },
     "Interface": {
@@ -1877,6 +1922,10 @@
       "additionalProperties": false,
       "description": "Something that happens.",
       "properties": {
+        "abrupt": {
+          "$ref": "#/$defs/Percent",
+          "description": "How many of those who leave do so without a word: phones that vanish, and gNBs that fail. None if\nabsent."
+        },
         "after": {
           "$ref": "#/$defs/Name",
           "description": "It begins when this other step is over: all of the time that the file gives that one has\npassed."
@@ -1888,6 +1937,10 @@
         "at": {
           "$ref": "#/$defs/TimeOrRange",
           "description": "It begins at this time since the start of the run, such as \"250ms\", or at a random one in a\nrange."
+        },
+        "average": {
+          "$ref": "#/$defs/Average",
+          "description": "How many of the members of `keep_online` are there on average. The newest one counts."
         },
         "by": {
           "$ref": "#/$defs/Time",
@@ -1970,6 +2023,10 @@
           "minItems": 2,
           "type": "array"
         },
+        "ramp": {
+          "$ref": "#/$defs/Time",
+          "description": "How long `average` takes to get from the value before to the new one, in a straight line. It\nchanges at once if absent."
+        },
         "server": {
           "$ref": "#/$defs/Name",
           "default": "internet",
@@ -2009,6 +2066,10 @@
           },
           "minItems": 1,
           "type": "array"
+        },
+        "stay": {
+          "$ref": "#/$defs/Time",
+          "description": "How long each one stays before it leaves, on average. How long it is away then follows from\n`average`."
         },
         "times": {
           "description": "How many rounds there are. Until the end of the run if absent.",

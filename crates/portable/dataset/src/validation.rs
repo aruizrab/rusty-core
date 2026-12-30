@@ -324,19 +324,24 @@ impl Seen {
     }
 
     /// Every step that is to strike messages or nodes has to strike something, unless it is
-    /// optional.
+    /// optional, or chance decides whether these are there.
     fn faults(&self, end: &Simulation) -> Check {
-        let mut problems = Found::default();
+        let [mut problems, mut notes] = [Found::default(), Found::default()];
         for (step, number) in end.steps.iter().zip(0..) {
             // Chance decides whether somebody fails who comes and goes by an average.
             let is_to_strike = step.interferes && !step.keeps_average;
             let is_idle = is_to_strike && !self.struck.contains(&number);
             if is_idle && !end.is_optional(number) {
                 let name = &step.name;
-                problems.add(|| format!("fault `{name}` struck nothing"));
+                let found = if end.is_left_to_chance(number) {
+                    &mut notes
+                } else {
+                    &mut problems
+                };
+                found.add(|| format!("fault `{name}` struck nothing"));
             }
         }
-        Check::new(problems, Found::default())
+        Check::new(problems, notes)
     }
 }
 

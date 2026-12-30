@@ -1,5 +1,7 @@
 //! Tests of who is told what and when, without a network that does anything about it.
 
+mod averages;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
@@ -11,8 +13,8 @@ use rusty_core_ue::Command;
 
 use crate::{AnyNode, Event, Message, Simulation, StepEvent, simulation::phone_node};
 
-const TWO_GROUPS: &str = include_str!("../../../../../scenarios/two-groups.yaml");
-const TRAFFIC: &str = include_str!("../../../../../scenarios/traffic.yaml");
+const TWO_GROUPS: &str = include_str!("../../../../../../scenarios/two-groups.yaml");
+const TRAFFIC: &str = include_str!("../../../../../../scenarios/traffic.yaml");
 
 /// What happens in the timeline of a scenario.
 struct Run {
@@ -22,6 +24,8 @@ struct Run {
     struck: Vec<(Duration, String)>,
     /// The steps that disconnect a gNB, and whether the AMF is told.
     cut: Vec<(Duration, String, bool)>,
+    /// How many things waited for their time at most.
+    most_waiting: usize,
 }
 
 /// Somebody is told something.
@@ -59,10 +63,12 @@ impl Run {
             said: Vec::new(),
             struck: Vec::new(),
             cut: Vec::new(),
+            most_waiting: 0,
         };
         let mut next_id = EventId::default();
         let mut steps = BTreeMap::new();
         while let Some(now) = hook.next_time().filter(|now| *now < end) {
+            run.most_waiting = run.most_waiting.max(hook.timeline.queue.len());
             match hook.act(now, &Nobody) {
                 Some(Action::Report(report)) => {
                     let Event::Step(said) = report.event else {
@@ -158,6 +164,7 @@ impl Run {
                 Message::Command(Command::Register) => "register",
                 Message::Command(Command::Deregister) => "deregister",
                 Message::Command(Command::SwitchOff) => "switch_off",
+                Message::Command(Command::Vanish { .. }) => "vanish",
                 Message::Command(Command::OpenSession { .. }) => "open_session",
                 Message::Command(Command::Misbehave { .. }) => "misbehave",
                 Message::AmfCommand(_) => "network_deregister",

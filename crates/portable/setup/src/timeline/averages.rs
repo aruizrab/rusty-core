@@ -10,7 +10,7 @@ use rusty_core_ue::Command;
 use serde::{Deserialize, Serialize};
 
 use super::{
-    Happens, Order, Timeline, Turn,
+    Happens, Order, Place, Timeline, Turn,
     course::{Course, share},
     people::Dice,
     steps::{Does, Members},
@@ -58,8 +58,8 @@ pub(super) struct Member {
     is_there: bool,
     /// How many times it has changed sides or been asked to since the round began.
     changes: u32,
-    /// Its next change, as the number of that in the queue.
-    next: Option<u64>,
+    /// Its next change, as the place of that in the queue.
+    next: Option<Place>,
     /// Whether another step says for now whether it is there.
     is_held: bool,
     /// The event in which it failed last, if it has not started since.
@@ -145,19 +145,15 @@ impl Timeline {
         self.plan(node);
     }
 
-    /// It is time for this member to change sides, if this is still its next change.
+    /// It is time for this member to change sides.
     pub(super) fn turn(
         &mut self,
         node: NodeId,
-        number: u64,
         nodes: &dyn Nodes<AnyNode>,
         expected: &mut Expected,
     ) {
-        let next = self.members.get(&node).and_then(|member| member.next);
-        if next == Some(number) {
-            self.change_sides(node, nodes, expected);
-            self.plan(node);
-        }
+        self.change_sides(node, nodes, expected);
+        self.plan(node);
     }
 
     /// A random number between 0 and 1 for the member. Each one is for one thing.
@@ -177,7 +173,7 @@ impl Timeline {
         })
     }
 
-    /// Works out when the member changes sides next.
+    /// Works out when the member changes sides next, instead of what was planned before.
     fn plan(&mut self, node: NodeId) {
         let drawn = self.draw(node, "next");
         let Some(member) = self.members.get(&node) else {
@@ -185,10 +181,16 @@ impl Timeline {
         };
         let kept = self.kept.get(&member.step);
         let next = kept.and_then(|kept| kept.course.next(self.now, member.is_there, drawn));
+        if let Some(old) = member.next {
+            self.queue.remove(&old);
+        }
         // What comes after the end of the run needs no memory.
-        let next = next
-            .filter(|next| *next < self.stop)
-            .map(|next: Time| self.enqueue(next, Turn::Habits, 0, Happens::ChangesSides(node)));
+        let next = next.filter(|next| *next < self.stop).map(|at| Place {
+            at,
+            turn: Turn::Habits,
+            rank: 0,
+            number: self.enqueue(at, Turn::Habits, 0, Happens::ChangesSides(node)),
+        });
         if let Some(member) = self.members.get_mut(&node) {
             member.next = next;
             member.changes = member.changes.wrapping_add(1);
@@ -298,6 +300,14 @@ impl Timeline {
 
     pub(crate) fn has_average(&self, node: NodeId) -> bool {
         self.members.contains_key(&node)
+    }
+
+    /// Whether this step can be for somebody who comes and goes by an average, so that only chance
+    /// decides whether it finds them.
+    pub(crate) fn is_left_to_chance(&self, step: u32) -> bool {
+        let mut members = self.members.keys();
+        let step = self.step(step);
+        step.is_some_and(|step| members.any(|node| step.who.can_have(*node)))
     }
 
     /// A gNB failed because of this step, in this event.

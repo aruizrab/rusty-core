@@ -292,6 +292,7 @@ same places, because nothing goes back then. For a step with
 | `follows` | The step that it names in `after`, `with` or `each_after`. Only with `Began` |
 | `event` | The `id` of the event for which it [waited](scenarios.md#waiting-for-something-to-happen) |
 | `wait_ns`, `for_ns` | The `wait` and `for` that the seed chose from a range |
+| `average` | How many the step keeps online [on average](scenarios.md#averages) from now on, or once its `ramp` is over: `{"share": 30}` for 30%, or `{"count": 200}` |
 | `round`, `stage` | Which one this is, from 2 on |
 
 `NeverBegan` comes when a step gives up, or at the end of the run. Its `data` says with `optional` whether that is fine,
@@ -442,7 +443,8 @@ them. It leads to a row of one of these kinds:
 - a `step` row, with the name of the step in `data`, if another step is a fault, such as a `withdraw_slice` with
   `fault: true`, or if a fault is undone
 
-A step with `fault: false` gets no labels.
+A step with `fault: false` gets no labels. `keep_online` is no fault, but each gNB that
+[fails](scenarios.md#averages) because of it is one.
 
 Labels come from causes alone. The label of a row is, in this order:
 

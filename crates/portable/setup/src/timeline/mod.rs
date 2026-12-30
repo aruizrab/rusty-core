@@ -720,7 +720,7 @@ impl Timeline {
                         return self.bring_back(node, step, nodes, expected);
                     }
                 }
-                Happens::ChangesSides(node) => self.turn(node, place.number, nodes, expected),
+                Happens::ChangesSides(node) => self.turn(node, nodes, expected),
                 Happens::Noticed => self.tell_phones(nodes, expected),
                 Happens::IsReady(gnb, event) => self.switch_off(gnb, event),
                 Happens::N2Silent(gnb, since) => self.tell_amf(gnb, since, nodes),

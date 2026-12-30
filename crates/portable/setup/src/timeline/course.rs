@@ -63,8 +63,8 @@ impl Course {
         if past >= self.ramp {
             return self.after;
         }
-        let part = past.as_secs_f64() / self.ramp.as_secs_f64();
-        self.before + (self.after - self.before) * part
+        let progress = past.as_secs_f64() / self.ramp.as_secs_f64();
+        self.before + (self.after - self.before) * progress
     }
 
     /// The chance of a member to change sides at the start.
@@ -151,7 +151,7 @@ impl Course {
         let mut early = Duration::ZERO;
         let mut late = end.since(now);
         while late.saturating_sub(early) > LEAST {
-            let middle = early + (late - early) / 2;
+            let middle = early + late.saturating_sub(early) / 2;
             if self.sum(is_there, now, now.after(middle)) >= wanted {
                 late = middle;
             } else {
@@ -164,3 +164,89 @@ impl Course {
 
 /// The shortest time between two changes of the same member.
 const LEAST: Duration = Duration::from_nanos(1);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const HOUR: Duration = Duration::from_secs(3600);
+
+    fn at(time: Duration) -> Time {
+        Time::ZERO.after(time)
+    }
+
+    /// The rate at which a member changes sides at a moment of the ramp, for each hour, as the text at the
+    /// top says.
+    fn rate(course: &Course, is_there: bool, now: Time) -> f64 {
+        let hours = |time: Duration| time.as_secs_f64() / HOUR.as_secs_f64();
+        let share = course.share(now);
+        let slope = (course.after - course.before) / hours(course.ramp);
+        let ordinary = 1.0 / hours(course.stay);
+        if is_there {
+            ordinary + (-slope).max(0.0) / share
+        } else {
+            (share * ordinary + slope.max(0.0)) / (1.0 - share)
+        }
+    }
+
+    /// The sum of the rates up to the moment that it finds is what was drawn.
+    #[test]
+    fn finds_the_moment_that_the_rates_give() {
+        for (before, after) in [
+            (0.1, 0.9),
+            (0.9, 0.1),
+            (0.0, 1.0),
+            (1.0, 0.0),
+            (0.5, 0.500_001),
+        ] {
+            for is_there in [true, false] {
+                let course = Course::new(at(HOUR), [before, after], 3 * HOUR, 2 * HOUR);
+                let start = at(HOUR + HOUR / 2);
+                for drawn in [0.999, 0.9, 0.5, 0.3] {
+                    let Some(found) = course.next(start, is_there, drawn) else {
+                        panic!("{before} {after} {is_there}");
+                    };
+                    if found >= at(4 * HOUR) {
+                        continue;
+                    }
+                    let step = found.since(start) / 10_000;
+                    let middles = (0..10_000).map(|n| start.after(step * n + step / 2));
+                    let rates = middles.map(|time| rate(&course, is_there, time));
+                    let sum = rates.sum::<f64>() * step.as_secs_f64() / HOUR.as_secs_f64();
+                    let wanted = -libm::log(drawn);
+                    let off = (sum - wanted).abs();
+                    assert!(
+                        off < 1e-3 * wanted + 1e-9,
+                        "{sum} instead of {wanted}: {course:?} {is_there}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn nobody_changes_an_average_of_all_or_none() {
+        for share in [0.0, 1.0] {
+            let course = Course::new(at(HOUR), [share, share], Duration::ZERO, HOUR);
+            let is_there = share > 0.5;
+            assert_eq!(course.next(at(HOUR), is_there, 1e-9), None);
+            assert!(course.chance_at_start(is_there).abs() < 1e-9);
+        }
+        for ramp in [Duration::ZERO, HOUR] {
+            let course = Course::new(at(HOUR), [0.4, 0.0], ramp, HOUR);
+            assert_eq!(course.next(at(3 * HOUR), false, 0.5), None);
+            // Everybody has left when it ends.
+            if !ramp.is_zero() {
+                let last = course.next(at(HOUR), true, 1e-9).unwrap();
+                assert!(last <= at(2 * HOUR), "{last:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_number_is_a_share_of_all() {
+        let shares =
+            [Part::Share(30), Part::Count(60), Part::Count(300)].map(|part| share(part, 200));
+        assert_eq!(shares.map(|share| format!("{share}")), ["0.3", "0.3", "1"]);
+    }
+}

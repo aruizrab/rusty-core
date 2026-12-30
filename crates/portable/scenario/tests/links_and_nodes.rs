@@ -215,7 +215,7 @@ fn rejects_keys_that_are_missing_or_mean_nothing() {
         (
             "at: 1s, do: drop, who: {interface: n2}, over: 9s",
             "9s",
-            "`over` only belongs to what phones do, and to `restart`, `disconnect`, `fail`, `switch_on` and `switch_off`"
+            "`over` only belongs to what phones do, and to `restart`, `disconnect`, `fail`, `switch_on` and `switch_off`. For `keep_online`, there is `ramp`"
                 .into(),
         ),
     ] {

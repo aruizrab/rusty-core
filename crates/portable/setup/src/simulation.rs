@@ -223,6 +223,12 @@ impl Simulation {
         self.sim.hook().timeline.has_average(node)
     }
 
+    /// Whether the step with this number can be for phones or gNBs with an average, which may be away then.
+    #[must_use]
+    pub fn is_left_to_chance(&self, step: u32) -> bool {
+        self.sim.hook().timeline.is_left_to_chance(step)
+    }
+
     /// Remembers what a change can ask for later: what every phone sent last, so that it can
     /// replay that, and who has begun each step.
     pub fn remember(&mut self) {

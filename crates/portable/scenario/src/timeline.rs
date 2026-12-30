@@ -219,6 +219,10 @@ pub struct PhoneRate {
 /// How the recording of a run calls a step.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "each is a question of its own about the step"
+)]
 pub struct NamedStep {
     /// Its name in the scenario.
     pub name: String,
