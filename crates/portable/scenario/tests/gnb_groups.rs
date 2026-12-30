@@ -403,7 +403,7 @@ fn each_gnb_of_a_group_has_its_limits() {
 #[test]
 fn whether_phones_leave_their_upf_is_found_out_quickly() {
     let upfs: Vec<_> = (0..20)
-        .map(|n| format!("u{n}: {{gnbs: [masts]}}"))
+        .map(|n| format!("u{n}: {{gnbs: [masts, town]}}"))
         .collect();
     let groups = (1..=10).map(|n| {
         format!(
