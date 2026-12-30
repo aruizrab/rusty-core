@@ -3,6 +3,9 @@
 Work lands on `main` all the time. A release is a tag for one state of it, with signed
 files. The version and the changelog come from the titles of the merged pull requests.
 
+Until `1.0.0`, releases are small and often: as soon as `main` has something new that users can start to use and try, a
+`0.x` release brings it. It does not wait for a goal or for other features to be complete.
+
 | | Who decides | How |
 |---|---|---|
 | Official release, such as `v0.3.0` | Only the maintainer | Merges the release pull request |
