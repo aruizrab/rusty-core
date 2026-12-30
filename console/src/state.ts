@@ -1,6 +1,7 @@
 // What the page knows, in one place. Everything on the screen follows from these signals.
 import { batch, computed, effect, signal, untracked } from "@preact/signals";
-import { begin, type History, textOf } from "./build/scenario.ts";
+import { type Draft, opened } from "./build/drafts.ts";
+import type { History } from "./build/scenario.ts";
 import type { Open } from "./canvas/between.ts";
 import { comesAfter, nextToFollow, Play } from "./canvas/play.ts";
 import type { More } from "./canvas/player.tsx";
@@ -24,12 +25,16 @@ export type Screen =
   | ({ is: "run"; about: About; part: Part; isLive?: boolean } & Loaded);
 
 export const screen = signal<Screen>({ is: "start" });
-/** A scenario that people change, with all that it was before. It stays while it runs. */
-export interface Draft {
-  name: string;
-  history: History;
+/** The scenarios that people change. They stay while one runs, and the first one is open or was the last. */
+export const drafts = signal<readonly Draft[]>([]);
+export const draft = computed(() => drafts.value[0]);
+
+/** Something was changed in the open one. */
+export function changeDraft(history: History): void {
+  const [first, ...others] = drafts.peek();
+  if (first) drafts.value = [{ ...first, history }, ...others];
 }
-export const draft = signal<Draft | undefined>(undefined);
+
 /** The scenario that runs now, to change it. */
 export const source = signal<{ name: string; text: string } | undefined>(undefined);
 /** Why the last attempt to open something failed. */
@@ -121,6 +126,8 @@ let reader: Reader | undefined;
 let live: Live | undefined;
 /** While the core plays, and what it did is read. */
 const isGoingOn = signal(false);
+/** How far the core is in a live run, and where that ends. */
+export const reached = signal<{ readonly time: number; readonly end: number } | undefined>(undefined);
 
 /** The worker that has the files of the open run. */
 export function openReader(): Reader {
@@ -134,6 +141,7 @@ export function close(): void {
   live?.close();
   live = undefined;
   isGoingOn.value = false;
+  reached.value = undefined;
   problem.value = undefined;
   source.value = undefined;
   screen.value = { is: "start" };
@@ -161,11 +169,10 @@ export async function openDataset(dataset: Dataset): Promise<void> {
   }
 }
 
-/** Opens a scenario to change it. One that was changed here before keeps what it was. */
+/** Opens a scenario to change it. One that was changed here before keeps what it was, and so do the others. */
 export function build(name: string, text: string): void {
   close();
-  const before = draft.value;
-  if (!before || textOf(before.history) !== text) draft.value = { name, history: begin(text) };
+  drafts.value = opened(drafts.peek(), name, text);
   screen.value = { is: "build" };
 }
 
@@ -187,6 +194,9 @@ export async function runScenario(name: string, load: () => string | Promise<str
     });
     if (reader !== own) return started.close();
     live = started;
+    started.onTime = (time) => {
+      if (live === started) reached.value = { time, end: started.end };
+    };
     await started.goOn();
     if (reader !== own) return;
     if (started.isOver) await own.finish();

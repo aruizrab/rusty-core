@@ -9,8 +9,9 @@ import { Sign } from "../canvas/sign.tsx";
 import { Tools, useSheet, useView } from "../canvas/view.tsx";
 import { browserCore } from "../core/browser.ts";
 import { Checker } from "../core/check.ts";
-import { type Draft, draft, runScenario } from "../state.ts";
-import { boardOf, gnbAt, keyOf, type Problem, positionAt, problemsIn, scaleOf } from "./board.ts";
+import { changeDraft, runScenario } from "../state.ts";
+import { type Board, boardOf, gnbAt, keyOf, type Problem, placeAt, positionAt, problemsIn, scaleOf } from "./board.ts";
+import type { Draft } from "./drafts.ts";
 import { ElementCard } from "./element-card.tsx";
 import { Field } from "./field.tsx";
 import {
@@ -84,9 +85,7 @@ export function Builder({ name, history }: Draft) {
   if (content) last.current = content;
   const { pieces: elements, core, hasRadio: isMap, steps, end } = last.current;
 
-  const set = (next: Draft["history"]) => {
-    draft.value = { name, history: next };
-  };
+  const set = changeDraft;
   /** Does something to the text. Returns false if that is not possible, and says why. */
   const apply = (work: (text: string) => string): boolean => {
     isTyping.current = false;
@@ -141,6 +140,14 @@ export function Builder({ name, history }: Draft) {
 
   const put = (key: string, at: Place) => {
     const element = elementOf(key);
+    if (element?.ground && scale && element.position) {
+      // Its mark can be beside its middle, so only how far it went counts.
+      const mark = board.marks.find((one) => one.key === key) as Mark;
+      const [x, y] = placeAt(scale, element.position);
+      const to = positionAt(scale, [x + at[0] - mark.x, y + at[1] - mark.y]);
+      apply((now) => move(now, element.name, to));
+      return;
+    }
     const gnb = element && usesGnb(element) ? gnbAt(board, at) : undefined;
     if (element && gnb !== undefined) apply((now) => connect(now, element.name, gnb));
     else if (element && isGnb(element) && scale) apply((now) => move(now, element.name, positionAt(scale, at)));
@@ -150,7 +157,9 @@ export function Builder({ name, history }: Draft) {
   const add = (kind: Kind, at?: Place) => {
     let name = "";
     const gnbs = elements.filter(isGnb).map((element) => element.name);
-    const onto = at && usesGnb({ kind }) ? gnbAt(board, at) : undefined;
+    // On a map, the phones of a group are around its place and use the gNB that they hear best.
+    const isPlaced = scale !== undefined && kind !== "phones" && kind !== "upfs";
+    const onto = at && usesGnb({ kind }) && !isPlaced ? gnbAt(board, at) : undefined;
     const near = selected.value?.startsWith("gnbs ") ? elementOf(selected.value)?.name : undefined;
     const gnb = onto ?? (at ? nearestGnb(board.marks, at) : near) ?? gnbs.at(-1);
     const isDone = apply((now) => {
@@ -160,14 +169,19 @@ export function Builder({ name, history }: Draft) {
           : kind === "phones"
             ? addPhone(now, gnb as string)
             : kind === "groups"
-              ? addGroup(now, [gnb as string], SOME)
+              ? addGroup(
+                  now,
+                  scale ? gnbs : [gnb as string],
+                  SOME,
+                  scale && positionAt(scale, at ?? besideAll(board.marks)),
+                )
               : addUpf(now);
       name = made.name;
       return made.text;
     });
     if (!isDone) return;
     const key = keyOf({ kind, name });
-    if (at && !onto && !(scale && kind === "gnbs")) moved.value = new Map(moved.value).set(key, at);
+    if (at && !onto && !isPlaced) moved.value = new Map(moved.value).set(key, at);
     selected.value = key;
   };
 
@@ -227,7 +241,8 @@ export function Builder({ name, history }: Draft) {
         // Next to a gNB, a phone would be connected and stay where it was. The card does that with the keys.
         const at: Place = [mark.x + x * 20, mark.y + y * 20];
         const element = elementOf(mark.key);
-        if (element && !isGnb(element)) moved.value = new Map(moved.value).set(mark.key, at);
+        if (element && !isGnb(element) && !(scale && element.ground))
+          moved.value = new Map(moved.value).set(mark.key, at);
         else put(mark.key, at);
       } else pan(-x * 40, -y * 40);
     }
@@ -243,7 +258,7 @@ export function Builder({ name, history }: Draft) {
   };
 
   const held = dragged && elementOf(dragged.key);
-  const target = dragged && held && usesGnb(held) ? gnbAt(board, dragged.at) : undefined;
+  const target = dragged && held && usesGnb(held) && !(scale && held.ground) ? gnbAt(board, dragged.at) : undefined;
   const chosen = elementOf(selected.value);
   const words = wordsAt(view.zoom);
   const isTooMuch = isLarge || elements.length + core.servers.length > MOST;
@@ -331,6 +346,29 @@ export function Builder({ name, history }: Draft) {
         >
           <g transform={`translate(${view.x} ${view.y}) scale(${view.zoom})`}>
             {!isTooMuch &&
+              board.grounds.map(({ key, is, places }) => {
+                const [x, y] = dragged?.key === key ? wayOf(board, dragged) : [0, 0];
+                const [[ax, ay], [bx, by]] = [places[0] as Place, places.at(-1) as Place];
+                const around =
+                  is === "area"
+                    ? [
+                        [ax, ay],
+                        [bx, ay],
+                        [bx, by],
+                        [ax, by],
+                        [ax, ay],
+                      ]
+                    : places;
+                return (
+                  <polyline
+                    key={key}
+                    class={key === (dragged?.key ?? selected.value) ? "ground on" : "ground"}
+                    transform={`translate(${x} ${y})`}
+                    points={around.map((one) => one.join()).join(" ")}
+                  />
+                );
+              })}
+            {!isTooMuch &&
               board.links.map((link) => (
                 <Wire
                   key={link.key}
@@ -374,7 +412,12 @@ export function Builder({ name, history }: Draft) {
             <Sign d="M2 6V2H6M10 2H14V6M14 10V14H10M6 14H2V10" />
           </button>
         </Tools>
-        {isMap && <p class="left">The radio decides which gNB a phone uses, by where they are.</p>}
+        {isMap && (
+          <p class="left">
+            Groups with a place on this map use the gNB that they hear best. Phones without one have a line to theirs,
+            and always hear it.
+          </p>
+        )}
         {chosen && (
           <ElementCard
             key={selected.value}
@@ -448,6 +491,12 @@ const isGnb = (element: Piece | undefined) => element?.kind === "gnbs";
 /** Phones and groups are dropped on the gNB that they use. */
 const usesGnb = ({ kind }: Pick<Piece, "kind">) => kind === "phones" || kind === "groups";
 const fileName = (name: string) => (/\.ya?ml$/.test(name) ? name : `${name}.yaml`);
+
+/** How far a mark is from where it was. */
+function wayOf({ marks }: Board, { key, at }: { key: string; at: Place }): Place {
+  const mark = marks.find((one) => one.key === key) as Mark;
+  return [at[0] - mark.x, at[1] - mark.y];
+}
 
 function nearestGnb(marks: readonly Mark[], [x, y]: Place): string | undefined {
   const far = (mark: Mark) => Math.hypot(mark.x - x, mark.y - y);

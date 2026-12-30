@@ -87,7 +87,8 @@ describe("a scenario that people build", () => {
       const text = example(name);
       const { text: more, name: gnb } = addGnb(text);
       assert.ok(
-        changes(text, more).every((line) => line.startsWith("+")),
+        // On a map, groups that could use all gNBs can use the new one too.
+        changes(text, more).every((line) => line.startsWith("+") || /^- {4}gnbs: /.test(line)),
         name,
       );
       assert.equal(remove(more, gnb), text, name);
@@ -250,7 +251,55 @@ describe("a scenario that people build", () => {
     assert.deepEqual(changes(moving, moved), ["-    position: {x: 500, y: 0}", "+    position: {x: 480, y: -20}"]);
     assert.match(addGnb(moving, { x: 7, y: 8 }).text, /gnb-1:\n.*\n.*\n {4}position: {x: 7, y: 8}\n/);
     assert.throws(() => move(SMALL, "west", { x: 1, y: 1 }), Refusal);
-    assert.throws(() => move(moving, "bus", { x: 1, y: 1 }), Refusal);
+    assert.throws(() => move(addPhone(moving, "west").text, "phone-1", { x: 1, y: 1 }), Refusal);
+  });
+
+  it("places groups where the file says where their phones are", () => {
+    const moving = example("moving-phones.yaml");
+    const piece = (name: string) => read(moving).pieces.find((one) => one.name === name);
+    assert.deepEqual(piece("walkers")?.position, { x: 500, y: 0 });
+    assert.deepEqual(changes(moving, move(moving, "walkers", { x: 510, y: -20.4 })), [
+      "-    area: {from: {x: -200, y: -200}, to: {x: 1200, y: 200}}",
+      "+    area: {from: {x: -190, y: -220}, to: {x: 1210, y: 180}}",
+    ]);
+    const bus = piece("bus");
+    const [first, last] = [bus?.ground?.places[0], bus?.ground?.places.at(-1)];
+    assert.equal(bus?.ground?.is, "points");
+    const further = move(moving, "bus", { x: (bus?.position?.x ?? 0) + 5, y: bus?.position?.y ?? 0 });
+    const now = read(further).pieces.find((one) => one.name === "bus")?.ground?.places;
+    assert.deepEqual([now?.[0]?.x, now?.at(-1)?.x], [(first?.x ?? 0) + 5, (last?.x ?? 0) + 5]);
+
+    const { text, name } = addGroup(moving, ["west", "middle"], 4, { x: 40, y: 1000 });
+    assert.match(text, /gnbs: \[west, middle\]\n {4}area: {from: {x: -60, y: 900}, to: {x: 140, y: 1100}}\n/);
+    // That group could not use all gNBs, and the walkers could.
+    const more = addGnb(text, { x: 0, y: 900 }).text;
+    const users = read(more).pieces.filter(({ gnbs, kind }) => kind === "groups" && gnbs.includes("gnb-1"));
+    assert.ok(users.some((one) => one.name === "walkers") && !users.some((one) => one.name === name));
+  });
+
+  it("writes names that YAML would take for something else with quotes", () => {
+    for (const name of ["123", "true", "null", "1e5", "0x1f", "2026-12-30", "no", "-", "-a"]) {
+      const text = rename(rename(SMALL, "west", name), "bus", `${name.slice(0, 5)}-x`);
+      assert.match(text, new RegExp(`^  "${name}": {id`, "m"));
+      assert.match(text, new RegExp(`gnb: "${name}" # For now`), "with its comment");
+      assert.match(text, new RegExp(`gnbs: \\["${name}", east\\]`));
+      const phone = rename(SMALL, "anna", name);
+      assert.match(addStep(phone, name, "ping"), new RegExp(`who: "${name}", do: ping`));
+      assert.match(connect(rename(SMALL, "east", name), "anna", name), new RegExp(`gnb: "${name}"`));
+      assert.equal(rename(phone, name, "anna").replaceAll('"anna"', "anna"), SMALL);
+    }
+    assert.ok(!rename(SMALL, "west", "1st").includes('"1st"'));
+  });
+
+  it("says that nothing was changed if another part repeats what goes away", () => {
+    const text = SMALL.replace(
+      "groups:\n",
+      "groups:\n  first: &same {count: 1, first_supi: imsi-999700000000900, gnbs: [west]}\n  second: *same\n",
+    );
+    assert.throws(
+      () => remove(text, "first"),
+      /Nothing was changed, because another part of the file repeats this one/,
+    );
   });
 
   it("changes a name everywhere", () => {

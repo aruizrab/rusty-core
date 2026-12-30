@@ -15,6 +15,7 @@ import {
   phone,
   play,
   problem,
+  reached,
   screen,
   showProcedure,
   windows,
@@ -85,7 +86,7 @@ export function OpenRun({ about, run, part, isCut, notes: problems }: { about: A
               windows={windows}
             />
           )}
-          {player && hasPlayer && <Player play={player} more={moreToShow.value} />}
+          {player && hasPlayer && <Player play={player} more={moreToShow.value} reached={reached} />}
           <Filters run={run} />
           {layout.value !== "network" && <Messages run={run} />}
         </div>
