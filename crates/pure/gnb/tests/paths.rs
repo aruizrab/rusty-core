@@ -851,6 +851,22 @@ mod first {
         assert_eq!(upf(&mut bench, packet(3, 99)), ["phone gets 99"]);
     }
 
+    /// The same, but a third gNB has the sessions by then, so the gNB asks for that at once.
+    #[test]
+    fn a_refusal_after_silence_comes_too_late() {
+        let (mut bench, mut core) = shared();
+        release(&mut bench, &mut core);
+        says(&mut bench, OTHER_GNB, stopped());
+        for second in [30, 60] {
+            core.0 = None;
+            let done = bench.run_until(after(second));
+            core.note(&done);
+        }
+        third_serves(&mut bench, &mut core);
+        let done = core.refuses(&mut bench);
+        assert_eq!(done, ["5 refused", "6 refused", "core, send 5:2/7 6:2/8"]);
+    }
+
     /// An answer names all sessions of its request, so this one belongs to another request.
     #[test]
     fn an_answer_has_to_name_all_sessions() {

@@ -96,7 +96,8 @@ The simulated radio has no layers. A phone and a gNB exchange whole messages and
 - If the core does not answer, the first gNB asks again every 30 seconds. It never takes silence for a
   refusal, because the core may have moved the packets. If they were to go to the second gNB, the session
   goes back after three times. For packets that have to come back, the first gNB asks until it gets an
-  answer, and takes them in the old tunnel and in the new one until then.
+  answer, and takes them in the old tunnel and in the new one until then. A refusal does not end that,
+  because it does not say in which of the two they come.
 - An answer has to name all sessions of the request (TS 38.413 §8.2.5.2). If it does not, it belongs to
   another request, and the first gNB goes on waiting. Requests have no numbers, so if a scenario delays a
   copy of a request until after a later one, the core takes the copy for the newest wish. The packets then

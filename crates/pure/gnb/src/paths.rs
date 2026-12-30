@@ -67,6 +67,7 @@ pub(crate) struct Paths {
     asked: Option<Asked>,
     /// The sessions of which the gNB does not know where the core sends their packets, because it got no
     /// answer. Only a yes ends that. After a no, all is as before, which it does not know either.
+    /// A new session with the number of one of them only makes the gNB ask once more than it has to.
     unsure: BTreeSet<PduSessionId>,
     /// The sessions that the core does not send where they belong.
     refused: BTreeSet<PduSessionId>,
@@ -91,14 +92,14 @@ impl Paths {
             elsewhere,
             given,
             asked,
-            unsure,
+            // The gNB asks as long as there is one.
+            unsure: _,
             refused,
             stopped,
         } = self;
         elsewhere.is_empty()
             && given.is_empty()
             && asked.is_none()
-            && unsure.is_empty()
             && refused.is_empty()
             && stopped.is_empty()
     }
@@ -488,7 +489,6 @@ impl Gnb {
             return;
         };
         paths.given.remove(&session);
-        paths.unsure.remove(&session);
         paths.refused.remove(&session);
         if let Some(End { gnb: None, tunnel }) = paths.elsewhere.remove(&session) {
             self.stop_forwarding(tunnel.teid, ctx);
