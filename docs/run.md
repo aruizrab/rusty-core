@@ -276,8 +276,8 @@ In these files, the core has the address `10.200.53.11` and the gNB `10.200.53.2
 
 Then set `protected_links: true` in the configuration of the core, so that it does not warn at every start. It cannot
 check that itself. The same setting fits links that need no IPsec, because the place is physically secure. Start the
-core and the gNB. `sudo swanctl --list-sas` shows the connection as soon as strongSwan runs on both, and `sudo nft list
-table inet radio_links` how many packets the firewall dropped.
+core and the gNB. `sudo swanctl --list-sas` shows the connection as soon as strongSwan runs on both, or at the latest
+once the gNB sent something, and `sudo nft list table inet radio_links` how many packets the firewall dropped.
 
 - **The firewall is not optional.** It drops everything for N2 and N3 that is not in IPsec. Without it, other machines
   still reach the core without a certificate, and the two talk unencrypted if strongSwan does not run. It adds its own
@@ -296,7 +296,9 @@ table inet radio_links` how many packets the firewall dropped.
 - To shut a gNB out, take its connection out of `core.conf` and restart strongSwan. There are no lists of revoked
   certificates, which TS 33.310 §6.1.3 wants. If you need them, use an authority of your own.
 - Between the two, nothing may change addresses, such as a router with NAT.
-- 3GPP also wants DTLS on N2, in addition to IPsec (TS 33.501 §9.2). The core does not have it.
+- 3GPP also wants DTLS on N2, in addition to IPsec (TS 33.501 §9.2). The core does not have it yet, and
+  [ADR 25](adr/0025-protected-links.md) says why. If your radio needs it, say so in
+  [#1034](https://github.com/aruizrab/rusty-core/issues/1034).
 
 ## Prometheus
 
