@@ -1508,7 +1508,7 @@ fn the_table_of_phones_says_what_each_one_is() {
             let stands_for_many = own
                 .iter()
                 .any(|row| row["data"].get("stands_for").is_some());
-            assert_eq!(phone["values"], json!({ "real_packets": !stands_for_many }));
+            assert_eq!(phone["values"]["real_packets"], !stands_for_many);
         }
     }
 }

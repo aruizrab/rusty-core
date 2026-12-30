@@ -445,8 +445,16 @@ pub(crate) fn parse_with_hints(yaml: &str) -> Result<(Scenario, Vec<Problem>), V
     let file = read_scenario(yaml)?;
     let mut hints = Problems::default();
     file.profile_hints(&mut hints);
+    let chosen = file.chosen_profiles();
+    let scenario = checked(file)?;
+    for step in scenario.for_nobody() {
+        if let Some(at) = chosen.get(step) {
+            let message = "nobody who could do this step gets such a profile".to_owned();
+            hints.add(*at, message);
+        }
+    }
     let hints = hints.into_result().err().unwrap_or_default();
-    Ok((checked(file)?, hints))
+    Ok((scenario, hints))
 }
 
 fn checked(file: File) -> Result<Scenario, Vec<Problem>> {

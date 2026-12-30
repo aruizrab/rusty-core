@@ -344,6 +344,73 @@ fn a_server_that_does_not_exist_is_reported_where_it_is_named() {
     );
 }
 
+#[test]
+fn a_hint_says_that_nobody_would_do_a_step() {
+    let hints = |mix: &str, who: &str| {
+        let steps = format!("a: {{at: 1s, who: {who}, do: register}}");
+        let yaml = with(mix, &steps);
+        let (_, hints) = Scenario::parse_with_hints(&yaml).unwrap_or_else(|it| panic!("{it:?}"));
+        let hints = hints.into_iter().map(|hint| hint.message);
+        hints.filter(|hint| hint.starts_with("nobody")).count()
+    };
+    let mix = "count: 10, profile: [plain, talker]";
+    let scenario = parse(&with(mix, ""));
+    for phone in scenario.members().filter(|phone| phone.group.is_some()) {
+        for profile in ["plain", "talker"] {
+            let who = format!("{{of: {}, profile: {profile}}}", phone.name);
+            let has_it = phone.profile.unwrap().as_str() == profile;
+            assert_eq!(hints(mix, &who), usize::from(!has_it), "{who}");
+        }
+    }
+    let small = "count: 10, profile: {plain: \"99%\", talker: \"1%\"}";
+    assert_eq!(hints(small, "{profile: talker}"), 1);
+    assert_eq!(hints(small, "{of: g, profile: talker}"), 1);
+    assert_eq!(hints(small, "{profile: [plain, talker]}"), 0);
+}
+
+#[test]
+fn a_key_in_the_wrong_place_has_one_problem() {
+    let traffic = "traffic: {every: 1s, uplink: {packets: 1, octets: 100}}";
+    rejects(
+        &format!("count: 9, profile: [talker], {traffic}"),
+        &[(
+            "{every",
+            "`traffic` belongs into a profile, because this group has the key `profile`",
+        )],
+    );
+    rejects(
+        "count: 9, profile: [plain], real_packets: \"50%\"",
+        &[(
+            "\"50%\"",
+            "`real_packets` needs a profile with the key `device` or `traffic` in this group",
+        )],
+    );
+}
+
+#[test]
+fn what_the_seed_decided_is_there_for_each_phone() {
+    let area = "area: {from: {x: 0, y: 0}, to: {x: 99, y: 99}}";
+    let group = format!("count: 20, profile: [plain, talker], real_packets: \"50%\", {area}");
+    let scenario = parse(&with(&group, ""));
+    let phones = scenario.every_phone();
+    let mut real = 0;
+    for member in scenario.members().filter(|phone| phone.group.is_some()) {
+        let mut route = phones[&member.name].movement.clone().unwrap().route;
+        let place = route.position(rusty_core_node::Time::ZERO);
+        assert_eq!(member.values["position"]["x"], place.x);
+        assert_eq!(member.values["position"]["y"], place.y);
+        let is_talker = member.profile.unwrap().as_str() == "talker";
+        assert_eq!(member.values.contains_key("real_packets"), is_talker);
+        real += u32::from(
+            member
+                .values
+                .get("real_packets")
+                .is_some_and(|it| *it == true),
+        );
+    }
+    assert!((1..10).contains(&real), "{real}");
+}
+
 /// The phones of one profile can have steps that others do not have.
 #[test]
 fn each_profile_has_its_own_order_of_steps() {

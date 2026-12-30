@@ -253,6 +253,14 @@ impl ProfileFile {
         all.into_iter().filter_map(|(key, at)| Some((key, at?)))
     }
 
+    /// Reports what is wrong in what the phones do.
+    pub(super) fn check_behavior(&self, problems: &mut Problems) {
+        if let Some(mobility) = &self.mobility {
+            mobility.value.check(problems);
+        }
+        self.check_traffic(problems);
+    }
+
     /// How they move if they are there.
     pub(super) fn mobility(&self, place: Place<'_>) -> Option<rusty_core_radio::Mobility> {
         let mobility = self.mobility.as_ref();
@@ -396,17 +404,18 @@ impl File {
     /// Reports what is wrong in a profile whoever has it.
     pub(super) fn check_profiles(&self, problems: &mut Problems) {
         for profile in self.profiles.values() {
-            self.check_profile(&profile.value, problems);
+            self.check_subscriber(&profile.value, problems);
+            profile.value.check_behavior(problems);
             if let Some(server) = &profile.value.server
                 && !profile.value.sends()
             {
-                problems.add(server.referenced, SERVER_WITHOUT_TRAFFIC.to_owned());
+                problems.add(server.referenced, without_traffic("server", false));
             }
         }
     }
 
-    /// Reports what is wrong in the keys of a profile, also if a group has them.
-    pub(super) fn check_profile(&self, profile: &ProfileFile, problems: &mut Problems) {
+    /// Reports what is wrong in the keys that a group can have even if its phones have profiles.
+    pub(super) fn check_subscriber(&self, profile: &ProfileFile, problems: &mut Problems) {
         if let Some(slice) = &profile.slice {
             let mut slices = self.network.slices.value.iter();
             if !slices.any(|other| other.value == slice.value) {
@@ -419,15 +428,18 @@ impl File {
         if let Some(requested) = &profile.requested_slices {
             check_requested_slices(requested, problems);
         }
-        if let Some(mobility) = &profile.mobility {
-            mobility.value.check(problems);
-        }
-        profile.check_traffic(problems);
         if let Some(server) = &profile.server
             && !self.is_server(server.value.as_str())
         {
             problems.add(server.referenced, no_server(server.value.as_str()));
         }
+    }
+
+    /// The steps that choose phones by their profile, and where they say so.
+    pub(super) fn chosen_profiles(&self) -> BTreeMap<Name, Location> {
+        let steps = self.timeline.iter();
+        let chosen = steps.filter_map(|(name, step)| Some((name.clone(), step.names_profile()?)));
+        chosen.collect()
     }
 
     /// What is not wrong, but probably not what somebody wants.
@@ -471,4 +483,11 @@ impl File {
     }
 }
 
-pub(super) const SERVER_WITHOUT_TRAFFIC: &str = "`server` needs the key `device` or `traffic`";
+/// What is wrong with a key about traffic if there is none.
+pub(super) fn without_traffic(key: &str, has_profiles: bool) -> String {
+    if has_profiles {
+        format!("`{key}` needs a profile with the key `device` or `traffic` in this group")
+    } else {
+        format!("`{key}` needs the key `device` or `traffic`")
+    }
+}

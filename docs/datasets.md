@@ -304,7 +304,7 @@ the phones that the scenario lists, then those of each group by their numbers.
 | `group` | Text | Its group, if it is in one |
 | `profile` | Text | Its [profile](scenarios.md#profiles), if it has one |
 | `preset` | Text | Always empty for now. Presets will come with [#717](https://github.com/aruizrab/rusty-core/issues/717) |
-| `values` | JSON | What the seed decided for this phone once and for the whole run, by the key in the scenario. For now, that is only whether it sends `real_packets`, if just a share of its group does |
+| `values` | JSON | What the seed decided for this phone once and for the whole run, by the key in the scenario. For now, that is whether it sends `real_packets`, if just a share of its group does, and its `position` if it stays at a random place, in centimeters to the east (`x`) and north (`y`) |
 
 This counts the messages that phones of each profile sent:
 

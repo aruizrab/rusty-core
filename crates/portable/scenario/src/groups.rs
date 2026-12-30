@@ -1,16 +1,16 @@
 //! Groups of phones, and the phones that they stand for.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::time::Duration;
 
 use rusty_core_node::Time;
-use rusty_core_radio::Route;
+use rusty_core_radio::{Mobility, Position, Route};
 use rusty_core_types::Supi;
 use serde::{Serialize, Serializer};
-use serde_json::Value;
+use serde_json::{Value, json};
 
-use crate::{Movement, Name, Phone, Portion, Profile, Scenario, Subscription, chance};
+use crate::{Movement, Name, Phone, Portion, Profile, Scenario, Subscription, What, chance};
 
 /// Phones that belong together.
 ///
@@ -44,7 +44,8 @@ pub struct Member<'a> {
     pub group: Option<&'a Name>,
     /// Its profile, if it has one.
     pub profile: Option<&'a Name>,
-    /// What the seed decided for it once and for the whole run, by the key in the file.
+    /// What the seed decided for it once and for the whole run, by the key in the file. The place
+    /// of a phone that stays there is its `position`, in centimeters.
     pub values: BTreeMap<&'static str, Value>,
 }
 
@@ -102,6 +103,25 @@ impl Group {
         supi.expect("a valid scenario has enough identities")
     }
 
+    /// Where the phone with this position is and goes.
+    fn route(&self, profile: &Profile, seed: u64, index: u32) -> Option<Route> {
+        let mobility = profile.mobility.clone()?;
+        let key = chance::bits("movement", seed, &self.supi(index));
+        Some(Route::new(mobility, key, Time::ZERO))
+    }
+
+    /// What the seed decides once for the phone with this position, by the key in the file.
+    fn drawn(&self, profile: &Profile, seed: u64, index: u32) -> BTreeMap<&'static str, Value> {
+        let mut values = profile.drawn(seed, self.supi(index));
+        if let Some(Mobility::Still(_)) = profile.mobility
+            && let Some(mut route) = self.route(profile, seed, index)
+        {
+            let Position { x, y } = route.position(Time::ZERO);
+            values.insert("position", json!({ "x": x, "y": y }));
+        }
+        values
+    }
+
     /// How the phone with this position moves.
     fn movement(
         &self,
@@ -110,10 +130,8 @@ impl Group {
         index: u32,
         gnbs: &Arc<[Name]>,
     ) -> Option<Box<Movement>> {
-        let mobility = profile.mobility.clone()?;
-        let key = chance::bits("movement", seed, &self.supi(index));
         Some(Box::new(Movement {
-            route: Route::new(mobility, key, Time::ZERO),
+            route: self.route(profile, seed, index)?,
             gnbs: Arc::clone(gnbs),
         }))
     }
@@ -180,11 +198,52 @@ impl Scenario {
                     supi,
                     group: Some(name),
                     profile: portion.name.as_ref(),
-                    values: portion.profile.drawn(seed, supi),
+                    values: group.drawn(&portion.profile, seed, index),
                 })
             })
         });
         listed.chain(of_groups)
+    }
+
+    /// The steps that choose phones by their profile, although nobody has one of these.
+    pub(crate) fn for_nobody(&self) -> impl Iterator<Item = &Name> {
+        let mut mixes = BTreeMap::new();
+        let of_groups = self.groups.iter().map(|(name, group)| {
+            let there = group.counts().filter(|(_, count)| *count > 0);
+            let there = there.filter_map(|(portion, _)| portion.name.as_ref());
+            (name, there.collect::<BTreeSet<_>>())
+        });
+        let of_groups: BTreeMap<_, _> = of_groups.collect();
+        let of_all: BTreeSet<_> = of_groups.values().flatten().copied().collect();
+        let steps = self.timeline.iter().filter(move |(_, step)| {
+            let What::Phones { who, .. } = &step.what else {
+                return false;
+            };
+            if who.profiles.is_empty() {
+                return false;
+            }
+            let mut has_it = |of: &Name| {
+                if let Some(there) = of_groups.get(of) {
+                    return who.profiles.iter().any(|name| there.contains(name));
+                }
+                let Some((name, number)) = of.as_phone_of_group() else {
+                    return false;
+                };
+                let Some(group) = self.groups.get(&name) else {
+                    return false;
+                };
+                let mix = mixes.entry(name).or_insert_with(|| group.mix(self.seed));
+                let portion = group.portions.get(mix.portion(number.saturating_sub(1)));
+                let name = portion.and_then(|portion| portion.name.as_ref());
+                name.is_some_and(|name| who.profiles.contains(name))
+            };
+            if who.of.is_empty() {
+                !who.profiles.iter().any(|name| of_all.contains(name))
+            } else {
+                !who.of.iter().any(&mut has_it)
+            }
+        });
+        steps.map(|(name, _)| name)
     }
 
     /// How many phones it has, with those of the groups. This takes no time, however many there

@@ -863,7 +863,7 @@ timeline:
 - **How many phones have a profile is exact**, and never off by a whole phone. Which ones these are is random, and
   depends only on the seed and their SUPIs. If a group gets one more phone, few others change their profile.
 - **A share can be too small for a group.** 1% of 20 phones is none. `validate` then prints a hint, and the file is
-  valid all the same. A group can have up to 100 profiles.
+  valid all the same. It also does that for a step that is for a profile that none of its phones got. A group can have up to 100 profiles.
 - **A profile can have the keys that are marked with P** in the table above. A group with `profile` can't have them, with
   one exception: `subscription`, `authentication`, `slice`, `requested_slices` and `server` can be in the group if none of
   its profiles has the same key. A group with one kind of phones needs no profile.
@@ -1183,7 +1183,8 @@ The hash identifies what a scenario means. It stays the same when you change:
 
 - formatting, comments or the order of keys, names, slices, interfaces and formats;
 - how a time is written, such as `1s` or `1000ms`;
-- whether a default is spelled out.
+- whether a default is spelled out;
+- the shares of [profiles](#profiles), if each still has the same number of phones.
 
 It also leaves out the seed, so runs of one scenario with several seeds share a
 hash. Record both. A new version of Rusty Core may change the hash of a file

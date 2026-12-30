@@ -303,6 +303,12 @@ impl StepFile {
         }
     }
 
+    /// Where it says which profiles its phones have.
+    pub(super) fn names_profile(&self) -> Option<Location> {
+        let profile = self.choice()?.profile.as_ref()?;
+        Some(profile.referenced)
+    }
+
     /// The profiles from which it chooses phones, sorted. Any if empty.
     pub(super) fn chosen_profiles(&self) -> Vec<Name> {
         let profile = self.choice().and_then(|choice| choice.profile.as_ref());

@@ -10,7 +10,7 @@ use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_saphyr::Location;
 
-use super::profiles::{MixFile, ProfileFile, Profiles, SERVER_WITHOUT_TRAFFIC, with_profile_keys};
+use super::profiles::{MixFile, ProfileFile, Profiles, with_profile_keys, without_traffic};
 use super::radio::{AreaFile, MobilityFile, Place, Points, PositionFile};
 use super::user_plane::Gnbs;
 use super::{
@@ -371,7 +371,11 @@ impl File {
             |gnb, place| format!("{gnb} is already {place}"),
         );
 
-        self.check_profile(&group.own, problems);
+        self.check_subscriber(&group.own, problems);
+        if group.profile.is_none() {
+            // Otherwise the other keys are in the wrong place, whatever they say.
+            group.own.check_behavior(problems);
+        }
         group.check_mix(&self.profiles, problems);
         self.check_place(group, problems);
         self.check_server(group, problems);
@@ -386,12 +390,11 @@ impl File {
             .filter(|portion| portion.keys.sends())
             .peekable();
         if sending.peek().is_none() && !portions.is_empty() {
-            if let Some(share) = &group.real_packets {
-                let message = "`real_packets` needs the key `device` or `traffic`".to_owned();
-                problems.add(share.referenced, message);
-            }
-            if let Some(server) = &group.own.server {
-                problems.add(server.referenced, SERVER_WITHOUT_TRAFFIC.to_owned());
+            let share = group.real_packets.as_ref().map(|share| share.referenced);
+            let server = group.own.server.as_ref().map(|server| server.referenced);
+            for (key, at) in [("real_packets", share), ("server", server)] {
+                let Some(at) = at else { continue };
+                problems.add(at, without_traffic(key, group.profile.is_some()));
             }
         }
         let gnbs = group.used_gnbs(None);
