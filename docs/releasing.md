@@ -69,7 +69,8 @@ or opens a new one.
   for example what users have to change, or the advisory of a fixed vulnerability. It
   comes first in the next release.
 - **A merge from the private fork of an advisory:** GitHub gives it the title `Merge commit from fork`. It counts as a
-  `fix`, so [a release comes after it](../SECURITY.md#how-a-fix-gets-out).
+  `fix`, so [a release comes after it](../SECURITY.md#how-a-fix-gets-out). If the fix breaks something for users, it
+  also has to choose the version itself, as the next point says, because that title cannot say so.
 - **Another version:** set a higher one in `Cargo.toml` and both lock files, such as `1.0.0-dev`.
   The maintainer decides on 1.0.
 
