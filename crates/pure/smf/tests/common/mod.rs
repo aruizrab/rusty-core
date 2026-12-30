@@ -92,6 +92,7 @@ pub(crate) fn upf_config() -> upf::Config {
             (Ipv4Addr::new(192, 0, 2, 2), NodeId::new(3, 1)),
         ])),
         checks_senders: false,
+        enforces_rates: false,
         data_networks: [(
             INTERNET,
             DataNetwork::whole(NetworkInstance(b"internet".into())),

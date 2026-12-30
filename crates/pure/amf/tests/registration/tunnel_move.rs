@@ -114,29 +114,48 @@ fn some_tunnels_stay() {
     assert_eq!(answer.failed, Some(vec![stays(7), item(5, 9), stays(6)]));
 }
 
+/// The SMF may have moved the tunnel, so the AMF does not say that it stays. It asks until it has an answer.
 #[test]
-fn a_gnb_learns_of_an_smf_that_does_not_answer() {
+fn an_answer_about_a_tunnel_can_be_lost() {
     let (mut network, _) = with_sessions();
+    network.smfs.are_silent = true;
     let first = network.n2(wanted(&network, &[5, 6]));
     answer_all(&mut network, &first, [done(1)]).assert_silent();
-    network.wait(Duration::from_secs(14)).assert_silent();
-    let log = network.wait(Duration::from_secs(1));
+    let log = network.wait(Duration::from_secs(23));
+    assert_eq!(log.n2, []);
+    let question = &updates(&first.smf)[1];
+    let again = updates(&log.smf);
+    assert_eq!(again.len(), 3);
+    assert!(again.iter().all(|request| request == question));
+    let log = answer_update(&mut network, question, done(2));
+    assert_eq!(confirmed(&log).modified, Some(vec![item(5, 1), item(6, 2)]));
+}
+
+/// Then the session ends, and nothing is left that could go to the wrong place.
+#[test]
+fn a_session_ends_if_its_smf_does_not_say_where_its_packets_go() {
+    let (mut network, _) = with_sessions();
+    network.smfs.are_silent = true;
+    let first = network.n2(wanted(&network, &[5, 6]));
+    answer_all(&mut network, &first, [done(1)]).assert_silent();
+    let mut log = network.wait(Duration::from_secs(24));
+    let end = log.n2.remove(0);
+    assert!(matches!(
+        end,
+        ngap::Message::PduSessionResourceReleaseCommand(_)
+    ));
     let answer = confirmed(&log);
     assert_eq!(answer.modified, Some(vec![item(5, 1)]));
     assert_eq!(answer.failed, Some(vec![stays(6)]));
-    // Now it answers.
-    answer_update(&mut network, &updates(&first.smf)[1], done(2)).assert_silent();
 }
 
-/// Only the last request counts, and it has as much time as any.
+/// Only the last request counts.
 #[test]
 fn a_gnb_can_want_something_else() {
     let (mut network, _) = with_sessions();
     let first = network.n2(wanted(&network, &[5]));
-    network.wait(Duration::from_secs(10)).assert_silent();
     let second = network.n2(wanted(&network, &[5]));
     answer_all(&mut network, &first, [done(1)]).assert_silent();
-    network.wait(Duration::from_secs(10)).assert_silent();
     let log = answer_all(&mut network, &second, [done(2)]);
     assert_eq!(confirmed(&log).modified, Some(vec![item(5, 2)]));
 }

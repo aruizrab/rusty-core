@@ -93,6 +93,10 @@ The simulated radio has no layers. A phone and a gNB exchange whole messages and
   seconds.
 - If the core refuses to send packets to the second gNB, the session goes back. If it refuses to
   send them back to the first, that one asks up to three times, a second apart, and then gives up.
+- If the core does not answer, the first gNB asks up to three times, 30 seconds apart. It never takes
+  silence for a refusal: the core may have moved the packets, so if they were to go to the second gNB,
+  the session goes back and the first gNB asks for its packets. If the core does not answer that three
+  times either, the first gNB gives up, and the phone may get nothing more in this session.
 
 **Quiet phones**
 

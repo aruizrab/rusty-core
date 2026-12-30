@@ -343,19 +343,15 @@ fn all_agree_on_who_uses_two_gnbs() {
     }
 }
 
-/// The buses stand between two gNBs, and that in the west reaches the one in the middle only through the core.
+/// The bus stands between two gNBs, and that in the west reaches the one in the middle only through the core.
 /// Nobody else sends anything, and everything between the nodes takes a moment.
-fn slow_network(buses: usize) -> String {
+fn slow_network() -> String {
     let points = "    points: [{x: 0, y: 30}, {x: 700, y: 30}, {x: 1000, y: -30}]\n";
     let there = "    area: {from: {x: 240, y: 30}, to: {x: 240, y: 30}}\n";
     let yaml = EXAMPLE.replace(points, there);
     let yaml = yaml.replace("model: path\n      speed: 50km/h", "model: still");
     let yaml = yaml.replace("  west:\n", "  west:\n    xn: [east]\n");
     let yaml = yaml.replace("    device: smartphone\n", "");
-    let yaml = yaml.replace(
-        "  bus:\n    count: 5",
-        &format!("  bus:\n    count: {buses}"),
-    );
     let yaml = yaml.replace("count: 20", "count: 1");
     let yaml = yaml.replace("count: 5", "count: 1");
     yaml.replace("timeline:\n", DELAYS)
@@ -364,7 +360,7 @@ fn slow_network(buses: usize) -> String {
 /// Phones are often handed over while something else goes on, and none may lose its packets for good.
 #[test]
 fn all_phones_get_packets_in_a_slow_network() {
-    let yaml = slow_network(1);
+    let yaml = slow_network();
     let mut simulation = simulation(&yaml);
     let mut random = RandomStream::new(1, NodeId::new(0, 0));
     let mut found = Seen::default();
@@ -526,7 +522,7 @@ fn nothing_gets_lost_while_a_phone_changes_its_second_gnb() {
 /// way around. It gets there, and its packets follow it for good.
 #[test]
 fn packets_follow_a_phone_that_goes_while_they_change_sides() {
-    let yaml = slow_network(1);
+    let yaml = slow_network();
     let names = simulation(&yaml).names;
     let node = |name: &str| {
         let mut names = names.iter();
@@ -569,5 +565,40 @@ fn packets_follow_a_phone_that_goes_while_they_change_sides() {
         run([(100, &add), (millis, &go), (0, &release)]);
         run([(100, &add), (millis, &release), (0, &go)]);
         run([(100, &release), (millis, &add), (0, &go)]);
+    }
+}
+
+/// The core has sent the packets elsewhere, or has never heard that it should, and the gNB cannot know which.
+#[test]
+fn packets_follow_after_lost_answers() {
+    let ways = [
+        "{interface: sbi, from: smf, to: amf}",
+        "{interface: n2, from: amf, to: west}",
+        "{interface: n2, from: west, to: amf}",
+    ];
+    for way in ways {
+        for count in 1..=3 {
+            let loss =
+                format!("timeline:\n  loss: {{at: 6s, who: {way}, do: drop, count: {count}}}\n");
+            let yaml = slow_network().replace("timeline:\n", &loss);
+            let mut simulation = simulation(&yaml);
+            let node = |name: &str| {
+                let mut names = simulation.names.iter();
+                *names.find(|(_, it)| *it == name).expect("a node").0
+            };
+            let [phone, west, east] = ["bus-1", "west", "east"].map(node);
+            let add = Command::AddSecond {
+                phone,
+                gnb: east,
+                sessions: vec![],
+            };
+            let mut found = Seen::default();
+            wait(&mut simulation, 6500, &mut found);
+            let message = gnb::Message::Command(add).into();
+            simulation.sim.send(west, west, message, &mut found);
+            wait(&mut simulation, 150_000, &mut found);
+            assert!(found.0.contains("SecondGnbAdded"));
+            answered(&mut simulation, &BTreeSet::from([phone]), 1100);
+        }
     }
 }

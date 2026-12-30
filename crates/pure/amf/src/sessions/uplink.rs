@@ -22,12 +22,10 @@ use rusty_core_types::{GnbId, PduSessionId, Supi};
 
 use super::{
     Delivery,
-    contexts::{Owner, Question, Route, State},
+    contexts::{Owner, Route, State, Topic},
     radio::{Client, Task},
 };
-use crate::{
-    Amf, Event, Message, SmfChoice, handover::NOT_NOW, n2::send_ngap, phones::Registration,
-};
+use crate::{Amf, Event, SmfChoice, handover::NOT_NOW, n2::send_ngap, phones::Registration};
 
 /// The AMF could not pass a message of a phone on. TS 24.501 §5.4.5.3.2 e) has #91 for
 /// the case that the subscription or the slice does not have the data network, but here
@@ -84,13 +82,8 @@ impl Amf {
                     gnb: self.gnb_of(id).filter(|_| needs_gnb),
                     recovery_time: self.recovery_time,
                 };
-                let question = Question {
-                    smf,
-                    context: None,
-                    supi,
-                    session,
-                };
-                let question = self.ask_smf(question, ctx, |id| {
+                let topic = Topic::Creation(supi, session);
+                let question = self.ask_smf(smf, topic, ctx, |id| {
                     nsmf::Message::CreateSmContext(Request { id, operation })
                 });
                 let state = State::Asked(question);
@@ -122,7 +115,7 @@ impl Amf {
     }
 
     /// Returns a message to the phone that no SMF got (TS 24.501 §5.4.5.3.1 e).
-    fn send_back(
+    pub(super) fn send_back(
         &mut self,
         id: AmfUeNgapId,
         supi: Supi,
@@ -417,28 +410,10 @@ impl Amf {
         operation: UpdateSmContext,
         ctx: &mut Ctx<'_, Self>,
     ) -> RequestId {
-        let question = Question {
-            smf,
-            context: Some(operation.context),
-            supi,
-            session,
-        };
-        self.ask_smf(question, ctx, |id| {
+        let topic = Topic::Update(supi, session, operation.context);
+        self.ask_smf(smf, topic, ctx, |id| {
             nsmf::Message::UpdateSmContext(Request { id, operation })
         })
-    }
-
-    /// Asks an SMF something. Its answer finds the session again.
-    fn ask_smf(
-        &mut self,
-        question: Question,
-        ctx: &mut Ctx<'_, Self>,
-        message: impl FnOnce(RequestId) -> nsmf::Message,
-    ) -> RequestId {
-        let id = self.phones.new_question();
-        self.sessions.asked(id, question);
-        ctx.send(question.smf, Message::Nsmf(message(id)));
-        id
     }
 
     /// Ends all sessions of a phone that starts anew, at their SMFs and at the gNB where
@@ -490,16 +465,13 @@ impl Amf {
         }
     }
 
-    /// Asks an SMF to end a session (TS 29.502 §5.2.2.4). Nothing depends on its answer.
+    /// Asks an SMF to end a session (TS 29.502 §5.2.2.4).
     pub(super) fn release_context(&mut self, owner: Owner, ctx: &mut Ctx<'_, Self>) {
-        let request = Request {
-            id: self.phones.new_question(),
-            operation: ReleaseSmContext {
-                context: owner.context,
-            },
-        };
-        let message = nsmf::Message::ReleaseSmContext(request);
-        ctx.send(owner.smf, Message::Nsmf(message));
+        let Owner { smf, context } = owner;
+        let operation = ReleaseSmContext { context };
+        self.ask_smf(smf, Topic::Release, ctx, |id| {
+            nsmf::Message::ReleaseSmContext(Request { id, operation })
+        });
     }
 
     /// Has the gNB let go of a session that it has, or may have. Without this, it would refuse

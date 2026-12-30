@@ -120,7 +120,7 @@ impl Amf {
         self.drop_not_delivered(id, ctx);
         self.phones.keep_not_delivered(id);
         // What the old gNB asked for is outdated.
-        self.end_tunnel_move(id, ctx);
+        self.phones.end_tunnel_move(id);
         let profile = self.phones.profile(id);
         let stored = profile.map(|profile| (&profile.capability).into());
         let has_wrong_capabilities = request.security_capabilities != stored;

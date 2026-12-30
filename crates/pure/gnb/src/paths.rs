@@ -37,9 +37,9 @@ use crate::{
     Ctx, Event, Gnb, Timer, second::Peer, sessions::DataSession, user_plane::Link, xn::send_xn,
 };
 
-/// How long the core may take. Our choice: longer than our AMF waits for an SMF, so that this only
-/// matters if a message is lost.
-const CORE_TIMEOUT: Duration = Duration::from_secs(20);
+/// How long the core may take. Our choice: longer than our AMF asks a silent SMF, which is 24 seconds, so
+/// that this only matters if a message is lost.
+const CORE_TIMEOUT: Duration = Duration::from_secs(30);
 /// How long the gNB waits before it asks again for packets that have to come back to it, because it
 /// cannot do without them. Our choice.
 const PAUSE: Duration = Duration::from_secs(1);
@@ -347,6 +347,13 @@ impl Gnb {
             }
             return;
         }
+        if let Some(paths) = self.seconds.paths.get_mut(&id) {
+            // Perhaps the core sends them there, and only its answer is lost. Then they have to come back.
+            let there = asked.wanted.iter().filter(|(_, end)| end.gnb.is_some());
+            for (session, end) in there {
+                paths.elsewhere.entry(*session).or_insert(*end);
+            }
+        }
         if asked.tries < CORE_TRIES {
             // The next second gNB can be on its way to take over. Then that asks.
             if !self.seconds.is_awaited(id) {
@@ -396,7 +403,7 @@ impl Gnb {
         }
     }
 
-    /// The core goes on as before. If a session should go to the second gNB, that one has to give it
+    /// The core goes on as before, or never answered. If a session should go to the second gNB, that one has to give it
     /// back.
     fn path_refused(
         &mut self,

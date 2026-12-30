@@ -36,8 +36,27 @@ const SOURCE_CONTAINER: u16 = 101;
 /// in the copy. If a future one holds a key, it has to be added here.
 #[must_use]
 pub fn without_keys(octets: &[u8]) -> Vec<u8> {
-    let Ok(received) = Message::decode(octets) else {
-        return vec![0; octets.len()];
+    let copy = readable_without_keys(octets);
+    copy.map_or_else(|| vec![0; octets.len()], |(copy, _)| copy)
+}
+
+/// What a message is, for those who do not need what it says.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Kind {
+    /// As [`Message::name`] gives it.
+    pub name: &'static str,
+    /// As [`Message::is_ue_associated`] gives it.
+    pub is_ue_associated: bool,
+}
+
+/// The same copy as [`without_keys`], and what the message is, without decoding it again. `None`
+/// if all octets of that copy are zero, so that nobody can read it.
+#[must_use]
+pub fn readable_without_keys(octets: &[u8]) -> Option<(Vec<u8>, Kind)> {
+    let received = Message::decode(octets).ok()?;
+    let kind = Kind {
+        name: received.message.name(),
+        is_ue_associated: received.message.is_ue_associated(),
     };
     let Parts { key, container, .. } = parts(&received.message);
     let copy = match container {
@@ -47,15 +66,13 @@ pub fn without_keys(octets: &[u8]) -> Vec<u8> {
         }
         None => Some(octets.to_vec()),
     };
-    let Some(mut copy) = copy else {
-        return vec![0; octets.len()];
-    };
+    let mut copy = copy?;
     if let Some(key) = key
         && replace(&copy.clone(), &mut copy, key.as_bytes(), &[0; 32]) == 0
     {
-        return vec![0; octets.len()];
+        return None;
     }
-    copy
+    Some((copy, kind))
 }
 
 /// A copy of an encoded [`SourceContainer`] with zeros in place of the radio message. That can

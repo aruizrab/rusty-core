@@ -2,7 +2,6 @@
 //! them back (TS 23.502 §4.14.1, TS 38.413 §8.2.5). The phone stays where it is.
 
 use alloc::vec::Vec;
-use core::time::Duration;
 
 use rusty_core_codec::{
     ngap::{
@@ -14,21 +13,19 @@ use rusty_core_codec::{
         nsmf::{FromGnb, ToGnb, UpdateError, Updated},
     },
 };
-use rusty_core_node::{Ctx, NodeId, TimerId};
+use rusty_core_node::{Ctx, NodeId};
 use rusty_core_types::{PduSessionId, Supi};
 use serde::{Deserialize, Serialize};
 
-use crate::{Amf, Timer, n2::send_ngap};
-
-/// How long the SMFs may take. Our choice: an SMF asks a UPF that does not answer again for about ten
-/// seconds, and says then what became of the session. Nothing waits for this, and packets go on
-/// meanwhile. So this only ends the wait for an SMF that is gone.
-pub(crate) const SMF_TIMEOUT: Duration = Duration::from_secs(15);
+use crate::{Amf, n2::send_ngap};
 
 /// Other tunnels that the gNB of a phone asked for.
+///
+/// This needs no timer, because every question to an SMF has an end. A session whose SMF stays silent ends.
+/// The AMF never says that a tunnel stays when it does not know that, or the gNB would wait for packets that go
+/// elsewhere.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct TunnelMove {
-    timer: TimerId,
     /// What the SMFs have not answered yet.
     questions: Vec<(RequestId, PduSessionId)>,
     /// What the gNB is told about its sessions.
@@ -67,10 +64,8 @@ impl Amf {
         if !self.identify(from, id, request.ran_ue_id, ctx) {
             return;
         }
-        self.end_tunnel_move(id, ctx);
         let supi = self.phones.supi(id);
         let mut change = TunnelMove {
-            timer: ctx.set_timer(SMF_TIMEOUT, Timer::Tunnels(id)),
             questions: Vec::new(),
             moved: Vec::new(),
             failed: Vec::new(),
@@ -116,16 +111,6 @@ impl Amf {
         self.finish_tunnel_move(id, ctx);
     }
 
-    /// Some SMFs did not answer in time.
-    pub(crate) fn tunnel_move_expired(&mut self, id: AmfUeNgapId, ctx: &mut Ctx<'_, Self>) {
-        if let Some(change) = self.phones.tunnel_move(id) {
-            for (_, session) in core::mem::take(&mut change.questions) {
-                change.stays(session, None);
-            }
-            self.finish_tunnel_move(id, ctx);
-        }
-    }
-
     /// Step 8, once all SMFs have answered.
     fn finish_tunnel_move(&mut self, id: AmfUeNgapId, ctx: &mut Ctx<'_, Self>) {
         let change = self.phones.tunnel_move(id);
@@ -133,7 +118,7 @@ impl Amf {
             return;
         }
         let connection = self.phones.connection(id);
-        if let (Some(change), Some(connection)) = (self.end_tunnel_move(id, ctx), connection) {
+        if let (Some(change), Some(connection)) = (self.phones.end_tunnel_move(id), connection) {
             let answer = PduSessionResourceModifyConfirm {
                 amf_ue_id: id,
                 ran_ue_id: connection.ran_id,
@@ -143,16 +128,5 @@ impl Amf {
             };
             send_ngap(connection.gnb, &answer.into(), ctx);
         }
-    }
-
-    /// Stops to wait for the SMFs, for example because the connection ends.
-    pub(crate) fn end_tunnel_move(
-        &mut self,
-        id: AmfUeNgapId,
-        ctx: &mut Ctx<'_, Self>,
-    ) -> Option<TunnelMove> {
-        let change = self.phones.end_tunnel_move(id)?;
-        ctx.cancel_timer(change.timer);
-        Some(change)
     }
 }

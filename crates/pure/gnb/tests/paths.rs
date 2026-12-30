@@ -386,7 +386,7 @@ mod first {
         bench.run_until(after(10));
         release(&mut bench, &mut core);
         says(&mut bench, OTHER_GNB, stopped());
-        assert_eq!(brief(&bench.run_until(after(29))), [""; 0]);
+        assert_eq!(brief(&bench.run_until(after(39))), [""; 0]);
     }
 
     /// Then the second gNB has to give all back.
@@ -415,7 +415,7 @@ mod first {
         let (mut bench, mut core) = shared();
         restarts(&mut bench);
         core.0 = None;
-        let done = bench.run_until(after(20));
+        let done = bench.run_until(after(30));
         core.note(&done);
         assert_eq!(brief(&done), ["core, send 5:1/1 6:1/2"]);
     }
@@ -588,20 +588,26 @@ mod first {
         assert_eq!(brief(&bench.run_until(after(61))), ["phone gets 1"]);
     }
 
-    /// A message can get lost, so nobody knows where the packets go. The gNB asks again, and gives
-    /// up after the third time.
+    /// A message can get lost, so nobody knows where the packets go. The gNB asks again, and has them
+    /// sent back after the third time.
     #[test]
     fn the_core_does_not_answer() {
         let (mut bench, mut core) = shared();
-        assert_eq!(brief(&bench.run_until(after(19))), [""; 0]);
-        for second in [20, 40] {
+        assert_eq!(brief(&bench.run_until(after(29))), [""; 0]);
+        for second in [30, 60] {
             core.0 = None;
             let done = bench.run_until(after(second));
             core.note(&done);
             assert_eq!(brief(&done), ["core, send 5:2/5 6:2/6"]);
         }
-        let done = brief(&bench.run_until(after(60)));
-        assert_eq!(done, ["5 refused", "6 refused", "other, stop"]);
+        let done = brief(&bench.run_until(after(90)));
+        let back = [
+            "other,  5:1/4 6:1/6",
+            "other, stop",
+            "core, send 5:1/3 6:1/5",
+        ];
+        assert_eq!(done[..2], ["5 refused", "6 refused"]);
+        assert_eq!(done[2..], back);
     }
 
     #[test]
@@ -635,10 +641,10 @@ mod first {
 
         // The gNB still does not know whether the core has heard it, and asks again then.
         let (mut bench, _) = shared();
-        bench.run_until(after(18));
+        bench.run_until(after(28));
         operator(&mut bench, go);
-        assert_eq!(brief(&bench.run_until(after(22))), [""; 0]);
-        let done = brief(&bench.run_until(after(24)));
+        assert_eq!(brief(&bench.run_until(after(32))), [""; 0]);
+        let done = brief(&bench.run_until(after(34)));
         assert_eq!(done, ["core, send 5:2/5 6:2/6"]);
     }
 
@@ -695,7 +701,7 @@ mod first {
         };
         says(&mut bench, OTHER_GNB, answer(vec![session(5)]));
         core.0 = None;
-        let done = bench.run_until(after(20));
+        let done = bench.run_until(after(30));
         core.note(&done);
         assert_eq!(brief(&done), ["core, send 5:1/3 6:2/6"]);
     }
@@ -704,23 +710,35 @@ mod first {
     #[test]
     fn the_gnb_does_not_ask_again_while_the_second_gnb_changes() {
         let (mut bench, mut core) = shared();
-        assert_eq!(brief(&bench.run_until(after(19))), [""; 0]);
+        assert_eq!(brief(&bench.run_until(after(29))), [""; 0]);
         third_accepts(&mut bench);
-        assert_eq!(brief(&bench.run_until(after(20))), [""; 0]);
+        assert_eq!(brief(&bench.run_until(after(30))), [""; 0]);
         core.0 = None;
         let done = uses_second(&mut bench, &mut core);
         let expected = ["other, replaced, 5:1/4 6:1/6", "core, send 5:2/7 6:2/8"];
         assert_eq!(done, expected);
     }
 
+    /// Then both of them are gone, and perhaps the core still sends packets to one.
+    #[test]
+    fn the_gnb_asks_for_what_the_core_may_send_to_a_gnb_that_is_gone() {
+        let (mut bench, _) = shared();
+        bench.run_until(after(29));
+        third_accepts(&mut bench);
+        assert_eq!(brief(&bench.run_until(after(30))), [""; 0]);
+        restarts(&mut bench);
+        let done = starts_anew(&mut bench, THIRD_GNB, 3);
+        assert_eq!(done, ["core, send 5:1/1 6:1/2"]);
+    }
+
     /// The phone leaves for a third gNB. The core hears from that one where it is.
     #[test]
     fn the_gnb_does_not_ask_again_about_a_phone_that_goes_away() {
         let (mut bench, _) = shared();
-        bench.run_until(after(19));
+        bench.run_until(after(29));
         bench.phone(PHONE, Uplink::HearsBetter(THIRD_GNB));
         says(&mut bench, THIRD_GNB, ready(2));
-        let done = brief(&bench.run_until(after(20)));
+        let done = brief(&bench.run_until(after(30)));
         assert!(!done.iter().any(|did| did.starts_with("core")), "{done:?}");
     }
 
@@ -795,8 +813,8 @@ mod first {
     fn no_answer_comes_and_something_else_is_needed() {
         let (mut bench, mut core) = last_try();
         third_serves(&mut bench, &mut core);
-        assert_eq!(brief(&bench.run_until(after(21))), [""; 0]);
-        let done = brief(&bench.run_until(after(22)));
+        assert_eq!(brief(&bench.run_until(after(31))), [""; 0]);
+        let done = brief(&bench.run_until(after(32)));
         assert_eq!(done, ["5 refused", "6 refused", "core, send 5:2/7 6:2/8"]);
     }
 
