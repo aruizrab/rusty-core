@@ -238,13 +238,6 @@ impl Who {
 }
 
 impl Scenario {
-    /// Whether something gets in the way of nodes that do what they should, so that nobody can say
-    /// what comes out of the run.
-    #[must_use]
-    pub fn has_interference(&self) -> bool {
-        self.timeline.values().any(Step::interferes)
-    }
-
     /// How the recording calls each step, at the place of its number.
     #[must_use]
     pub fn named_steps(&self) -> Vec<NamedStep> {
