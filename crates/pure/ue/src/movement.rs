@@ -592,7 +592,8 @@ impl Phone {
         }
         let triggered = moving.better.triggered().filter_map(|other| {
             let other = usize::try_from(other).ok()?;
-            heard.get(other).copied()
+            // Those that are off are missing.
+            heard.iter().find(|(number, _)| *number == other).copied()
         });
         let triggered: Vec<_> = triggered.collect();
         // Nor does it want to go where it was refused. In a real network, the gNB knows that from the

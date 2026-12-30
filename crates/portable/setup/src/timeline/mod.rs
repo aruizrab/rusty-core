@@ -12,6 +12,7 @@ mod tests;
 use std::collections::{BTreeMap, BTreeSet, VecDeque, btree_map::Entry};
 use std::time::Duration;
 
+use rusty_core_amf as amf;
 use rusty_core_gnb::{self as gnb, Downlink};
 use rusty_core_node::{EventId, EventKind, FaultEffect, NodeId, RunEvent, Time};
 use rusty_core_scenario::{Name, Scenario};
@@ -29,6 +30,7 @@ use crate::{
     AnyNode, Between, Event, Expected, Faults, Message, SetupError, Timer,
     changes::{Changes, Setting},
     core::AMF,
+    simulation::gnb_node,
     waiting::{self, Missing, Never, Next, Waiters, Waiting},
 };
 
@@ -277,6 +279,9 @@ pub(crate) struct Timeline {
     /// The gNBs that will be off once their phones are gone.
     #[serde(default)]
     leaving: BTreeMap<NodeId, Leaving>,
+    /// The gNBs of which the AMF has yet to notice that they failed, also if they are on again.
+    #[serde(default)]
+    unheard: BTreeMap<NodeId, Unheard>,
     /// The gNBs without a link to the AMF, and the step that took it.
     #[serde(default)]
     cut: BTreeMap<NodeId, u32>,
@@ -294,16 +299,20 @@ pub(crate) struct Timeline {
     news: BTreeMap<NodeId, EventId>,
 }
 
-/// How a gNB went off.
+/// Why a gNB is off.
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+enum Off {
+    Failed,
+    /// Somebody wants it to be off, so that it cannot fail.
+    Planned,
+}
+
+/// How a gNB went off that the AMF has not accepted since.
 #[derive(Clone, Copy, Serialize, Deserialize)]
-struct Off {
-    /// Which step did it. `None` if it was off from the start.
-    step: Option<u32>,
-    /// Whether somebody wants it to be off, so that it cannot fail.
-    is_planned: bool,
-    at: Time,
-    /// The event, once it has a number.
-    event: Option<EventId>,
+struct Unheard {
+    step: u32,
+    since: Time,
+    event: EventId,
 }
 
 /// A gNB that lets its phones go before it is off.
@@ -315,8 +324,8 @@ struct Leaving {
     start: Option<(u32, Option<EventId>)>,
 }
 
-/// After how long the AMF notices that a gNB is gone without a word. With the SCTP of the kernel, `run`
-/// takes 15 to 20 seconds for it (docs/run.md).
+/// After how long the AMF notices that a gNB is gone without a word. `run`
+/// takes 15 to 20 seconds for it with the SCTP of the kernel, or while a message waits for its confirmation.
 const AMF_NOTICES_AFTER: Duration = Duration::from_secs(20);
 
 /// After how long a gNB that starts is connected to its neighbors. It lets those with a lower identity
@@ -433,6 +442,12 @@ enum Due {
         /// time does not, because its new life never had this association.
         tells_amf: bool,
     },
+    /// The AMF gives up its association with a gNB that is on again and knows nothing of it.
+    GivenUp {
+        step: u32,
+        cause: Option<EventId>,
+        gnb: NodeId,
+    },
     Failed {
         step: u32,
         cause: Option<EventId>,
@@ -466,16 +481,10 @@ impl Timeline {
         let gnbs = sim.nodes().filter(|(_, node)| is_gnb(node));
         let gnbs: Vec<_> = gnbs.map(|(id, _)| id).collect();
         let off = gnbs.iter().filter(|gnb| sim.is_off(**gnb));
-        let from_start = Off {
-            step: None,
-            is_planned: true,
-            at: Time::ZERO,
-            event: None,
-        };
         let mut timeline = Self {
             seed: scenario.seed,
             stop: Time::ZERO.after(scenario.stop.at),
-            off: off.map(|gnb| (*gnb, from_start)).collect(),
+            off: off.map(|gnb| (*gnb, Off::Planned)).collect(),
             gnbs,
             ..Self::default()
         };
@@ -898,6 +907,16 @@ impl Timeline {
                 cause,
                 node,
                 event: Incident::Restart(self.fresh.get(&node)?.clone()),
+            },
+            Due::GivenUp { step, cause, gnb } => Action::Strike {
+                fault: step,
+                cause,
+                node: AMF,
+                event: Incident::Disconnect {
+                    from: gnb,
+                    tells_other: false,
+                    notice: Message::N2Lost,
+                },
             },
             Due::Failed { step, cause, gnb } => Action::Strike {
                 fault: step,
@@ -1425,7 +1444,7 @@ impl Timeline {
 
     /// A gNB fails. Returns whether this step says when it is back.
     fn fail(&mut self, gnb: NodeId, step: u32, cause: Option<EventId>) -> bool {
-        if self.off.get(&gnb).is_some_and(|off| off.is_planned) {
+        if self.off.get(&gnb) == Some(&Off::Planned) {
             // Nobody counts on it.
             return false;
         }
@@ -1436,11 +1455,10 @@ impl Timeline {
             // If it is off already, the newest step says when it is back.
             self.returning.remove(&gnb);
         }
-        let now = Off {
-            step: Some(step),
-            is_planned,
-            at: self.now,
-            event: None,
+        let now = if is_planned {
+            Off::Planned
+        } else {
+            Off::Failed
         };
         if let Entry::Vacant(entry) = self.off.entry(gnb) {
             entry.insert(now);
@@ -1466,7 +1484,7 @@ impl Timeline {
     /// Lets a gNB prepare to be switched off, if it is on.
     fn say_goodbye(&mut self, gnb: NodeId, step: u32, cause: Option<EventId>) {
         if let Some(off) = self.off.get_mut(&gnb) {
-            off.is_planned = true;
+            *off = Off::Planned;
         } else if let Some(leaving) = self.leaving.get_mut(&gnb) {
             leaving.start = None;
         } else {
@@ -1487,13 +1505,7 @@ impl Timeline {
         if let Some((step, cause)) = start {
             self.due.push_back(Due::Started { step, cause, gnb });
         } else {
-            let now = Off {
-                step: Some(step),
-                is_planned: true,
-                at: self.now,
-                event: None,
-            };
-            self.off.insert(gnb, now);
+            self.off.insert(gnb, Off::Planned);
         }
     }
 
@@ -1512,23 +1524,33 @@ impl Timeline {
                 return;
             }
             EventKind::Fault {
+                fault,
                 effect: effect @ (FaultEffect::Failed | FaultEffect::SwitchedOff),
-                ..
             } => {
                 self.starting_gnbs.remove(&gnb);
-                if let Some(off) = self.off.get_mut(&gnb) {
-                    off.event = Some(event.id);
-                }
-                // One that is switched off closes its association.
-                let after = match effect {
-                    FaultEffect::Failed => AMF_NOTICES_AFTER,
-                    _ => Duration::ZERO,
-                };
-                let at = now.after(after);
-                if at < self.stop && !self.cut.contains_key(&gnb) {
-                    self.enqueue(at, Turn::Notices, 0, Happens::N2Silent(gnb, now));
+                // One that is switched off closes its association. One that failed before is silent since then.
+                let is_planned = *effect == FaultEffect::SwitchedOff;
+                if is_planned || !self.unheard.contains_key(&gnb) {
+                    let unheard = Unheard {
+                        step: *fault,
+                        since: now,
+                        event: event.id,
+                    };
+                    self.unheard.insert(gnb, unheard);
+                    let at = if is_planned {
+                        now
+                    } else {
+                        now.after(AMF_NOTICES_AFTER)
+                    };
+                    if at < self.stop {
+                        self.enqueue(at, Turn::Notices, 0, Happens::N2Silent(gnb, now));
+                    }
                 }
                 event.id
+            }
+            EventKind::Reported(Event::Amf(amf::Event::GnbAccepted(gnb))) => {
+                self.unheard.remove(&gnb_node(gnb.gnb));
+                return;
             }
             EventKind::Fault {
                 effect: FaultEffect::Started,
@@ -1581,25 +1603,26 @@ impl Timeline {
         }
     }
 
-    /// The AMF gives up its association with a gNB that is still off since then. An AMF that restarted
-    /// meanwhile can have none.
+    /// The AMF gives up its association with a gNB that failed then, unless it has accepted it anew. It can
+    /// have none, because it restarted or a step took the link.
     fn tell_amf(&mut self, gnb: NodeId, since: Time, nodes: &dyn Nodes<AnyNode>) {
-        let Some(&Off {
-            step: Some(step),
-            at,
-            event,
-            ..
-        }) = self.off.get(&gnb)
-        else {
+        let of_then = self.unheard.get(&gnb).filter(|it| it.since == since);
+        let Some(&Unheard { step, event, .. }) = of_then else {
             return;
         };
+        self.unheard.remove(&gnb);
         let is_known = matches!(nodes.node(AMF), Some(AnyNode::Amf(amf)) if amf.gnb(gnb).is_some());
-        if at == since && is_known && !self.restarts_amf_now(nodes) {
-            self.due.push_back(Due::Disconnected {
-                step,
-                cause: event,
-                gnb,
-                tells_amf: true,
+        if is_known && !self.restarts_amf_now(nodes) {
+            let cause = Some(event);
+            self.due.push_back(if self.off.contains_key(&gnb) {
+                Due::Disconnected {
+                    step,
+                    cause,
+                    gnb,
+                    tells_amf: true,
+                }
+            } else {
+                Due::GivenUp { step, cause, gnb }
             });
         }
     }
