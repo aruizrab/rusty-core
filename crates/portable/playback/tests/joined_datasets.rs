@@ -612,14 +612,19 @@ fn it_lists_what_only_one_side_still_has() {
 fn it_lists_what_a_gnb_was_asked_for() {
     let slow = "  slow: {at: 0s, who: {interface: n2}, do: delay, by: 100ms, fault: false}";
     let mut run = Run::new(&everything(&with(PING, slow)));
-    run.play_to(1150);
+    run.play_to(1010);
+    run.change(LATE);
+    run.play_to(1180);
     run.record();
     let start = json(&run.finish(Rest::Unrecorded), "start.json");
-    let [connection] = &start["connections"].as_array().unwrap()[..] else {
-        panic!("{start}");
-    };
-    assert_eq!(connection["ran_ue_ngap_id"], 0);
-    assert_eq!(connection["amf_ue_ngap_id"], 1);
+    let connections = start["connections"].as_array().unwrap().iter();
+    let numbers = connections.map(|it| (&it["ran_ue_ngap_id"], &it["amf_ue_ngap_id"]));
+    let numbers: Vec<_> = numbers.collect();
+    assert_eq!(
+        numbers,
+        [(&json!(0), &json!(1)), (&json!(1), &json!(2))],
+        "{start}"
+    );
 
     let area = "tracking_area: \"000001\"";
     let over_n2 = STOLEN.replace(area, &format!("{area}\n    xn: []"));
