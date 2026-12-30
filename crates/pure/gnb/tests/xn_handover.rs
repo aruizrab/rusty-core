@@ -543,7 +543,11 @@ fn a_phone_that_the_core_does_not_reach_here_is_released() {
         phone: PHONE,
         session: session(5),
     };
-    assert_eq!(bench.amf(answer)[0], Did::Reported(gone));
+    let told = Downlink::SessionReleased {
+        session: session(5),
+    };
+    let did = bench.amf(answer);
+    assert_eq!(did[..2], [Did::Reported(gone), Did::ToPhone(PHONE, told)]);
 }
 
 /// The phone is gone before the AMF has answered. The old gNB hears of it at once.

@@ -826,6 +826,9 @@ fn amf_event(event: &amf::Event, names: &BTreeMap<NodeId, String>) -> String {
         amf::Event::SessionGivenUp { session, .. } => {
             format!("ended session {session} of a phone")
         }
+        amf::Event::SmfSilent { session, .. } => {
+            format!("gave up session {session} of a phone, because the SMF does not answer")
+        }
         amf::Event::SessionReleased { session, .. } => {
             format!("learned that session {session} of a phone is gone")
         }
@@ -2120,6 +2123,11 @@ timeline:
         assert_eq!(
             amf_event(&given_up, &BTreeMap::new()),
             "ended session 1 of a phone"
+        );
+        let silent = amf::Event::SmfSilent { supi, session };
+        assert_eq!(
+            amf_event(&silent, &BTreeMap::new()),
+            "gave up session 1 of a phone, because the SMF does not answer"
         );
         let nothing = amf::Event::NothingToDeregister(supi);
         assert_eq!(
