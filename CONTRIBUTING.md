@@ -96,6 +96,7 @@ scripts/check-tables.sh       # The same. Needs Python with duckdb.
 scripts/check-metrics.sh      # The same. Needs promtool, which is part of Prometheus.
 scripts/check-dataset.sh      # The same. Needs tshark, jq, promtool and Python with duckdb.
 scripts/check-quick-start.sh  # The same. Needs tshark and the client of DuckDB.
+scripts/check-presets.sh      # After changing a preset.
 scripts/check-skill.sh        # After changing user documentation or the skill. Needs Python with duckdb.
 scripts/fuzz.sh               # After changing the codec, SCTP, the AMF or the UPF. Needs cargo-fuzz. See docs/fuzzing.md.
 scripts/check-sctp.sh         # After changing SCTP or `run`. Needs Ubuntu, QEMU and what the script lists.

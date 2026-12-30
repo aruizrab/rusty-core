@@ -119,13 +119,33 @@ fn rejects_what_it_does_not_understand() {
             "seed: 2",
             "duplicate mapping key `seed`",
         ),
-        ("seed: 1", "seed: -1", "seed:", "invalid u64"),
-        ("seed: 1", "seed: 010", "seed:", "invalid u64"),
+        ("seed: 1", "seed: -1", "seed:", "expected u64"),
+        (
+            "seed: 1",
+            "seed: 007",
+            "seed:",
+            "expected a whole number, but this is 007",
+        ),
+        (
+            "seed: 1",
+            "seed: 18446744073709551616",
+            "seed:",
+            "expected a whole number, but this is 18446744073709551616",
+        ),
+        ("seed: 1", "seed: 1.5", "seed:", "expected a whole number"),
+        ("seed: 1", "seed: one", "seed:", "expected a whole number"),
+        (
+            "timeline:\n",
+            "timeline:\n  null: {at: 1s, who: phone-1, do: register}\n",
+            "null:",
+            "null is not allowed here",
+        ),
+        ("seed: 1", "seed: 010", "seed:", "expected a whole number"),
         (
             "export_keys: true",
             "export_keys: yes",
             "export_keys:",
-            "true or false expected",
+            "expected a boolean",
         ),
         (
             "at: 1s",
@@ -611,29 +631,28 @@ const WORDS: [(&str, &str, &str, &str); 23] = [
         "5g_aka",
     ),
     (
-        "/$defs/GroupFile/properties/device",
-        "timeline:",
-        "groups:\n  a: {count: 1, first_supi: imsi-999700000000002, gnbs: [gnb-1], \
-             open_session_after: 1ms, device: WORD}\ntimeline:",
-        "camera",
-    ),
-    (
         "/$defs/ProfileFile/properties/subscription",
         "timeline:",
         "profiles:\n  a: {subscription: WORD}\ntimeline:",
         "wrong_key",
     ),
     (
+        "/$defs/ChangedPreset/properties/subscription/anyOf/0",
+        "timeline:",
+        "profiles:\n  a: {preset: simple_phone/1, subscription: WORD}\ntimeline:",
+        "wrong_key",
+    ),
+    (
+        "/$defs/ChangedPreset/properties/authentication/anyOf/0",
+        "timeline:",
+        "profiles:\n  a: {preset: simple_phone/1, authentication: WORD}\ntimeline:",
+        "5g_aka",
+    ),
+    (
         "/$defs/ProfileFile/properties/authentication",
         "timeline:",
         "profiles:\n  a: {authentication: WORD}\ntimeline:",
         "5g_aka",
-    ),
-    (
-        "/$defs/ProfileFile/properties/device",
-        "timeline:",
-        "profiles:\n  a: {open_session_after: 1ms, device: WORD}\ntimeline:",
-        "camera",
     ),
     (
         "/$defs/Link/properties/interface",

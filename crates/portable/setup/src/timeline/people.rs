@@ -5,7 +5,7 @@ use std::fmt;
 use std::net::Ipv4Addr;
 
 use rusty_core_node::{NodeId, Time};
-use rusty_core_scenario::{Mix, Name, Part, chance};
+use rusty_core_scenario::{Mix, Name, Part, ProfileName, chance};
 use rusty_core_sim::Nodes;
 use serde::{Deserialize, Serialize};
 
@@ -47,7 +47,7 @@ pub(crate) struct Choice {
     /// No node is in it twice.
     of: Vec<Row>,
     /// Only phones with one of these profiles, if there are any here.
-    profiles: BTreeSet<Name>,
+    profiles: BTreeSet<ProfileName>,
     /// Only phones that use one of these gNBs, if there are any here.
     at_gnb: BTreeSet<NodeId>,
     /// Only those who have begun the step with this number.
@@ -210,7 +210,7 @@ impl Choice {
     }
 
     /// All with one of the profiles.
-    fn fitting(&self, profiles: &ByPhone<Name>) -> impl Iterator<Item = NodeId> {
+    fn fitting(&self, profiles: &ByPhone<ProfileName>) -> impl Iterator<Item = NodeId> {
         let all = self.of.iter().flat_map(|row| row.nodes());
         all.filter(|&node| {
             let mut profile = profiles.get(node).into_iter();
@@ -220,7 +220,11 @@ impl Choice {
 
     /// All who can be among them, whatever happens in the run. `profiles` has the profile of each
     /// phone with one.
-    pub(super) fn all_possible(&self, dice: Dice<'_>, profiles: &ByPhone<Name>) -> Vec<NodeId> {
+    pub(super) fn all_possible(
+        &self,
+        dice: Dice<'_>,
+        profiles: &ByPhone<ProfileName>,
+    ) -> Vec<NodeId> {
         let depends = !self.at_gnb.is_empty() || self.step.is_some() || self.except.is_some();
         let all = self.fitting(profiles).collect();
         match self.part {
@@ -237,7 +241,7 @@ impl Choice {
         dice: Dice<'_>,
         among: Option<&BTreeMap<NodeId, Time>>,
         begun: &BTreeMap<u32, BTreeSet<NodeId>>,
-        profiles: &ByPhone<Name>,
+        profiles: &ByPhone<ProfileName>,
         nodes: &dyn Nodes<AnyNode>,
     ) -> Vec<NodeId> {
         let has_begun = |step: Option<u32>, node| {

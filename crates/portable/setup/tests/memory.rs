@@ -89,10 +89,10 @@ fn what_is_there_from_the_start_counts() {
     const HANDOVER: &str = include_str!("../../../../scenarios/moving-phones.yaml");
     let size = Growth::start(TRAFFIC).unwrap().size();
     let (phones, gnbs) = (size.phones, size.gnbs);
-    assert_eq!(memory_besides(&size, 1000), 160 * 1000);
+    assert_eq!(memory_besides(&size, 1000), 185 * 1000);
     // Only those of the groups have traffic.
     assert!(size.streams > 0 && size.streams <= phones);
-    let needs = phones * PHONE + size.streams * STREAM + 160 * 1000;
+    let needs = phones * PHONE + size.streams * STREAM + 185 * 1000;
     assert_eq!(memory_of(&size, 1000), needs);
     let words = format!("{phones} phones, {gnbs} gNB and 1000 octets of text");
     assert_eq!(describe_size(&size, 1000), words);

@@ -18,22 +18,23 @@ gnbs:
 
 phones: {}
 
+profiles:
+  person: {preset: simple_phone/1, open_session_after: 500ms}
+
 groups:
   people:
     count: 20
     first_supi: imsi-999700000000001
     gnbs: [gnb-1]
     slice: "1"
-    open_session_after: 500ms
-    device: smartphone
+    profile: person
     real_packets: "10%"
   cameras:
     count: 4
     first_supi: imsi-999700000001001
     gnbs: [gnb-1]
     slice: "1"
-    open_session_after: 1s
-    device: camera
+    profile: simple_camera/1
     real_packets: "0%"
   meters:
     count: 30

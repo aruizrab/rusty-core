@@ -465,10 +465,10 @@ fn with_group(lines: &str, group: &str) -> String {
 fn groups_send_to_a_server() {
     let everywhere = "servers: {cache: {}}";
     for sends in [
-        "device: sensor",
-        "traffic: {app: {every: 1s, uplink: {packets: 1, octets: 100}}}",
+        "profile: simple_sensor/1",
+        "open_session_after: 1s, traffic: {app: {every: 1s, uplink: {packets: 1, octets: 100}}}",
     ] {
-        let group = format!("open_session_after: 1s, {sends}, server: cache");
+        let group = format!("{sends}, server: cache");
         let scenario = parse(&with_group(everywhere, &group));
         let group = scenario.groups.values().next().unwrap();
         let server = group.portions[0]
@@ -479,20 +479,17 @@ fn groups_send_to_a_server() {
             .server
             .as_ref();
         assert_eq!(server.unwrap().as_str(), "cache");
-        let yaml = with_group(
-            TWO,
-            &format!("open_session_after: 1s, {sends}, server: cache"),
-        );
+        let yaml = with_group(TWO, &format!("{sends}, server: cache"));
         rejects(&yaml, &[("cache", "no UPF reaches both east and cache")]);
     }
     rejects(
         &with_group(everywhere, "open_session_after: 1s, server: cache"),
-        &[("cache", "`server` needs the key `device` or `traffic`")],
+        &[("cache", "`server` needs the key `traffic`")],
     );
     let hash = |group| parse(&with_group(everywhere, group)).hash();
     assert_eq!(
-        hash("open_session_after: 1s, device: sensor, server: internet"),
-        hash("open_session_after: 1s, device: sensor"),
+        hash("profile: simple_sensor/1, server: internet"),
+        hash("profile: simple_sensor/1"),
     );
 }
 
@@ -500,7 +497,7 @@ fn groups_send_to_a_server() {
 fn moving(lines: &str) -> String {
     with_group(
             lines,
-            "open_session_after: 1s, device: sensor, server: cache, points: [{x: 0, y: 0}, {x: 500, y: 0}], mobility: {model: path, speed: 5km/h}",
+            "open_session_after: 1s, traffic: {app: {every: 1min, uplink: {packets: 1, octets: 100}}}, server: cache, points: [{x: 0, y: 0}, {x: 500, y: 0}], mobility: {model: path, speed: 5km/h}",
         )
         .replace(
             "gnbs:\n  west",
