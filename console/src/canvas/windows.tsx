@@ -138,11 +138,18 @@ function MessageWindow(
     onClose();
   };
   const moveByKey = (event: KeyboardEvent) => {
+    if (event.altKey || event.ctrlKey || event.metaKey) return;
     const way = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] }[event.key];
     if (!way) return;
     event.preventDefault();
     event.stopPropagation();
-    onMove(...place(x + (way[0] as number) * 20, y + (way[1] as number) * 20));
+    const [right, down] = [(way[0] as number) * 20, (way[1] as number) * 20];
+    const own = element.current;
+    if (!event.shiftKey || !own) return onMove(...place(x + right, y + down));
+    // As when its corner is dragged. On a phone, its size is fixed.
+    if (getComputedStyle(own).resize === "none") return;
+    own.style.width = `${own.offsetWidth + right}px`;
+    own.style.height = `${own.offsetHeight + down}px`;
   };
   const title = window.names.join(" – ");
   return (
@@ -169,7 +176,12 @@ function MessageWindow(
           grip.current = undefined;
         }}
       >
-        <button type="button" class="title" title="Drag it, or use the arrow keys" onKeyDown={moveByKey}>
+        <button
+          type="button"
+          class="title"
+          title="Drag it, or use the arrow keys. With Shift, they change the size of the window."
+          onKeyDown={moveByKey}
+        >
           <b>{title}</b>
         </button>
         <span class="acts">

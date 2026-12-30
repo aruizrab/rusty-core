@@ -23,7 +23,7 @@ npm run dev       # Serves it on http://127.0.0.1:8123/
 A core in the browser runs only a little ahead of what you see, and waits when you pause. If the filters hide what it does, it goes on
 until something happens that they show. *Run until* lets it run until that happens or the scenario ends. It gives the same events as `rusty-core sim` with the same scenario and version, which *About this
 run* names. The strip next to the buttons ends where the core is now. The page forgets the run when you close it or open another. In a test, 910 phones with 760,000 events took 10 seconds until the
-end. 3.7 million events need 0.4 GB of memory while they are kept, and more for a moment when they are read. The core has its own [limits](browser.md) for the size of a scenario.
+end. 3.7 million events need about 0.65 GB of memory while they are shown, and more for a moment when they are read. The core has its own [limits](browser.md) for the size of a scenario.
 
 A recording can come from somebody you do not know. Whatever it says is shown as text and can start nothing, neither in the page nor on a
 core. If it is damaged, or made to be too much for the page, a message says what is wrong with it: no name can have more than 1,000
@@ -90,7 +90,8 @@ A live run that meets its first fault later goes there when you look for a fault
   and the canvas says how many it leaves out.
 - **Words below a mark** are what a phone or gNB last said about itself. In a part of a run, they stay away until it says something.
 - **Move** the canvas or a mark by dragging, or with Shift and the arrow keys. The wheel zooms, as do two fingers and the buttons at the right.
-  The last of them puts everything back. A window moves by its title, by dragging or with the arrow keys, and Escape closes it. Tab leads to the lines
+  The last of them puts everything back. A window moves by its title, by dragging or with the arrow keys, and Escape closes it. Its size changes by dragging its corner,
+  or with Shift and the arrow keys on its title. Tab leads to the lines
   of the network, and the arrow keys from one to the next.
 
 The canvas plays what the filters let through, and nothing else.

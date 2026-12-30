@@ -1,6 +1,6 @@
 // What of a run is on the screen: the filters, the silences, and why something happened.
 import { PROCEDURES } from "./derive.ts";
-import { kindNumber as kinds, NONE, type Run } from "./run.ts";
+import { isUnderWay, kindNumber as kinds, NONE, type Run } from "./run.ts";
 
 /** What messages and other events can be filtered by. The services of the core are one interface each, and count as one here. */
 export const GROUPS = [
@@ -315,7 +315,8 @@ export function answersLostBefore(run: Run, row: number): number[] {
   const led = new Set<number>();
   for (let next = handled + 1; next < row; next++) {
     const from = run.cause[next] as number;
-    if (run.node[next] === run.node[row]) {
+    // What happened to a message under way has its sender as the node, and the arrival comes from that.
+    if (run.node[next] === run.node[row] && !isUnderWay(run.kind[next])) {
       if (from === handled && run.kind[next] === kinds.sent && run.time[next] === run.time[set]) led.add(next);
     } else if (led.has(from)) {
       led.add(next);

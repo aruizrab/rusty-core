@@ -6,7 +6,7 @@ import { nextToFollow, Play } from "../canvas/play.ts";
 import { sentence } from "../text.ts";
 import { PROCEDURES } from "./derive.ts";
 import { load, open } from "./load.ts";
-import { kindNumber, NONE } from "./run.ts";
+import { kindNumber, NONE, OUTSIDE } from "./run.ts";
 import {
   answersLostBefore,
   causesOf,
@@ -18,6 +18,7 @@ import {
   histogram,
   lineOf,
   lostBefore,
+  neverArrived,
   proceduresIn,
   show,
   spanOf,
@@ -286,6 +287,7 @@ describe("why something happened", () => {
       ...[sent(14, 13, "gnb-1", "amf", "Done"), arrives(15, 14, "amf")],
       ...[sent(16, 15, "amf", "gnb-1", "Thanks"), drop(17, 16)],
       timer(18, 10, "timer_expired"),
+      { id: 19, node: "smf", kind: "reported", name: "Up" },
     ];
     const lines = events.map((event) => `${JSON.stringify({ time_ns: event.id >= 8 ? 1 : 0, ...event })}\n`);
     const { source } = await open({ name: "answers", jsonl: new File(lines, "events.jsonl") });
@@ -294,6 +296,70 @@ describe("why something happened", () => {
     assert.deepEqual(lostBefore(run, 8), []);
     assert.deepEqual(answersLostBefore(run, 18), []);
     assert.deepEqual(answersLostBefore(run, 6), []);
+  });
+
+  for (const kind of ["fault", "step", "limit"] as const) {
+    test(`follows a message through a ${kind} under way`, async () => {
+      // The request is late, and so is the first answer. The second answer is lost.
+      const under = (id: number, cause: number, node: string, name = "Delayed") =>
+        ({ id, cause, node, kind, name, octets: "02" }) as const;
+      const events = [
+        { id: 0, node: "gnb-1", kind: "started" },
+        { id: 1, cause: 0, node: "gnb-1", peer: "amf", kind: "sent", interface: "n2", name: "Ask", octets: "01" },
+        { id: 2, cause: 0, node: "gnb-1", kind: "timer_set", name: "Retry" },
+        under(3, 1, "gnb-1"),
+        under(4, 3, "gnb-1", "Changed"),
+        { id: 5, cause: 4, node: "amf", peer: "gnb-1", kind: "received", interface: "n2", name: "Ask" },
+        { id: 6, cause: 5, node: "amf", peer: "gnb-1", kind: "sent", interface: "n2", name: "Late", octets: "03" },
+        under(7, 6, "amf"),
+        { id: 8, cause: 5, node: "amf", peer: "gnb-1", kind: "sent", interface: "n2", name: "Lost", octets: "04" },
+        under(9, 8, "amf", "Dropped"),
+        { id: 10, cause: 2, node: "gnb-1", kind: "timer_expired", name: "Retry" },
+        { id: 11, cause: 7, node: "gnb-1", peer: "amf", kind: "received", interface: "n2", name: "Late" },
+      ];
+      const lines = events.map((event) => `${JSON.stringify({ time_ns: event.id > 2 ? event.id : 0, ...event })}\n`);
+      const { source } = await open({ name: "under way", jsonl: new File(lines, "events.jsonl") });
+      const { run } = await load(source, {}, () => {});
+      assert.deepEqual([...answersLostBefore(run, 10)], [8]);
+      assert.deepEqual(lostBefore(run, 10), []);
+      assert.deepEqual([run.message[1], run.message[6], run.message[8]], [5, 11, NONE]);
+      const contents = await Promise.all([5, 11].map((row) => source.content(run.content[row] as number)));
+      assert.deepEqual(
+        contents.map(({ octets }) => [...(octets ?? [])]),
+        [[2], [3]],
+      );
+      // Up to there, the late answer can still arrive, and so can the rest of a message of which a limit dropped a part.
+      const part = await load(source, { span: { from: 0, to: 10 } }, () => {}, undefined, 0);
+      assert.deepEqual([part.run.message[6], part.run.message[8]], [OUTSIDE, kind === "limit" ? OUTSIDE : NONE]);
+    });
+  }
+
+  test("says that a message never arrived that a limit gave back", async () => {
+    const events = [
+      { id: 0, node: "gnb-1", kind: "started" },
+      { id: 1, node: "phone-1", kind: "started" },
+      {
+        id: 2,
+        cause: 0,
+        node: "gnb-1",
+        peer: "phone-1",
+        kind: "sent",
+        interface: "radio",
+        name: "Setup",
+        octets: "01",
+      },
+      { id: 3, cause: 2, node: "gnb-1", kind: "limit", name: "Returned" },
+      { id: 4, cause: 3, node: "gnb-1", peer: "phone-1", kind: "received", interface: "radio", name: "NotSent" },
+      { id: 5, node: "gnb-1", kind: "reported", name: "Up" },
+    ];
+    const lines = events.map((event) => `${JSON.stringify({ time_ns: event.id, ...event })}\n`);
+    const { source } = await open({ name: "returned", jsonl: new File(lines, "events.jsonl") });
+    const { run } = await load(source, {}, () => {});
+    assert.ok(neverArrived(run, 2));
+    assert.equal((await source.content(run.content[4] as number)).octets, undefined);
+    // It is known before the run ends.
+    const part = await load(source, { span: { from: 0, to: 4 } }, () => {}, undefined, 0);
+    assert.ok(neverArrived(part.run, 2));
   });
 
   test("goes forward too", () => {

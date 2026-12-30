@@ -47,10 +47,10 @@ const openFilters = (page) => page.do(() => [...document.querySelectorAll(".filt
 /** Texts with too little contrast to what is behind them (WCAG 2.2, 1.4.3). */
 function paleTexts() {
   const pen = new OffscreenCanvas(1, 1).getContext("2d", { willReadFrequently: true });
-  const paint = (colors) => {
-    pen.fillStyle = "white";
-    pen.fillRect(0, 0, 1, 1);
-    for (const color of colors) {
+  /** The color that is seen when these lie on each other, the last of them with an opacity. */
+  const paint = (colors, opacity = 1) => {
+    for (const [nth, color] of ["white", ...colors].entries()) {
+      pen.globalAlpha = nth === colors.length ? opacity : 1;
       pen.fillStyle = color;
       pen.fillRect(0, 0, 1, 1);
     }
@@ -69,11 +69,24 @@ function paleTexts() {
     const style = getComputedStyle(element);
     const isDrawn = element instanceof SVGElement;
     const behind = [];
-    // In a drawing, a rectangle right before the text is behind it.
-    const plate = isDrawn && element.previousElementSibling?.matches("rect") && element.previousElementSibling;
-    if (plate) behind.unshift(getComputedStyle(plate).fill);
-    for (let at = element; at; at = at.parentElement) if (!(at instanceof SVGElement)) behind.unshift(getComputedStyle(at).backgroundColor);
-    const [ground, ink] = [paint(behind), paint([...behind, isDrawn ? style.fill : style.color])].map(light);
+    if (isDrawn && style.paintOrder.startsWith("stroke") && style.stroke !== "none") {
+      // It has a border in the color of the ground.
+      behind.unshift(style.stroke);
+    } else if (isDrawn) {
+      // In a drawing, the shapes before the text that are around its middle are behind it.
+      const { x, y, width, height } = element.getBoundingClientRect();
+      for (let shape = element.previousElementSibling; shape; shape = shape.previousElementSibling) {
+        const box = shape.matches("rect, circle, path") && shape.getBoundingClientRect();
+        const isBehind = box && box.left <= x + width / 2 && box.right >= x + width / 2 && box.top <= y + height / 2 && box.bottom >= y + height / 2;
+        if (isBehind) behind.unshift(getComputedStyle(shape).fill);
+      }
+    }
+    let opacity = 1;
+    for (let at = element; at; at = at.parentElement) {
+      opacity *= getComputedStyle(at).opacity;
+      if (!(at instanceof SVGElement)) behind.unshift(getComputedStyle(at).backgroundColor);
+    }
+    const [ground, ink] = [paint(behind), paint([...behind, isDrawn ? style.fill : style.color], opacity)].map(light);
     const contrast = (Math.max(ground, ink) + 0.05) / (Math.min(ground, ink) + 0.05);
     const isLarge = Number.parseFloat(style.fontSize) >= (style.fontWeight >= 700 ? 18.66 : 24);
     if (contrast < (isLarge ? 3 : 4.5)) pale.push(`"${texts.currentNode.data.trim().slice(0, 40)}" has ${contrast.toFixed(1)}`);
@@ -193,15 +206,16 @@ timeline:
   lost: {at: 60s, for: 1s, who: {interface: radio, from: phone-2}, do: drop, count: 1}
 stop: {at: 200s}
 `;
+    // It waits for the button, and takes the start of its name.
     const press = (page, text) => page.until(`a button ${text}`, (text) => {
-      const button = [...document.querySelectorAll("button")].find((one) => one.innerText.startsWith(text));
+      const button = [...document.querySelectorAll("button")].find((one) => one.checkVisibility() && one.innerText.trim().startsWith(text));
       button?.click();
       return button !== undefined;
     }, text);
     const followed = (page) => page.do(() => document.querySelector(".phones [aria-current=true]").innerText);
     for (const isChosen of [false, true]) {
       const page = await browser.open("/console/", LAPTOP);
-      await press(page, "Write your own");
+      await press(page, "Start with nothing");
       await page.until("a place for the scenario", (scenario) => {
         const text = document.querySelector("textarea");
         if (!text) return false;
@@ -258,7 +272,8 @@ stop: {at: 200s}
   const away = ([x, y], [fromX, fromY]) => [Math.sign(x - fromX), Math.sign(y - fromY)];
 
   test("moves what can be dragged also with the keys", async () => {
-    const page = await browser.open("/console/?run=one-ping", LAPTOP);
+    // High, so that a window has room to move.
+    const page = await browser.open("/console/?run=one-ping", { ...LAPTOP, height: 1200 });
     const mark = "[data-mark]";
     // The network finds its place first.
     await middle(page, mark);
@@ -288,12 +303,47 @@ stop: {at: 200s}
     await page.do(() => document.querySelector("[data-line]").dispatchEvent(new MouseEvent("click", { bubbles: true })));
     const grip = await middle(page, ".window .title");
     const window = await placeOf(page, ".window");
-    await page.drag(grip, [-60, 0]);
+    const { room, size } = await page.do(() => {
+      const [room, own] = [".sheet", ".window"].map((one) => document.querySelector(one).getBoundingClientRect());
+      return { room: [room.left, room.top, room.right, room.bottom], size: [own.width, own.height] };
+    });
+    // Away from the nearer edges, so that nothing stops it.
+    const way = [0, 1].map((nth) => (window[nth] - room[nth] > room[nth + 2] - window[nth] - size[nth] ? -40 : 40));
+    await page.drag(grip, way);
     const moved = await placeOf(page, ".window");
-    assert.equal(away(moved, window)[0], -1, "a window follows the mouse");
+    assert.deepEqual([moved[0] - window[0], moved[1] - window[1]], way, "a window follows the mouse");
     await page.do(() => document.querySelector(".window .title").focus());
-    await page.press("ArrowRight");
-    assert.deepEqual(away(await placeOf(page, ".window"), moved), [1, 0], "a window follows the keys");
+    const KEYS = { ArrowRight: [20, 0], ArrowDown: [0, 20], ArrowLeft: [-20, 0], ArrowUp: [0, -20] };
+    let last = moved;
+    for (const [key, by] of Object.entries(KEYS)) {
+      await page.press(key);
+      const next = await placeOf(page, ".window");
+      assert.deepEqual([next[0] - last[0], next[1] - last[1]], by, `a window follows ${key}`);
+      last = next;
+    }
+
+    const sizeOf = async () => {
+      await wait(100);
+      return page.do(() => {
+        const { offsetWidth, offsetHeight } = document.querySelector(".window");
+        return [offsetWidth, offsetHeight];
+      });
+    };
+    const sizeBefore = await sizeOf();
+    const cornerOfWindow = await page.do(() => {
+      const { right, bottom } = document.querySelector(".window").getBoundingClientRect();
+      return [right - 5, bottom - 5];
+    });
+    await page.drag(cornerOfWindow, [-60, -50]);
+    let sizeNow = await sizeOf();
+    assert.deepEqual([sizeNow[0] - sizeBefore[0], sizeNow[1] - sizeBefore[1]], [-60, -50], "the size of a window follows the mouse");
+    await page.do(() => document.querySelector(".window .title").focus());
+    for (const [key, by] of Object.entries(KEYS)) {
+      await page.press(key, { shift: true });
+      const next = await sizeOf();
+      assert.deepEqual([next[0] - sizeNow[0], next[1] - sizeNow[1]], by, `the size of a window follows Shift and ${key}`);
+      sizeNow = next;
+    }
     assert.deepEqual(page.problems, []);
   });
 
@@ -306,14 +356,19 @@ stop: {at: 200s}
     await page.drag([left, middleOfStrip], [40, 0]);
     const [from, to] = await fields();
     assert.ok(first < from && from < to && to < last, `the mouse chooses from ${from} to ${to} s of ${first} to ${last} s`);
-    await page.do(() => {
-      const field = document.querySelector(".seconds");
-      field.focus();
-      field.select();
-    });
-    await page.type(String(first));
-    await page.press("Enter");
-    await page.until("the field changes the time", (from) => Number(document.querySelector(".seconds").value) < from, from);
+    for (const [nth, value] of [first, last].entries()) {
+      await page.do((nth) => {
+        const field = document.querySelectorAll(".seconds")[nth];
+        field.focus();
+        field.select();
+      }, nth);
+      await page.type(String(value));
+      await page.press("Enter");
+      await page.until(`field ${nth} changes the time`, (nth, chosen) => {
+        const now = Number(document.querySelectorAll(".seconds")[nth].value);
+        return nth === 0 ? now < chosen : now > chosen;
+      }, nth, [from, to][nth]);
+    }
 
     const sliders = await page.do(() => document.querySelectorAll(".player input[type=range]").length);
     assert.equal(sliders, 2);
@@ -354,6 +409,15 @@ stop: {at: 200s}
     });
     await page.tap(line);
     await page.until("the messages of the line", () => document.querySelector(".window"));
+    const sizeOf = () => page.do(() => {
+      const { width, height } = document.querySelector(".window").getBoundingClientRect();
+      return [width, height];
+    });
+    const size = await sizeOf();
+    await page.do(() => document.querySelector(".window .title").focus());
+    await page.press("ArrowUp", { shift: true });
+    await wait(100);
+    assert.deepEqual(await sizeOf(), size, "on a phone, a window keeps its size");
     assert.deepEqual(page.problems, []);
   });
 
@@ -487,22 +551,31 @@ stop: {at: 200s}
     test(isStill ? "keeps messages in one place for who wants less motion" : "shows how messages move", async () => {
       const page = await browser.open("/console/?run=one-ping", { ...LAPTOP, isStill });
       await page.until("the scenario runs", () => document.querySelector(".canvas [data-mark]"));
-      const places = await page.do(async () => {
+      const { places, moving } = await page.do(async () => {
         document.querySelector(".play").click();
         const seen = {};
+        const moving = new Set();
+        const seeFrame = async () => {
+          await new Promise(requestAnimationFrame);
+          for (const { effect } of document.getAnimations()) moving.add(effect.target.outerHTML.slice(0, 80));
+        };
         const end = performance.now() + 5000;
         while (performance.now() < end) {
-          await new Promise(requestAnimationFrame);
+          await seeFrame();
           const letter = document.querySelector(".letter")?.getAttribute("transform");
           if (letter) (seen[document.querySelector(".now").innerText] ??= new Set()).add(letter);
         }
-        return Object.values(seen).map((places) => places.size);
+        // The lines that have nothing to do with a chosen event step back.
+        document.querySelector(".play").click();
+        document.querySelector(".messages .line").click();
+        for (let frames = 0; frames < 30; frames++) await seeFrame();
+        return { places: Object.values(seen).map((places) => places.size), moving: [...moving] };
       });
       assert.ok(places.length > 1, "some messages were sent");
       if (isStill) assert.ok(Math.max(...places) === 1, `a message was in ${Math.max(...places)} places`);
       else assert.ok(Math.max(...places) > 3, "no message moved");
-      const moving = await page.do(() => document.getAnimations().length);
-      if (isStill) assert.equal(moving, 0);
+      if (isStill) assert.deepEqual(moving, []);
+      else assert.ok(moving.length > 0, "no line fades");
     });
   }
 });

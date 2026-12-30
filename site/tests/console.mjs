@@ -142,6 +142,17 @@ async function visit() {
     }).find(([, line]) => line) ?? [];
     sheet.dispatchEvent(new frame.contentWindow.PointerEvent("pointermove", { ...spot, pointerType: "mouse", bubbles: true }));
     await until(`the line ${line} is not highlighted`, () => line && underIt());
+    // It moves along when the view is dragged, and is highlighted again once the button is up.
+    const drag = (type, by, buttons) => sheet.dispatchEvent(new frame.contentWindow.PointerEvent(type, {
+      clientX: spot.clientX + by, clientY: spot.clientY + by, pointerType: "mouse", isPrimary: true, buttons, bubbles: true }));
+    // The browser knows no such pointer.
+    sheet.setPointerCapture = () => {};
+    drag("pointerdown", 0, 1);
+    drag("pointermove", 30, 1);
+    await until("a line is highlighted while the view is dragged", () => !underIt());
+    drag("pointerup", 30, 0);
+    await until("no line is highlighted after the view was dragged", underIt);
+    drag("pointermove", 30, 0);
     for (let step = 0; step < 30; step++) {
       sheet.dispatchEvent(new frame.contentWindow.KeyboardEvent("keydown", { key: "ArrowDown", shiftKey: true, bubbles: true }));
     }
