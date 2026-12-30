@@ -10,21 +10,23 @@ mod common;
 mod moving;
 mod online;
 
+use std::collections::BTreeSet;
+use std::sync::Arc;
 use std::time::Duration;
 
 use rusty_core_codec::{
     icmp::Echo,
-    load::Burst,
     nas::sm::{ReleaseCommand, SmCause},
     ngap::ChainingCount,
     rrc::{HandoverCommand, SecondGnbCommand, arrival_code},
+    stream::{First, Size, Stream},
     traffic::IpPacket,
 };
 use rusty_core_crypto::{TargetCell, key::KGnb};
 use rusty_core_node::{EventKind, NodeId, Observer, RunEvent, Time};
-use rusty_core_types::{PduSessionId, Qfi};
+use rusty_core_types::{PduSessionId, Qfi, Random};
 use rusty_core_ue::{
-    Command, Downlink, Event, Message, Misbehavior, Phone, Timer, Timing, Traffic, Uplink,
+    App, Command, Config, Downlink, Event, Message, Misbehavior, Phone, Timer, Traffic, Uplink,
 };
 
 use common::{Bench, PHONE, USER, challenge};
@@ -250,7 +252,12 @@ fn without_a_connection_there_is_no_second_gnb() {
 
 /// The gNB in the west has the session 1, and that in the east the session 2.
 fn with_a_session_at_each() -> Bench {
-    let mut bench = registered();
+    with_sessions(moving_config())
+}
+
+/// Session 1 goes through the first gNB, and session 2 through the second.
+fn with_sessions(config: Config) -> Bench {
+    let mut bench = Bench::registered_with(config);
     bench.open(1, 1, accept());
     bench.open(2, 2, accept());
     let use_east = Downlink::UseSecond {
@@ -464,30 +471,36 @@ fn takes_no_late_packets_without_a_connection() {
 /// Traffic takes the same way as a ping.
 #[test]
 fn sends_bursts_over_both_gnbs() {
-    let mut bench = with_a_session_at_each();
-    hear(&mut bench, Some(arrived(EAST)), 0);
-    for (session, gnb) in [(1, WEST), (2, EAST)] {
-        let traffic = Command::StartTraffic {
-            session: id(session),
-            to: HOST,
-            traffic: Traffic {
-                uplink: Burst::new(1, 100).unwrap(),
-                downlink: None,
-                every: Duration::from_millis(100),
-                timing: Timing::Steady,
-                real: false,
-            },
-            until: Time::MAX,
-        };
-        let mut log = Log::default();
-        bench
-            .sim
-            .send(USER, PHONE, Message::Command(traffic), &mut log);
-        let end = bench.sim.now().after(Duration::from_secs(1));
-        bench.sim.run_until(end, &mut log);
-        assert_ne!(log.0, []);
-        assert!(log.0.iter().all(|(to, _)| *to == gnb), "{log:?}");
-    }
+    let size = Size::Packets(Random::Fixed(1), Random::Fixed(100));
+    let apps = [1, 2].map(|session| App {
+        name: Arc::from("app"),
+        key: 1,
+        session: id(session),
+        stream: Stream {
+            every: Random::Fixed(100_000_000),
+            first: First::Every,
+            uplink: Some(size),
+            downlink: None,
+        },
+    });
+    let traffic = Traffic {
+        host: HOST,
+        apps: apps.into(),
+        key: 7,
+        real: false,
+        until: Time::ZERO.after(Duration::from_secs(60)),
+    };
+    let mut bench = with_sessions(Config {
+        traffic: Some(traffic),
+        ..moving_config()
+    });
+    let log = hear(&mut bench, Some(arrived(EAST)), 1000);
+    let sent = log.0.iter().filter_map(|(gnb, uplink)| match uplink {
+        Uplink::Data { session, .. } => Some((*session, *gnb)),
+        _ => None,
+    });
+    let ways = BTreeSet::from_iter(sent);
+    assert_eq!(ways, BTreeSet::from([(id(1), WEST), (id(2), EAST)]));
 }
 
 /// TS 38.331 §5.6.1.3.

@@ -7,7 +7,7 @@ use rusty_core_node::{EventId, NodeId, Time};
 use rusty_core_scenario::Scenario;
 use rusty_core_sim::{Action, Hook, Incident, Nodes};
 use rusty_core_types::PduSessionId;
-use rusty_core_ue::{Command, Traffic};
+use rusty_core_ue::Command;
 
 use crate::{AnyNode, Event, Message, Simulation, StepEvent, simulation::phone_node};
 
@@ -155,7 +155,6 @@ impl Run {
                 Message::Command(Command::Deregister) => "deregister",
                 Message::Command(Command::SwitchOff) => "switch_off",
                 Message::Command(Command::OpenSession { .. }) => "open_session",
-                Message::Command(Command::StartTraffic { .. }) => "start_traffic",
                 Message::Command(Command::Misbehave { .. }) => "misbehave",
                 Message::AmfCommand(_) => "network_deregister",
                 _ => "other",
@@ -163,25 +162,6 @@ impl Run {
             (told.at.as_millis(), word)
         });
         told.collect()
-    }
-
-    /// The traffic of the phones of a group, and when it starts.
-    fn traffic(&self, group: &str) -> BTreeMap<String, (Duration, Traffic, Time)> {
-        let told = self.of_group(group).into_iter();
-        let traffic = told.filter_map(|told| match &told.message {
-            Message::Command(Command::StartTraffic { traffic, until, .. }) => {
-                Some((told.phone.clone(), (told.at, *traffic, *until)))
-            }
-            _ => None,
-        });
-        traffic.collect()
-    }
-
-    /// The phones of a group that send real packets.
-    fn real(&self, group: &str) -> BTreeSet<String> {
-        let traffic = self.traffic(group).into_iter();
-        let real = traffic.filter(|(_, (_, traffic, _))| traffic.real);
-        real.map(|(phone, _)| phone).collect()
     }
 }
 
@@ -320,11 +300,6 @@ fn a_late_registration_leads_to_less() {
         late.map(|(_, word)| word).collect::<Vec<_>>()
     };
     // They open their sessions after one second.
-    assert_eq!(
-        again("27999ms"),
-        ["register", "open_session", "start_traffic"]
-    );
-    assert_eq!(again("28s"), ["register", "open_session"]);
     assert_eq!(again("28999ms"), ["register", "open_session"]);
     assert_eq!(again("29s"), ["register"]);
 }
@@ -446,66 +421,6 @@ fn a_phone_opens_no_session_for_a_registration_that_is_over() {
         ("2s", "network_deregister", &[3000]),
     ] {
         assert_eq!(opens(at, action), expected, "{action} at {at}");
-    }
-}
-
-#[test]
-fn traffic_starts_with_the_data_session() {
-    let run = Run::new(TRAFFIC);
-    for (group, count) in [("people", 20), ("cameras", 4), ("meters", 30)] {
-        let traffic = run.traffic(group);
-        assert_eq!(traffic.len(), count, "{group}");
-        for (phone, (at, _, until)) in traffic {
-            assert_eq!(until, Time::from_nanos(29_000_000_000), "{phone}");
-            let told = run.told.iter().filter(|told| told.phone == phone);
-            let opens = |told: &&Told| {
-                matches!(told.message, Message::Command(Command::OpenSession { .. }))
-            };
-            let opens: Vec<_> = told.filter(opens).map(|told| told.at).collect();
-            assert_eq!(opens, [at], "{phone}");
-        }
-    }
-}
-
-/// With 4,000 phones, a tenth is 400, give or take 19 (one standard deviation).
-#[test]
-fn the_share_of_real_packets_is_kept() {
-    let many = |share: &str| {
-        let yaml = edited(TRAFFIC, "count: 20", "count: 4000").replace("\"10%\"", share);
-        // The other groups need identities that are still free.
-        let yaml = yaml.replace("000001001", "000009001");
-        Run::new(&yaml.replace("000002001", "000009101")).real("people")
-    };
-    let tenth = many("\"10%\"");
-    assert!((320..=480).contains(&tenth.len()), "{}", tenth.len());
-    assert_eq!(many("\"0%\"").len(), 0);
-    assert_eq!(many("\"100%\"").len(), 4000);
-    // Whoever sends real packets also does with a larger share.
-    assert!(tenth.is_subset(&many("\"50%\"")));
-
-    let absent = edited(TRAFFIC, "    real_packets: \"10%\"\n", "");
-    assert_eq!(Run::new(&absent).real("people").len(), 20);
-}
-
-/// Which phones do so is part of the result of a seed, so change it only on purpose.
-/// Computed with Python.
-#[test]
-fn the_choice_of_phones_stays_the_same_between_versions() {
-    let chosen = Run::new(TRAFFIC).real("people");
-    assert_eq!(chosen, ["people-13", "people-17"].map(str::to_owned).into());
-}
-
-#[test]
-fn changing_one_group_leaves_the_traffic_of_the_others() {
-    let original = Run::new(TRAFFIC).traffic("people");
-    for (from, to) in [
-        ("every: 5s", "every: 1ms"),
-        ("cameras", "aliens"),
-        ("count: 30", "count: 3"),
-    ] {
-        assert!(TRAFFIC.contains(from), "{from}");
-        let changed = Run::new(&TRAFFIC.replace(from, to));
-        assert_eq!(changed.traffic("people"), original, "{to}");
     }
 }
 
