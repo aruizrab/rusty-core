@@ -757,6 +757,12 @@ hours (TS 24.501 §5.3.13), also not in a handover. If its group has no gNB in a
 or until it is told to `register`. A phone with `requested_slices` gets another answer from the core, and [may come
 back](#slices-that-go-away) to the area at any time.
 
+If the network does not answer a sleeping phone, it asks again every 15 s. After five requests without an
+answer it asks for nothing for a minute (TS 24.501 §5.6.1.7). A step that opens or closes a data session in that minute
+fails at once, and pings and traffic are not sent. The phone still registers or leaves when a step says so, and it
+answers if the core calls it. After the
+minute, a single request without an answer brings the next minute of silence.
+
 What a phone sends at the very moment when the gNB lets it go is lost. It repeats a request to open or close
 a data session at once, on a new connection. A packet is gone. A phone that was leaving has left, but the core
 takes it for registered until it comes back or was silent for too long.
@@ -895,7 +901,7 @@ better" means, for example `handover: {offset: 3, hysteresis: 1, time_to_trigger
 If the phone cannot go there, for example because the other gNB does not answer, it stays. Its gNB asks the
 same gNB again after 1 second at the earliest, and after each further failure waits twice as long, up to a
 minute. So a phone can stay for up to a minute after the other gNB works again. The wait ends early if a data
-session of the phone is opened or closed.
+session of the phone is opened or closed, or its rate limit changes.
 
 The new gNB takes the phone only if it proves that it has the right key. Both make that key on their own (TS 33.501
 §6.9.2), so a wrong one from the core makes the handover fail, and the phone connects again.
