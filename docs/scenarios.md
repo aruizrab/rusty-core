@@ -1055,7 +1055,8 @@ A few things to know:
 - A restarted function has the configuration and subscribers that it started with.
   The NSSF also remembers which slices are away. The PCF also remembers the changes and limits, the registered phones and
   which data sessions are open. Messages that were on their way still reach it, except on an association that is lost. A
-  phone only learns that its gNB restarted when it uses its connection the next time.
+  phone only learns that its gNB restarted when it uses its connection the next time. A gNB goes on counting its phones
+  and tunnels where it stopped, so that nothing from before fits one that came after.
 - The other functions notice a restart when they next hear from the restarted function, and then
   drop everything of its former life. Until then, they still count on it:
   - After a restart of the SMF, that is the next time the SMF answers the AMF about any session or has something for a phone, and the

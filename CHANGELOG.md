@@ -106,8 +106,6 @@ says how a new section is made.
 - `sim` tells everything in words, also what it showed as the inside of the program before. A phone that asks for nothing
   for a minute after five requests without an answer now says so. In the events, the reason is `Pausing` and
   not `NoAnswer`, or `NoUserPlane` for pings and traffic.
-- A phone that left, was refused or should register again ends its connection by itself after 10 seconds, if it misses
-  that the network has ended it. In the events of a run, its timer `PowerOff` is now `Release`.
 
 ## [0.3.0] - 2026-12-28
 
