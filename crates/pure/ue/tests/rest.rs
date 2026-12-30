@@ -150,7 +150,6 @@ fn a_quiet_phone_rests() {
         Downlink::CannotResume,
         Downlink::Release,
         Downlink::Reject { wait: None },
-        Downlink::NoConnection,
         Downlink::Nas(NasPdu(vec![1])),
         Downlink::SessionReleased { session: id(1) },
         Downlink::CallResting(InactiveRnti::new(1, 8)),
@@ -418,6 +417,11 @@ fn a_phone_that_gets_no_answer_updates_first() {
         let did = bench.is_not_taken_back(answer);
         cases.push((bench, did));
     }
+    // What it sent before it rested came too late for the gNB, which let it go.
+    let mut bench = Bench::resting();
+    let did = bench.is_not_taken_back(Downlink::NoConnection);
+    bench.ping();
+    cases.push((bench, did));
     for (mut bench, did) in cases {
         let InitialMessage::Registration(request) = bench.starts_with(&did) else {
             panic!("no update");

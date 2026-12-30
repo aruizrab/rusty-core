@@ -875,7 +875,7 @@ that it is back at once and the core has nothing to do. If something comes for i
 - A phone that moves to another gNB connects anew there, and what waited for it at the old one is lost. Real gNBs can
   fetch what the old one knows ([#763](https://github.com/aruizrab/rusty-core/issues/763)).
 - A phone that does not answer three calls, or does not say now and then that it is still there, loses its connection.
-- A phone that rests still counts in the [limit](#limits-of-the-network) `most_phones` of its gNB.
+- A phone that rests still counts in the [limit](#limits-of-the-network) `phones` of its cell.
 - A phone does not rest while it uses a second gNB, or while a handover goes on.
 - With `report_rests: true` in the section `network`, each gNB tells the core whenever a phone starts or stops resting (TS
   38.413 §8.3.5).
@@ -921,11 +921,11 @@ minutes longer than that, it does not call the phone any more. After the same ti
 ends its data sessions. In the section `network`, `periodic_update` sets another time. Phones can only be told 1 to 31
 times `2s`, `30s`, `1min`, `10min`, `1h`, `10h` or `320h` (TS 24.008 §10.5.7.4a).
 
-If a fault loses the message that ends a connection, the phone goes on as if it had one. It notices when it has
-something to send. After the core has let it go, refused what it asked for or told it to register again, it ends the
-connection itself after 10 seconds, or after 5 if it was switched off. It does not do that if it only has to register
-again and has a data session that can carry packets (TS 24.501 §5.3.1.3 e). A phone that says nothing until then does
-not report that it is still there, and the core gives it up.
+If a fault loses the message that ends a connection or lets a phone rest, the phone goes on as if nothing had
+happened. It notices when it has something to send. After the core has let it go, refused what it asked for or told it
+to register again, it ends the connection itself after 10 seconds, or after 5 if it was switched off. It does not do
+that if it only has to register again and has a data session that can carry packets (TS 24.501 §5.3.1.3 e). A phone
+that says nothing until then does not report that it is still there, and the core gives it up.
 
 A phone that hears nothing, for example because of a fault, does not learn that the core gave it up. At the end of
 a run, `sim` does not count it as registered, and does not count its data sessions. The same holds for a phone that has

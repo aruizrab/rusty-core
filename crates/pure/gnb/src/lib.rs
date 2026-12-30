@@ -446,6 +446,12 @@ impl Gnb {
             ctx.send(phone, Message::Downlink(Downlink::Heard(attempt)));
         }
         match uplink {
+            Uplink::Nas(_) | Uplink::HearsBetter(_) if self.has_missed_rest(phone, ctx) => {
+                ctx.emit(|| Event::Unexpected { from: phone });
+            }
+            Uplink::Data { .. } if self.has_missed_rest(phone, ctx) => {
+                ctx.emit(|| Event::PacketDropped(DropReason::UnknownSession));
+            }
             Uplink::Connect { .. } if !self.is_ready() => reject(phone, ctx),
             Uplink::Connect { nas, .. } if self.connections.is_copy(phone, &nas) => {
                 ctx.emit(|| Event::Unexpected { from: phone });

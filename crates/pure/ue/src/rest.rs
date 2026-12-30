@@ -165,7 +165,9 @@ impl Phone {
             (
                 Downlink::Release | Downlink::Reject { .. } | Downlink::NoConnection,
                 Some((_, true)),
-            ) => self.lose_rest(Lost::Failed, ctx),
+            )
+            // What the phone sent just before it rested came too late, and its gNB let it go.
+            | (Downlink::NoConnection, Some((_, false))) => self.lose_rest(Lost::Failed, ctx),
             (page @ Downlink::Page(_), Some((_, false))) => return Some(page),
             (Downlink::Resumed | Downlink::CannotResume, None) | (_, Some(_)) => {
                 ctx.emit(|| Event::Unexpected { from });

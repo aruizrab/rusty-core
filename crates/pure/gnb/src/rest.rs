@@ -21,7 +21,7 @@ use rusty_core_codec::{
     traffic::TunnelDatagram,
     xnap::CauseRadioNetwork as OnXnCause,
 };
-use rusty_core_node::{NodeId, TimerId};
+use rusty_core_node::{NodeId, Time, TimerId};
 use rusty_core_types::Teid;
 use serde::{Deserialize, Serialize};
 
@@ -33,6 +33,9 @@ use crate::{
 /// How long a phone may take to answer a call. It is longer than the 2.56 s after which every phone has
 /// listened once (TS 38.304 §7.1). TS 38.331 leaves it open.
 const ANSWER_TIMEOUT: Duration = Duration::from_secs(4);
+/// How long after the command to rest the gNB still hears the phone. It is as long as the phone has to go on
+/// after it got the command (TS 38.331 §5.3.8.3).
+const LAST_MOMENT: Duration = Duration::from_millis(60);
 /// How often a phone is called in a row. Our choice, the same as in our AMF.
 const MAX_CALLS: u8 = 3;
 /// How many packets wait for one phone. Our choice, the same as in our UPF.
@@ -58,6 +61,8 @@ struct Known {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 struct Resting {
+    /// When the gNB last told the phone to rest.
+    since: Time,
     /// If the phone has not said by then that it is there, it is gone.
     guard: TimerId,
     held: Vec<Held>,
@@ -85,7 +90,9 @@ impl Rests {
 
     /// The phone is gone, or comes back. Returns what waited for it.
     fn end(&mut self, id: RanUeNgapId, ctx: &mut Ctx<'_>) -> Option<Vec<Held>> {
-        let Resting { guard, held, call } = self.now.remove(&id)?;
+        let Resting {
+            guard, held, call, ..
+        } = self.now.remove(&id)?;
         ctx.cancel_timer(guard);
         if let Some((timer, _)) = call {
             ctx.cancel_timer(timer);
@@ -182,6 +189,7 @@ impl Gnb {
         self.end_second(id, OnXnCause::NormalRelease, ctx);
         self.send_to_rest(phone, id, every, ctx);
         let resting = Resting {
+            since: ctx.now(),
             guard: ctx.set_timer(every + LONGER, Timer::RestGuard(id)),
             held: Vec::new(),
             call: None,
@@ -341,6 +349,18 @@ impl Gnb {
         }
     }
 
+    /// Something comes from a phone. If the phone should rest since longer than a moment, it has not heard that
+    /// it has no radio any more, and loses its connection. Returns whether it does.
+    pub(crate) fn has_missed_rest(&mut self, phone: NodeId, ctx: &mut Ctx<'_>) -> bool {
+        let id = self.connections.of_phone(phone).map(|it| it.ran_id);
+        let resting = id.and_then(|id| self.rests.now.get(&id));
+        if resting.is_none_or(|it| ctx.now() <= it.since.after(LAST_MOMENT)) {
+            return false;
+        }
+        ctx.send(phone, Message::Downlink(Downlink::NoConnection));
+        self.lose(phone, ReleaseReason::MissedRest, ctx)
+    }
+
     /// The connection of a phone ends, which may rest. Packets for it are lost (TS 23.501 §5.3.3.2.5). If the
     /// AMF still knows the connection, it learns which of its messages did not arrive. Returns what the
     /// operator wanted, which fails without the connection.
@@ -442,6 +462,7 @@ impl Gnb {
         };
         let guard = ctx.set_timer(every + LONGER, Timer::RestGuard(id));
         ctx.cancel_timer(core::mem::replace(&mut resting.guard, guard));
+        resting.since = ctx.now();
         self.send_to_rest(phone, id, every, ctx);
         ctx.emit(|| Event::PhoneStillRests { phone });
         true

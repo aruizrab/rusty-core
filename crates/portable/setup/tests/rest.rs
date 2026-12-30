@@ -83,6 +83,7 @@ impl Observer<AnyNode> for Counts {
                 gnb::Event::RestingPhoneCalled { .. } => "called",
                 gnb::Event::PhoneReleased { reason, .. } => match reason {
                     gnb::ReleaseReason::NotReached => "not reached",
+                    gnb::ReleaseReason::MissedRest => "missed rest",
                     _ => "released",
                 },
                 gnb::Event::PhonePaged { .. } => "paged",
@@ -198,6 +199,43 @@ fn the_example_does_what_it_says() {
     assert!(called > 0 && called < came_back, "{called}");
     for nothing in ["amf served", "paged", "released", "not resumed"] {
         assert_eq!(counts.of(nothing), 0, "{nothing}");
+    }
+}
+
+/// The command to rest is lost. The phone notices as soon as it sends something, and is not called in vain.
+#[test]
+fn a_phone_that_does_not_know_that_it_should_rest_connects_again() {
+    let start_and_fault = "timeline:
+  lost: {at: 3500ms, for: 200ms, who: {interface: radio, to: g-1}, do: drop}
+  open: {at: 10s, who: g, do: STEP}";
+    for step in ["open_session, session: 2", "ping"] {
+        let yaml = r#"
+format: 2
+seed: 1
+network: {plmn: 999-70, slices: ["1"], report_rests: true}
+gnbs: {gnb: {id: 000001/24, tracking_area: "000001", rest_after: 2s}}
+phones: {}
+groups:
+  g: {count: 1, first_supi: imsi-999700000000001, gnbs: [gnb], open_session_after: 500ms}
+timeline:
+  start: {at: 1s, who: g, do: register}
+  again: {at: 12s, who: g, do: ping}
+capture: {interfaces: []}
+stop: {at: 20s}
+"#;
+        let yaml = edited(yaml, "timeline:", &start_and_fault.replace("STEP", step));
+        let (mut simulation, end) = start(&yaml);
+        let mut counts = Counts::default();
+        let before = Time::ZERO.after(Duration::from_secs(11));
+        simulation.sim.run_until(before, &mut counts);
+        assert_eq!(counts.of("missed rest"), 1, "{step}");
+        assert_eq!(counts.of("called"), 0, "{step}");
+        simulation.sim.run_until(end, &mut counts);
+        assert_eq!(counts.of("answered"), 1, "{step}");
+        // The packet with which it noticed is gone, and a request is not.
+        let gone = ["g-1 has 1 of 2 answers to its pings"];
+        let expected = if step == "ping" { &gone[..] } else { &[] };
+        assert_eq!(simulation.outcome().1, expected, "{step}");
     }
 }
 

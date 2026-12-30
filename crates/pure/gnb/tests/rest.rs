@@ -395,6 +395,70 @@ fn a_phone_that_does_not_come_is_given_up() {
     assert_eq!(missed, [(PHONE, one)]);
 }
 
+/// What a phone sends as long as it takes itself for connected.
+fn as_if_connected() -> [Uplink; 3] {
+    [Uplink::Nas(nas(5)), from_phone(1), BETTER]
+}
+
+/// TS 38.331 §5.3.8.3: a phone goes on for 60 ms after it was told to rest.
+#[test]
+fn what_a_phone_sent_just_before_it_rested_arrives() {
+    let moment = |after: Duration| at(2).after(after);
+    let soon = Duration::from_millis(60);
+    let [message, packet, better] = as_if_connected();
+    let mut bench = resting();
+    assert_eq!(bench.run_until(moment(soon)), []);
+    let did = bench.phone(PHONE, message.clone());
+    assert!(matches!(did[..], [Did::ToAmf(_)]), "{did:?}");
+    let did = bench.phone(PHONE, packet);
+    assert_eq!(did.len(), 1, "{did:?}");
+    assert!(!did.contains(&dropped(DropReason::UnknownSession)));
+    assert_eq!(bench.phone(PHONE, better), []);
+    // It still rests. The gNB hears nothing of it anyway.
+    assert_eq!(bench.phone(PHONE, Uplink::Silence), []);
+    assert_eq!(bench.amf(downlink_nas(7, 0)), call());
+
+    // The same after each time that it said that it is there.
+    let mut bench = resting();
+    bench.run_until(at(100));
+    resume(&mut bench, ResumeCause::Update);
+    let did = bench.phone(PHONE, message);
+    assert!(matches!(did[..], [Did::ToAmf(_)]), "{did:?}");
+}
+
+/// It has not heard that it should rest, so it would not hear a call either.
+#[test]
+fn a_phone_that_does_not_know_that_it_rests_loses_its_connection() {
+    let too_late = at(2).after(Duration::from_millis(60) + Duration::from_nanos(1));
+    for uplink in as_if_connected() {
+        let mut bench = resting();
+        assert_eq!(bench.run_until(too_late), []);
+        let did = bench.phone(PHONE, uplink.clone());
+        let last = match &uplink {
+            Uplink::Data { .. } => vec![dropped(DropReason::UnknownSession)],
+            _ => vec![Did::Reported(Event::Unexpected { from: PHONE })],
+        };
+        assert_eq!(did[0], Did::ToPhone(PHONE, Downlink::NoConnection));
+        assert!(
+            matches!(
+                did[1],
+                Did::ToAmf(ngap::Message::UeContextReleaseRequest(_))
+            ),
+            "{did:?}"
+        );
+        let released = Event::PhoneReleased {
+            phone: PHONE,
+            ran_ue_id: 0.into(),
+            reason: ReleaseReason::MissedRest,
+        };
+        assert_eq!(did[2], Did::Reported(released));
+        assert_eq!(did[3..], last, "{uplink:?}");
+        // The AMF looks for it from now on.
+        let calls = bench.amf(downlink_nas(7, 0));
+        assert!(!calls.contains(&call()[0]), "{calls:?}");
+    }
+}
+
 /// Our choice, the same as in our UPF.
 #[test]
 fn only_so_many_packets_wait() {
@@ -548,20 +612,6 @@ fn a_resting_phone_is_told_nothing() {
     assert_eq!(bench.run_until(at(10 * HALF_AN_HOUR)), []);
     let did = resume(&mut bench, ResumeCause::Called);
     assert_eq!(did[0], Did::ToPhone(PHONE, Downlink::CannotResume));
-}
-
-/// The gNB hears nothing of it anyway.
-#[test]
-fn what_a_phone_said_before_it_knew_that_it_rests_does_no_harm() {
-    let mut bench = resting();
-    assert_eq!(bench.phone(PHONE, Uplink::Silence), []);
-    assert_eq!(bench.phone(PHONE, BETTER), []);
-    assert_eq!(bench.run_until(at(60)), []);
-    let did = bench.phone(PHONE, from_phone(1));
-    assert!(matches!(did[..], [Did::ToUpf(_)]), "{did:?}");
-    let did = bench.phone(PHONE, Uplink::Nas(nas(1)));
-    assert!(matches!(did[..], [Did::ToAmf(_)]), "{did:?}");
-    assert_eq!(bench.amf(downlink_nas(7, 0)), call());
 }
 
 #[test]

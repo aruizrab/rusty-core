@@ -422,6 +422,7 @@ A phone can [rest](scenarios.md#quiet-phones) while the core takes it for connec
 | It says that it is still there | `Rests` | `PhoneStillRests` |
 | It is at another gNB, or its gNB forgot it. Then it connects anew | `NotResumed` | `PhoneNotResumed` |
 | It does not come | | `PhoneReleased` with the reason `NotReached` |
+| It has not heard that it should rest, because a message got lost, and sends something | | `PhoneReleased` with the reason `MissedRest` |
 
 With `report_rests`, the AMF also reports `Rests` and `RestsNoMore`. A packet for a phone that rests is dropped with the
 reason `Resting` if too many wait already, and with `NotReached` if the phone does not come.

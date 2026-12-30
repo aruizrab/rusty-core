@@ -926,6 +926,8 @@ pub enum ReleaseReason {
     PhoneSilent,
     /// The phone rested, and did not come when it was called, or did not say in time that it is there.
     NotReached,
+    /// The phone should rest, but went on as if it had a radio.
+    MissedRest,
     /// The phone connected again.
     Reconnected,
     /// The gNB and the AMF do not agree on its numbers (TS 38.413 §10.6).
