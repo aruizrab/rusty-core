@@ -11,13 +11,16 @@ use parquet::errors::ParquetError;
 use parquet::file::metadata::{
     FileMetaData, KeyValue, ParquetMetaData, ParquetMetaDataWriter, RowGroupMetaData,
 };
-use parquet::file::properties::{DEFAULT_CREATED_BY, EnabledStatistics, WriterProperties};
+use parquet::file::properties::{
+    DEFAULT_CREATED_BY, EnabledStatistics, WriterProperties, WriterPropertiesBuilder,
+};
 use parquet::file::writer::{SerializedFileWriter, SerializedRowGroupWriter};
 use parquet::schema::{
     parser::parse_message_type,
     types::{ColumnPath, SchemaDescPtr, SchemaDescriptor},
 };
 
+use super::phones::{self, PhoneRow};
 use super::{Row, SCHEMA};
 
 /// The name and the version of the crate that writes the file, as the file has them too.
@@ -39,6 +42,18 @@ const COLUMNS: &str = "
         optional binary name (string);
         optional binary octets;
         optional binary data (json);
+    }
+";
+
+/// The columns of the table of phones, in the order of [`phones::COLUMNS`].
+const PHONES: &str = "
+    message phone {
+        required binary phone (string);
+        required binary supi (string);
+        optional binary group (string);
+        optional binary profile (string);
+        optional binary preset (string);
+        optional binary values (json);
     }
 ";
 
@@ -108,14 +123,7 @@ struct Words {
 impl<W: Write + Send> ParquetTable<W> {
     pub(super) fn new(out: W) -> io::Result<Self> {
         let schema = Arc::new(parse_message_type(COLUMNS)?);
-        let version = KeyValue::new("rusty_core.schema".to_owned(), SCHEMA.to_string());
-        let mut properties = WriterProperties::builder()
-            .set_compression(Compression::SNAPPY)
-            // What the file says about each part of a group would wait in memory until the end. A
-            // group is so small that nobody has to skip parts of it.
-            .set_statistics_enabled(EnabledStatistics::Chunk)
-            .set_offset_index_disabled(true)
-            .set_key_value_metadata(Some(vec![version]));
+        let mut properties = properties(SCHEMA);
         // Numbers that mostly rise are small as differences. Other columns repeat their
         // values, except for the last two, where looking for repetition is wasted.
         for name in ["id", "cause", "label", "time_ns", "timer", "expires_ns"] {
@@ -202,6 +210,51 @@ impl<W: Write + Send> ParquetTable<W> {
         self.end += end_with(&self.columns, last)? - end_with(&self.columns, &[])?;
         Ok(())
     }
+}
+
+/// Writes the whole table of phones.
+pub(super) fn write_phones<W: Write + Send>(
+    out: W,
+    phones: impl IntoIterator<Item = io::Result<PhoneRow>>,
+) -> io::Result<W> {
+    let schema = Arc::new(parse_message_type(PHONES)?);
+    let mut properties = properties(phones::SCHEMA);
+    for name in ["phone", "supi"] {
+        // Each is there once.
+        properties = properties.set_column_dictionary_enabled(ColumnPath::from(name), false);
+    }
+    let mut file = SerializedFileWriter::new(out, schema, Arc::new(properties.build()))?;
+    let mut columns = phones::COLUMNS.map(|_| Texts::default());
+    let mut values = Vec::new();
+    let mut phones = phones.into_iter().peekable();
+    while phones.peek().is_some() {
+        for row in phones.by_ref().take(MAX_ROWS) {
+            let row = row?;
+            for (column, value) in columns.iter_mut().zip(row) {
+                column.add(value.as_deref().map(str::as_bytes));
+            }
+        }
+        let mut group = file.next_row_group()?;
+        for column in &mut columns {
+            column.write(&mut group, &mut values).map_err(as_it_was)?;
+        }
+        let written = group.close();
+        written.map_err(|error| as_it_was(error.into()))?;
+    }
+    let out = file.into_inner();
+    out.map_err(|error| as_it_was(error.into()))
+}
+
+/// What all our files have in common. `schema` is the version of the columns.
+fn properties(schema: u32) -> WriterPropertiesBuilder {
+    let version = KeyValue::new("rusty_core.schema".to_owned(), schema.to_string());
+    WriterProperties::builder()
+        .set_compression(Compression::SNAPPY)
+        // What the file says about each part of a group would wait in memory until the end. A
+        // group is so small that nobody has to skip parts of it.
+        .set_statistics_enabled(EnabledStatistics::Chunk)
+        .set_offset_index_disabled(true)
+        .set_key_value_metadata(Some(vec![version]))
 }
 
 /// How many octets a file with these groups would have at its end.

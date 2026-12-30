@@ -8,7 +8,7 @@
 
 use std::time::Duration;
 
-use rusty_core_scenario::{Name, Part, Scenario, Spread, Step, What, Who};
+use rusty_core_scenario::{Action, Name, Part, Scenario, Span, Spread, Step, What, Who};
 
 const EXAMPLE: &str = include_str!("../../../../scenarios/two-groups.yaml");
 
@@ -154,12 +154,12 @@ fn rejects_names_that_do_not_fit() {
         (
             "{share: \"10%\"}",
             "{share",
-            "this does not say whom to choose from, so add `of`, `at_gnb` or `step`",
+            "this does not say whom to choose from, so add `of`, `profile`, `at_gnb` or `step`",
         ),
         (
             "{}",
             "{}",
-            "this does not say whom to choose from, so add `of`, `at_gnb` or `step`",
+            "this does not say whom to choose from, so add `of`, `profile`, `at_gnb` or `step`",
         ),
         (
             "{step: people-arrive, except: people-arrive}",
@@ -792,4 +792,58 @@ fn the_hash_covers_who_does_a_step_and_how() {
     // Another way to write the same.
     assert_eq!(hash("who: [people]"), hash("who: {of: people}"));
     assert_eq!(hash("who: people"), hash("who: [people]"));
+}
+
+#[test]
+fn phones_vanish_and_come_back() {
+    for (keys, for_long, keeps) in [
+        ("", None, false),
+        ("for: 5s", Some(5), false),
+        ("for: 5s, keeps_keys: true", Some(5), true),
+        ("keeps_keys: false", None, false),
+    ] {
+        let step = step(&format!("at: 9s, who: people, do: vanish, {keys}"));
+        assert_eq!(
+            step.lasts,
+            for_long.map(|it| Span::fixed(Duration::from_secs(it)))
+        );
+        let What::Phones { action, .. } = step.what else {
+            panic!("{keys}: {:?}", step.what);
+        };
+        assert_eq!(action, Action::Vanish { keeps_keys: keeps });
+    }
+    // Everybody who comes back counts as registered for the steps that follow.
+    step("at: 9s, who: people-1, do: vanish, for: 50ms, every: 100ms, times: 3");
+    rejects(
+        &[
+            "a: {at: 9s, who: people, do: ping, keeps_keys: true}",
+            "b: {at: 9s, for: 1s, who: people, do: ping}",
+        ],
+        &[
+            ("true", "`keeps_keys` only belongs to `vanish`"),
+            (
+                "1s",
+                "`for` only belongs to `vanish`, `drop`, `delay`, `change`, `duplicate`, \
+                 `withdraw_slice` and `change_policy`",
+            ),
+        ],
+    );
+    let vanish = "a: {at: 9s, who: people, do: vanish";
+    rejects(
+        &[&format!("{vanish}, for: 600ms, over: 500ms, every: 1s}}")],
+        &[(
+            "1s",
+            "`over` and `for` together cannot take longer than `every`, or rounds would overlap",
+        )],
+    );
+    rejects(
+        &[
+            &format!("{vanish}}}"),
+            "b: {at: 9500ms, who: people, do: deregister}",
+        ],
+        &[(
+            "deregister",
+            "people has no registration left that this step could end",
+        )],
+    );
 }

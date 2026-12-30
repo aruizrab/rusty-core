@@ -336,6 +336,11 @@ impl Amf {
                 return self.renew_keys_if_needed(id, ctx);
             }
             Reach::Registered(id) => self.pass_on(id, &delivery, ctx),
+            // A new request of an SMF is refused then. This is an answer of one, which nobody would
+            // send again, or a request that waited before.
+            Reach::Accepted(id) if self.phones.is_updating(id) => {
+                return self.hold(id, delivery, ctx);
+            }
             Reach::Registering(_) | Reach::Accepted(_) => Err(namf::Error::RegistrationOngoing),
             Reach::Idle => self.deliver_to_idle(&delivery, ctx),
             Reach::Unknown => Err(namf::Error::ContextNotFound),
@@ -593,6 +598,13 @@ impl Delivery {
             Some(part) if matches!(part.command, ToGnb::SetUp(_) | ToGnb::Modify(_))
         );
         self.nas.is_some() && !has_part
+    }
+
+    /// Whether it has the gNB release the session with this number.
+    pub(crate) fn releases(&self, session: PduSessionId) -> bool {
+        let part = self.gnb.as_ref();
+        self.session == session
+            && part.is_some_and(|part| matches!(part.command, ToGnb::Release(_)))
     }
 
     /// For the session with this number. It has no content yet.

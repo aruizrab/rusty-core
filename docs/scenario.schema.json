@@ -19,6 +19,11 @@
           "type": "string"
         },
         {
+          "const": "vanish",
+          "description": "The phone is gone from one moment to the next and tells nobody, as with an empty battery.\nWith `for`, it registers again after that time, if it was registered before or about to be.",
+          "type": "string"
+        },
+        {
           "const": "network_deregister",
           "description": "The network deregisters the phone (TS 24.501 §5.5.2.3).",
           "type": "string"
@@ -235,6 +240,10 @@
           "$ref": "#/$defs/Names",
           "description": "Only these: phones, groups of phones, gNBs or core functions by their names."
         },
+        "profile": {
+          "$ref": "#/$defs/Names",
+          "description": "Only phones with one of these profiles. That is decided before `share` and `count`."
+        },
         "share": {
           "$ref": "#/$defs/Percent",
           "description": "The chance of each one to be among them, such as \"80%\". More than zero. The seed and the\nname of the step decide it, for each one alone."
@@ -306,6 +315,21 @@
       "maxLength": 99,
       "pattern": "^[0-9A-Za-z]([0-9A-Za-z-]{0,61}[0-9A-Za-z])?(\\.[0-9A-Za-z]([0-9A-Za-z-]{0,61}[0-9A-Za-z])?)*$",
       "type": "string"
+    },
+    "Eir": {
+      "additionalProperties": false,
+      "description": "The register of devices that are not allowed.",
+      "properties": {
+        "prohibited": {
+          "description": "The phones and groups whose devices are not allowed, such as stolen ones. The core\nrefuses them when they register.",
+          "items": {
+            "$ref": "#/$defs/Name"
+          },
+          "type": "array",
+          "uniqueItems": true
+        }
+      },
+      "type": "object"
     },
     "Environment": {
       "description": "The kind of place, which decides how signals spread.",
@@ -479,7 +503,7 @@
         },
         {
           "const": "sbi",
-          "description": "Between the AMF, AUSF, UDM, SMF, NSSF and PCF.",
+          "description": "Between the AMF, AUSF, UDM, SMF, NSSF, PCF and 5G-EIR.",
           "type": "string"
         }
       ]
@@ -506,6 +530,14 @@
     "GnbFile": {
       "additionalProperties": false,
       "properties": {
+        "cannot_protect": {
+          "description": "What it cannot do for the packets of phones on the radio. It refuses data sessions that\nrequire it.",
+          "items": {
+            "$ref": "#/$defs/RadioProtection"
+          },
+          "type": "array",
+          "uniqueItems": true
+        },
         "height": {
           "description": "Height of its antenna above the ground in meters. If absent, what is usual in the\n`environment`: 35, 25 or 10.",
           "format": "uint8",
@@ -548,8 +580,12 @@
     },
     "GroupFile": {
       "additionalProperties": false,
-      "description": "Phones that have the same configuration. They are called like the group, followed by a\nhyphen and their number from 1.",
+      "description": "Phones that belong together. They are called like the group, followed by a\nhyphen and their number from 1.",
       "properties": {
+        "area": {
+          "$ref": "#/$defs/Area",
+          "description": "Where phones are that stay at a place or move at random. If this and `points` are absent, all\nphones of the group always hear their gNB. Needs the section `radio`."
+        },
         "authentication": {
           "$ref": "#/$defs/Authentication",
           "default": "5g_aka",
@@ -572,7 +608,7 @@
           "type": "string"
         },
         "gnbs": {
-          "description": "Names of the gNBs that the phones connect to. They take turns: the first phone uses\nthe first gNB, the second phone the second one, and so on. With `mobility`, each phone\ncan use all of these gNBs, and takes the one that it hears best.",
+          "description": "Names of the gNBs that the phones connect to. They take turns: the first phone uses\nthe first gNB, the second phone the second one, and so on. With `area` or `points`, each\nphone can use all of these gNBs, and takes the one that it hears best.",
           "items": {
             "$ref": "#/$defs/Name"
           },
@@ -582,11 +618,23 @@
         },
         "mobility": {
           "$ref": "#/$defs/MobilityFile",
-          "description": "How the phones move, from when they first register on. If absent, they are nowhere, and always\nhear their gNB."
+          "description": "How the phones move from when they first register on, if their group says where they are. If\nabsent, each one stays at a random place in the `area` of the group."
         },
         "open_session_after": {
           "$ref": "#/$defs/Time",
           "description": "How long after it starts to register each phone opens an IPv4 data session, such as\n\"1s\", each time that it registers. More than zero. If it is not registered by then, it\nopens the session as soon as it is. If absent, it does not open one."
+        },
+        "points": {
+          "description": "The places that phones with the model `path` pass. Needs the section `radio`.",
+          "items": {
+            "$ref": "#/$defs/Position"
+          },
+          "minItems": 2,
+          "type": "array"
+        },
+        "profile": {
+          "$ref": "#/$defs/Mix",
+          "description": "The profiles of the phones, from the section `profiles`. A group without this key can have\nthe keys of a profile itself."
         },
         "real_packets": {
           "$ref": "#/$defs/Percent",
@@ -693,7 +741,7 @@
       "properties": {
         "from": {
           "$ref": "#/$defs/Name",
-          "description": "Only messages that this node sends: a gNB, a phone, a UPF, a server, `amf`, `ausf`, `udm`,\n`smf`, `nssf` or `pcf`. Any if absent."
+          "description": "Only messages that this node sends: a gNB, a phone, a UPF, a server, `amf`, `ausf`, `udm`,\n`smf`, `nssf`, `pcf` or `eir`. Any if absent."
         },
         "interface": {
           "$ref": "#/$defs/FaultInterface",
@@ -709,14 +757,40 @@
       ],
       "type": "object"
     },
+    "Mix": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Name",
+          "description": "All phones have this one."
+        },
+        {
+          "description": "Each of these has the same number of phones, or one more than others.",
+          "items": {
+            "$ref": "#/$defs/Name"
+          },
+          "maxItems": 100,
+          "minItems": 1,
+          "type": "array",
+          "uniqueItems": true
+        },
+        {
+          "additionalProperties": false,
+          "description": "Each of these has its share of the phones.",
+          "minProperties": 1,
+          "patternProperties": {
+            "^[a-z0-9-]{1,63}$": {
+              "$ref": "#/$defs/Percent"
+            }
+          },
+          "type": "object"
+        }
+      ],
+      "description": "Which profiles the phones of a group have: the name of one, a list of names for equal parts, or names with\nshares that add up to 100%. Which phone has which one is random, but how many is not."
+    },
     "MobilityFile": {
       "additionalProperties": false,
-      "description": "How the phones of a group move.",
+      "description": "How phones move.",
       "properties": {
-        "area": {
-          "$ref": "#/$defs/Area",
-          "description": "Where they are. Only for `still` and `random_waypoint`, which need it."
-        },
         "model": {
           "$ref": "#/$defs/MobilityModel",
           "description": "How they choose where to go."
@@ -725,14 +799,6 @@
           "$ref": "#/$defs/Time",
           "default": "0s",
           "description": "How long they wait at each place. Only for `random_waypoint`."
-        },
-        "points": {
-          "description": "The places that they pass. Only for `path`, which needs it.",
-          "items": {
-            "$ref": "#/$defs/Position"
-          },
-          "minItems": 2,
-          "type": "array"
         },
         "speed": {
           "$ref": "#/$defs/Speed",
@@ -745,21 +811,21 @@
       "type": "object"
     },
     "MobilityModel": {
-      "description": "How the phones of a group move.",
+      "description": "How phones move.",
       "oneOf": [
         {
           "const": "still",
-          "description": "Each phone stays at a random place in `area`.",
+          "description": "Each phone stays at a random place in the `area` of its group.",
           "type": "string"
         },
         {
           "const": "path",
-          "description": "All go along the straight lines between `points`, then back, and so on.",
+          "description": "All go along the straight lines between the `points` of their group, then back, and so on.",
           "type": "string"
         },
         {
           "const": "random_waypoint",
-          "description": "Each phone goes to a random place in `area`, waits for the time `pause`, and goes to the\nnext one.",
+          "description": "Each phone goes to a random place in the `area` of its group, waits for the time `pause`, and goes\nto the next one.",
           "type": "string"
         }
       ]
@@ -790,6 +856,10 @@
     "NetworkFile": {
       "additionalProperties": false,
       "properties": {
+        "eir": {
+          "$ref": "#/$defs/Eir",
+          "description": "The equipment identity register (5G-EIR), which keeps devices out of the network. If\nabsent, the network has none, and no phone is asked which device it is."
+        },
         "nssf": {
           "$ref": "#/$defs/Nssf",
           "description": "The network slice selection function (NSSF), as `{}`. If absent, the network has none, and\nthe AMF decides by itself which slices a phone gets."
@@ -813,7 +883,7 @@
             "ciphering": "nea2",
             "concealment": "profile_a"
           },
-          "description": "How signaling is protected."
+          "description": "How signaling and the packets of phones are protected."
         },
         "servers": {
           "additionalProperties": false,
@@ -954,6 +1024,78 @@
       ],
       "type": "object"
     },
+    "ProfileFile": {
+      "additionalProperties": false,
+      "description": "What phones are and do by themselves. The phones of a group can have different profiles.",
+      "properties": {
+        "authentication": {
+          "$ref": "#/$defs/Authentication",
+          "default": "5g_aka",
+          "description": "How these phones and the core authenticate each other."
+        },
+        "device": {
+          "$ref": "#/$defs/Device",
+          "description": "What kind of device the phones are, which decides their traffic unless `traffic` does."
+        },
+        "mobility": {
+          "$ref": "#/$defs/MobilityFile",
+          "description": "How the phones move from when they first register on, if their group says where they are. If\nabsent, each one stays at a random place in the `area` of the group."
+        },
+        "open_session_after": {
+          "$ref": "#/$defs/Time",
+          "description": "How long after it starts to register each phone opens an IPv4 data session, such as\n\"1s\", each time that it registers. More than zero. If it is not registered by then, it\nopens the session as soon as it is. If absent, it does not open one."
+        },
+        "requested_slices": {
+          "description": "The slices that the phones ask for, 1 to 8. They need not be in the subscription or\nin the network, to see how the core refuses them. If absent, the core chooses.",
+          "items": {
+            "$ref": "#/$defs/SliceText"
+          },
+          "maxItems": 8,
+          "minItems": 1,
+          "type": "array",
+          "uniqueItems": true
+        },
+        "server": {
+          "$ref": "#/$defs/Name",
+          "default": "internet",
+          "description": "The server that the phones exchange this traffic with, by its name in `servers`. If absent,\n`internet`."
+        },
+        "slice": {
+          "$ref": "#/$defs/SliceText",
+          "description": "The only slice in the subscription of these phones. If absent, they may use every\nslice of the network."
+        },
+        "subscription": {
+          "$ref": "#/$defs/Subscription",
+          "default": "valid",
+          "description": "What the core knows about these phones."
+        },
+        "traffic": {
+          "$ref": "#/$defs/TrafficFile",
+          "description": "What each phone sends from when it opens its data session until one second before the\nend of the run. If this and `device` are absent, nothing."
+        }
+      },
+      "type": "object"
+    },
+    "Protection": {
+      "description": "Whether the radio has to do something for the packets of a data session (TS 23.501 §5.10.3).",
+      "oneOf": [
+        {
+          "const": "required",
+          "description": "A gNB that cannot do it refuses the session.",
+          "type": "string"
+        },
+        {
+          "const": "preferred",
+          "description": "A gNB that cannot do it says so, and serves the session without it.",
+          "type": "string"
+        },
+        {
+          "const": "not_needed",
+          "description": "No gNB does it.",
+          "type": "string"
+        }
+      ]
+    },
     "RadioFile": {
       "additionalProperties": false,
       "description": "How well phones hear the gNBs, by the model of TR 38.901.",
@@ -977,7 +1119,7 @@
         "measure_every": {
           "$ref": "#/$defs/Time",
           "default": "200ms",
-          "description": "How often a phone in a group with `mobility` measures the cells and reports where it is.\nAt least `1ms`."
+          "description": "How often a phone in a group with `area` or `points` measures the cells and reports where it is.\nAt least `1ms`."
         },
         "power": {
           "default": 46,
@@ -993,6 +1135,21 @@
       ],
       "type": "object"
     },
+    "RadioProtection": {
+      "description": "Something that a gNB can do for the packets of data sessions.",
+      "oneOf": [
+        {
+          "const": "integrity",
+          "description": "Nobody can change them.",
+          "type": "string"
+        },
+        {
+          "const": "ciphering",
+          "description": "Nobody can read them.",
+          "type": "string"
+        }
+      ]
+    },
     "Rate": {
       "description": "How much may be sent: a whole number from 1 to 65535 and one of the units kbps, Mbps, Gbps\nand Tbps. At most 4Tbps.\n\nAny such rate fits the message to the phone, but 65537kbps does not (TS 24.501 §9.11.4.14).",
       "pattern": "^[1-9][0-9]{0,4}(kbps|Mbps|Gbps|Tbps)$",
@@ -1000,7 +1157,7 @@
     },
     "Security": {
       "additionalProperties": false,
-      "description": "How signaling is protected. Integrity protection is always 128-NIA2.",
+      "description": "How signaling and the packets of phones are protected. The integrity protection of signaling is\nalways 128-NIA2.",
       "properties": {
         "ciphering": {
           "$ref": "#/$defs/Ciphering",
@@ -1011,6 +1168,10 @@
           "$ref": "#/$defs/Concealment",
           "default": "profile_a",
           "description": "Concealment of the permanent identity when a phone sends it."
+        },
+        "user_traffic": {
+          "$ref": "#/$defs/UserTraffic",
+          "description": "Protection of the packets of phones on the radio."
         }
       },
       "type": "object"
@@ -1166,11 +1327,16 @@
         },
         "for": {
           "$ref": "#/$defs/TimeOrRange",
-          "description": "After how long it is undone: messages are safe again, a slice comes back, or a policy\nends. It can be a range. Until the end of the run if absent."
+          "description": "After how long it is undone: messages are safe again, a slice comes back, a policy ends, or\neach phone that vanished registers again, counted from its own turn. It can be a\nrange. Until the end of the run if absent."
         },
         "gap": {
           "$ref": "#/$defs/Time",
           "description": "They do it one after the other, in the order of their numbers, with this time in between."
+        },
+        "keeps_keys": {
+          "default": false,
+          "description": "Whether a phone still has its keys when it comes back after `vanish`. Without it, a phone\nthat was not deregistered before has lost them, as with an empty battery (TS 24.501 §4.4.2.1).",
+          "type": "boolean"
         },
         "optional": {
           "default": false,
@@ -1461,6 +1627,23 @@
         }
       ]
     },
+    "UserTraffic": {
+      "additionalProperties": false,
+      "description": "How gNBs have to protect the packets of data sessions on the radio (TS 33.501 §6.6.1). The\nsimulated radio only signals it.",
+      "properties": {
+        "ciphering": {
+          "$ref": "#/$defs/Protection",
+          "default": "required",
+          "description": "Whether nobody can read them."
+        },
+        "integrity": {
+          "$ref": "#/$defs/Protection",
+          "default": "required",
+          "description": "Whether nobody can change the packets."
+        }
+      },
+      "type": "object"
+    },
     "Who": {
       "anyOf": [
         {
@@ -1524,6 +1707,16 @@
       "patternProperties": {
         "^[a-z0-9-]{1,63}$": {
           "$ref": "#/$defs/PhoneFile"
+        }
+      },
+      "type": "object"
+    },
+    "profiles": {
+      "additionalProperties": false,
+      "description": "What phones of groups are and do by themselves, by the name of the profile.",
+      "patternProperties": {
+        "^[a-z0-9-]{1,63}$": {
+          "$ref": "#/$defs/ProfileFile"
         }
       },
       "type": "object"

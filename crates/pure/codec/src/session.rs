@@ -232,3 +232,90 @@ impl From<ArpPriority> for u8 {
         priority.0
     }
 }
+
+/// Whether the radio has to protect the packets of a data session in one way (TS 23.501 §5.10.3).
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
+)]
+pub enum Protection {
+    /// It has to. A gNB that cannot do it refuses the session.
+    #[default]
+    Required,
+    /// It should. A gNB that cannot do it says so.
+    Preferred,
+    /// It must not.
+    NotNeeded,
+}
+
+/// How fast a phone can check the integrity of its packets, in one direction (TS 38.413
+/// §9.3.1.103).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum CheckedRate {
+    /// 64 kbit/s.
+    Kbps64,
+    /// As fast as it can send or receive.
+    #[default]
+    Full,
+}
+
+/// [`CheckedRate`] in both directions.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct CheckedRates {
+    /// From the phone.
+    pub uplink: CheckedRate,
+    /// To the phone.
+    pub downlink: CheckedRate,
+}
+
+/// How the packets of a data session have to be protected on the radio. By default, in both ways.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct TrafficProtection {
+    /// Whether nobody can change them.
+    pub integrity: Protection,
+    /// Whether nobody can read them.
+    pub ciphering: Protection,
+}
+
+/// What the SMF tells a gNB about the protection of a data session (TS 33.501 §6.6.1).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct SecurityPolicy {
+    /// What it wants.
+    pub wanted: TrafficProtection,
+    /// How fast the phone can check that nobody changed its packets. The SMF says it unless nobody
+    /// has to.
+    pub rates: Option<CheckedRates>,
+}
+
+/// How a gNB protects the packets of a data session.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct Protected {
+    /// Whether nobody can change them.
+    pub integrity: bool,
+    /// Whether nobody can read them.
+    pub ciphering: bool,
+}
+
+impl TrafficProtection {
+    /// Whether a gNB that protects the packets like this may serve the session: nothing that is
+    /// [`Protection::Required`] is missing.
+    #[must_use]
+    pub const fn accepts(self, protected: Protected) -> bool {
+        (protected.integrity || !matches!(self.integrity, Protection::Required))
+            && (protected.ciphering || !matches!(self.ciphering, Protection::Required))
+    }
+
+    /// Whether nothing that is [`Protection::Preferred`] is missing either.
+    #[must_use]
+    pub const fn is_fulfilled_by(self, protected: Protected) -> bool {
+        (protected.integrity || matches!(self.integrity, Protection::NotNeeded))
+            && (protected.ciphering || matches!(self.ciphering, Protection::NotNeeded))
+    }
+
+    /// Whether something is [`Protection::Preferred`], so that a gNB has to say what it does (TS 38.413
+    /// §8.2.1.2).
+    #[must_use]
+    pub const fn asks_for_report(self) -> bool {
+        matches!(self.integrity, Protection::Preferred)
+            || matches!(self.ciphering, Protection::Preferred)
+    }
+}

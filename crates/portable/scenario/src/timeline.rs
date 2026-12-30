@@ -72,6 +72,9 @@ pub struct Who {
     /// One of these, or a phone of one of these groups. Any phone if empty.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub of: Vec<Name>,
+    /// A phone with one of these profiles, sorted. Any if empty.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub profiles: Vec<Name>,
     /// A phone that uses one of these gNBs at that moment. Any if empty.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub at_gnb: Vec<Name>,

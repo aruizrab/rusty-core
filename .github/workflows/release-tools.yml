@@ -42,9 +42,7 @@ jobs:
         id: tools
         with:
           # The same in release.yml, or it finds nothing.
-          path: |
-            ~/.cargo/bin/cargo-about
-            ~/.cargo/bin/cargo-cyclonedx
+          path: ~/.cargo/bin/cargo-cyclonedx
           key: release-tools-${{ matrix.runner }}-${{ hashFiles('scripts/install-release-tools.sh', 'rust-toolchain.toml') }}
       - run: rustup toolchain install && scripts/install-release-tools.sh
         if: steps.tools.outputs.cache-hit != 'true'

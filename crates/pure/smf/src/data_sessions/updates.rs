@@ -5,7 +5,7 @@ use rusty_core_codec::{
         NasContainer, Side,
         sm::{self, ReleaseReject, SmCause, Status, Transaction},
     },
-    ngap::SetupResponseTransfer,
+    ngap::{SetupFailureTransfer, SetupResponseTransfer},
     sbi::{
         Request, RequestId,
         nsmf::{
@@ -72,22 +72,25 @@ impl Smf {
                 let response = SetupResponseTransfer::decode(&transfer.0).ok();
                 self.set_up(context, update, response.as_ref(), ctx);
             }
-            // What these say more than their kind changes nothing.
-            (None, Some(FromGnb::NotSetUp(_))) => self.not_set_up(context, update, ctx),
+            (None, Some(FromGnb::NotSetUp(transfer))) => {
+                let failure = SetupFailureTransfer::decode(&transfer.0).ok();
+                self.not_set_up(context, update, failure.map(|failure| failure.cause), ctx);
+            }
             (None, Some(FromGnb::Modified(transfer))) => {
                 self.gnb_modified(context, update, &transfer, ctx);
             }
             (None, Some(FromGnb::NotModified(transfer))) => {
                 self.gnb_not_modified(context, update, &transfer, ctx);
             }
+            // What this says more than its kind changes nothing.
             (None, Some(FromGnb::Released(_))) => self.gnb_released(context, update, ctx),
             (None, Some(FromGnb::PathSwitch(transfer))) => {
                 self.switch_path(context, update, &transfer, ctx);
             }
             // TS 29.502 §5.2.2.3.3. The gNB can set it up again when there is something to send.
             // If the gNB let it go because the UPF lost it, the SMF finds that out here.
-            (None, Some(FromGnb::NoPathSwitch(_) | FromGnb::LetGo(_))) => {
-                self.suspend(context, update, ctx);
+            (None, Some(FromGnb::NoPathSwitch(transfer) | FromGnb::LetGo(transfer))) => {
+                self.let_go(context, update, &transfer, ctx);
             }
             // These come with the state of the handover.
             (
