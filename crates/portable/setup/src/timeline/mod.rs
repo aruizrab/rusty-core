@@ -1273,7 +1273,7 @@ impl Timeline {
                     let message = gnb::Command::HandOver {
                         phone: node,
                         to,
-                        hears: phone.can_hear(to) && !self.off.contains_key(&to),
+                        hears: phone.can_hear(to),
                     };
                     self.due.push_back(Due::Told {
                         cause,
@@ -1354,6 +1354,11 @@ impl Timeline {
     /// Whether this gNB has no link to the AMF now, because a step says so.
     pub(crate) fn is_cut_off(&self, gnb: NodeId) -> bool {
         self.off.contains_key(&gnb) || self.cut.contains_key(&gnb)
+    }
+
+    /// Whether this gNB started after it was off, and the core has yet to accept it.
+    pub(crate) fn is_starting(&self, gnb: NodeId) -> bool {
+        self.starting_gnbs.contains_key(&gnb)
     }
 
     /// Remembers which gNBs phones do not hear any more, or hear again. One that starts sends nothing

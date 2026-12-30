@@ -320,6 +320,53 @@ fn a_phone_waits_for_a_gnb() {
     assert_eq!(log.times("phone-1", "registered"), [1000, 40_000]);
 }
 
+/// Also if it measures, or is told to do something, at the very moment when the gNB starts, or while that
+/// waits for the core.
+#[test]
+fn no_phone_hears_a_gnb_before_the_core_has_accepted_it() {
+    let (start, end) = MOVING.split_once("groups:").unwrap();
+    let (_, end) = end.split_once("\ncapture:").unwrap();
+    for (cut, back) in [
+        ("", 15_000),
+        ("cut: {at: 9s, for: 20s, who: west, do: disconnect}", 29_000),
+    ] {
+        let yaml = format!(
+            "{start}groups:
+  meter:
+    count: 1
+    first_supi: imsi-999700000000101
+    gnbs: [west]
+    area: {{from: {{x: 20, y: 20}}, to: {{x: 60, y: 60}}}}
+timeline:
+  reg: {{at: 1s, who: meter, do: register}}
+  gone: {{at: 5s, for: 10s, who: west, do: fail}}
+  open: {{at: 8s, who: meter, do: open_session}}
+  ping: {{at: 40s, who: meter, do: ping}}
+  {cut}
+capture:{}",
+            end.replacen("at: 30s", "at: 60s", 1)
+        );
+        let mut simulation = ready(&yaml);
+        let mut log = Log {
+            names: simulation.names.clone(),
+            ..Log::default()
+        };
+        let end = Time::ZERO.after(Duration::from_secs(60));
+        simulation.sim.run_until(end, &mut log);
+        assert_eq!(simulation.outcome().1, [""; 0], "{cut}");
+        let found = log.times("meter-1", "cell found");
+        assert_eq!(found, log.times("west", "ready")[1..], "{cut}");
+        assert!((back..=back + 5000).contains(&found[0]), "{found:?}");
+        assert_eq!(log.times("meter-1", "answered"), [40_000], "{cut}");
+    }
+
+    let cut = "cut: {at: 20s, for: 40s, who: gnb-1, do: disconnect}";
+    let ping = "ping: {at: 40s, who: phone-1, do: ping}";
+    let (_, log) = run(&[FAIL, cut, ping]);
+    let ready = log.times("gnb-1", "ready");
+    assert_eq!(log.times("phone-1", "cell found"), ready[1..]);
+}
+
 /// Where the gNBs of a scenario are, the phones of the one that failed go to the others.
 #[test]
 fn phones_find_another_gnb() {

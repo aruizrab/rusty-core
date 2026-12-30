@@ -1304,15 +1304,19 @@ reaches it.
   `run`, SCTP takes 15 to 20 seconds. Until then, the AMF and the UPF count on the gNB, and what they send there is lost. Then the
   AMF ends the connections of its phones, and calls them through other gNBs if it has something for them.
 - **A gNB that starts again** has the configuration that it started with, and connects to the core and to its neighbors.
-  Phones hear it from then on. If it is back before anybody noticed, phones only learn that it lost its state when they use
+  Phones hear it once the core has accepted it. If it is back before anybody noticed, phones only learn that it lost its state when they use
   their connection.
 - **Other gNBs are not told.** One that wants to hand a phone over to it gets no answer. A phone measures only gNBs that are on,
   so this happens only at the moment of the failure.
-- **If another step says something else meanwhile**, the newest `fail` says when the gNB is back. `restart` does nothing to a gNB
-  that is off.
+- **If another step says something else meanwhile**, the newest `fail` says when the gNB is back, also if that is sooner, and the
+  newest `disconnect` with `for` says when it has its link again. `restart` does nothing to a gNB that is off.
 
 While a gNB has no link to the core, phones still hear it, but it turns away those that want to connect. It asks the AMF
-every five seconds to accept it, so it can take so long until it is ready after `for`.
+every five seconds to accept it, so it can take so long until it is ready after `for`. What phones want meanwhile can be lost for
+longer than the link:
+
+- A step such as `open_session` fails, because the phone has no connection, and the phone does not try again.
+- A phone that registers tries five times, ten seconds apart, and then waits 12 minutes (TS 24.501 §5.5.1.2.7).
 
 At the end of a run, a gNB that is still off or without its link is not a problem, nor is what became of phones that hear no
 gNB. `sim` counts only gNBs that are on as connected.

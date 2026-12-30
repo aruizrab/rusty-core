@@ -97,7 +97,7 @@ impl<N: Node, H: Hook<N>> Underway for Kept<'_, N, H> {
     }
 
     fn is_off(&self, peer: NodeId) -> bool {
-        self.off.contains_key(&peer)
+        self.off.contains_key(&peer) || self.hook.is_silent(peer)
     }
 }
 
