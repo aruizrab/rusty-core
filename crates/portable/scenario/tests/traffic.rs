@@ -407,6 +407,16 @@ fn rejects_numbers_that_cannot_be() {
             "1 to 10000 packets",
         ),
         (
+            "packets: 2",
+            "packets: {each_time: {average: 100, at_most: 10001}}",
+            "1 to 10000 packets",
+        ),
+        (
+            UPLINK,
+            "uplink: {size: {each_time: {median: 1kB, average: 2kB, at_most: 14MB}}}",
+            "40 to 13580000 octets",
+        ),
+        (
             UPLINK,
             "uplink: {packets: 2}",
             "either `packets` and `octets`",

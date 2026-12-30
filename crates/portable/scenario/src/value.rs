@@ -65,6 +65,16 @@ impl Value {
         }
     }
 
+    /// What the file says as the most of a distribution.
+    pub(crate) const fn limit(&self) -> Option<u64> {
+        match self {
+            Self::EachTime(
+                Random::Exponential { at_most, .. } | Random::LogNormal { at_most, .. },
+            ) => *at_most,
+            _ => None,
+        }
+    }
+
     /// The lowest average that a phone can have.
     pub(crate) fn least_average(&self) -> u64 {
         self.most_often().average()

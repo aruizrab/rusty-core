@@ -491,6 +491,23 @@ fn packets_that_overtake_others_are_no_copies() {
     assert_eq!(counts.repeated, Amount::default());
 }
 
+/// The phone sleeps, and its request to come back crosses with the page for the packet of the host.
+#[test]
+fn a_phone_and_a_host_can_begin_at_the_same_moment() {
+    let run = two_streams(
+        ", inactivity_timer: 10s",
+        [
+            "every: 1min, downlink: {size: 1kB}",
+            "every: 1min, uplink: {size: 100B}, downlink: {size: 100B}",
+        ],
+        "",
+        600,
+    );
+    assert_eq!(run.wrong, [""; 0]);
+    let counts = run.phones["g-1"];
+    assert_eq!((counts.wanted.packets, counts.received.packets), (18, 18));
+}
+
 /// Each time, the hosts were not done with what the phone had ordered.
 #[test]
 fn a_phone_that_comes_and_goes_gets_no_copies() {

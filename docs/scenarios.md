@@ -982,7 +982,7 @@ Each of these times, sizes, rates and numbers can also be random:
 | `{each_time: {average: 40s}}` | for each burst, from an exponential distribution, as when things happen independently of each other |
 | `{each_time: {median: 200kB, average: 800kB}}` | for each burst, from a log-normal distribution: mostly small, with a few very large ones |
 
-The last two can have `at_most`, and what is more than that becomes that, which lowers the average. With `{median: 200kB, average: 800kB, at_most: 10MB}` it is about
+The last two can have `at_most`, within the same limits. What is more than that becomes that, which lowers the average. With `{median: 200kB, average: 800kB, at_most: 10MB}` it is about
 700 kB, and with `at_most: 1MB` only 360 kB. A burst that
 they would make larger or smaller than possible gets the nearest size that is. So with `rate`, keep the average
 burst well below the limit, or the phone gets less than the rate. `first` cannot have `each_time`.

@@ -165,6 +165,7 @@ fn check_value<T>(
 ) {
     let value = &found.value.value;
     let (least, most) = value.extremes();
+    let most = value.limit().unwrap_or(most);
     let message = problem_of(value).or_else(|| (least < from || most > to).then(message));
     if let Some(message) = message {
         problems.add(found.referenced, message);
