@@ -723,14 +723,15 @@ impl File {
             }
             if let Some(preset) = &profile.value.based_on {
                 let name = &preset.value;
-                let message = if profile.value.present().next().is_none() {
-                    Some(format!(
-                        "`based_on` only informs, so these phones do nothing by themselves. To get the \
-                         values of the preset, write `preset: {name}`"
-                    ))
-                } else {
-                    presets::unknown_one(name)
-                };
+                let is_alone = profile.value.present().next().is_none();
+                let message = presets::unknown_one(name).or_else(|| {
+                    is_alone.then(|| {
+                        format!(
+                            "`based_on` only informs, so these phones do nothing by themselves. To \
+                             get the values of the preset, write `preset: {name}`"
+                        )
+                    })
+                });
                 if let Some(message) = message {
                     hints.add(preset.referenced, message);
                 }
