@@ -860,6 +860,50 @@ fn a_gnb_can_let_quiet_phones_go() {
     );
 }
 
+#[test]
+fn a_gnb_can_let_quiet_phones_rest() {
+    let area = "    tracking_area: \"000001\"";
+    let with = |keys: &str| edited(area, &format!("{area}\n    {keys}"));
+    let default = Scenario::parse(EXAMPLE).unwrap();
+    let mut gnbs = default.gnbs.values();
+    assert!(gnbs.all(|gnb| gnb.rest_after.is_none()));
+    assert!(!default.network.report_rests);
+    for keys in [
+        "rest_after: 1s",
+        "rest_after: 1s\n    inactivity_timer: 1001ms",
+    ] {
+        let scenario = Scenario::parse(&with(keys)).unwrap();
+        let mut rests = scenario.gnbs.values().map(|gnb| gnb.rest_after);
+        assert_eq!(rests.next(), Some(Some(Duration::from_secs(1))));
+        assert_ne!(scenario.hash(), default.hash());
+    }
+    let short = with("rest_after: 999ms");
+    rejects(&short, &[("rest_after:", "has to be at least `1s`")]);
+    let late = with("inactivity_timer: 5s\n    rest_after: 5s");
+    let expected = "`rest_after` has to be less than the `inactivity_timer`";
+    rejects(&late, &[("rest_after:", expected)]);
+}
+
+#[test]
+fn a_network_can_know_which_phones_rest() {
+    let area = "    tracking_area: \"000001\"";
+    let restful = edited(area, &format!("{area}\n    rest_after: 5s"));
+    let with = |yaml: &str, reports: bool| {
+        let network = format!("network:\n  report_rests: {reports}");
+        yaml.replacen("network:", &network, 1)
+    };
+    let before = Scenario::parse(&restful).unwrap();
+    let silent = Scenario::parse(&with(&restful, false)).unwrap();
+    assert_eq!(silent.hash(), before.hash());
+    let known = Scenario::parse(&with(&restful, true)).unwrap();
+    assert!(known.network.report_rests);
+    assert_ne!(known.hash(), before.hash());
+    // No phone rests.
+    assert!(Scenario::parse(&with(EXAMPLE, false)).is_ok());
+    let expected = "`report_rests` needs a gNB with `rest_after`";
+    rejects(&with(EXAMPLE, true), &[("report_rests:", expected)]);
+}
+
 /// Phones can be told only some times (TS 24.008 §10.5.7.4a).
 #[test]
 fn a_network_says_how_often_phones_say_that_they_are_there() {

@@ -52,6 +52,7 @@ impl Phone {
         self.unsent.clear();
         self.pings.forget(ctx);
         self.stop_measuring(ctx);
+        self.stop_resting(ctx);
         self.forget_wanted(ctx);
         self.forget_until_switched_on(ctx);
         self.advance(ctx, |phone, state, ctx| {

@@ -410,6 +410,22 @@ A phone can drop a connection and connect to the same gNB again while something 
 way. So the first message of the new one has a number, `attempt` in `data`, and the gNB first answers `Heard` with it on
 `radio`. The phone ignores whatever arrives before that.
 
+### Phones that rest
+
+A phone can [rest](scenarios.md#quiet-phones) while the core takes it for connected:
+
+| What happens | The phone reports | The gNB reports |
+|---|---|---|
+| It is quiet, and rests | `Rests` | `PhoneRests` |
+| Something comes for it | | `RestingPhoneCalled`, for each call |
+| It comes back. `cause` says why: `Called`, `Signaling` or `Data` | `Resumed` | `PhoneResumed` |
+| It says that it is still there | `Rests` | `PhoneStillRests` |
+| It is at another gNB, or its gNB forgot it. Then it connects anew | `NotResumed` | `PhoneNotResumed` |
+| It does not come | | `PhoneReleased` with the reason `NotReached` |
+
+With `report_rests`, the AMF also reports `Rests` and `RestsNoMore`. A packet for a phone that rests is dropped with the
+reason `Resting` if too many wait already, and with `NotReached` if the phone does not come.
+
 ### Where phones are
 
 A phone of a group that [moves](scenarios.md#movement) reports `Measured` at regular times, from when it

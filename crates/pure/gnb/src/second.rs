@@ -269,6 +269,9 @@ impl Gnb {
 
     /// Whoever operates the network wants something.
     pub(crate) fn obey(&mut self, command: Command, ctx: &mut Ctx<'_>) {
+        if self.keeps_command(&command, ctx) {
+            return;
+        }
         match command {
             Command::AddNeighbor { gnb, neighbor } => self.add_neighbor(gnb, neighbor, ctx),
             Command::TakePhones(most) => self.set_most_phones(most),

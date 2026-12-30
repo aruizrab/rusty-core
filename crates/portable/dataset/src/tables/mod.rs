@@ -857,6 +857,10 @@ impl Sent {
                 | Downlink::SecondServes(_)
                 | Downlink::LeaveSecond
                 | Downlink::Page(_)
+                | Downlink::Rest { .. }
+                | Downlink::CallResting(_)
+                | Downlink::Resumed
+                | Downlink::CannotResume
                 | Downlink::Release
                 | Downlink::NoConnection) => in_words("radio", tagged(downlink)?),
             },
@@ -909,6 +913,7 @@ fn uplink_content(uplink: &mut Uplink) -> io::Result<Content> {
         | Uplink::UsesSecond { .. }
         | Uplink::LostSecond { .. }
         | Uplink::Listen(_)
+        | Uplink::Resume { .. }
         | Uplink::StopListening(_)
         | Uplink::Silence
         | Uplink::Release) => in_words("radio", tagged(uplink)?),

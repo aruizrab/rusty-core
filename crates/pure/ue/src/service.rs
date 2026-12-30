@@ -238,7 +238,7 @@ impl Registered {
         service.is_some_and(|it| core::mem::take(&mut it.is_called))
     }
 
-    fn wants_service(&self) -> bool {
+    pub(crate) fn wants_service(&self) -> bool {
         let service = self.service.as_ref();
         service.is_some_and(|it| {
             // It wants nothing of its own while it may not ask.
@@ -312,8 +312,11 @@ impl Phone {
         let is_meant = registered
             .guti
             .is_some_and(|guti| guti.s_tmsi() == identity);
-        if !is_meant || registered.has_radio() {
+        if !is_meant || registered.has_radio() && !self.rests_quietly() {
             return State::Registered(registered);
+        }
+        if self.is_resting() {
+            registered = self.give_up_rest(registered, ctx);
         }
         ctx.emit(|| Event::Paged);
         // The core has time for this (§5.6.2.2.1).

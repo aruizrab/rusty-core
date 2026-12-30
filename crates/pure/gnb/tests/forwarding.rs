@@ -115,7 +115,7 @@ impl Bench {
     }
 
     fn lost(&self) -> Vec<(NodeId, Amount)> {
-        self.gnb().lost_between_gnbs().collect()
+        self.gnb().missed().collect()
     }
 }
 

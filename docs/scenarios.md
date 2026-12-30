@@ -855,6 +855,31 @@ It connects again when it has something to send. If a packet for it arrives, the
 tracking area, and the UPF keeps the packet meanwhile. That happens with [traffic](#traffic) that the host begins,
 as in [`apps.yaml`](../scenarios/apps.yaml). Without an `inactivity_timer`, a phone stays connected until it leaves.
 
+Real networks let a phone rest first (`RRC_INACTIVE`, TS 38.300 §9.2.2). With `rest_after`, a gNB does that after such a
+time without anything to send. It has to be at least one second, and less than the `inactivity_timer` if there is one.
+
+```yaml
+gnbs:
+  gnb-1:
+    id: 000001/24
+    tracking_area: "000001"
+    rest_after: 2s
+    inactivity_timer: 1min
+```
+
+A phone that rests has no radio, but for the core it stays connected. When it has something to send, it only asks its gNB, so
+that it is back at once and the core has nothing to do. If something comes for it, the gNB keeps that and calls the phone.
+[`resting-phones.yaml`](../scenarios/resting-phones.yaml) shows both.
+
+- Up to 32 packets wait at the gNB for each phone. The last line of a run says how many it dropped.
+- A phone that moves to another gNB connects anew there, and what waited for it at the old one is lost. Real gNBs can
+  fetch what the old one knows ([#763](https://github.com/aruizrab/rusty-core/issues/763)).
+- A phone that does not answer three calls, or does not say now and then that it is still there, loses its connection.
+- A phone that rests still counts in the [limit](#limits-of-the-network) `most_phones` of its gNB.
+- A phone does not rest while it uses a second gNB, or while a handover goes on.
+- With `report_rests: true` in the section `network`, each gNB tells the core whenever a phone starts or stops resting (TS
+  38.413 §8.3.5).
+
 The core can do something similar for a single data session, while the phone stays connected. In the section `network`,
 `session_inactivity_timer` says after how many seconds without a packet a session gives its radio back (TS 23.502
 §4.3.7). It comes back when the phone or somebody else sends something in it. If the key is absent, a session keeps its

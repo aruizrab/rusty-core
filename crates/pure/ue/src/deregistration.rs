@@ -19,7 +19,7 @@ use crate::{
     barring::wait_for_core,
     refusals::forbids_area,
     registration::LONG_PAUSE,
-    session::{Outcome, Session},
+    session::{Outcome, Security, Session},
 };
 
 /// How long T3521 runs (TS 24.501 §10.2).
@@ -169,17 +169,38 @@ impl Phone {
     /// Without its keys, the phone could not prove who it is, and the network would have to
     /// authenticate it only to let it go. So this phone just counts itself as gone. It also does if its gNB has
     /// no room for it at the moment (§5.5.2.2.6 b).
-    fn connect_to_leave(&mut self, known: Known, switch_off: bool, ctx: &mut Ctx<'_>) -> State {
+    pub(crate) fn connect_to_leave(
+        &mut self,
+        known: Known,
+        switch_off: bool,
+        ctx: &mut Ctx<'_>,
+    ) -> State {
+        match self.connect_with_request(known, switch_off, ctx) {
+            Ok((guti, security)) => {
+                self.wait_for_accept(guti, Session::new(Some(security)), switch_off, ctx)
+            }
+            Err(known) => gone(known, departure(switch_off), ctx),
+        }
+    }
+
+    /// Returns what the phone is known by on the new connection. If there is none, it returns what is left
+    /// for the next registration.
+    fn connect_with_request(
+        &mut self,
+        known: Known,
+        switch_off: bool,
+        ctx: &mut Ctx<'_>,
+    ) -> Result<(Option<Guti>, Security), Known> {
         let Known {
             guti,
             security: Some(mut security),
         } = known
         else {
-            return gone(known, departure(switch_off), ctx);
+            return Err(known);
         };
         if self.has_to_wait_for_room(ctx) {
             let security = Some(security);
-            return gone(Known { guti, security }, departure(switch_off), ctx);
+            return Err(Known { guti, security });
         }
         let request = self.request_to_leave(guti, Some(security.key_set), switch_off, ctx);
         let octets = match security.context.protect_initial(request) {
@@ -187,7 +208,7 @@ impl Phone {
             Ok(octets) if guti.is_some() => octets,
             _ => {
                 let security = None;
-                return gone(Known { guti, security }, departure(switch_off), ctx);
+                return Err(Known { guti, security });
             }
         };
         let connect = Uplink::Connect {
@@ -198,7 +219,31 @@ impl Phone {
             can_use_two: self.can_use_two(),
         };
         self.send_signaling(connect, ctx);
-        self.wait_for_accept(guti, Session::new(Some(security)), switch_off, ctx)
+        Ok((guti, security))
+    }
+
+    /// A phone that is switched off could not get its request out, because it rested and its gNB does not
+    /// take it back. It has some time left to try again on a new connection.
+    pub(crate) fn say_goodbye_again(
+        &mut self,
+        deregistered: Deregistered,
+        ctx: &mut Ctx<'_>,
+    ) -> State {
+        let known = match self.connect_with_request(deregistered.known, true, ctx) {
+            Ok((guti, security)) => {
+                self.expect_release_within(POWER_OFF, ctx);
+                let security = Some(security);
+                Known { guti, security }
+            }
+            Err(known) => {
+                self.forget_remainder(ctx);
+                known
+            }
+        };
+        State::Deregistered(Deregistered {
+            known,
+            ..deregistered
+        })
     }
 
     /// T3521 expired (§5.5.2.2.6 c).

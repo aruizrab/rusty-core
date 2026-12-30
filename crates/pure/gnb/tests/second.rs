@@ -11,12 +11,12 @@ mod common;
 use core::time::Duration;
 
 use common::{
-    Bench, Did, GNB, OTHER_GNB, OTHER_PHONE, PHONE, THIRD_GNB, UPF, amf_id, connect, good, release,
-    session, set_up, wanted,
+    Bench, Did, GNB, OTHER_GNB, OTHER_PHONE, PHONE, THIRD_GNB, UPF, amf_id, config, connect, good,
+    release, session, set_up, wanted,
     xn::{
         BETTER, CAPABILITIES, FIRST_KEY, HERE, NEXT_HOP, THERE, about, after, arrive, arrived,
-        connected, connected_with, from_phone, not_connected, radio, ready, sent_away_from,
-        switched, unexpected, unknown_tunnel, with_key, with_session, xn,
+        connected, connected_as, connected_with, from_phone, not_connected, radio, ready,
+        sent_away_from, switched, unexpected, unknown_tunnel, with_key, with_session, xn,
     },
 };
 use rusty_core_codec::{
@@ -36,7 +36,7 @@ use rusty_core_codec::{
     },
 };
 use rusty_core_crypto::key;
-use rusty_core_gnb::{Command, Downlink, Event, Message, ReleaseReason, Uplink};
+use rusty_core_gnb::{Command, Config, Downlink, Event, Message, ReleaseReason, Uplink};
 use rusty_core_node::NodeId;
 use rusty_core_types::{PduSessionId, Teid};
 
@@ -1525,6 +1525,51 @@ fn a_phone_stays_while_it_uses_the_second_gnb() {
     let mut bench = shared(&[5]);
     let done = xn(&mut bench, OTHER_GNB, activity(Activity::Inactive));
     assert_eq!(done, []);
+}
+
+/// Both gNBs could keep what they have (TS 37.340 §10.8). Ours start over when the phone is back.
+#[test]
+fn a_phone_that_rests_leaves_its_second_gnb() {
+    let bench = connected_as(Config {
+        rest_after: Some(Duration::from_secs(2)),
+        ..config()
+    });
+    let mut bench = common::xn::with_session_on(bench);
+    bench.amf(set_up(vec![good(6)]));
+    bench.amf(may_rest());
+    let mut bench = share(bench, &[5]);
+    // It uses the second gNB.
+    assert_eq!(bench.run_until(after(20)), []);
+    xn(&mut bench, OTHER_GNB, activity(Activity::Inactive));
+    let done = bench.run_until(after(22));
+    let to_phone: Vec<_> = done
+        .iter()
+        .filter_map(|did| match did {
+            Did::ToPhone(_, downlink) => Some(downlink),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        matches!(to_phone[..], [Downlink::LeaveSecond, Downlink::Rest { .. }]),
+        "{done:?}"
+    );
+    assert_eq!(second(&bench), None);
+}
+
+fn may_rest() -> ngap::UeContextModificationRequest {
+    let identity: rusty_core_types::STmsi = "004100000001".parse().unwrap();
+    ngap::UeContextModificationRequest {
+        amf_ue_id: common::amf_id(7),
+        ran_ue_id: HERE,
+        ue_ambr: None,
+        assistance: Some(ngap::InactiveAssistance {
+            index: identity.into(),
+            drx: None,
+            periodic_update: ngap::PeriodicUpdate::Never,
+            areas: vec!["999-70-000001".parse().unwrap()],
+        }),
+        reports: None,
+    }
 }
 
 /// Only the first gNB counts then, but it did not see what the phone sent until now.

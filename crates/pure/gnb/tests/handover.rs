@@ -319,7 +319,7 @@ fn a_phone_that_hears_another_gnb_better_goes_there() {
         bench.send(UPF, packet(1)),
         [Did::Reported(Event::PacketDropped(DropReason::BetweenGnbs))]
     );
-    let lost: Vec<_> = bench.gnb().lost_between_gnbs().collect();
+    let lost: Vec<_> = bench.gnb().missed().collect();
     assert_eq!(lost.len(), 1);
     assert_eq!((lost[0].0, lost[0].1.packets), (PHONE, 1));
     // The phone hears nothing more.
@@ -648,6 +648,8 @@ fn request(sessions: Vec<SessionToTakeOver>) -> HandoverRequest {
     };
     let rate = BitRate::new(1_000_000).unwrap();
     HandoverRequest {
+        assistance: None,
+        reports: None,
         amf_ue_id: amf_id(70),
         handover_type: HandoverType::Within5g,
         cause: Some(failed(CauseRadioNetwork::HandoverDesirableForRadioReason)),
@@ -1129,7 +1131,7 @@ fn packets_that_come_late_go_back_to_the_upf() {
     let done = bench.send(UPF, message(FROM_UPF, gtpu::Message::EndMarker));
     let end = to_upf(message(TO_UPF, gtpu::Message::EndMarker));
     assert_eq!(done, [Did::Reported(Event::TunnelEnded(FROM_UPF)), end]);
-    assert_eq!(bench.gnb().lost_between_gnbs().count(), 0);
+    assert_eq!(bench.gnb().missed().count(), 0);
     let unknown = Did::Reported(Event::PacketDropped(DropReason::UnknownTunnel));
     assert_eq!(bench.send(UPF, data(FROM_UPF, 3))[0], unknown);
 
@@ -1300,7 +1302,7 @@ fn a_phone_that_goes_on_gets_what_waits_first() {
     let left = |did: &Did| matches!(did, Did::ToPhone(_, Downlink::HandOver { .. }));
     let position = done.iter().position(left);
     assert!(position > Some(0), "{done:?}");
-    assert_eq!(bench.gnb().lost_between_gnbs().count(), 0);
+    assert_eq!(bench.gnb().missed().count(), 0);
 }
 
 fn order(bench: &mut Bench, phone: NodeId, to: NodeId) -> Vec<Did> {

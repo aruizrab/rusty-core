@@ -378,7 +378,7 @@ fn drive(scenario: &str) -> [u32; 2] {
     assert_eq!(log.ended_tunnels, 2 * log.done.len());
     for (_, node) in simulation.sim.nodes() {
         if let AnyNode::Gnb(gnb) = node {
-            assert_eq!(gnb.lost_between_gnbs().count(), 0);
+            assert_eq!(gnb.missed().count(), 0);
         }
     }
     assert_eq!(known_phones(&simulation), 30);

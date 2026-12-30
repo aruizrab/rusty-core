@@ -88,7 +88,7 @@ impl Phone {
         let mut sessions = registered.sessions.open();
         let found = sessions.find(|(other, _)| *other == id);
         let (_, session) = found.ok_or(SendFailure::NotOpen)?;
-        (registered.sessions.has_user_plane(id))
+        (registered.sessions.has_user_plane(id) && !self.is_resting())
             .then_some(session)
             .ok_or(SendFailure::NoUserPlane)
     }
