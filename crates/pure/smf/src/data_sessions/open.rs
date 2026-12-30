@@ -8,7 +8,7 @@ use rusty_core_codec::{
         NasContainer, Side,
         sm::{self, EstablishmentReject, SmCause, Status, Transaction},
     },
-    ngap::SetupResponseTransfer,
+    ngap::{Cause, SetupResponseTransfer},
     pfcp::{CreatedPdr, Seid, Tunnel},
     sbi::{
         Life, Request,
@@ -22,7 +22,7 @@ use rusty_core_types::{Dnn, PduSessionId, Supi};
 
 use super::{
     Asker, DataSession, End, Offer, Stage, UserPlane, Way, answer_other_session, answer_unreadable,
-    encode, update_error,
+    encode, modification::is_handover, update_error,
 };
 use crate::{
     DataNetwork, Event, NoUpf, NotSent, Smf, Timer,
@@ -592,13 +592,25 @@ impl Smf {
     }
 
     /// Steps 14 and 18: the gNB has not set the session up. The phone did not get the message
-    /// that accepts a new one (TS 24.501 §6.4.1.7 e).
-    pub(super) fn not_set_up(&mut self, id: SmContextRef, update: Asker, ctx: &mut Ctx<'_, Self>) {
+    /// that accepts a new one (TS 24.501 §6.4.1.7 e). If it is going to another gNB, that one is asked
+    /// soon (TS 23.502 §4.9.1.2.1).
+    pub(super) fn not_set_up(
+        &mut self,
+        id: SmContextRef,
+        update: Asker,
+        cause: Option<Cause>,
+        ctx: &mut Ctx<'_, Self>,
+    ) {
         self.gnb_was_asked(id, ctx);
         let Some(session) = self.data_sessions.contexts.get_mut(&id) else {
             return;
         };
-        match session.stage {
+        match &session.stage {
+            Stage::Offering(offer) if is_handover(cause) && offer.tries < MAX_TRIES => {
+                let offer = offer.clone();
+                self.answer_update(update, Ok(Updated::default()), ctx);
+                self.enter(id, Stage::Postponed(offer), Some(RETRY_AFTER), ctx);
+            }
             Stage::Offering(_) => {
                 let cause = SmCause::InsufficientResources;
                 let nas = session.reject(EstablishmentReject::new(cause));

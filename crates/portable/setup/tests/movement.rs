@@ -972,13 +972,10 @@ fn a_sleeping_phone_survives_an_area_without_its_slice() {
     }
 }
 
-/// Issue #982. Whoever ends the session, and however far the handover is, the phone hears of it as soon
-/// as it is at the new gNB, and can open the session again.
-#[test]
-fn a_session_can_end_while_its_phone_goes_to_another_gnb() {
-    let scenario = |lag: &str, action: &str, at: u32| {
-        format!(
-            "format: 2
+/// A phone with a session goes from one gNB to the other at 9.6 s, and does this meanwhile.
+fn while_a_phone_goes(steps: &str) -> String {
+    format!(
+        "format: 2
 seed: 1
 network: {{plmn: 999-70, slices: [\"1\"]}}
 radio: {{environment: urban_macro, measure_every: 100ms}}
@@ -993,15 +990,25 @@ groups:
     gnbs: [west, east]
     mobility: {{model: path, points: [{{x: 50, y: 10}}, {{x: 550, y: 10}}], speed: 30m/s}}
 timeline:
-{lag}  a: {{at: 1s, who: w-1, do: register}}
+  a: {{at: 1s, who: w-1, do: register}}
   b: {{at: 1500ms, who: w-1, do: open_session}}
-  shut: {{at: {at}ms, who: w-1, do: {action}}}
-  again: {{at: 9800ms, who: w-1, do: open_session}}
-  ping: {{at: 12s, who: w-1, do: ping}}
-capture: {{interfaces: []}}
+{steps}capture: {{interfaces: []}}
 stop: {{at: 13s}}
 "
-        )
+    )
+}
+
+/// Issue #982. Whoever ends the session, and however far the handover is, the phone hears of it as soon
+/// as it is at the new gNB, and can open the session again.
+#[test]
+fn a_session_can_end_while_its_phone_goes_to_another_gnb() {
+    let scenario = |lag: &str, action: &str, at: u32| {
+        while_a_phone_goes(&format!(
+            "  shut: {{at: {at}ms, who: w-1, do: {action}}}
+  again: {{at: 9800ms, who: w-1, do: open_session}}
+  ping: {{at: 12s, who: w-1, do: ping}}
+{lag}"
+        ))
     };
     let slow = "  lag: {at: 0s, who: {interface: radio}, do: delay, by: 20ms, fault: false}\n";
     let mut given_back = 0;
@@ -1053,5 +1060,25 @@ impl Observer<AnyNode> for GivenBack {
             }
             _ => {}
         }
+    }
+}
+
+/// The old gNB refuses the session, because the phone is on its way, so the new one is asked.
+#[test]
+fn a_session_can_open_while_its_phone_goes_to_another_gnb() {
+    for at in (9560..=9660).step_by(10) {
+        let yaml = while_a_phone_goes(&format!(
+            "  lag: {{at: 0s, who: {{interface: radio}}, do: delay, by: 20ms, fault: false}}
+  open: {{at: {at}ms, who: w-1, do: open_session, session: 2}}
+"
+        ));
+        let mut simulation = Simulation::new(&Scenario::parse(&yaml).unwrap()).unwrap();
+        let end = Time::ZERO.after(Duration::from_secs(13));
+        simulation.sim.run_until(end, &mut ());
+        let phone = simulation.sim.node(node(&simulation, "w-1")).unwrap();
+        let AnyNode::Phone(phone) = phone else {
+            panic!("not a phone");
+        };
+        assert_eq!(phone.data_sessions().count(), 2, "{yaml}");
     }
 }

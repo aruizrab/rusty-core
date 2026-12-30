@@ -27,8 +27,8 @@ use rusty_core_codec::{
         self, BearerForwarding, Cause, CauseNas, CauseRadioNetwork, FlowToMove,
         HandoverAcceptedTransfer, HandoverCommandTransfer, HandoverRefusedTransfer,
         HandoverRequiredTransfer, PathNotSwitchedTransfer, PathSwitchTransfer,
-        PathSwitchedTransfer, ReleaseCommandTransfer, SetupRequestTransfer, SetupResponseTransfer,
-        Transfer, TunnelAddress,
+        PathSwitchedTransfer, ReleaseCommandTransfer, SetupFailureTransfer, SetupRequestTransfer,
+        SetupResponseTransfer, Transfer, TunnelAddress,
     },
     pfcp::{
         self, Addresses, ApplyAction, BitRates, FarId, LocalTunnel, NetworkInstance,
@@ -1350,6 +1350,36 @@ fn a_gnb_that_cannot_set_the_session_up_leaves_nothing_behind() {
     assert_eq!(read(answer.nas.as_ref()), reject(cause));
     assert_ended(&sent, context, false);
     core.assert_nothing_is_left();
+}
+
+/// The new gNB is asked, because this one only says that the phone goes there (TS 23.502 §4.9.1.2.1).
+#[test]
+fn a_phone_that_goes_to_another_gnb_gets_its_session_there() {
+    let going = |cause| {
+        let cause = Cause::RadioNetwork(cause);
+        let failure = SetupFailureTransfer {
+            cause,
+            diagnostics: None,
+        };
+        FromGnb::NotSetUp(failure.encode().unwrap())
+    };
+    for cause in [
+        CauseRadioNetwork::XnHandoverTriggered,
+        CauseRadioNetwork::NgIntraSystemHandoverTriggered,
+    ] {
+        let mut core = Core::new();
+        let (context, first) = core.offered(1);
+        for _ in 1..5 {
+            assert_eq!(core.gnb_says(context, going(cause)), (DONE, vec![]));
+            core.network.run(SECONDS * 2);
+            assert_eq!(core.transfer().operation, first.operation);
+        }
+        // It never gets there.
+        let (answer, sent) = core.gnb_says(context, going(cause));
+        assert!(answer.unwrap().nas.is_some());
+        assert_ended(&sent, context, false);
+        core.assert_nothing_is_left();
+    }
 }
 
 /// The phone may have the session already, so both have to release it.

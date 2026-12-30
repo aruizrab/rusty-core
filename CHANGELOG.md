@@ -63,7 +63,8 @@ says how a new section is made.
   A scenario with such faults gives another run.
 - A phone whose data session ends while it goes to another gNB over Xn learns it as soon as it is there. Before, it could
   lose its connection, and kept the session for 16 seconds. A gNB now gives every message back to the core that it cannot
-  deliver, because the phone has left or is lost.
+  deliver, because the phone has left or is lost. If a phone opens a data session at that moment, it gets it 2 seconds
+  later at the new gNB, and not after 16.
 - A gNB that restarts goes on counting where it stopped. Before, a late message for one phone could reach another one, or
   end its connection.
 - If the network closes a data session while the phone updates its registration, the phone learns it 2 seconds later, and
