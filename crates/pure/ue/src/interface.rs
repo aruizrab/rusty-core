@@ -663,6 +663,16 @@ pub enum Event {
         /// How much it was.
         amount: Amount,
     },
+    /// Traffic arrived so late that the phone does not remember whether it already had it. Very much of the
+    /// stream came since, and some of what was sent before is still missing.
+    TrafficTooLate {
+        /// The session that it came in.
+        session: PduSessionId,
+        /// The [name](App::name) of its stream.
+        stream: Arc<str>,
+        /// How much it was.
+        amount: Amount,
+    },
     /// The phone measured the cells around it.
     Measured {
         /// Where it is.

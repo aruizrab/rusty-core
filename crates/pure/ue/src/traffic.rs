@@ -16,7 +16,7 @@ use rusty_core_node::{Time, TimerId};
 use rusty_core_types::{PduSessionId, Qfi, mix};
 use serde::{Deserialize, Serialize};
 
-use crate::arrivals::Arrivals;
+use crate::arrivals::{Arrival, Arrivals};
 use crate::unsent::What;
 use crate::{App, Ctx, Event, Phone, SendFailure, State, Timer, Traffic};
 
@@ -32,6 +32,8 @@ pub struct TrafficCounts {
     pub received: Amount,
     /// What came again.
     pub repeated: Amount,
+    /// What came so late that it does not know whether it came before.
+    pub too_late: Amount,
     /// How many bursts it could not send.
     pub bursts_not_sent: u64,
 }
@@ -104,10 +106,10 @@ impl OwnTraffic {
         self.counts
     }
 
-    /// How many streams it has, and how many gaps it remembers in all of them.
+    /// How many streams it has, and how much it remembers of what is missing in all of them.
     pub(crate) fn size(&self) -> [usize; 2] {
-        let gaps = self.progress.iter().map(|it| it.arrivals.len());
-        [self.progress.len(), gaps.sum()]
+        let missing = self.progress.iter().map(|it| it.arrivals.len());
+        [self.progress.len(), missing.sum()]
     }
 
     /// The number of the first packet that each stream ever gets. Another phone that had its address
@@ -377,23 +379,33 @@ impl Phone {
             return false;
         };
         let received = counts.received.plus(amount);
-        if progress.arrivals.has_any(packets.clone()) {
-            counts.repeated = counts.repeated.plus(amount);
-            ctx.emit(|| Event::TrafficRepeated {
-                session,
-                stream,
-                amount,
-            });
-        } else if received.octets <= counts.wanted.octets {
-            counts.received = received;
-            progress.arrivals.add(packets);
-            ctx.emit(|| Event::TrafficReceived {
-                session,
-                stream,
-                amount,
-            });
-        } else {
-            return false;
+        match progress.arrivals.look(&packets) {
+            Arrival::Again => {
+                counts.repeated = counts.repeated.plus(amount);
+                ctx.emit(|| Event::TrafficRepeated {
+                    session,
+                    stream,
+                    amount,
+                });
+            }
+            Arrival::TooLate => {
+                counts.too_late = counts.too_late.plus(amount);
+                ctx.emit(|| Event::TrafficTooLate {
+                    session,
+                    stream,
+                    amount,
+                });
+            }
+            Arrival::First if received.octets <= counts.wanted.octets => {
+                counts.received = received;
+                progress.arrivals.add(&packets);
+                ctx.emit(|| Event::TrafficReceived {
+                    session,
+                    stream,
+                    amount,
+                });
+            }
+            Arrival::First => return false,
         }
         true
     }

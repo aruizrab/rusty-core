@@ -393,6 +393,8 @@ const fn npcf_name(message: &npcf::Message) -> &'static str {
         }
         npcf::Message::UpdateNotify(_) => "notice that a session policy changed",
         npcf::Message::UpdateNotifyResponse(_) => "answer to the notice about a session policy",
+        npcf::Message::UpdateSmPolicy(_) => "report of the data that a session used",
+        npcf::Message::UpdateSmPolicyResponse(_) => "answer to the report of used data",
         npcf::Message::DeleteSmPolicy(_) => "session policy deletion request",
         npcf::Message::DeleteSmPolicyResponse(_) => "session policy deletion response",
         npcf::Message::CreateAmPolicy(_) => "phone policy request",
@@ -1077,6 +1079,14 @@ fn smf_event(event: &smf::Event, names: &BTreeMap<NodeId, String>) -> String {
             };
             format!("could not change session {session} of a phone: {reason}")
         }
+        smf::Event::DataUsed {
+            session,
+            uplink,
+            downlink,
+            ..
+        } => format!(
+            "session {session} of a phone used {uplink} octets up and {downlink} down since the last report"
+        ),
         smf::Event::NothingToRelease { session, .. } => {
             format!("could not end session {session} of a phone, because it does not have it")
         }
@@ -1814,6 +1824,16 @@ fn phone_event(event: &ue::Event, names: &BTreeMap<NodeId, String>) -> Option<St
             let size = size(*amount);
             format!("got {size} of {stream} again in data session {session}")
         }
+        ue::Event::TrafficTooLate {
+            session,
+            stream,
+            amount,
+        } => {
+            let size = size(*amount);
+            format!(
+                "got {size} of {stream} in data session {session}, too late to know whether it is a copy"
+            )
+        }
         ue::Event::BurstNotSent {
             session,
             stream,
@@ -2014,10 +2034,19 @@ timeline:
             (
                 Event::TrafficRepeated {
                     session,
-                    stream,
+                    stream: stream.clone(),
                     amount,
                 },
                 "got 3 packets (4000 octets) of video again in data session 2",
+            ),
+            (
+                Event::TrafficTooLate {
+                    session,
+                    stream,
+                    amount,
+                },
+                "got 3 packets (4000 octets) of video in data session 2, too late to know whether it is a \
+                 copy",
             ),
         ] {
             assert_eq!(phone_event(&event, &BTreeMap::new()).as_deref(), Some(text));
@@ -2243,6 +2272,15 @@ timeline:
             (
                 smf::Event::DataSessionQuiet { supi, session },
                 "gives the radio of session 1 of a phone back, because nothing comes",
+            ),
+            (
+                smf::Event::DataUsed {
+                    supi,
+                    session,
+                    uplink: 1500,
+                    downlink: 0,
+                },
+                "session 1 of a phone used 1500 octets up and 0 down since the last report",
             ),
             (
                 smf::Event::NothingToRelease { supi, session },

@@ -198,6 +198,8 @@ impl Amf {
             npcf::Message::DeleteAmPolicyResponse(_) => {}
             npcf::Message::CreateSmPolicy(_)
             | npcf::Message::CreateSmPolicyResponse(_)
+            | npcf::Message::UpdateSmPolicy(_)
+            | npcf::Message::UpdateSmPolicyResponse(_)
             | npcf::Message::UpdateNotify(_)
             | npcf::Message::UpdateNotifyResponse(_)
             | npcf::Message::DeleteSmPolicy(_)

@@ -35,8 +35,8 @@ A run fails if, at the end:
 - a phone with a `valid` subscription did not get an answer to each `ping` in a data
   session that is open before that moment and that no step ends at that moment, or a phone got any other answer;
 - a phone in a group did not get all the [traffic](#traffic) that it asked for, apart from packets that
-  were lost while it went to another gNB, or dropped because too many waited while it [slept](#quiet-phones). The last
-  line says how many these were;
+  were lost while it went to another gNB, dropped because too many waited while it [slept](#quiet-phones), or waited in
+  vain because it was at a gNB that its [UPF](#upfs-and-servers) does not reach. The last line says how many these were;
 - a step that is not `optional` never began, because what it [waited for](#waiting-for-something-to-happen) did not happen, or
   the run ended before everybody had done it.
 
@@ -358,7 +358,11 @@ A server has no keys, so write `{}`. A network has at most 256 UPFs and 253 serv
   and keeps its data session, however bad the signal is. If only some of its data sessions have a UPF that reaches the
   gNB, the phone goes there, and the others carry nothing until it is back. The same happens to all of them if it has no
   connection when it gets there
-  ([#737](https://github.com/aruizrab/rusty-core/issues/737)).
+  ([#737](https://github.com/aruizrab/rusty-core/issues/737)). `validate` gives a hint if phones whose `mobility`
+  says so can move to a gNB that their UPF does not reach. The [traffic](#traffic) that they miss there is no failure of
+  the run, whoever sends it: the last line says how many phones were at such a gNB, and
+  [`validation.json`](datasets.md#is-the-dataset-valid) names them. A `ping` there gets no answer,
+  and that is still a failure.
 - **Each UPF has a fixed number of addresses for phones**, also if nobody uses it. Count the slices of
   each UPF that reaches a server, and add them up. If that is at most 16, it is 524,286 for each slice of a UPF, and half
   as many each time that this sum doubles. With 256 UPFs, it is 32,766 with one slice and 2,046 with 16. More data
@@ -1271,8 +1275,10 @@ last line says how many packets these were.
 
 Each packet has a number, with which phones notice the ones that come twice, for example because of a
 [fault](#faults). These do not count as received, and the last line says how many there were, for example
-`, 53 packets received again`. For each stream, a phone remembers the last 256 gaps where packets are missing. What still
-comes from an older one counts as received again.
+`, 53 packets received again`. While packets
+of a stream are missing, a phone remembers at least its last 16,320 packets. If one comes that is older than what it remembers,
+nobody knows whether it is new or a copy, so it counts as neither. The phone reports it as `TrafficTooLate`, and the last line
+says how many packets that were.
 
 In a capture, each stream has its own port: the phone uses 50000 for the first one in the order of the names, 50001 for the
 second, and so on. The host has port 50000, and 49999 for the packets that order a stream. The [events](datasets.md#events)
