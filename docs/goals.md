@@ -182,7 +182,7 @@ A scenario can say what must be true, for example that a phone is still register
 - gNBs, single or in groups, switch off and on, fail and restart, lose range and recover, or lose their link to the core: [#669](https://github.com/aruizrab/rusty-core/issues/669), [#670](https://github.com/aruizrab/rusty-core/issues/670), [#671](https://github.com/aruizrab/rusty-core/issues/671)
 - Phones and gNBs that come and go by an average, which can change during the run: [#668](https://github.com/aruizrab/rusty-core/issues/668), [#669](https://github.com/aruizrab/rusty-core/issues/669)
 - Conditions in a scenario that must be true: [#694](https://github.com/aruizrab/rusty-core/issues/694)
-- A validation report in every dataset, also after a run with faults: [#695](https://github.com/aruizrab/rusty-core/issues/695)
+- A validation report in every dataset, also after a run with faults: [#695](https://github.com/aruizrab/rusty-core/issues/695), [#1092](https://github.com/aruizrab/rusty-core/issues/1092)
 
 ### One file makes many varied datasets
 
@@ -223,7 +223,7 @@ A phone can have several habits, such as mostly idle, some browsing and a little
 - Presets with versions: [#717](https://github.com/aruizrab/rusty-core/issues/717)
 - Traffic that varies like that of real apps: [#718](https://github.com/aruizrab/rusty-core/issues/718), [#416](https://github.com/aruizrab/rusty-core/issues/416)
 - Habits: [#719](https://github.com/aruizrab/rusty-core/issues/719)
-- Reactions to failures: [#720](https://github.com/aruizrab/rusty-core/issues/720), [#376](https://github.com/aruizrab/rusty-core/issues/376)
+- Reactions to failures: [#720](https://github.com/aruizrab/rusty-core/issues/720), [#376](https://github.com/aruizrab/rusty-core/issues/376), [#1071](https://github.com/aruizrab/rusty-core/issues/1071), [#1091](https://github.com/aruizrab/rusty-core/issues/1091)
 - The first ten presets: [#722](https://github.com/aruizrab/rusty-core/issues/722)
 - Sleep modes: [#721](https://github.com/aruizrab/rusty-core/issues/721)
 - Simple 5G devices: [#723](https://github.com/aruizrab/rusty-core/issues/723)
@@ -446,7 +446,7 @@ It has limits: messages must be readable, so not encrypted, and it knows only th
 - Registration and connections: [#756](https://github.com/aruizrab/rusty-core/issues/756)
 - Data sessions: [#757](https://github.com/aruizrab/rusty-core/issues/757)
 - Handovers: [#758](https://github.com/aruizrab/rusty-core/issues/758)
-- Tried on other cores, and on itself: [#759](https://github.com/aruizrab/rusty-core/issues/759)
+- Tried on other cores, and on itself: [#759](https://github.com/aruizrab/rusty-core/issues/759), [#1097](https://github.com/aruizrab/rusty-core/issues/1097)
 
 ### Phones roam into other networks
 
