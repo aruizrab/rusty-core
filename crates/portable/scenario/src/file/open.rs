@@ -10,6 +10,7 @@ use serde::de::{MapAccess, Visitor};
 use serde::{Deserialize, Deserializer};
 use serde_saphyr::Location;
 
+use super::profiles::ProfileFile;
 use super::{File, GroupFile, PhoneFile, Problems, StepFile, order, present, read, read_scenario};
 use crate::{Name, Problem, Scenario, spanned::Spanned};
 
@@ -21,6 +22,9 @@ pub(super) struct PieceFile {
     pub(super) phones: Section<PhoneFile>,
     #[serde(default)]
     pub(super) groups: Section<GroupFile>,
+    /// New profiles for new groups. These can also have those of the run.
+    #[serde(default)]
+    pub(super) profiles: Section<Spanned<ProfileFile>>,
     /// New groups that are like one of the run. Only a piece can have them.
     #[serde(default)]
     pub(super) copies: Section<CopyFile>,
@@ -130,8 +134,8 @@ impl OpenScenario {
         self.file.clone().into_scenario()
     }
 
-    /// Adds a piece of a scenario file with some of the sections `phones`, `groups` and
-    /// `timeline`. Its times count from `now`. It can also have the section `copies`, with new
+    /// Adds a piece of a scenario file with some of the sections `phones`, `profiles`, `groups`
+    /// and `timeline`. Its times count from `now`. It can also have the section `copies`, with new
     /// groups that are like one of the run.
     ///
     /// Everything that is wrong in a file is wrong here too, except that a step can ask for
@@ -162,12 +166,13 @@ impl OpenScenario {
         self.file.fill_copies(&mut piece, &mut problems);
         piece.move_to(now);
 
+        self.file.check_new_names(&piece, &mut problems);
         let mut file = self.file.clone();
+        extend("profile", &mut file.profiles, piece.profiles, &mut problems);
         let mut new = file.clone();
         new.phones = piece.phones.named.clone();
         new.groups = piece.groups.named.clone();
         let new_steps = piece.timeline.named.len();
-        self.file.check_new_names(&piece, &mut problems);
         extend("phone", &mut file.phones, piece.phones, &mut problems);
         extend("group", &mut file.groups, piece.groups, &mut problems);
         extend("step", &mut file.timeline, piece.timeline, &mut problems);

@@ -5,15 +5,24 @@ use std::fmt;
 use std::net::Ipv4Addr;
 
 use rusty_core_node::{NodeId, Time};
-use rusty_core_scenario::{Name, Part, chance};
+use rusty_core_scenario::{Mix, Name, Part, chance};
 use rusty_core_sim::Nodes;
 use serde::{Deserialize, Serialize};
 
 use crate::{AnyNode, SetupError, simulation::Identity, user_plane::HOST};
 
-/// Something about each of many phones, such as all of a group, whose numbers follow each other.
+/// Something about each of many phones.
 #[derive(Clone, Serialize, Deserialize)]
-pub(crate) struct ByPhone<T>(BTreeMap<NodeId, (u32, T)>);
+pub(crate) struct ByPhone<T>(BTreeMap<NodeId, About<T>>);
+
+/// Something about phones whose numbers follow each other, such as all of a group.
+#[derive(Clone, Serialize, Deserialize)]
+struct About<T> {
+    count: u32,
+    mix: Mix,
+    /// For each portion of the mix, unless there is nothing to say.
+    portions: Vec<Option<T>>,
+}
 
 /// Nodes whose numbers follow each other.
 #[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -37,6 +46,8 @@ pub(crate) struct Directory {
 pub(crate) struct Choice {
     /// No node is in it twice.
     of: Vec<Row>,
+    /// Only phones with one of these profiles, if there are any here.
+    profiles: BTreeSet<Name>,
     /// Only phones that use one of these gNBs, if there are any here.
     at_gnb: BTreeSet<NodeId>,
     /// Only those who have begun the step with this number.
@@ -101,13 +112,26 @@ impl<T> Default for ByPhone<T> {
 
 impl<T> ByPhone<T> {
     pub(crate) fn insert(&mut self, row: Row, about: T) {
-        self.0.insert(row.first, (row.count, about));
+        self.insert_mixed(row, Mix::default(), vec![Some(about)]);
+    }
+
+    /// What there is about each portion of this mix.
+    pub(crate) fn insert_mixed(&mut self, row: Row, mix: Mix, portions: Vec<Option<T>>) {
+        if portions.iter().any(Option::is_some) {
+            let about = About {
+                count: row.count,
+                mix,
+                portions,
+            };
+            self.0.insert(row.first, about);
+        }
     }
 
     pub(crate) fn get(&self, node: NodeId) -> Option<&T> {
-        let (first, (count, about)) = self.0.range(..=node).next_back()?;
-        let position = node.as_u64() - first.as_u64();
-        (position < u64::from(*count)).then_some(about)
+        let (first, about) = self.0.range(..=node).next_back()?;
+        let position = u32::try_from(node.as_u64() - first.as_u64()).ok()?;
+        let position = Some(position).filter(|position| *position < about.count)?;
+        about.portions.get(about.mix.portion(position))?.as_ref()
     }
 
     pub(crate) fn extend(&mut self, more: Self) {
@@ -159,6 +183,7 @@ impl Choice {
         };
         Ok(Self {
             of,
+            profiles: who.profiles.iter().cloned().collect(),
             at_gnb: at_gnb.collect::<Result<_, _>>()?,
             step: step(&who.step).transpose()?,
             except: step(&who.except).transpose()?,
@@ -184,10 +209,20 @@ impl Choice {
         self.of.iter().any(|row| row.has(node))
     }
 
-    /// All who can be among them, whatever happens in the run.
-    pub(super) fn all_possible(&self, dice: Dice<'_>) -> Vec<NodeId> {
+    /// All with one of the profiles.
+    fn fitting(&self, profiles: &ByPhone<Name>) -> impl Iterator<Item = NodeId> {
+        let all = self.of.iter().flat_map(|row| row.nodes());
+        all.filter(|&node| {
+            let mut profile = profiles.get(node).into_iter();
+            self.profiles.is_empty() || profile.any(|profile| self.profiles.contains(profile))
+        })
+    }
+
+    /// All who can be among them, whatever happens in the run. `profiles` has the profile of each
+    /// phone with one.
+    pub(super) fn all_possible(&self, dice: Dice<'_>, profiles: &ByPhone<Name>) -> Vec<NodeId> {
         let depends = !self.at_gnb.is_empty() || self.step.is_some() || self.except.is_some();
-        let all = self.of.iter().flat_map(|row| row.nodes()).collect();
+        let all = self.fitting(profiles).collect();
         match self.part {
             // Who else is there decides who is among so many.
             Some(Part::Count(_)) if depends => all,
@@ -196,12 +231,13 @@ impl Choice {
     }
 
     /// Those who do the step now, in the order in which they would queue. `begun` has those who
-    /// have begun each step that a choice names. If `among` is there, only these can do it.
+    /// have begun each step that a choice names, and `profiles` the profile of each phone with one. If `among` is there, only these can do it.
     pub(super) fn choose(
         &self,
         dice: Dice<'_>,
         among: Option<&BTreeMap<NodeId, Time>>,
         begun: &BTreeMap<u32, BTreeSet<NodeId>>,
+        profiles: &ByPhone<Name>,
         nodes: &dyn Nodes<AnyNode>,
     ) -> Vec<NodeId> {
         let has_begun = |step: Option<u32>, node| {
@@ -213,8 +249,7 @@ impl Choice {
             }
             _ => false,
         };
-        let all = self.of.iter().flat_map(|row| row.nodes());
-        let fitting = all.filter(|&node| {
+        let fitting = self.fitting(profiles).filter(|&node| {
             among.is_none_or(|among| among.contains_key(&node))
                 && has_begun(self.step, node) != Some(false)
                 && has_begun(self.except, node) != Some(true)

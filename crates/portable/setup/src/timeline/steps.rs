@@ -563,17 +563,14 @@ impl Habit {
     ) -> impl Iterator<Item = Order> {
         let open = open_session(&scenario::OpenSession::new(SESSION_OF_GROUP));
         let traffic = self.traffic.as_ref().filter(|_| now < self.until);
-        let traffic = traffic.map(|(traffic, real_percent)| {
-            let bits = chance::bits("real packets", seed, &Identity(phone));
-            Command::StartTraffic {
-                session: SESSION_OF_GROUP,
-                to: self.to,
-                traffic: ue::Traffic {
-                    real: chance::is_in_share(*real_percent, bits),
-                    ..*traffic
-                },
-                until: self.until,
-            }
+        let traffic = traffic.map(|(traffic, real_percent)| Command::StartTraffic {
+            session: SESSION_OF_GROUP,
+            to: self.to,
+            traffic: ue::Traffic {
+                real: chance::sends_real_packets(*real_percent, seed, &Identity(phone)),
+                ..*traffic
+            },
+            until: self.until,
         });
         [Some(open), traffic]
             .into_iter()

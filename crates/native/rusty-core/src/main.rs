@@ -290,9 +290,15 @@ fn cannot_write_output(error: io::Error) -> String {
 }
 
 fn validate(path: &Path) -> Result<(), String> {
-    let (_, scenario) = load(path)?;
+    let (scenario, hints) = parse(path, &read(path)?)?;
     let (file, identity) = (path.display(), identity(&scenario));
-    print(format_args!("{file}: valid\n{identity}\n"))
+    // This is about a file that is valid, so nobody has to change anything.
+    let hints = hints.iter().map(|hint| {
+        let (line, column, message) = (hint.line, hint.column, &hint.message);
+        format!("{file}:{line}:{column}: hint: {message}\n")
+    });
+    let hints: String = hints.collect();
+    print(format_args!("{hints}{file}: valid\n{identity}\n"))
 }
 
 /// What identifies a run, together with the version.
@@ -308,8 +314,13 @@ fn identity(scenario: &Scenario) -> String {
 /// line.
 fn load(path: &Path) -> Result<(String, Scenario), String> {
     let yaml = read(path)?;
-    let scenario = Scenario::parse(&yaml).map_err(|problems| explain(path, &problems))?;
+    let (scenario, _) = parse(path, &yaml)?;
     Ok((yaml, scenario))
+}
+
+/// Also says what is probably not meant.
+fn parse(path: &Path, yaml: &str) -> Result<(Scenario, Vec<Problem>), String> {
+    Scenario::parse_with_hints(yaml).map_err(|problems| explain(path, &problems))
 }
 
 /// Every problem, each with `start` before it and `between` it and the next one.

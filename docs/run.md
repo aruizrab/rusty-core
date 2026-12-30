@@ -81,6 +81,7 @@ n6:
 gnbs:                        # Who may attach. Every gNB if absent.
   - id: 000001/24            # The number in hexadecimal, and its size in bits.
     addresses: [127.0.0.1]   # Those that it has on N2 and N3.
+protected_links: false       # Something protects N2 and N3 on the way to other machines, so do not warn.
 metrics:                     # Prometheus can ask for measurements. Not at all if absent.
   address: 127.0.0.5         # Where it asks.
   port: 9464
@@ -212,7 +213,8 @@ listen reads that too.
 
 What the core does about it:
 
-- By default, only its own machine reaches it. It warns if others can, and there is no list of gNBs.
+- By default, only its own machine reaches it. If others can, it warns that the links are open, and also if there is no
+  list of gNBs.
 - With a list, it ends connections and drops packets from other addresses, and refuses gNBs of other networks or with
   other identities. The addresses are those that the core sees. A gNB also tells the core its address for N3, which has
   to be the same, so a router between them must not change addresses. The core does not check which gNB on the list has
@@ -271,8 +273,9 @@ In these files, the core has the address `10.200.53.11` and the gNB `10.200.53.2
    sudo systemctl restart strongswan
    ```
 
-Then start the core and the gNB. `sudo swanctl --list-sas` shows the connection once the gNB sent something, and `sudo nft
-list table inet radio_links` how many packets the firewall dropped.
+Then set `protected_links: true` in the configuration of the core, so that it does not warn at every start. It cannot
+check that itself. Start the core and the gNB. `sudo swanctl --list-sas` shows the connection once the gNB sent
+something, and `sudo nft list table inet radio_links` how many packets the firewall dropped.
 
 - **The firewall is not optional.** It drops everything for N2 and N3 that is not in IPsec. Without it, other machines
   still reach the core without a certificate, and the two talk unencrypted if strongSwan does not run. It adds its own

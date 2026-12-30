@@ -157,6 +157,8 @@ pub(crate) struct Addition {
     ranks: Vec<u32>,
     waiters: Waiters,
     habits: ByPhone<Habit>,
+    /// The profile of each phone with one.
+    profiles: ByPhone<Name>,
     /// How the nodes start that one of the steps can restart.
     fresh: BTreeMap<NodeId, AnyNode>,
 }
@@ -178,13 +180,23 @@ impl Addition {
         let steps = steps.map(|step| Planned::new(step, scenario.seed, directory, &number));
         let steps: Vec<_> = steps.collect::<Result<_, SetupError>>()?;
         let mut habits = ByPhone::default();
+        let mut profiles = ByPhone::default();
         for (name, group) in &scenario.groups {
-            if let Some(wait) = group.open_session_after {
-                let traffic = group.traffic.as_ref();
+            let row = directory.find(name)?;
+            let mix = group.mix(scenario.seed);
+            let portions = group.portions.iter();
+            let names = portions.map(|portion| portion.name.clone()).collect();
+            profiles.insert_mixed(row, mix.clone(), names);
+            let own = group.portions.iter().map(|portion| {
+                let Some(wait) = portion.profile.open_session_after else {
+                    return Ok(None);
+                };
+                let traffic = portion.profile.traffic.as_ref();
                 let to = directory.host(traffic.and_then(|traffic| traffic.server.as_ref()))?;
-                let habit = Habit::new(wait, traffic, to, scenario.traffic_end());
-                habits.insert(directory.find(name)?, habit);
-            }
+                let until = scenario.traffic_end();
+                Ok(Some(Habit::new(wait, traffic, to, until)))
+            });
+            habits.insert_mixed(row, mix, own.collect::<Result<_, SetupError>>()?);
         }
         let find = |name: &Name| {
             if name.as_str() == TIMELINE_NAME {
@@ -204,6 +216,7 @@ impl Addition {
             ranks: scenario.ranks(),
             steps,
             habits,
+            profiles,
             fresh,
         })
     }
@@ -227,6 +240,8 @@ pub(crate) struct Timeline {
     waiting: Waiting,
     changes: Changes,
     habits: ByPhone<Habit>,
+    /// The profile of each phone with one.
+    profiles: ByPhone<Name>,
     gnbs: Vec<NodeId>,
     /// How the nodes start that a step can restart.
     fresh: BTreeMap<NodeId, AnyNode>,
@@ -407,9 +422,11 @@ impl Timeline {
             ranks,
             waiters,
             habits,
+            profiles,
             fresh,
         } = new;
         self.habits.extend(habits);
+        self.profiles.extend(profiles);
         self.fresh.extend(fresh);
         self.now = now;
         self.starting = Some(now);
@@ -448,7 +465,7 @@ impl Timeline {
         let steps = self.steps.iter();
         let steps = steps.filter(|step| matches!(step.does, Does::Tell(Order::Misbehave { .. })));
         steps
-            .flat_map(|step| step.who.all_possible(step.dice(self.seed)))
+            .flat_map(|step| step.who.all_possible(step.dice(self.seed), &self.profiles))
             .collect()
     }
 
@@ -742,7 +759,9 @@ impl Timeline {
                 continue;
             };
             let dice = step.dice(self.seed);
-            let members = step.who.choose(dice, Some(&times), &self.begun, nodes);
+            let members = step
+                .who
+                .choose(dice, Some(&times), &self.begun, &self.profiles, nodes);
             let members = members.into_iter().filter_map(|node| {
                 // That can be long ago for a step that was added later.
                 let at = times.get(&node)?.after(wait).max(self.now);
@@ -863,8 +882,13 @@ impl Timeline {
 
     /// Those who do this step if it begins now.
     fn members(&self, step: &Planned, nodes: &dyn Nodes<AnyNode>) -> Vec<NodeId> {
-        step.who
-            .choose(step.dice(self.seed), None, &self.begun, nodes)
+        step.who.choose(
+            step.dice(self.seed),
+            None,
+            &self.begun,
+            &self.profiles,
+            nodes,
+        )
     }
 
     /// Those of them who do each stage.
