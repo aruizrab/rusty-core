@@ -131,6 +131,17 @@ impl Network {
     fn ask_in_life(
         &mut self,
         recovery_time: RecoveryTime,
+        about: (NodeId, u32, u8, u8),
+        second: u64,
+    ) -> (Result<SmPolicy, Error>, Vec<Event>) {
+        self.ask_with(ID, recovery_time, about, second)
+    }
+
+    /// The same with this number of the request.
+    fn ask_with(
+        &mut self,
+        id: RequestId,
+        recovery_time: RecoveryTime,
         (smf, phone, number, sst): (NodeId, u32, u8, u8),
         second: u64,
     ) -> (Result<SmPolicy, Error>, Vec<Event>) {
@@ -146,11 +157,11 @@ impl Network {
             originated: Duration::from_secs(second),
             recovery_time,
         };
-        let request = npcf::Message::CreateSmPolicy(Request { id: ID, operation });
+        let request = npcf::Message::CreateSmPolicy(Request { id, operation });
         let log = self.send(smf, request);
         match &log.sent[..] {
             [(to, npcf::Message::CreateSmPolicyResponse(response))] => {
-                assert_eq!((*to, response.id), (smf, ID));
+                assert_eq!((*to, response.id), (smf, id));
                 (response.result, log.reported)
             }
             other => panic!("unexpected {other:?}"),
@@ -481,6 +492,26 @@ fn a_late_request_does_not_replace_a_newer_session() {
     assert_eq!(network.sessions(), 2);
 }
 
+/// The SMF asked twice in the same moment, for a session that ended at once and for the next one.
+#[test]
+fn requests_of_the_same_moment_keep_their_order() {
+    let mut network = Network::new();
+    let mut ask = |smf, id| {
+        let about = (smf, 1, 1, 1);
+        network
+            .ask_with(RequestId(id), RecoveryTime::ZERO, about, 4)
+            .0
+    };
+    let open = ask(SMF, 8).unwrap();
+    assert_eq!(ask(SMF, 7), Err(Error::LateOverlappingRequest));
+    assert_eq!(ask(SMF, 8), Ok(open));
+    // The numbers of another SMF say nothing.
+    let other = ask(OTHER_SMF, 3).unwrap();
+    assert_ne!(other.reference, open.reference);
+    let notices = network.change(1, SLOW);
+    assert_eq!(notices[0].1.operation.policy, other.reference);
+}
+
 /// The answer may have been lost, or the request arrived twice.
 #[test]
 fn the_same_request_again_gets_the_same_answer() {
@@ -574,6 +605,18 @@ mod phones {
         network: &mut Network,
         life: u64,
         amf: NodeId,
+        about: (u32, Option<Ambr>),
+        second: u64,
+    ) -> (Result<AmPolicy, AmError>, Vec<Event>) {
+        ask_with(network, ID, life, amf, about, second)
+    }
+
+    /// The same with this number of the request.
+    fn ask_with(
+        network: &mut Network,
+        id: RequestId,
+        life: u64,
+        amf: NodeId,
         (phone, ue_ambr): (u32, Option<Ambr>),
         second: u64,
     ) -> (Result<AmPolicy, AmError>, Vec<Event>) {
@@ -586,11 +629,11 @@ mod phones {
             originated: Duration::from_secs(second),
             recovery_time: RecoveryTime(Duration::from_secs(life)),
         };
-        let request = npcf::Message::CreateAmPolicy(Request { id: ID, operation });
+        let request = npcf::Message::CreateAmPolicy(Request { id, operation });
         let log = network.send(amf, request);
         match &log.sent[..] {
             [(to, npcf::Message::CreateAmPolicyResponse(response))] => {
-                assert_eq!((*to, response.id), (amf, ID));
+                assert_eq!((*to, response.id), (amf, id));
                 (response.result, log.reported)
             }
             other => panic!("unexpected {other:?}"),
@@ -744,6 +787,27 @@ mod phones {
             ue_ambr: Some(ambr(5000, 2000)),
         };
         assert_eq!(sent[0].1.operation, expected);
+    }
+
+    /// The phone came back in the moment in which it left.
+    #[test]
+    fn registrations_of_the_same_moment_keep_their_order() {
+        let mut network = Network::new();
+        let about = (1, Some(ambr(3000, 3000)));
+        let mut ask = |amf, id| ask_with(&mut network, RequestId(id), 0, amf, about, 4).0;
+        let first = ask(AMF, 7).unwrap();
+        let second = ask(AMF, 8).unwrap();
+        assert_ne!(first.reference, second.reference);
+        assert_eq!(ask(AMF, 7), Err(AmError::LateOverlappingRequest));
+        assert_eq!(ask(AMF, 8), Ok(second));
+        // The numbers of another AMF say nothing.
+        ask(OTHER_AMF, 3).unwrap();
+        // The AMF still wants to delete the first one.
+        assert_eq!(
+            delete(&mut network, first.reference),
+            Err(AmError::PolicyAssociationNotFound)
+        );
+        assert_eq!(count(&network), 1);
     }
 
     /// TS 23.527 §6.4.2.

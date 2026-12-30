@@ -256,6 +256,8 @@ fn a_session_ends_if_the_next_gnb_cannot_protect_it() {
         for said in [
             FromGnb::NoPathSwitch(transfer.clone()),
             FromGnb::LetGo(transfer),
+            // It was called although it was back already, and its gNB got another request.
+            FromGnb::NotSetUp(failure(cause)),
         ] {
             let mut core = Core::new();
             let context = core.opened(1);
@@ -285,6 +287,7 @@ fn a_session_ends_if_the_gnb_of_a_handover_cannot_protect_it() {
             user_plane: None,
             handover: Some(HandoverState::Prepared),
             release: None,
+            after: None,
         };
         core.send_update(AMF, operation);
         let (answer, sent) = core.updated();

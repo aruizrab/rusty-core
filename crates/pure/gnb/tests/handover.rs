@@ -898,7 +898,6 @@ fn a_phone_without_a_session_that_works_is_refused() {
             }),
         ]
     };
-    let none = failed(CauseRadioNetwork::HoFailureInTarget5gcNgranNodeOrTargetSystem);
     let without_limit = SetupRequestTransfer {
         ambr: None,
         ..wanted()
@@ -907,7 +906,9 @@ fn a_phone_without_a_session_that_works_is_refused() {
     let bad = to_take_over(5, &without_limit);
     let twice = to_take_over(6, &wanted());
     let sessions = vec![bad.clone(), twice.clone(), twice];
-    assert_eq!(bench.amf(request(sessions)), refusal(none));
+    // It says why the first one does not.
+    let why = failed(CauseRadioNetwork::InvalidQosCombination);
+    assert_eq!(bench.amf(request(sessions)), refusal(why));
     assert_eq!(bench.gnb().known_phones(), 0);
 
     // One that works is enough, and the SMF learns about the other one.

@@ -1035,6 +1035,9 @@ A few things to know:
   some of these messages are lost. After 10 seconds without an answer, or 5 for the AUSF, the core rejects the phone with
   cause 111, and the phone tries again after 12 minutes (TS 24.501 §5.5.1.2.7). A phone that is registered already and
   only needs new keys keeps its old ones.
+- A request between core functions that arrives after a later one of the same sender about the same session, or about who
+  serves a phone, does nothing, and neither does a copy. A late request to open a session for which the phone asked again gets
+  `LateOverlappingRequest` (TS 29.502 §5.2.3.3.1), and others that came too late get `TimedOutRequest` (TS 29.500 §6.11.2).
 - Messages of a procedure often happen at the same time. To hit one of them, use `skip` and `count`. For
   example, `skip: 2, count: 1` strikes only the third.
 - `drop` on `n2` or `xn` also drops what SCTP would send again, so it stands for a worse failure
@@ -1139,7 +1142,7 @@ gnbs:
 | Value | A gNB that cannot do it |
 |---|---|
 | `required`, the default | refuses the data session. A phone that has one elsewhere is not handed over to this gNB with it |
-| `preferred` | serves the phone without it, and says so |
+| `preferred` | serves the phone without it. The SMF reports `LessProtected` |
 | `not_needed` | has nothing to do. The others do not protect the packets either |
 
 gNBs can do both, except for what `cannot_protect` names. The event `SessionSetUp` of a gNB says what the SMF wanted and

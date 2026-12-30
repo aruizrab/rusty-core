@@ -601,7 +601,8 @@ impl Gnb {
     }
 
     /// Another gNB wants to send a phone here (§8.4.2). This one can take it if at least
-    /// one of its sessions works, and not too many others are on their way.
+    /// one of its sessions works, and not too many others are on their way. If none works, it
+    /// gives the cause of the first one.
     pub(crate) fn expect_phone(
         &mut self,
         request: &HandoverRequest,
@@ -631,9 +632,10 @@ impl Gnb {
         // A container that this gNB cannot read has nothing that it needs.
         let source = SourceContainer::decode(&request.container.0).ok();
         let to_move = source.as_ref().map(|source| &source.sessions[..]);
-        let (admitted, failed) = self.take_over(ran_ue_id, request, to_move.unwrap_or_default());
+        let (admitted, failed, why) =
+            self.take_over(ran_ue_id, request, to_move.unwrap_or_default());
         if admitted.is_empty() {
-            self.refuse_phone(amf_ue_id, FAILED, ignored, ctx);
+            self.refuse_phone(amf_ue_id, why.unwrap_or(FAILED), ignored, ctx);
             return;
         }
         self.connections
@@ -718,14 +720,15 @@ impl Gnb {
     }
 
     /// Sets up the sessions of a phone that is not there yet. Returns those that work, and those
-    /// that do not (§8.4.2.2).
+    /// that do not (§8.4.2.2), and why the first of these does not.
     fn take_over(
         &mut self,
         ran_ue_id: RanUeNgapId,
         request: &HandoverRequest,
         to_move: &[SessionToMove],
-    ) -> (Vec<SessionItem>, Vec<SessionItem>) {
+    ) -> (Vec<SessionItem>, Vec<SessionItem>, Option<Cause>) {
         let (mut admitted, mut failed) = (Vec::new(), Vec::new());
+        let mut why = None;
         for wanted in &request.sessions {
             let session = wanted.session;
             let same = request.sessions.iter().filter(|it| it.session == session);
@@ -764,12 +767,15 @@ impl Gnb {
                     };
                     (&mut admitted, accepted.encode())
                 }
-                Err(refusal) => (&mut failed, refusal.encode()),
+                Err(refusal) => {
+                    why.get_or_insert(refusal.cause);
+                    (&mut failed, refusal.encode())
+                }
             };
             // What the gNB says about a session is never too much for the encoder.
             list.extend(transfer.map(|transfer| SessionItem { session, transfer }));
         }
-        (admitted, failed)
+        (admitted, failed, why)
     }
 
     /// A phone comes from another gNB (§8.4.3). If it is not expected any more, it has to connect

@@ -7,13 +7,18 @@ use rusty_core_codec::{
     },
     ngap::SetupResponseTransfer,
     sbi::{
-        Request,
-        nsmf::{self, FromGnb, SmContextRef, UpdateSmContext, Updated, UserPlaneState},
+        Request, RequestId,
+        nsmf::{
+            self, FromGnb, HandoverState, SmContextRef, UpdateSmContext, Updated, UserPlaneState,
+        },
     },
 };
 use rusty_core_node::{Ctx, NodeId};
 
-use super::{Asker, NotUpdated, Stage, answer_other_session, answer_unreadable, update_error};
+use super::{
+    Asker, NotUpdated, Stage, answer_other_session, answer_unreadable, handover::not_switched,
+    update_error,
+};
 use crate::Smf;
 
 impl Smf {
@@ -26,6 +31,7 @@ impl Smf {
         let update = Asker {
             node: amf,
             request: request.id,
+            after: request.operation.after,
         };
         let UpdateSmContext {
             context,
@@ -34,10 +40,19 @@ impl Smf {
             user_plane,
             handover,
             release,
+            after: _,
         } = request.operation;
         if !self.is_known_to(amf, context) {
             let error = nsmf::Error::ContextNotFound;
             return self.answer_update(update, Err(update_error(error)), ctx);
+        }
+        if self.is_overtaken(context, request.id, user_plane, handover, gnb.as_ref()) {
+            let error = nsmf::Error::TimedOutRequest;
+            let refusal = match gnb {
+                Some(FromGnb::PathSwitch(_)) => not_switched(error),
+                _ => update_error(error),
+            };
+            return self.answer_update(update, Err(refusal), ctx);
         }
         if release.is_some() {
             return self.release_for_amf(context, update, ctx);
@@ -93,6 +108,48 @@ impl Smf {
         }
     }
 
+    /// Whether the AMF has said something newer about where the packets of a session go. This would
+    /// undo that, and the AMF does not expect it any more (TS 29.500 §6.11.2). Otherwise this is the
+    /// newest.
+    ///
+    /// The rest does not need this. What ends the session holds, whenever it arrives, and what
+    /// answers a change names the message with which this SMF asked for it.
+    fn is_overtaken(
+        &mut self,
+        id: SmContextRef,
+        request: RequestId,
+        user_plane: Option<UserPlaneState>,
+        handover: Option<HandoverState>,
+        gnb: Option<&FromGnb>,
+    ) -> bool {
+        let Some(session) = self.data_sessions.contexts.get_mut(&id) else {
+            return false;
+        };
+        let says_where = user_plane.is_some()
+            || handover.is_some()
+            || matches!(
+                gnb,
+                Some(
+                    FromGnb::SetUp(_)
+                        | FromGnb::NotSetUp(_)
+                        | FromGnb::PathSwitch(_)
+                        | FromGnb::NoPathSwitch(_)
+                        | FromGnb::LetGo(_)
+                )
+            );
+        if !says_where {
+            return false;
+        }
+        if session.newest > request {
+            return true;
+        }
+        // A session that is not active is not handed over, so what its gNB says still counts.
+        if handover.is_none() || session.stage == Stage::Active {
+            session.newest = request;
+        }
+        false
+    }
+
     fn phone_said(
         &mut self,
         id: SmContextRef,
@@ -117,8 +174,9 @@ impl Smf {
                 return self.answer_update(update, unreadable(nas), ctx);
             }
             Err(error) => {
-                let nas =
-                    answer_unreadable(error, |procedure, of| self.is_under_way(id, procedure, of));
+                let nas = answer_unreadable(error, |procedure, of| {
+                    self.is_under_way((id, update), procedure, of)
+                });
                 return self.answer_update(update, unreadable(nas), ctx);
             }
         };
@@ -151,7 +209,7 @@ impl Smf {
             }
             // TS 24.501 §7.3.1 a, also for one that comes too late.
             sm::Body::ModificationComplete(_) | sm::Body::ModificationCommandReject(_)
-                if !self.is_under_way(id, sm::Procedure::Modification, transaction) =>
+                if !self.is_under_way((id, update), sm::Procedure::Modification, transaction) =>
             {
                 SmCause::PtiMismatch
             }
@@ -175,13 +233,13 @@ impl Smf {
     /// Whether the phone can end this procedure with an answer in this transaction.
     fn is_under_way(
         &self,
-        id: SmContextRef,
+        (id, update): (SmContextRef, Asker),
         procedure: sm::Procedure,
         transaction: Option<Transaction>,
     ) -> bool {
         match procedure {
             sm::Procedure::Release => self.is_releasing(id, transaction),
-            sm::Procedure::Modification => transaction.is_none() && self.is_changing(id),
+            sm::Procedure::Modification => transaction.is_none() && self.is_changing(id, update),
             sm::Procedure::Establishment => true,
         }
     }
@@ -223,7 +281,11 @@ impl Smf {
             // It did not understand that the session changes.
             Stage::Active
                 if ends_procedure
-                    && self.is_under_way(id, sm::Procedure::Modification, transaction) =>
+                    && self.is_under_way(
+                        (id, update),
+                        sm::Procedure::Modification,
+                        transaction,
+                    ) =>
             {
                 self.phone_not_modified(id, update, cause, ctx);
             }

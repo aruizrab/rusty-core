@@ -222,27 +222,8 @@ impl Smf {
             Some((Stage::Active | Stage::Activating | Stage::Offering(_), Some(seid))) => {
                 self.connect(id, seid, tunnel, (update, Way::Switched(switched)), ctx);
             }
-            // The UPF is still busy with the tunnel before.
-            Some((
-                Stage::Connecting {
-                    then_suspend,
-                    then_activate,
-                    then_switch,
-                    ..
-                },
-                _,
-            )) => {
-                let earlier = then_switch.replace(Box::new((update, tunnel, switched)));
-                let (then_suspend, then_activate) = (then_suspend.take(), then_activate.take());
-                if let Some(outdated) = earlier.map(|switch| switch.0) {
-                    self.answer_update(outdated, Err(not_switched(Error::SystemFailure)), ctx);
-                }
-                if let Some(done) = then_suspend {
-                    self.answer_update(done, Ok(Updated::default()), ctx);
-                }
-                if let Some(outdated) = then_activate {
-                    self.answer_update(outdated, Err(update_error(Error::SystemFailure)), ctx);
-                }
+            Some((Stage::Connecting { .. }, _)) => {
+                self.connect_next(id, (update, tunnel, Way::Switched(switched)), ctx);
             }
             _ => self.answer_update(update, Err(not_switched(Error::SystemFailure)), ctx),
         }
@@ -293,6 +274,37 @@ impl Smf {
             self.release_unprotected(id, update, ctx);
         } else {
             self.suspend(id, update, ctx);
+        }
+    }
+
+    /// The UPF is still busy with one tunnel, and the packets have to go through this one after
+    /// that. What waited for something else is outdated.
+    pub(super) fn connect_next(
+        &mut self,
+        id: SmContextRef,
+        next: (Asker, Tunnel, Way),
+        ctx: &mut Ctx<'_, Self>,
+    ) {
+        let session = self.data_sessions.contexts.get_mut(&id);
+        let Some(Stage::Connecting {
+            then_suspend,
+            then_activate,
+            then_connect,
+            ..
+        }) = session.map(|session| &mut session.stage)
+        else {
+            return;
+        };
+        let earlier = then_connect.replace(Box::new(next));
+        let (then_suspend, then_activate) = (then_suspend.take(), then_activate.take());
+        if let Some(outdated) = earlier.map(|earlier| earlier.0) {
+            self.answer_update(outdated, Err(not_switched(Error::SystemFailure)), ctx);
+        }
+        if let Some(done) = then_suspend {
+            self.answer_update(done, Ok(Updated::default()), ctx);
+        }
+        if let Some(outdated) = then_activate {
+            self.answer_update(outdated, Err(update_error(Error::SystemFailure)), ctx);
         }
     }
 }
