@@ -10,7 +10,7 @@ use serde::{Deserialize, Deserializer};
 use serde_saphyr::Location;
 
 use super::groups::{GroupFile, TrafficFile};
-use super::radio::{MobilityFile, Place};
+use super::radio::{MobilityFile, Place, belongs_into_group};
 use super::user_plane::{chosen_server, no_server};
 use super::{
     File, MAX_REQUESTED_SLICES, Percent, Problems, SliceText, Time, Word, check_requested_slices,
@@ -311,7 +311,7 @@ impl ProfileFile {
     /// Reports what is wrong in what the phones do.
     pub(super) fn check_behavior(&self, problems: &mut Problems) {
         if let Some(mobility) = &self.mobility {
-            mobility.value.check(problems);
+            mobility.value.check(belongs_into_group, problems);
         }
         self.check_traffic(problems);
     }
