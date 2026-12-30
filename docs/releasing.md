@@ -39,8 +39,9 @@ After each merge, once CI has passed on `main`, the workflow updates the
 It holds the next version, its changelog and the [skill](ai-agents.md) for it. The readme, the
 quick start, [container.md](container.md) and the landing page get the version too, so that `main` always shows how to try
 the newest release and links to the quick start that fits it.
-From the merge until the release is published, the quick start names a file that is not there yet. The
-[install script](install.md) asks for the newest release, so it goes on installing the one before.
+From the merge until the release is published, the quick start and container.md name a version that is not there yet, so
+their commands fail. The command in the readme asks the [install script](install.md) for the newest release, so it goes
+on installing the one before.
 
 1. Open it and tap **Approve workflows to run**. GitHub asks for this because a workflow
    wrote the pull request.

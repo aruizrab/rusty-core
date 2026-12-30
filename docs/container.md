@@ -156,4 +156,5 @@ To change Rusty Core, or for what is not in a release yet, build the image in a 
 docker build --tag rusty-core .
 ```
 
-After an update of your clone, add `--build` once to `docker compose`.
+Add `--build` once to `docker compose` after an update of your clone, and if you used the image of a release [with
+simulators](#connect-simulators) before. Otherwise it goes on with the image that it has.
