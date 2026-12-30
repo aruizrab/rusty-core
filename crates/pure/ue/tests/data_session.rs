@@ -608,8 +608,18 @@ fn does_not_ask_again_before_the_network_allows_it() {
     assert_eq!(bench.wait(after.saturating_sub(MOMENT)), NOTHING);
     assert_eq!(bench.wait(MOMENT), [asked(1, 2, None)]);
 
+    // A step cannot ask earlier, and does not end the plan.
+    let did = bench.smf(1, 2, refusal(BackOff::Seconds(60)));
+    asks_again_after(&did[1], 1);
+    bench.wait(minute / 2);
+    let did = bench.ask(1);
+    assert_eq!(did[0], not_opened(1, SessionFailure::MustWait));
+    let after = asks_again_after(&did[1], 1);
+    assert!(own.contains(&after.saturating_sub(minute / 2)), "{after:?}");
+    assert_eq!(bench.wait(after), [asked(1, 3, None)]);
+
     // It may not ask until the network says so.
-    let did = bench.smf(1, 2, refusal(BackOff::Deactivated));
+    let did = bench.smf(1, 3, refusal(BackOff::Deactivated));
     assert_eq!(did.len(), 1, "{did:?}");
     assert_eq!(bench.wait(FOREVER), NOTHING);
 
@@ -846,6 +856,36 @@ fn does_not_ask_again_for_what_nobody_wants() {
         let mut did = bench.protected(registration_accept());
         did.extend(bench.wait(Duration::from_secs(10)));
         assert_eq!(did.contains(&asked(1, 2, None)), is_wanted, "{did:?}");
+    }
+
+    // While it asks for a connection. The first request for a session still gets through.
+    for session in [None, Some(id(1))] {
+        for is_first in [false, true] {
+            let mut bench = Bench::registered();
+            if is_first {
+                bench.radio(Downlink::Release);
+                let did = bench.ask(1);
+                service_request(&mut bench, &did);
+                assert_eq!(bench.tell(Command::StopWanting(session)), NOTHING);
+                let did = bench.protected(service_accept(&[]));
+                assert!(did.ends_with(&[asked(1, 1, None)]), "{did:?}");
+                // It makes no second attempt.
+                let refused = SessionFailure::Rejected(SmCause::NetworkFailure);
+                let did = bench.smf(1, 1, reject(SmCause::NetworkFailure));
+                assert_eq!(did, [not_opened(1, refused)]);
+            } else {
+                bench.ask(1);
+                let did = bench.smf(1, 1, reject(SmCause::NetworkFailure));
+                let after = asks_again_after(&did[1], 1);
+                bench.radio(Downlink::Release);
+                let did = bench.wait(after);
+                service_request(&mut bench, &did);
+                assert_eq!(bench.tell(Command::StopWanting(session)), withdrawn(1));
+                let did = bench.protected(service_accept(&[]));
+                assert_eq!(did[1..], [SERVED]);
+            }
+            assert_eq!(bench.wait(NEARLY_T3512), NOTHING);
+        }
     }
 
     // A session that opens nevertheless is wanted again.
@@ -2377,7 +2417,10 @@ fn a_saved_phone_keeps_its_sessions() {
     for bench in [&mut bench, &mut restored] {
         let ims = Some(dnn("ims"));
         let must_wait = [not_opened(3, SessionFailure::MustWait)];
-        assert_eq!(bench.ask_for(3, ims.clone()), must_wait);
+        assert_eq!(
+            before_planning(&bench.ask_for(3, ims.clone()), 3),
+            must_wait
+        );
         assert_eq!(bench.smf(2, 2, accept()), [opened(2, &accept())]);
         assert_eq!(bench.wait(TIMER), [asked_to_close(1, 4)]);
         let regular = SmCause::RegularDeactivation;

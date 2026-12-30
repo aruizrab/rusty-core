@@ -37,40 +37,20 @@ impl Retries {
     pub(crate) fn failed(&mut self, wanted: Wanted, reason: SessionFailure) {
         // Whoever told the phone to open the session learns that it has to wait.
         let is_told_to_wait = reason == SessionFailure::MustWait && wanted.tries == 0;
-        if may_pass(reason) && !is_told_to_wait {
+        if wanted.asks_again && may_pass(reason) && !is_told_to_wait {
             self.lost(wanted);
         }
     }
 
     /// The network released this open session.
     pub(crate) fn released(&mut self, wanted: Wanted, cause: SmCause) {
-        if passes(cause) {
+        if wanted.asks_again && passes(cause) {
             self.lost(wanted);
         }
     }
 
-    /// The phone does not want this session any more, or none if absent. `waiting` are those that wait
-    /// for a registration.
-    pub(crate) fn stop(
-        &mut self,
-        session: Option<PduSessionId>,
-        waiting: &mut Vec<Wanted>,
-        ctx: &mut Ctx<'_>,
-    ) {
-        let is_meant = |it: &Wanted| session.is_none_or(|session| session == it.session);
-        // Not those for which the phone has not asked yet.
-        let again = waiting.extract_if(.., |it| it.tries > 0 && is_meant(it));
-        let again = again.map(|it| it.session).collect::<Vec<_>>();
-        let planned = self.0.iter().map(|retry| &retry.wanted);
-        let planned = planned.filter(|it| is_meant(it)).map(|it| it.session);
-        for session in again.into_iter().chain(planned.collect::<Vec<_>>()) {
-            self.withdraw(session, ctx);
-            let reason = SessionFailure::Withdrawn;
-            ctx.emit(|| Event::SessionNotOpened { session, reason });
-        }
-    }
-
-    fn lost(&mut self, wanted: Wanted) {
+    /// The phone asks for this session again after a while.
+    pub(crate) fn lost(&mut self, wanted: Wanted) {
         self.0.push(Retry { wanted, due: None });
     }
 
@@ -195,6 +175,36 @@ impl Phone {
         match &self.state {
             State::Registered(registered) => registered.may_ask() && !registered.is_pausing(),
             state => self.will_register(state),
+        }
+    }
+
+    /// The phone does not ask by itself any more for this session, or for any if absent. If it has not
+    /// asked for one before, it still makes its first attempt.
+    pub(crate) fn stop_wanting(&mut self, session: Option<PduSessionId>, ctx: &mut Ctx<'_>) {
+        let is_meant = |it: &Wanted| session.is_none_or(|session| session == it.session);
+        let mut stopped = Vec::new();
+        // What waits for a registration or a connection.
+        let mut stop = |wanted: &mut Wanted| {
+            if !is_meant(wanted) {
+                return true;
+            }
+            wanted.asks_again = false;
+            if wanted.tries > 0 {
+                stopped.push(wanted.session);
+            }
+            wanted.tries == 0
+        };
+        self.wanted.retain_mut(&mut stop);
+        if let State::Registered(registered) = &mut self.state {
+            registered.retain_opening(&mut stop);
+            registered.sessions.stop_wanting(session);
+        }
+        let planned = self.retries.0.iter().map(|retry| &retry.wanted);
+        stopped.extend(planned.filter(|it| is_meant(it)).map(|it| it.session));
+        for session in stopped {
+            self.retries.withdraw(session, ctx);
+            let reason = SessionFailure::Withdrawn;
+            ctx.emit(|| Event::SessionNotOpened { session, reason });
         }
     }
 

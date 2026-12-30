@@ -61,6 +61,8 @@ pub(crate) struct Wanted {
     pub(crate) dnn: Option<Dnn>,
     /// How often the phone has asked for it again since it last had it.
     pub(crate) tries: u8,
+    /// Whether the phone asks again if this attempt fails.
+    pub(crate) asks_again: bool,
 }
 
 /// The data sessions of a registered phone. One that is not here is inactive.
@@ -82,7 +84,7 @@ struct Entry {
     /// As in [`Wanted`].
     tries: u8,
     /// Whether the phone asks for it again if it does not get it or loses it.
-    is_wanted: bool,
+    asks_again: bool,
     state: State,
     /// Whether an open session can carry packets. It cannot after the connection ended,
     /// until the network brings the user plane back.
@@ -136,6 +138,7 @@ impl Entry {
             session_type: self.session_type,
             dnn: self.dnn.clone(),
             tries: self.tries,
+            asks_again: self.asks_again,
         }
     }
 }
@@ -246,7 +249,7 @@ impl DataSessions {
         let ids: Vec<_> = same.map(|(id, _)| *id).collect();
         for id in ids {
             if let Some(entry) = self.all.get_mut(&id) {
-                entry.is_wanted = false;
+                entry.asks_again = false;
             }
         }
     }
@@ -321,7 +324,7 @@ impl DataSessions {
         let Some(entry) = self.take(id, ctx) else {
             return;
         };
-        if entry.is_wanted && !matches!(entry.state, State::Closing(..)) {
+        if !matches!(entry.state, State::Closing(..)) {
             retries.failed(entry.wanted(id), reason);
         }
         match entry.state {
@@ -497,7 +500,7 @@ impl Phone {
             if reason == SessionFailure::MustWait {
                 self.retries.failed(wanted, reason);
             } else if let Some(entry) = registered.sessions.all.get_mut(&id) {
-                entry.is_wanted = true;
+                entry.asks_again = true;
             }
             return;
         }
@@ -509,6 +512,7 @@ impl Phone {
             session_type,
             dnn,
             tries,
+            asks_again,
             ..
         } = wanted;
         let request = EstablishmentRequest {
@@ -521,7 +525,7 @@ impl Phone {
             dnn,
             session_type,
             tries,
-            is_wanted: true,
+            asks_again,
             state,
             has_user_plane: false,
             sent: Passed::default(),
@@ -977,7 +981,7 @@ impl Phone {
             dnn,
             session_type,
             tries: 0,
-            is_wanted: true,
+            asks_again: true,
             state,
             has_user_plane: true,
             sent: Passed::default(),
@@ -1108,7 +1112,7 @@ impl Phone {
         if let Some(transaction) = transaction {
             sessions.closed.insert(id, transaction);
         }
-        if entry.is_wanted && matches!(entry.state, State::Open(_)) {
+        if let State::Open(_) = entry.state {
             let cause = command.as_ref().map(|command| command.cause);
             // Without a readable cause, nothing speaks against it.
             let cause = cause.unwrap_or(SmCause::NetworkFailure);

@@ -517,18 +517,25 @@ impl Phone {
                 dnn,
             } => self.advance(ctx, |phone, state, ctx| {
                 // The phone does at once what it would have done later.
-                phone.retries.withdraw(session, ctx);
+                let had_plan = phone.retries.withdraw(session, ctx).is_some();
                 let wanted = Wanted {
                     session,
                     session_type,
                     dnn,
                     tries: 0,
+                    asks_again: true,
                 };
                 let State::Registered(mut registered) = state else {
                     phone.open_later(wanted, phone.will_register(&state), ctx);
                     return state;
                 };
+                // If the network told it to wait, the plan stays.
+                let must_wait = phone.waits.forbid(wanted.dnn.as_ref(), ctx.now());
+                let plan = (had_plan && must_wait).then(|| wanted.clone());
                 phone.open_session(&mut registered, wanted, ctx);
+                if let Some(wanted) = plan {
+                    phone.retries.lost(wanted);
+                }
                 phone.stay(registered, ctx)
             }),
             Command::CloseSession(session) => self.advance(ctx, |phone, state, ctx| {
@@ -544,12 +551,7 @@ impl Phone {
                 phone.close_session(&mut registered, session, ctx);
                 phone.stay(registered, ctx)
             }),
-            Command::StopWanting(session) => {
-                self.retries.stop(session, &mut self.wanted, ctx);
-                if let State::Registered(registered) = &mut self.state {
-                    registered.sessions.stop_wanting(session);
-                }
-            }
+            Command::StopWanting(session) => self.stop_wanting(session, ctx),
             Command::Ping { session, to } => self.send_in(session, What::Ping(to), ctx),
             Command::Move { mobility, key } => self.move_on(mobility, key, ctx),
             Command::Misbehave { how, count, every } => {

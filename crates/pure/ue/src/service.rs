@@ -255,6 +255,16 @@ impl Registered {
         service.is_some_and(|it| core::mem::take(&mut it.is_called))
     }
 
+    /// Keeps only those sessions to open for which this holds.
+    pub(crate) fn retain_opening(&mut self, mut keep: impl FnMut(&mut Wanted) -> bool) {
+        if let Some(service) = &mut self.service {
+            service.errands.retain_mut(|errand| match errand {
+                Errand::Open(wanted) => keep(wanted),
+                Errand::Close(_) | Errand::Repeat(_) => true,
+            });
+        }
+    }
+
     fn wants_service(&self) -> bool {
         let service = self.service.as_ref();
         service.is_some_and(|it| {
