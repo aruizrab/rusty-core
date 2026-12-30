@@ -61,6 +61,7 @@
 //! - Pages go out at once, not only when a phone listens (TS 38.304 §7.1), and never get lost in a
 //!   full cell.
 //! - It learns at once that a phone is gone.
+//! - It says how it protects packets on the radio, but the simulated radio does nothing for that.
 //! - The packets of a phone with two gNBs still all go through the first one (issue #741), and
 //!   nothing in a scenario makes a phone use two (issue #743). A handover ends the use of a second
 //!   gNB, although TS 37.340 §10.7 could keep it.
@@ -79,6 +80,7 @@ mod message;
 mod modification;
 mod n2;
 mod paging;
+mod protection;
 mod release;
 mod reset;
 mod second;
@@ -101,7 +103,7 @@ use rusty_core_codec::{
         self, CellIdentity, EncodeError, GlobalGnbId, HandoverTarget, InitialUeMessage,
         NgSetupRequest, NodeName, PagingDrx, TunnelAddress, UplinkNasTransport, UserLocation,
     },
-    session::Ambr,
+    session::{Ambr, Protected},
     traffic::Amount,
     xnap::CauseRadioNetwork,
 };
@@ -160,6 +162,8 @@ pub struct Config {
     /// The most phones that can be connected. Emergency calls, priority users and phones that the network
     /// calls get in anyway. If absent, there is no limit.
     pub most_phones: Option<u32>,
+    /// How it can protect the packets of phones on the radio.
+    pub protects: Protected,
     /// The gNBs to which it can send phones.
     pub neighbors: BTreeMap<NodeId, Neighbor>,
 }
@@ -445,6 +449,7 @@ impl Gnb {
             Uplink::LostSecond { identity } => self.lost_second(phone, identity, ctx),
             Uplink::Listen(identity) => self.listeners.add(identity, phone),
             Uplink::StopListening(identity) => self.listeners.remove(identity, phone),
+            Uplink::Silence => self.hears_nothing(phone, ctx),
             Uplink::Release => {
                 let was_guest =
                     self.leave_phone(phone, CauseRadioNetwork::RadioConnectionWithUeLost, ctx);
@@ -499,6 +504,7 @@ impl Node for Gnb {
                 self.request_setup(ctx);
             }
             Input::Timer(Timer::Release(id)) => self.release_expired(id, ctx),
+            Input::Timer(Timer::Silence(id)) => self.silence_expired(id, ctx),
             Input::Timer(Timer::Inactivity(id)) => self.inactivity_expired(id, ctx),
             Input::Timer(Timer::Handover(id)) => self.handover_expired(id, ctx),
             Input::Timer(Timer::PathSwitch(id)) => self.switch_expired(id, ctx),

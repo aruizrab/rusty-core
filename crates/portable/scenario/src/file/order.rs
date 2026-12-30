@@ -345,9 +345,15 @@ impl Possible {
                 }
                 None
             }
-            ActionWord::Deregister | ActionWord::SwitchOff => {
+            ActionWord::Deregister | ActionWord::SwitchOff | ActionWord::Vanish => {
                 let was_registered = self.is_registered;
-                if is_certain {
+                if is_certain && step.lasts.is_some() {
+                    // It comes back, and opens its session if it does so by itself.
+                    if !opens_by_itself {
+                        self.sessions.clear();
+                        self.sessions_of_network.clear();
+                    }
+                } else if is_certain {
                     self.is_registered = false;
                     self.sessions.clear();
                     self.sessions_of_network.clear();

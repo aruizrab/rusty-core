@@ -189,3 +189,19 @@ fn all_agree_after_a_restart_of_the_upf() {
         assert!(found.0.contains(name), "{name}");
     }
 }
+
+/// Neither gNB keeps anything of a phone that is gone, whether it is back or not.
+#[test]
+fn all_agree_after_phones_vanished() {
+    let (start, end) = EXAMPLE.split_once("timeline:\n").expect("steps");
+    let gone = "timeline:
+  gone: {at: 6s, for: 3s, who: walkers, do: vanish, over: 4s, every: 8s, times: 2}
+  gone-for-good: {at: 20s, who: bus, do: vanish, gap: 1s}
+";
+    let yaml = format!("{start}{gone}{end}").replace("at: 30s", "at: 2min");
+    let mut found = Seen::default();
+    for seed in 1..=3 {
+        assert_ne!(run(&yaml, seed, &mut found), 0);
+    }
+    assert!(found.0.contains("PhoneReleased"));
+}

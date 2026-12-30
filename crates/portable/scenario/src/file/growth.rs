@@ -40,8 +40,10 @@ struct GroupSize {
 struct PartSize {
     name: Option<Name>,
     count: u32,
-    /// How many things each of them does by itself after it registers.
-    habits: u64,
+    /// How many things each of them does by itself after it registers, at most 2.
+    habits: usize,
+    /// How often each of them turns until the end of the run, at most.
+    turns: u64,
 }
 
 /// Those whom a step may concern.
@@ -57,29 +59,47 @@ struct Whom {
 #[derive(Clone, Copy, Default)]
 struct Crowd {
     names: u64,
-    /// How many these are.
-    members: u64,
-    /// How many things all of them do by themselves after they register.
-    habits: u64,
-    /// The most that one of them does.
-    most_habits: u64,
+    /// How many of these do nothing by themselves after they register, one thing, or two.
+    by_habits: [u64; 3],
 }
 
 impl Crowd {
     /// Adds some that all do the same.
-    fn add(&mut self, count: u64, habits: u64) {
-        self.members = self.members.saturating_add(count);
-        self.habits = self.habits.saturating_add(count.saturating_mul(habits));
-        if count > 0 {
-            self.most_habits = self.most_habits.max(habits);
+    fn add(&mut self, count: u64, habits: usize) {
+        if let Some(all) = self.by_habits.get_mut(habits) {
+            *all = all.saturating_add(count);
         }
     }
 
     /// Adds those of another crowd.
     fn join(&mut self, other: Self) {
-        self.members = self.members.saturating_add(other.members);
-        self.habits = self.habits.saturating_add(other.habits);
-        self.most_habits = self.most_habits.max(other.most_habits);
+        for (all, others) in self.by_habits.iter_mut().zip(other.by_habits) {
+            *all = all.saturating_add(others);
+        }
+    }
+
+    /// How many these are.
+    fn members(&self) -> u64 {
+        (self.by_habits.iter()).fold(0, |all, count| all.saturating_add(*count))
+    }
+
+    /// The most things that one of these does by itself, if there is somebody.
+    fn most_habits(&self) -> Option<usize> {
+        self.by_habits.iter().rposition(|count| *count > 0)
+    }
+
+    /// The most things that this many of them do if each does `own`, and what it does by itself if
+    /// `with_habits`.
+    fn things(&self, mut limit: u64, own: u64, with_habits: bool) -> u64 {
+        let mut things = 0_u64;
+        // Those who do most come first, because they may be the ones who are chosen.
+        for (habits, count) in (0_u32..3).zip(self.by_habits).rev() {
+            let count = count.min(limit);
+            limit -= count;
+            let each = own + if with_habits { u64::from(habits) } else { 0 };
+            things = things.saturating_add(count.saturating_mul(each));
+        }
+        things
     }
 }
 
@@ -112,6 +132,7 @@ impl GroupSize {
             name: part.name.clone(),
             count,
             habits: part.habits,
+            turns: part.turns,
         });
         Self::new(parts.collect(), self.mix.clone(), self.listed_gnbs)
     }
@@ -134,9 +155,9 @@ impl GroupSize {
 }
 
 /// How many things a phone with these keys does by itself after it registers.
-fn habits(keys: &ProfileFile) -> u64 {
+fn habits(keys: &ProfileFile) -> usize {
     let opens = keys.open_session_after.is_some();
-    u64::from(opens) + u64::from(opens && keys.sends())
+    usize::from(opens) + usize::from(opens && keys.sends())
 }
 
 impl Growth {
@@ -181,7 +202,6 @@ impl Growth {
         for (name, copy) in &piece.copies.named {
             // Without an original, adding it fails.
             if let Some(original) = self.groups.get(&copy.of.value) {
-                // Its phones go as far as those of the original.
                 all.add_group(name, original.copy(copy.count.value));
             }
         }
@@ -198,13 +218,13 @@ impl Growth {
         self.listed_phones = self.listed_phones.saturating_add(phones as u64);
         for (name, group) in groups {
             self.size.points = self.size.points.max(group.points());
-            self.size.turns = self.size.turns.max(group.turns(&self.profiles, self.end));
             let mix = group.profile.clone().map(Arc::new);
             let parts = if mix.is_none() {
                 vec![PartSize {
                     name: None,
                     count: group.count.value,
                     habits: habits(&group.own),
+                    turns: group.turns(&group.own, self.end),
                 }]
             } else {
                 let parts = group.parts.iter().map(|part| {
@@ -214,6 +234,7 @@ impl Growth {
                         name: Some(part.name.clone()),
                         count: part.count,
                         habits: keys.map_or(0, |keys| habits(&keys.value)),
+                        turns: keys.map_or(0, |keys| group.turns(&keys.value, self.end)),
                     }
                 });
                 parts.collect()
@@ -225,8 +246,12 @@ impl Growth {
 
     fn add_group(&mut self, name: &Name, group: GroupSize) {
         let size = &mut self.size;
-        size.phones = size.phones.saturating_add(group.all.members);
+        size.phones = size.phones.saturating_add(group.all.members());
         size.listed_gnbs = size.listed_gnbs.saturating_add(group.listed_gnbs);
+        // A copy can be the first in which somebody has a profile.
+        let present = group.parts.iter().filter(|part| part.count > 0);
+        let turns = present.map(|part| part.turns).max();
+        size.turns = size.turns.max(turns.unwrap_or(0));
         self.groups.insert(name.clone(), group);
     }
 
@@ -291,11 +316,15 @@ impl Growth {
             }
             let group = name.as_phone_of_group().and_then(|(name, number)| {
                 let group = self.groups.get(&name)?;
-                (u64::from(number) <= group.all.members).then_some(group)
+                (u64::from(number) <= group.all.members()).then_some(group)
             });
             match group.map(|group| group.with(profiles)) {
                 // It can be any of these.
-                Some(those) => crowd.add(those.members.min(1), those.most_habits),
+                Some(those) => {
+                    if let Some(most) = those.most_habits() {
+                        crowd.add(1, most);
+                    }
+                }
                 None => crowd.add(1, 0),
             }
         }
@@ -321,14 +350,11 @@ impl Growth {
             let nodes = crowd.map_or(1, |crowd| crowd.names.max(1));
             return step.repeat().map_or(0, |_| rounds.saturating_mul(nodes));
         }
-        let mut crowd = crowd.unwrap_or_else(|| self.everybody());
-        if step.word() != ActionWord::Register {
-            (crowd.habits, crowd.most_habits) = (0, 0);
-        }
-        let all = crowd.members.saturating_add(crowd.habits);
-        let limit = step.most_members();
-        let limit = limit.map(|most| u64::from(most).saturating_mul(1 + crowd.most_habits));
-        let round = all.min(limit.unwrap_or(u64::MAX));
+        let crowd = crowd.unwrap_or_else(|| self.everybody());
+        let comes_back = step.word() == ActionWord::Vanish && step.lasts.is_some();
+        let limit = step.most_members().map_or(u64::MAX, u64::from);
+        let registers = step.word() == ActionWord::Register || comes_back;
+        let round = crowd.things(limit, 1 + u64::from(comes_back), registers);
         round.saturating_mul(rounds)
     }
 }

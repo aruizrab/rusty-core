@@ -526,6 +526,8 @@ fn what_phones_do_by_themselves_counts_only_for_their_profile() {
         ("{of: g, profile: plain}", 990),
         ("{of: g, count: 5}", 3 * 5),
         ("{of: g, profile: plain, count: 5}", 5),
+        // At most these ten can talk.
+        ("{of: g, count: 500}", 500 + 2 * 10),
         ("c", 3000 + 2 * 30),
         ("{of: c, profile: talker}", 3 * 30),
         ("{profile: talker}", 3 * 40),
@@ -546,6 +548,31 @@ fn what_phones_do_by_themselves_counts_only_for_their_profile() {
         let told = start.with(&step).unwrap().size().phone_steps - start.size().phone_steps;
         assert_eq!(told, expected, "{who}");
     }
+}
+
+/// A copy can be large enough for a profile that no phone of the original has.
+#[test]
+fn copies_count_how_often_their_own_phones_turn() {
+    let yaml = |count: u32| {
+        let group = format!("count: {count}, profile: {{plain: 99%, driver: 1%}}");
+        let yaml = with(&group, "").replace("model: path", "model: random_waypoint");
+        let area = "area: {from: {x: 0, y: 0}, to: {x: 1, y: 1}}, gnbs: [a, b]";
+        yaml.replace("gnbs: [a, b]", area)
+    };
+    let turns = |growth: &Growth| growth.size().turns;
+    let expected = turns(&Growth::start(&yaml(100)).unwrap());
+    assert!(expected > 100, "{expected}");
+    let small = Growth::start(&yaml(20)).unwrap();
+    assert_eq!(turns(&small), 0);
+    let copy = |count: u32| {
+        let first = "first_supi: imsi-999700000100001";
+        let copy = small.with(&format!(
+            "copies: {{c: {{of: g, count: {count}, {first}}}}}"
+        ));
+        turns(&copy.unwrap())
+    };
+    assert_eq!(copy(20), 0);
+    assert_eq!(copy(100), expected);
 }
 
 /// What only phones with a profile would do that nobody has cannot be wrong.
@@ -586,6 +613,15 @@ fn a_profile_that_nobody_gets_cannot_be_wrong() {
         );
         Scenario::parse(&yaml.replace("traffic: {every", "server: near, traffic: {every"))
     };
+    // Nor can it be wrong that one who walks around has nowhere to go.
+    let nowhere = |count: u32| {
+        let group = format!("count: {count}, profile: {{plain: 99%, driver: 1%}}");
+        let yaml = with(&group, "").replace("model: path", "model: random_waypoint");
+        let area = "area: {from: {x: 5, y: 5}, to: {x: 5, y: 5}}, gnbs: [a, b]";
+        Scenario::parse(&yaml.replace("gnbs: [a, b]", area))
+    };
+    nowhere(20).unwrap();
+    nowhere(100).expect_err("it has nowhere to go");
     for profile in ["driver", "talker"] {
         mix(20, profile).unwrap_or_else(|problems| panic!("{profile}: {problems:?}"));
         mix(100, profile).expect_err(profile);

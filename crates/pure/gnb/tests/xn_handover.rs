@@ -14,18 +14,18 @@ use common::{
     xn::{
         BETTER, CAPABILITIES, FIRST_KEY, FROM_GNB, HERE, NEXT_HOP, THERE, about, accept, after,
         arrive, arrived, arrived_at, command, connect_over_xn, connected, connected_with,
-        done_there, for_phone, is_switched, not_connected, radio, ready, restarted, sent_away,
-        sent_away_from, switch_request, switched, unexpected, with_key_at, with_session,
+        done_there, for_phone, is_switched, not_connected, radio, ready, request_of_amf, restarted,
+        sent_away, sent_away_from, switch_request, switched, unexpected, with_key_at, with_session,
         with_session_on, xn,
     },
 };
 use rusty_core_codec::{
     ngap::{
-        self, ChainingCount, HandoverPreparationFailure as RefusedByAmf, KGnb, ListedSession,
+        self, ChainingCount, HandoverPreparationFailure as RefusedByAmf, ListedSession,
         NasNonDeliveryIndication, NasPdu, PathNotSwitchedTransfer, PathSwitchRequestAcknowledge,
         PathSwitchRequestFailure, PathSwitchedTransfer, PduSessionResourceSetupRequest,
-        RanUeNgapId, SecurityContext, SessionItem, SetupFailureTransfer, SetupResponseTransfer,
-        Transfer, Tunnel, TunnelAddress, UeContextReleaseRequest, UeSecurityCapabilities,
+        RanUeNgapId, SessionItem, SetupFailureTransfer, SetupResponseTransfer, Transfer, Tunnel,
+        TunnelAddress, UeContextReleaseRequest, UeSecurityCapabilities,
     },
     rrc,
     session::{Ambr, BitRate},
@@ -426,6 +426,7 @@ fn a_phone_that_arrives_gets_its_packets_here() {
         ..uplink()
     };
     let transfer = PathSwitchedTransfer {
+        security: None,
         uplink: Some(uplink),
     };
     answer.switched.as_mut().unwrap()[0].transfer = transfer.encode().unwrap();
@@ -837,35 +838,6 @@ fn a_phone_that_came_over_the_amf_can_go_on_over_xn() {
         request.context.key.as_bytes(),
         here.for_target(cell(2)).as_bytes()
     );
-}
-
-fn request_of_amf(sessions: Vec<ngap::SessionToTakeOver>) -> ngap::HandoverRequest {
-    let over_xn = handover_request();
-    let container = ngap::SourceContainer {
-        rrc: ngap::NasPdu(rrc::HANDOVER_PREPARATION.to_vec()),
-        sessions: vec![],
-        target: over_xn.target,
-        history: over_xn.history.unwrap().0,
-    };
-    ngap::HandoverRequest {
-        amf_ue_id: amf_id(7),
-        handover_type: ngap::HandoverType::Within5g,
-        cause: Some(ngap::Cause::RadioNetwork(
-            ngap::CauseRadioNetwork::HandoverDesirableForRadioReason,
-        )),
-        ue_ambr: over_xn.context.ambr,
-        security_capabilities: CAPABILITIES,
-        security_context: SecurityContext {
-            chaining_count: ChainingCount::default(),
-            next_hop: KGnb::from_bytes(NEXT_HOP),
-        },
-        has_new_key: false,
-        nas: None,
-        sessions,
-        allowed_slices: config().slices,
-        container: container.encode().unwrap(),
-        guami: over_xn.guami,
-    }
 }
 
 fn try_with(source_id: u32) -> HandoverRequest {
