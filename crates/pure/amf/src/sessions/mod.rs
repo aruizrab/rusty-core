@@ -8,6 +8,7 @@ mod activation;
 pub(crate) mod contexts;
 mod downlink;
 pub(crate) mod radio;
+pub(crate) mod repeating;
 mod restart;
 mod uplink;
 
@@ -92,8 +93,8 @@ impl Amf {
                 }
                 self.update_answered(from, response, ctx);
             }
-            // The AMF has forgotten the session already.
             nsmf::Message::ReleaseSmContextResponse(response) => {
+                self.answered_by_smf(from, response.id, ctx);
                 if let Err(ReleaseError { recovery_time, .. }) = response.result {
                     self.check_error(from, response.id, recovery_time, ctx);
                 }

@@ -402,6 +402,7 @@ impl Node for Smf {
                 Timer::Associate(upf) => self.associate(upf, ctx),
                 Timer::DeleteAgain(id) => self.delete_again(id, ctx),
                 Timer::DataSession(id) => self.data_session_expired(id, ctx),
+                Timer::Repeat(id) => self.repeat(id, ctx),
                 Timer::Relay(id) => self.relay_expired(id, ctx),
             },
         }

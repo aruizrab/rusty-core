@@ -12,7 +12,7 @@ use std::time::Duration;
 use rusty_core_dataset::{Dataset, Known, Recorder};
 use rusty_core_node::Time;
 use rusty_core_playback::{Playback, Rest, Restoring, Snapshot, Until};
-use serde_json::Value;
+use serde_json::{Value, json};
 
 const PING: &str = include_str!("../../../../scenarios/one-ping.yaml");
 
@@ -114,7 +114,7 @@ fn changed(until: u64) -> Dataset<Vec<u8>> {
     run.finish()
 }
 
-fn json(dataset: &Dataset<Vec<u8>>, name: &str) -> Value {
+fn file(dataset: &Dataset<Vec<u8>>, name: &str) -> Value {
     serde_json::from_slice(&dataset.files[name]).unwrap()
 }
 
@@ -155,7 +155,7 @@ fn it_can_go_on_from_a_snapshot_of_before() {
 #[test]
 fn its_manifest_says_how_often_it_was_changed() {
     let dataset = changed(5000);
-    let manifest = json(&dataset, "manifest.json");
+    let manifest = file(&dataset, "manifest.json");
     assert_eq!(manifest["changes"], 2);
     assert!(manifest["files"]["snapshot.json"].is_object());
     assert!(manifest.get("stopped").is_none(), "{manifest}");
@@ -166,7 +166,7 @@ fn its_manifest_says_how_often_it_was_changed() {
     run.play_to(5000);
     let unchanged = run.finish();
     assert!(!unchanged.files.contains_key("snapshot.json"));
-    assert!(json(&unchanged, "manifest.json").get("changes").is_none());
+    assert!(file(&unchanged, "manifest.json").get("changes").is_none());
 }
 
 #[test]
@@ -190,7 +190,7 @@ fn it_names_everything_that_was_added() {
     let mut delays = delays.peekable();
     assert!(delays.peek().is_some());
     assert!(delays.all(|row| row["data"]["fault"] == "slow"));
-    let report = json(&dataset, "validation.json");
+    let report = file(&dataset, "validation.json");
     assert_eq!(report["valid"], true, "{report}");
 }
 
@@ -200,7 +200,7 @@ fn a_fault_that_was_added_and_struck_nothing_makes_it_invalid() {
     run.play_to(4900);
     run.change("timeline: {idle: {at: 50ms, do: drop, who: {interface: n2}, for: 1ms}}");
     run.play_to(5000);
-    let report = json(&run.finish(), "validation.json");
+    let report = file(&run.finish(), "validation.json");
     assert_eq!(report["valid"], false);
     assert!(report.to_string().contains("fault `idle` struck nothing"));
 }
@@ -208,7 +208,7 @@ fn a_fault_that_was_added_and_struck_nothing_makes_it_invalid() {
 #[test]
 fn it_has_the_keys_of_phones_that_were_added() {
     let dataset = changed(5000);
-    let keys = json(&dataset, "keys.json");
+    let keys = file(&dataset, "keys.json");
     assert_eq!(keys["phones"].as_object().unwrap().len(), 1);
     let added = keys["added_phones"].as_object().unwrap();
     let names: Vec<_> = added.keys().collect();
@@ -224,7 +224,90 @@ fn it_has_the_keys_of_phones_that_were_added() {
         "\nphones:\n  late: {supi: imsi-999700000000901, gnb: gnb-1}",
     );
     let whole = Recorded::new(Playback::new(&whole).unwrap()).finish();
-    assert_eq!(json(&whole, "keys.json")["phones"]["late"], added["late"]);
+    assert_eq!(file(&whole, "keys.json")["phones"]["late"], added["late"]);
+}
+
+/// The rows of the table of phones.
+fn phones(dataset: &Dataset<Vec<u8>>) -> Vec<Value> {
+    let table = std::str::from_utf8(&dataset.files["phones.jsonl"]).unwrap();
+    let rows = table.lines();
+    rows.map(|line| serde_json::from_str(line).unwrap())
+        .collect()
+}
+
+/// Phones that draw what they are, and how often they send.
+const DRAWN: &str = "
+profiles:
+  watcher:
+    traffic:
+      video: {every: {from: 1s, to: 5s}, uplink: {size: 1kB}}
+  quiet: {}
+groups:
+  mixed: {count: 6, first_supi: imsi-999700000000910, gnbs: [gnb-1], profile: {watcher: '50%', quiet: '50%'}}
+";
+
+#[test]
+fn the_table_of_phones_has_those_that_were_added() {
+    let mut run = Recorded::new(Playback::new(&scenario()).unwrap());
+    run.play_to(1000);
+    run.change("phones: {late: {supi: imsi-999700000000901, gnb: gnb-1}}");
+    run.play_to(1500);
+    run.change(DRAWN);
+    run.play_to(2000);
+    // Its name comes before the others, but its phones are not those from the start.
+    run.change("copies: {also: {of: mixed, count: 2}}");
+    run.play_to(5000);
+    let dataset = run.finish();
+
+    let table = phones(&dataset);
+    let names: Vec<_> = table.iter().map(|phone| phone["phone"].clone()).collect();
+    let mixed = (1..=6).map(|number| format!("mixed-{number}"));
+    let mut expected = ["phone-1", "late", "also-1", "also-2"]
+        .map(String::from)
+        .to_vec();
+    expected.extend(mixed);
+    assert_eq!(names, expected);
+    let report = file(&dataset, "validation.json");
+    assert_eq!(
+        report["checks"]["recording"]["result"], "passed",
+        "{report}"
+    );
+
+    // The same phones have the same rows if they are there from the start.
+    let whole = format!("{}{DRAWN}", scenario());
+    let mut run = Recorded::new(Playback::new(&whole).unwrap());
+    run.change("copies: {also: {of: mixed, count: 2}}");
+    let whole = phones(&run.finish());
+    // Nor are those of a group from the start there twice.
+    let (start, added) = whole.split_at(7);
+    assert_eq!(start[0], table[0]);
+    assert_eq!(start[1..], table[4..]);
+    assert_eq!(added, &table[2..4]);
+    let watchers = table.iter().filter(|phone| phone["profile"] == "watcher");
+    assert!(watchers.clone().count() >= 3);
+    for watcher in watchers {
+        assert!(watcher["values"].is_object(), "{watcher}");
+    }
+}
+
+#[test]
+fn a_table_without_the_phones_that_were_added_makes_it_invalid() {
+    let mut run = Recorded::new(Playback::new(&scenario()).unwrap());
+    run.play_to(1500);
+    run.change(PHONES);
+    run.play_to(5000);
+    // Nobody tells the recorder what the run is.
+    let end = Some(run.playback.simulation());
+    let dataset = run.recorder.finish(end).unwrap();
+
+    let report = file(&dataset, "validation.json");
+    assert_eq!(report["valid"], false);
+    let problems = &report["checks"]["recording"]["problems"];
+    let missing = |file| format!("{file} has 1 phones, and the run has 5");
+    assert_eq!(
+        *problems,
+        json!([missing("phones.jsonl"), missing("phones.parquet")])
+    );
 }
 
 #[test]

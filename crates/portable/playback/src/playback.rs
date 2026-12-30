@@ -210,7 +210,8 @@ impl Playback {
         // The scenario alone gives another dataset.
         if is_part || !self.actions.is_empty() {
             let snapshot = self.snapshot().map_err(io::Error::other)?;
-            recorder.changed(self.actions.len(), &snapshot.to_json())?;
+            let (times, snapshot) = (self.actions.len(), snapshot.to_json());
+            recorder.changed(times, &snapshot, &self.scenario, &self.open.scenario())?;
         }
         match rest {
             // Also if it was the last step that went beyond the limit.
