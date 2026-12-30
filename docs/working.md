@@ -14,7 +14,7 @@ the rules. Add to this page what cost you time and will cost the next one time t
 | A kind of node | Add it to `NodeKind` in `control.proto` and to `crates/portable/control/src/nodes.rs` |
 | A way for a data session to end | It goes through `forget` in the SMF. Add it to `crates/portable/setup/tests/data_sessions.rs`, which looks for sessions and addresses that are left over |
 | A way for a registration to end | It goes through `clean_up` in the AMF. `crates/portable/setup/tests/deregistration.rs` lets phones leave after every step of a run |
-| State for each phone | Run `cargo run --release --example measure phones 100000`. CI allows [10.48 KiB for a phone](../scripts/measure-scale.sh), and little of that is free. A `BTreeMap` takes room for eleven entries and a `Vec` that grew by `push` for at least four, so use `SmallMap`, or shrink what stays |
+| State for each phone | Run `cargo run --release --example measure phones 100000`. CI allows [10.48 KiB for a phone](../scripts/measure-scale.sh), and little of that is free. A `BTreeMap` takes room for eleven entries and a `Vec` that grew by `push` for at least four, so use `SmallMap`, or shrink what stays. If a phone then takes more than `PHONE` in `crates/portable/setup/src/memory.rs`, raise that too, or the limit of the memory of a run is wrong |
 | A check of a scenario | Its time must not grow with the square of the number of steps or phones, because `serve` answers nobody while it checks a file. Try it with a file of several thousand steps |
 
 A higher limit in one of these checks is a weaker check, so it [waits for the maintainer](../GOVERNANCE.md#merging).

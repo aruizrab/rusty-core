@@ -8,13 +8,14 @@ use std::io::{self, Write as _};
 use std::path::Path;
 use std::process::ExitCode;
 
-use rusty_core_node::{Observer, Time};
+use rusty_core_node::Time;
 use rusty_core_scenario::{Problem, Scenario, json_schema};
-use rusty_core_setup::{AnyNode, Simulation};
+use rusty_core_setup::Simulation;
 
 mod batch;
 mod call;
 mod describe;
+mod limits;
 mod play;
 mod record;
 #[cfg(target_os = "linux")]
@@ -24,6 +25,7 @@ mod sim;
 
 use batch::Batch;
 use call::End;
+use limits::RunLimits;
 
 /// That of musl lets only one thread at a time allocate, so runs side by side would wait for each
 /// other most of the time.
@@ -72,6 +74,11 @@ Usage:
                                        Go on from where `save` in `play` saved a run
   rusty-core fork <snapshot> [<directory>]
                                        The same, as a new run that names the saved one
+    --max-phones <count>, --max-events <count>, --max-time <time>,
+    --max-memory-mib <count>, --max-recording-mib <count>
+                                       With sim, batch, play, restore and fork: end a
+                                       run that goes beyond, such as one from a file
+                                       of somebody else
 ",
     "  rusty-core serve [<configuration>]   Offer the control API, with which programs
                                        create and watch runs, until it is interrupted
@@ -96,17 +103,50 @@ fn main() -> ExitCode {
     if !matches!(words.first(), Some(Some("run" | "serve"))) {
         end_on_signals();
     }
-    let result = match words[..] {
-        [Some("sim"), _] => simulate(Path::new(&args[1]), None),
-        [Some("sim"), _, _] => simulate(Path::new(&args[1]), Some(Path::new(&args[2]))),
-        [Some("play"), _] => play::play(Path::new(&args[1]), None),
-        [Some("play"), _, _] => play::play(Path::new(&args[1]), Some(Path::new(&args[2]))),
-        [Some("restore"), _] => play::restore(Path::new(&args[1]), None, false),
-        [Some("restore"), _, _] => {
-            play::restore(Path::new(&args[1]), Some(Path::new(&args[2])), false)
+    let has_limits = matches!(
+        words.first(),
+        Some(Some("sim" | "batch" | "play" | "restore" | "fork"))
+    );
+    let (limits, args) = if has_limits {
+        match RunLimits::take(&args) {
+            Ok(taken) => taken,
+            Err(message) => {
+                eprintln!("{message}\n{USAGE}");
+                return ExitCode::from(2);
+            }
         }
-        [Some("fork"), _] => play::restore(Path::new(&args[1]), None, true),
-        [Some("fork"), _, _] => play::restore(Path::new(&args[1]), Some(Path::new(&args[2])), true),
+    } else {
+        (RunLimits::default(), args)
+    };
+    let words: Vec<_> = args.iter().map(|arg| arg.to_str()).collect();
+    // Or a run would go on without the limit that somebody meant, in a directory with its name.
+    let is_option = |word: &&str| word.starts_with("--");
+    if has_limits
+        && words[0] != Some("batch")
+        && let Some(option) = words.iter().flatten().copied().find(is_option)
+    {
+        eprintln!(
+            "{} has no option {option}\n{USAGE}",
+            words[0].unwrap_or_default()
+        );
+        return ExitCode::from(2);
+    }
+    let result = match words[..] {
+        [Some("sim"), _] => simulate(Path::new(&args[1]), None, &limits),
+        [Some("sim"), _, _] => simulate(Path::new(&args[1]), Some(Path::new(&args[2])), &limits),
+        [Some("play"), _] => play::play(Path::new(&args[1]), None, limits),
+        [Some("play"), _, _] => play::play(Path::new(&args[1]), Some(Path::new(&args[2])), limits),
+        [Some("restore"), _] => play::restore(Path::new(&args[1]), None, false, limits),
+        [Some("restore"), _, _] => play::restore(
+            Path::new(&args[1]),
+            Some(Path::new(&args[2])),
+            false,
+            limits,
+        ),
+        [Some("fork"), _] => play::restore(Path::new(&args[1]), None, true, limits),
+        [Some("fork"), _, _] => {
+            play::restore(Path::new(&args[1]), Some(Path::new(&args[2])), true, limits)
+        }
         #[cfg(target_os = "linux")]
         [Some("run"), _, _] => run::run(Path::new(&args[1]), Path::new(&args[2]), None),
         #[cfg(target_os = "linux")]
@@ -119,7 +159,7 @@ fn main() -> ExitCode {
         [Some("serve")] => serve::serve(None),
         [Some("serve"), _] => serve::serve(Some(Path::new(&args[1]))),
         [Some("batch"), ..] => match Batch::parse(&args[1..]) {
-            Ok(batch) => batch.run(),
+            Ok(batch) => batch.run(&limits),
             Err(message) => {
                 eprintln!("{message}\n{USAGE}");
                 return ExitCode::from(2);
@@ -168,18 +208,18 @@ fn end_on_signals() {
 }
 
 /// Runs a scenario, and records it if there is a directory.
-fn simulate(path: &Path, directory: Option<&Path>) -> Result<(), String> {
-    let (yaml, scenario) = load(path)?;
+fn simulate(path: &Path, directory: Option<&Path>, limits: &RunLimits) -> Result<(), String> {
+    let (yaml, scenario) = load_within(path, limits)?;
     let new = Simulation::new(&scenario);
     let mut simulation = new.map_err(|error| format!("{}: {error}", path.display()))?;
     let Some(directory) = directory else {
         note_nothing_is_recorded(&scenario);
-        return print_run(path, &scenario, &mut simulation, ());
+        return print_run(path, &scenario, &mut simulation, limits, None);
     };
 
     // A run that did not end as it should is worth keeping too.
     let run = |simulation: &mut _, recording: &mut record::Recording| {
-        print_run(path, &scenario, simulation, recording.observer())
+        print_run(path, &scenario, simulation, limits, Some(recording))
     };
     let (result, completed) = record::record(directory, &scenario, &yaml, 1, &mut simulation, run)?;
     let printed = print_recorded(directory, &completed);
@@ -214,13 +254,15 @@ fn print_run(
     path: &Path,
     scenario: &Scenario,
     simulation: &mut Simulation,
-    observer: impl Observer<AnyNode>,
+    limits: &RunLimits,
+    recording: Option<&mut record::Recording>,
 ) -> Result<(), String> {
     let end = Time::ZERO.after(scenario.stop.at);
     let mut out = io::BufWriter::new(io::stdout().lock());
-    let wrong = writeln!(out, "{}", identity(scenario))
-        .and_then(|()| sim::run(simulation, end, out, observer))
+    let ended = writeln!(out, "{}", identity(scenario))
+        .and_then(|()| sim::run(simulation, end, limits, recording, out))
         .map_err(cannot_write_output)?;
+    let wrong = ended.map_err(|stopped| format!("{}: {stopped}", path.display()))?;
     judge(path, simulation, wrong)
 }
 
@@ -306,7 +348,14 @@ fn identity(scenario: &Scenario) -> String {
 /// Reads a scenario and its text, or says what is wrong with it, one problem per
 /// line.
 fn load(path: &Path) -> Result<(String, Scenario), String> {
+    load_within(path, &RunLimits::default())
+}
+
+/// The same, unless it is beyond one of these limits.
+fn load_within(path: &Path, limits: &RunLimits) -> Result<(String, Scenario), String> {
     let yaml = read(path)?;
+    let checked = limits.check(&yaml);
+    checked.map_err(|problem| format!("{}: {problem}", path.display()))?;
     let scenario = Scenario::parse(&yaml).map_err(|problems| explain(path, &problems))?;
     Ok((yaml, scenario))
 }

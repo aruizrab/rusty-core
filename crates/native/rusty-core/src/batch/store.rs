@@ -14,6 +14,7 @@ use rusty_core_dataset::VERSION;
 use rusty_core_scenario::Scenario;
 use serde::{Deserialize, Serialize};
 
+use crate::limits::RunLimits;
 use crate::record::Completed;
 
 /// Below the directory of the batch, where the processes that work there have what is unfinished.
@@ -59,6 +60,9 @@ pub(super) struct Record {
     handed_over: Vec<String>,
     /// Whether the user wanted it deleted after that. What is left of it then is incomplete.
     deleted: bool,
+    /// The options with the limits of the run, if it reached one of them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) cut_by: Option<String>,
 }
 
 /// Why something is left to do about a dataset that a program of the user should get.
@@ -87,6 +91,7 @@ impl Record {
             sha256: recorded.checksum,
             handed_over: Vec::new(),
             deleted: false,
+            cut_by: None,
         }
     }
 }
@@ -116,9 +121,23 @@ impl Store {
     }
 
     /// How a run ended that is finished already, if it is. The error says why this run cannot be
-    /// recorded here.
-    pub(super) fn find(&self, name: &str, scenario: &Scenario) -> Result<Option<Record>, String> {
-        self.look(name, &scenario.hash(), scenario.seed)
+    /// recorded here. One that reached a limit is only finished for a batch with the same `limits`.
+    pub(super) fn find(
+        &self,
+        name: &str,
+        scenario: &Scenario,
+        limits: &RunLimits,
+    ) -> Result<Option<Record>, String> {
+        let found = self.look(name, &scenario.hash(), scenario.seed)?;
+        let cut_by = found.as_ref().and_then(|found| found.cut_by.as_ref());
+        if let Some(before) = cut_by.filter(|before| **before != limits.to_string()) {
+            return Err(format!(
+                "{} is of a run that reached a limit of {before}. To run it again with other limits, delete \
+                 it and the directory {name}",
+                self.record_of(name).display()
+            ));
+        }
+        Ok(found)
     }
 
     fn look(&self, name: &str, scenario: &str, seed: u64) -> Result<Option<Record>, String> {
@@ -212,7 +231,8 @@ impl Store {
         let cannot = |error| Left::NotTaken(format!("cannot lock {}: {error}", path.display()));
         // Another process may do the same now, and only replaces this file while it has this lock.
         let _lock = lock_current(&path).map_err(cannot)?;
-        let found = self.find(name, scenario).map_err(Left::NotTaken)?;
+        let found = self.look(name, &scenario.hash(), scenario.seed);
+        let found = found.map_err(Left::NotTaken)?;
         let mut record = found.ok_or_else(|| cannot(ErrorKind::NotFound.into()))?;
         let dataset = self.directory.join(name);
         // If it is gone, somebody took it, maybe this very program before it was cut short.
@@ -473,6 +493,7 @@ mod tests {
             sha256: manifest.to_owned(),
             handed_over: Vec::new(),
             deleted: false,
+            cut_by: None,
         }
     }
 

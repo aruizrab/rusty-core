@@ -142,7 +142,7 @@ pub struct LiveCapture {
 
 /// A size in a configuration.
 #[derive(Clone, Copy)]
-struct Mebibytes(u32);
+pub(crate) struct Mebibytes(pub(crate) u32);
 
 impl<'de> Deserialize<'de> for Mebibytes {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {

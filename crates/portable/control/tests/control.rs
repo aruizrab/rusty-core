@@ -34,7 +34,14 @@ fn call<A: Message + Default>(
 
 fn create(control: &mut Control, scenario: &str) -> Result<Run, Error> {
     let scenario = scenario.to_owned();
-    call(control, "CreateRun", &CreateRunRequest { scenario })
+    call(
+        control,
+        "CreateRun",
+        &CreateRunRequest {
+            scenario,
+            ..CreateRunRequest::default()
+        },
+    )
 }
 
 fn get(control: &mut Control, run: &str) -> Result<Run, Error> {
@@ -134,6 +141,7 @@ fn a_run_starts_paused_and_plays_to_its_end() {
         seed: scenario.seed,
         gnbs: 1,
         phones: 1,
+        limits: run.limits,
         ..Run::default()
     };
     assert_eq!(run, expected);
@@ -581,7 +589,10 @@ fn single_steps_do_not_get_past_the_limit_of_what_waits() {
             }
         };
         assert_eq!((last.state(), last.steps), (RunState::Failed, steps));
-        assert!(last.problem.contains("the limit is 500"), "{last:?}");
+        assert!(
+            last.problem.contains("the limit of 500 messages"),
+            "{last:?}"
+        );
     }
 
     // A run that is restored gets there with its last step.
@@ -612,7 +623,11 @@ fn a_run_with_too_much_under_way_fails() {
     assert_eq!(control.advance(Duration::ZERO, u32::MAX), None);
     let run = get(&mut control, "run-1").unwrap();
     assert_eq!(run.state(), RunState::Failed);
-    assert!(run.problem.contains("the limit is 500"), "{}", run.problem);
+    assert!(
+        run.problem.contains("the limit of 500 messages"),
+        "{}",
+        run.problem
+    );
     let error = play(&mut control, "run-1", None, None).unwrap_err();
     assert_eq!(error.code, Code::FailedPrecondition);
     assert!(error.message.contains(&run.problem), "{error}");
@@ -634,8 +649,7 @@ fn a_run_with_too_much_under_way_fails() {
 
 #[test]
 fn as_much_as_the_limit_may_be_under_way() {
-    // How much waits when a run fails because of this limit.
-    let too_much = |waiting| {
+    let is_enough = |waiting| {
         let mut control = Control::new(Limits {
             waiting,
             ..Limits::default()
@@ -644,14 +658,16 @@ fn as_much_as_the_limit_may_be_under_way() {
         play(&mut control, "run-1", None, None).unwrap();
         advance(&mut control, 100_000);
         let run = get(&mut control, "run-1").unwrap();
-        let count = run.problem.split(' ').next()?.parse::<u32>().ok()?;
-        assert!(count > waiting, "{}", run.problem);
-        Some(count)
+        let problem = match run.state() {
+            RunState::Ended => String::new(),
+            _ => {
+                format!("the run has reached the limit of {waiting} messages and timers that wait")
+            }
+        };
+        assert_eq!(run.problem, problem);
+        problem.is_empty()
     };
-    let mut limit = 1;
-    while let Some(count) = too_much(limit) {
-        limit = count;
-    }
+    let limit = (1..1000).find(|limit| is_enough(*limit)).unwrap();
     assert!(limit > 1, "no limit was too low");
 }
 
@@ -671,7 +687,11 @@ fn restoring_a_run_with_too_much_under_way_fails() {
     advance(&mut control, 1000);
     let run = get(&mut control, "run-1").unwrap();
     assert_eq!(run.state(), RunState::Failed);
-    assert!(run.problem.contains("the limit is 1"), "{}", run.problem);
+    assert!(
+        run.problem.contains("the limit of 1 messages"),
+        "{}",
+        run.problem
+    );
 }
 
 /// One input can lead to thousands of packets, so the number of inputs alone says little.
@@ -1189,7 +1209,14 @@ fn save(control: &mut Control, run: &str) -> Result<String, Error> {
 }
 
 fn restore(control: &mut Control, snapshot: String) -> Result<Run, Error> {
-    call(control, "RestoreRun", &RestoreRunRequest { snapshot })
+    call(
+        control,
+        "RestoreRun",
+        &RestoreRunRequest {
+            snapshot,
+            ..RestoreRunRequest::default()
+        },
+    )
 }
 
 fn fork(control: &mut Control, run: &str) -> Result<Run, Error> {
@@ -1747,5 +1774,12 @@ fn without_room_for_events_a_run_goes_the_same_way() {
         get(&mut control, "run-1").unwrap()
     });
     assert!(ends[0].events > 100, "{:?}", ends[0]);
-    assert_eq!(ends[1], ends[0]);
+    let limits = ends[0].limits;
+    assert_eq!(
+        Run {
+            limits,
+            ..ends[1].clone()
+        },
+        ends[0]
+    );
 }
