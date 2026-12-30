@@ -1,6 +1,6 @@
 //! A phone that moves, and chooses its gNB by what it hears.
 
-use alloc::{sync::Arc, vec::Vec};
+use alloc::{boxed::Box, sync::Arc, vec::Vec};
 use core::time::Duration;
 
 use rusty_core_codec::{
@@ -16,7 +16,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     Ctx, Downlink, Event, Message, Phone, Registered, State, Timer, Uplink, radio_keys::RadioKeys,
-    refusals::forbids_area,
+    refusals::forbids_area, second_gnb::Second,
 };
 
 /// T304: how long a new gNB may take to answer. Our gNB names this value in its command (`t304`).
@@ -118,8 +118,11 @@ pub(crate) struct Moving {
     refused_until: Time,
     /// Where the phone last tried to connect or to update its registration.
     tried_in: Option<Tai>,
+    /// The second gNB that it uses.
+    #[serde(default)]
+    pub(crate) second: Option<Box<Second>>,
     /// What the keys for its gNBs come from, once it has keys for the core.
-    keys: Option<RadioKeys>,
+    pub(crate) keys: Option<RadioKeys>,
 }
 
 impl Moving {
@@ -140,6 +143,7 @@ impl Moving {
             refused_in: Vec::new(),
             refused_until: Time::ZERO,
             tried_in: None,
+            second: None,
             keys: None,
         }
     }
@@ -411,6 +415,7 @@ impl Phone {
         ctx: &mut Ctx<'_>,
     ) {
         let has_radio = self.has_radio();
+        self.forget_second(ctx);
         // One that does not move never asked for it.
         let moving = self.moving.as_mut().filter(|_| has_radio);
         let moving = moving.and_then(|moving| {
@@ -433,6 +438,7 @@ impl Phone {
         let arrive = Uplink::Arrive {
             identity: command.identity,
             code,
+            stays: false,
         };
         ctx.send(to, Message::Uplink(arrive));
         ctx.emit(|| Event::HandedOver { to });

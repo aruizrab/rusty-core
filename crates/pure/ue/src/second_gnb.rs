@@ -1,0 +1,138 @@
+//! A phone that uses a second gNB (TS 37.340 §4.1.3).
+//!
+//! It goes on listening to its first gNB, which says what the second one is for. As for a handover,
+//! only a phone that moves can do this, because the others know neither the cells around them nor the
+//! keys of their gNBs.
+
+use alloc::{boxed::Box, vec::Vec};
+use core::time::Duration;
+
+use rusty_core_codec::rrc::{SecondGnbCommand, arrival_code};
+use rusty_core_node::{NodeId, TimerId};
+use rusty_core_types::PduSessionId;
+use serde::{Deserialize, Serialize};
+
+use crate::{Ctx, Downlink, Event, Message, Phone, Timer, Uplink};
+
+/// T304: how long the second gNB may take to answer, the same as for a handover.
+const T304: Duration = Duration::from_secs(1);
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub(crate) struct Second {
+    gnb: NodeId,
+    /// The identity that the phone has there.
+    identity: u16,
+    /// The sessions that the gNB has.
+    sessions: Vec<PduSessionId>,
+    /// Runs until the gNB answers.
+    arrival: Option<TimerId>,
+}
+
+impl Phone {
+    /// The second gNB of the phone and the data sessions that it has, once it has answered.
+    #[must_use]
+    pub fn second_gnb(&self) -> Option<(NodeId, &[PduSessionId])> {
+        let second = self.moving.as_ref()?.second.as_ref()?;
+        (second.arrival.is_none()).then_some((second.gnb, &second.sessions))
+    }
+
+    pub(crate) fn is_second_gnb(&self, gnb: NodeId) -> bool {
+        let moving = self.moving.as_ref();
+        let second = moving.and_then(|moving| moving.second.as_ref());
+        second.is_some_and(|second| second.gnb == gnb)
+    }
+
+    /// Goes to a second gNB too, or to another one than before (TS 38.331 §5.3.5.3).
+    pub(crate) fn use_second(
+        &mut self,
+        gnb: NodeId,
+        command: SecondGnbCommand,
+        counter: u16,
+        sessions: Vec<PduSessionId>,
+        ctx: &mut Ctx<'_>,
+    ) {
+        let SecondGnbCommand { identity } = command;
+        let has_radio = self.has_radio();
+        self.forget_second(ctx);
+        let from = self.gnb;
+        let moving = self.moving.as_mut().filter(|_| has_radio);
+        let known = moving.and_then(|moving| {
+            let key = moving.keys.as_ref()?.for_second_gnb(counter);
+            Some((moving, key))
+        });
+        let Some((moving, key)) = known else {
+            ctx.emit(|| Event::Unexpected { from });
+            ctx.send(from, Message::Uplink(Uplink::LostSecond { identity }));
+            return;
+        };
+        moving.second = Some(Box::new(Second {
+            gnb,
+            identity,
+            sessions,
+            arrival: Some(ctx.set_timer(T304, Timer::SecondArrival)),
+        }));
+        ctx.send(from, Message::Uplink(Uplink::UsesSecond { identity }));
+        let code = *arrival_code(&key).as_bytes();
+        let arrive = Uplink::Arrive {
+            identity,
+            code,
+            stays: true,
+        };
+        ctx.send(gnb, Message::Uplink(arrive));
+    }
+
+    /// The second gNB has these sessions from now on.
+    pub(crate) fn second_serves(&mut self, sessions: Vec<PduSessionId>, ctx: &mut Ctx<'_>) {
+        let moving = self.moving.as_mut();
+        if let Some(second) = moving.and_then(|moving| moving.second.as_mut()) {
+            second.sessions = sessions;
+        } else {
+            let from = self.gnb;
+            ctx.emit(|| Event::Unexpected { from });
+        }
+    }
+
+    /// The phone uses only its first gNB from now on, or none. Returns the identity that it had at
+    /// the second one.
+    pub(crate) fn forget_second(&mut self, ctx: &mut Ctx<'_>) -> Option<u16> {
+        let second = self.moving.as_mut()?.second.take()?;
+        if let Some(timer) = second.arrival {
+            ctx.cancel_timer(timer);
+        }
+        Some(second.identity)
+    }
+
+    /// The second gNB says something.
+    pub(crate) fn hear_second(&mut self, downlink: &Downlink, ctx: &mut Ctx<'_>) {
+        let moving = self.moving.as_mut();
+        let Some(second) = moving.and_then(|moving| moving.second.as_mut()) else {
+            return;
+        };
+        let gnb = second.gnb;
+        match (downlink, second.arrival) {
+            (Downlink::Arrived, Some(timer)) => {
+                second.arrival = None;
+                ctx.cancel_timer(timer);
+                ctx.emit(|| Event::UsesSecondGnb { gnb });
+            }
+            (Downlink::Release | Downlink::NoConnection, _) => self.lose_second(ctx),
+            _ => ctx.emit(|| Event::Unexpected { from: gnb }),
+        }
+    }
+
+    /// The second gNB does not answer or does not know the phone, so the first one has to do without
+    /// it (TS 38.331 §5.7.3).
+    pub(crate) fn lose_second(&mut self, ctx: &mut Ctx<'_>) {
+        if let Some(identity) = self.forget_second(ctx) {
+            ctx.send(self.gnb, Message::Uplink(Uplink::LostSecond { identity }));
+            ctx.emit(|| Event::LostSecondGnb);
+        }
+    }
+
+    /// Without a connection, there is no second gNB.
+    pub(crate) fn forget_second_if_idle(&mut self, ctx: &mut Ctx<'_>) {
+        if !self.has_radio() {
+            self.forget_second(ctx);
+        }
+    }
+}
