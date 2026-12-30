@@ -195,6 +195,13 @@ impl Registered {
 }
 
 impl Phone {
+    /// Whether the phone moves and can use this gNB, however far away it is now.
+    #[must_use]
+    pub fn can_hear(&self, gnb: NodeId) -> bool {
+        let moving = self.moving.as_ref();
+        moving.is_some_and(|moving| moving.movement.cells.target(gnb).is_some())
+    }
+
     /// Measures at once and from now on, if the phone moves. It has no connection.
     pub(crate) fn start_measuring(&mut self, ctx: &mut Ctx<'_>) {
         if let Some(moving) = &mut self.moving {

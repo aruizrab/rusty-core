@@ -1,6 +1,6 @@
 //! Phones that move, through the whole core, against `scenarios/moving-phones.yaml`.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::net::Ipv4Addr;
 use std::time::Duration;
 
@@ -1009,4 +1009,43 @@ fn a_step_leads_phones_to_another_gnb_during_heavy_traffic() {
     let (simulation, log) = run_moves(&stays);
     let camera = node(&simulation, "camera-1");
     assert!(log.done.iter().all(|(phone, _)| *phone != camera));
+}
+
+/// `at_gnb` finds phones that `validate` would refuse by their names.
+#[test]
+fn phones_that_never_hear_a_gnb_are_not_sent_there() {
+    let yaml = "
+format: 2
+seed: 1
+network: {plmn: 999-70, slices: [\"1\"]}
+radio: {environment: urban_macro}
+gnbs:
+  west: {id: 000001/24, tracking_area: \"000001\", position: {x: 0, y: 0}}
+  east: {id: 000002/24, tracking_area: \"000001\", position: {x: 600, y: 0}}
+phones:
+  solo: {supi: imsi-999700000009001, gnb: west}
+groups:
+  goes:
+    count: 1
+    first_supi: imsi-999700000000001
+    gnbs: [west, east]
+    area: {from: {x: 290, y: 0}, to: {x: 290, y: 0}}
+    open_session_after: 1s
+  stays:
+    count: 1
+    first_supi: imsi-999700000000101
+    gnbs: [west]
+    area: {from: {x: 290, y: 0}, to: {x: 290, y: 0}}
+    open_session_after: 1s
+timeline:
+  join: {at: 1s, who: [goes, stays, solo], do: register}
+  open: {at: 2s, who: solo, do: open_session}
+  order: {at: 5s, who: {at_gnb: west}, do: hand_over, to: east}
+  ping: {at: 6s, who: [solo, stays], do: ping}
+capture: {interfaces: []}
+stop: {at: 30s}
+";
+    let (simulation, log) = run_moves(yaml);
+    let went: BTreeSet<_> = log.done.iter().map(|(phone, _)| *phone).collect();
+    assert_eq!(went, BTreeSet::from([node(&simulation, "goes-1")]));
 }

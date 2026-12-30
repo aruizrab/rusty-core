@@ -1064,6 +1064,7 @@ fn an_operator_can_hand_a_phone_over() {
     let command = rusty_core_gnb::Command::HandOver {
         phone: PHONE,
         to: OTHER_GNB,
+        hears: true,
     };
     let done = bench.send(NodeId::new(0, 0), Message::Command(command));
     let request = request(&done, OTHER_GNB);

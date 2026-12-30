@@ -1153,7 +1153,11 @@ impl Timeline {
             Does::Tell(order) => self.tell(node, &order, cause, expected),
             Does::HandOver(to) => {
                 if let Some(AnyNode::Phone(phone)) = nodes.node(node) {
-                    let message = gnb::Command::HandOver { phone: node, to };
+                    let message = gnb::Command::HandOver {
+                        phone: node,
+                        to,
+                        hears: phone.can_hear(to),
+                    };
                     self.due.push_back(Due::Told {
                         cause,
                         to: phone.gnb(),

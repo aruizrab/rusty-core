@@ -575,6 +575,7 @@ const fn no_handover(why: gnb::WhyNoHandover) -> &'static str {
         WhyNoHandover::AlreadyThere => "the phone is there already",
         WhyNoHandover::NoConnection => "the phone has no connection",
         WhyNoHandover::NoSession => "the phone has no data session",
+        WhyNoHandover::NotHeard => "the phone never hears that gNB",
         WhyNoHandover::NotNeighbor => "phones cannot go there from here",
         WhyNoHandover::Busy => "another handover is under way",
         WhyNoHandover::NotSent => "the AMF cannot be asked",

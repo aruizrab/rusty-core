@@ -1271,7 +1271,11 @@ fn a_phone_that_goes_on_gets_what_waits_first() {
 }
 
 fn order(bench: &mut Bench, phone: NodeId, to: NodeId) -> Vec<Did> {
-    let command = Command::HandOver { phone, to };
+    let command = Command::HandOver {
+        phone,
+        to,
+        hears: true,
+    };
     bench.send(NodeId::new(0, 0), Message::Command(command))
 }
 

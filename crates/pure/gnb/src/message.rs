@@ -99,6 +99,9 @@ pub enum Command {
         phone: NodeId,
         /// The other gNB.
         to: NodeId,
+        /// Whether the phone can hear that one at all. A real gNB learns this from what the phone
+        /// measures. If not, the phone stays.
+        hears: bool,
     },
     /// A phone of this gNB uses another one too. If it uses a second one already, the other one
     /// takes its place.
@@ -744,6 +747,8 @@ pub enum WhyNoHandover {
     Busy,
     /// It cannot reach the AMF, or say what it has to.
     NotSent,
+    /// The phone never hears the other one, because it does not move or may not use it.
+    NotHeard,
 }
 
 /// Why a handover does not happen.

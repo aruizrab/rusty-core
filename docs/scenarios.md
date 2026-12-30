@@ -1059,6 +1059,8 @@ timeline:
 - **Everybody starts from where they are**, also in the middle of a way, so nobody jumps. `path` first leads to the first point.
 - **It holds until the next `move`**, also when a phone leaves and registers again. Whether it is registered or on does not
   matter, because somebody carries it. A phone that never registered leaves with the step, and not only when it registers.
+- **A phone without a place stays without one.** The file can't name such a phone here, but `at_gnb` can find it. It then
+  reports `NotMoved`.
 - **The step is over as soon as the phones have left.** How long the way takes follows from its length and `speed`.
 - **In a step that repeats**, each round of `to` with an area leads each phone to another random place in it.
 - Handovers follow from what the phones hear on their way, as always.
@@ -1068,7 +1070,8 @@ timeline:
 after a failure. What the phone hears then counts as before: if its old gNB is clearly better, it goes back as
 soon as `time_to_trigger` has passed. To keep it there, choose a place where neither is.
 
-A phone can only be handed over if it has a connection and a data session. If it can't, its gNB reports
+A phone can only be handed over if it has a connection and a data session, and if it can hear the other gNB: `at_gnb`
+can also find phones without a place, or of a group that does not use that gNB. If it can't, its gNB reports
 `HandoverNotStarted` and why. The run goes on, and does not fail because of that.
 
 The [event tables](datasets.md#where-phones-are) say where each phone was and what it heard. That is a row
