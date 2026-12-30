@@ -599,33 +599,85 @@ fn packets_follow_after_late_copies() {
     }
 }
 
+/// The phone gets several tunnels while the gNB waits for the core, and the packets come in the first one or
+/// through the first of the second gNBs.
+#[test]
+fn packets_follow_through_several_gnbs() {
+    let ways = ["from: amf, to: west", "from: west, to: amf"];
+    let [east, middle] = [Some("east"), Some("middle")];
+    for way in ways {
+        for start in [6000, 8400] {
+            let loss = format!(
+                "  loss: {{at: {start}ms, who: {{interface: n2, {way}}}, do: drop, count: 1}}\n"
+            );
+            for seconds in [
+                [east, middle, None, None],
+                [east, middle, east, None],
+                [east, middle, east, middle],
+                [east, None, east, None],
+                [east, None, middle, east],
+            ] {
+                let steps = [6500, 8500, 10_500, 24_500].into_iter().zip(seconds);
+                packets_follow(&slow_network(), &loss, steps, 250);
+            }
+        }
+    }
+}
+
+/// They can still be on the way in the old tunnel when the core answers.
+#[test]
+fn packets_follow_on_a_long_way() {
+    let loss = "  loss: {at: 6s, who: {interface: n2, from: west, to: amf}, do: drop, count: 1}\n";
+    let yaml = slow_network().replace(
+        "{interface: n3}, do: delay, by: 7ms",
+        "{interface: n3}, do: delay, by: 50ms",
+    );
+    assert_ne!(yaml, slow_network());
+    packets_follow(&yaml, loss, [(6500, Some("east")), (6600, None)], 10);
+}
+
 fn packets_follow_after(fault: &str, start: u64, release_after: Option<u64>) {
-    let yaml = slow_network().replace("timeline:\n", &format!("timeline:\n{fault}"));
+    let release = release_after.map(|millis| (start + millis, None));
+    let steps = [(start, Some("east"))].into_iter().chain(release);
+    packets_follow(&slow_network(), fault, steps, 250);
+}
+
+/// The phone gets these second gNBs or none at these times, and pings all the time.
+fn packets_follow(
+    yaml: &str,
+    fault: &str,
+    steps: impl IntoIterator<Item = (u64, Option<&'static str>)>,
+    gap: u64,
+) {
+    let yaml = yaml.replace("timeline:\n", &format!("timeline:\n{fault}"));
     let mut simulation = simulation(&yaml);
-    let [phone, west, east] = ["bus-1", "west", "east"].map(|name| node(&simulation, name));
-    let add = Command::AddSecond {
-        phone,
-        gnb: east,
-        sessions: vec![],
-    };
+    let [phone, west] = ["bus-1", "west"].map(|name| node(&simulation, name));
     let mut all = PingCount::default();
-    ping_until(&mut simulation, phone, start, 250, &mut all);
-    let message = gnb::Message::Command(add).into();
-    simulation.sim.send(west, west, message, &mut all);
-    if let Some(millis) = release_after {
-        ping_until(&mut simulation, phone, start + millis, 250, &mut all);
-        let message = gnb::Message::Command(Command::ReleaseSecond { phone }).into();
+    let mut case = fault.to_owned();
+    for (time, second) in steps {
+        case += &format!(" {time} {second:?}");
+        ping_until(&mut simulation, phone, time, gap, &mut all);
+        let command = match second {
+            Some(second) => Command::AddSecond {
+                phone,
+                gnb: node(&simulation, second),
+                sessions: vec![],
+            },
+            None => Command::ReleaseSecond { phone },
+        };
+        let message = gnb::Message::Command(command).into();
         simulation.sim.send(west, west, message, &mut all);
     }
-    ping_until(&mut simulation, phone, 160_000, 250, &mut all);
-    all.are_complete(&mut simulation, &format!("{fault} {release_after:?}"));
+    let end = if gap < 100 { 45_000 } else { 160_000 };
+    ping_until(&mut simulation, phone, end, gap, &mut all);
+    all.are_complete(&mut simulation, &case);
 }
 
 /// No packet is lost when a phone goes to a gNB that it uses already, or to another one.
 #[test]
 fn a_phone_goes_to_its_second_gnb() {
     for to in ["east", "middle"] {
-        for pause in [100, 1000] {
+        for pause in (0..40).chain([100, 1000]) {
             let mut simulation = simulation(&slow_network());
             let [phone, west, east, to] =
                 ["bus-1", "west", "east", to].map(|name| node(&simulation, name));

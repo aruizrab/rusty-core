@@ -1472,6 +1472,27 @@ mod second {
         assert_eq!(done, ["lost, BetweenGnbs"]);
     }
 
+    /// The same for what the first gNB has sent here before. Its end marker can come before it says where.
+    #[test]
+    fn packets_of_the_first_gnb_go_back_too() {
+        let mut bench = expecting();
+        arrives(&mut bench);
+        bench.phone(PHONE, Uplink::Release);
+        assert_eq!(other(&mut bench, packet(2, 1)), [""; 0]);
+        assert_eq!(other(&mut bench, end(2)), [""; 0]);
+        assert_eq!(upf(&mut bench, packet(1, 2)), [""; 0]);
+        let done = says(&mut bench, OTHER_GNB, where_to(&[5]));
+        assert_eq!(done, [""; 0]);
+        let confirm = SNodeReleaseConfirm {
+            first_id: FIRST,
+            second_id: HERE,
+            released: None,
+            diagnostics: None,
+        };
+        let done = says(&mut bench, OTHER_GNB, confirm);
+        assert_eq!(done, ["other gets 1 in 50", "other gets 2 in 50"]);
+    }
+
     /// So many packets wait for the first gNB to say where it wants them, and not more.
     #[test]
     fn only_so_many_packets_wait_to_go_back() {

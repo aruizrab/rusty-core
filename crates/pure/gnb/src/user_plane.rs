@@ -11,7 +11,7 @@ use rusty_core_codec::{
     rate::Way,
     traffic::{IpPacket, TunnelDatagram},
 };
-use rusty_core_node::NodeId;
+use rusty_core_node::{NodeId, Time};
 use rusty_core_types::{PduSessionId, Qfi, Teid};
 use serde::{Deserialize, Serialize};
 
@@ -125,12 +125,10 @@ impl Gnb {
         match packet.message {
             gtpu::Message::Data(_) | gtpu::Message::EndMarker => {
                 let is_end = packet.message == gtpu::Message::EndMarker;
-                let known = self.downlink(link, packet.teid);
-                let known = known.or_else(|| {
-                    let downlink = self.replaced_by(packet.teid);
-                    let downlink = downlink.filter(|_| link == Link::N3 && !is_end);
-                    Some((Sender::Upf, downlink?))
-                });
+                let mut known = self.downlink(link, packet.teid);
+                if self.forwards.has_replaced() && !is_end {
+                    known = self.newest(link, packet.teid, known, ctx.now());
+                }
                 let Some((sender, downlink)) = known else {
                     self.refuse_packet((link, from), &packet, ctx);
                     return;
@@ -206,6 +204,27 @@ impl Gnb {
         }
         let is_known = self.sessions.of_tunnel(tunnel).is_some() || self.forwards.is_away(tunnel);
         (link == Link::N3 && is_known).then_some((Sender::Upf, tunnel))
+    }
+
+    /// The same, if the session may have got another tunnel since. What comes in the old one or for it then goes to
+    /// the phone like what the UPF sends in the new one, unless it still goes to another gNB.
+    fn newest(
+        &self,
+        link: Link,
+        tunnel: Teid,
+        known: Option<(Sender, Teid)>,
+        now: Time,
+    ) -> Option<(Sender, Teid)> {
+        let old = match known {
+            Some((_, downlink)) => downlink,
+            None if link == Link::N3 => tunnel,
+            None => return None,
+        };
+        if self.sessions.of_tunnel(old).is_some() || self.forwards.is_away(old) {
+            return known;
+        }
+        let new = self.forwards.replaced_by(old, now);
+        new.map(|new| (Sender::Upf, new)).or(known)
     }
 
     /// Whether the phone of this tunnel is still on its way here.

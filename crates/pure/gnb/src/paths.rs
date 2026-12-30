@@ -30,7 +30,7 @@ use rusty_core_codec::{
     xnap::{SessionForwarding, UeContextRelease},
 };
 use rusty_core_node::{NodeId, TimerId};
-use rusty_core_types::{PduSessionId, Teid};
+use rusty_core_types::PduSessionId;
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -45,9 +45,6 @@ const CORE_TIMEOUT: Duration = Duration::from_secs(30);
 const PAUSE: Duration = Duration::from_secs(1);
 /// How often the gNB asks the core before it changes its mind. Our choice.
 const CORE_TRIES: u8 = 3;
-/// How long the packets in the old tunnel of a session that came back still go to the former second gNB, so that
-/// they stay behind those before them. Our choice: that gNB forgets the phone later.
-const OLD_WAY: Duration = Duration::from_secs(10);
 
 /// The end of a tunnel from the UPF.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -135,16 +132,6 @@ impl Gnb {
         paths.elsewhere.contains_key(&session) && !is_wanted
     }
 
-    /// The tunnel that a session has now, if the core may still send its packets in this one. It looks through all
-    /// phones that use two gNBs, because that is rare: the core has not answered for a while.
-    pub(crate) fn replaced_by(&self, old: Teid) -> Option<Teid> {
-        self.seconds.paths.iter().find_map(|(id, paths)| {
-            let is_it = |end: &End| end.gnb.is_none() && end.tunnel.teid == old;
-            let (session, _) = paths.elsewhere.iter().find(|(_, end)| is_it(end))?;
-            Some(self.sessions.get(*id, *session)?.downlink)
-        })
-    }
-
     /// From now on, packets for the sessions of the second gNB go there (TS 37.340 §10.2.2, step 8).
     pub(crate) fn pass_on(&mut self, id: RanUeNgapId, ctx: &mut Ctx<'_>) {
         let phone = self.connections.of_ran_id(id).and_then(|it| it.phone);
@@ -198,7 +185,8 @@ impl Gnb {
             let downlink = self.sessions.new_tunnel(&self.forwards);
             self.sessions.change_downlink(id, session, downlink);
             self.forwards.note_end(before, false);
-            self.end_later(before, OLD_WAY, ctx);
+            self.end_way_there(before, ctx);
+            self.forwards.replace(before, downlink, ctx.now());
             let forwarding = self.accept_forwarding(&flows, &flows, (Link::Xn, downlink));
             addresses.extend(forwarding.map(|forwarding| SessionForwarding {
                 session,
@@ -470,6 +458,7 @@ impl Gnb {
                 self.let_through(downlink, ctx);
                 self.stop_forwarding(tunnel.teid, ctx);
                 self.sessions.change_downlink(id, session, tunnel.teid);
+                self.forwards.replace(downlink, tunnel.teid, ctx.now());
             }
             Some(_) if end.gnb.is_none() && !is_given => {
                 paths.refused.insert(session);
@@ -528,6 +517,9 @@ impl Gnb {
     }
 
     fn let_stopped_go(&mut self, id: RanUeNgapId, ctx: &mut Ctx<'_>) {
+        for (_, data) in self.sessions.of(id) {
+            self.forwards.settle(data.downlink, ctx.now());
+        }
         if let Some(paths) = self.seconds.paths.get_mut(&id) {
             for peer in core::mem::take(&mut paths.stopped) {
                 let_go(peer, ctx);

@@ -21,7 +21,7 @@ use rusty_core_codec::{
     traffic::{Amount, Example, TunnelDatagram, amount_of},
     xnap::{AdmittedSession, Forwarding},
 };
-use rusty_core_node::{NodeId, TimerId};
+use rusty_core_node::{NodeId, Time, TimerId};
 use rusty_core_types::{PduSessionId, Qfi, Teid};
 use serde::{Deserialize, Serialize};
 
@@ -33,6 +33,12 @@ use crate::{
 /// How long the old gNB goes on after the phone is known to have moved, if no end marker comes from
 /// the UPF. The new one takes what is late for as long after it stopped waiting. Our choice.
 const LONGEST_FORWARDING: Duration = Duration::from_secs(5);
+/// How long the packets in the old tunnel of a session that came back still go to the former second gNB, so that
+/// they stay behind those before them. Our choice: that gNB forgets the phone later.
+const OLD_WAY: Duration = Duration::from_secs(10);
+/// How long a former second gNB can send packets for such a session if it is not the last one. Our choice: as long
+/// as it passes them on (see `guests.rs`).
+const LONGEST_WAY_BACK: Duration = Duration::from_secs(40);
 /// How long the new gNB waits for the end marker once the UPF sends the packets here. Our choice: it
 /// takes the way from the UPF to the two gNBs once.
 const LONGEST_WAIT: Duration = Duration::from_secs(1);
@@ -63,6 +69,18 @@ pub(crate) struct Forwards {
     /// that.
     #[serde(default)]
     left_behind: BTreeMap<Teid, VecDeque<Waiting>>,
+    /// The tunnels of sessions that got another one, in which the UPF may still send.
+    #[serde(default)]
+    replaced: BTreeMap<Teid, Replaced>,
+}
+
+/// What came instead of a tunnel from the UPF.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+struct Replaced {
+    /// The tunnel that the session has now.
+    by: Teid,
+    /// Once it is known that the UPF does not send in the old one any more: how long packets may be under way.
+    until: Option<Time>,
 }
 
 /// Where the packets of a session go.
@@ -139,7 +157,43 @@ type Waiting = (Link, NodeId, TunnelDatagram);
 impl Forwards {
     /// Whether another gNB sends packets in this tunnel.
     pub(crate) fn uses(&self, tunnel: Teid) -> bool {
-        self.from_gnbs.contains_key(&tunnel) || self.away.contains_key(&tunnel)
+        self.from_gnbs.contains_key(&tunnel)
+            || self.away.contains_key(&tunnel)
+            || self.replaced.contains_key(&tunnel)
+    }
+
+    /// The UPF should send the packets of a session in another tunnel, but may go on with this one.
+    pub(crate) fn replace(&mut self, before: Teid, by: Teid, now: Time) {
+        self.replaced
+            .retain(|_, it| it.until.is_none_or(|until| now < until));
+        for other in self.replaced.values_mut().filter(|it| it.by == before) {
+            other.by = by;
+        }
+        self.replaced.insert(before, Replaced { by, until: None });
+        // It can be an old one again.
+        self.replaced.remove(&by);
+    }
+
+    /// Whether any tunnel may be in use that a session does not have any more.
+    pub(crate) fn has_replaced(&self) -> bool {
+        !self.replaced.is_empty()
+    }
+
+    /// The tunnel that took the place of this one, if packets can still come here.
+    pub(crate) fn replaced_by(&self, tunnel: Teid, now: Time) -> Option<Teid> {
+        let replaced = self.replaced.get(&tunnel)?;
+        let is_over = replaced.until.is_some_and(|until| until <= now);
+        (!is_over).then_some(replaced.by)
+    }
+
+    /// The UPF does not send in the tunnels any more that this one has replaced. What it has sent before can still
+    /// come.
+    pub(crate) fn settle(&mut self, downlink: Teid, now: Time) {
+        for replaced in self.replaced.values_mut() {
+            if replaced.by == downlink && replaced.until.is_none() {
+                replaced.until = Some(now.after(LONGEST_FORWARDING));
+            }
+        }
     }
 
     /// For a tunnel from another gNB, how its packets come and the tunnel from the UPF of the same
@@ -295,8 +349,13 @@ impl Gnb {
         };
         self.forwards.away.insert(downlink, away);
         let left_behind = self.forwards.left_behind.remove(&downlink);
-        for (link, from, datagram) in left_behind.unwrap_or_default() {
-            self.receive_in_tunnel(link, from, datagram, ctx);
+        for waiting in left_behind.unwrap_or_default() {
+            // The tunnel in which it came may be gone by now.
+            let (_, _, datagram) = &waiting;
+            let packet = Packet::decode(&datagram.octets);
+            if !packet.is_ok_and(|packet| self.forward(downlink, &packet, datagram, ctx)) {
+                self.lose_between_gnbs(phone, amount(&waiting), ctx);
+            }
         }
         if self.forwards.ended.contains(&downlink) {
             // The end marker came before the news from the other gNB.
@@ -528,6 +587,18 @@ impl Gnb {
         }
     }
 
+    /// The same for a session that comes back from the second gNB. That one gets what comes in the old tunnel for a
+    /// short time, but a gNB before it may go on to send here until the core has answered.
+    pub(crate) fn end_way_there(&mut self, downlink: Teid, ctx: &mut Ctx<'_>) {
+        if let Some(here) = self.forwards.here.get_mut(&downlink)
+            && here.timer.is_none()
+        {
+            let timer = Timer::Forwarding(here.tunnel);
+            here.timer = Some(ctx.set_timer(LONGEST_WAY_BACK, timer));
+        }
+        self.end_later(downlink, OLD_WAY, ctx);
+    }
+
     /// The UPF does not send in this tunnel any more, so its end marker has to come soon.
     pub(crate) fn end_soon(&mut self, downlink: Teid, ctx: &mut Ctx<'_>) {
         self.end_later(downlink, LONGEST_FORWARDING, ctx);
@@ -674,8 +745,10 @@ impl Gnb {
         if has_moved && self.forwards.is_away(downlink) {
             // Something may still come from the gNB before, too, and goes first.
             self.end_soon(downlink, ctx);
+            self.forwards.settle(downlink, ctx.now());
             return;
         }
+        self.forwards.replaced.retain(|_, it| it.by != downlink);
         self.stop_forwarding(downlink, ctx);
         if let Some(waiting) = self.forwards.left_behind.remove(&downlink) {
             self.lose_waiting(downlink, waiting, ctx);
