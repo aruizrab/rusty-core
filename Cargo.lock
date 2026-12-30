@@ -1947,6 +1947,7 @@ dependencies = [
  "rusty-core-crypto",
  "rusty-core-data-network",
  "rusty-core-dataset",
+ "rusty-core-eir",
  "rusty-core-gnb",
  "rusty-core-node",
  "rusty-core-nssf",
@@ -2056,6 +2057,7 @@ dependencies = [
  "aes",
  "cmac",
  "ctr",
+ "curve25519-dalek",
  "hex-literal",
  "hmac",
  "p256",
@@ -2099,6 +2101,17 @@ dependencies = [
  "serde_json",
  "sha2",
  "wasm-bindgen-test",
+]
+
+[[package]]
+name = "rusty-core-eir"
+version = "0.3.0"
+dependencies = [
+ "rusty-core-codec",
+ "rusty-core-node",
+ "rusty-core-sim",
+ "rusty-core-types",
+ "serde",
 ]
 
 [[package]]
@@ -2244,6 +2257,7 @@ dependencies = [
  "rusty-core-codec",
  "rusty-core-crypto",
  "rusty-core-data-network",
+ "rusty-core-eir",
  "rusty-core-gnb",
  "rusty-core-limits",
  "rusty-core-node",
