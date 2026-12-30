@@ -385,6 +385,10 @@ impl Observer<AnyNode> for Told {
                     Message::Npcf(message) => message.overload(),
                     Message::Neir(message) => message.overload(),
                     Message::Nsmf(message) => message.overload(),
+                    Message::N4(datagram) => {
+                        let decoded = rusty_core_codec::pfcp::Message::decode(&datagram.0).unwrap();
+                        decoded.message.body.overload()
+                    }
                     _ => None,
                 };
                 if let Some(overload) = overload {
@@ -410,7 +414,7 @@ impl Observer<AnyNode> for Told {
     }
 }
 
-/// TS 29.500 §6.4.3: each function that has too much to do says so, and the AMF and the SMF ask it less.
+/// TS 29.500 §6.4.3 and TS 29.244 §6.2.4: each function that has too much to do says so, and the AMF and the SMF ask it less.
 #[test]
 fn every_function_can_ask_others_to_hold_back() {
     let whole = CROWD
@@ -436,13 +440,15 @@ fn every_function_can_ask_others_to_hold_back() {
         let by = by.map(|(node, most)| (simulation.names[node].clone(), *most));
         (by.collect::<Vec<_>>(), told.refused)
     };
-    for name in ["ausf", "udm", "nssf", "pcf", "eir", "smf"] {
+    for name in ["ausf", "udm", "nssf", "pcf", "eir", "smf", "upf"] {
         let (by, refused) = run(name, "");
         assert_eq!(by, [(name.to_owned(), 99)]);
         assert!(refused > 100, "{name}: {refused}");
         let (by, refused) = run(name, ", tell_others: none");
         assert_eq!(by, []);
-        // Those for which the function took too long.
-        assert!(refused < 10, "{name}: {refused}");
+        // Those for which the function took too long. A UPF then loses all its sessions, because the SMF takes it for
+        // dead (issue #1104).
+        let most = if name == "upf" { 400 } else { 10 };
+        assert!(refused < most, "{name}: {refused}");
     }
 }

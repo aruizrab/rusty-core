@@ -316,9 +316,8 @@ impl AnyNode {
             Self::Pcf(pcf) => Some(pcf.overload()),
             Self::Eir(eir) => Some(eir.overload()),
             Self::Smf(smf) => Some(smf.overload()),
-            Self::Amf(_) | Self::Upf(_) | Self::DataNetwork(_) | Self::Gnb(_) | Self::Phone(_) => {
-                None
-            }
+            Self::Upf(upf) => Some(upf.overload()),
+            Self::Amf(_) | Self::DataNetwork(_) | Self::Gnb(_) | Self::Phone(_) => None,
         }
     }
 }

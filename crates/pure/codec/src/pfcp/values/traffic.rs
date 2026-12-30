@@ -1,6 +1,7 @@
 //! What packets look like, and limits for them (TS 29.244 §8.2).
 
 use alloc::{borrow::ToOwned, string::String, vec::Vec};
+use core::time::Duration;
 
 use oxirush_pfcp as wire;
 use rusty_core_types::Qfi;
@@ -227,6 +228,39 @@ impl Element for Timer {
 }
 
 impl Timer {
+    /// The shortest that lasts at least this long.
+    #[must_use]
+    pub fn at_least(time: Duration) -> Self {
+        let seconds = time.as_secs();
+        let seconds = seconds.saturating_add(u64::from(time.subsec_nanos() > 0));
+        // The number has five bits.
+        let count = |unit| {
+            let count = u8::try_from(seconds.div_ceil(unit)).ok();
+            count.filter(|&count| count < 32)
+        };
+        let short = count(2).map(Self::TwoSeconds);
+        let short = short.or_else(|| count(60).map(Self::Minutes));
+        let long = || count(600).map(Self::TenMinutes);
+        let longer = || count(3600).map(Self::Hours);
+        let longest = || count(36_000).map(Self::TenHours);
+        let timer = short.or_else(long).or_else(longer).or_else(longest);
+        timer.unwrap_or(Self::Infinite)
+    }
+
+    /// `None` if it has no end.
+    #[must_use]
+    pub fn duration(self) -> Option<Duration> {
+        let (unit, count) = match self {
+            Self::TwoSeconds(count) => (2, count),
+            Self::Minutes(count) => (60, count),
+            Self::TenMinutes(count) => (600, count),
+            Self::Hours(count) => (3600, count),
+            Self::TenHours(count) => (36_000, count),
+            Self::Infinite => return None,
+        };
+        Some(Duration::from_secs(unit * u64::from(count)))
+    }
+
     fn octet(self) -> Option<u8> {
         let (unit, count) = match self {
             Self::TwoSeconds(count) => (0, count),

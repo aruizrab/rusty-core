@@ -329,6 +329,9 @@ impl Smf {
             NoUpf::OutOfReach | NoUpf::NotWorking => no_upf,
             NoUpf::NoAddresses => no_address,
         })?;
+        if let Some(refusal) = self.congestion_of(upf, ctx) {
+            return Err(refusal);
+        }
 
         let pools = self.data_sessions.pools.entry(slice).or_default();
         let pools = pools.entry(dnn.clone()).or_default();

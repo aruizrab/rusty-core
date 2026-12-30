@@ -163,7 +163,7 @@ fn runs_a_scenario_and_tells_what_happens() {
 0.000000000  upf       sends HeartbeatResponse (16 octets) to smf
 0.000000000  amf       sends NgSetupResponse (45 octets) to gnb-1
 0.000000000  amf       accepted gNB 000001/24 of network 999-70
-0.000000000  smf       sends AssociationSetupRequest (25 octets) to upf
+0.000000000  smf       sends AssociationSetupRequest (30 octets) to upf
 0.000000000  gnb-1     connected to AMF amf
 0.000000000  upf       works for smf
 0.000000000  upf       sends AssociationSetupResponse (36 octets) to smf

@@ -41,7 +41,7 @@ use rusty_core_codec::{
         OuterHeaderCreation, PdrId, QerId, delivery::Datagram,
     },
     sbi::{
-        OverloadControl, RecoveryTime, Request, RequestId, Response, VALIDITY,
+        OverloadControl, OwnOverload, RecoveryTime, Request, RequestId, Response, VALIDITY,
         namf::{self, N1N2MessageTransfer, NotifyTransferFailure, Transferred},
         nsmf::{
             self, CreateError, CreateSmContext, FromGnb, HandoverState, NotifySmContextStatus,
@@ -364,6 +364,17 @@ impl Core {
         self.assert_nothing_is_left();
     }
 
+    /// Refuses the session, and the phone has to wait before it asks again.
+    fn assert_told_to_wait(&mut self) {
+        let refusal = self.created().unwrap_err();
+        assert_eq!(refusal.error, nsmf::Error::DnnCongestion);
+        let (_, body) = read(refusal.nas.as_ref());
+        assert!(matches!(
+            body,
+            Body::EstablishmentReject(reject) if reject.back_off.is_some()
+        ));
+    }
+
     /// Asks for a session until the SMF has something for the phone and the gNB.
     fn offered(&mut self, phone: u32) -> (SmContextRef, Request<N1N2MessageTransfer>) {
         self.create(phone);
@@ -636,6 +647,7 @@ impl Core {
                     up_seid: None,
                     created_pdrs: vec![],
                     failed_rule: None,
+                    overload: None,
                 };
                 (request.cp_seid.seid, response.into())
             }
@@ -647,6 +659,7 @@ impl Core {
                     usage: vec![],
                     failed_rule: None,
                     more_reports: None,
+                    overload: None,
                 };
                 (self.network.sessions_of_smf()[0], response.into())
             }
@@ -656,6 +669,7 @@ impl Core {
                     offending_element: None,
                     usage: vec![],
                     more_reports: None,
+                    overload: None,
                 };
                 (self.network.sessions_of_smf()[0], response.into())
             }
@@ -1044,17 +1058,36 @@ fn a_udm_with_too_much_to_do_gets_fewer_questions() {
     tells(&mut core, 100);
     core.sent();
     core.create(2);
-    let refusal = core.created().unwrap_err();
-    assert_eq!(refusal.error, nsmf::Error::DnnCongestion);
-    let (_, body) = read(refusal.nas.as_ref());
-    assert!(matches!(
-        body,
-        Body::EstablishmentReject(reject) if reject.back_off.is_some()
-    ));
+    core.assert_told_to_wait();
     core.network.run(SECONDS);
     tells(&mut core, 0);
     core.reported();
     core.opened(2);
+}
+
+/// TS 29.244 §6.2.4. The UPF says it in its answers.
+#[test]
+fn a_upf_with_too_much_to_do_gets_fewer_sessions() {
+    let mut core = Core::with(smf::Config {
+        back_off: Some(Duration::from_mins(10)),
+        ..config()
+    });
+    let now = core.network.now;
+    let overload = core.network.upf.overload();
+    *overload = OwnOverload::new(Some(Duration::from_millis(10)));
+    overload.set(true, now);
+    core.network.run(SECONDS);
+    core.opened(1);
+    core.sent();
+    core.create(2);
+    core.answer_question(Ok(subscription()));
+    core.assert_told_to_wait();
+
+    // Without another answer, it holds only for a while.
+    core.network.run(VALIDITY);
+    core.sent();
+    core.reported();
+    core.opened(3);
 }
 
 #[test]

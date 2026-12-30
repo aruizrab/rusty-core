@@ -1164,7 +1164,7 @@ of [several UPFs](#upfs-and-servers). It cannot name a function that the network
 | `queue` | How many other messages can wait. One more is lost, and who sent it waits for an answer until a timer expires | No limit |
 | `back_off` | Only for the AMF and the SMF: the most that phones stay away that the AMF [turns away](#phones-that-the-core-turns-away) while it is full, from `2s` to `186min`, or that they wait for a data session that the SMF [refuses](#data-sessions-that-the-core-refuses) then, from `2s` to `31h`. `none` if it turns nobody away | `30min` |
 | `ask_gnbs` | Only for the AMF: how long it waits before it asks the gNBs to [turn away](#phones-that-the-core-turns-away) more or fewer phones, at least `10ms`, or `none` if it does not ask them | `1s` |
-| `tell_others` | Not for the AMF and UPFs: how long the function waits before it asks others to [send it less or more](#functions-that-ask-others-to-hold-back), at least `10ms`, or `none` if it never asks | `1s` |
+| `tell_others` | Not for the AMF: how long the function waits before it asks others to [send it less or more](#functions-that-ask-others-to-hold-back), at least `10ms`, or `none` if it never asks | `1s` |
 | `user_plane` | Only for a UPF: what it can do with user packets in both directions together | No limit |
 
 User packets do not count in the other keys, because a UPF handles them apart from its signaling. `user_plane` has keys
@@ -1195,8 +1195,8 @@ of its own. A packet takes as long as the slower of `packets` and `rate` says:
   can then do 5% as much. With few phones, chance matters more, and one phone alone can fill what is left.
 - **Core functions defend themselves.** The AMF [turns phones away](#phones-that-the-core-turns-away), the SMF
   [refuses data sessions](#data-sessions-that-the-core-refuses), and the others
-  [ask these two to hold back](#functions-that-ask-others-to-hold-back). UPFs do not yet
-  ([#730](https://github.com/aruizrab/rusty-core/issues/730)). Traffic goes on as before, also if much of it gets lost.
+  [ask these two to hold back](#functions-that-ask-others-to-hold-back). Traffic goes on as before, also if much
+  of it gets lost.
 - **There is no measurement behind these numbers.** Choose what fits your study. For the reasons behind the model, see
   [ADR 22](adr/0022-limits-and-congestion.md).
 
@@ -1270,14 +1270,14 @@ makes the others wait longer. Give both the same if you change it.
 
 #### Functions that ask others to hold back
 
-An SMF, AUSF, UDM, NSSF, PCF or EIR that is full says so in its answers, and by how many percent others should reduce
-their requests (TS 29.500 §6.4.3). Functions here do not send some requests less, but refuse what would lead to them:
+An SMF, AUSF, UDM, NSSF, PCF, EIR or UPF that is full says so in its answers, and by how many percent others should
+reduce their requests (TS 29.500 §6.4.3, and TS 29.244 §6.2.4 for UPFs). Functions here do not send some requests less, but refuse what would lead to them:
 
 | Full function | Who holds back | What it refuses, with a time to wait |
 |---|---|---|
 | AUSF, UDM, NSSF, PCF, EIR | AMF | Phones that come for the first time or were away, as if it were [full itself](#phones-that-the-core-turns-away) |
 | SMF | AMF | New data sessions, with the cause `Congestion` |
-| UDM, PCF | SMF | New data sessions, as if it were [full itself](#data-sessions-that-the-core-refuses) |
+| UDM, PCF, UPF | SMF | New data sessions, for a UPF only those that would go to it, as if it were [full itself](#data-sessions-that-the-core-refuses) |
 
 - **First half of them, then more**, with the same steps as for [gNBs](#phones-that-the-core-turns-away), one after each
   `tell_others`. If several functions are full, the highest number counts. Which ones are refused is chance.
@@ -1285,6 +1285,9 @@ their requests (TS 29.500 §6.4.3). Functions here do not send some requests les
   restarts is soon asked as usual. The steps and these times are our choice.
 - **Who holds back needs a `back_off`.** With `back_off: none`, the AMF or the SMF ignores what others ask for.
 - **What goes on is not held back**, such as handovers, updates and phones that leave. Neither are urgent requests.
+- **The SMF does not take another UPF** instead of a full one. It refuses the session.
+- **A UPF that is far too full is lost anyway.** If an answer takes longer than all tries of the SMF, the SMF takes the UPF
+  for dead and ends its sessions ([#1104](https://github.com/aruizrab/rusty-core/issues/1104)).
 - **An AUSF asks the UDM as before**, because the AMF has already held back for both. An AMF asks nobody, because it has
   the gNBs.
 
@@ -1298,6 +1301,9 @@ registered after a while:
 
 With `none`, the answers come so late that the phones have given up. A phone that got no answer five times does not ask
 again by itself (TS 24.501 §6.4.1.6).
+
+For a UPF that needs `10ms`, when 600 phones come within 4 seconds, it is all or nothing: 600 of them have a data session
+after 40 minutes, and nobody with `none`, because the SMF then loses the UPF.
 
 ### Limits that change
 

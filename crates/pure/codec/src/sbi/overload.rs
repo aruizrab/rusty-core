@@ -135,7 +135,8 @@ impl PeerOverload {
             // That does not mean that it is over (§6.4.3.4.3).
             return;
         };
-        let known = self.told.get(&from);
+        // Once it holds no longer, an older time can follow: on N4, it is a number that starts over.
+        let known = self.told.get(&from).filter(|(_, end)| *end > now);
         if known.is_none_or(|(known, _)| known.timestamp < told.timestamp) {
             self.told.insert(from, (told, now.after(told.validity)));
         }

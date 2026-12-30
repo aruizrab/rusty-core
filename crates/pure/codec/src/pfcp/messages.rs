@@ -7,10 +7,10 @@ use serde::Serialize;
 use super::{
     AdditionalReports, AssociationUpdateFlags, Cause, CpFeatures, CreateBar, CreateFar, CreatePdr,
     CreateQer, CreateUrr, CreatedPdr, DownlinkDataReport, EncodeError, ErrorIndicationReport,
-    FSeid, FailedRuleId, FinalUsageReport, ModificationFlags, NodeId, NodeReportType, PathReport,
-    PdnType, QueryUrr, ReleaseRequest, RemoveBar, RemoveFar, RemovePdr, RemoveQer, RemoveUrr,
-    ReportResponseFlags, ReportType, Timer, Timestamp, UpFeatures, UpdateBar, UpdateBarInReport,
-    UpdateFar, UpdatePdr, UpdateQer, UpdateUrr, UsageReport,
+    FSeid, FailedRuleId, FinalUsageReport, ModificationFlags, NodeId, NodeReportType,
+    OverloadInformation, PathReport, PdnType, QueryUrr, ReleaseRequest, RemoveBar, RemoveFar,
+    RemovePdr, RemoveQer, RemoveUrr, ReportResponseFlags, ReportType, Timer, Timestamp, UpFeatures,
+    UpdateBar, UpdateBarInReport, UpdateFar, UpdatePdr, UpdateQer, UpdateUrr, UsageReport,
     element::{Conditions, Element, Fault, Notes, ensure, tables},
     rules::unconditional,
 };
@@ -159,6 +159,8 @@ tables! {
         8 Any created_pdrs: CreatedPdr,
         /// The rule that is the reason to reject.
         114 Conditional failed_rule: FailedRuleId,
+        /// How much less to send, if the user plane function has too much to do.
+        54 Optional overload: OverloadInformation,
     }
 
     /// Changes a session (TS 29.244 §7.5.4). The default changes nothing.
@@ -220,6 +222,8 @@ tables! {
         114 Conditional failed_rule: FailedRuleId,
         /// How many usage reports follow.
         126 Conditional more_reports: AdditionalReports,
+        /// How much less to send, if the user plane function has too much to do.
+        54 Optional overload: OverloadInformation,
     }
 
     /// Ends a session (TS 29.244 §7.5.6).
@@ -235,6 +239,8 @@ tables! {
         79 Any usage: FinalUsageReport,
         /// How many usage reports follow.
         126 Conditional more_reports: AdditionalReports,
+        /// How much less to send, if the user plane function has too much to do.
+        54 Optional overload: OverloadInformation,
     }
 
     /// Reports something about a session (TS 29.244 §7.5.8).
@@ -250,6 +256,8 @@ tables! {
         99 Conditional error_indication: ErrorIndicationReport,
         /// How many usage reports follow.
         126 Conditional more_reports: AdditionalReports,
+        /// How much less to send, if the user plane function has too much to do.
+        54 Optional overload: OverloadInformation,
     }
 
     /// Answer to [`SessionReportRequest`] (TS 29.244 §7.5.9).
@@ -504,6 +512,7 @@ impl Body {
                 up_seid: None,
                 created_pdrs: Vec::new(),
                 failed_rule: None,
+                overload: None,
             }
             .into(),
             52 => SessionModificationResponse {
@@ -513,6 +522,7 @@ impl Body {
                 usage: Vec::new(),
                 failed_rule: None,
                 more_reports: None,
+                overload: None,
             }
             .into(),
             54 => SessionDeletionResponse {
@@ -520,6 +530,7 @@ impl Body {
                 offending_element,
                 usage: Vec::new(),
                 more_reports: None,
+                overload: None,
             }
             .into(),
             56 => SessionReportResponse {

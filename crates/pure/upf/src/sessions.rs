@@ -156,6 +156,7 @@ impl Upf {
                     }),
                     created_pdrs,
                     failed_rule: None,
+                    overload: None,
                 }
             }
             Err(Refusal { cause, rule }) => SessionEstablishmentResponse {
@@ -165,6 +166,7 @@ impl Upf {
                 up_seid: None,
                 created_pdrs: Vec::new(),
                 failed_rule: rule,
+                overload: None,
             },
         };
         self.answer(reply, Some(remote.seid), response, ctx);
@@ -237,6 +239,7 @@ impl Upf {
             usage: Vec::new(),
             failed_rule,
             more_reports: None,
+            overload: None,
         };
         let remote = self.session_of(smf, id).map(Session::remote);
         self.answer(reply, Some(remote.unwrap_or_default()), response, ctx);
@@ -330,6 +333,7 @@ impl Upf {
             offending_element: None,
             usage: Vec::new(),
             more_reports: None,
+            overload: None,
         };
         self.answer(reply, Some(remote), response, ctx);
     }

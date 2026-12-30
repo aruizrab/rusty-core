@@ -4,7 +4,7 @@
 //! (T3396). What is open stays open and can change, so that what has begun comes to an end.
 //!
 //! It does the same with a share of the new sessions if the UDM, the PCF or a UPF has too much to do and says so (TS
-//! 29.500 §6.4.3.5.2). Then it fails them as if the other function had refused them.
+//! 29.500 §6.4.3.5.2, TS 29.244 §6.2.4). Then it fails them as if the other function had refused them.
 
 use core::{iter, time::Duration};
 
@@ -32,6 +32,13 @@ impl Smf {
             return None;
         }
         Some(Self::congested(most, ctx))
+    }
+
+    /// How to refuse a new session in this UPF, if it has too much to do.
+    pub(crate) fn congestion_of(&self, upf: NodeId, ctx: &mut Ctx<'_, Self>) -> Option<Refusal> {
+        let most = self.config.back_off?;
+        self.holds_back([upf], ctx)
+            .then(|| Self::congested(most, ctx))
     }
 
     /// Whether not to ask these for something new now.

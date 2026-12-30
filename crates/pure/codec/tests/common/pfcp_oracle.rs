@@ -124,12 +124,12 @@ pub(crate) fn deviations(octets: &[u8]) -> Vec<String> {
 
 /// Groups of elements (TS 29.244, table 8.1.2-1).
 pub(crate) const GROUPS: &[u16] = &[
-    1, 2, 3, 4, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 77, 78, 79, 80, 83, 85, 86, 87, 99,
-    102, 187,
+    1, 2, 3, 4, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 54, 77, 78, 79, 80, 83, 85, 86, 87,
+    99, 102, 187,
 ];
 
 /// Sets of flags, which say as much without a flag as if they were not there.
-const FLAGS: &[u16] = &[43, 49, 50, 89, 90, 111, 162];
+const FLAGS: &[u16] = &[43, 49, 50, 89, 90, 110, 111, 162];
 
 /// Every element of a message with the groups around it, sorted, because the order is
 /// free (TS 29.244 §8.1.2).

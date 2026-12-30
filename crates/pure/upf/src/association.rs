@@ -44,6 +44,14 @@ pub(crate) struct Association {
     heartbeat: Option<TimerId>,
     /// When the last message came.
     heard: Time,
+    /// Whether it wants to know if the UPF has too much to do.
+    uses_overload: bool,
+}
+
+impl Association {
+    pub(crate) const fn uses_overload(&self) -> bool {
+        self.uses_overload
+    }
 }
 
 impl Upf {
@@ -81,6 +89,7 @@ impl Upf {
             started: None,
             heartbeat: None,
             heard: ctx.now(),
+            uses_overload: request.cp_features.contains(CpFeatures::OVRL),
         };
         self.associations.insert(smf, association);
         ctx.emit(|| Event::Associated(smf));

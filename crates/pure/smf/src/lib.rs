@@ -300,6 +300,7 @@ impl Smf {
     fn receive(&mut self, from: NodeId, datagram: Datagram, ctx: &mut Ctx<'_, Self>) {
         match self.delivery.receive(from, datagram, ctx) {
             Arrival::Request(received, reply) => {
+                self.learn_overload(from, &received.message.body, ctx);
                 let session = received.message.header.session;
                 self.requested(from, session, received.message.body, reply, ctx);
             }
@@ -310,10 +311,22 @@ impl Smf {
                     self.answer(reply, session, answer.body, ctx);
                 }
             }
-            Arrival::Response(purpose, result) => self.answered(from, purpose, result, ctx),
+            Arrival::Response(purpose, result) => {
+                if let Ok(body) = &result {
+                    self.learn_overload(from, body, ctx);
+                }
+                self.answered(from, purpose, result, ctx);
+            }
             Arrival::Repeated => {}
             Arrival::Unasked(response) => self.answered_late(from, response.message, ctx),
             Arrival::Discarded => ctx.emit(|| Event::Ignored),
+        }
+    }
+
+    /// How much a UPF has to do (TS 29.244 §6.2.4).
+    fn learn_overload(&mut self, upf: NodeId, body: &Body, ctx: &Ctx<'_, Self>) {
+        if self.is_associated(upf) {
+            self.peers.learn(upf, body.overload(), ctx.now());
         }
     }
 

@@ -500,6 +500,7 @@ fn reports_about_nothing_are_not_written() {
         usage: Vec::new(),
         error_indication: None,
         more_reports: None,
+        overload: None,
     };
     let table = [
         (
