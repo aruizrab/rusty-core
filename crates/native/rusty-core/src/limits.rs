@@ -254,6 +254,22 @@ mod tests {
     }
 
     #[test]
+    fn as_many_phones_as_the_limits_say_are_fine() {
+        let example = include_str!("../../../../scenarios/two-groups.yaml");
+        // With the 30 of the other group they are 1024, and each needs 11 KiB.
+        let yaml = example.replace("count: 20", "count: 994");
+        let check = |words: &str| take(words).unwrap().0.check(&yaml);
+        assert_eq!(check("--max-phones 1024 --max-memory-mib 11"), Ok(()));
+        let refused = check("--max-phones 1023").unwrap_err();
+        assert_eq!(
+            refused,
+            "the scenario has 1024 phones, and the limit is 1023"
+        );
+        let refused = check("--max-memory-mib 10").unwrap_err();
+        assert!(refused.contains("need about 11 MiB"), "{refused}");
+    }
+
+    #[test]
     fn wrong_options_say_what_is_wrong() {
         for (words, expected) in [
             ("--max-events", "--max-events needs a value"),

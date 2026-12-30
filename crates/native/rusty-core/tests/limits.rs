@@ -154,6 +154,10 @@ fn each_limit_ends_a_run() {
         assert!(printed.contains(problem), "{limit}: {printed}");
         let manifest = read(&dataset, "manifest.json");
         assert!(!manifest["reached_limit"][key].is_null(), "{manifest}");
+        if key == "recording_octets" {
+            let size: usize = files(&dataset).values().map(Vec::len).sum();
+            assert!((1 << 20..3 << 20).contains(&size), "{size}");
+        }
     }
 }
 
@@ -250,6 +254,25 @@ fn limits_hold_for_play_restore_and_fork() {
         let output = enter("play 1000\n", &[command, &saved, "--max-events", "100000"]);
         assert!(output.status.success(), "{}", text(&output.stderr));
     }
+}
+
+#[test]
+fn play_and_restore_know_the_other_limits_too() {
+    let place = directory("others");
+    let output = enter("play 0.001\n", &["play", PING, "--max-time", "1ms"]);
+    assert_eq!(output.status.code(), Some(1));
+    let printed = text(&output.stderr);
+    assert!(printed.contains("0.001 s of real time"), "{printed}");
+
+    let groups = PING.replace("one-ping", "two-groups");
+    let saved = place("saved.json");
+    let output = enter(&format!("save {saved}\nquit\n"), &["play", &groups]);
+    assert!(output.status.success(), "{}", text(&output.stderr));
+    let output = enter("quit\n", &["restore", &saved, "--max-phones", "49"]);
+    assert_eq!(output.status.code(), Some(1));
+    let printed = text(&output.stderr);
+    let problem = "the scenario has 50 phones, and the limit is 49";
+    assert!(printed.contains(problem), "{printed}");
 }
 
 /// The run itself has not reached anything, and whoever plays it may want to see more of it.
