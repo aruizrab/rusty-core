@@ -7,7 +7,7 @@
 
 use std::time::Duration;
 
-use rusty_core_scenario::{Growth, Part, Scenario, What};
+use rusty_core_scenario::{Growth, OpenScenario, Part, Scenario, What};
 
 const TOWN: &str = r#"
 format: 2
@@ -381,5 +381,43 @@ fn counts_how_often_somebody_comes() {
     assert_eq!(
         steps(short),
         200 + 200 * u64::try_from(Duration::from_hours(10).as_nanos()).unwrap()
+    );
+}
+
+/// Nobody can change what a run has already, so the message is about what is new.
+#[test]
+fn says_what_in_a_run_is_in_the_way_of_a_new_average() {
+    let run = town(&[
+        "m: {at: 0s, who: homes, do: register}",
+        &format!("n: {{at: 0s, who: [street, harbor], {KEEP}}}"),
+    ]);
+    let run = OpenScenario::parse(&run).unwrap();
+    let add = |who: &str| {
+        let piece = format!("# comment\n\ntimeline:\n  a: {{at: 0s, who: {who}, {KEEP}}}\n");
+        let result = run.add(&piece, Duration::from_hours(1));
+        let problems = result.err().unwrap_or_default().into_iter();
+        let problems = problems.map(|problem| (problem.line, problem.column, problem.message));
+        problems.collect::<Vec<_>>()
+    };
+
+    assert_eq!(add("shops"), []);
+    assert_eq!(
+        add("homes"),
+        [(
+            4,
+            20,
+            "the step m of the run makes some of homes come or go, so these cannot get an average \
+             any more"
+                .to_owned()
+        )]
+    );
+    assert_eq!(
+        add("street"),
+        [(
+            4,
+            20,
+            "n keeps an average for some of these. A new average has to be for the same groups"
+                .to_owned()
+        )]
     );
 }

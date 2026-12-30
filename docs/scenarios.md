@@ -796,6 +796,7 @@ the seed decides when.
 - **No other step can make them come or go for good**, because the average would soon undo that: `register`, `deregister`,
   `switch_off`, `switch_on`, `vanish`, `fail` and `network_deregister` are refused for them. With `for`, those that can have it are
   fine, as for a power cut: the average waits until then, and after that, those come who should be there by now.
+  So a group with such a step cannot get an average later in [a live run](control-api.md) either.
 - **Phones can do everything else**, such as `ping`, `open_session` or `move`. If one is away, nothing comes of it. One that
   [misbehaves](#misbehaving-phones) does so for as long as its step says, and then registers again or leaves.
 - **A gNB that fails** by `abrupt` is a [fault](datasets.md#labels) each time, and so is what follows, until it is on again. A
@@ -803,6 +804,7 @@ the seed decides when.
 - **At the end**, `sim` does not check whether phones with an average are registered, because chance decides that. With `abrupt` for
   gNBs, it only notes what is wrong with other phones, as with every fault.
 - `keep_online` can repeat with `every`, but has no `for`, `over`, `gap` or `stages`. A step `after` it begins once the `ramp` is over.
+  The run may end during a `ramp`. The average has then not got to its new value.
 
 ### Who does a step
 

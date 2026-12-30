@@ -253,7 +253,8 @@ Files are found from the directory of the configuration. Both kinds of files wit
 The core refuses more than 8 runs, 256 streams or 512 connections at the same time, scenarios with more than 10,000
 phones, 200 gNBs, 50 steps that interfere with messages or nodes, or 200,000 things for phones to do, and more than 1000
 changes of a run. What changes add counts too. Each round of a step that [repeats](scenarios.md#steps-that-repeat)
-counts, also if it is not for phones. A run in which more than 200,000 messages and timers wait fails, as one that goes
+counts, also if it is not for phones, and so does each time that a phone or gNB with an
+[average](scenarios.md#averages) is expected to come. A run in which more than 200,000 messages and timers wait fails, as one that goes
 beyond its [own limits](#calls) does. `Hello` lists all limits of runs. What one phone does again and again by itself, such as a
 `flood` with many `times`, counts once: it takes time, but the run ends at its limits.
 All runs together can need about 4.5 GB: 512 MiB each, unless `limits` in the configuration says less, and what the program needs

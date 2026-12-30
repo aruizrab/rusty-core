@@ -5,6 +5,7 @@ use std::time::Duration;
 
 use schemars::JsonSchema;
 use serde_json::Value;
+use serde_saphyr::Location;
 
 use super::timeline::{ActionWord, StepFile, place, time};
 use super::user_plane::Gnbs;
@@ -125,6 +126,11 @@ impl StepFile {
         times.saturating_mul(most)
     }
 
+    /// Where it says for whom it is.
+    fn who_place(&self) -> Location {
+        place(self.who.as_ref()).unwrap_or(self.action.referenced)
+    }
+
     /// Whether those who do it are there or away because of it, until something else changes that.
     fn decides_who_is_there(&self) -> bool {
         self.lasts.is_none()
@@ -190,11 +196,11 @@ impl File {
     pub(super) fn check_averages(&self, problems: &mut Problems) {
         // For each group with an average, the first step that has one, and for whom that is.
         let mut kept: BTreeMap<&Name, (&Name, Vec<&Name>)> = BTreeMap::new();
-        for (name, step) in self
-            .timeline
-            .iter()
-            .filter(|(_, step)| step.keeps_average())
-        {
+        let steps = self.timeline.iter();
+        let mut steps: Vec<_> = steps.filter(|(_, step)| step.keeps_average()).collect();
+        // Those that a run has already come first, because only the others can still change.
+        steps.sort_by_key(|(_, step)| !problems.is_known(step.action.referenced));
+        for (name, step) in steps {
             let mut groups = step.whom().unwrap_or_default();
             groups.sort();
             let other = groups.iter().find_map(|group| {
@@ -206,8 +212,7 @@ impl File {
                     "{other} keeps an average for some of these. A new average has to be for the \
                      same groups"
                 );
-                let at = place(step.who.as_ref()).unwrap_or(step.action.referenced);
-                problems.add(at, message);
+                problems.add(step.who_place(), message);
                 continue;
             }
             for &group in &groups {
@@ -217,8 +222,9 @@ impl File {
         if kept.is_empty() {
             return;
         }
-        let deciding = self.timeline.values();
-        for step in deciding.filter(|step| step.decides_who_is_there()) {
+        let mut in_the_way: BTreeMap<&Name, (&Name, &Name)> = BTreeMap::new();
+        let deciding = self.timeline.iter();
+        for (name, step) in deciding.filter(|(_, step)| step.decides_who_is_there()) {
             let found = if step.members.is_named {
                 step.members.of.names.iter().find_map(|name| {
                     let group = self.group_of(name).or_else(|| self.gnb_group_of(name));
@@ -229,6 +235,11 @@ impl File {
                 self.kept_among_any(step, &kept)
             };
             if let Some((group, average)) = found {
+                if problems.is_known(step.action.referenced) {
+                    // Only the average is new then, so nobody can change the other step any more.
+                    in_the_way.entry(average).or_insert((group, name));
+                    continue;
+                }
                 let mut message = format!(
                     "{average} keeps an average of {group}, which would soon undo this. Change the \
                      average instead"
@@ -237,6 +248,15 @@ impl File {
                     message.push_str(", or say with `for` how long this lasts");
                 }
                 problems.add(step.action.referenced, message);
+            }
+        }
+        for (average, (group, step)) in in_the_way {
+            let message = format!(
+                "the step {step} of the run makes some of {group} come or go, so these cannot get \
+                 an average any more"
+            );
+            if let Some(average) = self.timeline.get(average) {
+                problems.add(average.who_place(), message);
             }
         }
     }
