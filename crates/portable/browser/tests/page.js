@@ -147,9 +147,16 @@ const tests = {
     const core = new Core();
     const hello = fields(await core.call("Hello"));
     measurements.start_ms = performance.now() - started;
+    await fetch("/loaded/download_octets", { method: "POST" });
     check(string(hello[1]).startsWith("0."), "it says its version");
     core.close();
     await fails(core.call("Hello"), 1, "the core was closed");
+  },
+
+  // Before anything else records, because run.mjs counts what this loads.
+  async "the first recording loads the recorder"() {
+    await Core.record({ scenario: await load("/scenario.yaml") });
+    await fetch("/loaded/recorder_octets", { method: "POST" });
   },
 
   async "a missing or damaged file is an error at the start"() {
