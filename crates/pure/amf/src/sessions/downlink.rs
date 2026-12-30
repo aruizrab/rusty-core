@@ -23,7 +23,7 @@ use rusty_core_types::{PduSessionId, Supi};
 
 use super::{
     Delivery, GnbPart,
-    contexts::{Owner, Question, State},
+    contexts::{Owner, State, Topic},
     radio::{Client, Task},
 };
 use crate::{Amf, Event, Message, n2::send_ngap, phones::Reach};
@@ -99,11 +99,19 @@ impl Amf {
         ctx: &mut Ctx<'_, Self>,
     ) {
         let Response { id, result } = response;
-        let Some(Question { supi, session, .. }) = self.sessions.answered(smf, id) else {
+        let before = self.sessions.created.receive(smf, id, ctx.now());
+        if let Ok(created) = &result
+            && before == Arrival::New
+        {
+            self.sessions.created.answer(smf, id, created.context);
+        }
+        let Some(Topic::Creation(supi, session)) = self.answered_by_smf(smf, id, ctx) else {
             ctx.emit(|| Event::Ignored);
             // A very late copy of the question can have opened a session. The answer that named a
-            // session of a phone can arrive twice, too.
-            if let Ok(SmContextCreated { context, .. }) = result {
+            // session of a phone can arrive twice, too, and a very late one looks new.
+            if let Ok(SmContextCreated { context, .. }) = result
+                && before != Arrival::Answered(context)
+            {
                 let owner = Owner { smf, context };
                 if !self.sessions.has(owner) {
                     self.release_context(owner, ctx);
@@ -154,13 +162,8 @@ impl Amf {
         response: ResponseTo<UpdateSmContext>,
         ctx: &mut Ctx<'_, Self>,
     ) {
-        let Some(Question {
-            context: Some(context),
-            supi,
-            session,
-            ..
-        }) = self.sessions.answered(smf, response.id)
-        else {
+        let topic = self.answered_by_smf(smf, response.id, ctx);
+        let Some(Topic::Update(supi, session, context)) = topic else {
             return ctx.emit(|| Event::Ignored);
         };
         let owner = Owner { smf, context };

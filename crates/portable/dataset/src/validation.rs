@@ -6,7 +6,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use rusty_core_node::{EventKind, FaultEffect, NodeId, RunEvent, Time};
-use rusty_core_setup::{Event, Message, Simulation, StepEvent, Timer};
+use rusty_core_setup::{Event, Message, Simulation, StepEvent, Timer, phone_supi};
 use rusty_core_types::Snssai;
 use rusty_core_ue as ue;
 use serde::Serialize;
@@ -183,14 +183,15 @@ impl Seen {
         }
     }
 
-    /// `end` is the simulation as it is now, and absent for a core for radios outside.
+    /// `phones` has how many phones are in each table of them. `end` is the simulation as it is now, and absent for a core for radios outside.
     pub(crate) fn judge(
         &self,
         captured: &[Captured],
+        phones: &[(&'static str, u64)],
         lost: Lost,
         end: Option<&Simulation>,
     ) -> Report {
-        let recording = self.recording(captured, lost);
+        let recording = self.recording(captured, phones, lost, end);
         let (steps, faults, outcome) = match end {
             // What comes later is none of its business.
             Some(end) if lost.has_ended => {
@@ -220,7 +221,13 @@ impl Seen {
         }
     }
 
-    fn recording(&self, captured: &[Captured], lost: Lost) -> Check {
+    fn recording(
+        &self,
+        captured: &[Captured],
+        phones: &[(&'static str, u64)],
+        lost: Lost,
+        end: Option<&Simulation>,
+    ) -> Check {
         let mut problems = Found::default();
         if let missing @ 1.. = lost.missing {
             problems.add(|| {
@@ -252,6 +259,16 @@ impl Seen {
                          {interface}"
                     )
                 });
+            }
+        }
+        if let Some(end) = end {
+            // Those that were added are there too, and so are those that have left.
+            let nodes = end.names.keys();
+            let there = nodes.filter(|node| phone_supi(**node).is_some()).count() as u64;
+            for (file, rows) in phones {
+                if *rows != there {
+                    problems.add(|| format!("{file} has {rows} phones, and the run has {there}"));
+                }
             }
         }
         Check::new(problems, Found::default())
@@ -478,7 +495,7 @@ mod tests {
             ..Lost::default()
         };
 
-        let report = Seen::default().judge(&[], lost, None);
+        let report = Seen::default().judge(&[], &[], lost, None);
 
         assert!(!report.valid);
         assert_eq!(
@@ -501,8 +518,8 @@ mod tests {
             messages,
         };
 
-        assert!(seen.judge(&[capture(2)], Lost::default(), None).valid);
-        let report = seen.judge(&[capture(1)], Lost::default(), None);
+        assert!(seen.judge(&[capture(2)], &[], Lost::default(), None).valid);
+        let report = seen.judge(&[capture(1)], &[], Lost::default(), None);
 
         assert!(!report.valid);
         assert_eq!(
