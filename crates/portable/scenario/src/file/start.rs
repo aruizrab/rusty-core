@@ -14,8 +14,8 @@ use super::functions::{can_wait, has_speed};
 use super::timeline::{ActionWord, StepFile};
 use super::{File, Problems, Time, Word, present, without_default};
 use crate::{
-    Anchor, CellLimits, EventInterface, EventLimit, EventPattern, FaultInterface, Name, SeenKind,
-    Span, Start, When,
+    Anchor, CellLimits, EventInterface, EventLimit, EventPattern, FaultInterface, LimitChange,
+    Name, NewLimit, SeenKind, Span, Start, When,
     events::{ENCRYPTED, EXCHANGES, Exchange, Kind, NOT_SENT, REPORTS, TIMELINE, limit_rows},
     spanned::Spanned,
     start::in_order,
@@ -306,6 +306,55 @@ impl StepFile {
     }
 }
 
+/// Whether a step gives something this limit. A share is only of a limit that there is without the step.
+fn sets(change: &LimitChange, limit: EventLimit, node: Option<&Name>) -> bool {
+    const fn is_new<T: Copy>(change: Option<NewLimit<T>>) -> bool {
+        matches!(change, Some(NewLimit::Is(_)))
+    }
+    let is_here = |name: &Name| node.is_none_or(|node| node == name);
+    match change {
+        LimitChange::Cell { gnb, change } => {
+            is_here(gnb)
+                && match limit {
+                    EventLimit::Downlink => is_new(change.downlink),
+                    EventLimit::Uplink => is_new(change.uplink),
+                    EventLimit::Phones => is_new(change.phones),
+                    _ => false,
+                }
+        }
+        LimitChange::Links {
+            interface, change, ..
+        } => on_interface(limit) == Some(*interface) && is_new(change.rate),
+        LimitChange::Function { function, change } => {
+            is_here(function)
+                && match limit {
+                    // Something waits only with both, and the file can give the other one.
+                    EventLimit::Function => is_new(change.time) || is_new(change.at_once),
+                    EventLimit::UserPlane => {
+                        is_new(change.user_plane.packets) || is_new(change.user_plane.rate)
+                    }
+                    _ => false,
+                }
+        }
+    }
+}
+
+fn is_of_limit(name: &str) -> bool {
+    limit_rows().any(|rows| rows.names.contains(&name))
+}
+
+/// Where a link with this limit is.
+const fn on_interface(limit: EventLimit) -> Option<FaultInterface> {
+    match limit {
+        EventLimit::N2 => Some(FaultInterface::N2),
+        EventLimit::N3 => Some(FaultInterface::N3),
+        EventLimit::N4 => Some(FaultInterface::N4),
+        EventLimit::N6 => Some(FaultInterface::N6),
+        EventLimit::Xn => Some(FaultInterface::Xn),
+        _ => None,
+    }
+}
+
 impl WhenFile {
     /// Reports keys that this kind of event does not have.
     fn check_keys(&self, problems: &mut Problems) {
@@ -559,8 +608,14 @@ impl File {
 
     /// Whether something waits at such a limit, from the start or because of a step. `node` is where it is.
     fn can_be_full(&self, limit: EventLimit, node: Option<&Name>) -> bool {
+        let is_function = |name: &Name| self.function(name).is_some();
         let mut steps = self.timeline.values();
-        if steps.any(|step| step.word() == ActionWord::ChangeLimits) {
+        let is_set = steps.any(|step| match step.limit_change(is_function) {
+            Some(change) => sets(&change, limit, node),
+            // Such a step has a mistake of its own.
+            None => step.word() == ActionWord::ChangeLimits,
+        });
+        if is_set {
             return true;
         }
         let usual = self.usual_limits();
@@ -572,7 +627,10 @@ impl File {
         let in_cell = |has: fn(&CellLimits) -> bool| {
             gnbs().any(|(name, limits)| node.is_none_or(|node| node == name) && has(&limits.cell))
         };
-        let on_link = |interface| {
+        let on_link = || {
+            let Some(interface) = on_interface(limit) else {
+                return false;
+            };
             let has = |links: &BTreeMap<_, crate::LinkLimits>| {
                 links
                     .get(&interface)
@@ -580,7 +638,7 @@ impl File {
             };
             has(&usual.all.links) || gnbs().any(|(_, limits)| has(&limits.links))
         };
-        let in_function = |has: fn(&crate::FunctionLimits) -> bool| {
+        let of_function = |has: fn(&crate::FunctionLimits) -> bool| {
             let mut functions = usual.functions.iter();
             functions.any(|(name, limits)| node.is_none_or(|node| node == name) && has(limits))
         };
@@ -588,13 +646,11 @@ impl File {
             EventLimit::Downlink => in_cell(|cell| cell.downlink.is_some()),
             EventLimit::Uplink => in_cell(|cell| cell.uplink.is_some()),
             EventLimit::Phones => in_cell(|cell| cell.phones.is_some()),
-            EventLimit::N2 => on_link(FaultInterface::N2),
-            EventLimit::N3 => on_link(FaultInterface::N3),
-            EventLimit::N4 => on_link(FaultInterface::N4),
-            EventLimit::N6 => on_link(FaultInterface::N6),
-            EventLimit::Xn => on_link(FaultInterface::Xn),
-            EventLimit::Function => in_function(can_wait),
-            EventLimit::UserPlane => in_function(|limits| has_speed(&limits.user_plane)),
+            EventLimit::N2 | EventLimit::N3 | EventLimit::N4 | EventLimit::N6 | EventLimit::Xn => {
+                on_link()
+            }
+            EventLimit::Function => of_function(can_wait),
+            EventLimit::UserPlane => of_function(|limits| has_speed(&limits.user_plane)),
         }
     }
 
@@ -735,6 +791,11 @@ impl File {
             format!(
                 "{} is always encrypted, so its row in the event tables has no name. Wait for a \
                  report instead, such as `{{kind: reported, name: Registered}}`",
+                name.value
+            )
+        } else if seen == SeenKind::Reported && is_of_limit(&name.value) {
+            format!(
+                "{} is about a limit, so wait for it with `kind: limit`",
                 name.value
             )
         } else if names.is_empty() {

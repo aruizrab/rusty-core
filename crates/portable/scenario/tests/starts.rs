@@ -133,18 +133,37 @@ fn accepts_events_that_can_happen() {
             ),
         ]);
     }
-    for event in [
-        "limit: downlink, name: Full",
-        "limit: downlink, node: west, peer: bus, name: Dropped",
-        "limit: phones, node: east, name: Free",
-        "limit: n2, peer: west, name: SentAgain",
-        "limit: function, node: amf, peer: ausf, name: Dropped",
-        "limit: user_plane, node: upf",
-        "name: Returned",
+    for (event, change) in [
+        (
+            "limit: downlink, name: Full",
+            "west, do: change_limits, downlink: 1Mbps",
+        ),
+        (
+            "limit: downlink, node: west, peer: bus, name: Dropped",
+            "west, do: change_limits, downlink: 1Mbps",
+        ),
+        ("name: Returned", "west, do: change_limits, uplink: 1Mbps"),
+        (
+            "limit: phones, node: east, name: Free",
+            "east, do: change_limits, phones: 3",
+        ),
+        (
+            "limit: n2, peer: west, name: SentAgain",
+            "{interface: n2}, do: change_limits, rate: 1Mbps",
+        ),
+        (
+            "limit: function, node: amf, peer: ausf, name: Dropped",
+            "amf, do: change_limits, at_once: 1, time: 5ms",
+        ),
+        (
+            "limit: user_plane, node: upf",
+            "upf, do: change_limits, user_plane: {rate: 1Mbps}",
+        ),
     ] {
-        let step = format!("b: {{when: {{kind: limit, {event}}}, who: amf, do: restart}}");
-        let change = "a: {at: 2s, who: west, do: change_limits, downlink: 1Mbps}";
-        parse(&[change, &step]);
+        parse(&[
+            &format!("a: {{at: 2s, who: {change}}}"),
+            &format!("b: {{when: {{kind: limit, {event}}}, who: amf, do: restart}}"),
+        ]);
     }
     // Such a phone sends anything without protection.
     parse(&[
@@ -256,9 +275,9 @@ fn rejects_limits_that_cannot_get_full() {
         ),
         ("kind: limit, limit: n4, peer: amf", "limit", impossible),
         (
-            "kind: limit, limit: n2, name: Dropped",
-            "Dropped",
-            "nothing here is called Dropped, expected one of Free, Full, SentAgain",
+            "kind: limit, limit: downlink, name: SentAgain",
+            "SentAgain",
+            "nothing here is called SentAgain, expected one of Dropped, Free, Full, Returned",
         ),
         (
             "kind: limit, interface: n2",
@@ -274,6 +293,24 @@ fn rejects_limits_that_cannot_get_full() {
         rejects(&[change, &step(event)], word, message);
     }
     rejects(&[&step("kind: limit")], "limit", unset);
+    // What another step changes is no reason to wait for this.
+    for event in [
+        "limit: phones",
+        "limit: downlink, node: east",
+        "limit: n2",
+        "limit: function",
+    ] {
+        rejects(
+            &[change, &step(&format!("kind: limit, {event}"))],
+            "limit",
+            unset,
+        );
+    }
+    rejects(
+        &[&step("kind: reported, node: west, name: Full")],
+        "Full",
+        "Full is about a limit, so wait for it with `kind: limit`",
+    );
 
     let limits = "\nlimits: {cell: {uplink: 1Mbps}, links: {n3: {rate: 1Mbps}, n4: {delay: 1ms}}, \
                   functions: {smf: {at_once: 1, time: 1ms}}}\nradio:\n";
