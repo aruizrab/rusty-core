@@ -16,6 +16,7 @@ use rusty_core_codec::{
         TunnelAddress,
     },
     session::{Ambr, SessionType},
+    xnap,
 };
 use rusty_core_node::NodeId;
 use rusty_core_types::{PduSessionId, Qfi, SmallMap, Snssai, Teid};
@@ -48,6 +49,26 @@ pub(crate) struct DataSessions {
     by_phone: BTreeMap<RanUeNgapId, SmallMap<PduSessionId, DataSession>>,
     /// The session of each tunnel.
     tunnels: BTreeMap<Teid, (RanUeNgapId, PduSessionId)>,
+}
+
+impl DataSession {
+    /// What another gNB needs to serve the session, with the flows whose packets this one would
+    /// forward.
+    pub(crate) fn to_set_up(
+        &self,
+        session: PduSessionId,
+        forwarding: Vec<Qfi>,
+    ) -> xnap::SessionToSetUp {
+        xnap::SessionToSetUp {
+            session,
+            slice: self.slice,
+            ambr: self.ambr,
+            uplink: self.uplink,
+            session_type: self.session_type,
+            flows: self.flows.clone(),
+            forwarding,
+        }
+    }
 }
 
 impl DataSessions {
@@ -354,6 +375,14 @@ impl Gnb {
         self.admit(ran_ue_id, session, slice, request)
     }
 
+    /// The end of a tunnel in this gNB.
+    pub(crate) const fn tunnel_to(&self, teid: Teid) -> Tunnel {
+        Tunnel {
+            address: TunnelAddress::V4(self.config.n3_address),
+            teid,
+        }
+    }
+
     /// Sets up a session that the phone does not have here, if the gNB can do what the SMF asks.
     pub(crate) fn admit(
         &mut self,
@@ -370,10 +399,7 @@ impl Gnb {
         self.upf_at(request.uplink.address).ok_or_else(no_way)?;
         let downlink = self.sessions.new_tunnel(&self.forwards);
         let admitted = Admitted {
-            downlink: Tunnel {
-                address: TunnelAddress::V4(self.config.n3_address),
-                teid: downlink,
-            },
+            downlink: self.tunnel_to(downlink),
             flows: flows.iter().map(|flow| flow.id).collect(),
             failed_flows,
         };
@@ -418,6 +444,7 @@ impl Gnb {
             }
             Err(error) => ctx.emit(|| Event::Unsendable(error)),
         }
+        self.go_on(connection.ran_id, ctx);
     }
 
     /// Releases sessions (§8.2.2.2). It confirms those that it does not have as well,
@@ -465,6 +492,7 @@ impl Gnb {
             diagnostics: ignored,
         };
         self.send_n2(response, ctx);
+        self.go_on(ran_ue_id, ctx);
     }
 }
 

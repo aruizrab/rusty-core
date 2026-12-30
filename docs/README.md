@@ -17,6 +17,7 @@ On the branch `main`, these pages describe what comes next, and that can differ.
 - [Web console](console.md): run a network in a browser or open a recorded run, and see what happened to a phone and why.
 - [Browser](browser.md): the core in a page, without a server, and how large its runs can be.
 - [Speed and memory](performance.md): how large a run can be, as measured.
+- [On servers and clusters](clusters.md): a batch as a service or a Kubernetes job, and programs of yours that start many runs.
 - [In a container](container.md): build the image, and start the core with UERANSIM or PacketRusher next to it.
 - [SCTP](sctp.md): the transport between gNBs and the core, for connections to the outside.
 

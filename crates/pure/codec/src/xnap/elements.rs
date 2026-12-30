@@ -27,12 +27,12 @@ const MAX_PLMNS: usize = 12;
 /// `maxnoofSliceItems`.
 const MAX_SLICES: usize = 1024;
 /// `maxnoofDRBs`.
-const MAX_BEARERS: usize = 32;
+pub(super) const MAX_BEARERS: usize = 32;
 /// `maxnoofAMFRegions`.
 const MAX_AMF_REGIONS: usize = 16;
 
 /// The priority of a flow (TS 38.423 §9.2.3.7), which NGAP does not number from 0.
-const PRIORITIES: PriorityRange = PriorityRange {
+pub(super) const PRIORITIES: PriorityRange = PriorityRange {
     lowest: 0,
     is_extensible: true,
 };
@@ -53,7 +53,7 @@ impl Aper for UeXnapId {
     }
 }
 
-/// The gNB that sends the message (TS 38.423 §9.2.2.3). A 4G base station is not implemented and
+/// The gNB that sends the message, or another one that it names (TS 38.423 §9.2.2.3). A 4G base station is not implemented and
 /// counts as not understood.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Sender(pub GlobalGnbId);
@@ -232,13 +232,27 @@ fn rotated(algorithms: UeSecurityCapabilities, rotate: fn(u16) -> u16) -> UeSecu
     }
 }
 
+/// The algorithms that a phone supports (TS 38.423 §9.2.3.49).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Algorithms(pub UeSecurityCapabilities);
+
+impl Aper for Algorithms {
+    fn read(from: &mut Decoder<'_>) -> Read<Self> {
+        Ok(Self(rotated(Aper::read(from)?, |bits| bits.rotate_left(1))))
+    }
+
+    fn write(&self, to: &mut Writer<'_>) -> Write {
+        rotated(self.0, |bits| bits.rotate_right(1)).write(to)
+    }
+}
+
 impl Aper for UeContext {
     fn read(from: &mut Decoder<'_>) -> Read<Self> {
         from.sequence(|from, [has_frequency, has_reports, has_restrictions]| {
             let amf_ue_id = Aper::read(from)?;
             from.choice(1)?;
             let amf_address = Aper::read(from)?;
-            let security_capabilities = rotated(Aper::read(from)?, |bits| bits.rotate_left(1));
+            let security_capabilities = Algorithms::read(from)?.0;
             let (key, chaining_count) = from.sequence(|from, []| {
                 let key = Aper::read(from)?;
                 let count = u8::try_from(from.reader.unsigned(0, 7, false)?).ok();
@@ -270,7 +284,7 @@ impl Aper for UeContext {
         self.amf_ue_id.write(to)?;
         to.index(0, 2, false);
         self.amf_address.write(to)?;
-        rotated(self.security_capabilities, |bits| bits.rotate_right(1)).write(to)?;
+        Algorithms(self.security_capabilities).write(to)?;
         begin_sequence(to, []);
         self.key.write(to)?;
         to.unsigned(self.chaining_count.get().into(), 0, 7, false)?;
@@ -341,7 +355,7 @@ impl Aper for OfferedFlow {
 }
 
 /// Reads `DataforwardingandOffloadingInfofromSource` (TS 38.423 §9.2.1.17).
-fn read_forwarding_offer(from: &mut Decoder<'_>) -> Read<Vec<Qfi>> {
+pub(super) fn read_forwarding_offer(from: &mut Decoder<'_>) -> Read<Vec<Qfi>> {
     from.sequence(|from, [has_mapping]| {
         let flows = from.list(MAX_FLOWS)?.into_iter();
         if has_mapping {
@@ -351,6 +365,16 @@ fn read_forwarding_offer(from: &mut Decoder<'_>) -> Read<Vec<Qfi>> {
         }
         Ok(flows.map(|OfferedFlow(flow)| flow).collect())
     })
+}
+
+/// Writes what [`read_forwarding_offer`] reads, and nothing for no flows.
+pub(super) fn write_forwarding_offer(flows: &[Qfi], to: &mut Writer<'_>) -> Write {
+    if flows.is_empty() {
+        return Ok(());
+    }
+    begin_sequence(to, [false]);
+    let offered: Vec<_> = flows.iter().copied().map(OfferedFlow).collect();
+    write_list(&offered, MAX_FLOWS, to)
 }
 
 /// Reads past `DRBToQoSFlowMapping-Item`: a bearer, its flows, and how it works.
@@ -428,12 +452,7 @@ impl Aper for SessionToSetUp {
         self.session_type.write(to)?;
         let flows: Vec<_> = self.flows.iter().copied().map(Flow).collect();
         write_list(&flows, MAX_FLOWS, to)?;
-        if !has_forwarding {
-            return Ok(());
-        }
-        begin_sequence(to, [false]);
-        let offered: Vec<_> = self.forwarding.iter().copied().map(OfferedFlow).collect();
-        write_list(&offered, MAX_FLOWS, to)
+        write_forwarding_offer(&self.forwarding, to)
     }
 }
 
@@ -500,7 +519,7 @@ pub struct AdmittedSession {
 }
 
 /// `QoSFlowwithCause-Item`.
-struct FailedFlow(Qfi, Option<Cause>);
+pub(super) struct FailedFlow(pub(super) Qfi, pub(super) Option<Cause>);
 
 impl Aper for FailedFlow {
     fn read(from: &mut Decoder<'_>) -> Read<Self> {
