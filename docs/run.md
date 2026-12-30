@@ -254,10 +254,12 @@ In these files, the core has the address `10.200.53.11` and the gNB `10.200.53.2
 
 3. Copy `core.conf` to `/etc/swanctl/swanctl.conf` on the machine of the core, and `radio.conf` to the same place on that of
    the gNB. On both, copy `strongswan.conf` to `/etc/strongswan.d/radio-links.conf`, `firewall.nft` to
-   `/etc/radio-links.nft` and `radio-links.service` to `/etc/systemd/system`.
+   `/etc/radio-links.nft` and `radio-links.service` to `/etc/systemd/system`. Copy `nftables.conf` to
+   `/etc/systemd/system/nftables.service.d/radio-links.conf`, so that Ubuntu's own firewall keeps these rules.
 4. On both, start it, now and with the machine:
 
    ```sh
+   sudo systemctl daemon-reload
    sudo systemctl enable --now radio-links strongswan
    sudo systemctl restart strongswan
    ```
@@ -275,7 +277,8 @@ list table inet radio_links` how many packets the firewall dropped.
 - For another gNB, make its certificate with the same command and directory, and add a second connection with its address
   to `core.conf`.
 - A certificate is valid for a year. For a new one, run the command again, copy the files to that machine as in step 1, and
-  run `sudo systemctl reload strongswan` there. The two check each other's every day.
+  run `sudo systemctl restart strongswan` there. That interrupts the link for a moment. With `reload`, a connection that is
+  there keeps the old one. The two check each other's every day.
 - To shut a gNB out, take its connection out of `core.conf` and restart strongSwan. There are no lists of revoked
   certificates, which TS 33.310 §6.1.3 wants. If you need them, use an authority of your own.
 - Between the two, nothing may change addresses, such as a router with NAT.

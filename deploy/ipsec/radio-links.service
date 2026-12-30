@@ -4,10 +4,8 @@
 Description=Drop N2 and N3 outside of IPsec
 Wants=network-pre.target
 Before=network-pre.target
-# If that one is used too, its rules come first, and these again after each of its restarts and reloads.
+# If that one is used too, nftables.conf in this directory loads these rules again after it.
 After=nftables.service
-PartOf=nftables.service
-ReloadPropagatedFrom=nftables.service
 DefaultDependencies=no
 Conflicts=shutdown.target
 Before=shutdown.target
@@ -16,7 +14,6 @@ Before=shutdown.target
 Type=oneshot
 RemainAfterExit=yes
 ExecStart=/usr/sbin/nft --file /etc/radio-links.nft
-ExecReload=/usr/sbin/nft --file /etc/radio-links.nft
 
 [Install]
 WantedBy=sysinit.target
