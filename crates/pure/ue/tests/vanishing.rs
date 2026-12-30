@@ -12,6 +12,7 @@ use std::time::Duration;
 
 use common::{Bench, Did, GNB, PHONE, USER, accept, challenge, command, guti};
 use rusty_core_codec::nas::{InitialMessage, Message as Nas, MobileIdentity, RegistrationKind};
+use rusty_core_codec::ngap::NasPdu;
 use rusty_core_crypto::NasAlgorithm;
 use rusty_core_ue::{Command, Downlink, Event, Message, Misbehavior};
 
@@ -59,6 +60,11 @@ fn its_gnb_only_stops_to_hear_it() {
     // It neither hears nor says anything.
     for downlink in [Downlink::Release, Downlink::Page(guti().s_tmsi())] {
         assert_eq!(bench.radio(downlink), [Did::Reported(Event::NotHeard)]);
+    }
+    // These can mean that its last message arrived only after it had vanished.
+    for downlink in [Downlink::Arrived, Downlink::Nas(NasPdu(vec![1]))] {
+        let did = bench.radio(downlink);
+        assert_eq!(did, [Did::Reported(Event::NotHeard), Did::Left]);
     }
     assert_eq!(bench.wait(LONG), NOTHING);
     // It cannot vanish again, or leave.

@@ -315,7 +315,7 @@ fn what_a_phone_is_told_meanwhile_counts() {
     ]);
     let (_, log) = run(&some);
     assert_eq!(log.times("vanished").len(), 3);
-    assert_eq!(log.times("undone").len(), 3);
+    assert_eq!(log.times("undone"), [15_000]);
     assert_eq!(log.times("came back"), [15_000]);
 }
 
@@ -374,6 +374,60 @@ fn a_phone_comes_back_elsewhere() {
             assert_eq!(simulation.outcome().1, [""; 0], "{yaml}");
         }
         assert!(elsewhere > 0);
+    }
+}
+
+/// What it said last reaches the gNB only after it has vanished. Then the gNB has to miss it too.
+#[test]
+fn a_phone_is_missed_whose_last_message_was_late() {
+    let steps = [
+        "slow: {at: 1s, for: 1s, who: {interface: radio}, do: delay, by: 100ms, fault: false}",
+        "gone: {at: 1080ms, who: phone-1, do: vanish}",
+    ];
+    let (_, log) = run(&with(&[&[JOIN], &steps[..]].concat()));
+    // The answer to its request reaches it at 1.2 s.
+    assert_eq!(log.times("silent"), [6200]);
+
+    let (start, _) = MOVING.split_once("groups:").unwrap();
+    let start = start.replacen(
+        "slices: [\"1\"]",
+        "slices: [\"1\"]\n  periodic_update: 1min",
+        1,
+    );
+    for wait in [40, 79, 80, 90, 120, 159, 160, 200] {
+        let yaml = format!(
+            "{start}groups:
+  bus:
+    count: 1
+    first_supi: imsi-999700000001001
+    gnbs: [west, middle]
+    open_session_after: 1s
+    mobility: {{model: path, points: [{{x: 0, y: 30}}, {{x: 500, y: 30}}], speed: 50km/h}}
+timeline:
+  start: {{at: 1s, who: bus, do: register}}
+  slow: {{at: 0s, who: {{interface: radio}}, do: delay, by: 80ms, fault: false}}
+  dead: {{when: {{kind: sent, name: HandoverRequest}}, wait: {wait}ms, who: bus, do: vanish}}
+capture: {{interfaces: []}}
+stop: {{at: 20min}}
+"
+        );
+        let (_, log) = run(&yaml);
+        assert_eq!(log.times("silent").len(), 1, "{wait}");
+        assert_eq!(log.times("Silent").len(), 1, "{wait}");
+    }
+}
+
+/// A phone that floods is not registered, but its gNB has a connection for it.
+#[test]
+fn a_phone_that_misbehaved_is_missed_too() {
+    for how in ["flood", "replay", "malformed", "wrong_keys", "take_over"] {
+        let bad = format!("bad: {{at: 5s, who: phone-1, do: {how}, every: 500ms}}");
+        let gone = "gone: {at: 7250ms, for: 9s, who: phone-1, do: vanish}";
+        let (_, log) = run(&with(&[JOIN, &bad, gone]));
+        assert_eq!(log.times("silent"), [12_250], "{how}");
+        let back = if how == "flood" { vec![] } else { vec![16_250] };
+        assert_eq!(log.times("undone"), back, "{how}");
+        assert_eq!(log.times("came back"), back, "{how}");
     }
 }
 

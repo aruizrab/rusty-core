@@ -1013,7 +1013,7 @@ impl Timeline {
     }
 
     /// What the step did to this phone is undone now. It registers again if it was registered before,
-    /// or about to be.
+    /// or about to be. Otherwise it stays away, and nothing is undone.
     fn bring_back(
         &mut self,
         phone: NodeId,
@@ -1021,11 +1021,11 @@ impl Timeline {
         nodes: &dyn Nodes<AnyNode>,
     ) -> Option<Action<AnyNode>> {
         let name = self.step(number)?.name.clone();
-        if let Some(AnyNode::Phone(own)) = nodes.node(phone)
-            && own.has_vanished_from_network()
-        {
-            self.announce(number, true, vec![(self.now, phone)], None, None);
+        let is_due = matches!(nodes.node(phone), Some(AnyNode::Phone(own)) if own.has_vanished_from_network());
+        if !is_due {
+            return None;
         }
+        self.announce(number, true, vec![(self.now, phone)], None, None);
         Some(self.say(number, phone, StepEvent::Undone(name)))
     }
 

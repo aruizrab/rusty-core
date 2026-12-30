@@ -2,7 +2,9 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::{Command, Ctx, Deregistered, Event, Known, Message, Phone, State, Uplink};
+use rusty_core_node::NodeId;
+
+use crate::{Command, Ctx, Deregistered, Downlink, Event, Known, Message, Phone, State, Uplink};
 
 /// What a phone keeps in mind that vanished.
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
@@ -42,6 +44,8 @@ impl Phone {
             return;
         }
         ctx.emit(|| Event::Vanished);
+        // Its state does not say whether it has a connection then. A gNB without one ignores it.
+        let may_have_connection = self.has_misbehaved();
         self.behave(ctx);
         self.traffic.stop(ctx);
         self.unsent.clear();
@@ -55,7 +59,7 @@ impl Phone {
             // One that left before stored its keys then. All others would store them only when they
             // leave (TS 24.501 §4.4.2.1), but not the temporary identity (annex C.1).
             let has_stored_keys = matches!(state, State::Deregistered(_));
-            let Known { guti, security } = phone.stop_silently(state, ctx);
+            let Known { guti, security } = phone.stop_silently(state, may_have_connection, ctx);
             State::Deregistered(Deregistered {
                 known: Known {
                     guti,
@@ -69,7 +73,7 @@ impl Phone {
     }
 
     /// Ends whatever goes on. If there is a connection, its gNB hears nothing from now on.
-    fn stop_silently(&self, state: State, ctx: &mut Ctx<'_>) -> Known {
+    fn stop_silently(&self, state: State, may_have_connection: bool, ctx: &mut Ctx<'_>) -> Known {
         let (has_connection, known) = match state {
             State::Deregistered(mut deregistered) => {
                 let has_connection = deregistered.waits_for_release();
@@ -81,10 +85,20 @@ impl Phone {
             State::Registered(registered) => (registered.has_radio(), registered.end(ctx)),
             State::Leaving(leaving) => (true, leaving.end(ctx)),
         };
-        if has_connection {
+        if has_connection || may_have_connection {
             ctx.send(self.gnb, Message::Uplink(Uplink::Silence));
         }
         known
+    }
+
+    /// The phone does not hear this. If it is an answer, what the phone said last was still on its way
+    /// when it vanished, or its gNB would not have a connection for it. So the gNB learned only then
+    /// that there is a phone, and has to notice anew that it hears nothing of it.
+    pub(crate) fn miss(from: NodeId, downlink: &Downlink, ctx: &mut Ctx<'_>) {
+        ctx.emit(|| Event::NotHeard);
+        if matches!(downlink, Downlink::Nas(_) | Downlink::Arrived) {
+            ctx.send(from, Message::Uplink(Uplink::Silence));
+        }
     }
 
     /// Whoever uses the phone switches it on again, if it vanished.

@@ -77,6 +77,7 @@ impl Gnb {
     pub(crate) fn hears_nothing(&self, phone: NodeId, ctx: &mut Ctx<'_>) {
         // Otherwise it is not here yet, or the core let it go already.
         if let Some(connection) = self.connections.of_phone(phone) {
+            // The first of several timers ends the connection, and the others find none.
             ctx.set_timer(SILENCE_TIMEOUT, Timer::Silence(connection.ran_id));
         }
     }

@@ -632,7 +632,7 @@ timeline:
 
 | Key | Says | If absent |
 |---|---|---|
-| `for` | After how long each phone is back, counted from its own turn. It then registers again | It stays away until another step tells it to `register` |
+| `for` | After how long each phone is back, counted from its own turn. It then registers again. If it is a range, the time is chosen once, for all of them | It stays away until another step tells it to `register` |
 | `keeps_keys` | Whether it still has its keys when it is back, as after a time without coverage | `false` |
 
 - **The network finds out by itself.** The gNB lets a phone go that it has not heard for five seconds, and reports
@@ -648,7 +648,9 @@ timeline:
   that vanishes during its very first registration has neither.
 - **Only who was registered, or was registering, comes back with `for`.** If another step tells the phone meanwhile to
   `register`, `vanish`, leave or misbehave, that one counts, and `for` does nothing for this phone any more.
-  Not so with `network_deregister`, which such a phone does not hear.
+  Not so with `network_deregister`, which such a phone does not hear. A phone that is away cannot leave, so a step that
+  tells it to makes the dataset [invalid](datasets.md#is-the-dataset-valid). To spare those who vanished, use `except`, as the example file does.
+- **A phone that floods is not registered**, so it does not come back by `for`.
 - **It is not a fault**, because it is everyday life. `fault: true` makes it one.
 - A phone that is due back only after the end of the run stays away.
 

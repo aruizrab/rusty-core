@@ -991,7 +991,9 @@ impl Node for Phone {
             Input::Timer(timer) => self.handle_timer(timer, ctx),
             Input::Message { from, message } => match message {
                 Message::Command(command) => self.handle_command(command, ctx),
-                Message::Downlink(_) if self.has_vanished() => ctx.emit(|| Event::NotHeard),
+                Message::Downlink(downlink) if self.has_vanished() => {
+                    Self::miss(from, &downlink, ctx);
+                }
                 Message::NotSent(_) if self.has_vanished() => {}
                 Message::Downlink(downlink) if from == self.gnb => {
                     self.handle_downlink(downlink, ctx);
