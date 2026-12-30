@@ -1650,9 +1650,11 @@ fn a_run_goes_on_after_a_recording_that_cannot_be_written() {
     let answers = std::io::BufReader::new(child.stderr.take().unwrap());
     let mut answers = answers.lines().map(Result::unwrap);
     writeln!(input, "to 1\nrecord {lost}").unwrap();
-    answers
-        .find(|line| line.starts_with("recording in"))
-        .unwrap();
+    // At the start, and after each of the commands.
+    let mut places = answers
+        .by_ref()
+        .filter(|line| line.starts_with("paused at"));
+    places.nth(2).unwrap();
     std::fs::remove_dir_all(&lost).unwrap();
     let next = path("next");
     writeln!(input, "stop\nrecord {next}\nend").unwrap();

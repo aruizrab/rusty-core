@@ -19,6 +19,7 @@ const PING: &str = include_str!("../../../../scenarios/one-ping.yaml");
 const FAULTS: &str = include_str!("../../../../scenarios/faults.yaml");
 const MISBEHAVING: &str = include_str!("../../../../scenarios/misbehaving-phones.yaml");
 const MOVING: &str = include_str!("../../../../scenarios/moving-phones.yaml");
+const ON_THE_MOVE: &str = include_str!("../../../../scenarios/on-the-move.yaml");
 const MIXED: &str = include_str!("../../../../scenarios/mixed-group.yaml");
 
 type Create = fn(&str) -> io::Result<Vec<u8>>;
@@ -206,6 +207,9 @@ fn it_is_the_end_of_a_whole_one() {
     check(MISBEHAVING, &[50, 100, 150, 200, 300, 500, 700], &[]);
     check(MOVING, &[100, 500, 1000, 2000], &[]);
     check(MIXED, &[100, 1000], &[]);
+    let less_traffic = ON_THE_MOVE.replace("every: 10ms", "every: 1s");
+    assert_ne!(less_traffic, ON_THE_MOVE);
+    check(&less_traffic, &[100, 500, 1500], &[]);
 }
 
 #[test]
