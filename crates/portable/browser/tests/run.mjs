@@ -1,6 +1,6 @@
 // Opens page.js in a headless browser and waits for what it reports. scripts/check-browser.sh
 // starts it with a directory that has the built core in `site`, and `snapshot.json`.
-import { readFile, readdir, writeFile } from "node:fs/promises";
+import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { brotliCompressSync } from "node:zlib";
 import { openPage } from "./browser.mjs";
@@ -17,10 +17,19 @@ function measured(name, value) {
 }
 
 const site = join(work, "site");
-let download = 0;
-for (const entry of await readdir(site, { withFileTypes: true })) {
-  if (entry.name === "licenses") continue; // No page loads them.
-  download += brotliCompressSync(await readFile(join(site, entry.name))).length;
+
+// What the browser asks for, not what we think it needs: the files until the core has answered for the
+// first time, those that a live core asks for afterwards, which has to be none, and those of the first
+// recording.
+const loaded = new Map();
+const downloads = {};
+function count(name) {
+  const before = Object.values(downloads).flatMap(({ files }) => files);
+  const files = [...loaded.keys()].filter((file) => !before.includes(file));
+  let octets = 0;
+  for (const file of files) octets += brotliCompressSync(loaded.get(file)).length;
+  downloads[name] = { files, octets };
+  loaded.clear();
 }
 
 const files = {
@@ -36,14 +45,16 @@ async function failingWorker() {
 }
 
 /** The files of the core. Below some paths, one of them is missing or damaged, or has a bug. */
-function fileOfCore(path) {
-  const [, state, kind, name] = path.match(/^\/(?:(without|damaged|failing)-(wasm|worker)\/)?(.*)$/);
-  if (state && name.endsWith({ wasm: ".wasm", worker: "worker.js" }[kind])) {
+async function fileOfCore(path) {
+  const [, state, kind, name] = path.match(/^\/(?:(without|damaged|failing)-(wasm|worker|recorder)\/)?(.*)$/);
+  if (state && name.endsWith({ wasm: ".wasm", worker: "worker.js", recorder: "recorder.js" }[kind])) {
     if (state === "without") throw new Error("left out");
     if (state === "failing") return failingWorker();
     return "not what it should be";
   }
-  return readFile(join(site, name));
+  const content = await readFile(join(site, name));
+  if (!state) loaded.set(name, content);
+  return content;
 }
 
 // How late this process is, which has nothing to do with the page. If both stand still at the same
@@ -57,7 +68,7 @@ const timer = setInterval(() => {
 }, 10);
 const { error, measurements = {} } = await openPage({
   file: (path) => (files[path] ?? (() => fileOfCore(path)))(),
-  keep: (path, content) => writeFile(join(work, path), content),
+  keep: (path, content) => (path.startsWith("/loaded/") ? count(path.slice(8)) : writeFile(join(work, path), content)),
   profile: join(work, "profile"),
 });
 clearInterval(timer);
@@ -65,8 +76,15 @@ if (error) {
   console.error(`error: ${error}`);
   process.exit(1);
 }
-// The size of the download is measured above.
-measurements.download_octets = download;
+for (const [name, { files, octets }] of Object.entries(downloads)) {
+  measurements[name] = octets;
+  console.log(`${name} counts ${files.join(", ") || "no file"}`);
+  const early = name !== "recorder_octets" && files.filter((file) => file.includes("recorder"));
+  if (early.length > 0) {
+    console.error(`error: the page loads ${early.join(", ")} although nothing is recorded`);
+    failed = true;
+  }
+}
 const { longest, start, task } = measurements.freeze;
 const meanwhile = late.filter((pause) => pause.start < start + longest && pause.end > start);
 const lateness = Math.max(0, ...meanwhile.map((pause) => pause.end - pause.start));
