@@ -53,6 +53,7 @@ done
 for file in "${files[@]}" scenarios/*.yaml crates/portable/control/proto/rusty_core/control/v1alpha1/control.proto; do
   add "$file"
 done
+scripts/changelog-entries.sh >"$references/CHANGELOG.md"
 
 # Links to what is not here lead to GitHub.
 find "$references" -name '*.md' | sort | while read -r file; do
