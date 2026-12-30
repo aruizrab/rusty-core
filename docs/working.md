@@ -35,6 +35,8 @@ These find them:
 
 - **Random scenarios**, with faults on each interface, moving phones and restarts, and many seeds. Compare at the end what the phone, the
   gNB, the AMF, the SMF and the UPF believe.
+- **The random test of N4**, after a change to the SMF, the UPF or PFCP. It loses, delays and repeats messages. Give it more
+  cases than CI does: `PROPTEST_CASES=2500 cargo test --release -p rusty-core-smf --test n4`.
 - **[cargo-mutants](https://mutants.rs) on the difference to `main`** (`--in-diff`). It does not take out single statements or
   parts of a condition, so do that by hand.
 
@@ -48,6 +50,14 @@ These find them:
 - **Move a branch that stands on another one** with `git rebase --onto origin/main OLD_BASE` once the other is merged. It is
   squashed on `main`, so a merge would conflict with its own commits.
 - **If the check `pr-policy` was cancelled**, because the description changed right after a push, run it again.
+
+## When you change a workflow
+
+- **A skipped job counts as passed**, also where the check is required. The job `ci` therefore looks at the results of the
+  others itself.
+- **A cancelled run still needs a machine** for a job with `if: always()`, and the next run of its group waits for that.
+- **To repeat something that fails only on GitHub's machines**, push a throwaway workflow with `on: push` to a branch
+  without a pull request. Take it out again before you open one.
 
 ## On your machine
 
