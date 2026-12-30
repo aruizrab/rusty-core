@@ -7,7 +7,7 @@ use rusty_core_codec::{
 };
 use rusty_core_node::Ctx;
 
-use super::{Asker, Stage, Way, handover::not_switched, open::GNB_TIMEOUT, update_error};
+use super::{Asker, Stage, handover::not_switched, open::GNB_TIMEOUT, update_error};
 use crate::{Smf, rules::PlaneChange};
 
 impl Smf {
@@ -20,12 +20,12 @@ impl Smf {
             Stage::Connecting {
                 then_suspend,
                 then_activate,
-                then_switch,
+                then_connect,
                 ..
             } => {
-                let (then_switch, then_activate) = (then_switch.take(), then_activate.take());
+                let (then_connect, then_activate) = (then_connect.take(), then_activate.take());
                 let earlier = then_suspend.replace(update);
-                if let Some((outdated, _)) = then_switch.map(|switch| *switch) {
+                if let Some((outdated, ..)) = then_connect.map(|next| *next) {
                     self.answer_update(outdated, Err(not_switched(Error::SystemFailure)), ctx);
                 }
                 if let Some(outdated) = then_activate {
@@ -111,14 +111,14 @@ impl Smf {
             (
                 Stage::Connecting {
                     then_activate,
-                    then_switch,
+                    then_connect,
                     ..
                 },
                 _,
             ) => {
-                let then_switch = then_switch.take();
+                let then_connect = then_connect.take();
                 let earlier = then_activate.replace(update);
-                if let Some((outdated, _)) = then_switch.map(|switch| *switch) {
+                if let Some((outdated, ..)) = then_connect.map(|next| *next) {
                     self.answer_update(outdated, Err(not_switched(Error::SystemFailure)), ctx);
                 }
                 if let Some(earlier) = earlier {
@@ -145,11 +145,11 @@ impl Smf {
                     is_switch,
                     then_suspend,
                     then_activate,
-                    ref mut then_switch,
+                    ref mut then_connect,
                 },
                 seid,
             )) => {
-                let then_switch = then_switch.take();
+                let then_connect = then_connect.take();
                 self.user_plane_connected(id, (update, is_switch), ctx);
                 if let Some(update) = then_suspend {
                     self.suspend(id, update, ctx);
@@ -157,9 +157,9 @@ impl Smf {
                 if let Some(update) = then_activate {
                     self.activate(id, update, ctx);
                 }
-                if let Some((seid, switch)) = seid.zip(then_switch) {
-                    let (update, tunnel) = *switch;
-                    self.connect(id, seid, tunnel, (update, Way::Switched), ctx);
+                if let Some((seid, next)) = seid.zip(then_connect) {
+                    let (update, tunnel, way) = *next;
+                    self.connect(id, seid, tunnel, (update, way), ctx);
                 }
                 // Unless one of these goes on.
                 self.apply_policy(id, ctx);
