@@ -192,8 +192,7 @@ async function visit() {
     const before = [now(), page.querySelector(".filters")?.innerText];
     await restart("smf");
     const place = now();
-    page.querySelector(".player .track input").value = "3";
-    page.querySelector(".player .track input").dispatchEvent(new page.defaultView.Event("input", { bubbles: true }));
+    set(".player .track input", "3", "input");
     await restart("amf");
     if (/smf restarted/.test(did()) || !/What you did later went away/.test(did())) failures.push(`it does not say what went away: ${did()}`);
     button("Undo").click();
@@ -204,6 +203,33 @@ async function visit() {
     if (before[0].split(" ")[0] !== now().split(" ")[0]) failures.push(`after undoing all, it is at ${now()} instead of ${before[0]}`);
     button("Redo").click();
     await until("redo does not do it again", () => /smf restarted/.test(did()) && now() === place);
+    button("Undo").click();
+    await until("undo does not take it back again", () => /You did nothing/.test(did()));
+
+    // Somebody lets messages on a line go wrong. The fault waits there, and strikes.
+    page.querySelector(".phones .entry").click();
+    set(".player .track input", "3", "input");
+    const n2 = () => [...page.querySelectorAll("[data-line]")].find((one) => /and amf on N2/.test(one.getAttribute("aria-label")));
+    await until("the line cannot be reached", () => {
+      n2()?.focus();
+      return n2()?.tabIndex === 0;
+    });
+    n2().dispatchEvent(new page.defaultView.KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    await until("a line cannot be broken", () => button("Break it"));
+    button("Break it").click();
+    await until("it does not ask what goes wrong", () => button("Do it"));
+    set("[aria-label='Which messages']", "all", "change");
+    await until("it does not ask for how long", () => page.querySelector("[aria-label='For how long']"));
+    set("[aria-label='For how long']", "", "change");
+    await until("it does not say what it does", () =>
+      /All messages between \S+ and amf lost from now on/.test(page.querySelector(".break p").innerText));
+    button("Do it").click();
+    await until("no fault waits on the line", () => page.querySelector(".trap title")?.textContent.startsWith("You set a fault here: all messages"));
+    set(".until select", "trouble", "change");
+    button("Run until").click();
+    await until("the fault does not strike", () => /never arrives/.test(now()));
+    button("Undo").click();
+    await until("the fault is not gone", () => !page.querySelector(".trap") && /You did nothing/.test(did()));
 
     // The bar has room for all buttons and the name of a live run at each width, and for all of the name in a wide window.
     button("Open another").click();
