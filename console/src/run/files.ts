@@ -46,6 +46,7 @@ export function datasetsIn(files: Found[]): Dataset[] {
 function pick(files: Found[], name: string, ending: string): File | undefined {
   const named = files.find(({ file }) => file.name === name);
   if (named) return named.file;
-  const similar = files.filter(({ file }) => file.name.endsWith(ending));
+  // The table of phones is next to that of events and has the same endings.
+  const similar = files.filter(({ file }) => file.name.endsWith(ending) && !file.name.startsWith("phones"));
   return similar.length === 1 ? similar[0]?.file : undefined;
 }
