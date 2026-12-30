@@ -3,13 +3,15 @@
 use alloc::vec::Vec;
 use core::fmt;
 
+use rusty_core_types::PduSessionId;
 use serde::Serialize;
 
 use super::{
     AmfUeNgapId, Cause, CauseProtocol, Criticality, CriticalityDiagnostics, ErrorIndication,
     HandoverFailure, HandoverPreparationFailure, HandoverRequest, HandoverRequired, IeDiagnostics,
     InitialContextSetupFailure, InitialContextSetupRequest, Message, NgSetupFailure,
-    NgSetupRequest, RanUeNgapId, TriggeringMessage, UeContextModificationFailure,
+    NgSetupRequest, PathNotSwitchedTransfer, PathSwitchRequest, PathSwitchRequestFailure,
+    RanUeNgapId, SessionItem, TriggeringMessage, UeContextModificationFailure,
     UeContextModificationRequest, UeNgapIds, ies::first,
 };
 
@@ -17,6 +19,9 @@ use super::{
 const ID_AMF_UE_NGAP_ID: u16 = 10;
 const ID_RAN_UE_NGAP_ID: u16 = 85;
 const ID_UE_NGAP_IDS: u16 = 114;
+/// Those of a Path Switch Request: the number from the AMF, and the sessions to switch.
+const ID_SOURCE_AMF_UE_NGAP_ID: u16 = 100;
+const ID_SESSIONS_TO_SWITCH: u16 = 76;
 
 /// What is wrong with a received message.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize)]
@@ -140,6 +145,9 @@ pub struct DecodeError {
     fault: Fault,
     header: Option<Header>,
     ue_ids: UeIds,
+    /// Those of a Path Switch Request, which its failure has to list.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    sessions: Vec<PduSessionId>,
     elements: Vec<IeDiagnostics>,
 }
 
@@ -149,6 +157,7 @@ impl From<Flaw> for DecodeError {
             fault: flaw.fault,
             header: flaw.header,
             ue_ids: UeIds::default(),
+            sessions: Vec::new(),
             elements: flaw.elements,
         }
     }
@@ -162,12 +171,19 @@ impl DecodeError {
             Some(UeNgapIds::Amf(amf)) => (Some(amf), None),
             None => (None, None),
         };
-        let ue_ids = UeIds {
+        let mut ue_ids = UeIds {
             amf: first(elements, ID_AMF_UE_NGAP_ID).or(pair.0),
             ran: first(elements, ID_RAN_UE_NGAP_ID).or(pair.1),
         };
+        let mut sessions = Vec::new();
+        if flaw.header.is_some_and(Header::is_path_switch_request) {
+            ue_ids.amf = first(elements, ID_SOURCE_AMF_UE_NGAP_ID);
+            let items: Option<Vec<SessionItem>> = first(elements, ID_SESSIONS_TO_SWITCH);
+            sessions.extend(items.into_iter().flatten().map(|item| item.session));
+        }
         Self {
             ue_ids,
+            sessions,
             ..Self::from(flaw)
         }
     }
@@ -278,6 +294,20 @@ impl DecodeError {
                 cause,
                 diagnostics,
             }),
+            // It gives the cause for each session, of which it needs at least one (§9.2.3.10).
+            PathSwitchRequest::PROCEDURE_CODE if !self.sessions.is_empty() => {
+                let transfer = PathNotSwitchedTransfer { cause: cause? }.encode().ok()?;
+                let released = self.sessions.iter().map(|session| SessionItem {
+                    session: *session,
+                    transfer: transfer.clone(),
+                });
+                Message::from(PathSwitchRequestFailure {
+                    amf_ue_id: amf?,
+                    ran_ue_id: ran?,
+                    released: Some(released.collect()),
+                    diagnostics,
+                })
+            }
             _ => return None,
         };
         Some(failure)
@@ -285,6 +315,11 @@ impl DecodeError {
 }
 
 impl Header {
+    fn is_path_switch_request(self) -> bool {
+        self.procedure_code == PathSwitchRequest::PROCEDURE_CODE
+            && self.triggering_message == TriggeringMessage::Initiating
+    }
+
     pub(crate) fn diagnostics(self, elements: Vec<IeDiagnostics>) -> CriticalityDiagnostics {
         CriticalityDiagnostics {
             procedure_code: Some(self.procedure_code),

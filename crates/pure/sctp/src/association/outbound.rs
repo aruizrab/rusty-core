@@ -4,6 +4,7 @@
 use alloc::collections::{BTreeMap, VecDeque};
 use alloc::vec;
 use alloc::vec::Vec;
+use core::net::IpAddr;
 
 use rusty_core_node::Time;
 use serde::{Deserialize, Serialize};
@@ -70,6 +71,9 @@ struct Sent {
     part: Part,
     /// Where it was sent last, or where it has to be repeated.
     path: usize,
+    /// Our address that it went out from last. None once the peer said that it has no room for it,
+    /// because then that address works.
+    source: Option<IpAddr>,
     fate: Fate,
     /// How often the peer reported later chunks, but not this one.
     misses: u8,
@@ -263,6 +267,11 @@ impl Outbound {
             for path in paths.iter_mut() {
                 path.window.refused = !has_room;
             }
+            if !has_room {
+                for sent in &mut self.sent {
+                    sent.source = None;
+                }
+            }
         }
 
         let recovering = self.recovers_at.is_some();
@@ -418,6 +427,12 @@ impl Outbound {
         self.peer_window = self.peer_window.saturating_add(sent.part.payload.len());
     }
 
+    /// Our address that the chunk came from for which a path waits longest.
+    pub(crate) fn earliest_source(&self, path: usize) -> Option<IpAddr> {
+        let mut in_flight = self.sent.iter().filter(|sent| sent.fate == Fate::InFlight);
+        in_flight.find(|sent| sent.path == path)?.source
+    }
+
     /// Nothing that was sent on a path was acknowledged in time, so everything on it has to
     /// be repeated on `other` (RFC 9260 §6.3.3).
     pub(crate) fn time_out(
@@ -538,6 +553,7 @@ impl Outbound {
             Next::Lost(position) => {
                 self.lost -= 1;
                 self.sent[position].fate = Fate::InFlight;
+                self.sent[position].source = paths[path].source;
                 position
             }
             Next::New => {
@@ -545,6 +561,7 @@ impl Outbound {
                 self.sent.push_back(Sent {
                     part,
                     path,
+                    source: paths[path].source,
                     fate: Fate::InFlight,
                     misses: 0,
                     repeated_fast: false,
