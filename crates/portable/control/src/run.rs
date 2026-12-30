@@ -470,10 +470,13 @@ impl Run {
             self.check_tape();
             return None;
         }
-        let pause = self.proceed(now, inputs, observer);
+        let Some(pause) = self.proceed(now, inputs, observer) else {
+            self.since = None;
+            return None;
+        };
         // A slow run has nothing to do for long, but its time goes on.
         let left = self.limits.all.time.saturating_sub(self.time);
-        pause.map(|pause| pause.min(left))
+        Some(pause.min(left))
     }
 
     /// Does the same without looking at the time that it takes. A run without a speed needs no `now`.
