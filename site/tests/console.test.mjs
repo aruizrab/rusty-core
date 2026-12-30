@@ -544,16 +544,17 @@ stop: {at: 200s}
 
   test("builds a network with nothing but the keyboard", async () => {
     const page = await build(LAPTOP);
-    const add = async (what) => {
+    const add = async (what, card) => {
       await page.do(() => document.querySelector(".bar").focus());
       await tabTo(page, what);
       await page.press("Enter");
+      // A test that is faster than any person would lose the focus to it later.
+      await page.until(`the card of ${card} has the focus`, (card) => document.activeElement.ariaLabel === card, card);
     };
-    await add(/^BUTTON\.part: gNB/);
-    await add(/^BUTTON\.part: gNB/);
-    await add(/^BUTTON\.part: Phone/);
-    await add(/^BUTTON\.part: Group/);
-    await page.until("the card of the group has the focus", () => document.activeElement.ariaLabel === "Group group-1");
+    await add(/^BUTTON\.part: gNB/, "gNB gnb-1");
+    await add(/^BUTTON\.part: gNB/, "gNB gnb-2");
+    await add(/^BUTTON\.part: Phone/, "Phone phone-1");
+    await add(/^BUTTON\.part: Group/, "Group group-1");
     await tabTo(page, /^INPUT/);
     await page.type("sensors");
     await page.press("Enter");
