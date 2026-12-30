@@ -191,7 +191,7 @@ impl Explained {
             wanted, received, ..
         } = phone.traffic();
         let left = self.left.get(&id).copied().unwrap_or_default();
-        if received == wanted || received.plus(left) == wanted {
+        if received == wanted {
             return true;
         }
         let addresses = phone
@@ -201,13 +201,19 @@ impl Explained {
                 PduAddress::V6(_) => None,
             });
         let no_room = addresses.filter_map(|address| self.no_room.get(&address));
-        let Some(no_room) = no_room.copied().reduce(Amount::plus) else {
-            return false;
-        };
-        // Some of them can have been for a phone that had the address before.
-        received.packets <= wanted.packets
-            && received.plus(left).plus(no_room).packets >= wanted.packets
+        is_everything(
+            [wanted, received, left],
+            no_room.copied().reduce(Amount::plus),
+        )
     }
+}
+
+/// Whether what a phone received and what was lost on the way is all that it wanted.
+fn is_everything([wanted, received, left]: [Amount; 3], no_room: Option<Amount>) -> bool {
+    let known = received.plus(left);
+    known == wanted
+        // Some that found no room can have been for a phone that had the address before.
+        || no_room.is_some_and(|no_room| known.plus(no_room).packets >= wanted.packets)
 }
 
 /// What there is at the end of a run.
@@ -336,5 +342,26 @@ mod tests {
                 "phone-1 has data session 3"
             ]
         );
+    }
+
+    #[test]
+    fn what_a_phone_misses_needs_a_reason() {
+        let amount = |packets| Amount {
+            packets,
+            octets: packets * 100,
+        };
+        for (received, left, no_room, expected) in [
+            (10, 0, None, true),
+            (9, 0, None, false),
+            (9, 1, None, true),
+            (9, 2, None, false),
+            (8, 1, Some(1), true),
+            (7, 1, Some(1), false),
+            (7, 0, Some(4), true),
+        ] {
+            let amounts = [10, received, left].map(amount);
+            let found = is_everything(amounts, no_room.map(amount));
+            assert_eq!(found, expected, "{received} {left} {no_room:?}");
+        }
     }
 }

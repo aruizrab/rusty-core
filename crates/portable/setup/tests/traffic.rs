@@ -260,6 +260,7 @@ fn traffic_of_phones_that_misbehave_is_not_checked() {
   before: {at: 1500ms, who: cameras-1, do: replay, every: 200ms, times: 7}
   after: {at: 2500ms, who: cameras-2, do: replay, every: 200ms, times: 7}
   in-time: {at: 1500ms, who: cameras-3, do: replay}
+  other: {at: 1600ms, who: cameras-3, do: open_session, session: 2}
   in-time-again: {at: 1700ms, who: cameras-3, do: register}
 ";
     let run = Run::new(&edited(&[("timeline:\n", steps)]));

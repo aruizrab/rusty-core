@@ -603,3 +603,29 @@ fn a_first_registration_needs_time() {
         rejects(&yaml, "zz:", "the run stops before");
     }
 }
+
+/// Bursts that come soon by chance can be too small for a rate, but not all of them.
+#[test]
+fn a_rate_has_to_fit_the_average_time() {
+    let rate = |every: &str, rate: &str| {
+        with_stream(&format!(
+            "a:\n        every: {every}\n        uplink: {{rate: {rate}}}"
+        ))
+    };
+    // As much as the largest burst.
+    parse(&rate("2s", "54320kbps"));
+    rejects(
+        &rate("2s", "54321kbps"),
+        "uplink:",
+        "this rate can give 13580250",
+    );
+    parse(&rate("{each_time: {from: 0s, to: 2s}}", "1kbps"));
+    rejects(
+        &rate("{from: 1ms, to: 2s}", "1kbps"),
+        "uplink:",
+        "this rate can give 0",
+    );
+    // Nobody can tell what a rate gives in such a time.
+    let order = "`from` has to be less than `to`";
+    rejects(&rate("{from: 5s, to: 2s}", "100Mbps"), "every:", order);
+}

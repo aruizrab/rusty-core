@@ -505,6 +505,12 @@ mod tests {
             ..order(stream())
         };
         assert_eq!(Order::decode(&elsewhere.encode().octets), None);
+        // No stream of a phone uses this port.
+        let stranger = Order {
+            source: SocketAddrV4::new(Ipv4Addr::LOCALHOST, PORT - 1),
+            ..order(stream())
+        };
+        assert_eq!(Order::decode(&stranger.encode().octets), None);
         // Each octet of the data that says a kind.
         let valid = encoded(stream());
         let datagram = Datagram::decode(&valid).unwrap();
@@ -583,6 +589,14 @@ mod tests {
     }
 
     #[test]
+    fn time_goes_on_between_bursts() {
+        let every = Random::Uniform { from: 0, to: 2 };
+        let stream = Stream { every, ..stream() };
+        let waits = (0..100).map(|burst| stream.wait(key(), burst));
+        assert_eq!(waits.min(), Some(Duration::from_nanos(1)));
+    }
+
+    #[test]
     fn a_rate_gives_what_fits_until_the_next_burst() {
         for every in EACH {
             let stream = Stream {
@@ -593,8 +607,13 @@ mod tests {
             };
             let (mut nanos, mut sent) = (0, [0, 0]);
             for burst in 0..1000 {
-                nanos += stream.wait(key(), burst + 1).as_nanos();
-                sent[0] += u128::from(stream.uplink(key(), burst).unwrap().amount().octets);
+                let wait = stream.wait(key(), burst + 1).as_nanos();
+                nanos += wait;
+                let uplink = u128::from(stream.uplink(key(), burst).unwrap().amount().octets);
+                let expected = wait * 4_000_000 / 8 / 1_000_000_000;
+                let limits = [Burst::MIN_OCTETS.into(), Burst::MAX_SIZE.into()];
+                assert!(uplink == expected || limits.contains(&uplink) || uplink - expected < 40);
+                sent[0] += uplink;
                 sent[1] += u128::from(stream.downlink(key(), burst).unwrap().amount().octets);
             }
             for (sent, rate) in sent.into_iter().zip([4_000_000, 1_000_000]) {

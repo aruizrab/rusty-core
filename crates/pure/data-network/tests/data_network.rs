@@ -307,6 +307,14 @@ fn a_late_order_brings_what_is_due_at_once() {
 }
 
 #[test]
+fn a_copy_of_an_order_changes_nothing() {
+    let once = after_orders([(1, order(PHONE))], second(60));
+    let twice = after_orders([(1, order(PHONE)), (7, order(PHONE))], second(60));
+    assert_eq!(twice.sent, once.sent);
+    assert_eq!(twice.times, once.times);
+}
+
+#[test]
 fn a_new_order_of_a_phone_replaces_only_its_own() {
     let other = Ipv4Addr::new(10, 0, 0, 2);
     let mut new = order(PHONE);

@@ -197,10 +197,9 @@ impl StreamFile {
 
     fn check(&self, at: Location, problems: &mut Problems) {
         let every = &self.every.value.value;
-        let is_random = matches!(every, Value::EachTime(_));
         let message = if let Some(message) = problem_of(every) {
             Some(message)
-        } else if every.least_average() == 0 || (!is_random && every.extremes().0 == 0) {
+        } else if every.least_average() == 0 {
             Some("the time between bursts has to be more than zero".to_owned())
         } else if self.uplink.is_none() && u128::from(every.least_average()) < MIN_EVERY {
             Some("a host begins a burst at most every `1ms`".to_owned())
