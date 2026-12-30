@@ -19,7 +19,7 @@ use crate::{
     UserPlaneChange, UserPlaneLimits,
     events::{AMF, SMF},
     faults::UPF,
-    limits::{ASK_GNBS, BACK_OFF, MIN_QUEUE},
+    limits::{ASK_GNBS, BACK_OFF, MIN_QUEUE, TELL_OTHERS},
     spanned::Spanned,
 };
 
@@ -68,6 +68,11 @@ pub(super) struct FunctionFile {
     #[serde(default, deserialize_with = "present")]
     #[schemars(with = "LimitSchema<Time>", extend("default" = "1s"))]
     ask_gnbs: Option<Spanned<OrNone<Time>>>,
+    /// Not for the AMF: how long the function waits, while it is full and until it has recovered, before its answers ask
+    /// other functions to hold back more or fewer new phones and data sessions. `none` if they do not ask that.
+    #[serde(default, deserialize_with = "present")]
+    #[schemars(with = "LimitSchema<Time>", extend("default" = "1s"))]
+    tell_others: Option<Spanned<OrNone<Time>>>,
     /// What a UPF can do with user packets, in both directions together. They do not count above.
     #[serde(default, deserialize_with = "present")]
     #[schemars(with = "UserPlaneFile", transform = without_default)]
@@ -216,6 +221,7 @@ impl FunctionFile {
             queue: or_usual(self.queue.as_ref(), None),
             back_off: unless_usual(self.back_off.as_ref(), BACK_OFF),
             ask_gnbs: unless_usual(self.ask_gnbs.as_ref(), ASK_GNBS),
+            tell_others: unless_usual(self.tell_others.as_ref(), TELL_OTHERS),
             user_plane: user_plane.unwrap_or_default(),
         }
     }
@@ -267,6 +273,17 @@ impl FunctionFile {
             } else if matches!(ask_gnbs.value, OrNone::Is(Time(time)) if time < SHORTEST_ASK) {
                 let message = "the AMF asks the gNBs again after `10ms` at least, or `none`";
                 problems.add(at, message.to_owned());
+            }
+        }
+        if let Some(tell_others) = &self.tell_others {
+            let at = tell_others.referenced;
+            if kind == AMF {
+                let message =
+                    "the AMF tells no functions to hold back, but asks the gNBs with `ask_gnbs`";
+                problems.add(at, message.to_owned());
+            } else if matches!(tell_others.value, OrNone::Is(Time(time)) if time < SHORTEST_ASK) {
+                let message = format!("{name} asks others again after `10ms` at least, or `none`");
+                problems.add(at, message);
             }
         }
         let Some(user_plane) = &self.user_plane else {

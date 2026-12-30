@@ -10,9 +10,12 @@ use std::{
     time::Duration,
 };
 
+use rusty_core_amf as amf;
+use rusty_core_codec::nas::{GmmCause, sm::SmCause};
 use rusty_core_node::{EventId, EventKind, FaultEffect, Input, NodeId, Observer, RunEvent, Time};
 use rusty_core_scenario::Scenario;
 use rusty_core_setup::{AnyNode, Event, Limit, LimitEvent, Message, Simulation, Timer};
+use rusty_core_smf as smf;
 
 const EXAMPLE: &str = include_str!("../../../../scenarios/busy-core.yaml");
 const END: Time = Time::from_nanos(45_000_000_000);
@@ -352,9 +355,94 @@ fn with_sessions(smf: &str, at: u64) -> usize {
 #[test]
 fn an_smf_that_refuses_sessions_serves_nearly_all_of_them_in_the_end() {
     // A few of the first ones wait for so long in the SMF that it gives up.
-    let refuses = with_sessions("smf: {time: 50ms, back_off: 10min}", 2000);
+    let alone = "amf: {back_off: 10min}, smf: {time: 50ms, back_off: 10min, tell_others: none}";
+    let refuses = with_sessions(alone, 2000);
     assert!(refuses > 590, "{refuses}");
+    // If the AMF refuses for it too, nobody waits for so long.
+    let told = "amf: {back_off: 10min}, smf: {time: 50ms, back_off: 10min}";
+    assert_eq!(with_sessions(told, 3000), 600);
     // Without that, it works for phones that have already given up.
-    let without = with_sessions("smf: {time: 50ms, back_off: none}", 2000);
+    let without = with_sessions("smf: {time: 50ms, back_off: none, tell_others: none}", 2000);
     assert!(without < 100, "{without}");
+}
+
+/// Which nodes asked others to hold back, and by how much at most.
+#[derive(Default)]
+struct Told {
+    by: BTreeMap<NodeId, u8>,
+    /// How many phones and sessions were refused.
+    refused: usize,
+}
+
+impl Observer<AnyNode> for Told {
+    fn event(&mut self, event: &RunEvent<'_, Message, Timer, Event>) {
+        match &event.kind {
+            EventKind::Sent { message, .. } => {
+                let overload = match message.with_keys() {
+                    Message::Nausf(message) => message.overload(),
+                    Message::Nudm(message) => message.overload(),
+                    Message::Nnssf(message) => message.overload(),
+                    Message::Npcf(message) => message.overload(),
+                    Message::Neir(message) => message.overload(),
+                    Message::Nsmf(message) => message.overload(),
+                    _ => None,
+                };
+                if let Some(overload) = overload {
+                    let most = self.by.entry(event.node).or_default();
+                    *most = overload.reduction.max(*most);
+                }
+            }
+            EventKind::Reported(
+                Event::Amf(
+                    amf::Event::NotRegistered {
+                        reason: amf::Failure::Rejected(GmmCause::Congestion),
+                        ..
+                    }
+                    | amf::Event::NotForwarded { .. },
+                )
+                | Event::Smf(smf::Event::DataSessionRefused {
+                    cause: SmCause::InsufficientResources,
+                    ..
+                }),
+            ) => self.refused += 1,
+            _ => {}
+        }
+    }
+}
+
+/// TS 29.500 §6.4.3: each function that has too much to do says so, and the AMF and the SMF ask it less.
+#[test]
+fn every_function_can_ask_others_to_hold_back() {
+    let whole = CROWD
+        .replacen(
+            "slices: [\"1\"]",
+            "slices: [\"1\"], nssf: {}, pcf: {}, eir: {}",
+            1,
+        )
+        .replacen("gnbs: [town]", "gnbs: [town], open_session_after: 1s", 1);
+    let run = |name: &str, tells: &str| {
+        // The SMF turns nobody away itself, so that only the AMF does.
+        let back_off = if name == "smf" {
+            ", back_off: none"
+        } else {
+            ""
+        };
+        let limits = format!("{name}: {{time: 30ms{back_off}{tells}}}");
+        let mut simulation = simulation(&whole.replacen("amf: {time: 5ms}", &limits, 1));
+        let mut told = Told::default();
+        let end = Time::from_nanos(20_000_000_000);
+        simulation.sim.run_until(end, &mut told);
+        let by = told.by.iter();
+        let by = by.map(|(node, most)| (simulation.names[node].clone(), *most));
+        (by.collect::<Vec<_>>(), told.refused)
+    };
+    for name in ["ausf", "udm", "nssf", "pcf", "eir", "smf"] {
+        let (by, refused) = run(name, "");
+        assert_eq!(by, [(name.to_owned(), 99)]);
+        assert!(refused > 100, "{name}: {refused}");
+        let (by, refused) = run(name, ", tell_others: none");
+        assert_eq!(by, []);
+        // Those for which the function took too long.
+        assert!(refused < 10, "{name}: {refused}");
+    }
 }

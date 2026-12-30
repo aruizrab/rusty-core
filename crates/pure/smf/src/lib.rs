@@ -152,7 +152,7 @@ use rusty_core_codec::{
         self, Body, Seid, Timestamp,
         delivery::{Arrival, Datagram, Delivery, Failure, ReplyTo},
     },
-    sbi::{Peers, RecoveryTime},
+    sbi::{OwnOverload, PeerOverload, Peers, RecoveryTime},
 };
 use rusty_core_node::{Ctx, Input, Node, NodeId, Time};
 use rusty_core_types::{Dnn, Snssai};
@@ -218,6 +218,10 @@ pub struct Smf {
     data_sessions: DataSessions,
     /// It gets more messages than it can handle.
     is_overloaded: bool,
+    /// What it tells the AMF about that.
+    overload: OwnOverload,
+    /// Which others do.
+    peers: PeerOverload,
 }
 
 /// What a request to a UPF is for.
@@ -255,7 +259,16 @@ impl Smf {
             next_session: 0,
             data_sessions: DataSessions::default(),
             is_overloaded: false,
+            overload: OwnOverload::new(None),
+            peers: PeerOverload::default(),
         })
+    }
+
+    /// What it adds to its answers while it gets more messages than it can handle (TS 29.500 §6.4.3). Whoever runs it
+    /// says whether it does, because it cannot know that by itself. Usually it says nothing.
+    #[must_use]
+    pub const fn overload(&mut self) -> &mut OwnOverload {
+        &mut self.overload
     }
 
     /// The sessions that the SMF has or is about to have in a UPF.
@@ -395,7 +408,10 @@ impl Node for Smf {
             Input::Start => self.start(ctx),
             Input::Message { from, message } => match message {
                 Message::Command(command) => self.commanded(command, ctx),
-                Message::Overloaded(is_overloaded) => self.is_overloaded = is_overloaded,
+                Message::Overloaded(is_overloaded) => {
+                    self.is_overloaded = is_overloaded;
+                    self.overload.set(is_overloaded, ctx.now());
+                }
                 Message::N4(datagram) => self.receive(from, datagram, ctx),
                 Message::Nsmf(message) => self.receive_nsmf(from, message, ctx),
                 Message::Namf(message) => self.receive_namf(from, &message, ctx),

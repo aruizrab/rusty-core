@@ -9,14 +9,24 @@ use rusty_core_codec::{
         RegistrationRequest, ServiceType,
     },
     ngap::{
-        self, Cause, CauseNas, InitialUeMessage, OverloadAction, OverloadResponse,
+        self, Cause, CauseNas, InitialUeMessage, NasPdu, OverloadAction, OverloadResponse,
         RrcEstablishmentCause,
     },
+    sbi::{
+        OverloadControl, RecoveryTime, RequestId, Response, VALIDITY, nausf,
+        nsmf::{self, SmContextRef},
+        nudm,
+    },
 };
+use rusty_core_node::NodeId;
 
 use crate::{
-    data_sessions::with_sessions, deregistration::OPERATOR, network::*, paging::packets_wait,
-    service, update::changed,
+    data_sessions::{later, open, read, registered_in, say, wish, with_sessions},
+    deregistration::OPERATOR,
+    network::*,
+    paging::packets_wait,
+    service,
+    update::changed,
 };
 
 const MINUTE: u16 = 60;
@@ -283,4 +293,109 @@ fn the_gnbs_turn_away_more_until_it_is_over_and_then_fewer() {
     }
     assert_eq!(asked(&network.wait(second)), None);
     network.wait(10 * second).assert_silent();
+}
+
+/// A function says with an answer that others should hold back this share of what they want to ask.
+fn tells(network: &mut Network, from: NodeId, reduction: u8) {
+    let overload = Some(OverloadControl {
+        timestamp: network.sim.now(),
+        reduction,
+        validity: VALIDITY,
+    });
+    let id = RequestId(u64::MAX);
+    let message = match from {
+        AUSF => {
+            let refused = Err(nausf::Error::ContextNotFound);
+            let answer = nausf::Message::ConfirmResponse(Response::to(id, refused));
+            Sent::Nausf(answer.telling(overload))
+        }
+        UDM => {
+            let answer = nudm::Message::ConfirmAuthResponse(Response::to(id, Ok(())));
+            Sent::Nudm(answer.telling(overload))
+        }
+        _ => {
+            let result = Err(nsmf::ReleaseError {
+                error: nsmf::Error::ContextNotFound,
+                recovery_time: RecoveryTime::ZERO,
+            });
+            let answer = nsmf::Message::ReleaseSmContextResponse(Response::to(id, result));
+            Sent::Nsmf(answer.telling(overload))
+        }
+    };
+    network.send(from, message).assert_silent();
+}
+
+/// TS 29.500 §6.4.3.5.2.
+#[test]
+fn new_phones_are_held_back_for_a_function_with_too_much_to_do() {
+    for function in [AUSF, UDM] {
+        let mut network = Network::new();
+        tells(&mut network, function, 100);
+        let log = network.connect(request());
+        assert_eq!(log.failure(), Failure::Rejected(GmmCause::Congestion));
+        assert!((15 * MINUTE..=30 * MINUTE).contains(&wait(&log, log.plain())));
+        network.assert_released();
+        // The information expires.
+        network.wait(VALIDITY);
+        assert!(!is_refused(&network.connect(request())));
+
+        // Or the function says that it is over.
+        let mut network = Network::new();
+        tells(&mut network, function, 100);
+        network.wait(Duration::from_secs(1));
+        tells(&mut network, function, 0);
+        assert!(!is_refused(&network.connect(request())));
+
+        // About half of them.
+        let mut network = Network::new();
+        tells(&mut network, function, 50);
+        let refused = (0..200).filter(|_| {
+            let is_refused = is_refused(&network.connect(request()));
+            network.disconnect();
+            is_refused
+        });
+        let refused = refused.count();
+        assert!((70..130).contains(&refused), "{refused}");
+    }
+    // The SMF has nothing to do with that.
+    let mut network = Network::new();
+    tells(&mut network, SMF, 100);
+    assert!(!is_refused(&network.connect(request())));
+}
+
+/// A phone that is known does not need the other function from the start.
+#[test]
+fn known_phones_are_not_held_back() {
+    let (mut network, mut phone) = with_sessions();
+    let service = service::wish(&network, None);
+    network.disconnect();
+    tells(&mut network, UDM, 100);
+    let log = network.connect_in(1, phone.protect_initial(service).unwrap());
+    assert!(!is_refused(&log));
+}
+
+/// The phone gets its message back, with a time to wait (TS 24.501 §5.4.5.3.1 f).
+#[test]
+fn new_sessions_are_held_back_for_an_smf_with_too_much_to_do() {
+    let (mut network, mut phone) = registered_in(&["1", "2", "3"]);
+    tells(&mut network, UDM, 100);
+    open(&mut network, &mut phone, 5, SmContextRef(1));
+    tells(&mut network, SMF, 100);
+    let mut times = BTreeSet::new();
+    for number in 6..16 {
+        let log = say(&mut network, &mut phone, wish(number));
+        assert_eq!(log.smf, []);
+        let answer = read(&mut phone, &NasPdu(log.nas().to_vec()));
+        assert_eq!(answer.payload, wish(number).payload);
+        assert_eq!(answer.cause, Some(GmmCause::Congestion));
+        let Some(nas::Timer::Seconds(seconds)) = answer.back_off else {
+            panic!("{answer:?}");
+        };
+        assert!((900..=1800).contains(&seconds), "{seconds}");
+        times.insert(seconds);
+    }
+    assert!(times.len() > 3, "{times:?}");
+    // What is open goes on.
+    let log = say(&mut network, &mut phone, later(5, 0xD1));
+    assert_eq!(log.smf.len(), 1);
 }

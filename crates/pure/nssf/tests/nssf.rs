@@ -147,7 +147,7 @@ impl Network {
         };
         let subscribe = nnssf::Message::Subscribe(Request { id: ID, operation });
         match self.ask(amf, subscribe).0 {
-            nnssf::Message::SubscribeResponse(Response { id: ID, result }) => result,
+            nnssf::Message::SubscribeResponse(Response { id: ID, result, .. }) => result,
             other => panic!("unexpected {other:?}"),
         }
     }
@@ -471,7 +471,11 @@ fn forgets_what_an_amf_deletes() {
     for (result, event) in expected {
         let (answer, reported) = network.ask(AMF, delete(1, 1));
         let id = RequestId(1);
-        let response = Response { id, result };
+        let response = Response {
+            overload: None,
+            id,
+            result,
+        };
         assert_eq!(answer, nnssf::Message::DeleteAvailabilityResponse(response));
         assert_eq!(reported, [event]);
     }
@@ -526,6 +530,7 @@ fn refuses_what_is_older_than_the_last_request() {
 fn does_not_answer_answers() {
     let mut network = Network::with_amf();
     let response = Response {
+        overload: None,
         id: ID,
         result: Ok(()),
     };
@@ -570,6 +575,7 @@ fn a_message_is_shown_as_what_it_carries() {
     assert_eq!(format!("{:?}", Message::Command(command)), shown);
     assert!(shown.starts_with("Withdraw"), "{shown}");
     let response = nnssf::Message::NotifyResponse(Response {
+        overload: None,
         id: ID,
         result: Ok(()),
     });

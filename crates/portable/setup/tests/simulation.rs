@@ -268,6 +268,7 @@ fn nodes_drop_what_is_not_for_them() {
     let command = Message::Command(Command::Register);
     let radio = Message::Downlink(Downlink::Release);
     let from_ausf = Message::Nausf(nausf::Message::ConfirmResponse(Response {
+        overload: None,
         id: RequestId(0),
         result: Err(nausf::Error::ContextNotFound),
     }));

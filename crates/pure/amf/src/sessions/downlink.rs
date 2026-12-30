@@ -3,7 +3,7 @@
 use alloc::{vec, vec::Vec};
 
 use rusty_core_codec::{
-    nas::{DlNasTransport, NasContainer},
+    nas::{DlNasTransport, NasContainer, Timer as BackOff},
     ngap::{
         self, AmfUeNgapId, NasPdu, PduSessionResourceModifyRequest,
         PduSessionResourceReleaseCommand, PduSessionResourceSetupRequest, SessionItem,
@@ -98,7 +98,7 @@ impl Amf {
         response: ResponseTo<CreateSmContext>,
         ctx: &mut Ctx<'_, Self>,
     ) {
-        let Response { id, result } = response;
+        let Response { id, result, .. } = response;
         let Some(Question { supi, session, .. }) = self.sessions.answered(smf, id) else {
             ctx.emit(|| Event::Ignored);
             // A very late copy of the question can have opened a session. The answer that named a
@@ -577,7 +577,7 @@ impl Amf {
             session: delivery.session,
             payload: payload.clone(),
             cause: delivery.cause,
-            back_off: None,
+            back_off: delivery.back_off.map(BackOff::Seconds),
         };
         self.protect(id, message, ctx)
     }
@@ -614,6 +614,7 @@ impl Delivery {
             session,
             nas: None,
             cause: None,
+            back_off: None,
             gnb: None,
             skip_if_idle: false,
             asked_by: None,
@@ -639,6 +640,6 @@ fn send_transfer_answer(
     result: Result<Transferred, namf::Error>,
     ctx: &mut Ctx<'_, Amf>,
 ) {
-    let response = namf::Message::N1N2MessageTransferResponse(Response { id, result });
+    let response = namf::Message::N1N2MessageTransferResponse(Response::to(id, result));
     ctx.send(smf, Message::Namf(response));
 }

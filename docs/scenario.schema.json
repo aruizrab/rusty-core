@@ -747,6 +747,11 @@
           "$ref": "#/$defs/CountOrNone",
           "description": "How many messages can wait. One more is lost."
         },
+        "tell_others": {
+          "$ref": "#/$defs/TimeOrNone",
+          "default": "1s",
+          "description": "Not for the AMF: how long the function waits, while it is full and until it has recovered, before its answers ask\nother functions to hold back more or fewer new phones and data sessions. `none` if they do not ask that."
+        },
         "time": {
           "$ref": "#/$defs/TimeOrNone",
           "description": "How long it needs for each message. It answers when this is over."

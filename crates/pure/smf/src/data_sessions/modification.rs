@@ -138,6 +138,7 @@ impl Smf {
         if self.config.pcf != Some(from) {
             return ctx.emit(|| Event::Ignored);
         }
+        self.peers.learn(from, message.overload(), ctx.now());
         match message {
             npcf::Message::CreateSmPolicyResponse(response) => {
                 match (self.answer_to(from, response.id), response.result) {

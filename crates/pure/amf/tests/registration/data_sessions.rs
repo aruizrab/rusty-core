@@ -196,7 +196,11 @@ pub(crate) fn sent_to_phone(network: &mut Network, octet: u8) -> NasPdu {
 
 pub(crate) fn transferred(result: Result<Transferred, namf::Error>) -> [Sent; 1] {
     let id = TRANSFER;
-    let response = namf::Message::N1N2MessageTransferResponse(Response { id, result });
+    let response = namf::Message::N1N2MessageTransferResponse(Response {
+        overload: None,
+        id,
+        result,
+    });
     [Sent::Namf(response)]
 }
 

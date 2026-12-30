@@ -687,6 +687,7 @@ fn only_believes_the_ausf_and_the_udm_and_only_once() {
         nausf::Message::AuthenticateResponse(question.respond(Err(nausf::Error::UserNotFound)));
     // From someone else, and about another question.
     let other = nausf::Message::AuthenticateResponse(Response {
+        overload: None,
         id: RequestId(77),
         result: Err(nausf::Error::UserNotFound),
     });
@@ -952,7 +953,11 @@ fn every_message_can_leave_its_keys_out() {
     let confirmed = |k_seaf| {
         let result = Ok(Confirmation::Success { k_seaf, supi: None });
         let id = RequestId(0);
-        Sent::Nausf(nausf::Message::ConfirmResponse(Response { id, result }))
+        Sent::Nausf(nausf::Message::ConfirmResponse(Response {
+            overload: None,
+            id,
+            result,
+        }))
     };
     let data = |xres_star, k_ausf| {
         let vector = Vector::FiveGAka(HomeVector {
@@ -963,6 +968,7 @@ fn every_message_can_leave_its_keys_out() {
         let result = Ok(AuthData { vector, supi: None });
         let id = RequestId(0);
         Sent::Nudm(nudm::Message::GenerateAuthDataResponse(Response {
+            overload: None,
             id,
             result,
         }))

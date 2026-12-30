@@ -546,7 +546,11 @@ fn does_not_wait_for_the_udm() {
             panic!("unexpected {:?}", log.udm);
         };
         let id = request.id;
-        let answer = nudm::Message::DeregisterAmfResponse(Response { id, result });
+        let answer = nudm::Message::DeregisterAmfResponse(Response {
+            overload: None,
+            id,
+            result,
+        });
         let log = network.send(UDM, Sent::Nudm(answer));
         log.assert_silent();
         assert_eq!(log.reported, []);

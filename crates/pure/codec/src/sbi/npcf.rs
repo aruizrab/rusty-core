@@ -44,6 +44,11 @@ pub enum Message {
     DeleteAmPolicyResponse(ResponseTo<DeleteAmPolicy>),
 }
 
+tells_overload! {
+    answers: CreateSmPolicyResponse UpdateNotifyResponse DeleteSmPolicyResponse CreateAmPolicyResponse UpdateAmPolicyResponse DeleteAmPolicyResponse;
+    others: CreateSmPolicy UpdateNotify DeleteSmPolicy CreateAmPolicy UpdateAmPolicy DeleteAmPolicy;
+}
+
 impl HideKeys for Message {
     /// These messages carry no keys.
     fn without_keys(&self) -> Self {
@@ -67,6 +72,7 @@ impl HideKeys for Message {
             })
             | Self::CreateSmPolicyResponse(Response {
                 id: _,
+                overload: _,
                 result:
                     Ok(SmPolicy {
                         reference: _,
@@ -85,6 +91,7 @@ impl HideKeys for Message {
             })
             | Self::UpdateNotifyResponse(Response {
                 id: _,
+                overload: _,
                 result: Ok(()) | Err(_),
             })
             | Self::DeleteSmPolicy(Request {
@@ -93,6 +100,7 @@ impl HideKeys for Message {
             })
             | Self::DeleteSmPolicyResponse(Response {
                 id: _,
+                overload: _,
                 result: Ok(()) | Err(_),
             })
             | Self::CreateAmPolicy(Request {
@@ -110,6 +118,7 @@ impl HideKeys for Message {
             })
             | Self::CreateAmPolicyResponse(Response {
                 id: _,
+                overload: _,
                 result:
                     Ok(AmPolicy {
                         reference: _,
@@ -127,6 +136,7 @@ impl HideKeys for Message {
             })
             | Self::UpdateAmPolicyResponse(Response {
                 id: _,
+                overload: _,
                 result: Ok(()) | Err(_),
             })
             | Self::DeleteAmPolicy(Request {
@@ -135,6 +145,7 @@ impl HideKeys for Message {
             })
             | Self::DeleteAmPolicyResponse(Response {
                 id: _,
+                overload: _,
                 result: Ok(()) | Err(_),
             }) => self.clone(),
         }

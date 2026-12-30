@@ -10,7 +10,7 @@ use rusty_core_ausf::{self as ausf, Ausf};
 use rusty_core_codec::{
     ngap,
     pfcp::delivery::Datagram,
-    sbi::{namf, nausf, neir, nnssf, npcf, nsmf, nudm},
+    sbi::{OwnOverload, namf, nausf, neir, nnssf, npcf, nsmf, nudm},
     traffic::{IpPacket, TunnelDatagram},
     xnap,
 };
@@ -306,6 +306,23 @@ pub enum Event {
     Limit(LimitEvent),
 }
 
+impl AnyNode {
+    /// What a core function tells others about how much it has to do. The others say nothing about that.
+    pub(crate) fn overload(&mut self) -> Option<&mut OwnOverload> {
+        match self {
+            Self::Ausf(ausf) => Some(ausf.overload()),
+            Self::Udm(udm) => Some(udm.overload()),
+            Self::Nssf(nssf) => Some(nssf.overload()),
+            Self::Pcf(pcf) => Some(pcf.overload()),
+            Self::Eir(eir) => Some(eir.overload()),
+            Self::Smf(smf) => Some(smf.overload()),
+            Self::Amf(_) | Self::Upf(_) | Self::DataNetwork(_) | Self::Gnb(_) | Self::Phone(_) => {
+                None
+            }
+        }
+    }
+}
+
 impl Node for AnyNode {
     type Message = Message;
     type Timer = Timer;
@@ -321,6 +338,16 @@ impl Node for AnyNode {
     }
 
     fn handle(&mut self, input: Input<Message, Timer>, ctx: &mut Ctx<'_, Self>) {
+        // The AMF and the SMF do more about it, so they get the message too.
+        if let Input::Message {
+            message: Message::Overloaded(is_overloaded),
+            ..
+        } = &input
+            && !matches!(self, Self::Amf(_) | Self::Smf(_))
+            && let Some(overload) = self.overload()
+        {
+            return overload.set(*is_overloaded, ctx.now());
+        }
         match self {
             Self::Amf(amf) => {
                 if let Some(input) = accept(input, to_amf, amf_timer, ctx) {

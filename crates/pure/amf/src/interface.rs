@@ -7,7 +7,7 @@ use rusty_core_codec::{
     nas::{GmmCause, OpenError, ProtectError, RegistrationKind, ServiceType},
     ngap::{self, AmfUeNgapId, Cause, DecodeError, EncodeError, GlobalGnbId},
     sbi::{
-        namf, nausf,
+        OverloadControl, namf, nausf,
         neir::{self, EquipmentStatus},
         nnssf::{self, AreaSlices},
         npcf, nsmf, nudm,
@@ -57,6 +57,23 @@ pub enum Message {
     Nsmf(nsmf::Message),
     /// To or from the UDM.
     Nudm(nudm::Message),
+}
+
+impl Message {
+    /// What a function that the AMF asked says about how much it has to do.
+    pub(crate) const fn overload(&self) -> Option<OverloadControl> {
+        match self {
+            Self::Nausf(message) => message.overload(),
+            Self::Neir(message) => message.overload(),
+            Self::Nnssf(message) => message.overload(),
+            Self::Npcf(message) => message.overload(),
+            Self::Nsmf(message) => message.overload(),
+            Self::Nudm(message) => message.overload(),
+            Self::Command(_) | Self::N2(_) | Self::N2Lost | Self::Overloaded(_) | Self::Namf(_) => {
+                None
+            }
+        }
+    }
 }
 
 impl From<nausf::Message> for Message {

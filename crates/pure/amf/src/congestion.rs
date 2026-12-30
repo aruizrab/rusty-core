@@ -2,11 +2,18 @@
 //!
 //! It turns phones away that want a new connection, and tells them for how long (T3346). Those that are connected go
 //! on, so that what has begun comes to an end.
+//!
+//! It does the same with a share of the phones that register if a function that it has to ask for that has too much to
+//! do and says so, and with a share of the new data sessions if the SMF does (TS 29.500 §6.4.3.5.2). Then it fails them
+//! as if the other function had refused them.
 
 use core::{num::NonZeroU16, time::Duration};
 
 use rusty_core_codec::{
-    nas::{GmmCause, RegistrationKind, RegistrationReject, ServiceReject, ServiceType},
+    nas::{
+        GmmCause, RegistrationKind, RegistrationReject, ServiceReject, ServiceType,
+        Timer as BackOff,
+    },
     ngap::{
         self, AmfUeNgapId, Cause, CauseNas, EncodeError, LoadReduction, OverloadAction,
         OverloadResponse, OverloadStart, OverloadStop, RrcEstablishmentCause,
@@ -15,7 +22,7 @@ use rusty_core_codec::{
 use rusty_core_node::{Ctx, NodeId};
 use rusty_core_types::Supi;
 
-use crate::{Amf, Event, Failure, Timer, n2::send_ngap};
+use crate::{Amf, Config, Event, Failure, Timer, n2::send_ngap};
 
 /// The most that phones stay away, unless the configuration names another value. That is our choice: 15 to 30 minutes
 /// is also what a phone takes by itself if nobody protects what it is told (TS 24.008 table 11.3a).
@@ -139,9 +146,16 @@ impl Amf {
         wish: Wish,
         ctx: &mut Ctx<'_, Self>,
     ) -> bool {
-        let Some(most) = self.config.back_off.filter(|_| self.is_overloaded) else {
+        let Some(most) = self.config.back_off else {
             return false;
         };
+        // Only this needs the others from the start.
+        let registers = matches!(wish, Wish::Registration(RegistrationKind::Initial));
+        let is_too_much =
+            self.is_overloaded || (registers && self.holds_back(self.asked_to_register(), ctx));
+        if !is_too_much {
+            return false;
+        }
         let supi = self.phones.supi(id);
         // A phone that is called right now can also come for something else.
         if supi.is_some_and(|supi| self.pages.calls(supi)) {
@@ -179,6 +193,38 @@ impl Amf {
         // The AMF keeps what it knows of a phone that is registered.
         self.release(id, Cause::Nas(CauseNas::NormalRelease), ctx);
         true
+    }
+
+    /// How many seconds a phone has to wait before it asks for a data session again, if this SMF should not be asked now.
+    pub(crate) fn holds_session_back(&self, smf: NodeId, ctx: &mut Ctx<'_, Self>) -> Option<u64> {
+        let most = self.config.back_off?;
+        if !self.holds_back([smf], ctx) {
+            return None;
+        }
+        let count = u64::try_from(BackOff::waits(most).count()).unwrap_or(u64::MAX);
+        let chosen = usize::try_from(ctx.random_below(count.max(1))).unwrap_or_default();
+        BackOff::waits(most).nth(chosen)
+    }
+
+    /// Whom the AMF asks when a phone registers.
+    fn asked_to_register(&self) -> impl Iterator<Item = NodeId> + use<> {
+        let Config {
+            ausf,
+            udm,
+            nssf,
+            eir,
+            pcf,
+            ..
+        } = self.config;
+        [Some(ausf), Some(udm), nssf, eir, pcf]
+            .into_iter()
+            .flatten()
+    }
+
+    /// Whether not to ask these for something new now.
+    fn holds_back(&self, asked: impl IntoIterator<Item = NodeId>, ctx: &mut Ctx<'_, Self>) -> bool {
+        let reduction = self.peers.highest(asked, ctx.now());
+        reduction > 0 && ctx.random_below(100) < u64::from(reduction)
     }
 
     /// A phone was told to wait. If that is longer than T3512, the AMF waits longer for it too (§5.3.7).

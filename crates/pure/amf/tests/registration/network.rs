@@ -393,7 +393,7 @@ impl Network {
     }
 
     pub(crate) fn send(&mut self, from: NodeId, message: Sent) -> Log {
-        if let Sent::Nsmf(nsmf::Message::CreateSmContextResponse(Response { id, result })) =
+        if let Sent::Nsmf(nsmf::Message::CreateSmContextResponse(Response { id, result, .. })) =
             &message
             && let Some((session, created)) = self.smfs.asked.get(id).zip(result.as_ref().ok())
         {

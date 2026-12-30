@@ -20,7 +20,7 @@ use super::{
     load::Load,
     pipe::Pipe,
 };
-use crate::{AMF, Event, Message, core::SMF};
+use crate::{Event, Message};
 
 /// The functions that need time, and what waits in them.
 #[derive(Clone, Default, Serialize, Deserialize)]
@@ -357,7 +357,7 @@ impl Messages {
     /// Says that it is full.
     fn fill(&mut self, now: Time, at: Where, reports: &mut Reports<'_, Event>) {
         let cause = self.fullness.fill(at, reports);
-        self.tell(now, at.node, true, cause);
+        self.tell(now, true, cause);
     }
 
     /// Says that it is not full any more, once nothing has to wait.
@@ -365,15 +365,13 @@ impl Messages {
         self.freed = None;
         if self.server.waiting() == 0 {
             let cause = self.fullness.empty(at, reports);
-            self.tell(now, at.node, false, cause);
+            self.tell(now, false, cause);
         }
     }
 
-    /// Lets a function know if it can do something about that.
-    fn tell(&mut self, now: Time, node: NodeId, is_overloaded: bool, cause: Option<EventId>) {
-        if [AMF, SMF].contains(&node)
-            && let Some(cause) = cause
-        {
+    /// Lets the function know, so that it can do something about that.
+    fn tell(&mut self, now: Time, is_overloaded: bool, cause: Option<EventId>) {
+        if let Some(cause) = cause {
             let news = News {
                 is_overloaded,
                 cause,

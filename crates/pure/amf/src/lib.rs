@@ -285,7 +285,7 @@ use core::time::Duration;
 
 use rusty_core_codec::{
     ngap::{self, EncodeError, NodeName},
-    sbi::{Peers, RecoveryTime},
+    sbi::{PeerOverload, Peers, RecoveryTime},
 };
 use rusty_core_crypto::NasAlgorithm;
 use rusty_core_node::{Ctx, Input, Node, NodeId, Time};
@@ -405,6 +405,8 @@ pub struct Amf {
     /// Until when phones stay away that were told to for longer than they are silent anyway. Only until their
     /// connection ends.
     told_to_wait: BTreeMap<Supi, Time>,
+    /// Which functions that it asks get more messages than they can handle.
+    peers: PeerOverload,
 }
 
 impl Amf {
@@ -435,6 +437,7 @@ impl Amf {
             is_overloaded: false,
             asked_of_gnbs: 0,
             told_to_wait: BTreeMap::new(),
+            peers: PeerOverload::default(),
         })
     }
 
@@ -491,38 +494,41 @@ impl Node for Amf {
         match input {
             // The gNB speaks first (TS 38.413 §8.7.1.1).
             Input::Start => {}
-            Input::Message { from, message } => match message {
-                Message::Command(Command::Deregister { supi, cause }) => {
-                    self.remove(supi, cause, ctx);
+            Input::Message { from, message } => {
+                self.peers.learn(from, message.overload(), ctx.now());
+                match message {
+                    Message::Command(Command::Deregister { supi, cause }) => {
+                        self.remove(supi, cause, ctx);
+                    }
+                    Message::N2(octets) => self.receive_ngap(from, &octets, ctx),
+                    Message::N2Lost => self.gnb_lost(from, ctx),
+                    Message::Overloaded(is_overloaded) => self.overloaded(is_overloaded, ctx),
+                    Message::Namf(message) => self.receive_namf(from, message, ctx),
+                    Message::Nsmf(message) => self.receive_nsmf(from, message, ctx),
+                    Message::Nausf(message) if from == self.config.ausf => {
+                        self.receive_nausf(message, ctx);
+                    }
+                    Message::Nudm(message) if from == self.config.udm => {
+                        self.receive_nudm(message, ctx);
+                    }
+                    Message::Nnssf(message) if Some(from) == self.config.nssf => {
+                        self.receive_nnssf(from, message, ctx);
+                    }
+                    Message::Neir(message) if Some(from) == self.config.eir => {
+                        self.receive_neir(message, ctx);
+                    }
+                    Message::Npcf(message) if Some(from) == self.config.pcf => {
+                        self.receive_npcf(from, message, ctx);
+                    }
+                    Message::Nausf(_)
+                    | Message::Nudm(_)
+                    | Message::Nnssf(_)
+                    | Message::Npcf(_)
+                    | Message::Neir(_) => {
+                        ctx.emit(|| Event::Ignored);
+                    }
                 }
-                Message::N2(octets) => self.receive_ngap(from, &octets, ctx),
-                Message::N2Lost => self.gnb_lost(from, ctx),
-                Message::Overloaded(is_overloaded) => self.overloaded(is_overloaded, ctx),
-                Message::Namf(message) => self.receive_namf(from, message, ctx),
-                Message::Nsmf(message) => self.receive_nsmf(from, message, ctx),
-                Message::Nausf(message) if from == self.config.ausf => {
-                    self.receive_nausf(message, ctx);
-                }
-                Message::Nudm(message) if from == self.config.udm => {
-                    self.receive_nudm(message, ctx);
-                }
-                Message::Nnssf(message) if Some(from) == self.config.nssf => {
-                    self.receive_nnssf(from, message, ctx);
-                }
-                Message::Neir(message) if Some(from) == self.config.eir => {
-                    self.receive_neir(message, ctx);
-                }
-                Message::Npcf(message) if Some(from) == self.config.pcf => {
-                    self.receive_npcf(from, message, ctx);
-                }
-                Message::Nausf(_)
-                | Message::Nudm(_)
-                | Message::Nnssf(_)
-                | Message::Npcf(_)
-                | Message::Neir(_) => {
-                    ctx.emit(|| Event::Ignored);
-                }
-            },
+            }
             Input::Timer(timer) => self.expired(timer, ctx),
         }
         let now = self.registered_phones();

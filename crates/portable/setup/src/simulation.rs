@@ -686,10 +686,18 @@ fn defenses(scenario: &Scenario) -> Defenses {
         let written = named.next().and_then(|(_, limits)| key(limits));
         Some(written.unwrap_or(usual)).filter(|time| !time.is_zero())
     };
+    let tell_others = functions.iter().filter_map(|(name, limits)| {
+        let time = limits.tell_others?;
+        Some((
+            name.as_str().to_owned(),
+            Some(time).filter(|time| !time.is_zero()),
+        ))
+    });
     Defenses {
         amf_back_off: of(AMF_NAME, |amf| amf.back_off, BACK_OFF),
         ask_gnbs: of(AMF_NAME, |amf| amf.ask_gnbs, ASK_GNBS),
         smf_back_off: of(SMF_NAME, |smf| smf.back_off, BACK_OFF),
+        tell_others: tell_others.collect(),
     }
 }
 

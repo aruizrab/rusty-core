@@ -90,6 +90,7 @@ fn another_device_is_permitted() {
 #[test]
 fn an_answer_is_dropped() {
     let response = Response {
+        overload: None,
         id: ID,
         result: Ok(EquipmentStatus::Permitted),
     };

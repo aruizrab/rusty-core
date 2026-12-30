@@ -76,7 +76,11 @@ fn transfer(network: &mut Network, operation: N1N2MessageTransfer) -> Log {
 }
 
 fn answer(result: Result<Transferred, Error>) -> Sent {
-    let response = Response { id: ID, result };
+    let response = Response {
+        overload: None,
+        id: ID,
+        result,
+    };
     Sent::Namf(namf::Message::N1N2MessageTransferResponse(response))
 }
 
@@ -510,7 +514,11 @@ fn learns_that_a_session_is_gone() {
         let request = Request { id: ID, operation };
         let message = nsmf::Message::NotifySmContextStatus(request);
         let log = network.send(SMF, Sent::Nsmf(message));
-        let response = Response { id: ID, result };
+        let response = Response {
+            overload: None,
+            id: ID,
+            result,
+        };
         let response = nsmf::Message::NotifySmContextStatusResponse(response);
         assert_eq!(log.smf, [Sent::Nsmf(response)]);
         let reported = result

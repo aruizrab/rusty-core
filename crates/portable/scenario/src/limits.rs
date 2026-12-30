@@ -98,6 +98,10 @@ pub const BACK_OFF: Duration = Duration::from_mins(30);
 /// is our choice.
 pub const ASK_GNBS: Duration = Duration::from_secs(1);
 
+/// How long another function waits then before it asks others to hold back more or less, if a scenario does not say it.
+/// Our choice.
+pub const TELL_OTHERS: Duration = Duration::from_secs(1);
+
 /// What a core function can do.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 #[non_exhaustive]
@@ -134,6 +138,13 @@ pub struct FunctionLimits {
         skip_serializing_if = "Option::is_none"
     )]
     pub ask_gnbs: Option<Duration>,
+    /// How long another function waits then before its answers ask others to hold back more or less. Zero if they do not
+    /// ask that.
+    #[serde(
+        serialize_with = "as_nanos_if_there",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub tell_others: Option<Duration>,
     /// What a UPF does with user packets.
     #[serde(skip_serializing_if = "UserPlaneLimits::is_empty")]
     pub user_plane: UserPlaneLimits,

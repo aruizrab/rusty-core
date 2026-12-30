@@ -57,7 +57,7 @@ use alloc::{
 use core::{fmt, time::Duration};
 
 use rusty_core_codec::sbi::{
-    Request, RequestId,
+    OwnOverload, Request, RequestId,
     nnssf::{
         self, AreaSlices, DeleteAvailability, Error, Notify, SelectSlices, SelectedSlices,
         Subscribe, UpdateAvailability,
@@ -176,6 +176,8 @@ pub struct Nssf {
     amfs: BTreeMap<NodeId, KnownAmf>,
     /// The number of the next request to an AMF.
     next_request: u64,
+    /// What it tells others while it gets more messages than it can handle.
+    overload: OwnOverload,
 }
 
 /// Where a slice was taken away.
@@ -208,7 +210,15 @@ impl Nssf {
             withdrawn: BTreeMap::new(),
             amfs: BTreeMap::new(),
             next_request: 0,
+            overload: OwnOverload::new(None),
         }
+    }
+
+    /// What it adds to its answers while it gets more messages than it can handle (TS 29.500 §6.4.3). Whoever runs it
+    /// says whether it does, because it cannot know that by itself. Usually it says nothing.
+    #[must_use]
+    pub const fn overload(&mut self) -> &mut OwnOverload {
+        &mut self.overload
     }
 
     /// Whether the slice is one of the network and was not taken away in this area.
@@ -468,6 +478,7 @@ impl Nssf {
         if let Some(error) = refused {
             ctx.emit(|| Event::Refused(error));
         }
+        let answer = answer.telling(self.overload.tell(ctx.now()));
         ctx.send(from, Message::Nnssf(answer));
     }
 }

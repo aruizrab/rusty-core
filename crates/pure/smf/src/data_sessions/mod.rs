@@ -440,7 +440,7 @@ impl Smf {
                 };
                 let response = request.respond(result);
                 let response = nsmf::Message::ReleaseSmContextResponse(response);
-                ctx.send(from, response.into());
+                self.answer_amf(from, response, ctx);
             }
             // The session is gone, whatever the AMF says.
             nsmf::Message::NotifySmContextStatusResponse(_) => {}
@@ -458,7 +458,7 @@ impl Smf {
         ctx: &mut Ctx<'_, Self>,
     ) {
         match message {
-            namf::Message::N1N2MessageTransferResponse(Response { id, result }) => {
+            namf::Message::N1N2MessageTransferResponse(Response { id, result, .. }) => {
                 if let Some(context) = self.call_answered(from, *id) {
                     self.wake_answered(context, *result, ctx);
                 } else if let Some(context) = self.answer_to(from, *id) {
@@ -494,13 +494,16 @@ impl Smf {
         message: nudm::Message,
         ctx: &mut Ctx<'_, Self>,
     ) {
+        if from == self.config.udm {
+            self.peers.learn(from, message.overload(), ctx.now());
+        }
         match message {
-            nudm::Message::GetSessionDataResponse(Response { id, result }) => {
+            nudm::Message::GetSessionDataResponse(Response { id, result, .. }) => {
                 if let Some(context) = self.answer_to(from, id) {
                     self.subscription_answered(context, result, ctx);
                 }
             }
-            nudm::Message::RegisterSmfResponse(Response { id, result }) => {
+            nudm::Message::RegisterSmfResponse(Response { id, result, .. }) => {
                 if let Some(context) = self.answer_to(from, id) {
                     self.registration_answered(context, result, ctx);
                 }
@@ -825,8 +828,13 @@ impl Smf {
             }),
         };
         let id = to.request;
-        let response = nsmf::Message::CreateSmContextResponse(Response { id, result });
-        ctx.send(to.node, response.into());
+        let response = nsmf::Message::CreateSmContextResponse(Response::to(id, result));
+        self.answer_amf(to.node, response, ctx);
+    }
+
+    fn answer_amf(&self, amf: NodeId, answer: nsmf::Message, ctx: &mut Ctx<'_, Self>) {
+        let overload = self.overload.tell(ctx.now());
+        ctx.send(amf, answer.telling(overload).into());
     }
 
     fn answer_update(
@@ -842,7 +850,7 @@ impl Smf {
             recovery_time: self.recovery_time,
         });
         let id = to.request;
-        let response = nsmf::Message::UpdateSmContextResponse(Response { id, result });
-        ctx.send(to.node, response.into());
+        let response = nsmf::Message::UpdateSmContextResponse(Response::to(id, result));
+        self.answer_amf(to.node, response, ctx);
     }
 }

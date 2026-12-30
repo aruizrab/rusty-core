@@ -41,7 +41,7 @@ use rusty_core_codec::{
         OuterHeaderCreation, PdrId, QerId, delivery::Datagram,
     },
     sbi::{
-        RecoveryTime, Request, RequestId, Response,
+        OverloadControl, RecoveryTime, Request, RequestId, Response, VALIDITY,
         namf::{self, N1N2MessageTransfer, NotifyTransferFailure, Transferred},
         nsmf::{
             self, CreateError, CreateSmContext, FromGnb, HandoverState, NotifySmContextStatus,
@@ -1021,6 +1021,40 @@ fn an_smf_with_too_much_to_do_refuses_new_sessions() {
     core.network
         .arrive_at_smf(OPERATOR, Message::Overloaded(true));
     core.opened(1);
+}
+
+/// TS 29.500 §6.4.3.5.2. What it asked for goes on, but nothing new.
+#[test]
+fn a_udm_with_too_much_to_do_gets_fewer_questions() {
+    let mut core = Core::with(smf::Config {
+        back_off: Some(Duration::from_mins(10)),
+        ..config()
+    });
+    let tells = |core: &mut Core, reduction| {
+        let answer = nudm::Message::DeregisterSmfResponse(Response::to(RequestId(0), Ok(())));
+        let overload = OverloadControl {
+            timestamp: core.network.now,
+            reduction,
+            validity: VALIDITY,
+        };
+        core.network
+            .arrive_at_smf(UDM, answer.telling(Some(overload)));
+    };
+    core.opened(1);
+    tells(&mut core, 100);
+    core.sent();
+    core.create(2);
+    let refusal = core.created().unwrap_err();
+    assert_eq!(refusal.error, nsmf::Error::DnnCongestion);
+    let (_, body) = read(refusal.nas.as_ref());
+    assert!(matches!(
+        body,
+        Body::EstablishmentReject(reject) if reject.back_off.is_some()
+    ));
+    core.network.run(SECONDS);
+    tells(&mut core, 0);
+    core.reported();
+    core.opened(2);
 }
 
 #[test]
@@ -2096,6 +2130,7 @@ fn the_amf_ends_a_session() {
 
     core.release(context);
     let not_found = Response {
+        overload: None,
         id: RequestId(core.last),
         result: Err(nsmf::ReleaseError {
             error: nsmf::Error::ContextNotFound,
