@@ -73,6 +73,7 @@ fn after_all(packets: impl IntoIterator<Item = (Time, NodeId, IpPacket)>, until:
     let network = DataNetwork::new(Config {
         upfs: [UPF, OTHER_UPF].into(),
         host: HOST,
+        takes_orders: true,
     });
     let mut sim = Sim::new(1);
     sim.insert(NETWORK, network, Time::ZERO).unwrap();
@@ -309,9 +310,12 @@ fn a_late_order_brings_what_is_due_at_once() {
 #[test]
 fn a_copy_of_an_order_changes_nothing() {
     let once = after_orders([(1, order(PHONE))], second(60));
-    let twice = after_orders([(1, order(PHONE)), (7, order(PHONE))], second(60));
-    assert_eq!(twice.sent, once.sent);
-    assert_eq!(twice.times, once.times);
+    // The last burst is sent at 16 s, and the stream ends at 21 s.
+    for again in [7, 17, 30] {
+        let twice = after_orders([(1, order(PHONE)), (again, order(PHONE))], second(60));
+        assert_eq!(twice.sent, once.sent);
+        assert_eq!(twice.times, once.times);
+    }
 }
 
 #[test]
@@ -333,6 +337,25 @@ fn a_new_order_of_a_phone_replaces_only_its_own() {
     ];
     assert_eq!(log.sent, expected.concat());
     assert_eq!(log.times, [6, 6, 9, 9, 11, 11].map(second));
+}
+
+/// With strangers, because every order takes memory and time for as long as it says.
+#[test]
+fn a_host_can_refuse_all_orders() {
+    let mut sim = Sim::new(1);
+    let network = DataNetwork::new(Config {
+        upfs: [UPF].into(),
+        host: HOST,
+        takes_orders: false,
+    });
+    sim.insert(NETWORK, network, Time::ZERO).unwrap();
+    let mut log = Log::default();
+    sim.run_until(second(1), &mut log);
+    sim.send(UPF, NETWORK, order(PHONE).encode(), &mut ());
+    sim.send(UPF, NETWORK, packet(PING.encode().unwrap(), None), &mut ());
+    sim.run_until(second(60), &mut log);
+    let answered = Event::PingAnswered { from: PHONE };
+    assert_eq!(log.reports, [Event::Dropped, answered]);
 }
 
 #[test]

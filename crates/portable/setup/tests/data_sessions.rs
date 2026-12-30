@@ -199,6 +199,7 @@ impl Network {
         let company = DataNetwork::new(data_network::Config {
             upfs: [UPF].into(),
             host: HOST_OF_COMPANY,
+            takes_orders: false,
         });
         let company = AnyNode::DataNetwork(Box::new(company));
         sim.insert(COMPANY, company, Time::ZERO).unwrap();

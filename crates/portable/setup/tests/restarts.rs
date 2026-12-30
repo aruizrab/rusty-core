@@ -603,7 +603,7 @@ groups:
     first_supi: imsi-999700000000001
     gnbs: [west, east]
     open_session_after: 500ms
-    traffic: {every: 200ms, timing: steady, uplink: {packets: 1, octets: 100}, downlink: {packets: 1, octets: 100}}
+    traffic: {data: {every: 200ms, uplink: {packets: 1, octets: 100}, downlink: {packets: 1, octets: 100}}}
     mobility: {model: path, points: [{x: 0, y: 30}, {x: 600, y: 30}], speed: 36km/h}
 timeline:
   go: {at: 1s, who: bus, do: register}
@@ -679,7 +679,7 @@ groups:
     first_supi: imsi-999700000000001
     gnbs: [west, east]
     open_session_after: 500ms
-    traffic: {every: 200ms, timing: steady, uplink: {packets: 1, octets: 100}, downlink: {packets: 1, octets: 100}}
+    traffic: {data: {every: 200ms, uplink: {packets: 1, octets: 100}, downlink: {packets: 1, octets: 100}}}
     mobility: {model: path, points: [{x: 0, y: 30}, {x: 600, y: 30}], speed: 36km/h}
 timeline:
   go: {at: 1s, who: bus, do: register}

@@ -276,8 +276,8 @@ fn a_phone_takes_only_what_it_asked_for() {
         (2, burst(1, 200), answer),
         (3, burst(1, 200), answer),
         (1, burst(7, 100), answer),
-        (1, burst(6, 201), answer),
-        (1, burst(1, 200), numbered(answer.number + 6)),
+        (1, burst(3, 401), answer),
+        (1, burst(1, 200), numbered(answer.number + 3)),
         (1, burst(1, 200), numbered(answer.number - 1)),
         (1, burst(1, 200), numbered(0)),
         (1, burst(1, 200), from(SocketAddrV4::new(other, PORT))),
@@ -527,9 +527,9 @@ fn a_phone_orders_a_stream_that_the_host_begins() {
     assert_eq!(did.last(), Some(&Did::Reported(ordered)));
     assert_eq!(bench.counts().wanted, all);
 
-    // What it asks for meanwhile gets the numbers after those.
+    // Each stream has its own numbers, so what is still to come leaves no gap for the other.
     let ask = answer(&bench.wait(SECOND));
-    assert_eq!(ask.number, schedule.number + all.packets);
+    assert_eq!(ask.number, schedule.number);
     let pushed = LoadPacket {
         destination: order.source,
         number: schedule.number,
@@ -553,6 +553,8 @@ fn a_phone_orders_a_stream_that_the_host_begins() {
         ..schedule.key
     };
     assert_eq!(again[0].schedule.key, expected);
+    // So that what is still under way of the first one does not count for this one.
+    assert_eq!(again[0].schedule.number, schedule.number + all.packets);
 }
 
 #[test]

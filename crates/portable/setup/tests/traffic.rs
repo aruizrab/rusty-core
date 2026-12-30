@@ -428,3 +428,86 @@ fn large_bursts_for_phones_that_sleep_lose_some() {
         worse.wrong
     );
 }
+
+/// Two streams that hosts begin, for one phone.
+fn two_streams(more: &str, [first, second]: [&str; 2], steps: &str, stop: u32) -> Run {
+    Run::new(&format!(
+        "format: 2
+seed: 3
+network: {{plmn: 999-70, slices: [1]}}
+gnbs:
+  gnb-1: {{id: 000001/24, tracking_area: \"000001\"{more}}}
+phones: {{}}
+groups:
+  g:
+    count: 1
+    first_supi: imsi-999700000000001
+    gnbs: [gnb-1]
+    open_session_after: 1s
+    traffic:
+      a: {{{first}}}
+      b: {{{second}}}
+timeline:
+  join: {{at: 1s, who: g, do: register}}
+{steps}capture: {{interfaces: []}}
+stop: {{at: {stop}s}}
+"
+    ))
+}
+
+/// Each burst of the second stream loses some while the phone sleeps, more often than a phone can
+/// remember. That is no reason to take what comes later for copies.
+#[test]
+fn many_gaps_make_no_copies() {
+    let run = two_streams(
+        ", inactivity_timer: 3s",
+        [
+            "every: 10s, downlink: {packets: 1, octets: 100}",
+            "every: 29s, downlink: {packets: 45, octets: 100}",
+        ],
+        "",
+        9000,
+    );
+    assert_eq!(run.wrong, [""; 0]);
+    let counts = run.phones["g-1"];
+    assert!(counts.wanted.packets - counts.received.packets > 256 * 5);
+    assert_eq!(counts.repeated, Amount::default());
+}
+
+/// A fifth of the packets is late, so others of the same burst overtake them.
+#[test]
+fn packets_that_overtake_others_are_no_copies() {
+    let run = two_streams(
+        "",
+        [
+            "every: 1s, downlink: {packets: 400, octets: 100}",
+            "every: 100ms, downlink: {packets: 1, octets: 100}",
+        ],
+        "  late: {at: 5s, for: 20s, who: {interface: n3}, do: delay, by: 50ms, chance: 20%}\n",
+        60,
+    );
+    let counts = run.phones["g-1"];
+    assert_eq!(counts.received, counts.wanted);
+    assert_eq!(counts.repeated, Amount::default());
+}
+
+/// Each time, the hosts were not done with what the phone had ordered.
+#[test]
+fn a_phone_that_comes_and_goes_gets_no_copies() {
+    let steps = (1..=300).map(|minute| {
+        let at = minute * 60;
+        let back = at + 10;
+        format!(
+            "  leave-{minute}: {{at: {at}s, who: g, do: deregister}}
+  return-{minute}: {{at: {back}s, who: g, do: register}}
+"
+        )
+    });
+    let steps = steps.collect::<Vec<_>>().concat();
+    let stream = "every: 1s, downlink: {packets: 1, octets: 100}";
+    let run = two_streams("", [stream; 2], &steps, 18100);
+    let counts = run.phones["g-1"];
+    // It is there for 48 seconds of each minute.
+    assert!(counts.received.packets > 2 * 300 * 45, "{counts:?}");
+    assert_eq!(counts.repeated, Amount::default());
+}

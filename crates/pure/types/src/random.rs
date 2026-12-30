@@ -82,6 +82,21 @@ impl Random {
         }
     }
 
+    /// Whether the limits and averages fit together, so that numbers really come out like that.
+    #[must_use]
+    pub fn is_possible(self) -> bool {
+        match self {
+            Self::Fixed(_) => true,
+            Self::Uniform { from, to } => from <= to,
+            Self::Exponential { average, at_most } => at_most.is_none_or(|most| most > average),
+            Self::LogNormal {
+                median,
+                average,
+                at_most,
+            } => median > 0 && median < average && at_most.is_none_or(|most| most > average),
+        }
+    }
+
     /// The average of what is drawn, or a little more if there is a limit.
     #[must_use]
     pub fn average(self) -> u64 {
@@ -208,6 +223,33 @@ mod tests {
         let cut = many(cut);
         assert_eq!(cut.last(), Some(&1_000_000));
         assert_eq!(cut[drawn.len() / 2], drawn[drawn.len() / 2]);
+    }
+
+    #[test]
+    fn some_random_numbers_are_impossible() {
+        let uniform = |from, to| Random::Uniform { from, to };
+        let exponential = |average, at_most| Random::Exponential { average, at_most };
+        let log_normal = |median, average, at_most| Random::LogNormal {
+            median,
+            average,
+            at_most,
+        };
+        for (random, expected) in [
+            (Random::Fixed(0), true),
+            (uniform(0, 5), true),
+            (uniform(5, 5), true),
+            (uniform(6, 5), false),
+            (exponential(5, None), true),
+            (exponential(5, Some(6)), true),
+            (exponential(5, Some(5)), false),
+            (log_normal(1, 5, None), true),
+            (log_normal(4, 5, Some(6)), true),
+            (log_normal(4, 5, Some(5)), false),
+            (log_normal(0, 5, None), false),
+            (log_normal(5, 5, None), false),
+        ] {
+            assert_eq!(random.is_possible(), expected, "{random:?}");
+        }
     }
 
     /// So that a dataset can be made again on another machine and with another version.

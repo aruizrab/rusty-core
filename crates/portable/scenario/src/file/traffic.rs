@@ -201,8 +201,10 @@ impl StreamFile {
             Some(message)
         } else if every.least_average() == 0 {
             Some("the time between bursts has to be more than zero".to_owned())
-        } else if self.uplink.is_none() && u128::from(every.least_average()) < MIN_EVERY {
-            Some("a host begins a burst at most every `1ms`".to_owned())
+        } else if self.uplink.is_none() && !Schedule::allows(every.most_often()) {
+            let message =
+                "a host begins a burst at most every `1ms`, on average and as the `median`";
+            Some(message.to_owned())
         } else {
             None
         };
@@ -233,9 +235,6 @@ impl StreamFile {
         }
     }
 }
-
-/// The least average time between bursts of a host, in nanoseconds.
-const MIN_EVERY: u128 = Schedule::MIN_EVERY.as_nanos();
 
 /// Reports what cannot be, whatever else is in the file.
 pub(super) fn check(traffic: &Spanned<TrafficFile>, problems: &mut Problems) {

@@ -5,6 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::time::Duration;
 
+use rusty_core_codec::load::Burst;
 use serde::de::{Deserialize, Deserializer, MapAccess, SeqAccess, Visitor};
 use serde_json::Value;
 use serde_saphyr::Location;
@@ -14,6 +15,7 @@ use crate::{Name, Problem, spanned::Spanned};
 
 /// Any YAML, with the place of everything in it. A type for each section would make the program for
 /// browsers larger.
+#[derive(Clone)]
 enum Yaml {
     Map(BTreeMap<String, Spanned<Self>>),
     List(Vec<Spanned<Self>>),
@@ -247,11 +249,10 @@ fn say_what_to_change(file: &Yaml, problems: &mut Problems) {
             problems.add(arrival.referenced, message);
         }
         if let Some(traffic) = group.value.get("traffic")
-            && let Some(stream) = of_traffic(&traffic.value)
+            && let Some(advice) = of_traffic(&traffic.value)
         {
             let message = format!(
-                "a phone can have several streams of packets now, each with a name. Write `traffic: \
-                 {{data: {stream}}}`"
+                "a phone can have several streams of packets now, each with a name. {advice}"
             );
             problems.add(traffic.referenced, message);
         }
@@ -357,11 +358,33 @@ fn of_traffic(traffic: &Yaml) -> Option<String> {
         }
         None => text(every),
     };
-    let bursts = ["uplink", "downlink"].into_iter();
-    let bursts = bursts.filter_map(|key| Some((key, text(traffic.get(key)?))));
-    let keys: Vec<_> = std::iter::once(("every", every)).chain(bursts).collect();
-    Some(in_braces(&keys))
+    let mut keys = vec![("every", every)];
+    let mut is_longer = false;
+    for name in ["uplink", "downlink"] {
+        let Some(burst) = traffic.get(name) else {
+            continue;
+        };
+        let mut burst = burst.clone();
+        if let Yaml::Map(keys) = &mut burst.value
+            && let Some(Yaml::Plain(octets)) = keys.get_mut("octets").map(|it| &mut it.value)
+            && octets.as_u64().is_some_and(|octets| octets < SHORTEST)
+        {
+            *octets = SHORTEST.into();
+            is_longer = true;
+        }
+        keys.push((name, text(&burst)));
+    }
+    let stream = in_braces(&keys);
+    let reason = if is_longer {
+        format!(". The shortest packet has {SHORTEST} octets now")
+    } else {
+        String::new()
+    };
+    Some(format!("Write `traffic: {{data: {stream}}}`{reason}"))
 }
+
+/// How long a packet of traffic has to be. It was less before.
+const SHORTEST: u64 = Burst::MIN_OCTETS as u64;
 
 fn time(value: &Spanned<Yaml>) -> Option<Duration> {
     let Yaml::Plain(Value::String(text)) = &value.value else {

@@ -194,9 +194,20 @@ pub struct Schedule {
 }
 
 impl Schedule {
-    /// The least average time between two bursts that a host accepts. This is our choice, so that
-    /// nobody can make it send without end.
+    /// The least time between two bursts of a host, on average and as the median. This is our choice,
+    /// so that nobody can make it send without end.
     pub const MIN_EVERY: Duration = Duration::from_millis(1);
+
+    /// Whether a host may begin bursts as often as this.
+    #[must_use]
+    pub fn allows(every: Random) -> bool {
+        // With a much smaller median, a limit can take away nearly all of the average.
+        let median = match every {
+            Random::LogNormal { median, .. } => median,
+            _ => u64::MAX,
+        };
+        u128::from(every.average().min(median)) >= Self::MIN_EVERY.as_nanos()
+    }
 
     /// Everything that the host sends.
     #[must_use]
@@ -288,8 +299,7 @@ impl Order {
                 _ => return None,
             },
         };
-        let is_seldom = u128::from(every.average()) >= Schedule::MIN_EVERY.as_nanos();
-        (reader.0.is_empty() && is_seldom).then_some(Self {
+        (reader.0.is_empty() && Schedule::allows(every)).then_some(Self {
             source,
             destination,
             schedule,
@@ -388,7 +398,7 @@ impl Reader<'_> {
         let kind = self.octet()?;
         let numbers = (self.number()?, self.number()?, self.number()?);
         let limit = |number| (number != NO_LIMIT).then_some(number);
-        Some(match (kind, numbers) {
+        let random = match (kind, numbers) {
             (0, (value, 0, 0)) => Random::Fixed(value),
             (1, (from, to, 0)) => Random::Uniform { from, to },
             (2, (average, at_most, 0)) => Random::Exponential {
@@ -401,7 +411,8 @@ impl Reader<'_> {
                 at_most: limit(at_most),
             },
             _ => return None,
-        })
+        };
+        random.is_possible().then_some(random)
     }
 }
 
@@ -494,6 +505,36 @@ mod tests {
             let every = Random::Fixed(every);
             let order = encoded(Stream { every, ..stream() });
             assert_eq!(Order::decode(&order).is_some(), is_valid);
+        }
+        // What the average alone does not show.
+        let log_normal = |median, at_most| Random::LogNormal {
+            median,
+            average: SECOND,
+            at_most,
+        };
+        for (every, is_valid) in [
+            (log_normal(1_000_000, None), true),
+            (log_normal(999_999, None), false),
+            (log_normal(0, None), false),
+            (log_normal(1_000_000, Some(SECOND)), false),
+        ] {
+            let order = encoded(Stream { every, ..stream() });
+            assert_eq!(Order::decode(&order).is_some(), is_valid, "{every:?}");
+        }
+        let impossible = Random::Uniform { from: 2, to: 1 };
+        let fixed = Random::Fixed(100);
+        for size in [
+            Size::Packets(impossible, fixed),
+            Size::Packets(fixed, impossible),
+            Size::Octets(impossible),
+            Size::Rate(impossible),
+        ] {
+            let downlink = Some(size);
+            let order = encoded(Stream {
+                downlink,
+                ..stream()
+            });
+            assert_eq!(Order::decode(&order), None, "{size:?}");
         }
         let nothing = Stream {
             downlink: None,

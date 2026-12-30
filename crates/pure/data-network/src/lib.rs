@@ -30,14 +30,17 @@ pub struct Config {
     pub upfs: BTreeSet<NodeId>,
     /// The address of the host. No phone may have it.
     pub host: Ipv4Addr,
+    /// Whether a phone can order a stream. Only for phones that are simulated too: each order takes
+    /// memory, and one can bring many packets without end.
+    pub takes_orders: bool,
 }
 
 /// A simulated data network. It knows only the phones that ordered a stream.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DataNetwork {
     config: Config,
-    /// The streams that it begins, by the [key](rusty_core_codec::stream::Key::stream) of each, as long
-    /// as there is more to send.
+    /// The streams that it was told to begin, by the [key](rusty_core_codec::stream::Key::stream) of
+    /// each. One that ended stays, so that a copy of its order does not start it again.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pushes: BTreeMap<u64, Push>,
 }
@@ -53,7 +56,8 @@ struct Push {
     /// The number of the next burst, and when it should be sent.
     burst: u64,
     at: Time,
-    due: TimerId,
+    /// `None` if there are no more.
+    due: Option<TimerId>,
 }
 
 /// What a data network waits for.
@@ -122,7 +126,8 @@ impl DataNetwork {
                 return self.receive_load(load, (upf, packet), ctx);
             }
             let order = Order::decode(&packet.octets)
-                .filter(|order| order.destination == self.host(ORDER_PORT));
+                .filter(|order| order.destination == self.host(ORDER_PORT))
+                .filter(|_| self.config.takes_orders);
             return match order {
                 Some(order) => self.receive_order(&order, upf, ctx),
                 None => ctx.emit(|| Event::Dropped),
@@ -197,9 +202,10 @@ impl DataNetwork {
                 // It came twice, or late.
                 return;
             }
-            ctx.cancel_timer(known.due);
+            if let Some(due) = known.due {
+                ctx.cancel_timer(due);
+            }
         }
-        self.pushes.remove(&key.stream);
         self.plan(
             (upf, phone),
             order.schedule,
@@ -208,7 +214,7 @@ impl DataNetwork {
         );
     }
 
-    /// Waits until a burst is due, if there are so many. `before` is the time of the one before, or
+    /// Waits until a burst is due, if it comes before the end. `before` is the time of the one before, or
     /// of the start. A burst that should be on its way already goes out at once.
     fn plan(
         &mut self,
@@ -219,16 +225,15 @@ impl DataNetwork {
     ) {
         let key = schedule.key;
         let at = before.after(schedule.stream.wait(key, burst));
-        if at >= Time::ZERO.after(schedule.until) {
-            return;
-        }
+        let due = (at < Time::ZERO.after(schedule.until))
+            .then(|| ctx.set_timer(at.since(ctx.now()), Timer::Push(key.stream)));
         let push = Push {
             upf,
             phone,
             schedule,
             burst,
             at,
-            due: ctx.set_timer(at.since(ctx.now()), Timer::Push(key.stream)),
+            due,
         };
         self.pushes.insert(key.stream, push);
     }

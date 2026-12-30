@@ -42,7 +42,6 @@ pub(crate) struct OwnTraffic {
     /// Of each stream, in the same order.
     progress: Box<[Progress]>,
     counts: TrafficCounts,
-    arrivals: Arrivals,
 }
 
 /// Where a phone is in one of its streams.
@@ -54,6 +53,10 @@ struct Progress {
     burst: u64,
     /// `None` if the stream does not run, if there are no more bursts, or if the host sends by itself.
     next: Option<TimerId>,
+    /// How many packets it asked for since the phone exists. Each stream numbers its own, or those of
+    /// a stream that the host begins would leave gaps between those of the others.
+    wanted: u64,
+    arrivals: Arrivals,
 }
 
 /// A burst of the phone, or an order for a stream that the host begins.
@@ -70,12 +73,13 @@ impl OwnTraffic {
             runs: false,
             burst: 0,
             next: None,
+            wanted: 0,
+            arrivals: Arrivals::default(),
         });
         Self {
             progress: progress.collect(),
             traffic,
             counts: TrafficCounts::default(),
-            arrivals: Arrivals::default(),
         }
     }
 
@@ -83,7 +87,7 @@ impl OwnTraffic {
         self.counts
     }
 
-    /// The number of the first packet that the phone ever gets. Another phone that had its address
+    /// The number of the first packet that each stream ever gets. Another phone that had its address
     /// before has another one, so that what is still on its way to that one does not count here. The
     /// upper half of the numbers stays free, or they could end.
     const fn first_number(&self) -> u64 {
@@ -93,6 +97,14 @@ impl OwnTraffic {
     fn app(&self, stream: u8) -> Option<(&App, &Progress)> {
         let stream = usize::from(stream);
         Some((self.traffic.apps.get(stream)?, self.progress.get(stream)?))
+    }
+
+    /// Counts what a stream asked for.
+    fn want(&mut self, stream: u8, amount: Amount) {
+        self.counts.wanted = self.counts.wanted.plus(amount);
+        if let Some(progress) = self.progress.get_mut(usize::from(stream)) {
+            progress.wanted = progress.wanted.saturating_add(amount.packets);
+        }
     }
 
     /// Sets the timer for the next burst of a stream, if there is one before the end.
@@ -202,7 +214,7 @@ impl Phone {
         } = *app;
         let (key, name) = (progress.key, Arc::clone(&app.name));
         let source = SocketAddrV4::new(from, port_of(due.stream));
-        let number = own.first_number().saturating_add(own.counts.wanted.packets);
+        let number = own.first_number().saturating_add(progress.wanted);
         let send = |packet, ctx: &mut Ctx<'_>| {
             let uplink = Uplink::Data {
                 session,
@@ -231,7 +243,7 @@ impl Phone {
             };
             let packet = order.encode();
             own.counts.sent = own.counts.sent.plus(packet.amount());
-            own.counts.wanted = own.counts.wanted.plus(amount);
+            own.want(due.stream, amount);
             send(packet, ctx);
             return ctx.emit(|| Event::TrafficOrdered {
                 session,
@@ -252,7 +264,7 @@ impl Phone {
         let amount = uplink.amount();
         own.counts.sent = own.counts.sent.plus(amount);
         if let Some(downlink) = downlink {
-            own.counts.wanted = own.counts.wanted.plus(downlink.amount());
+            own.want(due.stream, downlink.amount());
         }
         ctx.emit(|| Event::BurstSent {
             session,
@@ -277,25 +289,31 @@ impl Phone {
         let Some(own) = &mut self.traffic else {
             return false;
         };
-        let app = stream_of(load.destination.port()).and_then(|stream| own.app(stream));
-        let Some((app, _)) = app else { return false };
+        let first_number = own.first_number();
+        let Some(index) = stream_of(load.destination.port()).map(usize::from) else {
+            return false;
+        };
+        let (Some(app), Some(progress)) =
+            (own.traffic.apps.get(index), own.progress.get_mut(index))
+        else {
+            return false;
+        };
         let is_ours = app.session == session
             && *load.destination.ip() == address
             && load.source == SocketAddrV4::new(own.traffic.host, load::PORT);
         let amount = packet.amount();
         let stream = Arc::clone(&app.name);
         let before = packet.stands_for.map_or(0, |example| example.before);
-        let start = load.number.checked_sub(own.first_number());
+        let start = load.number.checked_sub(first_number);
         let start = start.and_then(|start| start.checked_add(before));
         let packets = start.and_then(|start| Some(start..start.checked_add(amount.packets)?));
         let counts = &mut own.counts;
-        let Some(packets) =
-            packets.filter(|packets| is_ours && packets.end <= counts.wanted.packets)
+        let Some(packets) = packets.filter(|packets| is_ours && packets.end <= progress.wanted)
         else {
             return false;
         };
         let received = counts.received.plus(amount);
-        if own.arrivals.has_any(packets.clone()) {
+        if progress.arrivals.has_any(packets.clone()) {
             counts.repeated = counts.repeated.plus(amount);
             ctx.emit(|| Event::TrafficRepeated {
                 session,
@@ -304,7 +322,7 @@ impl Phone {
             });
         } else if received.octets <= counts.wanted.octets {
             counts.received = received;
-            own.arrivals.add(packets);
+            progress.arrivals.add(packets);
             ctx.emit(|| Event::TrafficReceived {
                 session,
                 stream,

@@ -456,6 +456,9 @@ fn rejects_numbers_that_cannot_be() {
     }
     let often = with_stream("a: {every: 999us, downlink: {packets: 1, octets: 40}}");
     rejects(&often, "a:", "at most every `1ms`");
+    let often = often.replace("999us", "{each_time: {median: 999us, average: 1s}}");
+    rejects(&often, "a:", "at most every `1ms`");
+    assert!(Scenario::parse(&often.replace("999us", "1ms")).is_ok());
 }
 
 #[test]
@@ -493,12 +496,21 @@ fn says_how_to_write_what_changed() {
              downlink: {packets: 1, octets: 60}",
             "{data: {every: 45s, uplink: {octets: 200, packets: 2}, downlink: {octets: 60, packets: 1}}}",
         ),
+        (
+            "every: 45s\n      timing: steady\n      uplink: {packets: 2, octets: 40}\n      \
+             downlink: {packets: 1, octets: 39}",
+            "{data: {every: 45s, uplink: {octets: 40, packets: 2}, downlink: {octets: 40, packets: 1}}}",
+        ),
     ] {
         rejects(
             &example.replace("OLD", old),
             "every:",
             &format!("Write `traffic: {new}`"),
         );
+        let says_why = "The shortest packet has 40 octets now";
+        let problems = Scenario::parse(&example.replace("OLD", old)).unwrap_err();
+        let is_said = problems.iter().any(|it| it.message.contains(says_why));
+        assert_eq!(is_said, old.contains("octets: 39"));
         let block = format!("    traffic:\n      {old}\n");
         let changed = edited(
             "    traffic:\n      readings:\n        every: 5s\n        uplink: {packets: 2, octets: 200}\n",

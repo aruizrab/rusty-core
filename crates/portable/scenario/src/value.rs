@@ -67,9 +67,14 @@ impl Value {
 
     /// The lowest average that a phone can have.
     pub(crate) fn least_average(&self) -> u64 {
+        self.most_often().average()
+    }
+
+    /// How a phone that has the lowest average draws.
+    pub(crate) fn most_often(&self) -> Random {
         match self {
-            Self::EachTime(random) => random.average(),
-            _ => self.extremes().0,
+            Self::EachTime(random) => *random,
+            _ => Random::Fixed(self.extremes().0),
         }
     }
 }

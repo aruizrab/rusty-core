@@ -957,7 +957,7 @@ groups:
 
 | Key of a stream | Says | If absent |
 |---|---|---|
-| `every` | Time from one burst to the next | Required |
+| `every` | Time from one burst to the next. Without `uplink` at least `1ms`, as the average and as the `median` | Required |
 | `first` | Time from the start of the stream to its first burst. `random` is a time within one `every`, which each phone draws once | One `every` |
 | `uplink` | What the phone sends in a burst | The host begins by itself |
 | `downlink` | What the host sends: an answer to `uplink`, or by itself without it | Nothing. One of the two is required |
@@ -1021,8 +1021,8 @@ last line says how many packets these were.
 
 Each packet has a number, with which phones notice the ones that come twice, for example because of a
 [fault](#faults). These do not count as received, and the last line says how many there were, for example
-`, 53 packets received again`. A phone keeps track of at most 31 gaps where packets are missing. With more, a late packet
-can count as repeated.
+`, 53 packets received again`. For each stream, a phone remembers the last 256 gaps where packets are missing. What still
+comes from an older one counts as received again.
 
 In a capture, each stream has its own port: the phone uses 50000 for the first one in the order of the names, 50001 for the
 second, and so on. The host has port 50000, and 49999 for the packets that order a stream. The [events](datasets.md#events)
