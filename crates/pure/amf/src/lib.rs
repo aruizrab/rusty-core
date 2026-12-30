@@ -155,6 +155,10 @@
 //! one (TS 24.501 §5.5.1.2.8). It also asks the AUSF, the UDM, the NSSF and the register again
 //! if a question about a phone gets no answer (TS 29.500 §5.2.8).
 //!
+//! It does not notice that a phone with a connection has been quiet for long, because only the gNB
+//! sees all of its traffic. If the gNB forgot the connection and could not say so, the AMF keeps it
+//! until the phone comes back or the AMF sends it something.
+//!
 //! If a phone says that the sequence number of its challenge does not fit, the UDM
 //! corrects the number and the phone gets a new challenge (TS 33.501 §6.1.3.3.2).
 //!

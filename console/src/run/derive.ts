@@ -50,7 +50,6 @@ const BEGINS: Record<string, Procedure> = {
   "n2 PathSwitchRequest": "Handover",
   "n2 UeContextReleaseRequest": "Connection release",
   "command Ping": "Traffic",
-  "command StartTraffic": "Traffic",
   "radio Data": "Traffic",
   "n3 Data": "Traffic",
   "n2 NgSetupRequest": "gNB setup",

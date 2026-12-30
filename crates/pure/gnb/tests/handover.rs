@@ -18,8 +18,8 @@ use common::{
 use rusty_core_codec::{
     gtpu::{self, Packet, PduSessionContainer},
     ngap::{
-        Cause, CauseProtocol, CauseRadioNetwork, CellIdentity, CellSize, ChainingCount, FlowToMove,
-        GlobalCell, GlobalGnbId, HandoverAcceptedTransfer, HandoverCancel,
+        Cause, CauseMisc, CauseProtocol, CauseRadioNetwork, CellIdentity, CellSize, ChainingCount,
+        FlowToMove, GlobalCell, GlobalGnbId, HandoverAcceptedTransfer, HandoverCancel,
         HandoverCancelAcknowledge, HandoverCommand, HandoverCommandTransfer, HandoverFailure,
         HandoverNotify, HandoverPreparationFailure, HandoverRequest, HandoverRequestAcknowledge,
         HandoverRequired, HandoverRequiredTransfer, HandoverTarget, HandoverType, KGnb,
@@ -37,10 +37,10 @@ use rusty_core_codec::{
 };
 use rusty_core_crypto::{TargetCell, key};
 use rusty_core_gnb::{
-    Cell, Config, Downlink, DropReason, Event, Gnb, HandoverCause, HandoverPath, Message,
-    ReleaseReason, Uplink,
+    Cell, Command, Config, Downlink, DropReason, Event, Gnb, HandoverCause, HandoverPath, Message,
+    ReleaseReason, Uplink, WhyNoHandover,
 };
-use rusty_core_node::Time;
+use rusty_core_node::{NodeId, Time};
 use rusty_core_sim::Sim;
 use rusty_core_types::{Qfi, Tai, Teid};
 
@@ -91,7 +91,7 @@ fn not_forwarded() -> Vec<FlowToMove> {
 fn required(history: Vec<VisitedCell>) -> Did {
     let transfer = HandoverRequiredTransfer::default().encode().unwrap();
     let container = SourceContainer {
-        rrc: NasPdu(rrc::HANDOVER_PREPARATION.to_vec()),
+        rrc: NasPdu(rrc::handover_preparation(true).to_vec()),
         sessions: vec![SessionToMove {
             session: session(5),
             flows: flows(),
@@ -641,7 +641,7 @@ fn to_take_over(number: u8, transfer: &SetupRequestTransfer) -> SessionToTakeOve
 
 fn request(sessions: Vec<SessionToTakeOver>) -> HandoverRequest {
     let container = SourceContainer {
-        rrc: NasPdu(rrc::HANDOVER_PREPARATION.to_vec()),
+        rrc: NasPdu(rrc::handover_preparation(true).to_vec()),
         sessions: vec![],
         target: cell(1),
         history: vec![visited(cell(2), 100); 16],
@@ -756,6 +756,31 @@ fn a_phone_comes_from_another_gnb() {
     let mut history = vec![visited(cell(2), 100); 16];
     history[0] = visited(cell(1), 60);
     assert_eq!(container.history, history);
+}
+
+/// Each gNB tells the next one whether the phone can use two gNBs (TS 38.331 §11.2.2).
+#[test]
+fn what_a_phone_can_do_goes_with_it() {
+    for can_use_two in [false, true] {
+        let rrc = NasPdu(rrc::handover_preparation(can_use_two).to_vec());
+        let mut request = request(vec![to_take_over(5, &wanted())]);
+        let container = SourceContainer::decode(&request.container.0).unwrap();
+        let container = SourceContainer {
+            rrc: rrc.clone(),
+            ..container
+        };
+        request.container = container.encode().unwrap();
+        let mut bench = Bench::ready();
+        bench.amf(request);
+        bench.phone(PHONE, arrive(1));
+        bench.save_and_load();
+        let done = bench.phone(PHONE, BETTER);
+        let Did::ToAmf(Ngap::HandoverRequired(required)) = &done[0] else {
+            panic!("{done:?}");
+        };
+        let container = SourceContainer::decode(&required.container.0).unwrap();
+        assert_eq!(container.rrc, rrc);
+    }
 }
 
 /// Also if the AMF gave the gNB a wrong next hop, so that the right phone has another key.
@@ -1276,4 +1301,77 @@ fn a_phone_that_goes_on_gets_what_waits_first() {
     let position = done.iter().position(left);
     assert!(position > Some(0), "{done:?}");
     assert_eq!(bench.gnb().lost_between_gnbs().count(), 0);
+}
+
+fn order(bench: &mut Bench, phone: NodeId, to: NodeId) -> Vec<Did> {
+    let command = Command::HandOver {
+        phone,
+        to,
+        hears: true,
+    };
+    bench.send(NodeId::new(0, 0), Message::Command(command))
+}
+
+const fn not_started(to: NodeId, why: WhyNoHandover) -> Did {
+    let phone = PHONE;
+    Did::Reported(Event::HandoverNotStarted { phone, to, why })
+}
+
+/// The operator does not wait until the phone hears the other gNB better, or until it is time for
+/// another try.
+#[test]
+fn an_operator_can_hand_a_phone_over() {
+    let mut bench = with_session();
+    let done = order(&mut bench, PHONE, OTHER_GNB);
+    let [Did::ToAmf(Ngap::HandoverRequired(request)), asked] = &done[..] else {
+        panic!("{done:?}");
+    };
+    // TS 38.413 §9.3.1.2: operation and maintenance want it.
+    let cause = Cause::Misc(CauseMisc::OmIntervention);
+    assert_eq!(request.cause, Some(cause));
+    assert_eq!(*asked, requested());
+    // What the phone hears changes nothing now, and the operator hears why.
+    assert_eq!(bench.phone(PHONE, BETTER), []);
+    assert_eq!(
+        order(&mut bench, PHONE, OTHER_GNB),
+        [not_started(OTHER_GNB, WhyNoHandover::Busy)]
+    );
+
+    bench.amf(HandoverPreparationFailure {
+        amf_ue_id: amf_id(7),
+        ran_ue_id: HERE,
+        cause: Some(failed(CauseRadioNetwork::HoTargetNotAllowed)),
+        diagnostics: None,
+    });
+    assert_eq!(bench.phone(PHONE, BETTER), []);
+    assert_eq!(order(&mut bench, PHONE, OTHER_GNB)[1], requested());
+}
+
+#[test]
+fn an_operator_hears_why_a_phone_stays() {
+    let mut bench = Bench::with_phone(7);
+    for (to, why) in [
+        (OTHER_GNB, WhyNoHandover::NoSession),
+        (GNB, WhyNoHandover::AlreadyThere),
+        (NodeId::new(9, 9), WhyNoHandover::NotNeighbor),
+    ] {
+        assert_eq!(order(&mut bench, PHONE, to), [not_started(to, why)]);
+    }
+    let [Did::Reported(Event::HandoverNotStarted { phone, why, .. })] =
+        order(&mut bench, OTHER_PHONE, OTHER_GNB)[..]
+    else {
+        panic!("it says why");
+    };
+    assert_eq!((phone, why), (OTHER_PHONE, WhyNoHandover::NoConnection));
+
+    let mut bench = with_session();
+    let command = Command::HandOver {
+        phone: PHONE,
+        to: OTHER_GNB,
+        hears: false,
+    };
+    assert_eq!(
+        bench.send(NodeId::new(0, 0), Message::Command(command)),
+        [not_started(OTHER_GNB, WhyNoHandover::NotHeard)]
+    );
 }

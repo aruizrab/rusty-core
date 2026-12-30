@@ -20,6 +20,8 @@ use self::{
     links::Links,
     load::{Load, cut, packet, sent_over},
 };
+pub(crate) use load::encoded_octets;
+
 use crate::{Event, Message};
 
 mod fullness;
@@ -1111,6 +1113,7 @@ mod tests {
             cause: RrcEstablishmentCause::MoData,
             s_tmsi: None,
             nas: NasPdu(Vec::new()),
+            can_use_two: false,
         };
         let arrive = Uplink::Arrive {
             identity: 1,

@@ -17,6 +17,7 @@ import {
   addGnb,
   addGroup,
   addPhone,
+  addUpf,
   type Content,
   changed,
   connect,
@@ -48,6 +49,7 @@ const PARTS: readonly { kind: Kind; name: string; words: string }[] = [
   { kind: "gnbs", name: "gNB", words: "A base station" },
   { kind: "phones", name: "Phone", words: "One phone" },
   { kind: "groups", name: "Group", words: "Many phones that are alike" },
+  { kind: "upfs", name: "UPF", words: "Forwards the packets of phones" },
 ];
 
 const NOTHING: Content = {
@@ -103,7 +105,7 @@ export function Builder({ name, history }: Draft) {
     set(way(history));
   };
 
-  const phones = elements.reduce((sum, { count }) => sum + count, 0) - elements.filter(isGnb).length;
+  const phones = elements.filter(usesGnb).reduce((sum, { count }) => sum + count, 0);
   const isChecked = !isLarge && phones <= QUICK;
   const problems = useProblems(text, isChecked);
   const byElement = useMemo(() => {
@@ -139,7 +141,7 @@ export function Builder({ name, history }: Draft) {
 
   const put = (key: string, at: Place) => {
     const element = elementOf(key);
-    const gnb = element && !isGnb(element) ? gnbAt(board, at) : undefined;
+    const gnb = element && usesGnb(element) ? gnbAt(board, at) : undefined;
     if (element && gnb !== undefined) apply((now) => connect(now, element.name, gnb));
     else if (element && isGnb(element) && scale) apply((now) => move(now, element.name, positionAt(scale, at)));
     else moved.value = new Map(moved.value).set(key, at);
@@ -148,7 +150,7 @@ export function Builder({ name, history }: Draft) {
   const add = (kind: Kind, at?: Place) => {
     let name = "";
     const gnbs = elements.filter(isGnb).map((element) => element.name);
-    const onto = at && gnbAt(board, at);
+    const onto = at && usesGnb({ kind }) ? gnbAt(board, at) : undefined;
     const near = selected.value?.startsWith("gnbs ") ? elementOf(selected.value)?.name : undefined;
     const gnb = onto ?? (at ? nearestGnb(board.marks, at) : near) ?? gnbs.at(-1);
     const isDone = apply((now) => {
@@ -157,7 +159,9 @@ export function Builder({ name, history }: Draft) {
           ? addGnb(now, scale && positionAt(scale, at ?? besideAll(board.marks)))
           : kind === "phones"
             ? addPhone(now, gnb as string)
-            : addGroup(now, [gnb as string], SOME);
+            : kind === "groups"
+              ? addGroup(now, [gnb as string], SOME)
+              : addUpf(now);
       name = made.name;
       return made.text;
     });
@@ -238,10 +242,11 @@ export function Builder({ name, history }: Draft) {
     area.current?.setSelectionRange(from, from + (lines[line - 1]?.length ?? 0));
   };
 
-  const target = dragged && !isGnb(elementOf(dragged.key)) ? gnbAt(board, dragged.at) : undefined;
+  const held = dragged && elementOf(dragged.key);
+  const target = dragged && held && usesGnb(held) ? gnbAt(board, dragged.at) : undefined;
   const chosen = elementOf(selected.value);
   const words = wordsAt(view.zoom);
-  const isTooMuch = isLarge || elements.length + core.upfs.length + core.servers.length > MOST;
+  const isTooMuch = isLarge || elements.length + core.servers.length > MOST;
   const run = () => void runScenario(name, () => text);
   return (
     <main
@@ -262,7 +267,7 @@ export function Builder({ name, history }: Draft) {
             <PartButton
               key={part.kind}
               {...part}
-              isDisabled={isLarge || (part.kind !== "gnbs" && !elements.some(isGnb))}
+              isDisabled={isLarge || (usesGnb(part) && !elements.some(isGnb))}
               onAdd={(x, y) => {
                 const at = x === undefined || y === undefined ? undefined : toPlace(x, y);
                 if (x === undefined || at) add(part.kind, at);
@@ -351,7 +356,9 @@ export function Builder({ name, history }: Draft) {
               ))}
           </g>
         </svg>
-        {elements.length === 0 && !isLarge && <p class="hint">Drag a gNB here, or press “gNB” above.</p>}
+        {!elements.some(({ kind }) => kind !== "upfs") && !isLarge && (
+          <p class="hint">Drag a gNB here, or press “gNB” above.</p>
+        )}
         {isTooMuch && <p class="hint">Too many parts to draw. Change them in the file.</p>}
         <Tools zoom={zoom}>
           <button
@@ -438,6 +445,8 @@ export function Builder({ name, history }: Draft) {
 
 const isGnb = (element: Piece | undefined) => element?.kind === "gnbs";
 
+/** Phones and groups are dropped on the gNB that they use. */
+const usesGnb = ({ kind }: Pick<Piece, "kind">) => kind === "phones" || kind === "groups";
 const fileName = (name: string) => (/\.ya?ml$/.test(name) ? name : `${name}.yaml`);
 
 function nearestGnb(marks: readonly Mark[], [x, y]: Place): string | undefined {
@@ -527,6 +536,7 @@ function PartButton(props: {
         <circle cx="-2" cy="2" r="6" />
       </>
     ),
+    upfs: <path d="M0-9.5 8.2-4.7V4.7L0 9.5-8.2 4.7V-4.7Z" />,
   }[kind];
   const drawing = (
     <svg class="shape" viewBox="-11 -11 22 22" width="22" height="22" aria-hidden="true">

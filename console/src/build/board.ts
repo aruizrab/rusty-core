@@ -65,7 +65,7 @@ export interface Board {
 
 /** `moved` says where people put marks for which the file has no place. `scale` is there only with `radio`. */
 export function boardOf(
-  elements: readonly Piece[],
+  pieces: readonly Piece[],
   core: Core,
   scale: Scale | undefined,
   moved: ReadonlyMap<string, Place>,
@@ -80,14 +80,16 @@ export function boardOf(
     x: 0,
     y: 0,
   });
+  // The core says where UPFs stand and what they reach.
+  const elements = pieces.filter(({ kind }) => kind !== "upfs");
   const marks = [
     ...elements.map((element) => ({
       ...mark(keyOf(element), element.kind === "gnbs" ? "gnb" : "phone", element.name),
       ...(element.kind === "groups" && { isGroup: true, amount: element.count }),
     })),
-    ...[...core.functions, ...core.upfs.map(({ name }) => name), ...core.servers].map((name) =>
-      mark(`core ${name}`, "function", name),
-    ),
+    ...core.functions.map((name) => mark(`core ${name}`, "function", name)),
+    ...core.upfs.map(({ name }) => mark(`upfs ${name}`, "function", name)),
+    ...core.servers.map((name) => mark(`core ${name}`, "function", name)),
   ];
   const upfs = new Set(core.upfs.map(({ name }) => name));
   const servers = new Set(core.servers);
@@ -113,7 +115,7 @@ export function boardOf(
     if (element.kind === "gnbs") {
       link(keyOf(element), "core amf", ["N2"]);
       for (const { name, gnbs } of core.upfs) {
-        if (!gnbs || gnbs.includes(element.name)) link(keyOf(element), `core ${name}`, ["N3"]);
+        if (!gnbs || gnbs.includes(element.name)) link(keyOf(element), `upfs ${name}`, ["N3"]);
       }
       // With `radio`, a phone uses the gNB that it hears best, so a line would promise too much.
     } else if (!scale || element.kind === "phones") {
@@ -122,8 +124,8 @@ export function boardOf(
   }
   for (const [a, b, on] of CORE) link(`core ${a}`, `core ${b}`, [on]);
   for (const { name, servers: reached = core.servers } of core.upfs) {
-    link("core smf", `core ${name}`, ["N4"]);
-    for (const server of reached) link(`core ${name}`, `core ${server}`, ["N6"]);
+    link("core smf", `upfs ${name}`, ["N4"]);
+    for (const server of reached) link(`upfs ${name}`, `core ${server}`, ["N6"]);
   }
   return { marks, links };
 }

@@ -69,9 +69,10 @@ groups:
     slice: "3"
     open_session_after: 1s
     traffic:
-      every: 10s
-      uplink: {packets: 2, octets: 200}
-      downlink: {packets: 1, octets: 60}
+      readings:
+        every: {each_time: {average: 10s}}
+        uplink: {packets: 2, octets: 200}
+        downlink: {packets: 1, octets: 60}
 
 timeline:
   people-arrive: {at: 1s, who: people, do: register, over: 30s}

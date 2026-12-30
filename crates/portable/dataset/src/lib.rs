@@ -41,7 +41,7 @@ use capture::{N1Capture, SctpCapture, UdpCapture};
 use decrypt::{Copy, Decrypter};
 use keys::{Authentications, KeyLog};
 use manifest::{Hashing, Manifest};
-pub use manifest::{Missing, Moment, Parent};
+pub use manifest::{Missing, Moment, Parent, ReachedLimit};
 pub use news::{Known, News, with_timeline};
 pub use openmetrics::CurrentMetrics;
 use openmetrics::OpenMetrics;
@@ -297,6 +297,11 @@ impl<W: Write + Send, F: FnMut(&str) -> io::Result<W>> Recorder<W, F> {
         self.manifest.stopped = Some(moment);
     }
 
+    /// Says that the recording ends because of this limit, whether the run goes on or not.
+    pub const fn reached(&mut self, limit: ReachedLimit) {
+        self.manifest.reached_limit = Some(limit);
+    }
+
     /// Says that something was added to the run so many times. `snapshot` is the content of a file
     /// that has all of it, and where the run is now. The dataset gets it, because the scenario alone
     /// gives another run.
@@ -320,6 +325,7 @@ impl<W: Write + Send, F: FnMut(&str) -> io::Result<W>> Recorder<W, F> {
         std::mem::replace(&mut self.result, Ok(()))?;
         let lost = Lost {
             stopped: self.manifest.stopped,
+            reached_limit: self.manifest.reached_limit,
             missing: self.manifest.missing.iter().map(Missing::events).sum(),
         };
         let report = self.seen.judge(&self.captured(), lost, end);
@@ -424,7 +430,7 @@ impl<W: Write + Send, F> Recorder<W, F> {
     fn record(&mut self, event: &RunEvent<'_, Message, Timer, Event>) -> io::Result<()> {
         let mut message = None;
         if let EventKind::Sent { to, message: sent } = event.kind {
-            let hidden = Sent::new(self.privacy.apply(sent.without_keys()));
+            let hidden = Sent::hidden(sent, &mut self.privacy);
             self.capture(event, to, sent, &hidden)?;
             message = Some(hidden);
         }

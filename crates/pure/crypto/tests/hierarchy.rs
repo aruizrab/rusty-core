@@ -61,6 +61,9 @@ fn check(chain: &Chain) -> Result<(), InputTooLong> {
     assert_eq!(enc(NasAlgorithm::Aes), chain.k_nas_enc_aes);
     assert_eq!(int(NasAlgorithm::Null), chain.k_nas_int_null);
     assert_eq!(int(NasAlgorithm::Aes), chain.k_nas_int_aes);
+    let (enc, int) = k_amf.nas_keys(NasAlgorithm::Null, NasAlgorithm::Aes);
+    assert_eq!(*enc.as_bytes(), chain.k_nas_enc_null);
+    assert_eq!(*int.as_bytes(), chain.k_nas_int_aes);
     assert_eq!(
         KGnb::derive(&k_amf, chain.uplink_nas_count).as_bytes(),
         &chain.k_gnb

@@ -6,7 +6,7 @@ use core::time::Duration;
 
 use rusty_core_codec::{
     sbi::{
-        Life, Request, RequestId, ResponseTo,
+        Arrival, Life, Request, RequestId, ResponseTo,
         npcf::{
             self, AmError, AmPolicy, AmPolicyRef, CreateAmPolicy, DeleteAmPolicy, UpdateAmPolicy,
         },
@@ -110,7 +110,12 @@ impl Pcf {
             }
             Life::Former => return Err(AmError::LateOverlappingRequest),
         }
+        let is_copy = self.questions.receive(from, request.id, ctx.now()) != Arrival::New;
         let known = self.phones.known.get(&supi);
+        let is_known = known.is_some_and(|known| (known.amf, known.asked) == (from, asked));
+        if is_copy && !is_known {
+            return Err(AmError::LateOverlappingRequest);
+        }
         if known.is_some_and(|known| is_older(asked, from, known.asked, known.amf)) {
             return Err(AmError::LateOverlappingRequest);
         }

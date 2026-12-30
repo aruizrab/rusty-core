@@ -140,7 +140,12 @@ describe("a live run", () => {
     const large = 2n ** 64n - 1n;
     const all = Array.from({ length: 40_000 }, (_, at) => ({
       ...{ id: BigInt(at), timeNs: BigInt(at), node: `node-${at % 7}`, kind: "sent" },
-      ...(at % 2 && { cause: BigInt(at - 1), peer: "", interface: "n2", octets: new Uint8Array(at % 300).fill(at) }),
+      ...(at % 2 && {
+        cause: BigInt(at - 1),
+        peer: "",
+        interface: "n2",
+        octets: new Uint8Array(at === 1 ? 300_000 : at % 300).fill(at),
+      }),
       ...(at % 3 && {
         label: 0n,
         timer: large,
