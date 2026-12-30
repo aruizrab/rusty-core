@@ -81,7 +81,7 @@ export const readRun = (octets) => read(RUN, octets);
 export const readHello = (octets) => read(HELLO, octets);
 
 /**
- * Runs a scenario to its end, and returns the answers of StreamEvents, each as octets.
+ * Runs a scenario to its end, and returns the answers of StreamLabeledEvents, each as octets.
  *
  * @param {{ call: Function, stream: Function }} core That of core.js.
  * @param {string} scenario The text of the file.
@@ -91,7 +91,7 @@ export async function runToEnd(core, scenario) {
   try {
     await core.call("Play", write({ 1: run }));
     const answers = [];
-    for await (const answer of core.stream("StreamEvents", write({ 1: run }))) answers.push(answer);
+    for await (const answer of core.stream("StreamLabeledEvents", write({ 1: run }))) answers.push(answer);
     const { problem } = readRun(await core.call("GetRun", write({ 1: run })));
     if (problem) throw new Error(problem);
     return answers;
