@@ -273,9 +273,14 @@ fn the_table_of_phones_has_those_that_were_added() {
 
     // The same phones have the same rows if they are there from the start.
     let whole = format!("{}{DRAWN}", scenario());
-    let whole = phones(&Recorded::new(Playback::new(&whole).unwrap()).finish());
-    assert_eq!(whole[1..], table[4..]);
-    assert_eq!(whole[0], table[0]);
+    let mut run = Recorded::new(Playback::new(&whole).unwrap());
+    run.change("copies: {also: {of: mixed, count: 2}}");
+    let whole = phones(&run.finish());
+    // Nor are those of a group from the start there twice.
+    let (start, added) = whole.split_at(7);
+    assert_eq!(start[0], table[0]);
+    assert_eq!(start[1..], table[4..]);
+    assert_eq!(added, &table[2..4]);
     let watchers = table.iter().filter(|phone| phone["profile"] == "watcher");
     assert!(watchers.clone().count() >= 3);
     for watcher in watchers {
