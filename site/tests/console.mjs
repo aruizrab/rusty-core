@@ -254,11 +254,28 @@ async function visit() {
     button("What is what").click();
     const legend = page.querySelector("dialog[open]");
     await until("the parts of the network are not explained", () => legend?.innerText.includes(amf));
+    legend.scrollTo(0, legend.scrollHeight);
     legend.close();
+    frame.height = 400;
+    button("What is what").click();
+    await until("the explanations do not begin at their beginning", () =>
+      legend.scrollHeight > legend.clientHeight && legend.scrollTop === 0 && page.activeElement === legend);
+    legend.close();
+    frame.height = 800;
+    // The bar has room for the name of the run and all buttons at each width.
+    for (const width of [390, 701, 760, 901, 1101, 1280, 1440, 1561]) {
+      frame.width = width;
+      await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      const [wide, name] = [page.documentElement.scrollWidth, page.querySelector(".bar h1").clientWidth];
+      if (wide > width || name < 70) failures.push(`at ${width} px, the page is ${wide} px wide and the name of the run ${name} px`);
+    }
+    frame.width = 1280;
     const mark = page.querySelector('[data-mark="node amf"]');
     if (!mark?.querySelector("title").textContent.includes(amf)) failures.push("pointing at the AMF does not say what it is");
     mark?.dispatchEvent(new frame.contentWindow.KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
     await until("the window of the AMF does not say what it is", () => page.querySelector(".card")?.innerText.includes(amf));
+    page.querySelector(".node.phone").dispatchEvent(new frame.contentWindow.KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    await until("the window of a phone does not say what it is", () => /Any device with a SIM/.test(page.querySelector(".card")?.innerText));
   } catch (error) {
     failures.push(error.message);
   }

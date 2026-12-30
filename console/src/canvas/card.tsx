@@ -63,7 +63,7 @@ export function Card(props: {
           ✕
         </button>
       </header>
-      {part && role !== "phone" && (
+      {part && (
         <p class="soft">
           <b>{part.name}.</b> {part.does}
         </p>

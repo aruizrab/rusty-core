@@ -797,9 +797,24 @@ dialog :where(h2) {
   color: var(--fault);
 }
 
+.legends:focus {
+  outline: none;
+}
+
+.legends .columns {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 380px), 1fr));
+  gap: 0 28px;
+  margin-top: 20px;
+}
+
 .sample {
-  stroke: var(--group);
+  stroke: var(--group, var(--ink-soft));
   stroke-width: 2.5;
+}
+
+.sample.dashed {
+  stroke-dasharray: 5 3;
 }
 
 dialog form {
@@ -852,13 +867,23 @@ dialog::backdrop {
   }
 }
 
-/* On a phone, one thing is under the other, and each line says in words what the arrow would show. */
-@media (max-width: 700px) {
-  /* The name of the run needs the room, and "About this run" says it too. */
+/* The bar has no room for all of it, and the name of the run stays. "About this run" says the rest too. */
+@media (max-width: 900px) {
   .bar .live {
     display: none;
   }
 
+  .bar h1 {
+    min-width: 90px;
+  }
+
+  .bar > button {
+    flex: 0 1 auto;
+  }
+}
+
+/* On a phone, one thing is under the other, and each line says in words what the arrow would show. */
+@media (max-width: 700px) {
   .bar {
     flex-wrap: wrap;
     gap: 6px 10px;
