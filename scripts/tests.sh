@@ -494,6 +494,8 @@ unset -f cargo
 
 # A gh that knows runs on main, given as: workflow, commit, conclusion or - while it runs. The newest comes first.
 state() {
+  export runs
+  runs=$(printf '%s\n' "$@")
   # shellcheck disable=SC2317,SC2329 # The script under test calls it.
   gh() {
     jq -Rn '{workflow_runs: [inputs | split(" ") | {name: (.[:-2] | join(" ")), head_sha: .[-2], display_title: "t",
@@ -501,7 +503,7 @@ state() {
       status: (if .[-1] == "-" then "in_progress" else "completed" end)}]}' <<<"$runs"
   }
   export -f gh
-  { runs=$(printf '%s\n' "$@") "$root/scripts/main-state.sh" 2>&1 || echo refused; } | grep -oE 'passes.*|[A-Za-z]+ fails.*|no run of CI|refused' | paste -sd ,
+  { "$root/scripts/main-state.sh" 2>&1 || echo refused; } | grep -oE 'passes.*|[A-Za-z]+ fails.*|no run of CI|refused' | paste -sd ,
   unset -f gh
 }
 expect "main passes while newer checks run" "passes. Checks still run for 2 of its commits." \
