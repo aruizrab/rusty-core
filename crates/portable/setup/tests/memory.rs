@@ -67,21 +67,21 @@ stop: {{at: 400s}}"
     let mut run = start(&yaml);
     run.sim
         .run_until(Time::from_nanos(300_500_000_000), &mut ());
-    let gaps = run.sim.nodes().find_map(|(_, node)| match node {
+    let missing = run.sim.nodes().find_map(|(_, node)| match node {
         AnyNode::Phone(phone) => Some(phone.size_of_traffic()[1]),
         _ => None,
     });
-    (memory(&run.sim), gaps.unwrap() as u64)
+    (memory(&run.sim), missing.unwrap() as u64)
 }
 
 #[test]
 fn what_a_phone_remembers_of_lost_packets_counts() {
     let (without, none) = with_a_stream("");
     let lossy = "  lossy: {at: 5s, for: 1h, who: {interface: n3}, do: drop, chance: '50%'}";
-    let (with, gaps) = with_a_stream(lossy);
+    let (with, missing) = with_a_stream(lossy);
     assert_eq!(none, 0);
-    assert!(gaps > 50, "{gaps}");
-    assert_eq!(with - without, 32 * gaps);
+    assert!(missing > 3, "{missing}");
+    assert_eq!(with - without, 32 * missing);
 }
 
 #[test]

@@ -219,6 +219,9 @@ fn refuses_a_session_that_it_cannot_serve() {
             [not_up(5, cause), answer(&[], &[(5, cause)])]
         );
         assert_eq!(sessions(bench.gnb(), PHONE), []);
+        let has_way = !matches!(cause, Cause::Transport(_));
+        let away: Vec<_> = bench.gnb().out_of_reach().collect();
+        assert_eq!(away.is_empty(), has_way, "{away:?}");
     }
 }
 

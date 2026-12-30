@@ -1823,6 +1823,16 @@ fn phone_event(event: &ue::Event, names: &BTreeMap<NodeId, String>) -> Option<St
             let size = size(*amount);
             format!("got {size} of {stream} again in data session {session}")
         }
+        ue::Event::TrafficTooLate {
+            session,
+            stream,
+            amount,
+        } => {
+            let size = size(*amount);
+            format!(
+                "got {size} of {stream} in data session {session}, too late to know whether it is a copy"
+            )
+        }
         ue::Event::BurstNotSent {
             session,
             stream,
@@ -2023,10 +2033,19 @@ timeline:
             (
                 Event::TrafficRepeated {
                     session,
-                    stream,
+                    stream: stream.clone(),
                     amount,
                 },
                 "got 3 packets (4000 octets) of video again in data session 2",
+            ),
+            (
+                Event::TrafficTooLate {
+                    session,
+                    stream,
+                    amount,
+                },
+                "got 3 packets (4000 octets) of video in data session 2, too late to know whether it is a \
+                 copy",
             ),
         ] {
             assert_eq!(phone_event(&event, &BTreeMap::new()).as_deref(), Some(text));
