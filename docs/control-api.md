@@ -173,8 +173,11 @@ What a fault leads to stays, because that is what the agent has to understand: a
 starts again, a phone that sends nonsense. These also tell something:
 
 - **Names.** An agent sees the names of nodes, so do not call a phone `attacker`.
-- **Gaps.** The numbers of events and the `cursor` also count what is left out. So an agent can see that the scenario did something at a
-  moment, but not whether that was a fault or a step such as a ping.
+- **Gaps.** The numbers of events and the `cursor` also count what is left out, and that gives away more than that something
+  happened. A fault that strikes a message leaves out one event right after it was sent, a step for a phone leaves out three before
+  the phone does something, and a phone that misbehaves leaves out two before each message. So an agent that looks at the numbers
+  can guess most faults, and which phones misbehave. If your agent should not be able to, let the program between it and the core
+  give the events numbers without gaps, also in `cause`, `timer` and `cursor`, and leave out `events` and `steps` of a run.
 - **The hash and the seed** in the state of a run. They say nothing by themselves, but whoever has the file of the scenario can tell that
   it is that one.
 - **`invalid` of a recording** says that something is wrong with the steps or faults of the scenario if one did not happen, but not
