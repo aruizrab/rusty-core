@@ -3,6 +3,8 @@
 //!
 //! A stream runs while the phone has the data session that it uses. When it opens that again, the
 //! stream starts over. A change can put other streams in the place of its own for a while.
+//!
+//! What it does by itself is always the same, or the [turn](crate::habits) that it is in decides.
 
 use alloc::{boxed::Box, sync::Arc, vec::Vec};
 use core::net::{Ipv4Addr, SocketAddrV4};
@@ -19,8 +21,9 @@ use rusty_core_types::{PduSessionId, Qfi, mix};
 use serde::{Deserialize, Serialize};
 
 use crate::arrivals::{Arrival, Arrivals};
+use crate::habits::{Habits, Turn};
 use crate::unsent::What;
-use crate::{App, Ctx, Event, Phone, SendFailure, State, Timer, Traffic};
+use crate::{App, Ctx, Event, NewTraffic, Phone, SendFailure, State, Timer, Traffic};
 
 /// How much traffic a phone had since it was created.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -43,8 +46,12 @@ pub struct TrafficCounts {
 /// The traffic of a phone, and what it did so far.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub(crate) struct OwnTraffic {
-    /// What it does by itself, if nothing changes that.
+    /// What it does by itself, if nothing changes that. With habits, that is what it does in the turn that
+    /// showed last.
     own: Layer,
+    /// Which turn that is, if it has habits.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    doing: Option<Box<Doing>>,
     /// What changes put in place of that, the newest last. Only the last one is sent. The others go on
     /// hidden: each knows where it is, and works out where it would be when it shows again.
     changes: Vec<(u32, Layer)>,
@@ -59,10 +66,25 @@ pub(crate) struct OwnTraffic {
     counts: TrafficCounts,
 }
 
+/// The habits of a phone, and where it is in them.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct Doing {
+    habits: Habits,
+    /// The turn whose streams it has. It can be over if it does not show.
+    turn: Turn,
+    /// The end of the turn. `None` if it does not show, because of a change or without a data session.
+    ends: Option<TimerId>,
+    /// Its open data sessions, and since when.
+    open: Vec<(PduSessionId, Duration)>,
+}
+
 /// Streams of which all or none are sent.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 struct Layer {
     traffic: Traffic,
+    /// The behavior that a change chose, if it did.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    behavior: Option<Arc<str>>,
     /// Of each stream, in the same order.
     progress: Box<[Progress]>,
 }
@@ -182,6 +204,7 @@ impl Layer {
         Self {
             progress: progress.collect(),
             traffic,
+            behavior: None,
         }
     }
 
@@ -207,12 +230,46 @@ impl Layer {
     }
 }
 
+impl Doing {
+    fn new(habits: Habits) -> Self {
+        Self {
+            turn: habits.first(),
+            habits,
+            ends: None,
+            open: Vec::new(),
+        }
+    }
+
+    /// The streams of its turn.
+    fn apps(&self) -> Arc<[App]> {
+        let behavior = self.habits.behavior(self.turn);
+        behavior.map_or_else(Arc::default, |behavior| Arc::clone(&behavior.apps))
+    }
+
+    /// When a stream of its turn begins or began, if it uses this session.
+    fn begins(&self, session: PduSessionId) -> Option<Duration> {
+        let mut open = self.open.iter();
+        let (_, since) = open.find(|(id, _)| *id == session)?;
+        Some(self.turn.begins.max(*since))
+    }
+}
+
 impl OwnTraffic {
-    pub(crate) fn new(traffic: Traffic) -> Self {
+    /// With habits, `traffic` has no streams of its own.
+    pub(crate) fn new(traffic: Traffic, habits: Option<Habits>) -> Self {
+        let doing = habits.map(|habits| Box::new(Doing::new(habits)));
+        let traffic = match &doing {
+            Some(doing) => Traffic {
+                apps: doing.apps(),
+                ..traffic
+            },
+            None => traffic,
+        };
         let line = |app: &App| Line::new(app, traffic.host);
         Self {
             lines: traffic.apps.iter().map(line).collect(),
             own: Layer::new(traffic, 0),
+            doing,
             changes: Vec::new(),
             shown: 0,
             begun: 0,
@@ -248,6 +305,46 @@ impl OwnTraffic {
     fn layer_mut(&mut self) -> &mut Layer {
         let last = self.changes.last_mut();
         last.map_or(&mut self.own, |(_, layer)| layer)
+    }
+
+    /// The streams of a behavior that a change chooses.
+    fn chosen(&self, name: &str, key: u64) -> Traffic {
+        let doing = self.doing.iter();
+        let mut behaviors = doing.flat_map(|doing| &doing.habits.plan.behaviors);
+        let behavior = behaviors.find(|behavior| &*behavior.name == name);
+        let apps = behavior.into_iter().flat_map(|behavior| &*behavior.apps);
+        let apps = apps.map(|app| App {
+            key: mix(app.key ^ key),
+            ..app.clone()
+        });
+        Traffic {
+            apps: apps.collect(),
+            ..self.own.traffic.clone()
+        }
+    }
+
+    /// Whether the phone does what its habits say.
+    fn follows_habits(&self) -> bool {
+        self.doing.is_some() && self.changes.is_empty()
+    }
+
+    /// Goes on to the turn of its habits at this time. What the one before still sent has to be hidden.
+    /// Returns whether it is another one.
+    fn find_turn(&mut self, now: Time) -> bool {
+        let Some(doing) = &mut self.doing else {
+            return false;
+        };
+        let turn = doing.habits.at(doing.turn, now.since(Time::ZERO));
+        if turn == doing.turn {
+            return false;
+        }
+        doing.turn = turn;
+        let traffic = Traffic {
+            apps: doing.apps(),
+            ..self.own.traffic.clone()
+        };
+        self.own = Layer::new(traffic, 0);
+        true
     }
 
     fn progress(&mut self, stream: u8) -> Option<&mut Progress> {
@@ -377,6 +474,10 @@ impl Progress {
 impl OwnTraffic {
     /// Sends nothing more of what is shown. Returns the lines that it had.
     fn hide(&mut self, ctx: &mut Ctx<'_>) -> Vec<u8> {
+        let ends = self.doing.as_mut().and_then(|doing| doing.ends.take());
+        if let Some(ends) = ends {
+            ctx.cancel_timer(ends);
+        }
         let now = ctx.now().since(Time::ZERO);
         let layer = self.changes.last_mut();
         let layer = layer.map_or(&mut self.own, |(_, layer)| layer);
@@ -436,7 +537,67 @@ impl OwnTraffic {
     }
 }
 
+/// What the phone does by its habits.
+impl OwnTraffic {
+    /// Follows the turns as long as they show. Returns whether another one shows now.
+    fn show_turn(&mut self, ctx: &mut Ctx<'_>) -> bool {
+        let now = ctx.now();
+        let Some(doing) = &mut self.doing else {
+            return false;
+        };
+        if doing.open.is_empty() {
+            if let Some(ends) = doing.ends.take() {
+                ctx.cancel_timer(ends);
+            }
+            return false;
+        }
+        let is_over = doing.turn.ends <= now.since(Time::ZERO);
+        if is_over {
+            let before = self.hide(ctx);
+            self.find_turn(now);
+            self.shown = self.shown.saturating_add(1);
+            self.give_lines(&before, now);
+        }
+        let Some(doing) = &mut self.doing else {
+            return false;
+        };
+        if doing.ends.is_none() && doing.turn.ends < Duration::MAX {
+            let wait = doing.turn.ends.saturating_sub(now.since(Time::ZERO));
+            doing.ends = Some(ctx.set_timer(wait, Timer::Turn));
+        }
+        is_over
+    }
+
+    /// Reports the behavior that shows, if there is one and the phone can do it.
+    fn say_behavior(&self, ctx: &mut Ctx<'_>) {
+        let Some(doing) = self.doing.as_ref().filter(|doing| !doing.open.is_empty()) else {
+            return;
+        };
+        let (behavior, part) = if self.changes.is_empty() {
+            let behavior = doing.habits.behavior(doing.turn).map(|it| &it.name);
+            let part = doing.habits.part(doing.turn);
+            (behavior, part.and_then(|part| part.name.clone()))
+        } else {
+            (self.layer().behavior.as_ref(), None)
+        };
+        if let Some(behavior) = behavior {
+            ctx.emit(|| Event::Behaves {
+                behavior: Arc::clone(behavior),
+                part,
+            });
+        }
+    }
+}
+
 impl Phone {
+    /// The turn of the phone is over.
+    pub(crate) fn turn_is_over(&mut self, ctx: &mut Ctx<'_>) {
+        if let Some(doing) = self.traffic.as_mut().and_then(|own| own.doing.as_mut()) {
+            doing.ends = None;
+        }
+        self.follow_sessions(ctx);
+    }
+
     /// Starts the streams whose data session is open by now, and stops those that have none any more.
     pub(crate) fn follow_sessions(&mut self, ctx: &mut Ctx<'_>) {
         let Some(own) = &mut self.traffic else { return };
@@ -448,6 +609,22 @@ impl Phone {
             sessions.is_some_and(|sessions| sessions.open().any(|(id, _)| id == session))
         };
         let now = ctx.now().since(Time::ZERO);
+        let mut is_first = false;
+        if let Some(doing) = &mut own.doing {
+            is_first = doing.open.is_empty();
+            doing.open.retain(|(session, _)| is_open(*session));
+            for (session, _) in sessions.iter().flat_map(|sessions| sessions.open()) {
+                if !doing.open.iter().any(|(other, _)| *other == session) {
+                    doing.open.push((session, now));
+                }
+            }
+            is_first &= !doing.open.is_empty();
+        }
+        // Before its streams start, because it did not follow its turns without a session.
+        let is_next = own.follows_habits() && own.show_turn(ctx);
+        if is_first || is_next {
+            own.say_behavior(ctx);
+        }
         let mut started = Vec::new();
         let hidden = own.changes.len();
         let layers = own.changes.iter_mut().map(|(_, layer)| layer);
@@ -459,7 +636,19 @@ impl Phone {
                 match (progress.runs, is_open(app.session)) {
                     (false, true) => {
                         progress.runs = true;
-                        progress.place = Place { burst: 0, at: now };
+                        let doing = own.doing.as_ref().filter(|_| place == 0);
+                        let at = doing.and_then(|doing| doing.begins(app.session));
+                        progress.place = Place {
+                            burst: 0,
+                            at: at.unwrap_or(now),
+                        };
+                        if let Some(at) = at {
+                            // Turns that nobody saw do not count, so the time tells it from all before.
+                            let turn = u64::try_from(at.as_nanos()).unwrap_or(u64::MAX);
+                            progress.key.turn = progress.key.turn.max(turn);
+                            // If it began before, it does not start over.
+                            progress.revision = u64::from(at < now);
+                        }
                         if is_shown {
                             started.push(stream);
                         }
@@ -482,7 +671,7 @@ impl Phone {
             }
         }
         for stream in started {
-            self.start_stream(stream, ctx);
+            self.go_on(stream, ctx);
         }
         // After the others, because the end of a stream that began again is not worth a word.
         for (session, due) in ends {
@@ -513,15 +702,19 @@ impl Phone {
 
     /// Has these streams in place of all others, or none, until that [ends](Self::end_traffic) or something
     /// newer takes their place.
-    pub(crate) fn change_traffic(&mut self, change: u32, traffic: Traffic, ctx: &mut Ctx<'_>) {
-        let own = self.traffic.get_or_insert_with(|| {
-            // It had none.
+    pub(crate) fn change_traffic(&mut self, change: u32, to: NewTraffic, ctx: &mut Ctx<'_>) {
+        if let (None, NewTraffic::Streams(traffic)) = (&self.traffic, &to) {
             let nothing = Traffic {
                 apps: Arc::default(),
-                ..traffic.clone()
+                ..Traffic::clone(traffic)
             };
-            Box::new(OwnTraffic::new(nothing))
-        });
+            self.traffic = Some(Box::new(OwnTraffic::new(nothing, None)));
+        }
+        let Some(own) = &mut self.traffic else { return };
+        let (traffic, behavior) = match to {
+            NewTraffic::Streams(traffic) => (*traffic, None),
+            NewTraffic::Behavior { name, key } => (own.chosen(&name, key), Some(name)),
+        };
         own.begun = own.begun.saturating_add(1);
         // It sends as much of it as of its own.
         let traffic = Traffic {
@@ -529,7 +722,10 @@ impl Phone {
             ..traffic
         };
         // Each turn is another one than all before, or a host would take it for an old one.
-        let layer = Layer::new(traffic, own.begun << 32);
+        let layer = Layer {
+            behavior,
+            ..Layer::new(traffic, own.begun << 32)
+        };
         self.show(
             |changes| {
                 changes.retain(|(other, _)| *other != change);
@@ -565,6 +761,9 @@ impl Phone {
         let Some(own) = &mut self.traffic else { return };
         let before = own.hide(ctx);
         change(&mut own.changes);
+        if own.follows_habits() {
+            own.find_turn(ctx.now());
+        }
         own.shown = own.shown.saturating_add(1);
         own.give_lines(&before, ctx.now());
         let layer = own.layer();
@@ -576,6 +775,7 @@ impl Phone {
                 .map(|app| Arc::clone(&app.name))
                 .collect(),
         });
+        own.say_behavior(ctx);
         for (stream, _) in (0..=u8::MAX).zip(0..own.layer().progress.len()) {
             self.go_on(stream, ctx);
         }

@@ -145,6 +145,10 @@ pub(super) struct StepFile {
     #[serde(default, deserialize_with = "present")]
     #[schemars(with = "NewTrafficFile", transform = without_default)]
     pub(super) traffic: Option<Spanned<NewTrafficFile>>,
+    /// Or one of the `behaviors` in the profiles of the phones, in place of `traffic`.
+    #[serde(default, deserialize_with = "present")]
+    #[schemars(with = "Name", transform = without_default)]
+    pub(super) behavior: Option<Spanned<Name>>,
     /// Where `move` sends the phones: a position or an area, in which each goes to a random place.
     /// They stay there. Or the gNB to which `hand_over` brings them.
     #[serde(default, deserialize_with = "present")]
@@ -505,6 +509,12 @@ impl StepFile {
                 "`change_traffic` and groups",
             ),
             (
+                "behavior",
+                place(self.behavior.as_ref()),
+                word == ActionWord::ChangeTraffic,
+                "`change_traffic`",
+            ),
+            (
                 "session_type",
                 place(self.session_type.as_ref()),
                 opens,
@@ -615,8 +625,21 @@ impl StepFile {
     }
 
     fn check_new_traffic(&self, problems: &mut Problems) {
+        if let Some(behavior) = &self.behavior {
+            let traffic = place(self.traffic.as_ref()).map(|at| ("traffic", at));
+            let server = place(self.server.as_ref()).map(|at| ("server", at));
+            for (key, at) in traffic.into_iter().chain(server) {
+                let message = format!(
+                    "the profile says what {} is, so leave out `{key}`",
+                    behavior.value
+                );
+                problems.add(at, message);
+            }
+            return;
+        }
         let Some(traffic) = &self.traffic else {
-            let message = "this step needs the key `traffic`, with streams or `none`";
+            let message =
+                "this step needs the key `traffic`, with streams or `none`, or the key `behavior`";
             problems.add(self.action.referenced, message.to_owned());
             return;
         };
@@ -723,6 +746,9 @@ impl StepFile {
             ActionWord::NetworkCloseSession => Action::NetworkCloseSession(self.session()),
             ActionWord::Move => Action::Move(self.movement()?),
             ActionWord::ChangeTraffic => {
+                if let Some(behavior) = &self.behavior {
+                    return Some(Action::Behave(behavior.value.clone()));
+                }
                 let streams = self.traffic.as_ref()?.value.streams();
                 Action::ChangeTraffic(streams.map(|streams| GroupTraffic {
                     streams: traffic::streams(streams),
@@ -903,6 +929,9 @@ struct Ways<'a> {
     of_all: BTreeMap<(*const Known, &'a str, bool), Option<String>>,
 }
 
+/// Of those who do a step, one who does not have a behavior.
+type Behaving<'a> = BTreeMap<(*const Known, &'a Name), Option<String>>;
+
 /// Why some of these cannot do something. If only some of them have to, that is so only if none of
 /// them can.
 fn first_reason(
@@ -924,6 +953,7 @@ impl File {
         let mut known = Ways::default();
         let mut nowhere = Nowhere::default();
         let mut waits = BTreeMap::new();
+        let mut behaving = Behaving::default();
         let opened = self.opened_sessions();
         for (name, step) in &self.timeline {
             let window = windows.get(name).copied();
@@ -943,10 +973,55 @@ impl File {
                 self.check_spread(step, &window, problems);
                 self.check_ping(step, &mut known, problems);
                 step.check_new_sessions(&opened, problems);
+                self.check_chosen_behavior(step, &mut behaving, problems);
                 self.check_waits(step, &window, &first_registrations, &mut waits, problems);
             }
         }
         self.check_limit_steps(problems);
+    }
+
+    /// Reports a behavior that is not in the profile of everybody who could be told to do it.
+    ///
+    /// Many steps can be for the same phones, so `known` keeps what was found for the steps before.
+    fn check_chosen_behavior<'a>(
+        &'a self,
+        step: &'a StepFile,
+        known: &mut Behaving<'a>,
+        problems: &mut Problems,
+    ) {
+        let Some(behavior) = step
+            .behavior
+            .as_ref()
+            .filter(|_| step.word() == ActionWord::ChangeTraffic)
+        else {
+            return;
+        };
+        let members = &*step.members.of;
+        let key = (ptr::from_ref(members), &behavior.value);
+        let without = known.entry(key).or_insert_with(|| {
+            members.present().find_map(|who| {
+                let portions = self.portions_of(who, &members.profiles);
+                let mut there = portions.iter().filter(|portion| portion.count > 0);
+                if portions.is_empty() {
+                    return Some(who.to_string());
+                }
+                let without = there.find(|portion| {
+                    let behaviors = portion.keys.behaviors.as_ref();
+                    !behaviors.is_some_and(|all| all.value.has(&behavior.value))
+                })?;
+                Some(match without.name {
+                    Some(profile) => format!("the profile {profile} of {who}"),
+                    None => who.to_string(),
+                })
+            })
+        });
+        if let Some(without) = without {
+            let message = format!(
+                "everybody who can do this step needs the behavior {}, but {without} does not have it",
+                behavior.value
+            );
+            problems.add(behavior.referenced, message);
+        }
     }
 
     /// The data sessions that some step opens, or that some phones open by themselves.

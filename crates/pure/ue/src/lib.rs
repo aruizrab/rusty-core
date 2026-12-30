@@ -118,6 +118,7 @@ mod authentication;
 mod barring;
 mod data_session;
 mod deregistration;
+mod habits;
 mod identity;
 mod interface;
 mod misbehavior;
@@ -140,10 +141,11 @@ mod vanishing;
 mod waits;
 
 pub use data_session::DataSession;
+pub use habits::{Behavior, DAY, Habits, Part, Plan};
 pub use identity::{ConcealmentKey, ReservedKeyId};
 pub use interface::{
     App, Command, Departure, Downlink, EapRefusal, Event, Failure, Message, Misbehavior,
-    SendFailure, SessionEnd, SessionFailure, Timer, Traffic, Uplink,
+    NewTraffic, SendFailure, SessionEnd, SessionFailure, Timer, Traffic, Uplink,
 };
 pub use movement::{Cells, Movement};
 pub use traffic::TrafficCounts;
@@ -212,6 +214,8 @@ pub struct Config {
     pub enforces_rates: bool,
     /// What it sends and receives whenever it has a data session, if anything.
     pub traffic: Option<Traffic>,
+    /// Which streams it has when. Then its traffic says the rest, and the streams there do not count.
+    pub habits: Option<Habits>,
 }
 
 /// The permanent identity does not belong to the network of the phone.
@@ -436,6 +440,7 @@ impl Phone {
             movement,
             enforces_rates,
             traffic,
+            habits,
         } = config;
         Ok(Self {
             gnb,
@@ -454,7 +459,7 @@ impl Phone {
             wanted: Vec::new(),
             retries: Retries::default(),
             pings: Pings::default(),
-            traffic: traffic.map(|traffic| Box::new(OwnTraffic::new(traffic))),
+            traffic: traffic.map(|traffic| Box::new(OwnTraffic::new(traffic, habits))),
             unsent: Vec::new(),
             misbehaving: None,
             moving: movement.map(|movement| Box::new(Moving::new(movement))),
@@ -615,9 +620,7 @@ impl Phone {
             }),
             Command::StopWanting(session) => self.stop_wanting(session, ctx),
             Command::Ping { session, to } => self.send_in(session, What::Ping(to), ctx),
-            Command::ChangeTraffic { change, traffic } => {
-                self.change_traffic(change, *traffic, ctx);
-            }
+            Command::ChangeTraffic { change, to } => self.change_traffic(change, to, ctx),
             Command::EndTraffic { change } => self.end_traffic(change, ctx),
             Command::Move { mobility, key } => self.move_on(mobility, key, ctx),
             Command::Misbehave { how, count, every } => {
@@ -814,6 +817,7 @@ impl Phone {
             Timer::NoRoom => return self.try_again_for_room(ctx),
             Timer::Burst(stream) => return self.burst_is_due(stream, ctx),
             Timer::Count(stream) => return self.count_on(stream, ctx),
+            Timer::Turn => return self.turn_is_over(ctx),
             Timer::GoOn(stream) => return self.go_on(stream, ctx),
             Timer::Release => return self.not_released(ctx),
             Timer::OpenAgain(session) => return self.open_again(session, ctx),

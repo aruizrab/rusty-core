@@ -92,7 +92,7 @@ const SIZES: [u64; 2] = [Burst::MIN_OCTETS as u64, Burst::MAX_SIZE];
 
 impl<'de> Deserialize<'de> for TrafficFile {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        Self::of(Yaml::deserialize(deserializer)?)
+        Self::of(Yaml::deserialize(deserializer)?).map_err(D::Error::custom)
     }
 }
 
@@ -117,7 +117,10 @@ impl<'de> Deserialize<'de> for NewTrafficFile {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         match Yaml::deserialize(deserializer)? {
             Yaml::Plain(Json::String(word)) if word == "none" => Ok(Self::None),
-            written @ Yaml::Map(_) => TrafficFile::of(written).map(Self::Streams),
+            written @ Yaml::Map(_) => {
+                let streams = TrafficFile::of(written);
+                streams.map(Self::Streams).map_err(D::Error::custom)
+            }
             _ => Err(D::Error::custom(
                 "`traffic` is `none`, or holds streams by their names",
             )),
@@ -136,16 +139,14 @@ impl NewTrafficFile {
 }
 
 impl TrafficFile {
-    fn of<E: Error>(written: Yaml) -> Result<Self, E> {
+    pub(super) fn of(written: Yaml) -> Result<Self, &'static str> {
         let Yaml::Map(written) = written else {
-            return Err(E::custom("`traffic` holds streams by their names"));
+            return Err("`traffic` holds streams by their names");
         };
         // Older files have the keys of a single stream here. What to write instead is said if this fails.
         let mut all = written.iter();
         if !all.all(|(_, stream)| matches!(stream.value, Yaml::Map(_))) {
-            return Err(E::custom(
-                "each stream in `traffic` is a map with keys such as `every` and `uplink`",
-            ));
+            return Err("each stream in `traffic` is a map with keys such as `every` and `uplink`");
         }
         let mut found = Self {
             streams: BTreeMap::new(),
@@ -169,6 +170,13 @@ impl TrafficFile {
 }
 
 impl TrafficFile {
+    /// The streams that could be read.
+    pub(super) fn each(&self) -> impl Iterator<Item = (&Name, &GroupStream)> {
+        self.streams
+            .iter()
+            .map(|(name, (_, stream))| (name, stream))
+    }
+
     fn report(&mut self, at: &Node, message: Option<String>) {
         let wrong = message.map(|message| (at.referenced, message));
         self.wrong.extend(wrong);

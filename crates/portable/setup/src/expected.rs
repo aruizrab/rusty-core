@@ -158,7 +158,9 @@ impl Expected {
             // It changes nothing for its registration and sessions.
             return;
         }
-        if let Order::ChangeTraffic { .. } | Order::Phone(Command::EndTraffic { .. }) = order {
+        if let Order::ChangeTraffic { .. }
+        | Order::Phone(Command::ChangeTraffic { .. } | Command::EndTraffic { .. }) = order
+        {
             // Nor does this, but any of its sessions can have traffic from now on.
             self.changed_traffic.insert(node);
             return;

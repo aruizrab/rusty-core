@@ -7,10 +7,11 @@ use rusty_core_pcf as pcf;
 use rusty_core_radio::Mobility;
 use rusty_core_scenario::{
     self as scenario, Action, GroupTraffic, LimitChange, MisbehaviorKind, Name, PhoneRate,
-    PolicyChange, Repeat, Span, Spread, Step, What, Withdrawal, chance, traffic_end, traffic_key,
+    PolicyChange, Repeat, Source, Span, Spread, Step, What, Withdrawal, chance, traffic_end,
+    traffic_key,
 };
 use rusty_core_types::PduSessionId;
-use rusty_core_ue::{self as ue, Command};
+use rusty_core_ue::{self as ue, Command, NewTraffic};
 use serde::{Deserialize, Serialize};
 
 use super::{
@@ -481,6 +482,14 @@ impl Order {
                     seed,
                 });
             }
+            Action::Behave(behavior) => Command::ChangeTraffic {
+                change: number.unwrap_or(u32::MAX),
+                to: NewTraffic::Behavior {
+                    name: behavior.as_str().into(),
+                    // This has nothing to do with chance, so the seed is always the same.
+                    key: chance::bits("behavior of a step", 0, step),
+                },
+            },
             Action::ResumeHabits => Command::EndTraffic { change: None },
             Action::NetworkDeregister => return Ok(Self::NetworkDeregister),
             Action::NetworkCloseSession(session) => {
@@ -576,7 +585,7 @@ impl Order {
                 let supi = supi(phone);
                 let apps = traffic
                     .as_ref()
-                    .map(|(_, streams)| apps(streams, Some(name.as_str()), *seed, supi));
+                    .map(|(_, streams)| apps(streams, Source::Step(name), *seed, supi));
                 let traffic = ue::Traffic {
                     host: traffic
                         .as_ref()
@@ -588,7 +597,7 @@ impl Order {
                 };
                 let command = Command::ChangeTraffic {
                     change: *number,
-                    traffic: Box::new(traffic),
+                    to: NewTraffic::Streams(Box::new(traffic)),
                 };
                 (phone, command.into())
             }

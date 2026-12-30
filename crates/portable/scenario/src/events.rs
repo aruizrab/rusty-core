@@ -904,6 +904,7 @@ pub const REPORTS: &[Reports] = &[
         node: Kind::Phone,
         names: &[
             "AboveRate",
+            "Behaves",
             "BurstNotSent",
             "BurstSent",
             "CameBack",

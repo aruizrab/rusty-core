@@ -52,10 +52,7 @@ impl HideKeys for Message {
                 | Command::CloseSession(_)
                 | Command::StopWanting(_)
                 | Command::Ping { session: _, to: _ }
-                | Command::ChangeTraffic {
-                    change: _,
-                    traffic: _,
-                }
+                | Command::ChangeTraffic { change: _, to: _ }
                 | Command::EndTraffic { change: _ }
                 | Command::Move {
                     mobility: _,
@@ -171,10 +168,8 @@ pub enum Command {
     ChangeTraffic {
         /// The number of the change. Another one with the same number takes its place.
         change: u32,
-        /// Its [key](Traffic::key) is always the same for a phone. That of each app is another one than
-        /// in its own traffic and in all other changes. If the phone has traffic of its own, that says
-        /// whether it is [real](Traffic::real).
-        traffic: Box<Traffic>,
+        /// What it has instead.
+        to: NewTraffic,
     },
     /// Go on with the traffic of before a change, where that would be by now.
     EndTraffic {
@@ -221,6 +216,22 @@ pub enum Misbehavior {
     /// It says that it comes from another gNB, each time with the next identity, to get the
     /// connection of a phone that really does. It does not have the key of that one.
     TakeOver,
+}
+
+/// What a phone has in place of its own traffic.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum NewTraffic {
+    /// These streams, or none. The [key](Traffic::key) is always the same for a phone. That of each app is
+    /// another one than in its own traffic and in all other changes. If the phone has traffic of its own,
+    /// that says whether it is [real](Traffic::real).
+    Streams(Box<Traffic>),
+    /// Something that it also does by itself, or nothing if it does not know that.
+    Behavior {
+        /// The [name](crate::Behavior::name).
+        name: Arc<str>,
+        /// Tells the random numbers from those in its turns and in other changes.
+        key: u64,
+    },
 }
 
 /// The traffic that a phone has with a host. It serializes without sharing.
@@ -446,6 +457,8 @@ pub enum Timer {
     Burst(u8),
     /// Time to count what a host sends next in the stream with this number.
     Count(u8),
+    /// The turn of what the phone does by itself is over.
+    Turn,
     /// Look further for the place where a stream that was hidden goes on.
     GoOn(u8),
     /// Time for the next measurement of the cells around a phone that moves.
@@ -659,6 +672,14 @@ pub enum Event {
         stream: Arc<str>,
         /// Why.
         reason: SendFailure,
+    },
+    /// The phone does this from now on, in a turn of its [habits](crate::Habits) or because it was told
+    /// to. It says so when it begins, and when it opens a data session after it had none.
+    Behaves {
+        /// What the behavior is called.
+        behavior: Arc<str>,
+        /// The part of its day, if that has a name. `None` if the phone was told to.
+        part: Option<Arc<str>>,
     },
     /// The phone was told to have other traffic, or to go on with that of before.
     TrafficChanged {

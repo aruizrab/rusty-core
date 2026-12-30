@@ -23,6 +23,7 @@ mod events;
 mod faults;
 mod file;
 mod groups;
+mod habits;
 mod limits;
 mod live;
 mod presets;
@@ -44,6 +45,7 @@ pub use events::{
 pub use faults::{FaultInterface, MessageEffect, MessageFault};
 pub use file::{Added, Growth, OpenScenario, duration};
 pub use groups::{Group, Member, traffic_end};
+pub use habits::{DayPart, GroupBehavior, GroupHabits};
 pub use limits::{
     CellChange, CellLimits, LimitChange, Limited, LinkChange, LinkLimits, NetworkLimits, NewLimit,
     Quantity,
@@ -61,7 +63,7 @@ pub use start::{Anchor, Span, Start, When};
 pub use timeline::{
     NamedStep, Part, PhoneRate, PolicyChange, Repeat, Spread, Stage, Step, What, Who, Withdrawal,
 };
-pub use traffic::{BurstSize, FirstBurst, GroupStream, GroupTraffic, stream_key, traffic_key};
+pub use traffic::{BurstSize, FirstBurst, GroupStream, GroupTraffic, Source, traffic_key};
 pub use user_plane::{Upf, UpfChoice};
 pub use value::Value;
 
@@ -99,6 +101,13 @@ pub struct Scenario {
     pub timeline: BTreeMap<Name, Step>,
     /// What to record.
     pub capture: Capture,
+    /// The time of day at the start of the run, if the file says it. The habits of phones need it if they
+    /// change during the day.
+    #[serde(
+        serialize_with = "as_nanos_if_there",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub starts_at: Option<Duration>,
     /// When the run ends.
     pub stop: Stop,
 }
@@ -375,6 +384,8 @@ pub enum Action {
     Move(Mobility),
     /// The phone has this traffic in place of what it had, or none.
     ChangeTraffic(Option<GroupTraffic>),
+    /// The phone has this behavior in place of what it had, which is one of its own.
+    Behave(Name),
     /// The phone goes on with its own traffic, whatever steps had changed.
     ResumeHabits,
     /// The phone does what no honest one does. Until it registers again, nobody can say in

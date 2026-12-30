@@ -89,6 +89,7 @@ pub(crate) fn add_phone(
         movement: None,
         enforces_rates: false,
         traffic: None,
+        habits: None,
     });
     let phone = AnyNode::Phone(Box::new(phone.unwrap()));
     radio.insert(id, phone, Time::ZERO).unwrap();
