@@ -142,6 +142,7 @@ fn parts(message: &Message) -> Parts<'_> {
             security_capabilities: _,
             key,
             nas,
+            slice_rates: _,
         }) => Parts {
             key: Some(key),
             nas: nas.iter().collect(),
@@ -165,6 +166,7 @@ fn parts(message: &Message) -> Parts<'_> {
             allowed_slices: _,
             container,
             guami: _,
+            slice_rates: _,
         }) => Parts {
             key: Some(next_hop),
             container: Some(container),

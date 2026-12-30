@@ -19,8 +19,8 @@ use rusty_core_codec::{
     sbi::Challenge,
     session::{
         Ambr, Arp, ArpPriority, BitRate, CheckedRate, CheckedRates, FiveQi, FlowRates,
-        PriorityLevel, Protected, Protection, SecurityPolicy, SessionType, SscMode,
-        TrafficProtection,
+        PriorityLevel, Protected, Protection, SecurityPolicy, SessionType, SliceRate, SliceRates,
+        SscMode, TrafficProtection,
     },
     xnap,
 };
@@ -151,6 +151,12 @@ fn ambr(rate: impl Strategy<Value = u64> + Clone) -> impl Strategy<Value = Ambr>
 /// Any rate that NGAP can say, short and long ones.
 fn ngap_ambr() -> impl Strategy<Value = Ambr> {
     ambr(ngap_rate())
+}
+
+/// For one slice at least, as many as fit.
+fn slice_rates() -> impl Strategy<Value = Option<SliceRates>> {
+    let rate = (slice(), ngap_ambr()).prop_map(|(slice, most)| SliceRate { slice, most });
+    vec(rate, 0..=8).prop_map(SliceRates::new)
 }
 
 fn ngap_rate() -> impl Strategy<Value = u64> + Clone {
@@ -572,7 +578,7 @@ fn handover_message() -> impl Strategy<Value = ngap::Message> {
             vec(taken, 1..=16),
             slices(8),
             container(),
-            guami()
+            (guami(), slice_rates())
         )
             .prop_map(
                 |(
@@ -581,7 +587,7 @@ fn handover_message() -> impl Strategy<Value = ngap::Message> {
                     sessions,
                     allowed_slices,
                     container,
-                    guami,
+                    (guami, slice_rates),
                 )| {
                     ngap::HandoverRequest {
                         amf_ue_id,
@@ -601,6 +607,7 @@ fn handover_message() -> impl Strategy<Value = ngap::Message> {
                         allowed_slices,
                         container,
                         guami,
+                        slice_rates,
                     }
                     .into()
                 }
@@ -965,10 +972,17 @@ fn other_ngap_message() -> impl Strategy<Value = ngap::Message> {
             slices(8),
             capabilities,
             any::<[u8; 32]>(),
-            of(nas())
+            (of(nas()), slice_rates())
         )
             .prop_map(
-                |((amf_ue_id, ran_ue_id), guami, allowed_slices, capabilities, key, nas)| {
+                |(
+                    (amf_ue_id, ran_ue_id),
+                    guami,
+                    allowed_slices,
+                    capabilities,
+                    key,
+                    (nas, slice_rates),
+                )| {
                     ngap::InitialContextSetupRequest {
                         amf_ue_id,
                         ran_ue_id,
@@ -977,6 +991,7 @@ fn other_ngap_message() -> impl Strategy<Value = ngap::Message> {
                         security_capabilities: capabilities,
                         key: ngap::KGnb::from_bytes(key),
                         nas,
+                        slice_rates,
                     }
                     .into()
                 }
@@ -1689,8 +1704,14 @@ fn xnap_refused() -> impl Strategy<Value = xnap::RefusedSession> {
 fn xnap_context() -> impl Strategy<Value = xnap::UeContext> {
     let key = (any::<[u8; 32]>(), 0..8_u8);
     let phone = (ue_ids(), tunnel(), xnap_algorithms(), key, ngap_ambr());
-    (phone, vec(xnap_session(), 1..8), nas_octets()).prop_map(
-        |(((amf_ue_id, _), amf, security_capabilities, (key, count), ambr), sessions, rrc)| {
+    (
+        phone,
+        vec(xnap_session(), 1..8),
+        nas_octets(),
+        slice_rates(),
+    )
+        .prop_map(|(phone, sessions, rrc, slice_rates)| {
+            let ((amf_ue_id, _), amf, security_capabilities, (key, count), ambr) = phone;
             xnap::UeContext {
                 amf_ue_id,
                 amf_address: amf.address,
@@ -1700,9 +1721,9 @@ fn xnap_context() -> impl Strategy<Value = xnap::UeContext> {
                 ambr,
                 sessions,
                 rrc: rrc.into(),
+                slice_rates,
             }
-        },
-    )
+        })
 }
 
 fn xnap_handover() -> impl Strategy<Value = xnap::Message> {

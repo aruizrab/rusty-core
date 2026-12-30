@@ -18,7 +18,7 @@ use rusty_core_codec::{
             self, AmError, AmPolicy, AmPolicyRef, CreateAmPolicy, DeleteAmPolicy, UpdateAmPolicy,
         },
     },
-    session::Ambr,
+    session::{Ambr, SliceRates},
 };
 use rusty_core_node::{Ctx, NodeId, Time};
 use rusty_core_types::{Snssai, Supi};
@@ -35,6 +35,10 @@ pub(crate) struct Policies {
     /// Every registered phone, if there is one.
     by_supi: BTreeMap<Supi, Policy>,
     questions: BTreeMap<RequestId, Supi>,
+    /// The most of each phone in some slices, for those whose subscription has that (UE-Slice-MBR, TS 23.501
+    /// §5.15.13).
+    #[serde(default)]
+    slice_rates: BTreeMap<Supi, SliceRates>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -112,9 +116,18 @@ impl Policies {
 
 impl Amf {
     /// The UDM said what the subscription allows. What the PCF decided earlier still counts.
-    pub(crate) fn keep_subscribed_limit(&mut self, id: AmfUeNgapId, limit: Option<Ambr>) {
+    pub(crate) fn keep_subscribed_limits(
+        &mut self,
+        id: AmfUeNgapId,
+        limit: Option<Ambr>,
+        slice_rates: Option<SliceRates>,
+    ) {
         let Some(supi) = self.phones.supi(id) else {
             return;
+        };
+        match slice_rates {
+            Some(rates) => self.policies.slice_rates.insert(supi, rates),
+            None => self.policies.slice_rates.remove(&supi),
         };
         if self.config.pcf.is_none() {
             match limit {
@@ -246,6 +259,7 @@ impl Amf {
     /// §4.16.3.2).
     pub(crate) fn end_policy(&mut self, supi: Supi, ctx: &mut Ctx<'_, Self>) {
         self.policies.subscribed.remove(&supi);
+        self.policies.slice_rates.remove(&supi);
         let Some(policy) = self.policies.by_supi.remove(&supi) else {
             return;
         };
@@ -272,6 +286,13 @@ impl Amf {
     /// The most that all sessions of a phone may use together.
     pub(crate) fn limit_of(&self, id: AmfUeNgapId) -> Option<Ambr> {
         self.policies.limit(self.phones.supi(id)?)
+    }
+
+    /// The most that a phone with these slices may use in each, for its gNB. That may include slices which it
+    /// may only use later, because its gNB would not hear of them then.
+    pub(crate) fn slice_rates_of(&self, id: AmfUeNgapId, allowed: &[Snssai]) -> Option<SliceRates> {
+        let rates = self.policies.slice_rates.get(&self.phones.supi(id)?)?;
+        rates.for_gnb(allowed)
     }
 
     /// The limit for a gNB that sets a session up, unless it has it already (TS 38.413

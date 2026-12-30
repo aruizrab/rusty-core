@@ -16,7 +16,7 @@ use rusty_core_codec::{
             SessionData, Vector,
         },
     },
-    session::{SessionType, SscMode},
+    session::{Ambr, BitRate, SessionType, SliceRate, SliceRates, SscMode},
 };
 use rusty_core_crypto::{
     Milenage, Profile,
@@ -59,6 +59,7 @@ fn subscriber(sqn: u64) -> Subscriber {
             "1".parse().unwrap(),
             SmallMap::from([("internet".parse().unwrap(), session_data())]),
         )]),
+        slice_rates: None,
     }
 }
 
@@ -384,12 +385,24 @@ fn keeps_the_last_result_for_each_phone_and_network() {
 
 #[test]
 fn tells_the_amf_what_a_phone_may_do_and_remembers_the_amf() {
-    let mut network = Network::new(subscriber(0));
+    let slice_rates = SliceRates::new([SliceRate {
+        slice: "1".parse().unwrap(),
+        most: Ambr {
+            downlink: BitRate::MAX,
+            uplink: BitRate::MAX,
+        },
+    }]);
+    assert!(slice_rates.is_some());
+    let mut network = Network::new(Subscriber {
+        slice_rates: slice_rates.clone(),
+        ..subscriber(0)
+    });
     let guami = "999-70-010041".parse().unwrap();
     let stranger = "imsi-999700000000002".parse().unwrap();
     let data = AccessData {
         slices: subscriber(0).slices,
         ue_ambr: subscriber(0).ue_ambr,
+        slice_rates,
     };
     for (id, supi, registered, known) in [
         (RequestId(1), supi(), Ok(()), Ok(data)),

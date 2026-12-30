@@ -15,6 +15,8 @@ use rusty_core_node::{NodeId, Time, TimerId};
 use rusty_core_types::{PduSessionId, mix};
 use serde::{Deserialize, Serialize};
 
+use crate::slice_rates::InSlices;
+
 /// A connection of a phone. If the phone is gone, it only exists on N2, until the AMF
 /// ends it there too. The same holds for a phone that is still at another gNB, until it arrives.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -79,6 +81,9 @@ pub(crate) struct Connections {
     lost: BTreeMap<RanUeNgapId, Lost>,
     /// When each phone last sent or got something, if the gNB wants to know.
     last_used: BTreeMap<RanUeNgapId, Time>,
+    /// What the phones may use in some slices. A phone that comes from another gNB can be there before its
+    /// connection.
+    pub(crate) in_slices: InSlices,
 }
 
 impl Connections {
@@ -308,6 +313,7 @@ impl Connections {
     pub(crate) fn remove(&mut self, ran_id: RanUeNgapId) -> Option<(Connection, Option<Lost>)> {
         let connection = self.by_ran_id.remove(&ran_id)?;
         self.last_used.remove(&ran_id);
+        self.in_slices.forget(ran_id);
         if let Some(phone) = connection.phone {
             self.by_phone.remove(&phone);
         }
@@ -327,6 +333,8 @@ struct Saved {
     connections: Vec<Connection>,
     lost: Vec<(RanUeNgapId, Lost)>,
     last_used: Vec<(RanUeNgapId, Time)>,
+    #[serde(default)]
+    in_slices: InSlices,
 }
 
 impl From<Connections> for Saved {
@@ -337,6 +345,7 @@ impl From<Connections> for Saved {
             connections: all.by_ran_id.into_values().collect(),
             lost: all.lost.into_iter().collect(),
             last_used: all.last_used.into_iter().collect(),
+            in_slices: all.in_slices,
         }
     }
 }
@@ -348,6 +357,7 @@ impl From<Saved> for Connections {
             held: saved.held,
             lost: saved.lost.into_iter().collect(),
             last_used: saved.last_used.into_iter().collect(),
+            in_slices: saved.in_slices,
             ..Self::default()
         };
         for connection in saved.connections {

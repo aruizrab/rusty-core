@@ -450,6 +450,8 @@ pub enum Event {
     /// There is no room for the guaranteed rate of a flow, also not in place of less important ones. The
     /// rest of its data session goes on.
     FlowRefused {
+        /// Where there is none.
+        full: Room,
         /// The phone, if it is here already.
         phone: Option<NodeId>,
         /// The data session.
@@ -463,6 +465,8 @@ pub enum Event {
     },
     /// The gNB ended a flow with a guaranteed rate, because a more important one needs the room.
     FlowEnded {
+        /// Where the other one had none.
+        full: Room,
         /// The phone.
         phone: NodeId,
         /// The data session.
@@ -869,7 +873,8 @@ pub enum HandoverCause {
 }
 
 /// What limits the traffic of a phone: the lower one of the first two for all flows without a
-/// guaranteed rate together (TS 23.501 §5.7.2.6), and the last one for each of the others.
+/// guaranteed rate together (TS 23.501 §5.7.2.6), the third one for each of the others, and the last one for
+/// both, if the slice has one.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 pub enum Rate {
     /// What the AMF said for the phone (UE-AMBR).
@@ -878,6 +883,17 @@ pub enum Rate {
     Sessions,
     /// The most that a flow with a guaranteed rate may use (MFBR, TS 23.501 §5.7.2.5).
     Flow(Qfi),
+    /// The most that all flows in the slice may use together (UE-Slice-MBR, TS 23.501 §5.7.1.10).
+    Slice,
+}
+
+/// What has no room for a guaranteed rate.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+pub enum Room {
+    /// The cell, with those of all phones.
+    Cell,
+    /// What the phone may use in the slice, with its other ones there (TS 23.501 §5.7.1.10).
+    SliceRate,
 }
 
 /// Why a packet was dropped.

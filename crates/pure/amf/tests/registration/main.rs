@@ -49,6 +49,7 @@ use rusty_core_codec::{
         nausf::{self, Answer, Confirmation},
         nudm::{self, AccessData, AuthData, HomeVector, SubscribedSlices, Vector},
     },
+    session::{Ambr, BitRate, SliceRate, SliceRates},
 };
 use rusty_core_crypto::{
     NasAlgorithm,
@@ -56,6 +57,8 @@ use rusty_core_crypto::{
 };
 use rusty_core_node::HideKeys;
 use rusty_core_sim::Sim;
+
+use rusty_core_types::Snssai;
 
 use data_sessions::answer;
 use network::*;
@@ -512,6 +515,44 @@ fn a_phone_only_gets_slices_that_the_area_has() {
     }
 }
 
+/// The gNB learns how much the phone may use in a slice (TS 23.501 §5.15.13), those that it may use first if there
+/// are too many for one message (TS 38.413 §9.3.1.231).
+#[test]
+fn the_gnb_learns_the_rates_of_slices() {
+    let rate = |slice: u8| SliceRate {
+        slice: Snssai::new(slice, None),
+        most: Ambr {
+            downlink: BitRate::new(slice.into()).unwrap(),
+            uplink: BitRate::MAX,
+        },
+    };
+    for (known, told) in [
+        (vec![], None),
+        (vec![2, 1], Some(vec![1, 2])),
+        (
+            vec![9, 8, 7, 6, 5, 4, 3, 2, 1],
+            Some(vec![1, 9, 8, 7, 6, 5, 4, 3]),
+        ),
+    ] {
+        let (mut network, mut phone) = Network::secured();
+        let complete = whole_request(slices(&["1"]));
+        let asked = network.uplink(phone.protect(&complete.into()).unwrap());
+        let asked = network.answer_registration(&asked, Ok(()));
+        let data = AccessData {
+            slices: SubscribedSlices::new([Snssai::new(1, None)], []).unwrap(),
+            ue_ambr: None,
+            slice_rates: SliceRates::new(known.into_iter().map(rate)),
+        };
+        let log = network.answer_access_data_with(&asked, Ok(data));
+        let expected = told.and_then(|told| SliceRates::new(told.into_iter().map(rate)));
+        let setup = log.n2.iter().find_map(|message| match message {
+            ngap::Message::InitialContextSetupRequest(setup) => Some(&setup.slice_rates),
+            _ => None,
+        });
+        assert_eq!(setup, Some(&expected));
+    }
+}
+
 /// A subscription can have slices that this AMF does not have at all.
 #[test]
 fn a_slice_that_the_amf_does_not_have_is_not_in_the_network() {
@@ -523,6 +564,7 @@ fn a_slice_that_the_amf_does_not_have_is_not_in_the_network() {
     let data = AccessData {
         slices: subscribed,
         ue_ambr: None,
+        slice_rates: None,
     };
     let log = network.answer_access_data_with(&asked, Ok(data));
     let refused = RefusedSlice {
@@ -979,6 +1021,7 @@ fn every_message_can_leave_its_keys_out() {
             },
             key: ngap::KGnb::from_bytes(key),
             nas: None,
+            slice_rates: None,
         };
         Sent::N2(ngap::Message::from(request).encode().unwrap())
     };

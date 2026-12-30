@@ -22,6 +22,18 @@ const AMF_UE_ID: u64 = 0xFF_0000_0001;
 const RAN_UE_ID: u32 = 0x8000_0001;
 const NAS: [u8; 3] = [0x7E, 0x00, 0x43];
 
+fn slice_rates() -> UESliceMaximumBitRateList {
+    let rates = slices()
+        .into_iter()
+        .map(|s_nssai| UESliceMaximumBitRateItem {
+            s_nssai,
+            ue_slice_maximum_bit_rate_dl: BitRate(1_000_000_000),
+            ue_slice_maximum_bit_rate_ul: BitRate(500_000),
+            ie_extensions: None,
+        });
+    UESliceMaximumBitRateList(rates.collect())
+}
+
 fn slices() -> Vec<SNSSAI> {
     vec![s_nssai(1, None), s_nssai(2, Some([0x00, 0xAB, 0xCD]))]
 }
@@ -730,6 +742,7 @@ fn handover() -> Vec<NGAPPDU<'static>> {
             AllowedNSSAI(allowed()),
             SourceToTarget_TransparentContainer(source_container(false)),
             GUAMI(guami(home, 1, 1, 1).unwrap()),
+            UESliceMaximumBitRateList(slice_rates()),
         ),
         build_ngap!(
             HandoverRequestAcknowledge,
@@ -1005,6 +1018,7 @@ fn theirs() -> Vec<NGAPPDU<'static>> {
             UESecurityCapabilities(capabilities()),
             SecurityKey(samples::KEY),
             NAS_PDU(NAS.to_vec()),
+            UESliceMaximumBitRateList(slice_rates()),
         ),
         build_ngap!(
             InitialContextSetupResponse,

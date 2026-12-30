@@ -80,7 +80,7 @@ impl TryFrom<u8> for KnownFiveQi {
 
 impl FlowFile {
     /// `None` if something is missing, which has been reported then.
-    fn rates(&self) -> Option<FlowRates> {
+    pub(super) fn rates(&self) -> Option<FlowRates> {
         let both = |rates: &Option<Spanned<RatesFile>>| {
             let (uplink, downlink) = rates.as_ref()?.value.clone().into_rates();
             uplink.zip(downlink)

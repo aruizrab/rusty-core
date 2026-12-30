@@ -145,6 +145,8 @@ struct AboveRate<'a> {
 enum DroppedBy<'a> {
     Phone,
     Session,
+    /// All data sessions of a phone in the slice.
+    Slice,
     /// Their flow alone, which has this number in the data session, and this name if somebody said it.
     Flow(Qfi, Option<&'a str>),
 }
@@ -185,6 +187,7 @@ impl<'a> AboveRate<'a> {
                 rate: match rate {
                     gnb::Rate::Phone => DroppedBy::Phone,
                     gnb::Rate::Sessions => DroppedBy::Session,
+                    gnb::Rate::Slice => DroppedBy::Slice,
                     gnb::Rate::Flow(flow) => DroppedBy::Flow(flow, names.of(phone, session, flow)),
                 },
             },
@@ -207,6 +210,7 @@ impl<'a> AboveRate<'a> {
     const fn place(&self) -> Place<'a> {
         match self.rate {
             DroppedBy::Phone => Place::PhoneRate(self.way),
+            DroppedBy::Slice => Place::SliceRate,
             DroppedBy::Session => Place::SessionRate(self.way, self.slice),
             DroppedBy::Flow(_, name) => Place::FlowRate(name, self.slice),
         }
@@ -1137,6 +1141,7 @@ fn limit_content(event: &LimitEvent, steps: &Value) -> io::Result<Content> {
 fn dropped_content(dropped: &AboveRate, steps: &Value) -> io::Result<Content> {
     let (limit, flow) = match dropped.rate {
         DroppedBy::Phone => ("PhoneRate", None),
+        DroppedBy::Slice => ("SliceRate", None),
         DroppedBy::Session => ("SessionRate", None),
         DroppedBy::Flow(flow, name) => ("FlowRate", Some((flow, name))),
     };

@@ -685,9 +685,11 @@ impl Gnb {
         // A container that this gNB cannot read has nothing that it needs.
         let source = SourceContainer::decode(&request.container.0).ok();
         let to_move = source.as_ref().map(|source| &source.sessions[..]);
+        (self.connections.in_slices).set(ran_ue_id, request.slice_rates.as_ref());
         let (admitted, failed, why) =
             self.take_over(ran_ue_id, request, to_move.unwrap_or_default(), ctx);
         if admitted.is_empty() {
+            self.connections.in_slices.forget(ran_ue_id);
             self.refuse_phone(amf_ue_id, why.unwrap_or(FAILED), ignored, ctx);
             return;
         }

@@ -3,7 +3,7 @@ use std::slice;
 
 use rusty_core_codec::{
     sbi::nudm::DefaultQos,
-    session::{Ambr, Arp, BitRate},
+    session::{Ambr, Arp, BitRate, SliceRate, SliceRates},
 };
 use rusty_core_scenario::{self as scenario, Contract, Phone, Rates, Scenario, Subscription};
 use rusty_core_types::Supi;
@@ -56,6 +56,7 @@ pub fn subscribers(scenario: &Scenario) -> Result<BTreeMap<Supi, Subscriber>, In
             authentication,
             slices: SubscribedSlices::new(default, other)?,
             ue_ambr: Some(limit(phone_rate, PHONE_LIMIT)),
+            slice_rates: contract.and_then(slice_rates),
             data_networks: data_networks(slices, (contract.and_then(qos), session_limit)),
         };
         known.insert(phone.supi, subscriber);
@@ -76,6 +77,18 @@ fn qos(contract: &Contract) -> Option<DefaultQos> {
             ..USUAL_ARP
         },
     })
+}
+
+/// The rates of the contract for all sessions in one slice. A direction that it leaves out has no limit.
+fn slice_rates(contract: &Contract) -> Option<SliceRates> {
+    let no_limit = Ambr {
+        downlink: BitRate::MAX,
+        uplink: BitRate::MAX,
+    };
+    SliceRates::new(contract.slice_rate.iter().map(|(slice, rate)| SliceRate {
+        slice: *slice,
+        most: limit(*rate, no_limit),
+    }))
 }
 
 /// What the contract says, and what is usual for the rest.

@@ -1,4 +1,7 @@
-use rusty_core_codec::{sbi::nudm::SessionData, session::Ambr};
+use rusty_core_codec::{
+    sbi::nudm::SessionData,
+    session::{Ambr, SliceRates},
+};
 use rusty_core_crypto::key::{K, Opc, exposed};
 use rusty_core_types::{Dnn, SmallMap, Snssai};
 use serde::{Deserialize, Serialize};
@@ -16,6 +19,9 @@ pub struct Subscriber {
     pub slices: SubscribedSlices,
     /// The most that all its sessions may use together, if there is such a limit.
     pub ue_ambr: Option<Ambr>,
+    /// The most that its sessions in one slice may use together, for the slices with such a limit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub slice_rates: Option<SliceRates>,
     /// Data networks that the phone may use in each slice, and which sessions it may have
     /// there.
     pub data_networks: SmallMap<Snssai, SmallMap<Dnn, SessionData>>,
@@ -72,6 +78,7 @@ mod tests {
             slices: SubscribedSlices::new(["1".parse().unwrap()], []).unwrap(),
             ue_ambr: None,
             data_networks: SmallMap::new(),
+            slice_rates: None,
         }
     }
 
