@@ -103,6 +103,7 @@ const TROUBLES = {
   "phone ServiceRejected": () => "The AMF does not serve the phone any more. It has to register again.",
   "phone RegistrationFailed": () => "The registration failed.",
   "phone WillRetry": ({ data }) => `The phone will try again in ${data?.after?.secs ?? "some"} seconds.`,
+  "phone WillOpenAgain": ({ data }) => `The phone will ask for a data session again in ${data?.after?.secs ?? "some"} seconds.`,
   "phone SessionNotOpened": () => "The data session did not open.",
   "phone SessionClosed": () => "The data session of the phone is gone, so it cannot send anything.",
   "phone Disconnected": () => "The phone lost its connection.",

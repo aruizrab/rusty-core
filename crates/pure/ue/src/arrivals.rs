@@ -219,6 +219,12 @@ mod tests {
     }
 
     #[test]
+    fn a_copy_in_the_next_word_of_equal_ones_is_one() {
+        let arrivals = with(&[64..65, 128..129]);
+        assert_eq!(arrivals.look(&(65..129)), Arrival::Again);
+    }
+
+    #[test]
     fn packets_in_any_order_leave_nothing_to_remember() {
         for size in [1, 64, 100] {
             for order in [

@@ -99,6 +99,7 @@ impl Told {
                 Command::CloseSession(_)
                 | Command::ChangeTraffic { .. }
                 | Command::EndTraffic { .. }
+                | Command::StopWanting(_)
                 | Command::Move { .. }
                 | Command::Deregister
                 | Command::SwitchOff
@@ -222,7 +223,10 @@ impl Expected {
             }
             Order::Phone(Command::Ping { session, .. }) => self.expect_answer((node, *session)),
             Order::Phone(
-                Command::Move { .. } | Command::ChangeTraffic { .. } | Command::EndTraffic { .. },
+                Command::Move { .. }
+                | Command::StopWanting(_)
+                | Command::ChangeTraffic { .. }
+                | Command::EndTraffic { .. },
             )
             | Order::Move { .. }
             | Order::ChangeTraffic { .. } => {}

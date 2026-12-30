@@ -6,11 +6,11 @@ use serde::Serialize;
 
 use super::{
     AdditionalReports, AssociationUpdateFlags, Cause, CpFeatures, CreateBar, CreateFar, CreatePdr,
-    CreateQer, CreateUrr, CreatedPdr, DownlinkDataReport, EncodeError, ErrorIndicationReport,
-    FSeid, FailedRuleId, FinalUsageReport, ModificationFlags, NodeId, NodeReportType, PathReport,
-    PdnType, QueryUrr, ReleaseRequest, RemoveBar, RemoveFar, RemovePdr, RemoveQer, RemoveUrr,
-    ReportResponseFlags, ReportType, Timer, Timestamp, UpFeatures, UpdateBar, UpdateBarInReport,
-    UpdateFar, UpdatePdr, UpdateQer, UpdateUrr, UsageReport,
+    CreateQer, CreateUrr, CreatedPdr, DeletionResponseFlags, DownlinkDataReport, EncodeError,
+    ErrorIndicationReport, FSeid, FailedRuleId, FinalUsageReport, ModificationFlags, NodeId,
+    NodeReportType, PathReport, PdnType, QueryUrr, ReleaseRequest, RemoveBar, RemoveFar, RemovePdr,
+    RemoveQer, RemoveUrr, ReportResponseFlags, ReportType, Timer, Timestamp, UpFeatures, UpdateBar,
+    UpdateBarInReport, UpdateFar, UpdatePdr, UpdateQer, UpdateUrr, UsageReport,
     element::{Conditions, Element, Fault, Notes, ensure, tables},
     rules::unconditional,
 };
@@ -235,6 +235,8 @@ tables! {
         79 Any usage: FinalUsageReport,
         /// How many usage reports follow.
         126 Conditional more_reports: AdditionalReports,
+        /// What else to know.
+        318 Flags flags: DeletionResponseFlags,
     }
 
     /// Reports something about a session (TS 29.244 §7.5.8).
@@ -520,6 +522,7 @@ impl Body {
                 offending_element,
                 usage: Vec::new(),
                 more_reports: None,
+                flags: DeletionResponseFlags::default(),
             }
             .into(),
             56 => SessionReportResponse {
