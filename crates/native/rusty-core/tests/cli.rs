@@ -87,7 +87,6 @@ fn explains_itself_when_misused() {
         &["validate"],
         &["validate", "a", "b"],
         &["sim"],
-        &["sim", "a", "b", "c"],
         &["serve", "a", "b"],
         &["play"],
         &["restore", "a", "b", "c"],
@@ -155,7 +154,7 @@ fn points_at_the_line_of_a_problem() {
 
     let output = run(&["validate", path]);
 
-    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(output.status.code(), Some(2));
     let text = String::from_utf8(output.stderr).unwrap();
     assert!(
         text.starts_with(&format!("{path}:6:1: unknown field `sed`")),
@@ -213,7 +212,7 @@ fn refuses_to_run_what_it_cannot_simulate() {
     let output = run(&["sim", file.to_str().unwrap()]);
     std::fs::remove_file(&file).unwrap();
 
-    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(output.status.code(), Some(2));
     assert_eq!(output.stdout, b"");
     let text = String::from_utf8(output.stderr).unwrap();
     assert!(
@@ -604,11 +603,35 @@ fn records_a_run_in_a_new_directory() {
 
     // A second run must not touch the first.
     let output = record();
-    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(output.status.code(), Some(2));
     assert_eq!(output.stdout, b"");
     let error = String::from_utf8(output.stderr).unwrap();
-    assert!(error.starts_with("cannot record in "), "{error}");
+    assert!(error.ends_with(": there is something already\n"), "{error}");
+    let names = std::fs::read_dir(parent.join("runs")).unwrap();
+    assert_eq!(names.count(), 1, "nothing is left next to it");
     assert_eq!(read("manifest.json"), manifest.as_bytes());
+}
+
+/// The exit code says it all the same.
+#[test]
+fn errors_that_nobody_reads_change_no_exit_code() {
+    for (args, code) in [
+        (&["sim", RUNNABLE][..], 0),
+        (&["sim", "missing.yaml"], 1),
+        (&["validate"], 2),
+        (&["call", "--fast"], 2),
+        (&["batch", "--fast"], 2),
+    ] {
+        let (reader, writer) = std::io::pipe().unwrap();
+        drop(reader);
+        let status = Command::new(env!("CARGO_BIN_EXE_rusty-core"))
+            .args(args)
+            .stdout(Stdio::null())
+            .stderr(writer)
+            .status()
+            .unwrap();
+        assert_eq!(status.code(), Some(code), "{args:?}");
+    }
 }
 
 /// The run is recorded all the same.
@@ -674,7 +697,7 @@ fn a_note_that_nobody_reads_does_not_stop_the_run() {
 fn says_that_run_needs_linux() {
     let output = run(&["run", "core.yaml", "keys.yaml"]);
 
-    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(output.status.code(), Some(2));
     let text = String::from_utf8(output.stderr).unwrap();
     assert!(text.contains("docs/run.md"), "{text}");
 }
@@ -694,13 +717,13 @@ mod live {
         path
     }
 
-    fn try_to_run(configuration: &Path, keys: &Path) -> String {
+    fn try_to_run(configuration: &Path, keys: &Path, code: i32) -> String {
         let output = run(&[
             "run",
             configuration.to_str().expect("a simple path"),
             keys.to_str().expect("a simple path"),
         ]);
-        assert_eq!(output.status.code(), Some(1));
+        assert_eq!(output.status.code(), Some(code));
         String::from_utf8(output.stderr).expect("it is text")
     }
 
@@ -716,7 +739,7 @@ mod live {
         let keys = file("open-keys.yaml", &keys);
         for (mode, warns) in [(0o644, true), (0o600, false)] {
             std::fs::set_permissions(&keys, PermissionsExt::from_mode(mode)).unwrap();
-            let text = try_to_run(&configuration, &keys);
+            let text = try_to_run(&configuration, &keys, 1);
             assert_eq!(text.contains("chmod 600"), warns, "{text}");
             assert!(text.contains("192.0.2.99"), "{text}");
             assert!(!text.contains(KEY), "{text}");
@@ -764,7 +787,7 @@ mod live {
         let configuration = file("small.yaml", configuration);
         let keys = format!("format: 1\nsubscribers:\n  - {{supi: {KEY}, k: {KEY}, {KEY}: 1}}\n");
         let keys = file("wrong-keys.yaml", &keys);
-        let text = try_to_run(&configuration, &keys);
+        let text = try_to_run(&configuration, &keys, 2);
         assert!(text.contains("wrong-keys.yaml:3:"), "{text}");
         assert!(!text.contains(KEY), "{text}");
     }
@@ -842,6 +865,177 @@ fn recorded(batch: &str) -> std::collections::BTreeMap<String, Vec<u8>> {
         }
     }
     files
+}
+
+/// So a program that starts it knows which seed it gets, and needs no file for each.
+#[test]
+fn a_seed_on_the_command_line_is_that_of_batch() {
+    let place = directory("sim-seed");
+    let (whole, runs) = (place("whole"), place("runs"));
+    let batch = ["batch", PING, "--seeds", "7", "--record", &whole];
+    assert!(run(&batch).status.success());
+    let one = format!("{runs}/one-ping-seed-7");
+    let output = run(&["sim", "--seed", "7", PING, &one]);
+    assert!(output.status.success());
+    let text = String::from_utf8(output.stdout).unwrap();
+    assert!(text.contains("\nseed 7\n"), "{text}");
+
+    let mut expected = recorded(&whole);
+    expected.retain(|name, _| name.contains('/'));
+    assert!(recorded(&runs) == expected, "the files differ");
+    // What it recorded gives the same again, without the option.
+    std::fs::rename(&runs, place("first")).unwrap();
+    let recorded_one = place("first/one-ping-seed-7/scenario.yaml");
+    assert!(run(&["sim", &recorded_one, &one]).status.success());
+    assert!(recorded(&runs) == expected, "the files differ");
+
+    for (args, expected) in [
+        (&["--seed", "x", PING][..], "--seed x: expected a number"),
+        (&["--seed", "-1", PING], "--seed -1: expected a number"),
+        (&[PING, "--seed"], "--seed needs a value"),
+        (&["--seed", "1", "--seed", "1", PING], "there twice"),
+        (&["--seed", "1"], "sim needs a scenario"),
+        (&["--sed", "1", PING], "sim has no option --sed"),
+        (&[PING, "a", "b"], "one scenario and one directory"),
+    ] {
+        let output = run(&[&["sim"], args].concat());
+        assert_eq!(output.status.code(), Some(2), "{args:?}");
+        let error = String::from_utf8(output.stderr).unwrap();
+        assert!(error.contains(expected), "{error}");
+    }
+}
+
+/// Whoever finds a recording can rely on it, and a program can start a run again that was killed.
+#[test]
+fn a_recording_has_its_name_only_once_it_is_complete() {
+    let place = directory("sim-killed");
+    let runs = place("runs");
+    let names = || {
+        let names = std::fs::read_dir(&runs).into_iter().flatten();
+        let names = names.map(|name| name.unwrap().file_name().into_string().unwrap());
+        std::collections::BTreeSet::from_iter(names)
+    };
+    // Long enough to look at it.
+    let example = std::fs::read_to_string(THOUSAND_PHONES).unwrap();
+    let long = place("long.yaml");
+    let changed = example.replace("stop:\n  at: 60s", "stop:\n  at: 100h");
+    assert_ne!(changed, example);
+    std::fs::write(&long, changed).unwrap();
+    let one = format!("{runs}/7.b");
+    let mut child = Command::new(env!("CARGO_BIN_EXE_rusty-core"))
+        .args(["sim", &long, &one])
+        .stdout(Stdio::null())
+        .spawn()
+        .unwrap();
+    let unfinished = std::path::Path::new(&runs).join(".7.b.unfinished");
+    while !unfinished.join("events.parquet").exists() {
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+
+    let second = run(&["sim", PING, &one]);
+    let while_it_runs = names();
+    child.kill().unwrap();
+    child.wait().unwrap();
+    assert_eq!(second.status.code(), Some(1));
+    let error = String::from_utf8(second.stderr).unwrap();
+    assert!(error.contains("another run is being recorded"), "{error}");
+    let expected = [".7.b.lock", ".7.b.unfinished"].map(str::to_owned);
+    assert_eq!(while_it_runs, expected.into());
+
+    assert!(run(&["sim", PING, &one]).status.success());
+    assert_eq!(names(), ["7.b".to_owned()].into());
+}
+
+/// Only what a run left there goes away, and never what is of somebody else.
+#[test]
+fn a_recording_leaves_the_files_of_others_alone() {
+    let place = directory("sim-others");
+    let write = |name: &str, text: &str| std::fs::write(place(name), text).unwrap();
+    std::fs::create_dir(place(".a.unfinished")).unwrap();
+    write(".a.unfinished/mine", "a");
+    write(".b.unfinished", "b");
+    write(".c.lock", "c");
+    std::fs::create_dir(place(".d.lock")).unwrap();
+    for (name, in_the_way) in [
+        ("a", ".a.unfinished"),
+        ("b", ".b.unfinished"),
+        ("c", ".c.lock"),
+        ("d", "Is a directory"),
+    ] {
+        // A second try is no different.
+        for _ in 0..2 {
+            let output = run(&["sim", PING, &place(name)]);
+            assert_eq!(output.status.code(), Some(2), "{name}");
+            let error = String::from_utf8(output.stderr).unwrap();
+            assert!(cfg!(not(unix)) || error.contains(in_the_way), "{error}");
+        }
+    }
+    // As long as a name can be, and one more.
+    for (length, code) in [(200, 0), (201, 0), (255, 0), (256, 2)] {
+        let output = run(&["sim", PING, &place(&"e".repeat(length))]);
+        assert!(
+            cfg!(not(target_os = "linux")) || output.status.code() == Some(code),
+            "{length}"
+        );
+    }
+
+    let names = std::fs::read_dir(place("")).unwrap();
+    let mut names: Vec<_> = names.map(|name| name.unwrap().file_name()).collect();
+    names.retain(|name| name.len() < 200);
+    names.sort();
+    assert_eq!(
+        names,
+        [".a.unfinished", ".b.unfinished", ".c.lock", ".d.lock"]
+    );
+    assert_eq!(std::fs::read(place(".a.unfinished/mine")).unwrap(), b"a");
+    assert_eq!(std::fs::read(place(".c.lock")).unwrap(), b"c");
+}
+
+/// Together with the test above and those of wrong commands, each code that a program can see.
+#[test]
+fn the_exit_code_says_whether_trying_again_can_help() {
+    let place = directory("exit-codes");
+    let example = std::fs::read_to_string(REGISTRATION).unwrap();
+    let write = |name: &str, from: &str, to: &str| {
+        let path = place(name);
+        std::fs::write(&path, example.replace(from, to)).unwrap();
+        path
+    };
+    let broken = write("broken.yaml", "gnb: gnb-1", "gnb: gnb-9");
+    let open = "do: register\n  \
+                open: {at: 1500ms, who: phone-1, do: open_session, session_type: ipv6}";
+    let wrong = write("wrong.yaml", "do: register", open);
+    let file = write("file", "", "");
+    let below_a_file = format!("{file}/run");
+    let made = place("made");
+    let binary = place("binary.yaml");
+    std::fs::write(&binary, [0xff, 0xfe]).unwrap();
+
+    for (args, code) in [
+        (&["sim", &broken][..], 2),
+        (&["sim", &wrong], 3),
+        (&["sim", &wrong, &made], 3),
+        (&["sim", "missing.yaml"], 1),
+        (&["sim", REGISTRATION, &below_a_file], 2),
+        (&["sim", &binary], 2),
+        (&["batch", &binary], 3),
+        (&["restore", &binary], 2),
+        (&["serve", &broken], 2),
+        (&["serve", "missing.yaml"], 1),
+        #[cfg(target_os = "linux")]
+        (&["run", &broken, &broken], 2),
+        (&["sim", PING, &format!("{made}-too/.")], 0),
+        (&["batch", &broken, REGISTRATION], 3),
+        (&["batch", &wrong], 3),
+        (&["batch", &wrong, "missing.yaml"], 1),
+        (&["batch", REGISTRATION, "--record", &below_a_file], 2),
+    ] {
+        assert_eq!(run(args).status.code(), Some(code), "{args:?}");
+    }
+    let manifest = std::path::Path::new(&made).join("manifest.json");
+    assert!(manifest.exists(), "a run that failed is recorded too");
+    // Nothing is left where a run could not be recorded.
+    assert!(!std::path::Path::new(&place(".file.lock")).exists());
 }
 
 /// docs/clusters.md says what a program can rely on that starts many runs by itself.
@@ -1011,13 +1205,13 @@ fn another_seed_in_the_file_is_another_run() {
     let (file, runs) = (place("a.yaml"), place("runs"));
     let example = std::fs::read_to_string(PING).unwrap();
     assert!(example.contains("\nseed: 1\n"), "{example}");
-    for (seed, code) in [("1", 0), ("2", 1)] {
+    for (seed, code) in [("1", 0), ("2", 3)] {
         let yaml = example.replace("\nseed: 1\n", &format!("\nseed: {seed}\n"));
         std::fs::write(&file, yaml).unwrap();
         let output = run(&["batch", &file, "--record", &runs]);
         let text = String::from_utf8(output.stdout).unwrap();
         assert_eq!(output.status.code(), Some(code), "{text}");
-        assert_eq!(text.contains("is of a run of seed 1"), code == 1, "{text}");
+        assert_eq!(text.contains("is of a run of seed 1"), code == 3, "{text}");
     }
 }
 
@@ -1267,7 +1461,7 @@ fn a_batch_remembers_what_failed() {
     std::fs::write(&wrong, example.replace("do: register", open)).unwrap();
     for end in ["", ", finished before"] {
         let output = run(&["batch", &wrong, "--record", &place("runs")]);
-        assert_eq!(output.status.code(), Some(1));
+        assert_eq!(output.status.code(), Some(3));
         let text = String::from_utf8(output.stdout).unwrap();
         let line = text.lines().next().unwrap();
         assert!(line.starts_with("wrong: failed: phone-1"), "{line}");
@@ -1433,7 +1627,7 @@ fn a_run_fails_if_a_step_never_begins() {
     let optional = write("optional.yaml", ", optional: true");
 
     let output = run(&["sim", &needed]);
-    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(output.status.code(), Some(3));
     let why = "step crash never began, ";
     let text = String::from_utf8([output.stdout, output.stderr].concat()).unwrap();
     assert!(text.contains(why), "{text}");
@@ -1452,7 +1646,7 @@ fn a_batch_needs_a_name_for_each_run() {
         assert_eq!(run(args).status.code(), Some(2), "{args:?}");
     }
     let output = run(&["batch", PING, PING]);
-    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(output.status.code(), Some(2));
     let text = String::from_utf8(output.stderr).unwrap();
     assert!(text.contains("would both be called one-ping"), "{text}");
     for name in ["one-ping.json", ".unfinished", ".lock"] {
@@ -1685,7 +1879,7 @@ fn plays_at_the_speed_of_the_clock() {
 #[test]
 fn refuses_what_is_not_a_snapshot() {
     let (code, printed, answers) = enter("end\n", &["restore", PING]);
-    assert_eq!((code, printed.as_str()), (Some(1), ""));
+    assert_eq!((code, printed.as_str()), (Some(2), ""));
     assert!(answers.contains("one-ping.yaml: this is not a whole snapshot"));
 
     let path = directory("edited");
@@ -1700,20 +1894,20 @@ fn refuses_what_is_not_a_snapshot() {
     std::fs::write(&edited, other).unwrap();
     let recording = path("new/directories/recorded");
     let (code, _, answers) = enter("end\n", &["restore", &edited, &recording]);
-    assert_eq!(code, Some(1));
+    assert_eq!(code, Some(2));
     assert!(answers.contains("its checksum does not fit"), "{answers}");
     assert!(!std::path::Path::new(&path("new")).exists());
 
     // Nor if the recording cannot even start.
     let (code, _, _) = enter("end\n", &["restore", &saved, &path("new/directory/..")]);
-    assert_eq!(code, Some(1));
+    assert_eq!(code, Some(2));
     assert!(!std::path::Path::new(&path("new")).exists());
 
     // What was there before stays, however the path gets there.
     std::fs::create_dir(path("keep")).unwrap();
     let recording = path("new/../keep/recorded");
     let (code, _, _) = enter("end\n", &["restore", &edited, &recording]);
-    assert_eq!(code, Some(1));
+    assert_eq!(code, Some(2));
     assert!(std::path::Path::new(&path("keep")).exists());
     assert!(!std::path::Path::new(&path("new")).exists());
 }
