@@ -1,8 +1,8 @@
 //! The section `timeline` as written.
 
-use std::collections::{BTreeMap, BTreeSet};
-use std::ptr;
+use std::collections::BTreeMap;
 use std::time::Duration;
+use std::{iter, ptr};
 
 use rusty_core_types::{Dnn, PduSessionId, Snssai, Tac};
 use schemars::JsonSchema;
@@ -692,7 +692,7 @@ struct Ways<'a> {
     /// The same for all who do a step. Steps that name each other share them.
     of_all: BTreeMap<(*const Known, &'a str, bool), Option<String>>,
     /// The slices of all who do a step, and whether the step names them.
-    slices: BTreeMap<(*const Known, bool), BTreeSet<Option<Snssai>>>,
+    slices: BTreeMap<(*const Known, bool), Vec<Option<Snssai>>>,
 }
 
 /// Why some of these cannot do something. If only some of them have to, that is so only if none of
@@ -754,11 +754,9 @@ impl File {
         let slices = known.slices.entry((of, members.is_named));
         let slices = slices.or_insert_with(|| {
             if members.is_named {
-                let names = members.of.present();
-                let slices = names.flat_map(|who| self.slices_of(who, &members.of.profiles));
-                slices.collect()
+                self.slices_of(members.of.present(), &members.of.profiles)
             } else {
-                BTreeSet::from([None])
+                vec![None]
             }
         });
         let mut why_not = slices
@@ -791,7 +789,7 @@ impl File {
         let is_sure = members.is_sure;
         let mut why_not = members.of.present().map(|name| {
             let who = self.moving_group_of(name).unwrap_or(name);
-            let slices = self.slices_of(name, &members.of.profiles);
+            let slices = self.slices_of(iter::once(name), &members.of.profiles);
             let mut why_not = slices.into_iter().map(|slice| {
                 let known = known.entry((who, slice, server, is_sure));
                 let why_not = known.or_insert_with(|| {
@@ -828,14 +826,26 @@ impl File {
         Some(self.groups.get(&group)?.used_gnbs(Some(number)))
     }
 
-    /// The slices in which phones of this name with one of these profiles, or any if there are none,
-    /// have their data sessions. `None` stands for a slice that is not known.
-    fn slices_of(&self, who: &Name, profiles: &[Name]) -> BTreeSet<Option<Snssai>> {
-        let portions = self.portions_of(who, profiles).into_iter();
-        let portions = portions.filter(|portion| portion.count > 0);
-        let slices: BTreeSet<_> = portions.map(|portion| portion.only_slice()).collect();
-        if slices.is_empty() {
-            return BTreeSet::from([None]);
+    /// The slices in which phones of these names with one of these profiles, or any if there are none,
+    /// have their data sessions, each once. `None` stands for a slice that is not known.
+    fn slices_of<'a>(
+        &self,
+        names: impl Iterator<Item = &'a Name>,
+        profiles: &[Name],
+    ) -> Vec<Option<Snssai>> {
+        let mut slices = Vec::new();
+        for who in names {
+            let portions = self.portions_of(who, profiles).into_iter();
+            let portions = portions.filter(|portion| portion.count > 0);
+            let mut found: Vec<_> = portions.map(|portion| portion.only_slice()).collect();
+            if found.is_empty() {
+                found.push(None);
+            }
+            for slice in found {
+                if !slices.contains(&slice) {
+                    slices.push(slice);
+                }
+            }
         }
         slices
     }
