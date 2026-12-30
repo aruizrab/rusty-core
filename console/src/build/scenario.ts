@@ -614,6 +614,8 @@ function peopleIn(step: YAMLMap | undefined): unknown[] {
   return [
     ...(isMap(who) ? ["from", "to", "of", "at_gnb"].map((key) => who.get(key, true)) : [who]),
     ...(isMap(when) ? ["node", "peer"].map((key) => when.get(key, true)) : []),
+    // `move` has a place there.
+    wordOf(step, "do") === "hand_over" ? step?.get("to", true) : undefined,
   ].filter((one) => one !== undefined);
 }
 

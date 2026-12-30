@@ -25,6 +25,8 @@ const WORDS: Record<Action, string> = {
   vanish: "Vanish, as with an empty battery",
 };
 const ACTIONS = Object.keys(WORDS) as Action[];
+/** Steps that only the text of the file can add. */
+const OTHERS: Readonly<Record<string, string>> = { move: "Go to another place", hand_over: "Go to another gNB" };
 
 /** What an element is, and how to change that without dragging. */
 export function ElementCard(props: {
@@ -142,7 +144,7 @@ export function ElementCard(props: {
         <fieldset class="steps">
           <legend>{kind === "groups" ? "What all its phones do" : "What it does"}</legend>
           {steps.map((step) => {
-            const what = WORDS[step.does as Action] ?? step.does;
+            const what = WORDS[step.does as Action] ?? OTHERS[step.does] ?? step.does;
             return (
               <div key={step.name}>
                 {step.start === undefined ? (

@@ -112,6 +112,20 @@ describe("a scenario that people build", () => {
     for (const name of ["edge", "cache"]) assert.throws(() => rename(text, "west", name), /is called .* already/);
   });
 
+  it("follows the gNB that a phone is handed over to", () => {
+    const text = example("on-the-move.yaml");
+    const targets = (one: string) => [...one.matchAll(/do: hand_over, to: ([a-z-]+)/g)].map(([, name]) => name);
+    const [gnb = ""] = targets(text);
+    assert.notEqual(gnb, "");
+    assert.deepEqual(new Set(targets(rename(text, gnb, "harbor"))), new Set(["harbor"]));
+    // Without the gNB there is no such step, but those that move phones stay.
+    const left = remove(text, gnb);
+    assert.deepEqual(targets(left), []);
+    const moves = (one: string) => read(one).steps.filter(({ does }) => does === "move").length;
+    assert.ok(moves(text) > 0);
+    assert.equal(moves(left), moves(text));
+  });
+
   it("builds a network from nothing", () => {
     const { text: one, name: gnb } = addGnb(EMPTY);
     const { text: two, name: phone } = addPhone(one, gnb);
