@@ -480,9 +480,31 @@ fn the_size_is_known_before_anything_is_added() {
     assert_eq!(found.faults, start.faults + 1);
     assert_eq!(found.points, 3);
     assert_eq!(found.listed_gnbs, start.listed_gnbs + 2);
+    // Each of the two groups that move goes to one gNB. The one at the start does not move.
+    assert_eq!((start.neighbors, found.neighbors), (0, 2));
     let slow = size(&format!("groups: {{b: {}}}", group(20, path)));
     assert_eq!(slow.turns, 360, "every ten seconds");
     assert!(found.turns > 10_000, "{found:?}");
+    // All go to both, which are the same for each group.
+    let to_both = |count| group(count, path).replace("[gnb-1]", "[gnb-1, gnb-2]");
+    let both = size(&format!("groups: {{b: {}, c: {}}}", to_both(1), to_both(2)));
+    assert_eq!(both.neighbors, 4);
+    // Each phone has all streams of its group or its profile.
+    let stream = "{every: 5s, uplink: {size: 1kB}}";
+    let own = format!("traffic: {{a: {stream}, b: {stream}, c: {stream}}}");
+    let mixed = format!(
+        "profiles: {{x: {{traffic: {{a: {stream}, b: {stream}}}}}, y: {{device: camera}}}}\n\
+         groups: {{b: {}, c: {}}}",
+        group(5, &own),
+        group(10, "profile: {x: 30%, y: 70%}")
+    );
+    let with_mixed = base.with(&mixed).unwrap();
+    let added = with_mixed.size().streams - start.streams;
+    let copied = with_mixed.with("copies: {d: {of: b, count: 4}}").unwrap();
+    assert_eq!(copied.size().streams - with_mixed.size().streams, 4 * 3);
+    let camera = size(&format!("groups: {{b: {}}}", group(1, "device: camera"))).streams;
+    let camera = camera - start.streams;
+    assert_eq!(added, 5 * 3 + 3 * 2 + 7 * camera);
     let problem = base.with("phones: 3").err().unwrap();
     assert_eq!((problem.line, problem.column), (1, 9));
 }

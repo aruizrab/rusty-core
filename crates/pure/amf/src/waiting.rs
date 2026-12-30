@@ -15,6 +15,7 @@ use crate::{
     Amf, Config, Event, Failure, Timer, availability, handover, paging,
     phones::{Question, Step},
     reachability,
+    sessions::repeating,
 };
 
 /// T3522, T3550, T3555, T3560 and T3570 (TS 24.501 §10.2).
@@ -57,6 +58,7 @@ impl Timer {
             Self::Configuration(_) => PHONE_TIMEOUT,
             Self::Report => availability::REPORT_TIMEOUT,
             Self::Function(_) => FUNCTION_TIMEOUT,
+            Self::Smf(_) => repeating::FIRST_PAUSE,
             Self::Release(_) => RELEASE_TIMEOUT,
             Self::Paging(_) => paging::ANSWER_TIMEOUT,
             Self::Reachability(_) => config.periodic_update + reachability::LONGER,
@@ -116,6 +118,7 @@ impl Amf {
     pub(crate) fn expired(&mut self, timer: Timer, ctx: &mut Ctx<'_, Self>) {
         let id = match timer {
             Timer::Configuration(id) => return self.configuration_expired(id, ctx),
+            Timer::Smf(id) => return self.smf_is_silent(id, ctx),
             Timer::Report => return self.report_expired(ctx),
             Timer::Paging(supi) => return self.not_answered(supi, ctx),
             Timer::Reachability(supi) => return self.still_silent(supi, ctx),
@@ -177,7 +180,8 @@ impl Amf {
                 _ => self.forget(id, ctx),
             },
             // The connection does not wait for these.
-            Timer::Report
+            Timer::Smf(_)
+            | Timer::Report
             | Timer::Paging(_)
             | Timer::Reachability(_)
             | Timer::Handover(_)

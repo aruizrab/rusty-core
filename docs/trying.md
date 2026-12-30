@@ -13,7 +13,8 @@ If a change cannot be reached from the program yet, say so in the pull request, 
 reachable. It is tried there.
 
 **Never run a pull request from a fork or from Dependabot**, neither as a tester nor to compare it, because that would
-run a stranger's code with your access. These need no report. The author of a fork says in the pull request what they
+run a stranger's code with your access. Only the [private fork of an advisory](#starting-a-tester) is an exception, under
+the condition there. The others need no report. The author of a fork says in the pull request what they
 tried, and the maintainer, for whom it [waits](../GOVERNANCE.md#merging) anyway, decides whether that is enough. For
 Dependabot, the checks and the review have to do.
 
@@ -45,8 +46,9 @@ Start a new general-purpose agent in the checkout of the change, not a fork of y
 > does" in docs/trying.md.
 
 For a fix in the [private fork of an advisory](../SECURITY.md#how-a-fix-gets-out), put the name of the fork in place of
-`aruizrab/rusty-core`, and the advisory in place of the issue. There, the tester comments only in the fork, and posts
-nothing if that fails. If somebody else than the maintainer's account pushed to the fork, there is no tester.
+`aruizrab/rusty-core`, and the advisory in place of the issue. First see who pushed to the fork, as the
+[instructions for reviewers](reviewer-prompt.md) say. If it was not the maintainer's account alone, or you cannot tell,
+there is no tester.
 
 Add nothing. What you explain, a user would not know either. If it is missing, it belongs in the issue or the
 documentation. With Claude Code this is the Agent tool with `subagent_type: general-purpose`, and this file is the
@@ -66,7 +68,8 @@ You use the program and try to break it. Somebody else reviews the code.
 5. Change no file in the repository, except what a build writes to `target/`, and do not commit, push or open issues.
    Stop only programs that you started, and delete your temporary files at the end.
 6. Comment on the pull request with `gh api repos/aruizrab/rusty-core/issues/N/comments`, with the name of the
-   repository that you were given, and end with a link to it:
+   repository that you were given, and end with a link to it. If that is not `aruizrab/rusty-core`, write about it
+   nowhere else, and if the comment fails, your final message is the whole report and you post nothing:
 
    ```text
    Tried: WORKS | PROBLEMS FOUND

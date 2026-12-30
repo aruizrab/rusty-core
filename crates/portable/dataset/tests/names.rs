@@ -102,6 +102,7 @@ fn steps_wait_for_what_the_tables_show() {
         include_str!("../../../../scenarios/faults.yaml"),
         include_str!("../../../../scenarios/misbehaving-phones.yaml"),
         include_str!("../../../../scenarios/moving-phones.yaml"),
+        include_str!("../../../../scenarios/on-the-move.yaml"),
         include_str!("../../../../scenarios/one-phone.yaml"),
         include_str!("../../../../scenarios/policy-changes.yaml"),
         include_str!("../../../../scenarios/slice-outages.yaml"),
@@ -117,6 +118,8 @@ fn steps_wait_for_what_the_tables_show() {
         "UpdateNotify",
         "Withdraw",
         "HandedOver",
+        "HandOver",
+        "Moves",
         "SliceWithdrawn",
     ] {
         assert!(seen.contains(name), "{name} is missing in {seen:?}");

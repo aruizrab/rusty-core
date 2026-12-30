@@ -74,10 +74,13 @@ const WAYS: &[Way] = &[
     Way {
         name: "a core in the browser",
         files: &[
-            "crates/portable/browser/src/archive.rs",
             "crates/portable/browser/src/lib.rs",
             // This runs a scenario or snapshot to its end for its dataset, and changes no live run.
-            "crates/portable/browser/src/recording.rs",
+            "crates/portable/browser-recorder/src/archive.rs",
+            "crates/portable/browser-recorder/src/lib.rs",
+            "crates/portable/browser-recorder/src/recording.rs",
+            "crates/portable/browser/web/recorder.js",
+            "crates/portable/browser/web/answers.js",
             "crates/portable/browser/web/core.js",
             "crates/portable/browser/web/worker.js",
         ],
@@ -133,6 +136,10 @@ const OTHERS: &[(&str, &str)] = &[
     (
         "crates/native/rusty-core/src/describe.rs",
         "it only prints events",
+    ),
+    (
+        "crates/native/rusty-core/src/limits.rs",
+        "it only says what a run may use",
     ),
     (
         "crates/native/rusty-core/src/main.rs",
@@ -370,9 +377,13 @@ fn whoever_reaches_a_core_is_in_the_list() {
             // Elsewhere, and in pages, words such as `Play` can mean anything.
             let is_program = file.starts_with("crates/native/rusty-core/");
             let can_call = is_program
-                || ["crates/native/server/", "crates/portable/browser/"]
-                    .iter()
-                    .any(|it| file.starts_with(it));
+                || [
+                    "crates/native/server/",
+                    "crates/portable/browser/",
+                    "crates/portable/browser-recorder/",
+                ]
+                .iter()
+                .any(|it| file.starts_with(it));
             can_call && !named_in(&text, &calls).is_empty() || is_program && uses_a_command(&text)
         } else {
             !page_calls(&text).is_empty()
@@ -661,6 +672,7 @@ async fn the_same_calls_lead_to_the_same_events() {
     let mut client = grpc(&core).await;
     let request = api::CreateRunRequest {
         scenario: scenario.clone(),
+        limits: None,
     };
     ask(&mut client, "CreateRun", &request).await.unwrap();
     let request = api::StepRequest {

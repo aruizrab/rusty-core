@@ -310,6 +310,7 @@ mod tests {
         let scenario = include_str!("../../../../scenarios/one-gnb.yaml");
         let run = v1alpha1::CreateRunRequest {
             scenario: scenario.to_owned(),
+            ..v1alpha1::CreateRunRequest::default()
         };
         let message = run.encode_to_vec().into();
         Request { message, held }
@@ -433,7 +434,10 @@ mod tests {
     fn playing() -> Control {
         let (run, mut control) = ("run-1".to_owned(), Control::new(Limits::default()));
         let scenario = include_str!("../../../../scenarios/two-groups.yaml").to_owned();
-        let create = v1alpha1::CreateRunRequest { scenario };
+        let create = v1alpha1::CreateRunRequest {
+            scenario,
+            ..v1alpha1::CreateRunRequest::default()
+        };
         call(&mut control, "CreateRun", &request(&create)).unwrap();
         let mut play = v1alpha1::PlayRequest::default();
         play.run.clone_from(&run);
@@ -479,7 +483,10 @@ mod tests {
     async fn a_call_finds_a_run_with_a_speed_at_the_time_of_the_moment() {
         let mut control = Control::new(Limits::default());
         let scenario = include_str!("../../../../scenarios/one-ping.yaml").to_owned();
-        let create = v1alpha1::CreateRunRequest { scenario };
+        let create = v1alpha1::CreateRunRequest {
+            scenario,
+            ..v1alpha1::CreateRunRequest::default()
+        };
         call(&mut control, "CreateRun", &request(&create)).unwrap();
         let (core, commands) = connect();
         let thread = std::thread::spawn(move || super::run(control, commands));

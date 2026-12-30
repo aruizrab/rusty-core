@@ -44,9 +44,6 @@ pub(crate) struct Outbound {
     /// The last chunk that was sent when a loss was noticed. Until it arrives, further
     /// losses do not count (Fast Recovery, RFC 9260 §7.2.4).
     recovers_at: Option<Number>,
-    /// The peer has no room, and what is on its way only tests that (RFC 9260 §6.1,
-    /// rule A). Says whether the peer has answered since.
-    probe: Option<bool>,
 }
 
 /// A message or a part of one.
@@ -120,7 +117,6 @@ impl Outbound {
             lost: 0,
             arrived: 0,
             recovers_at: None,
-            probe: None,
         }
     }
 
@@ -261,13 +257,12 @@ impl Outbound {
                 is_news |=
                     self.process_runs(&sack.runs, advanced, &mut gains, paths, config, now)?;
             }
-            self.peer_window = (sack.window as usize).saturating_sub(self.in_flight);
-            if let Some(answered) = &mut self.probe {
-                *answered = true;
+            let window = sack.window as usize;
+            self.peer_window = window.saturating_sub(self.in_flight);
+            let has_room = window >= self.in_flight;
+            for path in paths.iter_mut() {
+                path.window.refused = !has_room;
             }
-        }
-        if self.in_flight == 0 {
-            self.probe = None;
         }
 
         let recovering = self.recovers_at.is_some();
@@ -424,15 +419,14 @@ impl Outbound {
     }
 
     /// Nothing that was sent on a path was acknowledged in time, so everything on it has to
-    /// be repeated on `other` (RFC 9260 §6.3.3). Returns whether that counts as a failure
-    /// of the peer.
+    /// be repeated on `other` (RFC 9260 §6.3.3).
     pub(crate) fn time_out(
         &mut self,
         path: usize,
         other: usize,
         paths: &mut Paths,
         config: &Config,
-    ) -> bool {
+    ) {
         let mut all = core::mem::take(&mut self.sent);
         for sent in all.iter_mut().filter(|sent| sent.path == path) {
             match sent.fate {
@@ -446,10 +440,6 @@ impl Outbound {
         }
         self.sent = all;
         paths[path].collapse(config);
-        // A peer without room that says so has not failed (RFC 9260 §6.1, rule A).
-        let answered = self.probe;
-        self.probe = answered.map(|_| false);
-        answered != Some(true)
     }
 
     /// Sends what the windows allow (RFC 9260 §6.1). Lost chunks go first. Takes `sack` if
@@ -552,9 +542,6 @@ impl Outbound {
             }
             Next::New => {
                 let part = self.waiting.pop_front().expect("there is a next one");
-                if part.payload.len() > self.peer_window {
-                    self.probe = Some(false);
-                }
                 self.sent.push_back(Sent {
                     part,
                     path,

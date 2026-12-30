@@ -1,0 +1,54 @@
+# yaml-language-server: $schema=../docs/scenario.schema.json
+#
+# A bus is handed over from one gNB to the next. On the way it is slow, and another phone tries to
+# get its connection first. The gNB refuses that one, because it does not have the key of the bus.
+# The format is described in docs/scenarios.md.
+format: 2
+seed: 1
+
+network:
+  plmn: 999-70 # Country code 999 is for internal use, so it matches no operator.
+  slices: ["1"]
+
+radio:
+  environment: urban_macro
+
+gnbs:
+  west:
+    id: 000001/24
+    tracking_area: "000001"
+    position: {x: 0, y: 0}
+  east:
+    id: 000002/24
+    tracking_area: "000001"
+    position: {x: 500, y: 0}
+
+phones:
+  thief:
+    supi: imsi-999700000000001
+    gnb: east
+
+groups:
+  bus:
+    count: 1
+    first_supi: imsi-999700000001001
+    gnbs: [west, east]
+    open_session_after: 1s
+    points: [{x: 0, y: 0}, {x: 500, y: 0}]
+    mobility:
+      model: path
+      speed: 100km/h
+
+timeline:
+  bus-starts: {at: 1s, who: bus, do: register}
+  thief-joins: {at: 1s, who: thief, do: register}
+  # Without it, the bus would arrive in the same instant in which it leaves.
+  slow-bus: {at: 11s, for: 5s, who: {interface: radio, from: bus-1, to: east}, do: delay, by: 400ms}
+  steals: {at: 12100ms, who: thief, do: take_over, every: 10ms, times: 20}
+
+capture:
+  interfaces: [n1, n2, xn]
+  export_keys: true
+
+stop:
+  at: 20s
