@@ -136,7 +136,7 @@ many there are.
 
 | Check | Fails if |
 |---|---|
-| `recording` | Somebody [stopped the run](playing.md) or it reached a [limit](#runs-with-limits) before its scenario ended, or a [capture](#capture) has not as many messages as the event table has `sent` rows on its interface, apart from `N2Lost`, which [is no real message](#events) |
+| `recording` | Somebody [stopped the run](playing.md) or it reached a [limit](#runs-with-limits) before its scenario ended, or a [capture](#capture) has not as many messages as the event table has `sent` rows on its interface, apart from `N2Lost`, which [is no real message](#events), or the table of [phones](#phones) has not as many rows as the run has phones |
 | `steps` | A [step](scenarios.md#steps) of the timeline, or one of its rounds or stages, never began or did not reach everyone whom it was for, except in a later round of a step that repeats [without `times`](scenarios.md#steps-that-repeat), or it had [nobody](scenarios.md#who-does-a-step) to do it, or a phone said that it could not do what it was told, such as sending a ping without a data session |
 | `faults` | A step that goes [wrong](scenarios.md#faults) struck nothing, also with `fault: false`. One that is `optional` may do that. A `disconnect` of a gNB that has not set up its association again strikes nothing |
 | `outcome` | At the end, something is not as it [should be](scenarios.md#run). A stopped run has no such end, so this is `not_checked` |
@@ -360,7 +360,8 @@ FROM 'runs/first/events.parquet' JOIN 'runs/first/phones.parquet' ON node = phon
 WHERE kind = 'sent' GROUP BY profile;
 ```
 
-Phones that were [added to a live run](control-api.md#calls) are not in it. `rusty_core.schema` in the metadata of
+Phones that were [added to a live run](control-api.md#calls) come at the end: again those with a name of their own, then
+those of each group. Phones that have left are still in it. `rusty_core.schema` in the metadata of
 the Parquet file is the version of its columns, always 1 for now.
 
 ### Limits

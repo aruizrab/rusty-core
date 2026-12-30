@@ -123,7 +123,8 @@ Everything that is new or different:
 - A message between core functions that arrives late does not undo what a later one did, and a copy does nothing.
   Before, a late request could end a good data session, bring old limits back, or send packets to the old gNB after a
   handover, without the phone knowing. In the events of a run, the SMF can answer `LateOverlappingRequest` and
-  `TimedOutRequest`, the AMF `TimedOutRequest`, and `N1N2MessageTransfer` names the `context`.
+  `TimedOutRequest`, the AMF `TimedOutRequest`, `N1N2MessageTransfer` names the `context`, and
+  `UpdateSmContext` the message of the SMF that it comes `after`.
 - On a machine with more than one processor, recording hardly slows a core in real time, and recorded simulations take up to
   40% less time. Only at the highest speed does recording [still cost](docs/performance.md#recording-in-real-time) a quarter
   of it or more. If `run` gets more events than it can record, it waits, as before. With the new key `allow_gaps: true` under
