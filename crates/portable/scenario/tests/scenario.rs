@@ -670,7 +670,7 @@ const WORDS: [(&str, &str, &str, &str); 23] = [
         "/$defs/Event/properties/limit",
         "timeline:",
         "timeline:\n  a: {when: {kind: limit, limit: WORD}, who: amf, do: restart}\n  b: {at: 1s, \
-         who: gnb-1, do: change_limits, phones: 5}",
+         who: {interface: n2}, do: change_limits, rate: 1Mbps}",
         "n2",
     ),
     (

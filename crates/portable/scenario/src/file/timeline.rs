@@ -721,7 +721,8 @@ impl StepFile {
         })
     }
 
-    fn limit_change(&self, is_function: impl Fn(&Name) -> bool) -> Option<LimitChange> {
+    /// What it changes, if it does that. `None` too if something is missing.
+    pub(super) fn limit_change(&self, is_function: impl Fn(&Name) -> bool) -> Option<LimitChange> {
         let limits = self.limits();
         Some(match self.limited(is_function)? {
             Place::Cell(gnb) => LimitChange::Cell {
