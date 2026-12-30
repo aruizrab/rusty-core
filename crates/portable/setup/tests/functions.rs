@@ -286,3 +286,37 @@ fn a_part_of_the_phones_waits_as_long_as_all() {
     );
     assert!(alone * 3.0 < whole, "{alone} and {whole}");
 }
+
+/// 600 phones come to an AMF that needs 5 ms for each message.
+const CROWD: &str = r#"
+format: 2
+seed: 1
+network: {plmn: 999-70, slices: ["1"]}
+limits: {functions: {amf: {time: 5ms}}}
+gnbs: {town: {id: 000001/24, tracking_area: "000001"}}
+phones: {}
+groups: {people: {count: 600, first_supi: imsi-999700000000001, gnbs: [town]}}
+timeline: {come: {at: 1s, who: people, do: register, over: 4s}}
+capture: {interfaces: []}
+stop: {at: 2000s}
+"#;
+
+/// How many of them are registered in the end.
+fn registered(yaml: &str) -> usize {
+    let mut simulation = simulation(yaml);
+    // Longer than the 30 minutes for which a phone stays away at most that knows no keys of the network.
+    let end = Time::from_nanos(2_000_000_000_000);
+    simulation.sim.run_until(end, &mut ());
+    let phones = simulation.sim.nodes();
+    let phones =
+        phones.filter(|(_, node)| matches!(node, AnyNode::Phone(phone) if phone.is_registered()));
+    phones.count()
+}
+
+#[test]
+fn an_amf_that_turns_phones_away_serves_all_of_them_in_the_end() {
+    assert_eq!(registered(CROWD), 600);
+    // Without that, it works for phones that have already given up.
+    let without = registered(&CROWD.replacen("5ms", "5ms, back_off: none", 1));
+    assert!(without < 300, "{without}");
+}

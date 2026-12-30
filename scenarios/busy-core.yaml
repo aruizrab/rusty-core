@@ -13,8 +13,9 @@ network:
 
 limits:
   functions:
-    # One message after the other. The first one of each phone takes longer than the others.
-    amf: {at_once: 1, time: 4ms, times: {InitialUeMessage: 10ms}, queue: 80}
+    # One message after the other. The first one of each phone takes longer than the others. With `back_off: none` the
+    # AMF turns nobody away. Without that, most phones would come back only after 15 to 30 minutes.
+    amf: {at_once: 1, time: 4ms, times: {InitialUeMessage: 10ms}, queue: 80, back_off: none}
     # As many as there are, each for a millisecond.
     udm: {at_once: none, time: 1ms}
     upf: {time: 1ms, user_plane: {packets: 20000, rate: 1Gbps, queue: 2MB}}

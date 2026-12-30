@@ -11,7 +11,7 @@ use rusty_core_codec::{
         IdentityType, InitialMessage, KeySet, MobileIdentity, OpenError, RegistrationAccept,
         RegistrationKind, RegistrationRequest, UeSecurityCapability,
     },
-    ngap::{self, AmfUeNgapId, Cause, CauseNas, InitialContextSetupRequest},
+    ngap::{self, AmfUeNgapId, Cause, CauseNas, InitialContextSetupRequest, RrcEstablishmentCause},
     sbi::{
         self, SubscribedSlices, SupiOrSuci,
         nausf::{self, Authentication, Confirmation, EapStep, Method},
@@ -25,6 +25,7 @@ use rusty_core_types::{Guti, Snssai, Supi, Tmsi};
 use crate::{
     Amf, Event, Failure, Timer,
     configuration::Entitlement,
+    congestion::Wish,
     deregistration::leaves_this_access,
     n2::send_ngap,
     nas_transport::{FirstRequest, first_request, read_unverified, uses_new_keys},
@@ -40,6 +41,7 @@ impl Amf {
         &mut self,
         id: AmfUeNgapId,
         octets: &[u8],
+        cause: Option<RrcEstablishmentCause>,
         ctx: &mut Ctx<'_, Self>,
     ) {
         match read_unverified(octets) {
@@ -50,13 +52,15 @@ impl Amf {
                     kind,
                     is_repeated: false,
                 });
-                self.begin(id, octets, &request, was_protected, ctx);
+                let may_wait = !Wish::Registration(kind).is_urgent(cause);
+                self.begin(id, octets, (&request, was_protected), may_wait, ctx);
             }
             Ok((nas::Message::DeregistrationRequest(request), _)) => {
                 self.leave_from_idle(id, octets, &request, ctx);
             }
             Ok((nas::Message::ServiceRequest(request), _)) => {
-                self.begin_service(id, octets, &request, ctx);
+                let may_wait = !Wish::Service(request.kind).is_urgent(cause);
+                self.begin_service(id, octets, &request, may_wait, ctx);
             }
             Ok(_) => {
                 ctx.emit(|| Event::UnexpectedNas(id));
@@ -68,22 +72,22 @@ impl Amf {
         }
     }
 
-    /// Begins with a request on a connection that is not protected yet.
+    /// Begins with a request on a connection that is not protected yet. If it `may_wait`, the AMF can turn the phone
+    /// away.
     fn begin(
         &mut self,
         id: AmfUeNgapId,
         octets: &[u8],
-        request: &RegistrationRequest,
-        was_protected: bool,
+        (request, was_protected): (&RegistrationRequest, bool),
+        may_wait: bool,
         ctx: &mut Ctx<'_, Self>,
     ) {
-        if let Some((InitialMessage::Registration(request), key_set)) = self.recognize(
-            id,
-            octets,
-            self.tmsi_in(&request.identity),
-            request.key_set,
-            ctx,
-        ) {
+        let tmsi = self.tmsi_in(&request.identity);
+        let recognized = self.recognize(id, octets, tmsi, request.key_set, ctx);
+        if may_wait && self.turns_away(id, Wish::Registration(request.kind), ctx) {
+            return;
+        }
+        if let Some((InitialMessage::Registration(request), key_set)) = recognized {
             return self.continue_with_keys(id, &request, key_set, ctx);
         }
         // A phone only protects its request if it has keys. The AMF does not have them,
@@ -253,7 +257,7 @@ impl Amf {
         match self.phones.security(id).map(|security| security.key_set) {
             // The request was protected with them.
             Some(key_set) => self.continue_with_keys(id, request, key_set, ctx),
-            None => self.begin(id, octets, request, was_protected, ctx),
+            None => self.begin(id, octets, (request, was_protected), false, ctx),
         }
     }
 

@@ -90,6 +90,10 @@ pub struct LinkLimits {
     pub queue: Option<u64>,
 }
 
+/// The most that phones stay away that a full AMF turns away, if the file does not say it. That is our choice: 15 to
+/// 30 minutes is also what phones choose by themselves if nothing protects what they are told (TS 24.008 table 11.3a).
+pub const BACK_OFF: Duration = Duration::from_mins(30);
+
 /// What a core function can do.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 #[non_exhaustive]
@@ -112,6 +116,12 @@ pub struct FunctionLimits {
     /// How many messages can wait.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub queue: Option<u32>,
+    /// The most that phones stay away that the AMF turns away while it is full. Zero if it turns nobody away.
+    #[serde(
+        serialize_with = "as_nanos_if_there",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub back_off: Option<Duration>,
     /// What a UPF does with user packets.
     #[serde(skip_serializing_if = "UserPlaneLimits::is_empty")]
     pub user_plane: UserPlaneLimits,

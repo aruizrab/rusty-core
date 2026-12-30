@@ -1161,6 +1161,7 @@ of [several UPFs](#upfs-and-servers). It cannot name a function that the network
 | `times` | How long it needs for some messages instead, by their [`name`](datasets.md#events) in a recording | As `time` says |
 | `at_once` | How many messages it handles at the same time, or `none` for any number | One |
 | `queue` | How many other messages can wait. One more is lost, and who sent it waits for an answer until a timer expires | No limit |
+| `back_off` | Only for the AMF: the most that phones stay away that it [turns away](#phones-that-the-core-turns-away) while it is full, from `2s` to `186min`, or `none` if it turns nobody away | `30min` |
 | `user_plane` | Only for a UPF: what it can do with user packets in both directions together | No limit |
 
 User packets do not count in the other keys, because a UPF handles them apart from its signaling. `user_plane` has keys
@@ -1189,13 +1190,33 @@ of its own. A packet takes as long as the slower of `packets` and `rate` says:
   `limits` of gNBs and in steps: rates, `packets`, `phones`, and the queues of links and functions. What one phone has
   for itself stays, such as delays and the queue of a cell. A function handles as many at once and answers as fast, but
   can then do 5% as much. With few phones, chance matters more, and one phone alone can fill what is left.
-- **Phones and functions do not react yet.** Traffic goes on as before, also if much of it gets lost, and a function that
-  has too much to do turns nobody away ([#730](https://github.com/aruizrab/rusty-core/issues/730)).
+- **Only the AMF defends itself so far**, as the [next section](#phones-that-the-core-turns-away) says. The other
+  functions turn nobody away yet ([#730](https://github.com/aruizrab/rusty-core/issues/730)). Traffic goes on as before,
+  also if much of it gets lost.
 - **There is no measurement behind these numbers.** Choose what fits your study. For the reasons behind the model, see
   [ADR 22](adr/0022-limits-and-congestion.md).
 
 As with faults, `sim` cannot say what should come out of a run with limits. So it exits with 0, and says what would be
 wrong without them.
+
+### Phones that the core turns away
+
+An AMF with a `time` is full from the moment when a message has waited for `full_after` or found no room in the
+`queue`, until nothing waits any more. Meanwhile it answers phones that want to connect with the cause `Congestion` and
+a time for which they stay away (TS 24.501 §5.3.9).
+
+- **Each phone gets a random time** from half of `back_off` to all of it, so that they do not come back together. 3GPP
+  leaves the time open, so the `30min` is our choice.
+- **A phone that has no keys yet does not trust the time**, because anybody could have sent it. It chooses 15 to 30
+  minutes by itself (TS 24.008 table 11.3a), whatever `back_off` says. That is so for every phone that comes for the first
+  time. So let a run last longer than 30 minutes if you want to see all of them come back.
+- **A short `back_off` can make it worse**, because the AMF needs its `time` for each phone that it turns away too. With
+  `2s`, 300 phones that come back in the same second can keep an AMF that needs `5ms` for a message full for good.
+- **Some are never turned away:** phones that are already connected, that the network calls, that leave, or that have an
+  emergency or a high priority.
+- **A phone that is turned away stays registered** if it was. It keeps its data sessions, but cannot use them meanwhile.
+- **With `back_off: none` everybody keeps trying.** Then an AMF can be busy for a long time with requests whose phones
+  have already given up, and register almost nobody.
 
 ### Limits that change
 

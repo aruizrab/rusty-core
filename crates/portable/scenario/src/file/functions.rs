@@ -1,6 +1,7 @@
 //! What core functions can do: `functions` in the section `limits`, and the step `change_limits` for one of them.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::ops::RangeInclusive;
 use std::time::Duration;
 
 use schemars::JsonSchema;
@@ -15,13 +16,19 @@ use super::values::{Rate, Size};
 use super::{File, Problems, Time, place, present, without_default};
 use crate::{
     EXCHANGES, EventInterface, FunctionChange, FunctionLimits, Kind, Name, NewLimit,
-    UserPlaneChange, UserPlaneLimits, faults::UPF, limits::MIN_QUEUE, spanned::Spanned,
+    UserPlaneChange, UserPlaneLimits,
+    events::AMF,
+    faults::UPF,
+    limits::{BACK_OFF, MIN_QUEUE},
+    spanned::Spanned,
 };
 
 /// How many messages a function handles at the same time if the file does not say it.
 const AT_ONCE: u32 = 1;
 /// What a queue of messages does nothing without.
 const NEEDS_TIME: &str = "`time` or `times`, or with `at_once: none`";
+/// What the AMF can tell phones (TS 24.008 table 10.5.163).
+const BACK_OFFS: RangeInclusive<Duration> = Duration::from_secs(2)..=Duration::from_mins(186);
 const NEEDS_SPEED: &str = "`packets` or `rate`";
 
 /// What a core function can do.
@@ -45,6 +52,11 @@ pub(super) struct FunctionFile {
     #[serde(default, deserialize_with = "present")]
     #[schemars(with = "LimitSchema<Count>", transform = without_default)]
     queue: Option<Spanned<OrNone<Count>>>,
+    /// Only for the AMF: the most that phones stay away that it turns away while it is full. It chooses a time from
+    /// half of this on for each. `none` if it turns nobody away.
+    #[serde(default, deserialize_with = "present")]
+    #[schemars(with = "LimitSchema<Time>", extend("default" = "30min"))]
+    back_off: Option<Spanned<OrNone<Time>>>,
     /// What a UPF can do with user packets, in both directions together. They do not count above.
     #[serde(default, deserialize_with = "present")]
     #[schemars(with = "UserPlaneFile", transform = without_default)]
@@ -191,6 +203,9 @@ impl FunctionFile {
             time,
             times,
             queue: or_usual(self.queue.as_ref(), None),
+            back_off: (self.back_off.as_ref())
+                .map(|written| or_usual(Some(written), None).unwrap_or_default())
+                .filter(|time| *time != BACK_OFF),
             user_plane: user_plane.unwrap_or_default(),
         }
     }
@@ -215,6 +230,19 @@ impl FunctionFile {
             && !can_wait(&limits)
         {
             problems.add(*at, useless_queue(NEEDS_TIME));
+        }
+        if let Some(back_off) = &self.back_off {
+            let at = back_off.referenced;
+            if kind != AMF {
+                problems.add(
+                    at,
+                    format!("{name} turns no phones away, only the AMF does"),
+                );
+            } else if matches!(back_off.value, OrNone::Is(Time(time)) if !BACK_OFFS.contains(&time))
+            {
+                let message = "phones can be told to stay away for `2s` to `186min`, or `none`";
+                problems.add(at, message.to_owned());
+            }
         }
         let Some(user_plane) = &self.user_plane else {
             return;

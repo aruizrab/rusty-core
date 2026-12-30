@@ -32,6 +32,7 @@ fn config() -> Config {
         slices: slices(),
         gnbs: None,
         limits: None,
+        back_off: None,
         ciphering: NasAlgorithm::Aes,
         periodic_update: PERIODIC_UPDATE,
         ausf: NodeId::new(3, 0),

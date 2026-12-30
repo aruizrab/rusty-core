@@ -75,6 +75,9 @@ pub enum Message {
     /// To one end of N2, in the name of the other: the association between them is lost.
     /// No node sends this. It is for whoever carries N2, who has to tell both ends.
     N2Lost,
+    /// To a core function, in its own name: whether it gets more messages than it can handle. No node sends this. It
+    /// is for whoever makes messages wait.
+    Overloaded(bool),
     /// Between the AMF and an SMF that asks it.
     Namf(namf::Message),
     /// Between the AMF and the AUSF.
@@ -154,6 +157,7 @@ impl HideKeys for Message {
             Self::DownlinkNotSent(downlink) => Self::DownlinkNotSent(downlink.without_keys()),
             // Carry no key.
             Self::N2Lost
+            | Self::Overloaded(_)
             | Self::Command(
                 Command::Register
                 | Command::Deregister
@@ -218,6 +222,7 @@ impl std::fmt::Debug for Message {
         match self {
             Self::N2(octets) => write!(f, "N2({} octets)", octets.len()),
             Self::N2Lost => f.write_str("N2Lost"),
+            Self::Overloaded(is_overloaded) => write!(f, "Overloaded({is_overloaded})"),
             Self::Namf(message) => message.fmt(f),
             Self::Nausf(message) => message.fmt(f),
             Self::Nnssf(message) => message.fmt(f),
@@ -405,6 +410,7 @@ fn to_amf(message: Message) -> Option<amf::Message> {
     match message {
         Message::N2(octets) => Some(amf::Message::N2(octets)),
         Message::N2Lost => Some(amf::Message::N2Lost),
+        Message::Overloaded(is_overloaded) => Some(amf::Message::Overloaded(is_overloaded)),
         Message::Namf(message) => Some(amf::Message::Namf(message)),
         Message::Nausf(message) => Some(amf::Message::Nausf(message)),
         Message::Nnssf(message) => Some(amf::Message::Nnssf(message)),
@@ -436,6 +442,7 @@ fn to_ausf(message: Message) -> Option<ausf::Message> {
         Message::Nudm(message) => Some(ausf::Message::Nudm(message)),
         Message::N2(_)
         | Message::N2Lost
+        | Message::Overloaded(_)
         | Message::Nnssf(_)
         | Message::Xn(_)
         | Message::XnU(_)
@@ -464,6 +471,7 @@ fn to_udm(message: Message) -> Option<udm::Message> {
         Message::Nudm(message) => Some(message),
         Message::N2(_)
         | Message::N2Lost
+        | Message::Overloaded(_)
         | Message::Xn(_)
         | Message::XnU(_)
         | Message::Namf(_)
@@ -494,6 +502,7 @@ fn to_nssf(message: Message) -> Option<nssf::Message> {
         Message::NssfCommand(command) => Some(nssf::Message::Command(command)),
         Message::N2(_)
         | Message::N2Lost
+        | Message::Overloaded(_)
         | Message::Xn(_)
         | Message::Namf(_)
         | Message::Nausf(_)
@@ -523,6 +532,7 @@ fn to_pcf(message: Message) -> Option<pcf::Message> {
         Message::PcfCommand(command) => Some(pcf::Message::Command(command)),
         Message::N2(_)
         | Message::N2Lost
+        | Message::Overloaded(_)
         | Message::Xn(_)
         | Message::Namf(_)
         | Message::Nausf(_)
@@ -551,6 +561,7 @@ fn to_eir(message: Message) -> Option<eir::Message> {
         Message::Neir(message) => Some(eir::Message::Neir(message)),
         Message::N2(_)
         | Message::N2Lost
+        | Message::Overloaded(_)
         | Message::Xn(_)
         | Message::XnU(_)
         | Message::Namf(_)
@@ -585,6 +596,7 @@ fn to_smf(message: Message) -> Option<smf::Message> {
         Message::SmfCommand(command) => Some(smf::Message::Command(command)),
         Message::N2(_)
         | Message::N2Lost
+        | Message::Overloaded(_)
         | Message::Xn(_)
         | Message::XnU(_)
         | Message::Nausf(_)
@@ -611,6 +623,7 @@ fn to_upf(message: Message) -> Option<upf::Message> {
         Message::N6(packet) => Some(upf::Message::N6(packet)),
         Message::N2(_)
         | Message::N2Lost
+        | Message::Overloaded(_)
         | Message::Xn(_)
         | Message::XnU(_)
         | Message::Namf(_)
@@ -638,6 +651,7 @@ fn to_data_network(message: Message) -> Option<IpPacket> {
         Message::N6(packet) => Some(packet),
         Message::N2(_)
         | Message::N2Lost
+        | Message::Overloaded(_)
         | Message::Xn(_)
         | Message::XnU(_)
         | Message::Namf(_)
@@ -674,6 +688,7 @@ fn to_gnb(message: Message) -> Option<gnb::Message> {
         Message::Downlink(downlink) => Some(gnb::Message::Downlink(downlink)),
         Message::DownlinkNotSent(downlink) => Some(gnb::Message::NotSent(downlink)),
         Message::Namf(_)
+        | Message::Overloaded(_)
         | Message::Nausf(_)
         | Message::Nnssf(_)
         | Message::Nsmf(_)
@@ -698,6 +713,7 @@ fn to_phone(message: Message) -> Option<ue::Message> {
         Message::Command(command) => Some(ue::Message::Command(command)),
         Message::N2(_)
         | Message::N2Lost
+        | Message::Overloaded(_)
         | Message::Xn(_)
         | Message::XnU(_)
         | Message::Namf(_)
@@ -946,6 +962,7 @@ impl From<amf::Message> for Message {
             amf::Message::Command(command) => Self::AmfCommand(command),
             amf::Message::N2(octets) => Self::N2(octets),
             amf::Message::N2Lost => Self::N2Lost,
+            amf::Message::Overloaded(is_overloaded) => Self::Overloaded(is_overloaded),
             amf::Message::Namf(message) => Self::Namf(message),
             amf::Message::Nausf(message) => Self::Nausf(message),
             amf::Message::Neir(message) => Self::Neir(message),

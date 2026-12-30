@@ -8,7 +8,7 @@ use std::{
 
 use rusty_core_codec::traffic::Amount;
 use rusty_core_limits::{Busy, Server};
-use rusty_core_node::{HideKeys, NodeId, Time};
+use rusty_core_node::{EventId, HideKeys, NodeId, Time};
 use rusty_core_sim::{Carried, Report, Reports};
 use serde::{Deserialize, Serialize};
 
@@ -20,7 +20,7 @@ use super::{
     load::Load,
     pipe::Pipe,
 };
-use crate::{Event, Message};
+use crate::{AMF, Event, Message};
 
 /// The functions that need time, and what waits in them.
 #[derive(Clone, Default, Serialize, Deserialize)]
@@ -53,6 +53,15 @@ struct Messages {
     full_after: Duration,
     /// When a step let everything go on, until that is said.
     freed: Option<Time>,
+    /// What the function has to be told about this, and since when.
+    news: Option<(Time, News)>,
+}
+
+/// Whether a function gets more messages than it can handle, and the event that says so.
+#[derive(Clone, Copy, Serialize, Deserialize)]
+struct News {
+    is_overloaded: bool,
+    cause: EventId,
 }
 
 impl Functions {
@@ -107,6 +116,7 @@ impl Functions {
                 fullness: Fullness::default(),
                 full_after,
                 freed: None,
+                news: None,
             });
             messages.push(now, (takes, limits.queue), carried, reports);
         }
@@ -183,7 +193,7 @@ impl Functions {
         let mut lost = Vec::new();
         if let Some(messages) = &mut function.messages {
             lost = messages.server.restart(now);
-            messages.free(of_messages(node), reports);
+            messages.free(now, of_messages(node), reports);
         }
         if let Some(pipe) = &mut function.user_plane {
             lost.extend(pipe.take(now).into_iter().map(|(_, carried)| carried));
@@ -283,8 +293,8 @@ impl Messages {
                     rest: None,
                 }),
             });
-            self.fullness.fill(at, reports);
-            self.free(at, reports);
+            self.fill(now, at, reports);
+            self.free(now, at, reports);
             return;
         }
         self.server.push(now, takes, carried);
@@ -293,7 +303,8 @@ impl Messages {
     fn next_time(&self) -> Option<Time> {
         let too_long = self.too_long().filter(|_| !self.fullness.is_full());
         let done = self.server.next_time().into_iter();
-        done.chain(too_long).chain(self.freed).min()
+        let news = self.news.map(|(since, _)| since);
+        done.chain(too_long).chain(self.freed).chain(news).min()
     }
 
     /// When something has waited for too long, if it still waits then. What is handled does not wait any more.
@@ -309,16 +320,24 @@ impl Messages {
         reports: &mut Reports<'_, Event>,
     ) -> Option<Carried<Message>> {
         let at = of_messages(node);
+        if let Some((_, news)) = self.news.take() {
+            return Some(Carried {
+                cause: news.cause,
+                from: node,
+                to: node,
+                message: Message::Overloaded(news.is_overloaded),
+            });
+        }
         let Some(done) = self.server.pop(now) else {
             if self.too_long().is_some_and(|time| time <= now) {
-                self.fullness.fill(at, reports);
+                self.fill(now, at, reports);
             }
-            self.free(at, reports);
+            self.free(now, at, reports);
             return None;
         };
         let carried = done.item;
         fullness::went_on(at, &carried, done.waited, (0, false), reports);
-        self.free(at, reports);
+        self.free(now, at, reports);
         Some(carried)
     }
 
@@ -331,15 +350,35 @@ impl Messages {
         reports: &mut Reports<'_, Event>,
     ) -> Vec<Carried<Message>> {
         let removed = self.server.remove(now, is_one);
-        self.free(of_messages(node), reports);
+        self.free(now, of_messages(node), reports);
         removed
     }
 
+    /// Says that it is full.
+    fn fill(&mut self, now: Time, at: Where, reports: &mut Reports<'_, Event>) {
+        let cause = self.fullness.fill(at, reports);
+        self.tell(now, at.node, true, cause);
+    }
+
     /// Says that it is not full any more, once nothing has to wait.
-    fn free(&mut self, at: Where, reports: &mut Reports<'_, Event>) {
+    fn free(&mut self, now: Time, at: Where, reports: &mut Reports<'_, Event>) {
         self.freed = None;
         if self.server.waiting() == 0 {
-            self.fullness.empty(at, reports);
+            let cause = self.fullness.empty(at, reports);
+            self.tell(now, at.node, false, cause);
+        }
+    }
+
+    /// Lets a function know if it can do something about that.
+    fn tell(&mut self, now: Time, node: NodeId, is_overloaded: bool, cause: Option<EventId>) {
+        if node == AMF
+            && let Some(cause) = cause
+        {
+            let news = News {
+                is_overloaded,
+                cause,
+            };
+            self.news = Some((now, news));
         }
     }
 }

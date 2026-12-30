@@ -261,6 +261,8 @@ fn message_name(message: &Message) -> String {
         Message::UplinkNotSent(uplink) => format!("{}, not sent", uplink_name(uplink)),
         Message::DownlinkNotSent(downlink) => format!("{}, not sent", downlink_name(downlink)),
         Message::Command(command) => command_name(command),
+        Message::Overloaded(true) => "word that it has too much to do".to_owned(),
+        Message::Overloaded(false) => "word that it has time again".to_owned(),
         // Leaves out which phone it is.
         Message::AmfCommand(amf::Command::Deregister { cause, .. }) => {
             format!("command to remove a phone from the network ({cause:?})")

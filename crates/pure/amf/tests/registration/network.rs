@@ -3,7 +3,7 @@
 use std::{collections::BTreeMap, time::Duration};
 
 use rusty_core_amf::{
-    Amf, Config, Event, Failure, Limits, Message as Sent, PERIODIC_UPDATE, SmfChoice,
+    Amf, BACK_OFF, Config, Event, Failure, Limits, Message as Sent, PERIODIC_UPDATE, SmfChoice,
 };
 use rusty_core_codec::{
     nas::{
@@ -188,7 +188,7 @@ impl Observer<Amf> for Log {
                 Sent::Nnssf(message) => self.nssf.push(message.clone()),
                 Sent::Neir(message) => self.eir.push(message.clone()),
                 Sent::Npcf(message) => self.pcf.push(message.clone()),
-                message @ (Sent::Command(_) | Sent::N2Lost) => {
+                message @ (Sent::Command(_) | Sent::N2Lost | Sent::Overloaded(_)) => {
                     panic!("the AMF sent {message:?}")
                 }
                 message @ (Sent::Namf(_) | Sent::Nsmf(_)) => {
@@ -297,6 +297,7 @@ pub(crate) fn config() -> Config {
         slices: slices(&["1", "2", "3", "4"]),
         gnbs: None,
         limits: None,
+        back_off: Some(BACK_OFF),
         ciphering: NasAlgorithm::Aes,
         periodic_update: PERIODIC_UPDATE,
         ausf: AUSF,

@@ -1,0 +1,228 @@
+//! What the AMF refuses while it gets more messages than it can handle (TS 24.501 §5.3.9).
+
+use std::{collections::BTreeSet, num::NonZeroU16, time::Duration};
+
+use rusty_core_amf::{Config, Event, Failure, Message as Sent};
+use rusty_core_codec::{
+    nas::{
+        self, AccessType, DeregistrationRequest, GmmCause, MobileIdentity, RegistrationKind,
+        RegistrationRequest, ServiceType,
+    },
+    ngap::{Cause, CauseNas, InitialUeMessage, RrcEstablishmentCause},
+};
+
+use crate::{
+    data_sessions::with_sessions, deregistration::OPERATOR, network::*, paging::packets_wait,
+    service, update::changed,
+};
+
+const MINUTE: u16 = 60;
+
+fn overloaded(network: &mut Network, is_overloaded: bool) {
+    let log = network.send(OPERATOR, Sent::Overloaded(is_overloaded));
+    log.assert_silent();
+    assert_eq!(log.reported, []);
+}
+
+/// How long the phone has to stay away. Nobody but the phone and its gNB hears of it.
+#[track_caller]
+fn wait(log: &Log, message: nas::Message) -> u16 {
+    let (cause, wait) = match message {
+        nas::Message::RegistrationReject(reject) => (reject.cause, reject.wait),
+        nas::Message::ServiceReject(reject) => (reject.cause, reject.wait),
+        other => panic!("unexpected {other:?}"),
+    };
+    assert_eq!(cause, GmmCause::Congestion);
+    assert_eq!(log.release_cause(), Cause::Nas(CauseNas::NormalRelease));
+    assert_eq!(
+        (log.n2.len(), &log.ausf[..], &log.udm[..]),
+        (2, &[][..], &[][..])
+    );
+    assert_eq!(log.smf, []);
+    wait.map(NonZeroU16::get).unwrap()
+}
+
+fn is_refused(log: &Log) -> bool {
+    log.reported.iter().any(|event| {
+        matches!(
+            event,
+            Event::ServiceRefused {
+                cause: GmmCause::Congestion,
+                ..
+            } | Event::NotRegistered {
+                reason: Failure::Rejected(GmmCause::Congestion),
+                ..
+            }
+        )
+    })
+}
+
+/// They do not come back together.
+#[test]
+fn new_phones_are_told_different_times() {
+    let mut network = Network::new();
+    overloaded(&mut network, true);
+    let mut times = BTreeSet::new();
+    for _ in 0..50 {
+        let log = network.connect(request());
+        assert_eq!(log.failure(), Failure::Rejected(GmmCause::Congestion));
+        times.insert(wait(&log, log.plain()));
+        network.assert_released();
+    }
+    assert!(times.len() > 10, "{times:?}");
+    assert!(
+        times
+            .iter()
+            .all(|time| (15 * MINUTE..=30 * MINUTE).contains(time))
+    );
+
+    overloaded(&mut network, false);
+    let log = network.connect(request());
+    assert!(!is_refused(&log));
+    network.authenticate(&log);
+}
+
+#[test]
+fn nobody_is_turned_away_if_the_configuration_says_so() {
+    let mut network = Network::with_config(Config {
+        back_off: None,
+        ..config()
+    });
+    overloaded(&mut network, true);
+    assert!(!is_refused(&network.connect(request())));
+}
+
+/// The phone is still registered, with its keys and its sessions, and can go on when the time is over.
+#[test]
+fn a_registered_phone_stays_so() {
+    let (mut network, mut phone) = with_sessions();
+    let service = service::wish(&network, None);
+    let periodic = RegistrationRequest {
+        kind: RegistrationKind::PeriodicUpdate,
+        ..changed(&network, None)
+    };
+    let moved = changed(&network, None);
+    network.disconnect();
+    overloaded(&mut network, true);
+    for request in [service.clone().into(), periodic.into(), moved.into()] {
+        let request: nas::InitialMessage = request;
+        let log = network.connect_in(1, phone.protect_initial(request).unwrap());
+        assert!(is_refused(&log));
+        wait(&log, phone.open(log.nas()).unwrap());
+        network.disconnect();
+        assert_eq!(network.amf().registered_phones(), 1);
+    }
+    let sessions = network.amf().data_sessions().count();
+    overloaded(&mut network, false);
+    let log = network.connect_in(1, phone.protect_initial(service).unwrap());
+    assert!(log.reported.contains(&Event::Recognized(network.id)));
+    assert!(!is_refused(&log));
+    assert_eq!(network.amf().data_sessions().count(), sessions);
+}
+
+/// Those that have priority, and those that the network calls.
+#[test]
+fn urgent_phones_get_in() {
+    let causes = [
+        (RrcEstablishmentCause::Emergency, false),
+        (RrcEstablishmentCause::HighPriorityAccess, false),
+        (RrcEstablishmentCause::MpsPriorityAccess, false),
+        (RrcEstablishmentCause::McsPriorityAccess, false),
+        (RrcEstablishmentCause::MtAccess, false),
+        (RrcEstablishmentCause::MoSignalling, true),
+        (RrcEstablishmentCause::MoData, true),
+        (RrcEstablishmentCause::MoVoiceCall, true),
+    ];
+    for (cause, refused) in causes {
+        let mut network = Network::new();
+        overloaded(&mut network, true);
+        let log = network.n2(InitialUeMessage {
+            establishment_cause: Some(cause),
+            ..first_message(1, encoded(request()))
+        });
+        assert_eq!(is_refused(&log), refused, "{cause:?}");
+    }
+
+    let kinds = [
+        (ServiceType::MobileTerminated, false),
+        (ServiceType::Emergency, false),
+        (ServiceType::EmergencyFallback, false),
+        (ServiceType::HighPriority, false),
+        (ServiceType::Signalling, true),
+        (ServiceType::Data, true),
+    ];
+    for (kind, refused) in kinds {
+        let (mut network, mut phone) = with_sessions();
+        let request = nas::ServiceRequest {
+            kind,
+            ..service::wish(&network, None)
+        };
+        network.disconnect();
+        overloaded(&mut network, true);
+        let log = network.connect_in(1, phone.protect_initial(request).unwrap());
+        assert_eq!(is_refused(&log), refused, "{kind:?}");
+    }
+}
+
+/// Whatever it says that it comes for.
+#[test]
+fn a_phone_that_is_called_gets_in() {
+    let (mut network, mut phone) = with_sessions();
+    let request = service::wish(&network, None);
+    network.disconnect();
+    overloaded(&mut network, true);
+    packets_wait(&mut network, 5);
+    let log = network.connect_in(1, phone.protect_initial(request).unwrap());
+    assert!(!is_refused(&log));
+}
+
+/// And phones may always leave.
+#[test]
+fn whoever_is_connected_goes_on() {
+    let mut network = Network::new();
+    let asked = network.connect(request());
+    overloaded(&mut network, true);
+    let log = network.authenticate(&asked);
+    let mut phone = phone(rusty_core_crypto::NasAlgorithm::Aes);
+    phone.open(log.nas()).unwrap();
+    let log = network.finish(&mut phone, nas::SecurityModeComplete::default());
+    let guti = open_accept(&mut phone, &log).guti.unwrap();
+    network.uplink(phone.protect(&nas::RegistrationComplete.into()).unwrap());
+    let update = changed(&network, None);
+    let log = network.uplink(phone.protect(&update.into()).unwrap());
+    assert!(!is_refused(&log));
+
+    network.disconnect();
+    let leaves = DeregistrationRequest {
+        switch_off: false,
+        access: AccessType::ThreeGpp,
+        key_set: nas::KeySet::native(0),
+        identity: MobileIdentity::Guti(guti),
+    };
+    network.connect_in(1, phone.protect_initial(leaves).unwrap());
+    assert_eq!(network.amf().registered_phones(), 0);
+}
+
+/// A phone that has to stay away for long cannot say that it is still there (§5.3.7).
+#[test]
+fn the_amf_does_not_give_up_a_phone_that_it_told_to_wait() {
+    let minutes = |count: u64| Duration::from_mins(count);
+    for (is_told, is_there) in [(false, false), (true, true)] {
+        let network = Network::with_config(Config {
+            periodic_update: minutes(1),
+            back_off: Some(minutes(60)),
+            ..config()
+        });
+        let (mut network, mut phone) = network.register();
+        let request = changed(&network, None);
+        network.disconnect();
+        overloaded(&mut network, is_told);
+        let log = network.connect_in(1, phone.protect_initial(request).unwrap());
+        assert_eq!(is_refused(&log), is_told);
+        network.disconnect();
+        network.wait(minutes(30));
+        assert_eq!(network.amf().registered_phones(), usize::from(is_there));
+        network.wait(minutes(40));
+        assert_eq!(network.amf().registered_phones(), 0);
+    }
+}

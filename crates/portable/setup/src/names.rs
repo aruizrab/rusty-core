@@ -41,6 +41,7 @@ impl Message {
             Message::Nudm(_) => EventInterface::Nudm,
             Message::Command(_)
             | Message::GnbCommand(_)
+            | Message::Overloaded(_)
             | Message::AmfCommand(_)
             | Message::SmfCommand(_)
             | Message::NssfCommand(_)
@@ -55,7 +56,7 @@ impl Message {
         match self {
             Message::N2(octets) => Some(ngap::Message::decode(octets).ok()?.message.name()),
             Message::Xn(octets) => Some(xnap::Message::decode(octets).ok()?.message.name()),
-            Message::N2Lost => of_variant(self),
+            Message::N2Lost | Message::Overloaded(_) => of_variant(self),
             Message::N3(TunnelDatagram { octets, .. })
             | Message::XnU(TunnelDatagram { octets, .. }) => {
                 Some(gtpu::Packet::decode(octets).ok()?.message.name())

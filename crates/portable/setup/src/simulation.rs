@@ -13,8 +13,8 @@ use rusty_core_gnb::{self as gnb, Gnb};
 use rusty_core_node::{EventId, NodeId, Observer, Time};
 use rusty_core_radio::RadioMap;
 use rusty_core_scenario::{
-    Added, Gnb as GnbSection, Group, Name, NamedStep, Phone as PhoneSection, Radio, Scenario,
-    Subscription, What,
+    Added, BACK_OFF, Gnb as GnbSection, Group, Name, NamedStep, Phone as PhoneSection, Radio,
+    Scenario, Subscription, What,
 };
 use rusty_core_sim::{DuplicateNode, Report, Sim};
 use rusty_core_types::{GnbId, Imei, Imeisv, InvalidIdentifier, Plmn, Supi, Tai};
@@ -23,7 +23,7 @@ use rusty_core_ue::{self as ue, ConcealmentKey, Phone, WrongNetwork};
 
 use crate::{
     AnyNode, Between, Event, Expected, Faults, Message, SimKeys,
-    core::{AMF, Core, SMF, UDM, UPF},
+    core::{AMF, AMF_NAME, Core, SMF, UDM, UPF},
     home_network_key,
     limits::{Limits, NetworkLimits, changes::Changes, limits_of, network_limits},
     measurements::Measurements,
@@ -138,6 +138,7 @@ impl Simulation {
             home_network_keys: home_network_key.into_iter().collect(),
             allowed_gnbs: None,
             limits: None,
+            back_off: back_off(scenario),
             checks_senders: false,
             upfs,
             upf_choice: user_plane::upf_choice(network),
@@ -675,6 +676,14 @@ fn neighbors<'a>(
         };
         Some((gnb_node(gnb.id), neighbor))
     })
+}
+
+/// For how long the AMF turns phones away while it is full, if it does.
+fn back_off(scenario: &Scenario) -> Option<Duration> {
+    let mut functions = scenario.limits.functions.iter();
+    let amf = functions.find(|(name, _)| name.as_str() == AMF_NAME);
+    let written = amf.and_then(|(_, limits)| limits.back_off);
+    Some(written.unwrap_or(BACK_OFF)).filter(|time| !time.is_zero())
 }
 
 #[cfg(test)]

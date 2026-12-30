@@ -6,7 +6,8 @@ use rusty_core_codec::session::BitRate;
 use rusty_core_scenario::{LimitChange, NewLimit, Problem, Scenario, What};
 
 const EXAMPLE: &str = include_str!("../../../../scenarios/busy-core.yaml");
-const AMF: &str = "amf: {at_once: 1, time: 4ms, times: {InitialUeMessage: 10ms}, queue: 80}";
+const AMF: &str =
+    "amf: {at_once: 1, time: 4ms, times: {InitialUeMessage: 10ms}, queue: 80, back_off: none}";
 const CHANGE: &str = "user_plane: {packets: \"20%\"}";
 
 /// The example with this instead of that.
@@ -124,6 +125,34 @@ fn the_hash_only_knows_functions_with_limits() {
 }
 
 #[test]
+fn reads_how_long_the_amf_turns_phones_away() {
+    let read = |amf: &str| parse(&with(AMF, amf));
+    let time = |amf: &str| read(amf).limits.functions["amf"].back_off;
+    assert_eq!(time("amf: {time: 1ms}"), None);
+    assert_eq!(
+        time("amf: {time: 1ms, back_off: 2s}"),
+        Some(Duration::from_secs(2))
+    );
+    assert_eq!(
+        time("amf: {time: 1ms, back_off: 186min}"),
+        Some(Duration::from_mins(186))
+    );
+    assert_eq!(
+        time("amf: {time: 1ms, back_off: none}"),
+        Some(Duration::ZERO)
+    );
+    // It makes no difference whether a file spells out what holds anyway.
+    assert_eq!(
+        read("amf: {time: 1ms, back_off: 30min}").hash(),
+        read("amf: {time: 1ms}").hash()
+    );
+    assert_ne!(
+        read("amf: {time: 1ms, back_off: none}").hash(),
+        read("amf: {time: 1ms}").hash()
+    );
+}
+
+#[test]
 fn rejects_functions_that_make_no_sense() {
     let useless = |needs: &str| {
         format!("nothing ever waits here without {needs}, so this queue does nothing")
@@ -156,6 +185,21 @@ fn rejects_functions_that_make_no_sense() {
             "amf: {user_plane: {rate: 1Gbps}}",
             "{rate",
             "amf handles no user packets, only a UPF does".to_owned(),
+        ),
+        (
+            "smf: {back_off: 1min}",
+            "1min",
+            "smf turns no phones away, only the AMF does".to_owned(),
+        ),
+        (
+            "amf: {back_off: 1999ms}",
+            "1999ms",
+            "phones can be told to stay away for `2s` to `186min`, or `none`".to_owned(),
+        ),
+        (
+            "amf: {back_off: 187min}",
+            "187min",
+            "phones can be told to stay away for `2s` to `186min`, or `none`".to_owned(),
         ),
         (
             "ausf: {times: {Confirmed: 1ms}}",

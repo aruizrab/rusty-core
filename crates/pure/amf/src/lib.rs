@@ -183,6 +183,13 @@
 //! [`Message::N2Lost`]. In each case the connections of these phones end. Those that are
 //! registered stay so and can come back, through any gNB.
 //!
+//! # When it has too much to do
+//!
+//! Whoever runs the AMF says so with [`Message::Overloaded`]. Until that is over, it refuses phones that want a new
+//! connection, with the cause "congestion" and a random time to stay away (TS 24.501 §5.3.9). It serves those that have
+//! priority or that it calls, and lets all go that want to leave. Phones that are connected go on. What it knows about a
+//! registered phone stays, and it does not give the phone up during the time.
+//!
 //! # When an SMF restarts
 //!
 //! The SMF has lost its sessions then. The next time it answers about any session, or has something
@@ -243,6 +250,7 @@ extern crate std;
 mod authentication;
 mod availability;
 mod configuration;
+mod congestion;
 mod deregistration;
 mod equipment;
 mod handover;
@@ -276,11 +284,12 @@ use rusty_core_codec::{
     sbi::{Peers, RecoveryTime},
 };
 use rusty_core_crypto::NasAlgorithm;
-use rusty_core_node::{Ctx, Input, Node, NodeId};
+use rusty_core_node::{Ctx, Input, Node, NodeId, Time};
 use rusty_core_types::{Dnn, GnbId, Guami, PduSessionId, Plmn, Snssai, Supi, Tac};
 use serde::{Deserialize, Serialize};
 
 use availability::Availability;
+pub use congestion::BACK_OFF;
 pub use interface::{Command, Departure, Event, Failure, Message, Timer};
 use paging::Pages;
 use phones::Phones;
@@ -322,6 +331,10 @@ pub struct Config {
     pub smfs: BTreeMap<Snssai, SmfChoice>,
     /// How many strangers can connect. Any number can if this is absent.
     pub limits: Option<Limits>,
+    /// The most that phones stay away that the AMF turns away while it has [too much to do](Message::Overloaded). It
+    /// chooses a time from half of this on for each (T3346, TS 24.501 §5.3.9). Usually [`BACK_OFF`]. If this is
+    /// absent, it turns nobody away.
+    pub back_off: Option<Duration>,
 }
 
 /// How many strangers an AMF remembers. Each can send only messages of limited length, also
@@ -378,6 +391,11 @@ pub struct Amf {
     has_started: bool,
     /// When the SMFs started.
     smfs: Peers,
+    /// Whether it gets more messages than it can handle.
+    is_overloaded: bool,
+    /// Until when phones stay away that were told to for longer than they are silent anyway. Only until their
+    /// connection ends.
+    told_to_wait: BTreeMap<Supi, Time>,
 }
 
 impl Amf {
@@ -386,10 +404,12 @@ impl Amf {
     /// # Errors
     ///
     /// If no gNB could be told about the configuration, because it has no slices
-    /// or too many, or if no phone could be told how often to update its registration.
+    /// or too many, if no phone could be told how often to update its registration, or none how long to stay
+    /// away.
     pub fn new(config: Config) -> Result<Self, EncodeError> {
         ngap::Message::from(ng_setup::response(&config, None)).encode()?;
         reachability::check(config.periodic_update)?;
+        congestion::check(config.back_off)?;
         Ok(Self {
             config,
             gnbs: BTreeMap::new(),
@@ -403,6 +423,8 @@ impl Amf {
             recovery_time: RecoveryTime::ZERO,
             has_started: false,
             smfs: Peers::default(),
+            is_overloaded: false,
+            told_to_wait: BTreeMap::new(),
         })
     }
 
@@ -465,6 +487,7 @@ impl Node for Amf {
                 }
                 Message::N2(octets) => self.receive_ngap(from, &octets, ctx),
                 Message::N2Lost => self.gnb_lost(from, ctx),
+                Message::Overloaded(is_overloaded) => self.is_overloaded = is_overloaded,
                 Message::Namf(message) => self.receive_namf(from, message, ctx),
                 Message::Nsmf(message) => self.receive_nsmf(from, message, ctx),
                 Message::Nausf(message) if from == self.config.ausf => {

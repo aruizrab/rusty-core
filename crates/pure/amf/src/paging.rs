@@ -52,6 +52,11 @@ impl Pages {
         vec![page.session]
     }
 
+    /// Whether the AMF calls this phone right now.
+    pub(crate) fn calls(&self, supi: Supi) -> bool {
+        self.0.contains_key(&supi)
+    }
+
     /// The phone is there, but first updates its registration. That is an answer too (TS 24.501
     /// §5.6.2.2.1).
     pub(crate) fn hold(&mut self, supi: Supi, ctx: &mut Ctx<'_, Amf>) {

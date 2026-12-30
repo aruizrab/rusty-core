@@ -40,6 +40,9 @@ pub enum Message {
     /// From whoever carries N2, in the name of the gNB: the association with it is lost.
     /// Tell both ends, because the gNB has to set up again.
     N2Lost,
+    /// From whoever runs the AMF: whether it gets more messages than it can handle. What it does then is in
+    /// [`Config::back_off`](crate::Config::back_off).
+    Overloaded(bool),
     /// To or from a function that asks the AMF, such as an SMF.
     Namf(namf::Message),
     /// To or from the AUSF.
@@ -71,7 +74,9 @@ impl From<nudm::Message> for Message {
 impl HideKeys for Message {
     fn without_keys(&self) -> Self {
         match self {
-            Self::Command(Command::Deregister { supi: _, cause: _ }) | Self::N2Lost => self.clone(),
+            Self::Command(Command::Deregister { supi: _, cause: _ })
+            | Self::N2Lost
+            | Self::Overloaded(_) => self.clone(),
             Self::N2(octets) => Self::N2(ngap::without_keys(octets)),
             Self::Namf(message) => Self::Namf(message.without_keys()),
             Self::Nausf(message) => Self::Nausf(message.without_keys()),
@@ -92,6 +97,7 @@ impl fmt::Debug for Message {
             Self::Command(command) => command.fmt(f),
             Self::N2(octets) => write!(f, "N2({} octets)", octets.len()),
             Self::N2Lost => f.write_str("N2Lost"),
+            Self::Overloaded(is_overloaded) => write!(f, "Overloaded({is_overloaded})"),
             Self::Namf(message) => message.fmt(f),
             Self::Nausf(message) => message.fmt(f),
             Self::Neir(message) => message.fmt(f),

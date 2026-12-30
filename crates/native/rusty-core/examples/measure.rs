@@ -347,6 +347,7 @@ const fn kind(message: &Message) -> Option<&'static str> {
         | Message::UplinkNotSent(_)
         | Message::DownlinkNotSent(_)
         | Message::Command(_)
+        | Message::Overloaded(_)
         | Message::AmfCommand(_)
         | Message::SmfCommand(_)
         | Message::NssfCommand(_)

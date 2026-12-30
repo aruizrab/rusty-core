@@ -156,6 +156,7 @@ fn a_gnb_of_another_network_is_refused_and_stays_down() {
         slices: vec!["1".parse().unwrap()],
         gnbs: None,
         limits: None,
+        back_off: None,
         ciphering: NasAlgorithm::Aes,
         periodic_update: amf::PERIODIC_UPDATE,
         ausf: node(&original, "ausf"),

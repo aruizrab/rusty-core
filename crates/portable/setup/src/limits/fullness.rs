@@ -104,12 +104,14 @@ impl Fullness {
         }
     }
 
-    pub(super) fn fill(&mut self, at: Where, reports: &mut Reports<'_, Event>) {
-        if !self.is_full {
-            self.is_full = true;
-            let Where { node, limit, peer } = at;
-            reports.add(report(node, LimitEvent::Full { limit, peer }));
+    /// Says that it is full, if that is new. The answer is the event that says so.
+    pub(super) fn fill(&mut self, at: Where, reports: &mut Reports<'_, Event>) -> Option<EventId> {
+        if self.is_full {
+            return None;
         }
+        self.is_full = true;
+        let Where { node, limit, peer } = at;
+        Some(reports.add(report(node, LimitEvent::Full { limit, peer })))
     }
 
     /// Says that it is not full any more, once it is empty.
@@ -119,13 +121,14 @@ impl Fullness {
         }
     }
 
-    /// Says that it is not full any more.
-    pub(super) fn empty(&mut self, at: Where, reports: &mut Reports<'_, Event>) {
-        if self.is_full {
-            self.is_full = false;
-            let Where { node, limit, peer } = at;
-            reports.add(report(node, LimitEvent::Free { limit, peer }));
+    /// Says that it is not full any more, if it was. The answer is the event that says so.
+    pub(super) fn empty(&mut self, at: Where, reports: &mut Reports<'_, Event>) -> Option<EventId> {
+        if !self.is_full {
+            return None;
         }
+        self.is_full = false;
+        let Where { node, limit, peer } = at;
+        Some(reports.add(report(node, LimitEvent::Free { limit, peer })))
     }
 }
 

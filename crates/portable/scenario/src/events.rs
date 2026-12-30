@@ -254,7 +254,7 @@ const fn rows(
     }
 }
 
-const AMF: Kind = Kind::Other("amf");
+pub(crate) const AMF: Kind = Kind::Other("amf");
 const AUSF: Kind = Kind::Other("ausf");
 const UDM: Kind = Kind::Other("udm");
 const SMF: Kind = Kind::Other("smf");

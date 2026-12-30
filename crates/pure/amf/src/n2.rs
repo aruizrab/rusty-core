@@ -241,7 +241,7 @@ impl Amf {
         let id = self.phones.connect(connection, Step::Release);
         ctx.emit(|| Event::PhoneConnected { phone: id, gnb });
         report_ignored(gnb, id, ran_id, ignored, ctx);
-        self.receive_first(id, &octets, ctx);
+        self.receive_first(id, &octets, message.establishment_cause, ctx);
     }
 
     /// Whether no more phones can connect there that did not prove who they are.

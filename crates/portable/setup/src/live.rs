@@ -92,6 +92,8 @@ impl<R: Randomness> LiveCore<R> {
                 new_phones: limits.new_phones,
                 new_phones_at_gnb: limits.new_phones_at_gnb,
             }),
+            // Nobody tells the AMF that it has too much to do.
+            back_off: None,
             checks_senders: true,
             upfs: vec![UpfPlace::only(gnbs, configuration.n3_address)],
             upf_choice: UpfChoice::default(),
