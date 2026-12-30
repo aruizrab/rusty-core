@@ -8,256 +8,272 @@ use rusty_core_codec::{
 };
 use rusty_core_types::PduSessionId;
 use schemars::JsonSchema;
-use serde::Deserialize;
+use serde::{Deserialize, Deserializer, de::Error};
+use serde_json::Value as Json;
 use serde_saphyr::Location;
 
-use super::drawn::{Drawn, FirstFile, PacketCount, PacketLength, SizeText, problem_of};
-use super::{DEFAULT_SESSION, Problems, Time, present, values::Rate, without_default};
+use super::drawn::{
+    self, Drawn, FirstFile, PacketCount, PacketLength, SizeText, Unit, drawn, problem_of,
+};
+use super::yaml::{Wrong, Yaml};
+use super::{DEFAULT_SESSION, Problems, Time, values::Rate, without_default};
 use crate::{
     BurstSize, FirstBurst, GroupStream, Name, Value, spanned::Spanned, traffic::octets_until_next,
 };
 
 /// What a phone exchanges at the same time, by name, such as one stream for each app.
-pub(super) type TrafficFile = BTreeMap<Name, Spanned<StreamFile>>;
+#[derive(Clone)]
+pub(super) struct TrafficFile {
+    /// Those that could be read, and where each is.
+    streams: BTreeMap<Name, (Location, GroupStream)>,
+    /// How many there are in the file.
+    count: usize,
+    wrong: Vec<Wrong>,
+}
 
 /// Bursts of packets between a phone and a host in the data network. The phone begins each one with
 /// `uplink`, and the host answers with `downlink`. Without `uplink`, the host begins by itself.
-#[derive(Clone, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-#[schemars(rename = "Stream")]
+#[derive(JsonSchema)]
+#[expect(dead_code, reason = "only describes the keys in the schema")]
+#[schemars(rename = "Stream", deny_unknown_fields)]
 pub(super) struct StreamFile {
     /// Time from one burst to the next. `{each_time: {average: 5s}}` makes it random.
-    #[schemars(with = "Drawn<Time>")]
-    every: Spanned<Drawn<Time>>,
+    every: Drawn<Time>,
     /// Time from the start of the stream to its first burst. `random` is a time within one `every`,
     /// which each phone draws once. If absent, one `every`.
-    #[serde(default, deserialize_with = "present")]
-    #[schemars(with = "FirstFile", transform = without_default)]
-    first: Option<Spanned<FirstFile>>,
+    #[schemars(default, with = "FirstFile", transform = without_default)]
+    first: Option<FirstFile>,
     /// What the phone sends in each burst. If absent, the host begins by itself.
-    #[serde(default, deserialize_with = "present")]
-    #[schemars(with = "BurstFile", transform = without_default)]
-    uplink: Option<Spanned<BurstFile>>,
+    #[schemars(default, with = "BurstFile", transform = without_default)]
+    uplink: Option<BurstFile>,
     /// What the host sends for each burst: an answer to `uplink`, or by itself without it. If
     /// absent, nothing.
-    #[serde(default, deserialize_with = "present")]
-    #[schemars(with = "BurstFile", transform = without_default)]
-    downlink: Option<Spanned<BurstFile>>,
+    #[schemars(default, with = "BurstFile", transform = without_default)]
+    downlink: Option<BurstFile>,
     /// Number of the data session that the stream uses. It runs while the phone has this one, and
     /// starts over with the next.
-    #[serde(default, deserialize_with = "present")]
-    #[schemars(with = "u8", range(min = 1, max = 15), extend("default" = DEFAULT_SESSION.get()))]
+    #[schemars(default, with = "u8", range(min = 1, max = 15), extend("default" = DEFAULT_SESSION.get()))]
     session: Option<PduSessionId>,
 }
 
 /// The packets of a burst, which are sent at once: `packets` and `octets`, or `size`, or `rate`. All of
 /// them count IP packets with their headers.
-#[derive(Clone, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-#[schemars(rename = "Burst")]
+#[derive(JsonSchema)]
+#[expect(dead_code, reason = "only describes the keys in the schema")]
+#[schemars(rename = "Burst", deny_unknown_fields)]
 struct BurstFile {
     /// How many packets.
-    #[serde(default, deserialize_with = "present")]
-    #[schemars(with = "Drawn<PacketCount>", transform = without_default)]
-    packets: Option<Spanned<Drawn<PacketCount>>>,
+    #[schemars(default, with = "Drawn<PacketCount>", transform = without_default)]
+    packets: Option<Drawn<PacketCount>>,
     /// Length of each of these packets.
-    #[serde(default, deserialize_with = "present")]
-    #[schemars(with = "Drawn<PacketLength>", transform = without_default)]
-    octets: Option<Spanned<Drawn<PacketLength>>>,
+    #[schemars(default, with = "Drawn<PacketLength>", transform = without_default)]
+    octets: Option<Drawn<PacketLength>>,
     /// How much it is in all, such as "500kB". It fills as many packets as it needs.
-    #[serde(default, deserialize_with = "present")]
-    #[schemars(with = "Drawn<SizeText>", transform = without_default)]
-    size: Option<Spanned<Drawn<SizeText>>>,
+    #[schemars(default, with = "Drawn<SizeText>", transform = without_default)]
+    size: Option<Drawn<SizeText>>,
     /// As much as this rate gives until the next burst, such as "4Mbps".
-    #[serde(default, deserialize_with = "present")]
-    #[schemars(with = "Drawn<Rate>", transform = without_default)]
-    rate: Option<Spanned<Drawn<Rate>>>,
+    #[schemars(default, with = "Drawn<Rate>", transform = without_default)]
+    rate: Option<Drawn<Rate>>,
 }
 
 /// How large a burst is in octets if it has a `size` or a `rate`.
 const SIZES: [u64; 2] = [Burst::MIN_OCTETS as u64, Burst::MAX_SIZE];
 
-impl BurstFile {
-    /// `None` if the keys do not fit together.
-    fn size(&self) -> Option<BurstSize> {
-        match self {
-            Self {
-                packets: Some(packets),
-                octets: Some(octets),
-                size: None,
-                rate: None,
-            } => Some(BurstSize::Packets {
-                packets: packets.value.value.clone(),
-                octets: octets.value.value.clone(),
-            }),
-            Self {
-                size: Some(size),
-                packets: None,
-                octets: None,
-                rate: None,
-            } => Some(BurstSize::Size(size.value.value.clone())),
-            Self {
-                rate: Some(rate),
-                packets: None,
-                octets: None,
-                size: None,
-            } => Some(BurstSize::Rate(rate.value.value.clone())),
-            _ => None,
-        }
-    }
-
-    fn check(burst: &Spanned<Self>, every: &Value, problems: &mut Problems) {
-        if burst.value.size().is_none() {
-            let message = "a burst has either `packets` and `octets`, or `size`, or `rate`";
-            return problems.add(burst.referenced, message.to_owned());
-        }
-        let Self {
-            packets,
-            octets,
-            size,
-            rate,
-        } = &burst.value;
-        let count = [1, u64::from(Burst::MAX_PACKETS)];
-        let length = [Burst::MIN_OCTETS, Burst::MAX_OCTETS].map(u64::from);
-        let [least, most] = SIZES;
-        if let Some(packets) = packets {
-            let message = || InvalidBurst.to_string();
-            check_value(packets, count, message, problems);
-        }
-        if let Some(octets) = octets {
-            check_value(octets, length, || InvalidBurst.to_string(), problems);
-        }
-        if let Some(size) = size {
-            let message = || format!("a burst has {least} to {most} octets");
-            check_value(size, SIZES, message, problems);
-        }
-        let Some(rate) = rate else { return };
-        let of_rate = &rate.value.value;
-        if let Some(message) = problem_of(of_rate) {
-            return problems.add(rate.referenced, message);
-        }
-        if problem_of(every).is_some() {
-            return;
-        }
-        // One that comes soon by chance may be too small.
-        let lowest = octets_until_next(of_rate.least_average(), every.least_average());
-        let highest = octets_until_next(of_rate.extremes().1, every.extremes().1);
-        let wrong = if lowest < least {
-            lowest
-        } else if highest > most {
-            highest
-        } else {
-            return;
+impl<'de> Deserialize<'de> for TrafficFile {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let Yaml::Map(written) = Yaml::deserialize(deserializer)? else {
+            return Err(D::Error::custom("`traffic` holds streams by their names"));
         };
-        let message = format!(
-            "this rate can give {wrong} octets until the next burst, but a burst has {least} to {most}"
-        );
-        problems.add(rate.referenced, message);
+        // Older files have the keys of a single stream here. What to write instead is said if this fails.
+        let mut all = written.values();
+        if !all.all(|stream| matches!(stream.value, Yaml::Map(_))) {
+            return Err(D::Error::custom(
+                "each stream in `traffic` is a map with keys such as `every` and `uplink`",
+            ));
+        }
+        let mut found = Self {
+            streams: BTreeMap::new(),
+            count: written.len(),
+            wrong: Vec::new(),
+        };
+        for (name, stream) in written {
+            let read = match Name::try_from(name) {
+                Ok(name) => found.read(&stream).map(|read| (name, read)),
+                Err(error) => stream.wrong(error),
+            };
+            match read {
+                Ok((name, read)) => {
+                    found.streams.insert(name, (stream.referenced, read));
+                }
+                Err(wrong) => found.wrong.push(wrong),
+            }
+        }
+        Ok(found)
     }
 }
 
-/// Reports a value that cannot be or that is not within the limits.
-fn check_value<T>(
-    found: &Spanned<Drawn<T>>,
-    [from, to]: [u64; 2],
-    message: impl Fn() -> String,
-    problems: &mut Problems,
-) {
-    let value = &found.value.value;
-    let (least, most) = value.extremes();
-    let most = value.limit().unwrap_or(most);
-    let message = problem_of(value).or_else(|| (least < from || most > to).then(message));
-    if let Some(message) = message {
-        problems.add(found.referenced, message);
-    }
-}
-
-impl StreamFile {
-    fn session(&self) -> PduSessionId {
-        self.session.unwrap_or(DEFAULT_SESSION)
+impl TrafficFile {
+    fn report(&mut self, at: &Spanned<Yaml>, message: Option<String>) {
+        let wrong = message.map(|message| (at.referenced, message));
+        self.wrong.extend(wrong);
     }
 
-    /// `None` if a burst says something impossible.
-    fn stream(&self) -> Option<GroupStream> {
-        let size = |burst: &Option<Spanned<BurstFile>>| match burst {
-            None => Some(None),
-            Some(burst) => burst.value.size().map(Some),
+    /// Reads a [`StreamFile`]. The first thing that has no meaning ends it.
+    fn read(&mut self, from: &Spanned<Yaml>) -> Result<GroupStream, Wrong> {
+        let names = ["every", "first", "uplink", "downlink", "session"];
+        let [time, first, uplink, downlink, session] = from.keys(names)?;
+        let Some(time) = time else {
+            return from.wrong("a stream needs the key `every`");
         };
-        Some(GroupStream {
-            every: self.every.value.value.clone(),
-            first: match self.first.as_ref().map(|first| &first.value) {
-                None => FirstBurst::Every,
-                Some(FirstFile::Random) => FirstBurst::Random,
-                Some(FirstFile::After(value)) => FirstBurst::After(value.clone()),
-            },
-            uplink: size(&self.uplink)?,
-            downlink: size(&self.downlink)?,
-            session: self.session(),
-        })
-    }
-
-    fn check(&self, at: Location, problems: &mut Problems) {
-        let every = &self.every.value.value;
-        let message = if let Some(message) = problem_of(every) {
+        let every = drawn(time, drawn::time)?;
+        let message = if let Some(message) = problem_of(&every) {
             Some(message)
         } else if every.least_average() == 0 {
             Some("the time between bursts has to be more than zero".to_owned())
-        } else if self.uplink.is_none() && !Schedule::allows(every.most_often()) {
+        } else if uplink.is_none() && !Schedule::allows(every.most_often()) {
             let message =
                 "a host begins a burst at most every `1ms`, on average and as the `median`";
             Some(message.to_owned())
         } else {
             None
         };
-        if let Some(message) = message {
-            problems.add(self.every.referenced, message);
-        }
-        if let Some(Spanned {
-            value: FirstFile::After(first),
-            referenced,
-            ..
-        }) = &self.first
-        {
-            let message = if matches!(first, Value::EachTime(_)) {
-                Some("there is only one first burst, so leave out `each_time`".to_owned())
-            } else {
-                problem_of(first)
-            };
-            if let Some(message) = message {
-                problems.add(*referenced, message);
+        self.report(time, message);
+        let first = match first {
+            None => FirstBurst::Every,
+            Some(written) => {
+                let first = drawn::first(written)?;
+                let message = match &first {
+                    FirstBurst::After(Value::EachTime(_)) => {
+                        Some("there is only one first burst, so leave out `each_time`".to_owned())
+                    }
+                    FirstBurst::After(first) => problem_of(first),
+                    FirstBurst::Every | FirstBurst::Random => None,
+                };
+                self.report(written, message);
+                first
             }
-        }
-        if self.uplink.is_none() && self.downlink.is_none() {
+        };
+        if uplink.is_none() && downlink.is_none() {
             let message = "a stream needs `uplink` or `downlink`".to_owned();
-            problems.add(at, message);
+            self.report(from, Some(message));
         }
-        for burst in self.uplink.iter().chain(&self.downlink) {
-            BurstFile::check(burst, every, problems);
-        }
+        let mut burst = |from: Option<&Spanned<Yaml>>| {
+            let burst = from.map(|from| self.burst(from, &every));
+            burst.transpose()
+        };
+        let (uplink, downlink) = (burst(uplink)?, burst(downlink)?);
+        Ok(GroupStream {
+            uplink,
+            downlink,
+            session: session.map_or(Ok(DEFAULT_SESSION), read_session)?,
+            every,
+            first,
+        })
     }
+
+    /// Reads a [`BurstFile`] of a stream with this time between two bursts.
+    fn burst(&mut self, from: &Spanned<Yaml>, every: &Value) -> Result<BurstSize, Wrong> {
+        let count = [1, u64::from(Burst::MAX_PACKETS)];
+        let length = [Burst::MIN_OCTETS, Burst::MAX_OCTETS].map(u64::from);
+        let [least, most] = SIZES;
+        Ok(match from.keys(["packets", "octets", "size", "rate"])? {
+            [Some(packets), Some(octets), None, None] => {
+                let message = || InvalidBurst.to_string();
+                BurstSize::Packets {
+                    packets: self.within(packets, drawn::whole_number, count, message)?,
+                    octets: self.within(octets, drawn::whole_number, length, message)?,
+                }
+            }
+            [None, None, Some(size), None] => {
+                let message = || format!("a burst has {least} to {most} octets");
+                BurstSize::Size(self.within(size, drawn::size, SIZES, message)?)
+            }
+            [None, None, None, Some(rate)] => {
+                let of_rate = drawn(rate, drawn::rate)?;
+                self.report(rate, problem_of_rate(&of_rate, every));
+                BurstSize::Rate(of_rate)
+            }
+            _ => {
+                return from
+                    .wrong("a burst has either `packets` and `octets`, or `size`, or `rate`");
+            }
+        })
+    }
+
+    /// Reads a value, and reports one that cannot be or that is not within the limits.
+    fn within(
+        &mut self,
+        from: &Spanned<Yaml>,
+        unit: Unit,
+        [lowest, highest]: [u64; 2],
+        message: impl Fn() -> String,
+    ) -> Result<Value, Wrong> {
+        let value = drawn(from, unit)?;
+        let (least, most) = value.extremes();
+        let most = value.limit().unwrap_or(most);
+        let is_outside = least < lowest || most > highest;
+        let message = problem_of(&value).or_else(|| is_outside.then(message));
+        self.report(from, message);
+        Ok(value)
+    }
+}
+
+fn read_session(from: &Spanned<Yaml>) -> Result<PduSessionId, Wrong> {
+    let number = match &from.value {
+        Yaml::Plain(Json::Number(number)) => number.as_u64(),
+        _ => None,
+    };
+    let session = number.and_then(|number| PduSessionId::new(u8::try_from(number).ok()?).ok());
+    match session {
+        Some(session) => Ok(session),
+        None => from.wrong("the number of a data session is from 1 to 15"),
+    }
+}
+
+/// Why a stream cannot have this rate, if it has a burst so often.
+fn problem_of_rate(rate: &Value, every: &Value) -> Option<String> {
+    if let Some(message) = problem_of(rate) {
+        return Some(message);
+    }
+    if problem_of(every).is_some() {
+        return None;
+    }
+    let [least, most] = SIZES;
+    // One that comes soon by chance may be too small.
+    let lowest = octets_until_next(rate.least_average(), every.least_average());
+    let highest = octets_until_next(rate.extremes().1, every.extremes().1);
+    let wrong = if lowest < least {
+        lowest
+    } else if highest > most {
+        highest
+    } else {
+        return None;
+    };
+    Some(format!(
+        "this rate can give {wrong} octets until the next burst, but a burst has {least} to {most}"
+    ))
 }
 
 /// Reports what cannot be, whatever else is in the file.
 pub(super) fn check(traffic: &Spanned<TrafficFile>, problems: &mut Problems) {
-    let count = traffic.value.len();
-    if !(1..=MAX_STREAMS).contains(&count) {
+    if !(1..=MAX_STREAMS).contains(&traffic.value.count) {
         let message = format!("`traffic` holds 1 to {MAX_STREAMS} streams");
         problems.add(traffic.referenced, message);
     }
-    for stream in traffic.value.values() {
-        stream.value.check(stream.referenced, problems);
+    for (at, message) in &traffic.value.wrong {
+        problems.add(*at, message.clone());
     }
 }
 
-/// `None` if a stream says something impossible.
-pub(super) fn streams(traffic: &TrafficFile) -> Option<BTreeMap<Name, GroupStream>> {
-    let each = traffic.iter();
-    each.map(|(name, stream)| Some((name.clone(), stream.value.stream()?)))
+/// What it says, except what has no meaning.
+pub(super) fn streams(traffic: &TrafficFile) -> BTreeMap<Name, GroupStream> {
+    let each = traffic.streams.iter();
+    each.map(|(name, (_, stream))| (name.clone(), stream.clone()))
         .collect()
 }
 
 /// Which data session each stream uses, with its place.
 pub(super) fn sessions(traffic: &TrafficFile) -> impl Iterator<Item = (Location, PduSessionId)> {
-    let each = traffic.values();
-    each.map(|stream| (stream.referenced, stream.value.session()))
+    let each = traffic.streams.values();
+    each.map(|(at, stream)| (*at, stream.session))
 }

@@ -1,27 +1,21 @@
 //! Numbers that each phone draws for itself, as written.
 
 use std::borrow::Cow;
-use std::collections::BTreeMap;
-use std::fmt;
 use std::marker::PhantomData;
 
 use rusty_core_codec::load::Burst;
 use rusty_core_types::Random;
 use schemars::{JsonSchema, Schema, SchemaGenerator};
-use serde::de::{MapAccess, Visitor, value::MapAccessDeserializer};
-use serde::{Deserialize, Deserializer};
+use serde_json::Value as Json;
 
-use super::{Percent, Time, present, values::Rate};
-use crate::Value;
+use super::yaml::{Wrong, Yaml};
+use super::{Percent, Time, values::Rate};
+use crate::{FirstBurst, Value, spanned::Spanned};
 
-/// What a number counts, and how it is written.
-pub(super) trait Unit: JsonSchema {
-    /// Reads what the file has at this place, which is text or a number.
-    fn read(written: Written) -> Result<u64, String>;
-}
+/// Reads a number with its unit.
+pub(super) type Unit = fn(Written) -> Result<u64, String>;
 
 /// A single value as the library gives it.
-#[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) enum Written {
     Text(String),
     Number(u64),
@@ -37,290 +31,220 @@ impl Written {
     }
 }
 
-impl Unit for Time {
-    fn read(written: Written) -> Result<u64, String> {
-        let time = Self::try_from(written.text())?;
-        Ok(u64::try_from(time.0.as_nanos()).unwrap_or(u64::MAX))
-    }
+pub(super) fn time(written: Written) -> Result<u64, String> {
+    let time = Time::try_from(written.text())?;
+    Ok(u64::try_from(time.0.as_nanos()).unwrap_or(u64::MAX))
 }
 
-impl Unit for Rate {
-    fn read(written: Written) -> Result<u64, String> {
-        Self::try_from(written.text()).map(|rate| rate.0.get())
-    }
+pub(super) fn rate(written: Written) -> Result<u64, String> {
+    Rate::try_from(written.text()).map(|rate| rate.0.get())
 }
 
 /// How many octets: a whole number and one of the units B, kB, MB and GB. A kB has 1000 B.
-#[derive(Clone, JsonSchema)]
+#[derive(JsonSchema)]
 #[expect(dead_code, reason = "only describes the text in the schema")]
 #[schemars(rename = "Size")]
 pub(super) struct SizeText(#[schemars(regex(pattern = r"^[1-9][0-9]*(B|kB|MB|GB)$"))] String);
 
-impl Unit for SizeText {
-    fn read(written: Written) -> Result<u64, String> {
-        let text = written.text();
-        let digits = text.bytes().take_while(u8::is_ascii_digit).count();
-        let (number, unit) = text.split_at(digits);
-        let unit: u64 = match unit {
-            "B" => 1,
-            "kB" => 1_000,
-            "MB" => 1_000_000,
-            "GB" => 1_000_000_000,
-            _ => 0,
-        };
-        if number.is_empty() || number.starts_with('0') || unit == 0 {
-            return Err(format!(
-                "invalid size {text:?}, expected a whole number above zero and a unit (B, kB, MB, GB), such as 500kB"
-            ));
-        }
-        let number = number.parse::<u64>().ok();
-        let octets = number.and_then(|number| number.checked_mul(unit));
-        octets.ok_or_else(|| format!("size {text:?} is too large"))
+pub(super) fn size(written: Written) -> Result<u64, String> {
+    let text = written.text();
+    let digits = text.bytes().take_while(u8::is_ascii_digit).count();
+    let (number, unit) = text.split_at(digits);
+    let unit: u64 = match unit {
+        "B" => 1,
+        "kB" => 1_000,
+        "MB" => 1_000_000,
+        "GB" => 1_000_000_000,
+        _ => 0,
+    };
+    if number.is_empty() || number.starts_with('0') || unit == 0 {
+        return Err(format!(
+            "invalid size {text:?}, expected a whole number above zero and a unit (B, kB, MB, GB), such as 500kB"
+        ));
     }
+    let number = number.parse::<u64>().ok();
+    let octets = number.and_then(|number| number.checked_mul(unit));
+    octets.ok_or_else(|| format!("size {text:?} is too large"))
 }
 
 /// How many packets a burst has.
-#[derive(Clone, JsonSchema)]
+#[derive(JsonSchema)]
 #[expect(dead_code, reason = "only describes the number in the schema")]
 pub(super) struct PacketCount(#[schemars(range(min = 1, max = Burst::MAX_PACKETS))] u16);
 
 /// Length of each IP packet.
-#[derive(Clone, JsonSchema)]
+#[derive(JsonSchema)]
 #[expect(dead_code, reason = "only describes the number in the schema")]
 pub(super) struct PacketLength(
     #[schemars(range(min = Burst::MIN_OCTETS, max = Burst::MAX_OCTETS))] u16,
 );
 
-fn whole_number(written: Written) -> Result<u64, String> {
+pub(super) fn whole_number(written: Written) -> Result<u64, String> {
     match written {
         Written::Number(number) => Ok(number),
         Written::Text(text) => Err(format!("invalid number {text:?}, expected a whole one")),
     }
 }
 
-impl Unit for PacketCount {
-    fn read(written: Written) -> Result<u64, String> {
-        whole_number(written)
-    }
-}
-
-impl Unit for PacketLength {
-    fn read(written: Written) -> Result<u64, String> {
-        whole_number(written)
-    }
-}
-
 /// A number, or how each phone draws one.
-#[derive(Clone)]
-pub(super) struct Drawn<T> {
-    pub(super) value: Value,
-    unit: PhantomData<T>,
+pub(super) struct Drawn<T>(PhantomData<T>);
+
+/// Reads a [`Drawn`].
+pub(super) fn drawn(from: &Spanned<Yaml>, read: Unit) -> Result<Value, Wrong> {
+    match &from.value {
+        Yaml::Map(_) => {}
+        Yaml::Plain(_) => return single(from, read).map(Value::Fixed),
+        Yaml::List(_) => {
+            return from.wrong("expected a value, or a map such as {from: ..., to: ...}");
+        }
+    }
+    let Keys {
+        range,
+        one_of,
+        each_time,
+        others,
+    } = Keys::new(from)?;
+    match (range, one_of, each_time) {
+        ([Some(least), Some(most)], None, None) if others.iter().all(Option::is_none) => {
+            Ok(Value::Range(single(least, read)?, single(most, read)?))
+        }
+        ([None, None], Some(all), None) if others.iter().all(Option::is_none) => shares(all, read),
+        ([None, None], None, Some(random)) if others.iter().all(Option::is_none) => {
+            each(random, read).map(Value::EachTime)
+        }
+        ([None, None], None, None) if others.iter().any(Option::is_some) => from.wrong(
+            "`average`, `median` and `at_most` only go inside of `each_time`, such as \
+             {each_time: {average: 5s}}",
+        ),
+        _ => from.wrong(
+            "expected either `from` and `to`, or `one_of`, or `each_time`, and nothing else",
+        ),
+    }
 }
 
 /// The maps that say how to draw. Each has some of the keys.
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Keys {
-    #[serde(default, deserialize_with = "present")]
-    from: Option<Written>,
-    #[serde(default, deserialize_with = "present")]
-    to: Option<Written>,
-    #[serde(default, deserialize_with = "present")]
-    one_of: Option<BTreeMap<Written, Percent>>,
-    #[serde(default, deserialize_with = "present")]
-    each_time: Option<Box<Self>>,
-    #[serde(default, deserialize_with = "present")]
-    median: Option<Written>,
-    #[serde(default, deserialize_with = "present")]
-    average: Option<Written>,
-    #[serde(default, deserialize_with = "present")]
-    at_most: Option<Written>,
+struct Keys<'a> {
+    /// `from` and `to`.
+    range: [Option<&'a Spanned<Yaml>>; 2],
+    one_of: Option<&'a Spanned<Yaml>>,
+    each_time: Option<&'a Spanned<Yaml>>,
+    /// `median`, `average` and `at_most`.
+    others: [Option<&'a Spanned<Yaml>>; 3],
 }
 
-type Read = fn(Written) -> Result<u64, String>;
-
-impl Keys {
-    fn value(self, read: Read) -> Result<Value, String> {
-        match self {
-            Self {
-                from: Some(from),
-                to: Some(to),
-                one_of: None,
-                each_time: None,
-                median: None,
-                average: None,
-                at_most: None,
-            } => Ok(Value::Range(read(from)?, read(to)?)),
-            Self {
-                one_of: Some(all),
-                from: None,
-                to: None,
-                each_time: None,
-                median: None,
-                average: None,
-                at_most: None,
-            } => {
-                let all = all.into_iter();
-                let all = all.map(|(value, percent)| Ok((read(value)?, percent.0)));
-                let mut all = all.collect::<Result<Vec<_>, String>>()?;
-                // Not in the order of their text.
-                all.sort_unstable();
-                Ok(Value::OneOf(all))
-            }
-            Self {
-                each_time: Some(random),
-                from: None,
-                to: None,
-                one_of: None,
-                median: None,
-                average: None,
-                at_most: None,
-            } => random.random(read).map(Value::EachTime),
-            Self {
-                each_time: None,
-                one_of: None,
-                from: None,
-                to: None,
-                ..
-            } if self.average.is_some() || self.median.is_some() || self.at_most.is_some() => Err(
-                "`average`, `median` and `at_most` only go inside of `each_time`, such as \
-                     {each_time: {average: 5s}}"
-                    .to_owned(),
-            ),
-            _ => Err(
-                "expected either `from` and `to`, or `one_of`, or `each_time`, and nothing else"
-                    .to_owned(),
-            ),
-        }
-    }
-
-    /// What `each_time` holds.
-    fn random(self, read: Read) -> Result<Random, String> {
-        let at_most = self.at_most.map(read).transpose()?;
-        match (self.from, self.to, self.median, self.average) {
-            _ if self.one_of.is_some() || self.each_time.is_some() => None,
-            (Some(from), Some(to), None, None) if at_most.is_none() => {
-                let (from, to) = (read(from)?, read(to)?);
-                Some(Random::Uniform { from, to })
-            }
-            (None, None, None, Some(average)) => {
-                let average = read(average)?;
-                Some(Random::Exponential { average, at_most })
-            }
-            (None, None, Some(median), Some(average)) => {
-                let (median, average) = (read(median)?, read(average)?);
-                Some(Random::LogNormal {
-                    median,
-                    average,
-                    at_most,
-                })
-            }
-            _ => None,
-        }
-        .ok_or_else(|| {
-            "`each_time` holds either `from` and `to`, or `average`, or `median` and `average`. \
-             Only the last two can have `at_most`"
-                .to_owned()
-        })
-    }
-}
-
-/// An untagged enum of Serde would not say what is wrong.
-struct SingleOrKeys;
-
-/// What a [`Drawn`] is made of, without its unit, so that all units share the code.
-enum Parts {
-    Single(Written),
-    Keys(Box<Keys>),
-}
-
-impl<'de> Visitor<'de> for SingleOrKeys {
-    type Value = Parts;
-
-    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("a value, or a map such as {from: ..., to: ...}")
-    }
-
-    fn visit_str<E: serde::de::Error>(self, text: &str) -> Result<Parts, E> {
-        Ok(Parts::Single(Written::Text(text.to_owned())))
-    }
-
-    fn visit_u64<E: serde::de::Error>(self, number: u64) -> Result<Parts, E> {
-        Ok(Parts::Single(Written::Number(number)))
-    }
-
-    // These are wrong everywhere, and the unit says so.
-    fn visit_i64<E: serde::de::Error>(self, number: i64) -> Result<Parts, E> {
-        match u64::try_from(number) {
-            Ok(number) => self.visit_u64(number),
-            Err(_) => self.visit_str(&number.to_string()),
-        }
-    }
-
-    fn visit_f64<E: serde::de::Error>(self, number: f64) -> Result<Parts, E> {
-        self.visit_str(&number.to_string())
-    }
-
-    fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<Parts, A::Error> {
-        let keys = Keys::deserialize(MapAccessDeserializer::new(map))?;
-        Ok(Parts::Keys(Box::new(keys)))
-    }
-}
-
-impl<'de> Deserialize<'de> for Written {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        match deserializer.deserialize_any(SingleOrKeys)? {
-            Parts::Single(written) => Ok(written),
-            Parts::Keys(_) => Err(serde::de::Error::custom(
-                "these forms cannot be inside of each other",
-            )),
-        }
-    }
-}
-
-impl Parts {
-    fn value(self, read: Read) -> Result<Value, String> {
-        match self {
-            Self::Single(written) => read(written).map(Value::Fixed),
-            Self::Keys(keys) => keys.value(read),
-        }
-    }
-}
-
-impl<'de, T: Unit> Deserialize<'de> for Drawn<T> {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let parts = deserializer.deserialize_any(SingleOrKeys)?;
-        let value = parts.value(T::read).map_err(serde::de::Error::custom)?;
+impl<'a> Keys<'a> {
+    fn new(from: &'a Spanned<Yaml>) -> Result<Self, Wrong> {
+        let names = [
+            "from",
+            "to",
+            "one_of",
+            "each_time",
+            "median",
+            "average",
+            "at_most",
+        ];
+        let [least, most, one_of, each_time, median, average, at_most] = from.keys(names)?;
         Ok(Self {
-            value,
-            unit: PhantomData,
+            range: [least, most],
+            one_of,
+            each_time,
+            others: [median, average, at_most],
         })
     }
+}
+
+/// Reads a value that is not a map.
+fn single(from: &Spanned<Yaml>, read: Unit) -> Result<u64, Wrong> {
+    let Yaml::Plain(plain) = &from.value else {
+        return from.wrong("these forms cannot be inside of each other");
+    };
+    let written = match (plain.as_u64(), plain.as_str()) {
+        (Some(number), _) => Written::Number(number),
+        (None, Some(text)) => Written::Text(text.to_owned()),
+        // These are wrong everywhere, and the unit says so.
+        (None, None) => Written::Text(plain.to_string()),
+    };
+    read(written).or_else(|message| from.wrong(message))
+}
+
+/// What `one_of` holds.
+fn shares(from: &Spanned<Yaml>, read: Unit) -> Result<Value, Wrong> {
+    let mut all = Vec::new();
+    if !matches!(from.value, Yaml::Map(_)) {
+        return from.wrong("`one_of` holds values with their shares, such as {1s: 50%, 5s: 50%}");
+    }
+    for (value, share) in from.value.entries() {
+        let written = value.parse().map(Written::Number);
+        let written = written.unwrap_or_else(|_| Written::Text(value.clone()));
+        let text = match &share.value {
+            Yaml::Plain(Json::String(text)) => text.clone(),
+            Yaml::Plain(other) => other.to_string(),
+            Yaml::Map(_) | Yaml::List(_) => return share.wrong("expected a share, such as 10%"),
+        };
+        let both = read(written).and_then(|value| Ok((value, Percent::try_from(text)?.0)));
+        all.push(both.or_else(|message| share.wrong(message))?);
+    }
+    // Not in the order of their text.
+    all.sort_unstable();
+    Ok(Value::OneOf(all))
+}
+
+/// What `each_time` holds.
+fn each(from: &Spanned<Yaml>, read: Unit) -> Result<Random, Wrong> {
+    let keys = Keys::new(from)?;
+    let read = |value: &Spanned<Yaml>| single(value, read);
+    let [median, average, at_most] = keys.others;
+    let limit = || at_most.map(read).transpose();
+    match (keys.range, median, average) {
+        _ if keys.one_of.is_some() || keys.each_time.is_some() => {}
+        ([Some(least), Some(most)], None, None) if at_most.is_none() => {
+            return Ok(Random::Uniform {
+                from: read(least)?,
+                to: read(most)?,
+            });
+        }
+        ([None, None], None, Some(average)) => {
+            return Ok(Random::Exponential {
+                average: read(average)?,
+                at_most: limit()?,
+            });
+        }
+        ([None, None], Some(median), Some(average)) => {
+            return Ok(Random::LogNormal {
+                median: read(median)?,
+                average: read(average)?,
+                at_most: limit()?,
+            });
+        }
+        _ => {}
+    }
+    from.wrong(
+        "`each_time` holds either `from` and `to`, or `average`, or `median` and `average`. Only the \
+         last two can have `at_most`",
+    )
 }
 
 /// A time from the start of a stream, or the word `random`.
-#[derive(Clone, JsonSchema)]
+#[derive(JsonSchema)]
+#[expect(dead_code, reason = "only describes the value in the schema")]
 #[schemars(untagged)]
 pub(super) enum FirstFile {
     /// A time within one `every`, drawn once by each phone.
     #[schemars(with = "String", extend("const" = "random"))]
     Random,
     /// So long after the start.
-    After(#[schemars(with = "Drawn<Time>")] Value),
+    After(Drawn<Time>),
 }
 
-impl<'de> Deserialize<'de> for FirstFile {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let parts = deserializer.deserialize_any(SingleOrKeys)?;
-        if matches!(&parts, Parts::Single(Written::Text(word)) if word == "random") {
-            return Ok(Self::Random);
-        }
-        let value = parts.value(Time::read);
-        value.map(Self::After).map_err(serde::de::Error::custom)
+/// Reads a [`FirstFile`].
+pub(super) fn first(from: &Spanned<Yaml>) -> Result<FirstBurst, Wrong> {
+    if matches!(&from.value, Yaml::Plain(Json::String(word)) if word == "random") {
+        return Ok(FirstBurst::Random);
     }
+    drawn(from, time).map(FirstBurst::After)
 }
 
-impl<T: Unit> JsonSchema for Drawn<T> {
+impl<T: JsonSchema> JsonSchema for Drawn<T> {
     fn schema_name() -> Cow<'static, str> {
         format!("{}Drawn", T::schema_name()).into()
     }

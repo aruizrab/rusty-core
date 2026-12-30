@@ -38,6 +38,7 @@ mod traffic;
 mod user_plane;
 mod values;
 mod who;
+mod yaml;
 
 use groups::GroupFile;
 pub use growth::Growth;

@@ -341,10 +341,10 @@ impl ProfileFile {
         traffic.or(self.device.as_ref().map(|device| device.referenced))
     }
 
-    /// What they send and get. Nothing if the file says something impossible.
+    /// What they send and get.
     fn streams(&self) -> Option<BTreeMap<Name, GroupStream>> {
         match (&self.traffic, &self.device) {
-            (Some(traffic), _) => traffic::streams(&traffic.value),
+            (Some(traffic), _) => Some(traffic::streams(&traffic.value)),
             (None, device) => device.as_ref().map(|device| device.value.0.streams()),
         }
     }

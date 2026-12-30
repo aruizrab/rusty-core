@@ -6,102 +6,11 @@ use std::fmt;
 use std::time::Duration;
 
 use rusty_core_codec::load::Burst;
-use serde::de::{Deserialize, Deserializer, MapAccess, SeqAccess, Visitor};
 use serde_json::Value;
 use serde_saphyr::Location;
 
-use super::{FORMAT, Problems, Time, radio::belongs_into_group, read};
+use super::{FORMAT, Problems, Time, radio::belongs_into_group, read, yaml::Yaml};
 use crate::{Name, Problem, spanned::Spanned};
-
-/// Any YAML, with the place of everything in it. A type for each section would make the program for
-/// browsers larger.
-#[derive(Clone)]
-enum Yaml {
-    Map(BTreeMap<String, Spanned<Self>>),
-    List(Vec<Spanned<Self>>),
-    /// A text, a number, `true`, `false` or nothing.
-    Plain(Value),
-}
-
-impl Yaml {
-    fn get(&self, key: &str) -> Option<&Spanned<Self>> {
-        match self {
-            Self::Map(map) => map.get(key),
-            Self::List(_) | Self::Plain(_) => None,
-        }
-    }
-
-    /// What it has under each key. Nothing if it is no map.
-    fn entries(&self) -> impl Iterator<Item = (&String, &Spanned<Self>)> {
-        let map = match self {
-            Self::Map(map) => Some(map),
-            Self::List(_) | Self::Plain(_) => None,
-        };
-        map.into_iter().flatten()
-    }
-
-    fn is_empty(&self) -> bool {
-        match self {
-            Self::Map(map) => map.is_empty(),
-            Self::List(list) => list.is_empty(),
-            Self::Plain(value) => value.is_null(),
-        }
-    }
-}
-
-impl<'de> Deserialize<'de> for Yaml {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        struct Any;
-        impl<'de> Visitor<'de> for Any {
-            type Value = Yaml;
-
-            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-                f.write_str("any YAML")
-            }
-
-            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Yaml, A::Error> {
-                let mut found = BTreeMap::new();
-                while let Some((key, value)) = map.next_entry()? {
-                    found.insert(key, value);
-                }
-                Ok(Yaml::Map(found))
-            }
-
-            fn visit_seq<A: SeqAccess<'de>>(self, mut list: A) -> Result<Yaml, A::Error> {
-                let mut found = Vec::new();
-                while let Some(value) = list.next_element()? {
-                    found.push(value);
-                }
-                Ok(Yaml::List(found))
-            }
-
-            fn visit_str<E>(self, value: &str) -> Result<Yaml, E> {
-                Ok(Yaml::Plain(value.into()))
-            }
-
-            fn visit_bool<E>(self, value: bool) -> Result<Yaml, E> {
-                Ok(Yaml::Plain(value.into()))
-            }
-
-            fn visit_u64<E>(self, value: u64) -> Result<Yaml, E> {
-                Ok(Yaml::Plain(value.into()))
-            }
-
-            fn visit_i64<E>(self, value: i64) -> Result<Yaml, E> {
-                Ok(Yaml::Plain(value.into()))
-            }
-
-            fn visit_f64<E>(self, value: f64) -> Result<Yaml, E> {
-                Ok(Yaml::Plain(value.into()))
-            }
-
-            fn visit_unit<E>(self) -> Result<Yaml, E> {
-                Ok(Yaml::Plain(Value::Null))
-            }
-        }
-        deserializer.deserialize_any(Any)
-    }
-}
 
 /// What to change in a file of another format, or in one that only says that it has this one.
 /// `None` if nothing in it looks like another format.
