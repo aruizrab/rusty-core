@@ -475,7 +475,8 @@ What differs from TS 28.552, or is easy to misread:
 - **A copy of a request can count too.** If a fault repeats a request for a handover, the new gNB
   counts it twice if it came through the AMF. Over Xn, the gNB drops the copy without an answer, and
   it counts once. A request that comes after its own cancellation is dropped there too, and does not
-  count at the new gNB.
+  count at the new gNB. A copy of a request for a data session counts as a request, but the SMF
+  answers only the first one.
 - **All user packets on N3 count**, also those that the UPF then drops. One that
   [stands for many](scenarios.md#traffic) counts as all of them.
 - **A function that restarts** has nothing registered or open any more. What it counted in the

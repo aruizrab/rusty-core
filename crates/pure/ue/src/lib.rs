@@ -274,7 +274,8 @@ impl Attempt {
             self.is_unheard &= *attempt != self.last;
             return true;
         }
-        self.is_unheard
+        // The network calls a phone without a connection, so a page belongs to none.
+        self.is_unheard && !matches!(downlink, Downlink::Page(_))
     }
 }
 

@@ -29,9 +29,6 @@ says how a new section is made.
   moment, so a scenario can give another run than before.
 - A step of a scenario can begin at a random time in a range, after or with another step, or when something happens in
   the run, such as the first handover. See [When a step begins](docs/scenarios.md#when-a-step-begins).
-- Cells and links can have [limits](docs/scenarios.md#limits): how much they carry, how long it takes, how much can wait
-  and how many phones fit. Core functions can need time for messages, and a UPF for user packets, so that they wait or
-  get lost there. Steps change them during a run. Without them, networks have no limits, as before.
 - Several steps can change the policy of a slice or of all phones, or take a slice away, at the same time. The newest one counts.
 - A [skill](docs/ai-agents.md) teaches AI agents, such as Claude Code, Codex, Gemini CLI and Kiro, to use Rusty Core from the
   command line. It is in `skills/rusty-core`, and in the archive of each release.
@@ -86,6 +83,10 @@ says how a new section is made.
   `DataSessionWaits` of the SMF is new.
 - When the UPF does not know the tunnel of a session any more, the gNB lets the session go and tells the core with
   the new message `PduSessionResourceNotify`. So the first packet after a restart of the UPF is enough to find out.
+- A message between core functions that arrives late does not undo what a later one did, and a copy does nothing.
+  Before, a late request could end a good data session, bring old limits back, or send packets to the old gNB after a
+  handover, without the phone knowing. In the events of a run, the SMF can answer `LateOverlappingRequest` and
+  `TimedOutRequest`, the AMF `TimedOutRequest`, and `N1N2MessageTransfer` names the `context`.
 - On a machine with more than one processor, recording hardly slows a core in real time, and recorded simulations take up to
   40% less time. Only at the highest speed does recording [still cost](docs/performance.md#recording-in-real-time) a quarter
   of it or more. If `run` gets more events than it can record, it waits, as before. With the new key `allow_gaps: true` under
