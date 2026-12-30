@@ -92,7 +92,15 @@ impl Phone {
             what,
             since,
         } = unsent;
-        match (what, self.way_out(session)) {
+        let way = self.way_out(session).map_err(|reason| match &self.state {
+            State::Registered(registered)
+                if reason == SendFailure::NoUserPlane && registered.asks_for_nothing() =>
+            {
+                SendFailure::Pausing
+            }
+            _ => reason,
+        });
+        match (what, way) {
             (What::Ping(to), Ok(way)) => self.ping((session, to), since, way, ctx),
             (What::Burst, Ok(way)) => self.send_burst(session, way, ctx),
             (What::Ping(_), Err(reason)) => ctx.emit(|| Event::PingNotSent { session, reason }),

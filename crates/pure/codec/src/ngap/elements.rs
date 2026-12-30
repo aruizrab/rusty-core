@@ -984,6 +984,16 @@ pub struct IeDiagnostics {
     pub error: IeError,
 }
 
+impl fmt::Display for IeDiagnostics {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let fault = match self.error {
+            IeError::NotUnderstood => "is not understood",
+            IeError::Missing => "is missing",
+        };
+        write!(f, "element {} {fault}", self.id)
+    }
+}
+
 impl Aper for IeDiagnostics {
     fn read(from: &mut Decoder<'_>) -> Read<Self> {
         from.sequence(|from, []| {

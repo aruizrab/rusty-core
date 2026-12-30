@@ -139,7 +139,6 @@ pub enum Timer {}
 
 /// What the NSSF reports about itself.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
-#[non_exhaustive]
 pub enum Event {
     /// An AMF said what it supports.
     AvailabilityUpdated(AmfSet),

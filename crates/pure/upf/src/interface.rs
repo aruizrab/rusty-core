@@ -122,7 +122,6 @@ pub enum DropReason {
 /// What the UPF reports about itself. It names a session by the identifier that it gave
 /// it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
-#[non_exhaustive]
 pub enum Event {
     /// An SMF set up an association.
     Associated(NodeId),
