@@ -18,7 +18,10 @@ function measured(name, value) {
 
 const site = join(work, "site");
 let download = 0;
-for (const name of await readdir(site)) download += brotliCompressSync(await readFile(join(site, name))).length;
+for (const entry of await readdir(site, { withFileTypes: true })) {
+  if (entry.name === "licenses") continue; // No page loads them.
+  download += brotliCompressSync(await readFile(join(site, entry.name))).length;
+}
 
 const files = {
   "/": () => `<!doctype html><title>Test</title><script type="module" src="/page.js"></script>`,
