@@ -454,7 +454,7 @@ fn uplink_name(uplink: &gnb::Uplink) -> String {
         gnb::Uplink::Arrive { .. } => "arrival from another gNB",
         gnb::Uplink::Listen(_) => "phone listens for pages",
         gnb::Uplink::StopListening(_) => "phone ignores pages",
-        gnb::Uplink::Silence => "silence of the phone",
+        gnb::Uplink::Silence => "the end of its signal",
         gnb::Uplink::Release => "loss of the radio connection",
     }
     .to_owned()
@@ -1438,6 +1438,7 @@ fn released(why: gnb::ReleaseReason) -> String {
             return format!("the AMF wanted it ({})", reason(cause));
         }
         gnb::ReleaseReason::PhoneLost => "the phone dropped the connection",
+        gnb::ReleaseReason::PhoneSilent => "nothing was heard of the phone any more",
         gnb::ReleaseReason::Reconnected => "the phone connected again",
         gnb::ReleaseReason::Mismatch => "the AMF knows it by other numbers",
         gnb::ReleaseReason::NotAccepted => "the AMF did not accept its first message",
