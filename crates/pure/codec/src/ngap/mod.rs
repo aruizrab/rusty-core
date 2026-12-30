@@ -47,6 +47,7 @@ mod messages;
 mod modification;
 mod path_switch;
 mod reset;
+mod security;
 pub(crate) mod session;
 pub(crate) mod table;
 

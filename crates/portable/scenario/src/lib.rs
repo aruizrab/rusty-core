@@ -24,6 +24,7 @@ mod file;
 mod groups;
 mod limits;
 mod live;
+mod protection;
 mod radio;
 mod server;
 mod spanned;
@@ -46,6 +47,7 @@ pub use live::{
     Access, Block, Configuration, HomeNetworkKeySection, InvalidBlock, KeyFile, Limits,
     LiveCapture, N2, N6, SctpChoice, SubscriberSection,
 };
+pub use protection::{Protection, RadioProtection, UserTraffic};
 pub use radio::{Movement, Radio, Site};
 pub use server::{ServerConfiguration, TlsFiles};
 pub use start::{Anchor, Span, Start, When};
@@ -126,7 +128,7 @@ pub struct Network {
     /// The names of the servers in the data network, besides `internet`, which is always there.
     #[serde(skip_serializing_if = "BTreeSet::is_empty")]
     pub servers: BTreeSet<Name>,
-    /// How signaling is protected.
+    /// How signaling and the packets of phones are protected.
     pub security: Security,
 }
 
@@ -173,6 +175,9 @@ pub struct Gnb {
     /// [`Scenario::limits`] says.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub limits: Option<Limited>,
+    /// What it cannot do for the packets of phones.
+    #[serde(skip_serializing_if = "BTreeSet::is_empty")]
+    pub cannot_protect: BTreeSet<RadioProtection>,
 }
 
 /// A simulated phone.
@@ -250,7 +255,8 @@ fn is_measured_by_default(every: &Duration) -> bool {
     *every == MEASURE_EVERY
 }
 
-/// How signaling is protected. Integrity protection is always 128-NIA2.
+/// How signaling and the packets of phones are protected. The integrity protection of signaling is
+/// always 128-NIA2.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 #[non_exhaustive]
@@ -261,6 +267,9 @@ pub struct Security {
     /// Concealment of the permanent identity when a phone sends it.
     #[serde(default, deserialize_with = "file::word")]
     pub concealment: Concealment,
+    /// Protection of the packets of phones on the radio.
+    #[serde(default, skip_serializing_if = "UserTraffic::is_default")]
+    pub user_traffic: UserTraffic,
 }
 
 /// Encryption of NAS signaling (TS 33.501 §5.5).
