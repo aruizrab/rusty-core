@@ -151,7 +151,7 @@ describe("a live run", () => {
         timer: large,
         expiresNs: large - BigInt(at),
         name: `Name ${at}`,
-        data: `{"é":${at}}`,
+        data: `${at % 5 ? "" : "\ufeff"}{"é":${at}}`,
       }),
     }));
     for (let from = 0; from < all.length; from += 700) {

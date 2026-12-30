@@ -20,7 +20,8 @@ const TEXTS = ["node", "kind", "peer", "interface", "name"] as const;
 const PIECES = ["octets", "data"] as const;
 
 const encoder = new TextEncoder();
-const decoder = new TextDecoder();
+// Without this, it would leave out a mark at the start that says how a text is encoded.
+const decoder = new TextDecoder("utf-8", { ignoreBOM: true });
 
 /** Some events, one after the other. What an event has several of is side by side. */
 class Block {
