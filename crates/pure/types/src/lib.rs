@@ -67,7 +67,7 @@ mod text;
 mod user_plane;
 
 pub use amf::{AmfId, AmfSet, Guami, Guti, STmsi, Tmsi};
-pub use area::{GnbId, Tac, Tai};
+pub use area::{GnbId, ServiceArea, Tac, Tai};
 pub use device::{Imei, Imeisv};
 pub use error::InvalidIdentifier;
 pub use network_name::ServingNetworkName;

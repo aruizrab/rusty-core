@@ -648,6 +648,7 @@ fn request(sessions: Vec<SessionToTakeOver>) -> HandoverRequest {
     };
     let rate = BitRate::new(1_000_000).unwrap();
     HandoverRequest {
+        restrictions: None,
         amf_ue_id: amf_id(70),
         handover_type: HandoverType::Within5g,
         cause: Some(failed(CauseRadioNetwork::HandoverDesirableForRadioReason)),

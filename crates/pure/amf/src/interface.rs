@@ -393,6 +393,13 @@ pub enum Event {
         /// The session that the message is about.
         session: PduSessionId,
     },
+    /// The same, because the contract of the phone leaves out the area where it is.
+    NotServedHere {
+        /// The phone.
+        phone: AmfUeNgapId,
+        /// The session that the message is about.
+        session: PduSessionId,
+    },
     /// The AMF ended a data session, because the phone started anew, replaced it or is
     /// gone. The SMF is told as soon as it has a context for it.
     SessionGivenUp {

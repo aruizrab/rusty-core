@@ -141,6 +141,7 @@ fn parts(message: &Message) -> Parts<'_> {
             allowed_slices: _,
             security_capabilities: _,
             key,
+            restrictions: _,
             nas,
         }) => Parts {
             key: Some(key),
@@ -165,6 +166,7 @@ fn parts(message: &Message) -> Parts<'_> {
             allowed_slices: _,
             container,
             guami: _,
+            restrictions: _,
         }) => Parts {
             key: Some(next_hop),
             container: Some(container),
@@ -215,6 +217,7 @@ fn parts(message: &Message) -> Parts<'_> {
             ran_ue_id: _,
             nas,
             allowed_slices: _,
+            restrictions: _,
         })
         | Message::UplinkNasTransport(UplinkNasTransport {
             amf_ue_id: _,

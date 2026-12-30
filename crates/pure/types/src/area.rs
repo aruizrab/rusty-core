@@ -1,4 +1,7 @@
+use alloc::vec::Vec;
 use core::{fmt, str::FromStr};
+
+use serde::{Deserialize, Serialize};
 
 use crate::{
     InvalidIdentifier, Plmn,
@@ -82,6 +85,31 @@ impl FromStr for Tai {
 impl fmt::Display for Tai {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{}-{}", self.plmn, self.tac)
+    }
+}
+
+/// Where a phone may be served, its service area restriction (TS 23.501 §5.3.4.1.2).
+///
+/// It names areas of the network that serves the phone.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ServiceArea {
+    /// Only in these areas, the allowed area.
+    OnlyIn(Vec<Tai>),
+    /// Everywhere but in these areas, the non-allowed area.
+    NotIn(Vec<Tai>),
+}
+
+impl ServiceArea {
+    /// The most areas that a phone can be told (TS 24.501 §9.11.3.49).
+    pub const MAX_AREAS: usize = 16;
+
+    /// Whether the phone may be served in an area.
+    #[must_use]
+    pub fn allows(&self, area: Tai) -> bool {
+        match self {
+            Self::OnlyIn(areas) => areas.contains(&area),
+            Self::NotIn(areas) => !areas.contains(&area),
+        }
     }
 }
 

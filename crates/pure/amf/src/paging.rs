@@ -139,7 +139,7 @@ impl Amf {
     /// The phone has updated its registration, and gets the user plane for which it was called.
     pub(crate) fn bring_what_waits(&mut self, id: AmfUeNgapId, ctx: &mut Ctx<'_, Self>) {
         if let Some(supi) = self.phones.supi(id) {
-            let called = self.pages.answered(supi, ctx);
+            let called = self.called(supi, ctx);
             if !called.is_empty() {
                 self.activate_sessions(id, supi, None, &called, ctx);
             }
@@ -157,9 +157,10 @@ impl Amf {
     }
 
     /// Nothing comes of it, so the SMF has to know (step 5).
-    fn stop_paging(&mut self, supi: Supi, ctx: &mut Ctx<'_, Self>) {
+    /// Returns whether the phone was called.
+    pub(crate) fn stop_paging(&mut self, supi: Supi, ctx: &mut Ctx<'_, Self>) -> bool {
         let Some(page) = self.pages.0.remove(&supi) else {
-            return;
+            return false;
         };
         if let Some(timer) = page.timer {
             ctx.cancel_timer(timer);
@@ -170,5 +171,6 @@ impl Amf {
             let request = namf::Message::NotifyTransferFailure(Request { id, operation });
             ctx.send(smf, Message::Namf(request));
         }
+        true
     }
 }

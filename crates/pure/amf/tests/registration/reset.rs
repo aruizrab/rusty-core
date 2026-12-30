@@ -253,6 +253,7 @@ fn wrong_numbers_end_the_connections_that_they_name() {
             let mut network = Network {
                 sim: network.sim.clone(),
                 smfs: network.smfs.clone(),
+                service_area: network.service_area.clone(),
                 ..network
             };
             let log = network.n2(message);
@@ -377,12 +378,14 @@ fn refuses_requests_that_only_an_amf_sends() {
         cause: Some(Cause::Nas(CauseNas::Deregister)),
     };
     let downlink = ngap::DownlinkNasTransport {
+        restrictions: None,
         amf_ue_id: amf,
         ran_ue_id: ran,
         nas: NasPdu(vec![1]),
         allowed_slices: None,
     };
     let context = ngap::InitialContextSetupRequest {
+        restrictions: None,
         amf_ue_id: amf,
         ran_ue_id: ran,
         guami: "999-70-010041".parse().unwrap(),
@@ -413,6 +416,7 @@ fn refuses_requests_that_only_an_amf_sends() {
     };
     let both = |procedure| refusal(Some(amf), Some(ran), procedure);
     let handover = ngap::HandoverRequest {
+        restrictions: None,
         amf_ue_id: amf,
         handover_type: ngap::HandoverType::Within5g,
         cause: Some(WRONG_STATE),

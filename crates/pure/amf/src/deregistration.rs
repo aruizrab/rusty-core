@@ -183,6 +183,7 @@ impl Amf {
     fn clean_up(&mut self, supi: Supi, ctx: &mut Ctx<'_, Self>) {
         self.end_sessions(supi, ctx);
         self.end_policy(supi, ctx);
+        self.service_areas.forget(supi);
         if self.known_to_udm.remove(&supi) {
             let operation = DeregisterAmf {
                 supi,

@@ -119,6 +119,7 @@ fn with_tunnel(number: u64, session: u8, tunnel: u32) -> SessionToSetUp {
 /// The phone gets a key and three sessions.
 fn serve(number: u64, ran_ue_id: ngap::RanUeNgapId) -> Vec<ngap::Message> {
     let context = InitialContextSetupRequest {
+        restrictions: None,
         amf_ue_id: amf_id(number),
         ran_ue_id,
         guami: "999-70-010041".parse().unwrap(),

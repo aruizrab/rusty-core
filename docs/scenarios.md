@@ -1038,6 +1038,8 @@ timeline:
 | `session_rate` | The most that each data session may use, as `uplink`, `downlink` or both | 50 Mbit/s up, 100 Mbit/s down |
 | `phone_rate` | The most that all data sessions of a phone may use together | 1 Gbit/s in each direction |
 | `data` | How much data it includes, and what comes then. See [Included data](#included-data) | Nothing is counted |
+| `not_served_in` | The tracking areas where the phone is not served. See [Areas that are left out](#areas-that-are-left-out) | None |
+| `served_only_in` | The only tracking areas where it is served. Not together with `not_served_in` | All |
 
 - **`contract` is a name, a list for equal parts, or names with shares**, as `profile` is. A group can have it, or a
   profile, but not both for one phone. A phone in `phones` can have the name of one.
@@ -1123,6 +1125,30 @@ all traffic arrives.
 
 `left` in the reports of the PCF is what it knows. The UPF reports only when a part is used up or a data session ends,
 so more can be gone already.
+
+#### Areas that are left out
+
+A contract can leave out tracking areas. A phone with such a contract stays registered there, but cannot use data
+(TS 23.501 §5.3.4.1). Try [`left-out-area.yaml`](../scenarios/left-out-area.yaml), in which a bus drives through such an area.
+
+```yaml
+contracts:
+  local: {not_served_in: ["000002"]}
+  at-home: {served_only_in: ["000001", "000003"]}
+```
+
+Each list has 1 to 16 tracking areas, and each area needs a gNB.
+
+- **The phone knows the rule**, because the AMF tells it when it registers. In an area that is left out, it doesn't send
+  pings or traffic, and reports `NotServedHere`.
+- **A data session that it should open or close there waits** until it comes to an area where it is served. It reports
+  `SessionWaits`. What it had open before stays open.
+- **The gNB doesn't hand it over into such an area**, and reports `HandoverNotAllowed`. The phone keeps its connection as
+  long as it hears the old gNB. Then it goes on in the new area, without data.
+- **Nobody can reach it there with data.** The AMF tells the SMF so, and the UPF drops what waited for the phone.
+- **The AMF doesn't rely on the phone**: it refuses what the phone asks for there anyway, with cause #28 of TS 24.501.
+- **`sim` expects no data session** of a phone that stays in such an area. It doesn't check the data sessions of phones
+  that move and have such a contract, because the way decides what they could do.
 
 ### Movement
 

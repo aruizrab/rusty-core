@@ -46,6 +46,13 @@ pub(crate) struct Delivery {
     notify: Option<SmContextRef>,
 }
 
+impl Delivery {
+    /// Whether the gNB gets a tunnel for the data of the session.
+    fn sets_up_user_plane(&self) -> bool {
+        matches!(&self.gnb, Some(part) if matches!(part.command, ToGnb::SetUp(_)))
+    }
+}
+
 /// What the gNB has to do.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 struct GnbPart {

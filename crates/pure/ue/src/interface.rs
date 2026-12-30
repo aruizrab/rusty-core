@@ -524,6 +524,15 @@ pub enum Event {
         /// The data network.
         dnn: Option<Dnn>,
     },
+    /// The network registered the phone where its contract does not let it use any service. The phone
+    /// asks for nothing until it is in another area (TS 24.501 §5.3.5.2).
+    NotServedHere,
+    /// The phone was told to open or close a data session, and does so once it is in an area where it
+    /// is served.
+    SessionWaits {
+        /// Its number.
+        session: PduSessionId,
+    },
     /// A data session that the phone was told to open did not open.
     SessionNotOpened {
         /// Its number.
@@ -693,6 +702,9 @@ pub enum SendFailure {
     /// The session has no user plane, and the phone does not ask for one, because T3525 runs: the
     /// network did not answer its last service requests (TS 24.501 §5.6.1.7 a).
     Pausing,
+    /// The session has no user plane, and the phone does not ask for one, because its contract leaves
+    /// out the area where it is (TS 24.501 §5.3.5.2).
+    NotServedHere,
     /// The phone has no IPv4 address in the session.
     NoIpv4Address,
     /// The rules of the session do not say in which flow to send it, or not in a way
@@ -707,6 +719,7 @@ impl fmt::Display for SendFailure {
             Self::NotOpen => "the session is not open",
             Self::NoUserPlane => "the session has no user plane",
             Self::Pausing => PAUSING,
+            Self::NotServedHere => "the contract of the phone leaves out the area where it is",
             Self::NoIpv4Address => "the phone has no IPv4 address",
             Self::NoFlow => "the phone does not know which flow to use",
         })

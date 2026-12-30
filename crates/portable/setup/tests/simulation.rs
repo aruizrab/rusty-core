@@ -346,6 +346,7 @@ fn the_key_of_a_phone_stays_out_of_what_is_shown_or_stored() {
     let sim = &mut simulation.sim;
     run(sim);
     let request = InitialContextSetupRequest {
+        restrictions: None,
         amf_ue_id: 1.try_into().unwrap(),
         ran_ue_id: 0.into(),
         guami: "999-70-010041".parse().unwrap(),

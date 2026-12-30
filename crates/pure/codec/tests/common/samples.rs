@@ -12,7 +12,7 @@ use rusty_core_codec::{
     xnap,
 };
 use rusty_core_types::{
-    GnbId, Guami, Guti, PduSessionId, Qfi, STmsi, Snssai, Tac, Tai, Teid, Tmsi,
+    GnbId, Guami, Guti, PduSessionId, Qfi, STmsi, ServiceArea, Snssai, Tac, Tai, Teid, Tmsi,
 };
 
 pub(crate) const RAND: [u8; 16] = [0x11; 16];
@@ -454,6 +454,7 @@ fn handover(amf_ue_id: ngap::AmfUeNgapId, ran_ue_id: ngap::RanUeNgapId) -> Vec<n
             }],
             allowed_slices: slices(),
             container: source_container().encode().unwrap(),
+            restrictions: Some(Box::new(restrictions())),
             guami: "999-70-010041".parse().unwrap(),
         }
         .into(),
@@ -605,6 +606,7 @@ pub(crate) fn ngap() -> Vec<ngap::Message> {
             amf_ue_id,
             ran_ue_id,
             nas: nas.clone(),
+            restrictions: Some(Box::new(restrictions())),
             allowed_slices: Some(slices()),
         }
         .into(),
@@ -636,6 +638,7 @@ pub(crate) fn ngap() -> Vec<ngap::Message> {
                 eutra_integrity: 0x4000,
             },
             key: ngap::KGnb::from_bytes(KEY),
+            restrictions: Some(Box::new(restrictions())),
             nas: Some(nas.clone()),
         }
         .into(),
@@ -1018,6 +1021,10 @@ pub(crate) fn nas() -> Vec<nas::Message> {
             access: nas::AccessType::ThreeGpp,
             guti: Some(guti),
             tracking_areas: Some(vec![tai("999-70", 1), tai("999-70", 0x01_0203)]),
+            service_area: Some(Box::new(ServiceArea::NotIn(vec![
+                tai("999-70", 3),
+                tai("999-70", 5),
+            ]))),
             allowed_slices: Some(slices()),
             refused_slices: refused_slices(),
             sessions: Some([5].map(session).into()),
@@ -1028,6 +1035,10 @@ pub(crate) fn nas() -> Vec<nas::Message> {
             access: nas::AccessType::Both,
             guti: None,
             tracking_areas: Some(vec![tai("999-70", 1), tai("001-001", 2)]),
+            service_area: Some(Box::new(ServiceArea::OnlyIn(vec![
+                tai("999-70", 1),
+                tai("001-001", 2),
+            ]))),
             allowed_slices: None,
             refused_slices: vec![],
             sessions: None,
@@ -1192,6 +1203,30 @@ pub(crate) fn nas() -> Vec<nas::Message> {
     ]
 }
 
+/// Restrictions with every part that is implemented.
+fn restrictions() -> ngap::MobilityRestrictions {
+    let codes = |codes: &[u32]| codes.iter().map(|&code| Tac::new(code).unwrap()).collect();
+    ngap::MobilityRestrictions {
+        serving: "999-70".parse().unwrap(),
+        forbidden: vec![ngap::ForbiddenAreas {
+            plmn: "999-70".parse().unwrap(),
+            areas: codes(&[7, 8, 9]),
+        }],
+        service: vec![
+            ngap::ServiceAreas {
+                plmn: "999-70".parse().unwrap(),
+                allowed: codes(&[1, 0x01_0203]),
+                not_allowed: vec![],
+            },
+            ngap::ServiceAreas {
+                plmn: "001-001".parse().unwrap(),
+                allowed: vec![],
+                not_allowed: codes(&[2]),
+            },
+        ],
+    }
+}
+
 fn xnap_handover_request() -> xnap::HandoverRequest {
     let ngap::SourceContainer {
         rrc,
@@ -1238,6 +1273,7 @@ fn xnap_handover_request() -> xnap::HandoverRequest {
             ambr: ambr(),
             sessions: vec![first, second],
             rrc: rrc.0.into(),
+            restrictions: Some(Box::new(restrictions())),
         },
         history: Some(xnap::History(history)),
     }

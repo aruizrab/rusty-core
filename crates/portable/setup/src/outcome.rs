@@ -115,7 +115,7 @@ fn outcome(simulation: &Simulation) -> (Totals, Vec<String>) {
                 let open = open.map(|(session, _)| (id, session));
                 let open: Vec<_> = open.collect();
                 totals.sessions += open.len();
-                if is_predictable {
+                if is_predictable && !expected.has_unknown_sessions(id) {
                     sessions.extend(open);
                 }
                 let answers = phone.answered_pings();

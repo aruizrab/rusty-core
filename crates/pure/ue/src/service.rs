@@ -63,6 +63,9 @@ enum Limit {
     /// The network does not serve the phone where it is, for this cause. The phone may not
     /// ask until it registers again, or until T3247 expires if it doubts that.
     Barred { cause: GmmCause, is_doubted: bool },
+    /// The contract of the phone leaves out the area where it is, as the network told it. The phone
+    /// asks for nothing there, and does what it wants once it is in another area (§5.3.5.2).
+    NotServed,
 }
 
 /// What the phone does once it has a connection.
@@ -110,6 +113,18 @@ impl Service {
         if let Limit::Pausing(timer) = core::mem::take(&mut self.limit) {
             ctx.cancel_timer(timer);
         }
+    }
+
+    /// Keeps something for another area.
+    fn keep(&mut self, errand: Errand, ctx: &mut Ctx<'_>) {
+        match &errand {
+            Errand::Open(Wanted { session, .. }) | Errand::Close(session) => {
+                let session = *session;
+                ctx.emit(|| Event::SessionWaits { session });
+            }
+            Errand::Repeat(_) => {}
+        }
+        self.errands.push(errand);
     }
 
     /// Gives up what the phone wanted. What waits in the phone to be sent fails with it.
@@ -161,11 +176,28 @@ impl Registered {
         }
     }
 
+    /// Whether the phone is where its contract does not let it use a service.
+    pub(crate) fn is_not_served_here(&self) -> bool {
+        let service = self.service.as_ref();
+        service.is_some_and(|it| matches!(it.limit, Limit::NotServed))
+    }
+
+    /// The phone is in another area, where it may be served or not. The network says so when it
+    /// accepts the update.
+    pub(crate) fn may_be_served(&mut self) {
+        if self.is_not_served_here()
+            && let Some(service) = &mut self.service
+        {
+            service.limit = Limit::None;
+        }
+    }
+
     /// Whether the phone can say something about its sessions right now. With a connection in a
     /// restricted area it may not (§5.3.5.2).
     pub(crate) fn may_use_connection(&self) -> bool {
         let service = self.service.as_ref();
-        self.connected && !service.is_some_and(|it| matches!(it.limit, Limit::Barred { .. }))
+        let is_limited = |limit: &Limit| matches!(limit, Limit::Barred { .. } | Limit::NotServed);
+        self.connected && !service.is_some_and(|it| is_limited(&it.limit))
     }
 
     /// Whether T3525 runs.
@@ -180,6 +212,7 @@ impl Registered {
         match service.limit {
             Limit::Pausing(_) => errand.fail(SessionFailure::Pausing, ctx),
             Limit::Barred { cause, .. } => errand.fail(SessionFailure::ServiceRejected(cause), ctx),
+            Limit::NotServed => service.keep(errand, ctx),
             Limit::None => service.errands.push(errand),
         }
     }
@@ -240,9 +273,10 @@ impl Registered {
     fn wants_service(&self) -> bool {
         let service = self.service.as_ref();
         service.is_some_and(|it| {
-            // It wants nothing of its own while it may not ask.
-            !it.is_asking()
-                && (it.is_called || !it.errands.is_empty() || !it.uplink_data.is_empty())
+            // It wants nothing of its own while it may not ask, or cannot have it where it is.
+            let wants_more = !it.errands.is_empty() || !it.uplink_data.is_empty();
+            let may_ask = !matches!(it.limit, Limit::NotServed);
+            !it.is_asking() && (it.is_called || wants_more && may_ask)
         })
     }
 
@@ -250,6 +284,11 @@ impl Registered {
     pub(crate) fn stop_asking(&mut self, reason: SessionFailure, ctx: &mut Ctx<'_>) {
         if let Some(service) = self.service.as_mut().filter(|it| it.is_asking()) {
             service.stop_asking(ctx);
+            if matches!(service.limit, Limit::NotServed) {
+                // It only answered a call.
+                service.is_called = false;
+                return;
+            }
             service.fail_errands(reason, ctx);
             if service.attempts == 0 && matches!(service.limit, Limit::None) {
                 self.service = None;
@@ -459,10 +498,11 @@ impl Phone {
         };
         service.stop_asking(ctx);
         let limit = core::mem::take(&mut service.limit);
+        let is_not_served = matches!(limit, Limit::NotServed);
         if let Limit::Pausing(timer) = limit {
             // It has what it paused for (§10.2).
             ctx.cancel_timer(timer);
-        } else if matches!(limit, Limit::Barred { .. }) {
+        } else if matches!(limit, Limit::Barred { .. } | Limit::NotServed) {
             // It may still be where it was.
             registered.service = Some(Box::new(Service {
                 limit,
@@ -472,7 +512,49 @@ impl Phone {
         registered.connected = true;
         ctx.emit(|| Event::ServiceAccepted);
         registered.sessions.keep_only(accept.sessions.as_ref(), ctx);
+        if let Some(limited) = registered.service.as_mut().filter(|_| is_not_served) {
+            limited.errands = service.errands;
+            return;
+        }
         self.do_errands(registered, *service, ctx);
+    }
+
+    /// The network accepted a registration, or an update of it, and said where it serves the phone
+    /// (§5.3.5.2). A refusal of an earlier service counts no more, nor do failed attempts
+    /// (§5.6.1.1). So the phone does what it wants, or keeps it for another area.
+    pub(crate) fn may_ask_again(
+        &mut self,
+        registered: &mut Registered,
+        is_served: bool,
+        ctx: &mut Ctx<'_>,
+    ) {
+        let was_served = !registered.is_not_served_here();
+        let service = registered.service.take();
+        let service = service.map(|mut service| {
+            service.stop(ctx);
+            service
+        });
+        if is_served {
+            if let Some(service) = service {
+                self.do_errands(registered, *service, ctx);
+            }
+            return;
+        }
+        let mut limited = Service {
+            limit: Limit::NotServed,
+            ..Service::default()
+        };
+        if was_served {
+            ctx.emit(|| Event::NotServedHere);
+        }
+        for errand in service.into_iter().flat_map(|service| service.errands) {
+            if was_served {
+                limited.keep(errand, ctx);
+            } else {
+                limited.errands.push(errand);
+            }
+        }
+        registered.service = Some(Box::new(limited));
     }
 
     /// Does what waited for a connection.

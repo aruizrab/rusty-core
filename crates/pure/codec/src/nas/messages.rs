@@ -3,11 +3,11 @@
 //! To add one, write its type and its [`Convert`], and add a row to `messages!`.
 //! Then add it to `samples.rs` and `any.rs` of the tests, which every check uses.
 
-use alloc::{collections::BTreeSet, vec::Vec};
+use alloc::{boxed::Box, collections::BTreeSet, vec::Vec};
 use core::fmt;
 
 use oxirush_nas::{Error as WireError, nas_5gs as wire};
-use rusty_core_types::{Dnn, Guti, PduSessionId, STmsi, Snssai, Tai};
+use rusty_core_types::{Dnn, Guti, PduSessionId, STmsi, ServiceArea, Snssai, Tai};
 use wire::GmmMessage as Wire;
 
 use super::{
@@ -21,8 +21,9 @@ use super::{
         key_set_from_wire, key_set_to_wire, kind_from_wire, kind_to_wire, left_access_from_wire,
         left_access_to_wire, refused_from_wire, refused_to_wire, request_from_wire,
         request_to_wire, response_from_wire, response_to_wire, s_tmsi_from_wire, s_tmsi_to_wire,
-        service_from_wire, service_to_wire, sessions_from_wire, sessions_to_wire, slice_from_wire,
-        slice_to_wire, slices_from_wire, slices_to_wire, timer_from_wire, timer_to_wire,
+        service_area_from_wire, service_area_to_wire, service_from_wire, service_to_wire,
+        sessions_from_wire, sessions_to_wire, slice_from_wire, slice_to_wire, slices_from_wire,
+        slices_to_wire, timer_from_wire, timer_to_wire,
     },
     envelope::Pdu,
     sm::{back_off_from_wire, back_off_to_wire},
@@ -278,6 +279,8 @@ pub struct RegistrationAccept {
     pub guti: Option<Guti>,
     /// Where it can move without telling the network, 1 to 16 areas.
     pub tracking_areas: Option<Vec<Tai>>,
+    /// Where it may be served, 1 to 16 areas, if not everywhere.
+    pub service_area: Option<Box<ServiceArea>>,
     /// The slices it may use, 1 to 8.
     pub allowed_slices: Option<Vec<Snssai>>,
     /// The slices that it asked for and may not use, up to 8.
@@ -309,6 +312,7 @@ impl Convert for RegistrationAccept {
                 _ => None,
             },
             tracking_areas: wire.tai_list.as_ref().and_then(areas_from_wire),
+            service_area: (wire.service_area_list.as_ref()).and_then(service_area_from_wire),
             allowed_slices: wire.allowed_nssai.as_ref().and_then(slices_from_wire),
             refused_slices: (wire.rejected_nssai.as_ref()).map_or_else(Vec::new, refused_from_wire),
             sessions: status_from_wire(wire.pdu_session_status),
@@ -324,6 +328,9 @@ impl Convert for RegistrationAccept {
             .transpose()?;
         wire.tai_list = (self.tracking_areas.as_ref())
             .map(|areas| areas_to_wire(areas))
+            .transpose()?;
+        wire.service_area_list = (self.service_area.as_ref())
+            .map(|area| service_area_to_wire(area))
             .transpose()?;
         wire.allowed_nssai = (self.allowed_slices.as_ref())
             .map(|slices| slices_to_wire(slices, "allowed_slices"))

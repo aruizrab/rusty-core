@@ -30,7 +30,9 @@ use crate::{Amf, Event, SmfChoice, handover::NOT_NOW, n2::send_ngap, phones::Reg
 /// The AMF could not pass a message of a phone on. TS 24.501 §5.4.5.3.2 e) has #91 for
 /// the case that the subscription or the slice does not have the data network, but here
 /// only the SMF knows that.
-const NOT_FORWARDED: GmmCause = GmmCause::PayloadWasNotForwarded;
+pub(super) const NOT_FORWARDED: GmmCause = GmmCause::PayloadWasNotForwarded;
+/// The phone may not be served where it is (TS 24.501 §5.4.5.3.1 i).
+const NOT_SERVED: GmmCause = GmmCause::RestrictedServiceArea;
 
 impl Amf {
     /// Passes a message of a registered phone to the SMF that serves the session, or
@@ -60,12 +62,15 @@ impl Amf {
                 // The phone has no older session with this number any more, also if it does
                 // not get the new one (TS 24.501 §5.4.5.2.5 a) 12).
                 self.give_up_session(id, supi, session, ctx);
+                if self.is_barred(supi) {
+                    return self.send_back(id, supi, session, (payload, NOT_SERVED), ctx);
+                }
                 let slice = slice.unwrap_or(registration.default_slice);
                 // The phone may not know yet that the slice went away.
                 let is_there = is_allowed && !self.is_slice_away(id, slice);
                 let choice = self.config.smfs.get(&slice).filter(|_| is_there);
                 let Some(choice) = choice.cloned() else {
-                    return self.send_back(id, supi, session, payload, ctx);
+                    return self.send_back(id, supi, session, (payload, NOT_FORWARDED), ctx);
                 };
                 let SmfChoice {
                     smf,
@@ -98,13 +103,20 @@ impl Amf {
             (None, Some(owner)) => {
                 self.phone_said(id, owner, (supi, session), payload, ctx);
             }
+            // What a phone says without a kind of request, such as that it ends a session, goes on
+            // (TS 24.501 §5.4.5.2.5 a) 15).
+            (Some(RequestType::Existing | RequestType::Modification), _)
+                if self.is_barred(supi) =>
+            {
+                self.send_back(id, supi, session, (payload, NOT_SERVED), ctx);
+            }
             (Some(RequestType::Modification), Some(owner)) if is_allowed => {
                 self.phone_said(id, owner, (supi, session), payload, ctx);
             }
             // The slice is not allowed, no SMF has the session (yet), or it is something
             // that is not implemented: a session that comes from another access or from 4G,
             // one over several accesses, or an emergency.
-            _ => self.send_back(id, supi, session, payload, ctx),
+            _ => self.send_back(id, supi, session, (payload, NOT_FORWARDED), ctx),
         }
     }
 
@@ -114,19 +126,25 @@ impl Amf {
         self.gnb(connection.gnb).map(|gnb| gnb.id)
     }
 
-    /// Returns a message to the phone that no SMF got (TS 24.501 §5.4.5.3.1 e).
+    /// Returns a message to the phone that no SMF got, and says why (TS 24.501 §5.4.5.3.1 e and i).
     pub(super) fn send_back(
         &mut self,
         id: AmfUeNgapId,
         supi: Supi,
         session: PduSessionId,
-        nas: NasContainer,
+        (nas, cause): (NasContainer, GmmCause),
         ctx: &mut Ctx<'_, Self>,
     ) {
-        ctx.emit(|| Event::NotForwarded { phone: id, session });
+        ctx.emit(|| {
+            if cause == NOT_SERVED {
+                Event::NotServedHere { phone: id, session }
+            } else {
+                Event::NotForwarded { phone: id, session }
+            }
+        });
         let delivery = Delivery {
             nas: Some(nas),
-            cause: Some(NOT_FORWARDED),
+            cause: Some(cause),
             ..Delivery::new(supi, session)
         };
         self.deliver(delivery, ctx);

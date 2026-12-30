@@ -2,14 +2,16 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use rusty_core_types::{ServiceArea, Tac};
 use schemars::JsonSchema;
 use serde::Deserialize;
 
 use super::data::DataFile;
 use super::profiles::{MixFile, PortionFile};
 use super::timeline::RatesFile;
+use super::values::TacText;
 use super::{File, GroupFile, Problems, present, without_default};
-use crate::{Contract, ContractMix, Contracts, Name, Rates, spanned::Spanned};
+use crate::{Contract, ContractMix, Contracts, Name, Rates, ServedAreas, spanned::Spanned};
 
 /// The section `contracts`.
 pub(super) type ContractFiles = BTreeMap<Name, Spanned<ContractFile>>;
@@ -33,17 +35,32 @@ pub(super) struct ContractFile {
     #[serde(default, deserialize_with = "present")]
     #[schemars(with = "DataFile", transform = without_default)]
     pub(super) data: Option<Spanned<DataFile>>,
+    /// The tracking areas where the phone is not served: it is registered there, but cannot use data. 1 to 16.
+    #[serde(default, deserialize_with = "present")]
+    #[schemars(with = "Vec<TacText>", length(min = 1, max = 16), extend("uniqueItems" = true), transform = without_default)]
+    not_served_in: Option<Areas>,
+    /// The only tracking areas where the phone is served. 1 to 16. Does not go with `not_served_in`.
+    #[serde(default, deserialize_with = "present")]
+    #[schemars(with = "Vec<TacText>", length(min = 1, max = 16), extend("uniqueItems" = true), transform = without_default)]
+    served_only_in: Option<Areas>,
 }
+
+/// Tracking areas as written.
+type Areas = Spanned<Vec<Spanned<Tac>>>;
 
 impl ContractFile {
     pub(super) fn into_contract(self) -> Contract {
         let rates = |rates: Option<Spanned<RatesFile>>| {
             rates.map_or_default(|rates| Rates::new(rates.value.into_rates()))
         };
+        let areas = |areas: Areas| areas.value.into_iter().map(|area| area.value).collect();
+        let not_served_in = (self.not_served_in).map(|it| ServedAreas::NotServedIn(areas(it)));
+        let served_only_in = (self.served_only_in).map(|it| ServedAreas::ServedOnlyIn(areas(it)));
         Contract {
             session_rate: rates(self.session_rate),
             phone_rate: rates(self.phone_rate),
             data: self.data.map(|data| data.value.into_data()),
+            areas: not_served_in.or(served_only_in),
         }
     }
 }
@@ -91,7 +108,34 @@ pub(super) fn having(mix: Option<&Spanned<MixFile>>, contracts: &[Name]) -> Havi
     Having::Some
 }
 
+/// Reports areas where no gNB is, those that are there twice, and too few or too many.
+fn check_areas(listed: &Areas, known: &BTreeSet<Tac>, problems: &mut Problems) {
+    if listed.value.is_empty() || listed.value.len() > ServiceArea::MAX_AREAS {
+        let message = format!(
+            "this needs 1 to {} tracking areas, because a phone cannot be told more",
+            ServiceArea::MAX_AREAS
+        );
+        problems.add(listed.referenced, message);
+        return;
+    }
+    let areas = listed.value.iter();
+    for area in areas.clone().filter(|area| !known.contains(&area.value)) {
+        let message = format!("no gNB is in tracking area {}", area.value);
+        problems.add(area.referenced, message);
+    }
+    problems.repeats(
+        areas.map(|area| (area.referenced, area.value)).collect(),
+        |area, place| format!("tracking area {area} is already {place}"),
+    );
+}
+
 impl File {
+    /// The tracking areas of all gNBs.
+    fn areas(&self) -> BTreeSet<Tac> {
+        let gnbs = self.gnbs.values();
+        gnbs.map(|gnb| gnb.tracking_area.value).collect()
+    }
+
     /// Reports what is wrong in the contracts themselves, in profiles and for listed phones. Groups are
     /// checked on their own.
     pub(super) fn check_contracts(&self, problems: &mut Problems) {
@@ -101,15 +145,25 @@ impl File {
             let message = format!("a scenario has at most {} contracts", Contracts::MOST);
             problems.add(last.referenced, message);
         }
+        let areas = self.areas();
         for contract in self.contracts.values() {
             let ContractFile {
                 session_rate,
                 phone_rate,
                 data,
+                not_served_in,
+                served_only_in,
             } = &contract.value;
             self.check_who_counts(&contract.value, problems);
             if let Some(data) = data {
                 data.value.check(problems);
+            }
+            if let (Some(_), Some(only)) = (not_served_in, served_only_in) {
+                let message = "a contract has either `not_served_in` or `served_only_in`, not both";
+                problems.add(only.referenced, message.to_owned());
+            }
+            for listed in [not_served_in, served_only_in].into_iter().flatten() {
+                check_areas(listed, &areas, problems);
             }
             for (key, rate) in [("session_rate", session_rate), ("phone_rate", phone_rate)] {
                 if let Some(rate) = rate
@@ -182,6 +236,7 @@ impl File {
         let of_phones = self.phones.values();
         let of_phones = of_phones.filter_map(|phone| Some(&phone.contract.as_ref()?.value));
         let used: BTreeSet<_> = of_groups.chain(of_phones).collect();
+        let areas = self.areas();
         for (name, contract) in &self.contracts {
             if !used.contains(name) {
                 let message = format!("nobody has the contract {name}");
@@ -191,6 +246,14 @@ impl File {
             let contract = written.clone().into_contract();
             if let Some(data) = &written.data {
                 data.value.add_hints(&contract, hints);
+            }
+            if let Some(served) = &contract.areas
+                && !areas.iter().any(|area| served.serves(*area))
+                && let Some(at) = written.not_served_in.as_ref()
+            {
+                let message =
+                    "these are the areas of all gNBs, so nobody with this contract is ever served";
+                hints.add(at.referenced, message.to_owned());
             }
             let Some(rates) = &written.phone_rate else {
                 continue;

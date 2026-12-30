@@ -300,6 +300,7 @@ impl Phone {
             is_outdated: false,
             periodic: None,
         };
+        self.may_ask_again(&mut registered, self.is_served_here(accept), ctx);
         if can_ask {
             registered.needs_update();
         }

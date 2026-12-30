@@ -170,6 +170,7 @@ fn an_offer_to_forward_packets_is_read() {
     // These octets say no guaranteed rate for the flow with 5QI 254, which it may lack.
     expected.context.sessions[0].flows[1].rates = None;
     expected.context.sessions[0].forwarding = vec![Qfi::new(1).unwrap()];
+    expected.context.restrictions = None;
     let received = Message::decode(&octets).unwrap();
     assert_eq!(received.message, expected.into());
     assert_eq!(received.ignored, None);

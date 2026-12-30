@@ -263,6 +263,7 @@ mod refusal;
 mod registration;
 mod reset;
 mod service;
+mod service_area;
 mod sessions;
 mod slices;
 mod update;
@@ -292,6 +293,7 @@ pub use phones::Registration;
 use policy::Policies;
 pub use reachability::PERIODIC_UPDATE;
 use reachability::Silent;
+use service_area::ServiceAreas;
 use sessions::contexts::Sessions;
 
 /// What an operator decides about an AMF.
@@ -375,6 +377,7 @@ pub struct Amf {
     silent: Silent,
     availability: Availability,
     policies: Policies,
+    service_areas: ServiceAreas,
     /// The phones for which the UDM was told that this AMF serves them.
     known_to_udm: BTreeSet<Supi>,
     /// When it started. This counts once it had its first input.
@@ -403,6 +406,7 @@ impl Amf {
             silent: Silent::default(),
             availability: Availability::default(),
             policies: Policies::default(),
+            service_areas: ServiceAreas::default(),
             known_to_udm: BTreeSet::new(),
             recovery_time: RecoveryTime::ZERO,
             has_started: false,

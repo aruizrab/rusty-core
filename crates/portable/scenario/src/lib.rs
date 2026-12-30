@@ -35,7 +35,9 @@ mod timeline;
 mod traffic;
 mod user_plane;
 
-pub use contracts::{Contract, ContractMix, Contracts, FirstRenewal, IncludedData, Rates, Then};
+pub use contracts::{
+    Contract, ContractMix, Contracts, FirstRenewal, IncludedData, Rates, ServedAreas, Then,
+};
 pub use events::{
     EXCHANGES, EventInterface, EventPattern, Exchange, Kind, REPORTS, Reports, SeenKind,
 };

@@ -15,7 +15,7 @@ use std::{
 use crate::{
     AmfId, AmfSet, ConcealedMsin, Dnn, GnbId, Guami, Guti, Imei, Imeisv, Imsi, InvalidIdentifier,
     Mcc, Mnc, Msin, PduSessionId, Plmn, ProtectionScheme, Qfi, RoutingIndicator, STmsi,
-    SchemeOutput, Sd, ServingNetworkName, Snssai, Suci, Supi, Tac, Tai, Teid, Tmsi,
+    SchemeOutput, Sd, ServiceArea, ServingNetworkName, Snssai, Suci, Supi, Tac, Tai, Teid, Tmsi,
 };
 use proptest::{collection::vec, option, prelude::*};
 use serde::{Serialize, de::DeserializeOwned};
@@ -255,6 +255,20 @@ fn amf_set() {
         "999-70-1-001",
         "999-70-01-0001",
     ]);
+}
+
+/// The network of an area counts too.
+#[test]
+fn service_area() {
+    let areas = || vec![parse::<Tai>("999-70-000001"), parse("999-70-000002")];
+    let listed = parse("999-70-000002");
+    let others = ["999-70-000003", "999-71-000002"].map(parse);
+    assert!(ServiceArea::OnlyIn(areas()).allows(listed));
+    assert!(!ServiceArea::NotIn(areas()).allows(listed));
+    for other in others {
+        assert!(!ServiceArea::OnlyIn(areas()).allows(other));
+        assert!(ServiceArea::NotIn(areas()).allows(other));
+    }
 }
 
 #[test]

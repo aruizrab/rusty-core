@@ -464,6 +464,7 @@ impl Udm {
         Ok(AccessData {
             slices: subscriber.slices.clone(),
             ue_ambr: subscriber.ue_ambr,
+            service_area: subscriber.service_area.clone(),
         })
     }
 

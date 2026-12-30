@@ -73,6 +73,7 @@ fn answer(phones: &mut u64, message: ngap::Message) -> Option<ngap::Message> {
         M::InitialUeMessage(message) => {
             *phones += 1;
             ngap::DownlinkNasTransport {
+                restrictions: None,
                 amf_ue_id: amf_id(*phones),
                 ran_ue_id: message.ran_ue_id,
                 nas: nas(1),
@@ -81,6 +82,7 @@ fn answer(phones: &mut u64, message: ngap::Message) -> Option<ngap::Message> {
             .into()
         }
         M::UplinkNasTransport(message) if message.nas.0[2] % 2 == 0 => ngap::DownlinkNasTransport {
+            restrictions: None,
             amf_ue_id: message.amf_ue_id,
             ran_ue_id: message.ran_ue_id,
             nas: nas(2),

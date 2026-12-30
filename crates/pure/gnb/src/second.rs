@@ -331,7 +331,9 @@ impl Gnb {
         let pair = self.seconds.phones.get(&id);
         let now = pair.and_then(|pair| pair.now.as_ref());
         let present = now.map(|second| second.peer.gnb);
-        let is_known = self.config.neighbors.contains_key(&gnb) && self.links.is_up(gnb);
+        let neighbor = self.config.neighbors.get(&gnb);
+        let may_serve = neighbor.is_some_and(|neighbor| self.handovers.may_go(id, neighbor));
+        let is_known = may_serve && self.links.is_up(gnb);
         let connection = self.connections.of_ran_id(id);
         let can_use_two = connection.is_some_and(|connection| connection.can_use_two);
         if !is_known || !can_use_two || present == Some(gnb) {

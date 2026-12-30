@@ -14,6 +14,7 @@ mod deregistration;
 mod eap;
 mod equipment;
 mod handover;
+mod left_out;
 mod limits;
 mod network;
 mod paging;
@@ -522,6 +523,7 @@ fn a_slice_that_the_amf_does_not_have_is_not_in_the_network() {
     let asked = network.answer_registration(&asked, Ok(()));
     let subscribed = SubscribedSlices::new(slices(&["1"]), slices(&["7"])).unwrap();
     let data = AccessData {
+        service_area: None,
         slices: subscribed,
         ue_ambr: None,
     };
@@ -968,6 +970,7 @@ fn every_message_can_leave_its_keys_out() {
     };
     let setup = |key| {
         let request = InitialContextSetupRequest {
+            restrictions: None,
             amf_ue_id: 1.try_into().unwrap(),
             ran_ue_id: RAN_ID,
             guami: "999-70-010041".parse().unwrap(),

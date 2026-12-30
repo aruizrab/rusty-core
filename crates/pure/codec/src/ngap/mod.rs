@@ -47,6 +47,7 @@ mod messages;
 mod modification;
 mod path_switch;
 mod reset;
+mod restrictions;
 mod security;
 pub(crate) mod session;
 pub(crate) mod table;
@@ -84,6 +85,7 @@ pub use messages::{
 pub use modification::{ModifyRequestTransfer, ModifyResponseTransfer, SessionToModify};
 pub use path_switch::{PathNotSwitchedTransfer, PathSwitchTransfer, PathSwitchedTransfer};
 pub use reset::{ConnectionIds, ResetType};
+pub use restrictions::{ForbiddenAreas, MobilityRestrictions, ServiceAreas};
 pub use session::{
     ListedSession, QosFlow, ReleaseCommandTransfer, ReleaseResponseTransfer, SessionItem,
     SessionToSetUp, SetupFailureTransfer, SetupRequestTransfer, SetupResponseTransfer, Transfer,

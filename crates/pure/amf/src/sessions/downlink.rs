@@ -390,9 +390,7 @@ impl Amf {
     /// before. The SMF has to take the user plane down again, and nobody else would tell it if the
     /// connection ended now.
     fn is_not_set_up(&mut self, delivery: &Delivery, ctx: &mut Ctx<'_, Self>) {
-        if let Some(part) = &delivery.gnb
-            && matches!(part.command, ToGnb::SetUp(_))
-        {
+        if delivery.sets_up_user_plane() {
             let to = UserPlaneState::Deactivated;
             self.change_user_plane(delivery.supi, delivery.session, to, ctx);
         }
@@ -423,6 +421,9 @@ impl Amf {
             None if delivery.skip_if_idle => Ok(Transferred::Skipped),
             // Packets wait for the phone. The SMF is asked again for what the gNB needs, once the
             // phone is there (TS 23.502 §4.2.3.3, step 3b).
+            Some(ToGnb::SetUp(_)) if self.is_barred(delivery.supi) => {
+                Err(namf::Error::UeInNonAllowedArea)
+            }
             Some(ToGnb::SetUp(_)) if delivery.nas.is_none() => {
                 let session = delivery.session;
                 let notify = delivery.asked_by.zip(delivery.notify);
@@ -453,6 +454,10 @@ impl Amf {
         delivery: &Delivery,
         ctx: &mut Ctx<'_, Self>,
     ) -> Result<Transferred, namf::Error> {
+        if delivery.sets_up_user_plane() && self.is_barred(delivery.supi) {
+            // What runs there may change and end, but nothing starts (TS 23.502 §4.2.3.2, step 3).
+            return Err(namf::Error::UeInNonAllowedArea);
+        }
         let result = self.send_delivery(id, delivery, ctx);
         if result.is_ok()
             && delivery.nas.is_some()
@@ -579,8 +584,7 @@ impl Amf {
 
     /// Whether the gNB has to set a session up that it has already, or may have.
     fn sets_up_again(&mut self, id: AmfUeNgapId, delivery: &Delivery) -> bool {
-        let sets_up =
-            matches!(&delivery.gnb, Some(part) if matches!(part.command, ToGnb::SetUp(_)));
+        let sets_up = delivery.sets_up_user_plane();
         let radio = self.phones.radio(id);
         sets_up && radio.is_some_and(|radio| radio.is_set_up(delivery.session))
     }

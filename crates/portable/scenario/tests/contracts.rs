@@ -84,7 +84,7 @@ fn a_contract_says_rates() {
     let megabits = |rates: rusty_core_scenario::Rates| {
         [rates.uplink, rates.downlink].map(|rate| rate.map(|rate| rate.get() / 1_000_000))
     };
-    let [basic, fast] = ["basic", "fast"].map(|name| scenario.contracts[name]);
+    let [basic, fast] = ["basic", "fast"].map(|name| &scenario.contracts[name]);
     assert_eq!(megabits(basic.session_rate), [Some(2), Some(10)]);
     assert_eq!(megabits(basic.phone_rate), [None, None]);
     assert_eq!(megabits(fast.session_rate), [None, Some(500)]);
@@ -687,4 +687,90 @@ fn what_does_not_slow_down_gets_a_hint() {
         hints("phone_rate: {uplink: 1Gbps}"),
         [hint("uplink", "phone_rate")]
     );
+}
+
+/// With this contract `basic`, in a network with three tracking areas.
+fn with_areas(contract: &str) -> String {
+    let yaml = with(&group("some", 1, 4, "contract: basic"), "");
+    let yaml = yaml.replace(
+        "gnbs: {a: {id: 000001/24, tracking_area: \"000001\"}}",
+        "gnbs: {a: {id: 000001/24, tracking_area: \"000001\"}, b: {id: 000002/24, tracking_area: \"00000B\"}, \
+         c: {id: 000003/24, tracking_area: \"000003\"}}",
+    );
+    yaml.replace(
+        "{session_rate: {uplink: 2Mbps, downlink: 10Mbps}}",
+        contract,
+    )
+}
+
+#[test]
+fn a_contract_leaves_out_areas() {
+    for (contract, served) in [
+        ("{}", [true; 3]),
+        ("{not_served_in: [\"00000b\"]}", [true, false, true]),
+        (
+            "{not_served_in: [\"000001\", \"000003\"]}",
+            [false, true, false],
+        ),
+        ("{served_only_in: [\"00000B\"]}", [false, true, false]),
+    ] {
+        let scenario = parse(&with_areas(contract));
+        let areas = scenario.contracts["basic"].areas.as_ref();
+        let gnbs = scenario.gnbs.values();
+        let is_served = gnbs.map(|gnb| areas.is_none_or(|areas| areas.serves(gnb.tracking_area)));
+        assert_eq!(is_served.collect::<Vec<_>>(), served, "{contract}");
+    }
+    // The order says nothing.
+    let hash = |areas| parse(&with_areas(&format!("{{served_only_in: [{areas}]}}"))).hash();
+    assert_eq!(
+        hash("\"000001\", \"00000B\""),
+        hash("\"00000b\", \"000001\"")
+    );
+    assert_ne!(hash("\"000001\""), hash("\"00000B\""));
+}
+
+#[test]
+fn wrong_areas_are_reported() {
+    let few = "this needs 1 to 16 tracking areas, because a phone cannot be told more";
+    let many = vec!["\"000001\""; 17].join(", ");
+    for (contract, expected) in [
+        ("not_served_in: []", ("[]", few)),
+        (&format!("served_only_in: [{many}]"), ("[\"000001\"", few)),
+        (
+            "served_only_in: [\"000001\", \"000004\"]",
+            ("\"000004\"", "no gNB is in tracking area 000004"),
+        ),
+        (
+            "not_served_in: [\"000001\"], served_only_in: [\"000003\"]",
+            (
+                "[\"000003\"]",
+                "a contract has either `not_served_in` or `served_only_in`, not both",
+            ),
+        ),
+    ] {
+        rejects(&with_areas(&format!("{{{contract}}}")), &[expected]);
+    }
+    let yaml = with_areas("{not_served_in: [\"00000B\", \"00000b\"]}");
+    let problems = Scenario::parse(&yaml).unwrap_err();
+    assert!(
+        problems[0]
+            .message
+            .starts_with("tracking area 00000B is already"),
+        "{problems:?}"
+    );
+}
+
+#[test]
+fn a_contract_that_serves_nobody_gets_a_hint() {
+    let hints = |contract| {
+        let yaml = with_areas(contract);
+        let (_, mut hints) = Scenario::parse_with_hints(&yaml).unwrap();
+        hints.retain(|hint| !hint.message.contains("profile"));
+        (yaml, hints)
+    };
+    let (yaml, found) = hints("{not_served_in: [\"000001\", \"00000B\", \"000003\"]}");
+    let message = "these are the areas of all gNBs, so nobody with this contract is ever served";
+    points(&yaml, &found, &[("[\"000001\"", message)]);
+    let (_, found) = hints("{not_served_in: [\"000001\", \"00000B\"]}");
+    assert_eq!(found, []);
 }

@@ -25,8 +25,8 @@ use rusty_core_codec::{
 };
 use rusty_core_types::{
     AmfId, ConcealedMsin, Dnn, GnbId, Guami, Guti, Imei, Imeisv, Mcc, Mnc, Msin, PduSessionId,
-    Plmn, ProtectionScheme, Qfi, RoutingIndicator, STmsi, SchemeOutput, Sd, Snssai, Suci, Tac, Tai,
-    Teid, Tmsi,
+    Plmn, ProtectionScheme, Qfi, RoutingIndicator, STmsi, SchemeOutput, Sd, ServiceArea, Snssai,
+    Suci, Tac, Tai, Teid, Tmsi,
 };
 
 fn plmn() -> impl Strategy<Value = Plmn> {
@@ -73,6 +73,37 @@ fn tais() -> impl Strategy<Value = Vec<Tai>> {
         areas.collect()
     });
     prop_oneof![one_network, vec(tai(), 1..=16)]
+}
+
+fn service_area() -> impl Strategy<Value = Box<ServiceArea>> {
+    (tais(), any::<bool>()).prop_map(|(areas, is_allowed)| {
+        Box::new(if is_allowed {
+            ServiceArea::OnlyIn(areas)
+        } else {
+            ServiceArea::NotIn(areas)
+        })
+    })
+}
+
+fn restrictions() -> impl Strategy<Value = Box<ngap::MobilityRestrictions>> {
+    let forbidden =
+        (plmn(), vec(tac(), 1..=20)).prop_map(|(plmn, areas)| ngap::ForbiddenAreas { plmn, areas });
+    let service = (plmn(), vec(tac(), 0..=16), vec(tac(), 0..=16)).prop_map(
+        |(plmn, allowed, not_allowed)| ngap::ServiceAreas {
+            plmn,
+            allowed,
+            not_allowed,
+        },
+    );
+    (plmn(), vec(forbidden, 0..=3), vec(service, 0..=16)).prop_map(
+        |(serving, forbidden, service)| {
+            Box::new(ngap::MobilityRestrictions {
+                serving,
+                forbidden,
+                service,
+            })
+        },
+    )
 }
 
 fn guami() -> impl Strategy<Value = Guami> {
@@ -548,7 +579,7 @@ fn handover_message() -> impl Strategy<Value = ngap::Message> {
             vec(taken, 1..=16),
             slices(8),
             container(),
-            guami()
+            (guami(), of(restrictions()))
         )
             .prop_map(
                 |(
@@ -557,7 +588,7 @@ fn handover_message() -> impl Strategy<Value = ngap::Message> {
                     sessions,
                     allowed_slices,
                     container,
-                    guami,
+                    (guami, restrictions),
                 )| {
                     ngap::HandoverRequest {
                         amf_ue_id,
@@ -577,6 +608,7 @@ fn handover_message() -> impl Strategy<Value = ngap::Message> {
                         allowed_slices,
                         container,
                         guami,
+                        restrictions,
                     }
                     .into()
                 }
@@ -903,15 +935,18 @@ fn other_ngap_message() -> impl Strategy<Value = ngap::Message> {
                     .into()
                 }
             ),
-        (ue_ids(), nas(), of(slices(8))).prop_map(|((amf_ue_id, ran_ue_id), nas, slices)| {
-            ngap::DownlinkNasTransport {
-                amf_ue_id,
-                ran_ue_id,
-                nas,
-                allowed_slices: slices,
+        (ue_ids(), nas(), of(restrictions()), of(slices(8))).prop_map(
+            |((amf_ue_id, ran_ue_id), nas, restrictions, slices)| {
+                ngap::DownlinkNasTransport {
+                    amf_ue_id,
+                    ran_ue_id,
+                    nas,
+                    restrictions,
+                    allowed_slices: slices,
+                }
+                .into()
             }
-            .into()
-        }),
+        ),
         (ue_ids(), nas(), location()).prop_map(|((amf_ue_id, ran_ue_id), nas, location)| {
             ngap::UplinkNasTransport {
                 amf_ue_id,
@@ -936,10 +971,19 @@ fn other_ngap_message() -> impl Strategy<Value = ngap::Message> {
             slices(8),
             capabilities,
             any::<[u8; 32]>(),
+            of(restrictions()),
             of(nas())
         )
             .prop_map(
-                |((amf_ue_id, ran_ue_id), guami, allowed_slices, capabilities, key, nas)| {
+                |(
+                    (amf_ue_id, ran_ue_id),
+                    guami,
+                    allowed_slices,
+                    capabilities,
+                    key,
+                    restrictions,
+                    nas,
+                )| {
                     ngap::InitialContextSetupRequest {
                         amf_ue_id,
                         ran_ue_id,
@@ -947,6 +991,7 @@ fn other_ngap_message() -> impl Strategy<Value = ngap::Message> {
                         allowed_slices,
                         security_capabilities: capabilities,
                         key: ngap::KGnb::from_bytes(key),
+                        restrictions,
                         nas,
                     }
                     .into()
@@ -1156,7 +1201,7 @@ pub(crate) fn nas_message() -> impl Strategy<Value = nas::Message> {
         (
             access,
             of(guti()),
-            of(tais()),
+            (of(tais()), of(service_area())),
             of(slices(8)),
             refused_slices(),
             of(session_set()),
@@ -1166,7 +1211,7 @@ pub(crate) fn nas_message() -> impl Strategy<Value = nas::Message> {
                 |(
                     access,
                     guti,
-                    tracking_areas,
+                    (tracking_areas, service_area),
                     allowed_slices,
                     refused_slices,
                     sessions,
@@ -1176,6 +1221,7 @@ pub(crate) fn nas_message() -> impl Strategy<Value = nas::Message> {
                         access,
                         guti,
                         tracking_areas,
+                        service_area,
                         allowed_slices,
                         refused_slices,
                         sessions,
@@ -1635,8 +1681,14 @@ fn xnap_refused() -> impl Strategy<Value = xnap::RefusedSession> {
 fn xnap_context() -> impl Strategy<Value = xnap::UeContext> {
     let key = (any::<[u8; 32]>(), 0..8_u8);
     let phone = (ue_ids(), tunnel(), xnap_algorithms(), key, ngap_ambr());
-    (phone, vec(xnap_session(), 1..8), nas_octets()).prop_map(
-        |(((amf_ue_id, _), amf, security_capabilities, (key, count), ambr), sessions, rrc)| {
+    let sessions = vec(xnap_session(), 1..8);
+    (phone, sessions, nas_octets(), of(restrictions())).prop_map(
+        |(
+            ((amf_ue_id, _), amf, security_capabilities, (key, count), ambr),
+            sessions,
+            rrc,
+            restrictions,
+        )| {
             xnap::UeContext {
                 amf_ue_id,
                 amf_address: amf.address,
@@ -1646,6 +1698,7 @@ fn xnap_context() -> impl Strategy<Value = xnap::UeContext> {
                 ambr,
                 sessions,
                 rrc: rrc.into(),
+                restrictions,
             }
         },
     )

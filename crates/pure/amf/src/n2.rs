@@ -353,8 +353,8 @@ impl Amf {
         self.send_nas_with_slices(id, nas, None, ctx)
     }
 
-    /// The same, and tells the gNB which slices the phone may use from now on, if there are any
-    /// (TS 38.413 §9.2.5.2).
+    /// The same, and tells the gNB which slices the phone may use from now on, if there are any,
+    /// and where it may be served, if not everywhere (TS 38.413 §9.2.5.2).
     pub(crate) fn send_nas_with_slices(
         &self,
         id: AmfUeNgapId,
@@ -369,6 +369,7 @@ impl Amf {
             amf_ue_id: id,
             ran_ue_id: connection.ran_id,
             nas,
+            restrictions: allowed_slices.and_then(|_| self.restrictions(id)),
             // The list cannot be empty (§9.3.1.31).
             allowed_slices: allowed_slices
                 .filter(|it| !it.is_empty())

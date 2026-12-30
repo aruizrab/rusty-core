@@ -1681,6 +1681,7 @@ fn a_phone_that_cannot_be_reached_has_no_session() {
     for error in [
         namf::Error::ContextNotFound,
         namf::Error::UeNotReachable,
+        namf::Error::UeInNonAllowedArea,
         namf::Error::SystemFailure,
     ] {
         let mut core = Core::new();

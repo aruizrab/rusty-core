@@ -149,6 +149,8 @@ pub enum Error {
     AlreadyPaging,
     /// `UE_NOT_REACHABLE`: the phone is not connected.
     UeNotReachable,
+    /// `UE_IN_NON_ALLOWED_AREA`: the phone is where it may not be served.
+    UeInNonAllowedArea,
     /// `MANDATORY_IE_MISSING`: there is nothing to send.
     MandatoryIeMissing,
     /// `INSUFFICIENT_RESOURCES`: too much waits for the phone already, or it needs new keys

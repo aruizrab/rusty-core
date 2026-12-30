@@ -1,7 +1,7 @@
 //! Service request (TS 24.501 §5.6.1): a registered phone that lost its connection gets a new
 //! one without registering again.
 
-use alloc::{collections::BTreeSet, vec::Vec};
+use alloc::collections::BTreeSet;
 
 use rusty_core_codec::{
     nas::{GmmCause, InitialMessage, ServiceAccept, ServiceReject, ServiceRequest},
@@ -12,7 +12,8 @@ use rusty_core_types::{Guti, PduSessionId, Supi, Tmsi};
 
 use crate::{
     Amf, Event,
-    phones::{Profile, Registration, Repaired, Request, Step},
+    phones::{Profile, Registration, Request, Step},
+    service_area::is_for_itself,
     sessions::Wish,
 };
 
@@ -59,6 +60,16 @@ impl Amf {
             },
             ..registration
         };
+        if is_for_itself(kind) && self.is_barred(supi) {
+            // It stays registered.
+            let request = Request::done(capability, key_set);
+            let step = Step::Registered {
+                request,
+                registration,
+            };
+            self.phones.set_step(id, step);
+            return self.refuse_service(id, GmmCause::RestrictedServiceArea, None, ctx);
+        }
         self.phones.set_up_context(id);
         let accept = self.serve_sessions(id, supi, &request, ctx).map(Into::into);
         let is_accepted = accept.is_some();
@@ -67,17 +78,7 @@ impl Amf {
         if is_accepted {
             ctx.emit(|| Event::ServiceAccepted(id));
         }
-        let request = Request {
-            capability,
-            old_key_set: Some(key_set),
-            slices: Vec::new(),
-            refused_slices: Vec::new(),
-            resend: false,
-            whole: Vec::new(),
-            says_sessions: false,
-            repaired: Repaired::default(),
-            registered: None,
-        };
+        let request = Request::done(capability, key_set);
         let step = Step::Registered {
             request,
             registration,
@@ -108,6 +109,9 @@ impl Amf {
         };
         let kind = request.kind;
         ctx.emit(|| Event::ServiceRequested { phone: id, kind });
+        if is_for_itself(kind) && self.is_barred(supi) {
+            return self.refuse_service(id, GmmCause::RestrictedServiceArea, None, ctx);
+        }
         // A user plane that comes back would have to wait for the end of a handover, but its gNB
         // has to know of it before the answer.
         self.stop_moving(id, ctx);
@@ -134,7 +138,7 @@ impl Amf {
             uplink_data: request.uplink_data.clone(),
         };
         // What waits for it does not have to be asked for (TS 24.501 §5.6.1.4.1).
-        let called = self.pages.answered(supi, ctx);
+        let called = self.called(supi, ctx);
         self.activate_sessions(id, supi, Some(wish), &called, ctx)
     }
 

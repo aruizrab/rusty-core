@@ -178,6 +178,7 @@ fn subscribers(keys: &KeyFile) -> Result<BTreeMap<Supi, Subscriber>, InvalidSlic
         let slices = &subscriber.slices;
         let (default, other) = slices.split_at(slices.len().min(1));
         let subscriber = Subscriber {
+            service_area: None,
             authentication: Authentication {
                 method: method(subscriber.authentication),
                 k: subscriber.k.clone(),

@@ -3,7 +3,7 @@
 //! Each answer that arrives takes the [`Step`] of its phone, which holds what is
 //! needed to go on, and puts the next one in its place.
 
-use alloc::{collections::BTreeSet, vec, vec::Vec};
+use alloc::{boxed::Box, collections::BTreeSet, vec, vec::Vec};
 
 use rusty_core_codec::{
     nas::{
@@ -551,6 +551,7 @@ impl Amf {
                 match (step, response.result) {
                     (Step::AccessData { request, k_gnb }, Ok(data)) => {
                         self.keep_subscribed_limit(id, data.ue_ambr);
+                        self.keep_service_area(id, data.service_area);
                         let slices = data.slices;
                         if let Some(nssf) = self.config.nssf {
                             return self.ask_slices(nssf, id, (request, slices), k_gnb, ctx);
@@ -809,6 +810,7 @@ impl Amf {
             allowed_slices: allowed_slices.to_vec(),
             security_capabilities: capability.into(),
             key: ngap::KGnb::from_bytes(*k_gnb.as_bytes()),
+            restrictions: self.restrictions(id),
             nas,
         };
         send_ngap(connection.gnb, &setup.into(), ctx);
@@ -842,6 +844,7 @@ impl Amf {
             access: AccessType::ThreeGpp,
             guti: Some(registration.guti),
             tracking_areas: Some(vec![area]),
+            service_area: self.service_area(id).cloned().map(Box::new),
             allowed_slices: Some(registration.allowed_slices.clone()),
             refused_slices: request.refused_slices.clone(),
             sessions: supi.map(|supi| self.sessions.of(supi).into_iter().collect()),

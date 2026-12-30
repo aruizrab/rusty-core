@@ -258,6 +258,10 @@ impl Gnb {
         let Some(connection) = self.identify(amf_id, ran_id, ctx) else {
             return;
         };
+        // Without any, those from before count (§8.6.2.2).
+        if message.restrictions.is_some() {
+            (self.handovers).keep_restrictions(ran_id, message.restrictions);
+        }
         self.send_nas(connection, message.nas, ctx);
         self.report_ignored((Some(amf_id), Some(ran_id)), ignored, ctx);
     }
@@ -294,6 +298,8 @@ impl Gnb {
             );
             self.handovers.contexts.insert(ran_ue_id, context);
         }
+        self.handovers
+            .keep_restrictions(ran_ue_id, request.restrictions);
         if let Some(nas) = request.nas {
             ctx.send(phone, Message::Downlink(Downlink::Nas(nas)));
         }

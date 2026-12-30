@@ -267,6 +267,7 @@ fn an_ngap_message_that_cannot_be_changed_becomes_zero() {
     long.resize(20_000, 0);
     for nas in [long, vec![1]] {
         let message = ngap::Message::from(DownlinkNasTransport {
+            restrictions: None,
             amf_ue_id: 1.try_into().unwrap(),
             ran_ue_id: 1.into(),
             nas: NasPdu(nas),

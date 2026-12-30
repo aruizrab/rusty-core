@@ -1,7 +1,7 @@
 //! What the messages between gNBs carry (TS 38.423 §9.2), as far as NGAP has nothing that is encoded
 //! alike.
 
-use alloc::vec::Vec;
+use alloc::{boxed::Box, vec::Vec};
 
 use oxirush_aper::Writer;
 use rusty_core_types::{PduSessionId, Plmn, Qfi, Snssai};
@@ -10,9 +10,9 @@ use serde::{Deserialize, Serialize};
 use super::Cause;
 use crate::{
     ngap::{
-        AmfUeNgapId, ChainingCount, Criticality, GlobalGnbId, KGnb, PlmnSupport, QosFlow,
-        RanUeNgapId, SupportedTa, Transfer, Tunnel, TunnelAddress, UeSecurityCapabilities,
-        VisitedCell,
+        AmfUeNgapId, ChainingCount, Criticality, GlobalGnbId, KGnb, MobilityRestrictions,
+        PlmnSupport, QosFlow, RanUeNgapId, SupportedTa, Transfer, Tunnel, TunnelAddress,
+        UeSecurityCapabilities, VisitedCell,
         aper::{
             Aper, Decoder, Read, Unreadable, Write, begin_sequence, write_bits, write_extension,
             write_list,
@@ -201,9 +201,9 @@ impl Aper for HistoryItem {
 
 /// All that the new gNB needs to serve a phone (TS 38.423 §9.1.1.1).
 ///
-/// It drops the priorities for choosing a radio frequency. Restrictions on where the phone may
-/// go and orders to report its place are not implemented and count as not understood, because a gNB
-/// that dropped them would do what the network forbids.
+/// It drops the priorities for choosing a radio frequency. Orders to report the place of the phone
+/// are not implemented and count as not understood, because a gNB that dropped them would not do
+/// what the network asks.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct UeContext {
     /// The number that the AMF gave the phone.
@@ -223,6 +223,8 @@ pub struct UeContext {
     /// What the old gNB says about the radio (`HandoverPreparationInformation`, TS 38.331
     /// §11.2.2).
     pub rrc: Transfer,
+    /// Where the phone may go and be served, if not everywhere (§9.2.3.53).
+    pub restrictions: Option<Box<MobilityRestrictions>>,
 }
 
 /// The algorithms in the order that NGAP has, or that `XnAP` has: there is one bit between them,
@@ -266,7 +268,7 @@ impl Aper for UeContext {
             if has_frequency {
                 from.reader.unsigned(1, 256, false)?;
             }
-            let context = Self {
+            let mut context = Self {
                 amf_ue_id,
                 amf_address,
                 security_capabilities,
@@ -275,16 +277,19 @@ impl Aper for UeContext {
                 ambr: Aper::read(from)?,
                 sessions: from.list(MAX_SESSIONS)?,
                 rrc: Aper::read(from)?,
+                restrictions: None,
             };
-            if has_reports || has_restrictions {
+            if has_reports {
                 return Err(Unreadable::NotUnderstood);
             }
+            // Encoded like the one of NGAP.
+            context.restrictions = from.optional(has_restrictions)?;
             Ok(context)
         })
     }
 
     fn write(&self, to: &mut Writer<'_>) -> Write {
-        begin_sequence(to, [false; 3]);
+        begin_sequence(to, [false, false, self.restrictions.is_some()]);
         self.amf_ue_id.write(to)?;
         to.index(0, 2, false);
         self.amf_address.write(to)?;
@@ -294,7 +299,8 @@ impl Aper for UeContext {
         to.unsigned(self.chaining_count.get().into(), 0, 7, false)?;
         self.ambr.write(to)?;
         write_list(&self.sessions, MAX_SESSIONS, to)?;
-        self.rrc.write(to)
+        self.rrc.write(to)?;
+        self.restrictions.iter().try_for_each(|it| it.write(to))
     }
 }
 

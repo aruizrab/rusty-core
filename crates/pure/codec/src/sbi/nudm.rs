@@ -7,12 +7,14 @@
 //! - `Nudm_SubscriberDataManagement` (§5.2), with which it learns what the phone
 //!   may do, and the SMF which data sessions it may have.
 
-use alloc::vec::Vec;
+use alloc::{boxed::Box, vec::Vec};
 use core::time::Duration;
 
 use rusty_core_crypto::key::{CkPrime, IkPrime, KAusf, Res, ResStar, exposed};
 use rusty_core_node::HideKeys;
-use rusty_core_types::{Dnn, Guami, PduSessionId, Plmn, ServingNetworkName, Snssai, Supi};
+use rusty_core_types::{
+    Dnn, Guami, PduSessionId, Plmn, ServiceArea, ServingNetworkName, Snssai, Supi,
+};
 use serde::{Deserialize, Serialize};
 
 use super::{
@@ -193,6 +195,7 @@ impl HideKeys for Message {
                     Ok(AccessData {
                         slices: _,
                         ue_ambr: _,
+                        service_area: _,
                     })
                     | Err(_),
             })
@@ -416,6 +419,9 @@ pub struct AccessData {
     /// limit.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ue_ambr: Option<Ambr>,
+    /// `serviceAreaRestriction`: where it may be served, if not everywhere.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub service_area: Option<Box<ServiceArea>>,
 }
 
 /// Asks which sessions a phone may have with one data network in one slice:

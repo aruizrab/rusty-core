@@ -283,6 +283,21 @@ impl Phone {
         }
     }
 
+    /// Whether the network serves the phone where it is. If it does not say where it does, that is
+    /// everywhere (TS 24.501 §5.3.5.2).
+    pub(crate) fn is_served_here(&self, accept: &RegistrationAccept) -> bool {
+        let Some(served) = &accept.service_area else {
+            return true;
+        };
+        let moving = self.moving.as_ref();
+        if let Some(area) = moving.and_then(|moving| moving.movement.cells.area(self.gnb)) {
+            return served.allows(area);
+        }
+        // A phone that does not move knows only where it is registered.
+        let areas = accept.tracking_areas.as_deref().unwrap_or_default();
+        areas.is_empty() || areas.iter().any(|area| served.allows(*area))
+    }
+
     /// The network named other areas without an update (TS 24.501 §5.4.4.3).
     pub(crate) fn area_changed(&mut self, command: &ConfigurationUpdateCommand) {
         if let (Some(moving), Some(areas)) = (&mut self.moving, &command.tracking_areas) {
@@ -395,6 +410,7 @@ impl Phone {
             self.slices.left();
         }
         if is_elsewhere || self.has_left_area() {
+            registered.may_be_served();
             registered.is_outdated = true;
             registered.needs_update();
         }

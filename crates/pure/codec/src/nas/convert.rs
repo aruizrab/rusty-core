@@ -3,13 +3,14 @@
 //! Everything here is fallible in both directions, because the two sides do not
 //! check the same things.
 
-use alloc::{collections::BTreeSet, string::String, string::ToString, vec::Vec};
+use alloc::{boxed::Box, collections::BTreeSet, string::String, string::ToString, vec::Vec};
 use core::num::NonZeroU8;
 
 use oxirush_nas::{identity as wire_id, nas_5gs as wire};
 use rusty_core_types::{
     AmfId, ConcealedMsin, Dnn, Guami, Guti, Imeisv, Mcc, Mnc, Msin, PduSessionId, Plmn,
-    ProtectionScheme, RoutingIndicator, STmsi, SchemeOutput, Sd, Snssai, Suci, Tac, Tai, Tmsi,
+    ProtectionScheme, RoutingIndicator, STmsi, SchemeOutput, Sd, ServiceArea, Snssai, Suci, Tac,
+    Tai, Tmsi,
 };
 
 use super::{
@@ -449,6 +450,77 @@ pub(super) fn areas_to_wire(areas: &[Tai]) -> Result<wire::TrackingAreaIdentityL
         wire::TrackingAreaIdentityList::from_tais(&areas.ok_or(invalid)?)
     };
     list.map_err(|_| invalid)
+}
+
+/// Reads where the phone may be served. A list that allows a whole network restricts nothing, and
+/// all lists have the same type (TS 24.501 §9.11.3.49).
+pub(super) fn service_area_from_wire(list: &wire::ServiceAreaList) -> Option<Box<ServiceArea>> {
+    use wire::{ServiceAreaListAllowedType as Allowed, ServiceAreaListEntry as Entry};
+
+    let mut areas = Vec::new();
+    let mut is_allowed = true;
+    for entry in list.entries() {
+        let (kind, plmn, codes) = match entry {
+            Entry::OnePlmnNonConsecutive {
+                allowed,
+                plmn,
+                tacs,
+            } => (allowed, plmn, tacs),
+            Entry::OnePlmnConsecutive {
+                allowed,
+                plmn,
+                first_tac,
+                count,
+            } => {
+                let codes = (first_tac..).take(count.into()).collect();
+                (allowed, plmn, codes)
+            }
+            Entry::DifferentPlmns { allowed, tais } => {
+                is_allowed = allowed == Allowed::Allowed;
+                areas.extend(tais.iter().filter_map(area_from_wire));
+                continue;
+            }
+            Entry::PlmnOnly { .. } => return None,
+        };
+        is_allowed = kind == Allowed::Allowed;
+        let plmn = plmn_from_wire(plmn)?;
+        areas.extend((codes.into_iter()).filter_map(|code| {
+            let tac = Tac::new(code).ok()?;
+            Some(Tai { plmn, tac })
+        }));
+    }
+    match (areas.is_empty(), is_allowed) {
+        (true, _) => None,
+        (false, true) => Some(Box::new(ServiceArea::OnlyIn(areas))),
+        (false, false) => Some(Box::new(ServiceArea::NotIn(areas))),
+    }
+}
+
+/// Writes 1 to 16 areas where the phone may be served, or where it may not.
+pub(super) fn service_area_to_wire(
+    area: &ServiceArea,
+) -> Result<wire::ServiceAreaList, EncodeError> {
+    use wire::{ServiceAreaListAllowedType as Allowed, ServiceAreaListEntry as Entry};
+
+    let invalid = EncodeError::Invalid("service_area");
+    let (allowed, areas) = match area {
+        ServiceArea::OnlyIn(areas) => (Allowed::Allowed, areas),
+        ServiceArea::NotIn(areas) => (Allowed::NonAllowed, areas),
+    };
+    if areas.is_empty() || areas.len() > ServiceArea::MAX_AREAS {
+        return Err(invalid);
+    }
+    let entries: Option<Vec<_>> = areas
+        .chunk_by(|a, b| a.plmn == b.plmn)
+        .map(|areas| {
+            Some(Entry::OnePlmnNonConsecutive {
+                allowed,
+                plmn: plmn_to_wire(areas.first()?.plmn)?,
+                tacs: areas.iter().map(|area| area.tac.get()).collect(),
+            })
+        })
+        .collect();
+    wire::ServiceAreaList::from_entries(&entries.ok_or(invalid)?).map_err(|_| invalid)
 }
 
 pub(super) fn timer_from_wire(timer: &wire::T3512Value) -> Option<Timer> {

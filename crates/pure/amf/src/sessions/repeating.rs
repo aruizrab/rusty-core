@@ -13,7 +13,10 @@ use rusty_core_codec::sbi::{
 use rusty_core_node::{Ctx, NodeId};
 use rusty_core_types::{PduSessionId, Supi};
 
-use super::contexts::{Owner, Question, State, Topic};
+use super::{
+    contexts::{Owner, Question, State, Topic},
+    uplink::NOT_FORWARDED,
+};
 use crate::{Amf, Event, Message, Timer};
 
 /// How long an SMF may take before it is asked again. Each pause after that is twice as long as the
@@ -139,7 +142,7 @@ impl Amf {
             _ => None,
         };
         if let (Some(nas), Some(id)) = (nas, self.phones.id_of(supi)) {
-            self.send_back(id, supi, session, nas, ctx);
+            self.send_back(id, supi, session, (nas, NOT_FORWARDED), ctx);
         }
     }
 }

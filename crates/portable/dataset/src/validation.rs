@@ -301,6 +301,7 @@ impl Seen {
                 continue;
             }
             // Nobody can say what a phone can do once it has misbehaved, or its slice has gone.
+            // What a phone wants waits where its contract leaves it out.
             // That it has nothing to replay is about the step itself. Nobody is told to send a
             // burst, so it is no step that a phone does not send one.
             let gone = self.gone.get(..excuses.gone).unwrap_or_default();
@@ -308,7 +309,9 @@ impl Seen {
             let is_open = undone == Undone::Burst
                 || excuses.struck
                 || (excuses.misbehaved && undone != Undone::Replay)
-                || slice.is_some_and(|slice| gone.contains(&slice));
+                || slice.is_some_and(|slice| gone.contains(&slice))
+                || (expected.is_left_out(node)
+                    && !matches!(undone, Undone::Replay | Undone::Leave));
             let found = if is_open { &mut notes } else { &mut problems };
             found.add(|| {
                 let (node, text) = (node_name(names, node), undone.text());

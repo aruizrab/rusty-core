@@ -484,6 +484,23 @@ pub(crate) struct Request {
     pub registered: Option<Registration>,
 }
 
+impl Request {
+    /// For a phone that comes back with these keys and asks for nothing new.
+    pub(crate) fn done(capability: UeSecurityCapability, key_set: u8) -> Self {
+        Self {
+            capability,
+            old_key_set: Some(key_set),
+            slices: Vec::new(),
+            refused_slices: Vec::new(),
+            resend: false,
+            whole: Vec::new(),
+            says_sessions: false,
+            repaired: Repaired::default(),
+            registered: None,
+        }
+    }
+}
+
 /// What the AMF does only once in an authentication, so that it ends (TS 24.501
 /// §5.4.1.3.7 e and f). One does not count for the other.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -1460,6 +1477,15 @@ impl Phones {
             _ if phone.handover.is_some() || phone.path_switch.is_some() => Reach::HandingOver(id),
             _ => Reach::Registered(id),
         }
+    }
+
+    /// The tracking area where a phone is, or was last.
+    pub(crate) fn area(&self, supi: Supi) -> Option<Tai> {
+        if let Some(absent) = self.absent.get(&supi) {
+            return Some(absent.tracking_area);
+        }
+        let phone = self.by_id.get(self.by_supi.get(&supi)?)?;
+        Some(phone.connection.tracking_area)
     }
 
     /// How to call a phone without a connection: the temporary numbers that it may have, and the

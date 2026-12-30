@@ -352,6 +352,7 @@ pub(crate) fn command(ciphering: NasAlgorithm) -> SecurityModeCommand {
 
 pub(crate) fn accept() -> RegistrationAccept {
     RegistrationAccept {
+        service_area: None,
         access: AccessType::ThreeGpp,
         guti: Some(guti()),
         tracking_areas: None,

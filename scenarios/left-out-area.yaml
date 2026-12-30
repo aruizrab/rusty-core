@@ -1,0 +1,77 @@
+# yaml-language-server: $schema=../docs/scenario.schema.json
+#
+# A bus drives from the town through the harbor and on to the beach. The contract `local` leaves out the harbor: those who
+# have it stay registered there, but cannot use data. Whoever still has a connection is not handed over into the harbor.
+# The format is described in docs/scenarios.md.
+format: 2
+seed: 2
+
+network:
+  plmn: 999-70 # Country code 999 is for internal use, so it matches no operator.
+  slices: ["1"]
+
+radio:
+  environment: rural_macro
+
+gnbs:
+  town:
+    id: 000001/24
+    tracking_area: "000001"
+    position: {x: 0, y: 0}
+    inactivity_timer: 5s
+  harbor:
+    id: 000002/24
+    tracking_area: "000002"
+    position: {x: 1000, y: 0}
+    inactivity_timer: 5s
+  beach:
+    id: 000003/24
+    tracking_area: "000003"
+    position: {x: 2000, y: 0}
+    inactivity_timer: 5s
+
+contracts:
+  local:
+    not_served_in: ["000002"]
+  everywhere: {}
+
+phones: {}
+
+groups:
+  bus:
+    count: 4
+    first_supi: imsi-999700000000001
+    gnbs: [town, harbor, beach]
+    contract: [local, everywhere]
+    open_session_after: 1s
+    points: [{x: 0, y: 30}, {x: 2000, y: 30}]
+    mobility:
+      model: path
+      speed: 50km/h
+  # These also read something on the way, so they have a connection when they come to the harbor.
+  readers:
+    count: 2
+    first_supi: imsi-999700000001001
+    gnbs: [town, harbor, beach]
+    contract: [local, everywhere]
+    open_session_after: 1s
+    points: [{x: 0, y: 30}, {x: 2000, y: 30}]
+    mobility:
+      model: path
+      speed: 50km/h
+    traffic:
+      every: 1s
+      timing: steady
+      uplink: {packets: 1, octets: 200}
+
+timeline:
+  start: {at: 1s, do: register, who: [bus, readers]}
+  # On the way, everybody pings a server. Those with the contract `local` cannot do that in the harbor.
+  ping: {at: 10s, do: ping, who: bus, every: 20s, times: 8}
+
+capture:
+  interfaces: [n1, n2]
+  export_keys: true
+
+stop:
+  at: 170s

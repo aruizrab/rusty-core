@@ -1,10 +1,12 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::slice;
 
 use rusty_core_codec::session::Ambr;
 use rusty_core_pcf::{Allowance, Change, Limit, Then};
-use rusty_core_scenario::{self as scenario, Contract, Phone, Rates, Scenario, Subscription};
-use rusty_core_types::Supi;
+use rusty_core_scenario::{
+    self as scenario, Contract, Phone, Rates, Scenario, ServedAreas, Subscription,
+};
+use rusty_core_types::{Plmn, ServiceArea, Supi, Tac, Tai};
 use rusty_core_udm::{
     Authentication, InvalidSlices, Method, SequenceNumber, SubscribedSlices, Subscriber,
 };
@@ -33,6 +35,7 @@ pub(crate) const PHONE_LIMIT: Ambr = {
 /// scenario that comes unchanged from [`Scenario::parse`].
 pub fn subscribers(scenario: &Scenario) -> Result<BTreeMap<Supi, Subscriber>, InvalidSlices> {
     let mut known = BTreeMap::new();
+    let usual = Contract::default();
     for phone in scenario.every_phone().into_values() {
         let Some(authentication) = authentication(scenario.seed, &phone) else {
             continue;
@@ -43,7 +46,7 @@ pub fn subscribers(scenario: &Scenario) -> Result<BTreeMap<Supi, Subscriber>, In
         // What the subscription leaves out is up to the SMF.
         let contract = phone.contract.as_ref();
         let contract = contract.and_then(|name| scenario.contracts.get(name));
-        let contract = contract.copied().unwrap_or_default();
+        let contract = contract.unwrap_or(&usual);
         let session_limit = Some(contract.session_rate).filter(|rate| *rate != Rates::default());
         let session_limit = session_limit.map(|rate| limit(rate, SESSION_LIMIT));
         let subscriber = Subscriber {
@@ -51,10 +54,23 @@ pub fn subscribers(scenario: &Scenario) -> Result<BTreeMap<Supi, Subscriber>, In
             slices: SubscribedSlices::new(default, other)?,
             ue_ambr: Some(limit(contract.phone_rate, PHONE_LIMIT)),
             data_networks: data_networks(slices, session_limit),
+            service_area: contract
+                .areas
+                .as_ref()
+                .map(|areas| Box::new(service_area(areas, scenario.network.plmn))),
         };
         known.insert(phone.supi, subscriber);
     }
     Ok(known)
+}
+
+/// How the core says where a phone is served.
+fn service_area(areas: &ServedAreas, plmn: Plmn) -> ServiceArea {
+    let of_network = |areas: &BTreeSet<Tac>| areas.iter().map(|&tac| Tai { plmn, tac }).collect();
+    match areas {
+        ServedAreas::NotServedIn(areas) => ServiceArea::NotIn(of_network(areas)),
+        ServedAreas::ServedOnlyIn(areas) => ServiceArea::OnlyIn(of_network(areas)),
+    }
 }
 
 /// How much data the contracts of the phones include, for those with such a contract.

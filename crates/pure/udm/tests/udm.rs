@@ -47,6 +47,7 @@ fn network(plmn: &str) -> ServingNetworkName {
 
 fn subscriber(sqn: u64) -> Subscriber {
     Subscriber {
+        service_area: None,
         authentication: Authentication {
             method: Method::FiveGAka,
             k: K::from_bytes([0xab; 16]),
@@ -388,6 +389,7 @@ fn tells_the_amf_what_a_phone_may_do_and_remembers_the_amf() {
     let guami = "999-70-010041".parse().unwrap();
     let stranger = "imsi-999700000000002".parse().unwrap();
     let data = AccessData {
+        service_area: None,
         slices: subscriber(0).slices,
         ue_ambr: subscriber(0).ue_ambr,
     };

@@ -19,8 +19,8 @@
 //! those are encoded in another way here, such as the algorithms that a phone supports.
 //!
 //! Not implemented are the numbers of the packets that the old gNB still has (SN Status Transfer,
-//! #607), lists of the cells that a gNB serves, restrictions on where a phone
-//! may go, orders to report its place, and rules for the protection of its traffic (#451).
+//! #607), lists of the cells that a gNB serves, orders to report the place of a phone, and rules for
+//! the protection of its traffic (#451).
 
 mod cause;
 mod elements;

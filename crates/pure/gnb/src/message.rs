@@ -562,6 +562,14 @@ pub enum Event {
         /// Whom it asked.
         path: HandoverPath,
     },
+    /// A phone hears another gNB better, but may not be served there because of its contract. So it
+    /// stays, for as long as this gNB reaches it.
+    HandoverNotAllowed {
+        /// The phone.
+        phone: NodeId,
+        /// The other gNB.
+        to: NodeId,
+    },
     /// The other gNB does not take over the phone, which stays.
     HandoverFailed {
         /// The phone.

@@ -1,6 +1,8 @@
+use alloc::boxed::Box;
+
 use rusty_core_codec::{sbi::nudm::SessionData, session::Ambr};
 use rusty_core_crypto::key::{K, Opc, exposed};
-use rusty_core_types::{Dnn, SmallMap, Snssai};
+use rusty_core_types::{Dnn, ServiceArea, SmallMap, Snssai};
 use serde::{Deserialize, Serialize};
 
 use crate::{SequenceNumber, SubscribedSlices};
@@ -16,6 +18,8 @@ pub struct Subscriber {
     pub slices: SubscribedSlices,
     /// The most that all its sessions may use together, if there is such a limit.
     pub ue_ambr: Option<Ambr>,
+    /// Where the phone may be served, if not everywhere (TS 23.501 §5.3.4.1).
+    pub service_area: Option<Box<ServiceArea>>,
     /// Data networks that the phone may use in each slice, and which sessions it may have
     /// there.
     pub data_networks: SmallMap<Snssai, SmallMap<Dnn, SessionData>>,
@@ -71,6 +75,7 @@ mod tests {
             },
             slices: SubscribedSlices::new(["1".parse().unwrap()], []).unwrap(),
             ue_ambr: None,
+            service_area: None,
             data_networks: SmallMap::new(),
         }
     }

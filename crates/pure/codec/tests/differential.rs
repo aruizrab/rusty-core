@@ -84,6 +84,38 @@ fn diagnostics() -> CriticalityDiagnostics {
     }
 }
 
+fn restrictions() -> MobilityRestrictionList<'static> {
+    let [home, other] = plmns();
+    let tacs = |codes: &[u8]| codes.iter().map(|&code| TAC([0, 0, code])).collect();
+    MobilityRestrictionList {
+        serving_plmn: home,
+        equivalent_plmns: None,
+        rat_restrictions: None,
+        forbidden_area_information: Some(ForbiddenAreaInformation(vec![
+            ForbiddenAreaInformationItem {
+                plmn_identity: home,
+                forbidden_tacs: ForbiddenTACs(tacs(&[7, 8, 9])),
+                ie_extensions: None,
+            },
+        ])),
+        service_area_information: Some(ServiceAreaInformation(vec![
+            ServiceAreaInformationItem {
+                plmn_identity: home,
+                allowed_tacs: Some(AllowedTACs(vec![TAC([0, 0, 1]), TAC([1, 2, 3])])),
+                not_allowed_tacs: None,
+                ie_extensions: None,
+            },
+            ServiceAreaInformationItem {
+                plmn_identity: other,
+                allowed_tacs: None,
+                not_allowed_tacs: Some(NotAllowedTACs(tacs(&[2]))),
+                ie_extensions: None,
+            },
+        ])),
+        ie_extensions: None,
+    }
+}
+
 fn paged(tai: TAI) -> TAIListForPagingItem {
     TAIListForPagingItem {
         tai,
@@ -701,6 +733,7 @@ fn handover() -> Vec<NGAPPDU<'static>> {
             ])),
             AllowedNSSAI(allowed()),
             SourceToTarget_TransparentContainer(source_container(false)),
+            MobilityRestrictionList(restrictions()),
             GUAMI(guami(home, 1, 1, 1).unwrap()),
         ),
         build_ngap!(
@@ -950,6 +983,7 @@ fn theirs() -> Vec<NGAPPDU<'static>> {
             AMF_UE_NGAP_ID(AMF_UE_ID),
             RAN_UE_NGAP_ID(RAN_UE_ID),
             NAS_PDU(NAS.to_vec()),
+            MobilityRestrictionList(restrictions()),
             AllowedNSSAI(allowed()),
         ),
         build_ngap!(
@@ -976,6 +1010,7 @@ fn theirs() -> Vec<NGAPPDU<'static>> {
             AllowedNSSAI(allowed()),
             UESecurityCapabilities(capabilities()),
             SecurityKey(samples::KEY),
+            MobilityRestrictionList(restrictions()),
             NAS_PDU(NAS.to_vec()),
         ),
         build_ngap!(
@@ -1391,6 +1426,31 @@ fn dropped_parts_of_flows_change_nothing() {
     assert_ne!(octets, source_container(false));
     let container = ours::SourceContainer::decode(&octets).unwrap();
     assert_eq!(container, samples::source_container());
+}
+
+/// Other networks that count as the same one, and radio technologies that the phone may not use.
+#[test]
+fn dropped_parts_of_restrictions_change_nothing() {
+    let [home, other] = plmns();
+    let message = build_ngap!(
+        DownlinkNASTransport,
+        AMF_UE_NGAP_ID(AMF_UE_ID),
+        RAN_UE_NGAP_ID(RAN_UE_ID),
+        NAS_PDU(NAS.to_vec()),
+        MobilityRestrictionList(MobilityRestrictionList {
+            equivalent_plmns: Some(EquivalentPLMNs(vec![other])),
+            rat_restrictions: Some(RATRestrictions(vec![RATRestrictionsItem {
+                plmn_identity: home,
+                rat_restriction_information: RATRestrictionInformation([0x80].into()),
+                ie_extensions: None,
+            }])),
+            ..restrictions()
+        }),
+        AllowedNSSAI(allowed()),
+    );
+    let received = ours::Message::decode(&message.unwrap().encode().unwrap()).unwrap();
+    assert_eq!(received.ignored, None);
+    assert!(samples::ngap().contains(&received.message));
 }
 
 proptest! {

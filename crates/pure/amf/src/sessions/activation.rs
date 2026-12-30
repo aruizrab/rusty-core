@@ -81,7 +81,9 @@ impl Amf {
         let wanted = wish.as_ref().and_then(|wish| wish.uplink_data.as_ref());
         let wanted = wanted.into_iter().flatten().map(|session| (session, true));
         let called = called.iter().map(|session| (session, false));
-        for (&session, is_wanted) in wanted.chain(called) {
+        // Where the phone may not be served, it gets none (step 3).
+        let is_barred = self.is_barred(supi);
+        for (&session, is_wanted) in wanted.chain(called).filter(|_| !is_barred) {
             let route = self.sessions.route(supi, session);
             if route.is_some_and(|route| !self.may_use(id, route.slice)) {
                 // It ends already, or once the phone knows that.

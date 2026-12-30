@@ -151,6 +151,7 @@ What a phone could not do is only a `note` if something that had happened by the
 - The phone had [misbehaved](scenarios.md#misbehaving-phones) since it was last told to register, or at that moment. That it had nothing
   to replay still counts.
 - Its slice had [gone away](scenarios.md#slices-that-go-away), in any tracking area.
+- Its contract [leaves out](scenarios.md#areas-that-are-left-out) tracking areas, wherever it was at that moment.
 
 A burst of [traffic](scenarios.md#traffic) that a phone could not send is always a `note`. Nobody tells a phone to
 send one.

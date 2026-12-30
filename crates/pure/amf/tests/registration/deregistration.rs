@@ -449,6 +449,7 @@ fn a_phone_that_changes_its_keys_is_only_disconnected() {
     let mut other = Network {
         sim: copy(&network.sim),
         smfs: network.smfs.clone(),
+        service_area: network.service_area.clone(),
         ..network
     };
     let mut phone: SecurityContext =

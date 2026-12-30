@@ -239,6 +239,7 @@ pub(crate) fn setup_response() -> ngap::NgSetupResponse {
 
 pub(crate) fn downlink_nas(amf: u64, ran: u32) -> ngap::DownlinkNasTransport {
     ngap::DownlinkNasTransport {
+        restrictions: None,
         amf_ue_id: amf_id(amf),
         ran_ue_id: ran.into(),
         nas: nas(0x56),
@@ -356,6 +357,7 @@ pub(crate) fn handover_request() -> HandoverRequest {
         },
         guami: "999-70-010041".parse().unwrap(),
         context: UeContext {
+            restrictions: None,
             amf_ue_id: amf_id(7),
             amf_address: TunnelAddress::V4([192, 0, 2, 3].into()),
             security_capabilities: UeSecurityCapabilities {

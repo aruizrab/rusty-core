@@ -738,6 +738,12 @@ fn amf_event(event: &amf::Event, names: &BTreeMap<NodeId, String>) -> String {
         amf::Event::ServiceRefused { phone, cause } => {
             format!("does not serve phone {}: {cause:?}", phone.get())
         }
+        amf::Event::NotServedHere { phone, session } => {
+            let phone = phone.get();
+            format!(
+                "sends back what phone {phone} wants of data session {session}: its contract leaves out this area"
+            )
+        }
         amf::Event::ServiceFailed { phone, cause } => {
             format!("lost phone {} at its gNB: {}", phone.get(), reason(*cause))
         }
@@ -1551,6 +1557,10 @@ fn gnb_event(event: &gnb::Event, names: &BTreeMap<NodeId, String>) -> String {
             let cause = cause.map_or_else(|| reason(None), why_not);
             format!("keeps {}: {cause}", name(phone))
         }
+        gnb::Event::HandoverNotAllowed { phone, to } => {
+            let (phone, to) = (name(phone), name(to));
+            format!("does not hand {phone} over to {to}: its contract leaves out that area")
+        }
         gnb::Event::PhoneSentAway { phone, to } => {
             format!("sent {} to {}", name(phone), name(to))
         }
@@ -1768,6 +1778,9 @@ fn phone_event(event: &ue::Event, names: &BTreeMap<NodeId, String>) -> Option<St
         ue::Event::Disconnected(failure) => format!("dropped its connection: {failure}"),
         ue::Event::Paged => "was called by the network".to_owned(),
         ue::Event::ServiceAccepted => "is served again".to_owned(),
+        ue::Event::NotServedHere => {
+            "is in an area that its contract leaves out, so it asks for nothing here".to_owned()
+        }
         ue::Event::RegistrationUpdated => "updated its registration".to_owned(),
         ue::Event::RegistrationUpdateFailed(failure) => {
             format!("could not update its registration: {failure}")
@@ -1802,6 +1815,9 @@ fn phone_event(event: &ue::Event, names: &BTreeMap<NodeId, String>) -> Option<St
         }
         ue::Event::SessionNotOpened { session, reason } => {
             format!("could not open data session {session}: {reason}")
+        }
+        ue::Event::SessionWaits { session } => {
+            format!("waits with data session {session} until it is in an area where it is served")
         }
         ue::Event::SessionClosed { session, reason } => {
             format!("has no data session {session} any more: {reason}")

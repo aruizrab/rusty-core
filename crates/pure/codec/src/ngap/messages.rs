@@ -5,17 +5,17 @@
 //!
 //! Then add it to `samples.rs` and `any.rs` of the tests, which every check uses.
 
-use alloc::vec::Vec;
+use alloc::{boxed::Box, vec::Vec};
 
 use rusty_core_types::{Guami, STmsi, Snssai};
 
 use super::{
     AmfUeNgapId, BearerStatus, Cause, ConnectionIds, Criticality, CriticalityDiagnostics,
     DecodeError, EncodeError, Fault, GlobalGnbId, HandoverTarget, HandoverType, KGnb,
-    ListedSession, NasPdu, NodeName, PagingAreas, PagingDrx, PagingIdentity, PlmnSupport,
-    RanUeNgapId, ResetType, RrcEstablishmentCause, SecurityContext, ServedGuami, SessionItem,
-    SessionToModify, SessionToSetUp, SessionToTakeOver, SupportedTa, TimeToWait, Transfer,
-    TriggeringMessage, UeNgapIds, UeSecurityCapabilities, UserLocation,
+    ListedSession, MobilityRestrictions, NasPdu, NodeName, PagingAreas, PagingDrx, PagingIdentity,
+    PlmnSupport, RanUeNgapId, ResetType, RrcEstablishmentCause, SecurityContext, ServedGuami,
+    SessionItem, SessionToModify, SessionToSetUp, SessionToTakeOver, SupportedTa, TimeToWait,
+    Transfer, TriggeringMessage, UeNgapIds, UeSecurityCapabilities, UserLocation,
     elements::Requested,
     error::{Flaw, Header},
     ies::{self, Presence, Sending},
@@ -97,6 +97,8 @@ messages! {
         85 Reject Required ran_ue_id: RanUeNgapId,
         /// The message.
         38 Reject Required nas: NasPdu,
+        /// Where the phone may go and be served, if that changed.
+        36 Ignore Optional restrictions: Box<MobilityRestrictions>,
         /// The slices the phone may use, 1 to 8.
         0 Reject Optional allowed_slices: Vec<Snssai>,
     }
@@ -140,6 +142,8 @@ messages! {
         119 Reject Required security_capabilities: UeSecurityCapabilities,
         /// The key for the radio.
         94 Reject Required key: KGnb,
+        /// Where the phone may go and be served, if not everywhere.
+        36 Ignore Optional restrictions: Box<MobilityRestrictions>,
         /// A NAS message for the phone, such as a Registration Accept.
         38 Ignore Optional nas: NasPdu,
     }
@@ -450,6 +454,8 @@ messages! {
         0 Reject Required allowed_slices: Vec<Snssai>,
         /// An encoded [`SourceContainer`](super::SourceContainer) of the old gNB.
         101 Reject Required container: Transfer,
+        /// Where the phone may go and be served, if not everywhere.
+        36 Ignore Optional restrictions: Box<MobilityRestrictions>,
         /// The identity of the AMF.
         28 Reject Required guami: Guami,
     }

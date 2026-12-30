@@ -6,7 +6,7 @@
 //! Each try has a number of its own, so an answer that comes late is never taken for that to
 //! another one.
 
-use alloc::{collections::BTreeSet, vec::Vec};
+use alloc::{boxed::Box, collections::BTreeSet, vec::Vec};
 use core::time::Duration;
 
 use rusty_core_codec::{
@@ -225,6 +225,11 @@ impl Gnb {
             ambr: connection.limit.unwrap_or(no_limit),
             sessions: sessions.collect(),
             rrc: Transfer(rrc::handover_preparation(connection.can_use_two).to_vec()),
+            restrictions: self
+                .handovers
+                .restrictions(connection.ran_id)
+                .cloned()
+                .map(Box::new),
         };
         Some((context.guami, for_other))
     }
@@ -367,6 +372,8 @@ impl Gnb {
             context.chaining_count,
         );
         self.handovers.contexts.insert(ran_ue_id, kept);
+        self.handovers
+            .keep_restrictions(ran_ue_id, context.restrictions);
         if let Some(History(cells)) = request.history {
             self.handovers.histories.insert(ran_ue_id, cells);
         }

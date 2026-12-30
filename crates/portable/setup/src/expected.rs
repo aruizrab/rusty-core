@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::slice;
 
 use rusty_core_node::{NodeId, Time};
-use rusty_core_scenario::{Phone, Scenario, What};
+use rusty_core_scenario::{Gnb, Phone, Scenario, What};
 use rusty_core_types::{PduSessionId, Snssai};
 use rusty_core_ue::Command;
 use serde::{Deserialize, Serialize};
@@ -54,12 +54,23 @@ pub struct Expected {
     /// The phones whose slices go away at times, with the one that does.
     #[serde(with = "crate::pairs")]
     without_slices: BTreeMap<NodeId, Snssai>,
+    /// The phones with a contract that leaves out areas of this network.
+    left_out: BTreeMap<NodeId, LeftOut>,
     /// Whether the network has limits, from the start or because of a step, so that nobody can say what happens.
     pub has_limits: bool,
     /// Whether packets of phones were dropped because of a rate, so that nobody can say how much of what they send and
     /// ask for arrives.
     pub(crate) has_dropped: bool,
     now: Now,
+}
+
+/// What the contract of a phone leaves out.
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+enum LeftOut {
+    /// The place where it always is.
+    Here,
+    /// Some place that it may come to, so that nobody can say here when its data sessions open.
+    Elsewhere,
 }
 
 /// What phones were told at this moment, because some of it has another effect if it comes at the
@@ -121,6 +132,7 @@ impl Expected {
             ..Self::default()
         };
         expected.expect_outages(scenario);
+        expected.expect_left_out(scenario);
         expected
     }
 
@@ -130,6 +142,7 @@ impl Expected {
         self.refused.extend(refused);
         self.has_limits |= all.has_limits();
         self.expect_outages(all);
+        self.expect_left_out(all);
         if self.now.time == now {
             // Nobody knows how far the phones got with what they were told before.
             self.now.is_mixed = true;
@@ -231,6 +244,20 @@ impl Expected {
         self.refused.get(phone).is_some()
     }
 
+    /// Whether nobody can say which data sessions this phone has open, because it moves and its
+    /// contract leaves out areas.
+    #[must_use]
+    pub fn has_unknown_sessions(&self, phone: NodeId) -> bool {
+        self.left_out.get(&phone) == Some(&LeftOut::Elsewhere)
+    }
+
+    /// Whether its contract leaves out areas where the phone is or may come to, so that it cannot use data sessions
+    /// there.
+    #[must_use]
+    pub fn is_left_out(&self, phone: NodeId) -> bool {
+        self.left_out.contains_key(&phone)
+    }
+
     /// The slice of the phone that goes away at times, so that nobody can say what it can do
     /// then.
     #[must_use]
@@ -242,6 +269,7 @@ impl Expected {
         // A phone does not open a session again that it has, also if it loses it at the same
         // time. If it only just started to register, it has none.
         if self.registered.contains(&session.0)
+            && !self.left_out.contains_key(&session.0)
             && (self.now.registering.contains(&session.0) || !self.now.closed.contains(&session))
             && self.sessions.insert(session)
         {
@@ -282,6 +310,38 @@ impl Expected {
                 self.expect_anything(node);
                 self.uncounted_pings.insert(node);
                 self.without_slices.insert(node, slice);
+            }
+        }
+    }
+
+    /// A phone opens no data session where its contract leaves it out.
+    fn expect_left_out(&mut self, scenario: &Scenario) {
+        let mut contracts = scenario.contracts.values();
+        if contracts.all(|contract| contract.areas.is_none()) {
+            return;
+        }
+        for phone in scenario.every_phone().into_values() {
+            let contract = phone
+                .contract
+                .and_then(|name| scenario.contracts.get(&name));
+            let Some(areas) = contract.and_then(|contract| contract.areas.as_ref()) else {
+                continue;
+            };
+            let serves = |gnb: &Gnb| areas.serves(gnb.tracking_area);
+            let mut gnbs = scenario.gnbs.values();
+            let is_served = if phone.movement.is_none() || !gnbs.clone().any(serves) {
+                scenario.gnbs.get(&phone.gnb).is_some_and(serves)
+            } else if gnbs.all(serves) {
+                true
+            } else {
+                let node = phone_node(phone.supi);
+                self.left_out.insert(node, LeftOut::Elsewhere);
+                self.uncounted_pings.insert(node);
+                self.uncounted_traffic.insert(node);
+                continue;
+            };
+            if !is_served {
+                self.left_out.insert(phone_node(phone.supi), LeftOut::Here);
             }
         }
     }

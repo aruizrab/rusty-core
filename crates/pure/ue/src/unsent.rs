@@ -98,6 +98,12 @@ impl Phone {
             {
                 SendFailure::Pausing
             }
+            State::Registered(registered)
+                if matches!(reason, SendFailure::NoUserPlane | SendFailure::NotOpen)
+                    && registered.is_not_served_here() =>
+            {
+                SendFailure::NotServedHere
+            }
             _ => reason,
         });
         match (what, way) {

@@ -32,7 +32,7 @@ use rusty_core_crypto::{
 };
 use rusty_core_node::{EventKind, NodeId, Observer, RunEvent, Time};
 use rusty_core_sim::Sim;
-use rusty_core_types::{GnbId, PduSessionId, Snssai, Supi, Tac, Tai};
+use rusty_core_types::{GnbId, PduSessionId, ServiceArea, Snssai, Supi, Tac, Tai};
 
 pub(crate) const AMF: NodeId = NodeId::new(1, 0);
 pub(crate) const GNB: NodeId = NodeId::new(2, 0);
@@ -270,6 +270,10 @@ pub(crate) struct Network {
     /// The number of the last subscription to the slices.
     pub subscription: Option<sbi::RequestId>,
     pub smfs: Smfs,
+    /// Where the phone is.
+    pub area: u32,
+    /// Where it may be served.
+    pub service_area: Option<ServiceArea>,
 }
 
 /// What the SMFs know.
@@ -396,6 +400,8 @@ impl Network {
             connections: 0,
             subscription: None,
             smfs: Smfs::default(),
+            area: 1,
+            service_area: None,
         };
         network.n2_from(GNB, setup(1, "999-70"));
         network.n2_from(OTHER_GNB, setup(2, "999-70"));
@@ -513,6 +519,7 @@ impl Network {
         };
         assert_eq!(*phone, expected);
         self.id = expected;
+        self.area = area;
         log
     }
 
@@ -525,7 +532,7 @@ impl Network {
             amf_ue_id: self.id,
             ran_ue_id: self.ran_id(),
             nas: NasPdu(nas),
-            location: Some(location(1)),
+            location: Some(location(self.area)),
         })
     }
 
@@ -594,7 +601,14 @@ impl Network {
     pub(crate) fn answer_with_limit(&mut self, asked: &Log, ue_ambr: Option<Ambr>) -> Log {
         let subscribed = SubscribedSlices::new(slices(&["1"]), slices(&["2", "3", "4"]));
         let slices = subscribed.unwrap();
-        self.answer_access_data_with(asked, Ok(AccessData { slices, ue_ambr }))
+        self.answer_access_data_with(
+            asked,
+            Ok(AccessData {
+                service_area: self.service_area.clone().map(Box::new),
+                slices,
+                ue_ambr,
+            }),
+        )
     }
 
     pub(crate) fn answer_access_data_with(

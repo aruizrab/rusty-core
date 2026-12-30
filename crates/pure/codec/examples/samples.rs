@@ -44,6 +44,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     let nas = nas.into_iter().map(|octets| {
         let message = DownlinkNasTransport {
+            restrictions: None,
             amf_ue_id: 1.try_into()?,
             ran_ue_id: 1.into(),
             nas: NasPdu(octets),

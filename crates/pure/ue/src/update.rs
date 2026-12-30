@@ -304,11 +304,7 @@ impl Phone {
         self.update_every.accepted(accept);
         self.take_identity(registered, accept.guti, ctx);
         registered.sessions.keep_only(accept.sessions.as_ref(), ctx);
-        // A refusal of an earlier service counts no more, nor do failed attempts (§5.6.1.1).
-        if let Some(mut service) = registered.service.take() {
-            service.stop(ctx);
-            self.do_errands(registered, *service, ctx);
-        }
+        self.may_ask_again(registered, self.is_served_here(accept), ctx);
         // For slices, that is case i of §5.5.1.3.2.
         if again || can_ask {
             registered.needs_update();

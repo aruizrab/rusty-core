@@ -400,9 +400,29 @@
           "$ref": "#/$defs/IncludedData",
           "description": "How much data it includes, and what comes then. If absent, nothing is counted."
         },
+        "not_served_in": {
+          "description": "The tracking areas where the phone is not served: it is registered there, but cannot use data. 1 to 16.",
+          "items": {
+            "$ref": "#/$defs/TacText"
+          },
+          "maxItems": 16,
+          "minItems": 1,
+          "type": "array",
+          "uniqueItems": true
+        },
         "phone_rate": {
           "$ref": "#/$defs/Rates",
           "description": "The most that all data sessions of a phone may use together. If absent, 1 Gbit/s in each\ndirection."
+        },
+        "served_only_in": {
+          "description": "The only tracking areas where the phone is served. 1 to 16. Does not go with `not_served_in`.",
+          "items": {
+            "$ref": "#/$defs/TacText"
+          },
+          "maxItems": 16,
+          "minItems": 1,
+          "type": "array",
+          "uniqueItems": true
         },
         "session_rate": {
           "$ref": "#/$defs/Rates",

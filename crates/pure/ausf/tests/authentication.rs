@@ -287,6 +287,7 @@ impl Core {
     fn with(method: rusty_core_udm::Method) -> Self {
         let mut core = Self::without_udm();
         let subscriber = Subscriber {
+            service_area: None,
             authentication: rusty_core_udm::Authentication {
                 method,
                 k: K::from_bytes([1; 16]),

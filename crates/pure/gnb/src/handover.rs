@@ -5,6 +5,7 @@
 //! and tells the phone to go once it may.
 
 use alloc::{
+    boxed::Box,
     collections::{BTreeMap, VecDeque},
     vec,
     vec::Vec,
@@ -17,8 +18,8 @@ use rusty_core_codec::{
         CriticalityDiagnostics, FlowToMove, GlobalCell, HandoverAcceptedTransfer, HandoverCancel,
         HandoverCancelAcknowledge, HandoverCommand, HandoverFailure, HandoverNotify,
         HandoverPreparationFailure, HandoverRequest, HandoverRequestAcknowledge, HandoverRequired,
-        HandoverRequiredTransfer, HandoverTarget, HandoverType, NasPdu, RanUeNgapId, SessionItem,
-        SessionToMove, SourceContainer, TargetContainer, VisitedCell,
+        HandoverRequiredTransfer, HandoverTarget, HandoverType, MobilityRestrictions, NasPdu,
+        RanUeNgapId, SessionItem, SessionToMove, SourceContainer, TargetContainer, VisitedCell,
     },
     rrc,
     xnap::{self, CauseRadioNetwork as SecondCause, UeXnapId},
@@ -82,6 +83,8 @@ pub(crate) struct Handovers {
     pub(crate) contexts: BTreeMap<RanUeNgapId, Context>,
     /// Where phones were that came from another gNB or are on their way, the latest cell first.
     pub(crate) histories: BTreeMap<RanUeNgapId, Vec<VisitedCell>>,
+    /// Where phones may go that may not go everywhere, as the AMF or the gNB before said.
+    restrictions: BTreeMap<RanUeNgapId, Box<MobilityRestrictions>>,
     /// The gNBs to which phones could not go.
     refusals: BTreeMap<RanUeNgapId, BTreeMap<NodeId, Refusal>>,
 }
@@ -249,6 +252,31 @@ impl Handovers {
         refusal.is_some_and(|refusal| now < refusal.until)
     }
 
+    /// Keeps where a phone may go. This replaces what was said before. If there is nothing, it may
+    /// go everywhere (TS 38.413 §8.3.1.2).
+    pub(crate) fn keep_restrictions(
+        &mut self,
+        id: RanUeNgapId,
+        restrictions: Option<Box<MobilityRestrictions>>,
+    ) {
+        match restrictions {
+            Some(restrictions) => self.restrictions.insert(id, restrictions),
+            None => self.restrictions.remove(&id),
+        };
+    }
+
+    /// The same for the next gNB.
+    pub(crate) fn restrictions(&self, id: RanUeNgapId) -> Option<&MobilityRestrictions> {
+        self.restrictions.get(&id).map(Box::as_ref)
+    }
+
+    /// Whether the phone may be served by this gNB too, or instead of the present one (TS 23.501
+    /// §5.3.4.1).
+    pub(crate) fn may_go(&self, id: RanUeNgapId, to: &Neighbor) -> bool {
+        let restrictions = self.restrictions(id);
+        restrictions.is_none_or(|restrictions| restrictions.allows(to.target().tai))
+    }
+
     /// Whether the gNB waits for the phone, which is still at another one.
     pub(crate) fn is_coming(&self, id: RanUeNgapId) -> bool {
         self.coming.values().any(|coming| coming.id == id)
@@ -276,6 +304,7 @@ impl Handovers {
         self.end_switch(id, ctx);
         self.contexts.remove(&id);
         self.histories.remove(&id);
+        self.restrictions.remove(&id);
         self.refusals.remove(&id);
     }
 }
@@ -332,10 +361,16 @@ impl Gnb {
             || self.handovers.is_from_xn(ran_ue_id)
             || self.handovers.has_to_wait(ran_ue_id, to, ctx.now());
         let has_sessions = self.sessions.of(ran_ue_id).next().is_some();
-        if !self.config.neighbors.contains_key(&to) {
+        let Some(neighbor) = self.config.neighbors.get(&to) else {
+            return;
+        };
+        if is_busy || !has_sessions {
             return;
         }
-        if is_busy || !has_sessions {
+        if !self.handovers.may_go(ran_ue_id, neighbor) {
+            // It says again and again that it hears that one better.
+            self.handovers.note_refusal(ran_ue_id, to, ctx.now());
+            ctx.emit(|| Event::HandoverNotAllowed { phone, to });
             return;
         }
         if self.stop_asking(ran_ue_id, SecondCause::MnMobility, ctx) {
@@ -668,6 +703,8 @@ impl Gnb {
             return;
         };
         self.keep_context(ran_ue_id, request, key);
+        let restrictions = request.restrictions.clone();
+        self.handovers.keep_restrictions(ran_ue_id, restrictions);
         if let Some(source) = source {
             self.handovers.histories.insert(ran_ue_id, source.history);
         }

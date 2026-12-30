@@ -1,16 +1,16 @@
 //! What the network lets a phone do, and which phones have which contract.
 
-use std::collections::{BTreeMap, btree_map::Entry};
+use std::collections::{BTreeMap, BTreeSet, btree_map::Entry};
 use std::time::Duration;
 
 use rusty_core_codec::session::BitRate;
-use rusty_core_types::Supi;
+use rusty_core_types::{Supi, Tac};
 use serde::Serialize;
 
 use crate::{Mix, Name, Scenario, as_nanos, as_nanos_if_there, chance, profile::rounded};
 
 /// What the network lets a phone do. What is absent is as for a phone without a contract.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 #[non_exhaustive]
 pub struct Contract {
     /// The most of each data session.
@@ -22,6 +22,30 @@ pub struct Contract {
     /// How much data it includes. If absent, nothing is counted.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub data: Option<IncludedData>,
+    /// Where the phone is served. If absent, everywhere.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub areas: Option<ServedAreas>,
+}
+
+/// In which tracking areas a phone is served. There are 1 to 16.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ServedAreas {
+    /// Everywhere but there.
+    NotServedIn(BTreeSet<Tac>),
+    /// Only there.
+    ServedOnlyIn(BTreeSet<Tac>),
+}
+
+impl ServedAreas {
+    /// Whether the phone is served in this area.
+    #[must_use]
+    pub fn serves(&self, area: Tac) -> bool {
+        match self {
+            Self::NotServedIn(areas) => !areas.contains(&area),
+            Self::ServedOnlyIn(areas) => areas.contains(&area),
+        }
+    }
 }
 
 /// How much data a phone may use, all its data sessions together, and what comes then.
