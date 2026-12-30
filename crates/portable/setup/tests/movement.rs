@@ -410,8 +410,8 @@ fn packets_follow_the_phones() {
   far: {at: 0s, do: delay, by: 30ms, who: {interface: n6}}
   slow: {at: 0s, do: delay, by: 20ms, who: {interface: radio}}
   slower: {at: 0s, do: delay, by: 5ms, who: {interface: xn}}";
-    let traffic = "traffic: {every: 40ms, timing: steady, \
-                   uplink: {packets: 1, octets: 60}, downlink: {packets: 3, octets: 200}}";
+    let traffic = "traffic: {app: {every: 40ms, \
+                   uplink: {packets: 1, octets: 60}, downlink: {packets: 3, octets: 200}}}";
     let busy = EXAMPLE.replacen("timeline:", delays, 1);
     let busy = busy.replace("device: smartphone", traffic);
     let unconnected = busy.replace("    tracking_area", "    xn: []\n    tracking_area");
@@ -457,7 +457,7 @@ groups:
     first_supi: imsi-999700000000001
     gnbs: [west, east]
     open_session_after: 1s
-    traffic: {{every: 20ms, timing: steady, uplink: {{packets: 1, octets: 100}}, downlink: {{packets: 5, octets: 200}}}}
+    traffic: {{app: {{every: 20ms, uplink: {{packets: 1, octets: 100}}, downlink: {{packets: 5, octets: 200}}}}}}
     points: [{{x: 100, y: 30}}, {{x: 900, y: 30}}]
     mobility: {{model: path, speed: 300km/h}}
 timeline:

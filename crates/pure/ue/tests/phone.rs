@@ -196,6 +196,7 @@ fn derives_the_same_keys_as_other_cores() {
             slices: Vec::new(),
             movement: None,
             enforces_rates: false,
+            traffic: None,
         });
         bench.register();
 

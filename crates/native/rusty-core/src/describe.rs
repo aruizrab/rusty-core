@@ -562,9 +562,6 @@ fn command_name(command: &ue::Command) -> String {
         ue::Command::Ping { session, to } => {
             format!("command to ping {to} in data session {session}")
         }
-        ue::Command::StartTraffic { session, to, .. } => {
-            format!("command to exchange traffic with {to} in data session {session}")
-        }
         ue::Command::Move { .. } => "command to move".to_owned(),
         ue::Command::Misbehave { how, .. } => format!("command to {}", misbehavior(*how)),
     }
@@ -1254,11 +1251,14 @@ fn data_network_event(event: &data_network::Event, names: &BTreeMap<NodeId, Stri
         data_network::Event::TrafficReceived { from, amount } => {
             format!("got {} of traffic from {from}", size(*amount))
         }
+        data_network::Event::TrafficOrdered { by } => {
+            format!("sends {by} traffic from now on, as it asked")
+        }
         data_network::Event::TrafficSent { to, amount } => {
             format!("sent {} of traffic to {to}", size(*amount))
         }
         data_network::Event::Dropped => {
-            "dropped a packet that is neither a ping nor traffic for it".to_owned()
+            "dropped a packet that is neither a ping, traffic nor an order for it".to_owned()
         }
         data_network::Event::Unexpected { from } => {
             format!("dropped an unexpected message from {}", name(names, *from))
@@ -1751,16 +1751,38 @@ fn phone_event(event: &ue::Event, names: &BTreeMap<NodeId, String>) -> Option<St
         ue::Event::PingNotSent { session, reason } => {
             format!("could not send a ping in data session {session}: {reason}")
         }
-        ue::Event::BurstSent { session, amount } => {
-            let amount = size(*amount);
-            format!("sent {amount} of traffic in data session {session}")
+        ue::Event::BurstSent {
+            session,
+            stream,
+            amount,
+        } => {
+            let size = size(*amount);
+            format!("sent {size} of {stream} in data session {session}")
         }
-        ue::Event::BurstNotSent { session, reason } => {
-            format!("could not send traffic in data session {session}: {reason}")
+        ue::Event::TrafficOrdered { session, stream } => {
+            format!("asked a host to send {stream} in data session {session}")
         }
-        ue::Event::TrafficReceived { session, amount } => {
-            format!("got {} of traffic in data session {session}", size(*amount))
+        ue::Event::TrafficReceived {
+            session,
+            stream,
+            amount,
+        } => {
+            let size = size(*amount);
+            format!("got {size} of {stream} in data session {session}")
         }
+        ue::Event::TrafficRepeated {
+            session,
+            stream,
+            amount,
+        } => {
+            let size = size(*amount);
+            format!("got {size} of {stream} again in data session {session}")
+        }
+        ue::Event::BurstNotSent {
+            session,
+            stream,
+            reason,
+        } => format!("could not send traffic of {stream} in data session {session}: {reason}"),
         ue::Event::UsesSecondGnb { gnb } => format!("uses {} too", name(names, *gnb)),
         ue::Event::LostSecondGnb => "lost its second gNB".to_owned(),
         ue::Event::HandedOver { to } => format!("moves to {}", name(names, *to)),
@@ -1919,6 +1941,51 @@ timeline:
             "has a changed data session 1: up to 2 Mbit/s to the phone and 1 Mbit/s from it, \
              flow 2 with 5QI 1 and at least 64 kbit/s to it and 32 kbit/s from it"
         );
+    }
+
+    #[test]
+    fn tells_which_stream_traffic_belongs_to() {
+        let session = PduSessionId::new(2).unwrap();
+        let stream: std::sync::Arc<str> = "video".into();
+        let amount = Amount {
+            packets: 3,
+            octets: 4000,
+        };
+        for (event, text) in [
+            (
+                Event::BurstSent {
+                    session,
+                    stream: stream.clone(),
+                    amount,
+                },
+                "sent 3 packets (4000 octets) of video in data session 2",
+            ),
+            (
+                Event::TrafficOrdered {
+                    session,
+                    stream: stream.clone(),
+                },
+                "asked a host to send video in data session 2",
+            ),
+            (
+                Event::TrafficReceived {
+                    session,
+                    stream: stream.clone(),
+                    amount,
+                },
+                "got 3 packets (4000 octets) of video in data session 2",
+            ),
+            (
+                Event::TrafficRepeated {
+                    session,
+                    stream,
+                    amount,
+                },
+                "got 3 packets (4000 octets) of video again in data session 2",
+            ),
+        ] {
+            assert_eq!(phone_event(&event, &BTreeMap::new()).as_deref(), Some(text));
+        }
     }
 
     /// No scenario leads to some of these.
