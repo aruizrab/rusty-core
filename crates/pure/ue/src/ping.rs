@@ -44,6 +44,13 @@ impl Pings {
     pub(crate) const fn answered(&self) -> u64 {
         self.answered
     }
+
+    /// The phone does not wait for any answer more.
+    pub(crate) fn forget(&mut self, ctx: &mut Ctx<'_>) {
+        for (_, ping) in core::mem::take(&mut self.waiting) {
+            ctx.cancel_timer(ping.answer_due);
+        }
+    }
 }
 
 /// The flow for a packet of a session with IP packets (TS 24.501 §6.2.5.1.3): that of the
