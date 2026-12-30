@@ -68,6 +68,7 @@ impl HideKeys for Message {
                     cause: _,
                     s_tmsi: _,
                     nas: NasPdu(_),
+                    can_use_two: _,
                 }
                 | Uplink::Nas(NasPdu(_))
                 | Uplink::HearsBetter(_)
@@ -241,6 +242,10 @@ pub enum Uplink {
         s_tmsi: Option<STmsi>,
         /// Its first message to the core.
         nas: NasPdu,
+        /// Whether it can use a second gNB (TS 37.340 §4.1.3.3). A real gNB asks for that, and the
+        /// phone answers with its `UECapabilityInformation` (TS 38.331 §5.6.1.3).
+        #[serde(default, skip_serializing_if = "Not::not")]
+        can_use_two: bool,
     },
     /// Another message to the core.
     Nas(NasPdu),
@@ -412,8 +417,12 @@ pub enum Timer {
     SecondArrival,
     /// Time for the next message of a phone that misbehaves, or to register after that.
     Misbehave,
-    /// The phone was switched off, and the network did not end its connection.
-    PowerOff,
+    /// T3540: the network did not end a connection that the phone does not use any more. Also for a
+    /// phone that is switched off.
+    Release,
+    /// T3540: the network wants the phone to update its registration on a new connection, but did
+    /// not end this one.
+    ReleaseForUpdate,
     /// T302: the gNB may have room for the phone now.
     NoRoom,
 }

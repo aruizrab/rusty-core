@@ -155,6 +155,11 @@ impl DataSessions {
         self.all.get(&id).is_some_and(|entry| entry.has_user_plane)
     }
 
+    /// Whether any session can carry packets.
+    pub(crate) fn have_user_plane(&self) -> bool {
+        self.all.values().any(|entry| entry.has_user_plane)
+    }
+
     /// The network brought the user plane of a session back.
     pub(crate) fn activate(&mut self, id: PduSessionId) {
         if let Some(entry) = self.all.get_mut(&id) {
@@ -878,6 +883,7 @@ impl Phone {
             has_user_plane: true,
         };
         registered.sessions.all.insert(id, entry);
+        self.leaves_second(id);
     }
 
     /// The network changes an open session (TS 24.501 §6.3.2). A command that cannot be
