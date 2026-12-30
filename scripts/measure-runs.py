@@ -34,7 +34,7 @@ WAYS = {
     "sim-events": ("sim", True, ""),
     "sim-packets": ("sim", True, "n2, n3, n4"),
 }
-PARTS = ["phone", "packet", "burst", "wake", "measurement", "level", "handover"]
+PARTS = ["run", "phone", "packet", "burst", "wake", "measurement", "level", "handover"]
 
 
 def scenario(phones=1, gnbs=1, seconds=60, every=0.0, up=2, down=8, octets=1200, real=True,
@@ -82,20 +82,26 @@ def counts(phones=1, gnbs=1, seconds=60, every=0.0, up=2, down=8, octets=1200, r
            sleep=False, speed=0, measure_ms=200, spacing=500, over=1):
     """How often each part happens, worked out from the scenario as a user would."""
     there = phones * (seconds - 1 - over / 2)
-    bursts = phones * bursts_of_a_phone(there / phones - 1.5, every, sleep)
+    # Those that arrive later send less.
+    waits = [over * (i + 0.5) / 100 for i in range(100)]
+    bursts = phones * statistics.mean(bursts_of_a_phone(seconds - 2.5 - wait, every, sleep) for wait in waits)
     measurements = there * 1000 / measure_ms if speed else 0
     # The obstacles are only worked out in advance if enough phones use them (`radio_map` in
     # crates/portable/setup/src/simulation.rs): first where the line of sight ends, then the shadows.
-    crowded = phones / (gnbs * max(1e-9, ((math.ceil(math.sqrt(gnbs)) - 1) * spacing / 1000) ** 2))
-    slower = 1 if crowded > 0.8 else 3 if crowded > 0.4 else 5
+    # Each has a value for each gNB and square of 50 m, in `urban_macro`.
+    values = gnbs * ((math.ceil(math.sqrt(gnbs)) - 1) * spacing / 50) ** 2
+    room = min(phones * 1000, 1 << 23)
+    slower = 1 if 2 * values < room else 3 if values < room else 5
     # A phone goes to another gNB after so many meters, more if it measures seldom.
     meters = 60 + 5 * speed / 3.6 * measure_ms / 1000
     return {
+        "run": 1,
         "phone": phones,
         # Without real packets, one message stands for all of a burst in each direction.
         "packet": bursts * (up + down if real else 2),
         "burst": bursts,
-        "wake": bursts if sleep else 0,
+        # Each falls asleep once without having woken up.
+        "wake": bursts + phones if sleep else 0,
         "measurement": measurements,
         "level": measurements * gnbs * slower,
         "handover": there * speed / 3.6 / meters if gnbs > 1 and not sleep else 0,
@@ -143,6 +149,7 @@ def handovers(program, text):
 
 # Each is mostly of one part, so going through them a few times finds the cost of all.
 FITTED = [
+    ("run", dict(phones=1)),
     ("phone", dict(phones=3000)),
     ("packet", dict(phones=1000, seconds=60, every=15, up=10, down=90)),
     ("burst", dict(phones=1000, seconds=60, every=1, real=False)),

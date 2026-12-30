@@ -184,6 +184,7 @@ all up and divide by a million:
 
 | Microseconds for each | `batch` | `batch`, recorded | The same with N2, N3 and N4 | `sim` | `sim`, recorded |
 |---|---|---|---|---|---|
+| The run itself, once | 3,300 | 8,000 | 9,000 | 7,000 | 12,000 |
 | Phone that registers and opens a data session | 215 | 385 | 410 | 305 | 490 |
 | Packet of traffic, in either direction | 3.6 | 12 | 15 | 7.6 | 17 |
 | Burst of traffic, in addition to its packets | 4 | 10 | 9 | 7.5 | 15 |
@@ -193,10 +194,14 @@ all up and divide by a million:
 | Handover | 65 | 140 | 145 | 110 | 185 |
 
 - **Phones:** one that registers again counts again, for example after a restart of the AMF.
+- **Quiet phones:** each time one wakes up, and once more for each of them. They have hardly any handovers.
 - **Packets:** without `real_packets`, a burst counts as two packets, however large it is.
-- **Measurements:** phones × seconds that they are there × 5, or whatever `measure_every` says. If few phones share a large
-  area, each gNB costs three to five times as much. That begins at fewer than 0.8 phones for each gNB and km².
-- **Handovers:** in a city, about one for each 60 m that a phone goes, plus five times the way between two measurements.
+- **Measurements:** phones × seconds that they are there × 5, or whatever `measure_every` says. Each gNB costs three to five times
+  as much if the phones share a large area: if gNBs × km² are more than 1.25 × phones, or more than 10,000.
+- **Handovers:** about one for each 60 m that a phone goes, plus five times the way between two measurements. That is for
+  gNBs about 500 m apart. It is a fifth more often at 200 m, and half as often at 2 km.
+- **Movement is for `urban_macro`.** In one test with movement, a run took 1.6 times as long with `urban_micro` and 1.3 times with
+  `rural_macro`, and phones had twice and 0.6 times as many handovers.
 
 **The memory of one run** is 10 MiB with `batch` and 20 MiB with `sim`, or 70 and 105 MiB if recorded, and 12 KiB for each
 phone, or 15 with a recorded `sim`. The map of the radio adds up to 64 MiB if phones move.
