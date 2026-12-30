@@ -1,0 +1,39 @@
+name: Cluster
+
+# Takes minutes and concerns few files, so it is apart from CI and runs only when one of them changes.
+# Once a week it also finds what others change: Kubernetes, kind, and the code that these files don't name.
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+    paths: &paths
+      - .github/workflows/cluster.yml
+      - Dockerfile
+      - crates/native/rusty-core/src/batch/**
+      - crates/native/rusty-core/src/record/**
+      - deploy/batch/**
+      - scripts/check-cluster.sh
+  push:
+    branches: [main]
+    paths: *paths
+  schedule:
+    - cron: "47 4 * * 3"
+
+permissions: {}
+
+concurrency:
+  group: cluster-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  batch:
+    name: A batch on Kubernetes
+    if: ${{ !github.event.pull_request.draft }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: scripts/check-cluster.sh # Uses the kind and kubectl of the runner.

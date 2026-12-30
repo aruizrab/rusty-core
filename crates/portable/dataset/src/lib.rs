@@ -497,7 +497,7 @@ impl<W: Write + Send, F> Recorder<W, F> {
         self.seen.event(event);
         if let Some(tables) = &mut self.tables {
             let names = self.privacy.names.as_mut();
-            let interface = tables.add(event, message, &self.names, names)?;
+            let interface = tables.add(event, message.as_mut(), &self.names, names)?;
             // What tells of a lost association is no real message, so no capture has it.
             if let EventKind::Sent { message, .. } = event.kind
                 && !matches!(message.with_keys(), Message::N2Lost)

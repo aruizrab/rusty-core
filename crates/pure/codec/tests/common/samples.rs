@@ -1220,10 +1220,6 @@ fn xnap_about_a_phone() -> Vec<xnap::Message> {
         chaining_count: 5.try_into().unwrap(),
         has_new_key: false,
     };
-    let refused = |number, cause| xnap::RefusedSession {
-        session: session(number),
-        cause,
-    };
     vec![
         xnap_handover_request().into(),
         xnap::HandoverRequestAcknowledge {
@@ -1287,6 +1283,217 @@ fn xnap_about_a_phone() -> Vec<xnap::Message> {
     ]
 }
 
+/// The numbers that the first and the second gNB of a phone give it.
+const SECOND_IDS: (xnap::UeXnapId, xnap::UeXnapId) = (xnap::UeXnapId(1), xnap::UeXnapId(u32::MAX));
+
+const NO_RESOURCES: Option<xnap::Cause> = Some(xnap::Cause::RadioNetwork(
+    xnap::CauseRadioNetwork::NoRadioResourcesAvailableInTargetCell,
+));
+
+fn sessions_to_add() -> Vec<xnap::SessionToAdd> {
+    let sessions = xnap_handover_request().context.sessions;
+    sessions.into_iter().map(xnap::SessionToAdd).collect()
+}
+
+fn added_session() -> xnap::AddedSession {
+    let tunnel = setup_request_transfer().uplink;
+    xnap::AddedSession {
+        session: session(5),
+        downlink: tunnel,
+        forwarding: Some(xnap::Forwarding {
+            flows: vec![flow(1)],
+            downlink: Some(tunnel),
+        }),
+        failed_flows: vec![(flow(63), None)],
+    }
+}
+
+fn refused(number: u8, cause: Option<xnap::Cause>) -> xnap::RefusedSession {
+    xnap::RefusedSession {
+        session: session(number),
+        cause,
+    }
+}
+
+fn second_gnb_command() -> ngap::Transfer {
+    let command = rrc::SecondGnbCommand { identity: 0x1234 };
+    command.encode().to_vec().into()
+}
+
+/// How a phone gets a second gNB.
+fn xnap_addition() -> Vec<xnap::Message> {
+    use xnap::{Cause, CauseRadioNetwork};
+    let (first_id, second_id) = SECOND_IDS;
+    vec![
+        xnap::SNodeAdditionRequest {
+            first_id,
+            algorithms: xnap::Algorithms(capabilities()),
+            key: ngap::KGnb::from_bytes(KEY),
+            ambr: ambr(),
+            sessions: sessions_to_add(),
+            container: rrc::SECOND_GNB_REQUEST.to_vec().into(),
+            bearers: xnap::Bearers((1..=32).collect()),
+        }
+        .into(),
+        xnap::SNodeAdditionRequestAcknowledge {
+            first_id,
+            second_id,
+            added: Some(vec![added_session()]),
+            not_added: Some(xnap::NotAdded(vec![
+                refused(1, None),
+                refused(15, NO_RESOURCES),
+            ])),
+            container: second_gnb_command(),
+            diagnostics: Some(diagnostics()),
+        }
+        .into(),
+        xnap::SNodeAdditionRequestReject {
+            first_id,
+            second_id,
+            cause: NO_RESOURCES,
+            diagnostics: Some(diagnostics()),
+        }
+        .into(),
+        xnap::SNodeReconfigurationComplete {
+            first_id,
+            second_id,
+            outcome: Some(xnap::Outcome::Applied(Some(
+                rrc::SECOND_GNB_COMPLETE.to_vec().into(),
+            ))),
+        }
+        .into(),
+        xnap::SNodeReconfigurationComplete {
+            first_id,
+            second_id,
+            outcome: Some(xnap::Outcome::Rejected(Cause::RadioNetwork(
+                CauseRadioNetwork::RadioConnectionWithUeLost,
+            ))),
+        }
+        .into(),
+    ]
+}
+
+/// How a second gNB does more or less.
+fn xnap_modification() -> Vec<xnap::Message> {
+    use xnap::{Cause, CauseRadioNetwork};
+    let (first_id, second_id) = SECOND_IDS;
+    vec![
+        xnap::SNodeModificationRequest {
+            first_id,
+            second_id,
+            cause: Some(Cause::RadioNetwork(CauseRadioNetwork::Unspecified)),
+            change: Some(xnap::PhoneChange {
+                key: Some(ngap::KGnb::from_bytes(KEY)),
+                ambr: Some(ambr()),
+                to_add: sessions_to_add(),
+                to_change: vec![xnap::SessionToChange {
+                    session: session(1),
+                    ambr: setup_request_transfer().ambr,
+                    uplink: Some(setup_request_transfer().uplink),
+                    flows: setup_request_transfer().flows,
+                }],
+                to_release: vec![refused(2, NO_RESOURCES), refused(3, None)],
+            }),
+        }
+        .into(),
+        xnap::SNodeModificationRequestAcknowledge {
+            first_id,
+            second_id,
+            changed: Some(xnap::Changed {
+                added: vec![added_session()],
+                changed: vec![session(1)],
+                released: vec![session(2), session(3)],
+            }),
+            not_changed: Some(xnap::NotChanged(vec![session(15)])),
+            container: Some(second_gnb_command()),
+            diagnostics: Some(diagnostics()),
+        }
+        .into(),
+        xnap::SNodeModificationRequestReject {
+            first_id,
+            second_id,
+            cause: NO_RESOURCES,
+            diagnostics: Some(diagnostics()),
+        }
+        .into(),
+        xnap::SNodeModificationRequired {
+            first_id,
+            second_id,
+            cause: NO_RESOURCES,
+            released: Some(xnap::ReleasedSessions(vec![session(5), session(15)])),
+        }
+        .into(),
+        xnap::SNodeModificationConfirm {
+            first_id,
+            second_id,
+            diagnostics: Some(diagnostics()),
+        }
+        .into(),
+        xnap::SNodeModificationRefuse {
+            first_id,
+            second_id,
+            cause: NO_RESOURCES,
+            diagnostics: Some(diagnostics()),
+        }
+        .into(),
+    ]
+}
+
+/// How a second gNB stops, or a third one takes its place.
+fn xnap_end_of_second() -> Vec<xnap::Message> {
+    let (first_id, second_id) = SECOND_IDS;
+    vec![
+        xnap::SNodeReleaseRequest {
+            first_id,
+            second_id: Some(second_id),
+            cause: NO_RESOURCES,
+        }
+        .into(),
+        xnap::SNodeReleaseRequestAcknowledge {
+            first_id,
+            second_id: Some(second_id),
+            diagnostics: Some(diagnostics()),
+        }
+        .into(),
+        xnap::SNodeReleaseRequired {
+            first_id,
+            second_id,
+            cause: NO_RESOURCES,
+        }
+        .into(),
+        xnap::SNodeReleaseConfirm {
+            first_id,
+            second_id,
+            diagnostics: Some(diagnostics()),
+        }
+        .into(),
+        xnap::SNodeChangeRequired {
+            first_id,
+            second_id,
+            target: xnap::Sender(ngap::GlobalGnbId {
+                plmn: "999-70".parse().unwrap(),
+                gnb: GnbId::new(3, 24).unwrap(),
+            }),
+            cause: NO_RESOURCES,
+            container: second_gnb_command(),
+        }
+        .into(),
+        xnap::SNodeChangeConfirm {
+            first_id,
+            second_id,
+            diagnostics: Some(diagnostics()),
+        }
+        .into(),
+        xnap::SNodeChangeRefuse {
+            first_id,
+            second_id,
+            cause: NO_RESOURCES,
+            diagnostics: Some(diagnostics()),
+        }
+        .into(),
+    ]
+}
+
 /// One message of every kind between gNBs, with every field set.
 pub(crate) fn xnap() -> Vec<xnap::Message> {
     let sender = |number| {
@@ -1329,5 +1536,8 @@ pub(crate) fn xnap() -> Vec<xnap::Message> {
         .into(),
     ];
     messages.extend(xnap_about_a_phone());
+    messages.extend(xnap_addition());
+    messages.extend(xnap_modification());
+    messages.extend(xnap_end_of_second());
     messages
 }

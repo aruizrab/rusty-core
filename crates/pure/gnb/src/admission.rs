@@ -30,12 +30,13 @@ impl Gnb {
         self.config.most_phones = most;
     }
 
-    /// Phones that are on their way count too, because they have a place already.
+    /// Phones that are on their way count too, because they have a place already, and so do those for which
+    /// this is the second gNB.
     fn has_room(&self) -> bool {
         let Some(most) = self.config.most_phones else {
             return true;
         };
-        let phones = self.connections.phones() + self.handovers.coming();
+        let phones = self.connections.phones() + self.handovers.coming() + self.guests.here();
         phones < usize::try_from(most).unwrap_or(usize::MAX)
     }
 
