@@ -826,7 +826,7 @@ dialog::backdrop {
 }
 
 /* The name of the run needs the room, and "About this run" has the facts too. */
-@media (max-width: 1560px) {
+@media (max-width: 1640px) {
   .facts {
     display: none;
   }
