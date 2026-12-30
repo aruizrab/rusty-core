@@ -429,8 +429,9 @@ Without such a step, they may do the same as without a PCF.
 - The core changes an open one with its phone, its gNB and the UPF. In the events of a run, this is `PolicyChanged` or
   `PolicyReverted` of the PCF, `SessionChanged` of the phone and `DataSessionChanged` of the SMF.
 - The core does not call a phone without a connection for this. The data session changes when the phone uses it again.
-- The PCF tells the SMF once. If a fault loses that message, the data session keeps what it has until the next change
-  of its slice.
+- If a fault loses what the PCF tells the SMF, the PCF repeats it after 2 seconds, and then after pauses twice as long.
+  After more than eight minutes without an answer it gives up and reports `ChangeUnanswered`. Then the data session
+  keeps what it has until the next change.
 - **Nothing enforces the rates so far.** Phone, gNB and UPF know them, but let all packets through, and treat them all
   alike.
 
@@ -447,7 +448,7 @@ session, with a phone that moves to it, or at once if it changes in between. In 
 `PhonesLimited` or `LimitEnded` of the PCF, and for each phone that uses its data session then, `PhoneLimited` of the
 gNB and `LimitChanged` of the AMF. A limit that comes with a data session or a move has no event of its own, but is in
 the message. Without a PCF, the limit is always 1 Gbit/s each way. If a fault loses what the PCF tells the AMF, the
-phone keeps what it has until the next limit. If it loses the question of the AMF, the PCF does not know the phone,
+PCF repeats it in the same way, and reports `LimitUnanswered` if it gives up. If a fault loses the question of the AMF, the PCF does not know the phone,
 which then keeps the 1 Gbit/s of its subscription until it registers again.
 
 [`policy-changes.yaml`](../scenarios/policy-changes.yaml) shows data sessions that open before and during a change.

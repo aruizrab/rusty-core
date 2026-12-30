@@ -775,7 +775,7 @@ impl Smf {
         }
         let is_counted = self.stop_counting(id, ctx);
         if let Some(policy) = data.policy.as_ref().filter(|_| !is_counted) {
-            self.delete_policy(policy.reference, None, ctx);
+            self.delete_policy(policy.reference, Vec::new(), ctx);
         }
         Some(data)
     }

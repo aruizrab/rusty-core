@@ -715,7 +715,10 @@ fn ignores_what_no_pcf_says() {
         session: data_sessions::session(5),
         number: 1,
     };
-    let operation = DeleteSmPolicy { policy, used: None };
+    let operation = DeleteSmPolicy {
+        policy,
+        used: vec![],
+    };
     let other = Message::DeleteSmPolicy(Request { id: ID, operation });
     ignored(network.send(PCF, Sent::Npcf(other)));
     let result = Ok(());

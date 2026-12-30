@@ -66,7 +66,7 @@ impl Smf {
         request.expiries += 1;
         if request.expiries == LAST_EXPIRY {
             repeated.remove(&id);
-            return;
+            return self.report_is_over(id, ctx);
         }
         let pause = FIRST_PAUSE * (1 << request.expiries);
         request.timer = ctx.set_timer(pause, Timer::Repeat(id));

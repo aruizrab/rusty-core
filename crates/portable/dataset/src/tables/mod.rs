@@ -845,6 +845,7 @@ fn timer_content(timer: &Timer) -> io::Result<Content> {
     match timer {
         Timer::Amf(timer) => tagged(timer),
         Timer::Ausf(timer) => tagged(timer),
+        Timer::Pcf(timer) => tagged(timer),
         Timer::Smf(timer) => tagged(timer),
         Timer::Upf(timer) => tagged(timer),
         Timer::Gnb(timer) => tagged(timer),

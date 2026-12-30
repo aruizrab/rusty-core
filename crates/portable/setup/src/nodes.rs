@@ -194,7 +194,10 @@ impl HideKeys for Message {
                     uplink: _,
                     downlink: _,
                 })
-                | pcf::Command::EndLimit,
+                | pcf::Command::EndLimit
+                | pcf::Command::AddData { supi: _, amount: _ }
+                | pcf::Command::UseUpData { supi: _, amount: _ }
+                | pcf::Command::RenewData { supi: _ },
             )
             | Self::GnbCommand(
                 gnb::Command::AddNeighbor {
@@ -249,6 +252,8 @@ pub enum Timer {
     Amf(amf::Timer),
     /// A timer of the AUSF.
     Ausf(ausf::Timer),
+    /// A timer of the PCF.
+    Pcf(pcf::Timer),
     /// A timer of the SMF.
     Smf(smf::Timer),
     /// A timer of the UPF.
@@ -337,7 +342,7 @@ impl Node for AnyNode {
                 }
             }
             Self::Pcf(pcf) => {
-                if let Some(input) = accept(input, to_pcf, |_| None, ctx) {
+                if let Some(input) = accept(input, to_pcf, pcf_timer, ctx) {
                     ctx.delegate(|ctx| pcf.handle(input, ctx));
                 }
             }
@@ -722,42 +727,84 @@ fn to_phone(message: Message) -> Option<ue::Message> {
 fn amf_timer(timer: Timer) -> Option<amf::Timer> {
     match timer {
         Timer::Amf(timer) => Some(timer),
-        Timer::Ausf(_) | Timer::Smf(_) | Timer::Upf(_) | Timer::Gnb(_) | Timer::Phone(_) => None,
+        Timer::Ausf(_)
+        | Timer::Smf(_)
+        | Timer::Upf(_)
+        | Timer::Gnb(_)
+        | Timer::Phone(_)
+        | Timer::Pcf(_) => None,
     }
 }
 
 fn ausf_timer(timer: Timer) -> Option<ausf::Timer> {
     match timer {
         Timer::Ausf(timer) => Some(timer),
-        Timer::Amf(_) | Timer::Smf(_) | Timer::Upf(_) | Timer::Gnb(_) | Timer::Phone(_) => None,
+        Timer::Amf(_)
+        | Timer::Smf(_)
+        | Timer::Upf(_)
+        | Timer::Gnb(_)
+        | Timer::Phone(_)
+        | Timer::Pcf(_) => None,
     }
 }
 
 fn smf_timer(timer: Timer) -> Option<smf::Timer> {
     match timer {
         Timer::Smf(timer) => Some(timer),
-        Timer::Amf(_) | Timer::Ausf(_) | Timer::Upf(_) | Timer::Gnb(_) | Timer::Phone(_) => None,
+        Timer::Amf(_)
+        | Timer::Ausf(_)
+        | Timer::Upf(_)
+        | Timer::Gnb(_)
+        | Timer::Phone(_)
+        | Timer::Pcf(_) => None,
     }
 }
 
 fn upf_timer(timer: Timer) -> Option<upf::Timer> {
     match timer {
         Timer::Upf(timer) => Some(timer),
-        Timer::Amf(_) | Timer::Ausf(_) | Timer::Smf(_) | Timer::Gnb(_) | Timer::Phone(_) => None,
+        Timer::Amf(_)
+        | Timer::Ausf(_)
+        | Timer::Smf(_)
+        | Timer::Gnb(_)
+        | Timer::Phone(_)
+        | Timer::Pcf(_) => None,
     }
 }
 
 fn gnb_timer(timer: Timer) -> Option<gnb::Timer> {
     match timer {
         Timer::Gnb(timer) => Some(timer),
-        Timer::Amf(_) | Timer::Ausf(_) | Timer::Smf(_) | Timer::Upf(_) | Timer::Phone(_) => None,
+        Timer::Amf(_)
+        | Timer::Ausf(_)
+        | Timer::Smf(_)
+        | Timer::Upf(_)
+        | Timer::Phone(_)
+        | Timer::Pcf(_) => None,
     }
 }
 
 fn phone_timer(timer: Timer) -> Option<ue::Timer> {
     match timer {
         Timer::Phone(timer) => Some(timer),
-        Timer::Amf(_) | Timer::Ausf(_) | Timer::Smf(_) | Timer::Upf(_) | Timer::Gnb(_) => None,
+        Timer::Amf(_)
+        | Timer::Ausf(_)
+        | Timer::Smf(_)
+        | Timer::Upf(_)
+        | Timer::Gnb(_)
+        | Timer::Pcf(_) => None,
+    }
+}
+
+fn pcf_timer(timer: Timer) -> Option<pcf::Timer> {
+    match timer {
+        Timer::Pcf(timer) => Some(timer),
+        Timer::Amf(_)
+        | Timer::Ausf(_)
+        | Timer::Smf(_)
+        | Timer::Upf(_)
+        | Timer::Gnb(_)
+        | Timer::Phone(_) => None,
     }
 }
 
@@ -1113,7 +1160,7 @@ impl From<eir::Timer> for Timer {
 
 impl From<pcf::Timer> for Timer {
     fn from(timer: pcf::Timer) -> Self {
-        match timer {}
+        Self::Pcf(timer)
     }
 }
 
