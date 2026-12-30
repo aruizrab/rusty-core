@@ -140,7 +140,7 @@ What such a program can rely on:
 | Exit code | Dataset | Means |
 |---|---|---|
 | 0 | Complete | All is well |
-| 3 | Complete | The run [did not end as it should](scenarios.md#run). It would end the same way again |
+| 3 | Complete | The run [did not end as it should](scenarios.md#run). It would end the same way again, unless you give it a [`--max-time`](scenarios.md#limits), which a busy machine reaches earlier |
 | 2 | None | The command or the scenario is wrong, or the directory is there already |
 | 1 | None | Something was in the way, such as a full disk. Trying again can help |
 | Ended by a signal | None | It was killed, for example because the memory ran out. Trying again can help |

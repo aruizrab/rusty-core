@@ -73,7 +73,7 @@ Only the program for Linux has `run`. `--help` works only without a command befo
   | 0 | It worked | No need |
   | 1 | Something was in the way, such as a full disk, a file that is missing, or output that nobody takes | Can help |
   | 2 | The command is wrong, or a path in it cannot be right, for example because the new directory is there already, or a file that it names has a mistake: a scenario, a snapshot, a configuration, keys. Or a scenario is too large for a [limit](scenarios.md#limits). Nothing is recorded | Not before you change it |
-  | 3 | `sim`, `play`, `restore`, `fork`, `batch`: a run failed, or reached a [limit](scenarios.md#limits). It is recorded all the same, if there is a directory | It would fail again |
+  | 3 | `sim`, `play`, `restore`, `fork`, `batch`: a run failed, or reached a [limit](scenarios.md#limits). It is recorded all the same, if there is a directory | It would fail again, unless it reached `--max-time`: that is real time, so a machine that has less to do can help |
 
   `batch` gives 1 if trying again can help any of its runs, and otherwise 3 if any failed, also because of its scenario. Its 2 is only for
   the command. `call` gives 1 for [every call that fails](control-api.md#command-line), because the core only says why in words.

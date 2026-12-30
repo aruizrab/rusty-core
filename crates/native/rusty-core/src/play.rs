@@ -183,7 +183,11 @@ impl Core {
         let run = self.run.clone();
         let now: api::Run = self.call("GetRun", &api::GetRunRequest { run }, &mut ())?;
         if !now.problem.is_empty() {
-            return Err(Failure::wrong(now.problem));
+            // A machine that has less to do can be fast enough the next time.
+            return Err(match self.stopped() {
+                Some(Stopped(ReachedLimit::Seconds(_))) => now.problem.into(),
+                _ => Failure::wrong(now.problem),
+            });
         }
         if is_fork {
             let run = self.run.clone();
@@ -253,7 +257,7 @@ fn session(
     };
     let ended = print(format_args!("{}\n{changes}", identity(&scenario)));
     let ended = ended.and_then(|()| session.serve());
-    // It would reach the limit again.
+    // This is a run that failed, like one of `sim` that reaches a limit.
     let mut result = ended.map_err(|message| match session.core.stopped() {
         Some(_) => Failure::ran(message),
         None => message.into(),

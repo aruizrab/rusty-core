@@ -413,6 +413,27 @@ fn a_recording_is_limited_before_the_run_is_where_it_was_saved() {
     }
 }
 
+/// The same command can be faster the next time.
+#[test]
+fn too_little_real_time_to_restore_is_no_mistake() {
+    let place = directory("too-slow");
+    let saved = place("saved.json");
+    let input = format!("to 4.9\nsave {saved}\nquit\n");
+    // Nobody looks at the clock after each step, so there have to be many.
+    let played = enter(&input, &["play", &many_pings(&place)]);
+    assert!(played.status.success());
+    let dataset = place("dataset");
+    for command in ["restore", "fork"] {
+        for (limit, code) in [("--max-time=1ns", 1), ("--max-events=20", 2)] {
+            let output = enter("quit\n", &[command, &saved, &dataset, limit]);
+            let printed = text(&output.stderr);
+            assert_eq!(output.status.code(), Some(code), "{command}: {printed}");
+            assert!(printed.contains("has reached the limit of"), "{printed}");
+            assert!(!Path::new(&dataset).exists());
+        }
+    }
+}
+
 #[test]
 fn a_full_recording_ends_what_somebody_plays() {
     let place = directory("full");

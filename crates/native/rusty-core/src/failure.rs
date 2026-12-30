@@ -17,7 +17,8 @@ pub(crate) enum Kind {
     Hindered = 1,
     /// The command is wrong, or the scenario that it names. Nothing was run.
     Wrong = 2,
-    /// It was run, and did not end as it should. It would end like this again.
+    /// It was run, and did not end as it should. It would end like this again, unless it was only out
+    /// of real time.
     Ran = 3,
 }
 
