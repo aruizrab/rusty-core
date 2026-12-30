@@ -387,7 +387,7 @@ fn rows_say_what_waited_before_somebody_read_them() {
         let limits = CellLimits {
             downlink: None,
             uplink: NonZeroU64::new(5_000_000),
-            delay: Duration::ZERO,
+            delay: Random::default(),
             queue: Some(100_000),
             phones: None,
         };
