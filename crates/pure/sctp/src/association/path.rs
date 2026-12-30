@@ -39,8 +39,6 @@ pub(crate) struct Path {
     pub(super) window: Window,
     /// When to give up on what is on its way (T3-rtx).
     pub(super) retransmit_at: Option<Time>,
-    /// Our address that the last data went out from.
-    pub(super) data_source: Option<IpAddr>,
     heartbeat: Heartbeat,
 }
 
@@ -71,7 +69,6 @@ impl Path {
             measuring: None,
             window: Window::new(address, config, now),
             retransmit_at: None,
-            data_source: None,
             // A path that is not confirmed is tested at once (RFC 9260 §5.4).
             heartbeat: Heartbeat::Next(if confirmed {
                 now.after(config.heartbeat_interval + config.initial_timeout)

@@ -907,7 +907,7 @@ impl Association {
                 if self.paths[path].window.refused {
                     self.paths[path].back_off(config);
                 } else {
-                    let source = self.paths[path].data_source;
+                    let source = self.outbound.earliest_source(path);
                     self.paths[path].failed(source, &local.addresses, config);
                     self.failures += 1;
                 }
