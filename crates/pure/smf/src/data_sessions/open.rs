@@ -8,10 +8,10 @@ use rusty_core_codec::{
         NasContainer, Side,
         sm::{self, EstablishmentReject, SmCause, Status, Transaction},
     },
-    ngap::SetupResponseTransfer,
+    ngap::{Cause, SetupResponseTransfer},
     pfcp::{CreatedPdr, Seid, Tunnel},
     sbi::{
-        Life, Request,
+        Life, Request, RequestId,
         namf::{self, N1N2MessageTransfer, Transferred},
         nsmf::{self, CreateSmContext, SmContextRef, Updated},
         nudm::{self, GetSessionData, RegisterSmf, SessionData},
@@ -22,7 +22,7 @@ use rusty_core_types::{Dnn, PduSessionId, Supi};
 
 use super::{
     Asker, DataSession, End, Offer, Stage, UserPlane, Way, answer_other_session, answer_unreadable,
-    encode, update_error,
+    encode, modification::is_handover, update_error,
 };
 use crate::{
     DataNetwork, Event, NoUpf, NotSent, Smf, Timer,
@@ -41,7 +41,7 @@ const PATIENCE: Duration = Duration::from_secs(15);
 /// How long to wait before the AMF is asked again about a phone that was registering, and
 /// how often to ask. Our choice.
 pub(super) const RETRY_AFTER: Duration = Duration::from_secs(2);
-const MAX_TRIES: u8 = 5;
+pub(super) const MAX_TRIES: u8 = 5;
 /// How long the AMF and the gNB may take to set a session up. Our choice: longer than the
 /// AMF holds messages back while a phone switches to new keys, which can take 30 seconds.
 pub(super) const GNB_TIMEOUT: Duration = Duration::from_secs(60);
@@ -57,6 +57,7 @@ impl Smf {
         let create = Asker {
             node: amf,
             request: request.id,
+            after: None,
         };
         let CreateSmContext {
             supi,
@@ -76,6 +77,10 @@ impl Smf {
                 let error = nsmf::Error::SystemFailure;
                 return self.answer_creation(create, Err((error, None)), ctx);
             }
+        }
+        if self.has_newer(amf, supi, session, create.request) {
+            let error = nsmf::Error::LateOverlappingRequest;
+            return self.answer_creation(create, Err((error, None)), ctx);
         }
         let (transaction, wish) = match read_request(session, &nas) {
             Ok(request) => request,
@@ -105,6 +110,7 @@ impl Smf {
         let id = SmContextRef(self.data_sessions.new_id());
         let data = DataSession {
             amf,
+            newest: create.request,
             supi,
             session,
             slice,
@@ -130,6 +136,22 @@ impl Smf {
         let operation = GetSessionData { supi, slice, dnn };
         let request = |id| nudm::Message::GetSessionData(Request { id, operation }).into();
         self.ask(id, self.config.udm, request, ctx);
+    }
+
+    /// Whether the phone has a session with this number for which the AMF asked later. Then the
+    /// phone does not wait for the older one any more (TS 29.502 §5.2.3.3.1.2).
+    fn has_newer(
+        &self,
+        amf: NodeId,
+        supi: Supi,
+        session: PduSessionId,
+        request: RequestId,
+    ) -> bool {
+        let of_phone = self.data_sessions.by_phone.get(&supi);
+        let known = of_phone.and_then(|sessions| sessions.get(&session));
+        let known = known.and_then(|id| self.data_sessions.contexts.get(id));
+        // The numbers of different AMFs say nothing about their order.
+        known.is_some_and(|known| known.amf == amf && known.newest > request)
     }
 
     /// An AMF restarted, so nobody can use what its former life asked for (TS 23.527 §6.4.2).
@@ -444,6 +466,7 @@ impl Smf {
         let operation = N1N2MessageTransfer {
             supi: session.supi,
             session: session.session,
+            context: id,
             slice: session.slice,
             nas: session.reject(EstablishmentReject::new(cause)),
             gnb: None,
@@ -492,6 +515,7 @@ impl Smf {
         let operation = N1N2MessageTransfer {
             supi: session.supi,
             session: session.session,
+            context: id,
             slice: session.slice,
             nas: Some(offer.accept.clone()),
             gnb: session.for_gnb.clone().map(nsmf::ToGnb::SetUp),
@@ -523,12 +547,11 @@ impl Smf {
                 let offer = offer.clone();
                 self.enter(id, Stage::Postponed(offer), Some(RETRY_AFTER), ctx);
             }
-            // A release is tried again anyway when the timer expires.
-            (_, Ok(Transferred::Initiated))
-            | (
+            (_, Ok(Transferred::Initiated)) => {}
+            (
                 Stage::Releasing(_),
                 Err(namf::Error::RegistrationOngoing | namf::Error::InsufficientResources),
-            ) => {}
+            ) => self.tell_of_release_soon(id, ctx),
             // Another SMF has a newer session with this number, so the AMF must not be told
             // (TS 29.518 §5.2.2.3.1.2).
             (Stage::Offering(_) | Stage::Releasing(_), Err(namf::Error::InvalidSmContext)) => {
@@ -549,15 +572,26 @@ impl Smf {
         response: Option<&SetupResponseTransfer>,
         ctx: &mut Ctx<'_, Self>,
     ) {
-        self.gnb_was_asked(id, ctx);
-        let session = self.data_sessions.contexts.get(&id);
-        match session.map(|session| (&session.stage, session.user_plane)) {
-            Some((Stage::Offering(_) | Stage::Activating, Some(seid))) => {
+        let session = self.data_sessions.contexts.get_mut(&id);
+        match session.map(|session| (&mut session.stage, session.user_plane)) {
+            // A call for the phone can arrive when it has come back by itself. Then the AMF has the
+            // gNB make another tunnel, and the one that the SMF knows is gone.
+            Some((
+                stage @ (Stage::Offering(_)
+                | Stage::Activating
+                | Stage::Active
+                | Stage::Suspended
+                | Stage::Connecting { .. }),
+                Some(seid),
+            )) => {
                 let Some(tunnel) = response.and_then(rules::downlink_tunnel) else {
                     let error = nsmf::Error::N2SmError;
                     self.answer_update(update, Err(update_error(error)), ctx);
                     return self.release_from_network(id, SmCause::NetworkFailure, ctx);
                 };
+                if matches!(stage, Stage::Connecting { .. }) {
+                    return self.connect_next(id, (update, tunnel, Way::SetUp), ctx);
+                }
                 self.connect(id, seid, tunnel, (update, Way::SetUp), ctx);
             }
             // It crossed a release, which the gNB answers too.
@@ -582,7 +616,7 @@ impl Smf {
             is_switch: way == Way::Switched,
             then_suspend: None,
             then_activate: None,
-            then_switch: None,
+            then_connect: None,
         };
         self.enter(id, stage, None, ctx);
         let ends_old = way != Way::SetUp && self.sends_end_markers(seid);
@@ -593,13 +627,25 @@ impl Smf {
     }
 
     /// Steps 14 and 18: the gNB has not set the session up. The phone did not get the message
-    /// that accepts a new one (TS 24.501 §6.4.1.7 e).
-    pub(super) fn not_set_up(&mut self, id: SmContextRef, update: Asker, ctx: &mut Ctx<'_, Self>) {
+    /// that accepts a new one (TS 24.501 §6.4.1.7 e). If it is going to another gNB, that one is asked
+    /// soon (TS 23.502 §4.9.1.2.1).
+    pub(super) fn not_set_up(
+        &mut self,
+        id: SmContextRef,
+        update: Asker,
+        cause: Option<Cause>,
+        ctx: &mut Ctx<'_, Self>,
+    ) {
         self.gnb_was_asked(id, ctx);
         let Some(session) = self.data_sessions.contexts.get_mut(&id) else {
             return;
         };
-        match session.stage {
+        match &session.stage {
+            Stage::Offering(offer) if is_handover(cause) && offer.tries < MAX_TRIES => {
+                let offer = offer.clone();
+                self.answer_update(update, Ok(Updated::default()), ctx);
+                self.enter(id, Stage::Postponed(offer), Some(RETRY_AFTER), ctx);
+            }
             Stage::Offering(_) => {
                 let cause = SmCause::InsufficientResources;
                 let nas = session.reject(EstablishmentReject::new(cause));
@@ -610,6 +656,8 @@ impl Smf {
             Stage::Activating => {
                 self.give_up_activating(id, Some(update), ctx);
             }
+            // The tunnel that the SMF knows is gone, see `set_up`.
+            Stage::Active | Stage::Connecting { .. } => self.suspend(id, update, ctx),
             Stage::Releasing(_) => self.gnb_released(id, update, ctx),
             _ => self.answer_update(update, Err(update_error(nsmf::Error::SystemFailure)), ctx),
         }

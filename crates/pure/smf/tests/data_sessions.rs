@@ -27,8 +27,8 @@ use rusty_core_codec::{
         self, BearerForwarding, Cause, CauseNas, CauseRadioNetwork, FlowToMove,
         HandoverAcceptedTransfer, HandoverCommandTransfer, HandoverRefusedTransfer,
         HandoverRequiredTransfer, PathNotSwitchedTransfer, PathSwitchTransfer,
-        PathSwitchedTransfer, ReleaseCommandTransfer, SetupRequestTransfer, SetupResponseTransfer,
-        Transfer, TunnelAddress,
+        PathSwitchedTransfer, ReleaseCommandTransfer, SetupFailureTransfer, SetupRequestTransfer,
+        SetupResponseTransfer, Transfer, TunnelAddress,
     },
     pfcp::{
         self, Addresses, ApplyAction, BitRates, FarId, LocalTunnel, NetworkInstance,
@@ -208,6 +208,8 @@ struct Core {
     network: Network,
     last: u64,
     amf_started: RecoveryTime,
+    /// What the AMF passed on last, which the phone and the gNB answer.
+    passed_on: Option<RequestId>,
 }
 
 impl Core {
@@ -224,13 +226,20 @@ impl Core {
             network,
             last: 0,
             amf_started: RecoveryTime::ZERO,
+            passed_on: None,
         }
     }
 
     /// Takes what the SMF sent to others than the UPF, after everything that is due now.
     fn sent(&mut self) -> Vec<(NodeId, Message)> {
         self.network.run(Duration::ZERO);
-        std::mem::take(&mut self.network.outbox)
+        let sent = std::mem::take(&mut self.network.outbox);
+        for (_, message) in &sent {
+            if let Message::Namf(namf::Message::N1N2MessageTransfer(transfer)) = message {
+                self.passed_on = Some(transfer.id);
+            }
+        }
+        sent
     }
 
     /// Takes the only thing that it sent.
@@ -366,6 +375,7 @@ impl Core {
             user_plane: None,
             handover: None,
             release: None,
+            after: None,
         };
         self.send_update(amf, operation);
     }
@@ -389,6 +399,7 @@ impl Core {
             user_plane: None,
             handover: None,
             release: Some(ReleaseCause::SliceNotAvailable),
+            after: None,
         };
         self.send_update(AMF, operation);
     }
@@ -401,6 +412,7 @@ impl Core {
             user_plane: Some(to),
             handover: None,
             release: None,
+            after: None,
         };
         self.send_update(AMF, operation);
     }
@@ -419,6 +431,7 @@ impl Core {
             user_plane: None,
             handover: Some(to),
             release: None,
+            after: None,
         };
         self.send_update(AMF, operation);
         self.updated().0
@@ -435,6 +448,11 @@ impl Core {
 
     fn send_update(&mut self, amf: NodeId, operation: UpdateSmContext) {
         let id = self.next();
+        let says_something = operation.nas.is_some() || operation.gnb.is_some();
+        let operation = UpdateSmContext {
+            after: self.passed_on.filter(|_| says_something),
+            ..operation
+        };
         let request = nsmf::Message::UpdateSmContext(Request { id, operation });
         self.network.arrive_at_smf(amf, request);
     }
@@ -1352,6 +1370,36 @@ fn a_gnb_that_cannot_set_the_session_up_leaves_nothing_behind() {
     core.assert_nothing_is_left();
 }
 
+/// The new gNB is asked, because this one only says that the phone goes there (TS 23.502 §4.9.1.2.1).
+#[test]
+fn a_phone_that_goes_to_another_gnb_gets_its_session_there() {
+    let going = |cause| {
+        let cause = Cause::RadioNetwork(cause);
+        let failure = SetupFailureTransfer {
+            cause,
+            diagnostics: None,
+        };
+        FromGnb::NotSetUp(failure.encode().unwrap())
+    };
+    for cause in [
+        CauseRadioNetwork::XnHandoverTriggered,
+        CauseRadioNetwork::NgIntraSystemHandoverTriggered,
+    ] {
+        let mut core = Core::new();
+        let (context, first) = core.offered(1);
+        for _ in 1..5 {
+            assert_eq!(core.gnb_says(context, going(cause)), (DONE, vec![]));
+            core.network.run(SECONDS * 2);
+            assert_eq!(core.transfer().operation, first.operation);
+        }
+        // It never gets there.
+        let (answer, sent) = core.gnb_says(context, going(cause));
+        assert!(answer.unwrap().nas.is_some());
+        assert_ended(&sent, context, false);
+        core.assert_nothing_is_left();
+    }
+}
+
 /// The phone may have the session already, so both have to release it.
 #[test]
 fn a_tunnel_that_cannot_be_used_leaves_nothing_behind() {
@@ -1736,13 +1784,13 @@ fn a_release_is_asked_for_five_times() {
     let Updated { nas, gnb } = answer.unwrap();
     assert_eq!(core.gnb_says(context, gnb_released()).1, []);
     assert!(gnb.is_some());
-    for error in BUSY.repeat(2) {
+    for _ in 0..4 {
         core.network.run(SECONDS * 16);
         let again = core.transfer();
         assert_eq!(again.operation.nas, nas);
         // The gNB is done.
         assert_eq!(again.operation.gnb, None);
-        core.answer_transfer(&again, Err(error));
+        core.answer_transfer(&again, Ok(Transferred::Initiated));
         assert_eq!(core.sent(), []);
     }
     core.network.run(SECONDS * 16);
@@ -1753,6 +1801,37 @@ fn a_release_is_asked_for_five_times() {
         .collect();
     assert_ended(&sent, context, true);
     core.assert_nothing_is_left();
+}
+
+/// The AMF has no time, so nobody was told, and T3592 does not run yet (TS 23.502 §4.2.3.3, step 3b).
+#[test]
+fn a_phone_that_is_busy_hears_of_the_release_soon() {
+    for error in BUSY {
+        let mut core = Core::new();
+        core.opened(1);
+        core.command(SmCause::RegularDeactivation);
+        let first = core.transfer();
+        let mut asked = first.clone();
+        for _ in 0..5 {
+            core.answer_transfer(&asked, Err(error));
+            assert_eq!(core.sent(), []);
+            core.network.run(SECONDS * 2);
+            asked = core.transfer();
+            assert_eq!(asked.operation, first.operation);
+        }
+        // From now on it is asked as seldom as a phone that does not answer, and as often.
+        for _ in 0..4 {
+            core.answer_transfer(&asked, Err(error));
+            core.network.run(SECONDS * 15);
+            assert_eq!(core.sent(), []);
+            core.network.run(SECONDS);
+            asked = core.transfer();
+        }
+        core.network.run(SECONDS * 16);
+        assert_eq!(core.reported(), [released(1)]);
+        core.sent();
+        core.assert_nothing_is_left();
+    }
 }
 
 /// TS 23.502 §4.3.4.2, step 3b.
@@ -2034,6 +2113,149 @@ fn a_new_session_replaces_one_with_the_same_number() {
         let (answer, _) = core.updated();
         assert_eq!(answer.unwrap_err().error, nsmf::Error::ContextNotFound);
     }
+}
+
+/// TS 29.502 §5.2.3.3.1.2. The numbers of different AMFs say nothing about their order.
+#[test]
+fn a_late_request_does_not_end_the_session_for_which_the_amf_asked_after_it() {
+    for (amf, is_late) in [(AMF, true), (OTHER_AMF, false)] {
+        let mut core = Core::new();
+        core.last = 10;
+        let context = core.opened(1);
+        let newest = std::mem::replace(&mut core.last, 9);
+        core.create_from(amf, 1, "1", "internet", wants(SessionType::Ipv4));
+        if is_late {
+            let refusal = core.created().unwrap_err();
+            assert_eq!(refusal.error, nsmf::Error::LateOverlappingRequest);
+            assert_eq!(refusal.nas, None);
+            assert_eq!(core.network.sessions_of_upf().len(), 1);
+            core.last = newest;
+            core.suspend(context);
+            assert_eq!(core.updated().0, DONE);
+        } else {
+            core.sent();
+            assert_eq!(core.network.sessions_of_upf(), []);
+        }
+    }
+}
+
+/// The answer to the first one does for both.
+#[test]
+fn a_copy_of_a_request_does_nothing() {
+    fn again(core: &mut Core) {
+        core.last -= 1;
+    }
+    let mut core = Core::new();
+    core.create(1);
+    again(&mut core);
+    core.create(1);
+    core.answer_question(Ok(subscription()));
+    assert_eq!(core.sent().len(), 2);
+    again(&mut core);
+    core.create(1);
+    assert_eq!(core.sent(), []);
+
+    let mut core = Core::new();
+    let context = core.opened(1);
+    core.suspend(context);
+    assert_eq!(core.updated().0, DONE);
+    again(&mut core);
+    core.suspend(context);
+    assert_eq!(core.sent(), []);
+
+    let id = core.next();
+    let operation = ReleaseSmContext { context };
+    for expected in [2, 0] {
+        let operation = operation.clone();
+        let release = nsmf::Message::ReleaseSmContext(Request { id, operation });
+        core.network.arrive_at_smf(AMF, release);
+        // The answer, and a word to the UDM.
+        assert_eq!(core.sent().len(), expected);
+    }
+}
+
+/// Says that a request comes too late, and that nothing changed.
+#[track_caller]
+fn assert_overtaken(core: &mut Core) -> Option<ToGnb> {
+    let error = core.updated().0.unwrap_err();
+    assert_eq!(
+        (error.error, error.nas),
+        (nsmf::Error::TimedOutRequest, None)
+    );
+    error.gnb
+}
+
+/// TS 29.500 §6.11.2. Each of these would send the packets of the phone to the wrong place.
+#[test]
+fn a_late_word_about_the_tunnel_does_not_undo_a_later_one() {
+    let late = [
+        gnb_is_ready(),
+        gnb_failed(),
+        has_moved(1),
+        FromGnb::NoPathSwitch(Transfer(vec![])),
+        FromGnb::LetGo(Transfer(vec![])),
+    ];
+    let mut core = Core::new();
+    let context = core.opened(1);
+    core.last += 100;
+    core.suspend(context);
+    assert_eq!(core.updated().0, DONE);
+    core.activate(context);
+    core.updated().0.unwrap();
+    let before = core.last;
+    core.last -= 50;
+    for what in late {
+        let is_switch = matches!(what, FromGnb::PathSwitch(_));
+        core.update_from(AMF, context, None, Some(what));
+        let answer = assert_overtaken(&mut core);
+        assert_eq!(
+            matches!(answer, Some(ToGnb::PathNotSwitched(_))),
+            is_switch,
+            "{answer:?}"
+        );
+    }
+    core.suspend(context);
+    assert_eq!(assert_overtaken(&mut core), None);
+    core.activate(context);
+    assert_eq!(assert_overtaken(&mut core), None);
+    // What does not say where the packets go still counts.
+    assert_eq!(core.gnb_says(context, gnb_released()).0, DONE);
+
+    core.last = before;
+    assert_eq!(core.gnb_says(context, gnb_is_ready()).0, DONE);
+    assert_eq!(gnb_of_upf(&core), Some(GNB));
+}
+
+/// The AMF gave a handover up, and then the request arrives that began it.
+#[test]
+fn a_late_handover_does_not_begin_after_its_end() {
+    let mut core = Core::new();
+    let context = core.opened(1);
+    core.last += 100;
+    // There is none, but this is what the AMF said last.
+    let answer = core.hand_over(context, HandoverState::Cancelled, None);
+    assert_eq!(answer, DONE);
+    let before = core.last;
+    core.last -= 50;
+    let answer = core.hand_over(context, HandoverState::Preparing, Some(wants_to_move()));
+    assert_eq!(answer.unwrap_err().error, nsmf::Error::TimedOutRequest);
+    core.last = before;
+    core.hand_over(context, HandoverState::Preparing, Some(wants_to_move()))
+        .unwrap();
+}
+
+/// A session that is being set up does not move, so the word of its gNB still counts.
+#[test]
+fn a_refused_handover_does_not_make_the_gnb_late() {
+    let mut core = Core::new();
+    let (context, transfer) = core.offered(1);
+    core.answer_transfer(&transfer, Ok(Transferred::Initiated));
+    core.last += 100;
+    let answer = core.hand_over(context, HandoverState::Preparing, Some(wants_to_move()));
+    assert!(answer.is_err());
+    core.last -= 50;
+    assert_eq!(core.gnb_says(context, gnb_is_ready()).0, DONE);
+    assert_eq!(gnb_of_upf(&core), Some(GNB));
 }
 
 #[test]
@@ -2369,13 +2591,36 @@ fn a_session_does_not_wait_forever_for_its_tunnel() {
     assert_suspended(&core);
     assert_eq!(core.sent(), []);
     // The answer comes after all.
-    let (late, sent) = core.gnb_says(context, gnb_is_ready());
-    assert_eq!(late.unwrap_err().error, nsmf::Error::SystemFailure);
-    assert_eq!(sent, []);
+    assert_eq!(core.gnb_says(context, gnb_is_ready()), (DONE, vec![]));
+    assert_tunnel(&core, GNB);
+}
+
+/// A call for the phone was late, and the AMF had the gNB make another tunnel. The one that the SMF
+/// knows is gone.
+#[test]
+fn what_the_gnb_did_last_counts() {
+    let tunnel = |last| set_up(TunnelAddress::V4(Ipv4Addr::new(192, 0, 2, last)), 1);
+    let mut core = Core::new();
+    let context = core.opened(1);
+    assert_eq!(core.gnb_says(context, tunnel(2)), (DONE, vec![]));
+    assert_tunnel(&core, Ipv4Addr::new(192, 0, 2, 2));
+    assert_eq!(core.gnb_says(context, gnb_failed()), (DONE, vec![]));
+    assert_suspended(&core);
+
+    // The UPF is slow.
     core.activate(context);
-    assert_eq!(core.updated().0, Ok(again(&transfer)));
-    core.gnb_says(context, gnb_is_ready()).0.unwrap();
-    assert_tunnel(&core, Ipv4Addr::new(192, 0, 2, 1));
+    core.updated().0.unwrap();
+    core.update_from(AMF, context, None, Some(tunnel(3)));
+    core.update_from(AMF, context, None, Some(tunnel(4)));
+    core.update_from(AMF, context, None, Some(tunnel(5)));
+    let answers = core.all_updated();
+    assert_eq!(answers.len(), 3);
+    assert_eq!(answers.iter().filter(|it| **it == DONE).count(), 2);
+    assert_tunnel(&core, Ipv4Addr::new(192, 0, 2, 5));
+    core.update_from(AMF, context, None, Some(tunnel(6)));
+    core.update_from(AMF, context, None, Some(gnb_failed()));
+    assert_eq!(core.all_updated(), [DONE, DONE]);
+    assert_suspended(&core);
 }
 
 /// The AMF does not wait for the UPF between its requests.
@@ -2560,6 +2805,27 @@ fn a_phone_is_called_for_packets_that_wait() {
     not_reached(&mut core, AMF, context);
     core.sent();
     assert_tunnel(&core, GNB);
+}
+
+/// The phone came back and sleeps again, and other packets wait for it.
+#[test]
+fn a_late_word_that_a_phone_does_not_answer_drops_nothing() {
+    let (mut core, context, _) = suspended();
+    core.last += 100;
+    core.activate(context);
+    core.updated().0.unwrap();
+    core.suspend(context);
+    core.updated().0.unwrap();
+    data_arrives(&mut core);
+    core.transfer();
+    core.last -= 50;
+    not_reached(&mut core, AMF, context);
+    let (_, sent) = core.sent_one();
+    let Message::Namf(namf::Message::NotifyTransferFailureResponse(answer)) = sent else {
+        panic!("{sent:?}");
+    };
+    assert_eq!(answer.result, Err(namf::Error::TimedOutRequest));
+    assert_eq!(dropped(&core.network.settle().1), 0);
 }
 
 /// Step 4a: the phone has a connection, only not for this session.
@@ -2910,6 +3176,7 @@ fn a_session_without_a_tunnel_does_not_move() {
         user_plane: None,
         handover: Some(HandoverState::Cancelled),
         release: None,
+        after: None,
     };
     core.send_update(AMF, operation);
     let error = core.updated().0.unwrap_err().error;
@@ -3076,6 +3343,7 @@ impl Core {
             user_plane: None,
             handover: Some(to),
             release: None,
+            after: None,
         };
         self.send_update(AMF, operation);
     }
@@ -3721,6 +3989,90 @@ fn the_tunnel_follows_a_phone_that_moves_on() {
     assert_eq!(answers[&suspended], Ok(Updated::default()));
     assert_eq!(answers[&activated], Err(None));
     assert_eq!(gnb_of_upf(&core), Some(NEW_GNB));
+}
+
+/// The old gNB could not tell the phone that its session ends, so the new one has to. If the session did
+/// not move, the phone might lose its connection (TS 23.502 §4.9.1.2.1).
+#[test]
+fn a_session_that_ends_moves_with_its_phone() {
+    let is_switched = |answer: Result<Updated, UpdateError>| {
+        let gnb = answer.unwrap().gnb;
+        assert!(matches!(gnb, Some(ToGnb::PathSwitched(_))), "{gnb:?}");
+    };
+    // The old gNB may have let it go.
+    for was_released in [false, true] {
+        let mut core = Core::new();
+        let context = core.opened(1);
+        core.command(SmCause::RegularDeactivation);
+        let first = core.transfer();
+        core.answer_transfer(&first, Ok(Transferred::Initiated));
+        if was_released {
+            assert_eq!(core.gnb_says(context, gnb_released()), (DONE, vec![]));
+        }
+        let (answer, sent) = core.gnb_says(context, has_moved(1));
+        is_switched(answer);
+        assert_eq!(sent, []);
+        core.network.run(SECONDS * 2);
+        let second = core.transfer();
+        assert_eq!(second.operation, first.operation);
+
+        // It comes back at once, and the phone gets the first message there. Then the gNB should not
+        // keep the session for longer than the phone.
+        is_switched(core.gnb_says(context, has_moved(1)).0);
+        let complete = ReleaseComplete { cause: None };
+        let (answer, sent) = core.phone_says(context, None, complete);
+        assert_eq!(answer, DONE);
+        let [release] = &sent[..] else {
+            panic!("{sent:?}");
+        };
+        let release = transfer_in(release.clone()).operation;
+        assert_eq!((release.nas, release.gnb), (None, first.operation.gnb));
+        let (answer, sent) = core.gnb_says(context, gnb_released());
+        assert_eq!(answer, DONE);
+        assert_ended(&sent, context, true);
+        core.reported();
+        core.assert_nothing_is_left();
+    }
+}
+
+/// The phone ends its session at the new gNB, while the UPF is still busy with the tunnel to that.
+#[test]
+fn a_session_can_end_while_its_phone_moves() {
+    for moves_on in [false, true] {
+        let mut core = Core::new();
+        let context = core.opened(1);
+        core.network.fate = common::lose_first(common::MODIFICATION, 1);
+        core.update_from(AMF, context, None, Some(has_moved(1)));
+        let mut moves = vec![RequestId(core.last)];
+        core.suspend(context);
+        let suspended = RequestId(core.last);
+        if moves_on {
+            core.update_from(AMF, context, None, Some(has_moved(1)));
+            moves.push(RequestId(core.last));
+            core.sent();
+            moves.remove(0);
+        }
+        let request = message(CLOSING, ReleaseRequest { cause: None });
+        core.update_from(AMF, context, Some(request), None);
+        let asked = RequestId(core.last);
+        let mut answers = BTreeMap::new();
+        for (_, message) in core.sent() {
+            if let Message::Nsmf(nsmf::Message::UpdateSmContextResponse(response)) = message {
+                answers.insert(response.id, response.result.unwrap());
+            }
+        }
+        for id in moves {
+            let gnb = answers[&id].gnb.as_ref();
+            assert!(matches!(gnb, Some(ToGnb::PathSwitched(_))), "{gnb:?}");
+        }
+        if !moves_on {
+            assert_eq!(answers[&suspended], Updated::default());
+        }
+        let command = answers.remove(&asked).unwrap();
+        assert!(command.nas.is_some());
+        // Otherwise the AMF has the gNB let it go.
+        assert_eq!(command.gnb.is_some(), moves_on);
+    }
 }
 
 /// Step 2b. The AMF then takes the user plane down.

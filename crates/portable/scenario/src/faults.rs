@@ -63,7 +63,7 @@ pub enum FaultInterface {
     N4,
     /// Between a UPF and a server in the data network.
     N6,
-    /// Between the AMF, AUSF, UDM, SMF, NSSF and PCF.
+    /// Between the AMF, AUSF, UDM, SMF, NSSF, PCF and 5G-EIR.
     Sbi,
 }
 
@@ -71,6 +71,8 @@ pub enum FaultInterface {
 pub(crate) const NSSF: &str = "nssf";
 /// The name of the PCF, which is only there if the network has one.
 pub(crate) const PCF: &str = "pcf";
+/// The name of the equipment identity register, which is only there if the network has one.
+pub(crate) const EIR: &str = "eir";
 /// The names of the functions that every run has once.
 pub(crate) const FUNCTIONS: [&str; 4] = ["amf", "ausf", "udm", "smf"];
 /// The name of the UPF if the file lists none.

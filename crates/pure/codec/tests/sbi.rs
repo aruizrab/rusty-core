@@ -195,6 +195,7 @@ fn session_operations_are_saved_and_have_no_keys() {
             user_plane: Some(nsmf::UserPlaneState::Deactivated),
             handover: Some(nsmf::HandoverState::Preparing),
             release: None,
+            after: Some(ID),
         },
     };
     let release = Request {
@@ -299,6 +300,7 @@ fn what_an_smf_starts_is_saved_and_has_no_keys() {
         operation: N1N2MessageTransfer {
             supi,
             session,
+            context: SmContextRef(7),
             slice,
             nas,
             gnb,

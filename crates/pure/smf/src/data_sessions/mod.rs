@@ -21,7 +21,7 @@ use rusty_core_codec::{
     ngap::Transfer,
     pfcp::{self, CreatedPdr, Seid, Tunnel},
     sbi::{
-        Request, RequestId, Response, namf,
+        AnsweredRequests, Arrival, Request, RequestId, Response, namf,
         nsmf::{
             self, CreateError, NotifySmContextStatus, ReleaseError, SmContextCreated, SmContextRef,
             ToGnb, UpdateError, Updated,
@@ -54,6 +54,8 @@ pub(crate) struct DataSessions {
     pools: BTreeMap<Snssai, BTreeMap<Dnn, BTreeMap<NodeId, Pool>>>,
     /// Requests to other functions on whose answers a session depends.
     questions: BTreeMap<RequestId, Question>,
+    /// What AMFs asked. A copy of that must not be carried out again.
+    requested: AnsweredRequests<()>,
     /// Requests to AMFs to call phones for which packets wait.
     calls: BTreeMap<RequestId, SmContextRef>,
     /// Names the next context or request.
@@ -65,6 +67,9 @@ pub(crate) struct DataSessions {
 struct DataSession {
     /// The AMF that asked for it. No other one may use it.
     amf: NodeId,
+    /// The latest request of the AMF that said where its packets go. An older one that arrives
+    /// after it would undo it.
+    newest: RequestId,
     supi: Supi,
     session: PduSessionId,
     slice: Snssai,
@@ -141,9 +146,9 @@ enum Stage {
         then_suspend: Option<Asker>,
         /// The phone is back already, so that the AMF wants a tunnel to another gNB after that.
         then_activate: Option<Asker>,
-        /// The phone has moved on, so that packets have to go through this tunnel after that. Then
-        /// nothing else waits.
-        then_switch: Option<Box<(Asker, Tunnel)>>,
+        /// The phone has moved on, or its gNB has made another tunnel, so that packets have to go
+        /// through this one after that. Then nothing else waits.
+        then_connect: Option<Box<(Asker, Tunnel, Way)>>,
     },
     /// Packets can go both ways.
     Active,
@@ -165,7 +170,7 @@ enum Stage {
 }
 
 /// Why packets for a phone go to a gNB from now on.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 enum Way {
     /// It has set the session up, for the first time or again. They went nowhere before.
     SetUp,
@@ -176,23 +181,33 @@ enum Way {
 }
 
 impl Stage {
-    /// The updates of the AMF that wait for the UPF.
-    fn updates(&self) -> impl Iterator<Item = Asker> + use<> {
+    /// The updates of the AMF that wait for the UPF, and whether each is about a phone that moved
+    /// without the AMF.
+    fn updates(&self) -> impl Iterator<Item = (Asker, bool)> + use<> {
         let updates = match *self {
             Self::Connecting {
                 update,
-                is_switch: _,
+                is_switch,
                 then_suspend,
                 then_activate,
-                ref then_switch,
+                ref then_connect,
             } => {
-                let then_switch = then_switch.as_ref().map(|switch| switch.0);
-                [Some(update), then_suspend, then_activate, then_switch]
+                let next = then_connect.as_ref();
+                let next = next.map(|next| (next.0, matches!(next.2, Way::Switched)));
+                [
+                    Some((update, is_switch)),
+                    then_suspend.map(|update| (update, false)),
+                    then_activate.map(|update| (update, false)),
+                    next,
+                ]
             }
             Self::Suspending {
                 update,
                 then_activate,
-            } => [update, then_activate, None, None],
+            } => {
+                let other = |update: Asker| (update, false);
+                [update.map(other), then_activate.map(other), None, None]
+            }
             _ => [None; 4],
         };
         updates.into_iter().flatten()
@@ -238,6 +253,8 @@ struct Offer {
 struct Asker {
     node: NodeId,
     request: RequestId,
+    /// The message of this SMF that it answers, or the latest that the phone got.
+    after: Option<RequestId>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -281,6 +298,11 @@ impl DataSessions {
     /// wrong session.
     pub(crate) fn start(&mut self, first_id: u64) {
         self.next_id = first_id;
+    }
+
+    /// What the next request of this SMF will have at least.
+    const fn next_request(&self) -> RequestId {
+        RequestId(self.next_id)
     }
 
     fn new_id(&mut self) -> u64 {
@@ -377,6 +399,16 @@ impl Smf {
         message: nsmf::Message,
         ctx: &mut Ctx<'_, Self>,
     ) {
+        if let nsmf::Message::CreateSmContext(Request { id, .. })
+        | nsmf::Message::UpdateSmContext(Request { id, .. })
+        | nsmf::Message::ReleaseSmContext(Request { id, .. }) = message
+        {
+            let arrival = self.data_sessions.requested.receive(from, id, ctx.now());
+            if arrival != Arrival::New {
+                // The answer to the first one does for both.
+                return ctx.emit(|| Event::Ignored);
+            }
+        }
         match message {
             nsmf::Message::CreateSmContext(request) => self.creation_requested(from, request, ctx),
             nsmf::Message::UpdateSmContext(request) => self.sm_update_requested(from, request, ctx),
@@ -420,11 +452,17 @@ impl Smf {
             }
             namf::Message::NotifyTransferFailure(request) => {
                 let id = request.operation.context;
-                let result = if self.is_known_to(from, id) {
-                    self.phone_not_reached(id, ctx);
-                    Ok(())
-                } else {
-                    Err(namf::Error::ContextNotFound)
+                let session = self.data_sessions.contexts.get(&id);
+                let result = match session.filter(|session| session.amf == from) {
+                    None => Err(namf::Error::ContextNotFound),
+                    // The phone has come back since, and packets may wait for it again.
+                    Some(session) if session.newest > request.id => {
+                        Err(namf::Error::TimedOutRequest)
+                    }
+                    Some(_) => {
+                        self.phone_not_reached(id, ctx);
+                        Ok(())
+                    }
                 };
                 let response = request.respond(result);
                 let response = namf::Message::NotifyTransferFailureResponse(response);
@@ -620,7 +658,7 @@ impl Smf {
                     Stage::Suspended
                 };
                 let error = nsmf::Error::UpfNotResponding;
-                for update in session.stage.updates() {
+                for (update, _) in session.stage.updates() {
                     self.answer_update(update, Err(update_error(error)), ctx);
                 }
                 self.enter(id, stage, None, ctx);
@@ -706,7 +744,7 @@ impl Smf {
             }
             stage => {
                 let error = nsmf::Error::ContextNotFound;
-                for update in stage.updates() {
+                for (update, _) in stage.updates() {
                     self.answer_update(update, Err(update_error(error)), ctx);
                 }
             }

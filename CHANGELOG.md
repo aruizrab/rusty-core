@@ -8,6 +8,9 @@ says how a new section is made.
 
 ## [Unreleased]
 
+- A network can keep [devices that are not allowed](docs/scenarios.md#devices-that-are-not-allowed) out, such as stolen
+  ones: `eir` in the section `network` of a scenario adds an equipment identity register (5G-EIR), and the core asks
+  each phone that registers which device it is.
 - Every recording has a report, [`validation.json`](docs/datasets.md#is-the-dataset-valid), that says whether
   the dataset is valid, and why not. `sim` and `play` also print what is wrong, and `batch` names the invalid
   datasets. Because of the new file, the checksum of a dataset differs from that of earlier versions.
@@ -86,6 +89,10 @@ says how a new section is made.
   `DataSessionWaits` of the SMF is new.
 - When the UPF does not know the tunnel of a session any more, the gNB lets the session go and tells the core with
   the new message `PduSessionResourceNotify`. So the first packet after a restart of the UPF is enough to find out.
+- A message between core functions that arrives late does not undo what a later one did, and a copy does nothing.
+  Before, a late request could end a good data session, bring old limits back, or send packets to the old gNB after a
+  handover, without the phone knowing. In the events of a run, the SMF can answer `LateOverlappingRequest` and
+  `TimedOutRequest`, the AMF `TimedOutRequest`, and `N1N2MessageTransfer` names the `context`.
 - On a machine with more than one processor, recording hardly slows a core in real time, and recorded simulations take up to
   40% less time. Only at the highest speed does recording [still cost](docs/performance.md#recording-in-real-time) a quarter
   of it or more. If `run` gets more events than it can record, it waits, as before. With the new key `allow_gaps: true` under
