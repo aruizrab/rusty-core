@@ -673,6 +673,7 @@ pub const REPORTS: &[Reports] = &[
             "SlicesAvailable",
             "SlicesChanged",
             "SlicesNotConfirmed",
+            "SmfSilent",
             "TransferRefused",
             "UnexpectedNas",
             "Unreadable",

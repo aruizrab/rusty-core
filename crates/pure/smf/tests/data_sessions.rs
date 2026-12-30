@@ -37,6 +37,7 @@ use rusty_core_codec::{
     sbi::{
         RecoveryTime, Request, RequestId, Response,
         namf::{self, N1N2MessageTransfer, NotifyTransferFailure, Transferred},
+        npcf,
         nsmf::{
             self, CreateError, CreateSmContext, FromGnb, HandoverState, NotifySmContextStatus,
             ReleaseCause, ReleaseSmContext, SmContextRef, ToGnb, UpdateError, UpdateSmContext,
@@ -210,6 +211,8 @@ struct Core {
     amf_started: RecoveryTime,
     /// What the AMF passed on last, which the phone and the gNB answer.
     passed_on: Option<RequestId>,
+    /// Whether nobody answers what it says about the end of a session.
+    confirms_nothing: bool,
 }
 
 impl Core {
@@ -227,6 +230,7 @@ impl Core {
             last: 0,
             amf_started: RecoveryTime::ZERO,
             passed_on: None,
+            confirms_nothing: false,
         }
     }
 
@@ -239,7 +243,38 @@ impl Core {
                 self.passed_on = Some(transfer.id);
             }
         }
-        sent
+        if self.confirms_nothing {
+            return sent;
+        }
+        let mut once = Vec::new();
+        for (to, message) in sent {
+            self.confirm(to, &message);
+            // Copies only come because this confirms it later than anybody would.
+            if !once.contains(&(to, message.clone())) {
+                once.push((to, message));
+            }
+        }
+        once
+    }
+
+    /// Answers a message that says that a session ended.
+    fn confirm(&mut self, from: NodeId, message: &Message) {
+        let network = &mut self.network;
+        match message {
+            Message::Nsmf(nsmf::Message::NotifySmContextStatus(request)) => {
+                let answer = nsmf::Message::NotifySmContextStatusResponse(request.respond(Ok(())));
+                network.arrive_at_smf(from, answer);
+            }
+            Message::Nudm(nudm::Message::DeregisterSmf(request)) => {
+                let answer = nudm::Message::DeregisterSmfResponse(request.respond(Ok(())));
+                network.arrive_at_smf(from, answer);
+            }
+            Message::Npcf(npcf::Message::DeleteSmPolicy(request)) => {
+                let answer = npcf::Message::DeleteSmPolicyResponse(request.respond(Ok(())));
+                network.arrive_at_smf(from, answer);
+            }
+            _ => {}
+        }
     }
 
     /// Takes the only thing that it sent.
@@ -2078,9 +2113,9 @@ fn a_late_request_does_not_end_the_session_for_which_the_amf_asked_after_it() {
     }
 }
 
-/// The answer to the first one does for both.
+/// The first answer can be lost.
 #[test]
-fn a_copy_of_a_request_does_nothing() {
+fn a_copy_of_a_request_only_gets_the_same_answer() {
     fn again(core: &mut Core) {
         core.last -= 1;
     }
@@ -2089,10 +2124,13 @@ fn a_copy_of_a_request_does_nothing() {
     again(&mut core);
     core.create(1);
     core.answer_question(Ok(subscription()));
-    assert_eq!(core.sent().len(), 2);
+    let sent = core.sent();
+    assert_eq!(sent.len(), 2);
     again(&mut core);
     core.create(1);
-    assert_eq!(core.sent(), []);
+    let answer = core.sent();
+    assert_eq!(answer.len(), 1);
+    assert!(sent.contains(&answer[0]));
 
     let mut core = Core::new();
     let context = core.opened(1);
@@ -2100,17 +2138,19 @@ fn a_copy_of_a_request_does_nothing() {
     assert_eq!(core.updated().0, DONE);
     again(&mut core);
     core.suspend(context);
-    assert_eq!(core.sent(), []);
+    assert_eq!(core.updated().0, DONE);
 
     let id = core.next();
     let operation = ReleaseSmContext { context };
-    for expected in [2, 0] {
+    let [first, second] = [(); 2].map(|()| {
         let operation = operation.clone();
         let release = nsmf::Message::ReleaseSmContext(Request { id, operation });
         core.network.arrive_at_smf(AMF, release);
-        // The answer, and a word to the UDM.
-        assert_eq!(core.sent().len(), expected);
-    }
+        core.sent()
+    });
+    // The answer, and a word to the UDM.
+    assert_eq!((first.len(), second.len()), (2, 1));
+    assert!(first.contains(&second[0]));
 }
 
 /// Says that a request comes too late, and that nothing changed.
@@ -4365,4 +4405,54 @@ fn a_session_waits_only_for_its_own_upf() {
         let chosen = core.reported();
         assert!(matches!(chosen[..], [Event::UpfChosen { .. }]), "{start}");
     }
+}
+
+/// Any of these messages or their answers can be lost. TS 29.502 §5.2.2.5, TS 29.503 §5.3.2.4 and TS
+/// 29.512 §4.2.5.
+#[test]
+fn the_end_of_a_session_is_repeated_until_it_is_confirmed() {
+    let mut core = Core::new();
+    core.confirms_nothing = true;
+    let context = core.opened(1);
+    core.lose_slice(context);
+    core.sent();
+    core.gnb_says(context, gnb_released()).0.unwrap();
+    core.update_from(
+        AMF,
+        context,
+        Some(message(None, sm::ReleaseComplete { cause: None })),
+        None,
+    );
+    let mut first = core.sent();
+    first.retain(|(_, message)| {
+        !matches!(
+            message,
+            Message::Nsmf(nsmf::Message::UpdateSmContextResponse(_))
+        )
+    });
+    assert_eq!(first.len(), 2);
+    let mut times = Vec::new();
+    for second in 1..=30 {
+        core.network.run(SECONDS);
+        let sent = core.sent();
+        if !sent.is_empty() {
+            assert_eq!(sent, first);
+            times.push(second);
+        }
+    }
+    assert_eq!(times, [2, 6, 14, 30]);
+    // Somebody else cannot confirm it.
+    core.confirm(OTHER_AMF, &first[0].1);
+    core.confirm(OTHER_AMF, &first[1].1);
+    core.confirm(first[1].0, &first[1].1);
+    first.remove(1);
+    core.network.run(SECONDS * 32);
+    assert_eq!(core.sent(), first);
+    core.network.run(SECONDS * 64);
+    assert_eq!(core.sent(), first);
+    core.network.run(SECONDS * 128);
+    assert_eq!(core.sent(), first);
+    // Nobody is told for ever.
+    core.network.run(SECONDS * 3600);
+    assert_eq!(core.sent(), []);
 }

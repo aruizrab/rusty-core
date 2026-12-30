@@ -205,7 +205,8 @@ impl Smf {
     ) -> Updated {
         self.drop_user_plane(id, ctx);
         let session = self.data_sessions.contexts.get(&id);
-        for update in session.iter().flat_map(|session| session.stage.updates()) {
+        let updates = session.map(|session| session.stage.updates());
+        for update in updates.into_iter().flatten() {
             self.answer_update(update, Ok(Updated::default()), ctx);
         }
         self.enter(id, Stage::Releasing(release), Some(PHONE_TIMEOUT), ctx);
