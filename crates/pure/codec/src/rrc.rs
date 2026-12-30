@@ -14,10 +14,34 @@ use serde::{Deserialize, Serialize};
 
 use crate::ngap::ChainingCount;
 
-/// A `HandoverPreparationInformation`, which the old gNB sends. It has to say how the old gNB has
-/// set up the phone (`sourceConfig`). That is an `RRCReconfiguration` of one octet here, which
-/// sets up nothing.
-pub const HANDOVER_PREPARATION: [u8; 4] = [0x10, 0, 0x10, 0];
+/// A `HandoverPreparationInformation`, which the old gNB sends. It has to say what the phone can do,
+/// which is an empty list here, and how the old gNB has set it up (`sourceConfig`). That is an
+/// `RRCReconfiguration` of one octet, which sets up nothing.
+const HANDOVER_PREPARATION: [u8; 4] = [0x10, 0, 0x10, 0];
+
+/// The same for a phone that can use two gNBs. Its list has a `UE-NR-Capability` (TS 38.331 §6.3.3)
+/// of Release 17 and band 78, with nothing but `nrdc-Parameters`, which are empty. A real phone also
+/// says which bands it can use together.
+const HANDOVER_PREPARATION_WITH_TWO: [u8; 19] = [
+    0x10, 0x20, 0x38, 0x00, 0x90, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x02, 0x68, 0x10, 0x2C, 0x00,
+    0x00, 0x02, 0x00,
+];
+
+/// The `HandoverPreparationInformation` for a phone that can or cannot use two gNBs.
+#[must_use]
+pub const fn handover_preparation(can_use_two: bool) -> &'static [u8] {
+    if can_use_two {
+        &HANDOVER_PREPARATION_WITH_TWO
+    } else {
+        &HANDOVER_PREPARATION
+    }
+}
+
+/// Whether a [`handover_preparation`] says that the phone can use two gNBs.
+#[must_use]
+pub fn can_use_two(handover_preparation: &[u8]) -> bool {
+    handover_preparation == HANDOVER_PREPARATION_WITH_TWO
+}
 
 /// `RRCReconfigurationComplete` (TS 38.331 §6.2.2), which answers a [`HandoverCommand`], as the
 /// phone sends it on the signaling radio bearer 1. In front is the header of the first packet
@@ -34,8 +58,11 @@ pub fn arrival_code(key: &KGnb) -> MacI {
 }
 
 /// A `CG-ConfigInfo` (TS 38.331 §11.2.2), which the first gNB of a phone sends to a new second one.
-/// It has to say what the phone can do. That is an empty list here.
-pub const SECOND_GNB_REQUEST: [u8; 4] = [0x10, 0, 1, 0];
+/// It has to say what the phone can do (`ue-CapabilityInfo`). That is the same as in a handover.
+pub const SECOND_GNB_REQUEST: [u8; 19] = [
+    0x10, 0x00, 0x10, 0x10, 0x1C, 0x00, 0x48, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01, 0x34, 0x08,
+    0x16, 0x00, 0x00,
+];
 
 /// An empty `CG-Config` (TS 38.331 §11.2.2), with which a second gNB asks for another one in its
 /// place. That one sets up its radio without knowing how this one did.
