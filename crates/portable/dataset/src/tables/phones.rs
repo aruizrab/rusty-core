@@ -4,7 +4,7 @@
 
 use std::io;
 
-use rusty_core_scenario::{Member, Scenario};
+use rusty_core_scenario::Member;
 
 /// Version of the columns and of what they mean. What is in `values` follows the scenario format
 /// and is not covered.
@@ -16,11 +16,7 @@ pub(super) const COLUMNS: [&str; 6] = ["phone", "supi", "group", "profile", "pre
 /// What a phone has in each of the [`COLUMNS`]. The last one is JSON.
 pub(super) type PhoneRow = [Option<String>; COLUMNS.len()];
 
-pub(super) fn rows(scenario: &Scenario) -> impl Iterator<Item = io::Result<PhoneRow>> {
-    scenario.members().map(row)
-}
-
-fn row(phone: Member<'_>) -> io::Result<PhoneRow> {
+pub(super) fn row(phone: Member<'_>) -> io::Result<PhoneRow> {
     let values = Some(phone.values).filter(|values| !values.is_empty());
     let values = values.map(|values| serde_json::to_string(&values));
     Ok([

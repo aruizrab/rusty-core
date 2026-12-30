@@ -218,6 +218,15 @@ impl Scenario {
         listed.chain(of_groups)
     }
 
+    /// Those of [`Self::members`] that were not there yet in `before`, from which this scenario
+    /// [grew](crate::OpenScenario::add).
+    pub fn members_since(&self, before: &Self) -> impl Iterator<Item = Member<'_>> {
+        self.members().filter(|member| match member.group {
+            Some(group) => !before.groups.contains_key(group),
+            None => !before.phones.contains_key(&member.name),
+        })
+    }
+
     /// The steps that choose phones by their profile, although nobody has one of these.
     pub(crate) fn for_nobody(&self) -> impl Iterator<Item = &Name> {
         let mut mixes = BTreeMap::new();

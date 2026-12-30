@@ -92,6 +92,12 @@ tar --extract --gzip --file "$work/$name.tar.gz" --directory "$work"
 version=$("$work/$name/rusty-core" --version)
 [[ $version == "rusty-core ${tag#v}+"* ]] || { echo "error: $tag has $version" >&2; exit 1; }
 PROGRAM=$work/$name scripts/check-quick-start.sh "$work/quick-start.md"
+for scenario in "$work/$name"/scenarios/*.yaml; do # A mistake of a compiler or a library can show only in some.
+  file=$(basename "$scenario" .yaml)
+  "$work/$name/rusty-core" sim "$scenario" "$work/runs/$file" >"$work/ran" 2>&1 ||
+    { echo "error: $file.yaml ended with $?:" >&2; tail -n 5 "$work/ran" >&2; exit 1; }
+  echo "$file: $(tail -n 1 "$work/ran" | sed 's/^recorded in .*, //')"
+done
 
 : >"$work/server"
 "$work/$name/rusty-core" serve >"$work/server" 2>&1 &
