@@ -2,6 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
+use std::marker::PhantomData;
 use std::sync::Arc;
 
 use schemars::JsonSchema;
@@ -14,7 +15,9 @@ use super::profiles::{PortionFile, no_profile, part_of};
 use super::start::Windows;
 use super::timeline::{ActionWord, For, StepFile};
 use super::{File, Percent, Problems, Word, no_gnb, present, without_default};
-use crate::{FaultInterface, Name, Part, Who, events::Kind, spanned::Spanned, start::in_order};
+use crate::{
+    FaultInterface, Name, Part, ProfileName, Who, events::Kind, spanned::Spanned, start::in_order,
+};
 
 /// Who does a step.
 #[derive(Clone, JsonSchema)]
@@ -30,14 +33,13 @@ pub(super) enum WhoFile {
 
 /// A name, or several.
 #[derive(Clone, JsonSchema)]
-#[schemars(untagged)]
-pub(super) enum Names {
+#[schemars(untagged, rename = "{T}s")]
+pub(super) enum Names<T = Name> {
     /// One phone, group of phones, gNB or core function.
-    One(Name),
+    One(T),
     /// All of these. With `gap`, they queue in this order.
     Several(
-        #[schemars(with = "Vec<Name>", length(min = 1), extend("uniqueItems" = true))]
-        Vec<Spanned<Name>>,
+        #[schemars(with = "Vec<T>", length(min = 1), extend("uniqueItems" = true))] Vec<Spanned<T>>,
     ),
 }
 
@@ -52,8 +54,8 @@ pub(super) struct ChoiceFile {
     of: Option<Spanned<Names>>,
     /// Only phones with one of these profiles. That is decided before `share` and `count`.
     #[serde(default, deserialize_with = "present")]
-    #[schemars(with = "Names", transform = without_default)]
-    profile: Option<Spanned<Names>>,
+    #[schemars(with = "Names<ProfileName>", transform = without_default)]
+    profile: Option<Spanned<Names<ProfileName>>>,
     /// Only phones that use one of these gNBs when the step begins.
     #[serde(default, deserialize_with = "present")]
     #[schemars(with = "Names", transform = without_default)]
@@ -111,11 +113,11 @@ impl<'de> Deserialize<'de> for WhoFile {
             }
 
             fn visit_str<E: serde::de::Error>(self, name: &str) -> Result<WhoFile, E> {
-                ReadNames.visit_str(name).map(WhoFile::Named)
+                ReadNames(PhantomData).visit_str(name).map(WhoFile::Named)
             }
 
             fn visit_seq<A: SeqAccess<'de>>(self, names: A) -> Result<WhoFile, A::Error> {
-                ReadNames.visit_seq(names).map(WhoFile::Named)
+                ReadNames(PhantomData).visit_seq(names).map(WhoFile::Named)
             }
 
             fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<WhoFile, A::Error> {
@@ -160,27 +162,33 @@ impl<'de, A: MapAccess<'de>> MapAccess<'de> for WithFirst<A> {
     }
 }
 
-impl<'de> Deserialize<'de> for Names {
+impl<'de, T: Readable<'de>> Deserialize<'de> for Names<T> {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        deserializer.deserialize_any(ReadNames)
+        deserializer.deserialize_any(ReadNames(PhantomData))
     }
 }
 
-struct ReadNames;
+/// A name that is a text in the file.
+trait Readable<'de>: Deserialize<'de> + TryFrom<String, Error = String> {}
 
-impl<'de> Visitor<'de> for ReadNames {
-    type Value = Names;
+impl Readable<'_> for Name {}
+impl Readable<'_> for ProfileName {}
+
+struct ReadNames<T>(PhantomData<T>);
+
+impl<'de, T: Readable<'de>> Visitor<'de> for ReadNames<T> {
+    type Value = Names<T>;
 
     fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str("a name in text, or a list of names")
     }
 
-    fn visit_str<E: serde::de::Error>(self, name: &str) -> Result<Names, E> {
-        let name = Name::try_from(name.to_owned()).map_err(E::custom)?;
+    fn visit_str<E: serde::de::Error>(self, name: &str) -> Result<Names<T>, E> {
+        let name = T::try_from(name.to_owned()).map_err(E::custom)?;
         Ok(Names::One(name))
     }
 
-    fn visit_seq<A: SeqAccess<'de>>(self, mut names: A) -> Result<Names, A::Error> {
+    fn visit_seq<A: SeqAccess<'de>>(self, mut names: A) -> Result<Names<T>, A::Error> {
         let mut found = Vec::new();
         while let Some(name) = names.next_element()? {
             found.push(name);
@@ -212,14 +220,14 @@ pub(super) struct Known {
     /// How many these are.
     pub(super) total: u32,
     /// Only phones with one of these profiles, sorted. Any if empty.
-    pub(super) profiles: Vec<Name>,
+    pub(super) profiles: Vec<ProfileName>,
     /// Whether only the seed knows if one of them has such a profile.
     varies: bool,
 }
 
 /// Those who have certain profiles, so that many steps for the same ones share them. The first part
 /// says among whom, if not among all.
-type ByProfile = BTreeMap<(Option<*const Known>, Vec<Name>), Arc<Known>>;
+type ByProfile = BTreeMap<(Option<*const Known>, Vec<ProfileName>), Arc<Known>>;
 
 impl Default for Members {
     fn default() -> Self {
@@ -248,8 +256,8 @@ impl Known {
     }
 }
 
-impl Names {
-    fn all(&self) -> Vec<&Name> {
+impl<T> Names<T> {
+    fn all(&self) -> Vec<&T> {
         match self {
             Self::One(name) => vec![name],
             Self::Several(names) => names.iter().map(|name| &name.value).collect(),
@@ -257,7 +265,7 @@ impl Names {
     }
 
     /// Each with its place in the file. One alone is at `place`.
-    fn places(&self, place: Location) -> Vec<(Location, &Name)> {
+    fn places(&self, place: Location) -> Vec<(Location, &T)> {
         match self {
             Self::One(name) => vec![(place, name)],
             Self::Several(names) => names
@@ -266,14 +274,8 @@ impl Names {
                 .collect(),
         }
     }
-}
 
-impl Names {
-    pub(super) fn into_who(self) -> Who {
-        Who::all_of(self.into_names())
-    }
-
-    fn into_names(self) -> Vec<Name> {
+    fn into_names(self) -> Vec<T> {
         match self {
             Self::One(name) => vec![name],
             Self::Several(names) => names.into_iter().map(|name| name.value).collect(),
@@ -281,13 +283,21 @@ impl Names {
     }
 }
 
+impl Names {
+    pub(super) fn into_who(self) -> Who {
+        Who::all_of(self.into_names())
+    }
+}
+
 impl ChoiceFile {
     pub(super) fn into_who(self) -> Who {
-        let names = |of: Option<Spanned<Names>>| of.map_or_default(|of| of.value.into_names());
+        fn names<T>(names: Option<Spanned<Names<T>>>) -> Vec<T> {
+            names.map_or_default(|names| names.value.into_names())
+        }
         let share = self.share.map(|share| Part::Share(share.value.0));
         let count = self.count.map(|count| Part::Count(count.value));
         // Nobody queues by them, so their order means nothing.
-        let [mut at_gnb, mut profiles] = [self.at_gnb, self.profile].map(names);
+        let (mut at_gnb, mut profiles) = (names(self.at_gnb), names(self.profile));
         at_gnb.sort();
         profiles.sort();
         Who {
@@ -316,10 +326,10 @@ impl StepFile {
     }
 
     /// The profiles from which it chooses phones, sorted. Any if empty.
-    pub(super) fn chosen_profiles(&self) -> Vec<Name> {
+    pub(super) fn chosen_profiles(&self) -> Vec<ProfileName> {
         let profile = self.choice().and_then(|choice| choice.profile.as_ref());
         let profiles = profile.map_or_default(|names| names.value.all());
-        let mut profiles: Vec<Name> = profiles.into_iter().cloned().collect();
+        let mut profiles: Vec<ProfileName> = profiles.into_iter().cloned().collect();
         profiles.sort();
         profiles.dedup();
         profiles
@@ -408,7 +418,11 @@ impl File {
     }
 
     /// Those of these who have one of these profiles, or all if there are none.
-    fn known<'a>(&self, names: impl IntoIterator<Item = &'a Name>, profiles: Vec<Name>) -> Known {
+    fn known<'a>(
+        &self,
+        names: impl IntoIterator<Item = &'a Name>,
+        profiles: Vec<ProfileName>,
+    ) -> Known {
         let mut varies = false;
         let mut count = |name: &Name| {
             if profiles.is_empty() {
@@ -444,7 +458,7 @@ impl File {
 
     /// The phones of this group with one of these profiles, sorted, or all if there are none. Of one phone
     /// in a group, all that it can be.
-    pub(super) fn portions_of(&self, who: &Name, profiles: &[Name]) -> Vec<PortionFile<'_>> {
+    pub(super) fn portions_of(&self, who: &Name, profiles: &[ProfileName]) -> Vec<PortionFile<'_>> {
         let of_phone = || self.groups.get(&self.group_of(who)?);
         let group = self.groups.get(who).or_else(of_phone);
         let Some(group) = group.filter(|_| !self.phones.contains_key(who)) else {
@@ -461,7 +475,7 @@ impl File {
     fn known_among(
         &self,
         others: &Arc<Known>,
-        profiles: Vec<Name>,
+        profiles: Vec<ProfileName>,
         all: &mut ByProfile,
     ) -> Arc<Known> {
         let known = all.entry((Some(Arc::as_ptr(others)), profiles));
@@ -805,7 +819,7 @@ impl File {
     fn check_chosen_profiles(
         &self,
         step: &StepFile,
-        profiles: &Spanned<Names>,
+        profiles: &Spanned<Names<ProfileName>>,
         problems: &mut Problems,
     ) {
         let at = profiles.referenced;
