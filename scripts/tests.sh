@@ -232,6 +232,32 @@ expect "a guide with a block that does not end fails" fail "$(follow "$print"$'~
 expect "a guide without commands fails" fail "$(follow 'Text')"
 rm "$guide"
 
+# Releases with two presets, of which a change of the checksums may only add others.
+presets=$(mktemp -d)
+mkdir -p "$presets"/{scripts,crates/portable/scenario/presets}
+cp scripts/check-presets.sh "$presets/scripts"
+in_presets() { git -C "$presets" -c user.name=a -c user.email=a@example.org "$@"; }
+in_presets init -q
+in_presets commit -q --allow-empty -m "Before there were presets"
+in_presets tag v0.1.0
+printf '%s\n' "1a  a/1" "1b  b/1" >"$presets/crates/portable/scenario/presets/checksums.txt"
+in_presets add .
+in_presets commit -q -m "The first ones"
+in_presets tag v0.2.0-rc.1
+checksums() { # lines
+  printf '%s\n' "$@" >"$presets/crates/portable/scenario/presets/checksums.txt"
+  if "$presets/scripts/check-presets.sh" "$presets" 2>/dev/null; then echo pass; else echo fail; fi
+}
+expect "presets of a release that stay are fine" pass "$(checksums "1a  a/1" "1b  b/1")"
+expect "so are new ones and new versions" pass "$(checksums "1a  a/1" "2a  a/2" "1b  b/1" "1c  c/1")"
+expect "a preset of a release cannot change" fail "$(checksums "2a  a/1" "1b  b/1")"
+expect "it cannot go away" fail "$(checksums "1a  a/1")"
+clone=$(mktemp -d)
+git clone -q "file://$presets" "$clone/all" 2>/dev/null
+cp "$presets/scripts/check-presets.sh" "$clone/all/scripts"
+"$clone/all/scripts/check-presets.sh"
+expect "a clone keeps its history" 2 "$(git -C "$clone/all" rev-list --count HEAD)"
+
 specs=$(mktemp -d)
 mkdir -p "$specs/docs/specs/clauses"
 printf '# comment\n24.501\t17.0.0\t-\n33.501\t17.0.0\t-\n' >"$specs/docs/specs/documents.tsv"
@@ -616,6 +642,10 @@ state() {
   runs=$(printf '%s\n' "$@")
   # shellcheck disable=SC2317,SC2329 # The script under test calls it.
   gh() {
+    if [[ $2 == */issues/938 ]]; then
+      printf '%s\n' "${order:-# Order}" "1. Next"
+      return
+    fi
     jq -Rn --arg path "$2" '{workflow_runs: [inputs | split(" ") | (.[2] | IN("first", "again")) as $runs
       | {name: .[0], head_sha: .[1], conclusion: (if $runs then null else .[2] end), event: (.[3] // "push"),
         status: (if $runs then "in_progress" else "completed" end), run_attempt: (if .[2] == "again" then 2 else 1 end),
@@ -623,7 +653,7 @@ state() {
       | select(.name as $name | $path | contains("/\($name | ascii_downcase).yml/"))] | reverse}' <<<"$runs"
   }
   export -f gh
-  { "$root/scripts/main-state.sh" 2>&1 || echo refused; } | grep -oE 'passes.*|[A-Za-z]+ fails.*|no run of CI|refused' | paste -sd ,
+  { "$root/scripts/main-state.sh" 2>&1 || echo refused; } | grep -oE 'passes.*|[A-Za-z]+ fails.*|no run of CI|refused|STOP.*|Only this|Next' | paste -sd ,
   unset -f gh
 }
 expect "main passes while newer checks run" "passes. Checks still run for 2 of its commits." \
@@ -640,4 +670,8 @@ expect "and a run that somebody started can repair it" "passes. Checks still run
 expect "a weekly run counts too" "CI fails since b t,refused" "$(state "CI b failure schedule" "CI a success")"
 expect "a pull request from a branch called main says nothing about main" "passes. Checks still run for 0 of its commits." \
   "$(state "CI f failure pull_request" "CI a success")"
+export order=$'# STOP: wait\n\nOnly this.\n\n# Order'
+expect "a stop is shown without the order below it" "passes. Checks still run for 0 of its commits.,STOP: wait,Only this" \
+  "$(state "CI a success")"
+unset order
 expect "without a finished run nothing is known" "no run of CI,refused" "$(state "CI a first" "Security a success")"

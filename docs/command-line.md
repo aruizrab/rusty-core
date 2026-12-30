@@ -39,6 +39,8 @@ Usage:
                                        Make a call of the control API of a live
                                        core. --help lists the calls and options
   rusty-core validate <file>           Check a scenario without running it
+  rusty-core presets [<name>]          List the profiles of phones that a scenario can
+                                       use by their names, or print one of them
   rusty-core schema                    Print the JSON Schema of scenario files
   rusty-core --version                 Print the version
 ```
@@ -51,6 +53,7 @@ Only the program for Linux has `run`. `--help` works only without a command befo
 | Command | For | More |
 |---|---|---|
 | `validate` | Finding mistakes in a scenario. Prints its hash, or each problem with its line and column | [Scenarios](scenarios.md) |
+| `presets` | Typical phones that a scenario can name, with all of their values and where these come from | [Presets](presets.md) |
 | `schema` | The JSON Schema of scenario files, for editors and programs. It is the same as [`scenario.schema.json`](scenario.schema.json) | [Scenarios](scenarios.md#format) |
 | `sim` | One run, as fast as possible | [Scenarios](scenarios.md#run) |
 | `batch` | Many scenarios, or one with many seeds | [Many at once](scenarios.md#many-at-once) |

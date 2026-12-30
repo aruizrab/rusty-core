@@ -23,6 +23,7 @@ const MOVING: &str = include_str!("../../../../scenarios/moving-phones.yaml");
 const ON_THE_MOVE: &str = include_str!("../../../../scenarios/on-the-move.yaml");
 const STOLEN: &str = include_str!("../../../../scenarios/stolen-handover.yaml");
 const MIXED: &str = include_str!("../../../../scenarios/mixed-group.yaml");
+const CROWDED: &str = include_str!("../../../../scenarios/crowded-cell.yaml");
 const SLICES: &str = include_str!("../../../../scenarios/slices.yaml");
 const OUTAGES: &str = include_str!("../../../../scenarios/slice-outages.yaml");
 const UPFS: &str = include_str!("../../../../scenarios/several-upfs.yaml");
@@ -97,7 +98,7 @@ impl Run {
 
     fn learn(&mut self) {
         if let Some(news) = self.known.learn(self.playback.simulation()) {
-            self.watching.history.add_steps(news.steps.clone());
+            self.watching.history.learn(news.clone());
             for recorder in &mut self.watching.recorders {
                 recorder.learn(news.clone());
             }
@@ -219,6 +220,33 @@ fn it_is_so_with_misbehaving_phones() {
 #[test]
 fn it_is_so_with_a_mixed_group() {
     check(MIXED, &[100, 1000], &[]);
+}
+
+/// The limits that a step has set hold for what follows, and so do its labels.
+/// Data sessions give their radio back after a second without a packet.
+fn with_quiet_sessions(yaml: &str) -> String {
+    let quiet = "network:\n  session_inactivity_timer: 1s\n";
+    let yaml = yaml.replacen("network:\n", quiet, 1);
+    assert!(yaml.contains(quiet));
+    yaml
+}
+
+#[test]
+fn it_is_so_with_quiet_sessions() {
+    check(&with_quiet_sessions(FAULTS), &[2_000, 5_000], &[]);
+}
+
+#[test]
+fn it_is_so_with_limits_of_the_network() {
+    let mut run = Run::new(&everything(CROWDED));
+    let places = [9900, 11_000, 14_000, 15_500].map(|millis| {
+        run.play_to(millis);
+        run.playback.place().steps
+    });
+    check(CROWDED, &places, &[]);
+    let no_fault = CROWDED.replace("fault: true", "fault: false");
+    assert_ne!(no_fault, CROWDED);
+    check(&no_fault, &places[1..3], &[]);
 }
 
 #[test]
@@ -774,4 +802,8 @@ fn it_explains_the_numbers_that_follow() {
         check_numbers(&with(yaml, slow));
     }
     check_numbers(FAULTS);
+    // Sessions that give their radio back and get it again while the phone stays connected.
+    for yaml in [UPFS, FAULTS] {
+        check_numbers(&with_quiet_sessions(yaml));
+    }
 }

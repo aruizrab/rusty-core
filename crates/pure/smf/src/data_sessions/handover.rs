@@ -222,7 +222,19 @@ impl Smf {
         match session.map(|session| (&mut session.stage, session.user_plane)) {
             // If the old gNB was setting it up, for the first time or again, its answer comes later or
             // never. It did so before it sent the phone away, or the new one would not have the session.
-            Some((Stage::Active | Stage::Activating | Stage::Offering(_), Some(seid))) => {
+            // If the session was quiet, the phone left before the old gNB let go of it.
+            Some((
+                Stage::Active
+                | Stage::Activating
+                | Stage::Offering(_)
+                | Stage::Suspended
+                | Stage::Suspending {
+                    update: None,
+                    then_activate: None,
+                    ..
+                },
+                Some(seid),
+            )) => {
                 self.connect(id, seid, tunnel, (update, Way::Switched(switched)), ctx);
             }
             Some((Stage::Connecting { .. }, _)) => {

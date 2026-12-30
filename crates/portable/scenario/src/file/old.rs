@@ -9,13 +9,16 @@ use rusty_core_codec::load::Burst;
 use serde_json::Value;
 use serde_saphyr::Location;
 
-use super::{FORMAT, Problems, Time, radio::belongs_into_group, read, yaml::Yaml};
-use crate::{Name, Problem, spanned::Spanned};
+use super::{FORMAT, Problems, Time, radio::belongs_into_group};
+use crate::{
+    Name, Problem,
+    yaml::{Node, Yaml},
+};
 
 /// What to change in a file of another format, or in one that only says that it has this one.
 /// `None` if nothing in it looks like another format.
-pub(super) fn problems(yaml: &str) -> Option<Vec<Problem>> {
-    let file: Yaml = read(yaml).ok()?;
+pub(super) fn problems(file: &Node) -> Option<Vec<Problem>> {
+    let file = &file.value;
     let format = file.get("format")?;
     let Yaml::Plain(Value::Number(found)) = &format.value else {
         return None;
@@ -33,7 +36,7 @@ pub(super) fn problems(yaml: &str) -> Option<Vec<Problem>> {
         problems.add(format.referenced, message);
         return problems.into_result().err();
     }
-    say_what_to_change(&file, &mut problems);
+    say_what_to_change(file, &mut problems);
     problems.into_result().err()
 }
 
@@ -44,7 +47,7 @@ struct Written {
 }
 
 impl Written {
-    fn new(name: String, at: Option<&Spanned<Yaml>>, who: String, action: &str) -> Self {
+    fn new(name: String, at: Option<&Node>, who: String, action: &str) -> Self {
         let at = at.map_or_else(|| "0s".to_owned(), text);
         let keys = [("at", at), ("who", who), ("do", action.to_owned())];
         Self {
@@ -133,7 +136,7 @@ fn say_what_to_change(file: &Yaml, problems: &mut Problems) {
 
     let faults = faults.into_iter().flat_map(|faults| faults.value.entries());
     for (name, fault) in faults {
-        let step = of_fault(names.take(name), &fault.value);
+        let step = of_fault(names.take(name.name()), &fault.value);
         let message = format!("a fault is a step like others. In `timeline`, write `{step}`");
         problems.add(fault.referenced, message);
     }
@@ -150,8 +153,8 @@ fn say_what_to_change(file: &Yaml, problems: &mut Problems) {
     let groups = file.get("groups").into_iter();
     for (name, group) in groups.flat_map(|groups| groups.value.entries()) {
         if let Some(arrival) = group.value.get("arrival") {
-            let step = names.take(&format!("{name}-register"));
-            let step = of_arrival(step, name, &arrival.value);
+            let step = names.take(&format!("{}-register", name.name()));
+            let step = of_arrival(step, name.name(), &arrival.value);
             let message = format!(
                 "a group registers in a step. Remove `arrival`, and in `timeline`, write `{step}`"
             );
@@ -165,12 +168,17 @@ fn say_what_to_change(file: &Yaml, problems: &mut Problems) {
             );
             problems.add(traffic.referenced, message);
         }
+        say_device(name.name(), &group.value, true, problems);
         for key in ["area", "points"] {
             let mobility = group.value.get("mobility");
             if let Some(place) = mobility.and_then(|mobility| mobility.value.get(key)) {
                 problems.add(place.referenced, belongs_into_group(key));
             }
         }
+    }
+    let profiles = file.get("profiles").into_iter();
+    for (name, profile) in profiles.flat_map(|profiles| profiles.value.entries()) {
+        say_device(name.name(), &profile.value, false, problems);
     }
     for (function, key, action, entries) in settings {
         let Some(Yaml::List(entries)) = entries.map(|entries| &entries.value) else {
@@ -187,7 +195,63 @@ fn say_what_to_change(file: &Yaml, problems: &mut Problems) {
     }
 }
 
-fn say_steps(steps: &[Spanned<Yaml>], names: &mut Names, problems: &mut Problems) {
+/// Says which preset has the traffic that `device` stood for until version 0.4.0.
+fn say_device(name: &str, phones: &Yaml, is_group: bool, problems: &mut Problems) {
+    let Some(device) = phones.get("device") else {
+        return;
+    };
+    let preset = match &*text(device) {
+        "smartphone" => "simple_phone/1",
+        "sensor" => "simple_sensor/1",
+        "camera" => "simple_camera/1",
+        _ => return,
+    };
+    let advice = if phones.get("profile").is_some() {
+        format!("Remove it here. The profile of these phones can have `preset: {preset}`")
+    } else if phones.get("traffic").is_some() {
+        "Remove it, because `traffic` says it already".to_owned()
+    } else {
+        // The presets open a session after a second. Whatever else the phones do is a change.
+        let wait = phones
+            .get("open_session_after")
+            .map_or_else(|| "none".to_owned(), text);
+        let mut keys = vec![("preset", preset.to_owned())];
+        if wait != "1s" {
+            keys.push(("open_session_after", wait));
+        }
+        if let Some(mobility) = phones.get("mobility") {
+            keys.push(("mobility", text(mobility)));
+        }
+        match keys.as_slice() {
+            [_] if is_group => {
+                format!("Write `profile: {preset}` instead, and remove `open_session_after`")
+            }
+            _ if is_group => {
+                let profile = in_braces(&keys);
+                let moved = ["open_session_after", "mobility"].into_iter();
+                let moved = moved.filter(|key| phones.get(key).is_some());
+                let moved = moved.map(|key| format!("`{key}`")).collect::<Vec<_>>();
+                let remove = if moved.is_empty() {
+                    String::new()
+                } else {
+                    format!(" remove {} here,", moved.join(" and "))
+                };
+                format!(
+                    "Write `profile: {name}` instead,{remove} and in the section `profiles`, write \
+                     `{name}: {profile}`"
+                )
+            }
+            [_, ("open_session_after", wait), ..] if wait == "none" => {
+                format!("Write `preset: {preset}` and `open_session_after: none` instead")
+            }
+            _ => format!("Write `preset: {preset}` instead"),
+        }
+    };
+    let message = format!("what a kind of device sends is in a preset now. {advice}");
+    problems.add(device.referenced, message);
+}
+
+fn say_steps(steps: &[Node], names: &mut Names, problems: &mut Problems) {
     let mut of_phones = BTreeMap::<String, usize>::new();
     for step in steps {
         *of_phones.entry(who(&step.value)).or_default() += 1;
@@ -281,10 +345,10 @@ fn of_traffic(traffic: &Yaml) -> Option<String> {
         };
         let mut burst = burst.clone();
         if let Yaml::Map(keys) = &mut burst.value
-            && let Some(Yaml::Plain(octets)) = keys.get_mut("octets").map(|it| &mut it.value)
-            && octets.as_u64().is_some_and(|octets| octets < SHORTEST)
+            && let Some((_, octets)) = keys.iter_mut().find(|(key, _)| key.name() == "octets")
+            && matches!(&octets.value, Yaml::Plain(it) if it.as_u64().is_some_and(|it| it < SHORTEST))
         {
-            *octets = SHORTEST.into();
+            *octets = Node::plain(SHORTEST);
             is_longer = true;
         }
         keys.push((name, text(&burst)));
@@ -301,7 +365,7 @@ fn of_traffic(traffic: &Yaml) -> Option<String> {
 /// How long a packet of traffic has to be. It was less before.
 const SHORTEST: u64 = Burst::MIN_OCTETS as u64;
 
-fn time(value: &Spanned<Yaml>) -> Option<Duration> {
+fn time(value: &Node) -> Option<Duration> {
     let Yaml::Plain(Value::String(text)) = &value.value else {
         return None;
     };
@@ -325,32 +389,7 @@ fn in_units(time: Duration) -> String {
     format!("{}{name}", nanos / unit)
 }
 
-/// A value in YAML, in quotes if it would mean something else without.
-fn text(value: &Spanned<Yaml>) -> String {
-    match &value.value {
-        Yaml::Plain(Value::String(text)) => {
-            let is_word = |octet: u8| octet.is_ascii_alphanumeric() || b"-_.".contains(&octet);
-            let is_plain = text.starts_with(|first: char| first.is_ascii_alphanumeric())
-                && text.bytes().all(is_word)
-                && text.bytes().any(|octet| octet.is_ascii_alphabetic())
-                && text.parse::<f64>().is_err()
-                && !["true", "false", "null", "yes", "no", "on", "off"].contains(&&**text);
-            if is_plain {
-                text.clone()
-            } else {
-                Value::from(&**text).to_string()
-            }
-        }
-        Yaml::Plain(value) => value.to_string(),
-        Yaml::List(values) => {
-            let values = values.iter().map(text);
-            format!("[{}]", values.collect::<Vec<_>>().join(", "))
-        }
-        Yaml::Map(values) => {
-            let values = values
-                .iter()
-                .map(|(key, value)| format!("{key}: {}", text(value)));
-            format!("{{{}}}", values.collect::<Vec<_>>().join(", "))
-        }
-    }
+/// A value in YAML.
+fn text(value: &Node) -> String {
+    value.to_string()
 }

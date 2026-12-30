@@ -196,7 +196,11 @@ pre {
   background: var(--raised);
   color: inherit;
   font: 13px / 1.5 var(--mono);
-  resize: vertical;
+  /* It grows with its text, because its corner could only be dragged with the mouse. */
+  min-height: calc(16lh + 22px);
+  max-height: max(16lh + 22px, 75dvh);
+  field-sizing: content;
+  resize: none;
 }
 
 .bar .live {

@@ -237,6 +237,7 @@ fn a_phone_whose_first_message_is_broken_is_released() {
         cause: RrcEstablishmentCause::MoSignalling,
         s_tmsi: None,
         nas: NasPdu(vec![0x7E, 0, 0x41]),
+        attempt: None,
         can_use_two: false,
     };
     let sim = &mut simulation.sim;
