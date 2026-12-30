@@ -818,6 +818,50 @@ fn recorded(batch: &str) -> std::collections::BTreeMap<String, Vec<u8>> {
     files
 }
 
+/// docs/clusters.md says what a program can rely on that starts many runs by itself.
+#[test]
+fn runs_that_another_program_starts_at_once_share_nothing() {
+    let place = directory("side-by-side");
+    let batch = [
+        "batch",
+        PING,
+        "--seeds",
+        "1-12",
+        "--record",
+        &place("whole"),
+    ];
+    assert!(run(&batch).status.success());
+
+    let example = std::fs::read_to_string(PING).unwrap();
+    let runs: Vec<_> = (1..=12)
+        .map(|seed| {
+            let scenario = place(&format!("{seed}.yaml"));
+            std::fs::write(
+                &scenario,
+                example.replace("seed: 1\n", &format!("seed: {seed}\n")),
+            )
+            .unwrap();
+            // Nobody has made the directory above it yet.
+            let dataset = place(&format!("runs/one-ping-seed-{seed}"));
+            Command::new(env!("CARGO_BIN_EXE_rusty-core"))
+                .args(["sim", &scenario, &dataset])
+                .stdout(Stdio::null())
+                .stderr(Stdio::piped())
+                .spawn()
+                .unwrap()
+        })
+        .collect();
+    for run in runs {
+        let output = run.wait_with_output().unwrap();
+        let error = String::from_utf8(output.stderr).unwrap();
+        assert!(output.status.success() && error.is_empty(), "{error}");
+    }
+
+    let mut expected = recorded(&place("whole"));
+    expected.retain(|name, _| name.contains('/')); // Only `batch` has files next to the datasets.
+    assert!(recorded(&place("runs")) == expected, "the files differ");
+}
+
 #[test]
 fn the_parts_of_a_batch_are_the_batch() {
     let place = directory("batch-parts");

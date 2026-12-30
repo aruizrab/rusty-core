@@ -132,6 +132,40 @@ fn nothing_that_was_changed_is_revealed() {
     }
 }
 
+/// Also if the coordinate is on the twist of the curve, or if the point has a part of low order, as most
+/// of the changed keys here.
+#[test]
+fn a_prepared_key_conceals_like_any_other() {
+    for set in SETS {
+        let mut keys = vec![set.public_key.to_vec()];
+        for number in 1..=64 {
+            let key = HomeNetworkPrivateKey::from_bytes([number; 32]);
+            let key = Vec::from(key.public_key(set.profile).unwrap());
+            let mut changed = key.clone();
+            changed[usize::from(number) % 32] ^= 0x81;
+            keys.extend([key, changed]);
+        }
+        let keys = keys.into_iter();
+        for (key, number) in keys.zip(0..) {
+            let Ok(key) = HomeNetworkPublicKey::try_from(key) else {
+                assert_eq!(set.profile, Profile::B);
+                continue;
+            };
+            let prepared = key.clone().prepared();
+            assert_eq!(prepared, key);
+            for ephemeral in [set.ephemeral_private_key, [number; 32], [0xFF - number; 32]] {
+                let conceal = |key: &HomeNetworkPublicKey| {
+                    let mut candidates = [ephemeral, [1; 32]].into_iter();
+                    key.conceal(set.input, |octets| {
+                        octets.copy_from_slice(&candidates.next().unwrap());
+                    })
+                };
+                assert_eq!(conceal(&prepared), conceal(&key));
+            }
+        }
+    }
+}
+
 /// Everybody knows the secret that these public keys lead to: zero.
 #[test]
 fn a_public_key_of_low_order_is_refused() {

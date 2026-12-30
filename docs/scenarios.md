@@ -205,9 +205,7 @@ same bytes. If a machine dies, start its part again.
 - **The same part twice at the same time** costs only time: the first to finish a run keeps its place, and the other sees that it is the same.
 - **A shared file system** must pass on file locks between the machines, as NFS does unless it is mounted with `nolock`
   or `local_lock`. Otherwise a machine takes the unfinished runs of another for left behind and deletes them, and those fail.
-- **In Kubernetes**, an [indexed job](https://kubernetes.io/docs/tasks/job/indexed-parallel-processing-static/) numbers its
-  pods from 0 too. No script is needed: the arguments `--part` and `$(JOB_COMPLETION_INDEX)/50` are enough for a job with
-  `completions: 50`.
+- **On a server or in Kubernetes**, take the files in [On servers and clusters](clusters.md).
 - **More parts than runs** leave some without any, which then succeed.
 
 ## Format
@@ -899,7 +897,7 @@ better" means, for example `handover: {offset: 3, hysteresis: 1, time_to_trigger
 If the phone cannot go there, for example because the other gNB does not answer, it stays. Its gNB asks the
 same gNB again after 1 second at the earliest, and after each further failure waits twice as long, up to a
 minute. So a phone can stay for up to a minute after the other gNB works again. The wait ends early if a data
-session of the phone is opened or closed.
+session of the phone is opened or closed, or its rate limit changes.
 
 The new gNB takes the phone only if it proves that it has the right key. Both make that key on their own (TS 33.501
 §6.9.2), so a wrong one from the core makes the handover fail, and the phone connects again.

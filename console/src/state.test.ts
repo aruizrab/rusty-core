@@ -1,10 +1,24 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { beforeEach, describe, test } from "node:test";
+import { isTrouble, type Until } from "./canvas/play.ts";
 import { load, open } from "./run/load.ts";
 import { NONE } from "./run/run.ts";
 import { spanOf } from "./run/view.ts";
-import { choose, chosen, current, follow, phone, play, screen, span, trail } from "./state.ts";
+import {
+  choose,
+  chosen,
+  current,
+  follow,
+  groups,
+  moreToShow,
+  phone,
+  play,
+  procedure,
+  screen,
+  span,
+  trail,
+} from "./state.ts";
 
 const parquet = new File([await readFile(new URL("../example/events.parquet", import.meta.url))], "events.parquet");
 const { source, about } = await open({ name: "example", parquet });
@@ -99,4 +113,70 @@ describe("the place in the run", () => {
     follow(run.nodes.indexOf("phone-1"));
     assert.deepEqual(places(), [row, undefined, undefined]);
   });
+});
+
+test("a search that finds nothing offers to look without the filters if they hide it, or else in the whole network", () => {
+  const whole = { from: spanOf(run).start, to: spanOf(run).end };
+  const bus = run.nodes.indexOf("bus-1");
+  screen.value = { is: "run", about, part: {}, ...loaded };
+  follow(bus);
+  span.value = whole;
+  const player = () => play.value as NonNullable<typeof play.value>;
+  const search = (until: Until) => {
+    player().goTo(NONE);
+    player().runUntil(until);
+    return moreToShow.value?.offer;
+  };
+  const faults = player().steps.value.filter((row) => isTrouble(run, row));
+  const [first, last] = [faults[0], faults.at(-1)] as [number, number];
+  const timeOf = (row: number) => run.time[row] as number;
+  const filters = [
+    () => {
+      groups.value = new Set(["Commands"]);
+    },
+    () => {
+      procedure.value = 0;
+    },
+    () => {
+      span.value = { ...whole, from: timeOf(last) + 1 };
+    },
+    () => {
+      span.value = { ...whole, to: timeOf(first) - 1 };
+    },
+  ];
+  for (const set of filters) {
+    assert.equal(search("trouble"), undefined, "it finds the fault");
+    set();
+    assert.equal(search("trouble"), "Look without filters");
+    moreToShow.value?.look();
+    assert.deepEqual([groups.value.size, procedure.value, span.value, phone.value], [0, undefined, whole, bus]);
+    assert.equal(player().moving.value?.row, first, "it goes on with the search");
+  }
+  // The end of the span decides if a live run can go on, and a playback that can is another one.
+  screen.value = { is: "run", about, part: {}, ...loaded, isLive: true };
+  filters[3]?.();
+  const before = player();
+  assert.equal(search("trouble"), "Look without filters");
+  moreToShow.value?.look();
+  assert.notEqual(player(), before);
+  assert.equal(player().moving.value?.row, first, "it goes on with the search in the new one");
+  screen.value = { is: "run", about, part: {}, ...loaded };
+  // Nothing like that comes for this phone at all, or it was before, or it happens right now.
+  const none = { nodes: new Set<number>() };
+  groups.value = new Set(["Commands"]);
+  assert.equal(search(none), "Look in the whole network");
+  player().goTo(run.count - 1);
+  player().runUntil("trouble");
+  assert.equal(moreToShow.value?.offer, "Look in the whole network");
+  moreToShow.value?.look();
+  assert.equal(phone.value, undefined);
+  assert.equal(search(none), undefined);
+
+  follow(bus);
+  groups.value = new Set(["Faults"]);
+  player().goTo(last - 1);
+  player().runUntil("trouble");
+  assert.equal(player().moving.value?.row, last);
+  player().runUntil("trouble");
+  assert.equal(moreToShow.value?.offer, "Look in the whole network");
 });
