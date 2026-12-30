@@ -334,6 +334,18 @@ impl Phone {
         })
     }
 
+    /// Whether there is a cell in another area than that of its last attempt, where the phone may
+    /// still try.
+    pub(crate) fn can_go_elsewhere(&self) -> bool {
+        self.moving.as_ref().is_some_and(|moving| {
+            let mut gnbs = moving.movement.cells.gnbs.iter().flatten();
+            gnbs.any(|gnb| {
+                let area = moving.usable_area(*gnb);
+                area.is_some() && area != moving.tried_in
+            })
+        })
+    }
+
     /// Tells the network if the phone has come to a cell in another area (TS 24.501 §5.5.1.3.2 a).
     /// If it was refused where it was, or its attempts failed there, it tries again at once
     /// (§5.2.2.3.2, §5.2.2.3.3 d and §5.2.3.2.3 d).

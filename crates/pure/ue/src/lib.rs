@@ -439,7 +439,9 @@ impl Phone {
         match state {
             State::Registering(_) => true,
             State::Deregistered(deregistered) => {
-                deregistered.will_register() || self.is_coming_back()
+                deregistered.will_register()
+                    || deregistered.register_elsewhere && self.can_go_elsewhere()
+                    || self.is_coming_back()
             }
             State::Registered(_) | State::Leaving(_) => false,
         }

@@ -18,13 +18,15 @@ use rusty_core_codec::nas::{
     NetworkDeregistrationRequest, RegistrationKind, RegistrationReject, ServiceReject,
 };
 use rusty_core_codec::{ngap::NasPdu, session::SessionType};
+use rusty_core_crypto::NasAlgorithm;
 use rusty_core_node::NodeId;
 use rusty_core_types::Snssai;
-use rusty_core_ue::{Command, Config, Downlink, Event, Message};
+use rusty_core_ue::{Command, Config, Downlink, Event, Message, SessionFailure};
 
-use common::{Bench, Did, PHONE, UPDATED, USER, accept, accept_update};
+use common::{Bench, Did, PHONE, UPDATED, USER, accept, accept_update, challenge, command};
 use moving::{
-    EAST, WEST, accept_in, area, from_east, two_area_config, two_areas, until_it_connects,
+    EAST, WEST, accept_in, area, from_east, moving_config, two_area_config, two_areas,
+    until_it_connects,
 };
 
 /// These refuse the phone in this tracking area (TS 24.501 §5.3.13).
@@ -380,6 +382,52 @@ fn a_phone_registers_at_once_in_another_area() {
     bench.protected(RegistrationReject::new(GmmCause::IllegalUe));
     bench.radio(Downlink::Release);
     assert_silent(&mut bench, THERE_AND_BACK);
+}
+
+/// It has not given up, whether the network has ended its connection or not.
+#[test]
+fn a_phone_opens_a_session_once_it_is_registered_in_another_area() {
+    for hears_the_end in [true, false] {
+        let mut bench = Bench::registering_with(two_area_config(10)).secure();
+        bench.protected(RegistrationReject::new(GmmCause::NoSuitableCells));
+        if hears_the_end {
+            bench.radio(Downlink::Release);
+        }
+        assert_eq!(opens_a_session(&mut bench), []);
+        let (_, did) = until_it_connects(&mut bench);
+        assert_eq!(kind(&mut bench, &did), Some(RegistrationKind::Initial));
+        assert_eq!(gnb(&bench), EAST);
+        // It has forgotten its keys.
+        bench.network = None;
+        let (request, expected) = challenge(2);
+        plain_from_east(&mut bench, request);
+        bench.network = Some(expected.security(NasAlgorithm::Aes));
+        from_east(&mut bench, command(NasAlgorithm::Aes));
+        let did = from_east(&mut bench, accept_in(2, accept()));
+        let asks = |did: &Did| matches!(did, Did::Said(Nas::UlNasTransport(_)));
+        assert!(did.iter().any(asks), "{did:?}");
+    }
+}
+
+#[test]
+fn a_phone_without_another_area_opens_no_session() {
+    let not_opened = || {
+        Did::Reported(Event::SessionNotOpened {
+            session: online::id(1),
+            reason: SessionFailure::NotConnected,
+        })
+    };
+    // It may not use its area any more, or would only try where it already did.
+    // The last cause counts everywhere.
+    for (config, cause) in [
+        (moving_config(), GmmCause::NoSuitableCells),
+        (moving_config(), GmmCause::NoNetworkSlicesAvailable),
+        (two_area_config(10), GmmCause::IllegalUe),
+    ] {
+        let mut bench = Bench::registering_with(config).secure();
+        bench.protected(RegistrationReject::new(cause));
+        assert_eq!(opens_a_session(&mut bench), [not_opened()]);
+    }
 }
 
 /// A gNB without room turned it away before. The one in the other area may have some, and has to

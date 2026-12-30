@@ -447,11 +447,10 @@ impl Gnb {
             Uplink::Listen(identity) => self.listeners.add(identity, phone),
             Uplink::StopListening(identity) => self.listeners.remove(identity, phone),
             Uplink::Release => {
-                let was_guest =
-                    self.leave_phone(phone, CauseRadioNetwork::RadioConnectionWithUeLost, ctx);
-                if !self.lose(phone, ReleaseReason::PhoneLost, ctx) && !was_guest {
-                    ctx.emit(|| Event::Unexpected { from: phone });
-                }
+                // Often there is no connection any more, because the phone did not hear that the
+                // gNB ended it.
+                self.leave_phone(phone, CauseRadioNetwork::RadioConnectionWithUeLost, ctx);
+                self.lose(phone, ReleaseReason::PhoneLost, ctx);
             }
         }
     }

@@ -45,11 +45,10 @@ seconds after the core did not answer. For that, `stop` has to leave enough time
 is refused before its signaling is protected, such as one with a `wrong_key`, tries again after
 30 to 60 minutes, because anyone could have sent the refusal (TS 24.501 §5.3.20.2).
 
-A phone can only open a data session once it is registered (TS 24.501 §6.1.1). If it is told to
-before, for example because a fault delays its registration, it does so as soon as it is
-registered. That holds only while it is registering or going to try again by itself, and until it
-has to `register` anew or to leave. A `close_session` in the meantime ends the wait for the session
-that it names, and the phone does not open it.
+A phone can only open a data session once it is registered (TS 24.501 §6.1.1). If it is told to before, for example
+because a fault delays its registration, it does so as soon as it is registered. That holds only while it is registering
+or going to try again by itself, also in another tracking area, and until it has to `register` anew or to leave. A
+`close_session` in the meantime ends the wait for the session that it names, and the phone does not open it.
 
 A phone can leave by itself (`deregister`, `switch_off`) or be removed
 (`network_deregister`), which also ends its data sessions. After that it stays away until
@@ -769,8 +768,9 @@ ends its data sessions. In the section `network`, `periodic_update` sets another
 times `2s`, `30s`, `1min`, `10min`, `1h`, `10h` or `320h` (TS 24.008 §10.5.7.4a).
 
 If a fault loses the message that ends a connection, the phone goes on as if it had one. It notices when it has
-something to send, or after 10 seconds if the core told it to register again. A phone that says nothing until then
-does not report that it is still there, and the core gives it up.
+something to send. If the core told it to register again, it also notices after 10 seconds, but not while a data
+session can carry packets (TS 24.501 §5.3.1.3 e). A phone that says nothing until then does not report that it is still
+there, and the core gives it up.
 
 A phone that hears nothing, for example because of a fault, does not learn that the core gave it up. At the end of
 a run, `sim` does not count it as registered, and does not count its data sessions.
