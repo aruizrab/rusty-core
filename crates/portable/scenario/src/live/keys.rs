@@ -10,11 +10,11 @@ use rusty_core_crypto::Profile;
 use rusty_core_crypto::key::{HomeNetworkPrivateKey, K, Opc};
 use rusty_core_types::{Snssai, Supi};
 use serde::Deserialize;
-use serde_saphyr::{Location, Spanned};
+use serde_saphyr::Location;
 
 use super::{Configuration, check_format};
 use crate::file::{self, Problems};
-use crate::{Authentication, Problem};
+use crate::{Authentication, Problem, spanned::Spanned};
 
 /// The subscribers of a core in real time, and the keys that reveal concealed identities.
 ///

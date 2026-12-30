@@ -84,7 +84,7 @@ impl Fault {
         if let Some(header) = header {
             write!(f, " (procedure {}", header.procedure_code)?;
             for element in elements {
-                write!(f, ", element {} {:?}", element.id, element.error)?;
+                write!(f, ", {element}")?;
             }
             f.write_str(")")?;
         }

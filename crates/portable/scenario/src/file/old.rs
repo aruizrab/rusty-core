@@ -7,10 +7,10 @@ use std::time::Duration;
 
 use serde::de::{Deserialize, Deserializer, MapAccess, SeqAccess, Visitor};
 use serde_json::Value;
-use serde_saphyr::{Location, Spanned};
+use serde_saphyr::Location;
 
 use super::{FORMAT, Problems, Time, read};
-use crate::{Name, Problem};
+use crate::{Name, Problem, spanned::Spanned};
 
 /// Any YAML, with the place of everything in it. A type for each section would make the program for
 /// browsers larger.
