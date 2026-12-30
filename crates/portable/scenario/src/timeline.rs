@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
-use rusty_core_codec::session::{BitRate, FiveQi};
+use rusty_core_codec::session::{BitRate, FiveQi, PriorityLevel};
 use rusty_core_types::{Snssai, Tac};
 use serde::{Deserialize, Serialize};
 
@@ -179,6 +179,9 @@ pub struct PolicyChange {
     /// How its traffic is treated.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub five_qi: Option<FiveQi>,
+    /// When it is its turn in a full cell.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub serving_priority: Option<PriorityLevel>,
 }
 
 /// What all data sessions of a phone may use together instead. What is absent stays as it is.

@@ -120,7 +120,7 @@
         },
         {
           "const": "change_policy",
-          "description": "The PCF lets the data sessions of a slice do more or less, or treats them in another way.\nNeeds `session_rate`, `five_qi` or both. Or it lets whole phones do more\nor less, with `phone_rate`, or gives some streams flows of their own, with `flows`.",
+          "description": "The PCF lets the data sessions of a slice do more or less, or treats them in another way.\nNeeds at least one of `session_rate`, `five_qi` and `serving_priority`. Or it lets whole phones do more\nor less, with `phone_rate`, or gives some streams flows of their own, with `flows`.",
           "type": "string"
         },
         {
@@ -592,6 +592,10 @@
       "additionalProperties": false,
       "description": "What the network lets a phone do. As soon as a file has contracts, phones, gNBs and UPFs keep to\nall rates, also to the usual ones of phones without a contract.",
       "properties": {
+        "five_qi": {
+          "$ref": "#/$defs/FiveQiNumber",
+          "description": "The number that says how the ordinary flow of each data session is treated (5QI, TS 23.501 table\n5.7.4-1). If absent, 9, for traffic without special needs."
+        },
         "flows": {
           "additionalProperties": false,
           "description": "Flows of their own for some streams of the phone, by name. If absent, everything is in the\nordinary flow of its data session. Needs `pcf` in `network`.",
@@ -606,6 +610,10 @@
         "phone_rate": {
           "$ref": "#/$defs/Rates",
           "description": "The most that all data sessions of a phone may use together. If absent, 1 Gbit/s in each\ndirection."
+        },
+        "serving_priority": {
+          "$ref": "#/$defs/ServingPriority",
+          "description": "When it is the turn of this flow in a full cell. The lowest number goes first. If absent, what the\n5QI says, which is 90 for 9."
         },
         "session_rate": {
           "$ref": "#/$defs/Rates",
@@ -865,6 +873,10 @@
         "highest": {
           "$ref": "#/$defs/Rates",
           "description": "The most that it may use, in both directions. Only for a 5QI with a guaranteed rate, which\nneeds it. Other flows share the rate of their data session."
+        },
+        "serving_priority": {
+          "$ref": "#/$defs/ServingPriority",
+          "description": "When it is its turn in a full cell. The lowest number goes first. If absent, what the 5QI says. What keeps\nto a guaranteed rate goes before all that has none."
         },
         "streams": {
           "description": "The names of the streams that it carries. It is in each data session that one of them uses, and\na phone without any of them does not get it.",
@@ -2168,6 +2180,13 @@
       "description": "A server in the data network, besides `internet`. Which UPFs reach it is up to them.",
       "type": "object"
     },
+    "ServingPriority": {
+      "description": "Which traffic goes first in a full cell, from 1 to 127. The lowest number goes first (TS 23.501 §5.7.3.3).",
+      "format": "uint8",
+      "maximum": 127,
+      "minimum": 1,
+      "type": "integer"
+    },
     "SessionType": {
       "description": "What a data session carries (TS 23.501 §5.6.10).",
       "oneOf": [
@@ -2494,6 +2513,10 @@
           "$ref": "#/$defs/Name",
           "default": "internet",
           "description": "The server that has to answer a `ping`, by its name in `servers`. If absent, `internet`."
+        },
+        "serving_priority": {
+          "$ref": "#/$defs/ServingPriority",
+          "description": "When it is the turn of that traffic in a full cell after `change_policy`. The lowest number goes first. As\nbefore if absent."
         },
         "session": {
           "default": 1,

@@ -538,12 +538,20 @@ pub(crate) fn parse_with_hints(yaml: &str) -> Result<(Scenario, Vec<Problem>), V
     file.contract_hints(&mut hints);
     file.flow_hints(&mut hints);
     let chosen = file.chosen_kinds();
+    let priority = file.serving_priority();
     let scenario = checked(file)?;
     for step in scenario.for_nobody() {
         if let Some((at, what)) = chosen.get(step) {
             let message = format!("nobody who could do this step gets such a {what}");
             hints.add(*at, message);
         }
+    }
+    if let Some(at) = priority
+        && !scenario.has_limited_cell()
+    {
+        let message = "this changes nothing, because no cell ever gets full. Only a cell with `downlink` or \
+                       `uplink` in `limits` does";
+        hints.add(at, message.to_owned());
     }
     let hints = hints.into_result().err().unwrap_or_default();
     Ok((scenario, hints))

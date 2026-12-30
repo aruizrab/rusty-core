@@ -466,8 +466,9 @@ timeline:
 | `for` | After how long the change ends | It stays |
 | `session_rate` | The most that each data session may send as `uplink` and receive as `downlink`, or one of them. Each is a number up to 65535 with `kbps`, `Mbps`, `Gbps` or `Tbps`, and at most `4Tbps` | As before |
 | `five_qi` | How urgent its traffic is and how much of it may get lost, as a 5QI without a guaranteed rate from TS 23.501 table 5.7.4-1: 5 to 10, 69, 70, 79 or 80 | As before |
+| `serving_priority` | What goes first in a [full cell](#who-goes-first-in-a-full-cell), 1 to 127. Lower goes first | As before |
 
-A change needs `session_rate`, `five_qi` or both. If several changes of a slice overlap, the one that began last counts for
+A change needs `session_rate`, `five_qi` or `serving_priority`, or several of them. If several changes of a slice overlap, the one that began last counts for
 what it says, and the others for the rest. When one is over, data sessions may do what the others say.
 Without such a step, they may do the same as without a PCF.
 
@@ -477,7 +478,7 @@ Without such a step, they may do the same as without a PCF.
 - The core does not call a phone without a connection for this. The data session changes when the phone uses it again.
 - The PCF tells the SMF once. If a fault loses that message, the data session keeps what it has until the next change
   of its slice.
-- Nothing treats traffic with another `five_qi` differently so far.
+- Another `five_qi` only changes what goes first in a [full cell](#who-goes-first-in-a-full-cell).
 - A step with [`flows`](#flows-of-their-own) leaves all of that as it is, and gives some streams a flow of their own.
 
 The AMF also asks the PCF about each phone that registers (TS 29.507): how much all its data sessions may use together.
@@ -1060,6 +1061,8 @@ timeline:
 |---|---|---|
 | `session_rate` | The most that each data session may use, as `uplink`, `downlink` or both | 50 Mbit/s up, 100 Mbit/s down |
 | `phone_rate` | The most that all data sessions of a phone may use together | 1 Gbit/s in each direction |
+| `five_qi` | How the traffic of its data sessions is treated, with the same numbers as in [`change_policy`](#policies-that-change) | 9, or that of the subscriber |
+| `serving_priority` | What goes first in a [full cell](#who-goes-first-in-a-full-cell), 1 to 127. Lower goes first | That of the 5QI, which is 90 for 9 |
 | `flows` | [Flows of their own](#flows-of-their-own) for some streams of the phone, by name | Everything is in one flow |
 
 - **`contract` is a name, a list for equal parts, or names with shares**, as `profile` is. A group can have it, or a
@@ -1075,7 +1078,7 @@ timeline:
 - **A phone with one data session never gets more than its `session_rate`**, also if `phone_rate` is higher. `validate`
   prints a hint about that.
 
-Included data, prices and priorities will follow. [ADR 23](adr/0023-contracts.md) has the plan.
+Included data, prices and more will follow. [ADR 23](adr/0023-contracts.md) has the plan.
 
 #### Flows of their own
 
@@ -1108,6 +1111,7 @@ timeline:
 | `five_qi` | How it is treated, as a 5QI from TS 23.501 table 5.7.4-1. For example, 1 is for calls, 2 for video calls, and 80 for games and other things that need quick answers | Required |
 | `guaranteed` | What it gets also when there is not enough for everybody, as `uplink` and `downlink`. A 5QI with a guaranteed rate needs it, and others cannot have it | No guarantee |
 | `highest` | The most that it may use, in the same way and for the same 5QIs. At least as much as `guaranteed` | It shares the rate of its data session |
+| `serving_priority` | What goes first in a [full cell](#who-goes-first-in-a-full-cell), 1 to 127. Lower goes first | That of its 5QI |
 
 - **A flow is in each data session that one of its streams uses**, as long as that is open, also while the streams are
   quiet. A phone without such a stream does not get it. `validate` prints a hint if nobody does.
@@ -1115,14 +1119,14 @@ timeline:
   shares both with everything else.
 - **With `change_policy`**, the flows come on top of those of the contracts, in the data sessions of `slice`, or in all
   without it. One with the same name replaces the other as a whole. A stream is in one flow only, so of several, the
-  newest gets it. Such a step has no `session_rate`, `five_qi` or `phone_rate`.
+  newest gets it. Such a step has no `session_rate`, `five_qi`, `serving_priority` or `phone_rate`.
 - **Open data sessions change too**, and lose no packets because of that. The UPF then counts the rate of the
   data session anew, so for up to two seconds more can pass there than usual. The gNB still counts everything, and drops
   what is too much for a phone with one data session.
 - At most 15 streams of a data session can be in such flows, because phones have room for 16 packet filters
   (TS 24.501 §6.4.1.3).
-- **A full cell does not prefer such a flow so far**, so a guarantee only keeps it out of the other rates.
-  [#770](https://github.com/aruizrab/rusty-core/issues/770) will change that.
+- **A [full cell](#who-goes-first-in-a-full-cell) sends what is guaranteed first.** But it never refuses a flow so far, so
+  more can be guaranteed than it carries. [#770](https://github.com/aruizrab/rusty-core/issues/770) will change that.
 
 In the events of a run, `DataSessionOpened` and `DataSessionChanged` of the SMF have all `flows` of a data session, with
 their names and numbers, and a change is `FlowsChanged` of the PCF.
@@ -1412,7 +1416,7 @@ gnbs:
 |---|---|---|
 | `downlink`, `uplink` | What it carries to and from phones with the best signal. The phones share it, and a weaker signal takes more of it, for groups that [move](#movement) | No limit |
 | `delay` | How long everything takes from when it is sent until it arrives | No time |
-| `queue` | How much can wait for each phone, and how much from it. What finds no room is lost, but never signaling. At least `2kB` | No limit |
+| `queue` | How much can wait for each phone, and how much from it, for each [priority](#who-goes-first-in-a-full-cell). What finds no room is lost, but never signaling. At least `2kB` | No limit |
 | `phones` | The most phones that can be connected. The gNB sends others away for 1 to 16 seconds. Emergency calls, priority users and phones that the network calls get in anyway | No limit |
 
 `links` has a key for each interface: `n2`, `n3`, `n4`, `n6`, `xn`, and `sbi` for the calls between core functions. It
@@ -1429,7 +1433,7 @@ holds for every link of this kind, and each direction has all of it for itself:
   sends. Each number that it does not have is that of the section, and `none` takes a limit away.
 - **A queue needs a rate**, because nothing waits without one. For a step, another step can set it. A rate without a queue loses nothing, but the longer it is
   too much, the longer everything waits.
-- **Signaling goes before user packets** in cells and on links.
+- **Signaling goes before user packets** in cells and on links. In cells, there is [more order](#who-goes-first-in-a-full-cell).
 - **`full_after`** in `limits` says after how long something that waits makes a limit [count as
   full](datasets.md#limits), `100ms` if absent.
 - **Phones do not react yet.** Their traffic goes on as before, also if much of it gets lost.
@@ -1438,6 +1442,24 @@ holds for every link of this kind, and each direction has all of it for itself:
 
 As with faults, `sim` cannot say what should come out of a run with limits. So it exits with 0, and says what would be
 wrong without them.
+
+### Who goes first in a full cell
+
+When a cell has more to send than it can, this counts. Try [`full-cell.yaml`](../scenarios/full-cell.yaml).
+
+1. Signaling
+2. Flows with a guaranteed rate, up to that rate
+3. Everything else by its priority level, the lowest number first (TS 23.501 §5.7.3.3)
+
+The priority level is the `serving_priority` of the flow, of a step or of the contract. Where none is written, it is
+that of the 5QI in TS 23.501 table 5.7.4-1, for example 20 for calls, 68 for games and 90 for the usual 5QI 9.
+
+- **Phones with the same level share the cell equally.** A higher number gets only what the lower ones leave, which can
+  be nothing. So a small difference is as strong as a large one.
+- **Each level of a phone has a queue of its own**, so a download that waits never takes the room of a call.
+- **What a flow sends above its guaranteed rate** goes by its priority level, and what comes later within the rate can
+  overtake it.
+- **Links have no such order.** On N3, all user packets wait in one line.
 
 ### Limits that change
 

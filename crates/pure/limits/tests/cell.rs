@@ -100,7 +100,9 @@ fn a_lower_level_goes_first_and_stops_the_others() {
     let mut cell = cell();
     cell.push(micros(0), (1, DATA), 100, BEST, "data");
     cell.push(micros(400), (1, SIGNALING), 50, BEST, "signaling");
-    assert_eq!(cell.octets_of(micros(600), 1), 50 + 25);
+    // Each level has a queue of its own.
+    let left = [DATA, SIGNALING].map(|level| cell.octets_of(micros(600), (1, level)));
+    assert_eq!(left, [50, 25]);
     assert_eq!(rest(&mut cell), [(800, "signaling"), (1200, "data")]);
 }
 
@@ -174,7 +176,7 @@ fn a_cell_that_stops_gives_everything_back() {
     assert!(cell.is_empty());
     // It goes on as an empty one.
     cell.push(now, (1, DATA), 100, BEST, "new");
-    assert_eq!(cell.octets_of(now, 1), 100);
+    assert_eq!(cell.octets_of(now, (1, DATA)), 100);
     assert_eq!(
         cell.next_time(),
         Some(now.after(Duration::from_micros(800)))
@@ -197,7 +199,7 @@ fn who_leaves_takes_everything_along() {
     // Half of the first is through, but only all of it counts.
     assert_eq!(left, [(0, "a"), (0, "c"), (0, "d")]);
     assert!(!cell.has(1));
-    assert_eq!(cell.octets_of(micros(480), 1), 0);
+    assert_eq!(cell.octets_of(micros(480), (1, DATA)), 0);
     assert_eq!(rest(&mut cell), [(1280, "other")]);
 }
 
@@ -275,12 +277,12 @@ fn each_part_has_the_signal_of_its_time() {
     let mut cell = cell();
     let weak = Signal::new(-1, Direction::Down);
     cell.push(micros(0), (1, DATA), Size::burst(2000, 100), BEST, "burst");
-    assert_eq!(cell.octets_of(micros(4800), 1), 1400);
+    assert_eq!(cell.octets_of(micros(4800), (1, DATA)), 1400);
     let first = cell.pop(micros(9600), |_| weak).unwrap();
     assert_eq!((first.octets, first.after), (1200, 800));
     // 1250 octets with the best signal are 105 now, so each packet goes alone.
     let time = cell.next_time().unwrap();
-    assert_eq!(cell.octets_of(time, 1), 700);
+    assert_eq!(cell.octets_of(time, (1, DATA)), 700);
     let second = cell.pop(time, |_| BEST).unwrap();
     assert_eq!((second.octets, second.before), (100, 1200));
     let left = cell.remove(time.after(Duration::from_millis(1)), 1, |_| BEST);
@@ -294,12 +296,12 @@ fn octets_leave_as_if_all_sent_at_once() {
     cell.push(micros(0), (1, DATA), 100, BEST, "a");
     cell.push(micros(0), (2, DATA), 100, BEST, "b");
     // The second one has not had its turn yet, but would be half through.
-    let left = [1, 2].map(|phone| cell.octets_of(micros(800), phone));
+    let left = [1, 2].map(|phone| cell.octets_of(micros(800), (phone, DATA)));
     assert_eq!(left, [50, 50]);
     assert_eq!(cell.pop(micros(800), |_| BEST).unwrap().item, "a");
     cell.push(micros(800), (2, DATA), 100, BEST, "c");
     // Now "a" has 25 left, and "c" waits for "b".
-    let left = [1, 2].map(|phone| cell.octets_of(micros(1200), phone));
+    let left = [1, 2].map(|phone| cell.octets_of(micros(1200), (phone, DATA)));
     assert_eq!(left, [25, 125]);
     assert_eq!(rest(&mut cell), [(1600, "b"), (2400, "c")]);
 }
@@ -309,7 +311,7 @@ fn octets_leave_little_by_little() {
     let mut cell = cell();
     cell.push(micros(0), (1, DATA), 100, BEST, "first");
     cell.push(micros(0), (1, DATA), 30, BEST, "second");
-    let left = [0, 1, 8, 400, 800].map(|at| cell.octets_of(micros(at), 1));
+    let left = [0, 1, 8, 400, 800].map(|at| cell.octets_of(micros(at), (1, DATA)));
     assert_eq!(left, [130, 130, 129, 80, 30]);
 }
 
@@ -319,12 +321,12 @@ fn octets_count_whole_and_only_once() {
     let worst = Signal::new(-10, Direction::Down);
     cell.push(micros(0), (1, DATA), 1, worst, "first");
     // What it needs is rounded up, but it is still one octet.
-    assert_eq!(cell.octets_of(micros(0), 1), 1);
+    assert_eq!(cell.octets_of(micros(0), (1, DATA)), 1);
     cell.push(micros(0), (1, DATA), 20, BEST, "second");
     cell.push(micros(0), (1, DATA), 300, BEST, "third");
     let time = cell.next_time().unwrap();
     assert_eq!(cell.pop(time, |_| BEST).unwrap().item, "first");
-    assert_eq!(cell.octets_of(time, 1), 320);
+    assert_eq!(cell.octets_of(time, (1, DATA)), 320);
 }
 
 #[test]
@@ -353,10 +355,10 @@ fn the_largest_values_do_not_overflow() {
         cell.push(Time::ZERO, (phone, DATA), u64::MAX, worst, ());
         cell.push(Time::ZERO, (phone, DATA), u64::MAX, worst, ());
     }
-    assert_eq!(cell.octets_of(Time::ZERO, 0), u64::MAX);
+    assert_eq!(cell.octets_of(Time::ZERO, (0, DATA)), u64::MAX);
     assert_eq!(cell.next_time(), Some(Time::MAX));
     cell.set_rate(Time::MAX, NonZeroU64::MAX);
-    assert_eq!(cell.octets_of(Time::MAX, 0), u64::MAX);
+    assert_eq!(cell.octets_of(Time::MAX, (0, DATA)), u64::MAX);
 }
 
 /// An ideal cell, in which all phones of a level send at once, each with the same time on air. It goes

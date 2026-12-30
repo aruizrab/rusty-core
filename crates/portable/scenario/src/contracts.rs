@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, btree_map::Entry};
 
-use rusty_core_codec::session::{BitRate, FiveQi, FlowRates};
+use rusty_core_codec::session::{BitRate, FiveQi, FlowRates, PriorityLevel};
 use rusty_core_types::Supi;
 use serde::{Deserialize, Serialize};
 
@@ -18,6 +18,12 @@ pub struct Contract {
     /// The most of all data sessions of a phone together.
     #[serde(skip_serializing_if = "Rates::is_absent")]
     pub phone_rate: Rates,
+    /// How the ordinary flow of each data session is treated.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub five_qi: Option<FiveQi>,
+    /// When it is the turn of that flow in a full cell, if it is not what its 5QI says.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub serving_priority: Option<PriorityLevel>,
     /// Flows of their own for some streams of the phone, by name. No stream is in two of them.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub flows: BTreeMap<Name, Flow>,
@@ -32,6 +38,9 @@ pub struct Flow {
     pub streams: BTreeSet<Name>,
     /// How it is treated.
     pub five_qi: FiveQi,
+    /// When it is its turn in a full cell, if it is not what its 5QI says.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub serving_priority: Option<PriorityLevel>,
     /// What it may use, exactly if its 5QI has a guaranteed rate.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub rates: Option<FlowRates>,

@@ -113,6 +113,7 @@ impl PhoneKind {
                 qos: DefaultQos {
                     five_qi: flow.five_qi,
                     arp: USUAL_ARP,
+                    priority: flow.serving_priority,
                 },
                 rates: flow.rates,
             });

@@ -582,6 +582,17 @@ fn a_flow_that_the_guest_does_not_have_cannot_be_changed() {
     assert_eq!(data(&bench), before);
 }
 
+/// The runtime asks for flows to find out what goes first in a full cell.
+#[test]
+fn knows_the_flows_of_a_guest() {
+    let bench = serving();
+    let known = |phone, number, id| bench.gnb().flow(phone, session(number), flow(id, 9).id);
+    assert_eq!(known(PHONE, 5, 1), Some(&flow(1, 9)));
+    assert_eq!(known(PHONE, 5, 2), None);
+    assert_eq!(known(PHONE, 9, 1), None);
+    assert_eq!(known(OTHER_PHONE, 5, 1), None);
+}
+
 fn data(bench: &Bench) -> Vec<DataSession> {
     let sessions = bench.gnb().guest_sessions(PHONE);
     sessions.map(|(_, data)| data.clone()).collect()

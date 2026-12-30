@@ -243,6 +243,7 @@ fn told(sent: Message) -> Told {
 
 fn gnb_flow(number: u8, rule: &FlowRule) -> QosFlow {
     QosFlow {
+        priority: None,
         id: flow(number),
         five_qi: rule.qos.five_qi,
         rates: rule.rates,

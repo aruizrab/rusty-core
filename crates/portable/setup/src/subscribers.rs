@@ -1,8 +1,11 @@
 use std::collections::BTreeMap;
 use std::slice;
 
-use rusty_core_codec::session::{Ambr, BitRate};
-use rusty_core_scenario::{self as scenario, Phone, Rates, Scenario, Subscription};
+use rusty_core_codec::{
+    sbi::nudm::DefaultQos,
+    session::{Ambr, BitRate},
+};
+use rusty_core_scenario::{self as scenario, Contract, Phone, Rates, Scenario, Subscription};
 use rusty_core_types::Supi;
 use rusty_core_udm::{
     Authentication, InvalidSlices, Method, SequenceNumber, SubscribedSlices, Subscriber,
@@ -10,7 +13,7 @@ use rusty_core_udm::{
 
 use crate::{
     keys::{SimKeys, wrong_k},
-    user_plane::{SESSION_LIMIT, data_networks},
+    user_plane::{SESSION_LIMIT, USUAL_QOS, data_networks},
 };
 
 /// The most that all sessions of a phone may use together, after its subscription: 1 Gbit/s each way.
@@ -53,11 +56,21 @@ pub fn subscribers(scenario: &Scenario) -> Result<BTreeMap<Supi, Subscriber>, In
             authentication,
             slices: SubscribedSlices::new(default, other)?,
             ue_ambr: Some(limit(phone_rate, PHONE_LIMIT)),
-            data_networks: data_networks(slices, session_limit),
+            data_networks: data_networks(slices, (contract.and_then(qos), session_limit)),
         };
         known.insert(phone.supi, subscriber);
     }
     Ok(known)
+}
+
+/// How the contract treats the ordinary flow of a data session. `None` leaves it to the SMF.
+fn qos(contract: &Contract) -> Option<DefaultQos> {
+    let (five_qi, priority) = (contract.five_qi, contract.serving_priority);
+    (five_qi.is_some() || priority.is_some()).then(|| DefaultQos {
+        five_qi: five_qi.unwrap_or(USUAL_QOS.five_qi),
+        priority,
+        ..USUAL_QOS
+    })
 }
 
 /// What the contract says, and what is usual for the rest.

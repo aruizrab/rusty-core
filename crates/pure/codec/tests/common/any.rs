@@ -18,8 +18,9 @@ use rusty_core_codec::{
     ngap,
     sbi::Challenge,
     session::{
-        Ambr, Arp, ArpPriority, BitRate, CheckedRate, CheckedRates, FiveQi, FlowRates, Protected,
-        Protection, SecurityPolicy, SessionType, SscMode, TrafficProtection,
+        Ambr, Arp, ArpPriority, BitRate, CheckedRate, CheckedRates, FiveQi, FlowRates,
+        PriorityLevel, Protected, Protection, SecurityPolicy, SessionType, SscMode,
+        TrafficProtection,
     },
     xnap,
 };
@@ -340,14 +341,21 @@ pub(crate) fn setup_request_transfer() -> impl Strategy<Value = ngap::SetupReque
         may_preempt,
         preemptable,
     });
-    let flow = (flow(0), five_qi(), of(flow_rates(ngap_rate())), arp).prop_map(
-        |(id, five_qi, rates, arp)| ngap::QosFlow {
+    let priority = of((1..=127_u8).prop_map(|level| PriorityLevel::new(level).unwrap()));
+    let flow = (
+        flow(0),
+        five_qi(),
+        priority,
+        of(flow_rates(ngap_rate())),
+        arp,
+    )
+        .prop_map(|(id, five_qi, priority, rates, arp)| ngap::QosFlow {
+            priority,
             id,
             five_qi,
             rates: rates.filter(|_| !five_qi.has_no_guaranteed_rate()),
             arp,
-        },
-    );
+        });
     (
         of(ngap_ambr()),
         tunnel(),

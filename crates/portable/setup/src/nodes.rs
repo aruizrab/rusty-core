@@ -187,6 +187,7 @@ impl HideKeys for Message {
                             uplink: _,
                             downlink: _,
                             five_qi: _,
+                            priority: _,
                         },
                 }
                 | pcf::Command::Revert { slice: _ }

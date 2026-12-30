@@ -215,7 +215,7 @@ pub struct FlowRule {
     pub id: Arc<str>,
     /// `flowInfos`: the packets, which are those that one of these describes.
     pub packets: Vec<PacketsOf>,
-    /// `5qi` and `arp`: how the flow is treated.
+    /// `5qi`, `arp` and `priorityLevel`: how the flow is treated.
     pub qos: DefaultQos,
     /// `gbrUl`, `gbrDl`, `maxbrUl` and `maxbrDl`: what it may send, if it has a guaranteed rate.
     pub rates: Option<FlowRates>,

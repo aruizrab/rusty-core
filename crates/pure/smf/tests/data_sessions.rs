@@ -119,6 +119,7 @@ fn number() -> PduSessionId {
 
 fn qos(five_qi: u8) -> DefaultQos {
     DefaultQos {
+        priority: None,
         five_qi: FiveQi::new(five_qi).unwrap(),
         arp: Arp {
             priority: ArpPriority::new(8).unwrap(),

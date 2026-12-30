@@ -8,8 +8,9 @@ use rusty_core_codec::{
     ngap, rrc,
     sbi::Challenge,
     session::{
-        Ambr, Arp, ArpPriority, BitRate, CheckedRate, CheckedRates, FiveQi, FlowRates, Protected,
-        Protection, SecurityPolicy, SessionType, SscMode, TrafficProtection,
+        Ambr, Arp, ArpPriority, BitRate, CheckedRate, CheckedRates, FiveQi, FlowRates,
+        PriorityLevel, Protected, Protection, SecurityPolicy, SessionType, SscMode,
+        TrafficProtection,
     },
     xnap,
 };
@@ -165,12 +166,14 @@ pub(crate) fn setup_request_transfer() -> ngap::SetupRequestTransfer {
         session_type: SessionType::Ipv4v6,
         flows: vec![
             ngap::QosFlow {
+                priority: None,
                 id: flow(1),
                 five_qi: five_qi(9),
                 rates: None,
                 arp: arp(15, false, true),
             },
             ngap::QosFlow {
+                priority: PriorityLevel::new(127),
                 id: flow(63),
                 five_qi: five_qi(254),
                 rates: Some(flow_rates()),

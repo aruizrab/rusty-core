@@ -559,6 +559,7 @@ impl Smf {
                 session: number,
                 ambr: terms.ambr,
                 five_qi: terms.qos.five_qi,
+                priority: terms.qos.priority,
                 address,
                 flows: terms.flows.report(),
             });

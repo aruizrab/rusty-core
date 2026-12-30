@@ -16,7 +16,7 @@ use super::radio::{AreaFile, MobilityFile, Points, PositionFile, Speed};
 use super::spread::{StageFile, check_more_than_zero};
 use super::start::{SpanFile, WhenFile, Window, Windows};
 use super::user_plane::{Gnbs, chosen_server};
-use super::values::{FiveQiNumber, Rate, Size, TacText};
+use super::values::{FiveQiNumber, Rate, ServingPriority, Size, TacText};
 use super::who::{Known, Link, Members, Names, WhoFile};
 use super::{
     DEFAULT_SESSION, DnnText, File, NO_XN, Percent, Problems, SliceText, TIMELINE, Time, Word,
@@ -233,6 +233,11 @@ pub(super) struct StepFile {
     #[serde(default, deserialize_with = "present")]
     #[schemars(with = "FiveQiNumber", transform = without_default)]
     five_qi: Option<Spanned<FiveQiNumber>>,
+    /// When it is the turn of that traffic in a full cell after `change_policy`. The lowest number goes first. As
+    /// before if absent.
+    #[serde(default, deserialize_with = "present")]
+    #[schemars(with = "ServingPriority", transform = without_default)]
+    serving_priority: Option<Spanned<ServingPriority>>,
     /// The most that each data session of the slice may use after `change_policy`.
     #[serde(default, deserialize_with = "present")]
     #[schemars(with = "RatesFile", transform = without_default)]
@@ -340,7 +345,7 @@ pub(super) enum ActionWord {
     /// The NSSF says that a slice is not there.
     WithdrawSlice,
     /// The PCF lets the data sessions of a slice do more or less, or treats them in another way.
-    /// Needs `session_rate`, `five_qi` or both. Or it lets whole phones do more
+    /// Needs at least one of `session_rate`, `five_qi` and `serving_priority`. Or it lets whole phones do more
     /// or less, with `phone_rate`, or gives some streams flows of their own, with `flows`.
     ChangePolicy,
     /// A cell or link carries more or less. Needs at least one of `downlink`, `uplink`, `delay`, `queue` and `phones` for
@@ -553,6 +558,12 @@ impl StepFile {
             ),
             ("five_qi", place(self.five_qi.as_ref()), changes, policy),
             (
+                "serving_priority",
+                place(self.serving_priority.as_ref()),
+                changes,
+                "`change_policy`, to contracts and to `flows`",
+            ),
+            (
                 "phone_rate",
                 place(self.phone_rate.as_ref()),
                 changes,
@@ -610,11 +621,13 @@ impl StepFile {
         }
         // Whoever wrote these has been told where they belong.
         let is_moved = self.uplink.is_some() || self.downlink.is_some();
-        let for_sessions = self.session_rate.is_some() || self.five_qi.is_some();
+        let for_sessions = self.session_rate.is_some()
+            || self.five_qi.is_some()
+            || self.serving_priority.is_some();
         if let Some(rate) = self.phone_rate.as_ref().filter(|_| changes) {
             if self.slice.is_some() || for_sessions || self.flows.is_some() {
                 let message = "`phone_rate` is about all data sessions of a phone, so it needs a \
-                               step without `slice`, `session_rate`, `five_qi` and `flows`";
+                               step without `slice`, `session_rate`, `five_qi`, `serving_priority` and `flows`";
                 problems.add(rate.referenced, message.to_owned());
             }
             return;
@@ -622,7 +635,7 @@ impl StepFile {
         if let Some(flows) = self.flows.as_ref().filter(|_| changes) {
             if for_sessions {
                 let message = "`flows` leaves the ordinary flow of data sessions as it is, so it needs a \
-                               step without `session_rate` and `five_qi`";
+                               step without `session_rate`, `five_qi` and `serving_priority`";
                 problems.add(flows.referenced, message.to_owned());
             }
             return;
@@ -636,7 +649,8 @@ impl StepFile {
             problems.add(at, message.to_owned());
         }
         if changes && !for_sessions && !is_moved {
-            let message = "this changes nothing, so add `session_rate`, `five_qi` or `flows`";
+            let message = "this changes nothing, so add `session_rate`, `five_qi`, `serving_priority` or \
+                           `flows`";
             problems.add(at, message.to_owned());
         }
     }
@@ -748,6 +762,11 @@ impl StepFile {
         })
     }
 
+    /// What it says about who goes first in a full cell.
+    pub(super) const fn serving_priority(&self) -> Option<&Spanned<ServingPriority>> {
+        self.serving_priority.as_ref()
+    }
+
     /// The flows that `change_policy` gives.
     pub(super) const fn flows(&self) -> Option<&Spanned<FlowFiles>> {
         self.flows.as_ref()
@@ -852,6 +871,7 @@ impl StepFile {
                         uplink,
                         downlink,
                         five_qi: self.five_qi.map(|number| number.value.0),
+                        serving_priority: self.serving_priority.map(|it| it.value.0),
                     })
                 }
             }

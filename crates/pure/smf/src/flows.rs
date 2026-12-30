@@ -124,6 +124,7 @@ impl Flows {
             name: rule.id.clone(),
             flow,
             five_qi: rule.qos.five_qi,
+            priority: rule.qos.priority,
             rates: rule.rates,
         });
         flows.collect()
@@ -134,6 +135,7 @@ impl Flows {
         self.iter().map(|(flow, rule)| QosFlow {
             id: flow,
             five_qi: rule.qos.five_qi,
+            priority: rule.qos.priority,
             rates: rule.rates,
             arp: rule.qos.arp,
         })

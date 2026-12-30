@@ -8,6 +8,7 @@
 use std::collections::BTreeMap;
 use std::time::Duration;
 
+use rusty_core_codec::session::PriorityLevel;
 use rusty_core_scenario::{Name, OpenScenario, Problem, Scenario, What};
 
 /// A scenario with two contracts and these groups and steps.
@@ -515,10 +516,10 @@ fn a_step_with_flows_leaves_the_rest_alone() {
         with_flows(STREAMS, CALL, &step)
     };
     let message = "`flows` leaves the ordinary flow of data sessions as it is, so it needs a step without \
-                   `session_rate` and `five_qi`";
+                   `session_rate`, `five_qi` and `serving_priority`";
     rejects(&step("slice: \"1\", five_qi: 7"), &[("{game", message)]);
     let message = "`phone_rate` is about all data sessions of a phone, so it needs a step without \
-                   `slice`, `session_rate`, `five_qi` and `flows`";
+                   `slice`, `session_rate`, `five_qi`, `serving_priority` and `flows`";
     rejects(
         &step("phone_rate: {uplink: 1Mbps}"),
         &[("{uplink", message)],
@@ -552,4 +553,61 @@ fn says_which_flow_nobody_gets() {
         .filter(|it| it.message.contains("flow"))
         .collect();
     points(&yaml, &hints, &[("{streams: [b]", message)]);
+}
+
+/// The lowest number goes first in a full cell, and there are 127 (TS 23.501 §5.7.3.3).
+#[test]
+fn contracts_flows_and_steps_say_what_goes_first() {
+    let priority = |level: Option<PriorityLevel>| level.map(PriorityLevel::get);
+    let game = GAME.replace("five_qi: 80", "five_qi: 80, serving_priority: 127");
+    assert_ne!(game, GAME);
+    let step = "t: {at: 1s, who: pcf, do: change_policy, slice: \"1\", serving_priority: 1}";
+    let yaml = with_flows(STREAMS, &game, step)
+        .replace("  basic: {", "  basic: {five_qi: 6, serving_priority: 30, ");
+    let (scenario, hints) = Scenario::parse_with_hints(&yaml).unwrap();
+    let contract = &scenario.contracts["basic"];
+    assert_eq!(contract.five_qi.unwrap().get(), 6);
+    assert_eq!(priority(contract.serving_priority), Some(30));
+    let caller = &scenario.contracts["caller"];
+    assert_eq!((caller.five_qi, caller.serving_priority), (None, None));
+    assert_eq!(priority(caller.flows["game"].serving_priority), Some(127));
+    let What::ChangePolicy(change) = &scenario.timeline["t"].what else {
+        panic!("another step");
+    };
+    assert_eq!((change.uplink, change.five_qi), (None, None));
+    assert_eq!(priority(change.serving_priority), Some(1));
+
+    // It says once that no cell can get full.
+    let is_useless = |hints: &[Problem]| {
+        let hints = hints
+            .iter()
+            .filter(|hint| hint.message.contains("no cell ever gets full"));
+        hints.count()
+    };
+    assert_eq!(is_useless(&hints), 1);
+    let limited = [
+        yaml.replacen("gnbs: {", "limits: {cell: {uplink: 1Mbps}}\ngnbs: {", 1),
+        yaml.replace(
+            step,
+            &format!("{step}, l: {{at: 1s, who: a, do: change_limits, downlink: 1Mbps}}"),
+        ),
+    ];
+    for yaml in limited {
+        let (_, hints) = Scenario::parse_with_hints(&yaml).unwrap_or_else(|it| panic!("{it:?}"));
+        assert_eq!(is_useless(&hints), 0, "{hints:?}");
+    }
+
+    for (key, message) in [
+        ("serving_priority: 0", "no priority 0, expected 1 to 127"),
+        (
+            "serving_priority: 128",
+            "no priority 128, expected 1 to 127",
+        ),
+        ("five_qi: 1", "no 5QI 1 without a guaranteed rate"),
+    ] {
+        let yaml =
+            with_flows(STREAMS, CALL, "").replace("  basic: {", &format!("  basic: {{{key}, "));
+        let problems = Scenario::parse(&yaml).unwrap_err();
+        assert!(problems[0].message.contains(message), "{problems:?}");
+    }
 }

@@ -37,12 +37,13 @@ pub trait Hook<N: Node>: Clone + Serialize + DeserializeOwned {
     /// A message leaves its sender at `at`, which is later than now if a fault delays it. The answer
     /// is when it arrives. `None` keeps it: it either comes back through [`Hook::release`], or is lost.
     ///
-    /// The usual answer is that it arrives at `at`.
+    /// The usual answer is that it arrives at `at`. It can depend on the state of the nodes.
     fn leave(
         &mut self,
         _now: Time,
         at: Time,
         carried: Carried<N::Message>,
+        _nodes: &dyn Nodes<N>,
         _reports: &mut Reports<'_, N::Event>,
     ) -> Option<(Time, Carried<N::Message>)> {
         Some((at, carried))
@@ -70,6 +71,7 @@ pub trait Hook<N: Node>: Clone + Serialize + DeserializeOwned {
     fn release(
         &mut self,
         _now: Time,
+        _nodes: &dyn Nodes<N>,
         _reports: &mut Reports<'_, N::Event>,
     ) -> Option<Released<N::Message>> {
         None
