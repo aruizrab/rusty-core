@@ -1,5 +1,7 @@
 //! One message of every kind with every field set, and some with few.
 
+use core::num::NonZeroU16;
+
 use rusty_core_codec::{
     eap,
     nas::{self, sm},
@@ -1039,6 +1041,12 @@ pub(crate) fn nas() -> Vec<nas::Message> {
         nas::RegistrationReject {
             cause: nas::GmmCause::NoNetworkSlicesAvailable,
             refused_slices: refused_slices(),
+            wait: None,
+        }
+        .into(),
+        nas::RegistrationReject {
+            wait: NonZeroU16::new(20),
+            ..nas::RegistrationReject::new(nas::GmmCause::Congestion)
         }
         .into(),
         nas::ConfigurationUpdateCommand {
@@ -1075,12 +1083,21 @@ pub(crate) fn nas() -> Vec<nas::Message> {
             register_again: true,
             access: nas::AccessType::ThreeGpp,
             cause: None,
+            wait: None,
         }
         .into(),
         nas::NetworkDeregistrationRequest {
             register_again: false,
             access: nas::AccessType::NonThreeGpp,
             cause: Some(nas::GmmCause::ServicesNotAllowed),
+            wait: None,
+        }
+        .into(),
+        nas::NetworkDeregistrationRequest {
+            register_again: false,
+            access: nas::AccessType::ThreeGpp,
+            cause: Some(nas::GmmCause::Congestion),
+            wait: NonZeroU16::new(15 * 60),
         }
         .into(),
         nas::NetworkDeregistrationAccept.into(),
@@ -1168,6 +1185,13 @@ pub(crate) fn nas() -> Vec<nas::Message> {
         nas::ServiceReject {
             cause: nas::GmmCause::ImplicitlyDeregistered,
             sessions: Some([].into()),
+            wait: None,
+        }
+        .into(),
+        nas::ServiceReject {
+            cause: nas::GmmCause::Congestion,
+            sessions: None,
+            wait: NonZeroU16::new(186 * 60),
         }
         .into(),
         nas::GmmStatus {

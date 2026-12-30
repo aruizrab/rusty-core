@@ -235,6 +235,7 @@ fn a_phone_that_gets_no_slice_learns_why() {
         let did = bench.protected(RegistrationReject {
             cause,
             refused_slices: refused_slices.clone(),
+            wait: None,
         });
         let failed = Event::RegistrationFailed(Failure::Rejected(cause));
         let expected_events = [Event::SlicesRefused(refused_slices), failed];
@@ -254,6 +255,7 @@ fn a_reject_without_protection_takes_no_slices() {
     let did = bench.plain(RegistrationReject {
         cause: REFUSED,
         refused_slices: vec![refused(1, SliceRefusal::NotInNetwork)],
+        wait: None,
     });
     let failed = Event::RegistrationFailed(Failure::Rejected(REFUSED));
     assert_eq!(did[0], Did::Reported(failed));

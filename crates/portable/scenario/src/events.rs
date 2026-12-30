@@ -997,6 +997,7 @@ pub const REPORTS: &[Reports] = &[
             "BurstSent",
             "CameBack",
             "ChallengeRefused",
+            "CoreIsBusy",
             "Deregistered",
             "Disconnected",
             "EapChallengeRefused",

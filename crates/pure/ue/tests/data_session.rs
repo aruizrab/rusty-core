@@ -638,6 +638,7 @@ fn a_wait_can_end_with_the_registration() {
                 register_again: true,
                 access: AccessType::ThreeGpp,
                 cause: None,
+                wait: None,
             });
             bench.radio(Downlink::Release);
         }
@@ -1493,6 +1494,7 @@ const fn refusal(cause: GmmCause) -> ServiceReject {
     ServiceReject {
         cause,
         sessions: None,
+        wait: None,
     }
 }
 
@@ -1807,6 +1809,7 @@ fn waits_if_the_network_wants_the_phone_to_register_again() {
         register_again: true,
         access: AccessType::ThreeGpp,
         cause: None,
+        wait: None,
     });
     assert_eq!(bench.ask(1), NOTHING);
 

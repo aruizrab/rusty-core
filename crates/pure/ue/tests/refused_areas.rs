@@ -174,6 +174,7 @@ fn a_phone_without_service_looks_for_another_area() {
         bench.protected(ServiceReject {
             cause,
             sessions: None,
+            wait: None,
         });
         bench.radio(Downlink::Release);
         let did = bench.wait(MEASUREMENT);
@@ -192,6 +193,7 @@ fn a_removed_phone_looks_for_another_area() {
             register_again: false,
             access: AccessType::ThreeGpp,
             cause: Some(cause),
+            wait: None,
         });
         bench.radio(Downlink::Release);
         if HERE.contains(&cause) {

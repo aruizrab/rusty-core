@@ -71,8 +71,6 @@
 //!   without a time limit (T3540). Only a phone that is switched off has one. The same goes for
 //!   a phone that gets no slices any more and has to register again (TS 24.501 §5.4.4.3).
 //! - If the network wants it to register again, it does not open its data sessions again.
-//! - It ignores a time that the network sets when it makes the phone leave or does not serve
-//!   it (T3346, issue #376).
 //! - What arrives over the radio does not say to which connection it belongs. If a phone
 //!   connects again, it takes a late message for the old connection as one for the new, also the end
 //!   of the old one. A real phone has another identity on the radio (C-RNTI) in each connection. Here
@@ -250,6 +248,8 @@ pub struct Phone {
     listening: Option<(NodeId, STmsi)>,
     /// T302. While it runs, the gNB has no room for the phone.
     no_room: Option<TimerId>,
+    /// T3346. While it runs, the core has too much to do.
+    core_is_busy: Option<TimerId>,
     attempt: Attempt,
     state: State,
 }
@@ -325,8 +325,8 @@ struct Deregistered {
 enum Occasion {
     /// The network has ended the connection.
     Release,
-    /// Its gNB may have room for it.
-    Room,
+    /// Its gNB may have room for it, and the core time.
+    MayConnect,
 }
 
 impl Deregistered {
@@ -432,6 +432,7 @@ impl Phone {
             moving: movement.map(|movement| Box::new(Moving::new(movement))),
             listening: None,
             no_room: None,
+            core_is_busy: None,
             attempt: Attempt::default(),
             state: State::Deregistered(Deregistered::default()),
         })
@@ -771,6 +772,7 @@ impl Phone {
             Timer::SecondArrival => return self.lose_second(ctx),
             Timer::Misbehave => return self.misbehave(ctx),
             Timer::NoRoom => return self.try_again_for_room(ctx),
+            Timer::CoreIsBusy => return self.try_core_again(ctx),
             _ => {}
         }
         if timer == Timer::Burst {
