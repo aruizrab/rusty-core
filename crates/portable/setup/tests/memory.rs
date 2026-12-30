@@ -9,6 +9,7 @@ use std::collections::BTreeMap;
 use std::num::NonZeroU64;
 use std::time::Duration;
 
+use rusty_core_codec::sbi::nausf;
 use rusty_core_node::{EventId, Input, NodeId, Time};
 use rusty_core_scenario::{Growth, Scenario, Size};
 use rusty_core_setup::{
@@ -136,6 +137,22 @@ fn what_is_on_its_way_counts_with_its_octets() {
     assert_eq!(radio, n6);
     // In a tunnel, it has a header of 16 octets more.
     assert_eq!(n3 - n6, 16 * 1000);
+}
+
+/// Messages between core functions have memory of their own, which counts too.
+#[test]
+fn what_core_functions_wait_for_counts() {
+    let hold = "timeline:\n  hold: {at: 0s, do: delay, by: 1h, who: {interface: sbi}}";
+    let mut run = start(&TRAFFIC.replace("timeline:", hold));
+    let before = memory(&run.sim) - run.sim.inputs().count() as u64 * ENTRY;
+    run.sim.run_until(Time::from_nanos(5_000_000_000), &mut ());
+    let is_call = |input: &&Input<Message, Timer>| matches!(input, Input::Message { message, .. } if matches!(message, Message::Nausf(_)));
+    let calls = run.sim.inputs().filter(is_call).count() as u64;
+    assert!(calls >= 20, "{calls}");
+    let others = run.sim.inputs().count() as u64 - calls;
+    let call = ENTRY + 64 + size_of::<nausf::Message>() as u64 + 128;
+    let found = memory(&run.sim) - before;
+    assert_eq!(found, calls * call + others * ENTRY);
 }
 
 #[test]
