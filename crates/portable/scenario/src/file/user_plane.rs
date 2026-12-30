@@ -7,12 +7,13 @@ use std::fmt::Display;
 use rusty_core_types::Snssai;
 use schemars::JsonSchema;
 use serde::Deserialize;
-use serde_saphyr::{Location, Spanned};
+use serde_saphyr::Location;
 
 use super::{File, Problems, SliceText, check_repeated_slices, no_gnb, present, without_default};
 use crate::{
     Name, Upf,
     faults::{DATA_NETWORK, UPF},
+    spanned::Spanned,
 };
 
 /// The most UPFs in a network. Our choice: with 16 slices, there are 2046 addresses left for the

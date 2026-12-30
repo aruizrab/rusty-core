@@ -1,0 +1,126 @@
+//! A step of a scenario waits for an event in the words of the event tables. So both have to use
+//! the same ones, and the scenario has to know all of them.
+
+#![expect(
+    clippy::unwrap_used,
+    reason = "clippy.toml allows it in tests, but not in what tests call"
+)]
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use rusty_core_dataset::Rows;
+use rusty_core_node::{EventKind, NodeId, Observer, RunEvent, Time};
+use rusty_core_scenario::{EXCHANGES, Kind, REPORTS, Scenario};
+use rusty_core_setup::{AnyNode, Event, Message, Simulation, Timer};
+
+struct Compare {
+    rows: Rows,
+    names: BTreeMap<NodeId, String>,
+    kinds: BTreeMap<NodeId, Kind>,
+    /// What was compared, so that the test does not pass because nothing happened.
+    seen: BTreeSet<&'static str>,
+}
+
+impl Observer<AnyNode> for Compare {
+    fn event(&mut self, event: &RunEvent<'_, Message, Timer, Event>) {
+        let row = self.rows.next(event, &self.names).unwrap().unwrap();
+        match &event.kind {
+            EventKind::Sent { to, message } => {
+                let message = message.without_keys();
+                let (interface, name) = (message.interface(), message.name());
+                assert_eq!(row.content.interface, Some(interface.as_str()));
+                assert_eq!(row.content.name.as_deref(), name, "{message:?}");
+                let ends = [event.node, *to].map(|node| self.kinds[&node]);
+                let mut exchanges = EXCHANGES.iter();
+                let is_known = exchanges.any(|exchange| {
+                    exchange.interface == interface
+                        && [exchange.from, exchange.to] == ends
+                        && name.is_none_or(|name| {
+                            // Only a phone that misbehaves sends it without encryption.
+                            exchange.names.contains(&name) || name == "UlNasTransport"
+                        })
+                });
+                assert!(is_known, "{interface} {name:?} between {ends:?}");
+                self.seen.extend(name);
+            }
+            EventKind::Reported(Event::Step(_) | Event::Measured(_)) => {}
+            EventKind::Reported(report) => {
+                let name = report.name();
+                assert_eq!(row.content.name.as_deref(), name, "{report:?}");
+                let node = self.kinds[&event.node];
+                let reports = REPORTS.iter().find(|reports| reports.node == node);
+                assert!(
+                    name.is_some_and(|name| reports.unwrap().names.contains(&name)),
+                    "{name:?} of {node:?}"
+                );
+                self.seen.extend(name);
+            }
+            _ => {}
+        }
+    }
+}
+
+fn compare(yaml: &str) -> BTreeSet<&'static str> {
+    let scenario = Scenario::parse(yaml).unwrap();
+    let mut simulation = Simulation::new(&scenario).unwrap();
+    let names = simulation.names;
+    let phones = scenario.every_phone();
+    let kind = |name: &str| {
+        if phones.keys().any(|phone| phone.as_str() == name) {
+            return Kind::Phone;
+        }
+        if scenario.gnbs.keys().any(|gnb| gnb.as_str() == name) {
+            return Kind::Gnb;
+        }
+        if name == "upf" || scenario.network.upfs.keys().any(|upf| upf.as_str() == name) {
+            return Kind::Upf;
+        }
+        if name == "internet" {
+            return Kind::Server;
+        }
+        let exchanges = EXCHANGES.iter();
+        let mut kinds = exchanges.flat_map(|exchange| [exchange.from, exchange.to]);
+        let kind = kinds.find(|kind| matches!(kind, Kind::Other(other) if *other == name));
+        kind.unwrap_or_else(|| panic!("{name} is in no exchange"))
+    };
+    let kinds = names.iter().map(|(id, name)| (*id, kind(name))).collect();
+    let mut compare = Compare {
+        rows: Rows::new(scenario.named_steps(), BTreeMap::new()),
+        names,
+        kinds,
+        seen: BTreeSet::new(),
+    };
+    let end = Time::ZERO.after(scenario.stop.at);
+    simulation.sim.run_until(end, &mut compare);
+    compare.seen
+}
+
+#[test]
+fn steps_wait_for_what_the_tables_show() {
+    let mut seen = BTreeSet::new();
+    for yaml in [
+        include_str!("../../../../scenarios/chained-upfs.yaml"),
+        include_str!("../../../../scenarios/faults.yaml"),
+        include_str!("../../../../scenarios/misbehaving-phones.yaml"),
+        include_str!("../../../../scenarios/moving-phones.yaml"),
+        include_str!("../../../../scenarios/one-phone.yaml"),
+        include_str!("../../../../scenarios/policy-changes.yaml"),
+        include_str!("../../../../scenarios/slice-outages.yaml"),
+        include_str!("../../../../scenarios/two-groups.yaml"),
+    ] {
+        seen.extend(compare(yaml));
+    }
+    for name in [
+        "HandoverRequest",
+        "RegistrationRequest",
+        "Register",
+        "SessionEstablishmentRequest",
+        "UpdateNotify",
+        "Withdraw",
+        "HandedOver",
+        "PathMeasured",
+        "SliceWithdrawn",
+    ] {
+        assert!(seen.contains(name), "{name} is missing in {seen:?}");
+    }
+}

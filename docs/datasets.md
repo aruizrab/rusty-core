@@ -105,9 +105,12 @@ many there are.
 | Check | Fails if |
 |---|---|
 | `recording` | Somebody [stopped the run](playing.md) before its scenario ended, or a [capture](#capture) has not as many messages as the event table has `sent` rows on its interface, apart from `N2Lost`, which [is no real message](#events) |
-| `steps` | A [step](scenarios.md#steps) of the timeline, or one of its rounds or stages, never began or did not reach everyone whom it was for, except in a round that the end of the run [cut short](scenarios.md#steps-that-repeat), or it had [nobody](scenarios.md#who-does-a-step) to do it, or a phone said that it could not do what it was told, such as sending a ping without a data session |
-| `faults` | A step that goes [wrong](scenarios.md#faults) struck nothing, also with `fault: false`. A `disconnect` of a gNB that has not set up its association again strikes nothing |
+| `steps` | A [step](scenarios.md#steps) of the timeline, or one of its rounds or stages, never began or did not reach everyone whom it was for, except in a later round of a step that repeats [without `times`](scenarios.md#steps-that-repeat), or it had [nobody](scenarios.md#who-does-a-step) to do it, or a phone said that it could not do what it was told, such as sending a ping without a data session |
+| `faults` | A step that goes [wrong](scenarios.md#faults) struck nothing, also with `fault: false`. One that is `optional` may do that. A `disconnect` of a gNB that has not set up its association again strikes nothing |
 | `outcome` | At the end, something is not as it [should be](scenarios.md#run). A stopped run has no such end, so this is `not_checked` |
+
+With `optional: true`, a step is fine that never ran, was cut short, or had nobody to do it. The same is true for the steps
+that wait for it.
 
 What a phone could not do is only a `note` if something that had happened by then can be why:
 
@@ -120,8 +123,8 @@ A burst of [traffic](scenarios.md#traffic) that a phone could not send is always
 send one.
 
 With steps that interfere with messages or nodes, as [faults](scenarios.md#faults) do, nobody can say how the run
-should end, so what differs at the end is a `note` too. A step that never ran and a fault that struck nothing always
-make the dataset invalid. Phones whose `subscription` is not `valid` are expected to be unable, so nothing is said
+should end, so what differs at the end is a `note` too. A step that never ran and a fault that struck nothing
+make the dataset invalid also then, unless they are `optional`. Phones whose `subscription` is not `valid` are expected to be unable, so nothing is said
 about them.
 
 [`run`](run.md) has no scenario, so only `recording` is checked.
@@ -193,7 +196,7 @@ numbers have no sign. They can need all 64 bits, also in `data`, so do not read 
 | `timer_expired` | A timer expired | Its `timer_set` row |
 | `reported` | The node says that its state changed, or that something went wrong | What the node was handling |
 | `fault` | A [fault](scenarios.md#faults) of the scenario struck a message of the node, or the node itself | The `sent` row of the message, or the `fault` that struck it before. None if it struck a node |
-| `step` | A [step](scenarios.md#steps) of the scenario, or a part of one, begins or is undone, or one with `fault: false` struck a message or node | None if it begins or is undone, or the `Changed` row that added it later. Otherwise as for `fault` |
+| `step` | A [step](scenarios.md#steps) of the scenario, or a part of one, begins, is undone or never begins, or one with `fault: false` struck a message or node | None if it struck nothing, or the `Changed` row that added it later. Otherwise as for `fault` |
 | `limit` | Something in the network [got full](#limits), or dropped or gave back a message because of that | Depends on `name` |
 | `measured` | An interval is over, and this is a [measurement](#measurements) of the node | The last event that changed the value. None if there was none |
 
@@ -227,13 +230,30 @@ there are none, and `reason` is what left only this one after all the steps abov
 | `NotWorking` | Some do, but the SMF cannot use any of them, for example because they do not answer |
 | `NoAddresses` | Those that it can use have no address left for a phone |
 
-`name` of a `step` is `Began` or `Undone`, or `NextRound` or `NextStage` for each later [round](scenarios.md#steps-that-repeat)
-or [stage](scenarios.md#many-phones-in-one-step). `data` has the name of the step in the scenario as `step`, whether it is
-a `fault`, the number of the `round` or `stage` (not with `Undone`, which ends the round that began last), and in `members` for how many phones or nodes this part is. `node` is
-`timeline`, or the NSSF or PCF if something of theirs is undone. What the step makes nodes do has the row of its part as its
-cause, so the rows with this cause also say who did it. If the run ends while a round goes on,
-`members` also counts those whose turn had not come yet. A step that is over at once, or only at the end of the run, has no row with `Undone`. For a step with
+`name` of a `step` is `Began`, `Undone`, `NeverBegan` or `CutShort`, or `NextRound` or `NextStage` for each later
+[round](scenarios.md#steps-that-repeat) or [stage](scenarios.md#many-phones-in-one-step). `data` has the name of the step in
+the scenario as `step`, and whether it is a `fault`. `node` is `timeline`, or the NSSF or PCF if something of theirs is undone.
+What the step makes nodes do has the row of its part as its cause, so the rows with this cause also say who did it. A step that
+is over at once, or only at the end of the run, has no row with `Undone`. Nor has one that ends while a
+[newer change of the same slice](scenarios.md#slices-that-go-away) counts, or another one that takes the slice away in the
+same places, because nothing goes back then. For a step with
 `count`, that row comes at the end of its time, also if it struck all messages before.
+
+`data` of `Began`, `NextRound` and `NextStage` also has these, if they apply:
+
+| In `data` | Says |
+|---|---|
+| `members` | How many phones or nodes do this part of the step, also those whose turn comes only after the end of the run |
+| `follows` | The step that it names in `after`, `with` or `each_after`. Only with `Began` |
+| `event` | The `id` of the event for which it [waited](scenarios.md#waiting-for-something-to-happen) |
+| `wait_ns`, `for_ns` | The `wait` and `for` that the seed chose from a range |
+| `round`, `stage` | Which one this is, from 2 on |
+
+`NeverBegan` comes when a step gives up, or at the end of the run. Its `data` says with `optional` whether that is fine,
+and with `missing` what was missing: an `event`, with how often it had to happen (`nth`) and how often it did (`seen`), a
+`step` that never began, or `time`, because the run ended before the step could begin.
+
+`CutShort` comes at the end of the run, for a step that not everybody has done by then. Its `data` has `optional` too, and with `left` how many times somebody would still have done the step.
 
 A `reported` row of the `timeline` named `Changed` says what somebody [added to a live run](control-api.md#calls): `data` has
 the names of the new `phones`, `groups` and `steps`.
@@ -257,7 +277,7 @@ the names of the new `phones`, `groups` and `steps`.
 | `radio` | Phone and gNB | Everything else on the radio, which is not encoded. User packets are in `octets` |
 | `n2`, `n3`, `n4`, `n9`, `xn` | As in the [captures](#capture) | The NGAP, GTP-U, PFCP or XnAP message in `octets`. On `xn` there is also GTP-U. It has no `name` if it cannot be read |
 | `n6` | UPF and data network | The IP packet in `octets` |
-| `namf`, `nausf`, `nnssf`, `npcf`, `nsmf`, `nudm` | Core functions, by the service that they use | The request or response in `data`, because it is not encoded. Octets in it are lists of numbers |
+| `namf`, `nausf`, `neir`, `nnssf`, `npcf`, `nsmf`, `nudm` | Core functions, by the service that they use | The request or response in `data`, because it is not encoded. Octets in it are lists of numbers |
 | `command` | The timeline and a phone, the AMF, an SMF, the NSSF or the PCF | What a [step](scenarios.md#steps) makes it do |
 | `command`, named `AddNeighbor` | The timeline and a gNB | Phones that were [added to a live run](control-api.md#calls) can go from it to gNB `gnb` |
 

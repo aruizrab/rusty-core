@@ -9,13 +9,12 @@ use std::time::Duration;
 use rusty_core_types::{GnbId, Plmn, Snssai};
 use serde::de::Error as _;
 use serde::{Deserialize, Deserializer};
-use serde_saphyr::Spanned;
 
 use crate::file::{
     self, MIN_MEASURE_EVERY, Problems, TablesFile, Time, Word, check_periodic_update, check_slices,
     check_tables, other_than_usual, present, table_formats, word,
 };
-use crate::{Ciphering, Interface, MEASURE_EVERY, Problem, TableFormat};
+use crate::{Ciphering, Interface, MEASURE_EVERY, Problem, TableFormat, spanned::Spanned};
 
 mod keys;
 mod n6;
@@ -222,8 +221,8 @@ impl Default for MetricsFile {
     fn default() -> Self {
         let nowhere = serde_saphyr::Location::UNKNOWN;
         Self {
-            address: Spanned::new(LOCAL.into(), nowhere, nowhere),
-            port: Spanned::new(METRICS_PORT, nowhere, nowhere),
+            address: Spanned::new(LOCAL.into(), nowhere),
+            port: Spanned::new(METRICS_PORT, nowhere),
         }
     }
 }

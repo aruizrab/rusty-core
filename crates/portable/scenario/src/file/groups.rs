@@ -8,7 +8,7 @@ use rusty_core_codec::load::{Burst, InvalidBurst};
 use rusty_core_types::{Snssai, Supi};
 use schemars::JsonSchema;
 use serde::{Deserialize, Deserializer};
-use serde_saphyr::{Location, Spanned};
+use serde_saphyr::Location;
 
 use super::radio::MobilityFile;
 use super::user_plane::{Gnbs, chosen_server};
@@ -18,6 +18,7 @@ use super::{
 };
 use crate::{
     Authentication, Device, Group, GroupTraffic, Name, Subscription, Timing, faults::DATA_NETWORK,
+    spanned::Spanned,
 };
 
 /// The most phones that all groups can have together. This is our choice: so many can have
@@ -40,7 +41,7 @@ pub(super) struct GroupFile {
     /// the first gNB, the second phone the second one, and so on. With `mobility`, each phone
     /// can use all of these gNBs, and takes the one that it hears best.
     #[schemars(with = "Vec<Name>", length(min = 1), extend("uniqueItems" = true))]
-    gnbs: Spanned<Vec<Spanned<Name>>>,
+    pub(super) gnbs: Spanned<Vec<Spanned<Name>>>,
     /// What the core knows about these phones.
     #[serde(default, deserialize_with = "word")]
     subscription: Subscription,
