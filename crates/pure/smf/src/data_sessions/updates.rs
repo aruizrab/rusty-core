@@ -82,6 +82,9 @@ impl Smf {
             (None, Some(FromGnb::NotModified(transfer))) => {
                 self.gnb_not_modified(context, update, &transfer, ctx);
             }
+            (None, Some(FromGnb::Notified(transfer))) => {
+                self.flows_let_go(context, update, &transfer, ctx);
+            }
             // What this says more than its kind changes nothing.
             (None, Some(FromGnb::Released(_))) => self.gnb_let_go(context, update, ctx),
             (None, Some(FromGnb::PathSwitch(transfer))) => {

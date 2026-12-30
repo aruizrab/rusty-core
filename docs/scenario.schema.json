@@ -130,6 +130,13 @@
         }
       ]
     },
+    "AdmissionPriority": {
+      "description": "Who gets in first when there is no room, from 1 to 15. The lowest number gets in first (TS 23.501 §5.7.2.2).",
+      "format": "uint8",
+      "maximum": 15,
+      "minimum": 1,
+      "type": "integer"
+    },
     "Area": {
       "additionalProperties": false,
       "description": "A rectangle on the ground.",
@@ -592,6 +599,10 @@
       "additionalProperties": false,
       "description": "What the network lets a phone do. As soon as a file has contracts, phones, gNBs and UPFs keep to\nall rates, also to the usual ones of phones without a contract.",
       "properties": {
+        "admission_priority": {
+          "$ref": "#/$defs/AdmissionPriority",
+          "description": "Whose flows with a guaranteed rate get in first when a cell has no room for all of them. The lowest\nnumber gets in first, also in the place of others. If absent, 8. A flow can have its own."
+        },
         "five_qi": {
           "$ref": "#/$defs/FiveQiNumber",
           "description": "The number that says how the ordinary flow of each data session is treated (5QI, TS 23.501 table\n5.7.4-1). If absent, 9, for traffic without special needs."
@@ -862,6 +873,10 @@
       "additionalProperties": false,
       "description": "A part of a data session that is treated in another way than the rest: some streams of the phone's\n`traffic`. It is there as long as the data session.",
       "properties": {
+        "admission_priority": {
+          "$ref": "#/$defs/AdmissionPriority",
+          "description": "Whether it gets in first when a cell has no room for all guaranteed rates. The lowest number gets in first,\nalso in the place of others. If absent, that of the contract. Only for a 5QI with a guaranteed rate."
+        },
         "five_qi": {
           "$ref": "#/$defs/KnownFiveQi",
           "description": "The number that says how it is treated (5QI, TS 23.501 table 5.7.4-1), such as 1 for calls."

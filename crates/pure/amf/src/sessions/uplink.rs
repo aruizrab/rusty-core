@@ -205,6 +205,26 @@ impl Amf {
         }
     }
 
+    /// Something became of flows without a request. The SMFs decide what they do then (TS 38.413
+    /// §8.2.4.2). What the gNB says about a session that it has to release makes no difference.
+    pub(crate) fn flows_changed(
+        &mut self,
+        id: AmfUeNgapId,
+        notified: Vec<SessionItem>,
+        ctx: &mut Ctx<'_, Self>,
+    ) {
+        for SessionItem { session, transfer } in notified {
+            let radio = self.phones.radio(id);
+            let is_news = radio.is_some_and(|radio| radio.can_let_go(session));
+            match self.phones.supi(id).filter(|_| is_news) {
+                Some(supi) => {
+                    self.report_from_gnb(supi, session, FromGnb::Notified(transfer), ctx);
+                }
+                None => ctx.emit(|| Event::Ignored),
+            }
+        }
+    }
+
     /// Passes on what the gNB said, unless the session is gone since.
     fn gnb_answered(
         &mut self,
@@ -224,6 +244,7 @@ impl Amf {
             | FromGnb::HandoverRefused(_)
             | FromGnb::PathSwitch(_)
             | FromGnb::NoPathSwitch(_)
+            | FromGnb::Notified(_)
             | FromGnb::LetGo(_) => return,
         };
         let radio = self.phones.radio(id);

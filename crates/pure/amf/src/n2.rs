@@ -146,7 +146,8 @@ impl Amf {
         }
     }
 
-    /// The gNB let sessions of a phone go by itself (TS 38.413 §8.2.4.2).
+    /// The gNB let sessions of a phone go by itself, or some of their flows, or cannot serve these as
+    /// promised (TS 38.413 §8.2.4.2).
     fn notified(
         &mut self,
         from: NodeId,
@@ -156,6 +157,7 @@ impl Amf {
     ) {
         let id = notify.amf_ue_id;
         if self.identify_and_report(from, (id, notify.ran_ue_id), ignored, ctx) {
+            self.flows_changed(id, notify.notified.unwrap_or_default(), ctx);
             self.sessions_let_go(id, notify.released.unwrap_or_default(), ctx);
         }
     }

@@ -184,7 +184,8 @@ pub(crate) const SESSION_LIMIT: Ambr = {
     Ambr { downlink, uplink }
 };
 
-/// Who gets in first when there is no room: all are alike.
+/// Who gets in first when there is no room: all are alike. Only what has a guaranteed rate can take the place
+/// of others, see `flows.rs`.
 pub(crate) const USUAL_ARP: Arp = Arp {
     priority: ArpPriority::new(8).expect("a valid priority"),
     may_preempt: false,

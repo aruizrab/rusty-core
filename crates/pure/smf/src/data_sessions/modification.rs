@@ -7,7 +7,7 @@ use core::{mem, time::Duration};
 use rusty_core_codec::{
     nas::sm::SmCause,
     ngap::{
-        Cause, CauseRadioNetwork, ModifyResponseTransfer, SetupFailureTransfer,
+        Cause, CauseRadioNetwork, ModifyResponseTransfer, NotifyTransfer, SetupFailureTransfer,
         SetupRequestTransfer, Transfer,
     },
     sbi::{
@@ -22,6 +22,7 @@ use rusty_core_codec::{
     session::SessionType,
 };
 use rusty_core_node::{Ctx, NodeId, Time};
+use rusty_core_types::Qfi;
 use serde::{Deserialize, Serialize};
 
 use super::{Asker, DataSession, Stage};
@@ -55,6 +56,10 @@ pub(super) struct Policy {
     is_unsure: bool,
     /// The flows that the phone or the gNB may know, also from changes that were not finished.
     told: Numbers,
+    /// The flows for which the gNB of the phone has no room. They are left out until the PCF decides anew,
+    /// or a gNB sets the session up.
+    #[serde(default)]
+    refused: Numbers,
     pub(super) at_upf: AtUpf,
     /// The newest notice of the PCF that arrived.
     last_notice: Option<RequestId>,
@@ -96,6 +101,7 @@ impl Policy {
             terms,
             threshold: None,
             is_unsure: false,
+            refused: Numbers::default(),
             last_notice: None,
             modification: None,
         }
@@ -109,6 +115,21 @@ impl Policy {
     /// What the SMF reports about the flows besides the ordinary one.
     pub(super) fn own_flows(&self) -> Vec<OwnFlow> {
         self.terms.flows.report()
+    }
+
+    /// The flows of the session that are not among these.
+    pub(super) fn missing(&self, flows: &[Qfi]) -> Numbers {
+        let there = Numbers::of(flows.iter().copied());
+        self.terms.flows.numbers().except(there)
+    }
+
+    /// What the session should be like where the phone is.
+    fn target(&self) -> Terms {
+        let mut terms = self.wanted.clone();
+        if self.refused != Numbers::default() {
+            terms.flows = terms.flows.except(self.refused);
+        }
+        terms
     }
 
     /// Whatever goes on with the session now comes first. The change starts again after that.
@@ -299,6 +320,7 @@ impl Smf {
         policy.last_notice = Some(id);
         let wanted = policy.wanted.with(decision, &policy.terms, policy.told);
         policy.wanted = wanted.ok_or(npcf::Error::RulePermanentError)?;
+        policy.refused = Numbers::default();
         if let Some(Counting { threshold }) = update.counting {
             self.count_as_noticed(update.context, threshold, ctx);
         }
@@ -327,18 +349,19 @@ impl Smf {
         let Some((session, policy)) = self.active(id) else {
             return;
         };
-        let is_done = policy.wanted == policy.terms && !policy.is_unsure;
+        let target = policy.target();
+        let is_done = target == policy.terms && !policy.is_unsure;
         if is_done || policy.modification.is_some() || session.handover.is_some() {
             return;
         }
         let modification = Modification {
             first: self.data_sessions.next_request(),
-            terms: policy.wanted.clone(),
+            terms: target,
             phone: true,
             gnb: true,
             expiries: 0,
         };
-        let flows = AtUpf::between(&policy.terms.flows, &policy.wanted.flows);
+        let flows = AtUpf::between(&policy.terms.flows, &modification.terms.flows);
         if self.use_flows(id, flows, ctx).is_err() {
             return self.user_plane_failed(id, SmCause::NetworkFailure, ctx);
         }
@@ -455,11 +478,69 @@ impl Smf {
             return;
         }
         let response = ModifyResponseTransfer::decode(&transfer.0).ok();
-        if response.is_some_and(|response| response.failed_flows.is_empty()) {
-            return self.changed_by(id, |modification| modification.gnb = false, ctx);
+        match response {
+            Some(response) if response.failed_flows.is_empty() => {
+                self.changed_by(id, |modification| modification.gnb = false, ctx);
+            }
+            Some(response) if self.can_leave_out(id, &response.failed_flows) => {
+                self.leave_out(id, &response.failed_flows, ctx);
+            }
+            // Without its ordinary flow, a session is of no use. The phone may follow the command nevertheless.
+            _ => self.keep_terms(id, ChangeFailure::Gnb(None), true, ctx),
         }
-        // The phone may follow the command nevertheless.
-        self.keep_terms(id, ChangeFailure::Gnb(None), true, ctx);
+    }
+
+    /// The gNB let flows of a session go by itself (TS 38.413 §8.2.4.2, TS 23.502 §4.3.3.2, step 1e).
+    pub(super) fn flows_let_go(
+        &mut self,
+        id: SmContextRef,
+        update: Asker,
+        transfer: &Transfer,
+        ctx: &mut Ctx<'_, Self>,
+    ) {
+        self.answer_update(update, Ok(Updated::default()), ctx);
+        let notice = NotifyTransfer::decode(&transfer.0).unwrap_or_default();
+        if !notice.released.is_empty() {
+            self.leave_out(id, &notice.released, ctx);
+        }
+    }
+
+    /// Whether the change goes on without these flows.
+    fn can_leave_out(&self, id: SmContextRef, flows: &[(Qfi, Cause)]) -> bool {
+        let own = self.modification(id).map(|it| it.terms.flows.numbers());
+        own.is_some_and(|own| flows.iter().all(|(flow, _)| own.has(*flow)))
+    }
+
+    /// The gNB does not serve some flows. So their packets go in the ordinary one, which the UPF and the
+    /// phone have to know (TS 23.502 §4.3.2.2.1, step 14). The PCF does not hear of it.
+    fn leave_out(&mut self, id: SmContextRef, flows: &[(Qfi, Cause)], ctx: &mut Ctx<'_, Self>) {
+        let session = self.data_sessions.contexts.get_mut(&id);
+        let policy = session.and_then(|session| session.policy.as_deref_mut());
+        let Some(policy) = policy else { return };
+        policy.refused = policy.refused.and(refused_flows(flows));
+        let is_under_way = policy.modification.as_ref();
+        let is_under_way = is_under_way.is_some_and(|it| it.terms != policy.target());
+        if is_under_way {
+            // The phone may follow the command nevertheless.
+            self.stop_change(id, ctx);
+            if let Some(session) = self.data_sessions.contexts.get(&id) {
+                let (supi, session) = (session.supi, session.session);
+                ctx.emit(|| Event::DataSessionNotChanged {
+                    supi,
+                    session,
+                    reason: ChangeFailure::Gnb(flows.first().map(|(_, cause)| *cause)),
+                });
+            }
+        }
+        self.apply_policy(id, ctx);
+    }
+
+    /// A gNB has the session now, but not these flows. So the session changes as soon as it is active.
+    pub(super) fn gnb_took(&mut self, id: SmContextRef, refused: Numbers) {
+        let session = self.data_sessions.contexts.get_mut(&id);
+        if let Some(policy) = session.and_then(|session| session.policy.as_deref_mut()) {
+            policy.refused = refused;
+        }
     }
 
     /// The gNB did not, so the phone knows nothing of it (TS 24.501 §6.3.2.5 e and f).
@@ -617,7 +698,7 @@ impl Smf {
             session: number,
             reason,
         });
-        if policy.wanted == modification.terms {
+        if policy.target() == modification.terms {
             // If even what the session had before is refused, nothing helps.
             policy.is_unsure = is_unsure && modification.terms != policy.terms;
             policy.wanted = policy.terms.clone();
@@ -649,6 +730,11 @@ impl Smf {
             });
         }
     }
+}
+
+/// The numbers of the flows that a gNB does not serve.
+pub(super) fn refused_flows(flows: &[(Qfi, Cause)]) -> Numbers {
+    Numbers::of(flows.iter().map(|(flow, _)| *flow))
 }
 
 /// What a gNB needs to set the session up from now on.

@@ -22,7 +22,10 @@ use rusty_core_types::{Dnn, PduSessionId, Supi};
 
 use super::{
     Asker, DataSession, End, Offer, Stage, Switched, UserPlane, Way, answer_other_session,
-    answer_unreadable, encode, modification::is_handover, protection::is_unprotected, update_error,
+    answer_unreadable, encode,
+    modification::{is_handover, refused_flows},
+    protection::is_unprotected,
+    update_error,
 };
 use crate::{
     DataNetwork, Event, NoUpf, NotSent, Smf, Timer,
@@ -601,6 +604,9 @@ impl Smf {
                     self.answer_update(update, Err(update_error(error)), ctx);
                     return self.release_from_network(id, SmCause::NetworkFailure, ctx);
                 };
+                let refused =
+                    response.map_or_default(|response| refused_flows(&response.failed_flows));
+                self.gnb_took(id, refused);
                 if is_busy {
                     return self.connect_next(id, (update, tunnel, Way::SetUp), ctx);
                 }

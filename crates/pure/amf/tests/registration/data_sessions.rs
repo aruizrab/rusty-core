@@ -1722,6 +1722,7 @@ fn let_go(network: &Network, sessions: &[u8]) -> ngap::Message {
     let notify = PduSessionResourceNotify {
         amf_ue_id: network.id,
         ran_ue_id: network.ran_id(),
+        notified: None,
         released: items(sessions),
         location: None,
     };
@@ -1752,10 +1753,38 @@ fn an_smf_learns_which_sessions_a_gnb_let_go() {
     let nothing = PduSessionResourceNotify {
         amf_ue_id: network.id,
         ran_ue_id: network.ran_id(),
+        notified: None,
         released: None,
         location: None,
     };
     assert_eq!(network.n2(nothing).smf, []);
+}
+
+/// TS 38.413 §8.2.4.2. One message can say both.
+#[test]
+fn an_smf_learns_what_became_of_flows() {
+    let (mut network, _) = with_sessions();
+    let notify = PduSessionResourceNotify {
+        amf_ue_id: network.id,
+        ran_ue_id: network.ran_id(),
+        notified: items(&[5, 7]),
+        released: items(&[6]),
+        location: None,
+    };
+    let log = network.n2(notify.clone());
+    let told: Vec<_> = (log.smf.iter())
+        .map(|sent| update(std::slice::from_ref(sent)).operation.clone())
+        .collect();
+    let flows = FromGnb::Notified(Transfer(vec![5]));
+    let session = FromGnb::LetGo(Transfer(vec![6]));
+    let expected = [from_gnb(FIRST, flows, 0), from_gnb(SECOND, session, 0)];
+    assert_eq!(told, expected);
+    assert_eq!(log.reported, [Event::Ignored]);
+    assert_eq!(log.n2, []);
+
+    // The SMF wants it gone, so its flows do not matter any more.
+    transfer(&mut network, SMF, 5, ToGnb::Release(Transfer(vec![2])));
+    assert_eq!(network.n2(notify).smf, []);
 }
 
 /// The two cross. The SMF gets the answer that it waits for.

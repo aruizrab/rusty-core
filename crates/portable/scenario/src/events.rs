@@ -633,6 +633,7 @@ pub const EXCHANGES: &[Exchange] = &[
         &[
             "AddNeighbor",
             "AddSecond",
+            "Carry",
             "HandOver",
             "MoveSessions",
             "ReleaseSecond",
@@ -838,6 +839,8 @@ pub const REPORTS: &[Reports] = &[
             "ArrivalRefused",
             "CommandIgnored",
             "Dropped",
+            "FlowEnded",
+            "FlowRefused",
             "Free",
             "Full",
             "GuestArrived",

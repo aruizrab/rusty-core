@@ -81,6 +81,7 @@ mod admission;
 mod connections;
 mod context;
 mod forwarding;
+mod guarantees;
 mod guests;
 mod handover;
 mod message;
@@ -107,7 +108,7 @@ use alloc::{
     collections::{BTreeMap, BTreeSet},
     vec::Vec,
 };
-use core::{net::Ipv4Addr, time::Duration};
+use core::{net::Ipv4Addr, num::NonZeroU64, time::Duration};
 
 use rusty_core_codec::{
     ngap::{
@@ -174,6 +175,9 @@ pub struct Config {
     /// The most phones that can be connected. Emergency calls, priority users and phones that the network
     /// calls get in anyway. If absent, there is no limit.
     pub most_phones: Option<u32>,
+    /// What its cell carries, for flows with a guaranteed rate.
+    #[serde(default)]
+    pub capacity: Capacity,
     /// How it can protect the packets of phones on the radio.
     pub protects: Protected,
     /// Whether it drops what is more than the data sessions of a phone may use together. A real one
@@ -181,6 +185,18 @@ pub struct Config {
     pub enforces_rates: bool,
     /// The gNBs to which it can send phones.
     pub neighbors: BTreeMap<NodeId, Neighbor>,
+}
+
+/// How many bits a cell carries each second to and from phones that hear it as well as possible. What is
+/// absent has no limit.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Capacity {
+    /// To the phones.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub downlink: Option<NonZeroU64>,
+    /// From them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub uplink: Option<NonZeroU64>,
 }
 
 /// A cell, as far as the keys of its phones depend on it.
@@ -533,6 +549,7 @@ impl Node for Gnb {
         self.listeners.clone_from(&before.listeners);
         // A limit can be set after the state for a restart was made.
         self.config.most_phones = before.config.most_phones;
+        self.config.capacity = before.config.capacity;
         self.config.enforces_rates |= before.config.enforces_rates;
         // It says so when it starts.
         self.is_full = before.is_full;

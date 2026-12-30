@@ -54,7 +54,7 @@ fn read_transfer(octets: &[u8]) {
     }
     read_as! {
         SetupRequestTransfer SetupResponseTransfer SetupFailureTransfer
-        ModifyRequestTransfer ModifyResponseTransfer
+        ModifyRequestTransfer ModifyResponseTransfer NotifyTransfer
         ReleaseCommandTransfer ReleaseResponseTransfer HandoverRequiredTransfer HandoverAcceptedTransfer
         HandoverCommandTransfer HandoverRefusedTransfer SourceContainer TargetContainer
         PathSwitchTransfer PathSwitchedTransfer PathNotSwitchedTransfer
@@ -69,6 +69,7 @@ fn transfers() -> Vec<Vec<u8>> {
         common::samples::setup_failure_transfer().encode(),
         common::samples::modify_request_transfer().encode(),
         common::samples::modify_response_transfer().encode(),
+        common::samples::notify_transfer().encode(),
         common::samples::release_command_transfer().encode(),
         ngap::ReleaseResponseTransfer.encode(),
         common::samples::handover_required_transfer().encode(),
@@ -153,6 +154,8 @@ fn sample_transfers() {
         ModifyResponseTransfer,
         ngap::ModifyResponseTransfer::default()
     );
+    survives!(NotifyTransfer, samples::notify_transfer());
+    survives!(NotifyTransfer, ngap::NotifyTransfer::default());
     survives!(ReleaseCommandTransfer, samples::release_command_transfer());
     survives!(ReleaseResponseTransfer, ngap::ReleaseResponseTransfer);
     survives!(
@@ -292,6 +295,12 @@ proptest! {
     fn modify_response_transfers(transfer in common::any::modify_response_transfer()) {
         let ngap::Transfer(octets) = transfer.encode().unwrap();
         prop_assert_eq!(ngap::ModifyResponseTransfer::decode(&octets), Ok(transfer));
+    }
+
+    #[test]
+    fn notify_transfers(transfer in common::any::notify_transfer()) {
+        let ngap::Transfer(octets) = transfer.encode().unwrap();
+        prop_assert_eq!(ngap::NotifyTransfer::decode(&octets), Ok(transfer));
     }
 
     #[test]

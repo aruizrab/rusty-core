@@ -337,6 +337,28 @@ fn modify_response_transfer() -> Vec<u8> {
     .unwrap()
 }
 
+fn notify_transfer() -> Vec<u8> {
+    let notified = |id, notification_cause| QosFlowNotifyItem {
+        qos_flow_identifier: QosFlowIdentifier(id),
+        notification_cause,
+        ie_extensions: None,
+    };
+    let released = QosFlowWithCauseItem {
+        qos_flow_identifier: QosFlowIdentifier(63),
+        cause: Cause::radioNetwork(CauseRadioNetwork::not_supported_5QI_value),
+        ie_extensions: None,
+    };
+    oxirush_ngap::encode(&PDUSessionResourceNotifyTransfer {
+        qos_flow_notify_list: Some(QosFlowNotifyList(vec![
+            notified(1, NotificationCause::not_fulfilled),
+            notified(2, NotificationCause::fulfilled),
+        ])),
+        qos_flow_released_list: Some(QosFlowListWithCause(vec![released])),
+        ie_extensions: None,
+    })
+    .unwrap()
+}
+
 fn setup_failure_transfer() -> Vec<u8> {
     oxirush_ngap::encode(&PDUSessionResourceSetupUnsuccessfulTransfer {
         cause: Cause::transport(CauseTransport::transport_resource_unavailable),
@@ -1171,6 +1193,13 @@ fn theirs() -> Vec<NGAPPDU<'static>> {
             PDUSessionResourceNotify,
             AMF_UE_NGAP_ID(AMF_UE_ID),
             RAN_UE_NGAP_ID(RAN_UE_ID),
+            PDUSessionResourceNotifyList(PDUSessionResourceNotifyList(vec![
+                PDUSessionResourceNotifyItem {
+                    pdu_session_id: PDUSessionID(6),
+                    pdu_session_resource_notify_transfer: notify_transfer().into(),
+                    ie_extensions: None,
+                }
+            ])),
             PDUSessionResourceReleasedListNot(PDUSessionResourceReleasedListNot(vec![
                 PDUSessionResourceReleasedItemNot {
                     pdu_session_id: PDUSessionID(5),
@@ -1422,6 +1451,7 @@ proptest! {
         failure in common::any::setup_failure_transfer(),
         change in common::any::modify_request_transfer(),
         changed in common::any::modify_response_transfer(),
+        notified in common::any::notify_transfer(),
         accepted in common::any::handover_accepted_transfer(),
         command in common::any::handover_command_transfer(),
         container in common::any::source_container(),
@@ -1448,6 +1478,7 @@ proptest! {
         prop_assert!(deviations.is_empty());
         check!(change, PDUSessionResourceModifyRequestTransfer);
         check!(changed, PDUSessionResourceModifyResponseTransfer);
+        check!(notified, PDUSessionResourceNotifyTransfer);
         check!(accepted, HandoverRequestAcknowledgeTransfer);
         check!(container, SourceNGRANNodeToTargetNGRANNodeTransparentContainer);
         check!(command, HandoverCommandTransfer);

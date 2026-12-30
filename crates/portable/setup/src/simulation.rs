@@ -27,7 +27,7 @@ use crate::{
     core::{AMF, Core, PCF, SMF, UDM, UPF},
     flows::{self, PhoneKinds},
     home_network_key,
-    limits::{Limits, NetworkLimits, changes::Changes, limits_of, network_limits},
+    limits::{CellLimits, Limits, NetworkLimits, changes::Changes, limits_of, network_limits},
     measurements::Measurements,
     nas_ciphering, subscribers,
     timeline::{Addition, ByPhone, Change, Directory, Row, TIMELINE, TIMELINE_NAME, Timeline},
@@ -185,6 +185,7 @@ impl Simulation {
                 upfs: reached.remove(&gnb_node(gnb.id)).unwrap_or_default(),
                 inactivity_timer: gnb.inactivity_timer,
                 most_phones: limits_of(scenario, gnb).cell.phones,
+                capacity: CellLimits::from(limits_of(scenario, gnb).cell).capacity(),
                 protects: user_plane::protects(gnb),
                 enforces_rates: scenario.enforces_rates(),
                 neighbors: neighbors(scenario, &cells, name).collect(),
@@ -204,6 +205,7 @@ impl Simulation {
         for (&id, limits) in &limits.cells {
             if let Some(AnyNode::Gnb(gnb)) = self.sim.node_mut(id) {
                 gnb.set_most_phones(limits.phones);
+                gnb.set_capacity(limits.capacity());
             }
         }
     }

@@ -1,0 +1,237 @@
+//! Which flows with a guaranteed rate a cell takes ([ADR 22](https://github.com/aruizrab/rusty-core/blob/main/docs/adr/0022-limits-and-congestion.md),
+//! TS 23.501 §5.7.2.2 and §5.7.2.5).
+//!
+//! All guaranteed rates together are never more than the cell carries to and from phones that hear it as well as
+//! possible. A flow that finds no room takes that of less important ones, if that is enough. How a gNB counts and
+//! which flows it ends is up to the operator (TS 38.413 §9.3.1.19).
+
+use alloc::vec::Vec;
+use core::cmp::Reverse;
+
+use rusty_core_codec::ngap::RanUeNgapId;
+use rusty_core_codec::{
+    ngap::{
+        Cause, CauseRadioNetwork, NotifyTransfer, PduSessionResourceNotify, QosFlow, SessionItem,
+    },
+    session::{ArpPriority, FlowRates},
+};
+use rusty_core_types::{PduSessionId, Qfi, Snssai};
+
+use crate::{Capacity, Ctx, Event, Gnb};
+
+const NO_ROOM: Cause = Cause::RadioNetwork(CauseRadioNetwork::RadioResourcesNotAvailable);
+const FOR_ANOTHER: Cause = Cause::RadioNetwork(CauseRadioNetwork::ReleaseDueToPreEmption);
+
+/// Guaranteed rates together, in bits per second.
+#[derive(Clone, Copy, Default)]
+struct Sum {
+    downlink: u64,
+    uplink: u64,
+}
+
+impl Sum {
+    const fn with(self, rates: FlowRates) -> Self {
+        Self {
+            downlink: (self.downlink).saturating_add(rates.guaranteed_downlink.get()),
+            uplink: self.uplink.saturating_add(rates.guaranteed_uplink.get()),
+        }
+    }
+
+    const fn without(self, rates: FlowRates) -> Self {
+        Self {
+            downlink: (self.downlink).saturating_sub(rates.guaranteed_downlink.get()),
+            uplink: self.uplink.saturating_sub(rates.guaranteed_uplink.get()),
+        }
+    }
+
+    fn fits(self, capacity: Capacity) -> bool {
+        capacity
+            .downlink
+            .is_none_or(|most| self.downlink <= most.get())
+            && capacity.uplink.is_none_or(|most| self.uplink <= most.get())
+    }
+}
+
+/// A flow that has a place.
+#[derive(Clone, Copy)]
+struct Placed {
+    phone: RanUeNgapId,
+    session: PduSessionId,
+    flow: QosFlow,
+    rates: FlowRates,
+}
+
+impl Gnb {
+    /// Changes what the cell carries. Flows that have a place keep it.
+    pub const fn set_capacity(&mut self, capacity: Capacity) {
+        self.config.capacity = capacity;
+    }
+
+    /// Leaves only those flows for a session for which there is room, or for which less important ones of others
+    /// make room now. Returns the rest. The more important ones choose first.
+    pub(crate) fn find_room(
+        &mut self,
+        (phone, session, slice): (RanUeNgapId, PduSessionId, Snssai),
+        flows: &mut Vec<QosFlow>,
+        ctx: &mut Ctx<'_>,
+    ) -> Vec<(Qfi, Cause)> {
+        let capacity = self.config.capacity;
+        let has_rates = flows.iter().any(|flow| flow.rates.is_some());
+        if capacity == Capacity::default() || !has_rates {
+            return Vec::new();
+        }
+        let is_new = |id| flows.iter().any(|flow| flow.id == id);
+        let mut placed: Vec<_> = self.placed().collect();
+        placed.retain(|it| (it.phone, it.session) != (phone, session) || !is_new(it.flow.id));
+        let mut sum = (placed.iter()).fold(Sum::default(), |sum, it| sum.with(it.rates));
+        // The least important ones first, and of those, the ones of the phones that came last.
+        placed.sort_by_key(|it| Reverse((it.flow.arp.priority, it.phone, it.session, it.flow.id)));
+
+        let mut wanted: Vec<_> = flows
+            .iter()
+            .filter_map(|it| Some((*it, it.rates?)))
+            .collect();
+        wanted.sort_by_key(|(flow, _)| flow.arp.priority);
+        let mut refused = Vec::new();
+        for (flow, rates) in wanted {
+            let ended = self.places_for(
+                &flow,
+                &placed,
+                (sum.with(rates), capacity),
+                (phone, session),
+            );
+            let Some(ended) = ended else {
+                refused.push((flow.id, NO_ROOM));
+                let phone = self.connections.of_ran_id(phone).and_then(|it| it.phone);
+                ctx.emit(|| Event::FlowRefused {
+                    phone,
+                    session,
+                    slice,
+                    flow: flow.id,
+                    importance: flow.arp.priority,
+                });
+                continue;
+            };
+            sum = sum.with(rates);
+            for it in ended {
+                sum = sum.without(it.rates);
+                placed.retain(|other| {
+                    (other.phone, other.session, other.flow.id)
+                        != (it.phone, it.session, it.flow.id)
+                });
+                self.end_flow(it, flow.arp.priority, ctx);
+            }
+        }
+        flows.retain(|flow| !refused.iter().any(|(id, _)| *id == flow.id));
+        refused
+    }
+
+    /// All flows with a guaranteed rate that have a place, also those of phones that are on their way.
+    fn placed(&self) -> impl Iterator<Item = Placed> {
+        self.sessions.all().flat_map(|(phone, session, data)| {
+            data.flows.iter().filter_map(move |flow| {
+                Some(Placed {
+                    phone,
+                    session,
+                    flow: *flow,
+                    rates: flow.rates?,
+                })
+            })
+        })
+    }
+
+    /// Which flows have to end for a new one, so that the sum with it fits. `None` if that is not enough.
+    fn places_for(
+        &self,
+        new: &QosFlow,
+        placed: &[Placed],
+        (mut sum, capacity): (Sum, Capacity),
+        place: (RanUeNgapId, PduSessionId),
+    ) -> Option<Vec<Placed>> {
+        let mut ended = Vec::new();
+        if sum.fits(capacity) {
+            return Some(ended);
+        }
+        if !new.arp.may_preempt {
+            return None;
+        }
+        for it in placed {
+            let is_less = it.flow.arp.priority > new.arp.priority && it.flow.arp.preemptable;
+            if is_less && (it.phone, it.session) != place && self.can_end(it) {
+                sum = sum.without(it.rates);
+                ended.push(*it);
+                if sum.fits(capacity) {
+                    break;
+                }
+            }
+        }
+        if !sum.fits(capacity) {
+            return None;
+        }
+        // One that ended before a larger one may not have to. The most important one stays first.
+        for index in (0..ended.len()).rev() {
+            let again = ended.get(index).map(|it| sum.with(it.rates));
+            if let Some(again) = again.filter(|again| again.fits(capacity)) {
+                sum = again;
+                ended.remove(index);
+            }
+        }
+        Some(ended)
+    }
+
+    /// Whether the gNB can tell the core of the end. It cannot if the phone is not here yet or on its way to
+    /// another gNB, or if this is its second gNB. A session needs another flow, too.
+    fn can_end(&self, it: &Placed) -> bool {
+        let connection = self.connections.of_ran_id(it.phone);
+        let is_here = connection.is_some_and(|it| it.phone.is_some() && it.amf_id.is_some());
+        let session = self.sessions.get(it.phone, it.session);
+        is_here
+            && !self.handovers.has_left(it.phone)
+            && session.is_some_and(|session| session.flows.len() > 1)
+    }
+
+    /// Ends a flow and tells the SMF (TS 38.413 §8.2.4.2). The SMF tells the phone.
+    fn end_flow(&mut self, it: Placed, other: ArpPriority, ctx: &mut Ctx<'_>) {
+        let Placed {
+            phone: id,
+            session,
+            flow,
+            ..
+        } = it;
+        let connection = self.connections.of_ran_id(id);
+        let known = connection.and_then(|it| Some((it.phone?, it.amf_id?)));
+        let (Some((phone, amf_ue_id)), Some(data)) = (known, self.sessions.get_mut(id, session))
+        else {
+            return;
+        };
+        data.flows.retain(|other| other.id != flow.id);
+        data.used.remove(&flow.id);
+        let slice = data.slice;
+        self.seconds.note_change(id, session);
+        ctx.emit(|| Event::FlowEnded {
+            phone,
+            session,
+            slice,
+            flow: flow.id,
+            importance: flow.arp.priority,
+            other,
+        });
+        let notice = NotifyTransfer {
+            kept: Vec::new(),
+            released: [(flow.id, FOR_ANOTHER)].into(),
+        };
+        match notice.encode() {
+            Ok(transfer) => {
+                let notify = PduSessionResourceNotify {
+                    amf_ue_id,
+                    ran_ue_id: id,
+                    notified: Some([SessionItem { session, transfer }].into()),
+                    released: None,
+                    location: Some(self.config.location()),
+                };
+                self.send_n2(notify, ctx);
+            }
+            Err(error) => ctx.emit(|| Event::Unsendable(error)),
+        }
+    }
+}

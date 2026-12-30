@@ -254,7 +254,7 @@ impl Gnb {
             refuse(Cause::RadioNetwork(cause), ctx);
             return;
         }
-        let (added, refused) = self.serve_sessions(id, request.sessions);
+        let (added, refused) = self.serve_sessions(id, request.sessions, ctx);
         if added.is_empty() {
             let cause = refused.first().and_then(|session| session.cause);
             refuse(cause.unwrap_or(Cause::Misc(CauseMisc::Unspecified)), ctx);
@@ -297,6 +297,7 @@ impl Gnb {
         &mut self,
         id: RanUeNgapId,
         sessions: Vec<SessionToAdd>,
+        ctx: &mut Ctx<'_>,
     ) -> (Vec<AddedSession>, Vec<RefusedSession>) {
         let sessions = sessions.into_iter().map(|SessionToAdd(session)| session);
         let (new, known): (Vec<_>, Vec<_>) =
@@ -314,7 +315,7 @@ impl Gnb {
             })
         });
         let known: Vec<_> = known.collect();
-        let (admitted, refused) = self.take_sessions(id, new);
+        let (admitted, refused) = self.take_sessions(id, new, ctx);
         let refused = refused.into_iter().map(|(session, _)| session);
         let added = admitted.into_iter().filter_map(|admitted| {
             let AdmittedSession {
@@ -461,7 +462,7 @@ impl Gnb {
         let (changed, not_changed): (Vec<_>, Vec<_>) = to_change
             .into_iter()
             .partition(|it| self.change_session(id, it));
-        let (added, refused) = self.serve_sessions(id, to_add);
+        let (added, refused) = self.serve_sessions(id, to_add, ctx);
         let changed: Vec<_> = changed.iter().map(|it| it.session).collect();
         let not_changed = not_changed.iter().map(|it| it.session);
         let not_changed: Vec<_> = not_changed
