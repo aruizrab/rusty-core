@@ -188,7 +188,7 @@ impl Smf {
                     self.connect(id, seid, tunnel, (update, way), ctx);
                 }
                 // Unless one of these goes on.
-                self.goes_on(id, ctx);
+                self.apply_policy(id, ctx);
             }
             // Step 7.
             Some((

@@ -122,7 +122,6 @@ impl Smf {
             timer: Some(ctx.set_timer(UDM_TIMEOUT, Timer::DataSession(id))),
             question: None,
             data_waits: false,
-            is_quiet: false,
             call: None,
             user_plane: None,
             for_gnb: None,

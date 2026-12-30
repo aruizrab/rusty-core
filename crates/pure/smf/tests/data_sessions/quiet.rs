@@ -106,7 +106,8 @@ fn a_part_of_a_second_counts_as_a_whole_one() {
     assert_rests(&mut core);
 }
 
-/// The phone is about to move, so the session rests only after that, if it did not get a tunnel.
+/// The phone is about to move, so the session rests only after that, if it did not get a tunnel. It
+/// can be busy again by then, so the time starts anew.
 #[test]
 fn a_handover_goes_first() {
     for end in [
@@ -131,10 +132,14 @@ fn a_handover_goes_first() {
             release: None,
             after: None,
         };
+        core.network.run(ALMOST);
+        data_arrives(&mut core);
         core.send_update(AMF, operation);
-        let (_, sent) = core.updated();
-        assert_released(sent[0].clone());
-        assert_eq!(core.reported(), [quiet()]);
+        assert_eq!((core.updated().1, core.reported()), (vec![], vec![]));
+        core.network.run(ALMOST);
+        assert_eq!((core.sent(), core.reported()), (vec![], vec![]));
+        core.network.run(SECONDS);
+        assert_rests(&mut core);
     }
 
     let (mut core, context) = opened();
@@ -201,9 +206,13 @@ fn others_can_be_faster() {
 fn a_change_of_the_policy_goes_first() {
     use super::policy::{both, offers, rule};
 
-    let opened = || {
+    let opened_by_policy = || {
         let (mut core, context) = Core::opened_by_policy_with(Some(TIMER));
         core.network.run(ALMOST);
+        (core, context)
+    };
+    let opened = || {
+        let (mut core, context) = opened_by_policy();
         let sent = core.want(context, rule(20, 9));
         assert_eq!(offers(sent[0].clone()), both(rule(20, 9)));
         core.network.run(SECONDS);
@@ -213,8 +222,10 @@ fn a_change_of_the_policy_goes_first() {
     let (mut core, context) = opened();
     core.gnb_answers(context, policy::gnb_changed());
     let (answer, sent) = core.phone_says(context, None, ModificationComplete);
-    assert_eq!(answer, DONE);
-    assert_released(sent[0].clone());
+    assert_eq!((answer, sent), (DONE, vec![]));
+    core.reported();
+    core.network.run(TIMER);
+    assert_rests(&mut core);
 
     // Neither the phone nor the gNB answers.
     let (mut core, _) = opened();
@@ -222,6 +233,41 @@ fn a_change_of_the_policy_goes_first() {
     let sent = core.sent();
     assert_released(sent.last().unwrap().1.clone());
     assert!(core.reported().contains(&quiet()));
+
+    // The session is busy again before the change is over.
+    let (mut core, context) = opened();
+    core.network.run(ALMOST);
+    data_arrives(&mut core);
+    core.gnb_answers(context, policy::gnb_changed());
+    let (answer, sent) = core.phone_says(context, None, ModificationComplete);
+    assert_eq!((answer, sent), (DONE, vec![]));
+    core.network.run(ALMOST);
+    assert_eq!(core.sent(), []);
+    assert!(!core.reported().contains(&quiet()));
+
+    // The UPF does not watch again, so nobody knows what it does.
+    let (mut core, context) = opened_by_policy();
+    core.want(context, rule(20, 9));
+    let caught = core.catch(common::MODIFICATION);
+    core.network.run(SECONDS);
+    core.upf_refuses(&caught, pfcp::Cause::RequestRejected);
+    let request = core.transfer().operation;
+    assert!(request.nas.is_some() && request.gnb.is_some());
+}
+
+/// The UPF says that nothing comes, and has not heard yet that the phone moved.
+#[test]
+fn a_path_switch_goes_first() {
+    let (mut core, context) = opened();
+    core.network.run(ALMOST);
+    core.network.fate = common::lose_first(common::MODIFICATION, 1);
+    core.update_from(AMF, context, None, Some(has_moved(1)));
+    core.network.run(SECONDS * 5);
+    let (answer, sent) = core.updated();
+    let gnb = answer.unwrap().gnb;
+    assert!(matches!(gnb, Some(ToGnb::PathSwitched(_))), "{gnb:?}");
+    assert_eq!((sent, core.reported()), (vec![], vec![]));
+    assert_eq!(gnb_of_upf(&core), Some(NEW_GNB));
 }
 
 /// The phone moved over Xn with the session before its old gNB let go of it.

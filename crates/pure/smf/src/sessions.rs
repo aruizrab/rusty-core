@@ -150,13 +150,13 @@ impl Smf {
         self.modify(id, self.changes_for(change), ctx)
     }
 
-    /// What to ask of the UPF. With a new tunnel, it waits for the whole time again before it reports
-    /// that nothing comes, even if it did so already.
+    /// What to ask of the UPF. With a new tunnel or if asked to, it waits for the whole time again before
+    /// it reports that nothing comes, even if it did so already.
     fn changes_for(&self, change: PlaneChange) -> SessionModificationRequest {
         let changes = SessionModificationRequest::from(change);
-        let is_new_tunnel = matches!(change, PlaneChange::Towards(..));
+        let watches = matches!(change, PlaneChange::Towards(..) | PlaneChange::WatchAgain);
         SessionModificationRequest {
-            inactivity_timer: self.inactivity_timer().filter(|_| is_new_tunnel),
+            inactivity_timer: self.inactivity_timer().filter(|_| watches),
             ..changes
         }
     }

@@ -62,7 +62,7 @@ impl Smf {
             (HandoverState::Prepared, None, Some(FromGnb::HandoverAccepted(transfer))) => {
                 self.handover_accepted(id, update, transfer, ctx);
                 // If it cannot go on, a change of the policy can.
-                return self.goes_on(id, ctx);
+                return self.apply_policy(id, ctx);
             }
             // The phone can still move without this session. Then the AMF has it suspended.
             (HandoverState::Prepared, None, Some(FromGnb::HandoverRefused(transfer))) => {
@@ -102,7 +102,7 @@ impl Smf {
             return self.release_from_network(id, SmCause::NetworkFailure, ctx);
         }
         // The policy can have changed while the phone was about to move.
-        self.goes_on(id, ctx);
+        self.apply_policy(id, ctx);
     }
 
     fn set_handover(&mut self, id: SmContextRef, handover: Option<Handover>) {
@@ -196,7 +196,7 @@ impl Smf {
         else {
             self.set_handover(id, None);
             self.answer_update(update, Err(update_error(Error::SystemFailure)), ctx);
-            return self.goes_on(id, ctx);
+            return self.apply_policy(id, ctx);
         };
         self.connect(id, seid, tunnel, (update, Way::HandedOver), ctx);
     }
