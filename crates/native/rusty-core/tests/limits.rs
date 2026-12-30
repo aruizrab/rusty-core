@@ -263,6 +263,11 @@ fn play_and_restore_know_the_other_limits_too() {
     assert_eq!(output.status.code(), Some(1));
     let printed = text(&output.stderr);
     assert!(printed.contains("0.001 s of real time"), "{printed}");
+    let pings = many_pings(&place);
+    let output = enter("play 1000\n", &["play", &pings, "--max-memory-mib", "1"]);
+    assert_eq!(output.status.code(), Some(1));
+    let printed = text(&output.stderr);
+    assert!(printed.contains("1 MiB of memory"), "{printed}");
 
     let groups = PING.replace("one-ping", "two-groups");
     let saved = place("saved.json");
