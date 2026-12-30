@@ -1633,6 +1633,64 @@ timeline:
 }
 
 #[test]
+fn a_recording_can_start_and_end_while_a_run_goes_on() {
+    let path = directory("parts");
+    let [one, two, whole] = ["one", "two", "whole"].map(&path);
+    let input = format!(
+        "stop\nto 1.5\nrecord {one}\nrecord {two}\nto 2.5\nsave {one}/saved.json\nstop\nstop\n\
+         record {one}\nto 3\nrecord {two}\nend\n"
+    );
+    let (code, printed, answers) = enter(&input, &["play", PING]);
+    assert_eq!(code, Some(0), "{answers}");
+    let sim = String::from_utf8(run(&["sim", PING, &whole]).stdout).unwrap();
+    // It prints the same as ever, and at the end which recording was still going on.
+    let last = printed.lines().last().unwrap();
+    assert!(
+        last.starts_with(&format!("recorded in {two}, sha256:")),
+        "{last}"
+    );
+    assert_eq!(without_last_line(&printed), without_last_line(&sim));
+
+    let nothing = "nothing is recorded, but `record` can start that";
+    assert_eq!(answers.matches(nothing).count(), 2, "{answers}");
+    assert!(
+        answers.contains(&format!("this is recorded in {one} already")),
+        "{answers}"
+    );
+    assert!(
+        answers.contains("only the recording can write in its directory"),
+        "{answers}"
+    );
+    assert!(
+        answers.contains(&format!("cannot record in {one}: ")),
+        "{answers}"
+    );
+    let told = answers
+        .lines()
+        .find(|line| line.starts_with("recorded in "));
+    let manifest = |name: &str| std::fs::read(path(&format!("{name}/manifest.json"))).unwrap();
+    let expected = format!("recorded in {one}, sha256:");
+    assert!(
+        told.is_some_and(|told| told.starts_with(&expected)),
+        "{answers}"
+    );
+    assert!(!answers.contains("invalid"), "{answers}");
+
+    let read =
+        |name: &str| -> serde_json::Value { serde_json::from_slice(&manifest(name)).unwrap() };
+    let (one, two) = (read("one"), read("two"));
+    let times = [&one["started"], &one["ended"], &two["started"]].map(|it| it["time_ns"].as_u64());
+    assert_eq!(
+        times,
+        [1_500_000_000, 2_500_000_000, 3_000_000_000].map(Some)
+    );
+    assert!(
+        two.get("ended").is_none() && two.get("stopped").is_none(),
+        "{two}"
+    );
+}
+
+#[test]
 fn a_run_that_was_stopped_says_so() {
     let path = directory("stopped");
     // The end of the input stops it as `quit` does.

@@ -411,21 +411,23 @@ fn a_recording_is_limited_before_the_run_is_where_it_was_saved() {
     }
 }
 
+/// The run itself has not reached anything, and whoever plays it may want to see more of it.
 #[test]
-fn a_full_recording_ends_what_somebody_plays() {
+fn a_run_goes_on_after_its_recording_is_full() {
     let place = directory("full");
     let dataset = place("dataset");
     let pings = many_pings(&place);
     let args = ["play", &pings, &dataset, "--max-recording-mib", "1"];
     let output = enter("play 1000\n", &args);
     let printed = text(&output.stderr);
-    assert_eq!(output.status.code(), Some(1), "{printed}");
-    let note = "the run has reached the limit of 1 MiB for a recording";
+    assert!(output.status.success(), "{printed}");
+    let note = "the recording has reached the limit of 1 MiB for a recording";
     assert!(printed.contains(note), "{printed}");
     let manifest = read(&dataset, "manifest.json");
     assert_eq!(
         manifest["reached_limit"],
         json!({"recording_octets": 1 << 20})
     );
-    assert!(!manifest["stopped"].is_null());
+    assert!(!manifest["ended"].is_null());
+    assert_eq!(manifest.get("stopped"), None);
 }

@@ -1,7 +1,7 @@
 use std::fmt;
 use std::io::{self, Write};
 
-use rusty_core_dataset::{Moment, Parent, Recorder};
+use rusty_core_dataset::{Moment, Parent, ReachedLimit, Recorder};
 use rusty_core_node::{EventId, EventKind, Input, Observer, RunEvent, Time};
 use rusty_core_scenario::{OpenScenario, Problem, Scenario};
 use rusty_core_setup::{AnyNode, Event, Message, SetupError, Simulation, Timer};
@@ -63,6 +63,17 @@ pub enum Until {
     Event(u64),
     /// Everything up to and including this time.
     Time(Time),
+}
+
+/// What becomes of the rest of a run whose recording ends.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Rest {
+    /// It never happens, because the run stops too.
+    Never,
+    /// It never happens, because the run has reached this limit.
+    Beyond(ReachedLimit),
+    /// It can happen, but this recording does not have it.
+    Unrecorded,
 }
 
 /// How [`Playback::advance`] ended.
@@ -177,14 +188,12 @@ impl Playback {
     /// Where the run is, as events and datasets say it.
     #[must_use]
     pub fn moment(&self) -> Moment {
-        Moment {
-            time: self.simulation.sim.now(),
-            next_event: self.simulation.sim.next_event(),
-        }
+        Moment::of(&self.simulation)
     }
 
     /// Tells the recorder of this run, right before [`Recorder::finish`], where the run comes from,
-    /// what was added to it and whether it stops before its scenario ends.
+    /// what was added to it and where the recording ends. `rest` only matters if the scenario has not
+    /// ended.
     ///
     /// # Errors
     ///
@@ -192,16 +201,26 @@ impl Playback {
     pub fn describe<W: Write + Send, F: FnMut(&str) -> io::Result<W>>(
         &self,
         recorder: &mut Recorder<W, F>,
+        rest: Rest,
     ) -> io::Result<()> {
         if let Some(parent) = &self.parent {
             recorder.forked_from(parent.clone());
         }
-        if !self.actions.is_empty() {
+        let is_part = recorder.has_joined() || (rest == Rest::Unrecorded && !self.has_ended());
+        // The scenario alone gives another dataset.
+        if is_part || !self.actions.is_empty() {
             let snapshot = self.snapshot().map_err(io::Error::other)?;
             recorder.changed(self.actions.len(), &snapshot.to_json())?;
         }
-        if !self.has_ended() {
-            recorder.stopped_at(self.moment());
+        match rest {
+            // Also if it was the last step that went beyond the limit.
+            Rest::Beyond(limit) => {
+                recorder.stopped_at(self.moment());
+                recorder.reached(limit);
+            }
+            _ if self.has_ended() => {}
+            Rest::Never => recorder.stopped_at(self.moment()),
+            Rest::Unrecorded => recorder.ended_at(self.moment()),
         }
         Ok(())
     }

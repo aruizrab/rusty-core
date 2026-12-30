@@ -198,6 +198,17 @@ impl Simulation {
         self.sim.hook().timeline.to_come()
     }
 
+    /// The numbers of the steps that do nothing any more, because they have ended or will never begin.
+    #[must_use]
+    pub fn steps_over(&self) -> BTreeSet<u32> {
+        let Between {
+            timeline, faults, ..
+        } = self.sim.hook();
+        let going_on: BTreeSet<_> = timeline.can_begin().chain(faults.that_strike()).collect();
+        let steps = self.steps.iter().zip(0..).map(|(_, step)| step);
+        steps.filter(|step| !going_on.contains(step)).collect()
+    }
+
     /// Whether a step gets in the way of nodes that do what they should, also one that was added. Then
     /// nobody can say what comes out of the run.
     #[must_use]
