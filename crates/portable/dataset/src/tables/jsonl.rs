@@ -102,12 +102,15 @@ fn text(line: &mut Vec<u8>, key: &[u8], value: Option<&str>) -> io::Result<()> {
 }
 
 fn hexadecimal(line: &mut Vec<u8>, octets: &[u8]) {
-    const DIGITS: &[u8; 16] = b"0123456789abcdef";
     let start = line.len();
     line.resize(start + 2 * octets.len(), 0);
     let (pairs, _) = line[start..].as_chunks_mut();
     for (pair, octet) in pairs.iter_mut().zip(octets) {
-        *pair = [octet >> 4, octet & 0xF].map(|digit| DIGITS[usize::from(digit)]);
+        // Without a table, so that the compiler can do many at once.
+        *pair = [octet >> 4, octet & 0xF].map(|digit| {
+            let letters = if digit > 9 { b'a' - b'0' - 10 } else { 0 };
+            b'0' + digit + letters
+        });
     }
 }
 
