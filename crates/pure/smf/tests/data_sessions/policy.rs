@@ -47,6 +47,8 @@ fn changed(megabits: u64, five_qi: u8) -> Event {
         session: number(),
         ambr: ambr(megabits),
         five_qi: qos(five_qi).five_qi,
+        address: None,
+        flows: vec![],
     }
 }
 

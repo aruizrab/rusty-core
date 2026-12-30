@@ -5,6 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use schemars::JsonSchema;
 use serde::Deserialize;
 
+use super::flows::{FlowFile, FlowFiles, into_flows};
 use super::profiles::{MixFile, PortionFile};
 use super::timeline::RatesFile;
 use super::{File, GroupFile, Problems, present, without_default};
@@ -28,6 +29,11 @@ pub(super) struct ContractFile {
     #[serde(default, deserialize_with = "present")]
     #[schemars(with = "RatesFile", transform = without_default)]
     phone_rate: Option<Spanned<RatesFile>>,
+    /// Flows of their own for some streams of the phone, by name. If absent, everything is in the
+    /// ordinary flow of its data session. Needs `pcf` in `network`.
+    #[serde(default, deserialize_with = "present")]
+    #[schemars(with = "BTreeMap<Name, FlowFile>", extend("minProperties" = 1), transform = without_default)]
+    pub(super) flows: Option<Spanned<FlowFiles>>,
 }
 
 impl ContractFile {
@@ -38,6 +44,7 @@ impl ContractFile {
         Contract {
             session_rate: rates(self.session_rate),
             phone_rate: rates(self.phone_rate),
+            flows: self.flows.map_or_default(|flows| into_flows(flows.value)),
         }
     }
 }
@@ -99,6 +106,7 @@ impl File {
             let ContractFile {
                 session_rate,
                 phone_rate,
+                flows: _,
             } = &contract.value;
             for (key, rate) in [("session_rate", session_rate), ("phone_rate", phone_rate)] {
                 if let Some(rate) = rate
@@ -164,13 +172,7 @@ impl File {
 
     /// What is not wrong in contracts, but probably not what somebody wants.
     pub(super) fn contract_hints(&self, hints: &mut Problems) {
-        let portions = self.groups.values();
-        let portions = portions.flat_map(|group| group.portions(&self.profiles));
-        let of_groups = portions.filter_map(|portion: PortionFile<'_>| portion.contract());
-        let of_groups = of_groups.flat_map(|mix| mix.value.names());
-        let of_phones = self.phones.values();
-        let of_phones = of_phones.filter_map(|phone| Some(&phone.contract.as_ref()?.value));
-        let used: BTreeSet<_> = of_groups.chain(of_phones).collect();
+        let used = self.used_contracts();
         for (name, contract) in &self.contracts {
             if !used.contains(name) {
                 let message = format!("nobody has the contract {name}");
@@ -182,6 +184,7 @@ impl File {
             let Contract {
                 session_rate,
                 phone_rate,
+                flows: _,
             } = contract.value.clone().into_contract();
             let usual = Contract::USUAL_SESSION_RATE;
             let session = [
@@ -205,6 +208,17 @@ impl File {
                 hints.add(rates.referenced, message);
             }
         }
+    }
+
+    /// The contracts that somebody can have.
+    pub(super) fn used_contracts(&self) -> BTreeSet<&Name> {
+        let portions = self.groups.values();
+        let portions = portions.flat_map(|group| group.portions(&self.profiles));
+        let of_groups = portions.filter_map(|portion: PortionFile<'_>| portion.contract());
+        let of_groups = of_groups.flat_map(|mix| mix.value.names());
+        let of_phones = self.phones.values();
+        let of_phones = of_phones.filter_map(|phone| Some(&phone.contract.as_ref()?.value));
+        of_groups.chain(of_phones).collect()
     }
 }
 

@@ -196,7 +196,7 @@ impl HideKeys for Message {
                 })
                 | pcf::Command::EndLimit
                 | pcf::Command::SetFlows(pcf::FlowsOfPhones {
-                    rules: _,
+                    kinds: _,
                     phones: _,
                 }),
             )

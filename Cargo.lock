@@ -2104,6 +2104,7 @@ dependencies = [
  "rusty-core-sctp",
  "rusty-core-setup",
  "rusty-core-sim",
+ "rusty-core-smf",
  "rusty-core-types",
  "rusty-core-ue",
  "rusty-core-upf",

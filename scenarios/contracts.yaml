@@ -31,7 +31,7 @@ profiles:
   viewer:
     open_session_after: 500ms
     # 8 Mbit/s down and 0.4 Mbit/s up.
-    traffic: {every: 1s, uplink: {packets: 50, octets: 1000}, downlink: {packets: 1000, octets: 1000}}
+    traffic: {video: {every: 1s, uplink: {packets: 50, octets: 1000}, downlink: {packets: 1000, octets: 1000}}}
 
 groups:
   people:

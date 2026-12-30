@@ -10,7 +10,7 @@ use rusty_core_types::Snssai;
 
 /// A limit as rows name it.
 #[derive(Clone, Copy)]
-pub(super) enum Place {
+pub(super) enum Place<'a> {
     /// How many phones a gNB takes.
     Phones(NodeId),
     /// The limit, its node, and the other end of a link.
@@ -19,6 +19,8 @@ pub(super) enum Place {
     SessionRate(Way, Option<Snssai>),
     /// The same for all data sessions of a phone together.
     PhoneRate(Way),
+    /// How much a flow with this name may carry in a data session of this slice, if both are known.
+    FlowRate(Option<&'a str>, Option<Snssai>),
 }
 
 /// The steps that change limits or rates and hold now, in the order in which they began.
@@ -74,7 +76,7 @@ impl Held {
     /// The numbers of those that hold for this limit.
     pub(super) fn at(
         &self,
-        place: Place,
+        place: Place<'_>,
         steps: &[NamedStep],
         names: &BTreeMap<NodeId, String>,
     ) -> Vec<usize> {
@@ -85,7 +87,7 @@ impl Held {
     /// The label that a row about this limit gets from the newest of them that is a fault.
     pub(super) fn label(
         &self,
-        place: Place,
+        place: Place<'_>,
         steps: &[NamedStep],
         names: &BTreeMap<NodeId, String>,
     ) -> Option<u64> {
@@ -96,7 +98,7 @@ impl Held {
 
     fn holding(
         &self,
-        place: Place,
+        place: Place<'_>,
         steps: &[NamedStep],
         names: &BTreeMap<NodeId, String>,
     ) -> impl DoubleEndedIterator<Item = &HeldStep> {
@@ -111,7 +113,7 @@ impl Held {
     }
 }
 
-fn is_about(change: &LimitChange, place: Place, names: &BTreeMap<NodeId, String>) -> bool {
+fn is_about(change: &LimitChange, place: Place<'_>, names: &BTreeMap<NodeId, String>) -> bool {
     let is = |name: &Name, node| names.get(&node).is_some_and(|other| other == name.as_str());
     match (change, place) {
         (LimitChange::Cell { gnb, change }, Place::Phones(node)) => {
@@ -141,11 +143,11 @@ fn is_about(change: &LimitChange, place: Place, names: &BTreeMap<NodeId, String>
                     .is_none_or(|to| peer.is_some_and(|peer| is(to, peer)))
         }
         (LimitChange::Links { .. }, Place::Phones(_))
-        | (_, Place::SessionRate(..) | Place::PhoneRate(_)) => false,
+        | (_, Place::SessionRate(..) | Place::PhoneRate(_) | Place::FlowRate(..)) => false,
     }
 }
 
-fn sets(change: &RateChange, place: Place) -> bool {
+fn sets(change: &RateChange, place: Place<'_>) -> bool {
     let (way, uplink, downlink) = match (change, place) {
         (RateChange::Sessions(change), Place::SessionRate(way, slice))
             if slice == Some(change.slice) =>
@@ -154,6 +156,12 @@ fn sets(change: &RateChange, place: Place) -> bool {
         }
         (RateChange::Phones(change), Place::PhoneRate(way)) => {
             (way, change.uplink, change.downlink)
+        }
+        (RateChange::Flows(change), Place::FlowRate(name, slice)) => {
+            let is_there = change.slice.is_none() || slice.is_none() || change.slice == slice;
+            // Without a name, any of them can be the one.
+            let mut names = change.flows.keys();
+            return is_there && names.any(|own| name.is_none_or(|name| own.as_str() == name));
         }
         _ => return false,
     };

@@ -830,6 +830,7 @@ fn a_phone_gets_an_ipv4_session_after_local_policy() {
         supi: supi(1),
         session: number(),
         address: FIRST,
+        flows: vec![],
     };
     assert_eq!(core.reported(), [opened]);
 }

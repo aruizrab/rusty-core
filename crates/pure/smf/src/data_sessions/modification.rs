@@ -1,7 +1,7 @@
 //! Changes an open session after the policy for it changed (TS 23.502 §4.3.3.2, TS 24.501
 //! §6.3.2).
 
-use alloc::boxed::Box;
+use alloc::{boxed::Box, vec::Vec};
 use core::{mem, time::Duration};
 
 use rusty_core_codec::{
@@ -25,7 +25,7 @@ use serde::{Deserialize, Serialize};
 
 use super::{Asker, DataSession, Stage};
 use crate::{
-    ChangeFailure, Event, NotSent, Smf, Timer,
+    ChangeFailure, Event, NotSent, OwnFlow, Smf, Timer,
     flows::{AtUpf, Numbers, OtherFlows},
     policy::{Decision, Refusal, Terms},
     rules::{self, PlaneChange},
@@ -94,6 +94,11 @@ impl Policy {
             last_notice: None,
             modification: None,
         }
+    }
+
+    /// What the SMF reports about the flows besides the ordinary one.
+    pub(super) fn own_flows(&self) -> Vec<OwnFlow> {
+        self.terms.flows.report()
     }
 
     /// Whatever goes on with the session now comes first. The change starts again after that.
@@ -506,11 +511,16 @@ impl Smf {
         let flows = AtUpf::both(&terms.flows);
         let mut told = self.use_flows(id, flows, ctx);
         if before != terms {
+            let planes = &self.data_sessions.user_planes;
+            let plane = plane.filter(|_| !terms.flows.is_empty());
+            let address = plane.and_then(|seid| Some(planes.get(&seid)?.address));
             ctx.emit(|| Event::DataSessionChanged {
                 supi,
                 session: number,
                 ambr: terms.ambr,
                 five_qi: terms.qos.five_qi,
+                address,
+                flows: terms.flows.report(),
             });
         }
         if before.ambr != terms.ambr {

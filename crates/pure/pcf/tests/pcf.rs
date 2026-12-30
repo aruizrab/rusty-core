@@ -7,6 +7,7 @@
 )]
 
 use core::time::Duration;
+use std::collections::BTreeMap;
 
 use rusty_core_codec::{
     sbi::{
@@ -22,7 +23,9 @@ use rusty_core_codec::{
     session::{Ambr, Arp, ArpPriority, BitRate, FiveQi, PacketsOf, SessionType},
 };
 use rusty_core_node::{EventKind, NodeId, Observer, RunEvent, Time};
-use rusty_core_pcf::{Change, Command, Event, FlowsOfPhones, Limit, Message, Pcf, Timer};
+use rusty_core_pcf::{
+    Change, Command, Event, FlowsOfKind, FlowsOfPhones, FlowsOfSessions, Limit, Message, Pcf, Timer,
+};
 use rusty_core_sim::Sim;
 use rusty_core_types::{PduSessionId, SmallMap, Snssai, Supi};
 
@@ -339,13 +342,13 @@ fn open_sessions_follow_a_change_of_their_slice() {
     assert_eq!(network.revert(1), []);
 }
 
-/// The rule with this number, for calls on a port of its own.
-fn flow(id: u16, five_qi: u8) -> FlowRule {
+/// A rule with this name, for packets of the phone from this port.
+fn flow(name: &str, port: u16, five_qi: u8) -> FlowRule {
     FlowRule {
-        id,
+        id: name.into(),
         packets: vec![PacketsOf {
             protocol: Some(17),
-            phone_port: Some(id),
+            phone_port: Some(port),
             ..PacketsOf::default()
         }],
         qos: rule(1, 1, five_qi).default_qos,
@@ -353,29 +356,41 @@ fn flow(id: u16, five_qi: u8) -> FlowRule {
     }
 }
 
-/// These rules, and which of them count for session 5 of each phone.
-fn flows(rules: &[FlowRule], phones: &[(u32, &[u16])]) -> FlowsOfPhones {
-    let sessions = |rules: &[u16]| SmallMap::from([(session(5), rules.to_vec())]);
-    let phones = phones.iter();
+/// These flows in session 5.
+fn in_session(flows: &[&FlowRule]) -> FlowsOfSessions {
+    let flows = flows.iter().copied().cloned().collect();
+    SmallMap::from([(session(5), flows)])
+}
+
+/// These flows for each kind, whatever the slice, and the kind of each phone.
+fn flows(kinds: &[(u32, &[&FlowRule])], phones: &[(u32, u32)]) -> FlowsOfPhones {
+    let kinds = kinds.iter().map(|(kind, flows)| {
+        let of_kind = FlowsOfKind {
+            usual: in_session(flows),
+            in_slices: BTreeMap::new(),
+        };
+        (*kind, of_kind)
+    });
+    let phones = phones.iter().map(|(phone, kind)| (supi(*phone), *kind));
     FlowsOfPhones {
-        rules: rules.to_vec(),
-        phones: phones
-            .map(|(phone, own)| (supi(*phone), sessions(own)))
-            .collect(),
+        kinds: kinds.collect(),
+        phones: phones.collect(),
     }
 }
 
 /// TS 29.512 §4.2.2.2 and §4.2.3.2.
 #[test]
 fn sessions_of_chosen_phones_have_flows_of_their_own() {
-    let (call, game) = (flow(7, 5), flow(8, 3));
-    let first = flows(&[call.clone(), game.clone()], &[(1, &[7]), (2, &[8, 9, 7])]);
+    let (call, game) = (flow("call", 7, 5), flow("game", 8, 3));
+    let kinds: [(u32, &[&FlowRule]); 2] = [(0, &[&call]), (1, &[&call, &game])];
+    // Nobody says what kind 2 has.
+    let first = flows(&kinds, &[(1, 0), (2, 1), (5, 2)]);
     let mut network = Network::with(Pcf::with_flows(first));
     assert_eq!(network.create(1, 5, 1).flows, std::slice::from_ref(&call));
     assert_eq!(network.create(1, 6, 1).flows, []);
-    // There is no rule 9.
-    assert_eq!(network.create(2, 5, 2).flows, [game.clone(), call.clone()]);
+    assert_eq!(network.create(2, 5, 2).flows, [call.clone(), game.clone()]);
     assert_eq!(network.create(3, 5, 1).flows, []);
+    assert_eq!(network.create(5, 5, 3).flows, []);
 
     // A change of a slice says all that counts, and leaves the flows as they are.
     let changed = network.change(1, SLOW);
@@ -398,26 +413,21 @@ fn sessions_of_chosen_phones_have_flows_of_their_own() {
         assert_eq!(log.reported, [Event::FlowsChanged { sessions }]);
         of(notices(log))
     };
-    // One loses its flow, one gets one, and phone 4 has no session yet.
+    // One loses its flow, one gets some, and phone 4 has no session yet.
     let expected = [
         (supi(1), session(5), slow, vec![]),
-        (supi(3), session(5), slow, vec![game.clone()]),
+        (supi(3), session(5), slow, vec![call.clone(), game.clone()]),
     ];
-    let second = flows(&[], &[(1, &[]), (2, &[8, 7]), (3, &[8]), (4, &[7])]);
+    let second = flows(&kinds, &[(1, 2), (2, 1), (3, 1), (4, 0)]);
     assert_eq!(set(second.clone()), expected);
     assert_eq!(set(second), []);
-    // Another rule with a known number counts for all who have it.
-    let better = flow(8, 4);
-    let expected = [
-        (
-            supi(2),
-            session(5),
-            subscribed(),
-            vec![better.clone(), call.clone()],
-        ),
-        (supi(3), session(5), slow, vec![better.clone()]),
-    ];
-    assert_eq!(set(flows(&[better], &[])), expected);
+    // One slice is different, for all phones of a kind.
+    let better = flow("game", 8, 4);
+    let mut third = flows(&kinds, &[]);
+    let of_kind = third.kinds.get_mut(&1).unwrap();
+    of_kind.in_slices.insert(slice(2), in_session(&[&better]));
+    let expected = [(supi(2), session(5), subscribed(), vec![better])];
+    assert_eq!(set(third), expected);
     assert_eq!(network.create(4, 5, 2).flows, [call]);
 }
 

@@ -421,7 +421,7 @@ impl ProfileFile {
     }
 
     /// What they send and get.
-    fn streams(&self) -> Option<BTreeMap<Name, GroupStream>> {
+    pub(super) fn streams(&self) -> Option<BTreeMap<Name, GroupStream>> {
         match (&self.traffic, &self.device) {
             (Some(traffic), _) => Some(traffic::streams(&traffic.value)),
             (None, device) => device.as_ref().map(|device| device.value.0.streams()),

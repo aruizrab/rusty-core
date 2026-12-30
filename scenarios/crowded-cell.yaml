@@ -36,10 +36,10 @@ groups:
     gnbs: [town]
     open_session_after: 1s
     traffic:
-      every: 500ms
-      timing: random
-      uplink: {packets: 10, octets: 200}
-      downlink: {packets: 200, octets: 1300}
+      pages:
+        every: {each_time: {from: 0s, to: 1s}}
+        uplink: {packets: 10, octets: 200}
+        downlink: {packets: 200, octets: 1300}
     real_packets: "10%"
   villagers:
     count: 20
@@ -47,10 +47,10 @@ groups:
     gnbs: [village]
     open_session_after: 1s
     traffic:
-      every: 500ms
-      timing: random
-      uplink: {packets: 10, octets: 200}
-      downlink: {packets: 200, octets: 1300}
+      pages:
+        every: {each_time: {from: 0s, to: 1s}}
+        uplink: {packets: 10, octets: 200}
+        downlink: {packets: 200, octets: 1300}
     real_packets: "10%"
 
 timeline:

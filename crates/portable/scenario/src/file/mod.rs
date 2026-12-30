@@ -25,6 +25,7 @@ use crate::{
 
 mod contracts;
 mod drawn;
+mod flows;
 mod groups;
 mod growth;
 mod limits;
@@ -514,6 +515,7 @@ pub(crate) fn parse_with_hints(yaml: &str) -> Result<(Scenario, Vec<Problem>), V
     let mut hints = Problems::default();
     file.profile_hints(&mut hints);
     file.contract_hints(&mut hints);
+    file.flow_hints(&mut hints);
     let chosen = file.chosen_kinds();
     let scenario = checked(file)?;
     for step in scenario.for_nobody() {
@@ -874,6 +876,7 @@ impl File {
         }
         self.check_profiles(problems);
         self.check_contracts(problems);
+        self.check_flows(problems);
         self.check_groups(problems);
         self.check_radio(problems);
         self.check_limits(problems);

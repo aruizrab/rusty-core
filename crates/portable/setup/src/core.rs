@@ -14,7 +14,7 @@ use rusty_core_data_network::{self as data_network, DataNetwork};
 use rusty_core_eir::{self as eir, Eir};
 use rusty_core_node::NodeId;
 use rusty_core_nssf::{self as nssf, Nssf};
-use rusty_core_pcf::Pcf;
+use rusty_core_pcf::{FlowsOfPhones, Pcf};
 use rusty_core_scenario::UserTraffic;
 use rusty_core_smf::UpfChoice;
 use rusty_core_types::{AmfId, GnbId, Guami, Imei, Plmn, Snssai, Supi};
@@ -66,6 +66,8 @@ pub(crate) struct Core<'a> {
     pub(crate) has_nssf: bool,
     /// Whether a PCF decides what data sessions may do.
     pub(crate) has_pcf: bool,
+    /// Which streams the PCF gives flows of their own.
+    pub(crate) flows: FlowsOfPhones,
     /// The devices that may not use the network, if there is a register that knows them.
     pub(crate) prohibited_devices: Option<BTreeSet<Imei>>,
     pub(crate) ciphering: NasAlgorithm,
@@ -103,6 +105,7 @@ impl Core<'_> {
             slices,
             has_nssf,
             has_pcf,
+            flows,
             prohibited_devices,
             ciphering,
             periodic_update,
@@ -185,7 +188,7 @@ impl Core<'_> {
             nodes.push((NSSF, NSSF_NAME.to_owned(), AnyNode::Nssf(Box::new(nssf))));
         }
         if has_pcf {
-            let pcf = AnyNode::Pcf(Box::new(Pcf::new()));
+            let pcf = AnyNode::Pcf(Box::new(Pcf::with_flows(flows)));
             nodes.push((PCF, PCF_NAME.to_owned(), pcf));
         }
         if let Some(prohibited) = prohibited_devices {

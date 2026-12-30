@@ -1,6 +1,6 @@
 //! What goes into and comes out of the state machine.
 
-use alloc::{boxed::Box, vec::Vec};
+use alloc::{boxed::Box, sync::Arc, vec::Vec};
 use core::net::Ipv4Addr;
 
 use rusty_core_codec::{
@@ -16,10 +16,10 @@ use rusty_core_codec::{
         nsmf::{self, SmContextRef},
         nudm,
     },
-    session::{Ambr, FiveQi, Protected, TrafficProtection},
+    session::{Ambr, FiveQi, FlowRates, Protected, TrafficProtection},
 };
 use rusty_core_node::{HideKeys, NodeId};
-use rusty_core_types::{PduSessionId, Supi};
+use rusty_core_types::{PduSessionId, Qfi, Supi};
 use serde::{Deserialize, Serialize};
 
 use crate::{NoUpf, UpfReason};
@@ -210,6 +210,20 @@ pub enum NotForwarded {
     Unusable,
 }
 
+/// A flow for some packets of a session.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct OwnFlow {
+    /// The name of the rule that asks for it, see [`FlowRule::id`](npcf::FlowRule::id).
+    pub name: Arc<str>,
+    /// Its number in the session.
+    pub flow: Qfi,
+    /// How it is treated.
+    pub five_qi: FiveQi,
+    /// What it may send, if it has a guaranteed rate.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rates: Option<FlowRates>,
+}
+
 /// What the SMF reports about itself.
 ///
 /// A data session is what a phone has. The other events about sessions are about what a
@@ -224,6 +238,9 @@ pub enum Event {
         session: PduSessionId,
         /// The address of the phone in the data network.
         address: Ipv4Addr,
+        /// Its flows besides the ordinary one.
+        #[serde(skip_serializing_if = "Vec::is_empty")]
+        flows: Vec<OwnFlow>,
     },
     /// The phone, the gNB and the UPF have what the PCF decided about a data session since it was
     /// set up.
@@ -234,8 +251,14 @@ pub enum Event {
         session: PduSessionId,
         /// The most that it may use from now on.
         ambr: Ambr,
-        /// How its flow is treated from now on.
+        /// How its ordinary flow is treated from now on.
         five_qi: FiveQi,
+        /// The address of the phone in the data network, if there are other flows.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        address: Option<Ipv4Addr>,
+        /// Its other flows from now on.
+        #[serde(skip_serializing_if = "Vec::is_empty")]
+        flows: Vec<OwnFlow>,
     },
     /// A data session stays as it was, although the PCF wants something else.
     DataSessionNotChanged {
