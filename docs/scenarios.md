@@ -205,9 +205,7 @@ same bytes. If a machine dies, start its part again.
 - **The same part twice at the same time** costs only time: the first to finish a run keeps its place, and the other sees that it is the same.
 - **A shared file system** must pass on file locks between the machines, as NFS does unless it is mounted with `nolock`
   or `local_lock`. Otherwise a machine takes the unfinished runs of another for left behind and deletes them, and those fail.
-- **In Kubernetes**, an [indexed job](https://kubernetes.io/docs/tasks/job/indexed-parallel-processing-static/) numbers its
-  pods from 0 too. No script is needed: the arguments `--part` and `$(JOB_COMPLETION_INDEX)/50` are enough for a job with
-  `completions: 50`.
+- **On a server or in Kubernetes**, take the files in [On servers and clusters](clusters.md).
 - **More parts than runs** leave some without any, which then succeed.
 
 ## Format

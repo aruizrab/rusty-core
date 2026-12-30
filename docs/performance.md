@@ -50,7 +50,9 @@ worse.
 
 The runners differ and share their machines, so the same program can take 34 s on one of them and
 much longer on another. Instructions do not have that problem: Valgrind counts nearly the
-same on every runner, 5.4 million for each of 1,000 recorded phones, and the limit is 5.55 million.
+same on every runner, 5.0 million for each of 1,000 recorded phones, and the limit is 5.1 million.
+About 2.25 million of these are for SHA-256, which Valgrind counts without the instructions that
+processors have for it. With them it takes only about 5% of the time.
 That finds code that does more. It does not find code that waits for memory or the disk, or that
 only many phones make slower. For those there is the time.
 
@@ -68,6 +70,10 @@ Everything means the events in both formats, N1, N2, N3, N4 and the keys. The ta
 recording adds, and nearly all of the space: 2.9 GB as JSONL and 0.2 GB as Parquet. A run
 only writes JSONL if its scenario [asks for it](datasets.md#events), so by default all files together take 0.7 GB. Of the memory,
 3.6 KiB is there before the run starts.
+
+The table is older than [#927](https://github.com/aruizrab/rusty-core/issues/927), which took 5 to 10% from the
+time of recorded runs: with 100,000 phones on one machine, 518 to 528 µs for each instead of 576 to 581, and on
+the slowest processor of CI, an AMD EPYC 7763, 558 to 564 µs instead of 573 to 604.
 
 A [decrypted copy of N1](datasets.md#encrypted-messages) is off by default and not in these numbers. With
 20,000 phones it adds 0.3 KiB for each phone, for the keys, and less than a tenth to the time.
