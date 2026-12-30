@@ -456,7 +456,16 @@ fn a_run_can_be_too_short_for_a_device_that_hardly_ever_sends() {
         let yaml = yaml.replace("at: 1min}", &format!("at: {end}}}"));
         let (_, hints) = Scenario::parse_with_hints(&yaml).unwrap();
         let hints = hints.into_iter().map(|hint| hint.message);
+        let what = if profile.contains("first: ") {
+            "first"
+        } else {
+            "every"
+        };
         let hints = hints.map(|hint| {
+            assert!(
+                hint.ends_with(&format!("a shorter `{what}` helps")),
+                "{hint}"
+            );
             let (_, share) = hint.split_once("only about ").unwrap();
             share.split_once(" of these").unwrap().0.to_owned()
         });

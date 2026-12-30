@@ -20,4 +20,4 @@ sources:
   traffic.reading.uplink:
     kind: specification
     from: "TS 22.104 table 5.2-2, process monitoring"
-    note: "20 octets, and 28 of headers"
+    note: "20 octets, and 28 of headers. Over Ethernet, as is typical there, no frame has less than 64"

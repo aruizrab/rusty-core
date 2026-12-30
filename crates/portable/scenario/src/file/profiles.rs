@@ -23,8 +23,8 @@ use super::{
     check_requested_slices, present, requested_slices, without_default,
 };
 use crate::{
-    Authentication, GroupStream, GroupTraffic, Mix, Name, Portion, Problem, Profile, ProfileName,
-    Subscription,
+    Authentication, FirstBurst, GroupStream, GroupTraffic, Mix, Name, Portion, Problem, Profile,
+    ProfileName, Subscription,
     faults::DATA_NETWORK,
     presets::{self, Presets},
     profile::rounded,
@@ -35,6 +35,10 @@ use crate::{
 /// When something can happen first, for the phones of a group, or for those of them with a profile. That
 /// is a registration, or the opening of this data session by a step.
 type Beginnings<'a> = BTreeMap<(Name, Option<&'a ProfileName>, Option<PduSessionId>), Duration>;
+
+/// How many percent of the phones with these keys begin a stream in so many nanoseconds. Many groups
+/// can have the same profile, and working it out takes a while.
+type Shares = BTreeMap<(*const ProfileFile, Name, u64), u8>;
 
 /// The section `profiles`.
 pub(super) type Profiles = BTreeMap<ProfileName, Spanned<ProfileFile>>;
@@ -746,6 +750,7 @@ impl File {
         group: &Name,
         portion: &PortionFile<'_>,
         beginnings: &Beginnings<'_>,
+        shares: &mut Shares,
         hints: &mut Problems,
     ) {
         let earliest = |session: Option<PduSessionId>| {
@@ -764,14 +769,20 @@ impl File {
                 continue;
             };
             let left = self.traffic_end().saturating_sub(begins).as_nanos();
-            let percent = stream.begins_within(u64::try_from(left).unwrap_or(u64::MAX));
+            let left = u64::try_from(left).unwrap_or(u64::MAX);
+            let key = (ptr::from_ref(portion.keys), name.clone(), left);
+            let percent = *(shares.entry(key)).or_insert_with(|| stream.begins_within(left));
             if percent < 10 {
                 let message = format!(
                     "the run is too short for the stream {name}: only about {} of these phones begin \
-                     it before the end. A longer run or a shorter `every` helps",
+                     it before the end. A longer run, an earlier data session or a shorter `{}` helps",
                     match percent {
                         0 => "1% or less".to_owned(),
                         _ => format!("{percent}%"),
+                    },
+                    match stream.first {
+                        FirstBurst::After(_) => "first",
+                        FirstBurst::Every | FirstBurst::Random => "every",
                     }
                 );
                 hints.add(portion.at, message);
@@ -782,6 +793,7 @@ impl File {
     /// What is not wrong, but probably not what somebody wants.
     pub(super) fn profile_hints(&self, hints: &mut Problems) {
         let beginnings = self.beginnings();
+        let mut shares = Shares::new();
         for (group_name, group) in &self.groups {
             let portions = group.portions(&self.profiles);
             for portion in &portions {
@@ -796,7 +808,7 @@ impl File {
                 }
             }
             for portion in portions.iter().filter(|portion| portion.count > 0) {
-                self.say_rare_streams(group_name, portion, &beginnings, hints);
+                self.say_rare_streams(group_name, portion, &beginnings, &mut shares, hints);
             }
             let mut moving = portions.iter();
             if group.place().is_none()

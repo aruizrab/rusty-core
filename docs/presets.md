@@ -139,7 +139,7 @@ traffic:
 #   mobility: from a specification, TS 22.104 table 5.2-2
 #   traffic.reading: our own assumption. Note: nobody answers
 #   traffic.reading.every: from a specification, TS 22.104 table 5.2-2, process monitoring. Note: each sensor keeps its own time, without the deviation of up to 25% that is allowed there
-#   traffic.reading.uplink: from a specification, TS 22.104 table 5.2-2, process monitoring. Note: 20 octets, and 28 of headers
+#   traffic.reading.uplink: from a specification, TS 22.104 table 5.2-2, process monitoring. Note: 20 octets, and 28 of headers. Over Ethernet, as is typical there, no frame has less than 64
 based_on: factory_sensor/1
 open_session_after: 1s
 mobility:
