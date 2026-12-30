@@ -12,13 +12,17 @@ use core::time::Duration;
 use std::collections::BTreeSet;
 
 use common::{
-    AMF, GNB, OTHER_GNB, THIRD_GNB, amf_id, config, connect, decode, flow, good, item, release,
+    AMF, GNB, OTHER_GNB, THIRD_GNB, UPF, amf_id, config, connect, decode, flow, item, release,
     session, set_up, setup_response, wanted,
     xn::{CAPABILITIES, FIRST_KEY, other},
 };
-use rusty_core_codec::ngap::{
-    self, InitialContextSetupRequest, KGnb, ModifyRequestTransfer, PduSessionResourceModifyRequest,
-    SessionToModify,
+use rusty_core_codec::{
+    gtpu::{self, Packet},
+    ngap::{
+        self, InitialContextSetupRequest, KGnb, ModifyRequestTransfer,
+        PduSessionResourceModifyRequest, SessionToModify, SessionToSetUp,
+    },
+    traffic::TunnelDatagram,
 };
 use rusty_core_crypto::key;
 use rusty_core_gnb::{Command, Config, DataSession, Downlink, Event, Gnb, Message, Timer, Uplink};
@@ -96,6 +100,22 @@ impl Node for Any {
     }
 }
 
+/// The one of a session when the phone connects.
+const FIRST_TUNNEL: u32 = 9;
+
+/// The tunnel in the UPF of a session of the phone with this number. No other session has the same.
+fn uplink(number: u64, session: u8, tunnel: u32) -> Teid {
+    let number = u32::try_from(number).unwrap();
+    Teid(1000 + 100 * number + 10 * u32::from(session) + tunnel)
+}
+
+/// Sets a session up with this tunnel in the UPF, from 0 to 9.
+fn with_tunnel(number: u64, session: u8, tunnel: u32) -> SessionToSetUp {
+    let mut transfer = wanted();
+    transfer.uplink.teid = uplink(number, session, tunnel);
+    item(session, transfer.encode().unwrap())
+}
+
 /// The phone gets a key and three sessions.
 fn serve(number: u64, ran_ue_id: ngap::RanUeNgapId) -> Vec<ngap::Message> {
     let context = InitialContextSetupRequest {
@@ -110,7 +130,11 @@ fn serve(number: u64, ran_ue_id: ngap::RanUeNgapId) -> Vec<ngap::Message> {
     let sessions = ngap::PduSessionResourceSetupRequest {
         amf_ue_id: amf_id(number),
         ran_ue_id,
-        ..set_up(SESSIONS.map(good).into())
+        ..set_up(
+            SESSIONS
+                .map(|session| with_tunnel(number, session, FIRST_TUNNEL))
+                .into(),
+        )
     };
     vec![context.into(), sessions.into()]
 }
@@ -319,16 +343,19 @@ enum InCore {
     SetUp(u32),
     /// Treats its flow in this way.
     Change(u8),
+    /// The UPF does not know its tunnel any more, and says so when a packet comes.
+    Lose,
 }
 
 fn change_in_core(sim: &mut World, random: &mut RandomStream, events: &mut Seen) {
     let index = random.below(known(sim).len() as u64);
     let number = SESSIONS[usize::try_from(random.below(3)).unwrap()];
     let any = u8::try_from(random.below(5)).unwrap();
-    let steps: &[_] = match random.below(4) {
+    let steps: &[_] = match random.below(5) {
         0 => &[InCore::End],
         1 => &[InCore::SetUp(any.into())],
         2 => &[InCore::End, InCore::SetUp(any.into())],
+        3 => &[InCore::Lose],
         _ => &[InCore::Change(5 + any)],
     };
     for step in steps {
@@ -347,22 +374,35 @@ fn in_core(sim: &mut World, index: u64, number: u8, step: InCore, events: &mut S
     let (node, ran_ue_id) = known(sim)[usize::try_from(index).unwrap()];
     let amf_ue_id = amf_id(index);
     let message: ngap::Message = match step {
+        InCore::Lose => {
+            // Only one of them can exist.
+            for tunnel in 0..=FIRST_TUNNEL {
+                let unknown = Packet {
+                    teid: Teid(0),
+                    sequence: Some(0),
+                    container: None,
+                    message: gtpu::Message::ErrorIndication {
+                        teid: uplink(index, number, tunnel),
+                        address: [192, 0, 2, 100].into(),
+                    },
+                };
+                let datagram = TunnelDatagram::new(unknown.encode().unwrap());
+                sim.send(UPF, node, Message::N3(datagram), events);
+            }
+            return;
+        }
         InCore::End => ngap::PduSessionResourceReleaseCommand {
             amf_ue_id,
             ran_ue_id,
             ..release(&[number])
         }
         .into(),
-        InCore::SetUp(tunnel) => {
-            let mut transfer = wanted();
-            transfer.uplink.teid = Teid(1000 + tunnel);
-            ngap::PduSessionResourceSetupRequest {
-                amf_ue_id,
-                ran_ue_id,
-                ..set_up(vec![item(number, transfer.encode().unwrap())])
-            }
-            .into()
+        InCore::SetUp(tunnel) => ngap::PduSessionResourceSetupRequest {
+            amf_ue_id,
+            ran_ue_id,
+            ..set_up(vec![with_tunnel(index, number, tunnel)])
         }
+        .into(),
         InCore::Change(five_qi) => {
             let transfer = ModifyRequestTransfer {
                 ambr: None,
@@ -613,8 +653,10 @@ fn gnbs_agree_on_what_the_core_changes_meanwhile() {
         (&[], GNB, add(OTHER_GNB, &[5, 6]), true),
         (&[5, 6], GNB, add(THIRD_GNB, &[]), true),
     ];
-    let changes: [&[InCore]; 5] = [
+    let changes: [&[InCore]; 7] = [
         &[InCore::End],
+        &[InCore::Lose],
+        &[InCore::Lose, InCore::SetUp(1)],
         &[InCore::Change(8)],
         &[InCore::End, InCore::SetUp(1)],
         &[InCore::End, InCore::SetUp(1), InCore::Change(8)],

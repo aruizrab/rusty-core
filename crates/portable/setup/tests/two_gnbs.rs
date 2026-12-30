@@ -65,6 +65,9 @@ fn views(simulation: &Simulation) -> [BTreeSet<Pair>; 3] {
         }
         for (first, gnb) in gnbs(simulation) {
             if let Some((second, sessions)) = gnb.second_of(id) {
+                // It has to know them too, or nobody ends them at the second one.
+                let own: BTreeSet<_> = gnb.data_sessions(id).map(|(session, _)| session).collect();
+                let sessions = sessions.filter(|session| own.contains(session));
                 views[1].insert((id, first, second, sessions.collect()));
             }
         }
@@ -166,4 +169,23 @@ fn all_agree_after_faults() {
     let mut found = Seen::default();
     let pairs: usize = (0..6).map(|seed| run(&yaml, seed, &mut found)).sum();
     assert!(pairs > 10, "{pairs}");
+}
+
+/// A UPF that restarts knows no session any more, so the gNBs let them go.
+#[test]
+fn all_agree_after_a_restart_of_the_upf() {
+    let restart = "timeline:
+  pings: {at: 12s, who: walkers, do: ping, every: 1s}
+  crash: {at: 20s, who: upf, do: restart}
+";
+    let yaml = EXAMPLE.replace("timeline:\n", restart);
+    assert_ne!(yaml, EXAMPLE);
+    let mut found = Seen::default();
+    // No phone keeps a second gNB, because no session is left that could use it.
+    for seed in 0..6 {
+        assert_eq!(run(&yaml, seed, &mut found), 0, "seed {seed}");
+    }
+    for name in ["SecondGnbAdded", "TunnelLost"] {
+        assert!(found.0.contains(name), "{name}");
+    }
 }

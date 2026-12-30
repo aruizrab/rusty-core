@@ -444,6 +444,7 @@ impl Gnb {
             }
             Err(error) => ctx.emit(|| Event::Unsendable(error)),
         }
+        self.go_on(connection.ran_id, ctx);
     }
 
     /// Releases sessions (§8.2.2.2). It confirms those that it does not have as well,
