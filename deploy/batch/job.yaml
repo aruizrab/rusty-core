@@ -24,6 +24,10 @@ spec:
         onExitCodes:
           operator: In
           values: [2]
+      - action: FailIndex # Runs of this part failed, and would fail again.
+        onExitCodes:
+          operator: In
+          values: [3]
       - action: Ignore # The cluster took the pod away. That is no failure of the part.
         onPodConditions:
           - type: DisruptionTarget

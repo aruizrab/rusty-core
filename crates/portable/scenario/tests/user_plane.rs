@@ -466,7 +466,7 @@ fn groups_send_to_a_server() {
     let everywhere = "servers: {cache: {}}";
     for sends in [
         "device: sensor",
-        "traffic: {every: 1s, uplink: {packets: 1, octets: 100}}",
+        "traffic: {app: {every: 1s, uplink: {packets: 1, octets: 100}}}",
     ] {
         let group = format!("open_session_after: 1s, {sends}, server: cache");
         let scenario = parse(&with_group(everywhere, &group));
@@ -675,7 +675,7 @@ fn a_group_with_a_slice_needs_a_way_for_that() {
   near: {slices: [\"2\"], gnbs: [west]}
 servers:
   cache: {}";
-    let traffic = "traffic: {every: 1s, uplink: {packets: 1, octets: 100}}, open_session_after: 1s, server: cache,";
+    let traffic = "traffic: {app: {every: 1s, uplink: {packets: 1, octets: 100}}}, open_session_after: 1s, server: cache,";
     // A step for one phone, one for all of them, and the traffic of the group.
     for (step, keys) in [
         ("p: {at: 2s, who: many-1, do: ping, server: cache}", ""),

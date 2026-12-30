@@ -1,13 +1,13 @@
 //! The steps of a scenario in the form in which a run keeps them.
 
-use std::{collections::BTreeMap, net::Ipv4Addr, time::Duration};
+use std::{collections::BTreeMap, time::Duration};
 
 use rusty_core_node::{NodeId, Time};
 use rusty_core_pcf as pcf;
 use rusty_core_radio::Mobility;
 use rusty_core_scenario::{
-    self as scenario, Action, GroupTraffic, MisbehaviorKind, Name, PhoneRate, PolicyChange, Repeat,
-    Span, Spread, Step, What, Withdrawal, chance,
+    self as scenario, Action, MisbehaviorKind, Name, PhoneRate, PolicyChange, Repeat, Span, Spread,
+    Step, What, Withdrawal, chance,
 };
 use rusty_core_types::PduSessionId;
 use rusty_core_ue::{self as ue, Command};
@@ -96,19 +96,6 @@ pub(crate) enum Order {
     },
     NetworkDeregister,
     NetworkCloseSession(PduSessionId),
-}
-
-/// What each phone of a group does by itself once it registers.
-#[derive(Clone, Serialize, Deserialize)]
-pub(super) struct Habit {
-    /// After how long it opens its data session.
-    pub(super) wait: Duration,
-    /// The host with which it exchanges traffic.
-    to: Ipv4Addr,
-    /// What it sends then, and which share of the phones sends every packet.
-    traffic: Option<(ue::Traffic, u8)>,
-    /// Until when.
-    until: Time,
 }
 
 impl Planned {
@@ -563,57 +550,9 @@ fn rounds(left: Duration, every: Duration) -> u32 {
     u32::try_from(rounds).unwrap_or(u32::MAX)
 }
 
-impl Habit {
-    pub(super) fn new(
-        wait: Duration,
-        traffic: Option<&GroupTraffic>,
-        to: Ipv4Addr,
-        until: Duration,
-    ) -> Self {
-        let traffic = traffic.map(|traffic| {
-            let of_phone = ue::Traffic {
-                every: traffic.every,
-                timing: match traffic.timing {
-                    scenario::Timing::Random => ue::Timing::Random,
-                    scenario::Timing::Steady => ue::Timing::Steady,
-                },
-                uplink: traffic.uplink,
-                downlink: traffic.downlink,
-                real: false,
-            };
-            (of_phone, traffic.real_percent)
-        });
-        Self {
-            wait,
-            to,
-            traffic,
-            until: Time::ZERO.after(until),
-        }
-    }
-
-    /// What this phone does then. It sends nothing if the answers would come too late.
-    pub(super) fn orders(
-        &self,
-        seed: u64,
-        phone: NodeId,
-        now: Time,
-    ) -> impl Iterator<Item = Order> {
-        let open = open_session(&scenario::OpenSession::new(SESSION_OF_GROUP));
-        let traffic = self.traffic.as_ref().filter(|_| now < self.until);
-        let traffic = traffic.map(|(traffic, real_percent)| Command::StartTraffic {
-            session: SESSION_OF_GROUP,
-            to: self.to,
-            traffic: ue::Traffic {
-                real: chance::sends_real_packets(*real_percent, seed, &Identity(phone)),
-                ..*traffic
-            },
-            until: self.until,
-        });
-        [Some(open), traffic]
-            .into_iter()
-            .flatten()
-            .map(Order::Phone)
-    }
+/// How a phone of a group opens its data session by itself.
+pub(super) fn habit() -> Order {
+    Order::Phone(open_session(&scenario::OpenSession::new(SESSION_OF_GROUP)))
 }
 
 fn open_session(open: &scenario::OpenSession) -> Command {
