@@ -16,6 +16,7 @@ use super::{
     elements::{InvalidElement, message_list},
     session::{MAX_FLOWS, MAX_SESSIONS, read_failed_flows, write_failed_flows},
 };
+use crate::session::Protected;
 
 /// `maxnoofCellsinUEHistoryInfo` (TS 38.413 §9.4.7).
 pub(crate) const MAX_CELLS: usize = 16;
@@ -291,14 +292,15 @@ impl Aper for HandoverRequiredTransfer {
 
 /// The new gNB can take over a session (TS 38.413 §9.3.4.11).
 ///
-/// A report about the protection of user traffic and a second tunnel answer requests that these
-/// types cannot make. They count as not understood.
+/// A second tunnel answers a request that these types cannot make. It counts as not understood.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct HandoverAcceptedTransfer {
     /// Where the UPF sends what goes to the phone, once the phone is there.
     pub downlink: Tunnel,
     /// Where the packets go that the old gNB still has, if they are forwarded.
     pub forwarding: Option<Tunnel>,
+    /// How the new gNB protects the packets. It has to say so if something was only preferred.
+    pub protected: Option<Protected>,
     /// The flows that the new gNB takes over, 1 to 64.
     pub flows: Vec<FlowToMove>,
     /// The flows that it does not, and why, at most 64.
@@ -309,29 +311,36 @@ pub struct HandoverAcceptedTransfer {
 
 impl Aper for HandoverAcceptedTransfer {
     fn read(from: &mut Decoder<'_>) -> Read<Self> {
-        from.sequence(|from, [is_forwarded, security, has_failed, has_bearers]| {
-            let downlink = Aper::read(from)?;
-            let forwarding = from.optional(is_forwarded)?;
-            if security {
-                return Err(Unreadable::NotUnderstood);
-            }
-            Ok(Self {
-                downlink,
-                forwarding,
-                flows: from.list(MAX_FLOWS)?,
-                failed_flows: read_failed_flows(from, has_failed)?,
-                bearers: read_bearers(from, has_bearers)?,
-            })
-        })
+        from.sequence(
+            |from, [is_forwarded, is_protected, has_failed, has_bearers]| {
+                let downlink = Aper::read(from)?;
+                let forwarding = from.optional(is_forwarded)?;
+                Ok(Self {
+                    downlink,
+                    forwarding,
+                    protected: from.optional(is_protected)?,
+                    flows: from.list(MAX_FLOWS)?,
+                    failed_flows: read_failed_flows(from, has_failed)?,
+                    bearers: read_bearers(from, has_bearers)?,
+                })
+            },
+        )
     }
 
     fn write(&self, to: &mut Writer<'_>) -> Write {
         let has_failed = !self.failed_flows.is_empty();
         let has_bearers = !self.bearers.is_empty();
-        let present = [self.forwarding.is_some(), false, has_failed, has_bearers];
+        let is_protected = self.protected.is_some();
+        let present = [
+            self.forwarding.is_some(),
+            is_protected,
+            has_failed,
+            has_bearers,
+        ];
         begin_sequence(to, present);
         self.downlink.write(to)?;
         (self.forwarding.iter()).try_for_each(|tunnel| tunnel.write(to))?;
+        (self.protected.iter()).try_for_each(|protected| protected.write(to))?;
         write_list(&self.flows, MAX_FLOWS, to)?;
         write_failed_flows(&self.failed_flows, to)?;
         write_bearers(&self.bearers, to)

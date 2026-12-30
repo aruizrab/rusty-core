@@ -14,7 +14,9 @@ use crate::file::{
     self, MIN_MEASURE_EVERY, Problems, TablesFile, Time, Word, check_periodic_update, check_slices,
     check_tables, other_than_usual, present, table_formats, word,
 };
-use crate::{Ciphering, Interface, MEASURE_EVERY, Problem, TableFormat, spanned::Spanned};
+use crate::{
+    Ciphering, Interface, MEASURE_EVERY, Problem, TableFormat, UserTraffic, spanned::Spanned,
+};
 
 mod keys;
 mod n6;
@@ -39,6 +41,8 @@ pub struct Configuration {
     pub slices: Vec<Snssai>,
     /// Encryption of NAS signaling.
     pub ciphering: Ciphering,
+    /// Protection of the packets of phones on the radio.
+    pub user_traffic: UserTraffic,
     /// How often a phone without a connection says that it is still there, if not as often as
     /// usual.
     pub periodic_update: Option<Duration>,
@@ -186,6 +190,8 @@ struct NetworkFile {
     slices: Spanned<Vec<Spanned<Snssai>>>,
     #[serde(default, deserialize_with = "word")]
     ciphering: Ciphering,
+    #[serde(default)]
+    user_traffic: UserTraffic,
     #[serde(default, deserialize_with = "present")]
     periodic_update: Option<Spanned<Time>>,
 }
@@ -429,6 +435,7 @@ impl File {
             plmn: self.network.plmn,
             slices,
             ciphering: self.network.ciphering,
+            user_traffic: self.network.user_traffic,
             periodic_update: other_than_usual(self.network.periodic_update),
             n2: N2 {
                 addresses: addresses.unwrap_or_else(|| vec![LOCAL.into()]),

@@ -2,7 +2,11 @@
 
 use alloc::{collections::BTreeMap, vec::Vec};
 
-use rusty_core_codec::sbi::{RequestId, namf, nsmf::SmContextRef};
+use rusty_core_codec::sbi::{
+    AnsweredRequests, RequestId,
+    namf::{self, Transferred},
+    nsmf::SmContextRef,
+};
 use rusty_core_node::NodeId;
 use rusty_core_types::{PduSessionId, SmallMap, Snssai, Supi};
 use serde::{Deserialize, Serialize};
@@ -22,6 +26,8 @@ pub(crate) struct Route {
     pub smf: NodeId,
     pub slice: Snssai,
     pub state: State,
+    /// The latest message that the SMF sent for the session.
+    pub last_transfer: Option<RequestId>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -60,6 +66,11 @@ pub(crate) struct Question {
 pub(crate) struct Sessions {
     routes: BTreeMap<Supi, SmallMap<PduSessionId, Route>>,
     questions: BTreeMap<RequestId, Question>,
+    /// Contexts that are gone already, although the SMF has not named them yet, by the question that
+    /// it may answer with one of them.
+    pub(crate) gone: BTreeMap<RequestId, Vec<SmContextRef>>,
+    /// What SMFs had for phones and gNBs, and what became of it.
+    pub(crate) transfers: AnsweredRequests<Result<Transferred, namf::Error>>,
 }
 
 impl Sessions {
@@ -93,22 +104,41 @@ impl Sessions {
         route.and_then(|route| route.owner()) == Some(owner)
     }
 
-    /// Finds the session that an SMF has something for.
+    /// Finds the session that an SMF has something for. This is then the latest that the SMF sent
+    /// for it.
     ///
     /// # Errors
     ///
-    /// If this SMF does not serve it. Another one does if the phone has begun anew
-    /// (TS 29.518 §5.2.2.3.1.2).
-    pub(crate) fn served_by(
-        &self,
-        smf: NodeId,
+    /// If the phone does not have this session. If another SMF serves the one that has its number
+    /// now, the phone has begun anew (TS 29.518 §5.2.2.3.1.2). Also if a later message overtook
+    /// this one, which would undo what that did.
+    pub(crate) fn next_transfer(
+        &mut self,
+        owner: Owner,
         supi: Supi,
         session: PduSessionId,
+        id: RequestId,
     ) -> Result<Owner, namf::Error> {
-        match self.route(supi, session) {
-            Some(route) if route.smf != smf => Err(namf::Error::InvalidSmContext),
-            route => (route.and_then(|route| route.owner())).ok_or(namf::Error::ContextNotFound),
+        let of_phone = self.routes.get_mut(&supi);
+        let route = of_phone.and_then(|of_phone| of_phone.get_mut(&session));
+        let route = route.ok_or(namf::Error::ContextNotFound)?;
+        if route.smf != owner.smf {
+            return Err(namf::Error::InvalidSmContext);
         }
+        if route.owner() != Some(owner) {
+            return Err(namf::Error::ContextNotFound);
+        }
+        if route.last_transfer > Some(id) {
+            return Err(namf::Error::TimedOutRequest);
+        }
+        route.last_transfer = Some(id);
+        Ok(owner)
+    }
+
+    /// Whether any phone has this session.
+    pub(crate) fn has(&self, owner: Owner) -> bool {
+        let mut routes = self.routes.values().flat_map(SmallMap::values);
+        routes.any(|route| route.owner() == Some(owner))
     }
 
     /// The sessions that this SMF has a context for.

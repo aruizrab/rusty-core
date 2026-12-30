@@ -65,9 +65,10 @@ or opens a new one.
 | `fix`, `perf`, `revert` or `build` | 0.2.0 to 0.2.1 | 1.2.0 to 1.2.1 |
 | Only other types | No release | No release |
 
-- **More than a title:** write it under `Unreleased` in the [changelog](../CHANGELOG.md),
+- **More than a title:** write it into a new file in [`changelog/`](../changelog/README.md),
   for example what users have to change, or the advisory of a fixed vulnerability. It
-  comes first in the next release.
+  comes first in the next release, after any text that is still under `Unreleased` in the
+  [changelog](../CHANGELOG.md). Preparing the release removes the files.
 - **A merge from the private fork of an advisory:** GitHub gives it the title `Merge commit from fork`. It counts as a
   `fix`, so [a release comes after it](../SECURITY.md#how-a-fix-gets-out).
 - **Another version:** set a higher one in `Cargo.toml` and both lock files, such as `1.0.0-dev`.

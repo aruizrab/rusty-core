@@ -221,9 +221,15 @@ impl Amf {
         ctx: &mut Ctx<'_, Self>,
     ) {
         let ran_id = message.ran_ue_id;
+        let NasPdu(octets) = message.nas;
+        let mut there = self.phones.named(gnb, None, Some(ran_id));
+        if let Some(id) = there.find(|id| self.phones.has_accepted(*id, &octets)) {
+            // A copy of the message that made this connection. SCTP makes none, but a fault can.
+            ctx.emit(|| Event::UnexpectedNas(id));
+            return;
+        }
         // The gNB gives a number again only if it has forgotten the phone that had it.
         self.forget_named(gnb, None, Some(ran_id), ctx);
-        let NasPdu(octets) = message.nas;
         if octets.len() > MAX_NEW_MESSAGE || self.is_full(gnb) && !self.is_known(&octets) {
             return self.turn_away(gnb, ran_id, ctx);
         }

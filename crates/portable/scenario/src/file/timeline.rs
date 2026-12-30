@@ -21,7 +21,7 @@ use crate::{
     Action, FaultInterface, MessageEffect, MessageFault, Misbehavior, MisbehaviorKind, Name,
     OpenSession, PhoneRate, Ping, PolicyChange, SessionType, Spread, Step, What, Who, Withdrawal,
     events::Kind,
-    faults::{DATA_NETWORK, FUNCTIONS, NSSF, PCF, UPF},
+    faults::{DATA_NETWORK, EIR, FUNCTIONS, NSSF, PCF, UPF},
     spanned::Spanned,
 };
 
@@ -83,8 +83,9 @@ pub(super) struct StepFile {
     #[serde(rename = "do")]
     #[schemars(with = "ActionWord")]
     pub(super) action: Spanned<Word<ActionWord>>,
-    /// After how long it is undone: messages are safe again, a slice comes back, or a policy
-    /// ends. It can be a range. Until the end of the run if absent.
+    /// After how long it is undone: messages are safe again, a slice comes back, a policy ends, or
+    /// each phone that vanished registers again, counted from its own turn. It can be a
+    /// range. Until the end of the run if absent.
     #[serde(default, rename = "for", deserialize_with = "present")]
     #[schemars(with = "SpanFile", transform = without_default)]
     pub(super) lasts: Option<Spanned<SpanFile>>,
@@ -120,6 +121,11 @@ pub(super) struct StepFile {
     #[serde(default, deserialize_with = "present")]
     #[schemars(with = "u8", range(min = 1, max = 15), extend("default" = DEFAULT_SESSION.get()))]
     session: Option<Spanned<PduSessionId>>,
+    /// Whether a phone still has its keys when it comes back after `vanish`. Without it, a phone
+    /// that was not deregistered before has lost them, as with an empty battery (TS 24.501 §4.4.2.1).
+    #[serde(default, deserialize_with = "present")]
+    #[schemars(with = "bool", extend("default" = false))]
+    keeps_keys: Option<Spanned<bool>>,
     /// The server that has to answer a `ping`, by its name in `servers`. If absent, `internet`.
     #[serde(default, deserialize_with = "present")]
     #[schemars(with = "Name", extend("default" = DATA_NETWORK))]
@@ -211,6 +217,9 @@ pub(super) enum ActionWord {
     /// The phone deregisters because it is being switched off, so it does not
     /// wait for an answer (TS 24.501 §5.5.2.2).
     SwitchOff,
+    /// The phone is gone from one moment to the next and tells nobody, as with an empty battery.
+    /// With `for`, it registers again after that time, if it was registered before or about to be.
+    Vanish,
     /// The network deregisters the phone (TS 24.501 §5.5.2.3).
     NetworkDeregister,
     /// The phone asks for a data session (TS 24.501 §6.4.1).
@@ -269,6 +278,7 @@ impl ActionWord {
             Self::Register
             | Self::Deregister
             | Self::SwitchOff
+            | Self::Vanish
             | Self::NetworkDeregister
             | Self::OpenSession
             | Self::CloseSession
@@ -305,7 +315,7 @@ impl ActionWord {
 
     /// Whether `for` can undo it.
     const fn can_end(self) -> bool {
-        matches!(self.is_for(), For::Links | For::Function(_))
+        matches!(self, Self::Vanish) || matches!(self.is_for(), For::Links | For::Function(_))
     }
 }
 
@@ -326,6 +336,7 @@ fn ends(interface: FaultInterface) -> &'static [Kind] {
             Other("smf"),
             Other(NSSF),
             Other(PCF),
+            Other(EIR),
         ],
     }
 }
@@ -385,7 +396,8 @@ impl StepFile {
         let of_many = "what phones do, and to `restart` and `disconnect`";
         let of_links = "`drop`, `delay`, `change` and `duplicate`";
         let of_sessions = "`open_session`, `close_session`, `network_close_session` and `ping`";
-        let ending = "`drop`, `delay`, `change`, `duplicate`, `withdraw_slice` and `change_policy`";
+        let ending = "`vanish`, `drop`, `delay`, `change`, `duplicate`, `withdraw_slice` and \
+                      `change_policy`";
         let slices = "`withdraw_slice` and `change_policy`";
         let policy = "`change_policy`";
         for (key, found, allowed, only) in [
@@ -412,6 +424,12 @@ impl StepFile {
                 "`open_session`",
             ),
             ("dnn", place(self.dnn.as_ref()), opens, "`open_session`"),
+            (
+                "keeps_keys",
+                place(self.keeps_keys.as_ref()),
+                word == ActionWord::Vanish,
+                "`vanish`",
+            ),
             ("chance", place(self.chance.as_ref()), links, of_links),
             ("skip", place(self.skip.as_ref()), links, of_links),
             ("count", place(self.count.as_ref()), links, of_links),
@@ -543,6 +561,9 @@ impl StepFile {
         match self.word() {
             ActionWord::Deregister => Action::Deregister,
             ActionWord::SwitchOff => Action::SwitchOff,
+            ActionWord::Vanish => Action::Vanish {
+                keeps_keys: self.keeps_keys.as_ref().is_some_and(|keeps| keeps.value),
+            },
             ActionWord::NetworkDeregister => Action::NetworkDeregister,
             ActionWord::OpenSession => {
                 let session_type = self.session_type.as_ref();
@@ -879,7 +900,8 @@ impl File {
     pub(super) fn functions(&self) -> impl Iterator<Item = &'static str> {
         let nssf = self.network.nssf.as_ref().map(|_| NSSF);
         let pcf = self.network.pcf.as_ref().map(|_| PCF);
-        FUNCTIONS.into_iter().chain(nssf).chain(pcf)
+        let eir = self.network.eir.as_ref().map(|_| EIR);
+        FUNCTIONS.into_iter().chain(nssf).chain(pcf).chain(eir)
     }
 
     /// Whether a gNB, function or anything else that is no phone has this name.

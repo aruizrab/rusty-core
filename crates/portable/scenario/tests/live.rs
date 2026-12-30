@@ -5,8 +5,8 @@ use std::time::Duration;
 
 use rusty_core_crypto::Profile;
 use rusty_core_scenario::{
-    Access, Authentication, Ciphering, Configuration, Interface, KeyFile, N6, Problem, SctpChoice,
-    TableFormat,
+    Access, Authentication, Ciphering, Configuration, Interface, KeyFile, N6, Problem, Protection,
+    SctpChoice, TableFormat,
 };
 
 const SMALL: &str = "
@@ -47,6 +47,9 @@ fn a_small_configuration_serves_only_this_machine() {
     let slices: Vec<_> = found.slices.iter().map(ToString::to_string).collect();
     assert_eq!(slices, ["1", "2-0000FF"]);
     assert_eq!(found.ciphering, Ciphering::Nea2);
+    let traffic = found.user_traffic;
+    let required = [Protection::Required; 2];
+    assert_eq!([traffic.integrity, traffic.ciphering], required);
     let local = Ipv4Addr::new(127, 0, 0, 5);
     assert_eq!(found.n2.addresses, [local]);
     assert_eq!(found.n2.sctp, SctpChoice::Auto);
@@ -69,7 +72,7 @@ fn a_small_configuration_serves_only_this_machine() {
 fn everything_can_be_configured() {
     let yaml = "
 format: 1
-network: {plmn: 001-01, slices: [1], ciphering: nea0, periodic_update: 10min}
+network: {plmn: 001-01, slices: [1], ciphering: nea0, user_traffic: {integrity: not_needed, ciphering: preferred}, periodic_update: 10min}
 n2: {addresses: [192.0.2.1, \"2001:db8::1\"], sctp: user_space, limits: {gnbs: 2, new_phones: 30}}
 n3: {address: 192.0.2.2}
 n6: {access: sockets, allow: [192.168.1.0/24, 10.0.0.1]}
@@ -81,6 +84,9 @@ capture: {interfaces: [n4, n2, n3], tables: [parquet], measure_every: 10s, real_
 ";
     let found = Configuration::parse(yaml).unwrap();
     assert_eq!(found.ciphering, Ciphering::Nea0);
+    let traffic = found.user_traffic;
+    let expected = [Protection::NotNeeded, Protection::Preferred];
+    assert_eq!([traffic.integrity, traffic.ciphering], expected);
     assert_eq!(found.periodic_update, Some(Duration::from_secs(600)));
     let addresses: Vec<_> = found.n2.addresses.iter().map(ToString::to_string).collect();
     assert_eq!(addresses, ["192.0.2.1", "2001:db8::1"]);

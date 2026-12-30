@@ -74,7 +74,11 @@
 //! - It ignores a time that the network sets when it makes the phone leave or does not serve
 //!   it (T3346, issue #376).
 //! - What arrives over the radio does not say to which connection it belongs. If a phone
-//!   connects again, it takes a late message for the old connection as one for the new.
+//!   connects again, it takes a late message for the old connection as one for the new, also the end
+//!   of the old one. A real phone has another identity on the radio (C-RNTI) in each connection. Here
+//!   only a fault makes a message late, or keeps the end of a connection from the phone. For the same
+//!   reason, a gNB takes a late copy of the message of an earlier connection for a new one, and ends the
+//!   connection that the phone has by then.
 //! - It believes a Registration Reject without protection that has cause 81 or 82,
 //!   against TS 24.501 §4.4.4.2, because the codec reads both as an unspecified
 //!   error.
@@ -121,6 +125,7 @@ mod ping;
 mod radio_keys;
 mod refusals;
 mod registration;
+mod second_gnb;
 mod service;
 mod session;
 mod sim_card;
@@ -128,6 +133,7 @@ mod slices;
 mod traffic;
 mod unsent;
 mod update;
+mod vanishing;
 mod waits;
 
 pub use data_session::DataSession;
@@ -168,6 +174,7 @@ use slices::Slices;
 use traffic::OwnTraffic;
 use unsent::{Unsent, What};
 use update::{Update, UpdateEvery};
+use vanishing::Vanished;
 use waits::Waits;
 
 type Ctx<'a> = rusty_core_node::Ctx<'a, Phone>;
@@ -270,6 +277,8 @@ struct Deregistered {
     register_elsewhere: bool,
     /// Runs while a phone that is switched off still has a radio connection.
     power_off: Option<TimerId>,
+    /// Only if it vanished and is still away.
+    vanished: Option<Vanished>,
 }
 
 /// What a phone waits for before it registers.
@@ -457,6 +466,7 @@ impl Phone {
     }
 
     fn handle_command(&mut self, command: Command, ctx: &mut Ctx<'_>) {
+        self.come_back(&command, ctx);
         match command {
             Command::Register => {
                 self.forget_wanted(ctx);
@@ -477,6 +487,7 @@ impl Phone {
                     phone.leave_network(state, true, ctx)
                 });
             }
+            Command::Vanish { keeps_keys } => self.vanish(keeps_keys, ctx),
             Command::OpenSession {
                 session,
                 session_type,
@@ -566,19 +577,15 @@ impl Phone {
         }
         // Whatever it says, its gNB knows it.
         self.stop_arriving(ctx);
-        let downlink = match downlink {
-            Downlink::Data {
-                session, packet, ..
-            } => return self.receive_packet(session, &packet, ctx),
-            Downlink::HandOver {
-                to,
-                command,
-                without,
-            } => return self.hand_over(to, command, &without, ctx),
-            Downlink::NewKey(count) => return self.take_new_key(count, ctx),
-            Downlink::SessionReleased { session } => return self.lose_user_plane(session),
-            Downlink::Arrived => return self.check_area(ctx),
-            other => other,
+        if let Downlink::Data {
+            session, packet, ..
+        } = downlink
+        {
+            self.receive_packet(session, &packet, ctx);
+            return;
+        }
+        let Some(downlink) = self.obey_gnb(downlink, ctx) else {
+            return;
         };
         if self.has_heard_about_room(&downlink, ctx) {
             return;
@@ -661,6 +668,9 @@ impl Phone {
                 | Downlink::HandOver { .. }
                 | Downlink::NewKey(_)
                 | Downlink::Arrived
+                | Downlink::UseSecond { .. }
+                | Downlink::SecondServes(_)
+                | Downlink::LeaveSecond
                 | Downlink::Data { .. },
             ) => {
                 let from = phone.gnb;
@@ -668,6 +678,33 @@ impl Phone {
                 state
             }
         });
+    }
+
+    /// Does what a gNB says about gNBs and the keys for them. Returns the message if it is about
+    /// something else.
+    fn obey_gnb(&mut self, downlink: Downlink, ctx: &mut Ctx<'_>) -> Option<Downlink> {
+        match downlink {
+            Downlink::HandOver {
+                to,
+                command,
+                without,
+            } => self.hand_over(to, command, &without, ctx),
+            Downlink::NewKey(count) => self.take_new_key(count, ctx),
+            Downlink::SessionReleased { session } => self.lose_user_plane(session),
+            Downlink::Arrived => self.check_area(ctx),
+            Downlink::UseSecond {
+                gnb,
+                command,
+                counter,
+                sessions,
+            } => self.use_second(gnb, command, counter, sessions, ctx),
+            Downlink::SecondServes(sessions) => self.second_serves(sessions, ctx),
+            Downlink::LeaveSecond => {
+                self.forget_second(ctx);
+            }
+            other => return Some(other),
+        }
+        None
     }
 
     /// The phone finds out why when it wants to use the session. In any other state, it has given
@@ -684,6 +721,7 @@ impl Phone {
             Timer::SuciLifetime => return self.identity.forget_suci(ctx),
             Timer::Measurement => return self.measure_again(ctx),
             Timer::Arrival => return self.not_arrived(ctx),
+            Timer::SecondArrival => return self.lose_second(ctx),
             Timer::Misbehave => return self.misbehave(ctx),
             Timer::NoRoom => return self.try_again_for_room(ctx),
             _ => {}
@@ -899,6 +937,10 @@ impl Phone {
 
     /// A registered phone without a connection waits for the network to call it (TS 38.304 §7.1).
     fn listen_if_idle(&mut self, ctx: &mut Ctx<'_>) {
+        if self.has_vanished() {
+            // The gNB does not learn that it calls nobody.
+            return;
+        }
         let wanted = match &self.state {
             State::Registered(registered) if !registered.has_radio() => {
                 registered.guti.map(|guti| (self.gnb, guti.s_tmsi()))
@@ -963,6 +1005,7 @@ impl Phone {
         }
         if matches!(uplink, Uplink::Connect { .. }) {
             self.stop_arriving(ctx);
+            self.forget_second(ctx);
             self.choose_gnb(ctx.now());
             self.tries_here();
         }
@@ -981,8 +1024,15 @@ impl Node for Phone {
             Input::Timer(timer) => self.handle_timer(timer, ctx),
             Input::Message { from, message } => match message {
                 Message::Command(command) => self.handle_command(command, ctx),
+                Message::Downlink(downlink) if self.has_vanished() => {
+                    Self::miss(from, &downlink, ctx);
+                }
+                Message::NotSent(_) if self.has_vanished() => {}
                 Message::Downlink(downlink) if from == self.gnb => {
                     self.handle_downlink(downlink, ctx);
+                }
+                Message::Downlink(downlink) if self.is_second_gnb(from) => {
+                    self.hear_second(&downlink, ctx);
                 }
                 Message::NotSent(uplink) => self.send_there(from, uplink, ctx),
                 Message::Downlink(_) | Message::Uplink(_) => {
@@ -990,6 +1040,7 @@ impl Node for Phone {
                 }
             },
         }
+        self.forget_second_if_idle(ctx);
         self.open_wanted(ctx);
         self.send_waiting(ctx);
         self.listen_if_idle(ctx);

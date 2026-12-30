@@ -15,8 +15,8 @@ use serde_saphyr::options::MergeKeyPolicy;
 use serde_saphyr::{Budget, Location, UserMessageFormatter};
 
 use crate::{
-    Authentication, Capture, Gnb, Interface, MEASURE_EVERY, Name, Network, Nssf, Pcf, Phone,
-    Problem, Scenario, Security, Stop, Subscription, TableFormat, UpfChoice,
+    Authentication, Capture, Eir, Gnb, Interface, MEASURE_EVERY, Name, Network, Nssf, Pcf, Phone,
+    Problem, RadioProtection, Scenario, Security, Stop, Subscription, TableFormat, UpfChoice,
     events::TIMELINE,
     faults::{DATA_NETWORK, UPF},
     groups::traffic_end,
@@ -117,6 +117,11 @@ struct NetworkFile {
     #[serde(default, deserialize_with = "present")]
     #[schemars(with = "NssfFile", transform = without_default)]
     nssf: Option<NssfFile>,
+    /// The equipment identity register (5G-EIR), which keeps devices out of the network. If
+    /// absent, the network has none, and no phone is asked which device it is.
+    #[serde(default, deserialize_with = "present")]
+    #[schemars(with = "EirFile", transform = without_default)]
+    eir: Option<EirFile>,
     /// How often a phone without a connection says that it is still there, which is every hour
     /// if absent. If it is silent for longer, the core gives it up.
     #[serde(default, deserialize_with = "present")]
@@ -146,7 +151,7 @@ struct NetworkFile {
     #[serde(default)]
     #[schemars(with = "BTreeMap<Name, ServerFile>", extend("maxProperties" = MAX_SERVERS))]
     servers: ServerFiles,
-    /// How signaling is protected.
+    /// How signaling and the packets of phones are protected.
     #[serde(default)]
     security: Security,
 }
@@ -156,6 +161,27 @@ struct NetworkFile {
 #[serde(deny_unknown_fields)]
 #[schemars(rename = "Nssf")]
 struct NssfFile {}
+
+/// The register of devices that are not allowed.
+#[derive(Clone, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+#[schemars(rename = "Eir")]
+struct EirFile {
+    /// The phones and groups whose devices are not allowed, such as stolen ones. The core
+    /// refuses them when they register.
+    #[serde(default)]
+    #[schemars(with = "Vec<Name>", extend("uniqueItems" = true))]
+    prohibited: Vec<Spanned<Name>>,
+}
+
+impl EirFile {
+    fn into_eir(self) -> Eir {
+        let prohibited = self.prohibited.into_iter().map(|name| name.value);
+        Eir {
+            prohibited: prohibited.collect(),
+        }
+    }
+}
 
 /// The function that tells the core what data sessions may do.
 #[derive(Clone, Deserialize, JsonSchema)]
@@ -197,6 +223,11 @@ struct GnbFile {
     #[serde(default, deserialize_with = "present")]
     #[schemars(with = "u8", range(min = 10, max = 150), transform = without_default)]
     height: Option<Spanned<u8>>,
+    /// What it cannot do for the packets of phones on the radio. It refuses data sessions that
+    /// require it.
+    #[serde(default)]
+    #[schemars(with = "Vec<RadioProtection>", extend("uniqueItems" = true))]
+    cannot_protect: Vec<Spanned<Word<RadioProtection>>>,
 }
 
 #[derive(Clone, Deserialize, JsonSchema)]
@@ -731,6 +762,11 @@ impl File {
                 let message = "`inactivity_timer` has to be at least `1s`".to_owned();
                 problems.add(timer.referenced, message);
             }
+            let missing = gnb.cannot_protect.iter();
+            problems.repeats(
+                missing.map(|it| (it.referenced, it.value.0)).collect(),
+                |_, place| format!("this protection is already {place}"),
+            );
         }
         self.check_xn(problems);
         self.check_user_plane(problems);
@@ -772,7 +808,33 @@ impl File {
             problems.add(every.referenced, message);
         }
         self.check_names(problems);
+        self.check_prohibited(problems);
         self.check_steps(problems);
+    }
+
+    /// The register can only forbid the devices of phones and groups that the file has.
+    fn check_prohibited(&self, problems: &mut Problems) {
+        let names = self.network.eir.iter().flat_map(|eir| &eir.prohibited);
+        problems.repeats(
+            names
+                .clone()
+                .map(|name| (name.referenced, &name.value))
+                .collect(),
+            |name, place| format!("{name} is already listed {place}"),
+        );
+        for name in names {
+            let value = &name.value;
+            if self.phones.contains_key(value) || self.groups.contains_key(value) {
+                continue;
+            }
+            let message = match self.group_of(value) {
+                Some(group) => format!(
+                    "{value} is a phone of the group {group}, of which only all phones can be listed"
+                ),
+                None => format!("there is no phone or group called {value}"),
+            };
+            problems.add(name.referenced, message);
+        }
     }
 
     /// Reports things that have the same name, because a step names only one of them.
@@ -848,6 +910,7 @@ impl File {
                 xn: xn.remove(&name),
                 inactivity_timer: gnb.inactivity_timer.as_ref().map(|time| time.value.0),
                 site: gnb.site(radio.as_ref()),
+                cannot_protect: gnb.cannot_protect.iter().map(|it| it.value.0).collect(),
                 id: gnb.id.value,
                 tracking_area: gnb.tracking_area.value,
             };
@@ -878,7 +941,7 @@ impl File {
                 plmn: self.network.plmn,
                 slices,
                 nssf: self.network.nssf.map(|NssfFile {}| Nssf {}),
-                eir: None,
+                eir: self.network.eir.map(EirFile::into_eir),
                 periodic_update: other_than_usual(self.network.periodic_update),
                 pcf: self.network.pcf.map(|PcfFile {}| Pcf {}),
                 upfs,

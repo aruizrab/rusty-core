@@ -1,7 +1,7 @@
 //! What a gNB exchanges with others and reports about itself.
 
 use alloc::vec::Vec;
-use core::{fmt, time::Duration};
+use core::{fmt, ops::Not, time::Duration};
 
 use rusty_core_codec::{
     gtpu,
@@ -9,8 +9,8 @@ use rusty_core_codec::{
         self, Cause, ChainingCount, DecodeError, EncodeError, NasPdu, NodeName, RanUeNgapId,
         RrcEstablishmentCause,
     },
-    rrc::HandoverCommand,
-    session::Ambr,
+    rrc::{HandoverCommand, SecondGnbCommand},
+    session::{Ambr, Protected, TrafficProtection},
     traffic::{IpPacket, TunnelDatagram},
     xnap,
 };
@@ -19,18 +19,6 @@ use rusty_core_types::{PduSessionId, Qfi, STmsi, Teid};
 use serde::{Deserialize, Serialize};
 
 use crate::Neighbor;
-
-/// What an operator tells the gNB.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum Command {
-    /// Phones can go to this gNB too from now on. It changes nothing if the gNB knows it already.
-    AddNeighbor {
-        /// Who gets its messages.
-        gnb: NodeId,
-        /// What it is like.
-        neighbor: Neighbor,
-    },
-}
 
 /// What a gNB receives and sends.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -61,8 +49,6 @@ pub enum Message {
 impl HideKeys for Message {
     fn without_keys(&self) -> Self {
         match self {
-            // It carries no key.
-            Self::Command(command @ Command::AddNeighbor { .. }) => Self::Command(*command),
             Self::N2(octets) => Self::N2(ngap::without_keys(octets)),
             Self::N2Lost => Self::N2Lost,
             Self::N3(datagram) => Self::N3(datagram.without_keys()),
@@ -70,6 +56,8 @@ impl HideKeys for Message {
             Self::Xn(octets) => Self::Xn(xnap::without_keys(octets)),
             Self::Uplink(uplink) => Self::Uplink(uplink.without_keys()),
             Self::Downlink(downlink) => Self::Downlink(downlink.without_keys()),
+            // None carries a key.
+            Self::Command(command) => Self::Command(command.clone()),
             Self::NotSent(downlink) => Self::NotSent(downlink.without_keys()),
         }
     }
@@ -89,6 +77,53 @@ impl fmt::Debug for Message {
             Self::NotSent(downlink) => write!(f, "NotSent({downlink:?})"),
         }
     }
+}
+
+/// What an operator tells the gNB.
+///
+/// A real gNB decides by itself which phones use two gNBs at once (TS 37.340 §10), from how well they
+/// hear their cells and how much there is to do. The specifications do not say how.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Command {
+    /// Phones can go to this gNB too from now on. It changes nothing if the gNB knows it already.
+    AddNeighbor {
+        /// Who gets its messages.
+        gnb: NodeId,
+        /// What it is like.
+        neighbor: Neighbor,
+    },
+    /// A phone of this gNB uses another one too. If it uses a second one already, the other one
+    /// takes its place.
+    AddSecond {
+        /// The phone.
+        phone: NodeId,
+        /// The other gNB.
+        gnb: NodeId,
+        /// The sessions that go there. If empty, all, or those that the present second gNB has.
+        sessions: Vec<PduSessionId>,
+    },
+    /// Some sessions of a phone go to the other one of its two gNBs. The second gNB can only give
+    /// sessions back.
+    MoveSessions {
+        /// The phone.
+        phone: NodeId,
+        /// The sessions that go to the second gNB.
+        to_second: Vec<PduSessionId>,
+        /// The sessions that go to the first gNB.
+        to_first: Vec<PduSessionId>,
+    },
+    /// A phone does not use its second gNB any more. Either of the two can be told so.
+    ReleaseSecond {
+        /// The phone.
+        phone: NodeId,
+    },
+    /// This gNB, the second one of a phone, wants another one to take its place.
+    ReplaceSecond {
+        /// The phone.
+        phone: NodeId,
+        /// The other gNB.
+        gnb: NodeId,
+    },
 }
 
 /// What a phone tells the gNB over the radio.
@@ -128,6 +163,22 @@ pub enum Uplink {
         /// Shows that it has the key for this gNB, see
         /// [`arrival_code`](rusty_core_codec::rrc::arrival_code).
         code: [u8; 4],
+        /// Whether it keeps its first gNB, for which this one is the second. Only the radio needs to know,
+        /// because the gNB finds that by the identity.
+        #[serde(default, skip_serializing_if = "Not::not")]
+        stays: bool,
+    },
+    /// The phone uses the second gNB that it was told about. It stands for the
+    /// `RRCReconfigurationComplete` for that one (TS 38.331 §5.3.5.3).
+    UsesSecond {
+        /// The identity that the phone has there.
+        identity: u16,
+    },
+    /// The phone cannot use its second gNB. It stands for `SCGFailureInformation` (TS 38.331
+    /// §5.7.3).
+    LostSecond {
+        /// The identity that the phone has there.
+        identity: u16,
     },
     /// The phone has no connection, and listens for pages with this identity from now on. There
     /// is no such message in RRC: a real gNB sends a page to nobody in particular, and everyone
@@ -135,6 +186,10 @@ pub enum Uplink {
     Listen(STmsi),
     /// The phone does not listen here any more with this identity.
     StopListening(STmsi),
+    /// The gNB does not hear the phone any more, which has vanished. The phone sends no such
+    /// message. It stands for the end of its signal, which the gNB notices only
+    /// [after a while](Timer::Silence).
+    Silence,
     /// The phone drops the connection. There is no such message in RRC. It stands for
     /// what a gNB does to find out that a phone is gone.
     Release,
@@ -152,8 +207,11 @@ impl HideKeys for Uplink {
             | Self::Nas(NasPdu(_))
             | Self::HearsBetter(_)
             | Self::Arrive { .. }
+            | Self::UsesSecond { .. }
+            | Self::LostSecond { .. }
             | Self::Listen(_)
             | Self::StopListening(_)
+            | Self::Silence
             | Self::Release => self.clone(),
             Self::Data {
                 session,
@@ -222,6 +280,24 @@ pub enum Downlink {
     /// The phone, which came from another gNB, has its connection here now. It stands for the end
     /// of the random access (TS 38.331 §5.3.5.3).
     Arrived,
+    /// The phone also uses another gNB from now on. It stands for a reconfiguration with a secondary
+    /// cell group (TS 38.331 §5.3.5.3).
+    UseSecond {
+        /// The other gNB.
+        gnb: NodeId,
+        /// What that one says to the phone.
+        command: SecondGnbCommand,
+        /// From which the phone makes the key for that gNB (TS 33.501 §6.10.3.1).
+        counter: u16,
+        /// The sessions that it has there.
+        sessions: Vec<PduSessionId>,
+    },
+    /// The second gNB of the phone has these sessions from now on. It stands for a reconfiguration
+    /// (TS 38.331 §5.3.5.3).
+    SecondServes(Vec<PduSessionId>),
+    /// The phone does not use its second gNB any more. It stands for a reconfiguration that releases
+    /// the secondary cell group (TS 38.331 §5.3.5.4).
+    LeaveSecond,
     /// The core looks for the phone with this identity (TS 38.331 §5.3.2). It is for phones
     /// without a connection.
     Page(STmsi),
@@ -242,6 +318,9 @@ impl HideKeys for Downlink {
             | Self::HandOver { .. }
             | Self::NewKey(_)
             | Self::Arrived
+            | Self::UseSecond { .. }
+            | Self::SecondServes(_)
+            | Self::LeaveSecond
             | Self::Page(_)
             | Self::Release
             | Self::NoConnection => self.clone(),
@@ -268,6 +347,9 @@ pub enum Timer {
     Release(RanUeNgapId),
     /// The phone with this number may have been quiet for long enough to let it go.
     Inactivity(RanUeNgapId),
+    /// The gNB has not heard the phone with this number for a while. If it did not connect again
+    /// meanwhile, it is gone.
+    Silence(RanUeNgapId),
     /// The phone with this number should have moved to another gNB.
     Handover(RanUeNgapId),
     /// Ask the AMF again to switch the path of the phone with this number.
@@ -276,6 +358,11 @@ pub enum Timer {
     Forwarding(Teid),
     /// Ask this gNB again for a connection over Xn.
     XnSetup(NodeId),
+    /// A second gNB, or the phone that should use it, has not answered. The phone has this number on
+    /// Xn.
+    SecondGnb(xnap::UeXnapId),
+    /// The first gNB of the phone with this number has not answered, or the phone has not come.
+    Guest(RanUeNgapId),
 }
 
 /// What a gNB reports about itself.
@@ -346,6 +433,22 @@ pub enum Event {
         phone: NodeId,
         /// The session.
         session: PduSessionId,
+        /// How the SMF wants its packets protected on the radio, if it says that.
+        wanted: Option<TrafficProtection>,
+        /// How the gNB protects them. The simulated radio only signals it.
+        protected: Option<Protected>,
+    },
+    /// The SMF wants the packets of a session protected in another way than the old gNB of the phone
+    /// said (TS 33.501 §6.6.1).
+    ProtectionChanged {
+        /// The phone.
+        phone: NodeId,
+        /// The session.
+        session: PduSessionId,
+        /// What the SMF wants.
+        wanted: TrafficProtection,
+        /// What the gNB does now. Absent if it cannot do what is wanted, so that it lets the session go.
+        protected: Option<Protected>,
     },
     /// The gNB cannot serve a data session of a phone, and told the SMF why.
     SessionNotSetUp {
@@ -489,6 +592,99 @@ pub enum Event {
         /// The number that the gNB gave the phone.
         ran_ue_id: RanUeNgapId,
     },
+    /// The gNB asked another one to serve a phone too.
+    SecondGnbRequested {
+        /// The phone.
+        phone: NodeId,
+        /// The other gNB.
+        gnb: NodeId,
+    },
+    /// A phone does not get another gNB as its second one.
+    SecondGnbNotAdded {
+        /// The phone.
+        phone: NodeId,
+        /// The other gNB.
+        gnb: NodeId,
+        /// Why, if the other gNB said so.
+        cause: Option<xnap::Cause>,
+    },
+    /// A phone uses another gNB too.
+    SecondGnbAdded {
+        /// The phone.
+        phone: NodeId,
+        /// The other gNB.
+        gnb: NodeId,
+    },
+    /// The second gNB of a phone has other sessions, or knows what the core has changed.
+    SecondGnbChanged {
+        /// The phone.
+        phone: NodeId,
+        /// The second gNB.
+        gnb: NodeId,
+    },
+    /// The second gNB of a phone did not change all that it should.
+    SecondGnbNotChanged {
+        /// The phone.
+        phone: NodeId,
+        /// The second gNB.
+        gnb: NodeId,
+        /// Why, if that one said so.
+        cause: Option<xnap::Cause>,
+    },
+    /// A phone uses only this gNB again, or the second one has changed.
+    SecondGnbReleased {
+        /// The phone.
+        phone: NodeId,
+        /// The gNB that was the second one.
+        gnb: NodeId,
+    },
+    /// One of the two gNBs of a phone did not answer when the other one asked it several times to
+    /// end that. This one has forgotten it.
+    SecondGnbNotAnswered {
+        /// The other gNB.
+        gnb: NodeId,
+    },
+    /// The gNB cannot do what the operator wants.
+    CommandIgnored {
+        /// The phone.
+        phone: NodeId,
+    },
+    /// The gNB is ready for a phone of another one, which uses both.
+    GuestExpected {
+        /// The first gNB of the phone.
+        gnb: NodeId,
+    },
+    /// The gNB cannot serve a phone of another one.
+    GuestNotTaken {
+        /// The first gNB of the phone.
+        gnb: NodeId,
+        /// Why.
+        cause: xnap::Cause,
+    },
+    /// A phone of another gNB uses this one too.
+    GuestArrived {
+        /// The phone.
+        phone: NodeId,
+    },
+    /// A phone of another gNB has other sessions here, or the core has changed them.
+    GuestChanged {
+        /// The first gNB of the phone.
+        gnb: NodeId,
+    },
+    /// The first gNB of a phone does not want what this one asked for.
+    GuestNotChanged {
+        /// The first gNB of the phone.
+        gnb: NodeId,
+        /// Why, if that one said so.
+        cause: Option<xnap::Cause>,
+    },
+    /// The gNB does not serve a phone of another one any more.
+    GuestLeft {
+        /// The first gNB of the phone.
+        gnb: NodeId,
+        /// The phone, if it had come.
+        phone: Option<NodeId>,
+    },
     /// A message was dropped, because its sender should not have sent it now.
     Unexpected {
         /// The sender.
@@ -567,6 +763,8 @@ pub enum ReleaseReason {
     Command(Option<Cause>),
     /// The phone dropped the connection.
     PhoneLost,
+    /// The gNB does not hear the phone any more.
+    PhoneSilent,
     /// The phone connected again.
     Reconnected,
     /// The gNB and the AMF do not agree on its numbers (TS 38.413 §10.6).
