@@ -328,6 +328,7 @@ network:
 | `upfs` | Other UPFs to which it is connected (N9). It is enough if one of the two says so | None |
 | `slices` | The slices whose data sessions it takes. It gets none if it reaches no server | All |
 | `weight` | Its share of the data sessions, 0 to 65,535 | 1 |
+| `limits` | What its links can [carry](#limits-of-the-network), where that is not as in the section `limits` | As in the section |
 
 A server has no keys, so write `{}`. A network has at most 256 UPFs and 253 servers besides `internet`.
 
@@ -1309,6 +1310,16 @@ holds for every link of this kind, and each direction has all of it for itself:
 - **Each number can be there alone.** `limits: {links: {n2: {delay: 5ms}}}` only makes messages on N2 take time.
 - **A gNB can have `limits` of its own**, for its cell and its links on `n2`, `n3` and `xn`. On `xn`, that is what it
   sends. Each number that it does not have is that of the section, and `none` takes a limit away.
+- **So can a [UPF](#upfs-and-servers)**, for its links on `n3`, `n4` and `n6`, for example because it stands near the gNBs and another one
+  far away:
+
+  ```yaml
+  upfs:
+    edge: {gnbs: [west], limits: {links: {n3: {delay: 1ms}}}}
+    central: {limits: {links: {n3: {delay: 10ms}, n4: {delay: 10ms}}}}
+  ```
+
+  On `n3`, each number that the gNB says itself counts first, then that of the UPF, then that of the section.
 - **A queue needs a rate**, because nothing waits without one. For a step, another step can set it. A rate without a queue loses nothing, but the longer it is
   too much, the longer everything waits.
 - **Signaling goes before user packets** in cells and on links.

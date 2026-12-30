@@ -1,13 +1,13 @@
 //! The functions that packets of phones go through.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use rusty_core_types::Snssai;
 
-use crate::Name;
+use crate::{FaultInterface, LinkLimits, Name};
 
 #[expect(
     clippy::trivially_copy_pass_by_ref,
@@ -61,4 +61,18 @@ pub struct Upf {
     /// does not use these connections yet.
     #[serde(skip_serializing_if = "BTreeSet::is_empty")]
     pub upfs: BTreeSet<Name>,
+    /// What its links can carry, if that is not what holds for every UPF.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub limits: Option<UpfLimits>,
+}
+
+/// What the links of a single UPF can carry.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+#[non_exhaustive]
+pub struct UpfLimits {
+    /// Its links on N3, N4 and N6. One that is absent has no limits.
+    pub links: BTreeMap<FaultInterface, LinkLimits>,
+    /// Its links to the gNBs that say something about N3 themselves.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub n3_to: BTreeMap<Name, LinkLimits>,
 }

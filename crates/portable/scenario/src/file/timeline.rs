@@ -1202,40 +1202,63 @@ impl File {
                     from,
                     to,
                 } => {
-                    let of_gnbs = match interface {
-                        FaultInterface::N2 | FaultInterface::N3 => [from, to],
-                        FaultInterface::Xn => [from, None],
-                        _ => {
-                            let usual = usual.links.get(&interface).unwrap_or(&none);
-                            limits.check_values(
-                                "this link",
-                                Usual::Link(usual),
-                                may_get_rate,
-                                problems,
-                            );
-                            [None; 2]
-                        }
-                    };
-                    let is_named = |name: &&Name| of_gnbs.contains(&Some(*name));
-                    let has_name = own.keys().any(&is_named);
-                    let has_gnb = matches!(
-                        interface,
-                        FaultInterface::N2 | FaultInterface::N3 | FaultInterface::Xn
-                    );
-                    for (name, own) in own.iter().filter(|_| has_gnb) {
-                        if has_name && !is_named(name) {
-                            continue;
-                        }
-                        let own = own.links.get(&interface).unwrap_or(&none);
+                    let ends = [from, to];
+                    let mut found = Problems::default();
+                    let mut check = |of: &str, usual: &LinkLimits| {
+                        limits.check_values(of, Usual::Link(usual), may_get_rate, &mut found);
                         // What is wrong for one is wrong for the step.
-                        let mut found = Problems::default();
-                        let of = format!("this link of {name}");
-                        limits.check_values(&of, Usual::Link(own), may_get_rate, &mut found);
-                        if !found.is_empty() {
-                            problems.append(found);
-                            break;
+                        found.is_empty()
+                    };
+                    match interface {
+                        FaultInterface::N2 | FaultInterface::Xn => {
+                            let senders = if interface == FaultInterface::Xn {
+                                &ends[..1]
+                            } else {
+                                &ends
+                            };
+                            for name in named(own.keys().copied(), senders) {
+                                let own = own.get(name).and_then(|own| own.links.get(&interface));
+                                if !check(&format!("this link of {name}"), own.unwrap_or(&none)) {
+                                    break;
+                                }
+                            }
+                        }
+                        FaultInterface::N3 | FaultInterface::N4 | FaultInterface::N6 => {
+                            let upfs = self.upfs().into_iter().flatten();
+                            let upfs: BTreeMap<_, _> =
+                                upfs.map(|(name, upf)| (name, &upf.value)).collect();
+                            let upfs = named(upfs.keys().copied(), &ends)
+                                .into_iter()
+                                .map(|name| (Some(name), upfs.get(name).copied()));
+                            let mut upfs: Vec<_> = upfs.collect();
+                            if upfs.is_empty() {
+                                upfs.push((None, None));
+                            }
+                            let gnbs = if interface == FaultInterface::N3 {
+                                let gnbs = named(self.gnbs.keys(), &ends).into_iter();
+                                gnbs.map(|name| (Some(name), self.gnbs.get(name))).collect()
+                            } else {
+                                vec![(None, None)]
+                            };
+                            let mut links = upfs.iter().flat_map(|upf| {
+                                let gnbs = gnbs.iter();
+                                gnbs.map(move |gnb| (upf, gnb))
+                            });
+                            // One that is wrong is enough.
+                            let _ = links.all(|((upf_name, upf), (gnb_name, gnb))| {
+                                let usual = self.usual_link(interface, *gnb, *upf);
+                                let own = upf.is_some_and(|upf| upf.limits.is_some());
+                                match gnb_name.or(upf_name.filter(|_| own)) {
+                                    Some(name) => check(&format!("this link of {name}"), &usual),
+                                    None => check("this link", &usual),
+                                }
+                            });
+                        }
+                        _ => {
+                            check("this link", usual.links.get(&interface).unwrap_or(&none));
                         }
                     }
+                    problems.append(found);
                 }
             }
         }
@@ -1271,4 +1294,15 @@ impl File {
             |area, place| format!("tracking area {area} is already {place}"),
         );
     }
+}
+
+/// Those of these names that are at one of the ends, or all of them if none is.
+fn named<'a>(names: impl Iterator<Item = &'a Name>, ends: &[Option<&Name>]) -> Vec<&'a Name> {
+    let all: Vec<_> = names.collect();
+    let named = all
+        .iter()
+        .copied()
+        .filter(|name| ends.contains(&Some(name)));
+    let named: Vec<_> = named.collect();
+    if named.is_empty() { all } else { named }
 }

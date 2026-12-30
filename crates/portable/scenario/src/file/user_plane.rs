@@ -8,6 +8,7 @@ use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_saphyr::Location;
 
+use super::limits::UpfLimitsFile;
 use super::timeline::ActionWord;
 use super::{File, Problems, SliceText, check_repeated_slices, no_gnb, present, without_default};
 use crate::{
@@ -57,6 +58,10 @@ pub(super) struct UpfFile {
     #[serde(default, deserialize_with = "present")]
     #[schemars(with = "u16", transform = without_default)]
     weight: Option<Spanned<u16>>,
+    /// What its links can carry, where that is not as in the section `limits`.
+    #[serde(default, deserialize_with = "present")]
+    #[schemars(with = "UpfLimitsFile", transform = without_default)]
+    pub(super) limits: Option<UpfLimitsFile>,
 }
 
 /// A server in the data network, besides `internet`. Which UPFs reach it is up to them.
@@ -308,6 +313,8 @@ impl File {
             upfs,
             slices,
             weight,
+            // `check_limits` looks at them.
+            limits: _,
         } = &upf.value;
         if let Some(slices) = slices {
             self.check_slices_of_upf(slices, problems);
@@ -556,6 +563,7 @@ impl File {
                 upfs: connected.into_iter().cloned().collect(),
                 slices: self.chosen_slices(&upf.value),
                 weight: upf.value.weight.as_ref().map_or(1, |weight| weight.value),
+                limits: self.limits_of_upf(&upf.value),
             };
             (name.clone(), upf)
         });
@@ -567,7 +575,9 @@ impl File {
             }
         }
         // A file without problems has a UPF for each gNB, so a single one reaches all of them.
-        let is_usual = |(name, upf): (&Name, &Upf)| name.as_str() == UPF && upf.servers == servers;
+        let is_usual = |(name, upf): (&Name, &Upf)| {
+            name.as_str() == UPF && upf.servers == servers && upf.limits.is_none()
+        };
         if upfs.len() == 1 && upfs.iter().all(is_usual) {
             return BTreeMap::new();
         }

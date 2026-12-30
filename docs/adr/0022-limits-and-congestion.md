@@ -65,6 +65,9 @@ timeline:
   for the calls between functions, which can only have a `delay`, because they have no size here.
 - **A gNB can have `limits` of its own**, for its cell and its links. For `xn`, that is what it sends. A gNB group can
   have them too.
+- **So can a UPF** ([#1133](https://github.com/aruizrab/rusty-core/issues/1133), 2026-12-30), for `n3`, `n4` and `n6`. A
+  link on N3 has two ends that can say something. What the gNB says itself counts first, because it was there first, and
+  each number counts for itself.
 - **The gNB's own number counts first, then that of the section, then that of the preset.** Each number is looked up
   alone, and `none` takes a limit away. A step wins over all three while it holds.
 - **`change_limits` is a new word of the [timeline](0020-one-timeline.md#what).** A gNB as `who` means its cell, a

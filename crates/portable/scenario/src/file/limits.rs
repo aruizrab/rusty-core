@@ -14,11 +14,12 @@ use serde::{Deserialize, Deserializer};
 use serde_saphyr::Location;
 
 use super::drawn::{self, EachTimeSchema, Written, drawn, problem_of};
+use super::user_plane::UpfFile;
 use super::values::{Rate, Size};
 use super::{File, GnbFile, NO_XN, Problems, Time, place, present, without_default};
 use crate::{
     CellChange, CellLimits, FaultInterface, Limited, LinkChange, LinkLimits, Name, NetworkLimits,
-    NewLimit,
+    NewLimit, UpfLimits,
     limits::Quantity,
     spanned::Spanned,
     yaml::{Node, Yaml},
@@ -124,6 +125,31 @@ struct GnbLinksFile {
     /// What it sends to other gNBs.
     #[serde(default)]
     xn: LinkFile,
+}
+
+/// What the links of this UPF can carry. What is absent is as in the section `limits`.
+#[derive(Clone, Default, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+#[schemars(rename = "UpfLimits")]
+pub(super) struct UpfLimitsFile {
+    /// What its links can carry.
+    #[serde(default)]
+    links: UpfLinksFile,
+}
+
+#[derive(Clone, Default, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+#[schemars(rename = "UpfLinks")]
+struct UpfLinksFile {
+    /// Its links to gNBs. What a gNB says about its `n3` itself counts first.
+    #[serde(default)]
+    n3: LinkFile,
+    /// Its link to the SMF.
+    #[serde(default)]
+    n4: LinkFile,
+    /// Its links to the servers.
+    #[serde(default)]
+    n6: LinkFile,
 }
 
 /// What each direction of a link can carry.
@@ -507,6 +533,16 @@ impl GnbLinksFile {
     }
 }
 
+impl UpfLinksFile {
+    fn each(&self) -> [(FaultInterface, &LinkFile); 3] {
+        [
+            (FaultInterface::N3, &self.n3),
+            (FaultInterface::N4, &self.n4),
+            (FaultInterface::N6, &self.n6),
+        ]
+    }
+}
+
 impl LinksFile {
     /// All but the SBI.
     fn each(&self) -> [(FaultInterface, &LinkFile); 5] {
@@ -550,6 +586,16 @@ impl GnbLimitsFile {
     }
 }
 
+impl UpfLimitsFile {
+    /// What holds for this UPF, if this is what holds for the others.
+    fn links(&self, usual: &Limited) -> BTreeMap<FaultInterface, LinkLimits> {
+        with_limits(self.links.each().into_iter().map(|(interface, link)| {
+            let usual = usual.links.get(&interface).copied();
+            (interface, link.limits(usual.unwrap_or_default()))
+        }))
+    }
+}
+
 fn with_limits(
     links: impl Iterator<Item = (FaultInterface, LinkLimits)>,
 ) -> BTreeMap<FaultInterface, LinkLimits> {
@@ -590,6 +636,12 @@ impl File {
                 (written.links.each().into_iter()).map(|(on, link)| (on, link, &limits.links)),
             );
         }
+        let upfs = self.upfs().into_iter().flatten();
+        let upfs = upfs.filter_map(|(_, upf)| upf.value.limits.as_ref());
+        let upfs: Vec<_> = upfs.map(|own| (own, own.links(&usual))).collect();
+        for (written, limits) in &upfs {
+            links.extend((written.links.each().into_iter()).map(|(on, link)| (on, link, limits)));
+        }
         for (interface, written, limits) in links {
             written.check(limits.get(&interface), problems);
             if let Some(at) = written.place()
@@ -598,6 +650,45 @@ impl File {
             {
                 problems.add(at, NO_XN.to_owned());
             }
+        }
+    }
+}
+
+impl File {
+    /// What the links of a UPF can carry, if that is not what holds for every UPF.
+    pub(super) fn limits_of_upf(&self, upf: &UpfFile) -> Option<UpfLimits> {
+        let usual = self.usual_limits().all;
+        let own = upf.limits.as_ref()?.links(&usual);
+        if own == UpfLimitsFile::default().links(&usual) {
+            return None;
+        }
+        let of_all = own.get(&FaultInterface::N3).copied().unwrap_or_default();
+        let gnbs = self.gnbs.iter().map(|(name, gnb)| {
+            let written = gnb.limits.as_ref().map(|limits| &limits.links.n3);
+            (name, written.map_or(of_all, |n3| n3.limits(of_all)))
+        });
+        let n3_to = gnbs.filter(|(_, limits)| *limits != of_all);
+        Some(UpfLimits {
+            n3_to: n3_to.map(|(name, limits)| (name.clone(), limits)).collect(),
+            links: own,
+        })
+    }
+
+    /// What a link between a gNB or the SMF and a UPF, or between a UPF and a server, carries without any step.
+    pub(super) fn usual_link(
+        &self,
+        interface: FaultInterface,
+        gnb: Option<&GnbFile>,
+        upf: Option<&UpfFile>,
+    ) -> LinkLimits {
+        let usual = self.usual_limits().all;
+        let of_upf = upf.and_then(|upf| upf.limits.as_ref());
+        let links = of_upf.map_or(usual.links.clone(), |own| own.links(&usual));
+        let link = links.get(&interface).copied().unwrap_or_default();
+        let written = gnb.and_then(|gnb| gnb.limits.as_ref());
+        match (interface, written) {
+            (FaultInterface::N3, Some(written)) => written.links.n3.limits(link),
+            _ => link,
         }
     }
 }

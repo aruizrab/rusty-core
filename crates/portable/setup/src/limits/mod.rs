@@ -103,6 +103,10 @@ pub struct NetworkLimits {
     /// The links of single gNBs, instead of what holds for all of a kind: N2, N3, and what they send on Xn. A kind that
     /// is absent has no limits there.
     pub of_gnbs: BTreeMap<NodeId, BTreeMap<LinkKind, LinkLimits>>,
+    /// The links of single UPFs, in the same way: N3, N4 and N6. On N3, they count before those of gNBs.
+    pub of_upfs: BTreeMap<NodeId, BTreeMap<LinkKind, LinkLimits>>,
+    /// The links on N3 between a gNB and a UPF, where neither of the two says everything.
+    pub of_pairs: BTreeMap<(NodeId, NodeId), LinkLimits>,
 }
 
 /// Something that can get full.
@@ -292,7 +296,9 @@ const fn varies(delay: Random) -> bool {
 impl Limits {
     pub(crate) fn new(limits: &NetworkLimits, full_after: Duration, seed: u64) -> Self {
         let of_gnbs = limits.of_gnbs.values();
-        let mut links = of_gnbs.chain([&limits.links]).flat_map(BTreeMap::values);
+        let own = of_gnbs.chain(limits.of_upfs.values());
+        let links = own.chain([&limits.links]).flat_map(BTreeMap::values);
+        let mut links = links.chain(limits.of_pairs.values());
         let mut of_cells = limits.cells.values();
         let varies =
             links.any(|link| varies(link.delay)) || of_cells.any(|cell| varies(cell.delay));

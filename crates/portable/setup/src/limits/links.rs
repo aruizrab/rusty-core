@@ -38,6 +38,10 @@ pub(super) struct Place {
 pub(super) struct Links {
     of_kind: BTreeMap<LinkKind, LinkLimits>,
     of_gnbs: BTreeMap<NodeId, BTreeMap<LinkKind, LinkLimits>>,
+    of_upfs: BTreeMap<NodeId, BTreeMap<LinkKind, LinkLimits>>,
+    /// Between a gNB and a UPF.
+    #[serde(with = "pairs")]
+    of_pairs: BTreeMap<(NodeId, NodeId), LinkLimits>,
     /// Those on which something was sent.
     #[serde(with = "pairs")]
     used: BTreeMap<Place, Wire>,
@@ -82,6 +86,8 @@ impl Links {
         Self {
             of_kind: limits.links.clone(),
             of_gnbs: limits.of_gnbs.clone(),
+            of_upfs: limits.of_upfs.clone(),
+            of_pairs: limits.of_pairs.clone(),
             ..Self::default()
         }
     }
@@ -92,7 +98,8 @@ impl Links {
         carried: &Carried<Message>,
         changes: &Changes,
     ) -> Option<(Place, LinkLimits)> {
-        if self.of_kind.is_empty() && self.of_gnbs.is_empty() && changes.is_empty() {
+        let has_usual = !self.of_kind.is_empty() || !self.of_gnbs.is_empty();
+        if !has_usual && self.of_upfs.is_empty() && changes.is_empty() {
             return None;
         }
         let kind = kind(&carried.message)?;
@@ -103,12 +110,22 @@ impl Links {
 
     /// What a link carries without any step.
     fn usual(&self, Place { kind, from, to }: Place) -> LinkLimits {
+        if kind == LinkKind::N3
+            && !self.of_pairs.is_empty()
+            && let Some(limits) = [(from, to), (to, from)]
+                .iter()
+                .find_map(|ends| self.of_pairs.get(ends))
+        {
+            return *limits;
+        }
+        let of_gnb = || self.of_gnbs.get(&from).or_else(|| self.of_gnbs.get(&to));
+        let of_upf = || self.of_upfs.get(&from).or_else(|| self.of_upfs.get(&to));
         let own = match kind {
-            LinkKind::N2 | LinkKind::N3 => {
-                self.of_gnbs.get(&from).or_else(|| self.of_gnbs.get(&to))
-            }
+            LinkKind::N2 => of_gnb(),
+            LinkKind::N3 => of_upf().or_else(of_gnb),
             LinkKind::Xn => self.of_gnbs.get(&from),
-            LinkKind::N4 | LinkKind::N6 | LinkKind::Sbi => None,
+            LinkKind::N4 | LinkKind::N6 => of_upf(),
+            LinkKind::Sbi => None,
         };
         let limits = own.unwrap_or(&self.of_kind).get(&kind);
         limits.copied().unwrap_or_default()

@@ -6,7 +6,7 @@ use rusty_core_codec::session::BitRate;
 use rusty_core_scenario::{self as scenario, FaultInterface, Limited, Scenario};
 
 use super::{CellLimits, LinkKind, LinkLimits, NetworkLimits};
-use crate::simulation::gnb_node;
+use crate::{simulation::gnb_node, user_plane::upf_node};
 
 /// What holds for a gNB.
 pub(crate) fn limits_of<'a>(scenario: &'a Scenario, gnb: &'a scenario::Gnb) -> &'a Limited {
@@ -21,10 +21,21 @@ pub(crate) fn network_limits(scenario: &Scenario) -> NetworkLimits {
     });
     let of_gnbs =
         gnbs.filter_map(|gnb| Some((gnb_node(gnb.id), links(&gnb.limits.as_ref()?.links))));
+    let upfs = scenario.network.upfs.values().zip(0..);
+    let upfs = upfs.filter_map(|(upf, number)| Some((upf_node(number), upf.limits.as_ref()?)));
+    let of_pairs = upfs.clone().flat_map(|(upf, own)| {
+        let gnbs = own.n3_to.iter();
+        gnbs.filter_map(move |(gnb, &limits)| {
+            let gnb = scenario.gnbs.get(gnb)?;
+            Some(((gnb_node(gnb.id), upf), limits.into()))
+        })
+    });
     NetworkLimits {
         cells: cells.collect(),
         links: links(&scenario.limits.all.links),
         of_gnbs: of_gnbs.collect(),
+        of_pairs: of_pairs.collect(),
+        of_upfs: upfs.map(|(upf, own)| (upf, links(&own.links))).collect(),
     }
 }
 
