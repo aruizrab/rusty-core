@@ -4621,7 +4621,13 @@ fn the_end_of_a_session_is_repeated_until_it_is_confirmed() {
     assert_eq!(core.sent(), first);
     core.network.run(SECONDS * 128);
     assert_eq!(core.sent(), first);
-    // Nobody is told for ever.
+    // Nobody is told for ever, and the SMF forgets what it wanted to say.
+    let waiting = |core: &Core| {
+        let smf = serde_json::to_value(&core.network.smf).unwrap();
+        smf["data_sessions"]["repeated"].as_object().unwrap().len()
+    };
+    assert_eq!(waiting(&core), 1);
     core.network.run(SECONDS * 3600);
     assert_eq!(core.sent(), []);
+    assert_eq!(waiting(&core), 0);
 }

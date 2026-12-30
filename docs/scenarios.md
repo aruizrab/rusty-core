@@ -1041,8 +1041,8 @@ A few things to know:
 - The AMF repeats a request about a data session after 2, 6 and 14 seconds until the SMF answers, and the SMF answers a
   copy as it did the first. After 24 seconds the session ends on both sides, with the event `SmfSilent` of the AMF. The
   phone gets its own message back, or learns it when it wants to use the session. That a session ended is repeated for
-  minutes, by the AMF and also by the SMF to the AMF, the UDM and the PCF. The SMF also repeats the question with which
-  the PCF gets to know a session.
+  minutes, by the AMF and also by the SMF to the AMF, the UDM and the PCF. The SMF also repeats the requests with
+  which the PCF and the UDM get to know a session.
 - Messages of a procedure often happen at the same time. To hit one of them, use `skip` and `count`. For
   example, `skip: 2, count: 1` strikes only the third.
 - `drop` on `n2` or `xn` also drops what SCTP would send again, so it stands for a worse failure

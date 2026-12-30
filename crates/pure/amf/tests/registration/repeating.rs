@@ -6,7 +6,7 @@ use rusty_core_amf::{Event, Message as Sent};
 use rusty_core_codec::{
     nas::{self, GmmCause, SecurityContext, ServiceRequest, UlNasTransport},
     ngap::NasPdu,
-    sbi::nsmf::Updated,
+    sbi::nsmf::{self, Updated},
 };
 
 use crate::{data_sessions::*, network::*, service};
@@ -144,6 +144,40 @@ fn the_end_of_a_session_is_repeated_for_minutes() {
     let (times, _) = asked_again(&mut network, question, 1200);
     assert_eq!(times, [2, 6, 14, 30, 62, 126, 254]);
     assert!(is_known(&network));
+}
+
+/// A phone asks for one session after the other, and uses another one. The AMF gives up all that
+/// it asks because of that: to open a session, to change one and to end one.
+#[test]
+fn nothing_adds_up_if_an_smf_never_answers() {
+    let (mut network, mut phone) = registered();
+    let mut states = Vec::new();
+    for _ in 0..10 {
+        say(&mut network, &mut phone, wish(5));
+        // It says that a session is gone that it has not named yet.
+        let unknown = Err(nsmf::Error::ContextNotFound);
+        assert_eq!(notify(&mut network, SMF, 5, SECOND), unknown);
+        open(&mut network, &mut phone, 6, FIRST);
+        offer(&mut network, 6);
+        gnb_set_up(&mut network, &[6], &[]);
+
+        let sessions =
+            |network: &Network| serde_json::to_value(network.amf()).unwrap()["sessions"].take();
+        let of = sessions(&network);
+        assert_eq!(of["questions"].as_object().unwrap().len(), 2);
+        assert_eq!(of["gone"].as_object().unwrap().len(), 1);
+        // The end of the second session is repeated once the AMF has given it up.
+        network.wait(Duration::from_secs(24 + 510));
+        let of = sessions(&network);
+        assert_eq!(of["questions"], serde_json::json!({}));
+        assert_eq!(of["gone"], serde_json::json!({}));
+        let mut saved = of.to_string();
+        // Without the counters.
+        saved.retain(|character| !character.is_ascii_digit());
+        states.push(saved);
+    }
+    states.dedup();
+    assert_eq!(states.len(), 1, "{states:?}");
 }
 
 /// Otherwise the AMF would wait for the first answer as long as the phone is connected.
