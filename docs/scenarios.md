@@ -122,7 +122,8 @@ run has all of them for itself, so with `--jobs 8` the memory can be eight times
   500,000 phones, or 5 for 4,000 gNBs if phones move between all of them. `--max-phones` and `--max-memory-mib` bound that.
 - A run that reaches a limit ends there, says which limit it was, and fails with [exit code 3](command-line.md#what-they-have-in-common).
   Its recording is complete up to there, and [says so too](datasets.md#runs-with-limits). A file that is refused gives 2, or in a
-  batch 3 like a run that failed. If `restore` or `fork` reaches a limit before the run is where it was saved, it records nothing
+  batch 3 like a run that failed. In `play`, a full recording ends and the run goes on.
+  If `restore` or `fork` reaches a limit before the run is where it was saved, it records nothing
   and gives 2, or 1 for `--max-time`, because the same command can be faster on a machine that has less to do.
 
 ### Many at once

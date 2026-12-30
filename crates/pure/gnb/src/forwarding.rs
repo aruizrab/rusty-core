@@ -103,7 +103,34 @@ enum Use {
 /// A datagram, and where it came from.
 type Waiting = (Link, NodeId, TunnelDatagram);
 
+/// What an old gNB does with the packets that still come for a session.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PassedOn {
+    /// The phone that has left.
+    pub phone: NodeId,
+    /// The tunnel in which the packets come.
+    pub tunnel: Teid,
+    /// The new gNB, or a UPF that sends them there.
+    pub to: NodeId,
+    /// The tunnel there.
+    pub next: Teid,
+}
+
 impl Forwards {
+    /// The tunnel from another gNB for a session, by that from the UPF.
+    pub(crate) fn tunnel_from_gnb(&self, downlink: Teid) -> Option<Teid> {
+        self.here.get(&downlink).map(|here| here.tunnel)
+    }
+
+    pub(crate) fn away(&self) -> impl Iterator<Item = PassedOn> {
+        self.away.iter().map(|(tunnel, away)| PassedOn {
+            phone: away.phone,
+            tunnel: *tunnel,
+            to: away.to.1,
+            next: away.tunnel,
+        })
+    }
+
     /// Whether another gNB sends packets in this tunnel.
     pub(crate) fn uses(&self, tunnel: Teid) -> bool {
         self.from_gnbs.contains_key(&tunnel) || self.away.contains_key(&tunnel)

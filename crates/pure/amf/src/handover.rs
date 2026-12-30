@@ -106,6 +106,10 @@ enum Stage {
 }
 
 impl Handover {
+    pub(crate) const fn gnb(&self) -> NodeId {
+        self.gnb
+    }
+
     /// The number that the phone gets at the new gNB.
     pub(crate) const fn new_id(&self) -> AmfUeNgapId {
         self.new_id

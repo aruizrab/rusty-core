@@ -101,6 +101,13 @@ impl Handovers {
         Some((id, xn))
     }
 
+    /// What the old and the new gNB call a phone that goes over Xn or has come from there.
+    pub(crate) fn numbers_on_xn(&self, id: RanUeNgapId) -> Option<(UeXnapId, Option<UeXnapId>)> {
+        let going = self.on_xn(id).map(|xn| (xn.source_id, xn.target_id));
+        let from = || self.from_xn.get(&id);
+        going.or_else(|| Some((from()?.source_id, Some(target_id(id)))))
+    }
+
     /// The phone that another gNB sends or has sent with this number. The AMF has not switched its
     /// path yet.
     fn named_by(&self, gnb: NodeId, source_id: UeXnapId) -> Option<RanUeNgapId> {

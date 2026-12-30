@@ -47,9 +47,25 @@ impl Simulation {
     /// the end of the run, these are only those of which that is certain.
     #[must_use]
     pub fn wrong_steps(&self) -> Vec<String> {
+        self.wrong_steps_after(&BTreeSet::new())
+    }
+
+    /// Like [`Self::wrong_steps`], but without the steps that had already failed to begin when
+    /// [`Self::steps_over`] returned these.
+    #[must_use]
+    pub fn wrong_steps_after(&self, over: &BTreeSet<u32>) -> Vec<String> {
         let expected = self.expected();
+        let over = self
+            .steps
+            .iter()
+            .zip(0..)
+            .filter(|(_, step)| over.contains(step));
+        let over: BTreeSet<_> = over.map(|(step, _)| step.name.as_str()).collect();
         // Those that only wait for one of the others come last, because some places show just the first.
-        let mut missed: Vec<_> = expected.missed.iter().collect();
+        let missed = expected.missed.iter();
+        let mut missed: Vec<_> = missed
+            .filter(|(step, _)| !over.contains(step.as_str()))
+            .collect();
         missed.sort_by_key(|(_, why)| matches!(why, Missing::Step(_)));
         let missed = missed.into_iter();
         let missed = missed.map(|(step, why)| format!("step {step} never began, {why}"));
