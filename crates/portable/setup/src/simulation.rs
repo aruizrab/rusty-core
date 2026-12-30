@@ -29,7 +29,7 @@ use crate::{
     measurements::Measurements,
     nas_ciphering, subscribers,
     timeline::{Addition, ByPhone, Change, Directory, Row, TIMELINE, TIMELINE_NAME, Timeline},
-    user_plane::{self, EPOCH, N4_ADDRESS_OF_SMF},
+    user_plane::{self, ENFORCES_RATES, EPOCH, N4_ADDRESS_OF_SMF},
 };
 
 /// Why the network removes a phone. The phone then stays away until it is told to register
@@ -65,6 +65,16 @@ pub struct Simulation {
 }
 
 impl Simulation {
+    /// Whether a phone and the core agree that it is registered. One that hears nothing takes itself
+    /// for registered for longer than the core, and so does one of which the core lost its state,
+    /// until it sends something.
+    #[must_use]
+    pub fn is_registered(&self, phone: &Phone) -> bool {
+        let amf = self.sim.node(AMF);
+        phone.is_registered()
+            && matches!(amf, Some(AnyNode::Amf(amf)) if amf.is_registered(phone.supi()))
+    }
+
     /// Creates every node of the scenario. All start at time zero, the core functions
     /// first.
     ///
@@ -137,6 +147,7 @@ impl Simulation {
             prohibited_devices: prohibited_devices(scenario)?,
             ciphering: nas_ciphering(scenario),
             periodic_update: network.periodic_update,
+            session_inactivity_timer: network.session_inactivity_timer,
             subscribers: subscribers(scenario)?,
             home_network_keys: home_network_key.into_iter().collect(),
             allowed_gnbs: None,
@@ -169,6 +180,7 @@ impl Simulation {
                 inactivity_timer: gnb.inactivity_timer,
                 most_phones: None,
                 protects: user_plane::protects(gnb),
+                enforces_rates: ENFORCES_RATES,
                 neighbors: neighbors(scenario, &cells, name).collect(),
             })?;
             let id = gnb_node(gnb.id);
@@ -507,6 +519,7 @@ fn create_phone(
         concealment_key,
         slices: phone.requested_slices.clone(),
         movement,
+        enforces_rates: ENFORCES_RATES,
         traffic,
     })?)
 }

@@ -1,0 +1,57 @@
+# yaml-language-server: $schema=../docs/scenario.schema.json
+#
+# Phones with several apps at once, which send different amounts at different times. Some traffic is
+# begun by the servers, so that it wakes up phones that sleep. The format is described in
+# docs/scenarios.md.
+format: 2
+seed: 1
+
+network:
+  plmn: 999-70
+  slices: ["1"]
+
+gnbs:
+  gnb-1:
+    id: 000001/24
+    tracking_area: "000001"
+    inactivity_timer: 10s
+
+phones: {}
+
+groups:
+  people:
+    count: 20
+    first_supi: imsi-999700000000001
+    gnbs: [gnb-1]
+    open_session_after: 1s
+    traffic:
+      video: # Each phone has a quality of its own.
+        every: 2s
+        first: random
+        uplink: {size: 1kB}
+        downlink: {rate: {one_of: {1Mbps: "70%", 4Mbps: "30%"}}}
+      photos: # Mostly small ones, and a few that are very large.
+        every: {each_time: {average: 1min}}
+        uplink: {size: {each_time: {median: 200kB, average: 800kB, at_most: 10MB}}}
+        downlink: {packets: 1, octets: 60}
+    real_packets: "0%" # One message stands for each burst, which is much faster.
+  pagers:
+    count: 20
+    first_supi: imsi-999700000001001
+    gnbs: [gnb-1]
+    open_session_after: 1s
+    traffic:
+      messages: # Without `uplink`, the server begins.
+        every: {each_time: {average: 40s}}
+        first: {from: 5s, to: 1min}
+        downlink: {packets: {each_time: {from: 1, to: 5}}, octets: {from: 100, to: 1358}}
+
+timeline:
+  arrive: {at: 1s, who: [people, pagers], do: register, over: 5s}
+
+capture:
+  interfaces: [n2, n3]
+  export_keys: true
+
+stop:
+  at: 2min

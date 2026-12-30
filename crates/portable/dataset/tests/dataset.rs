@@ -10,6 +10,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::io::{self, Write};
 use std::ops::Range;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Duration;
 
 use bytes::Bytes;
 use parquet::{
@@ -24,7 +25,7 @@ use rusty_core_crypto::{
 use rusty_core_dataset::{Dataset, Missing, Needed, Recorder, VERSION};
 use rusty_core_gnb::{Downlink, Uplink};
 use rusty_core_node::{EventId, EventKind, Input, NodeId, Observer, RunEvent, Time};
-use rusty_core_scenario::Scenario;
+use rusty_core_scenario::{OpenScenario, Scenario};
 use rusty_core_setup::{AnyNode, Event, Message, SimKeys, Simulation, Timer};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -1511,4 +1512,24 @@ fn the_table_of_phones_says_what_each_one_is() {
             assert_eq!(phone["values"]["real_packets"], !stands_for_many);
         }
     }
+}
+
+#[test]
+fn both_tables_of_phones_get_those_that_were_added() {
+    let yaml = with_tables(PING, "parquet, jsonl");
+    let start = OpenScenario::parse(&yaml).unwrap();
+    let crowd = "groups: {crowd: {count: 2, first_supi: imsi-999700000000910, gnbs: [gnb-1]}}";
+    let grown = start.add(crowd, Duration::ZERO).unwrap().grown.scenario();
+    let start = start.scenario();
+    let (names, addresses) = (BTreeMap::new(), BTreeMap::new());
+    let create = |_: &str| Ok(Vec::new());
+    let mut recorder = Recorder::new(&start, &yaml, names, addresses, create).unwrap();
+
+    recorder.changed(1, "{}", &start, &grown).unwrap();
+    let dataset = recorder.finish(None).unwrap();
+
+    let phones = lines(&dataset, "phones.jsonl");
+    let names: Vec<_> = phones.iter().map(|phone| &phone["phone"]).collect();
+    assert_eq!(names, ["phone-1", "crowd-1", "crowd-2"]);
+    assert_eq!(phones, parquet_rows(&dataset, "phones.parquet"));
 }

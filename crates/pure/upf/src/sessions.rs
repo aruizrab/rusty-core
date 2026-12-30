@@ -18,7 +18,9 @@ use serde::{Deserialize, Serialize};
 use crate::{
     Event, Rules, Upf,
     buffering::Buffer,
-    rules::{Change, Changed, Order, Refusal, refuse_usage_reports},
+    rates::Rates,
+    rules::{Change, Changed, Order, Refusal},
+    usage::{Measured, Usage},
 };
 
 /// A session.
@@ -32,6 +34,10 @@ pub struct Session {
     traffic: Traffic,
     /// Only once packets had to wait, because most sessions never need it.
     pub(crate) buffer: Option<Box<Buffer>>,
+    /// Only if the SMF wants something measured.
+    pub(crate) usage: Option<Box<Usage>>,
+    /// Only if the UPF enforces rates.
+    pub(crate) rates: Option<Box<Rates>>,
     /// The gNBs that can send in the tunnels to other gNBs: those where the phone was when each
     /// tunnel was made.
     left_by_phone: Vec<(Teid, Ipv4Addr)>,
@@ -169,7 +175,11 @@ impl Upf {
                 failed_rule: rule,
             },
         };
+        let created = response.up_seid.map(|name| name.seid);
         self.answer(reply, Some(remote.seid), response, ctx);
+        if let Some(id) = created {
+            self.usage_changed(id, Measured::default(), ctx);
+        }
     }
 
     fn establish(
@@ -180,14 +190,14 @@ impl Upf {
         ctx: &mut Ctx<'_, Self>,
     ) -> Result<(Seid, Vec<CreatedPdr>), Refusal> {
         let is_ipv4 = matches!(request.pdn_type, None | Some(PdnType::Ipv4));
-        if !whole || !is_ipv4 || request.inactivity_timer.is_some() {
+        if !whole || !is_ipv4 {
             return Err(Cause::ServiceNotSupported.into());
         }
+        let (usage, urrs) = Self::new_usage(&request.urrs, request.inactivity_timer, ctx.now())?;
         let mut change = self.change(Rules::default(), ctx);
-        refuse_usage_reports(request.urrs.first().map(|urr| urr.id))?;
         change.create_bar(request.bar.as_ref())?;
         change.create(request.pdrs, request.fars, request.qers)?;
-        let changed = change.finish()?;
+        let changed = change.finish(&urrs)?;
 
         let id = Seid(self.next_session);
         self.next_session += 1;
@@ -198,6 +208,8 @@ impl Upf {
             order: changed.order,
             traffic: Traffic::default(),
             buffer: None,
+            usage: usage.boxed(),
+            rates: None,
             left_by_phone: Vec::new(),
         };
         self.store(id, session);
@@ -221,10 +233,11 @@ impl Upf {
         let result = self.modify(smf, id, request, whole, ctx);
         let is_changed = result.is_ok();
         let mut ended = Vec::new();
+        let mut measured = Measured::default();
         let (cause, created_pdrs, failed_rule) = match result {
-            Ok((created, tunnels)) => {
+            Ok((created, tunnels, usage)) => {
                 ctx.emit(|| Event::SessionModified(id));
-                ended = tunnels;
+                (ended, measured) = (tunnels, usage);
                 (Cause::RequestAccepted, created, None)
             }
             Err(refusal) => {
@@ -236,7 +249,7 @@ impl Upf {
             cause,
             offending_element: None,
             created_pdrs,
-            usage: Vec::new(),
+            usage: core::mem::take(&mut measured.reports),
             failed_rule,
             more_reports: None,
         };
@@ -246,6 +259,8 @@ impl Upf {
             self.send_end_marker(tunnel, ctx);
         }
         if is_changed {
+            // Before anything is forwarded, which a new quota may allow.
+            self.usage_changed(id, measured, ctx);
             if gives_up {
                 self.give_up_buffered(id, ctx);
             }
@@ -254,8 +269,8 @@ impl Upf {
         }
     }
 
-    /// Makes all changes or none (TS 29.244 §6.3.3.3). Returns the tunnels that it chose, and those
-    /// to gNBs that get an end marker.
+    /// Makes all changes or none (TS 29.244 §6.3.3.3). Returns the tunnels that it chose, those
+    /// to gNBs that get an end marker, and what was measured.
     fn modify(
         &mut self,
         smf: NodeId,
@@ -263,18 +278,15 @@ impl Upf {
         request: SessionModificationRequest,
         whole: bool,
         ctx: &mut Ctx<'_, Self>,
-    ) -> Result<(Vec<CreatedPdr>, Vec<Tunnel>), Refusal> {
+    ) -> Result<(Vec<CreatedPdr>, Vec<Tunnel>, Measured), Refusal> {
         let mut session = self.find(smf, id)?.clone();
-        if !whole || request.inactivity_timer.is_some() {
+        if !whole {
             return Err(Cause::ServiceNotSupported.into());
         }
+        let now = ctx.now();
+        let mut usage = session.usage.take().map_or_default(|usage| *usage);
+        let (mut measured, urrs) = self.change_usage(&mut usage, &request, now)?;
         let mut change = self.change(session.rules.clone(), ctx);
-        refuse_usage_reports(first([
-            request.create_urrs.first().map(|urr| urr.id),
-            request.update_urrs.first().map(|urr| urr.id),
-            request.remove_urrs.first().map(|urr| urr.id),
-            request.query_urrs.first().map(|urr| urr.id),
-        ]))?;
         change.remove_bar(request.remove_bar.as_ref())?;
         change.create_bar(request.create_bar.as_ref())?;
         change.update_bar(request.update_bar.as_ref())?;
@@ -282,6 +294,7 @@ impl Upf {
             &request.remove_pdrs,
             &request.remove_fars,
             &request.remove_qers,
+            &request.remove_urrs,
         )?;
         change.create(
             request.create_pdrs,
@@ -298,12 +311,17 @@ impl Upf {
             order,
             created,
             ended,
-        } = change.finish()?;
+        } = change.finish(&urrs)?;
+        self.leave_usage(&mut usage, (&session.rules, &rules), &mut measured, now);
+        session.usage = usage.boxed();
         session.note_relays(&rules);
+        if let Some(rates) = &mut session.rates {
+            rates.keep(&rules);
+        }
         (session.rules, session.order) = (rules, order);
         session.remote = request.cp_seid.unwrap_or(session.remote);
         self.store(id, session);
-        Ok((created, ended))
+        Ok((created, ended, measured))
     }
 
     pub(crate) fn deletion_requested(
@@ -314,10 +332,12 @@ impl Upf {
         ctx: &mut Ctx<'_, Self>,
     ) {
         let result = self.find(smf, id).map(Session::remote);
+        let mut usage = Vec::new();
         let (cause, remote) = match result {
             Ok(remote) => {
                 self.give_up_buffered(id, ctx);
                 self.give_up_early(id, ctx);
+                usage = self.end_usage(id, ctx);
                 self.remove(id);
                 ctx.emit(|| Event::SessionDeleted(id));
                 (Cause::RequestAccepted, remote)
@@ -330,7 +350,7 @@ impl Upf {
         let response = SessionDeletionResponse {
             cause,
             offending_element: None,
-            usage: Vec::new(),
+            usage,
             more_reports: None,
         };
         self.answer(reply, Some(remote), response, ctx);
@@ -397,10 +417,6 @@ impl Upf {
             }
         }
     }
-}
-
-fn first<T, const N: usize>(ids: [Option<T>; N]) -> Option<T> {
-    ids.into_iter().flatten().next()
 }
 
 impl Refusal {

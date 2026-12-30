@@ -849,6 +849,18 @@ It connects again when it has something to send. If a packet for it arrives, the
 tracking area, and the UPF keeps the packet meanwhile. That happens with [traffic](#traffic) that the host begins,
 as in [`apps.yaml`](../scenarios/apps.yaml). Without an `inactivity_timer`, a phone stays connected until it leaves.
 
+The core can do something similar for a single data session, while the phone stays connected. In the section `network`,
+`session_inactivity_timer` says after how many seconds without a packet a session gives its radio back (TS 23.502
+§4.3.7). It comes back when the phone or somebody else sends something in it. If the key is absent, a session keeps its
+radio as long as the phone is connected.
+
+```yaml
+network:
+  plmn: "999-70"
+  slices: ["1"]
+  session_inactivity_timer: 5s
+```
+
 A phone that moves tells the core when it comes to a gNB in another tracking area, asleep or not. It connects for that
 and updates its registration, so that the core knows where to call it. Until the core has accepted that, a
 phone without a connection sends nothing else, also if it takes several attempts or the phone goes back.
@@ -865,12 +877,13 @@ fails at once, and pings and traffic are not sent. The phone still registers or 
 answers if the core calls it. After the
 minute, a single request without an answer brings the next minute of silence.
 
-What a phone sends at the very moment when the gNB lets it go is lost. It repeats a request to open or close
-a data session at once, on a new connection. A packet is gone. A phone that was leaving has left, but the core
-takes it for registered until it comes back or was silent for too long. A packet that comes for the phone at this moment
-can be lost too, because the core does not yet wait until the UPF has stopped sending
-([#381](https://github.com/aruizrab/rusty-core/issues/381)). With traffic that a host begins, the run fails then. If the
-`inactivity_timer`, `open_session_after` and `every` are all the same, change one of them a little.
+What a phone sends at the very moment when the gNB lets it go, or one of its sessions, is lost. It repeats a request
+to open or close a data session at once, on a new connection. A packet is gone. A phone that was leaving has left, but
+the core takes it for registered until it comes back or was silent for too long. A packet that comes for the phone at
+this moment can be lost too, because the core does not yet wait until the UPF has stopped sending
+([#381](https://github.com/aruizrab/rusty-core/issues/381)). When only a session goes quiet, that takes slow links. With
+traffic that a host begins, the run fails then. If the `inactivity_timer`, `open_session_after` and `every` are all the
+same, change one of them a little.
 
 A phone without a connection connects every hour to say that it is still there. If the core hears nothing for four
 minutes longer than that, it does not call the phone any more. After the same time once more, it gives the phone up and
@@ -884,7 +897,8 @@ again and has a data session that can carry packets (TS 24.501 §5.3.1.3 e). A p
 not report that it is still there, and the core gives it up.
 
 A phone that hears nothing, for example because of a fault, does not learn that the core gave it up. At the end of
-a run, `sim` does not count it as registered, and does not count its data sessions.
+a run, `sim` does not count it as registered, and does not count its data sessions. The same holds for a phone that has
+said nothing since the AMF lost its state in a [restart](#faults).
 
 ```yaml
 network:
@@ -1053,8 +1067,10 @@ scenario still disturb it. No message is lost because the signal is weak.
 A phone with a connection and a data session is handed over: it tells its gNB when it hears another one of
 its group clearly better, and the gNBs and the core move it there with its sessions. If the two gNBs are
 connected over [Xn](#xn), they arrange that between them, and the core hears of it afterwards (TS 23.502
-§4.9.1.2). Otherwise the AMF arranges it (§4.9.1.3). Without a data session it keeps its gNB until the connection ends. The key `handover` says what "clearly
-better" means, for example `handover: {offset: 3, hysteresis: 1, time_to_trigger: 320ms}`:
+§4.9.1.2). Otherwise the AMF arranges it (§4.9.1.3). Without a data session, or if all of them are
+[quiet](#quiet-phones) and gave their radio back, it keeps its gNB until the connection ends or a session comes back.
+The key `handover` says what "clearly better" means, for example
+`handover: {offset: 3, hysteresis: 1, time_to_trigger: 320ms}`:
 
 | Key of `handover` | Says | If absent |
 |---|---|---|
@@ -1305,6 +1321,11 @@ A few things to know:
 - A request between core functions that arrives after a later one of the same sender about the same session, or about who
   serves a phone, does nothing, and neither does a copy. A late request to open a session for which the phone asked again gets
   `LateOverlappingRequest` (TS 29.502 §5.2.3.3.1), and others that came too late get `TimedOutRequest` (TS 29.500 §6.11.2).
+- The AMF repeats a request about a data session after 2, 6 and 14 seconds until the SMF answers, and the SMF answers a
+  copy as it did the first. After 24 seconds the session ends on both sides, with the event `SmfSilent` of the AMF. The
+  phone gets its own message back, or learns it when it wants to use the session. That a session ended is repeated for
+  minutes, by the AMF and also by the SMF to the AMF, the UDM and the PCF. The SMF also repeats the requests with
+  which the PCF and the UDM get to know a session.
 - Messages of a procedure often happen at the same time. To hit one of them, use `skip` and `count`. For
   example, `skip: 2, count: 1` strikes only the third.
 - `drop` on `n2` or `xn` also drops what SCTP would send again, so it stands for a worse failure

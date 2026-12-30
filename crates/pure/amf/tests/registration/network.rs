@@ -280,6 +280,28 @@ pub(crate) struct Smfs {
     contexts: BTreeMap<PduSessionId, SmContextRef>,
     /// How many messages they sent on their own.
     transfers: u64,
+    /// What they have to answer, and since when.
+    open: BTreeMap<RequestId, (NodeId, nsmf::Message, Time)>,
+    /// Whether they say only what a test has them say.
+    pub are_silent: bool,
+}
+
+/// Before the AMF asks again.
+const SMF_ANSWERS_AFTER: Duration = Duration::from_millis(1900);
+
+/// What an SMF says that does what it is told. It answers a request for a new session only if a
+/// test has it do so.
+fn plain_answer(question: &nsmf::Message) -> Option<nsmf::Message> {
+    Some(match question {
+        nsmf::Message::UpdateSmContext(request) => {
+            let result = Ok(nsmf::Updated::default());
+            nsmf::Message::UpdateSmContextResponse(request.respond(result))
+        }
+        nsmf::Message::ReleaseSmContext(request) => {
+            nsmf::Message::ReleaseSmContextResponse(request.respond(Ok(())))
+        }
+        _ => return None,
+    })
 }
 
 /// The number that the gNB gives a phone. Both sides count up, so the numbers of the AMF
@@ -396,17 +418,42 @@ impl Network {
         {
             self.smfs.contexts.insert(*session, created.context);
         }
+        if let Sent::Nsmf(
+            nsmf::Message::UpdateSmContextResponse(Response { id, .. })
+            | nsmf::Message::ReleaseSmContextResponse(Response { id, .. }),
+        ) = &message
+        {
+            self.smfs.open.remove(id);
+        }
         let mut log = Log::default();
         self.sim.send(from, AMF, message, &mut log);
         self.sim.run_until(self.sim.now(), &mut log);
-        for message in log.smf.iter().chain(&log.other_smf) {
-            if let Sent::Nsmf(nsmf::Message::CreateSmContext(request)) = message {
-                self.smfs
-                    .asked
-                    .insert(request.id, request.operation.session);
+        self.note_questions(&log);
+        log
+    }
+
+    /// Remembers what the SMFs were asked.
+    fn note_questions(&mut self, log: &Log) {
+        let now = self.sim.now();
+        for (smf, asked) in [(SMF, &log.smf), (OTHER_SMF, &log.other_smf)] {
+            for message in asked {
+                let Sent::Nsmf(message) = message else {
+                    continue;
+                };
+                let id = match message {
+                    nsmf::Message::CreateSmContext(request) => {
+                        let session = request.operation.session;
+                        self.smfs.asked.insert(request.id, session);
+                        continue;
+                    }
+                    nsmf::Message::UpdateSmContext(request) => request.id,
+                    nsmf::Message::ReleaseSmContext(request) => request.id,
+                    _ => continue,
+                };
+                let question = (smf, message.clone(), now);
+                self.smfs.open.entry(id).or_insert(question);
             }
         }
-        log
     }
 
     /// An SMF has something on its own.
@@ -423,8 +470,26 @@ impl Network {
     }
 
     pub(crate) fn wait(&mut self, time: Duration) -> Log {
+        let end = self.sim.now().after(time);
         let mut log = Log::default();
-        self.sim.run_until(self.sim.now().after(time), &mut log);
+        if !self.smfs.are_silent {
+            while let Some((&id, (smf, question, since))) = self.smfs.open.first_key_value() {
+                let time = since.after(SMF_ANSWERS_AFTER).max(self.sim.now());
+                if time > end {
+                    break;
+                }
+                let (smf, answer) = (*smf, plain_answer(question));
+                self.smfs.open.remove(&id);
+                self.sim.run_until(time, &mut log);
+                if let Some(answer) = answer {
+                    self.sim.send(smf, AMF, Sent::Nsmf(answer), &mut log);
+                    self.sim.run_until(time, &mut log);
+                }
+                self.note_questions(&log);
+            }
+        }
+        self.sim.run_until(end, &mut log);
+        self.note_questions(&log);
         log
     }
 

@@ -195,6 +195,7 @@ fn derives_the_same_keys_as_other_cores() {
             concealment_key: None,
             slices: Vec::new(),
             movement: None,
+            enforces_rates: false,
             traffic: None,
         });
         bench.register();
@@ -1117,6 +1118,7 @@ fn a_removed_phone_doubts_as_before() {
         register_again: false,
         access: AccessType::ThreeGpp,
         cause: Some(cause),
+        wait: None,
     });
     bench.network = None;
     bench.radio(Downlink::Release);

@@ -24,14 +24,14 @@ use rusty_core_codec::{
 };
 use rusty_core_gnb::{self as gnb, Downlink, Uplink};
 use rusty_core_node::{EventId, EventKind, FaultEffect, Input, NodeId, Observed, RunEvent};
-use rusty_core_scenario::{NamedStep, Scenario, TableFormat};
+use rusty_core_scenario::{Member, NamedStep, TableFormat};
 use rusty_core_setup::{Antenna, Change, Event, Limit, LimitEvent, Measured, Message, Part, Timer};
 use serde::Serialize;
 use serde_json::{Map, Value, json};
 
 use self::{jsonl::Lines, labels::Labels, parquet::ParquetTable};
 use crate::node_name;
-use crate::private::Names;
+use crate::private::{Names, Privacy};
 use crate::sctp::Stream;
 
 /// Version of the columns and of what they mean. What is in `name` and `data` follows
@@ -82,22 +82,52 @@ pub struct Row<'a> {
 #[expect(missing_docs, reason = "they are the columns of the event tables")]
 pub struct Content {
     pub interface: Option<&'static str>,
+    /// If borrowed, a word of ours, without anything that JSON escapes.
     pub name: Option<Cow<'static, str>>,
     pub octets: Option<Vec<u8>>,
     /// JSON.
     pub data: Option<String>,
 }
 
-/// Writes the table of phones in this format.
-pub(crate) fn write_phones<W: Write + Send>(
-    scenario: &Scenario,
-    format: TableFormat,
-    out: W,
-) -> io::Result<W> {
-    let rows = phones::rows(scenario);
-    match format {
-        TableFormat::Jsonl => jsonl::write_phones(out, rows),
-        TableFormat::Parquet => parquet::write_phones(out, rows),
+/// The table of phones in one format. It stays open, because phones can come during the run.
+pub(crate) struct PhoneTable<W: Write + Send> {
+    file: PhoneFile<W>,
+    rows: u64,
+}
+
+enum PhoneFile<W: Write + Send> {
+    Jsonl(jsonl::PhoneLines<W>),
+    Parquet(parquet::PhoneGroups<W>),
+}
+
+impl<W: Write + Send> PhoneTable<W> {
+    pub(crate) fn new(format: TableFormat, out: W) -> io::Result<Self> {
+        let file = match format {
+            TableFormat::Jsonl => PhoneFile::Jsonl(jsonl::PhoneLines::new(out)),
+            TableFormat::Parquet => PhoneFile::Parquet(parquet::PhoneGroups::new(out)?),
+        };
+        Ok(Self { file, rows: 0 })
+    }
+
+    pub(crate) fn add<'a>(&mut self, phones: impl Iterator<Item = Member<'a>>) -> io::Result<()> {
+        let written = &mut self.rows;
+        let rows = phones.map(phones::row).inspect(|_| *written += 1);
+        match &mut self.file {
+            PhoneFile::Jsonl(file) => file.add(rows),
+            PhoneFile::Parquet(file) => file.add(rows),
+        }
+    }
+
+    /// How many phones it has.
+    pub(crate) const fn rows(&self) -> u64 {
+        self.rows
+    }
+
+    pub(crate) fn finish(self) -> io::Result<W> {
+        match self.file {
+            PhoneFile::Jsonl(file) => Ok(file.finish()),
+            PhoneFile::Parquet(file) => file.finish(),
+        }
     }
 }
 
@@ -105,14 +135,7 @@ pub(crate) fn write_phones<W: Write + Send>(
 pub(crate) struct Sent {
     pub message: Message,
     /// What it says, if it is on N2 or Xn and can be read.
-    says: Option<Says>,
-}
-
-/// A message between nodes that are connected over SCTP.
-#[derive(Clone, Copy)]
-struct Says {
-    name: &'static str,
-    is_about_phone: bool,
+    says: Option<ngap::Kind>,
 }
 
 /// The interface and the name of a message.
@@ -617,21 +640,37 @@ impl<'a> Row<'a> {
 }
 
 impl Sent {
+    /// Leaves out what must not be recorded.
+    pub(crate) fn hidden(message: Observed<'_, Message>, privacy: &mut Privacy) -> Self {
+        // Whoever hides the keys has to decode the message, so this does not have to. Other
+        // identities can make it unreadable.
+        if let Message::N2(octets) = message.with_keys()
+            && privacy.names.is_none()
+            && let Some((octets, kind)) = ngap::readable_without_keys(octets)
+        {
+            return Self {
+                message: Message::N2(octets),
+                says: Some(kind),
+            };
+        }
+        Self::new(privacy.apply(message.without_keys()))
+    }
+
     /// `message` is already without what must not be recorded.
     pub(crate) fn new(message: Message) -> Self {
         let says = match &message {
             Message::N2(octets) => {
                 let received = ngap::Message::decode(octets).ok();
-                received.map(|ngap::Received { message, .. }| Says {
+                received.map(|ngap::Received { message, .. }| ngap::Kind {
                     name: message.name(),
-                    is_about_phone: message.is_ue_associated(),
+                    is_ue_associated: message.is_ue_associated(),
                 })
             }
             Message::Xn(octets) => {
                 let received = xnap::Message::decode(octets).ok();
-                received.map(|xnap::Received { message, .. }| Says {
+                received.map(|xnap::Received { message, .. }| ngap::Kind {
                     name: message.name(),
-                    is_about_phone: message.is_ue_associated(),
+                    is_ue_associated: message.is_ue_associated(),
                 })
             }
             _ => None,
@@ -641,7 +680,7 @@ impl Sent {
 
     /// Where the message belongs in its association. One that cannot be read may be about anything.
     pub(crate) fn stream(&self) -> Stream {
-        if self.says.is_some_and(|says| says.is_about_phone) {
+        if self.says.is_some_and(|says| says.is_ue_associated) {
             Stream::Phones
         } else {
             Stream::Common

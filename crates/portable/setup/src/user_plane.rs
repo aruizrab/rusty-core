@@ -22,6 +22,8 @@ use rusty_core_upf::{self as upf, Gnbs};
 
 use crate::core::{INTERNET as INTERNET_NODE, UDM, UPF, UPF_NAME};
 
+/// Whether phones, gNBs and UPFs keep to the rates that they are told. No scenario can ask for it yet (#769).
+pub(crate) const ENFORCES_RATES: bool = false;
 /// The name of the data network, for people and in signaling.
 pub(crate) const INTERNET: &str = "internet";
 /// The host in it that answers pings, from a range for documentation (IETF RFC 5737).
@@ -246,7 +248,7 @@ pub(crate) fn smf(
     upfs: &[UpfPlace],
     choice: UpfChoice,
     pcf: Option<NodeId>,
-    protection: TrafficProtection,
+    (protection, inactivity_timer): (TrafficProtection, Option<Duration>),
     epoch: Timestamp,
 ) -> Smf {
     // A session cannot end at a UPF that reaches no server itself.
@@ -293,6 +295,7 @@ pub(crate) fn smf(
         udm: UDM,
         pcf,
         networks: networks.collect(),
+        inactivity_timer,
         epoch,
     })
     .expect("each slice and UPF has addresses of its own")
@@ -337,6 +340,7 @@ pub(crate) fn upf(
         data_networks: parts.collect(),
         gnbs: place.gnbs,
         checks_senders,
+        enforces_rates: ENFORCES_RATES,
         // Neither restarts during a run.
         silence_after_start: Duration::ZERO,
         epoch,
