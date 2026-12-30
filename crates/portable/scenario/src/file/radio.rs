@@ -459,7 +459,6 @@ impl File {
     /// Reports a place that is wrong, or that does not fit to how the phones of the group move.
     pub(super) fn check_place(&self, group: &GroupFile, problems: &mut Problems) {
         let Some(place) = group.place() else { return };
-        let whose = group.kind();
         let area_key = if group.has_position {
             "position"
         } else {
@@ -496,19 +495,21 @@ impl File {
             };
             is_used[place] = true;
             if there.is_none() && is_there {
-                let message = match model {
-                    ModelWord::Still => {
-                        let or = if group.is_listed {
-                            "`position` or "
-                        } else {
-                            ""
-                        };
-                        format!(
-                            "these phones stay at a place, so the {whose} needs the key {or}`area`"
-                        )
+                // A listed phone has only one place, so this is the wrong one.
+                let wrong = area.or(points).filter(|_| group.is_listed);
+                let message = match (model, wrong) {
+                    (ModelWord::Still, None) => {
+                        "these phones stay at a place, so the group needs the key `area`".to_owned()
                     }
-                    _ => format!(
-                        "these phones move with the model `{}`, so the {whose} needs the key `{key}`",
+                    (_, None) => format!(
+                        "these phones move with the model `{}`, so the group needs the key `{key}`",
+                        model.name()
+                    ),
+                    (ModelWord::Still, Some((wrong, _))) => format!(
+                        "this phone stays at a place, so it needs `position` or `area` instead of `{wrong}`"
+                    ),
+                    (_, Some((wrong, _))) => format!(
+                        "this phone moves with the model `{}`, so it needs `{key}` instead of `{wrong}`",
                         model.name()
                     ),
                 };
@@ -520,14 +521,11 @@ impl File {
             .zip(is_used)
             .filter_map(|(there, is_used)| Some((there?, is_used)))
         {
-            if !is_used && !models.is_empty() {
-                let who = if group.is_listed {
-                    "the phone does not move"
-                } else {
-                    "no phone of the group moves"
-                };
-                let message =
-                    format!("`{key}` means nothing here, because {who} so that it needs it");
+            if !is_used && !models.is_empty() && !group.is_listed {
+                let message = format!(
+                    "`{key}` means nothing here, because no phone of the group moves so that it needs \
+                     it"
+                );
                 problems.add(at, message);
             }
         }
@@ -564,7 +562,9 @@ impl AreaFile {
     pub(super) fn check(&self, at: Location, problems: &mut Problems) {
         let Self { from, to } = *self;
         check_distance(from, at, problems);
-        check_distance(to, at, problems);
+        if !self.is_a_point() {
+            check_distance(to, at, problems);
+        }
         if from.x > to.x || from.y > to.y {
             let message = "`from` has to be in the south-west of `to`".to_owned();
             problems.add(at, message);

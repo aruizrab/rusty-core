@@ -188,7 +188,17 @@ fn says_what_is_wrong() {
         (
             "gnb: a, points: [{x: 1, y: 1}, {x: 2, y: 1}], mobility: {model: still}",
             "still",
-            "these phones stay at a place, so the phone needs the key `position` or `area`",
+            "this phone stays at a place, so it needs `position` or `area` instead of `points`",
+        ),
+        (
+            "gnb: a, position: {x: 1, y: 1}, mobility: {model: path, speed: 5km/h}",
+            "path",
+            "this phone moves with the model `path`, so it needs `points` instead of `position`",
+        ),
+        (
+            "gnb: a, points: [{x: 1, y: 1}, {x: 2, y: 1}], mobility: {model: random_waypoint, speed: 5km/h}",
+            "random_waypoint",
+            "this phone moves with the model `random_waypoint`, so it needs `area` instead of `points`",
         ),
         (
             "gnb: a, profile: nobody",
@@ -222,10 +232,7 @@ fn says_what_is_wrong() {
         ),
     ] {
         let found = problems(&phone(keys));
-        assert!(
-            found.contains(&(at.to_owned(), message.to_owned())),
-            "{keys}: {found:?}"
-        );
+        assert_eq!(found, [(at.to_owned(), message.to_owned())], "{keys}");
     }
     for keys in [
         "gnb: a, profile: [talker]",
