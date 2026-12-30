@@ -15,6 +15,7 @@ use rusty_core_eir::{self as eir, Eir};
 use rusty_core_node::NodeId;
 use rusty_core_nssf::{self as nssf, Nssf};
 use rusty_core_pcf::Pcf;
+use rusty_core_scenario::UserTraffic;
 use rusty_core_smf::UpfChoice;
 use rusty_core_types::{AmfId, GnbId, Guami, Imei, Plmn, Snssai, Supi};
 use rusty_core_udm::{HomeNetworkKey, Subscriber, Udm};
@@ -78,6 +79,8 @@ pub(crate) struct Core<'a> {
     pub(crate) upfs: Vec<UpfPlace>,
     /// What decides which of them a session gets.
     pub(crate) upf_choice: UpfChoice,
+    /// How gNBs have to protect the packets of phones.
+    pub(crate) user_traffic: UserTraffic,
     /// In the data network.
     pub(crate) servers: Vec<Server>,
     /// On N4.
@@ -104,6 +107,7 @@ impl Core<'_> {
             checks_senders,
             upfs,
             upf_choice,
+            user_traffic,
             servers,
             smf_address,
             epoch,
@@ -136,8 +140,8 @@ impl Core<'_> {
             smf_address,
             &upfs,
             upf_choice,
-            UDM,
             has_pcf.then_some(PCF),
+            user_plane::protection(user_traffic),
             epoch,
         );
         let hosts = servers.iter().map(|server| {

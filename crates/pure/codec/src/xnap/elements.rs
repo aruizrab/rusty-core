@@ -10,14 +10,18 @@ use serde::{Deserialize, Serialize};
 use super::Cause;
 use crate::{
     ngap::{
-        AmfUeNgapId, ChainingCount, GlobalGnbId, KGnb, PlmnSupport, QosFlow, RanUeNgapId,
-        SupportedTa, Transfer, Tunnel, TunnelAddress, UeSecurityCapabilities, VisitedCell,
-        aper::{Aper, Decoder, Read, Unreadable, Write, begin_sequence, write_bits, write_list},
+        AmfUeNgapId, ChainingCount, Criticality, GlobalGnbId, KGnb, PlmnSupport, QosFlow,
+        RanUeNgapId, SupportedTa, Transfer, Tunnel, TunnelAddress, UeSecurityCapabilities,
+        VisitedCell,
+        aper::{
+            Aper, Decoder, Read, Unreadable, Write, begin_sequence, write_bits, write_extension,
+            write_list,
+        },
         elements::{encode, message_list},
         handover::{MAX_CELLS, NgRanCell, read_listed_flows, write_listed_flows},
         session::{MAX_FLOWS, MAX_SESSIONS, PriorityRange},
     },
-    session::{Ambr, SessionType},
+    session::{Ambr, CheckedRates, SecurityPolicy, SessionType, TrafficProtection},
 };
 
 /// `maxnoofsupportedTACs`, and the other limits of TS 38.423 §9.3.7.
@@ -296,8 +300,7 @@ impl Aper for UeContext {
 
 /// A session that the new gNB has to set up (TS 38.423 §9.2.1.1).
 ///
-/// Rules for the protection of its traffic are not implemented and count as not understood. These
-/// are dropped, because the gNB may do without them: the tunnel to the old gNB, the part of the
+/// These are dropped, because the gNB may do without them: the tunnel to the old gNB, the part of the
 /// network that the UPF is in, and which bearers of the old gNB the flows use (§8.2.1.2).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SessionToSetUp {
@@ -311,10 +314,62 @@ pub struct SessionToSetUp {
     pub uplink: Tunnel,
     /// What the session carries.
     pub session_type: SessionType,
+    /// How the radio protects its packets, as the SMF decided it.
+    pub security: Option<SecurityPolicy>,
     /// Its flows, 1 to 64.
     pub flows: Vec<QosFlow>,
     /// Those whose packets to the phone the old gNB would forward (§9.2.1.17), at most 64.
     pub forwarding: Vec<Qfi>,
+}
+
+/// `id-MaxIPrate-DL`.
+const RATE_DOWNLINK: u16 = 114;
+
+/// `SecurityIndication` (TS 38.423 §9.2.3.52), in which the rates are a SEQUENCE of their own.
+pub(super) struct Policy(pub(super) SecurityPolicy);
+
+/// `MaximumIPdatarate`.
+struct Rates(CheckedRates);
+
+impl Aper for Policy {
+    fn read(from: &mut Decoder<'_>) -> Read<Self> {
+        from.sequence(|from, [has_rates]| {
+            Ok(Self(SecurityPolicy {
+                wanted: TrafficProtection {
+                    integrity: Aper::read(from)?,
+                    ciphering: Aper::read(from)?,
+                },
+                rates: from.optional(has_rates)?.map(|Rates(rates)| rates),
+            }))
+        })
+    }
+
+    fn write(&self, to: &mut Writer<'_>) -> Write {
+        let Self(policy) = self;
+        begin_sequence(to, [policy.rates.is_some()]);
+        policy.wanted.integrity.write(to)?;
+        policy.wanted.ciphering.write(to)?;
+        (policy.rates.iter()).try_for_each(|rates| Rates(*rates).write(to))
+    }
+}
+
+impl Aper for Rates {
+    fn read(from: &mut Decoder<'_>) -> Read<Self> {
+        let (uplink, downlink) =
+            from.sequence_with_extension(RATE_DOWNLINK, |from, []| Aper::read(from))?;
+        Ok(Self(CheckedRates::read(uplink, downlink)))
+    }
+
+    fn write(&self, to: &mut Writer<'_>) -> Write {
+        let downlink = self.0.other_downlink();
+        to.bit(false);
+        to.bit(downlink.is_some());
+        self.0.uplink.write(to)?;
+        match downlink {
+            Some(rate) => write_extension(RATE_DOWNLINK, Criticality::Ignore, &rate, to),
+            None => Ok(()),
+        }
+    }
 }
 
 /// `QoSFlowsToBeSetup-Item`.
@@ -413,9 +468,7 @@ impl Aper for SessionToSetUp {
                 let ambr = from.optional(has_ambr)?;
                 let uplink = Aper::read(from)?;
                 from.optional::<Tunnel>(has_downlink)?;
-                if has_security {
-                    return Err(Unreadable::NotUnderstood);
-                }
+                let security = from.optional(has_security)?.map(|Policy(policy)| policy);
                 let session_type = Aper::read(from)?;
                 if has_instance {
                     from.reader.unsigned(1, 256, true)?;
@@ -432,6 +485,7 @@ impl Aper for SessionToSetUp {
                     ambr,
                     uplink,
                     session_type,
+                    security,
                     flows: flows.map(|Flow(flow)| flow).collect(),
                     forwarding,
                 })
@@ -441,14 +495,20 @@ impl Aper for SessionToSetUp {
 
     fn write(&self, to: &mut Writer<'_>) -> Write {
         let has_forwarding = !self.forwarding.is_empty();
-        begin_sequence(
-            to,
-            [self.ambr.is_some(), false, false, false, has_forwarding],
-        );
+        let has_security = self.security.is_some();
+        let present = [
+            self.ambr.is_some(),
+            false,
+            has_security,
+            false,
+            has_forwarding,
+        ];
+        begin_sequence(to, present);
         self.session.write(to)?;
         self.slice.write(to)?;
         self.ambr.iter().try_for_each(|ambr| ambr.write(to))?;
         self.uplink.write(to)?;
+        (self.security.iter()).try_for_each(|policy| Policy(*policy).write(to))?;
         self.session_type.write(to)?;
         let flows: Vec<_> = self.flows.iter().copied().map(Flow).collect();
         write_list(&flows, MAX_FLOWS, to)?;

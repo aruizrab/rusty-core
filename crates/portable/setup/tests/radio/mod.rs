@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 use std::net::Ipv4Addr;
 
 use rusty_core_codec::ngap::{NodeName, TunnelAddress};
+use rusty_core_codec::session::Protected;
 use rusty_core_crypto::Profile;
 use rusty_core_gnb::{self as gnb, Gnb};
 use rusty_core_node::{NodeId, Time};
@@ -29,6 +30,10 @@ pub(crate) fn radio(
     radio.open_group(AMF.group());
     radio.open_group(UPF.group());
     let gnb = Gnb::new(gnb::Config {
+        protects: Protected {
+            integrity: true,
+            ciphering: true,
+        },
         amf: AMF,
         amf_address: TunnelAddress::V4(Ipv4Addr::LOCALHOST),
         cell: gnb::Cell {

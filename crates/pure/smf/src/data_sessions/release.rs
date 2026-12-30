@@ -143,8 +143,28 @@ impl Smf {
         cause: SmCause,
         ctx: &mut Ctx<'_, Self>,
     ) {
+        self.release_everywhere(id, cause, self.is_at_gnb(id), ctx);
+    }
+
+    /// The same, but the gNB of the phone did not take the session.
+    pub(super) fn release_without_gnb(
+        &mut self,
+        id: SmContextRef,
+        cause: SmCause,
+        ctx: &mut Ctx<'_, Self>,
+    ) {
+        self.release_everywhere(id, cause, false, ctx);
+    }
+
+    fn release_everywhere(
+        &mut self,
+        id: SmContextRef,
+        cause: SmCause,
+        gnb: bool,
+        ctx: &mut Ctx<'_, Self>,
+    ) {
         let release = Release {
-            gnb: self.is_at_gnb(id),
+            gnb,
             ..Release::new(None, cause)
         };
         let messages = self.release_data_session(id, release, ctx);
@@ -225,9 +245,12 @@ impl Smf {
         self.drop_user_plane(id, ctx);
         let session = self.data_sessions.contexts.get(&id);
         // A phone that moved needs its connection to hear of the release.
-        let switched = session.and_then(DataSession::path_switched);
-        for (update, is_switch) in session.iter().flat_map(|session| session.stage.updates()) {
-            let gnb = switched.clone().filter(|_| is_switch);
+        let updates = session.iter().flat_map(|session| {
+            let updates = session.stage.updates();
+            updates
+                .map(|(update, switch)| (update, switch.and_then(|it| session.path_switched(it))))
+        });
+        for (update, gnb) in updates {
             self.answer_update(update, Ok(Updated { nas: None, gnb }), ctx);
         }
         self.enter(id, Stage::Releasing(release), Some(PHONE_TIMEOUT), ctx);

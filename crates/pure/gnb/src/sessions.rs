@@ -15,7 +15,7 @@ use rusty_core_codec::{
         SetupFailureTransfer, SetupRequestTransfer, SetupResponseTransfer, Transfer, Tunnel,
         TunnelAddress,
     },
-    session::{Ambr, SessionType},
+    session::{Ambr, Protected, SecurityPolicy, SessionType},
     xnap,
 };
 use rusty_core_node::NodeId;
@@ -37,6 +37,9 @@ pub struct DataSession {
     pub uplink: Tunnel,
     /// The most that its flows may use together.
     pub ambr: Option<Ambr>,
+    /// How the SMF wants its packets protected on the radio, and how the gNB does it. Absent if the
+    /// gNB was not told anything.
+    pub security: Option<(SecurityPolicy, Protected)>,
     /// Its flows, at least one.
     pub flows: Vec<QosFlow>,
 }
@@ -65,6 +68,7 @@ impl DataSession {
             ambr: self.ambr,
             uplink: self.uplink,
             session_type: self.session_type,
+            security: self.security.map(|(policy, _)| policy),
             flows: self.flows.clone(),
             forwarding,
         }
@@ -211,6 +215,7 @@ pub(crate) struct Admitted {
     pub(crate) downlink: Tunnel,
     pub(crate) flows: Vec<Qfi>,
     pub(crate) failed_flows: Vec<(Qfi, Cause)>,
+    pub(crate) protected: Option<Protected>,
 }
 
 /// A session that the gNB can serve.
@@ -227,10 +232,12 @@ pub(crate) const fn failure(cause: CauseRadioNetwork) -> SetupFailureTransfer {
     }
 }
 
-/// The gNB cannot send to the UPF.
+/// Why a session does not work if the gNB cannot send to the UPF, or that one has lost it.
+pub(crate) const NO_WAY: Cause = Cause::Transport(CauseTransport::TransportResourceUnavailable);
+
 const fn no_way() -> SetupFailureTransfer {
     SetupFailureTransfer {
-        cause: Cause::Transport(CauseTransport::TransportResourceUnavailable),
+        cause: NO_WAY,
         diagnostics: None,
     }
 }
@@ -357,14 +364,32 @@ impl Gnb {
     ) -> Result<SetupResponseTransfer, SetupFailureTransfer> {
         let session = wanted.session;
         let admitted = self.admit_transfer(ran_ue_id, session, wanted.slice, &wanted.transfer)?;
-        ctx.emit(|| Event::SessionSetUp { phone, session });
+        self.tell_set_up(phone, ran_ue_id, session, ctx);
         let downlink = (wanted.nas).map_or(Downlink::SessionReady { session }, Downlink::Nas);
         ctx.send(phone, Message::Downlink(downlink));
         Ok(SetupResponseTransfer {
             downlink: admitted.downlink,
             flows: admitted.flows,
             failed_flows: admitted.failed_flows,
+            protected: admitted.protected,
         })
+    }
+
+    pub(crate) fn tell_set_up(
+        &self,
+        phone: NodeId,
+        ran_ue_id: RanUeNgapId,
+        session: PduSessionId,
+        ctx: &mut Ctx<'_>,
+    ) {
+        let security = self.sessions.get(ran_ue_id, session);
+        let security = security.and_then(|data| data.security);
+        ctx.emit(|| Event::SessionSetUp {
+            phone,
+            session,
+            wanted: security.map(|(policy, _)| policy.wanted),
+            protected: security.map(|(_, protected)| protected),
+        });
     }
 
     /// The same as [`Self::admit`], with what the SMF sent.
@@ -402,19 +427,26 @@ impl Gnb {
             failed_flows,
         } = check(wanted)?;
         self.upf_at(request.uplink.address).ok_or_else(no_way)?;
+        let security = request.security.map(|policy| {
+            let protected = self.config.protect(policy).map_err(failure)?;
+            Ok((policy, protected))
+        });
+        let security = security.transpose()?;
         let downlink = self.sessions.new_tunnel(&self.forwards);
-        let admitted = Admitted {
-            downlink: self.tunnel_to(downlink),
-            flows: flows.iter().map(|flow| flow.id).collect(),
-            failed_flows,
-        };
         let data = DataSession {
             slice,
             session_type: request.session_type,
             downlink,
             uplink: request.uplink,
             ambr: request.ambr,
+            security,
             flows,
+        };
+        let admitted = Admitted {
+            downlink: self.tunnel_to(downlink),
+            flows: data.flows.iter().map(|flow| flow.id).collect(),
+            failed_flows,
+            protected: data.report(),
         };
         self.sessions.insert(ran_ue_id, session, data);
         Ok(admitted)
@@ -425,6 +457,7 @@ impl Gnb {
         &mut self,
         connection: Connection,
         session: PduSessionId,
+        cause: Cause,
         ctx: &mut Ctx<'_>,
     ) {
         // Otherwise the phone is gone or not there yet.
@@ -436,7 +469,6 @@ impl Gnb {
         ctx.emit(|| Event::SessionReleased { phone, session });
         let released = Downlink::SessionReleased { session };
         ctx.send(phone, Message::Downlink(released));
-        let cause = Cause::Transport(CauseTransport::TransportResourceUnavailable);
         match (ReleaseCommandTransfer { cause }).encode() {
             Ok(transfer) => {
                 let notify = PduSessionResourceNotify {

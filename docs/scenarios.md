@@ -1237,6 +1237,33 @@ demands (T3519, §10.2).
 NEA1, NIA1, NEA3 and NIA3 are not implemented. They use SNOW 3G and ZUC. NIA0,
 which would leave signaling open to changes, cannot be chosen.
 
+## Protection of packets
+
+What phones send and receive over the radio is also protected. The SMF decides that for each data session and tells
+the gNB, also when the phone moves to another one (TS 33.501 §6.6.1). `user_traffic` in `network.security` changes what it wants:
+
+```yaml
+network:
+  security:
+    user_traffic: {integrity: preferred, ciphering: required}
+gnbs:
+  old: {id: 000001/24, tracking_area: "000001", cannot_protect: [integrity]}
+```
+
+`integrity` keeps others from changing the packets, and `ciphering` from reading them. Each can be:
+
+| Value | A gNB that cannot do it |
+|---|---|
+| `required`, the default | refuses the data session. A phone that has one elsewhere is not handed over to this gNB with it |
+| `preferred` | serves the phone without it. The SMF reports `LessProtected` |
+| `not_needed` | has nothing to do. The others do not protect the packets either |
+
+gNBs can do both, except for what `cannot_protect` names. The event `SessionSetUp` of a gNB says what the SMF wanted and
+what the gNB does. If a gNB hands a phone over with another policy than that of the SMF, the SMF corrects
+the new gNB, and reports `WrongProtection`.
+
+The simulated radio has no packets that somebody could read, so there the protection is only agreed on.
+
 ## Hash
 
 The hash identifies what a scenario means. It stays the same when you change:

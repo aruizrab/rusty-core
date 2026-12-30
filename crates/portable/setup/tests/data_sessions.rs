@@ -15,7 +15,7 @@ use rusty_core_codec::{
     ngap::{self, Cause, CauseRadioNetwork},
     pfcp::{self, NetworkInstance, Timestamp},
     sbi::nudm::{Allowed, DefaultQos, SessionData},
-    session::{Ambr, Arp, ArpPriority, BitRate, FiveQi, SessionType, SscMode},
+    session::{Ambr, Arp, ArpPriority, BitRate, FiveQi, SessionType, SscMode, TrafficProtection},
 };
 use rusty_core_data_network::{self as data_network, DataNetwork};
 use rusty_core_gnb as gnb;
@@ -71,6 +71,7 @@ fn session(number: u8) -> PduSessionId {
 
 fn addresses_in(first: [u8; 4], last: [u8; 4]) -> smf::DataNetwork {
     smf::DataNetwork {
+        protection: TrafficProtection::default(),
         anchors: vec![smf::Anchor {
             upf: UPF,
             gnbs: None,

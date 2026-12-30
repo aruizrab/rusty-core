@@ -5,7 +5,10 @@ use rusty_core_codec::{
     nas::{self, sm},
     ngap, rrc,
     sbi::Challenge,
-    session::{Ambr, Arp, ArpPriority, BitRate, FiveQi, FlowRates, SessionType, SscMode},
+    session::{
+        Ambr, Arp, ArpPriority, BitRate, CheckedRate, CheckedRates, FiveQi, FlowRates, Protected,
+        Protection, SecurityPolicy, SessionType, SscMode, TrafficProtection,
+    },
     xnap,
 };
 use rusty_core_types::{
@@ -121,6 +124,25 @@ pub(crate) fn flow_rates() -> FlowRates {
 }
 
 /// Every part of a setup request, with every field set.
+/// Each value is another one.
+pub(crate) fn security_policy() -> SecurityPolicy {
+    SecurityPolicy {
+        wanted: TrafficProtection {
+            integrity: Protection::Preferred,
+            ciphering: Protection::NotNeeded,
+        },
+        rates: Some(CheckedRates {
+            uplink: CheckedRate::Full,
+            downlink: CheckedRate::Kbps64,
+        }),
+    }
+}
+
+pub(crate) const PROTECTED: Protected = Protected {
+    integrity: true,
+    ciphering: false,
+};
+
 pub(crate) fn setup_request_transfer() -> ngap::SetupRequestTransfer {
     let arp = |level, may_preempt, preemptable| Arp {
         priority: ArpPriority::new(level).unwrap(),
@@ -129,6 +151,7 @@ pub(crate) fn setup_request_transfer() -> ngap::SetupRequestTransfer {
     };
     let five_qi = |number| FiveQi::new(number).unwrap();
     ngap::SetupRequestTransfer {
+        security: Some(security_policy()),
         ambr: Some(ambr()),
         uplink: ngap::Tunnel {
             address: ngap::TunnelAddress::Both(
@@ -157,6 +180,7 @@ pub(crate) fn setup_request_transfer() -> ngap::SetupRequestTransfer {
 
 pub(crate) fn setup_response_transfer() -> ngap::SetupResponseTransfer {
     ngap::SetupResponseTransfer {
+        protected: Some(PROTECTED),
         downlink: ngap::Tunnel {
             address: ngap::TunnelAddress::V4("192.0.2.2".parse().unwrap()),
             teid: Teid(0xFFFF_FFFF),
@@ -204,6 +228,7 @@ pub(crate) fn handover_required_transfer() -> ngap::HandoverRequiredTransfer {
 
 pub(crate) fn handover_accepted_transfer() -> ngap::HandoverAcceptedTransfer {
     ngap::HandoverAcceptedTransfer {
+        protected: Some(PROTECTED),
         downlink: setup_response_transfer().downlink,
         forwarding: Some(setup_request_transfer().uplink),
         flows: vec![moved(1, true), moved(2, false)],
@@ -253,6 +278,7 @@ pub(crate) fn handover_refused_transfer() -> ngap::HandoverRefusedTransfer {
 
 pub(crate) fn path_switch_transfer() -> ngap::PathSwitchTransfer {
     ngap::PathSwitchTransfer {
+        security: Some((security_policy(), PROTECTED)),
         downlink: setup_response_transfer().downlink,
         flows: vec![flow(1), flow(63)],
     }
@@ -260,6 +286,10 @@ pub(crate) fn path_switch_transfer() -> ngap::PathSwitchTransfer {
 
 pub(crate) fn path_switched_transfer() -> ngap::PathSwitchedTransfer {
     ngap::PathSwitchedTransfer {
+        security: Some(SecurityPolicy {
+            wanted: TrafficProtection::default(),
+            rates: Some(CheckedRates::default()),
+        }),
         uplink: Some(setup_request_transfer().uplink),
     }
 }
@@ -1174,8 +1204,10 @@ fn xnap_handover_request() -> xnap::HandoverRequest {
         uplink,
         session_type,
         flows,
+        security,
     } = setup_request_transfer();
     let first = xnap::SessionToSetUp {
+        security,
         session: session(5),
         slice: slices()[1],
         ambr: session_ambr,
@@ -1188,6 +1220,7 @@ fn xnap_handover_request() -> xnap::HandoverRequest {
         session: session(15),
         slice: slices()[0],
         ambr: None,
+        security: None,
         forwarding: Vec::new(),
         ..first.clone()
     };
@@ -1298,6 +1331,7 @@ fn sessions_to_add() -> Vec<xnap::SessionToAdd> {
 fn added_session() -> xnap::AddedSession {
     let tunnel = setup_request_transfer().uplink;
     xnap::AddedSession {
+        protected: Some(PROTECTED),
         session: session(5),
         downlink: tunnel,
         forwarding: Some(xnap::Forwarding {
