@@ -479,19 +479,61 @@ fn a_run_can_be_too_short_for_a_device_that_hardly_ever_sends() {
     let stream = |keys: &str| {
         format!("{{open_session_after: 1s, traffic: {{s: {{{keys}, uplink: {{size: 1kB}}}}}}}}")
     };
+    // They have their session after 2 seconds, and traffic ends a second before the run.
     for (keys, expected) in [
-        ("every: 61s", &["1% or less"][..]),
-        ("every: 60s", &[]),
-        ("every: 24h, first: 60s", &[]),
-        ("every: 1s, first: 61s", &["1% or less"]),
-        ("every: {from: 57s, to: 157s}", &["2%"]),
+        ("every: 58s", &["1% or less"][..]),
+        ("every: 57s", &[]),
+        ("every: 24h, first: 57s", &[]),
+        ("every: 1s, first: 58s", &["1% or less"]),
+        ("every: {from: 54s, to: 154s}", &["2%"]),
         ("every: {each_time: {average: 30min}}", &["3%"]),
         ("every: {each_time: {average: 5min}}", &[]),
         (
             "every: {each_time: {median: 5min, average: 10min}}",
-            &["8%"],
+            &["7%"],
         ),
     ] {
         assert_eq!(hints(&stream(keys), "1min"), expected, "{keys}");
     }
+}
+
+#[test]
+fn a_late_data_session_leaves_less_time_for_the_first_burst() {
+    let hints = |profile: &str, end: &str, timeline: &str| {
+        let yaml = with(&format!("p: {profile}"), "profile: p");
+        let yaml = yaml.replace("at: 1min}", &format!("at: {end}}}"));
+        let yaml = yaml.replace("go: {at: 1s, who: g, do: register}", timeline);
+        let (_, hints) = Scenario::parse_with_hints(&yaml).unwrap_or_else(|problems| {
+            panic!("{problems:?}\n{yaml}");
+        });
+        hints.len()
+    };
+    let meter = "{preset: smart_meter/1}";
+    let register = |at: &str| format!("go: {{at: {at}, who: g, do: register}}");
+    assert_eq!(hints(meter, "1h", &register("1s")), 0);
+    assert_eq!(hints(meter, "1h", &register("55min")), 1);
+    let waits = "{preset: smart_meter/1, open_session_after: 55min}";
+    assert_eq!(hints(waits, "1h", &register("1s")), 1);
+    let tracker = "{preset: vehicle_tracker/1}";
+    assert_eq!(hints(tracker, "4s", &register("1s")), 1);
+    assert_eq!(hints(tracker, "10s", &register("1s")), 0);
+
+    // A step opens the session, for all or for those with the profile.
+    let opened = "{preset: smart_meter/1, open_session_after: none}";
+    for (who, at, expected) in [
+        ("g", "2s", 0),
+        ("g", "59min", 1),
+        ("{of: g, profile: p}", "2s", 0),
+        ("{of: g, profile: p}", "59min", 1),
+        ("g-3", "2s", 0),
+    ] {
+        let open = format!("open: {{at: {at}, who: {who}, do: open_session}}");
+        let timeline = format!("{}, {open}", register("1s"));
+        assert_eq!(hints(opened, "1h", &timeline), expected, "{who} {at}");
+    }
+    // The first registration counts, also if it follows another step.
+    let again = "go: {at: 1s, who: g, do: register}, \
+                 off: {at: 58min, who: g, do: switch_off}, \
+                 on: {after: off, wait: 1s, who: g, do: register}";
+    assert_eq!(hints(meter, "1h", again), 0);
 }

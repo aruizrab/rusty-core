@@ -62,8 +62,9 @@ Know this before you use them for a study:
 - **None of the values is measured yet**, and we found no public measurement of such devices over a mobile network with
   which we could compare them.
 - **Real devices can be very quiet.** 40% of the meters report once a day, so a run of ten minutes has hardly a report.
-  `validate` gives a hint if fewer than 10% of the phones get to begin a stream before the end. Then make the run longer, or
-  give the stream a shorter `every` on purpose.
+  `validate` gives a hint if fewer than 10% of the phones get to begin a stream before the end, counted
+  from the moment at which the first of them can have its data session. It does not count steps that end sessions early. Then
+  make the run longer, or give the stream a shorter `every` on purpose.
 - **Pictures of a video all have the same size** here. Real ones have a large picture now and then, and small ones in between.
 - **Traffic is UDP**, so nothing slows down if the network is full, and what is lost is not sent again.
 - They do not [sleep](https://github.com/aruizrab/rusty-core/issues/721) to save power, or [try
