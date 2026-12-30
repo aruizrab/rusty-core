@@ -14,7 +14,7 @@ use super::timeline::{ActionWord, StepFile};
 use super::{File, Problems, Time, Word, present, without_default};
 use crate::{
     Anchor, EventInterface, EventPattern, Name, SeenKind, Span, Start, When,
-    events::{ENCRYPTED, EXCHANGES, Exchange, Kind, REPORTS, TIMELINE},
+    events::{ENCRYPTED, EXCHANGES, Exchange, Kind, NOT_SENT, REPORTS, TIMELINE},
     spanned::Spanned,
     start::in_order,
 };
@@ -601,13 +601,13 @@ impl File {
             return;
         }
         let Some(name) = &when.name else { return };
-        if known
-            .iter()
-            .any(|names| names.contains(&name.value.as_str()))
-        {
+        let mut names: Vec<_> = known.concat();
+        if when.kind.value.0 == SeenKind::Sent {
+            names.retain(|name| *name != NOT_SENT);
+        }
+        if names.contains(&name.value.as_str()) {
             return;
         }
-        let mut names: Vec<_> = known.concat();
         names.sort_unstable();
         names.dedup();
         let is_message = when.kind.value.0 != SeenKind::Reported;
