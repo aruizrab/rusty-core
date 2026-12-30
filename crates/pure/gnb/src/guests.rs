@@ -159,6 +159,10 @@ impl Guests {
         self.all.get(&id)?.phone
     }
 
+    pub(crate) fn is_empty(&self) -> bool {
+        self.all.is_empty()
+    }
+
     /// Whether this was a guest that is not here any more, while the first gNB may still want its packets.
     pub(crate) fn has_gone(&self, id: RanUeNgapId) -> bool {
         let guest = self.all.get(&id);

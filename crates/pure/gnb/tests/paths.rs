@@ -841,6 +841,9 @@ mod first {
                 assert_eq!(done, [format!("phone gets {sequence}")]);
             }
         }
+        // Only the UPF knows the old tunnel, and its end says nothing about the new one.
+        assert_eq!(other(&mut bench, packet(1, 1)), ["lost, UnknownTunnel"]);
+        assert_eq!(bench.send(UPF, Message::N3(end(1))), []);
         assert_eq!(core.refuses(&mut bench), [""; 0]);
         assert_eq!(brief(&bench.run_until(after(388))), [""; 0]);
         let done = bench.run_until(after(389));

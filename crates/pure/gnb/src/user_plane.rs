@@ -147,14 +147,10 @@ impl Gnb {
                     self.keep((sender, downlink), (link, from, datagram), ctx);
                 } else if is_end {
                     self.end_tunnel(sender, downlink, (&packet, &datagram), ctx);
+                } else if self.has_gone(downlink) && !self.forwards.is_away(downlink) {
+                    self.keep_for_other(downlink, (link, from, datagram), ctx);
                 } else {
-                    let receiver = self.sessions.of_tunnel(downlink);
-                    let has_gone = receiver.is_some_and(|(id, _)| self.guests.has_gone(id));
-                    if has_gone && !self.forwards.is_away(downlink) {
-                        self.keep_for_other(downlink, (link, from, datagram), ctx);
-                    } else {
-                        self.receive_for_phone(downlink, &packet, &datagram, ctx);
-                    }
+                    self.receive_for_phone(downlink, &packet, &datagram, ctx);
                 }
             }
             gtpu::Message::EchoRequest => {
@@ -216,6 +212,16 @@ impl Gnb {
     pub(crate) fn is_coming(&self, downlink: Teid) -> bool {
         let receiver = self.sessions.of_tunnel(downlink);
         receiver.is_some_and(|(id, _)| self.handovers.is_coming(id))
+    }
+
+    /// Whether the phone of this tunnel was a guest that is not here any more.
+    fn has_gone(&self, downlink: Teid) -> bool {
+        // Most gNBs have no guest, and this comes with each packet.
+        if self.guests.is_empty() {
+            return false;
+        }
+        let receiver = self.sessions.of_tunnel(downlink);
+        receiver.is_some_and(|(id, _)| self.guests.has_gone(id))
     }
 
     /// Nothing more comes in a tunnel.
