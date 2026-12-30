@@ -1,7 +1,6 @@
 //! Phones that move and use two gNBs, through the whole core.
 
 use std::collections::BTreeSet;
-use std::fmt::Write as _;
 use std::net::Ipv4Addr;
 use std::time::Duration;
 
@@ -659,7 +658,7 @@ fn packets_follow(
     let mut all = PingCount::default();
     let mut case = fault.to_owned();
     for (time, second) in steps {
-        write!(case, " {time} {second:?}").unwrap();
+        case = format!("{case} {time} {second:?}");
         ping_until(&mut simulation, phone, time, gap, &mut all);
         let command = match second {
             Some(second) => Command::AddSecond {
