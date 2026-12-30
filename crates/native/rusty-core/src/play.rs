@@ -251,6 +251,7 @@ fn session(
         input: lines(),
         interrupted,
         again: Command::Step(1),
+        failed: Ok(()),
     };
     // From here on, whatever happens, what was recorded is worth keeping.
     let changes = match session.core.playback().actions().len() {
@@ -263,6 +264,7 @@ fn session(
         core,
         printer,
         recording,
+        failed,
         ..
     } = session;
     drop(printer);
@@ -274,6 +276,8 @@ fn session(
             .map_err(cannot_write_output)
             .and_then(|wrong| judge(path, playback.simulation(), wrong));
     }
+    // The run went on, but whoever wanted a recording has to know.
+    result = result.and(failed);
     let Some(recording) = recording else {
         return result;
     };
@@ -288,7 +292,7 @@ fn session(
     result.and(printed)
 }
 
-fn cannot_record(directory: &Path, error: &io::Error) -> String {
+fn cannot_record(directory: &Path, error: &impl fmt::Display) -> String {
     format!("cannot record in {}: {error}", directory.display())
 }
 
@@ -319,6 +323,8 @@ struct Session<'a> {
     interrupted: Arc<AtomicBool>,
     /// What an empty line does.
     again: Command,
+    /// What was wrong with the first recording that could not be written, if there was one.
+    failed: Result<(), String>,
 }
 
 impl Session<'_> {
@@ -370,7 +376,7 @@ impl Session<'_> {
                 }
                 Command::End => self.go_to(self.core.playback().end())?,
                 Command::Record(directory) => self.record(Path::new(&directory)),
-                Command::Stop => self.stop()?,
+                Command::Stop => self.stop(),
                 Command::Save(file) => self.save(Path::new(&file)),
                 Command::Where => {}
                 Command::Help => {
@@ -466,13 +472,17 @@ impl Session<'_> {
             recording.flush();
         }
         let problem = self.recording.as_mut().and_then(Recording::problem);
-        if let Some(error) = problem {
-            return Err(format!("cannot record: {error}"));
+        if let Some(problem) = problem.map(ToString::to_string) {
+            // It takes nothing more, and has no manifest, so nobody can take it for a complete one.
+            if let Some(recording) = self.recording.take() {
+                let problem = cannot_record(recording.directory(), &problem);
+                self.fail(problem);
+            }
         }
         let recording = self.recording.as_mut();
         if let Some(limit) = recording.and_then(|it| self.core.limits.too_large(it)) {
             tell(&format!("the recording has reached the limit of {limit}"));
-            self.end_recording(Some(limit))?;
+            self.end_recording(Some(limit));
         }
         // Whoever plays it cannot do anything more.
         match self.core.stopped() {
@@ -527,7 +537,17 @@ impl Session<'_> {
             return;
         }
         match self.core.record(directory) {
-            Ok(recording) => {
+            Ok(mut recording) => {
+                // What there is now can be large.
+                if let Some(limit) = self.core.limits.too_large(&mut recording) {
+                    let problem = format!("its start alone goes beyond the limit of {limit}");
+                    let problem = match recording.abandon() {
+                        Ok(()) => problem,
+                        Err(error) => format!("{problem}, and it cannot be removed: {error}"),
+                    };
+                    tell(&cannot_record(directory, &problem));
+                    return;
+                }
                 self.recording = Some(recording);
                 tell(&format!("recording in {}", directory.display()));
             }
@@ -535,31 +555,40 @@ impl Session<'_> {
         }
     }
 
+    /// Remembers what was wrong with a recording. The run goes on without it.
+    fn fail(&mut self, problem: String) {
+        tell(&problem);
+        if self.failed.is_ok() {
+            self.failed = Err(problem);
+        }
+    }
+
     /// Ends the recording, if there is one.
-    fn stop(&mut self) -> Result<(), String> {
+    fn stop(&mut self) {
         if self.recording.is_none() {
             tell("nothing is recorded, but `record` can start that");
         }
-        self.end_recording(None)
+        self.end_recording(None);
     }
 
     /// Completes the recording, if there is one. If it has `reached` a limit, it says so.
-    fn end_recording(&mut self, reached: Option<ReachedLimit>) -> Result<(), String> {
+    fn end_recording(&mut self, reached: Option<ReachedLimit>) {
         let Some(mut recording) = self.recording.take() else {
-            return Ok(());
+            return;
         };
         if let Some((limit, recorder)) = reached.zip(recording.recorder()) {
             recorder.reached(limit);
         }
         let directory = recording.directory().to_owned();
-        let completed = self.core.complete(recording, Rest::Unrecorded);
-        let completed = completed.map_err(|error| cannot_record(&directory, &error))?;
+        let completed = match self.core.complete(recording, Rest::Unrecorded) {
+            Ok(completed) => completed,
+            Err(error) => return self.fail(cannot_record(&directory, &error)),
+        };
         for problem in &completed.problems {
             tell(&format!("invalid dataset: {problem}"));
         }
         let (place, checksum) = (directory.display(), completed.checksum);
         tell(&format!("recorded in {place}, sha256:{checksum}"));
-        Ok(())
     }
 
     /// Writes a snapshot, and never over another file.
