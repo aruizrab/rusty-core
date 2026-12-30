@@ -665,7 +665,7 @@ timeline:
 - **It knows its temporary identity, but not its keys**, unless it had left the network before or `keeps_keys` is `true`:
   a phone stores its keys as valid only when it leaves (TS 24.501 §4.4.2.1). So the core authenticates it again. A phone
   that vanishes during its very first registration has neither.
-- **Only who was registered, or was registering, comes back with `for`.** If another step tells the phone meanwhile to
+- **Only who was registered, was registering or was about to try again by itself comes back with `for`.** If another step tells the phone meanwhile to
   `register`, `vanish`, leave or misbehave, that one counts, and `for` does nothing for this phone any more.
   Not so with `network_deregister`, which such a phone does not hear. A phone that is away cannot leave, so a step that
   tells it to makes the dataset [invalid](datasets.md#is-the-dataset-valid). To spare those who vanished, use `except`, as the example file does.

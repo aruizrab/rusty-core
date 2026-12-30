@@ -46,8 +46,8 @@ impl Phone {
         ctx.emit(|| Event::Vanished);
         // Its state does not say whether it has a connection then. A gNB without one ignores it.
         let may_have_connection = self.has_misbehaved();
-        // Reads what the next line forgets.
-        let is_coming_back = self.is_coming_back();
+        // Reads what the next lines forget.
+        let was_registered = self.is_registered() || self.will_register(&self.state);
         self.behave(ctx);
         self.traffic.stop(ctx);
         self.unsent.clear();
@@ -56,9 +56,6 @@ impl Phone {
         self.forget_wanted(ctx);
         self.forget_until_switched_on(ctx);
         self.advance(ctx, |phone, state, ctx| {
-            let was_registered = is_coming_back
-                || phone.will_register(&state)
-                || matches!(state, State::Registered(_));
             // One that left before stored its keys then. All others would store them only when they
             // leave (TS 24.501 §4.4.2.1), but not the temporary identity (§C.1).
             let has_stored_keys = matches!(state, State::Deregistered(_));

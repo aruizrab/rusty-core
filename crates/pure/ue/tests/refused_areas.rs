@@ -463,6 +463,27 @@ fn a_phone_ends_the_connection_after_a_refused_update() {
     }
 }
 
+/// It was about to register, so it does so once it is there again.
+#[test]
+fn a_refused_phone_that_vanishes_on_its_way_to_another_area_comes_back() {
+    for hears_the_end in [true, false] {
+        for (cause, comes_back) in [
+            (GmmCause::NoSuitableCells, true),
+            (GmmCause::IllegalUe, false),
+        ] {
+            let mut bench = Bench::registering_with(two_area_config(10)).secure();
+            bench.protected(RegistrationReject::new(cause));
+            if hears_the_end {
+                bench.radio(Downlink::Release);
+            }
+            let vanish = Command::Vanish { keeps_keys: false };
+            bench.send(USER, Message::Command(vanish));
+            let phone = bench.sim.node(PHONE).unwrap();
+            assert_eq!(phone.has_vanished_from_network(), comes_back);
+        }
+    }
+}
+
 /// A handover takes it to an area where it may try, but its old connection is still there.
 #[test]
 fn a_refused_phone_that_is_handed_over_waits_for_the_end_of_its_connection() {
