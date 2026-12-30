@@ -328,8 +328,8 @@ messages! {
         19 Ignore Optional diagnostics: CriticalityDiagnostics,
     }
 
-    /// The gNB let sessions go by itself (TS 38.413 §9.2.1.7). The list of flows that it cannot
-    /// serve as promised is left out, because nobody asks a gNB to watch that.
+    /// The gNB let sessions go by itself (TS 38.413 §9.2.1.7). The list of flows that it released or
+    /// cannot serve as promised is not supported (issue #946). A message with it is refused.
     PduSessionResourceNotify = 30 Initiating Ignore {
         /// The number that the AMF gave the phone.
         10 Reject Required amf_ue_id: AmfUeNgapId,

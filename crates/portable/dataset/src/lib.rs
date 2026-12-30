@@ -25,7 +25,7 @@ mod validation;
 mod version;
 
 use std::borrow::Cow;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::io::{self, Write};
 use std::net::Ipv4Addr;
 
@@ -203,10 +203,9 @@ impl<W: Write + Send, F: FnMut(&str) -> io::Result<W>> Recorder<W, F> {
         };
         if let Some(keys) = &mut recorder.keys {
             let names = &simulation.names;
-            let phones = scenario.every_phone();
-            let first: BTreeSet<_> = phones.keys().map(ToString::to_string).collect();
-            let added = names.iter().filter(|(_, name)| !first.contains(*name));
-            keys.learn(added.map(|(id, name)| (*id, name.as_str())));
+            let added = simulation.added.iter();
+            let added = added.filter_map(|id| Some((*id, names.get(id)?.as_str())));
+            keys.learn(added);
             for authentication in decrypter.authentications() {
                 keys.add(authentication)?;
             }
@@ -484,14 +483,10 @@ impl<W: Write + Send, F> Recorder<W, F> {
         if let Some(tables) = &mut self.tables {
             tables.add_steps(steps);
         }
-        let Some(names) = names else {
-            return;
-        };
         if let Some(keys) = &mut self.keys {
-            let new = names.iter().filter(|(id, _)| !self.names.contains_key(id));
-            keys.learn(new.map(|(id, name)| (*id, name.as_str())));
+            keys.learn(names.iter().map(|(id, name)| (*id, name.as_str())));
         }
-        self.names = with_timeline(names);
+        self.names.extend(names);
     }
 
     fn record(&mut self, event: &RunEvent<'_, Message, Timer, Event>) -> io::Result<()> {
