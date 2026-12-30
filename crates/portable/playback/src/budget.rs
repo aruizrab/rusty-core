@@ -33,6 +33,8 @@ pub struct Meter {
     rest: usize,
     /// How much waited when it looked last.
     waited: usize,
+    /// How much memory the run takes besides what follows from its nodes and messages.
+    besides: u64,
 }
 
 /// To look at the memory takes as long as a few hundred steps at least.
@@ -49,7 +51,16 @@ impl Meter {
             count: 0,
             rest: 0,
             waited: 0,
+            besides: 0,
         }
+    }
+
+    /// Counts these octets of memory from now on, and not those that it was told before. They are
+    /// [`memory_besides`](rusty_core_setup::memory_besides).
+    pub const fn count_besides(&mut self, octets: u64) {
+        self.besides = octets;
+        // The next step looks at once.
+        self.rest = 0;
     }
 
     /// Which limit the run is beyond, if it is beyond one. This has to be asked after each step.
@@ -79,7 +90,10 @@ impl Meter {
         // So this takes a small part of the time, however much there is to look at.
         self.rest = now.saturating_add(run.nodes().count()).max(STEPS);
         self.waited = now;
-        (memory(run).saturating_add(kept) > most).then_some(ReachedLimit::MemoryOctets(most))
+        let sum = memory(run)
+            .saturating_add(self.besides)
+            .saturating_add(kept);
+        (sum > most).then_some(ReachedLimit::MemoryOctets(most))
     }
 
     /// The same for the time that the run has taken so far.

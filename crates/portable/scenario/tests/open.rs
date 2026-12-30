@@ -480,9 +480,15 @@ fn the_size_is_known_before_anything_is_added() {
     assert_eq!(found.faults, start.faults + 1);
     assert_eq!(found.points, 3);
     assert_eq!(found.listed_gnbs, start.listed_gnbs + 2);
+    // Each of the two groups that move goes to one gNB. The one at the start does not move.
+    assert_eq!((start.neighbors, found.neighbors), (0, 2));
     let slow = size(&format!("groups: {{b: {}}}", group(20, path)));
     assert_eq!(slow.turns, 360, "every ten seconds");
     assert!(found.turns > 10_000, "{found:?}");
+    // All go to both, which are the same for each group.
+    let to_both = |count| group(count, path).replace("[gnb-1]", "[gnb-1, gnb-2]");
+    let both = size(&format!("groups: {{b: {}, c: {}}}", to_both(1), to_both(2)));
+    assert_eq!(both.neighbors, 4);
     let problem = base.with("phones: 3").err().unwrap();
     assert_eq!((problem.line, problem.column), (1, 9));
 }

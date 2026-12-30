@@ -289,6 +289,11 @@ impl GroupFile {
         })
     }
 
+    /// Whether its phones go from gNB to gNB.
+    pub(super) const fn moves(&self) -> bool {
+        self.mobility.is_some()
+    }
+
     /// Roughly how often each of its phones turns in this time.
     pub(super) fn turns(&self, during: Duration) -> u64 {
         let mobility = self.mobility.as_ref();

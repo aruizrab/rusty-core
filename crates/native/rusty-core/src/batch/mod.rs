@@ -336,7 +336,7 @@ impl Batch {
     ) -> Result<Ended, String> {
         let (source, seed) = self.find(sources, index);
         let yaml = source.yaml.as_ref().map_err(Clone::clone)?;
-        limits.check(yaml)?;
+        let ours = limits.check(yaml)?;
         let parsed = match seed {
             Some(seed) => Scenario::parse_with_seed(yaml, seed),
             None => Scenario::parse(yaml).map(|scenario| (yaml.clone(), scenario)),
@@ -345,7 +345,7 @@ impl Batch {
         let end = Time::ZERO.after(scenario.stop.at);
         let Some(Target { store, program }) = target else {
             let mut simulation = Simulation::new(&scenario).map_err(|error| error.to_string())?;
-            let ended = limits.run(&mut simulation.sim, end, None, ());
+            let ended = ours.run(&mut simulation.sim, end, None, ());
             let (text, is_right) = outcome(&simulation, ended);
             return Ok(Ended {
                 text,
@@ -368,7 +368,7 @@ impl Batch {
             &yaml,
             jobs,
             &mut simulation,
-            |it, seen| limits.run(&mut it.sim, end, Some(seen), ()),
+            |it, seen| ours.run(&mut it.sim, end, Some(seen), ()),
         );
         // Half a dataset is of no use, and the disk may be full.
         let (stopped, completed) = recorded.inspect_err(|_| store.discard(&name))?;

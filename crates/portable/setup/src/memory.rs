@@ -1,6 +1,7 @@
 //! How much memory a run takes.
 
 use rusty_core_node::{EventId, Input, Time};
+use rusty_core_scenario::Size;
 use rusty_core_sim::Hook as _;
 
 use crate::limits::encoded_octets;
@@ -8,6 +9,10 @@ use crate::{AnyNode, Message, Network, Timer};
 
 /// What a phone needs with everything that the core and its gNB remember of it.
 const PHONE: usize = 11 << 10;
+/// What a gNB needs for another one that it knows.
+const NEIGHBOR: u64 = 80;
+/// What each octet of a scenario needs once it is read. It is most for many short steps.
+const TEXT: u64 = 160;
 /// What a message needs besides its octets, or what it has if nobody encodes it.
 const MESSAGE: usize = 64;
 /// What waits at a limit is not looked at one by one. Most of it are user packets.
@@ -36,10 +41,52 @@ pub fn memory(run: &Network) -> u64 {
     u64::try_from(sum).unwrap_or(u64::MAX)
 }
 
-/// The same for so many phones that are registered, without anything on its way.
+/// The same for a scenario of this size whose phones are registered, without anything on its way, and with
+/// what its text needs.
 #[must_use]
-pub const fn memory_of_phones(count: u64) -> u64 {
-    count.saturating_mul(PHONE as u64)
+pub fn memory_of(size: &Size, text: usize) -> u64 {
+    let phones = size.phones.saturating_mul(PHONE as u64);
+    phones.saturating_add(memory_besides(size, text))
+}
+
+/// Says how large such a scenario is, for the message that it needs too much memory. Nobody has counted the phones
+/// and gNBs yet if there are none.
+#[must_use]
+pub fn describe_size(size: &Size, text: usize) -> String {
+    let gnbs = match size.gnbs {
+        0 => return format!("{text} octets of text"),
+        1 => "1 gNB".to_owned(),
+        count => format!("{count} gNBs"),
+    };
+    format!(
+        "{}, {gnbs} and {text} octets of text",
+        named_phones(size.phones)
+    )
+}
+
+/// So many phones in words.
+#[must_use]
+pub fn named_phones(count: u64) -> String {
+    match count {
+        1 => "1 phone".to_owned(),
+        _ => format!("{count} phones"),
+    }
+}
+
+/// What a run needs besides what [`memory`] counts, as long as nothing is added to it: what gNBs know of each
+/// other, and what became of so many octets of the text of the scenario.
+#[must_use]
+pub fn memory_besides(size: &Size, text: usize) -> u64 {
+    size.neighbors
+        .saturating_mul(NEIGHBOR)
+        .saturating_add(memory_of_text(text))
+}
+
+/// What the text of a scenario needs with so many octets, also while it is read.
+fn memory_of_text(octets: usize) -> u64 {
+    u64::try_from(octets)
+        .unwrap_or(u64::MAX)
+        .saturating_mul(TEXT)
 }
 
 fn size(input: &Input<Message, Timer>) -> usize {

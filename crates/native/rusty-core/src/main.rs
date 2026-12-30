@@ -209,7 +209,8 @@ fn end_on_signals() {
 
 /// Runs a scenario, and records it if there is a directory.
 fn simulate(path: &Path, directory: Option<&Path>, limits: &RunLimits) -> Result<(), String> {
-    let (yaml, scenario) = load_within(path, limits)?;
+    let (yaml, scenario, limits) = load_within(path, limits)?;
+    let limits = &limits;
     let new = Simulation::new(&scenario);
     let mut simulation = new.map_err(|error| format!("{}: {error}", path.display()))?;
     let Some(directory) = directory else {
@@ -348,16 +349,17 @@ fn identity(scenario: &Scenario) -> String {
 /// Reads a scenario and its text, or says what is wrong with it, one problem per
 /// line.
 fn load(path: &Path) -> Result<(String, Scenario), String> {
-    load_within(path, &RunLimits::default())
+    let (yaml, scenario, _) = load_within(path, &RunLimits::default())?;
+    Ok((yaml, scenario))
 }
 
-/// The same, unless it is beyond one of these limits.
-fn load_within(path: &Path, limits: &RunLimits) -> Result<(String, Scenario), String> {
+/// The same, unless it is beyond one of these limits, and those of a run of it.
+fn load_within(path: &Path, limits: &RunLimits) -> Result<(String, Scenario, RunLimits), String> {
     let yaml = read(path)?;
     let checked = limits.check(&yaml);
-    checked.map_err(|problem| format!("{}: {problem}", path.display()))?;
+    let limits = checked.map_err(|problem| format!("{}: {problem}", path.display()))?;
     let scenario = Scenario::parse(&yaml).map_err(|problems| explain(path, &problems))?;
-    Ok((yaml, scenario))
+    Ok((yaml, scenario, limits))
 }
 
 /// Every problem, each with `start` before it and `between` it and the next one.

@@ -57,7 +57,7 @@ const FRAME: Duration = Duration::from_millis(20);
 
 /// Plays a scenario from its start, and records it if there is a directory.
 pub(crate) fn play(path: &Path, directory: Option<&Path>, limits: RunLimits) -> Result<(), String> {
-    let (scenario, _) = load_within(path, &limits)?;
+    let (scenario, ..) = load_within(path, &limits)?;
     let create = api::CreateRunRequest {
         scenario,
         ..api::CreateRunRequest::default()

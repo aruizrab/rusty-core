@@ -186,6 +186,22 @@ fn a_scenario_that_cannot_fit_is_refused_at_once() {
             assert!(printed.contains(expected), "{command}: {printed}");
         }
     }
+    // Reading the text alone would take more.
+    let long = place("long.yaml");
+    let steps = |it| format!("  later-{it}: {{at: 1h, who: phone-1, do: ping}}\n");
+    let steps: String = (0..1000).map(steps).collect();
+    fs::write(
+        &long,
+        ping.replace("timeline:\n", &format!("timeline:\n{steps}")),
+    )
+    .unwrap();
+    let output = run(&["sim", &long, "--max-memory-mib", "2"]);
+    assert_eq!(output.status.code(), Some(1));
+    let printed = text(&output.stderr);
+    assert!(
+        printed.contains("octets of text, which need about"),
+        "{printed}"
+    );
 }
 
 /// Or a typing error would be the directory of a recording, and the run would have no limit.

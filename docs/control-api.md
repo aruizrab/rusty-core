@@ -113,13 +113,14 @@ jq -Rs '{scenario: ., limits: {phones: 100, events: 1000000, seconds: 60}}' scen
 | `phones` | The phones, with those that are added later | 10,000 |
 | `events` | The events | 1,000,000,000 |
 | `seconds` | How long it plays or is being restored, in real time. While it is paused, no time counts, and neither for `Step` as long as its answer has the run where it should be | 86,400, a day |
-| `memory_octets` | The memory for its phones, for what is on its way and for its newest events. This is an estimate, which follows from the run alone | 536,870,912, which is 512 MiB |
+| `memory_octets` | The memory for its phones, for what is on its way, for its newest events, for what gNBs know of each other, and for the text of its scenario and changes. This is an estimate, which follows from the run alone | 536,870,912, which is 512 MiB |
 | `recording_octets` | The size of each recording. Only if the core can record | That of the [configuration](#configuration) |
 
 - A run that goes beyond a limit fails: its state is `RUN_STATE_FAILED`, and `problem` says which limit it was, such as
   `the run has reached the limit of 1000000 events`. Others go on. Its events can still be read, and its recording is completed and
   [says so too](datasets.md#runs-with-limits). A run whose recording is full goes on.
-- A scenario or change is refused if its phones alone are too many or need more memory than the run may use.
+- A scenario or change is refused if it has too many phones, or needs more memory from its start than the run may use. Each octet of
+  the text counts as 160, because many short steps need so much.
 - Except for the time, the same run always ends at the same place.
 - Nobody can ask for more than the core allows, or for 0. A fork has the limits of its run, and time of its own.
 
