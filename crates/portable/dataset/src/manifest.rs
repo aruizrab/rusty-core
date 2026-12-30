@@ -90,7 +90,7 @@ impl fmt::Display for Octets {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let Self(octets) = *self;
         let units = [("GiB", 30), ("MiB", 20), ("KiB", 10)];
-        let whole = |(_, shift): &(&str, u32)| octets > 0 && octets.trailing_zeros() >= *shift;
+        let whole = |(_, shift): &(&str, u32)| octets.trailing_zeros() >= *shift;
         match units.into_iter().find(whole) {
             Some((unit, shift)) => write!(f, "{} {unit}", octets >> shift),
             None => write!(f, "{octets} octets"),
