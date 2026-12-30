@@ -13,7 +13,7 @@ use rusty_core_codec::{
     },
     xnap::CauseRadioNetwork as OnXnCause,
 };
-use rusty_core_node::NodeId;
+use rusty_core_node::{NodeId, Time};
 use rusty_core_types::PduSessionId;
 
 use crate::{
@@ -149,8 +149,20 @@ impl Gnb {
         };
         if self.connections.last_used(id).is_none() {
             ctx.set_timer(limit, Timer::Inactivity(id));
+            self.guest_wakes_up(id, ctx);
         }
         self.connections.use_now(id, ctx.now());
+    }
+
+    /// When something for or from a phone was last under way here. What the gNB sent can still wait in the
+    /// cell, or have done so for long.
+    fn last_used(&self, id: RanUeNgapId, ctx: &Ctx<'_>) -> Option<Time> {
+        let last_used = self.connections.last_used(id)?;
+        let connection = self.connections.of_ran_id(id);
+        let phone = connection.and_then(|connection| connection.phone);
+        let phone = phone.or_else(|| self.guests.phone_of(id));
+        let underway = phone.and_then(|phone| ctx.last_underway(phone));
+        Some(underway.map_or(last_used, |time| time.max(last_used)))
     }
 
     /// A phone may have been quiet for long enough to let it go. Only the AMF can do that, so
@@ -163,23 +175,43 @@ impl Gnb {
             return;
         };
         // The phone may be gone already.
-        let Some(last_used) = self.connections.last_used(id) else {
+        let Some(last_used) = self.last_used(id, ctx) else {
             return;
         };
-        // What the gNB sent can still wait in the cell, or have done so for long.
-        let connection = self.connections.of_ran_id(id);
-        let underway = connection.and_then(|connection| ctx.last_underway(connection.phone?));
-        let last_used = underway.map_or(last_used, |time| time.max(last_used));
         let rest = last_used.after(limit).since(ctx.now());
         if !rest.is_zero() {
             ctx.set_timer(rest, Timer::Inactivity(id));
             return;
         }
+        if self.guests.has(id) {
+            self.connections.note_quiet(id);
+            self.guest_is_quiet(id, ctx);
+            return;
+        }
         ctx.set_timer(limit, Timer::Inactivity(id));
+        self.let_quiet_phone_go(id, ctx);
+    }
+
+    /// The second gNB of a phone has said whether it hears of it. If neither does, the phone can go.
+    pub(crate) fn second_has_reported(&mut self, id: RanUeNgapId, ctx: &mut Ctx<'_>) {
+        let limit = self.config.inactivity_timer;
+        let quiet_from = (self.last_used(id, ctx))
+            .zip(limit)
+            .map(|(last, limit)| last.after(limit));
+        if quiet_from.is_some_and(|time| time <= ctx.now()) {
+            self.let_quiet_phone_go(id, ctx);
+        }
+    }
+
+    fn let_quiet_phone_go(&mut self, id: RanUeNgapId, ctx: &mut Ctx<'_>) {
         if self.handovers.has_left(id) || self.handovers.is_from_xn(id) {
             // It belongs to another gNB, or the AMF does not know yet that it is here.
             return;
         }
+        if self.seconds.is_used(id) {
+            return;
+        }
+        let connection = self.connections.of_ran_id(id);
         // Before its first answer, the AMF has no number for the phone.
         if let Some(amf_ue_id) = connection.and_then(|connection| connection.amf_id) {
             let sessions: Vec<_> = self.sessions.of(id).map(|(id, _)| id).collect();
