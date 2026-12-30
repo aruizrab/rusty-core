@@ -32,7 +32,10 @@ test("only the last five that somebody changed stay, whatever else is opened", (
   assert.equal(textOf((drafts[5] as Draft).history), "work 3");
 });
 
-test("it knows what is not saved", () => {
+test("it knows what is not saved, also after more changes than can be undone", () => {
+  let [much] = opened([], "a", "empty") as [Draft];
+  for (let number = 0; number < 120; number++) [much] = edited([much], `${number}`) as [Draft];
+  assert.ok(isUnsaved({ ...much, history: { ...much.history, at: 0 } }));
   const [fresh] = opened([], "a", "empty") as [Draft];
   const [work] = edited([fresh], "work") as [Draft];
   assert.deepEqual([fresh, work, { ...work, saved: "work" }, { ...work, saved: "old" }].map(isUnsaved), [
