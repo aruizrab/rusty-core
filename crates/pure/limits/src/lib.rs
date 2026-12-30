@@ -23,6 +23,6 @@ mod size;
 
 pub use cell::{Cell, Passed, ROUND, Removed};
 pub use link::{Arrival, Link, Sent};
-pub use server::{Done, Server};
+pub use server::{Busy, Done, Server};
 pub use signal::{Direction, Signal};
 pub use size::{PART, Size};

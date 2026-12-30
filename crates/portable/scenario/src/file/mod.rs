@@ -16,10 +16,11 @@ use serde_saphyr::{Budget, Location, UserMessageFormatter};
 
 use crate::{
     Authentication, Capture, Eir, Gnb, Interface, MEASURE_EVERY, Name, Network, Nssf, Pcf, Phone,
-    Problem, RadioProtection, Scenario, Security, Stop, Subscription, TableFormat, UpfChoice,
+    Problem, RadioProtection, Scenario, Security, Stop, Subscription, TableFormat, UpfChoice, What,
     events::TIMELINE,
     faults::{DATA_NETWORK, UPF},
     groups::traffic_end,
+    limits::Scaled as _,
     spanned::Spanned,
 };
 
@@ -934,7 +935,8 @@ impl File {
 
     fn into_scenario(self) -> Scenario {
         let mut xn = self.chosen_xn();
-        let limits = self.usual_limits();
+        let mut limits = self.usual_limits();
+        let scale = limits.scale;
         let mut inherited = self.inherited();
         let upfs = self.all_upfs();
         let functions: BTreeSet<_> = self.function_names().into_iter().collect();
@@ -958,11 +960,15 @@ impl File {
         interfaces.sort();
         let radio = self.radio.as_ref().map(RadioFile::radio);
         let gnbs = self.gnbs.into_iter().map(|(name, gnb)| {
+            let mut own = gnb.own_limits(&limits.all);
+            if let Some(own) = &mut own {
+                own.scale(scale);
+            }
             let gnb = Gnb {
                 xn: xn.remove(&name),
                 inactivity_timer: gnb.inactivity_timer.as_ref().map(|time| time.value.0),
                 site: gnb.site(radio.as_ref()),
-                limits: gnb.own_limits(&limits.all),
+                limits: own,
                 cannot_protect: gnb.cannot_protect.iter().map(|it| it.value.0).collect(),
                 id: gnb.id.value,
                 tracking_area: gnb.tracking_area.value,
@@ -985,8 +991,14 @@ impl File {
         let groups = groups.map(|(name, group)| (name, group.into_group(&self.profiles)));
         let timeline = self.timeline.into_iter().filter_map(|(name, step)| {
             let inherited = inherited.remove(&name);
-            Some((name, step.into_step(inherited, &functions)?))
+            let mut step = step.into_step(inherited, &functions)?;
+            if let What::ChangeLimits(change) = &mut step.what {
+                change.scale(scale);
+            }
+            Some((name, step))
         });
+        let gnbs = gnbs.collect();
+        limits.scale(scale);
         Scenario {
             format: self.format.value,
             seed: self.seed.value,
@@ -1002,7 +1014,7 @@ impl File {
                 servers: self.network.servers.into_keys().collect(),
                 security: self.network.security,
             },
-            gnbs: gnbs.collect(),
+            gnbs,
             radio,
             limits,
             phones: phones.collect(),

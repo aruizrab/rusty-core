@@ -11,6 +11,9 @@ use crate::{FaultInterface, Name, as_nanos, as_nanos_if_there};
 /// After how long something that waits makes a limit full, if the scenario does not say it. This is our choice.
 const FULL_AFTER: Duration = Duration::from_millis(100);
 
+/// Our choice: the longest packet, with the headers of a tunnel, fits into any queue.
+pub(crate) const MIN_QUEUE: u64 = 2_000;
+
 /// The limits of a scenario.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[non_exhaustive]
@@ -24,7 +27,14 @@ pub struct NetworkLimits {
     /// A limit is full when it drops something, or when something waits there for longer than this.
     #[serde(serialize_with = "as_nanos", skip_serializing_if = "is_usual")]
     pub full_after: Duration,
+    /// How much of the real place this is. All other numbers are already so much of what the file says.
+    #[serde(skip_serializing_if = "Scale::is_whole")]
+    pub scale: Scale,
 }
+
+/// How many of the phones of a real place a scenario has, from 0.001% to all of them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct Scale(u32);
 
 /// What a cell and links can carry.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
@@ -242,6 +252,7 @@ impl Default for NetworkLimits {
             all: Limited::default(),
             functions: BTreeMap::new(),
             full_after: FULL_AFTER,
+            scale: Scale::WHOLE,
         }
     }
 }
@@ -250,6 +261,124 @@ impl NetworkLimits {
     /// The hash of a scenario without limits does not have them.
     pub(crate) fn is_default(&self) -> bool {
         *self == Self::default()
+    }
+}
+
+impl Scale {
+    /// All of them.
+    pub const WHOLE: Self = Self(100_000);
+
+    /// So many of 100,000. `None` if that is nothing, or more than all.
+    #[must_use]
+    pub const fn new(parts: u32) -> Option<Self> {
+        if parts == 0 || parts > Self::WHOLE.0 {
+            return None;
+        }
+        Some(Self(parts))
+    }
+
+    /// How many of 100,000 it is.
+    #[must_use]
+    pub const fn parts(self) -> u32 {
+        self.0
+    }
+
+    #[expect(
+        clippy::trivially_copy_pass_by_ref,
+        reason = "serde calls it like this"
+    )]
+    fn is_whole(&self) -> bool {
+        *self == Self::WHOLE
+    }
+
+    /// So much of a number, rounded down, but never nothing.
+    fn of(self, number: u64) -> u64 {
+        let part = u128::from(number) * u128::from(self.0) / u128::from(Self::WHOLE.0);
+        u64::try_from(part).unwrap_or(u64::MAX).max(1)
+    }
+
+    fn count(self, count: u32) -> u32 {
+        u32::try_from(self.of(count.into())).unwrap_or(u32::MAX)
+    }
+
+    fn rate(self, rate: BitRate) -> BitRate {
+        BitRate::new(self.of(rate.get())).unwrap_or(BitRate::MAX)
+    }
+
+    /// The longest packet still fits.
+    fn queue(self, octets: u64) -> u64 {
+        self.of(octets).max(MIN_QUEUE).min(octets)
+    }
+}
+
+/// Makes a limit of a real place smaller, for fewer phones.
+pub(crate) trait Scaled {
+    /// Everything that all phones share.
+    fn scale(&mut self, scale: Scale);
+}
+
+impl<T: Copy> NewLimit<T> {
+    /// A share is of something that is smaller already.
+    fn map(self, change: impl FnOnce(T) -> T) -> Self {
+        match self {
+            Self::Is(value) => Self::Is(change(value)),
+            Self::Share(_) | Self::None => self,
+        }
+    }
+}
+
+impl Scaled for NetworkLimits {
+    fn scale(&mut self, scale: Scale) {
+        self.scale = scale;
+        self.all.scale(scale);
+        for limits in self.functions.values_mut() {
+            limits.queue = limits.queue.map(|queue| scale.count(queue));
+            let packets = &mut limits.user_plane;
+            packets.packets = packets.packets.map(|packets| scale.of(packets));
+            packets.rate = packets.rate.map(|rate| scale.rate(rate));
+            packets.queue = packets.queue.map(|queue| scale.queue(queue));
+        }
+    }
+}
+
+impl Scaled for Limited {
+    fn scale(&mut self, scale: Scale) {
+        let cell = &mut self.cell;
+        cell.downlink = cell.downlink.map(|rate| scale.rate(rate));
+        cell.uplink = cell.uplink.map(|rate| scale.rate(rate));
+        cell.phones = cell.phones.map(|phones| scale.count(phones));
+        for link in self.links.values_mut() {
+            link.rate = link.rate.map(|rate| scale.rate(rate));
+            link.queue = link.queue.map(|queue| scale.queue(queue));
+        }
+    }
+}
+
+impl Scaled for LimitChange {
+    fn scale(&mut self, scale: Scale) {
+        let rate = |new: Option<NewLimit<_>>| new.map(|new| new.map(|rate| scale.rate(rate)));
+        let queue = |new: Option<NewLimit<_>>| new.map(|new| new.map(|queue| scale.queue(queue)));
+        let count = |new: Option<NewLimit<_>>| new.map(|new| new.map(|count| scale.count(count)));
+        match self {
+            Self::Cell { change, .. } => {
+                change.downlink = rate(change.downlink);
+                change.uplink = rate(change.uplink);
+                change.phones = count(change.phones);
+            }
+            Self::Links { change, .. } => {
+                change.rate = rate(change.rate);
+                change.queue = queue(change.queue);
+            }
+            Self::Function { change, .. } => {
+                change.queue = count(change.queue);
+                let packets = &mut change.user_plane;
+                packets.packets = packets
+                    .packets
+                    .map(|new| new.map(|packets| scale.of(packets)));
+                packets.rate = rate(packets.rate);
+                packets.queue = queue(packets.queue);
+            }
+        }
     }
 }
 

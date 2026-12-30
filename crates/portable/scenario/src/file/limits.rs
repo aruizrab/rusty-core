@@ -11,15 +11,15 @@ use serde::{Deserialize, Deserializer};
 use serde_saphyr::Location;
 
 use super::functions::{FunctionChangeFile, FunctionFile, Room};
-use super::values::{Rate, Size};
+use super::values::{Rate, Scale, Size};
 use super::{File, GnbFile, NO_XN, Problems, Time, place, present, without_default};
 use crate::{
     CellChange, CellLimits, FaultInterface, Limited, LinkChange, LinkLimits, Name, NetworkLimits,
-    NewLimit, limits::Quantity, spanned::Spanned,
+    NewLimit,
+    limits::{MIN_QUEUE, Quantity},
+    spanned::Spanned,
 };
 
-/// Our choice: the longest packet, with the headers of a tunnel, fits into any queue.
-pub(super) const MIN_QUEUE: u64 = 2_000;
 /// The word for no limit.
 const NONE: &str = "none";
 /// The highest share in percent. This is our choice too.
@@ -44,6 +44,11 @@ pub(super) struct LimitsFile {
     #[serde(default, deserialize_with = "present")]
     #[schemars(with = "Time", extend("default" = "100ms"))]
     full_after: Option<Spanned<Time>>,
+    /// How many of the phones of the real place this scenario has. All limits here, of gNBs and in steps are then written
+    /// for the real place, and each is made so much smaller.
+    #[serde(default, deserialize_with = "present")]
+    #[schemars(with = "Scale", extend("default" = "100%"))]
+    scale: Option<Scale>,
 }
 
 /// What the cell and the links of this gNB can carry. What is absent is as in the section `limits`.
@@ -525,7 +530,7 @@ fn with_limits(
 }
 
 impl File {
-    /// What holds without any step, for gNBs that say nothing themselves.
+    /// What holds without any step, for gNBs that say nothing themselves. It is not scaled yet.
     pub(super) fn usual_limits(&self) -> NetworkLimits {
         let Some(limits) = &self.limits else {
             return NetworkLimits::default();
@@ -535,6 +540,7 @@ impl File {
             all: limits.limits(),
             functions: self.function_limits(),
             full_after: (limits.full_after.as_ref()).map_or(usual, |time| time.value.0),
+            scale: limits.scale.map_or(crate::Scale::WHOLE, |scale| scale.0),
         }
     }
 

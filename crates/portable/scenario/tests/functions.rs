@@ -236,3 +236,69 @@ fn rejects_changes_that_make_no_sense() {
     );
     parse(&both);
 }
+
+/// Everything that all phones share is so much smaller, and what one phone has for itself is not.
+#[test]
+fn a_part_of_the_phones_gets_a_part_of_the_limits() {
+    let scaled = |scale: &str, change: &str| {
+        let yaml = with("limits:\n", &format!("limits:\n  scale: {scale}\n"));
+        let step = format!("timeline:\n  s: {{at: 1s, do: change_limits, {change}}}\n");
+        parse(&yaml.replacen("timeline:\n", &step, 1))
+    };
+    let whole = parse(EXAMPLE);
+    let scenario = scaled(
+        "\"0.25%\"",
+        "who: upf, queue: 400, user_plane: {packets: 10000, queue: 10kB}",
+    );
+    assert_eq!(
+        (whole.limits.scale.parts(), scenario.limits.scale.parts()),
+        (100_000, 250)
+    );
+    let amf = &scenario.limits.functions["amf"];
+    // At least one message can wait.
+    let numbers = (amf.at_once, amf.time, amf.queue);
+    assert_eq!(numbers, (Some(1), Some(millis(4)), Some(1)));
+    assert_eq!(amf.times, whole.limits.functions["amf"].times);
+    let packets = scenario.limits.functions["upf"].user_plane;
+    let numbers = (packets.packets, packets.rate, packets.queue);
+    assert_eq!(numbers, (Some(50), BitRate::new(2_500_000), Some(5_000)));
+    let What::ChangeLimits(LimitChange::Function { change, .. }) = &scenario.timeline["s"].what
+    else {
+        panic!("{:?}", scenario.timeline["s"]);
+    };
+    assert_eq!(change.queue, Some(NewLimit::Is(1)));
+    let packets = change.user_plane;
+    // The longest packet still fits.
+    let numbers = (packets.packets, packets.rate, packets.queue);
+    assert_eq!(
+        numbers,
+        (Some(NewLimit::Is(25)), None, Some(NewLimit::Is(2_000)))
+    );
+
+    // A share is of what is smaller already.
+    let scenario = scaled("5%", "who: upf, user_plane: {packets: \"50%\"}");
+    let What::ChangeLimits(LimitChange::Function { change, .. }) = &scenario.timeline["s"].what
+    else {
+        panic!("{:?}", scenario.timeline["s"]);
+    };
+    assert_eq!(change.user_plane.packets, Some(NewLimit::Share(50)));
+
+    // All of them is the same as nothing.
+    for scale in ["100%", "100.000%"] {
+        let all = parse(&with("limits:\n", &format!("limits:\n  scale: {scale}\n")));
+        assert_eq!(all.limits, whole.limits);
+    }
+}
+
+#[test]
+fn rejects_scales_that_mean_nothing() {
+    for scale in [
+        "0%", "0.000%", "101%", "100.001%", "5", "05%", ".5%", "5.%", "1.2345%", "-5%", "x",
+    ] {
+        let yaml = with("limits:\n", &format!("limits:\n  scale: \"{scale}\"\n"));
+        let message = format!(
+            "invalid scale {scale:?}, expected a percentage above zero and up to 100%, such as 5% or 0.25%"
+        );
+        rejects(&yaml, &format!("\"{scale}\""), &message);
+    }
+}

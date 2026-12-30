@@ -110,3 +110,39 @@ impl TryFrom<u8> for FiveQiNumber {
         })
     }
 }
+
+/// How many of the phones of a real place there are, in percent, with up to three digits after the point, such as 5% or
+/// 0.25%.
+#[derive(Clone, Copy, Deserialize, JsonSchema)]
+#[serde(try_from = "String")]
+#[schemars(!try_from)]
+pub(super) struct Scale(
+    #[schemars(
+        with = "String",
+        regex(
+            pattern = r"^(100(\.0{1,3})?|[1-9][0-9]?(\.[0-9]{1,3})?|0\.(0{0,2}[1-9]|0?[1-9][0-9]|[1-9][0-9]{0,2}))%$"
+        )
+    )]
+    pub(super) crate::Scale,
+);
+
+impl TryFrom<String> for Scale {
+    type Error = String;
+
+    fn try_from(text: String) -> Result<Self, String> {
+        let read = || {
+            let number = text.strip_suffix('%')?;
+            let (whole, rest) = number.split_once('.').unwrap_or((number, "000"));
+            let is_plain = |digits: &str| digits.bytes().all(|digit| digit.is_ascii_digit());
+            let is_short = !whole.is_empty() && (whole == "0" || !whole.starts_with('0'));
+            if !is_short || !is_plain(whole) || !is_plain(rest) || !(1..=3).contains(&rest.len()) {
+                return None;
+            }
+            let parts = format!("{whole}{rest:0<3}").parse().ok()?;
+            crate::Scale::new(parts).map(Self)
+        };
+        read().ok_or_else(|| {
+            format!("invalid scale {text:?}, expected a percentage above zero and up to 100%, such as 5% or 0.25%")
+        })
+    }
+}
