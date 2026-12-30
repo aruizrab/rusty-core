@@ -195,7 +195,7 @@ fn say_what_to_change(file: &Yaml, problems: &mut Problems) {
     }
 }
 
-/// Says which preset has the traffic that `device` stood for until version 0.3.0.
+/// Says which preset has the traffic that `device` stood for until version 0.4.0.
 fn say_device(name: &str, phones: &Yaml, is_group: bool, problems: &mut Problems) {
     let Some(device) = phones.get("device") else {
         return;

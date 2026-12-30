@@ -547,7 +547,7 @@ fn says_how_to_write_what_changed() {
     }
 }
 
-/// Until version 0.3.0, a group could say what kind of device its phones are.
+/// Until version 0.4.0, a group could say what kind of device its phones are.
 #[test]
 fn says_which_preset_a_device_is_now() {
     let phones = |keys: &str| {

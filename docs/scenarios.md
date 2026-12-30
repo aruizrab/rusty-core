@@ -1351,6 +1351,8 @@ short:
 | `device: smartphone`, `sensor` or `camera` | The [preset](presets.md) `simple_phone/1`, `simple_sensor/1` or `simple_camera/1`: `profile: simple_camera/1` in the group. It also opens the data session, after 1 second |
 | `count` of a phone that misbehaves, which was 1 if absent, and `every`, which was `100ms` | `times` and `every`. Without both, it sends one message |
 
+Files in format 2 for version 0.4.0 can have `device` too, and `validate` says the same about it.
+
 Steps at the same moment were in the order of the list and are now in that of their names. A recorded run has other
 bytes than before, because the steps have events of their own. With `over`, the phones also register at other random times
 than with `pattern: random`, although the time in which they do is the same.
