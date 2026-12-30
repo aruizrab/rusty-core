@@ -211,6 +211,8 @@ pub(crate) enum PlaneChange {
         /// Whether the UPF has no rule for this.
         is_new: bool,
     },
+    /// Go on as before, but report again after a while without packets (TS 29.244 §5.11.2).
+    WatchAgain,
 }
 
 impl From<PlaneChange> for SessionModificationRequest {
@@ -298,6 +300,8 @@ impl From<PlaneChange> for SessionModificationRequest {
                 }],
                 ..Self::default()
             },
+            // The time comes with every change that needs it.
+            PlaneChange::WatchAgain => Self::default(),
         }
     }
 }

@@ -340,8 +340,7 @@ impl Upf {
             }
         };
         // Reports that the SMF has not answered are sent again, also after the session.
-        let has_more = cause.is_accepted()
-            && (self.delivery).is_waiting(|purpose| purpose.session() == Some(id));
+        let has_more = (self.delivery).is_waiting(|purpose| purpose.session() == Some(id));
         let response = SessionDeletionResponse {
             cause,
             offending_element: None,

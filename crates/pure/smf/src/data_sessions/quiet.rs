@@ -2,6 +2,7 @@
 //! phone is connected (TS 23.502 §4.3.7). The phone and the network bring it back as after a sleep.
 
 use rusty_core_codec::{
+    nas::sm::SmCause,
     ngap::{Cause, CauseRadioNetwork, ReleaseCommandTransfer},
     pfcp::Seid,
     sbi::{
@@ -16,37 +17,29 @@ use super::{Asker, Stage, modification::Policy};
 use crate::{Event, Smf, rules::PlaneChange};
 
 impl Smf {
-    /// Step 1: the UPF says that a session is quiet. It says so once, until another packet comes or
-    /// the session gets a new tunnel.
+    /// Steps 1 and 4: the UPF says that a session is quiet. It says so once, until another packet comes
+    /// or the SMF asks it to watch again. A handover and a change of the policy go first. The session can
+    /// be busy again after them, so the UPF then watches for the whole time once more.
     pub(crate) fn nothing_was_sent(&mut self, seid: Seid, ctx: &mut Ctx<'_, Self>) {
         let plane = self.data_sessions.user_planes.get(&seid);
         let Some(id) = plane.and_then(|plane| plane.context) else {
             return;
         };
-        if let Some(session) = self.data_sessions.contexts.get_mut(&id) {
-            // In the other stages, there is no user plane, or there will be a new tunnel.
-            session.is_quiet = session.stage == Stage::Active;
-            self.rest_if_quiet(id, ctx);
-        }
-    }
-
-    /// Something that kept the session busy is over, whatever came of it. It may leave the session
-    /// in another stage, where nothing of this applies.
-    pub(super) fn goes_on(&mut self, id: SmContextRef, ctx: &mut Ctx<'_, Self>) {
-        self.apply_policy(id, ctx);
-        self.rest_if_quiet(id, ctx);
-    }
-
-    /// Step 4. A handover and a change of the policy go first.
-    pub(super) fn rest_if_quiet(&mut self, id: SmContextRef, ctx: &mut Ctx<'_, Self>) {
         let session = self.data_sessions.contexts.get(&id);
-        let Some(session) = session.filter(|session| {
-            let policy = session.policy.as_deref();
-            let is_changing = policy.is_some_and(Policy::is_changing);
-            session.is_quiet && session.handover.is_none() && !is_changing
-        }) else {
+        // In the other stages, there is no user plane, or there will be a new tunnel.
+        let Some(session) = session.filter(|session| session.stage == Stage::Active) else {
             return;
         };
+        let policy = session.policy.as_deref();
+        if session.handover.is_some() || policy.is_some_and(Policy::is_changing) {
+            if self
+                .change_plane(seid, PlaneChange::WatchAgain, ctx)
+                .is_err()
+            {
+                self.user_plane_failed(id, SmCause::NetworkFailure, ctx);
+            }
+            return;
+        }
         let (supi, number) = (session.supi, session.session);
         ctx.emit(|| Event::DataSessionQuiet {
             supi,

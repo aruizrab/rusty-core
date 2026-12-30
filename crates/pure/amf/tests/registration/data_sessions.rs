@@ -1535,6 +1535,36 @@ fn a_refused_user_plane_is_not_taken_down_while_a_phone_registers_anew() {
     answer_update(&mut network, &asked[0], REFUSED).assert_silent();
 }
 
+/// Issue #414. Only an answer that sets a session up needs that, and an SMF that asked itself hears
+/// that its request failed.
+#[test]
+fn other_messages_of_smfs_take_no_user_plane_down_while_a_phone_registers_anew() {
+    let (mut network, mut phone) = with_sessions();
+    age(&mut network, &mut phone, (1 << 24) - 1000);
+    let request = wants_to_send(&network);
+    network.disconnect();
+    network.connect_in(1, phone.protect_initial(request).unwrap());
+    let asked = say(&mut network, &mut phone, later(5, 0xD1));
+    let request = returning(&network);
+    network.uplink(protected(&mut phone, request));
+    let release = Updated {
+        nas: Some(NasContainer(vec![0x2E, 0xD3])),
+        gnb: Some(ToGnb::Release(Transfer(vec![2]))),
+    };
+    let log = answer_update(&mut network, update(&asked.smf), Ok(release));
+    assert_eq!((log.n2, log.smf), (vec![], vec![]));
+
+    // It waits for the new keys of the phone, which then registers anew instead.
+    let (mut network, mut phone) = with_sessions();
+    age(&mut network, &mut phone, (1 << 24) - 1000);
+    let asked = network.uplink(protected(&mut phone, RegistrationComplete));
+    offer_new_keys(&mut network, &mut phone, &asked);
+    transfer(&mut network, SMF, 5, ToGnb::SetUp(Transfer(vec![1]))).assert_silent();
+    let request = returning(&network);
+    let log = network.uplink(protected(&mut phone, request));
+    assert_eq!(log.smf, transferred(Err(namf::Error::RegistrationOngoing)));
+}
+
 /// The phone gave its service request up for the update, so it gets no answer to that (TS 24.501
 /// §5.6.1.7, case d). Its sessions stay, so the gNB still gets them.
 #[test]

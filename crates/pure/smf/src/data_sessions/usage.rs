@@ -44,7 +44,19 @@ struct Meter {
     /// What the UPF goes by, or will.
     threshold: Option<u64>,
     report: Option<RequestId>,
+    /// How many reports of the UPF have come. `None` once the UPF had to start a new rule, because it
+    /// counts them anew then.
+    received: Option<u32>,
+    /// How many there are, once the UPF has deleted its session.
+    total: Option<u32>,
     end: Option<End>,
+}
+
+impl Meter {
+    /// Whether no more reports come. Only known after the end.
+    fn has_all(&self) -> bool {
+        self.total.is_some() && self.total == self.received
+    }
 }
 
 /// The UPF is deleting its session. The PCF hears of the rest and of the end together
@@ -81,6 +93,8 @@ impl Smf {
             policy,
             threshold,
             report: None,
+            received: Some(0),
+            total: None,
             end: None,
         };
         let counting = &mut self.data_sessions.counting;
@@ -138,6 +152,9 @@ impl Smf {
         match self.change_plane(seid, change, ctx) {
             Ok(()) => {
                 if let Some(meter) = self.data_sessions.counting.meters.get_mut(&seid) {
+                    if counted.is_some() && threshold.is_none() {
+                        meter.received = None;
+                    }
                     meter.threshold = wanted;
                 }
             }
@@ -157,10 +174,11 @@ impl Smf {
         let Some(meter) = self.data_sessions.counting.meters.get_mut(&seid) else {
             return;
         };
-        let used = reports.filter(|(id, _)| *id == MEASURE);
-        let used = used.fold(Used::default(), |sum, (_, volume)| {
-            sum.plus(self::used(volume))
-        });
+        let mut used = Used::default();
+        for (_, volume) in reports.filter(|(id, _)| *id == MEASURE) {
+            used = used.plus(self::used(volume));
+            meter.received = meter.received.map(|received| received.saturating_add(1));
+        }
         if used == Used::default() {
             return;
         }
@@ -274,8 +292,20 @@ impl Smf {
         Some(meter)
     }
 
-    /// Whether somebody wants to know what this session in a UPF used.
-    pub(crate) fn is_counted(&self, seid: Seid) -> bool {
-        self.data_sessions.counting.meters.contains_key(&seid)
+    /// The UPF has deleted its session, but says that it still sends reports. Its last one says how many
+    /// there are, because it numbers them from 0 (TS 29.244 §5.2.2.3.1). Returns whether some are missing
+    /// that the PCF should hear of.
+    pub(crate) fn has_to_wait_for_reports(&mut self, seid: Seid, last: Option<u32>) -> bool {
+        let Some(meter) = self.data_sessions.counting.meters.get_mut(&seid) else {
+            return false;
+        };
+        meter.total = last.and_then(|number| number.checked_add(1));
+        !meter.has_all()
+    }
+
+    /// Whether the last report came of a session that the UPF has deleted.
+    pub(crate) fn has_all_reports(&self, seid: Seid) -> bool {
+        let meter = self.data_sessions.counting.meters.get(&seid);
+        meter.is_some_and(Meter::has_all)
     }
 }

@@ -456,58 +456,6 @@ fn other_reports_count_for_the_limits() {
     assert_eq!(upf.told(), expected);
 }
 
-/// A limit of time can end together with a regular report. Then one report is about both.
-#[test]
-fn a_regular_report_can_reach_a_limit() {
-    let mut rule = urr(
-        FIRST,
-        TIME,
-        ReportingTriggers::PERIO | ReportingTriggers::TIMTH,
-    );
-    rule.period = Some(10);
-    rule.time_threshold = Some(20);
-    let mut upf = Measuring::new(vec![rule]);
-    upf.uplink(1);
-    upf.wait_until(45);
-    let due = UsageReportTrigger::PERIO;
-    let both = due | UsageReportTrigger::TIMTH;
-    let expected = [(10, due, 10), (20, both, 10), (30, due, 10), (40, both, 10)];
-    assert_eq!(upf.told(), expected);
-
-    let quota = ReportingTriggers::PERIO | ReportingTriggers::TIMQU;
-    let mut rule = urr(FIRST, TIME, quota);
-    rule.period = Some(10);
-    rule.time_quota = Some(20);
-    let mut upf = Measuring::new(vec![rule]);
-    upf.uplink(1);
-    upf.wait_until(35);
-    let both = due | UsageReportTrigger::TIMQU;
-    let expected = [(10, due, 10), (20, both, 10), (30, due, 0)];
-    assert_eq!(upf.told(), expected);
-    assert_eq!(upf.uplink(1), 0);
-
-    // The same with a report that the SMF asks for.
-    let limits = ReportingTriggers::TIMTH | ReportingTriggers::TIMQU;
-    let mut rule = urr(FIRST, TIME, limits);
-    rule.time_threshold = Some(20);
-    rule.time_quota = Some(20);
-    let mut upf = Measuring::new(vec![rule]);
-    upf.uplink(1);
-    upf.upf.bench.now = upf.start.after(Duration::from_secs(20));
-    let request = with(modification(), |request| {
-        request.query_urrs = vec![QueryUrr { id: FIRST }];
-    });
-    let usage = upf.modify(request).usage;
-    let all = UsageReportTrigger::IMMER | UsageReportTrigger::TIMTH | UsageReportTrigger::TIMQU;
-    let [report] = &usage[..] else {
-        panic!("{usage:?}");
-    };
-    assert_eq!((report.trigger, amount(report)), (all, 20));
-    assert_eq!(upf.uplink(1), 0);
-    upf.wait_until(60);
-    assert_eq!(upf.told(), []);
-}
-
 /// TS 29.244 §5.2.2.3.1: the SMF should wait for what it has not answered.
 #[test]
 fn says_that_a_report_is_still_under_way() {
@@ -587,6 +535,81 @@ fn answers_queries() {
     assert_eq!(usage, [(FIRST, 0), (SECOND, 64)]);
 }
 
+/// A limit of time can end together with a regular report. Then one report is about both.
+#[test]
+fn a_regular_report_can_reach_a_limit() {
+    let mut rule = urr(
+        FIRST,
+        TIME,
+        ReportingTriggers::PERIO | ReportingTriggers::TIMTH,
+    );
+    rule.period = Some(10);
+    rule.time_threshold = Some(20);
+    let mut upf = Measuring::new(vec![rule]);
+    upf.uplink(1);
+    upf.wait_until(45);
+    let due = UsageReportTrigger::PERIO;
+    let both = due | UsageReportTrigger::TIMTH;
+    let expected = [(10, due, 10), (20, both, 10), (30, due, 10), (40, both, 10)];
+    assert_eq!(upf.told(), expected);
+
+    let quota = ReportingTriggers::PERIO | ReportingTriggers::TIMQU;
+    let mut rule = urr(FIRST, TIME, quota);
+    rule.period = Some(10);
+    rule.time_quota = Some(20);
+    let mut upf = Measuring::new(vec![rule]);
+    upf.uplink(1);
+    upf.wait_until(35);
+    let both = due | UsageReportTrigger::TIMQU;
+    let expected = [(10, due, 10), (20, both, 10), (30, due, 0)];
+    assert_eq!(upf.told(), expected);
+    assert_eq!(upf.uplink(1), 0);
+
+    // The same with a report that the SMF asks for.
+    let limits = ReportingTriggers::TIMTH | ReportingTriggers::TIMQU;
+    let mut rule = urr(FIRST, TIME, limits);
+    rule.time_threshold = Some(20);
+    rule.time_quota = Some(20);
+    let mut upf = Measuring::new(vec![rule]);
+    upf.uplink(1);
+    upf.upf.bench.now = upf.start.after(Duration::from_secs(20));
+    let request = with(modification(), |request| {
+        request.query_urrs = vec![QueryUrr { id: FIRST }];
+    });
+    let usage = upf.modify(request).usage;
+    let all = UsageReportTrigger::IMMER | UsageReportTrigger::TIMTH | UsageReportTrigger::TIMQU;
+    let [report] = &usage[..] else {
+        panic!("{usage:?}");
+    };
+    assert_eq!((report.trigger, amount(report)), (all, 20));
+    assert_eq!(upf.uplink(1), 0);
+    upf.wait_until(60);
+    assert_eq!(upf.told(), []);
+}
+
+/// The SMF can ask to hear of a threshold after other reports have used it up.
+#[test]
+fn a_threshold_that_nobody_wanted_starts_again() {
+    let mut rule = urr(FIRST, TIME, ReportingTriggers::PERIO);
+    rule.period = Some(10);
+    rule.time_threshold = Some(10);
+    let mut upf = Measuring::new(vec![rule]);
+    upf.uplink(1);
+    upf.wait_until(10);
+    let request = with(modification(), |request| {
+        request.update_urrs = vec![with(update(FIRST), |urr| {
+            urr.triggers = Some(ReportingTriggers::TIMTH);
+        })];
+    });
+    upf.modify(request);
+    upf.wait_until(25);
+    let expected = [
+        (10, UsageReportTrigger::PERIO, 10),
+        (20, UsageReportTrigger::TIMTH, 10),
+    ];
+    assert_eq!(upf.told(), expected);
+}
+
 #[test]
 fn reports_for_the_last_time() {
     let rule = |id| CreateUrr {
@@ -637,6 +660,28 @@ fn reports_for_the_last_time() {
     assert_eq!((report.id, report.trigger), (FIRST, last));
     assert_eq!(report.volume.unwrap().octets.total, Some(32));
     assert_eq!(upf.upf.bench.running, []);
+}
+
+/// TS 29.244 §5.2.2.3.1, note 5: a rule that no detection rule names starts over, with its whole quota.
+#[test]
+fn a_rule_that_is_named_again_has_its_whole_quota() {
+    let mut rule = urr(FIRST, VOLUME, ReportingTriggers::VOLQU);
+    rule.volume_quota = Some(total(64));
+    let mut upf = Measuring::new(vec![rule]);
+    assert_eq!(upf.downlink(3), 2);
+    // It goes, and comes back.
+    let request = with(modification(), |request| {
+        let ids = [UPLINK, DOWNLINK].map(PdrId);
+        request.remove_pdrs = ids.map(|id| RemovePdr { id }).into();
+    });
+    upf.modify(request);
+    let request = with(modification(), |request| {
+        let mut downlink = session(PHONE).pdrs.remove(1);
+        downlink.urrs = vec![FIRST];
+        request.create_pdrs = vec![downlink];
+    });
+    assert_eq!(upf.modify(request).cause, Cause::RequestAccepted);
+    assert_eq!(upf.downlink(3), 2);
 }
 
 #[test]

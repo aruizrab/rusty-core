@@ -426,8 +426,7 @@ fn waits_for_a_report_that_was_lost() {
     core.uplink(1500);
     core.downlink(70, None);
     core.release(context);
-    assert_eq!(core.deleted_policy(), []);
-    core.network.run(SECONDS * 12);
+    core.network.run(Duration::from_millis(100));
     assert_eq!(core.deleted_policy(), []);
     assert_eq!(core.network.sessions_of_upf(), []);
     core.network.run(SECONDS);
@@ -449,6 +448,59 @@ fn waits_for_a_report_that_was_lost() {
     let (events, _) = core.network.settle();
     let is_deleted = |event: &Event| matches!(event, Event::SessionDeleted(_));
     assert!(!events.iter().any(is_deleted), "{events:?}");
+}
+
+/// The UPF numbers its reports, so the SMF knows when it has the last one. The next session of the phone
+/// may be waiting for that.
+#[test]
+fn does_not_wait_when_all_reports_have_come() {
+    let slow = Duration::from_millis(10);
+    for (up, down, first) in [(1500, 1200, 4), (1500, 0, 4), (0, 1200, 4), (1500, 1200, 1)] {
+        let (mut core, context) = Core::counted(Some(1000));
+        // The UPF deletes the session before it gets the answers to its reports. One may come after that.
+        let mut is_first = true;
+        core.network.fate = Box::new(move |_, octets| {
+            let is_late = octets[1] == 56 && std::mem::replace(&mut is_first, false);
+            vec![if is_late { slow * first } else { slow }]
+        });
+        if up > 0 {
+            core.uplink(up);
+        }
+        if down > 0 {
+            core.downlink(down, None);
+        }
+        core.release(context);
+        core.network
+            .run(Duration::from_millis(u64::from(first).max(2) * 10 - 1));
+        assert_eq!(core.deleted_policy(), []);
+        core.network.run(slow);
+        let total = used(up as u64, down as u64);
+        assert_eq!(core.deleted_policy(), [Some(total)]);
+        assert_eq!(core.network.sessions_of_smf(), []);
+        assert_eq!(core.kept(), 0);
+        core.network.run(SECONDS * 20);
+        assert_eq!(core.deleted_policy(), []);
+    }
+}
+
+/// The numbers of a second rule start again, so they do not say whether all of the first have come.
+#[test]
+fn waits_for_reports_of_a_rule_that_is_gone() {
+    let (mut core, context) = Core::counted(Some(1000));
+    core.network.fate = common::lose_first(56, 1);
+    core.uplink(1500);
+    for threshold in [None, Some(1000)] {
+        core.count_from_now(context, Some(Counting { threshold }));
+        core.noted();
+    }
+    core.uplink(1100);
+    core.report(used(1100, 0));
+    core.release(context);
+    core.network.run(SECONDS * 12);
+    assert_eq!(core.deleted_policy(), []);
+    core.network.run(SECONDS);
+    assert_eq!(core.deleted_policy(), [Some(used(1500, 0))]);
+    assert_eq!(core.kept(), 0);
 }
 
 /// The PCF hears of the end also if there is no rest.

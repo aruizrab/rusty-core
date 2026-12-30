@@ -491,7 +491,7 @@ impl Smf {
             }
         }
         // The PCF may have decided something else since.
-        self.goes_on(id, ctx);
+        self.apply_policy(id, ctx);
     }
 
     /// Ends the procedure, whatever became of it. If there is none, the timer is for something else.
@@ -540,7 +540,7 @@ impl Smf {
             policy.is_unsure = is_unsure && modification.terms != policy.terms;
             policy.wanted = policy.terms;
         }
-        self.goes_on(id, ctx);
+        self.apply_policy(id, ctx);
     }
 
     /// T3591 expired (TS 24.501 §6.3.2.5 a).
@@ -562,7 +562,6 @@ impl Smf {
                 reason: ChangeFailure::Silence,
             });
         }
-        self.rest_if_quiet(id, ctx);
     }
 }
 

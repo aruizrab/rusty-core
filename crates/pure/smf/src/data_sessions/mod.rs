@@ -93,9 +93,6 @@ struct DataSession {
     question: Option<RequestId>,
     /// Whether packets for the phone wait in the UPF, as far as the SMF knows.
     data_waits: bool,
-    /// Whether nothing went through an active session for so long that it can do without its user
-    /// plane.
-    is_quiet: bool,
     /// The last request to call the phone for them that has no answer yet.
     call: Option<RequestId>,
     user_plane: Option<Seid>,
@@ -586,7 +583,6 @@ impl Smf {
         if let Some(session) = self.data_sessions.contexts.get_mut(&id) {
             // The UPF sends to the gNB what waited.
             session.data_waits &= stage != Stage::Active;
-            session.is_quiet &= stage == Stage::Active;
             // A late answer to a call must not count for the next time that the phone sleeps.
             if stage != Stage::Suspended
                 && let Some(call) = session.call.take()

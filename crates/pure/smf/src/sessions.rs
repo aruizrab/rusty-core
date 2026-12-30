@@ -155,13 +155,13 @@ impl Smf {
         self.modify(id, self.changes_for(change), ctx)
     }
 
-    /// What to ask of the UPF. With a new tunnel, it waits for the whole time again before it reports
-    /// that nothing comes, even if it did so already.
+    /// What to ask of the UPF. With a new tunnel or if asked to, it waits for the whole time again before
+    /// it reports that nothing comes, even if it did so already.
     fn changes_for(&self, change: PlaneChange) -> SessionModificationRequest {
         let changes = SessionModificationRequest::from(change);
-        let is_new_tunnel = matches!(change, PlaneChange::Towards(..));
+        let watches = matches!(change, PlaneChange::Towards(..) | PlaneChange::WatchAgain);
         SessionModificationRequest {
-            inactivity_timer: self.inactivity_timer().filter(|_| is_new_tunnel),
+            inactivity_timer: self.inactivity_timer().filter(|_| watches),
             ..changes
         }
     }
@@ -432,9 +432,11 @@ impl Smf {
         };
         // One that the UPF does not have is gone too.
         if cause.is_accepted() || cause == Cause::SessionContextNotFound {
-            let usage = usage.iter();
-            self.counted(id, usage.map(|usage| (usage.id, usage.volume)), ctx);
-            if flags.contains(DeletionResponseFlags::PURU) && self.is_counted(id) {
+            self.counted(id, usage.iter().map(|usage| (usage.id, usage.volume)), ctx);
+            // There is only one rule.
+            let last = usage.last().map(|usage| usage.sequence);
+            if flags.contains(DeletionResponseFlags::PURU) && self.has_to_wait_for_reports(id, last)
+            {
                 ctx.set_timer(REPORTS_COME_FOR, Timer::LastReports(id));
             } else {
                 self.deleted(id, ctx);
@@ -449,7 +451,7 @@ impl Smf {
 
     /// No more reports come about a session that the UPF has deleted.
     pub(crate) fn last_reports_came(&mut self, id: Seid, ctx: &mut Ctx<'_, Self>) {
-        // Without the association it is gone already.
+        // It is gone already without the association, or if they came earlier.
         if self.sessions.contains_key(&id) {
             self.deleted(id, ctx);
         }
@@ -584,6 +586,9 @@ impl Smf {
                 self.nothing_was_sent(id, ctx);
             }
             self.counted(id, usage.into_iter(), ctx);
+            if self.has_all_reports(id) {
+                self.deleted(id, ctx);
+            }
         }
     }
 

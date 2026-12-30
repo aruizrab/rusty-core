@@ -384,6 +384,11 @@ impl Meter {
         } else {
             self.threshold_left.without(&used, whole)
         };
+        // Zero seconds would be over at once, again and again. This threshold was reached, but the SMF
+        // did not want to hear of it.
+        if self.threshold_left.time.is_some_and(|left| left.is_zero()) {
+            self.threshold_left.time = self.threshold.time;
+        }
         self.quota_left = self.quota_left.without(&used, whole);
         self.used = Used {
             time: self.time(now).saturating_sub(whole),
