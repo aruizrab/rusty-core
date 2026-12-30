@@ -1366,8 +1366,8 @@ reaches it.
   new one, and what was on its way is lost.
 - **The AMF notices after 20 seconds**, because the gNB does not answer any more. That is our choice: with the settings of
   `run`, SCTP takes 15 to 20 seconds while a message waits for its confirmation, and [up to two minutes](run.md) otherwise. It
-  also counts if the gNB is on again by then, but has no link to the core. Until then, the AMF and the UPF count on the gNB, and what they send there is lost. Then the
-  AMF ends the connections of its phones, and calls them through other gNBs if it has something for them.
+  also does so if the gNB is on again by then but has no link to the core, or if messages from before the failure are still
+  arriving. Until then, the AMF and the UPF count on the gNB, and what they send there is lost. Then the AMF ends the connections of its phones, and calls them through other gNBs if it has something for them.
 - **A gNB that starts again** has the configuration that it started with, and connects to the core and to its neighbors.
   Phones hear it once the core has accepted it. If it is back before anybody noticed, phones only learn that it lost its state when they use
   their connection.

@@ -292,6 +292,32 @@ fn the_amf_notices_a_failure_behind_a_lost_link() {
     assert_eq!(associations(&simulation), 1);
 }
 
+/// What the gNB sent before it failed can arrive afterwards, and the AMF then takes it for connected.
+#[test]
+fn the_amf_notices_a_failure_after_a_late_setup() {
+    let gone = "gone: {at: 10s, for: 1s, who: gnb-1, do: fail}";
+    let restart = "again: {at: 10s, who: gnb-1, do: restart}";
+    let off = |at| format!("off: {{at: {at}s, who: gnb-1, do: fail}}");
+    let slow = |how| format!("slow: {{at: 9s, for: 40s, do: {how}, who: {{interface: n2}}}}");
+    let register = "z: {at: 100s, who: [phone-1, phone-2], do: register}";
+    let amf = "amf: {at: 13s, who: amf, do: restart}";
+    for (first, at, how, lost) in [
+        // In the middle of the time in which the AMF would notice the first failure.
+        (gone, 12, "delay, by: 2s", 30_000),
+        (restart, 11, "delay, by: 2s", 31_000),
+        (restart, 12, "duplicate, by: 5s", 32_000),
+        // The AMF notices, and with that nothing is under way any more.
+        (gone, 12, "delay, by: 25s", 30_000),
+        // At 30 s, it does not know the gNB, and it accepts it at 36 s.
+        (&format!("{gone}\n  {amf}"), 12, "delay, by: 25s", 56_000),
+    ] {
+        let (simulation, log) = run(&[first, &off(at), &slow(how), register]);
+        let last = log.times("gnb-1", "disconnected").last().copied();
+        assert_eq!(last, Some(lost), "{first} {how}");
+        assert_eq!(associations(&simulation), 1, "{first} {how}");
+    }
+}
+
 /// All messages between the gNB and the AMF are lost for that time.
 #[test]
 fn a_gnb_loses_its_link_for_a_while() {
