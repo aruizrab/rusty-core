@@ -51,6 +51,11 @@ printf 'to 2\nrecord runs/part\nto 3.5\nstop\nend\n' | rusty-core play scenarios
 Such a dataset has everything from there on, and [says what there was](datasets.md#a-part-of-a-run) when it started. One recording
 goes on at a time, and any number can follow each other. A directory after the scenario records from the start, and `stop`
 ends that recording too. One that goes on when the program ends is completed then.
+
+If a recording cannot be written, for example because the disk is full, the run goes on without it, and the program says so and
+fails at its end. If the list of what there is alone is larger than `--max-recording-mib`, `record` does not start. It has about
+300 to 500 octets for each phone, or more with several data sessions.
+
 Names of files are taken as they are, also `~` and quotes, because no shell reads these lines.
 
 ## Save and restore
