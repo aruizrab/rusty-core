@@ -8,7 +8,8 @@ use rusty_core_types::{Snssai, Tac};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    Action, LimitChange, Limited, MessageFault, Name, Scenario, Span, Start, as_nanos, is_off,
+    Action, LimitChange, Limited, MessageFault, Name, ProfileName, Scenario, Span, Start, as_nanos,
+    is_off,
 };
 
 /// Something that happens, under its name in [`Scenario::timeline`].
@@ -85,7 +86,7 @@ pub struct Who {
     pub of: Vec<Name>,
     /// A phone with one of these profiles, sorted. Any if empty.
     #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub profiles: Vec<Name>,
+    pub profiles: Vec<ProfileName>,
     /// A phone that uses one of these gNBs at that moment. Any if empty.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub at_gnb: Vec<Name>,

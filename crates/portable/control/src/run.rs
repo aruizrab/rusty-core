@@ -543,7 +543,7 @@ fn check_changes(
 fn grown(size: &Growth, change: &str, text: usize, limits: &Limits) -> Result<Growth, Error> {
     check_memory(&size.size(), text, "the run would have", limits)?;
     let grown = size.with(change);
-    let grown = grown.map_err(|problem| cannot_change(&[problem]))?;
+    let grown = grown.map_err(|problems| cannot_change(&problems))?;
     check_size(&grown.size(), "the run would have", limits)?;
     check_memory(&grown.size(), text, "the run would have", limits)?;
     Ok(grown)

@@ -317,9 +317,9 @@ fn a_step_waits_for_what_a_cell_gives_back() {
             1,
         )
         .replacen(
-            "    device: smartphone\n",
-            "    traffic: {app: {every: 1s, uplink: {packets: 5, octets: 1000}, downlink: \
-             {packets: 50, octets: 1300}}}\n",
+            "    preset: simple_phone/1\n",
+            "    preset: simple_phone/1\n    traffic: {app: {every: 1s, uplink: \
+             {packets: 5, octets: 1000}, downlink: {packets: 50, octets: 1300}}}\n",
             1,
         );
     let log = run(&yaml);

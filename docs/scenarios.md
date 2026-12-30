@@ -110,7 +110,7 @@ They work with `sim`, `batch`, `play`, `restore` and `fork`, in any order, and w
 run has all of them for itself, so with `--jobs 8` the memory can be eight times as much.
 
 - `--max-phones` refuses the file before it takes any memory, and `--max-memory-mib` does if the phones with their streams of traffic, the gNBs or the text alone
-  need more. Each octet of the text counts as 160, because many short steps need so much.
+  need more. Each octet of the text counts as 185, because many short steps and profiles need so much.
 - `--max-time` is real time, such as `90s` or `2h`. The limits of events and memory end the same run at the same place, and that of
   the recording does not, because its size depends on when it is written.
 - `--max-memory-mib` limits an estimate of what the phones and everything on its way need. The program itself needs 20 to 40 MiB more.
@@ -933,14 +933,13 @@ timeline:
 | `first_supi` | Permanent identity of the first phone. Each other one is one higher than the one before | Required |
 | `gnbs` | The gNBs that the phones connect to, in turn. With `area` or `points`, each phone can use all of them and takes the one that it hears best | Required |
 | `area`, `points` | Where the phones are, see [Movement](#movement) | They always hear their gNB |
-| `profile` | The [profiles](#profiles) of its phones | The group itself has the keys that are marked with P |
+| `profile` | The [profiles](#profiles) or [presets](presets.md) of its phones | The group itself has the keys that are marked with P |
 | `subscription` P | What the core knows about the phones, as in `phones` | `valid` |
 | `authentication` P | How they prove who they are, as in `phones` | `5g_aka` |
 | `slice` P | The only slice in their subscription | All slices of the network |
 | `requested_slices` P | The slices that each phone asks for, up to 8. They need not be in the subscription or the network | The core chooses |
 | `open_session_after` P | Time from when a phone starts to register until it opens data session 1, with IPv4, each time that the timeline makes it register. More than zero. If it is not registered by then, it opens the session as soon as it is. If the timeline makes it register again or leave before, it does not | No data session by itself |
-| `device` P | Kind of [device](#traffic), which decides what the phones send | No kind |
-| `traffic` P | What the phones send and get, instead of what the `device` does | That of the `device`, or none |
+| `traffic` P | What the phones [send and get](#traffic) | Nothing |
 | `server` P | The [server](#upfs-and-servers) that the phones exchange this traffic with | `internet` |
 | `mobility` P | How the phones [move](#movement) | They stay where they are |
 | `real_packets` | Which share of the phones sends every packet, such as `"10%"` | `"100%"` |
@@ -996,6 +995,8 @@ timeline:
 - **A profile can have the keys that are marked with P** in the table above. A group with `profile` can't have them, with
   one exception: `subscription`, `authentication`, `slice`, `requested_slices` and `server` can be in the group if none of
   its profiles has the same key. A group with one kind of phones needs no profile.
+- **A profile can build on a [preset](presets.md)** that comes with Rusty Core, such as `preset: simple_phone/1`, and change some
+  of its values. A group can also name one without a profile: `profile: simple_phone/1`.
 - **Where phones are is up to the group**, and how they move to the profile. So one group can have cameras that stand
   still and people who walk, in the same `area`.
 - **Phones in `phones` have no profile yet** ([#990](https://github.com/aruizrab/rusty-core/issues/990)). For a single phone with one, make a
@@ -1192,7 +1193,7 @@ groups:
 | Key of a stream | Says | If absent |
 |---|---|---|
 | `every` | Time from one burst to the next. Without `uplink` at least `1ms`, as the average and as the `median` | Required |
-| `first` | Time from the start of the stream to its first burst. `random` is a time within one `every`, which each phone draws once | One `every` |
+| `first` | Time from the start of the stream to its first burst. `every` is as long as from one burst to the next, and `random` a time within that, which each phone draws once | `every` |
 | `uplink` | What the phone sends in a burst | The host begins by itself |
 | `downlink` | What the host sends: an answer to `uplink`, or by itself without it | Nothing. One of the two is required |
 | `session` | Number of the data session that it uses. It has to be one with IPv4 | 1 |
@@ -1224,16 +1225,7 @@ burst well below the limit, or the phone gets less than the rate. `first` cannot
 What a phone draws depends on the seed, its identity, and the names of the stream and the key. So nothing else in the file
 changes it. The table [`phones`](datasets.md#phones) of the dataset has what each phone drew once.
 
-Instead, a group can say what `device` its phones are. Each kind has one stream:
-
-| `device` | Name | `every` | `uplink` | `downlink` |
-|---|---|---|---|---|
-| `smartphone` | `app` | `{each_time: {from: 0s, to: 40s}}` | 20 packets of 100 octets | 100 packets of 1358 octets |
-| `sensor` | `readings` | `{each_time: {from: 0s, to: 2min}}` | 1 packet of 100 octets | 1 packet of 60 octets |
-| `camera` | `video` | `1s` | 100 packets of 1358 octets | 5 packets of 60 octets |
-
-These are simple examples that we chose, not measurements of real devices. For a study of
-real traffic, write your own numbers in `traffic`.
+[Presets](presets.md) such as `simple_phone/1` have traffic already.
 
 Sending every packet of many phones takes long. So `real_packets` can limit that to a share of
 the phones. For the others, one message stands for each burst, and everybody who counts
@@ -1462,7 +1454,10 @@ short:
 | `area` and `points` in `mobility` | The same keys in the group, next to `mobility` |
 | `from` and `until` | `at` and `for`, which is the time in between |
 | `traffic: {every: 5s, uplink: ...}` | A name for each stream, and `every` says what is random: `traffic: {app: {every: {each_time: {from: 0s, to: 10s}}, uplink: ...}}`. With `timing: steady`, just `every: 5s` |
+| `device: smartphone`, `sensor` or `camera` | The [preset](presets.md) `simple_phone/1`, `simple_sensor/1` or `simple_camera/1`: `profile: simple_camera/1` in the group. It also opens the data session, after 1 second |
 | `count` of a phone that misbehaves, which was 1 if absent, and `every`, which was `100ms` | `times` and `every`. Without both, it sends one message |
+
+Files in format 2 for version 0.4.0 can have `device` too, and `validate` says the same about it.
 
 Steps at the same moment were in the order of the list and are now in that of their names. A recorded run has other
 bytes than before, because the steps have events of their own. With `over`, the phones also register at other random times
@@ -1532,6 +1527,7 @@ The hash identifies what a scenario means. It stays the same when you change:
 - formatting, comments or the order of keys, names, slices, interfaces and formats;
 - how a time is written, such as `1s` or `1000ms`;
 - whether a default is spelled out;
+- whether a profile names a [preset](presets.md) or has the same values itself;
 - the shares of [profiles](#profiles), if each still has the same number of phones.
 
 It also leaves out the seed, so runs of one scenario with several seeds share a
