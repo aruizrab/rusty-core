@@ -37,8 +37,8 @@ pub use elements::{
 pub use error::DecodeError;
 pub use hide::without_keys;
 pub use messages::{
-    ErrorIndication, HandoverCancel, HandoverPreparationFailure, HandoverRequest,
-    HandoverRequestAcknowledge, Message, Received, SNodeAdditionRequest,
+    ActivityNotification, ErrorIndication, HandoverCancel, HandoverPreparationFailure,
+    HandoverRequest, HandoverRequestAcknowledge, Message, Received, SNodeAdditionRequest,
     SNodeAdditionRequestAcknowledge, SNodeAdditionRequestReject, SNodeChangeConfirm,
     SNodeChangeRefuse, SNodeChangeRequired, SNodeModificationConfirm, SNodeModificationRefuse,
     SNodeModificationRequest, SNodeModificationRequestAcknowledge, SNodeModificationRequestReject,
@@ -47,8 +47,8 @@ pub use messages::{
     XnSetupFailure, XnSetupRequest, XnSetupResponse,
 };
 pub use second::{
-    AddedSession, Bearers, Changed, NotAdded, NotChanged, Outcome, PhoneChange, ReleasedSessions,
-    SessionToAdd, SessionToChange,
+    Activity, AddedSession, Bearers, Changed, NotAdded, NotChanged, Outcome, PhoneChange,
+    ReleasedSessions, SessionToAdd, SessionToChange,
 };
 
 pub use crate::ngap::{

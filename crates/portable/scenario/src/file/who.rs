@@ -137,9 +137,9 @@ impl<'de> Deserialize<'de> for WhoFile {
 }
 
 /// A map whose first key was read already.
-struct WithFirst<A> {
-    first: Option<String>,
-    map: A,
+pub(super) struct WithFirst<A> {
+    pub(super) first: Option<String>,
+    pub(super) map: A,
 }
 
 impl<'de, A: MapAccess<'de>> MapAccess<'de> for WithFirst<A> {

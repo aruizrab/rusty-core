@@ -97,6 +97,7 @@ pub(crate) fn config() -> Config {
         concealment_key: None,
         slices: Vec::new(),
         movement: None,
+        traffic: None,
     }
 }
 
@@ -201,9 +202,9 @@ impl Bench {
         let raw = recorder.done.into_iter();
         raw.map(|raw| match raw {
             Raw::Reported(event) => Did::Reported(event),
-            Raw::Sent(Uplink::Connect { cause, s_tmsi, nas }) => {
-                Did::Connected(cause, s_tmsi, nas.0)
-            }
+            Raw::Sent(Uplink::Connect {
+                cause, s_tmsi, nas, ..
+            }) => Did::Connected(cause, s_tmsi, nas.0),
             Raw::Sent(Uplink::Data {
                 session,
                 flow,

@@ -2004,6 +2004,14 @@ dependencies = [
 name = "rusty-core-browser"
 version = "0.3.0"
 dependencies = [
+ "rusty-core-control",
+ "wasm-bindgen",
+]
+
+[[package]]
+name = "rusty-core-browser-recorder"
+version = "0.3.0"
+dependencies = [
  "js-sys",
  "rusty-core-control",
  "rusty-core-dataset",
@@ -2076,6 +2084,7 @@ dependencies = [
  "rusty-core-codec",
  "rusty-core-node",
  "rusty-core-sim",
+ "rusty-core-types",
  "serde",
 ]
 
@@ -2320,6 +2329,7 @@ dependencies = [
 name = "rusty-core-types"
 version = "0.3.0"
 dependencies = [
+ "libm",
  "proptest",
  "serde",
  "serde_json",

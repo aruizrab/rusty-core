@@ -836,6 +836,7 @@ dependencies = [
 name = "rusty-core-types"
 version = "0.3.0"
 dependencies = [
+ "libm",
  "serde",
 ]
 

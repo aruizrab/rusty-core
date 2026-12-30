@@ -92,6 +92,17 @@ pub enum Command {
         /// What it is like.
         neighbor: Neighbor,
     },
+    /// A phone goes to another gNB, whatever it hears. What it hears then counts again, so it can
+    /// come back.
+    HandOver {
+        /// The phone.
+        phone: NodeId,
+        /// The other gNB.
+        to: NodeId,
+        /// Whether the phone can hear that one at all. A real gNB learns this from what the phone
+        /// measures. If not, the phone stays.
+        hears: bool,
+    },
     /// A phone of this gNB uses another one too. If it uses a second one already, the other one
     /// takes its place.
     AddSecond {
@@ -140,6 +151,10 @@ pub enum Uplink {
         s_tmsi: Option<STmsi>,
         /// Its first message to the core.
         nas: NasPdu,
+        /// Whether it can use a second gNB (TS 37.340 §4.1.3.3). A real gNB asks for that, and the
+        /// phone answers with its `UECapabilityInformation` (TS 38.331 §5.6.1.3).
+        #[serde(default, skip_serializing_if = "Not::not")]
+        can_use_two: bool,
     },
     /// Another message to the core.
     Nas(NasPdu),
@@ -203,6 +218,7 @@ impl HideKeys for Uplink {
                 cause: _,
                 s_tmsi: _,
                 nas: NasPdu(_),
+                can_use_two: _,
             }
             | Self::Nas(NasPdu(_))
             | Self::HearsBetter(_)
@@ -543,6 +559,15 @@ pub enum Event {
         /// Whom it asked.
         path: HandoverPath,
     },
+    /// The operator wants a phone at another gNB, which does not happen. The phone stays.
+    HandoverNotStarted {
+        /// The phone.
+        phone: NodeId,
+        /// The other gNB.
+        to: NodeId,
+        /// Why.
+        why: WhyNoHandover,
+    },
     /// The other gNB does not take over the phone, which stays.
     HandoverFailed {
         /// The phone.
@@ -726,6 +751,25 @@ pub enum HandoverPath {
     N2,
     /// Between them.
     Xn,
+}
+
+/// Why a gNB does not even try to hand over a phone.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+pub enum WhyNoHandover {
+    /// It is the gNB that serves the phone.
+    AlreadyThere,
+    /// The phone has no connection here, or the core does not know it yet.
+    NoConnection,
+    /// The phone has no data session, which a request has to name.
+    NoSession,
+    /// The gNB does not know the other one.
+    NotNeighbor,
+    /// Another handover of the phone is under way.
+    Busy,
+    /// It cannot reach the AMF, or say what it has to.
+    NotSent,
+    /// The phone never hears the other one, because it does not move or may not use it.
+    NotHeard,
 }
 
 /// Why a handover does not happen.

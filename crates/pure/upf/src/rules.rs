@@ -90,7 +90,8 @@ impl Rules {
     }
 
     /// The addresses of the phone that packets from the data network can have.
-    pub(crate) fn phones(&self) -> BTreeSet<Ipv4Addr> {
+    #[must_use]
+    pub fn phones(&self) -> BTreeSet<Ipv4Addr> {
         let detections = self.pdrs.values().map(|pdr| &pdr.detection);
         let downlink = detections.filter(|detection| detection.source == SourceInterface::Core);
         let phones = downlink.flat_map(|detection| &detection.phone);

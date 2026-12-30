@@ -193,6 +193,7 @@ impl Phone {
             cause: RrcEstablishmentCause::MoSignalling,
             s_tmsi: guti.map(Guti::s_tmsi),
             nas: octets.into(),
+            can_use_two: self.can_use_two(),
         };
         self.send_signaling(connect, ctx);
         self.wait_for_accept(guti, Session::new(Some(security)), switch_off, ctx)
