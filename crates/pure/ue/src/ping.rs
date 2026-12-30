@@ -138,6 +138,11 @@ impl Phone {
         self.send_packet(session, flow, packet, ctx);
     }
 
+    /// From now on, it sends no more than its data sessions may.
+    pub const fn enforce_rates(&mut self) {
+        self.enforces_rates = true;
+    }
+
     /// Sends a packet in a session that can carry packets, or as much of what it stands for as the session may
     /// send now. Returns how much that was, which can be nothing.
     pub(crate) fn send_packet(
@@ -150,14 +155,17 @@ impl Phone {
         let mut amount = packet.amount();
         if self.enforces_rates
             && let State::Registered(registered) = &mut self.state
-            && let Some((limit, sent)) = registered.sessions.rate(session, flow)
+            && let Some((limit, sent, slice)) = registered.sessions.rate(session, flow)
         {
             let all = packet.traffic();
             amount = sent.pass(limit, ctx.now(), all);
             let rest = all.amount.minus(amount);
             if rest.packets > 0 {
-                let amount = rest;
-                ctx.emit(|| Event::AboveRate { session, amount });
+                ctx.emit(|| Event::AboveRate {
+                    session,
+                    slice,
+                    amount: rest,
+                });
             }
             if amount.packets == 0 {
                 return amount;

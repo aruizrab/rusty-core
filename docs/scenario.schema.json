@@ -120,7 +120,7 @@
         },
         {
           "const": "change_policy",
-          "description": "The PCF lets the data sessions of a slice do more or less, or treats them in another way.\nNeeds at least one of `uplink`, `downlink` and `five_qi`. Or it lets whole phones do more\nor less, with `phone_rate`.",
+          "description": "The PCF lets the data sessions of a slice do more or less, or treats them in another way.\nNeeds `session_rate`, `five_qi` or both. Or it lets whole phones do more\nor less, with `phone_rate`.",
           "type": "string"
         },
         {
@@ -1619,21 +1619,6 @@
       ],
       "type": "object"
     },
-    "PhoneRate": {
-      "additionalProperties": false,
-      "description": "What a phone may use in both directions. At least one of them.",
-      "properties": {
-        "downlink": {
-          "$ref": "#/$defs/Rate",
-          "description": "The most that it may receive. As before if absent."
-        },
-        "uplink": {
-          "$ref": "#/$defs/Rate",
-          "description": "The most that it may send. As before if absent."
-        }
-      },
-      "type": "object"
-    },
     "Phones": {
       "description": "A number of phones, at least 1.",
       "format": "uint32",
@@ -1956,6 +1941,21 @@
         }
       ]
     },
+    "Rates": {
+      "additionalProperties": false,
+      "description": "What a phone or a data session may use in both directions. At least one of them.",
+      "properties": {
+        "downlink": {
+          "$ref": "#/$defs/Rate",
+          "description": "The most that it may receive. As before if absent."
+        },
+        "uplink": {
+          "$ref": "#/$defs/Rate",
+          "description": "The most that it may send. As before if absent."
+        }
+      },
+      "type": "object"
+    },
     "SbiLimits": {
       "additionalProperties": false,
       "properties": {
@@ -2255,7 +2255,7 @@
         },
         "downlink": {
           "$ref": "#/$defs/ChangedRate",
-          "description": "The most that a data session may receive after `change_policy`, or that a cell carries to phones after\n`change_limits`. As before if absent. Only `change_limits` takes a share or `none`."
+          "description": "The same for what a cell carries to phones."
         },
         "each_after": {
           "$ref": "#/$defs/Name",
@@ -2300,7 +2300,7 @@
           "description": "Each one does it at a random time of its own before this much has passed."
         },
         "phone_rate": {
-          "$ref": "#/$defs/PhoneRate",
+          "$ref": "#/$defs/Rates",
           "description": "The most that all data sessions of a phone may use together after `change_policy`, for\nall phones. In a step without `slice`."
         },
         "phones": {
@@ -2335,6 +2335,10 @@
           "maximum": 15,
           "minimum": 1,
           "type": "integer"
+        },
+        "session_rate": {
+          "$ref": "#/$defs/Rates",
+          "description": "The most that each data session of the slice may use after `change_policy`."
         },
         "session_type": {
           "$ref": "#/$defs/SessionType",
@@ -2384,7 +2388,7 @@
         },
         "uplink": {
           "$ref": "#/$defs/ChangedRate",
-          "description": "The most that a data session may send after `change_policy`, or that a cell carries from phones after\n`change_limits`. As before if absent. Only `change_limits` takes a share or `none`."
+          "description": "The most that a cell carries from phones after `change_limits`: a rate, a share of the usual one, such as \"50%\",\nor `none`. As before if absent."
         },
         "wait": {
           "$ref": "#/$defs/TimeOrRange",

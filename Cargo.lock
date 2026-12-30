@@ -2106,6 +2106,7 @@ dependencies = [
  "rusty-core-sim",
  "rusty-core-types",
  "rusty-core-ue",
+ "rusty-core-upf",
  "serde",
  "serde_json",
  "sha2",

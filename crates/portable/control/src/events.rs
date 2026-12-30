@@ -8,7 +8,7 @@ use prost::Message as _;
 use rusty_core_dataset::{INTERFACES, KINDS, Known, News, Row, Rows, with_timeline};
 use rusty_core_node::{NodeId, Observer, RunEvent};
 use rusty_core_playback::Playback;
-use rusty_core_setup::{AnyNode, Event, Message, Simulation, Timer, antennas};
+use rusty_core_setup::{AnyNode, Event, Message, Simulation, Timer, places};
 
 use crate::words::Words;
 use crate::{Code, Error, v1alpha1 as api};
@@ -42,7 +42,7 @@ impl Events {
     pub(crate) fn new(run: &Playback, max_octets: usize) -> Self {
         let simulation = run.simulation();
         Self {
-            rows: Rows::new(simulation.steps.clone(), antennas(run.scenario())),
+            rows: Rows::new(simulation.steps.clone(), places(run.scenario())),
             known: Known::new(simulation),
             names: with_timeline(simulation.names.clone()),
             kept: VecDeque::new(),

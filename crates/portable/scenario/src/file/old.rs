@@ -318,8 +318,13 @@ fn of_setting(name: String, who: &str, action: &str, setting: &Yaml) -> Written 
     let lasts = until.zip(from.and_then(time));
     let lasts = lasts.map(|(until, from)| in_units(until.saturating_sub(from)));
     step.add("for", lasts);
-    let keys = ["slice", "tracking_areas", "uplink", "downlink", "five_qi"];
-    step.keep(setting, &keys);
+    step.keep(setting, &["slice", "tracking_areas"]);
+    let rates = ["uplink", "downlink"].into_iter();
+    let rates = rates.filter_map(|way| Some(format!("{way}: {}", text(setting.get(way)?))));
+    let rates: Vec<_> = rates.collect();
+    let rates = (!rates.is_empty()).then(|| format!("{{{}}}", rates.join(", ")));
+    step.add("session_rate", rates);
+    step.keep(setting, &["five_qi"]);
     step
 }
 

@@ -377,6 +377,11 @@ impl Node for Upf {
     type Timer = Timer;
     type Event = Event;
 
+    /// Its configuration can have changed since the state for a restart was made.
+    fn restart_after(&mut self, before: &Self) {
+        self.config.enforces_rates |= before.config.enforces_rates;
+    }
+
     fn handle(&mut self, input: Input<Message, Timer>, ctx: &mut Ctx<'_, Self>) {
         match input {
             Input::Start => self.start(ctx),
