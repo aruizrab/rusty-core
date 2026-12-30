@@ -55,9 +55,10 @@ impl Arrivals {
         let is_there = |words: &Words| {
             let start = at;
             at = at.saturating_add(words.count);
-            // In between, it has all of the packets of a word. So these three are all that differ.
+            // After these two, it has all packets of each word up to its last. So the first word of an
+            // entry that begins there is enough.
             let first = word(packets.start);
-            let mut own = [first, first.saturating_add(1), word(packets.end), start].into_iter();
+            let mut own = [first, first.saturating_add(1), start].into_iter();
             own.any(|own| (start..at).contains(&own) && words.bits & bits_of(packets, own) != 0)
         };
         if packets.start < self.next || later.any(is_there) {
