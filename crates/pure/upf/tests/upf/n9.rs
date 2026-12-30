@@ -356,15 +356,16 @@ fn the_way_to_another_upf_is_measured_while_a_session_uses_it() {
         round_trip,
     };
     let (mut upf, _) = passing();
-    assert_eq!(upf.bench.questions, [question(1)]);
+    let first = asked(&upf);
+    let next = first.wrapping_add(1);
     let round_trip = Duration::from_millis(7);
     upf.bench.now = upf.bench.now.after(round_trip);
     // Neither another one nor another number counts, and an answer only once.
     for (from, sequence, expected) in [
-        (OTHER, 1, Event::Ignored),
-        (ANCHOR, 2, Event::Ignored),
-        (ANCHOR, 1, measured(Role::Intermediate, round_trip)),
-        (ANCHOR, 1, Event::Ignored),
+        (OTHER, first, Event::Ignored),
+        (ANCHOR, next, Event::Ignored),
+        (ANCHOR, first, measured(Role::Intermediate, round_trip)),
+        (ANCHOR, first, Event::Ignored),
     ] {
         assert_eq!(n9_from(&mut upf, from, answer(sequence)), []);
         assert_eq!(upf.bench.events, [expected]);
@@ -378,20 +379,20 @@ fn the_way_to_another_upf_is_measured_while_a_session_uses_it() {
         request.update_fars = vec![update_far(DOWNLINK.into(), Some(there))];
     });
     alone.bench.modify(alone.id, request);
-    assert_eq!(alone.bench.questions, [question(1)]);
+    asked(&alone);
 
     // A second session does not ask again. This one ends here.
     let ends_here = with(session(PHONE), |request| {
         let forwarding = request.fars[1].forwarding.as_mut().unwrap();
         forwarding.outer_header = Some(to_anchor());
     });
-    let second = upf.bench.establish(ends_here).up_seid.unwrap().seid;
+    let second = upf.bench.establish(ends_here.clone()).up_seid.unwrap().seid;
     assert_eq!(upf.bench.questions, []);
     upf.bench.now = upf.bench.now.after(Duration::from_mins(1));
     let timer = || Input::Timer(Timer::Path(ANCHOR));
-    assert_eq!(upf.bench.input(timer()), [question(2)]);
+    assert_eq!(upf.bench.input(timer()), [question(next)]);
     assert_eq!(upf.bench.timers, [Timer::Path(ANCHOR)]);
-    n9_from(&mut upf, ANCHOR, answer(2));
+    n9_from(&mut upf, ANCHOR, answer(next));
     let both = [Role::Anchor, Role::Intermediate].map(|role| measured(role, Duration::ZERO));
     assert_eq!(upf.bench.events, both);
 
@@ -400,6 +401,26 @@ fn the_way_to_another_upf_is_measured_while_a_session_uses_it() {
     }
     assert_eq!(upf.bench.input(timer()), []);
     assert_eq!(upf.bench.timers, []);
+
+    // If a session uses the path again, an old answer does not fit to the new question.
+    upf.bench.establish(ends_here);
+    let again = asked(&upf);
+    for old in [first, next] {
+        n9_from(&mut upf, ANCHOR, answer(old));
+        assert_eq!(upf.bench.events, [Event::Ignored]);
+    }
+    n9_from(&mut upf, ANCHOR, answer(again));
+    assert_eq!(upf.bench.events, [measured(Role::Anchor, Duration::ZERO)]);
+}
+
+/// The number of the only question, which goes to the anchor.
+fn asked(upf: &Running) -> u16 {
+    let [(ANCHOR, Message::N9(datagram))] = &upf.bench.questions[..] else {
+        panic!("{:?}", upf.bench.questions);
+    };
+    let packet = gtpu::Packet::decode(&datagram.octets).unwrap();
+    assert_eq!(packet.message, TunnelMessage::EchoRequest);
+    packet.sequence.unwrap()
 }
 
 fn delete(upf: &mut Running, id: Seid) {

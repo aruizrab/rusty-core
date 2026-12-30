@@ -9,6 +9,7 @@ use rusty_core_scenario::Scenario;
 use rusty_core_setup::{AnyNode, Event, Message, Simulation, Timer};
 use rusty_core_smf::{self as smf, NoUpf, UpfReason};
 use rusty_core_ue as ue;
+use rusty_core_upf as upf;
 
 const EXAMPLE: &str = include_str!("../../../../scenarios/chained-upfs.yaml");
 
@@ -51,6 +52,8 @@ struct Run {
     addresses: Vec<(Ipv4Addr, u64)>,
     /// The UPFs in which the SMF changed a session, with the second.
     changed: BTreeSet<(String, u64)>,
+    /// How long the way to another UPF and back took, in milliseconds.
+    round_trips: Vec<u128>,
     /// How many sessions each UPF has in the end.
     left: BTreeMap<String, usize>,
     /// How many data sessions the phones have in the end.
@@ -93,6 +96,9 @@ impl Observer<AnyNode> for Watch<'_> {
             EventKind::Reported(Event::Smf(smf::Event::DataSessionOpened { address, .. })) => {
                 run.addresses
                     .push((*address, event.time.as_nanos() / 1_000_000));
+            }
+            EventKind::Reported(Event::Upf(upf::Event::PathMeasured { round_trip, .. })) => {
+                run.round_trips.push(round_trip.as_millis());
             }
             EventKind::Reported(Event::Phone(ue::Event::PingAnswered { .. })) => {
                 run.answers
@@ -300,6 +306,41 @@ fn a_restart_ends_the_sessions_that_pass_the_upf() {
         ("regional", 1),
     ];
     assert_eq!(run.left, left(&expected));
+}
+
+/// An answer to a question from before the restart says nothing about the one after it.
+#[test]
+fn a_restart_does_not_mix_up_the_measured_ways() {
+    let steps = "timeline:
+  crash: {at: 3s, who: near-west, do: restart}
+  join: {at: 1s, who: [first, second], do: register}
+  first-connects: {at: 2s, who: first, do: open_session}
+  second-connects: {at: 4s, who: second, do: open_session}";
+    let phones = "phones:
+  first: {supi: imsi-999700000009998, gnb: west}
+  second: {supi: imsi-999700000009999, gnb: west}";
+    // So long that the first answer comes when the second question has been asked.
+    let run = run(&edited(&[
+        ("timeline:", steps),
+        ("phones: {}", phones),
+        ("by: 10ms", "by: 20s"),
+        (
+            "near-west: {gnbs: [west], servers: [], upfs: [regional]}",
+            "near-west: {gnbs: [west], servers: [], upfs: [central]}",
+        ),
+        ("  people-arrive:", "  # people-arrive:"),
+        ("  ping:", "  # ping:"),
+        ("  during:", "  # during:"),
+        ("  after:", "  # after:"),
+        ("at: 20s", "at: 55s"),
+    ]));
+    assert!(run.round_trips.len() >= 2, "{:?}", run.round_trips);
+    let is_right = |round_trip: &u128| *round_trip == 40_000;
+    assert!(
+        run.round_trips.iter().all(is_right),
+        "{:?}",
+        run.round_trips
+    );
 }
 
 /// Whichever UPF on the way restarted, the SMF deletes what the others got already, and asks again.

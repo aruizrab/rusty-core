@@ -54,9 +54,9 @@ pub const KINDS: [&str; 12] = [
 ];
 
 /// Everything that [`Content::interface`] can be.
-pub const INTERFACES: [&str; 15] = [
-    "n1", "radio", "n2", "n3", "n4", "n6", "n9", "xn", "namf", "nausf", "nnssf", "npcf", "nsmf",
-    "nudm", "command",
+pub const INTERFACES: [&str; 16] = [
+    "n1", "radio", "n2", "n3", "n4", "n6", "n9", "xn", "namf", "nausf", "neir", "nnssf", "npcf",
+    "nsmf", "nudm", "command",
 ];
 
 /// One event, without keys. A field that does not apply is absent. `docs/datasets.md` says what

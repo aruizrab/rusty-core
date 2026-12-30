@@ -22,7 +22,7 @@ use crate::{Event, Role, Session, Timer, Upf};
 const PERIOD: Duration = Duration::from_secs(60);
 
 /// A path to another UPF. While there is one, its timer runs.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct Path {
     /// The number of the last question.
     sequence: u16,
@@ -55,7 +55,15 @@ impl Upf {
             self.paths.remove(&upf);
             return;
         }
-        let path = self.paths.entry(upf).or_default();
+        // The first number is random, so that late answers from before a restart fit to nothing.
+        let path = self.paths.entry(upf).or_insert_with(|| {
+            let [a, b, ..] = ctx.random_u64().to_be_bytes();
+            let sequence = u16::from_be_bytes([a, b]);
+            Path {
+                sequence,
+                asked: None,
+            }
+        });
         path.sequence = path.sequence.wrapping_add(1);
         path.asked = Some(ctx.now());
         let question = Packet {
