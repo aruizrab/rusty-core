@@ -429,14 +429,18 @@ cargo() {
 export -f cargo
 licenses() { "$root/scripts/crate-licenses.sh" ours target 2>&1 | grep -E '^(  [ab] |Text|error)' | paste -sd , || true; }
 expect "a crate without a license is refused" "error: b v1.0.0 has no license text" "$(licenses)"
-echo "Notice" >"$crates/b/NOTICE"
-expect "a notice is no license" "error: b v1.0.0 has no license text" "$(licenses)"
+mkdir "$crates/b/tests"
+echo "Notice" | tee "$crates/b/NOTICE" "$crates/b/COPYRIGHT" >"$crates/b/tests/LICENSE"
+echo " " >"$crates/b/LICENSE"
+expect "a notice, an empty file and the license of a part are no license" "error: b v1.0.0 has no license text" "$(licenses)"
+rm -r "$crates/b/"{COPYRIGHT,LICENSE,tests}
 cp "$crates/a/LICENSE" "$crates/b/LICENSE-MIT"
 mkdir "$crates/b/c"
 echo "Text two" >"$crates/b/c/COPYING"
 echo "Text three" >"$crates/b/NOTICE"
+echo "Text four" >"$crates/b/ThirdPartyNotices.txt"
 expect "each text is there once, below all that have it" \
-  "  a v1.0.0: LICENSE ,  b v1.0.0: LICENSE-MIT ,Text one,  b v1.0.0: NOTICE ,Text three,  b v1.0.0: c/COPYING ,Text two" "$(licenses)"
+  "  a v1.0.0: LICENSE ,  b v1.0.0: LICENSE-MIT ,Text one,  b v1.0.0: NOTICE ,Text three,  b v1.0.0: ThirdPartyNotices.txt ,Text four,  b v1.0.0: c/COPYING ,Text two" "$(licenses)"
 printf '// Copyright (c) A\n// All of it.\n\n// What it does.\nfn f() {}\n' >"$crates/b/one.rs"
 printf '#![no_std]\n/* Portions\n * copyright B */\nint f;\n' >"$crates/b/two.c"
 cp "$crates/b/one.rs" "$crates/b/three.rs"

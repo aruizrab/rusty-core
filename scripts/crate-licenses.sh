@@ -25,15 +25,19 @@ order=()
 while IFS=$'\t' read -r crate directory repository; do
   licensed=false
   while IFS= read -r file; do
-    [[ ${file##*/} == [Nn][Oo][Tt][Ii][Cc][Ee]* ]] || licensed=true
+    grep -q '[^[:space:]]' "$file" || continue
+    # Only a license at the top is that of the crate. Others can be for a part of it.
+    name=${file#"$directory"/}
+    [[ ! ${name,,} =~ ^((un)?licen[sc]e|copying)[^/]*$ ]] || licensed=true
     sum=$(sha256sum <"$file")
     sum=${sum%% *}
     [[ -n ${users[$sum]:-} ]] || { order+=("$sum"); cp "$file" "$work/$sum"; }
     users[$sum]+="  $crate: ${file#"$directory"/} $repository"$'\n'
   # tun-rs brings Wintun along, which only its builds for Windows contain.
-  done < <(find "$directory" -type f -size +0 ! -name '*.rs' ! -path '*/vendor/wintun-*' \
-    \( -iname 'licen[sc]e*' -o -iname 'unlicense*' -o -iname 'copying*' -o -iname 'copyright*' -o -iname 'notice*' \
-    -o -ipath '*/licenses/*' \) | LC_ALL=C sort)
+  done < <(find "$directory" -type f ! -path '*/vendor/wintun-*' \
+    ! -name '*.rs' ! -name '*.[chS]' ! -name '*.py' ! -name '*.sh' ! -name '*.toml' ! -name '*.json' \
+    \( -iname '*licen[sc]e*' -o -iname 'copying*' -o -iname 'copyright*' -o -iname '*notice*' \
+    -o -iname '*third*party*' -o -ipath '*/licenses/*' \) | LC_ALL=C sort)
   # The same comment is often in many files, so awk prints each once. It is a block or a row of lines, and
   # starts in the first 30 lines.
   # shellcheck disable=SC2016 # Those are for awk.

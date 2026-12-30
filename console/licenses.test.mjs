@@ -40,11 +40,20 @@ test("without a license file, the comments and the text of Apache-2.0 have to do
   assert.match(text, /\/\/ Copyright A\n\/\/ All of it\.\n\nTEXT OF APACHE\n$/);
 });
 
-test("a package without any license text is refused, also if it has a notice", async () => {
-  await assert.rejects(
-    collect({ "a.js": "code();", NOTICE: "Notice of A" }),
-    /@some\/package 1\.2\.3 has no license text/,
-  );
+test("a package without a license text is refused, whatever else it has", async () => {
+  for (const files of [
+    { NOTICE: "Notice of A" },
+    { LICENSE: " \n" },
+    { COPYRIGHT: "A" },
+    { "a.js": "// Copyright A\ncode();" },
+  ]) {
+    await assert.rejects(collect({ "a.js": "code();", ...files }), /@some\/package 1\.2\.3 has no license text/);
+  }
+});
+
+test("without a license file, a comment with the whole license is enough", async () => {
+  const text = await collect({ "a.js": "// Copyright A\n// Permission is hereby granted.\ncode();" });
+  assert.match(text, /\/\/ Permission is hereby granted\.\n$/);
 });
 
 test("comments of both kinds at the start count", () => {

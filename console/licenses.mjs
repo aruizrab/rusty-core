@@ -3,8 +3,9 @@
 import { readdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
 
-const isLicense = /^(un)?licen[sc]e|^copying|^copyright/i;
-const isNotice = /^notice/i;
+const isLicense = /^(un)?licen[sc]e|^copying/i;
+const isOther = /licen[sc]e|^copyright|notice|third.*party/i;
+const isCode = /\.([cm]?[jt]sx?|json|map)$/i;
 
 /** The directory of the package that a file is in, or nothing for code of ours. */
 export function packageOf(file) {
@@ -29,16 +30,26 @@ export async function licenses(files, apache) {
   for (const [directory, used] of [...packages].sort(([a], [b]) => (a < b ? -1 : 1))) {
     const { name, version, license } = JSON.parse(await readFile(join(directory, "package.json"), "utf8"));
     const names = (await readdir(directory)).sort();
-    const texts = names.filter((file) => isLicense.test(file) || isNotice.test(file));
-    const found = await Promise.all(texts.map((file) => readFile(join(directory, file), "utf8")));
-    if (!names.some((file) => isLicense.test(file))) {
+    const found = [];
+    let isLicensed = false;
+    for (const file of names.filter((one) => (isLicense.test(one) || isOther.test(one)) && !isCode.test(one))) {
+      const text = await readFile(join(directory, file), "utf8");
+      if (!text.trim()) continue;
+      found.push(text);
+      isLicensed ||= isLicense.test(file);
+    }
+    if (!isLicensed) {
       // Some packages have their licenses only in the comments of the code, which are not in the page,
       // and name Apache-2.0 without its text.
       const code = await Promise.all(used.map((file) => readFile(file, "utf8")));
-      const comments = new Set(code.flatMap(copyrightComments));
-      if (!comments.size) throw new Error(`${name} ${version} has no license text`);
+      const comments = [...new Set(code.flatMap(copyrightComments))];
+      const isApache = /Apache-2\.0/.test(license);
+      // A line that only names who has the copyright is no license.
+      if (!comments.length || !(isApache || comments.some((comment) => /permission|permitted/i.test(comment)))) {
+        throw new Error(`${name} ${version} has no license text`);
+      }
       found.push(...comments);
-      if (/Apache-2\.0/.test(license)) found.push(apache);
+      if (isApache) found.push(apache);
     }
     parts.push(`${"=".repeat(80)}\n${name} ${version}: ${license}\n`, ...found.map((text) => `${text.trimEnd()}\n`));
   }
