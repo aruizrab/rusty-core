@@ -162,6 +162,7 @@ impl HideKeys for Message {
                 | Command::OpenSession { .. }
                 | Command::CloseSession(_)
                 | Command::Ping { .. }
+                | Command::Move { .. }
                 | Command::Misbehave { .. },
             )
             | Self::AmfCommand(amf::Command::Deregister { supi: _, cause: _ })
@@ -200,6 +201,7 @@ impl HideKeys for Message {
                     gnb: _,
                     neighbor: _,
                 }
+                | gnb::Command::HandOver { .. }
                 | gnb::Command::AddSecond { .. }
                 | gnb::Command::MoveSessions { .. }
                 | gnb::Command::ReleaseSecond { .. }

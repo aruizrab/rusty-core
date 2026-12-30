@@ -518,6 +518,7 @@ impl Phone {
                 phone.stay(registered, ctx)
             }),
             Command::Ping { session, to } => self.send_in(session, What::Ping(to), ctx),
+            Command::Move { mobility, key } => self.move_on(mobility, key, ctx),
             Command::Misbehave { how, count, every } => {
                 self.start_misbehaving(how, count, every, ctx);
             }

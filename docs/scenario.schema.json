@@ -49,6 +49,16 @@
           "type": "string"
         },
         {
+          "const": "move",
+          "description": "The phone moves in another way, or to another place. It starts from where it is.",
+          "type": "string"
+        },
+        {
+          "const": "hand_over",
+          "description": "The gNB of the phone hands it over to another one, whatever the phone hears (TS 23.502\n§4.9.1).",
+          "type": "string"
+        },
+        {
           "const": "replay",
           "description": "The phone misbehaves: it sends again what it sent before.",
           "type": "string"
@@ -1761,6 +1771,10 @@
           "$ref": "#/$defs/Name",
           "description": "It begins when this other step is over: all of the time that the file gives that one has\npassed."
         },
+        "area": {
+          "$ref": "#/$defs/Area",
+          "description": "Where phones move after `move` with `mobility` at random."
+        },
         "at": {
           "$ref": "#/$defs/TimeOrRange",
           "description": "It begins at this time since the start of the run, such as \"250ms\", or at a random one in a\nrange."
@@ -1821,6 +1835,10 @@
           "description": "Whether a phone still has its keys when it comes back after `vanish`. Without it, a phone\nthat was not deregistered before has lost them, as with an empty battery (TS 24.501 §4.4.2.1).",
           "type": "boolean"
         },
+        "mobility": {
+          "$ref": "#/$defs/MobilityFile",
+          "description": "How phones move after `move`, if they do not only go somewhere. `still` does not go here."
+        },
         "optional": {
           "default": false,
           "description": "Whether it is fine if it never begins, because what it waits for does not happen.",
@@ -1833,6 +1851,14 @@
         "phone_rate": {
           "$ref": "#/$defs/PhoneRate",
           "description": "The most that all data sessions of a phone may use together after `change_policy`, for\nall phones. In a step without `slice`."
+        },
+        "points": {
+          "description": "The places that phones pass after `move` with `mobility`, for the model `path`.",
+          "items": {
+            "$ref": "#/$defs/Position"
+          },
+          "minItems": 2,
+          "type": "array"
         },
         "server": {
           "$ref": "#/$defs/Name",
@@ -1862,6 +1888,10 @@
           "$ref": "#/$defs/SliceText",
           "description": "The slice of `withdraw_slice` or `change_policy`, one of the network."
         },
+        "speed": {
+          "$ref": "#/$defs/Speed",
+          "description": "How fast phones go to the place in `to`, such as \"50km/h\"."
+        },
         "stages": {
           "description": "They do it in these parts, one after the other. Each one says how many have done it by\nthen.",
           "items": {
@@ -1875,6 +1905,10 @@
           "format": "uint32",
           "minimum": 1,
           "type": "integer"
+        },
+        "to": {
+          "$ref": "#/$defs/To",
+          "description": "Where `move` sends the phones: a position or an area, in which each goes to a random place.\nThey stay there. Or the gNB to which `hand_over` brings them."
         },
         "tracking_areas": {
           "description": "The tracking areas where `withdraw_slice` takes the slice away. Everywhere if absent.",
@@ -2147,6 +2181,23 @@
         "to"
       ],
       "type": "object"
+    },
+    "To": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Name",
+          "description": "This gNB."
+        },
+        {
+          "$ref": "#/$defs/Position",
+          "description": "This place."
+        },
+        {
+          "$ref": "#/$defs/Area",
+          "description": "A random place here."
+        }
+      ],
+      "description": "Where a step sends phones."
     },
     "Upf": {
       "additionalProperties": false,

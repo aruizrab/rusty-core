@@ -26,6 +26,7 @@ use crate::{
 mod drawn;
 mod groups;
 mod growth;
+mod moves;
 mod old;
 mod open;
 mod order;

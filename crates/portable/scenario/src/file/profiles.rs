@@ -11,7 +11,7 @@ use serde::{Deserialize, Deserializer};
 use serde_saphyr::Location;
 
 use super::groups::GroupFile;
-use super::radio::{MobilityFile, Place};
+use super::radio::{MobilityFile, Place, belongs_into_group};
 use super::traffic::{self, StreamFile, TrafficFile};
 use super::user_plane::{chosen_server, no_server};
 use super::{
@@ -352,7 +352,7 @@ impl ProfileFile {
     /// Reports what is wrong in what the phones do.
     pub(super) fn check_behavior(&self, problems: &mut Problems) {
         if let Some(mobility) = &self.mobility {
-            mobility.value.check(problems);
+            mobility.value.check(belongs_into_group, problems);
         }
         if let Some(wait) = &self.open_session_after
             && wait.value.0.is_zero()

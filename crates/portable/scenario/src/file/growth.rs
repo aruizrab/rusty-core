@@ -275,6 +275,9 @@ impl Growth {
             let told = self.phone_steps(step, crowd);
             self.size.phone_steps = self.size.phone_steps.saturating_add(told);
             self.size.faults += usize::from(step.interferes());
+            self.size.points = self.size.points.max(step.points());
+            let turns = step.movement().map_or(0, |it| it.turns(self.end));
+            self.size.turns = self.size.turns.max(turns);
         }
     }
 
