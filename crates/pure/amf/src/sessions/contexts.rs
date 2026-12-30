@@ -166,6 +166,18 @@ impl Sessions {
         of_smf.collect()
     }
 
+    /// Those that any SMF has a context for, with their slice and what this SMF calls them.
+    pub(crate) fn contexts(
+        &self,
+    ) -> impl Iterator<Item = (Supi, PduSessionId, Snssai, NodeId, SmContextRef)> {
+        self.routes.iter().flat_map(|(&supi, of_phone)| {
+            of_phone.iter().filter_map(move |(&session, route)| {
+                let Owner { smf, context } = route.owner()?;
+                Some((supi, session, route.slice, smf, context))
+            })
+        })
+    }
+
     /// Those that any SMF has a context for.
     pub(crate) fn known(&self) -> impl Iterator<Item = (Supi, PduSessionId)> {
         self.routes.iter().flat_map(|(supi, of_phone)| {

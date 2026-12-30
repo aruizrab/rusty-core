@@ -10,6 +10,7 @@ use rusty_core_node::{EventKind, NodeId, Observer, RunEvent, Time};
 use rusty_core_scenario::Scenario;
 use rusty_core_setup::{AnyNode, Event, Message, Simulation, Timer};
 use rusty_core_smf::{self as smf, NoUpf, UpfReason};
+use rusty_core_types::Supi;
 use rusty_core_ue as ue;
 
 const EXAMPLE: &str = include_str!("../../../../scenarios/several-upfs.yaml");
@@ -46,6 +47,8 @@ struct Run {
     dropped: BTreeSet<String>,
     /// The UPFs that the SMF chose and why, or why there was none, in order.
     choices: Vec<Result<(String, UpfReason), NoUpf>>,
+    /// For which phone each choice was.
+    chosen_for: Vec<Supi>,
 }
 
 struct Watch<'a>(&'a BTreeMap<NodeId, String>, Run);
@@ -73,10 +76,14 @@ impl Observer<AnyNode> for Watch<'_> {
             EventKind::Reported(Event::DataNetwork(data_network::Event::Dropped)) => {
                 run.dropped.insert(node);
             }
-            EventKind::Reported(Event::Smf(smf::Event::UpfChosen { upf, reason, .. })) => {
+            EventKind::Reported(Event::Smf(smf::Event::UpfChosen {
+                supi, upf, reason, ..
+            })) => {
+                run.chosen_for.push(*supi);
                 run.choices.push(Ok((names[upf].clone(), *reason)));
             }
-            EventKind::Reported(Event::Smf(smf::Event::NoUpf { reason, .. })) => {
+            EventKind::Reported(Event::Smf(smf::Event::NoUpf { supi, reason, .. })) => {
+                run.chosen_for.push(*supi);
                 run.choices.push(Err(*reason));
             }
             EventKind::Reported(Event::Phone(report)) => match report {
@@ -232,8 +239,14 @@ fn a_new_phone_is_served_if_one_of_several_upfs_comes_back() {
             "{faults}"
         );
         // The events say each choice for it, and nothing while it waits.
-        let last: Vec<_> = run.choices.iter().rev().take(3).collect();
-        assert!(last.iter().all(|choice| choice.is_ok()), "{last:?}");
+        let newcomer: Supi = "imsi-999700000009999".parse().expect("a valid identity");
+        let choices = run.choices.iter().zip(&run.chosen_for);
+        let own = choices.filter(|(_, supi)| **supi == newcomer);
+        let own: Vec<_> = own.map(|(choice, _)| choice).collect();
+        assert!(
+            !own.is_empty() && own.iter().all(|choice| choice.is_ok()),
+            "{own:?}"
+        );
     }
 }
 
