@@ -154,7 +154,7 @@ A cell is a gNB, and its two directions do not disturb each other.
 
 A `delay` of a cell or link can be random, with the words that [traffic](../scenarios.md#traffic) has:
 `{each_time: {from: 4ms, to: 9ms}}`, `{each_time: {average: ...}}` or `{each_time: {median: ..., average: ...}}`
-([#1093](https://github.com/aruizrab/rusty-core/issues/1093), 2026-12-30).
+([#1132](https://github.com/aruizrab/rusty-core/issues/1132), 2026-12-30).
 
 - **Messages do not draw a time each.** Nothing overtakes on a link, so on a busy one, each message would wait for the
   slowest of those just before it. The more is sent, the closer all of them would come to the longest delay, which would
