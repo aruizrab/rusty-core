@@ -688,7 +688,8 @@ impl Gnb {
             ctx.emit(|| Event::Unexpected { from: gnb });
             return;
         }
-        // Also if the guest is gone already, because an earlier answer may be lost.
+        // Also if the guest is gone already, because an earlier answer may be lost. That is our choice:
+        // §8.3.6.4 says to ignore a request about a phone that is not here.
         let answer = SNodeReleaseRequestAcknowledge {
             first_id,
             second_id: number.or(second_id),
