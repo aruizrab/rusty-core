@@ -543,7 +543,7 @@ fn places_of_words(schema: &Value, at: &str) -> BTreeSet<String> {
 }
 
 /// Where the schema expects a word, how to get a word there in the example, and one of them.
-const WORDS: [(&str, &str, &str, &str); 23] = [
+const WORDS: [(&str, &str, &str, &str); 24] = [
     (
         "/$defs/StepFile/properties/session_type",
         "do: deregister",

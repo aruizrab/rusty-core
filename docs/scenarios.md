@@ -605,7 +605,7 @@ timeline:
 
 | Key | Says | If absent |
 |---|---|---|
-| `kind` | `sent` or `received` for a message, `reported` for what a node says about itself, or `limit` for a [limit](#limits) that got full | Required |
+| `kind` | `sent` or `received` for a message, `reported` for what a node says about itself, or `limit` for a [limit](#limits-of-the-network) that got full | Required |
 | `name` | What the message or report is called | Any |
 | `node` | Who sent it, got it or reported it: a node, `timeline`, or a group for any phone in it | Any |
 | `peer` | The other side of a message, in the same way | Any |
@@ -620,7 +620,7 @@ timeline:
 - **To find the words**, run the scenario without the step and look at its event tables. `validate` refuses an event that
   the nodes in the file can't have, and lists those that they can. Encrypted messages have no name there, so wait for
   a report instead, such as `{kind: reported, node: phone-1, name: Registered}`.
-- **For a [limit](#limits)**, `limit` is `downlink`, `uplink` or `phones` for a cell, `n2`, `n3`, `n4`, `n6` or `xn` for
+- **For a [limit](#limits-of-the-network)**, `limit` is `downlink`, `uplink` or `phones` for a cell, `n2`, `n3`, `n4`, `n6` or `xn` for
   a link, and `function` or `user_plane` for a core function. `{kind: limit, node: town, limit: downlink, name: Full}`
   waits until the cell of `town` is full. [Datasets](datasets.md#limits) lists the names. The rows `Full` and `Free` of a
   cell or function have no `peer`. A message that only waits has no row, so no step can wait for it.
