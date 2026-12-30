@@ -96,7 +96,7 @@ impl Upf {
         amount: Amount,
         ctx: &mut Ctx<'_, Self>,
     ) {
-        self.count_forwarded(id, way, amount);
+        self.count_forwarded(id, pdr, (way, amount), ctx);
         if !self.config.enforces_rates {
             return;
         }

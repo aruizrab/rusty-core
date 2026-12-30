@@ -168,7 +168,7 @@ fn runs_a_scenario_and_tells_what_happens() {
 0.000000000  smf       sends AssociationSetupRequest (25 octets) to upf
 0.000000000  gnb-1     connected to AMF amf
 0.000000000  upf       works for smf
-0.000000000  upf       sends AssociationSetupResponse (36 octets) to smf
+0.000000000  upf       sends AssociationSetupResponse (38 octets) to smf
 0.000000000  upf       sends HeartbeatRequest (16 octets) to smf
 0.000000000  smf       can use upf
 0.000000000  smf       sends HeartbeatResponse (16 octets) to upf
