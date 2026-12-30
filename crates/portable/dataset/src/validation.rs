@@ -133,6 +133,7 @@ impl Seen {
                 StepEvent::Began {
                     step,
                     members: Some(0),
+                    ..
                 } => {
                     self.nobody.insert(step.step.clone());
                 }
@@ -240,6 +241,9 @@ impl Seen {
         let names = &end.names;
         let mut problems = Found::default();
         let mut notes = Found::default();
+        for wrong in end.wrong_steps() {
+            problems.add(|| wrong);
+        }
         for (at, number, node) in end.steps_to_come() {
             problems.add(|| {
                 let step = usize::try_from(number)
@@ -249,16 +253,17 @@ impl Seen {
                 let whom = node.map_or_else(String::new, |node| {
                     format!(" for {}", node_name(names, node))
                 });
-                format!("the step `{step}`{whom} at {at} s never ran")
+                let at = at.map_or_else(String::new, |at| format!(" at {at} s"));
+                format!("the step `{step}`{whom}{at} never ran")
             });
         }
         for name in &self.nobody {
             // What strikes is named by the check of faults.
-            let strikes = end
-                .steps
-                .iter()
-                .any(|step| step.interferes && step.name == *name);
-            if !strikes {
+            let mut steps = end.steps.iter().zip(0..);
+            let is_fine = steps.any(|(step, number)| {
+                step.name == *name && (step.interferes || end.is_optional(number))
+            });
+            if !is_fine {
                 problems.add(|| format!("the step `{name}` had nobody to do it"));
             }
         }
@@ -291,11 +296,13 @@ impl Seen {
         Check::new(problems, notes)
     }
 
-    /// Every step that is to strike messages or nodes has to strike something.
+    /// Every step that is to strike messages or nodes has to strike something, unless it is
+    /// optional.
     fn faults(&self, end: &Simulation) -> Check {
         let mut problems = Found::default();
         for (step, number) in end.steps.iter().zip(0..) {
-            if step.interferes && !self.struck.contains(&number) {
+            let is_idle = step.interferes && !self.struck.contains(&number);
+            if is_idle && !end.is_optional(number) {
                 let name = &step.name;
                 problems.add(|| format!("fault `{name}` struck nothing"));
             }
