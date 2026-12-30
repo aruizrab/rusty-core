@@ -42,6 +42,7 @@ impl Core {
             .args(["serve", "server.yaml"])
             .current_dir(&directory)
             .stdout(Stdio::piped())
+            .stderr(fs::File::create(directory.join("errors")).unwrap())
             .spawn();
         let mut server = server.unwrap();
         let mut lines = BufReader::new(server.stdout.take().unwrap()).lines();
