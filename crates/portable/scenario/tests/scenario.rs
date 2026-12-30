@@ -865,7 +865,8 @@ fn a_network_says_how_long_a_session_may_be_quiet() {
         assert_ne!(scenario.hash(), default.hash());
     }
     for time in ["0s", "999ms", "1500ms", "4294967296s"] {
-        let expected = "`session_inactivity_timer` has to be a number of whole seconds";
+        let expected = "`session_inactivity_timer` has to be a number of whole seconds, from `1s` to \
+                        `4294967295s`";
         rejects(&with(time), &[("session_inactivity_timer:", expected)]);
     }
 }

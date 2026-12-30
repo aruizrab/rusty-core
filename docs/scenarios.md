@@ -835,8 +835,10 @@ answers if the core calls it. After the
 minute, a single request without an answer brings the next minute of silence.
 
 What a phone sends at the very moment when the gNB lets it go, or one of its sessions, is lost. It repeats a request
-to open or close a data session at once, on a new connection. A packet is gone. A phone that was leaving has left, but the core
-takes it for registered until it comes back or was silent for too long.
+to open or close a data session at once, on a new connection. A packet is gone. If links are slow, a packet for the
+phone can also be lost when one of its sessions goes quiet: the UPF sent it before it was told to keep packets, and it
+reaches the gNB after the session was let go. A phone that was leaving has left, but the core takes it for registered
+until it comes back or was silent for too long.
 
 A phone without a connection connects every hour to say that it is still there. If the core hears nothing for four
 minutes longer than that, it does not call the phone any more. After the same time once more, it gives the phone up and
@@ -1019,8 +1021,10 @@ scenario still disturb it. No message is lost because the signal is weak.
 A phone with a connection and a data session is handed over: it tells its gNB when it hears another one of
 its group clearly better, and the gNBs and the core move it there with its sessions. If the two gNBs are
 connected over [Xn](#xn), they arrange that between them, and the core hears of it afterwards (TS 23.502
-§4.9.1.2). Otherwise the AMF arranges it (§4.9.1.3). Without a data session it keeps its gNB until the connection ends. The key `handover` says what "clearly
-better" means, for example `handover: {offset: 3, hysteresis: 1, time_to_trigger: 320ms}`:
+§4.9.1.2). Otherwise the AMF arranges it (§4.9.1.3). Without a data session, or if all of them are
+[quiet](#quiet-phones) and gave their radio back, it keeps its gNB until the connection ends or a session comes back.
+The key `handover` says what "clearly better" means, for example
+`handover: {offset: 3, hysteresis: 1, time_to_trigger: 320ms}`:
 
 | Key of `handover` | Says | If absent |
 |---|---|---|

@@ -686,8 +686,8 @@ fn check_session_inactivity(time: Option<&Spanned<Time>>, problems: &mut Problem
     let Time(length) = time.value;
     let is_whole = length.subsec_nanos() == 0;
     if !is_whole || !(1..=u64::from(u32::MAX)).contains(&length.as_secs()) {
-        let message = "`session_inactivity_timer` has to be a number of whole seconds, at least \
-                       `1s`, because the UPF is told seconds";
+        let message = "`session_inactivity_timer` has to be a number of whole seconds, from `1s` to \
+                       `4294967295s`, because the UPF is told seconds in 32 bits";
         problems.add(time.referenced, message.to_owned());
     }
 }
