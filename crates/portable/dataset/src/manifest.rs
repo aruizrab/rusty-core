@@ -110,6 +110,9 @@ pub(crate) struct Manifest {
     /// Where somebody stopped it, if that was before the scenario ended.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) stopped: Option<Moment>,
+    /// How often somebody added something to it, if anybody did.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub(crate) changes: usize,
     /// Which events are missing, if any are.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub(crate) missing: Vec<Missing>,
@@ -167,6 +170,7 @@ impl Manifest {
             hidden_user_packets: false,
             parent: None,
             stopped: None,
+            changes: 0,
             missing: Vec::new(),
             tables: Tables {
                 schema: tables::SCHEMA,
@@ -188,6 +192,14 @@ impl Manifest {
 )]
 fn is_false(value: &bool) -> bool {
     !value
+}
+
+#[expect(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "serde calls it like this"
+)]
+const fn is_zero(value: &usize) -> bool {
+    *value == 0
 }
 
 /// Counts and hashes what passes through it.

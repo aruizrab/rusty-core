@@ -251,7 +251,7 @@ impl ser::Serializer for VariantName {
 
 #[cfg(test)]
 mod tests {
-    use rusty_core_scenario::{EXCHANGES, Kind, REPORTS};
+    use rusty_core_scenario::{EXCHANGES, EventInterface, Kind, REPORTS};
 
     /// The names of the variants of an enum in this source, in alphabetical order.
     fn variants(source: &str, name: &str) -> Vec<String> {
@@ -364,5 +364,36 @@ mod tests {
         commands.sort_unstable();
         commands.dedup();
         assert_eq!(known("command"), commands.iter().collect::<Vec<_>>());
+    }
+
+    /// Those between gNBs and with the AMF. On Xn, there are also those of the tunnels.
+    #[test]
+    fn the_scenario_knows_every_message_of_a_gnb() {
+        for (interface, count, source) in [
+            (
+                EventInterface::N2,
+                30,
+                include_str!("../../../pure/codec/src/ngap/messages.rs"),
+            ),
+            (
+                EventInterface::Xn,
+                25,
+                include_str!("../../../pure/codec/src/xnap/messages.rs"),
+            ),
+        ] {
+            let exchanges = EXCHANGES.iter().filter(|it| it.interface == interface);
+            let known: Vec<_> = exchanges.flat_map(|exchange| exchange.names).collect();
+            // Such as `HandoverRequest = 0 Initiating Reject {`.
+            let messages = source.lines().filter_map(|line| {
+                let (name, rest) = line.strip_prefix("    ")?.split_once(" = ")?;
+                let is_message = rest.starts_with(|first: char| first.is_ascii_digit());
+                (is_message && rest.ends_with('{')).then_some(name)
+            });
+            let messages: Vec<_> = messages.collect();
+            assert!(messages.len() > count, "{messages:?}");
+            for name in messages {
+                assert!(known.contains(&&name), "{name}");
+            }
+        }
     }
 }

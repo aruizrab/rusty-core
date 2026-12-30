@@ -221,17 +221,17 @@ fn print_run(
     let wrong = writeln!(out, "{}", identity(scenario))
         .and_then(|()| sim::run(simulation, end, out, observer))
         .map_err(cannot_write_output)?;
-    judge(path, scenario, wrong)
+    judge(path, simulation, wrong)
 }
 
 /// Says whether a run ended as it should, or what was `wrong`.
-fn judge(path: &Path, scenario: &Scenario, wrong: sim::Wrong) -> Result<(), String> {
-    let (failed, excused) = wrong.judge(scenario);
+fn judge(path: &Path, simulation: &Simulation, wrong: sim::Wrong) -> Result<(), String> {
+    let (failed, excused) = wrong.judge(simulation);
     if !excused.is_empty() {
         let wrong = excused.join(", ");
         print(format_args!(
             "{}, this would be wrong: {wrong}\n",
-            sim::without(scenario)
+            sim::without(simulation)
         ))?;
     }
     if failed.is_empty() {

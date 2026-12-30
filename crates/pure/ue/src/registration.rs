@@ -179,6 +179,7 @@ impl Phone {
             s_tmsi: guti.map(Guti::s_tmsi),
             nas: first.into(),
             attempt: None,
+            can_use_two: self.can_use_two(),
         };
         self.send_signaling(connect, ctx);
         Registration {
@@ -363,13 +364,19 @@ impl Phone {
             Consequence::TryAgain => (known, pause(SHORT_PAUSE, Timer::ShortPause)),
             Consequence::Pause => (Known::default(), pause(LONG_PAUSE, Timer::LongPause)),
         };
+        // Otherwise the connection has ended.
+        if matches!(
+            failure,
+            Failure::Rejected(_) | Failure::AuthenticationRejected
+        ) {
+            self.expect_release(ctx);
+        }
         State::Deregistered(Deregistered {
             known,
             retry,
             register_after_refusal,
             register_on: None,
             register_elsewhere: matches!(failure, Failure::Rejected(cause) if is_about_area(cause)),
-            power_off: None,
             vanished: None,
         })
     }

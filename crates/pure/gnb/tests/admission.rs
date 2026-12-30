@@ -96,6 +96,7 @@ fn some_get_in_anyway() {
                 s_tmsi,
                 nas,
                 attempt: None,
+                can_use_two: false,
             },
         );
         assert_eq!(is_connected(&did), gets_in, "{cause:?}");

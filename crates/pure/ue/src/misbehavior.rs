@@ -341,6 +341,7 @@ impl Phone {
             s_tmsi: self.guti().map(Guti::s_tmsi),
             nas: octets.into(),
             attempt: None,
+            can_use_two: self.can_use_two(),
         };
         ctx.send(self.gnb, Message::Uplink(connect));
     }

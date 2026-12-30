@@ -11,7 +11,10 @@ mod common;
 use std::time::Duration;
 
 use common::{Bench, Did, GNB, PHONE, USER, accept, challenge, command, guti};
-use rusty_core_codec::nas::{InitialMessage, Message as Nas, MobileIdentity, RegistrationKind};
+use rusty_core_codec::nas::{
+    GmmCause, InitialMessage, Message as Nas, MobileIdentity, RegistrationKind, RegistrationReject,
+    ServiceReject,
+};
 use rusty_core_codec::ngap::NasPdu;
 use rusty_core_crypto::NasAlgorithm;
 use rusty_core_ue::{Command, Downlink, Event, Message, Misbehavior};
@@ -85,6 +88,31 @@ fn its_gnb_only_stops_to_hear_it() {
     assert_eq!(vanish(&mut bench, false), NOTHING);
     let did = bench.send(USER, Message::Command(Command::SwitchOff));
     assert_eq!(did, [Did::Reported(Event::NothingToLeave)]);
+}
+
+/// The network should end its connection, but the phone does not do that any more when T3540 expires.
+#[test]
+fn a_refused_phone_can_vanish_before_its_connection_has_ended() {
+    let gone = [Did::Reported(Event::Vanished), Did::Left];
+    // It is not registered.
+    let mut bench = Bench::secured();
+    bench.protected(RegistrationReject::new(GmmCause::IllegalUe));
+    assert_eq!(vanish(&mut bench, false), gone);
+    let late = bench.radio(Downlink::Release);
+    assert_eq!(late, [Did::Reported(Event::NotHeard)]);
+    assert_eq!(bench.wait(LONG), NOTHING);
+
+    // It stays registered.
+    let mut bench = Bench::idle();
+    let did = bench.radio(Downlink::Page(guti().s_tmsi()));
+    assert!(matches!(did.last(), Some(Did::Connected(..))), "{did:?}");
+    bench.protected(ServiceReject {
+        cause: GmmCause::NoSuitableCells,
+        sessions: None,
+    });
+    assert!(bench.phone().is_registered());
+    assert_eq!(vanish(&mut bench, false), gone);
+    assert_eq!(bench.wait(LONG), NOTHING);
 }
 
 #[test]

@@ -495,6 +495,11 @@ impl<W: Write + Send> Tables<W> {
         })
     }
 
+    /// As [`Rows::add_steps`].
+    pub(crate) fn add_steps(&mut self, steps: Vec<NamedStep>) {
+        self.rows.add_steps(steps);
+    }
+
     /// `sent` is what a node sent, without what must not be recorded, if the event is that.
     /// `identities` replaces those outside of octets.
     pub(crate) fn add(
@@ -782,7 +787,7 @@ impl Sent {
             Message::NssfCommand(command) => in_words("command", tagged(command)?),
             Message::PcfCommand(command) => in_words("command", tagged(command)?),
             Message::GnbCommand(command) => in_words("command", tagged(command)?),
-            Message::Uplink(uplink) => from_phone(uplink)?,
+            Message::Uplink(uplink) => uplink_content(uplink)?,
             Message::Downlink(downlink) => match downlink {
                 Downlink::Nas(nas) => on_n1(mem::take(&mut nas.0)),
                 Downlink::Data {
@@ -827,6 +832,50 @@ impl Sent {
     }
 }
 
+/// What a phone tells its gNB. It takes the octets out of the message, because it is the last to read them.
+fn uplink_content(uplink: &mut Uplink) -> io::Result<Content> {
+    Ok(match uplink {
+        Uplink::Connect {
+            cause,
+            s_tmsi,
+            nas,
+            can_use_two,
+            attempt,
+        } => {
+            let mut content = on_n1(mem::take(&mut nas.0));
+            content.data = present([
+                ("cause", json!(cause)),
+                ("s_tmsi", json!(s_tmsi)),
+                ("can_use_two", json!(can_use_two.then_some(true))),
+                ("attempt", json!(attempt)),
+            ])?;
+            content
+        }
+        Uplink::Nas(nas) => on_n1(mem::take(&mut nas.0)),
+        Uplink::Data {
+            session,
+            flow,
+            packet: IpPacket { octets, stands_for },
+        } => {
+            let mut content = on_wire("radio", Some("Data"), mem::take(octets));
+            content.data = present([
+                ("session", json!(session)),
+                ("flow", json!(flow)),
+                ("stands_for", json!(stands_for)),
+            ])?;
+            content
+        }
+        uplink @ (Uplink::HearsBetter(_)
+        | Uplink::Arrive { .. }
+        | Uplink::UsesSecond { .. }
+        | Uplink::LostSecond { .. }
+        | Uplink::Listen(_)
+        | Uplink::StopListening(_)
+        | Uplink::Silence
+        | Uplink::Release) => in_words("radio", tagged(uplink)?),
+    })
+}
+
 fn nanoseconds(duration: Duration) -> Value {
     json!(u64::try_from(duration.as_nanos()).unwrap_or(u64::MAX))
 }
@@ -854,48 +903,6 @@ fn change_content(change: &Change) -> io::Result<Content> {
             ("steps", named(&change.steps)),
         ])?,
         ..Content::default()
-    })
-}
-
-/// What a phone tells its gNB.
-fn from_phone(uplink: &mut Uplink) -> io::Result<Content> {
-    Ok(match uplink {
-        Uplink::Connect {
-            cause,
-            s_tmsi,
-            nas,
-            attempt,
-        } => {
-            let mut content = on_n1(mem::take(&mut nas.0));
-            content.data = present([
-                ("cause", json!(cause)),
-                ("s_tmsi", json!(s_tmsi)),
-                ("attempt", json!(attempt)),
-            ])?;
-            content
-        }
-        Uplink::Nas(nas) => on_n1(mem::take(&mut nas.0)),
-        Uplink::Data {
-            session,
-            flow,
-            packet: IpPacket { octets, stands_for },
-        } => {
-            let mut content = on_wire("radio", Some("Data"), mem::take(octets));
-            content.data = present([
-                ("session", json!(session)),
-                ("flow", json!(flow)),
-                ("stands_for", json!(stands_for)),
-            ])?;
-            content
-        }
-        uplink @ (Uplink::HearsBetter(_)
-        | Uplink::Arrive { .. }
-        | Uplink::UsesSecond { .. }
-        | Uplink::LostSecond { .. }
-        | Uplink::Listen(_)
-        | Uplink::StopListening(_)
-        | Uplink::Silence
-        | Uplink::Release) => in_words("radio", tagged(uplink)?),
     })
 }
 

@@ -146,6 +146,10 @@ pub enum Uplink {
         /// [`Downlink::Heard`].
         #[serde(default, skip_serializing_if = "Option::is_none")]
         attempt: Option<u8>,
+        /// Whether it can use a second gNB (TS 37.340 §4.1.3.3). A real gNB asks for that, and the
+        /// phone answers with its `UECapabilityInformation` (TS 38.331 §5.6.1.3).
+        #[serde(default, skip_serializing_if = "Not::not")]
+        can_use_two: bool,
     },
     /// Another message to the core.
     Nas(NasPdu),
@@ -210,6 +214,7 @@ impl HideKeys for Uplink {
                 s_tmsi: _,
                 nas: NasPdu(_),
                 attempt: _,
+                can_use_two: _,
             }
             | Self::Nas(NasPdu(_))
             | Self::HearsBetter(_)

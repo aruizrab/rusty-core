@@ -238,15 +238,6 @@ impl Who {
 }
 
 impl Scenario {
-    /// Whether something gets in the way of nodes that do what they should, or the network has limits, so that nobody
-    /// can say what comes out of the run.
-    #[must_use]
-    pub fn has_interference(&self) -> bool {
-        let mut steps = self.timeline.values();
-        self.has_limits()
-            || steps.any(|step| step.interferes() && !matches!(step.what, What::ChangeLimits(_)))
-    }
-
     /// Whether something in the network has a limit or takes time, from the start or because of a step.
     #[must_use]
     pub fn has_limits(&self) -> bool {

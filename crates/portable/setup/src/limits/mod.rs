@@ -1226,6 +1226,7 @@ mod tests {
             s_tmsi: None,
             nas: NasPdu(Vec::new()),
             attempt: None,
+            can_use_two: false,
         };
         let arrive = Uplink::Arrive {
             identity: 1,

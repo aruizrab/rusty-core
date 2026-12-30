@@ -324,6 +324,7 @@ fn first_tells_a_phone_that_comes_back_that_it_heard_it() {
         cause: ngap::RrcEstablishmentCause::MoSignalling,
         s_tmsi: None,
         nas: nas(0x41),
+        can_use_two: false,
         attempt: Some(7),
     };
     let heard = Did::ToPhone(PHONE, Downlink::Heard(7));
@@ -375,6 +376,7 @@ fn turns_away_a_phone_whose_first_message_is_too_long() {
         s_tmsi: None,
         nas: too_long(),
         attempt: None,
+        can_use_two: false,
     };
     let unsendable = Did::Reported(Event::Unsendable(ngap::EncodeError::TooLong));
     let mut bench = Bench::ready();
@@ -466,7 +468,8 @@ fn asks_the_amf_to_let_a_lost_phone_go() {
         diagnostics: None,
     };
     assert_eq!(bench.amf(context_request(7, 0)), [to_amf(failure)]);
-    assert_eq!(bench.phone(PHONE, Uplink::Release), [unexpected(PHONE)]);
+    // There is nothing left to end, which is normal if the phone did not hear of it.
+    assert_eq!(bench.phone(PHONE, Uplink::Release), []);
 
     assert_eq!(bench.amf(release(both())), [to_amf(release_complete())]);
     let did = bench.amf(release(both()));

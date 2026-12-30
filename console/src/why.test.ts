@@ -98,6 +98,7 @@ describe("many causes", () => {
     }
     const { rows, made } = chain(FIRST_LINES, 10, 0);
     assert.equal(linesOf(made, -1, rows, FIRST_LINES, new Set()).length, FIRST_LINES + 1, "the last line repeats");
+    assert.equal(mostWith(FIRST_LINES + MORE_LINES, 0), FIRST_LINES + MORE_LINES, "it hides nothing that was in sight");
   });
 
   test("each line with more of them goes on where it is, if one click gets so far", () => {

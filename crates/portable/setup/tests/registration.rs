@@ -134,6 +134,7 @@ impl Core {
             s_tmsi: None,
             nas: NasPdu(encoded(request())),
             attempt: None,
+            can_use_two: false,
         })
     }
 

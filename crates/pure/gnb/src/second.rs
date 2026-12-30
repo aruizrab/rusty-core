@@ -19,14 +19,14 @@ use rusty_core_codec::{
     rrc::{self, SecondGnbCommand},
     session::{Ambr, BitRate},
     xnap::{
-        AddedSession, Algorithms, Bearers, Cause, CauseProtocol, CauseRadioNetwork, Outcome,
-        PhoneChange, RefusedSession, SNodeAdditionRequest, SNodeAdditionRequestAcknowledge,
-        SNodeAdditionRequestReject, SNodeChangeConfirm, SNodeChangeRefuse, SNodeChangeRequired,
-        SNodeModificationConfirm, SNodeModificationRefuse, SNodeModificationRequest,
-        SNodeModificationRequestAcknowledge, SNodeModificationRequestReject,
-        SNodeModificationRequired, SNodeReconfigurationComplete, SNodeReleaseConfirm,
-        SNodeReleaseRequest, SNodeReleaseRequestAcknowledge, SNodeReleaseRequired, SessionToAdd,
-        SessionToChange, UeContextRelease, UeXnapId,
+        Activity, ActivityNotification, AddedSession, Algorithms, Bearers, Cause, CauseProtocol,
+        CauseRadioNetwork, Outcome, PhoneChange, RefusedSession, SNodeAdditionRequest,
+        SNodeAdditionRequestAcknowledge, SNodeAdditionRequestReject, SNodeChangeConfirm,
+        SNodeChangeRefuse, SNodeChangeRequired, SNodeModificationConfirm, SNodeModificationRefuse,
+        SNodeModificationRequest, SNodeModificationRequestAcknowledge,
+        SNodeModificationRequestReject, SNodeModificationRequired, SNodeReconfigurationComplete,
+        SNodeReleaseConfirm, SNodeReleaseRequest, SNodeReleaseRequestAcknowledge,
+        SNodeReleaseRequired, SessionToAdd, SessionToChange, UeContextRelease, UeXnapId,
     },
 };
 use rusty_core_node::{NodeId, TimerId};
@@ -89,6 +89,9 @@ struct Second {
     awaited: Option<TimerId>,
     /// The gNB that wanted this one to take its place, until the phone has done so.
     replaces: Option<Peer>,
+    /// Whether the phone sends and gets nothing there.
+    #[serde(default)]
+    is_quiet: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -125,6 +128,14 @@ impl Pair {
     fn is_busy(&self) -> bool {
         let is_awaited = (self.now.as_ref()).is_some_and(|second| second.awaited.is_some());
         self.next.is_some() || self.change.is_some() || is_awaited
+    }
+}
+
+impl Second {
+    /// The sessions whose packets the phone sends to this gNB. New ones that have the numbers of
+    /// ended ones are not here.
+    fn for_phone(&self, ended: &Sessions) -> Vec<PduSessionId> {
+        self.sessions.difference(ended).copied().collect()
     }
 }
 
@@ -172,6 +183,12 @@ impl Seconds {
     fn asked_to_change(&self, peer: Peer) -> Option<RanUeNgapId> {
         let (id, pair) = self.named_by(peer)?;
         pair.change.is_some().then_some(id)
+    }
+
+    /// Whether the phone sends or gets something at its second gNB, as far as that one has said.
+    pub(crate) fn is_used(&self, id: RanUeNgapId) -> bool {
+        let second = self.phones.get(&id).and_then(|pair| pair.now.as_ref());
+        second.is_some_and(|second| !second.is_quiet)
     }
 
     /// Whether this second gNB waits for another one to take its place.
@@ -280,7 +297,8 @@ impl Gnb {
                 let is_done = own.is_some_and(|connection| {
                     self.move_sessions(connection.ran_id, &to_second, &to_first, ctx)
                 });
-                let is_done = is_done || self.give_back(phone, &to_first, ctx);
+                let cause = Cause::RadioNetwork(CauseRadioNetwork::ReduceLoad);
+                let is_done = is_done || self.give_back(phone, &to_first, cause, ctx);
                 if !is_done {
                     ctx.emit(|| Event::CommandIgnored { phone });
                 }
@@ -314,7 +332,9 @@ impl Gnb {
         let now = pair.and_then(|pair| pair.now.as_ref());
         let present = now.map(|second| second.peer.gnb);
         let is_known = self.config.neighbors.contains_key(&gnb) && self.links.is_up(gnb);
-        if !is_known || present == Some(gnb) {
+        let connection = self.connections.of_ran_id(id);
+        let can_use_two = connection.is_some_and(|connection| connection.can_use_two);
+        if !is_known || !can_use_two || present == Some(gnb) {
             return Err(Cause::RadioNetwork(CauseRadioNetwork::TargetNotAllowed));
         }
         if pair.is_some_and(Pair::is_busy) || self.is_moving(id) {
@@ -438,18 +458,21 @@ impl Gnb {
         let first_id = next.first_id;
         let second = Second {
             peer,
-            sessions: sessions.clone(),
+            sessions,
             identity,
             awaited: Some(ctx.set_timer(ANSWER_TIMEOUT, Timer::SecondGnb(first_id))),
             replaces: before.filter(|_| next.is_wanted_by_second),
+            is_quiet: false,
         };
         self.seconds.by_number.insert(first_id, id);
-        self.seconds.phones.entry(id).or_default().now = Some(second);
+        let pair = self.seconds.phones.entry(id).or_default();
+        let for_phone = second.for_phone(&pair.ended);
+        pair.now = Some(second);
         let downlink = Downlink::UseSecond {
             gnb,
             command: SecondGnbCommand { identity },
             counter: next.counter,
-            sessions: sessions.into_iter().collect(),
+            sessions: for_phone,
         };
         ctx.send(phone, Message::Downlink(downlink));
     }
@@ -691,9 +714,9 @@ impl Gnb {
             let change = pair
                 .change
                 .take_if(|change| change.is_answered_by(answer))?;
-            Some((change, pair.now.as_mut()?))
+            Some((change, pair.now.as_mut()?, &pair.ended))
         });
-        let (Some(id), Some(phone), Some((change, second))) = (id, phone, parts) else {
+        let (Some(id), Some(phone), Some((change, second, ended))) = (id, phone, parts) else {
             self.end_disagreement(peer, ctx);
             return;
         };
@@ -701,8 +724,8 @@ impl Gnb {
         let before = second.sessions.clone();
         second.sessions.retain(|it| !change.to_release.contains(it));
         second.sessions.extend(added_by(answer));
-        let sessions = second.sessions.iter().copied().collect();
         if second.sessions != before {
+            let sessions = second.for_phone(ended);
             ctx.send(phone, Message::Downlink(Downlink::SecondServes(sessions)));
         }
         ctx.emit(|| Event::SecondGnbChanged { phone, gnb });
@@ -872,6 +895,29 @@ impl Gnb {
         }
     }
 
+    /// The second gNB says whether the phone sends or gets something there (§8.3.11.2).
+    pub(crate) fn second_reports(
+        &mut self,
+        gnb: NodeId,
+        report: &ActivityNotification,
+        ctx: &mut Ctx<'_>,
+    ) {
+        let peer = Peer {
+            gnb,
+            first_id: report.first_id,
+            second_id: report.second_id,
+        };
+        let id = self.seconds.named_by(peer).map(|(id, _)| id);
+        let pair = id.and_then(|id| Some((id, self.seconds.phones.get_mut(&id)?)));
+        let second = pair.and_then(|(id, pair)| Some((id, pair.now.as_mut()?)));
+        let (Some((id, second)), Some(activity)) = (second, report.activity) else {
+            ctx.emit(|| Event::Unexpected { from: gnb });
+            return;
+        };
+        second.is_quiet = activity == Activity::Inactive;
+        self.second_has_reported(id, ctx);
+    }
+
     /// The second gNB stops, and nobody can refuse that (§8.3.7.2).
     pub(crate) fn second_stops(
         &mut self,
@@ -924,6 +970,10 @@ impl Gnb {
     /// The phone has no second gNB from now on, without telling that one. Returns which one it was.
     fn forget_second(&mut self, id: RanUeNgapId, ctx: &mut Ctx<'_>) -> Option<Second> {
         let second = self.seconds.end_now(id, ctx)?;
+        if !second.is_quiet {
+            // What the phone did there does not count any more, and this gNB does not know when that was.
+            self.use_connection(id, ctx);
+        }
         if let Some(before) = second.replaces {
             // The phone does not go back to it.
             confirm_change(before, ctx);

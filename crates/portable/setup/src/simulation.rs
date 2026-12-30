@@ -53,6 +53,8 @@ pub struct Simulation {
     pub sim: Sim<AnyNode, Between>,
     /// What to call each node in front of people.
     pub names: BTreeMap<NodeId, String>,
+    /// The phones that were added while the run went on, in the order in which they came.
+    pub added: Vec<NodeId>,
     /// The addresses of the nodes that have one on N3 or N4.
     pub addresses: BTreeMap<NodeId, Ipv4Addr>,
     /// How to call the steps, each at the place of its number. Faults have the numbers of steps.
@@ -111,6 +113,7 @@ impl Simulation {
         let mut simulation = Self {
             sim: Sim::with_hook(scenario.seed, Between::default()),
             names: BTreeMap::new(),
+            added: Vec::new(),
             addresses: BTreeMap::from([(SMF, N4_ADDRESS_OF_SMF)]),
             steps: scenario.named_steps(),
         };
@@ -194,6 +197,13 @@ impl Simulation {
         self.sim.hook().timeline.to_come()
     }
 
+    /// Whether the network has limits, or a step gets in the way of nodes that do what they should, also
+    /// one that was added. Then nobody can say what comes out of the run.
+    #[must_use]
+    pub fn has_interference(&self) -> bool {
+        self.expected().has_limits || self.steps.iter().any(|step| step.interferes)
+    }
+
     /// Whether nobody minds if the step with this number does not happen or strikes nothing.
     #[must_use]
     pub fn is_optional(&self, step: u32) -> bool {
@@ -257,6 +267,7 @@ impl Simulation {
         self.names.insert(TIMELINE, TIMELINE_NAME.to_owned());
         let names = nodes.iter().map(|(id, name, _)| (*id, name.clone()));
         self.names.extend(names);
+        self.added.extend(nodes.iter().map(|(id, ..)| *id));
         self.steps.extend(new.named_steps());
         let change = Report {
             node: TIMELINE,
@@ -546,6 +557,8 @@ impl<'a> Movements<'a> {
             cells: Arc::clone(cells),
             measure_every: radio.measure_every,
             handover: radio.handover,
+            // No scenario can say so yet (issue #743).
+            can_use_two: false,
         })
     }
 }
@@ -570,7 +583,7 @@ pub(crate) struct Identity(pub(crate) NodeId);
 impl fmt::Display for Identity {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let node = self.0;
-        if node.group() & FIRST_PHONE_GROUP == 0 {
+        if !is_phone(node) {
             return node.fmt(f);
         }
         // The reverse of `phone_node`.
@@ -578,6 +591,16 @@ impl fmt::Display for Identity {
         let value = u64::from(node.group() & 0x3_FFFF) << 32 | u64::from(node.index());
         write!(f, "imsi-{value:0length$}")
     }
+}
+
+const fn is_phone(node: NodeId) -> bool {
+    node.group() & FIRST_PHONE_GROUP != 0
+}
+
+/// The permanent identity of a node that is a phone.
+#[must_use]
+pub fn phone_supi(node: NodeId) -> Option<Supi> {
+    is_phone(node).then(|| supi(node))
 }
 
 /// The SUPI of a phone: the reverse of [`phone_node`].

@@ -6,7 +6,7 @@ use std::{
 };
 
 use rusty_core_node::{NodeId, Observer, RunEvent, Time};
-use rusty_core_scenario::{NamedStep, Scenario};
+use rusty_core_scenario::NamedStep;
 use rusty_core_setup::{AnyNode, Event, Message, Simulation, Timer, outside_name};
 
 use crate::describe::describe;
@@ -72,9 +72,9 @@ impl Wrong {
 
     /// What makes the run a failure, and what does not. With faults, nobody can say what should
     /// happen to the nodes. That the steps begin that are not optional is certain also then.
-    pub(crate) fn judge(self, scenario: &Scenario) -> (Vec<String>, Vec<String>) {
+    pub(crate) fn judge(self, simulation: &Simulation) -> (Vec<String>, Vec<String>) {
         let Self { mut steps, nodes } = self;
-        if scenario.has_interference() {
+        if simulation.has_interference() {
             return (steps, nodes);
         }
         steps.extend(nodes);
@@ -83,8 +83,8 @@ impl Wrong {
 }
 
 /// Without what a run would end as it should, in words.
-pub(crate) fn without(scenario: &Scenario) -> &'static str {
-    if scenario.has_limits() {
+pub(crate) fn without(simulation: &Simulation) -> &'static str {
+    if simulation.expected().has_limits {
         "without limits and faults"
     } else {
         "without faults"
@@ -166,6 +166,8 @@ mod tests {
     use rusty_core_setup::{Between, Expected};
     use rusty_core_sim::Sim;
 
+    use rusty_core_scenario::Scenario;
+
     use super::*;
 
     const EXAMPLE: &str = include_str!("../../../../scenarios/one-registration.yaml");
@@ -238,7 +240,7 @@ mod tests {
             let mut simulation = Simulation::new(&scenario).unwrap();
             let end = Time::ZERO.after(scenario.stop.at);
             simulation.sim.run_until(end, &mut ());
-            Wrong::new(&simulation, Vec::new()).judge(&scenario).0
+            Wrong::new(&simulation, Vec::new()).judge(&simulation).0
         };
         let steps = "timeline:
   crash: {when: {kind: reported, node: phone-1, name: Registered, nth: 7}, who: amf, do: restart}

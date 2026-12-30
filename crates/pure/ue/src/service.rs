@@ -13,8 +13,8 @@ use rusty_core_types::{PduSessionId, STmsi};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    Ctx, Departure, Deregistered, Event, Failure, Known, Occasion, Phone, Registered,
-    SessionFailure, State, Timer, Uplink,
+    Ctx, Departure, Deregistered, Event, Failure, Known, Phone, Registered, SessionFailure, State,
+    Timer, Uplink,
     data_session::Wanted,
     refusals::{forbids_area, is_about_area},
 };
@@ -387,6 +387,7 @@ impl Phone {
             s_tmsi: Some(guti.s_tmsi()),
             nas: octets.into(),
             attempt: None,
+            can_use_two: self.can_use_two(),
         };
         self.send_signaling(connect, ctx);
         if let Some(service) = &mut registered.service {
@@ -526,7 +527,7 @@ impl Phone {
             service.attempts = 0;
         }
         registered.stop_asking(SessionFailure::ServiceRejected(cause), ctx);
-        State::Registered(self.disconnected(registered, ctx))
+        self.refused(registered, ctx)
     }
 
     /// Goes on after the network refused a service or an update of the registration, as far as
@@ -550,15 +551,12 @@ impl Phone {
                 let known = self.registers_instead(registered, ctx);
                 ctx.emit(|| Event::Deregistered(Departure::ToRegisterAgain));
                 let keeps_identity = cause == GmmCause::ImplicitlyDeregistered;
-                State::Deregistered(Deregistered {
-                    known: if keeps_identity {
-                        known
-                    } else {
-                        Known::default()
-                    },
-                    register_on: Some(Occasion::Release),
-                    ..Deregistered::default()
-                })
+                let known = if keeps_identity {
+                    known
+                } else {
+                    Known::default()
+                };
+                self.register_on_release(known, ctx)
             }
             GmmCause::IllegalUe
             | GmmCause::IllegalMe
@@ -572,6 +570,7 @@ impl Phone {
                 if let Some(after) = doubted {
                     ctx.emit(|| Event::WillRetry { after });
                 }
+                self.expect_release(ctx);
                 State::Deregistered(Deregistered {
                     register_after_refusal: doubted.is_some(),
                     register_elsewhere: is_about_area(cause),
@@ -594,7 +593,7 @@ impl Phone {
                     limit: Limit::Barred { cause, is_doubted },
                     ..Service::default()
                 }));
-                State::Registered(self.disconnected(registered, ctx))
+                self.refused(registered, ctx)
             }
             _ => return ControlFlow::Continue(registered),
         })

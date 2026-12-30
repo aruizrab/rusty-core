@@ -21,6 +21,7 @@ breaks messages.
 | File | Holds | Written |
 |---|---|---|
 | `scenario.yaml` | A copy of the scenario file | By `sim` |
+| `snapshot.json` | [What somebody added](#runs-that-somebody-changed) to the run, and where the run was at the end of the recording | If anything was added |
 | `configuration.yaml` | A copy of the [configuration](run.md#configuration), and never of the keys | By `run` |
 | `events.parquet` | [Everything that happened](#events), as a table | Always, unless `tables` in `capture` leaves it out |
 | `events.jsonl` | The same table as lines of JSON | If `tables` in `capture` has `jsonl` |
@@ -70,9 +71,25 @@ Parquet files also depend on the program that writes them, so its version is fix
 | `hidden_user_packets` | `true` if the packets of phones are zeros. Otherwise this key is missing |
 | `parent` | Only of a [fork](playing.md#fork): `snapshot`, the SHA-256 of the snapshot that it comes from, as `save` wrote it, and `until`, up to when both runs are the same: the time (`time_ns`) and the number of the first event that can differ (`next_event`) |
 | `stopped` | Only if somebody [stopped the run](playing.md) before its scenario ended: the time (`time_ns`), and the number that the next event would have had (`next_event`). `sim` runs further, so it gives another dataset |
+| `changes` | Only if somebody [added something](#runs-that-somebody-changed) to the run: how often. The `scenario` is then the one from the start, and alone gives another dataset |
 | `missing` | Only if a [core in real time](run.md) with `allow_gaps` did not wait for its recording. A list of gaps, each with the numbers of its first and last event (`first_event`, `last_event`), how many `events` are missing, and the times of these two (`from_ns`, `until_ns`). These events are neither in the tables nor in the captures, and `cause` of others can name them. Measurements in a gap are there, so their totals are right |
 | `tables` | Version of the columns of the [event tables](#events) (`schema`), and what wrote the Parquet file (`parquet_writer`), if there is one |
 | `files` | Length in octets and SHA-256 of each file |
+
+### Runs that somebody changed
+
+The [control API](control-api.md) can add phones, faults and other steps to a run while it goes on. When such a run is
+[restored](playing.md#save-and-restore) and recorded, its dataset also has `snapshot.json`. This is a snapshot of the run at
+the end of the recording, with the text of everything that was added and the exact place where that happened. The event table has
+a `Changed` row at each of these places.
+
+So this gives the same dataset again, with the same version of Rusty Core:
+
+```sh
+rusty-core restore runs/changed/snapshot.json runs/again </dev/null
+```
+
+`scenario.yaml` is still the scenario from the start, and `sim` with it gives a run without the changes.
 
 ## Is the dataset valid
 
@@ -607,7 +624,8 @@ receiver may refuse it.
 
 The concealed identity of a phone stays concealed.
 
-`keys.json` has K and OPc of each phone, and one entry in `authentications` for each
+`keys.json` has K and OPc of each phone in `phones`, or in `added_phones` if somebody
+[added it during the run](#runs-that-somebody-changed), and one entry in `authentications` for each
 challenge. Its `rand` is the RAND of an Authentication Request in the capture, which with EAP-AKA' is inside of an EAP packet. After
 that request, `k_nas_enc` decrypts the messages of the phone with 128-NEA2 and
 `k_nas_int` checks them with 128-NIA2 (TS 33.501 Annex D). Values are hexadecimal.

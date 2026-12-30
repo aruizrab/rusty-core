@@ -863,11 +863,13 @@ fn uplink_from_phone(uplink: ue::Uplink) -> Uplink {
             s_tmsi,
             nas,
             attempt,
+            can_use_two,
         } => Uplink::Connect {
             cause,
             s_tmsi,
             nas,
             attempt,
+            can_use_two,
         },
         ue::Uplink::Nas(nas) => Uplink::Nas(nas),
         ue::Uplink::Data {
@@ -905,11 +907,13 @@ fn uplink_to_phone(uplink: Uplink) -> ue::Uplink {
             s_tmsi,
             nas,
             attempt,
+            can_use_two,
         } => ue::Uplink::Connect {
             cause,
             s_tmsi,
             nas,
             attempt,
+            can_use_two,
         },
         Uplink::Nas(nas) => ue::Uplink::Nas(nas),
         Uplink::Data {

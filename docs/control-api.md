@@ -109,8 +109,9 @@ call --json @saved.json "$api/runs:restore"
 ```
 
 `jq -j .snapshot saved.json >run.json` gives the same file as `save` in [`play`](playing.md#save-and-restore), so
-`rusty-core restore run.json` can go on with it, too, unless something was added to the run. The `parent` of a fork is the name of
-the run that it comes from. A file knows no names, so in the file of a fork, `parent` has the hash of a snapshot of that run.
+`rusty-core restore run.json runs/one` can go on with it, too, and records the run from its start, with
+[what was added](datasets.md#runs-that-somebody-changed). The `parent` of a fork is the name of the run that it comes from.
+A file knows no names, so in the file of a fork, `parent` has the hash of a snapshot of that run.
 
 **Streams.** The core keeps the newest events of each run, up to a limit of memory. A stream starts with the oldest, and each answer
 has a `cursor`. If the connection breaks, go on with `after=<cursor>`. A reader that is too slow misses events, and

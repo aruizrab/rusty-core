@@ -110,14 +110,20 @@ pub(crate) struct Seen {
 impl Seen {
     /// Before a run of this scenario.
     pub(crate) fn new(scenario: &Scenario) -> Self {
-        let sets_limit =
-            |step: &NamedStep| step.limits.as_ref().is_some_and(LimitChange::sets_limit);
-        let limiting = scenario.named_steps().into_iter().filter(sets_limit);
-        Self {
+        let mut seen = Self {
             limited: scenario.starts_with_limits(),
-            limiting: limiting.map(|step| step.name).collect(),
             ..Self::default()
-        }
+        };
+        seen.learn(&scenario.named_steps());
+        seen
+    }
+
+    /// Learns steps before anything happens because of them.
+    pub(crate) fn learn(&mut self, steps: &[NamedStep]) {
+        let sets_limit =
+            |step: &&NamedStep| step.limits.as_ref().is_some_and(LimitChange::sets_limit);
+        let limiting = steps.iter().filter(sets_limit);
+        self.limiting.extend(limiting.map(|step| step.name.clone()));
     }
 
     pub(crate) fn event(&mut self, event: &RunEvent<'_, Message, Timer, Event>) {
@@ -327,11 +333,6 @@ impl Seen {
     }
 }
 
-/// Whether a step or a limit gets in the way of nodes that do what they should.
-fn is_interfered(end: &Simulation) -> bool {
-    end.expected().has_limits || end.steps.iter().any(|step| step.interferes)
-}
-
 /// Whether the run ended as its scenario says. A run that was stopped did not get there.
 fn outcome(end: &Simulation, stopped: Option<Moment>) -> Check {
     if stopped.is_some() {
@@ -342,7 +343,7 @@ fn outcome(end: &Simulation, stopped: Option<Moment>) -> Check {
         found.add(|| wrong);
     }
     // With interference, nobody can say what should happen.
-    if is_interfered(end) {
+    if end.has_interference() {
         Check::new(Found::default(), found)
     } else {
         Check::new(found, Found::default())

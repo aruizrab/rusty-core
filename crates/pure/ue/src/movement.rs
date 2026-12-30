@@ -83,6 +83,9 @@ pub struct Movement {
     /// When another cell is so much better that the phone tells its gNB, while it has a
     /// connection.
     pub handover: A3Event,
+    /// Whether it can use a second gNB.
+    #[serde(default)]
+    pub can_use_two: bool,
 }
 
 /// How long a phone keeps away from the areas where it was refused. TS 24.501 §5.3.13 allows 12 to
@@ -130,6 +133,10 @@ impl Moving {
     fn position(&mut self, now: Time) -> Position {
         let now = if self.has_left { now } else { Time::ZERO };
         self.movement.route.position(now)
+    }
+
+    pub(crate) const fn can_use_two(&self) -> bool {
+        self.movement.can_use_two
     }
 
     pub(crate) fn new(movement: Movement) -> Self {
@@ -244,6 +251,9 @@ impl Phone {
         }
         let at = self.gnb;
         ctx.emit(|| Event::NotArrived { at });
+        if self.waits_for_release() {
+            return self.not_released(ctx);
+        }
         self.drop_connection(ctx);
         self.handle_downlink(Downlink::NoConnection, ctx);
     }
@@ -334,6 +344,16 @@ impl Phone {
         })
     }
 
+    /// Whether the phone goes to a cell in another area as soon as it has no connection, because it
+    /// was refused where it is.
+    pub(crate) fn will_go_elsewhere(&self) -> bool {
+        self.moving.as_ref().is_some_and(|moving| {
+            let mut gnbs = moving.movement.cells.gnbs.iter().flatten();
+            moving.usable_area(self.gnb).is_none()
+                && gnbs.any(|gnb| moving.usable_area(*gnb).is_some())
+        })
+    }
+
     /// Tells the network if the phone has come to a cell in another area (TS 24.501 §5.5.1.3.2 a).
     /// If it was refused where it was, or its attempts failed there, it tries again at once
     /// (§5.2.2.3.2, §5.2.2.3.3 d and §5.2.3.2.3 d).
@@ -343,7 +363,7 @@ impl Phone {
                 self.has_left_area() || registered.is_put_off() && self.is_elsewhere()
             }
             State::Deregistered(deregistered) => {
-                deregistered.tries_elsewhere() && self.is_elsewhere()
+                deregistered.tries_elsewhere() && !self.waits_for_release() && self.is_elsewhere()
             }
             State::Registering(_) | State::Leaving(_) => false,
         };
@@ -400,7 +420,7 @@ impl Phone {
     pub(crate) fn has_radio(&self) -> bool {
         match &self.state {
             State::Registered(registered) => registered.has_radio(),
-            State::Deregistered(deregistered) => deregistered.waits_for_release(),
+            State::Deregistered(_) => self.waits_for_release(),
             State::Registering(_) | State::Leaving(_) => true,
         }
     }
@@ -440,23 +460,23 @@ impl Phone {
             code,
             stays: false,
         };
+        self.move_remainder(to);
         ctx.send(to, Message::Uplink(arrive));
         ctx.emit(|| Event::HandedOver { to });
     }
 
     /// The phone left a gNB before this was sent, so the new one gets it, if there is one.
     pub(crate) fn send_there(&self, left: NodeId, uplink: Uplink, ctx: &mut Ctx<'_>) {
-        if self.gnb == left || !self.has_radio() {
-            return;
-        }
-        let can_go = match &uplink {
-            Uplink::Nas(_) => true,
-            Uplink::Data { session, .. } => self.way_out(*session).is_ok(),
+        let to = match &uplink {
+            Uplink::Nas(_) => self.gnb,
+            Uplink::Data { session, .. } if self.way_out(*session).is_ok() => {
+                self.gnb_for(*session)
+            }
             // Only the old one has a use for the others.
-            _ => false,
+            _ => return,
         };
-        if can_go {
-            ctx.send(self.gnb, Message::Uplink(uplink));
+        if to != left && self.has_radio() {
+            ctx.send(to, Message::Uplink(uplink));
         }
     }
 
