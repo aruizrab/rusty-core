@@ -15,7 +15,8 @@ pub(crate) struct Vanished {
 
 impl Phone {
     /// Whether it is away since it vanished. It hears nothing then, and does nothing by itself.
-    pub(crate) const fn has_vanished(&self) -> bool {
+    #[must_use]
+    pub const fn has_vanished(&self) -> bool {
         self.vanished().is_some()
     }
 

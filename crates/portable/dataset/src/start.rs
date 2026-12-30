@@ -53,6 +53,9 @@ struct PhoneNow {
     supi: Supi,
     /// What the phone thinks.
     registered: bool,
+    /// Whether it is gone, so that it hears nothing.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    vanished: bool,
     /// The gNB that it is connected to, or that it used last.
     gnb: String,
     /// Only if it is connected.
@@ -204,6 +207,7 @@ fn phone_now(
         number: id,
         supi: phone.supi(),
         registered: phone.is_registered(),
+        vanished: phone.has_vanished(),
         gnb: name(phone.gnb()),
         data_sessions: sessions,
         connection: numbers.map(|(ran, amf)| Connection {
