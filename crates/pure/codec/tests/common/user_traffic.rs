@@ -428,6 +428,7 @@ fn report_bodies() -> [Body; 6] {
             offending_element: None,
             usage: final_usage(),
             more_reports: Some(AdditionalReports::Number(2)),
+            flags: DeletionResponseFlags::PURU,
         }
         .into(),
         SessionDeletionResponse {
@@ -435,6 +436,7 @@ fn report_bodies() -> [Body; 6] {
             offending_element: Some(1),
             usage: Vec::new(),
             more_reports: None,
+            flags: DeletionResponseFlags::default(),
         }
         .into(),
         SessionReportRequest {
