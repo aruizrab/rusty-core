@@ -60,6 +60,8 @@ struct Recorder {
     done: Vec<Raw>,
     /// Where the phone listens, which only few tests want to know.
     listening: Vec<Uplink>,
+    /// The gNB that has to say that it heard this attempt.
+    unheard: Option<(NodeId, u8)>,
 }
 
 enum Raw {
@@ -77,7 +79,12 @@ impl Observer<Phone> for Recorder {
                 (_, Message::Uplink(uplink @ (Uplink::Listen(_) | Uplink::StopListening(_)))) => {
                     return self.listening.push(uplink.clone());
                 }
-                (GNB | OTHER_GNB, Message::Uplink(uplink)) => Raw::Sent(uplink.clone()),
+                (GNB | OTHER_GNB, Message::Uplink(uplink)) => {
+                    if let Uplink::Connect { attempt, .. } = uplink {
+                        self.unheard = attempt.map(|attempt| (to, attempt));
+                    }
+                    Raw::Sent(uplink.clone())
+                }
                 (to, message) => panic!("the phone sent {message:?} to {to}"),
             },
             EventKind::Reported(event) => Raw::Reported(event.clone()),
@@ -97,6 +104,7 @@ pub(crate) fn config() -> Config {
         concealment_key: None,
         slices: Vec::new(),
         movement: None,
+        enforces_rates: false,
         traffic: None,
     }
 }
@@ -189,10 +197,16 @@ impl Bench {
         self.wait(Duration::ZERO)
     }
 
+    /// The gNB says at the end that it heard the phone, if the phone waits for that.
     pub(crate) fn wait(&mut self, time: Duration) -> Vec<Did> {
         let mut recorder = Recorder::default();
-        self.sim
-            .run_until(self.sim.now().after(time), &mut recorder);
+        let end = self.sim.now().after(time);
+        self.sim.run_until(end, &mut recorder);
+        if let Some((gnb, attempt)) = recorder.unheard {
+            let heard = Message::Downlink(Downlink::Heard(attempt));
+            self.sim.send(gnb, PHONE, heard, &mut ());
+            self.sim.run_until(end, &mut recorder);
+        }
         for change in recorder.listening {
             match change {
                 Uplink::Listen(identity) => self.listens = Some(identity),

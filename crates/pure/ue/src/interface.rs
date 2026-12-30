@@ -66,6 +66,7 @@ impl HideKeys for Message {
                     cause: _,
                     s_tmsi: _,
                     nas: NasPdu(_),
+                    attempt: _,
                     can_use_two: _,
                 }
                 | Uplink::Nas(NasPdu(_))
@@ -79,7 +80,8 @@ impl HideKeys for Message {
                 | Uplink::Release,
             )
             | Self::Downlink(
-                Downlink::Reject { .. }
+                Downlink::Heard(_)
+                | Downlink::Reject { .. }
                 | Downlink::Nas(NasPdu(_))
                 | Downlink::SessionReady { .. }
                 | Downlink::SessionReleased { .. }
@@ -241,6 +243,10 @@ pub enum Uplink {
         s_tmsi: Option<STmsi>,
         /// Its first message to the core.
         nas: NasPdu,
+        /// A number of its own, if it dropped a connection to this gNB before. The gNB answers with
+        /// [`Downlink::Heard`].
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        attempt: Option<u8>,
         /// Whether it can use a second gNB (TS 37.340 §4.1.3.3). A real gNB asks for that, and the
         /// phone answers with its `UECapabilityInformation` (TS 38.331 §5.6.1.3).
         #[serde(default, skip_serializing_if = "Not::not")]
@@ -302,6 +308,11 @@ pub enum Uplink {
 /// What the gNB tells a phone over the radio. See [`Uplink`].
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Downlink {
+    /// The gNB has heard that the phone connects, with this number. What the phone hears before this belongs to a
+    /// connection that it has dropped. It stands for the contention resolution of the random access, which repeats
+    /// what the phone said of itself (TS 38.300 §8.1, §9.2.6, TS 38.331 §5.3.3.3). Only a phone that
+    /// may still hear something old needs it.
+    Heard(u8),
     /// The phone cannot connect.
     Reject {
         /// If the gNB has no room, after how many seconds the phone may try again.
@@ -607,7 +618,8 @@ pub enum Event {
         /// How long at most.
         after: Duration,
     },
-    /// The phone sent a burst of its traffic.
+    /// The phone sent a burst of its traffic, or as much of it as the session may send. Nothing
+    /// says so if that is nothing, but [`Event::AboveRate`] does.
     BurstSent {
         /// The session that it was sent in.
         session: PduSessionId,
@@ -700,6 +712,13 @@ pub enum Event {
     Misbehaves(Misbehavior),
     /// The phone was told to replay messages, but does not know any that it sent.
     NothingToReplay,
+    /// The phone dropped packets instead of sending them, because the session may not send more.
+    AboveRate {
+        /// The session.
+        session: PduSessionId,
+        /// How much was dropped.
+        amount: Amount,
+    },
     /// A packet was dropped, because it is not an answer that the phone waits for.
     PacketDropped {
         /// The session that it came in.

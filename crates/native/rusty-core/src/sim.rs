@@ -90,6 +90,15 @@ impl Wrong {
     }
 }
 
+/// Without what a run would end as it should, in words.
+pub(crate) fn without(simulation: &Simulation) -> &'static str {
+    if simulation.expected().has_limits {
+        "without limits and faults"
+    } else {
+        "without faults"
+    }
+}
+
 /// The name of a node, or its number if it has none.
 pub(crate) fn name(names: &BTreeMap<NodeId, String>, id: NodeId) -> String {
     names

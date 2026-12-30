@@ -761,6 +761,23 @@ fn each_change_of_policy_does_the_same_when_it_is_added_later() {
     );
 }
 
+/// Delays that get shorter, phones that leave again and links that are only slow for a moment.
+#[test]
+fn each_change_of_limits_does_the_same_when_it_is_added_later() {
+    let limits = "limits: {cell: {downlink: 2Mbps, delay: 40ms}, links: {n2: {delay: 30ms}, n6: {delay: 20ms}}}
+timeline:
+  b-cell: {at: 5s, for: 2s, who: west, do: change_limits, delay: 1ms, uplink: 1Mbps}
+  c-links: {at: 5s, for: 2s, who: {interface: n2}, do: change_limits, delay: 0ms}
+  d-phones: {at: 6s, for: 3s, who: middle, do: change_limits, phones: 1}
+  e-next: {at: 7s, for: 2s, who: west, do: change_limits, downlink: 10%}
+  f-servers: {at: 5500ms, for: 1s, who: {interface: n6}, do: change_limits, delay: 1ms, rate: 20kbps, fault: true}
+";
+    assert_eq!(
+        each_step_later(&MOVING.replacen("timeline:\n", limits, 1)),
+        8
+    );
+}
+
 /// Plays a scenario once for each step, which is only added a moment before it begins. Returns how
 /// many there were.
 fn each_step_later(yaml: &str) -> usize {

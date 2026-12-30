@@ -19,6 +19,7 @@ use rusty_core_codec::{
     },
     ngap,
     pfcp::{self, FailedRuleId, delivery::Datagram},
+    rate,
     sbi::{
         Response, namf, nausf,
         neir::{self, EquipmentStatus},
@@ -122,8 +123,12 @@ fn limit_event(event: &LimitEvent, names: &BTreeMap<NodeId, String>) -> Option<S
             rest: _,
         } => {
             let (direction, peer) = (direction(*limit), name(names, *peer));
-            let plural = if *packets == 1 { "" } else { "s" };
-            format!("has no room for {packets} packet{plural} {direction} {peer}, which are lost")
+            let (plural, are) = if *packets == 1 {
+                ("", "is")
+            } else {
+                ("s", "are")
+            };
+            format!("has no room for {packets} packet{plural} {direction} {peer}, which {are} lost")
         }
         LimitEvent::Returned { limit, peer, .. } => {
             let (direction, peer) = (direction(*limit), name(names, *peer));
@@ -315,6 +320,11 @@ fn gnb_command_name(command: &gnb::Command) -> String {
         gnb::Command::AddNeighbor { neighbor, .. } => {
             return format!("command to let phones go to gNB {} too", neighbor.id);
         }
+        gnb::Command::TakePhones(Some(most)) => {
+            let plural = if *most == 1 { "" } else { "s" };
+            return format!("command to take at most {most} phone{plural}");
+        }
+        gnb::Command::TakePhones(None) => "command to take any number of phones",
         gnb::Command::HandOver { .. } => "command to hand over a phone",
         gnb::Command::AddSecond { .. } => "command to use a second gNB",
         gnb::Command::MoveSessions { .. } => "command to move sessions between two gNBs",
@@ -478,6 +488,7 @@ fn uplink_name(uplink: &gnb::Uplink) -> String {
 
 fn downlink_name(downlink: &gnb::Downlink) -> String {
     match downlink {
+        gnb::Downlink::Heard(_) => "answer to the radio connection request",
         gnb::Downlink::Reject { .. } => "radio connection reject",
         gnb::Downlink::Nas(_) => "NAS message",
         gnb::Downlink::Data { packet, .. } => return packet_name(packet),
@@ -1238,6 +1249,7 @@ const fn dropped_by_upf(reason: upf::DropReason) -> &'static str {
         upf::DropReason::NoMatch => "no rule is about it",
         upf::DropReason::Rule => "a rule says so",
         upf::DropReason::GateClosed => "nothing may pass in this direction",
+        upf::DropReason::AboveRate => "they are more than the highest rate",
         upf::DropReason::NotIpv4 => "it is not an IPv4 packet",
         upf::DropReason::NoRoute => "the UPF does not know where it should go",
         upf::DropReason::TooLong => "it does not fit in a tunnel",
@@ -1576,6 +1588,25 @@ fn gnb_event(event: &gnb::Event, names: &BTreeMap<NodeId, String>) -> String {
         gnb::Event::PacketDropped(reason) => {
             format!("dropped a packet: {}", dropped_by_gnb(*reason))
         }
+        gnb::Event::AboveRate {
+            phone,
+            session,
+            way,
+            rate,
+            amount,
+        } => format!(
+            "dropped {} {} {} in data session {session}: {}",
+            size(*amount),
+            match way {
+                rate::Way::Uplink => "from",
+                rate::Way::Downlink => "for",
+            },
+            name(phone),
+            match rate {
+                gnb::Rate::Phone => "the phone may not use more",
+                gnb::Rate::Sessions => "all its data sessions together may not use more",
+            }
+        ),
         gnb::Event::UnreadableTunnelPacket(error) => {
             format!("got a tunnel packet it cannot read: {error}")
         }
@@ -1785,6 +1816,10 @@ fn phone_event(event: &ue::Event, names: &BTreeMap<NodeId, String>) -> Option<St
         ue::Event::NotHeard => "did not hear that, because it vanished".to_owned(),
         ue::Event::Misbehaves(how) => format!("starts to {}", misbehavior(*how)),
         ue::Event::NothingToReplay => "has sent nothing that it could replay".to_owned(),
+        ue::Event::AboveRate { session, amount } => format!(
+            "did not send {}, because data session {session} may not send more",
+            size(*amount)
+        ),
         ue::Event::PacketDropped { session } => {
             format!("dropped a packet that it did not expect in data session {session}")
         }

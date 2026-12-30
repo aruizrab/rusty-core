@@ -52,6 +52,40 @@ impl TryFrom<String> for Rate {
     }
 }
 
+/// How many octets: a whole number and one of the units B, kB, MB and GB. A kB has 1000 B.
+#[derive(Clone, Copy, JsonSchema)]
+pub(super) struct Size(
+    #[schemars(with = "String", regex(pattern = r"^[1-9][0-9]*(B|kB|MB|GB)$"))] pub(super) u64,
+);
+
+impl TryFrom<String> for Size {
+    type Error = String;
+
+    fn try_from(text: String) -> Result<Self, String> {
+        let digits = text.bytes().take_while(u8::is_ascii_digit).count();
+        let (number, unit) = text.split_at(digits);
+        let unit = match unit {
+            "B" => Some(1),
+            "kB" => Some(1_000),
+            "MB" => Some(1_000_000),
+            "GB" => Some(1_000_000_000),
+            _ => None,
+        };
+        let is_plain = !number.is_empty() && !number.starts_with('0');
+        let Some(unit) = unit.filter(|_| is_plain) else {
+            return Err(format!(
+                "invalid size {text:?}, expected a whole number above zero and a unit (B, kB, MB, GB), such as 2MB"
+            ));
+        };
+        let size = number
+            .parse()
+            .ok()
+            .and_then(|number: u64| number.checked_mul(unit));
+        size.map(Self)
+            .ok_or_else(|| format!("size {text:?} is too large"))
+    }
+}
+
 /// One of the numbers without a guaranteed rate in TS 23.501 table 5.7.4-1.
 #[derive(Clone, Copy, Deserialize, JsonSchema)]
 #[serde(try_from = "u8")]

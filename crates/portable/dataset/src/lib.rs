@@ -141,6 +141,7 @@ impl<W: Write + Send, F: FnMut(&str) -> io::Result<W>> Recorder<W, F> {
         let manifest = Manifest::new(scenario);
         let tables = &scenario.capture.tables;
         let mut recorder = Self::start(rows, tables, manifest, names, addresses, create)?;
+        recorder.seen = Seen::new(scenario);
         recorder.write(SCENARIO, yaml.as_bytes())?;
         for format in tables {
             let name = match format {
@@ -418,6 +419,7 @@ impl<W: Write + Send, F> Recorder<W, F> {
     /// Learns what was added to the run, before anything of it is in an event.
     pub fn learn(&mut self, news: News) {
         let News { steps, names } = news;
+        self.seen.learn(&steps);
         if let Some(tables) = &mut self.tables {
             tables.add_steps(steps);
         }
@@ -430,7 +432,7 @@ impl<W: Write + Send, F> Recorder<W, F> {
     fn record(&mut self, event: &RunEvent<'_, Message, Timer, Event>) -> io::Result<()> {
         let mut message = None;
         if let EventKind::Sent { to, message: sent } = event.kind {
-            let hidden = Sent::new(self.privacy.apply(sent.without_keys()));
+            let hidden = Sent::hidden(sent, &mut self.privacy);
             self.capture(event, to, sent, &hidden)?;
             message = Some(hidden);
         }
