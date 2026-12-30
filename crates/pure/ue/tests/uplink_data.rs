@@ -272,7 +272,7 @@ fn keeps_what_it_wants_to_send_until_it_has_asked_too_often() {
         );
     }
     bench.request(did.last().unwrap());
-    let failed = || not_sent(1, SendFailure::NoUserPlane);
+    let failed = || not_sent(1, SendFailure::Pausing);
     assert_eq!(bench.wait(T3517).last(), Some(&failed()));
     // T3525 runs.
     assert_eq!(bench.ping(1), [failed()]);
@@ -429,7 +429,7 @@ fn answers_during_a_pause() {
     bench.ping(1);
     // T3525 runs after the fifth try.
     bench.wait(T3517 * 5);
-    let refused = || [not_sent(1, SendFailure::NoUserPlane)];
+    let refused = || [not_sent(1, SendFailure::Pausing)];
     assert_eq!(bench.ping(1), refused());
     answer_to_page(&mut bench);
     assert_eq!(bench.ping(1), refused());

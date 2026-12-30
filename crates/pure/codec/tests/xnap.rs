@@ -13,9 +13,10 @@ use rusty_core_codec::{
     MAX_MESSAGE_LEN,
     ngap::{IeDiagnostics, IeError, KGnb},
     xnap::{
-        AdmittedSession, Cause, CauseProtocol, Criticality, DecodeError, EncodeError,
-        ErrorIndication, Fault, Forwarding, HandoverRequest, HandoverRequestAcknowledge, Message,
-        UeXnapId, XnSetupRequest, without_keys,
+        AdmittedSession, Cause, CauseProtocol, Criticality, CriticalityDiagnostics, DecodeError,
+        EncodeError, ErrorIndication, Fault, Forwarding, HandoverRequest,
+        HandoverRequestAcknowledge, Message, Outcome, SNodeModificationRefuse,
+        SNodeModificationRequestReject, UeXnapId, XnSetupRequest, without_keys,
     },
 };
 use rusty_core_types::{PduSessionId, Qfi};
@@ -105,7 +106,7 @@ proptest! {
     #[test]
     fn any_octets(
         kind in 0..3_u8,
-        procedure in prop::sample::select(vec![0_u8, 2, 6, 17, 21]),
+        procedure in prop::sample::select(vec![0_u8, 2, 6, 7, 8, 9, 10, 11, 12, 14, 17, 21]),
         rest in prop::collection::vec(any::<u8>(), 0..100),
     ) {
         read(&rest);
@@ -266,7 +267,7 @@ fn a_faulty_release_gets_an_error_indication() {
     };
     assert_eq!(diagnostics.procedure_code, Some(6));
     let text = "XnAP message misses elements, or has some that are not understood \
-                (procedure 6, element 73 Missing)";
+                (procedure 6, element 73 is missing)";
     assert_eq!(error.to_string(), text);
 }
 
@@ -357,6 +358,14 @@ fn only_what_can_have_a_key_becomes_zero() {
                 request.context.rrc.0.fill(0);
                 Message::from(request).encode().unwrap()
             }
+            Message::SNodeAdditionRequest(mut request) => {
+                request.key = KGnb::from_bytes([0; 32]);
+                Message::from(request).encode().unwrap()
+            }
+            Message::SNodeModificationRequest(mut request) => {
+                request.change.as_mut().unwrap().key = Some(KGnb::from_bytes([0; 32]));
+                Message::from(request).encode().unwrap()
+            }
             _ => octets.clone(),
         };
         assert_eq!(without_keys(&octets), expected);
@@ -364,4 +373,87 @@ fn only_what_can_have_a_key_becomes_zero() {
         let cut = &octets[..octets.len() - 1];
         assert_eq!(without_keys(cut), vec![0; cut.len()]);
     }
+}
+
+/// By hand from the ASN.1 of §9.3.4 to §9.3.7: the procedure 8, the numbers 23 and 71, and the
+/// element 60. That is a SEQUENCE, a CHOICE and a SEQUENCE with one octet of the phone.
+#[test]
+fn an_arrival_at_the_second_gnb_octet_by_octet() {
+    let digits = "00080016 000003 0017000200 01 0047000200 02 003C4003 040100";
+    let complete = octets(digits);
+    let received = Message::decode(&complete).unwrap();
+    let Message::SNodeReconfigurationComplete(message) = received.message else {
+        panic!("another message");
+    };
+    assert_eq!(message.first_id, UeXnapId(1));
+    assert_eq!(message.second_id, UeXnapId(2));
+    assert_eq!(
+        message.outcome,
+        Some(Outcome::Applied(Some(vec![0].into())))
+    );
+    assert_eq!(Message::from(message).encode().unwrap(), complete);
+}
+
+/// Each request about a phone with two gNBs has a refusal of its own if the numbers are known. The
+/// others get an Error Indication, in which the second gNB counts as the old one (§9.1.3.12).
+#[test]
+fn faulty_requests_about_two_gnbs() {
+    // Both numbers, but an unknown element that is to be rejected.
+    let request =
+        |code: &str| format!("00{code}0014 000003 0017000200 01 0047000200 02 03E7000100");
+    let (first_id, second_id) = (UeXnapId(1), UeXnapId(2));
+    let cause = Some(REJECT);
+    let (error, reply) = answer(&request("09"));
+    let diagnostics = Some(CriticalityDiagnostics {
+        elements: error.elements().to_vec(),
+        ..CriticalityDiagnostics::default()
+    });
+    assert_eq!(
+        reply,
+        Some(
+            SNodeModificationRequestReject {
+                first_id,
+                second_id,
+                cause,
+                diagnostics: diagnostics.clone(),
+            }
+            .into()
+        )
+    );
+    assert_eq!(
+        answer(&request("0A")).1,
+        Some(
+            SNodeModificationRefuse {
+                first_id,
+                second_id,
+                cause,
+                diagnostics,
+            }
+            .into()
+        )
+    );
+    let Some(Message::SNodeChangeRefuse(refusal)) = answer(&request("0E")).1 else {
+        panic!("another answer");
+    };
+    assert_eq!((refusal.first_id, refusal.second_id), (first_id, second_id));
+    for code in ["07", "08", "0B", "0C"] {
+        let Some(Message::ErrorIndication(error)) = answer(&request(code)).1 else {
+            panic!("another answer");
+        };
+        assert_eq!(error.source_id, Some(second_id), "{code}");
+        assert_eq!(error.target_id, Some(first_id), "{code}");
+    }
+    // Without one of the numbers, nobody knows which phone the refusal is about.
+    let (_, reply) = answer("00090009 000001 0047000200 02");
+    assert!(matches!(reply, Some(Message::ErrorIndication(_))));
+    // The same numbers mean nothing in a handover.
+    let (_, reply) = answer(&request("00"));
+    let Some(Message::ErrorIndication(error)) = reply else {
+        panic!("another answer");
+    };
+    assert_eq!((error.source_id, error.target_id), (None, None));
+    // Nobody can say where a damaged message ends, so nobody can trust the rest of it.
+    let (error, reply) = answer("0009000A 000001 0047000200 02 00");
+    assert_eq!(error.fault(), Fault::Malformed);
+    assert!(matches!(reply, Some(Message::ErrorIndication(_))));
 }

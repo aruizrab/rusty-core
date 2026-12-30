@@ -410,9 +410,9 @@ impl Aper for FlowRates {
 }
 
 /// `QosFlowLevelQosParameters`.
-type Treatment = (FiveQi, Arp, Option<FlowRates>);
+pub(crate) type Treatment = (FiveQi, Arp, Option<FlowRates>);
 
-fn read_treatment(from: &mut Decoder<'_>, priorities: PriorityRange) -> Read<Treatment> {
+pub(crate) fn read_treatment(from: &mut Decoder<'_>, priorities: PriorityRange) -> Read<Treatment> {
     from.sequence(|from, [has_rates, reflective, more_likely]| {
         let five_qi = read_five_qi(from)?;
         let arp = read_arp(from, priorities)?;
@@ -449,7 +449,7 @@ impl QosFlow {
         self.write_fields(priorities, to)
     }
 
-    fn write_fields(self, priorities: PriorityRange, to: &mut Writer<'_>) -> Write {
+    pub(crate) fn write_fields(self, priorities: PriorityRange, to: &mut Writer<'_>) -> Write {
         self.id.write(to)?;
         begin_sequence(to, [self.rates.is_some(), false, false]);
         to.index(0, 3, false);
@@ -582,7 +582,7 @@ impl fmt::Display for TransferError {
             }
         })?;
         for element in &self.elements {
-            write!(f, ", element {} {:?}", element.id, element.error)?;
+            write!(f, ", {element}")?;
         }
         Ok(())
     }

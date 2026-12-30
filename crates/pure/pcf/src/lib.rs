@@ -163,7 +163,6 @@ pub enum Timer {}
 
 /// What the PCF reports about itself.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
-#[non_exhaustive]
 pub enum Event {
     /// Something else counts for a slice now.
     PolicyChanged {

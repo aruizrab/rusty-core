@@ -34,10 +34,36 @@ const PING: &str = concat!(
 );
 
 fn run(args: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_rusty-core"))
+    let output = Command::new(env!("CARGO_BIN_EXE_rusty-core"))
         .args(args)
         .output()
-        .expect("the binary should start")
+        .expect("the binary should start");
+    if args.first() == Some(&"sim") {
+        assert_tells_in_words(&String::from_utf8_lossy(&output.stdout));
+    }
+    output
+}
+
+/// No line about an event is the debug text of a type, which starts with its name, and none has the
+/// debug text of a type with fields in it, such as `Nas(Deregister)`.
+fn assert_tells_in_words(printed: &str) {
+    for line in printed.lines() {
+        let mut words = line.split_whitespace();
+        if words.next().is_none_or(|time| time.parse::<f64>().is_err()) {
+            // It is not about an event.
+            continue;
+        }
+        let first = words.nth(1).unwrap_or_default();
+        assert!(!first.starts_with(char::is_uppercase), "{line}");
+        for sign in ["{", "Some(", "<redacted>"] {
+            assert!(!line.contains(sign), "{line}");
+        }
+        let mut before = line.split('(').rev().skip(1);
+        assert!(
+            !before.any(|text| text.ends_with(char::is_alphanumeric)),
+            "{line}"
+        );
+    }
 }
 
 #[test]
@@ -308,6 +334,79 @@ fn a_phone_without_a_data_session_gets_no_answer() {
     assert!(text.ends_with("1 of 1 phones registered\n"), "{text}");
 }
 
+/// The core calls a sleeping phone, and the UPF keeps the packet meanwhile. Later the core restarts,
+/// and the phone asks for nothing after five requests without an answer.
+#[test]
+fn a_sleeping_phone_is_shown_in_words() {
+    let example = std::fs::read_to_string(PING).unwrap();
+    let (network, _) = example.split_once("\ncapture:").unwrap();
+    let gnb = "    tracking_area: \"000001\"\n";
+    assert!(network.contains(gnb), "{network}");
+    let network = network.replace(gnb, &format!("{gnb}    inactivity_timer: 10s\n"));
+    let steps = "
+timeline:
+  join: {at: 1s, who: phone-1, do: register}
+  connect: {at: 2s, who: phone-1, do: open_session}
+  ping: {at: 3s, who: phone-1, do: ping}
+  late: {at: 3s, for: 1ms, do: delay, by: 27s, who: {interface: n6, from: internet}}
+  silence: {at: 50s, do: drop, who: {interface: n2, from: gnb-1}}
+  ping-again: {at: 60s, who: phone-1, do: ping}
+  second: {at: 140s, who: phone-1, do: open_session, session: 2}
+
+capture: {interfaces: []}
+stop: {at: 150s}
+";
+    let path = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("sleeping.yaml");
+    std::fs::write(&path, format!("{network}{steps}")).unwrap();
+
+    let output = run(&["sim", path.to_str().unwrap()]);
+
+    let text = String::from_utf8(output.stdout).unwrap();
+    for line in [
+        "amf       calls a phone that is not connected\n",
+        "upf       keeps 1 packet (84 octets) for session ",
+        "phone-1   could not open data session 2: the phone asks for nothing for a minute, \
+         because the network did not answer\n",
+    ] {
+        assert!(text.contains(line), "{line} is not in {text}");
+    }
+}
+
+/// Changed octets make messages of N3 and N4 that cannot be read.
+#[test]
+fn what_cannot_be_read_is_shown_in_words() {
+    let example = std::fs::read_to_string(PING).unwrap();
+    let (network, _) = example.split_once("\ncapture:").unwrap();
+    for (interface, line) in [
+        ("n4", "got a message it cannot read: invalid PFCP message: "),
+        (
+            "n3",
+            "got a tunnel packet it cannot read: invalid GTP-U packet: ",
+        ),
+    ] {
+        let steps = format!(
+            "
+timeline:
+  join: {{at: 1s, who: phone-1, do: register}}
+  connect: {{at: 2s, who: phone-1, do: open_session}}
+  ping: {{at: 3s, who: phone-1, do: ping, every: 1s, times: 30}}
+  change: {{at: 2s, who: {{interface: {interface}}}, do: change}}
+
+capture: {{interfaces: []}}
+stop: {{at: 60s}}
+"
+        );
+        let path = std::path::Path::new(env!("CARGO_TARGET_TMPDIR"));
+        let path = path.join(format!("changed-{interface}.yaml"));
+        std::fs::write(&path, format!("{network}{steps}")).unwrap();
+
+        let output = run(&["sim", path.to_str().unwrap()]);
+
+        let text = String::from_utf8(output.stdout).unwrap();
+        assert!(text.contains(line), "{line} is not in {text}");
+    }
+}
+
 /// The run does what it should, so it is a success.
 #[test]
 fn a_phone_can_leave_in_every_way() {
@@ -333,7 +432,7 @@ fn a_phone_can_leave_in_every_way() {
         (
             "network_deregister",
             [
-                "timeline  sends command to remove a phone from the network: ServicesNotAllowed \
+                "timeline  sends command to remove a phone from the network (ServicesNotAllowed) \
                  to amf\n",
                 "amf       removed a phone from the network: ServicesNotAllowed\n",
                 "phone-1   is not registered any more: the network made it leave \
@@ -353,7 +452,7 @@ fn a_phone_can_leave_in_every_way() {
             "udm       recorded that no AMF serves a phone any more\n",
             "smf       ended session 1 of a phone\n",
             "phone-1   has no data session 1 any more: ",
-            "gnb-1     released phone-1: Command(Some(Nas(Deregister)))\n",
+            "gnb-1     released phone-1: the AMF wanted it (NAS cause Deregister)\n",
             ", 0 of 1 phones registered, 2 pings answered\n",
         ]) {
             assert!(text.contains(line), "{line} is not in {text}");
@@ -374,7 +473,7 @@ fn the_network_can_end_a_data_session() {
     assert!(output.status.success());
     let text = String::from_utf8(output.stdout).unwrap();
     for line in [
-        "timeline  sends command to end session 1 of a phone: RegularDeactivation to smf\n",
+        "timeline  sends command to end session 1 of a phone (RegularDeactivation) to smf\n",
         "smf       ended session 1 of a phone\n",
         "phone-1   has no data session 1 any more: the network released it (RegularDeactivation)\n",
         ", 1 of 1 phones registered, 2 pings answered\n",
@@ -714,6 +813,50 @@ fn recorded(batch: &str) -> std::collections::BTreeMap<String, Vec<u8>> {
         }
     }
     files
+}
+
+/// docs/clusters.md says what a program can rely on that starts many runs by itself.
+#[test]
+fn runs_that_another_program_starts_at_once_share_nothing() {
+    let place = directory("side-by-side");
+    let batch = [
+        "batch",
+        PING,
+        "--seeds",
+        "1-12",
+        "--record",
+        &place("whole"),
+    ];
+    assert!(run(&batch).status.success());
+
+    let example = std::fs::read_to_string(PING).unwrap();
+    let runs: Vec<_> = (1..=12)
+        .map(|seed| {
+            let scenario = place(&format!("{seed}.yaml"));
+            std::fs::write(
+                &scenario,
+                example.replace("seed: 1\n", &format!("seed: {seed}\n")),
+            )
+            .unwrap();
+            // Nobody has made the directory above it yet.
+            let dataset = place(&format!("runs/one-ping-seed-{seed}"));
+            Command::new(env!("CARGO_BIN_EXE_rusty-core"))
+                .args(["sim", &scenario, &dataset])
+                .stdout(Stdio::null())
+                .stderr(Stdio::piped())
+                .spawn()
+                .unwrap()
+        })
+        .collect();
+    for run in runs {
+        let output = run.wait_with_output().unwrap();
+        let error = String::from_utf8(output.stderr).unwrap();
+        assert!(output.status.success() && error.is_empty(), "{error}");
+    }
+
+    let mut expected = recorded(&place("whole"));
+    expected.retain(|name, _| name.contains('/')); // Only `batch` has files next to the datasets.
+    assert!(recorded(&place("runs")) == expected, "the files differ");
 }
 
 #[test]
