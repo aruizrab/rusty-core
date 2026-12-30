@@ -595,7 +595,7 @@ impl File {
             return true;
         }
         let (one, two) = (&step.members, &other.members);
-        if step.word().is_for() == For::Links || other.word().is_for() == For::Links {
+        if step.word().is_between_nodes() || other.word().is_between_nodes() {
             return false;
         }
         let is_phone = |step: &StepFile| step.word().is_for() == For::Phones;
@@ -639,7 +639,7 @@ impl File {
         };
         let at = who.referenced;
         let message = match (&who.value, is_for) {
-            (WhoFile::Link(link), For::Links) => {
+            (WhoFile::Link(link), For::Links | For::Limits) => {
                 self.check_ends(step, link, problems);
                 return;
             }
@@ -649,6 +649,10 @@ impl File {
             }
             (WhoFile::Choice(_), For::Function(_)) => {
                 "this step is for one function, so write its name here"
+            }
+            (WhoFile::Choice(_) | WhoFile::Named(Names::Several(_)), For::Limits) => {
+                "this step is for one cell or for links, so write the name of a gNB here, or a link such as \
+                 `{interface: n3}`"
             }
             (WhoFile::Named(names), _) => {
                 self.check_named(names, at, is_for, problems);
@@ -710,7 +714,7 @@ impl File {
         Some(match (is_for, self.kind_of(name)) {
             (For::Phones, _) if is_group => return None,
             (For::Phones, Some(Kind::Phone))
-            | (For::Gnbs, Some(Kind::Gnb))
+            | (For::Gnbs | For::Limits, Some(Kind::Gnb))
             | (For::Nodes, Some(Kind::Gnb | Kind::Upf | Kind::Other(_))) => return None,
             (For::Function(function), Some(Kind::Other(other))) if other == function => {
                 return None;
@@ -719,6 +723,9 @@ impl File {
             (For::Phones, Some(_)) => format!("{name} is no phone or group of phones"),
             (For::Nodes, _) => format!("{name} is no gNB or core function, so it cannot restart"),
             (For::Gnbs, _) => no_gnb(name),
+            (For::Limits, _) => format!(
+                "{name} is no gNB, and only a cell or a link such as `{{interface: n3}}` has limits"
+            ),
             (For::Function(function), _) if function != name.as_str() => {
                 format!("only `{function}` can do this")
             }
@@ -863,7 +870,7 @@ impl File {
         let is_of_phones = |step: &StepFile| match step.word().is_for() {
             For::Phones => Some(true),
             For::Nodes | For::Gnbs => Some(false),
-            For::Links | For::Function(_) => None,
+            For::Links | For::Function(_) | For::Limits => None,
         };
         if is_of_phones(found) != is_of_phones(step) {
             return Some(format!(

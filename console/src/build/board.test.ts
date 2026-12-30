@@ -97,6 +97,26 @@ describe("the board of a scenario", () => {
     assert.deepEqual([boardOf(all, CORE, scale, moved).marks[0]?.x], [placeAt(scale, { x: 0, y: 0 })[0]]);
   });
 
+  it("shows groups where the file says they are, beside a gNB in the same place", () => {
+    const group = (name: string, x: number): Piece => ({
+      ...{ kind: "groups", name, gnbs: ["west"], count: 5, position: { x, y: 0 } },
+      ground: { is: "area", places: [-100, 100].map((by) => ({ x: x + by, y: by })) },
+    });
+    const all = [gnb("west", 0), gnb("east", 1000), phone("anna", "west"), group("walkers", 0), group("bus", 500)];
+    const scale = scaleOf(all);
+    const { marks, links, grounds } = boardOf(all, CORE, scale, new Map([["groups bus", [9, 9]]]));
+    const [west, , , walkers, bus] = marks;
+    assert.deepEqual([bus?.x, bus?.y], placeAt(scale, { x: 500, y: 0 }));
+    assert.equal(walkers?.x, west?.x);
+    assert.ok((walkers?.y ?? 0) >= (west?.y ?? 0) + 60);
+    assert.deepEqual(grounds[0]?.places[0], placeAt(scale, { x: -100, y: -100 }));
+    // Only who has no place always hears one gNB.
+    const radio = links.filter(({ on }) => on.includes("N1")).map(({ a }) => marks[a]?.name);
+    assert.deepEqual(radio, ["anna"]);
+    const free = boardOf(all, CORE, undefined, new Map());
+    assert.deepEqual([free.grounds.length, free.links.filter(({ on }) => on.includes("N1")).length], [0, 3]);
+  });
+
   it("knows on which gNB something was dropped", () => {
     const board = boardOf(
       [gnb("west", 0), gnb("east", 1000)],

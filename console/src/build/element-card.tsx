@@ -112,7 +112,7 @@ export function ElementCard(props: {
           <legend>
             {kind === "upfs"
               ? "gNBs that it reaches"
-              : isMap
+              : isMap && position
                 ? "gNBs that its phones can use"
                 : "gNBs, which its phones take in turn"}
           </legend>
@@ -133,13 +133,13 @@ export function ElementCard(props: {
           ))}
         </fieldset>
       )}
-      {kind === "gnbs" && position && (
+      {isMap && position && (
         <div class="place">
           {(["x", "y"] as const).map((axis) => (
             <Field
               isNumber
               key={axis}
-              label={axis === "x" ? "Meters east" : "Meters north"}
+              label={`${kind === "groups" ? "Its middle, meters" : "Meters"} ${axis === "x" ? "east" : "north"}`}
               value={String(position[axis])}
               onDone={(typed) => onChange((text) => move(text, name, { ...position, [axis]: Number(typed) }))}
             />

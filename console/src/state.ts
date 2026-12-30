@@ -1,6 +1,7 @@
 // What the page knows, in one place. Everything on the screen follows from these signals.
 import { batch, computed, effect, signal, untracked } from "@preact/signals";
-import { begin, type History, textOf } from "./build/scenario.ts";
+import { type Draft, isUnsaved, opened } from "./build/drafts.ts";
+import { type History, textOf } from "./build/scenario.ts";
 import type { Open } from "./canvas/between.ts";
 import { comesAfter, nextToFollow, Play } from "./canvas/play.ts";
 import type { More } from "./canvas/player.tsx";
@@ -27,12 +28,16 @@ export type Screen =
   | ({ is: "run"; about: About; part: Part; isLive?: boolean } & Loaded);
 
 export const screen = signal<Screen>({ is: "start" });
-/** A scenario that people change, with all that it was before. It stays while it runs. */
-export interface Draft {
-  name: string;
-  history: History;
+/** The scenarios that people change. They stay while one runs, and the first one is open or was the last. */
+export const drafts = signal<readonly Draft[]>([]);
+export const draft = computed(() => drafts.value[0]);
+
+/** Something was changed in the open one. */
+export function changeDraft(history: History): void {
+  const [first, ...others] = drafts.peek();
+  if (first) drafts.value = [{ ...first, history }, ...others];
 }
-export const draft = signal<Draft | undefined>(undefined);
+
 /** The scenario that runs now, to change it. */
 export const source = signal<{ name: string; text: string } | undefined>(undefined);
 /** What people did in the live run that is open. */
@@ -140,6 +145,8 @@ const isGoingOn = signal(false);
 let going: Promise<void> = Promise.resolve();
 /** While the core makes the run again because of an action. */
 export const isActing = signal(false);
+/** How far the core is in a live run, and where that ends. */
+export const reached = signal<{ readonly time: number; readonly end: number } | undefined>(undefined);
 
 /** The text of the scenario or the saved run that is open, which has the names of all its steps. */
 let made = "";
@@ -167,6 +174,7 @@ export function close(): void {
   acts.value = nothingDone;
   canAct.value = false;
   refusal.value = undefined;
+  reached.value = undefined;
   problem.value = undefined;
   source.value = undefined;
   screen.value = { is: "start" };
@@ -194,25 +202,53 @@ export async function openDataset(dataset: Dataset): Promise<void> {
   }
 }
 
-/** Opens a scenario to change it. One that was changed here before keeps what it was. */
+/** Opens a scenario to change it. One that was changed here before keeps what it was, and so do the others. */
 export function build(name: string, text: string): void {
   close();
-  const before = draft.value;
-  if (!before || textOf(before.history) !== text) draft.value = { name, history: begin(text) };
+  drafts.value = opened(drafts.peek(), name, text);
   screen.value = { is: "build" };
 }
 
-/** Runs a scenario on a core in this page and shows it from its start. `load` gets its text. */
-export function runScenario(name: string, load: () => string | Promise<string>): Promise<void> {
+/** What the core said about a scenario that somebody built, when it was run and refused. */
+export const refused = signal<{ readonly text: string; readonly message: string } | undefined>(undefined);
+
+/** Runs the scenario that is open. If the core refuses it, it stays open and says why. */
+export async function runDraft(): Promise<void> {
+  const now = draft.peek();
+  if (!now) return;
+  const text = textOf(now.history);
+  const message = await runScenario(now.name, () => text);
+  if (message === undefined) return;
+  build(now.name, text);
+  refused.value = { text, message };
+}
+
+/** The text of the open scenario is in a file now. */
+export function savedDraft(): void {
+  const [first, ...others] = drafts.peek();
+  if (first) drafts.value = [{ ...first, saved: textOf(first.history) }, ...others];
+}
+
+// The browser asks before the page is closed or loaded again, while there is something to lose.
+const hasUnsaved = computed(() => drafts.value.some(isUnsaved));
+effect(() => {
+  if (!hasUnsaved.value) return;
+  const ask = (event: Event) => event.preventDefault();
+  globalThis.addEventListener("beforeunload", ask);
+  return () => globalThis.removeEventListener("beforeunload", ask);
+});
+
+/** Runs a scenario on a core in this page and shows it from its start. `load` gets its text. Returns why that failed. */
+export function runScenario(name: string, load: () => string | Promise<string>): Promise<string | undefined> {
   return runFrom(name, async () => ({ scenario: await load() }));
 }
 
 /** Runs what somebody saved, with all that was done in it, and shows it from its start. */
-export function runSaved(name: string, load: () => Promise<string>): Promise<void> {
+export function runSaved(name: string, load: () => Promise<string>): Promise<string | undefined> {
   return runFrom(name, async () => ({ snapshot: await load() }));
 }
 
-async function runFrom(name: string, load: () => Promise<Origin>): Promise<void> {
+async function runFrom(name: string, load: () => Promise<Origin>): Promise<string | undefined> {
   close();
   const own = new Reader();
   reader = own;
@@ -221,14 +257,23 @@ async function runFrom(name: string, load: () => Promise<Origin>): Promise<void>
     const origin = await load();
     if (reader !== own) return;
     const core = await browserCore();
-    if (reader !== own) return core.close();
+    if (reader !== own) {
+      core.close();
+      return;
+    }
     await own.begin();
     const started = await Live.start(core, origin, own).catch((error) => {
       core.close();
       throw error;
     });
-    if (reader !== own) return started.close();
+    if (reader !== own) {
+      started.close();
+      return;
+    }
     live = started;
+    started.onTime = (time) => {
+      if (live === started) reached.value = { time, end: started.end };
+    };
     await started.goOn();
     if (reader !== own) return;
     if (started.isOver) await own.finish();
@@ -240,7 +285,9 @@ async function runFrom(name: string, load: () => Promise<Origin>): Promise<void>
     canAct.value = started.canChange;
     showRun(aboutLive(name, started, loaded), {}, loaded, !started.isOver);
   } catch (error) {
-    if (reader === own) fail(error);
+    if (reader !== own) return;
+    fail(error);
+    return messageOf(error);
   }
 }
 
