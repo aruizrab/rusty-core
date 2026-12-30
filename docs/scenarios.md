@@ -782,7 +782,10 @@ minute, a single request without an answer brings the next minute of silence.
 
 What a phone sends at the very moment when the gNB lets it go is lost. It repeats a request to open or close
 a data session at once, on a new connection. A packet is gone. A phone that was leaving has left, but the core
-takes it for registered until it comes back or was silent for too long.
+takes it for registered until it comes back or was silent for too long. A packet that comes for the phone at this moment
+can be lost too, because the core does not yet wait until the UPF has stopped sending
+([#381](https://github.com/aruizrab/rusty-core/issues/381)). With traffic that a host begins, the run fails then. If the
+`inactivity_timer`, `open_session_after` and `every` are all the same, change one of them a little.
 
 A phone without a connection connects every hour to say that it is still there. If the core hears nothing for four
 minutes longer than that, it does not call the phone any more. After the same time once more, it gives the phone up and
@@ -990,7 +993,7 @@ burst are sent at once:
 | Written | Means |
 |---|---|
 | `{packets: 2, octets: 200}` | 1 to 10,000 packets of 40 to 1358 octets each |
-| `{size: 500kB}` | So much in all, from 40 B to 13,580,000 B, in packets that are as long as possible. Units are `B`, `kB`, `MB` and `GB`, in steps of 1000 |
+| `{size: 500kB}` | So much in all, from 40 B to 13,580,000 B, in packets that are as long as possible. It can be up to 39 octets more, because the last packet has at least 40. Units are `B`, `kB`, `MB` and `GB`, in steps of 1000 |
 | `{rate: 4Mbps}` | What this rate gives until the next burst, within the same limits |
 
 Each of these times, sizes, rates and numbers can also be random:
@@ -1024,7 +1027,8 @@ real traffic, write your own numbers in `traffic`.
 
 Sending every packet of many phones takes long. So `real_packets` can limit that to a share of
 the phones. For the others, one message stands for each burst, and everybody who counts
-traffic, such as the UPF, counts it as the whole burst. The counts are the same, but a capture
+traffic, such as the UPF, counts it as the whole burst. The counts are the same, except for large bursts that a host begins while the
+phone sleeps, because the UPF keeps 32 messages for it, however much each stands for. A capture
 has [fewer packets](datasets.md#capture). The seed decides which phones send every packet, and
 with a larger share, those phones still do. The share is the chance of each phone, so a small
 group can differ from it: with 20 phones and `"10%"`, about one seed in eight picks none.
