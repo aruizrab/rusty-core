@@ -186,7 +186,9 @@ impl Phone {
             _ => None,
         };
         let Some(ping) = answered else {
-            if !self.receive_traffic(session, packet, ctx) {
+            let is_ours = self.receive_traffic(session, packet, ctx);
+            self.end_again(session, packet, ctx);
+            if !is_ours {
                 ctx.emit(|| Event::PacketDropped { session });
             }
             return;

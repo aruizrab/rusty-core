@@ -4,12 +4,12 @@ use std::collections::BTreeMap;
 
 use rusty_core_codec::stream::{First, Key, Size, Stream};
 use rusty_core_types::{PduSessionId, Random, Supi};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::{Name, Value, chance};
 
 /// The traffic of a group.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct GroupTraffic {
     /// What each phone exchanges at the same time, by name.
@@ -24,7 +24,7 @@ pub struct GroupTraffic {
 }
 
 /// Bursts of packets that a phone sends and gets, such as those of one app.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct GroupStream {
     /// Nanoseconds from one burst to the next.
@@ -60,7 +60,7 @@ impl GroupStream {
 }
 
 /// How long after the start of a stream its first burst comes.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum FirstBurst {
     /// As long as from one burst to the next.
@@ -72,7 +72,7 @@ pub enum FirstBurst {
 }
 
 /// How large the bursts are. All sizes count IP packets with their headers.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum BurstSize {
     /// So many packets of this length.
@@ -151,14 +151,20 @@ impl GroupTraffic {
         !values.any(|(_, value)| value.is_drawn_once())
     }
 
-    /// The streams of this phone, with the numbers that it keeps.
-    pub fn of_phone(
-        &self,
+    /// The streams of this phone, with the numbers that it keeps. If a step changes the traffic, it gets
+    /// numbers of its own by its name.
+    pub fn of_phone<'a>(
+        &'a self,
+        step: Option<&'a str>,
         seed: u64,
         phone: Supi,
-    ) -> impl Iterator<Item = (&Name, PduSessionId, Stream)> {
+    ) -> impl Iterator<Item = (&'a Name, PduSessionId, Stream)> {
         self.streams.iter().map(move |(name, stream)| {
-            let draw = |key: &str, value: &Value| value.of_phone(&purpose(name, key), seed, phone);
+            let draw = |key: &str, value: &Value| {
+                let purpose = purpose(name, key);
+                let purpose = step.map_or(purpose.clone(), |step| format!("step/{step}/{purpose}"));
+                value.of_phone(&purpose, seed, phone)
+            };
             let size = |way: &str, size: &Option<BurstSize>| {
                 let size = size.as_ref()?;
                 Some(size.of_phone(|key, value| draw(&format!("{way}/{key}"), value)))
@@ -196,11 +202,11 @@ impl GroupTraffic {
             .streams
             .values()
             .any(|it| it.first == FirstBurst::Random);
-        let streams = random.then(|| self.of_phone(seed, phone));
+        let streams = random.then(|| self.of_phone(None, seed, phone));
         let streams = streams.into_iter().flatten().zip(self.streams.values());
         let streams = streams.filter(|(_, stream)| stream.first == FirstBurst::Random);
         let first = streams.map(move |((name, _, stream), _)| {
-            let key = Key::new(traffic_key(seed, phone), stream_key(name));
+            let key = Key::new(traffic_key(seed, phone), stream_key(name, None));
             let nanos = stream.wait(key, 0).as_nanos();
             (
                 purpose(name, "first"),
@@ -217,9 +223,13 @@ pub fn traffic_key(seed: u64, phone: Supi) -> u64 {
     chance::bits("traffic", seed, &phone)
 }
 
-/// What tells the random numbers of a stream from those of the others.
+/// What tells the random numbers of a stream from those of the others, also from those with the same
+/// name that another step gives a phone, or none.
 #[must_use]
-pub fn stream_key(name: &Name) -> u64 {
+pub fn stream_key(name: &Name, step: Option<&str>) -> u64 {
     // This has nothing to do with chance, so the seed is always the same.
-    chance::bits("stream", 0, name)
+    match step {
+        None => chance::bits("stream", 0, name),
+        Some(step) => chance::bits(&format!("stream of {step}"), 0, name),
+    }
 }

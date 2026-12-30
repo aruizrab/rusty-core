@@ -118,6 +118,11 @@ impl Arrivals {
         }
     }
 
+    /// Whether all of so many arrived or were given up.
+    pub(crate) const fn are_all(&self, count: u64) -> bool {
+        self.next >= count
+    }
+
     /// How much it remembers, in [`Words`].
     pub(crate) const fn len(&self) -> usize {
         self.later.len()

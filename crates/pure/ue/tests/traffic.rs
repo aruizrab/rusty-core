@@ -23,8 +23,8 @@ use rusty_core_codec::{
 };
 use rusty_core_node::Time;
 use rusty_core_sim::Sim;
-use rusty_core_types::{Qfi, Random};
-use rusty_core_ue::{App, Command, Config, Downlink, Event, Phone, Traffic, TrafficCounts};
+use rusty_core_types::Random;
+use rusty_core_ue::{App, Command, Config, Event, Phone, Traffic, TrafficCounts};
 
 const NOTHING: [Did; 0] = [];
 const SECOND: Duration = Duration::from_secs(1);
@@ -142,39 +142,6 @@ fn sent(did: &[Did]) -> (Vec<&IpPacket>, Amount) {
         other => panic!("{other:?}"),
     });
     (packets.collect(), *amount)
-}
-
-impl Bench {
-    /// A phone with session 1 and this traffic.
-    fn busy(traffic: Traffic) -> Self {
-        let mut bench = Self::registered_with(Config {
-            traffic: Some(traffic),
-            ..config()
-        });
-        bench.open(1, 1, accept());
-        bench
-    }
-
-    /// The host sends a burst, whole or as an example.
-    fn load(&mut self, session: u8, burst: Burst, packet: LoadPacket, real: bool) -> Vec<Did> {
-        let packets: Vec<_> = burst.send(packet, real).collect();
-        let packets = packets.into_iter();
-        packets
-            .flat_map(|packet| self.arrives(session, packet))
-            .collect()
-    }
-
-    fn arrives(&mut self, session: u8, packet: IpPacket) -> Vec<Did> {
-        self.radio(Downlink::Data {
-            session: id(session),
-            flow: Qfi::new(1).unwrap(),
-            packet,
-        })
-    }
-
-    fn counts(&self) -> TrafficCounts {
-        self.phone().traffic()
-    }
 }
 
 #[test]

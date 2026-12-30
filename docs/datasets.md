@@ -335,7 +335,8 @@ it while it is away. On the radio, the message `Silence` is not a real one: it s
 [round](scenarios.md#steps-that-repeat) or [stage](scenarios.md#many-phones-in-one-step). `data` has the name of the step in
 the scenario as `step`, and whether it is a `fault`. `node` is `timeline`, or the NSSF or PCF if something of theirs is undone, or the gNB if it is
 about the limits of its cell.
-For phones that [vanish](scenarios.md#phones-that-vanish), each one that comes back has an `Undone` of its own.
+For phones that [vanish](scenarios.md#phones-that-vanish) or have [other traffic](scenarios.md#other-traffic-during-a-run), each one has
+an `Undone` of its own, when it comes back or goes on with what it had before.
 What the step makes nodes do has the row of its part as its cause, so the rows with this cause also say who did it. A step that
 is over at once, or only at the end of the run, has no row with `Undone`. Nor has one that ends while a
 [newer change of the same slice](scenarios.md#slices-that-go-away) counts, or another one that takes the slice away in the
@@ -395,6 +396,20 @@ people](run.md#what-a-recording-says-about-people) lists what it still reveals.
 `schema` in the manifest, and `rusty_core.schema` in the metadata of the Parquet file,
 change when a column does, or what it means. The values of `name` and the fields in `data`
 follow the program and can change with every version until 1.0.
+
+### Traffic that changes
+
+If a step gives phones [other traffic](scenarios.md#other-traffic-during-a-run), each one reports `TrafficChanged` at that
+moment, and again when it goes on with what it had before. `streams` in `data` has the names of what it has from then on,
+and nothing if it has none. Its cause is the command, whose cause is the row of the step. This lists who had what
+from when on:
+
+```sql
+SELECT time_ns / 1e9 AS second, node, data->>'streams' AS streams
+FROM 'events.parquet' WHERE kind = 'reported' AND name = 'TrafficChanged' ORDER BY id;
+```
+
+What the phone draws once for the traffic of a step is not in the table [`phones`](#phones).
 
 ### Phones
 
