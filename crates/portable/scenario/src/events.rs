@@ -625,6 +625,7 @@ pub const EXCHANGES: &[Exchange] = &[
         THE_TIMELINE,
         THE_PCF,
         &[
+            "AddAllowance",
             "AddData",
             "Change",
             "EndLimit",

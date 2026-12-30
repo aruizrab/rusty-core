@@ -1,12 +1,13 @@
 //! What the network lets a phone do, and which phones have which contract.
 
 use std::collections::{BTreeMap, btree_map::Entry};
+use std::time::Duration;
 
 use rusty_core_codec::session::BitRate;
 use rusty_core_types::Supi;
 use serde::Serialize;
 
-use crate::{Mix, Name, Scenario, chance, profile::rounded};
+use crate::{Mix, Name, Scenario, as_nanos, as_nanos_if_there, chance, profile::rounded};
 
 /// What the network lets a phone do. What is absent is as for a phone without a contract.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
@@ -18,6 +19,83 @@ pub struct Contract {
     /// The most of all data sessions of a phone together.
     #[serde(skip_serializing_if = "Rates::is_absent")]
     pub phone_rate: Rates,
+    /// How much data it includes. If absent, nothing is counted.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub data: Option<IncludedData>,
+}
+
+/// How much data a phone may use, all its data sessions together, and what comes then.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[non_exhaustive]
+pub struct IncludedData {
+    /// How many octets it may use in each period, in both directions together.
+    pub included: u64,
+    /// How many of them are gone when the run starts. At most all.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub used_before: u64,
+    /// After this time, a new period begins with the full amount. If absent, none does.
+    #[serde(
+        serialize_with = "as_nanos_if_there",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub renews_every: Option<Duration>,
+    /// When that happens first. If absent, after one period.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub first_renewal: Option<FirstRenewal>,
+    /// What happens when all of it is used up.
+    pub then: Then,
+}
+
+/// When the first new period begins.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FirstRenewal {
+    /// This long after the start of the run.
+    At(#[serde(serialize_with = "as_nanos")] Duration),
+    /// At a time within one period, drawn by each phone.
+    Random,
+}
+
+/// What happens to a phone that has used up its data.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Then {
+    /// All its traffic is dropped.
+    Stop,
+    /// It has other rates. What is absent stays as before.
+    SlowDown {
+        /// The most of each data session.
+        #[serde(skip_serializing_if = "Rates::is_absent")]
+        session_rate: Rates,
+        /// The most of all data sessions of the phone together.
+        #[serde(skip_serializing_if = "Rates::is_absent")]
+        phone_rate: Rates,
+    },
+}
+
+#[expect(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "serde passes a reference to the field"
+)]
+const fn is_zero(octets: &u64) -> bool {
+    *octets == 0
+}
+
+impl IncludedData {
+    /// When the first new period of this phone begins after the start of the run, if one does. `contract` is the name
+    /// of its contract.
+    #[must_use]
+    pub fn first_renewal_of(&self, seed: u64, supi: Supi, contract: &Name) -> Option<Duration> {
+        let every = self.renews_every?;
+        Some(match self.first_renewal {
+            None => every,
+            Some(FirstRenewal::At(time)) => time,
+            Some(FirstRenewal::Random) => {
+                let purpose = format!("contract/{contract}/first_renewal");
+                chance::time(&purpose, seed, &supi, every)
+            }
+        })
+    }
 }
 
 /// The most in each direction, if there is something to say about it.
@@ -40,11 +118,27 @@ impl Contract {
             (Some(uplink), Some(downlink)) => (uplink, downlink),
             _ => panic!("valid rates"),
         };
+
+    /// The same for all data sessions of a phone together: 1 Gbit/s each. This is our choice, more than what one of
+    /// them may use.
+    pub const USUAL_PHONE_RATE: (BitRate, BitRate) = match BitRate::new(1_000_000_000) {
+        Some(rate) => (rate, rate),
+        None => panic!("a valid rate"),
+    };
 }
 
 impl Rates {
     pub(crate) const fn new((uplink, downlink): (Option<BitRate>, Option<BitRate>)) -> Self {
         Self { uplink, downlink }
+    }
+
+    /// What it says, uplink first, and the usual rates for the rest.
+    #[must_use]
+    pub fn or(self, usual: (BitRate, BitRate)) -> (BitRate, BitRate) {
+        (
+            self.uplink.unwrap_or(usual.0),
+            self.downlink.unwrap_or(usual.1),
+        )
     }
 
     const fn is_absent(&self) -> bool {

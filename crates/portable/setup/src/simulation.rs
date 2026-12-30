@@ -11,6 +11,7 @@ use rusty_core_codec::{
 };
 use rusty_core_gnb::{self as gnb, Gnb};
 use rusty_core_node::{EventId, NodeId, Observer, Time};
+use rusty_core_pcf as pcf;
 use rusty_core_radio::RadioMap;
 use rusty_core_scenario::{
     Added, Gnb as GnbSection, Group, Name, NamedStep, Phone as PhoneSection, Radio, Scenario,
@@ -23,11 +24,12 @@ use rusty_core_ue::{self as ue, ConcealmentKey, Phone, WrongNetwork};
 
 use crate::{
     AnyNode, Between, Event, Expected, Faults, Message, SimKeys,
-    core::{AMF, Core, SMF, UDM, UPF},
+    core::{AMF, Core, PCF, SMF, UDM, UPF},
     home_network_key,
     limits::{Limits, NetworkLimits, changes::Changes, limits_of, network_limits},
     measurements::Measurements,
     nas_ciphering, subscribers,
+    subscribers::allowances,
     timeline::{Addition, ByPhone, Change, Directory, Row, TIMELINE, TIMELINE_NAME, Timeline},
     user_plane::{self, EPOCH, N4_ADDRESS_OF_SMF},
 };
@@ -151,6 +153,7 @@ impl Simulation {
             periodic_update: network.periodic_update,
             session_inactivity_timer: network.session_inactivity_timer,
             subscribers: subscribers(scenario)?,
+            allowances: allowances(scenario),
             home_network_keys: home_network_key.into_iter().collect(),
             allowed_gnbs: None,
             limits: None,
@@ -308,6 +311,10 @@ impl Simulation {
         }
         if let Some(AnyNode::Udm(udm)) = self.sim.node_mut(UDM) {
             udm.add_subscribers(subscribers.clone());
+        }
+        for (supi, allowance) in allowances(new) {
+            let command = pcf::Command::AddAllowance { supi, allowance }.into();
+            (self.sim).send_because(Some(event), [TIMELINE, PCF], command, observer);
         }
         if new.enforces_rates() {
             self.enforce_rates();

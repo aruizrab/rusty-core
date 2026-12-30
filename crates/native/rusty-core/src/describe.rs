@@ -264,6 +264,10 @@ fn pcf_command_name(command: &pcf::Command) -> String {
             format!("command to limit each phone: {}", limit_of_phones(limit))
         }
         pcf::Command::EndLimit => "command to end the limit for phones".to_owned(),
+        pcf::Command::AddAllowance { allowance, .. } => format!(
+            "command to count the data of a new phone, which includes {} octets",
+            allowance.included
+        ),
         pcf::Command::AddData { amount, .. } => {
             format!("command to add {amount} octets of data to a phone")
         }
@@ -1225,6 +1229,17 @@ fn upf_event(event: &upf::Event, names: &BTreeMap<NodeId, String>) -> String {
                 rate::Way::Uplink => "send",
                 rate::Way::Downlink => "receive",
             }
+        ),
+        upf::Event::Stopped {
+            session,
+            way,
+            amount,
+            ..
+        } => format!(
+            "dropped {} {} the phone of session {:#x}, for which nothing may pass now",
+            size(*amount),
+            from_or_for(*way),
+            session.0,
         ),
         upf::Event::UnreadableTunnelPacket(error) => {
             format!("got a tunnel packet it cannot read: {error}")

@@ -12,7 +12,7 @@ use rusty_core_codec::{
     traffic::{Amount, Example, IpPacket, TunnelDatagram},
 };
 use rusty_core_node::{Input, NodeId};
-use rusty_core_upf::{DropReason, Event, Message, Traffic};
+use rusty_core_upf::{Event, Message, Traffic};
 
 use crate::{bench::*, forwarding::*};
 
@@ -272,7 +272,7 @@ fn only_what_passes_counts() {
         request.qers = vec![closed];
     });
     let id = upf.id;
-    upf.drops_uplink(&from_phone(), DropReason::GateClosed);
+    upf.stops(Way::Uplink, from_phone());
     let gate = GateStatus {
         uplink_open: true,
         downlink_open: true,

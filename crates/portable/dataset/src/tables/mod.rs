@@ -125,7 +125,18 @@ struct Says {
     is_about_phone: bool,
 }
 
-/// Packets that were dropped because of a rate.
+/// What a phone may use, if more than that is dropped.
+#[derive(Clone, Copy, Debug, Serialize)]
+enum Allowed {
+    /// The rate of one of its data sessions.
+    SessionRate,
+    /// The rate of all of them together.
+    PhoneRate,
+    /// The data that its contract includes.
+    IncludedData,
+}
+
+/// Packets that were dropped because a phone may not use more.
 struct AboveRate {
     way: Way,
     /// The slice of their data session.
@@ -135,8 +146,7 @@ struct AboveRate {
     /// The phone, if the node knows which one it is.
     phone: Option<NodeId>,
     amount: Amount,
-    /// Whether this is the rate of the phone, and not of its data sessions.
-    is_of_phone: bool,
+    limit: Allowed,
 }
 
 impl AboveRate {
@@ -153,7 +163,20 @@ impl AboveRate {
                 session: session.0,
                 phone: None,
                 amount,
-                is_of_phone: false,
+                limit: Allowed::SessionRate,
+            },
+            Event::Upf(upf::Event::Stopped {
+                session,
+                phone,
+                way,
+                amount,
+            }) => Self {
+                way,
+                slice: phone.and_then(|phone| places.slice_of(phone)),
+                session: session.0,
+                phone: None,
+                amount,
+                limit: Allowed::IncludedData,
             },
             Event::Gnb(gnb::Event::AboveRate {
                 phone,
@@ -168,7 +191,10 @@ impl AboveRate {
                 session: session.get().into(),
                 phone: Some(phone),
                 amount,
-                is_of_phone: rate == gnb::Rate::Phone,
+                limit: match rate {
+                    gnb::Rate::Phone => Allowed::PhoneRate,
+                    gnb::Rate::Sessions => Allowed::SessionRate,
+                },
             },
             Event::Phone(ue::Event::AboveRate {
                 session,
@@ -180,17 +206,18 @@ impl AboveRate {
                 session: session.get().into(),
                 phone: None,
                 amount,
-                is_of_phone: false,
+                limit: Allowed::SessionRate,
             },
             _ => return None,
         })
     }
 
-    const fn place(&self) -> Place {
-        if self.is_of_phone {
-            Place::PhoneRate(self.way)
-        } else {
-            Place::SessionRate(self.way, self.slice)
+    /// The rate, if it is one.
+    const fn place(&self) -> Option<Place> {
+        match self.limit {
+            Allowed::SessionRate => Some(Place::SessionRate(self.way, self.slice)),
+            Allowed::PhoneRate => Some(Place::PhoneRate(self.way)),
+            Allowed::IncludedData => None,
         }
     }
 }
@@ -205,7 +232,7 @@ fn place_of(event: &RunEvent<'_, Message, Timer, Event>, places: &Places) -> Opt
             Some(Place::Phones(event.node))
         }
         EventKind::Reported(report) => {
-            AboveRate::new(report, places).map(|dropped| dropped.place())
+            AboveRate::new(report, places).and_then(|dropped| dropped.place())
         }
         _ => None,
     }
@@ -1109,15 +1136,10 @@ fn limit_content(event: &LimitEvent, steps: &Value) -> io::Result<Content> {
 }
 
 fn dropped_content(dropped: &AboveRate, steps: &Value) -> io::Result<Content> {
-    let limit = if dropped.is_of_phone {
-        "PhoneRate"
-    } else {
-        "SessionRate"
-    };
     Ok(Content {
         name: Some("Dropped".into()),
         data: present([
-            ("limit", json!(limit)),
+            ("limit", json!(dropped.limit)),
             ("steps", steps.clone()),
             ("way", json!(dropped.way)),
             ("slice", json!(dropped.slice)),

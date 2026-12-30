@@ -406,6 +406,9 @@ impl Upf {
         }
         match (result, session, matched) {
             (Ok(sent), Some(id), Some(pdr)) => self.sent((id, pdr, way), packet, sent, ctx),
+            (Err(DropReason::GateClosed), Some(id), _) => {
+                self.stop((id, way), packet.amount(), ctx);
+            }
             (Err(reason), ..) => self.drop(session, reason, packet.amount(), ctx),
             // What was sent matched a rule of a session.
             (Ok(_), ..) => {}
@@ -502,6 +505,19 @@ impl Upf {
         let own = has_hosts.then(own).flatten();
         let part = own.or_else(|| parts().find(|(_, part)| part.hosts.is_none()));
         part.map(|(node, _)| *node)
+    }
+
+    /// Drops packets of a session in which nothing may pass in this direction.
+    pub(crate) fn stop(&mut self, (id, way): (Seid, Way), amount: Amount, ctx: &mut Ctx<'_, Self>) {
+        if let Some(session) = self.sessions.get_mut(&id) {
+            session.count(|traffic| traffic.dropped = traffic.dropped.plus(amount));
+            ctx.emit(|| Event::Stopped {
+                session: id,
+                phone: session.rules().phones().first().copied(),
+                way,
+                amount,
+            });
+        }
     }
 
     pub(crate) fn drop(

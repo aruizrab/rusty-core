@@ -86,6 +86,7 @@ impl<R: Randomness> LiveCore<R> {
             periodic_update: configuration.periodic_update,
             session_inactivity_timer: None,
             subscribers: subscribers(keys)?,
+            allowances: Vec::new(),
             home_network_keys: home_network_keys.collect(),
             allowed_gnbs: allowed.map(|gnbs| gnbs.keys().copied().collect()),
             limits: Some(amf::Limits {

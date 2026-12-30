@@ -126,6 +126,14 @@ pub enum Command {
     LimitPhones(Limit),
     /// Go by the subscriptions again for that.
     EndLimit,
+    /// The subscription of a new phone includes an amount of data, from now on. This does nothing for a phone that
+    /// has one already.
+    AddAllowance {
+        /// The phone.
+        supi: Supi,
+        /// How much, and what comes then.
+        allowance: Allowance,
+    },
     /// Somebody bought more data for a phone. It lasts until the period ends. This and the next two do
     /// nothing for a phone whose contract includes no amount.
     AddData {
@@ -177,6 +185,22 @@ impl HideKeys for Message {
                     downlink: _,
                 })
                 | Command::EndLimit
+                | Command::AddAllowance {
+                    supi: _,
+                    allowance:
+                        Allowance {
+                            included: _,
+                            used_before: _,
+                            renews_every: _,
+                            first_renewal: _,
+                            then:
+                                Then::Stop
+                                | Then::SlowDown {
+                                    session: _,
+                                    phone: _,
+                                },
+                        },
+                }
                 | Command::AddData { supi: _, amount: _ }
                 | Command::UseUpData { supi: _, amount: _ }
                 | Command::RenewData { supi: _ },
@@ -534,6 +558,7 @@ impl Pcf {
             }
             Command::LimitPhones(limit) => self.limit_phones(Some(limit), ctx),
             Command::EndLimit => self.limit_phones(None, ctx),
+            Command::AddAllowance { supi, allowance } => self.add_allowance(supi, allowance, ctx),
             Command::AddData { supi, amount } => self.add_data(supi, amount, ctx),
             Command::UseUpData { supi, amount } => self.use_up_data(supi, amount, ctx),
             Command::RenewData { supi } => self.renew_data(supi, ctx),

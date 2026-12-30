@@ -16,6 +16,7 @@ use rusty_core_codec::{
         PhoneTraffic, QerId, RemoveFar, RemovePdr, Seid, SessionDeletionRequest,
         SessionEstablishmentRequest, SourceInterface, UpdateFar, UpdateQer,
     },
+    rate::Way,
     traffic::{Amount, IpPacket, TunnelDatagram},
 };
 use rusty_core_node::{Input, NodeId};
@@ -228,6 +229,30 @@ impl Running {
         let length = packet.len();
         assert_eq!(self.downlink(packet), []);
         self.dropped(session, reason, length);
+    }
+
+    /// Nothing may pass in this direction.
+    #[track_caller]
+    pub(crate) fn stops(&mut self, way: Way, packet: Vec<u8>) {
+        let amount = Amount {
+            packets: 1,
+            octets: packet.len() as u64,
+        };
+        let sent = match way {
+            Way::Uplink => self.uplink(&packet),
+            Way::Downlink => self.downlink(packet),
+        };
+        assert_eq!(sent, []);
+        assert_eq!(self.bench.events, [self.stopped(way, amount)]);
+    }
+
+    pub(crate) fn stopped(&self, way: Way, amount: Amount) -> Event {
+        Event::Stopped {
+            session: self.id,
+            phone: Some(PHONE),
+            way,
+            amount,
+        }
     }
 
     /// Nothing but this was reported.
@@ -451,14 +476,24 @@ fn a_gate_closes_one_direction() {
         if uplink_open {
             upf.forwards_uplink(&from_phone());
         } else {
-            upf.drops_uplink(&from_phone(), DropReason::GateClosed);
+            upf.stops(Way::Uplink, from_phone());
         }
         if downlink_open {
             upf.forwards_downlink(to_phone(), AT_GNB, 9);
         } else {
-            upf.drops_downlink(to_phone(), Some(id), DropReason::GateClosed);
+            upf.stops(Way::Downlink, to_phone());
         }
     }
+    let one = |packet: Vec<u8>| Amount {
+        packets: 1,
+        octets: packet.len() as u64,
+    };
+    let expected = Traffic {
+        uplink: one(from_phone()),
+        downlink: one(to_phone()),
+        dropped: one(from_phone()).plus(one(to_phone())),
+    };
+    assert_eq!(upf.traffic(), expected);
 }
 
 /// One closed gate is enough, whichever rule has it.
@@ -470,7 +505,7 @@ fn every_gate_has_to_be_open() {
         request.qers.push(closed);
         request.pdrs[0].qers.push(QerId(2));
     });
-    upf.drops_uplink(&from_phone(), DropReason::GateClosed);
+    upf.stops(Way::Uplink, from_phone());
 }
 
 #[test]

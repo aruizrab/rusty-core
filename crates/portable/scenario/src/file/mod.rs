@@ -24,6 +24,7 @@ use crate::{
 };
 
 mod contracts;
+mod data;
 mod groups;
 mod growth;
 mod limits;

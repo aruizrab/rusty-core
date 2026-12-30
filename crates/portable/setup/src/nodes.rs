@@ -195,6 +195,22 @@ impl HideKeys for Message {
                     downlink: _,
                 })
                 | pcf::Command::EndLimit
+                | pcf::Command::AddAllowance {
+                    supi: _,
+                    allowance:
+                        pcf::Allowance {
+                            included: _,
+                            used_before: _,
+                            renews_every: _,
+                            first_renewal: _,
+                            then:
+                                pcf::Then::Stop
+                                | pcf::Then::SlowDown {
+                                    session: _,
+                                    phone: _,
+                                },
+                        },
+                }
                 | pcf::Command::AddData { supi: _, amount: _ }
                 | pcf::Command::UseUpData { supi: _, amount: _ }
                 | pcf::Command::RenewData { supi: _ },

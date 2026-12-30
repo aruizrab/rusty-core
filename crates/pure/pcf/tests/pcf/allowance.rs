@@ -687,3 +687,46 @@ fn a_repeated_notice_says_what_is_left_by_then() {
     let (told, _) = network.pass(Duration::from_secs(2));
     assert_eq!(told, [counted(5, 1, 400)]);
 }
+
+/// Its periods count from the moment at which it is added.
+#[test]
+fn a_new_phone_can_be_added() {
+    let mut network = Network::allowing(allowance(Then::Stop));
+    network.pass(HOUR);
+    let add = |phone, included| Command::AddAllowance {
+        supi: supi(phone),
+        allowance: Allowance {
+            included,
+            renews_every: Some(HOUR),
+            ..allowance(Then::Stop)
+        },
+    };
+    assert_eq!(network.command(add(2, 500)), (vec![], vec![]));
+    let question = network.question(2, 5);
+    let id = network.next();
+    let request = Request {
+        id,
+        operation: question,
+    };
+    let answer = network.send(SMF, npcf::Message::CreateSmPolicy(request));
+    let Some((_, npcf::Message::CreateSmPolicyResponse(answer))) = answer.sent.first() else {
+        panic!("{:?}", answer.sent);
+    };
+    let policy = answer.result.unwrap();
+    assert_eq!(policy.monitoring, monitoring(1, 500).monitoring);
+    assert_eq!(network.pass(HOUR.saturating_sub(NANO)).1, []);
+    let began = Event::PeriodBegan {
+        supi: supi(2),
+        included: 500,
+    };
+    assert_eq!(network.pass(NANO).1, [began]);
+
+    // Who has a contract already keeps it.
+    network.command(add(1, 7));
+    let (policy, _) = network.open(5);
+    assert_eq!(policy.monitoring, monitoring(1, 1000).monitoring);
+
+    let (told, reported) = network.command(add(3, 0));
+    assert_eq!(told, []);
+    assert_eq!(reported, [Event::DataUsedUp { supi: supi(3) }]);
+}

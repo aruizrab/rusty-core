@@ -258,7 +258,7 @@ impl Filter {
     }
 
     /// What both choose, unless that is nobody.
-    fn and(&self, other: &Self) -> Option<Self> {
+    pub(super) fn and(&self, other: &Self) -> Option<Self> {
         if !self.can_share(other) {
             return None;
         }
@@ -279,9 +279,9 @@ impl Filter {
 }
 
 /// How many phones a name stands for with a certain filter.
-struct Fitting {
+pub(super) struct Fitting {
     /// At most.
-    count: u32,
+    pub(super) count: u32,
     /// Whether it depends on the seed if a phone is among them.
     varies: bool,
 }
@@ -489,7 +489,7 @@ impl File {
 
     /// How many phones with this name the filter can choose. `None` if nobody with this name could ever
     /// be chosen, whatever the seed.
-    fn fitting(&self, name: &Name, filter: &Filter) -> Option<Fitting> {
+    pub(super) fn fitting(&self, name: &Name, filter: &Filter) -> Option<Fitting> {
         let Filter {
             profiles,
             contracts,
@@ -822,7 +822,7 @@ impl File {
     }
 
     /// Why nobody with this name can do a step of this kind.
-    fn why_not(&self, name: &Name, is_for: For, is_in_run: bool) -> Option<String> {
+    pub(super) fn why_not(&self, name: &Name, is_for: For, is_in_run: bool) -> Option<String> {
         let is_group = self.groups.contains_key(name);
         Some(match (is_for, self.kind_of(name)) {
             (For::Phones, _) if is_group => return None,

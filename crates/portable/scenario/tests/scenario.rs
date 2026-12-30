@@ -523,7 +523,14 @@ fn places_of_words(schema: &Value, at: &str) -> BTreeSet<String> {
 }
 
 /// Where the schema expects a word, how to get a word there in the example, and one of them.
-const WORDS: [(&str, &str, &str, &str); 24] = [
+const WORDS: [(&str, &str, &str, &str); 25] = [
+    (
+        "/$defs/FirstRenewal/anyOf/1",
+        "gnbs:\n",
+        "  pcf: {}\ncontracts:\n  c: {data: {included: 1GB, renews_every: 1h, \
+             first_renewal: WORD, then: stop}}\ngnbs:\n",
+        "random",
+    ),
     (
         "/$defs/StepFile/properties/session_type",
         "do: deregister",
@@ -689,6 +696,7 @@ fn rejects_a_map_in_place_of_a_word() {
         tested.insert(format!("/$defs/{kind}OrNone/anyOf/1"));
         tested.insert(format!("/$defs/Changed{kind}/anyOf/2"));
     }
+    tested.insert("/$defs/Then/anyOf/0".to_owned());
     assert_eq!(places_of_words(&schema, ""), tested);
 
     for (_, from, to, word) in WORDS {
@@ -700,6 +708,18 @@ fn rejects_a_map_in_place_of_a_word() {
             assert_eq!(problems[0].message, "expected string scalar");
         }
     }
+    // The word that stands among maps.
+    let then = |then: &str| {
+        let data = format!(
+            "  pcf: {{}}\ncontracts:\n  c: {{data: {{included: 1GB, then: {then}}}}}\ngnbs:\n"
+        );
+        edited("gnbs:\n", &data)
+    };
+    assert!(Scenario::parse(&then("stop")).is_ok());
+    rejects(
+        &then("{stop: }"),
+        &[("c:", "unknown field `stop`, expected `slow_down`")],
+    );
     // The word of limits, which stands among numbers.
     let cell = |new: &str| format!("limits: {{cell: {{{new}}}}}\ngnbs:");
     let step =

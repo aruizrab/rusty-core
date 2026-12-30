@@ -11,6 +11,7 @@ use rusty_core_codec::{
         ReportType, Seid, SessionDeletionRequest, SessionModificationRequest, SessionReportRequest,
         SessionReportResponse, UpdateBar, UpdateFar, UpdateQer, delivery::Datagram,
     },
+    rate::Way,
     traffic::{Amount, Example, IpPacket},
 };
 use rusty_core_node::{Input, NodeId};
@@ -441,7 +442,7 @@ fn a_gate_also_counts_for_packets_that_wait() {
         }];
     });
     assert_eq!(upf.change(close), []);
-    let dropped = [upf.gave_up(&packet(1), DropReason::GateClosed)];
+    let dropped = [upf.stopped(Way::Downlink, one(&packet(1)))];
     assert_eq!(upf.bench.events, dropped);
     assert_eq!(upf.downlink(packet(1)), []);
     assert_eq!(upf.bench.events, dropped);

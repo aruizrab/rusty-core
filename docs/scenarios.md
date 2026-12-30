@@ -647,6 +647,7 @@ fault of messages, it counts its rounds. A phone that misbehaves repeats that by
 | `close_session` | asks to release a data session |
 | `network_close_session` | loses a data session, because the network releases it |
 | `ping` | sends one ping to a [server](#upfs-and-servers) in the data network |
+| `add_data`, `use_up_data`, `renew_data` | gets or loses [included data](#included-data) |
 | `replay`, `flood`, `malformed`, `wrong_keys`, `take_over` | [misbehaves](#misbehaving-phones) |
 
 A step about a data session has more keys, all optional:
@@ -1036,6 +1037,7 @@ timeline:
 |---|---|---|
 | `session_rate` | The most that each data session may use, as `uplink`, `downlink` or both | 50 Mbit/s up, 100 Mbit/s down |
 | `phone_rate` | The most that all data sessions of a phone may use together | 1 Gbit/s in each direction |
+| `data` | How much data it includes, and what comes then. See [Included data](#included-data) | Nothing is counted |
 
 - **`contract` is a name, a list for equal parts, or names with shares**, as `profile` is. A group can have it, or a
   profile, but not both for one phone. A phone in `phones` can have the name of one.
@@ -1049,7 +1051,75 @@ timeline:
 - **A phone with one data session never gets more than its `session_rate`**, also if `phone_rate` is higher. `validate`
   prints a hint about that.
 
-Included data, prices and priorities will follow. [ADR 23](adr/0023-contracts.md) has the plan.
+Prices and priorities will follow. [ADR 23](adr/0023-contracts.md) has the plan.
+
+#### Included data
+
+A contract can include an amount of data. When it is used up, the phone gets slower or is stopped. Try
+[`included-data.yaml`](../scenarios/included-data.yaml).
+
+```yaml
+network:
+  # and everything else that a network needs
+  pcf: {}
+
+contracts:
+  month:
+    session_rate: {uplink: 10Mbps, downlink: 50Mbps}
+    data:
+      included: 1GB
+      renews_every: 720h
+      first_renewal: random
+      then: {slow_down: {session_rate: {uplink: 128kbps, downlink: 1Mbps}}}
+  prepaid:
+    data: {included: 100MB, used_before: 90MB, then: stop}
+
+timeline:
+  buy: {at: 1h, who: {contract: prepaid}, do: add_data, amount: 50MB}
+```
+
+| Key of `data` | Says | If absent |
+|---|---|---|
+| `included` | How much the phone may use before `then`, such as `500MB` or `1GB` | Required |
+| `used_before` | How much of that is gone when the run starts, for a run that begins in the middle of a month. At most `included` | Nothing |
+| `renews_every` | After this time, a new period begins with the full amount. At least `1s` | Never |
+| `first_renewal` | When that happens first, since the start of the run. With `random`, each phone has a time of its own within one `renews_every` | After one `renews_every` |
+| `then` | `stop`, or `slow_down` with `session_rate`, `phone_rate` or both | Required |
+
+- **The amount is one for the whole phone**, over all its data sessions and in both directions. The UPF counts whole IP
+  packets that it lets pass. What it drops doesn't count. What the gNB drops or a fault loses after the UPF does.
+- **`stop` drops all traffic at the UPF.** The phone stays registered, keeps its data sessions and can open new ones. It
+  notices only that nobody answers.
+- **`slow_down` replaces only the rates that it names.** `validate` prints a hint if one is not lower than before.
+- **A bit more than the amount gets through**, because the UPF reports when it is reached, and packets go on until the
+  new rule arrives. A burst that stands for many packets counts as a whole.
+- **Open data sessions change at once.** A phone without a connection learns its new rate when it uses its data session
+  again, and the UPF keeps to the old one until then. A `stop` counts at once for it too.
+- **A step `change_policy` wins over `slow_down`**, but it doesn't lift a `stop`.
+- **`data` needs `pcf: {}` in `network`**, because the [PCF](#policies-that-change) decides all this.
+- **For phones that are [added to a live run](control-api.md#calls)**, all times count from then on.
+- **Counting survives a restart** of the PCF. What a UPF or SMF had counted and not reported yet is lost when it restarts.
+
+Three steps change the data of phones, also while they are off:
+
+| `do` | The phone |
+|---|---|
+| `add_data` | may use `amount` more, which is required. That lasts until the period ends |
+| `use_up_data` | loses `amount` of what is left, or all of it without `amount`, so that a short run can show what comes then |
+| `renew_data` | begins a new period with the full amount. Later ones keep their times |
+
+- Added data and a new period undo what came after the included data.
+- At least one of the phones of the step has to be able to have a contract with `data`. For the others, the step does
+  nothing.
+- They are no faults, unless the step says `fault: true`.
+
+In the event tables, the PCF reports `DataUsedUp`, `DataAdded`, `DataTaken` and `PeriodBegan`, and the SMF `DataUsed`
+whenever the UPF told it how much a data session used. What a stopped phone loses is a row
+[`Dropped`](datasets.md#limits) with `IncludedData`. Once there is one, nobody expects that every ping is answered and
+all traffic arrives.
+
+`left` in the reports of the PCF is what it knows. The UPF reports only when a part is used up or a data session ends,
+so more can be gone already.
 
 ### Movement
 

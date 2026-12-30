@@ -350,7 +350,7 @@ the phones that the scenario lists, then those of each group by their numbers.
 | `group` | Text | Its group, if it is in one |
 | `profile` | Text | Its [profile](scenarios.md#profiles), if it has one |
 | `preset` | Text | Always empty for now. Presets will come with [#717](https://github.com/aruizrab/rusty-core/issues/717) |
-| `values` | JSON | What the seed decided for this phone once and for the whole run, by the key in the scenario. For now, that is whether it sends `real_packets`, if just a share of its group does, the name of its [`contract`](scenarios.md#contracts), if it has one, and its `position` if it stays at a random place, in centimeters to the east (`x`) and north (`y`) |
+| `values` | JSON | What the seed decided for this phone once and for the whole run, by the key in the scenario. For now, that is whether it sends `real_packets`, if just a share of its group does, the name of its [`contract`](scenarios.md#contracts), if it has one, its `first_renewal` in nanoseconds since the start, if the contract says `random`, and its `position` if it stays at a random place, in centimeters to the east (`x`) and north (`y`) |
 
 This counts the messages that phones of each profile sent:
 
@@ -393,14 +393,15 @@ and says in `stands_for` how many packets it is and how many of the burst came `
 at its last limit, because its packets went one after the other. The part arrives with the last of them.
 
 Rows with `SessionRate` or `PhoneRate` as `limit` say that packets were more than a [rate](scenarios.md#rates-that-are-kept)
-of a data session, or of all those of a phone together. They are always `Dropped`, and nothing waits. `node` is the
+of a data session, or of all those of a phone together. Those with `IncludedData` say that the phone has used up the
+[data](scenarios.md#included-data) of its contract, which stops it then. They are always `Dropped`, and nothing waits. `node` is the
 phone, gNB or UPF that dropped them. At a gNB, `peer` is the phone. In `data`:
 
 - `way` is `Uplink` if they came from the phone, and `Downlink` if they were for it.
 - `amount` is what was lost. What fits of a burst goes on, with a `sent` row of its own.
 - `slice` is that of their data session, and `session` how `node` numbers it, as in its other rows.
 - `steps` are the steps with [`change_policy`](scenarios.md#policies-that-change) that hold for this rate, slice and
-  direction. If one of them is a fault, the row has its [label](#labels). Without any, it is a usual rate.
+  direction. If one of them is a fault, the row has its [label](#labels). Without any, it is a usual rate, that of its contract, or `IncludedData`.
 
 A gNB reports `PhoneRejected` for each phone that it turns away. If it has no room, `wait` says how many seconds the
 phone has to wait.

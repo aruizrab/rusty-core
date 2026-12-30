@@ -20,7 +20,10 @@
 //! only grow, so the PCF recognizes a copy. A report can also arrive when the phone has opened its
 //! session anew already. That is another association, so the PCF knows both.
 
-use alloc::{collections::BTreeMap, vec::Vec};
+use alloc::{
+    collections::{BTreeMap, btree_map::Entry},
+    vec::Vec,
+};
 use core::time::Duration;
 
 use rusty_core_codec::sbi::{
@@ -94,6 +97,19 @@ struct Reporting {
 }
 
 impl Account {
+    /// The contract counts from now on.
+    fn new(terms: Allowance, now: Time) -> Self {
+        let first = terms.first_renewal.or(terms.renews_every);
+        Self {
+            terms,
+            left: terms.included.saturating_sub(terms.used_before),
+            is_over: false,
+            key: 1,
+            renewal: first.map(|first| now.after(first)),
+            reporting: SmallMap::default(),
+        }
+    }
+
     /// More data after the end, or a new period.
     const fn begin_anew(&mut self, left: u64) {
         self.left = left;
@@ -108,18 +124,7 @@ pub(crate) struct Accounts(BTreeMap<Supi, Account>);
 
 impl Accounts {
     pub(crate) fn new(phones: impl IntoIterator<Item = (Supi, Allowance)>) -> Self {
-        let account = |(supi, terms): (Supi, Allowance)| {
-            let first = terms.first_renewal.or(terms.renews_every);
-            let account = Account {
-                terms,
-                left: terms.included.saturating_sub(terms.used_before),
-                is_over: false,
-                key: 1,
-                renewal: first.map(|first| Time::ZERO.after(first)),
-                reporting: SmallMap::default(),
-            };
-            (supi, account)
-        };
+        let account = |(supi, terms)| (supi, Account::new(terms, Time::ZERO));
         Self(phones.into_iter().map(account).collect())
     }
 
@@ -390,14 +395,32 @@ impl Pcf {
     pub(crate) fn start_accounts(&mut self, ctx: &mut Ctx<'_, Self>) {
         let phones: Vec<_> = self.accounts.0.keys().copied().collect();
         for supi in phones {
-            if let Some(account) = self.accounts.0.get_mut(&supi)
-                && account.left == 0
-                && !account.is_over
-            {
-                account.is_over = true;
-                ctx.emit(|| Event::DataUsedUp { supi });
-            }
-            self.renewal_is_due(supi, ctx);
+            self.start_account(supi, ctx);
+        }
+    }
+
+    fn start_account(&mut self, supi: Supi, ctx: &mut Ctx<'_, Self>) {
+        if let Some(account) = self.accounts.0.get_mut(&supi)
+            && account.left == 0
+            && !account.is_over
+        {
+            account.is_over = true;
+            ctx.emit(|| Event::DataUsedUp { supi });
+        }
+        self.renewal_is_due(supi, ctx);
+    }
+
+    /// A phone that nobody knew before has a contract that includes data. One that has such a contract already keeps
+    /// it.
+    pub(crate) fn add_allowance(
+        &mut self,
+        supi: Supi,
+        allowance: Allowance,
+        ctx: &mut Ctx<'_, Self>,
+    ) {
+        if let Entry::Vacant(free) = self.accounts.0.entry(supi) {
+            free.insert(Account::new(allowance, ctx.now()));
+            self.start_account(supi, ctx);
         }
     }
 }

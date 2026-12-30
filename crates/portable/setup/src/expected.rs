@@ -106,6 +106,7 @@ impl Told {
             )
             | Order::NetworkDeregister
             | Order::NetworkCloseSession(_)
+            | Order::ChangeData(_)
             | Order::Misbehave { .. } => Self::Other,
         }
     }
@@ -138,6 +139,10 @@ impl Expected {
     /// A phone, or the network about it, is told this. `is_reaction` says whether that is because
     /// of something that happened at this very moment.
     pub(crate) fn told(&mut self, time: Time, is_reaction: bool, node: NodeId, order: &Order) {
+        if matches!(order, Order::ChangeData(_)) {
+            // Neither its registration nor its sessions depend on that.
+            return;
+        }
         if time != self.now.time {
             self.now = Now {
                 time,
@@ -180,6 +185,7 @@ impl Expected {
             // The AMF hears of the removal before a registration that starts at the
             // same time, which then goes on (TS 24.501 §5.5.2.3.5 d).
             Order::NetworkDeregister if is_registering => {}
+            Order::ChangeData(_) => {}
             Order::Phone(Command::Deregister | Command::SwitchOff | Command::Vanish { .. })
             | Order::NetworkDeregister => {
                 self.expect_gone(node);
@@ -348,6 +354,7 @@ fn interrupts(order: &Order, session: PduSessionId) -> bool {
     match order {
         Order::NetworkDeregister | Order::Misbehave { .. } => true,
         Order::NetworkCloseSession(closed) => *closed == session,
+        Order::ChangeData(_) => false,
         Order::Phone(command) => match command {
             Command::Register
             | Command::Deregister
