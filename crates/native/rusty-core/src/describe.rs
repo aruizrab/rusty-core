@@ -1695,6 +1695,9 @@ fn phone_event(event: &ue::Event, names: &BTreeMap<NodeId, String>) -> Option<St
         ue::Event::RegistrationFailed(failure) => format!("could not register: {failure}"),
         ue::Event::WillRetry { after } => format!("will try to register again in {after:?}"),
         ue::Event::NoRoom { after } => format!("will ask for a connection again in {after:?}"),
+        ue::Event::CoreIsBusy { after } => {
+            format!("will ask the core again in {after:?}, because it has too much to do")
+        }
         ue::Event::Disconnected(failure) => format!("dropped its connection: {failure}"),
         ue::Event::Paged => "was called by the network".to_owned(),
         ue::Event::ServiceAccepted => "is served again".to_owned(),
