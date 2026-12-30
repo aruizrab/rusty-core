@@ -32,7 +32,7 @@ use crate::{
     deregistration,
     handover::{NEW_RAN_ID, answer_all, arrived, for_gnb, prepare},
     network::*,
-    path_switch::{done, moved},
+    path_switch::{done, moved, says},
     recovery::protected,
     service, update,
 };
@@ -433,6 +433,27 @@ fn a_phone_that_moved_over_xn_gets_the_change() {
         let expected: Vec<_> = expected.into_iter().map(ngap::Message::from).collect();
         assert_eq!(log.n2[1..], expected);
     }
+}
+
+/// The phone updates its registration there before the SMF has answered. The gNB does not wait for that.
+#[test]
+fn a_change_follows_a_path_switch_during_an_update() {
+    let (mut network, mut phone) = with_first_session();
+    let mut request = moved(&network, &[5], &[]);
+    // Another gNB, but where the phone has its slices.
+    request.location = Some(location(1));
+    let asked = network.n2_from(OTHER_GNB, request);
+    assert_eq!(change(&mut network, 20), []);
+    let mut update = says(&network, &mut phone, update::changed(&network, None));
+    update.location = Some(location(1));
+    network.n2_from(OTHER_GNB, update);
+    let log = answer_all(&mut network, &asked, [done(1)]);
+    let expected = UeContextModificationRequest {
+        amf_ue_id: network.id,
+        ran_ue_id: NEW_RAN_ID,
+        ue_ambr: Some(limit(20)),
+    };
+    assert_eq!(log.n2[1..], [expected.into()]);
 }
 
 /// The gNB confirms the first of two changes, and hears of the second when the phone has left.

@@ -326,6 +326,21 @@
       "pattern": "^[0-9A-Za-z]([0-9A-Za-z-]{0,61}[0-9A-Za-z])?(\\.[0-9A-Za-z]([0-9A-Za-z-]{0,61}[0-9A-Za-z])?)*$",
       "type": "string"
     },
+    "Eir": {
+      "additionalProperties": false,
+      "description": "The register of devices that are not allowed.",
+      "properties": {
+        "prohibited": {
+          "description": "The phones and groups whose devices are not allowed, such as stolen ones. The core\nrefuses them when they register.",
+          "items": {
+            "$ref": "#/$defs/Name"
+          },
+          "type": "array",
+          "uniqueItems": true
+        }
+      },
+      "type": "object"
+    },
     "Environment": {
       "description": "The kind of place, which decides how signals spread.",
       "oneOf": [
@@ -498,7 +513,7 @@
         },
         {
           "const": "sbi",
-          "description": "Between the AMF, AUSF, UDM, SMF, NSSF and PCF.",
+          "description": "Between the AMF, AUSF, UDM, SMF, NSSF, PCF and 5G-EIR.",
           "type": "string"
         }
       ]
@@ -728,7 +743,7 @@
       "properties": {
         "from": {
           "$ref": "#/$defs/Name",
-          "description": "Only messages that this node sends: a gNB, a phone, a UPF, a server, `amf`, `ausf`, `udm`,\n`smf`, `nssf` or `pcf`. Any if absent."
+          "description": "Only messages that this node sends: a gNB, a phone, a UPF, a server, `amf`, `ausf`, `udm`,\n`smf`, `nssf`, `pcf` or `eir`. Any if absent."
         },
         "interface": {
           "$ref": "#/$defs/FaultInterface",
@@ -843,6 +858,10 @@
     "NetworkFile": {
       "additionalProperties": false,
       "properties": {
+        "eir": {
+          "$ref": "#/$defs/Eir",
+          "description": "The equipment identity register (5G-EIR), which keeps devices out of the network. If\nabsent, the network has none, and no phone is asked which device it is."
+        },
         "nssf": {
           "$ref": "#/$defs/Nssf",
           "description": "The network slice selection function (NSSF), as `{}`. If absent, the network has none, and\nthe AMF decides by itself which slices a phone gets."
