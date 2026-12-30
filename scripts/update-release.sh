@@ -40,7 +40,7 @@ git push --quiet --force origin "HEAD:refs/heads/$branch"
 body=$(mktemp)
 trap 'rm -f "$body"' EXIT
 {
-  echo "**Merging this publishes v$version.** Only the maintainer does that."
+  echo "**Merging this publishes v$version.** [GOVERNANCE.md](https://github.com/$GITHUB_REPOSITORY/blob/main/GOVERNANCE.md#merging) says who may do that, and when."
   echo
   echo "1. Tap **Approve workflows to run** below, and wait until the checks have passed."
   echo "2. Tap **Squash and merge**. After about a quarter of an hour the release is on the [releases page](https://github.com/$GITHUB_REPOSITORY/releases)."

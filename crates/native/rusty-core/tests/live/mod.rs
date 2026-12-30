@@ -24,6 +24,11 @@ impl Drop for Core {
 
 impl Core {
     pub(crate) fn start(name: &str) -> Self {
+        Self::start_with(name, "")
+    }
+
+    /// With more in its configuration.
+    pub(crate) fn start_with(name: &str, more: &str) -> Self {
         let directory = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
         // What an earlier test run left.
         drop(fs::remove_dir_all(&directory));
@@ -31,7 +36,7 @@ impl Core {
         let token = directory.join("token");
         fs::write(&token, TOKEN).unwrap();
         fs::set_permissions(&token, fs::Permissions::from_mode(0o600)).unwrap();
-        let configuration = "format: 1\nlisten: 127.0.0.1:0\ntoken_file: token";
+        let configuration = format!("format: 1\nlisten: 127.0.0.1:0\ntoken_file: token\n{more}");
         fs::write(directory.join("server.yaml"), configuration).unwrap();
         let server = Command::new(env!("CARGO_BIN_EXE_rusty-core"))
             .args(["serve", "server.yaml"])

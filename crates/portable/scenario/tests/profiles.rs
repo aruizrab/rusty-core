@@ -25,7 +25,7 @@ gnbs:
 phones: {{one: {{supi: imsi-999700000009999, gnb: a}}}}
 profiles:
   plain: {{}}
-  talker: {{open_session_after: 1s, traffic: {{every: 1s, uplink: {{packets: 1, octets: 100}}}}}}
+  talker: {{open_session_after: 1s, traffic: {{app: {{every: 1s, uplink: {{packets: 1, octets: 100}}}}}}}}
   second: {{slice: \"2\", subscription: unknown}}
   driver: {{mobility: {{model: path, speed: 50km/h}}}}
 groups:
@@ -370,11 +370,11 @@ fn a_hint_says_that_nobody_would_do_a_step() {
 
 #[test]
 fn a_key_in_the_wrong_place_has_one_problem() {
-    let traffic = "traffic: {every: 1s, uplink: {packets: 1, octets: 100}}";
+    let traffic = "traffic: {app: {every: 1s, uplink: {packets: 1, octets: 100}}}";
     rejects(
         &format!("count: 9, profile: [talker], {traffic}"),
         &[(
-            "{every",
+            "{app",
             "`traffic` belongs into a profile, because this group has the key `profile`",
         )],
     );
@@ -513,7 +513,7 @@ fn steps_for_a_profile_count_only_the_phones_that_have_it() {
     }
 }
 
-/// Only some of a group open sessions and send, and only they count for that. Two groups with the same
+/// Only some of a group open sessions by themselves, and only they count for that. Two groups with the same
 /// phones would count the same.
 #[test]
 fn what_phones_do_by_themselves_counts_only_for_their_profile() {
@@ -521,25 +521,25 @@ fn what_phones_do_by_themselves_counts_only_for_their_profile() {
     let copies = "copies: {c: {of: g, count: 3000, first_supi: imsi-999700000100001}}";
     let start = start.with(copies).unwrap();
     for (who, expected) in [
-        ("g", 1000 + 2 * 10),
-        ("{of: g, profile: talker}", 3 * 10),
+        ("g", 1000 + 10),
+        ("{of: g, profile: talker}", 2 * 10),
         ("{of: g, profile: plain}", 990),
-        ("{of: g, count: 5}", 3 * 5),
+        ("{of: g, count: 5}", 2 * 5),
         ("{of: g, profile: plain, count: 5}", 5),
         // At most these ten can talk.
-        ("{of: g, count: 500}", 500 + 2 * 10),
-        ("c", 3000 + 2 * 30),
-        ("{of: c, profile: talker}", 3 * 30),
-        ("{profile: talker}", 3 * 40),
+        ("{of: g, count: 500}", 500 + 10),
+        ("c", 3000 + 30),
+        ("{of: c, profile: talker}", 2 * 30),
+        ("{profile: talker}", 2 * 40),
         // Nobody knows here which profile this phone has.
-        ("g-1", 3),
+        ("g-1", 2),
         ("{of: g-1, profile: plain}", 1),
         // Those who did this step are all of `g`, and those of the other one all that can talk.
-        ("{step: all, profile: talker}", 3 * 10),
-        ("{step: talk, profile: [plain, talker]}", 3 * 40),
+        ("{step: all, profile: talker}", 2 * 10),
+        ("{step: talk, profile: [plain, talker]}", 2 * 40),
         ("{step: talk, profile: plain}", 0),
         ("{at_gnb: a, profile: plain}", 990 + 2970),
-        ("{at_gnb: a}", 1 + 4000 + 2 * 40),
+        ("{at_gnb: a}", 1 + 4000 + 40),
     ] {
         let earlier = "all: {at: 1s, who: g, do: deregister}, \
                        talk: {at: 1s, who: {profile: talker}, do: deregister}";
@@ -573,6 +573,28 @@ fn copies_count_how_often_their_own_phones_turn() {
     };
     assert_eq!(copy(20), 0);
     assert_eq!(copy(100), expected);
+}
+
+/// Limits have to see what steps make of the way of phones, also those that come later.
+#[test]
+fn steps_count_how_far_they_lead_and_how_often_phones_turn() {
+    let place = "count: 1, area: {from: {x: 0, y: 0}, to: {x: 1, y: 1}}, mobility: {model: still}";
+    let start = Growth::start(&with(place, "")).unwrap();
+    let before = start.size();
+    let step = |keys: &str| {
+        let step = format!("timeline: {{s: {{at: 2s, who: g, do: move, {keys}}}}}");
+        start.with(&step).unwrap().size()
+    };
+    let path = step(
+        "mobility: {model: path, speed: 1m/s}, \
+         points: [{x: 0, y: 0}, {x: 1, y: 0}, {x: 2, y: 0}, {x: 3, y: 0}, {x: 4, y: 0}]",
+    );
+    assert_eq!((path.points, before.points < 5), (5, true));
+    let around = step(
+        "mobility: {model: random_waypoint, speed: 1m/s}, \
+         area: {from: {x: 0, y: 0}, to: {x: 1, y: 1}}",
+    );
+    assert!(around.turns > before.turns, "{}", around.turns);
 }
 
 /// What only phones with a profile would do that nobody has cannot be wrong.
@@ -611,7 +633,7 @@ fn a_profile_that_nobody_gets_cannot_be_wrong() {
             "gnbs: [a, b]",
             "area: {from: {x: 0, y: 0}, to: {x: 9, y: 9}}, gnbs: [a]",
         );
-        Scenario::parse(&yaml.replace("traffic: {every", "server: near, traffic: {every"))
+        Scenario::parse(&yaml.replace("traffic: {app", "server: near, traffic: {app"))
     };
     // Nor can it be wrong that one who walks around has nowhere to go.
     let nowhere = |count: u32| {
@@ -695,4 +717,86 @@ fn many_sure_steps_for_many_small_groups_are_checked_soon() {
     let yaml = yaml.replace("groups:\n", &format!("groups:\n{groups}"));
     parse(&yaml);
     Growth::start(&yaml).unwrap();
+}
+
+/// Several streams, two of them in a session that only a step can open.
+const APPS: &str = "traffic: {app: {every: 1s, uplink: {packets: 1, octets: 100}}, \
+    chat: {every: {from: 1s, to: 9s}, session: 2, downlink: {packets: 1, octets: 100}}, \
+    push: {every: 1s, session: 2, downlink: {packets: 1, octets: 100}}}";
+
+fn with_apps(count: u32, profile: &str, timeline: &str) -> String {
+    let yaml = with(&format!("count: {count}, profile: {profile}"), timeline);
+    let apps = "traffic: {app: {every: 1s, uplink: {packets: 1, octets: 100}}}";
+    assert!(yaml.contains(apps));
+    yaml.replace(apps, APPS)
+}
+
+#[test]
+fn somebody_has_to_open_the_sessions_of_a_profile() {
+    let without = with_apps(10, "[plain, talker]", "");
+    let message = "`traffic` of the profile talker needs a step with `do: open_session` for data \
+                   session 2";
+    points(
+        &without,
+        &Scenario::parse(&without).unwrap_err(),
+        &[("talker]", message)],
+    );
+    let no_wait = without.replace("open_session_after: 1s, ", "");
+    let first = "`traffic` of the profile talker needs the key `open_session_after`, or a step with \
+                 `do: open_session` for data session 1";
+    points(
+        &no_wait,
+        &Scenario::parse(&no_wait).unwrap_err(),
+        &[("talker]", first), ("talker]", message)],
+    );
+    let device = no_wait.replace(APPS, "device: camera");
+    points(
+        &device,
+        &Scenario::parse(&device).unwrap_err(),
+        &[("talker]", &first.replace("traffic", "device"))],
+    );
+
+    let open = "y: {at: 1s, who: g, do: register}, \
+                z: {at: 9s, who: g, do: open_session, session: 2}";
+    parse(&with_apps(10, "[plain, talker]", open));
+    // It does not matter for a profile that nobody has.
+    parse(&with_apps(10, "plain", ""));
+    parse(&with_apps(10, "{plain: 99%, talker: 1%}", ""));
+}
+
+#[test]
+fn what_a_phone_drew_for_its_traffic_is_there() {
+    let open = "y: {at: 1s, who: g, do: register}, \
+                z: {at: 9s, who: g, do: open_session, session: 2}";
+    let scenario = parse(&with_apps(10, "[plain, talker]", open));
+    let traffic = scenario.groups["g"].portions[1].profile.traffic.clone();
+    let traffic = traffic.unwrap();
+    let mut drawn = Vec::new();
+    for phone in scenario.members() {
+        if phone
+            .profile
+            .is_none_or(|profile| profile.as_str() != "talker")
+        {
+            assert!(phone.values.is_empty(), "{phone:?}");
+            continue;
+        }
+        let keys: Vec<_> = phone
+            .values
+            .keys()
+            .map(AsRef::as_ref)
+            .collect::<Vec<&str>>();
+        assert_eq!(keys, ["traffic/chat/every"]);
+        let every = phone.values["traffic/chat/every"].as_u64().unwrap();
+        assert!((1_000_000_000..=9_000_000_000).contains(&every));
+        // It is what the phone does.
+        let streams = traffic.of_phone(1, phone.supi);
+        let chat = streams
+            .into_iter()
+            .find(|(name, ..)| name.as_str() == "chat");
+        assert_eq!(chat.unwrap().2.every.average(), every);
+        drawn.push(every);
+    }
+    assert_eq!(drawn.len(), 5);
+    drawn.dedup();
+    assert_eq!(drawn.len(), 5);
 }
