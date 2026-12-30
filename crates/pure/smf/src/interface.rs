@@ -255,6 +255,14 @@ pub enum Event {
         /// The session, as the phone numbers it.
         session: PduSessionId,
     },
+    /// Nothing went through a data session for a while, so it does without a tunnel to a gNB until
+    /// there is something to send.
+    DataSessionQuiet {
+        /// The phone.
+        supi: Supi,
+        /// The session, as the phone numbers it.
+        session: PduSessionId,
+    },
     /// The SMF chose a UPF for a data session that is being set up. It only says so if it has more
     /// than one UPF.
     UpfChosen {

@@ -26,8 +26,10 @@ export async function openBrowser(directory, profile) {
     browser.on("exit", resolve);
     browser.on("error", (error) => resolve(error.message));
   });
+  let late;
   const address = await new Promise((resolve, reject) => {
     let said = "";
+    late = setTimeout(() => reject(new Error(`the browser does not start within ${PATIENCE / 1000} s\n${said}`)), PATIENCE);
     browser.stderr.on("data", (text) => {
       said += text;
       const found = said.match(/DevTools listening on (ws:\S+)/)?.[1];
@@ -35,10 +37,12 @@ export async function openBrowser(directory, profile) {
     });
     ended.then((code) => reject(new Error(`the browser ended with ${code}\n${said}`)));
   }).catch((error) => {
-    // Otherwise the server keeps the tests from ending.
+    // Otherwise they keep the tests from ending.
+    browser.kill();
+    browser.stderr.destroy();
     server.close();
     throw error;
-  });
+  }).finally(() => clearTimeout(late));
   const socket = new WebSocket(address);
   await new Promise((resolve, reject) => {
     socket.onopen = resolve;

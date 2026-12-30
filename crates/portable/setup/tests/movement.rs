@@ -290,7 +290,7 @@ fn a_sleeping_phone_is_called(example: &str, updates: u32) {
 #[test]
 fn a_phone_moves_the_same_whatever_happens_around_it() {
     let before = run(EXAMPLE);
-    let traffic = EXAMPLE.replace("device: smartphone", "device: camera");
+    let traffic = EXAMPLE.replace("simple_phone/1", "simple_camera/1");
     let more = traffic.replace(
         "count: 5\n    first_supi: imsi-999700000001001",
         "count: 9\n    first_supi: imsi-999700000001001",
@@ -413,7 +413,10 @@ fn packets_follow_the_phones() {
     let traffic = "traffic: {app: {every: 40ms, \
                    uplink: {packets: 1, octets: 60}, downlink: {packets: 3, octets: 200}}}";
     let busy = EXAMPLE.replacen("timeline:", delays, 1);
-    let busy = busy.replace("device: smartphone", traffic);
+    let busy = busy.replace(
+        "    mobility:\n      model: r",
+        &format!("    {traffic}\n    mobility:\n      model: r"),
+    );
     let unconnected = busy.replace("    tracking_area", "    xn: []\n    tracking_area");
     for (yaml, is_connected) in [(busy, true), (unconnected, false)] {
         let scenario = Scenario::parse(&yaml).expect("a valid scenario");

@@ -360,6 +360,13 @@ stop: {at: 200s}
       const { left, right } = document.querySelector(".window").getBoundingClientRect();
       return left === 0 && right === innerWidth;
     });
+    // Larger than its half of the page, as a window on a large page can be.
+    await page.do(() => Object.assign(document.querySelector(".window").style, { width: "700px", height: "700px" }));
+    await page.send("Emulation.setDeviceMetricsOverride", { width: 800, height: 400, deviceScaleFactor: 1, mobile: false });
+    await page.until("the window has the left half of a low page", () => {
+      const { left, right, top, bottom } = document.querySelector(".window").getBoundingClientRect();
+      return left === 0 && right === innerWidth / 2 && top === 0 && bottom <= innerHeight;
+    });
     assert.deepEqual(page.problems, []);
   });
 
@@ -466,9 +473,10 @@ stop: {at: 200s}
     });
     await page.tap(line);
     await page.until("the messages of the line", () => document.querySelector(".window"));
+    // Also the size that it would have on a wide page.
     const sizeOf = () => page.do(() => {
-      const { width, height } = document.querySelector(".window").getBoundingClientRect();
-      return [width, height];
+      const { offsetWidth, offsetHeight, style } = document.querySelector(".window");
+      return [offsetWidth, offsetHeight, style.width, style.height];
     });
     const size = await sizeOf();
     await page.do(() => document.querySelector(".window .title").focus());
@@ -529,6 +537,8 @@ stop: {at: 200s}
     await press(page, "Change it");
     await page.until("it can be changed again", () => document.querySelector(".build [data-mark='phones phone-1']"));
     assert.ok(await page.do(() => ![...document.querySelectorAll("button")].find((one) => one.ariaLabel === "Undo").disabled));
+    const corners = await page.do(() => [...document.body.querySelectorAll("*")].filter((one) => getComputedStyle(one).resize !== "none").map((one) => one.outerHTML.slice(0, 80)));
+    assert.deepEqual(corners, [], "only the mouse could drag such a corner");
     assert.deepEqual(page.problems, []);
   });
 
