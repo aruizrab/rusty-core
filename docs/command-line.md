@@ -65,7 +65,7 @@ Only the program for Linux has `run`. `--help` works only without a command befo
 ## What they have in common
 
 - **Recording:** `sim`, `play`, `restore`, `fork` and `run` record if a directory is their last argument, and `batch` with
-  `--record`. The directory must not exist yet, so nothing is overwritten. The directory above it is made if it is missing.
+  `--record`. In `play`, `restore` and `fork`, [`record`](playing.md#record-a-part) also starts it at any moment. The directory must not exist yet, so nothing is overwritten. The directory above it is made if it is missing.
   `sim` and `batch` give it its name only [once it is complete](scenarios.md#run).
   Only the directory of `batch` may exist, because a batch [goes on where it was](scenarios.md#many-at-once).
   [Datasets](datasets.md) describes the files.

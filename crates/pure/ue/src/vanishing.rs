@@ -3,6 +3,7 @@
 use serde::{Deserialize, Serialize};
 
 use rusty_core_node::NodeId;
+use rusty_core_types::Guti;
 
 use crate::{Command, Ctx, Deregistered, Downlink, Event, Known, Message, Phone, State, Uplink};
 
@@ -14,8 +15,20 @@ pub(crate) struct Vanished {
 }
 
 impl Phone {
+    /// The temporary identity that it has from the network, whatever it is doing.
+    #[must_use]
+    pub const fn temporary_identity(&self) -> Option<Guti> {
+        match &self.state {
+            State::Registering(registration) => registration.guti(),
+            State::Leaving(leaving) => leaving.guti(),
+            State::Registered(registered) => registered.guti,
+            State::Deregistered(deregistered) => deregistered.known.guti,
+        }
+    }
+
     /// Whether it is away since it vanished. It hears nothing then, and does nothing by itself.
-    pub(crate) const fn has_vanished(&self) -> bool {
+    #[must_use]
+    pub const fn has_vanished(&self) -> bool {
         self.vanished().is_some()
     }
 
@@ -84,7 +97,10 @@ impl Phone {
                 (false, deregistered.known)
             }
             State::Registering(registration) => (true, registration.end(ctx)),
-            State::Registered(registered) => (registered.has_radio(), registered.end(ctx)),
+            State::Registered(registered) => (
+                registered.has_radio(),
+                registered.end(&mut self.retries, ctx),
+            ),
             State::Leaving(leaving) => (true, leaving.end(ctx)),
         };
         // One that is only left over can be with another gNB.
