@@ -1391,10 +1391,8 @@ fn rounds_of_new_steps_begin_when_they_are_added() {
     assert_eq!(times, [3_500_000_000; 20]);
 }
 
-/// A rate that comes later counts for everybody from then on, also after a restart, and for the phones that come with it.
-#[test]
-fn a_rate_that_is_added_counts_for_all() {
-    const YAML: &str = r#"
+/// Two phones that send and get more than what is usual.
+const FAST: &str = r#"
 format: 2
 seed: 1
 network: {plmn: 999-70, slices: ["1"], pcf: {}}
@@ -1407,14 +1405,14 @@ groups:
     first_supi: imsi-999700000000001
     gnbs: [gnb-1]
     open_session_after: 100ms
-    traffic: {every: 1s, timing: steady, uplink: {packets: 9000, octets: 1358}}
+    traffic: {app: {every: 1s, uplink: {packets: 9000, octets: 1358}}}
     real_packets: "0%"
   viewer:
     count: 1
     first_supi: imsi-999700000000201
     gnbs: [gnb-1]
     open_session_after: 100ms
-    traffic: {every: 1s, timing: steady, uplink: {packets: 1, octets: 60}, downlink: {packets: 9900, octets: 1358}}
+    traffic: {app: {every: 1s, uplink: {packets: 1, octets: 60}, downlink: {packets: 9900, octets: 1358}}}
     real_packets: "0%"
 timeline:
   start: {at: 1s, who: [old, viewer], do: register}
@@ -1423,7 +1421,11 @@ timeline:
 capture: {interfaces: []}
 stop: {at: 60s}
 "#;
-    let mut playback = start(YAML);
+
+/// A rate that comes later counts for everybody from then on, also after a restart, and for the phones that come with it.
+#[test]
+fn a_rate_that_is_added_counts_for_all() {
+    let mut playback = start(FAST);
     let mut lines = Lines::new(&playback);
     let by = |lines: &Lines, from: u64| -> BTreeSet<String> {
         let rows = lines.json().filter(|row| row["kind"] == "limit");
@@ -1437,8 +1439,8 @@ stop: {at: 60s}
                 slow: {at: 0s, who: pcf, do: change_policy, slice: \"1\", session_rate: {downlink: 10Mbps}}}";
     change(&mut playback, rate, &mut lines);
     let added = "groups: {new: {count: 1, first_supi: imsi-999700000000101, gnbs: [gnb-1], \
-                 open_session_after: 100ms, traffic: {every: 1s, timing: steady, \
-                 uplink: {packets: 9000, octets: 1358}}, real_packets: \"0%\"}}\n\
+                 open_session_after: 100ms, traffic: {app: {every: 1s, \
+                 uplink: {packets: 9000, octets: 1358}}}, real_packets: \"0%\"}}\n\
                  timeline: {join: {at: 0s, who: new, do: register}, \
                  return: {at: 25s, who: new, do: register}}";
     change(&mut playback, added, &mut lines);
@@ -1447,4 +1449,24 @@ stop: {at: 60s}
     assert_eq!(by(&lines, 10), BTreeSet::from(all.clone()));
     play_to(&mut playback, 60_000, &mut lines);
     assert_eq!(by(&lines, 40), BTreeSet::from(all));
+}
+
+/// Also a contract that says nothing.
+#[test]
+fn a_contract_that_is_added_makes_all_rates_count() {
+    let mut playback = start(FAST);
+    let mut lines = Lines::new(&playback);
+    play_to(&mut playback, 5_000, &mut lines);
+    let is_limit = |row: &Value| row["kind"] == "limit";
+    assert!(!lines.json().any(|row| is_limit(&row)));
+    let added = "contracts: {usual: {}}\n\
+                 phones: {new: {supi: imsi-999700000000101, gnb: gnb-1, contract: usual}}";
+    change(&mut playback, added, &mut lines);
+    play_to(&mut playback, 19_500, &mut lines);
+    let rows = lines.json().filter(is_limit);
+    let nodes: BTreeSet<_> = rows.map(|row| row["node"].to_string()).collect();
+    assert_eq!(
+        nodes,
+        BTreeSet::from(["\"old-1\"", "\"upf\""].map(str::to_owned))
+    );
 }

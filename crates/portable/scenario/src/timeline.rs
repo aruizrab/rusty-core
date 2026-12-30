@@ -87,6 +87,9 @@ pub struct Who {
     /// A phone with one of these profiles, sorted. Any if empty.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub profiles: Vec<ProfileName>,
+    /// A phone with one of these contracts, sorted. Any if empty.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub contracts: Vec<Name>,
     /// A phone that uses one of these gNBs at that moment. Any if empty.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub at_gnb: Vec<Name>,
@@ -284,7 +287,7 @@ impl Scenario {
     #[must_use]
     pub fn enforces_rates(&self) -> bool {
         let mut steps = self.timeline.values();
-        steps.any(|step| step.sets_rate().is_some())
+        !self.contracts.is_empty() || steps.any(|step| step.sets_rate().is_some())
     }
 
     /// The same as [`Self::has_limits`], but only from the start.

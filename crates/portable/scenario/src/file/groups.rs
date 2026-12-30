@@ -10,6 +10,7 @@ use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_saphyr::Location;
 
+use super::contracts::into_mix;
 use super::profiles::{
     MixFile, Part, PortionFile, ProfileFile, Profiles, with_profile_keys, without_traffic,
 };
@@ -85,6 +86,8 @@ pub(super) struct GroupFile {
     pub(super) parts: Vec<Part>,
     /// The keys of a profile that it has itself.
     pub(super) own: ProfileFile,
+    /// Which text brought it into the run: 0 for the scenario itself.
+    pub(super) added_at: u64,
 }
 
 fn parts(mix: Option<&Spanned<MixFile>>, count: u32) -> Vec<Part> {
@@ -111,9 +114,11 @@ impl From<WrittenGroup> for GroupFile {
                 open_session_after: group.open_session_after,
                 traffic: group.traffic,
                 server: group.server,
+                contract: group.contract,
                 mobility: group.mobility,
                 ..ProfileFile::default()
             },
+            added_at: 0,
         }
     }
 }
@@ -135,11 +140,20 @@ impl GroupFile {
 
     pub(super) fn into_group(self, profiles: &Profiles) -> Group {
         let gnbs = self.gnbs.value.iter();
+        let gnbs = gnbs.map(|gnb| gnb.value.clone()).collect();
+        let (count, first_supi) = (self.count.value, self.first_supi.value);
+        let contract = into_mix(self.own.contract.as_ref());
+        let added_at = self.added_at;
+        let portions = self.into_portions(profiles);
+        let mut own = portions.iter().map(|portion| &portion.profile);
+        let shares = own.any(|profile| profile.contract.is_some());
         Group {
-            count: self.count.value,
-            first_supi: self.first_supi.value,
-            gnbs: gnbs.map(|gnb| gnb.value.clone()).collect(),
-            portions: self.into_portions(profiles),
+            count,
+            first_supi,
+            gnbs,
+            contract,
+            added_at: if shares { added_at } else { 0 },
+            portions,
         }
     }
 
@@ -283,6 +297,7 @@ impl File {
             group.own.check_behavior(problems);
         }
         group.check_mix(&self.profiles, problems);
+        self.check_contract_of_group(group, problems);
         self.check_place(group, problems);
         self.check_server(group, problems);
     }

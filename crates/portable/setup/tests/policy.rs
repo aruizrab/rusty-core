@@ -294,3 +294,41 @@ fn registered_phones_follow_their_limit() {
     assert_eq!(run.log.limits.len(), 18);
     assert_eq!((run.log.changed, run.log.not_changed), (0, 0));
 }
+
+/// Without any step, and for a direction that a contract leaves out, the usual rate counts.
+#[test]
+fn contracts_say_what_sessions_and_phones_may_use() {
+    let contracts = "contracts:
+  low: {session_rate: {uplink: 1Mbps, downlink: 5Mbps}, phone_rate: {downlink: 7Mbps}}
+  high: {session_rate: {downlink: 200Mbps}}
+groups:
+";
+    let yaml = with("").replace("groups:\n", contracts);
+    let yaml = yaml.replacen("    slice: \"2\"\n", "    contract: low\n", 1);
+    let yaml = yaml.replacen("    slice: \"1\"\n", "    contract: high\n", 1);
+    let mut run = Run::new(&yaml);
+    run.until(9);
+    let count = |all: Vec<(u64, u64)>, one| all.into_iter().filter(|it| *it == one).count();
+    assert_eq!(run.limits().len(), 7);
+    assert_eq!(count(run.limits(), (1_000, 5_000)), 5);
+    assert_eq!(count(run.limits(), (50_000, 200_000)), 2);
+    assert_eq!(count(run.limits_of_phones(), (1000, 7)), 5);
+    assert_eq!(count(run.limits_of_phones(), (1000, 1000)), 2);
+}
+
+/// A policy says only what it says, and the contract the rest.
+#[test]
+fn a_policy_wins_over_a_contract() {
+    let yaml = with(
+        "  a: {at: 3500ms, for: 4s, who: pcf, do: change_policy, slice: \"1\", session_rate: {uplink: 2Mbps}}",
+    );
+    let contracts = "contracts: {low: {session_rate: {uplink: 1Mbps, downlink: 5Mbps}}}\ngroups:\n";
+    let yaml = yaml.replace("groups:\n", contracts);
+    let yaml = yaml.replacen("    slice: \"2\"\n", "    contract: low\n", 1);
+    let mut run = Run::new(&yaml);
+    let count = |run: &Run, one| run.limits().iter().filter(|it| **it == one).count();
+    run.until(7);
+    assert_eq!(count(&run, (2_000, 5_000)), 5);
+    run.until(10);
+    assert_eq!(count(&run, (1_000, 5_000)), 5);
+}

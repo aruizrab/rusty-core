@@ -374,14 +374,14 @@ groups:
     gnbs: [gnb-1]
     slice: "1"
     open_session_after: 100ms
-    traffic: {every: 1s, timing: steady, uplink: {packets: 100, octets: 1358}, downlink: {packets: 200, octets: 1000}}
+    traffic: {app: {every: 1s, uplink: {packets: 100, octets: 1358}, downlink: {packets: 200, octets: 1000}}}
   upload:
     count: 1
     first_supi: imsi-999700000000101
     gnbs: [gnb-1]
     slice: "2"
     open_session_after: 100ms
-    traffic: {every: 10s, timing: steady, uplink: {packets: 10000, octets: 1358}, downlink: {packets: 100, octets: 1000}}
+    traffic: {app: {every: 10s, uplink: {packets: 10000, octets: 1358}, downlink: {packets: 100, octets: 1000}}}
 timeline:
   start: {at: 1s, who: [camera, upload], do: register}
   slow: {at: 10s, for: 10s, who: pcf, do: change_policy, slice: "1", session_rate: {uplink: 500kbps, downlink: 800kbps}, fault: true}

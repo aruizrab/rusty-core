@@ -188,7 +188,7 @@ fn subscribers(keys: &KeyFile) -> Result<BTreeMap<Supi, Subscriber>, InvalidSlic
             slices: SubscribedSlices::new(default, other)?,
             // An outside gNB should get one (TS 38.413 §8.2.1.2).
             ue_ambr: Some(PHONE_LIMIT),
-            data_networks: data_networks(slices),
+            data_networks: data_networks(slices, None),
         };
         Ok((supi, subscriber))
     });

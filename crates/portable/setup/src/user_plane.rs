@@ -10,12 +10,12 @@ use rusty_core_codec::{
     pfcp::{self, NetworkInstance, Timestamp},
     sbi::nudm::{Allowed, DefaultQos, SessionData},
     session::{
-        Ambr, Arp, ArpPriority, BitRate, FiveQi, Protected, Protection, SessionType, SscMode,
+        Ambr, Arp, ArpPriority, FiveQi, Protected, Protection, SessionType, SscMode,
         TrafficProtection,
     },
 };
 use rusty_core_node::NodeId;
-use rusty_core_scenario::{self as scenario, Name, UserTraffic};
+use rusty_core_scenario::{self as scenario, Contract, Name, UserTraffic};
 use rusty_core_smf::{self as smf, AddressRange, Anchor, DataNetwork, Smf, UpfChoice};
 use rusty_core_types::{Dnn, GnbId, SmallMap, Snssai};
 use rusty_core_upf::{self as upf, Gnbs};
@@ -178,6 +178,12 @@ fn internet() -> Dnn {
     INTERNET.parse().expect("a valid name")
 }
 
+/// The most that a data session may use if no contract says it.
+pub(crate) const SESSION_LIMIT: Ambr = {
+    let (uplink, downlink) = Contract::USUAL_SESSION_RATE;
+    Ambr { downlink, uplink }
+};
+
 /// Every slice has the same SMF.
 pub(crate) fn smf_choices(
     slices: &[Snssai],
@@ -196,8 +202,11 @@ pub(crate) fn smf_choices(
 }
 
 /// What a subscriber may do in every slice: open IPv4 sessions with the data network, on
-/// the terms of the operator.
-pub(crate) fn data_networks(slices: &[Snssai]) -> SmallMap<Snssai, SmallMap<Dnn, SessionData>> {
+/// the terms of the operator. `ambr` is the most of each session, if the operator does not decide that.
+pub(crate) fn data_networks(
+    slices: &[Snssai],
+    ambr: Option<Ambr>,
+) -> SmallMap<Snssai, SmallMap<Dnn, SessionData>> {
     let data = SessionData {
         types: Allowed {
             default: SessionType::Ipv4,
@@ -208,7 +217,7 @@ pub(crate) fn data_networks(slices: &[Snssai]) -> SmallMap<Snssai, SmallMap<Dnn,
             other: Vec::new(),
         },
         default_qos: None,
-        ambr: None,
+        ambr,
     };
     let networks = SmallMap::from([(internet(), data)]);
     let slices = slices.iter().copied();
@@ -268,10 +277,7 @@ pub(crate) fn smf(
                     preemptable: true,
                 },
             },
-            ambr: Ambr {
-                downlink: BitRate::new(100_000_000).expect("a valid rate"),
-                uplink: BitRate::new(50_000_000).expect("a valid rate"),
-            },
+            ambr: SESSION_LIMIT,
             protection,
         };
         (slice, BTreeMap::from([(internet(), network)]))

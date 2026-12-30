@@ -26,6 +26,7 @@ use crate::{
 };
 
 mod changes;
+mod contracts;
 mod drawn;
 mod groups;
 mod growth;
@@ -44,6 +45,7 @@ mod user_plane;
 mod values;
 mod who;
 
+use contracts::ContractFiles;
 use groups::GroupFile;
 pub use growth::Growth;
 use limits::{GnbLimitsFile, LimitsFile};
@@ -101,6 +103,11 @@ pub(crate) struct File {
     gnbs: BTreeMap<Name, GnbFile>,
     /// Simulated phones by name.
     phones: BTreeMap<Name, PhoneFile>,
+    /// What the network lets phones do, by the name of the contract. As soon as a file has this, phones, gNBs
+    /// and UPFs drop what is more than a rate.
+    #[serde(default)]
+    #[schemars(with = "BTreeMap<Name, contracts::ContractFile>")]
+    contracts: ContractFiles,
     /// What phones of groups are and do by themselves, by the name of the profile.
     #[serde(default, rename = "profiles")]
     #[schemars(with = "BTreeMap<ProfileName, changes::WrittenProfile>", transform = without_default)]
@@ -290,6 +297,11 @@ struct PhoneFile {
     /// How this phone and the core authenticate each other.
     #[serde(default, deserialize_with = "word")]
     authentication: Authentication,
+    /// The contract of the phone, from the section `contracts`, which says what the network lets it
+    /// do. If absent, it has the usual rates.
+    #[serde(default, deserialize_with = "present")]
+    #[schemars(with = "Name", transform = without_default)]
+    contract: Option<Spanned<Name>>,
 }
 
 /// Takes out the default `null`, which the key does not accept.
@@ -522,11 +534,12 @@ pub(crate) fn parse_with_hints(yaml: &str) -> Result<(Scenario, Vec<Problem>), V
     let mut hints = Problems::default();
     file.profile_hints(&mut hints);
     file.reach_hints(&mut hints);
-    let chosen = file.chosen_profiles();
+    file.contract_hints(&mut hints);
+    let chosen = file.chosen_kinds();
     let scenario = checked(file)?;
     for step in scenario.for_nobody() {
-        if let Some(at) = chosen.get(step) {
-            let message = "nobody who could do this step gets such a profile".to_owned();
+        if let Some((at, what)) = chosen.get(step) {
+            let message = format!("nobody who could do this step gets such a {what}");
             hints.add(*at, message);
         }
     }
@@ -920,6 +933,7 @@ impl File {
             }
         }
         self.check_profiles(problems);
+        self.check_contracts(problems);
         self.check_groups(problems);
         self.check_radio(problems);
         self.check_limits(problems);
@@ -1048,6 +1062,7 @@ impl File {
                 authentication: phone.authentication,
                 slice: None,
                 requested_slices: requested_slices(phone.requested_slices),
+                contract: phone.contract.map(|contract| contract.value),
                 movement: None,
             };
             (name, phone)
@@ -1081,6 +1096,9 @@ impl File {
             radio,
             limits,
             phones: phones.collect(),
+            contracts: (self.contracts.into_iter())
+                .map(|(name, contract)| (name, contract.value.into_contract()))
+                .collect(),
             groups: groups.collect(),
             timeline: timeline.collect(),
             capture: Capture {
