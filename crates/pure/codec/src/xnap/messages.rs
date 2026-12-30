@@ -10,9 +10,9 @@ use alloc::vec::Vec;
 use rusty_core_types::Guami;
 
 use super::{
-    AddedSession, AdmittedSession, Algorithms, AmfRegion, Bearers, Cause, Changed, DecodeError,
-    History, NotAdded, NotChanged, Outcome, PhoneChange, RefusedSession, ReleasedSessions, Sender,
-    SessionToAdd, TrackingAreas, UeContext, UeXnapId,
+    Activity, AddedSession, AdmittedSession, Algorithms, AmfRegion, Bearers, Cause, Changed,
+    DecodeError, History, NotAdded, NotChanged, Outcome, PhoneChange, RefusedSession,
+    ReleasedSessions, Sender, SessionToAdd, TrackingAreas, UeContext, UeXnapId,
 };
 use crate::ngap::{
     Criticality, CriticalityDiagnostics, EncodeError, Fault, GlobalCell, KGnb, TimeToWait,
@@ -354,6 +354,19 @@ messages! {
         /// Details.
         10 Ignore Optional diagnostics: CriticalityDiagnostics,
     }
+
+    /// The second gNB says whether the phone sends and gets packets there (TS 38.423 §9.1.2.22).
+    ///
+    /// It can also say so for each session and flow, and that a page was in vain. Neither is
+    /// implemented, and both are ignored.
+    ActivityNotification = 24 Initiating Ignore {
+        /// The number that the first gNB gave the phone.
+        23 Ignore Required first_id: UeXnapId,
+        /// The number that the second gNB gave the phone.
+        71 Ignore Required second_id: UeXnapId,
+        /// What the phone does there.
+        92 Ignore Optional activity: Activity,
+    }
 }
 
 impl Message {
@@ -384,7 +397,8 @@ impl Message {
             | Self::SNodeReleaseConfirm(_)
             | Self::SNodeChangeRequired(_)
             | Self::SNodeChangeConfirm(_)
-            | Self::SNodeChangeRefuse(_) => true,
+            | Self::SNodeChangeRefuse(_)
+            | Self::ActivityNotification(_) => true,
             Self::ErrorIndication(error) => error.source_id.is_some() || error.target_id.is_some(),
         }
     }
