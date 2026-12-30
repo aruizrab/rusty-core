@@ -9,9 +9,11 @@ use std::collections::BTreeMap;
 use std::num::NonZeroU64;
 use std::time::Duration;
 
-use rusty_core_node::Time;
+use rusty_core_node::{EventId, Input, Time};
 use rusty_core_scenario::Scenario;
-use rusty_core_setup::{AnyNode, CellLimits, NetworkLimits, Simulation, memory, memory_of_phones};
+use rusty_core_setup::{
+    AnyNode, CellLimits, Message, NetworkLimits, Simulation, Timer, memory, memory_of_phones,
+};
 
 const PING: &str = include_str!("../../../../scenarios/one-ping.yaml");
 const TRAFFIC: &str = include_str!("../../../../scenarios/traffic.yaml");
@@ -29,8 +31,10 @@ fn each_phone_counts() {
     };
     assert_eq!(memory_of_phones(80), 80 * PHONE);
     let each = (of(120) - of(20)) / 100;
-    // It has to start, too.
-    assert!((PHONE + 50..PHONE + 1000).contains(&each), "{each}");
+    // It has to start, too, which waits with its time and two numbers. The queue is half full.
+    let waits =
+        size_of::<(Time, EventId)>() + size_of::<u64>() + size_of::<Input<Message, Timer>>();
+    assert_eq!(each, PHONE + 2 * waits as u64);
 }
 
 /// The memory while a thousand pings wait on one interface.
