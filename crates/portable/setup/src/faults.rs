@@ -207,10 +207,10 @@ impl OnMessages {
 }
 
 /// Where a message is. `None` for commands and for what tells a node about a lost association or
-/// a phone that listens, because no network carries them.
+/// a phone that listens or is silent, because no network carries them.
 const fn interface(message: &Message) -> Option<FaultInterface> {
     Some(match message {
-        Message::Uplink(Uplink::Listen(_) | Uplink::StopListening(_))
+        Message::Uplink(Uplink::Listen(_) | Uplink::StopListening(_) | Uplink::Silence)
         // No node sends these.
         | Message::UplinkNotSent(_)
         | Message::DownlinkNotSent(_) => return None,
@@ -261,6 +261,7 @@ const fn octets(message: &mut Message) -> Option<&mut Vec<u8>> {
             | Uplink::LostSecond { .. }
             | Uplink::Listen(_)
             | Uplink::StopListening(_)
+            | Uplink::Silence
             | Uplink::Release,
         )
         | Message::Downlink(
