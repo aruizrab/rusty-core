@@ -95,6 +95,7 @@ fn a_refused_phone_can_vanish_before_its_connection_has_ended() {
     bench.protected(ServiceReject {
         cause: GmmCause::NoSuitableCells,
         sessions: None,
+        wait: None,
     });
     assert!(bench.phone().is_registered());
     assert_eq!(vanish(&mut bench, false), gone);
