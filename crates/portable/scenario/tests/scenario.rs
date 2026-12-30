@@ -120,7 +120,27 @@ fn rejects_what_it_does_not_understand() {
             "duplicate mapping key `seed`",
         ),
         ("seed: 1", "seed: -1", "seed:", "expected u64"),
-        ("seed: 1", "seed: 010", "seed:", "expected u64"),
+        (
+            "seed: 1",
+            "seed: 007",
+            "seed:",
+            "expected a whole number, but this is 007",
+        ),
+        (
+            "seed: 1",
+            "seed: 18446744073709551616",
+            "seed:",
+            "expected a whole number, but this is 18446744073709551616",
+        ),
+        ("seed: 1", "seed: 1.5", "seed:", "expected a whole number"),
+        ("seed: 1", "seed: one", "seed:", "expected a whole number"),
+        (
+            "timeline:\n",
+            "timeline:\n  null: {at: 1s, who: phone-1, do: register}\n",
+            "null:",
+            "null is not allowed here",
+        ),
+        ("seed: 1", "seed: 010", "seed:", "expected a whole number"),
         (
             "export_keys: true",
             "export_keys: yes",

@@ -110,6 +110,17 @@ impl<'de> Deserialize<'de> for Yaml {
                 Ok(Yaml::Plain(value.into()))
             }
 
+            // No number of a file is that large, so it is enough that it is one.
+            #[expect(clippy::cast_precision_loss, reason = "what is written stays known")]
+            fn visit_u128<E>(self, value: u128) -> Result<Yaml, E> {
+                Ok(Yaml::Plain((value as f64).into()))
+            }
+
+            #[expect(clippy::cast_precision_loss, reason = "what is written stays known")]
+            fn visit_i128<E>(self, value: i128) -> Result<Yaml, E> {
+                Ok(Yaml::Plain((value as f64).into()))
+            }
+
             fn visit_f64<E>(self, value: f64) -> Result<Yaml, E> {
                 Ok(Yaml::Plain(value.into()))
             }
@@ -192,7 +203,9 @@ impl Node {
                     key.keep_numbers(yaml);
                     value.keep_numbers(yaml);
                     // A key is always a name.
-                    if let Some(written) = &key.written {
+                    if !key.value.is_empty()
+                        && let Some(written) = &key.written
+                    {
                         key.value = Yaml::Plain(written.as_str().into());
                     }
                 }
@@ -430,6 +443,16 @@ impl<'de> Reader<'de> {
         .map_err(|wrong| wrong.at(self.0.referenced))
     }
 
+    fn whole_number<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Wrong> {
+        let is_whole =
+            matches!(&self.0.value, Yaml::Plain(Value::Number(it)) if it.is_u64() || it.is_i64());
+        if !is_whole {
+            let message = format!("expected a whole number, but this is {}", self.0);
+            return Err(Wrong::new(message).at(self.0.referenced));
+        }
+        self.deserialize_any(visitor)
+    }
+
     fn map<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Wrong> {
         if !matches!(&self.0.value, Yaml::Map(_)) {
             return Err(Wrong::custom("expected mapping start").at(self.0.referenced));
@@ -523,8 +546,36 @@ impl<'de> Deserializer<'de> for Reader<'de> {
         }
     }
 
+    fn deserialize_i16<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Wrong> {
+        self.whole_number(visitor)
+    }
+
+    fn deserialize_i32<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Wrong> {
+        self.whole_number(visitor)
+    }
+
+    fn deserialize_i64<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Wrong> {
+        self.whole_number(visitor)
+    }
+
+    fn deserialize_u8<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Wrong> {
+        self.whole_number(visitor)
+    }
+
+    fn deserialize_u16<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Wrong> {
+        self.whole_number(visitor)
+    }
+
+    fn deserialize_u32<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Wrong> {
+        self.whole_number(visitor)
+    }
+
+    fn deserialize_u64<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Wrong> {
+        self.whole_number(visitor)
+    }
+
     forward_to_deserialize_any! {
-        bool i8 i16 i32 i64 i128 u8 u16 u32 u64 u128 f32 f64 char bytes byte_buf unit
+        bool i8 i128 u128 f32 f64 char bytes byte_buf unit
         unit_struct tuple tuple_struct enum ignored_any
     }
 }

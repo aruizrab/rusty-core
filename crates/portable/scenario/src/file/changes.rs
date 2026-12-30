@@ -43,9 +43,13 @@ impl JsonSchema for Changes {
         describe(&mut schema, about);
         if let Some(Value::Object(keys)) = schema.get_mut("properties") {
             keys.remove("based_on");
-            if let Some(Value::Object(traffic)) = keys.get_mut("traffic") {
-                traffic.remove("minProperties");
-                traffic.insert("additionalProperties".to_owned(), stream.to_value());
+            if let Some(traffic) = keys.get_mut("traffic") {
+                // The names of streams have one pattern.
+                let streams = traffic.get_mut("patternProperties");
+                if let Some(Value::Object(streams)) = streams {
+                    let stream = stream.to_value();
+                    streams.values_mut().for_each(|it| *it = stream.clone());
+                }
             }
             keys.values_mut().for_each(or_none);
             let about = "The preset and its version, such as `simple_phone/1`. The command `rusty-core \

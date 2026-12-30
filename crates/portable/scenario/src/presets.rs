@@ -159,6 +159,12 @@ fn unknown_among(name: &str, all: &[&str]) -> String {
     }
 }
 
+/// What to say if there is no such preset.
+pub(crate) fn unknown_one(name: &ProfileName) -> Option<String> {
+    let is_known = FILES.iter().any(|(other, _)| *other == name.as_str());
+    (!is_known).then(|| unknown(name.as_str()))
+}
+
 /// The newest version of this preset, if it is another one.
 pub(crate) fn newer(name: &ProfileName) -> Option<&'static str> {
     newer_among(name.as_str(), &FILES.map(|(name, _)| name))
@@ -281,13 +287,21 @@ struct Merge<'a> {
 impl Merge<'_> {
     /// The keys of a profile or of something with a name in it.
     fn keys(&mut self, own: &[Entry], base: Map) -> Map {
-        self.entries(own, base, |merge, key, own, base| {
+        let mut merged = self.entries(own, base, |merge, key, own, base| {
             if NAMED.contains(&key) {
                 merge.names(own, base)
             } else {
                 own.to_vec()
             }
-        })
+        });
+        // Without the last thing in it, the whole is gone too. Nobody can write an empty one.
+        let is_there = |(key, value): &Entry| {
+            let own = own.iter().find(|(other, _)| other.name() == key.name());
+            let is_empty = own.is_some_and(|(_, own)| own.value.is_empty());
+            !NAMED.contains(&key.name()) || is_empty || !value.value.is_empty()
+        };
+        merged.retain(is_there);
+        merged
     }
 
     /// Things that have a name.

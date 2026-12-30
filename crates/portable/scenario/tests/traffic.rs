@@ -582,6 +582,14 @@ fn says_which_preset_a_device_is_now() {
     ] {
         rejects(&profile(keys), "person:", advice);
     }
+    rejects(
+        &edited(
+            "    profile: simple_camera/1\n",
+            "    profile: person\n    device: camera\n",
+        ),
+        "device:",
+        "Remove it here. The profile of these phones can have `preset: simple_camera/1`",
+    );
     // No version knew this.
     rejects(&phones("device: car"), "device:", "unknown field `device`");
 }

@@ -314,13 +314,12 @@
         "traffic": {
           "anyOf": [
             {
-              "additionalProperties": {
-                "$ref": "#/$defs/ChangedStream"
-              },
+              "additionalProperties": false,
               "maxProperties": 32,
+              "minProperties": 1,
               "patternProperties": {
                 "^[a-z0-9-]{1,63}$": {
-                  "$ref": "#/$defs/Stream"
+                  "$ref": "#/$defs/ChangedStream"
                 }
               },
               "type": "object"

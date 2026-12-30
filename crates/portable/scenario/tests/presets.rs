@@ -207,6 +207,10 @@ fn a_profile_changes_its_preset() {
         "{preset: simple_phone/1, open_session_after: none, traffic: none}",
         "{}",
     );
+    same(
+        "{preset: simple_phone/1, open_session_after: none, traffic: {app: none}}",
+        "{}",
+    );
     let other = "news: {every: 1min, downlink: {size: 20kB}}";
     same(
         &format!("{{preset: simple_phone/1, traffic: {{app: none, {other}}}}}"),
@@ -295,6 +299,49 @@ fn says_what_is_wrong_in_a_change() {
     ));
     let message = "there is no preset simple_phone/2, only simple_phone/1";
     assert_eq!(gone, [("simple_phone".to_owned(), message.to_owned())]);
+}
+
+#[test]
+fn hints_are_about_presets_that_only_inform() {
+    let app = format!("open_session_after: 1s, traffic: {{{APP}}}");
+    for (keys, expected) in [
+        (
+            "based_on: simple_phone/1",
+            Some("write `preset: simple_phone/1`"),
+        ),
+        (
+            &format!("based_on: simple_phone/9, {app}"),
+            Some("there is no preset simple_phone/9, only simple_phone/1"),
+        ),
+        (&format!("based_on: simple_phone/1, {app}"), None),
+        ("preset: simple_phone/1", None),
+    ] {
+        let yaml = with(&format!("p: {{{keys}}}"), "profile: p");
+        let (_, hints) = Scenario::parse_with_hints(&yaml).unwrap();
+        let messages: Vec<_> = hints.iter().map(|hint| &hint.message).collect();
+        match expected {
+            Some(text) => assert!(messages.iter().any(|it| it.contains(text)), "{messages:?}"),
+            None => assert!(messages.is_empty(), "{messages:?}"),
+        }
+    }
+}
+
+/// An editor marks what the schema refuses.
+#[test]
+fn the_schema_allows_changes_of_streams() {
+    let schema: Value = serde_json::from_str(&json_schema()).unwrap();
+    let traffic = &schema["$defs"]["ChangedPreset"]["properties"]["traffic"]["anyOf"][0];
+    let streams = traffic["patternProperties"].as_object().unwrap();
+    assert_eq!(streams.len(), 1);
+    for stream in streams.values() {
+        assert_eq!(stream["$ref"], "#/$defs/ChangedStream");
+    }
+    assert_eq!(traffic["additionalProperties"], false);
+    let stream = &schema["$defs"]["ChangedStream"]["anyOf"];
+    assert_eq!(stream[1]["const"], "none");
+    let uplink = &stream[0]["properties"]["uplink"]["anyOf"];
+    assert_eq!(uplink[1]["const"], "none");
+    assert_eq!(stream[0].get("required"), None);
 }
 
 /// The phones of a preset can be chosen by its name, and a run can get more of them.

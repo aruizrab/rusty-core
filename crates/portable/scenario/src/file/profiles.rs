@@ -721,6 +721,20 @@ impl File {
                 let message = format!("there is a newer version of this preset, {newer}");
                 hints.add(preset.referenced, message);
             }
+            if let Some(preset) = &profile.value.based_on {
+                let name = &preset.value;
+                let message = if profile.value.present().next().is_none() {
+                    Some(format!(
+                        "`based_on` only informs, so these phones do nothing by themselves. To get the \
+                         values of the preset, write `preset: {name}`"
+                    ))
+                } else {
+                    presets::unknown_one(name)
+                };
+                if let Some(message) = message {
+                    hints.add(preset.referenced, message);
+                }
+            }
             if !used.contains(name) {
                 let message = format!("no group has the profile {name}");
                 hints.add(profile.referenced, message);

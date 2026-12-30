@@ -206,7 +206,9 @@ fn say_device(name: &str, phones: &Yaml, is_group: bool, problems: &mut Problems
         "camera" => "simple_camera/1",
         _ => return,
     };
-    let advice = if phones.get("traffic").is_some() {
+    let advice = if phones.get("profile").is_some() {
+        format!("Remove it here. The profile of these phones can have `preset: {preset}`")
+    } else if phones.get("traffic").is_some() {
         "Remove it, because `traffic` says it already".to_owned()
     } else {
         // The presets open a session after a second. Whatever else the phones do is a change.
