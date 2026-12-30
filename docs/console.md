@@ -29,17 +29,19 @@ a note above the run says so.
 ## Build a network
 
 Start with nothing or with a [scenario file](scenarios.md), or press *Change it* while a scenario is open. Drag gNBs, phones, groups and UPFs to
-their places, or press their buttons. A phone uses the gNB that is next to it. Drop it onto another one to connect it there. Choose something to change
-its name, its gNBs or the number of phones, to say what it does and when, or to remove it. Each UPF reaches all gNBs until you say in its card which ones. With the keys, Enter chooses what has the focus, and Shift with the arrow keys moves it.
+their places, or press their buttons. A phone uses the gNB that is next to it. Drop it onto another one to connect it there, unless there is a map. Choose something to change
+its name, its gNBs or the number of phones, to say what it does and when, to let a gNB or UPF crash, or to remove it. Each UPF reaches all gNBs until you say in its card which ones. With the keys, Enter chooses what has the focus, and Shift with the arrow keys moves it.
 
-The file is next to the drawing and changes with it. You can also write there, and what the drawing has no buttons for, such as faults, stays as it is, with your
+The file is next to the drawing and changes with it. You can also write there, and what the drawing has no buttons for, such as lost messages, stays as it is, with your
 comments. Only the lines that a change is about become different. After each change, the core checks the file and
 says at the line and on the drawing what is wrong. Above 500 phones it does that only when you run it. More than 100 parts, or more than
 100,000 characters, are not drawn, and you can only change them in the file.
 
 Where phones and most gNBs stand is only for your eyes and is not saved. If the file has the section [`radio`](scenarios.md#movement), the
-places of the gNBs and groups are real ones in meters. A dotted line shows where the phones of a group are, and they use the gNB of the
-group that they hear best. A single phone has no place in the file and always hears its gNB, and so does a group without `area` or `points`.
+drawing is a map: the places of gNBs, phones and groups are real ones in meters, and nobody draws a line from a phone to a gNB, because
+the phones use the one that they hear best, which is not always the nearest. A dotted line shows where the phones of a group are. A phone that you add there is a group with
+`count: 1` in the file, because a phone under `phones` can't have a place yet ([#990](https://github.com/aruizrab/rusty-core/issues/990)). One that the file has there always hears the gNB that the file
+names, and has a line to it. So has a group without `area` or `points`, until you drag it to a place.
 The start page keeps the last five networks that you changed. They are gone when you close the page, so save the file. The browser asks you before that.
 
 ## Play a run

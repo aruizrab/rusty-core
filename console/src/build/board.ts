@@ -17,6 +17,7 @@ const HIGH = 340;
 const LEFT = -290;
 /** Marks that are nearer than this cover each other. */
 const CLOSE = 80;
+export const isClose = (a: Place, b: Place) => Math.abs(a[0] - b[0]) < CLOSE && Math.abs(a[1] - b[1]) < CLOSE;
 /** So much is in sight at least, in meters, because the next gNB will not stand next to the first one. */
 const LEAST = 1000;
 
@@ -89,7 +90,7 @@ export function boardOf(
   const marks = [
     ...elements.map((element) => ({
       ...mark(keyOf(element), element.kind === "gnbs" ? "gnb" : "phone", element.name),
-      ...(element.kind === "groups" && { isGroup: true, amount: element.count }),
+      ...(element.kind === "groups" && !element.isOne && { isGroup: true, amount: element.count }),
     })),
     ...core.functions.map((name) => mark(`core ${name}`, "function", name)),
     ...core.upfs.map(({ name }) => mark(`upfs ${name}`, "function", name)),
@@ -109,8 +110,8 @@ export function boardOf(
     const own: Place = scale && one.role === "phone" ? [tidy[0] - right + LEFT, tidy[1]] : tidy;
     [one.x, one.y] = position ? placeAt(scale, position) : (moved.get(one.key) ?? own);
     // The gNBs come first. The middle of a group is often where one of them stands, so its mark is below that.
-    if (position && one.isGroup) {
-      while (taken.some(([x, y]) => Math.abs(x - one.x) < CLOSE && Math.abs(y - one.y) < CLOSE)) one.y += CLOSE;
+    if (position && one.role === "phone") {
+      while (taken.some((other) => isClose(other, [one.x, one.y]))) one.y += CLOSE;
     }
     if (position) taken.push([one.x, one.y]);
   }
@@ -137,13 +138,18 @@ export function boardOf(
     link("core smf", `upfs ${name}`, ["N4"]);
     for (const server of reached) link(`upfs ${name}`, `core ${server}`, ["N6"]);
   }
+  /** From the place of a phone to its mark, if that is beside it. */
+  const leadOf = (element: Piece): Place[] => {
+    const mark = marks[at.get(keyOf(element)) as number] as Mark;
+    return [placeAt(scale as Scale, element.position as Position), [mark.x, mark.y]];
+  };
   const grounds = elements.flatMap((element) =>
     scale && element.ground
       ? [
           {
             key: keyOf(element),
-            is: element.ground.is,
-            places: element.ground.places.map((one) => placeAt(scale, one)),
+            is: element.isOne ? ("points" as const) : element.ground.is,
+            places: element.isOne ? leadOf(element) : element.ground.places.map((one) => placeAt(scale, one)),
           },
         ]
       : [],

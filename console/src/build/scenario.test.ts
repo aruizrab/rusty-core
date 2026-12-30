@@ -5,6 +5,7 @@ import {
   addGnb,
   addGroup,
   addPhone,
+  addPlaced,
   addStep,
   addUpf,
   begin,
@@ -277,6 +278,35 @@ describe("a scenario that people build", () => {
     assert.ok(users.some((one) => one.name === "walkers") && !users.some((one) => one.name === name));
   });
 
+  it("gives a single phone a place where the radio decides", () => {
+    const moving = example("moving-phones.yaml");
+    const { text, name } = addPlaced(moving, ["west", "middle"], { x: 40.4, y: 10 });
+    const area = "area: {from: {x: 40, y: 10}, to: {x: 40, y: 10}}";
+    assert.match(text, new RegExp(`phone-1:\n    count: 1\n.*\n    gnbs: \\[west, middle\\]\n    ${area}\n`));
+    const find = (now: string, who = name) => read(now).pieces.find((one) => one.name === who);
+    assert.deepEqual([find(text)?.isOne, find(text)?.position], [true, { x: 40, y: 10 }]);
+    const moved = find(move(text, name, { x: -5, y: 7 }));
+    assert.deepEqual([moved?.isOne, moved?.position], [true, { x: -5, y: 7 }]);
+    assert.equal(find(resize(text, name, 2))?.isOne, undefined, "two phones are a group");
+    for (const [from, to] of [
+      ["to: {x: 40, y: 10}", "to: {x: 41, y: 10}"],
+      ["to: {x: 40, y: 10}", "to: {x: 40, y: 11}"],
+    ] as const)
+      assert.equal(find(text.replace(from, to))?.isOne, undefined, "somewhere in an area");
+    assert.equal(addPlaced(text, ["west"], { x: 0, y: 0 }).name, "phone-2");
+  });
+
+  it("gives a group a place that has none yet", () => {
+    const { text, name } = addGroup(example("moving-phones.yaml"), ["west"], 4);
+    const placed = move(text, name, { x: 0, y: 50 });
+    assert.deepEqual(changes(text, placed), ["+    area: {from: {x: -100, y: -50}, to: {x: 100, y: 150}}"]);
+    const broken = placed.replace("{x: -100, y: -50}", "{x: here}");
+    assert.throws(() => move(broken, name, { x: 1, y: 1 }), Refusal, "what somebody wrote stays");
+    const way = text.replace(/( {2}group-1:\n)/, "$1    points: [here]\n");
+    assert.throws(() => move(way, name, { x: 1, y: 1 }), Refusal);
+    assert.throws(() => move(SMALL, "bus", { x: 1, y: 1 }), Refusal, "without a map there are no places");
+  });
+
   it("writes names that YAML would take for something else with quotes", () => {
     for (const name of ["123", "true", "null", "1e5", "0x1f", "2026-12-30", "no", "-", "-a"]) {
       const text = rename(rename(SMALL, "west", name), "bus", `${name.slice(0, 5)}-x`);
@@ -439,6 +469,17 @@ describe("a scenario that people build", () => {
     const { text, name } = addGroup(EMPTY.replace("gnbs: {}", "gnbs: {east: {}}"), ["east"], 3);
     assert.match(addStep(text, name, "ping"), /group-1-pings: {at: 7s, who: group-1, do: ping}/);
     assert.throws(() => addStep(SMALL, "west", "ping"), Refusal);
+  });
+
+  it("lets a gNB or UPF crash in the middle of the run", () => {
+    const long = endAt(SMALL, "41s");
+    const crashed = addStep(long, "upf", "restart");
+    assert.deepEqual(changes(long, crashed), ["+  upf-restarts: {at: 20s, who: upf, do: restart}"]);
+    assert.match(addStep(crashed, "upf", "restart"), /upf-restarts-2: {at: 21s, /);
+    const { text, name } = addUpf(long);
+    assert.match(addStep(text, name, "restart"), /upf-1-restarts: {at: 20s, who: upf-1, do: restart}/);
+    assert.match(addStep(long, "west", "restart"), /who: west, do: restart/);
+    assert.throws(() => addStep(long, "anna", "restart"), Refusal);
 
     const at = (typed: string) => read(retime(SMALL, "start", typed)).steps.find((one) => one.name === "start")?.at;
     assert.deepEqual(["7", "1500ms", "2 min"].map(at), ["7s", "1500ms", "2min"]);
