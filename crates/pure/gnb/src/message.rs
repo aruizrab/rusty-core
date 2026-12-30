@@ -9,9 +9,10 @@ use rusty_core_codec::{
         self, Cause, ChainingCount, DecodeError, EncodeError, NasPdu, NodeName, RanUeNgapId,
         RrcEstablishmentCause,
     },
+    rate::Way,
     rrc::{HandoverCommand, SecondGnbCommand},
     session::{Ambr, Protected, TrafficProtection},
-    traffic::{IpPacket, TunnelDatagram},
+    traffic::{Amount, IpPacket, TunnelDatagram},
     xnap,
 };
 use rusty_core_node::{HideKeys, NodeId};
@@ -92,6 +93,17 @@ pub enum Command {
         /// What it is like.
         neighbor: Neighbor,
     },
+    /// A phone goes to another gNB, whatever it hears. What it hears then counts again, so it can
+    /// come back.
+    HandOver {
+        /// The phone.
+        phone: NodeId,
+        /// The other gNB.
+        to: NodeId,
+        /// Whether the phone can hear that one at all. A real gNB learns this from what the phone
+        /// measures. If not, the phone stays.
+        hears: bool,
+    },
     /// A phone of this gNB uses another one too. If it uses a second one already, the other one
     /// takes its place.
     AddSecond {
@@ -140,6 +152,10 @@ pub enum Uplink {
         s_tmsi: Option<STmsi>,
         /// Its first message to the core.
         nas: NasPdu,
+        /// Whether it can use a second gNB (TS 37.340 §4.1.3.3). A real gNB asks for that, and the
+        /// phone answers with its `UECapabilityInformation` (TS 38.331 §5.6.1.3).
+        #[serde(default, skip_serializing_if = "Not::not")]
+        can_use_two: bool,
     },
     /// Another message to the core.
     Nas(NasPdu),
@@ -203,6 +219,7 @@ impl HideKeys for Uplink {
                 cause: _,
                 s_tmsi: _,
                 nas: NasPdu(_),
+                can_use_two: _,
             }
             | Self::Nas(NasPdu(_))
             | Self::HearsBetter(_)
@@ -543,6 +560,15 @@ pub enum Event {
         /// Whom it asked.
         path: HandoverPath,
     },
+    /// The operator wants a phone at another gNB, which does not happen. The phone stays.
+    HandoverNotStarted {
+        /// The phone.
+        phone: NodeId,
+        /// The other gNB.
+        to: NodeId,
+        /// Why.
+        why: WhyNoHandover,
+    },
     /// The other gNB does not take over the phone, which stays.
     HandoverFailed {
         /// The phone.
@@ -706,6 +732,19 @@ pub enum Event {
     Unsendable(EncodeError),
     /// A packet to or from a phone was dropped.
     PacketDropped(DropReason),
+    /// Packets were dropped, because the phone may not use more.
+    AboveRate {
+        /// The phone.
+        phone: NodeId,
+        /// The session that they are in.
+        session: PduSessionId,
+        /// Whether they are from or for the phone.
+        way: Way,
+        /// Which limit they are above.
+        rate: Rate,
+        /// How much was dropped.
+        amount: Amount,
+    },
     /// A UPF or another gNB sent a packet in a tunnel that cannot be read. It was answered if the specification asks
     /// for that.
     UnreadableTunnelPacket(gtpu::DecodeError),
@@ -728,6 +767,25 @@ pub enum HandoverPath {
     Xn,
 }
 
+/// Why a gNB does not even try to hand over a phone.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+pub enum WhyNoHandover {
+    /// It is the gNB that serves the phone.
+    AlreadyThere,
+    /// The phone has no connection here, or the core does not know it yet.
+    NoConnection,
+    /// The phone has no data session, which a request has to name.
+    NoSession,
+    /// The gNB does not know the other one.
+    NotNeighbor,
+    /// Another handover of the phone is under way.
+    Busy,
+    /// It cannot reach the AMF, or say what it has to.
+    NotSent,
+    /// The phone never hears the other one, because it does not move or may not use it.
+    NotHeard,
+}
+
 /// Why a handover does not happen.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum HandoverCause {
@@ -735,6 +793,15 @@ pub enum HandoverCause {
     N2(Cause),
     /// One of the two gNBs said so on Xn.
     Xn(xnap::Cause),
+}
+
+/// What limits all data sessions of a phone together: the lower one of these two (TS 23.501 §5.7.2.6).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+pub enum Rate {
+    /// What the AMF said for the phone (UE-AMBR).
+    Phone,
+    /// The sum of what the SMF said for each session (Session-AMBR).
+    Sessions,
 }
 
 /// Why a packet was dropped.

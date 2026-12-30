@@ -30,9 +30,9 @@ use rusty_core_codec::{
     rrc,
     session::{Ambr, BitRate},
     xnap::{
-        self, Cause, CauseProtocol, CauseRadioNetwork, HandoverCancel, HandoverPreparationFailure,
-        HandoverRequest, HandoverRequestAcknowledge, RefusedSession, UeContextRelease, UeXnapId,
-        XnSetupRequest,
+        self, Cause, CauseMisc, CauseProtocol, CauseRadioNetwork, HandoverCancel,
+        HandoverPreparationFailure, HandoverRequest, HandoverRequestAcknowledge, RefusedSession,
+        UeContextRelease, UeXnapId, XnSetupRequest,
     },
 };
 use rusty_core_crypto::{TargetCell, key};
@@ -543,7 +543,11 @@ fn a_phone_that_the_core_does_not_reach_here_is_released() {
         phone: PHONE,
         session: session(5),
     };
-    assert_eq!(bench.amf(answer)[0], Did::Reported(gone));
+    let told = Downlink::SessionReleased {
+        session: session(5),
+    };
+    let did = bench.amf(answer);
+    assert_eq!(did[..2], [Did::Reported(gone), Did::ToPhone(PHONE, told)]);
 }
 
 /// The phone is gone before the AMF has answered. The old gNB hears of it at once.
@@ -1185,4 +1189,18 @@ fn the_smf_hears_which_sessions_do_not_work_here() {
     assert_eq!(request.sessions.len(), 1);
     let failed = request.failed.as_ref().unwrap();
     assert_eq!(failed[0].session, session(6));
+}
+
+/// TS 38.423 §9.2.3.2 has a cause for operation and maintenance.
+#[test]
+fn an_operator_can_hand_a_phone_over() {
+    let mut bench = with_session();
+    let command = rusty_core_gnb::Command::HandOver {
+        phone: PHONE,
+        to: OTHER_GNB,
+        hears: true,
+    };
+    let done = bench.send(NodeId::new(0, 0), Message::Command(command));
+    let request = request(&done, OTHER_GNB);
+    assert_eq!(request.cause, Cause::Misc(CauseMisc::OmIntervention));
 }

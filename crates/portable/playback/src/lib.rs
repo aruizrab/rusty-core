@@ -20,11 +20,13 @@
 //! A snapshot has the seed of its scenario, from which all test keys follow. Treat it as you
 //! would treat the scenario.
 
+mod budget;
 mod pace;
 mod playback;
 mod snapshot;
 mod state;
 
+pub use budget::{Budget, Meter, advance_within};
 pub use pace::{Pace, Speed};
 pub use playback::{ChangeError, Place, Playback, Progress, Recorded, StartError, Until};
 pub use snapshot::{RestoreError, Restoring, SaveError, Snapshot};

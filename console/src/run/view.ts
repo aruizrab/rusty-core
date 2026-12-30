@@ -69,7 +69,7 @@ function matcher(run: Run, { phone, groups, procedure, routine }: Filter): (row:
   const names = (list: string[]) => new Set(list.map((name) => run.names.indexOf(name)).filter((at) => at !== NONE));
   const quietMessages = names(["HeartbeatRequest", "HeartbeatResponse"]);
   // These start by themselves over and over. Other timers wait for an answer that did not come.
-  const quietTimers = names(["Heartbeat", "Measurement", "Burst", "Misbehave"]);
+  const quietTimers = names(["Heartbeat", "Measurement", "Burst", "Push", "Misbehave"]);
   const quietReports = names(["Measured"]);
   const signalReport = run.names.indexOf("HearsBetter");
   const groupNumbers = run.interfaces.map(groupOf);

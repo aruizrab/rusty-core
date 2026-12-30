@@ -4,14 +4,8 @@ The console is a page that plays a run on a drawing of its network, message by m
 The run comes from a core in the page itself, or from the files of a [recorded one](datasets.md) on your disk. Neither
 leaves your computer.
 
-It is part of the [website](https://aruizrab.github.io/rusty-core/console/). To build that yourself, see
-[Landing page](landing-page.md#build-and-open-it). For recorded runs alone, [Node.js](https://nodejs.org) 22.18 or newer is enough:
-
-```sh
-cd console
-npm ci
-npm run dev       # Serves it on http://127.0.0.1:8123/
-```
+**[Open it on our website](https://aruizrab.github.io/rusty-core/console/).** There is nothing to install. To change it, or to serve it
+yourself, see [Work on the web console](../console/README.md#work-on-it).
 
 ## Open a run
 
@@ -34,9 +28,9 @@ a note above the run says so.
 
 ## Build a network
 
-Start with nothing or with a [scenario file](scenarios.md), or press *Change it* while a scenario is open. Drag gNBs, phones and groups to
+Start with nothing or with a [scenario file](scenarios.md), or press *Change it* while a scenario is open. Drag gNBs, phones, groups and UPFs to
 their places, or press their buttons. A phone uses the gNB that is next to it. Drop it onto another one to connect it there. Choose something to change
-its name, its gNBs or the number of phones, to say what it does and when, or to remove it. With the keys, Enter chooses what has the focus, and Shift with the arrow keys moves it.
+its name, its gNBs or the number of phones, to say what it does and when, or to remove it. Each UPF reaches all gNBs until you say in its card which ones. With the keys, Enter chooses what has the focus, and Shift with the arrow keys moves it.
 
 The file is next to the drawing and changes with it. You can also write there, and what the drawing has no buttons for, such as faults, stays as it is, with your
 comments. Only the lines that a change is about become different. After each change, the core checks the file and

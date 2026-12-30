@@ -1,6 +1,7 @@
 //! Records a run in a directory.
 
 mod beside;
+mod whole;
 
 use std::env::consts;
 use std::fs::{self, File};
@@ -12,7 +13,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::thread;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
-use rusty_core_dataset::{Missing, News, Recorder};
+use rusty_core_dataset::{Missing, News, ReachedLimit, Recorder};
 use rusty_core_node::{Observer, RunEvent};
 use rusty_core_scenario::Scenario;
 use rusty_core_setup::{AnyNode, Event, Message, Simulation, Timer};
@@ -22,6 +23,7 @@ use crate::STACK;
 
 use beside::Beside;
 pub(crate) use beside::Queue;
+pub(crate) use whole::Unfinished;
 
 /// A run that is being recorded.
 pub(crate) struct Recording {
@@ -32,6 +34,7 @@ pub(crate) struct Recording {
     place: Option<Place>,
     /// Whether events are missing.
     has_gaps: bool,
+    size: Size,
 }
 
 /// Where the events of a run become files.
@@ -48,14 +51,34 @@ struct Keeper {
     directory: PathBuf,
     started_at: SystemTime,
     started: Instant,
-    /// How many octets its files have so far.
-    size: Arc<AtomicU64>,
+    size: Size,
     limit: Option<u64>,
     /// What completing it gave, if it is complete because it was full.
     full: Option<io::Result<Completed>>,
 }
 
 type FileRecorder = Recorder<BufWriter<Counted>, Create>;
+
+/// How many octets a recording has.
+#[derive(Clone, Default)]
+pub(crate) struct Size {
+    /// Those of its files so far.
+    written: Arc<AtomicU64>,
+    /// Those that are written at the end, as far as somebody has looked.
+    waiting: Arc<AtomicU64>,
+}
+
+impl Size {
+    pub(crate) fn octets(&self) -> u64 {
+        self.written.load(Ordering::Relaxed) + self.waiting.load(Ordering::Relaxed)
+    }
+
+    /// How much memory is needed for what is written at the end, roughly. Nearly all of it are measurements,
+    /// which take a fourth of what their text has.
+    pub(crate) fn memory(&self) -> u64 {
+        self.waiting.load(Ordering::Relaxed) / 4
+    }
+}
 
 /// How to record.
 pub(crate) struct Options {
@@ -64,6 +87,9 @@ pub(crate) struct Options {
     pub(crate) limit: Option<u64>,
     /// To record on another thread, if the system lets this program start one.
     pub(crate) beside: Option<Queue>,
+    /// Whether the directory is there already, empty and only for this recording. Then whoever made
+    /// it also removes it.
+    pub(crate) is_made: bool,
 }
 
 impl Options {
@@ -75,6 +101,7 @@ impl Options {
             readers: Readers::Usual,
             limit: None,
             beside: is_idle.then_some(Queue::SIMULATION),
+            is_made: false,
         }
     }
 }
@@ -175,24 +202,21 @@ pub(crate) struct Completed {
     pub(crate) problems: Vec<String>,
 }
 
-/// Records a simulation in a new directory while `run` runs it, and returns what that returned
-/// and what there is to say about the recording. `yaml` is the text of the scenario, and `jobs`
-/// how many simulations go on at the same time.
+/// Records a simulation in a directory while `run` runs it, and returns what that returned and what
+/// there is to say about the recording. `yaml` is the text of the scenario.
 pub(crate) fn record<T>(
     directory: &Path,
     scenario: &Scenario,
     yaml: &str,
-    jobs: usize,
+    options: &Options,
     simulation: &mut Simulation,
     run: impl FnOnce(&mut Simulation, &mut Recording) -> T,
-) -> Result<(T, Completed), String> {
-    let cannot_record = |error| format!("cannot record in {}: {error}", directory.display());
+) -> io::Result<(T, Completed)> {
     let (names, addresses) = (simulation.names.clone(), simulation.addresses.clone());
     let new = |create| Recorder::new(scenario, yaml, names, addresses, create);
-    let mut recording =
-        Recording::start(directory, &Options::simulation(jobs), new).map_err(cannot_record)?;
+    let mut recording = Recording::start(directory, options, new)?;
     let result = run(simulation, &mut recording);
-    let completed = recording.finish(Some(simulation)).map_err(cannot_record)?;
+    let completed = recording.finish(Some(simulation))?;
     Ok((result, completed))
 }
 
@@ -226,7 +250,7 @@ fn parents(directory: &Path) -> impl Iterator<Item = &Path> {
 }
 
 impl Recording {
-    /// Creates the directory, which must not exist yet, so that no run is ever
+    /// Creates the directory, which must not exist yet unless the options say so. So no run is ever
     /// overwritten or mixed with another.
     ///
     /// `new` starts the recorder, which creates its files through what it is given.
@@ -239,8 +263,9 @@ impl Recording {
             readers,
             limit,
             beside,
+            is_made,
         } = *options;
-        let above = create(directory, |it| {
+        let make = |it: &Path| {
             // Those above are of the user, and may hold other things.
             let readers = if it == directory {
                 readers
@@ -248,11 +273,16 @@ impl Recording {
                 Readers::Usual
             };
             create_for(readers, it)
-        })?;
+        };
+        let above = if is_made {
+            Vec::new()
+        } else {
+            create(directory, make)?
+        };
         let directory = directory.to_owned();
         let files = directory.clone();
-        let size = Arc::<AtomicU64>::default();
-        let sum = Arc::clone(&size);
+        let size = Size::default();
+        let sum = Arc::clone(&size.written);
         let create: Create = Box::new(move |name| {
             let file = File::create_new(files.join(name))?;
             let size = Arc::clone(&sum);
@@ -264,7 +294,7 @@ impl Recording {
                 directory: directory.clone(),
                 started_at: SystemTime::now(),
                 started: Instant::now(),
-                size,
+                size: size.clone(),
                 limit,
                 full: None,
             };
@@ -277,7 +307,7 @@ impl Recording {
             Ok(place) => place,
             Err(error) => {
                 // What cannot be removed either is not worse than the first problem.
-                if fs::remove_dir_all(&directory).is_ok() {
+                if !is_made && fs::remove_dir_all(&directory).is_ok() {
                     remove_empty(&above);
                 }
                 return Err(error);
@@ -288,6 +318,7 @@ impl Recording {
             above,
             place: Some(place),
             has_gaps: false,
+            size,
         })
     }
 
@@ -307,9 +338,17 @@ impl Recording {
 
     /// Records what was seen so far, unless that is happening already.
     pub(crate) fn flush(&mut self) {
-        if let Some(Place::Beside(beside)) = &mut self.place {
-            beside.flush();
+        match &mut self.place {
+            Some(Place::Beside(beside)) => beside.flush(),
+            Some(Place::Here(keeper)) => keeper.measure(),
+            None => {}
         }
+    }
+
+    /// To look at its size, which is a moment behind. Up to 16 MiB of rows for the event table in Parquet are
+    /// missing.
+    pub(crate) fn size(&self) -> Size {
+        self.size.clone()
     }
 
     /// Waits until everything is recorded that was seen so far. The rest is then recorded on this
@@ -409,7 +448,10 @@ impl Keeper {
     fn event(&mut self, event: &RunEvent<'_, Message, Timer, Event>) {
         if let Some(recorder) = &mut self.recorder {
             recorder.event(event);
-            if self.is_full() {
+            if let Some(limit) = self.limit.filter(|_| self.is_full()) {
+                if let Some(recorder) = &mut self.recorder {
+                    recorder.reached(ReachedLimit::RecordingOctets(limit));
+                }
                 self.full = Some(self.finish(None));
             }
         }
@@ -432,10 +474,17 @@ impl Keeper {
     /// counted.
     fn is_full(&self) -> bool {
         self.limit.is_some_and(|limit| {
-            let size = self.size.load(Ordering::Relaxed);
+            let size = self.size.written.load(Ordering::Relaxed);
             let recorder = self.recorder.as_ref();
             recorder.is_some_and(|it| it.problem().is_none() && size + it.waiting() >= limit)
         })
+    }
+
+    /// Lets others know how much is written at the end.
+    fn measure(&self) {
+        if let Some(recorder) = &self.recorder {
+            (self.size.waiting).store(recorder.waiting(), Ordering::Relaxed);
+        }
     }
 
     /// Completes the files, unless that has happened already.

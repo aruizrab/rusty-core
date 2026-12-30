@@ -12,7 +12,7 @@ export interface Appended {
   dropped: number;
 }
 
-/** So many events share their arrays. Nothing is copied when more come. */
+/** So many events share their arrays. Those that are full are never copied when more come. */
 const BLOCK = 1 << 14;
 
 const NUMBERS = ["id", "timeNs", "cause", "label", "timer", "expiresNs"] as const;

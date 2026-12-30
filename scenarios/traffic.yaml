@@ -42,9 +42,9 @@ groups:
     slice: "3"
     open_session_after: 1s
     traffic:
-      every: 5s
-      timing: steady
-      uplink: {packets: 2, octets: 200}
+      readings:
+        every: 5s
+        uplink: {packets: 2, octets: 200}
 
 timeline:
   people-arrive: {at: 1s, who: people, do: register, over: 5s}

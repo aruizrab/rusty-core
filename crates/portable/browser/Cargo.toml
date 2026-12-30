@@ -12,11 +12,7 @@ publish.workspace = true
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
-js-sys = "0.3.107"
 rusty-core-control = { path = "../control" }
-rusty-core-dataset = { path = "../dataset" }
-rusty-core-node.workspace = true
-rusty-core-playback = { path = "../playback" }
 wasm-bindgen = "0.2.130"
 
 [lints]

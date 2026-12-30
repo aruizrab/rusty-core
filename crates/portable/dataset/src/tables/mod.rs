@@ -31,7 +31,7 @@ use serde_json::{Map, Value, json};
 
 use self::{jsonl::Lines, labels::Labels, parquet::ParquetTable};
 use crate::node_name;
-use crate::private::Names;
+use crate::private::{Names, Privacy};
 use crate::sctp::Stream;
 
 /// Version of the columns and of what they mean. What is in `name` and `data` follows
@@ -82,6 +82,7 @@ pub struct Row<'a> {
 #[expect(missing_docs, reason = "they are the columns of the event tables")]
 pub struct Content {
     pub interface: Option<&'static str>,
+    /// If borrowed, a word of ours, without anything that JSON escapes.
     pub name: Option<Cow<'static, str>>,
     pub octets: Option<Vec<u8>>,
     /// JSON.
@@ -105,14 +106,7 @@ pub(crate) fn write_phones<W: Write + Send>(
 pub(crate) struct Sent {
     pub message: Message,
     /// What it says, if it is on N2 or Xn and can be read.
-    says: Option<Says>,
-}
-
-/// A message between nodes that are connected over SCTP.
-#[derive(Clone, Copy)]
-struct Says {
-    name: &'static str,
-    is_about_phone: bool,
+    says: Option<ngap::Kind>,
 }
 
 /// The interface and the name of a message.
@@ -617,21 +611,37 @@ impl<'a> Row<'a> {
 }
 
 impl Sent {
+    /// Leaves out what must not be recorded.
+    pub(crate) fn hidden(message: Observed<'_, Message>, privacy: &mut Privacy) -> Self {
+        // Whoever hides the keys has to decode the message, so this does not have to. Other
+        // identities can make it unreadable.
+        if let Message::N2(octets) = message.with_keys()
+            && privacy.names.is_none()
+            && let Some((octets, kind)) = ngap::readable_without_keys(octets)
+        {
+            return Self {
+                message: Message::N2(octets),
+                says: Some(kind),
+            };
+        }
+        Self::new(privacy.apply(message.without_keys()))
+    }
+
     /// `message` is already without what must not be recorded.
     pub(crate) fn new(message: Message) -> Self {
         let says = match &message {
             Message::N2(octets) => {
                 let received = ngap::Message::decode(octets).ok();
-                received.map(|ngap::Received { message, .. }| Says {
+                received.map(|ngap::Received { message, .. }| ngap::Kind {
                     name: message.name(),
-                    is_about_phone: message.is_ue_associated(),
+                    is_ue_associated: message.is_ue_associated(),
                 })
             }
             Message::Xn(octets) => {
                 let received = xnap::Message::decode(octets).ok();
-                received.map(|xnap::Received { message, .. }| Says {
+                received.map(|xnap::Received { message, .. }| ngap::Kind {
                     name: message.name(),
-                    is_about_phone: message.is_ue_associated(),
+                    is_ue_associated: message.is_ue_associated(),
                 })
             }
             _ => None,
@@ -641,7 +651,7 @@ impl Sent {
 
     /// Where the message belongs in its association. One that cannot be read may be about anything.
     pub(crate) fn stream(&self) -> Stream {
-        if self.says.is_some_and(|says| says.is_about_phone) {
+        if self.says.is_some_and(|says| says.is_ue_associated) {
             Stream::Phones
         } else {
             Stream::Common
@@ -682,35 +692,7 @@ impl Sent {
             Message::NssfCommand(command) => in_words("command", tagged(command)?),
             Message::PcfCommand(command) => in_words("command", tagged(command)?),
             Message::GnbCommand(command) => in_words("command", tagged(command)?),
-            Message::Uplink(uplink) => match uplink {
-                Uplink::Connect { cause, s_tmsi, nas } => {
-                    let mut content = on_n1(mem::take(&mut nas.0));
-                    content.data = present([("cause", json!(cause)), ("s_tmsi", json!(s_tmsi))])?;
-                    content
-                }
-                Uplink::Nas(nas) => on_n1(mem::take(&mut nas.0)),
-                Uplink::Data {
-                    session,
-                    flow,
-                    packet: IpPacket { octets, stands_for },
-                } => {
-                    let mut content = on_wire("radio", Some("Data"), mem::take(octets));
-                    content.data = present([
-                        ("session", json!(session)),
-                        ("flow", json!(flow)),
-                        ("stands_for", json!(stands_for)),
-                    ])?;
-                    content
-                }
-                uplink @ (Uplink::HearsBetter(_)
-                | Uplink::Arrive { .. }
-                | Uplink::UsesSecond { .. }
-                | Uplink::LostSecond { .. }
-                | Uplink::Listen(_)
-                | Uplink::StopListening(_)
-                | Uplink::Silence
-                | Uplink::Release) => in_words("radio", tagged(uplink)?),
-            },
+            Message::Uplink(uplink) => uplink_content(uplink)?,
             Message::Downlink(downlink) => match downlink {
                 Downlink::Nas(nas) => on_n1(mem::take(&mut nas.0)),
                 Downlink::Data {
@@ -752,6 +734,48 @@ impl Sent {
             },
         })
     }
+}
+
+/// It takes the octets out of the message, because it is the last to read them.
+fn uplink_content(uplink: &mut Uplink) -> io::Result<Content> {
+    Ok(match uplink {
+        Uplink::Connect {
+            cause,
+            s_tmsi,
+            nas,
+            can_use_two,
+        } => {
+            let mut content = on_n1(mem::take(&mut nas.0));
+            content.data = present([
+                ("cause", json!(cause)),
+                ("s_tmsi", json!(s_tmsi)),
+                ("can_use_two", json!(can_use_two.then_some(true))),
+            ])?;
+            content
+        }
+        Uplink::Nas(nas) => on_n1(mem::take(&mut nas.0)),
+        Uplink::Data {
+            session,
+            flow,
+            packet: IpPacket { octets, stands_for },
+        } => {
+            let mut content = on_wire("radio", Some("Data"), mem::take(octets));
+            content.data = present([
+                ("session", json!(session)),
+                ("flow", json!(flow)),
+                ("stands_for", json!(stands_for)),
+            ])?;
+            content
+        }
+        uplink @ (Uplink::HearsBetter(_)
+        | Uplink::Arrive { .. }
+        | Uplink::UsesSecond { .. }
+        | Uplink::LostSecond { .. }
+        | Uplink::Listen(_)
+        | Uplink::StopListening(_)
+        | Uplink::Silence
+        | Uplink::Release) => in_words("radio", tagged(uplink)?),
+    })
 }
 
 fn nanoseconds(duration: Duration) -> Value {
@@ -833,6 +857,7 @@ fn timer_content(timer: &Timer) -> io::Result<Content> {
         Timer::Ausf(timer) => tagged(timer),
         Timer::Smf(timer) => tagged(timer),
         Timer::Upf(timer) => tagged(timer),
+        Timer::DataNetwork(timer) => tagged(timer),
         Timer::Gnb(timer) => tagged(timer),
         Timer::Phone(timer) => tagged(timer),
     }
