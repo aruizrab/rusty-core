@@ -18,8 +18,10 @@ core=$(cargo metadata --locked --no-deps --format-version 1 | jq -er .target_dir
 printf 'to 10\nsave %s\n' "$work/snapshot.json" | "$core" play "$scenario" "$work/part" >/dev/null 2>&1
 
 node crates/portable/browser/tests/run.mjs "$work"
+# Somebody added something to this run in the browser.
+"$core" restore "$work/changed.json" "$work/changed" </dev/null >/dev/null 2>&1
 
-for name in whole part; do
+for name in whole part changed; do
   mkdir "$work/browser-$name"
   tar --extract --file "$work/$name.tar" --directory "$work/browser-$name" --strip-components 1
   # host.json says when and where the run took place, so a browser does not write it.

@@ -246,7 +246,8 @@ groups:
     gnbs: [west, east]
     requested_slices: ["1", "2", "3", "4"]
     open_session_after: 500ms
-    mobility: {model: path, speed: 200km/h, points: [{x: 50, y: 20}, {x: 950, y: 20}]}
+    points: [{x: 50, y: 20}, {x: 950, y: 20}]
+    mobility: {model: path, speed: 200km/h}
 timeline:
   join: {at: 1s, who: w, do: register}
   away: {at: 4s, who: nssf, do: withdraw_slice, slice: "2", tracking_areas: ["000001"]}
@@ -278,7 +279,8 @@ groups:
     gnbs: [west, east]
     requested_slices: ["2", "3"]
     open_session_after: 500ms
-    mobility: {model: path, speed: 200km/h, points: [{x: 50, y: 20}, {x: 950, y: 20}]}
+    points: [{x: 50, y: 20}, {x: 950, y: 20}]
+    mobility: {model: path, speed: 200km/h}
 timeline:
   join: {at: 1s, who: w, do: register}
   two: {at: 4s, who: nssf, do: withdraw_slice, slice: "2", tracking_areas: ["000001"]}
@@ -309,7 +311,8 @@ groups:
     gnbs: [west, east]
     requested_slices: ["2"]
     open_session_after: 500ms
-    mobility: {model: path, speed: 200km/h, points: [{x: 50, y: 20}, {x: 950, y: 20}]}
+    points: [{x: 50, y: 20}, {x: 950, y: 20}]
+    mobility: {model: path, speed: 200km/h}
 timeline:
   away: {at: 0s, who: nssf, do: withdraw_slice, slice: "2", tracking_areas: ["000001"]}
   join: {at: 1s, who: w, do: register}

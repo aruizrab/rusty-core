@@ -37,9 +37,9 @@ groups:
     gnbs: [west, middle, east]
     open_session_after: 1s
     device: smartphone
+    area: {from: {x: -200, y: -200}, to: {x: 1200, y: 200}}
     mobility:
       model: random_waypoint
-      area: {from: {x: -200, y: -200}, to: {x: 1200, y: 200}}
       speed: 15km/h
       pause: 10s
 
