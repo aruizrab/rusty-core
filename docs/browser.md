@@ -74,8 +74,8 @@ link.download = "dataset.tar";
 
 `file` is a tar archive with the files that [Datasets](datasets.md) describes, except `host.json`. `checksum` is the one
 that `rusty-core sim` prints. The second argument can be left out. Its `signal` ends the recording early.
-The snapshot of a run that somebody changed while it was running cannot be recorded yet, because a dataset has one
-scenario from its start to its end.
+If somebody added phones or faults to the run of the snapshot, the dataset has
+[these too](datasets.md#runs-that-somebody-changed).
 
 If the scenario has `export_keys: true`, the dataset has the keys of the simulated phones, as everywhere else. The
 control API never returns them.
