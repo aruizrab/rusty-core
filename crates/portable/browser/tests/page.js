@@ -154,7 +154,12 @@ const tests = {
   },
 
   // Before anything else records, because run.mjs counts what this loads.
-  async "the first recording loads the recorder"() {
+  async "only the first recording loads the recorder"() {
+    const core = new Core();
+    await playToTheEnd(core, await create(core, await load("/scenario.yaml")));
+    await wait(2000);
+    core.close();
+    await fetch("/loaded/later_octets", { method: "POST" });
     await Core.record({ scenario: await load("/scenario.yaml") });
     await fetch("/loaded/recorder_octets", { method: "POST" });
   },

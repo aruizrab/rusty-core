@@ -19,12 +19,16 @@ function measured(name, value) {
 const site = join(work, "site");
 
 // What the browser asks for, not what we think it needs: the files until the core has answered for the
-// first time, and those that the first recording asks for in addition.
+// first time, those that a live core asks for afterwards, which has to be none, and those of the first
+// recording.
 const loaded = new Map();
 const downloads = {};
 function count(name) {
-  downloads[name] = { files: [...loaded.keys()], octets: 0 };
-  for (const content of loaded.values()) downloads[name].octets += brotliCompressSync(content).length;
+  const before = Object.values(downloads).flatMap(({ files }) => files);
+  const files = [...loaded.keys()].filter((file) => !before.includes(file));
+  let octets = 0;
+  for (const file of files) octets += brotliCompressSync(loaded.get(file)).length;
+  downloads[name] = { files, octets };
   loaded.clear();
 }
 
@@ -74,7 +78,12 @@ if (error) {
 }
 for (const [name, { files, octets }] of Object.entries(downloads)) {
   measurements[name] = octets;
-  console.log(`${name} counts ${files.join(", ")}`);
+  console.log(`${name} counts ${files.join(", ") || "no file"}`);
+  const early = name !== "recorder_octets" && files.filter((file) => file.includes("recorder"));
+  if (early.length > 0) {
+    console.error(`error: the page loads ${early.join(", ")} although nothing is recorded`);
+    failed = true;
+  }
 }
 const { longest, start, task } = measurements.freeze;
 const meanwhile = late.filter((pause) => pause.start < start + longest && pause.end > start);
