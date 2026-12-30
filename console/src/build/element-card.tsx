@@ -22,6 +22,7 @@ const WORDS: Record<Action, string> = {
   close_session: "Close the data session",
   deregister: "Leave the network",
   switch_off: "Switch off",
+  vanish: "Vanish, as with an empty battery",
 };
 const ACTIONS = Object.keys(WORDS) as Action[];
 
@@ -144,18 +145,22 @@ export function ElementCard(props: {
             const what = WORDS[step.does as Action] ?? step.does;
             return (
               <div key={step.name}>
-                <Field
-                  isUnseen
-                  label={`When: ${what}`}
-                  title="From the start of the run, such as 2s or 1500ms"
-                  value={step.at}
-                  onDone={(typed) => onChange((text) => retime(text, step.name, typed))}
-                />
+                {step.start === undefined ? (
+                  <Field
+                    isUnseen
+                    label={`When: ${what}`}
+                    title="From the start of the run, such as 2s or 1500ms"
+                    value={step.at}
+                    onDone={(typed) => onChange((text) => retime(text, step.name, typed))}
+                  />
+                ) : (
+                  <small title="This can be changed in the text">{step.start}</small>
+                )}
                 <span>{what}</span>
                 <button
                   type="button"
                   class="tiny"
-                  aria-label={`Not: ${what}, at ${step.at}`}
+                  aria-label={`Not: ${what}, ${step.start === undefined ? "at " : ""}${step.start ?? step.at}`}
                   title="Take this away"
                   onClick={() => {
                     if (onChange((text) => removeStep(text, step.name))) card.current?.focus({ preventScroll: true });
