@@ -8,7 +8,7 @@ use std::time::Duration;
 use serde_json::Value;
 use serde_saphyr::Location;
 
-use super::{FORMAT, Problems, Time, radio::belongs_into_group, read};
+use super::{FORMAT, Problems, Time, radio::belongs_into_group};
 use crate::{
     Name, Problem,
     yaml::{Node, Yaml},
@@ -16,8 +16,8 @@ use crate::{
 
 /// What to change in a file of another format, or in one that only says that it has this one.
 /// `None` if nothing in it looks like another format.
-pub(super) fn problems(yaml: &str) -> Option<Vec<Problem>> {
-    let file: Yaml = read(yaml).ok()?;
+pub(super) fn problems(file: &Node) -> Option<Vec<Problem>> {
+    let file = &file.value;
     let format = file.get("format")?;
     let Yaml::Plain(Value::Number(found)) = &format.value else {
         return None;
@@ -35,7 +35,7 @@ pub(super) fn problems(yaml: &str) -> Option<Vec<Problem>> {
         problems.add(format.referenced, message);
         return problems.into_result().err();
     }
-    say_what_to_change(&file, &mut problems);
+    say_what_to_change(file, &mut problems);
     problems.into_result().err()
 }
 
@@ -135,7 +135,7 @@ fn say_what_to_change(file: &Yaml, problems: &mut Problems) {
 
     let faults = faults.into_iter().flat_map(|faults| faults.value.entries());
     for (name, fault) in faults {
-        let step = of_fault(names.take(&name.name), &fault.value);
+        let step = of_fault(names.take(name.name()), &fault.value);
         let message = format!("a fault is a step like others. In `timeline`, write `{step}`");
         problems.add(fault.referenced, message);
     }
@@ -152,8 +152,8 @@ fn say_what_to_change(file: &Yaml, problems: &mut Problems) {
     let groups = file.get("groups").into_iter();
     for (name, group) in groups.flat_map(|groups| groups.value.entries()) {
         if let Some(arrival) = group.value.get("arrival") {
-            let step = names.take(&format!("{}-register", name.name));
-            let step = of_arrival(step, &name.name, &arrival.value);
+            let step = names.take(&format!("{}-register", name.name()));
+            let step = of_arrival(step, name.name(), &arrival.value);
             let message = format!(
                 "a group registers in a step. Remove `arrival`, and in `timeline`, write `{step}`"
             );

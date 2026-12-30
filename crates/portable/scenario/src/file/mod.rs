@@ -9,7 +9,7 @@ use rusty_core_codec::nas;
 use rusty_core_types::{GnbId, PduSessionId, Plmn, Snssai, Supi, Tac};
 use schemars::JsonSchema;
 use serde::de::value::Error as ValueError;
-use serde::de::{DeserializeOwned, Error as _, IntoDeserializer as _};
+use serde::de::{DeserializeOwned, Error as _, IgnoredAny, IntoDeserializer as _};
 use serde::{Deserialize, Deserializer};
 use serde_saphyr::options::MergeKeyPolicy;
 use serde_saphyr::{Budget, Location, UserMessageFormatter};
@@ -90,9 +90,10 @@ pub(crate) struct File {
     /// Simulated phones by name.
     phones: BTreeMap<Name, PhoneFile>,
     /// What phones of groups are and do by themselves, by the name of the profile.
-    #[serde(default, rename = "profiles", deserialize_with = "present")]
+    #[serde(default, rename = "profiles")]
     #[schemars(with = "BTreeMap<ProfileName, profiles::ProfileFile>", transform = without_default)]
-    written_profiles: Option<Node>,
+    #[expect(dead_code, reason = "they are read by themselves")]
+    written_profiles: Option<IgnoredAny>,
     /// What these say, and the presets that groups name themselves.
     #[serde(skip)]
     profiles: Profiles,
@@ -462,24 +463,23 @@ pub(crate) fn table_formats(tables: Option<TablesFile>) -> Vec<TableFormat> {
 /// Reads a scenario, or says what has to change in one of an older format, also if only its
 /// `format` is new.
 fn read_scenario(yaml: &str) -> Result<File, Vec<Problem>> {
-    let file = read::<File>(yaml).map_err(|problem| vec![problem]);
-    let file = file.and_then(|mut file| {
-        let written = file.written_profiles.take();
-        // Another format is said before anything else.
-        if file.format.value == FORMAT {
-            let read = ReadProfiles::new(written, file.groups.values(), yaml)?;
-            file.profiles = read.presets;
-            file.profiles.extend(read.own.named);
-        }
-        Ok(file)
-    });
-    match file {
-        Ok(mut file) if file.format.value == FORMAT => {
-            file.find_members();
-            Ok(file)
-        }
-        file => Err(old::problems(yaml).unwrap_or_else(|| file.err().unwrap_or_default())),
+    let tree = read_tree(yaml).map_err(|problem| vec![problem])?;
+    let mut file = read_file(&tree).map_err(|found| old::problems(&tree).unwrap_or(found))?;
+    file.find_members();
+    Ok(file)
+}
+
+fn read_file(tree: &Node) -> Result<File, Vec<Problem>> {
+    let mut file: File = read_type(tree).map_err(|problem| vec![problem])?;
+    if file.format.value != FORMAT {
+        // Whoever calls this says more about it.
+        return Err(Vec::new());
     }
+    let written = tree.value.get("profiles");
+    let read = ReadProfiles::new(written, file.groups.values())?;
+    file.profiles = read.presets;
+    file.profiles.extend(read.own.named);
+    Ok(file)
 }
 
 pub(crate) fn parse(yaml: &str) -> Result<Scenario, Vec<Problem>> {
@@ -513,9 +513,12 @@ fn checked(file: File) -> Result<Scenario, Vec<Problem>> {
 
 /// Reads a scenario with another seed. The text is the same file with this seed in it.
 pub(crate) fn parse_with_seed(yaml: &str, seed: u64) -> Result<(String, Scenario), Vec<Problem>> {
-    let file = read_scenario(yaml)?;
-    let at = file.seed.referenced;
-    let mut scenario = checked(file)?;
+    let mut scenario = parse(yaml)?;
+    let tree = read_tree(yaml).map_err(|problem| vec![problem])?;
+    let at = tree
+        .value
+        .get("seed")
+        .map_or(Location::UNKNOWN, |seed| seed.referenced);
     scenario.seed = seed;
     let changed = replace(yaml, at, &seed.to_string());
     // With an alias or an anchor, there would be more to change than this number.
@@ -538,6 +541,27 @@ fn replace(text: &str, at: Location, with: &str) -> Option<String> {
     let before = text.get(..start)?;
     let after = text.get(start.checked_add(length)?..)?;
     Some([before, with, after].concat())
+}
+
+/// Reads any YAML with the place of everything in it.
+pub(crate) fn read_tree(yaml: &str) -> Result<Node, Problem> {
+    Node::parse(yaml, read)
+}
+
+/// Reads a type from a file that was read before. Fails at the first thing that it does not understand.
+///
+/// The library has a lot of code for each type that it reads. In a browser, everybody would have to
+/// download that, so all parts of a scenario are read from a tree.
+fn read_type<T: DeserializeOwned>(tree: &Node) -> Result<T, Problem> {
+    tree.read().map_err(|wrong| {
+        let (at, message) = wrong.into_parts();
+        let at = at.unwrap_or(tree.referenced);
+        Problem {
+            line: at.line().max(1),
+            column: at.column().max(1),
+            message,
+        }
+    })
 }
 
 /// Reads a file without looking for contradictions. Fails at the first thing that it does not

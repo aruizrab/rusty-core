@@ -6,13 +6,16 @@ use std::marker::PhantomData;
 use std::time::Duration;
 
 use rusty_core_types::Supi;
-use serde::de::{MapAccess, Visitor};
+use serde::de::{IgnoredAny, MapAccess, Visitor};
 use serde::{Deserialize, Deserializer};
 use serde_saphyr::Location;
 
 use super::profiles::{ProfileFile, Profiles, ReadProfiles};
-use super::{File, GroupFile, PhoneFile, Problems, StepFile, order, present, read, read_scenario};
-use crate::{Name, Problem, ProfileName, Scenario, spanned::Spanned, yaml::Node};
+use super::{
+    File, GroupFile, PhoneFile, Problems, StepFile, order, present, read_scenario, read_tree,
+    read_type,
+};
+use crate::{Name, Problem, ProfileName, Scenario, spanned::Spanned, yaml::Yaml};
 
 /// A piece of a scenario file. All its times count from the moment at which it is added.
 #[derive(Deserialize)]
@@ -23,8 +26,9 @@ pub(super) struct PieceFile {
     #[serde(default)]
     pub(super) groups: Section<GroupFile>,
     /// New profiles for new groups. These can also have those of the run.
-    #[serde(default, rename = "profiles", deserialize_with = "present")]
-    written_profiles: Option<Node>,
+    #[serde(default, rename = "profiles")]
+    #[expect(dead_code, reason = "they are read by themselves")]
+    written_profiles: Option<IgnoredAny>,
     /// What these say.
     #[serde(skip)]
     pub(super) profiles: Section<Spanned<ProfileFile>, ProfileName>,
@@ -262,9 +266,14 @@ fn extend<T, N: Ord + Display>(
 impl PieceFile {
     /// Fails at the first thing that it does not understand, or with all of that in the profiles.
     pub(super) fn read(yaml: &str) -> Result<Self, Vec<Problem>> {
-        let mut piece: Self = read(yaml).map_err(|problem| vec![problem])?;
-        let written = piece.written_profiles.take();
-        let read = ReadProfiles::new(written, piece.groups.named.values(), yaml)?;
+        let mut tree = read_tree(yaml).map_err(|problem| vec![problem])?;
+        if tree.value.is_empty() {
+            // Nothing at all is fine too, and reported elsewhere.
+            tree.value = Yaml::Map(Vec::new());
+        }
+        let mut piece: Self = read_type(&tree).map_err(|problem| vec![problem])?;
+        let written = tree.value.get("profiles");
+        let read = ReadProfiles::new(written, piece.groups.named.values())?;
         piece.profiles = read.own;
         piece.presets = read.presets;
         Ok(piece)

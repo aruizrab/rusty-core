@@ -24,7 +24,7 @@ use crate::{
     presets::{self, Presets},
     profile::rounded,
     spanned::Spanned,
-    yaml::{Key, Node, Yaml},
+    yaml::{Node, Yaml},
 };
 
 /// The section `profiles`.
@@ -123,26 +123,23 @@ pub(super) struct ReadProfiles {
 }
 
 impl ReadProfiles {
-    /// Reads the section `profiles` of this YAML.
+    /// Reads the section `profiles`.
     ///
     /// A profile can only be read as such once the values of its preset are in it.
     pub(super) fn new<'a>(
-        written: Option<Node>,
+        written: Option<&Node>,
         groups: impl Iterator<Item = &'a GroupFile>,
-        yaml: &str,
     ) -> Result<Self, Vec<Problem>> {
         let mut read = Self::default();
         let mut problems = Problems::default();
         let mut presets = Presets::default();
-        if let Some(mut written) = written {
-            written.keep_numbers(yaml);
-            let at = written.referenced;
-            if let Yaml::Map(profiles) = written.value {
+        if let Some(written) = written {
+            if let Yaml::Map(profiles) = &written.value {
                 for (name, profile) in profiles {
-                    read.add_own(name, profile, &mut presets, &mut problems);
+                    read.add_own(name, profile.clone(), &mut presets, &mut problems);
                 }
             } else {
-                problems.add(at, "expected profiles by their names".to_owned());
+                problems.add(written.referenced, "expected mapping start".to_owned());
             }
         }
         for group in groups {
@@ -159,13 +156,13 @@ impl ReadProfiles {
 
     fn add_own(
         &mut self,
-        name: Key,
+        name: &Node,
         profile: Node,
         presets: &mut Presets,
         problems: &mut Problems,
     ) {
         let at = name.referenced;
-        let name = match ProfileName::try_from(name.name) {
+        let name = match ProfileName::try_from(name.name().to_owned()) {
             Ok(name) => name,
             Err(message) => return problems.add(at, message),
         };

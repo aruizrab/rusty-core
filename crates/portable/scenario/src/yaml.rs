@@ -17,17 +17,10 @@ use crate::spanned::{SPANNED, known};
 #[derive(Clone, Debug)]
 pub(crate) enum Yaml {
     /// In the order of the file. The library refuses a key that comes twice.
-    Map(Vec<(Key, Node)>),
+    Map(Vec<(Node, Node)>),
     List(Vec<Node>),
     /// A text, a number, `true`, `false` or nothing.
     Plain(Value),
-}
-
-/// The name of something in a map, and where it is.
-#[derive(Clone, Debug)]
-pub(crate) struct Key {
-    pub(crate) name: String,
-    pub(crate) referenced: Location,
 }
 
 /// A value and where it is.
@@ -38,28 +31,18 @@ pub(crate) struct Node {
     pub(crate) referenced: Location,
     /// Where the value itself is written.
     defined: Location,
-    /// What is written there if it is no text, such as `000001` for the number 1. Only after
-    /// [`Node::keep_numbers`].
+    /// What is written there if it is no text, such as `000001` for the number 1.
     written: Option<String>,
-}
-
-impl Key {
-    pub(crate) fn new(name: &str) -> Self {
-        Self {
-            name: name.to_owned(),
-            referenced: Location::UNKNOWN,
-        }
-    }
 }
 
 impl Yaml {
     pub(crate) fn get(&self, key: &str) -> Option<&Node> {
         let mut entries = self.entries();
-        entries.find_map(|(name, value)| (name.name == key).then_some(value))
+        entries.find_map(|(name, value)| (name.name() == key).then_some(value))
     }
 
     /// What it has under each key. Nothing if it is no map.
-    pub(crate) fn entries(&self) -> impl Iterator<Item = (&Key, &Node)> {
+    pub(crate) fn entries(&self) -> impl Iterator<Item = (&Node, &Node)> {
         let map = match self {
             Self::Map(map) => map.as_slice(),
             Self::List(_) | Self::Plain(_) => &[],
@@ -130,16 +113,6 @@ impl<'de> Deserialize<'de> for Yaml {
     }
 }
 
-impl<'de> Deserialize<'de> for Key {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let key = crate::spanned::Spanned::<String>::deserialize(deserializer)?;
-        Ok(Self {
-            name: key.value,
-            referenced: key.referenced,
-        })
-    }
-}
-
 /// Like [`Spanned`](crate::spanned::Spanned), which leaves out where an alias points to.
 impl<'de> Deserialize<'de> for Node {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
@@ -182,7 +155,7 @@ impl Node {
         }
     }
 
-    pub(crate) const fn map(map: Vec<(Key, Self)>) -> Self {
+    pub(crate) const fn map(map: Vec<(Self, Self)>) -> Self {
         Self::new(Yaml::Map(map))
     }
 
@@ -190,12 +163,23 @@ impl Node {
         Self::new(Yaml::Plain(text.into()))
     }
 
+    /// Reads any YAML with this, which is a function of the library.
+    pub(crate) fn parse<E>(
+        yaml: &str,
+        read: impl FnOnce(&str) -> Result<Self, E>,
+    ) -> Result<Self, E> {
+        let mut node = read(yaml)?;
+        node.keep_numbers(yaml);
+        Ok(node)
+    }
+
     /// Keeps numbers as they are in `yaml`, from which this was read. Some of them are meant as a
     /// text, such as the tracking area `000001`.
-    pub(crate) fn keep_numbers(&mut self, yaml: &str) {
+    fn keep_numbers(&mut self, yaml: &str) {
         match &mut self.value {
             Yaml::Map(map) => {
-                for (_, value) in map {
+                for (key, value) in map {
+                    key.keep_numbers(yaml);
                     value.keep_numbers(yaml);
                 }
             }
@@ -224,7 +208,7 @@ impl Node {
         match &mut self.value {
             Yaml::Map(map) => {
                 for (key, value) in map {
-                    key.referenced = place;
+                    key.move_to(place);
                     value.move_to(place);
                 }
             }
@@ -234,6 +218,14 @@ impl Node {
                 }
             }
             Yaml::Plain(_) => {}
+        }
+    }
+
+    /// The text of a key. Nothing if it holds others, which no name does.
+    pub(crate) fn name(&self) -> &str {
+        match &self.value {
+            Yaml::Plain(Value::String(text)) => text,
+            _ => self.written.as_deref().unwrap_or_default(),
         }
     }
 
@@ -278,7 +270,7 @@ impl fmt::Display for Node {
                 f.write_str("{")?;
                 for (number, (key, value)) in map.iter().enumerate() {
                     let comma = if number > 0 { ", " } else { "" };
-                    write!(f, "{comma}{}: {value}", quoted(&key.name))?;
+                    write!(f, "{comma}{}: {value}", key)?;
                 }
                 f.write_str("}")
             }
@@ -308,9 +300,8 @@ const WIDTH: usize = 100;
 
 /// Writes the entries of a map as a file, with everything that is short on one line. `indent` is the
 /// number of spaces before each.
-pub(crate) fn write_map(map: &[(Key, Node)], indent: usize, out: &mut String) {
+pub(crate) fn write_map(map: &[(Node, Node)], indent: usize, out: &mut String) {
     for (key, value) in map {
-        let key = quoted(&key.name);
         let line = format!("{:indent$}{key}: {value}", "");
         let is_short = indent > 0 && line.chars().count() <= WIDTH;
         match &value.value {
@@ -327,23 +318,39 @@ pub(crate) fn write_map(map: &[(Key, Node)], indent: usize, out: &mut String) {
 }
 
 /// Why something cannot be read as a certain type.
+///
+/// It is in a box because all functions that read something return it.
 #[derive(Debug)]
-pub(crate) struct Wrong {
-    pub(crate) message: String,
+pub(crate) struct Wrong(Box<Reason>);
+
+#[derive(Debug)]
+struct Reason {
+    message: String,
     /// Unknown until it passes the value that it is about.
-    pub(crate) at: Option<Location>,
+    at: Option<Location>,
 }
 
 impl Wrong {
+    #[inline(never)]
     fn at(mut self, place: Location) -> Self {
-        self.at.get_or_insert(place);
+        self.0.at.get_or_insert(place);
         self
+    }
+
+    #[inline(never)]
+    fn new(message: String) -> Self {
+        Self(Box::new(Reason { message, at: None }))
+    }
+
+    /// Where it is, and what is wrong.
+    pub(crate) fn into_parts(self) -> (Option<Location>, String) {
+        (self.0.at, self.0.message)
     }
 }
 
 impl fmt::Display for Wrong {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.message)
+        f.write_str(&self.0.message)
     }
 }
 
@@ -351,10 +358,7 @@ impl std::error::Error for Wrong {}
 
 impl Error for Wrong {
     fn custom<T: fmt::Display>(message: T) -> Self {
-        Self {
-            message: message.to_string(),
-            at: None,
-        }
+        Self::new(message.to_string())
     }
 }
 
@@ -392,7 +396,19 @@ impl<'de> Deserializer<'de> for Reader<'de> {
 
     fn deserialize_any<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Wrong> {
         let read = match &self.0.value {
-            Yaml::Plain(value) => value.deserialize_any(visitor).map_err(Wrong::custom),
+            Yaml::Plain(Value::String(text)) => visitor.visit_str(text),
+            Yaml::Plain(Value::Bool(value)) => visitor.visit_bool(*value),
+            Yaml::Plain(Value::Number(number)) => {
+                if let Some(number) = number.as_u64() {
+                    visitor.visit_u64(number)
+                } else if let Some(number) = number.as_i64() {
+                    visitor.visit_i64(number)
+                } else {
+                    visitor.visit_f64(number.as_f64().unwrap_or(f64::NAN))
+                }
+            }
+            // The others are never single values.
+            Yaml::Plain(_) => visitor.visit_unit(),
             Yaml::List(values) => visitor.visit_seq(Values(values.iter())),
             Yaml::Map(map) => visitor.visit_map(Entries {
                 left: map.iter(),
@@ -408,6 +424,18 @@ impl<'de> Deserializer<'de> for Reader<'de> {
 
     fn deserialize_string<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Wrong> {
         self.text(visitor)
+    }
+
+    fn deserialize_identifier<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Wrong> {
+        self.text(visitor)
+    }
+
+    fn deserialize_option<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Wrong> {
+        if matches!(&self.0.value, Yaml::Plain(Value::Null)) {
+            visitor.visit_none()
+        } else {
+            visitor.visit_some(self)
+        }
     }
 
     fn deserialize_seq<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Wrong> {
@@ -443,8 +471,8 @@ impl<'de> Deserializer<'de> for Reader<'de> {
     }
 
     forward_to_deserialize_any! {
-        bool i8 i16 i32 i64 i128 u8 u16 u32 u64 u128 f32 f64 char bytes byte_buf option unit
-        unit_struct tuple tuple_struct enum identifier ignored_any
+        bool i8 i16 i32 i64 i128 u8 u16 u32 u64 u128 f32 f64 char bytes byte_buf unit
+        unit_struct tuple tuple_struct enum ignored_any
     }
 }
 
@@ -464,7 +492,7 @@ impl<'de> SeqAccess<'de> for Values<'de> {
 }
 
 struct Entries<'de> {
-    left: std::slice::Iter<'de, (Key, Node)>,
+    left: std::slice::Iter<'de, (Node, Node)>,
     value: Option<&'de Node>,
 }
 
@@ -479,8 +507,7 @@ impl<'de> MapAccess<'de> for Entries<'de> {
             return Ok(None);
         };
         self.value = Some(value);
-        let read = seed.deserialize(KeyReader(key));
-        read.map(Some).map_err(|wrong| wrong.at(key.referenced))
+        Reader(key).read(seed).map(Some)
     }
 
     fn next_value_seed<V: DeserializeSeed<'de>>(&mut self, seed: V) -> Result<V::Value, Wrong> {
@@ -488,61 +515,16 @@ impl<'de> MapAccess<'de> for Entries<'de> {
     }
 }
 
-struct KeyReader<'de>(&'de Key);
-
-impl<'de> Deserializer<'de> for KeyReader<'de> {
-    type Error = Wrong;
-
-    fn deserialize_any<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Wrong> {
-        visitor.visit_str(&self.0.name)
-    }
-
-    fn deserialize_newtype_struct<V: Visitor<'de>>(
-        self,
-        name: &'static str,
-        visitor: V,
-    ) -> Result<V::Value, Wrong> {
-        if name == SPANNED {
-            visitor.visit_newtype_struct(Placed(self))
-        } else {
-            visitor.visit_newtype_struct(self)
-        }
-    }
-
-    forward_to_deserialize_any! {
-        bool i8 i16 i32 i64 i128 u8 u16 u32 u64 u128 f32 f64 char str string bytes byte_buf option
-        unit unit_struct seq tuple tuple_struct map struct enum identifier ignored_any
-    }
-}
-
-/// Something with a place, which [`Spanned`](crate::spanned::Spanned) can read.
-trait HasPlace {
-    fn place(&self) -> Location;
-}
-
-impl HasPlace for Reader<'_> {
-    fn place(&self) -> Location {
-        self.0.referenced
-    }
-}
-
-impl HasPlace for KeyReader<'_> {
-    fn place(&self) -> Location {
-        self.0.referenced
-    }
-}
-
 /// Gives the same map as the YAML library: a mark, the value and its place.
-struct Placed<T>(T);
+struct Placed<'de>(Reader<'de>);
 
-impl<'de, T: Deserializer<'de, Error = Wrong> + HasPlace> Deserializer<'de> for Placed<T> {
+impl<'de> Deserializer<'de> for Placed<'de> {
     type Error = Wrong;
 
     fn deserialize_any<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Wrong> {
         visitor.visit_map(PlacedEntries {
-            place: self.0.place(),
-            value: Some(self.0),
-            is_first: true,
+            node: self.0.0,
+            next: 0,
         })
     }
 
@@ -552,32 +534,32 @@ impl<'de, T: Deserializer<'de, Error = Wrong> + HasPlace> Deserializer<'de> for 
     }
 }
 
-struct PlacedEntries<T> {
-    place: Location,
-    value: Option<T>,
-    is_first: bool,
+struct PlacedEntries<'de> {
+    node: &'de Node,
+    /// The number of the next entry.
+    next: u8,
 }
 
-impl<'de, T: Deserializer<'de, Error = Wrong>> MapAccess<'de> for PlacedEntries<T> {
+impl<'de> MapAccess<'de> for PlacedEntries<'de> {
     type Error = Wrong;
 
     fn next_key_seed<K: DeserializeSeed<'de>>(
         &mut self,
         seed: K,
     ) -> Result<Option<K::Value>, Wrong> {
+        self.next += 1;
         seed.deserialize(().into_deserializer()).map(Some)
     }
 
     fn next_value_seed<V: DeserializeSeed<'de>>(&mut self, seed: V) -> Result<V::Value, Wrong> {
-        if std::mem::take(&mut self.is_first) {
-            return seed.deserialize(().into_deserializer());
+        match self.next {
+            1 => seed.deserialize(().into_deserializer()),
+            2 => Reader(self.node).read(seed),
+            _ => {
+                let place = self.node.referenced;
+                let place = [("line", place.line()), ("column", place.column())];
+                seed.deserialize(MapDeserializer::new(place.into_iter()))
+            }
         }
-        if let Some(value) = self.value.take() {
-            return seed
-                .deserialize(value)
-                .map_err(|wrong| wrong.at(self.place));
-        }
-        let place = [("line", self.place.line()), ("column", self.place.column())];
-        seed.deserialize(MapDeserializer::new(place.into_iter()))
     }
 }

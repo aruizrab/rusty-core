@@ -8,8 +8,8 @@ use serde_json::Value;
 use serde_saphyr::Location;
 
 use crate::ProfileName;
-use crate::file::{Problems, read};
-use crate::yaml::{Key, Node, Wrong, Yaml, write_map};
+use crate::file::{Problems, read_tree};
+use crate::yaml::{Node, Wrong, Yaml, write_map};
 
 /// A preset, to show how a name is written.
 pub(crate) const EXAMPLE: &str = "simple_phone/1";
@@ -62,7 +62,7 @@ impl Preset {
             let mut values = String::new();
             write_map(entries(file.value.get("values")?), 0, &mut values);
             let sources = entries(file.value.get("sources")?).iter();
-            let sources = sources.map(|(way, source)| Some((way.name.clone(), said(source)?)));
+            let sources = sources.map(|(way, source)| Some((way.name().to_owned(), said(source)?)));
             Some(Self {
                 name,
                 kind: file.value.get("kind")?.text()?,
@@ -113,9 +113,7 @@ impl Preset {
 
 /// Only fails if a file of ours is wrong, which a test would find.
 fn parse(file: &str) -> Option<Node> {
-    let mut node: Node = read(file).ok()?;
-    node.keep_numbers(file);
-    Some(node)
+    read_tree(file).ok()
 }
 
 /// A source in words.
@@ -130,7 +128,7 @@ fn said(source: &Node) -> Option<String> {
     Some(format!("{kind}, {}", source.value.get("from")?.text()?))
 }
 
-fn entries(map: &Node) -> &[(Key, Node)] {
+fn entries(map: &Node) -> &[(Node, Node)] {
     match &map.value {
         Yaml::Map(map) => map,
         Yaml::List(_) | Yaml::Plain(_) => &[],
@@ -248,8 +246,8 @@ impl Presets {
 impl Merged {
     /// What to say if it could not be read as a profile.
     pub(crate) fn explain(&self, wrong: Wrong) -> (Location, String) {
-        let at = wrong.at.unwrap_or(self.node.referenced);
-        let mut message = wrong.message;
+        let (at, mut message) = wrong.into_parts();
+        let at = at.unwrap_or(self.node.referenced);
         let mut new = self.new.iter();
         if message.starts_with("missing field")
             && let Some(new) = new.find(|new| new.at == at)
@@ -271,7 +269,7 @@ struct Merge<'a> {
 
 impl Merge<'_> {
     /// The keys of a profile or of something with a name in it.
-    fn keys(&mut self, own: &[(Key, Node)], base: Vec<(Key, Node)>) -> Vec<(Key, Node)> {
+    fn keys(&mut self, own: &[(Node, Node)], base: Vec<(Node, Node)>) -> Vec<(Node, Node)> {
         self.entries(own, base, |merge, key, own, base| {
             if NAMED.contains(&key) {
                 merge.names(own, base)
@@ -282,11 +280,11 @@ impl Merge<'_> {
     }
 
     /// Things that have a name.
-    fn names(&mut self, own: &[(Key, Node)], base: Vec<(Key, Node)>) -> Vec<(Key, Node)> {
+    fn names(&mut self, own: &[(Node, Node)], base: Vec<(Node, Node)>) -> Vec<(Node, Node)> {
         let others = all_names(&base);
         let new = own.iter().filter(|(key, _)| {
             let mut base = base.iter();
-            !base.any(|(other, _)| other.name == key.name)
+            !base.any(|(other, _)| other.name() == key.name())
         });
         let new = new.map(|(_, value)| New {
             at: value.referenced,
@@ -299,12 +297,14 @@ impl Merge<'_> {
     /// Takes `own` instead of what is in `base`. `both` decides about two maps under the same key.
     fn entries(
         &mut self,
-        own: &[(Key, Node)],
-        mut base: Vec<(Key, Node)>,
-        both: fn(&mut Self, &str, &[(Key, Node)], Vec<(Key, Node)>) -> Vec<(Key, Node)>,
-    ) -> Vec<(Key, Node)> {
+        own: &[(Node, Node)],
+        mut base: Vec<(Node, Node)>,
+        both: fn(&mut Self, &str, &[(Node, Node)], Vec<(Node, Node)>) -> Vec<(Node, Node)>,
+    ) -> Vec<(Node, Node)> {
         for (key, value) in own {
-            let place = base.iter().position(|(other, _)| other.name == key.name);
+            let place = base
+                .iter()
+                .position(|(other, _)| other.name() == key.name());
             if matches!(&value.value, Yaml::Plain(Value::String(text)) if text == NOTHING) {
                 if let Some(place) = place {
                     base.remove(place);
@@ -312,7 +312,7 @@ impl Merge<'_> {
                     let message = format!(
                         "{} has no `{}` here that could be taken out, only {}",
                         self.preset,
-                        key.name,
+                        key.name(),
                         all_names(&base)
                     );
                     self.problems.add(key.referenced, message);
@@ -325,7 +325,7 @@ impl Merge<'_> {
             };
             let mut value = value.clone();
             if let (Yaml::Map(own), Yaml::Map(base)) = (&mut value.value, &mut old.value) {
-                *own = both(self, &key.name, own, std::mem::take(base));
+                *own = both(self, key.name(), own, std::mem::take(base));
             }
             *old = value;
         }
@@ -333,14 +333,13 @@ impl Merge<'_> {
     }
 }
 
-fn all_names(map: &[(Key, Node)]) -> String {
-    let names = map.iter().map(|(key, _)| format!("`{}`", key.name));
+fn all_names(map: &[(Node, Node)]) -> String {
+    let names = map.iter().map(|(key, _)| format!("`{}`", key.name()));
     names.collect::<Vec<_>>().join(", ")
 }
 
 fn written_out(yaml: &str) -> Option<String> {
-    let mut file: Node = read(yaml).ok()?;
-    file.keep_numbers(yaml);
+    let mut file = read_tree(yaml).ok()?;
     let mut presets = Presets::default();
     let mut problems = Problems::default();
     let groups = file.value.get("groups").map_or(&[][..], entries);
@@ -355,7 +354,7 @@ fn written_out(yaml: &str) -> Option<String> {
     let mut has_changed = false;
     let mut profiles = Vec::new();
     for (name, profile) in written {
-        used.retain(|used| *used != name.name);
+        used.retain(|used| used != name.name());
         let mut profile = profile.clone();
         if profile.value.get("preset").is_some() {
             has_changed = true;
@@ -364,10 +363,9 @@ fn written_out(yaml: &str) -> Option<String> {
                 return None;
             };
             // It comes first.
-            let place = keys.iter().position(|(key, _)| key.name == "preset")?;
-            let (mut key, value) = keys.remove(place);
-            BASED_ON.clone_into(&mut key.name);
-            keys.insert(0, (key, value));
+            let place = keys.iter().position(|(key, _)| key.name() == "preset")?;
+            let (_, name) = keys.remove(place);
+            keys.insert(0, (Node::text_of(BASED_ON), name));
         }
         profiles.push((name.clone(), profile));
     }
@@ -375,9 +373,9 @@ fn written_out(yaml: &str) -> Option<String> {
         has_changed = true;
         let mut profile = presets.values(&name, Location::UNKNOWN).ok()?;
         if let Yaml::Map(keys) = &mut profile.value {
-            keys.insert(0, (Key::new(BASED_ON), Node::text_of(&name)));
+            keys.insert(0, (Node::text_of(BASED_ON), Node::text_of(&name)));
         }
-        profiles.push((Key::new(&name), profile));
+        profiles.push((Node::text_of(&name), profile));
     }
     if !has_changed {
         return None;
@@ -386,12 +384,12 @@ fn written_out(yaml: &str) -> Option<String> {
         return None;
     };
     let profiles = Node::map(profiles);
-    let place = |name| sections.iter().position(|(key, _)| key.name == name);
+    let place = |name| sections.iter().position(|(key, _)| key.name() == name);
     if let Some(place) = place("profiles") {
         sections.get_mut(place)?.1 = profiles;
     } else {
         let place = place("groups")?;
-        sections.insert(place, (Key::new("profiles"), profiles));
+        sections.insert(place, (Node::text_of("profiles"), profiles));
     }
     let mut out =
         "# The scenario with all values of its presets. It gives the same run.\n".to_owned();
@@ -407,7 +405,10 @@ fn names_in(mix: &Node) -> Vec<String> {
     match &mix.value {
         Yaml::Plain(_) => mix.text().into_iter().collect(),
         Yaml::List(names) => names.iter().filter_map(Node::text).collect(),
-        Yaml::Map(shares) => shares.iter().map(|(key, _)| key.name.clone()).collect(),
+        Yaml::Map(shares) => shares
+            .iter()
+            .map(|(key, _)| key.name().to_owned())
+            .collect(),
     }
 }
 
@@ -482,7 +483,7 @@ mod tests {
             Yaml::Map(map) if !map.is_empty() => {
                 for (key, value) in map {
                     let dot = if way.is_empty() { "" } else { "." };
-                    ways(value, &format!("{way}{dot}{}", key.name), all);
+                    ways(value, &format!("{way}{dot}{}", key.name()), all);
                 }
             }
             _ => all.push(way.to_owned()),
@@ -502,16 +503,16 @@ mod tests {
             for way in &needed {
                 let mut sources = sources.iter();
                 assert!(
-                    sources.any(|(source, _)| covers(&source.name, way)),
+                    sources.any(|(source, _)| covers(source.name(), way)),
                     "{name}: {way} has no source"
                 );
             }
             for (source, _) in sources {
                 let mut needed = needed.iter();
                 assert!(
-                    needed.any(|way| covers(&source.name, way)),
+                    needed.any(|way| covers(source.name(), way)),
                     "{name}: there is no {}",
-                    source.name
+                    source.name()
                 );
             }
         }
