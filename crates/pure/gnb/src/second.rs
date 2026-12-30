@@ -969,6 +969,10 @@ impl Gnb {
     /// The phone has no second gNB from now on, without telling that one. Returns which one it was.
     fn forget_second(&mut self, id: RanUeNgapId, ctx: &mut Ctx<'_>) -> Option<Second> {
         let second = self.seconds.end_now(id, ctx)?;
+        if !second.is_quiet {
+            // What the phone did there does not count any more, and this gNB does not know when that was.
+            self.use_connection(id, ctx);
+        }
         if let Some(before) = second.replaces {
             // The phone does not go back to it.
             confirm_change(before, ctx);

@@ -9,8 +9,8 @@ work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 
 # Fails, and says why, if anything is wrong with the messages on standard input, one
-# per line in hexadecimal digits. The argument is the protocol: ngap, xnap, pfcp or
-# gtp.
+# per line in hexadecimal digits. The argument is the protocol: ngap, xnap, nr-rrc,
+# pfcp or gtp.
 dissect() {
   local protocol=$1 transport sent understood
   local fault='_ws.expert'
@@ -24,6 +24,9 @@ dissect() {
       ;;
     # That of XnAP, and its port (TS 38.422 §7).
     xnap) transport=(-S '38422,38422,61') ;;
+    # Wireshark 4.2 only shows the octets of a HandoverPreparationInformation inside of NGAP and XnAP,
+    # so it gets them on their own.
+    nr-rrc) transport=(-l 252 -P nr-rrc.handoverpreparationinformation_msg) ;;
     # Wireshark 4.2 reads two octets of the CP Function Features and has a note on the
     # third, which TS 29.244 §8.2.58 has. Below is a check that no other octet has it.
     pfcp)
@@ -103,9 +106,10 @@ cargo run --quiet --locked -p rusty-core-codec --example samples >"$work/signali
 cargo run --quiet --locked -p rusty-core-codec --example user_traffic_samples >"$work/both"
 sed -n 's/^ngap //p' "$work/signaling" >"$work/ngap"
 sed -n 's/^xnap //p' "$work/signaling" >"$work/xnap"
+sed -n 's/^nr-rrc //p' "$work/signaling" >"$work/nr-rrc"
 sed -n 's/^pfcp //p' "$work/both" >"$work/pfcp"
 sed -n 's/^gtpu //p' "$work/both" >"$work/gtp"
-for protocol in ngap xnap pfcp gtp; do
+for protocol in ngap xnap nr-rrc pfcp gtp; do
   dissect "$protocol" <"$work/$protocol"
   echo "Wireshark understands all $(wc -l <"$work/$protocol") messages of $protocol"
 done

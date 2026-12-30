@@ -1518,16 +1518,40 @@ fn a_phone_stays_while_it_uses_the_second_gnb() {
     assert_eq!(bench.run_until(after(14)), []);
     assert!(is_let_go(&bench.run_until(after(15))));
 
-    // Without the second gNB, only the first one counts.
-    let mut bench = shared_and_quiet();
-    bench.run_until(after(15));
-    leave_second(&mut bench);
-    assert!(is_let_go(&bench.run_until(after(20))));
-
     // This gNB lets nobody go.
     let mut bench = shared(&[5]);
     let done = xn(&mut bench, OTHER_GNB, activity(Activity::Inactive));
     assert_eq!(done, []);
+}
+
+/// Only the first gNB counts then, but it did not see what the phone sent until now.
+#[test]
+fn a_phone_is_not_quiet_when_it_has_just_lost_its_second_gnb() {
+    let ends: [End<'_>; 5] = [
+        &leave_second,
+        &|bench| xn(bench, OTHER_GNB, stops()),
+        &|bench| xn(bench, OTHER_GNB, give_back(&[5])),
+        &|bench| bench.phone(PHONE, LOST),
+        &|bench| starts_anew(bench, OTHER_GNB),
+    ];
+    for end in ends {
+        let mut bench = shared_and_quiet();
+        bench.run_until(after(15));
+        // It has not said that the phone is quiet there.
+        let mut quiet = Bench(bench.0.clone());
+        end(&mut bench);
+        assert_eq!(second(&bench), None);
+        assert!(!is_let_go(&bench.run_until(after(24))));
+        assert!(is_let_go(&bench.run_until(after(25))));
+
+        // It has said so.
+        quiet.phone(PHONE, from_phone(6));
+        xn(&mut quiet, OTHER_GNB, activity(Activity::Inactive));
+        quiet.run_until(after(20));
+        end(&mut quiet);
+        assert!(!is_let_go(&quiet.run_until(after(24))));
+        assert!(is_let_go(&quiet.run_until(after(25))));
+    }
 }
 
 #[test]
