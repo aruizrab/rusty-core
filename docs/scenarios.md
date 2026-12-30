@@ -1098,6 +1098,9 @@ timeline:
 - **A step `change_policy` wins over `slow_down`**, but it doesn't lift a `stop`.
 - **`data` needs `pcf: {}` in `network`**, because the [PCF](#policies-that-change) decides all this.
 - **For phones that are [added to a live run](control-api.md#calls)**, all times count from then on.
+- **After an outage between SMF and PCF, the limit can come minutes late**, and the phone goes on as before until then.
+  The SMF repeats a report that nobody answers after 2 seconds, and then after pauses twice as long. After more than
+  eight minutes it gives up, and the PCF never counts what that report said.
 - **Counting survives a restart** of the PCF. What a UPF or SMF had counted and not reported yet is lost when it restarts.
 
 Three steps change the data of phones, also while they are off:
