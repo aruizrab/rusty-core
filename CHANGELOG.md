@@ -9,8 +9,8 @@ says how a new section is made.
 ## [Unreleased]
 
 A scenario can name typical phones by [presets](docs/presets.md), and cells and links can have [limits](docs/scenarios.md#limits-of-the-network),
-so that messages wait and get lost as in a busy network. Phones can give their radio back when nothing goes through a data session,
-and they wait if a core says that it is busy.
+so that messages wait and get lost as in a busy network. A data session through which nothing goes can give its radio back while
+its phone stays connected, and phones wait if a core says that it is busy.
 
 **If you used 0.4.0:**
 
@@ -18,10 +18,12 @@ and they wait if a core says that it is busy.
   write instead, such as `profile: simple_phone/1`.
 - **Snapshots** that 0.4.0 saved cannot be restored.
 - **Events:** a run with data sessions has some more rows than in 0.4.0, also with the same seed, because the core now has timers with
-  which it repeats its requests. The columns stay the same. The message `Heard` is new: a gNB answers with it if a phone
-  connects again while something from its old connection is still on the way.
+  which it repeats its requests. The columns stay the same. The message `Heard` is new: a gNB answers with it when a phone
+  connects to it again after it had dropped its connection there, for example because it vanished, so that the phone can ignore
+  what is left of the old one.
 - **Phones that were added to a live run** are now in the table `phones`, and its column `preset` says which preset a phone has.
-- **Control API:** `registered_phones` and `data_sessions` no longer count phones that the core has given up.
+- **Control API:** `registered_phones` and `data_sessions` no longer count phones that the core has given up, or
+  forgotten in a restart.
 
 Everything that is new or different:
 
