@@ -491,7 +491,7 @@ timeline:
 | `at`, `after`, `with`, `each_after`, `when` | [When it begins](#when-a-step-begins) | One of them is required |
 | `who` | Who does it, or to whom it happens: a name, a list, or [some of many](#who-does-a-step) | Required, except with `each_after`: then it is everybody who did that step |
 | `do` | What happens | Required |
-| `for` | After how long it is undone: a time, or a range such as `{from: 1s, to: 5s}`. Only for messages, slices and policies | At the end of the run |
+| `for` | After how long it is undone: a time, or a range such as `{from: 1s, to: 5s}`. Only for messages, slices, policies and phones that [vanish](#phones-that-vanish) | At the end of the run, except that a phone stays away |
 | `over`, `gap`, `stages` | How the step [spreads](#many-phones-in-one-step) over many phones or gNBs | All at once |
 | `every`, `times` | How often it [repeats](#steps-that-repeat) | It happens once |
 | `fault` | Whether it is a fault, which the [labels](datasets.md#labels) of the event tables mark | `true` for what goes [wrong](#faults) and for phones that [misbehave](#misbehaving-phones), otherwise `false` |
@@ -589,6 +589,7 @@ fault of messages, it counts its rounds. A phone that misbehaves repeats that by
 | `register` | registers, as described under [Run](#run) |
 | `deregister` | leaves the network and stays on |
 | `switch_off` | leaves the network because it is switched off |
+| `vanish` | is gone without a word, as with an empty battery. See [Phones that vanish](#phones-that-vanish) |
 | `network_deregister` | is removed by the network, because it may not use it |
 | `open_session` | asks for a data session |
 | `close_session` | asks to release a data session |
@@ -635,6 +636,43 @@ waits until the core has connected the session again. If a step is not possible,
 that it could not. The same happens if the session is in use already, or if the network told
 the phone to wait before it asks again. A phone that registers again starts without data
 sessions.
+
+### Phones that vanish
+
+With `vanish`, a phone is gone from one moment to the next, whatever it is doing. It tells nobody, and hears nothing.
+Try [`dead-battery.yaml`](../scenarios/dead-battery.yaml), in which a crowd arrives, stays and leaves little by little.
+
+```yaml
+timeline:
+  arrive: {at: 1s, who: visitors, do: register, over: 10min}
+  dead: {at: 20min, for: {from: 1min, to: 10min}, who: {of: visitors, share: "10%"}, do: vanish, over: 5min}
+  leave: {at: 40min, who: visitors, do: deregister, over: 20min}
+```
+
+| Key | Says | If absent |
+|---|---|---|
+| `for` | After how long each phone is back, counted from its own turn. It then registers again. If it is a range, the time is chosen once, for all of them | It stays away until another step tells it to `register` |
+| `keeps_keys` | Whether it still has its keys when it is back, as after a time without coverage | `false` |
+
+- **The network finds out by itself.** The gNB lets a phone go that it has not heard for five seconds, and reports
+  `PhoneReleased` with the reason `PhoneSilent`. The core waits longer: it gives the phone up when it has been
+  [silent for too long](#quiet-phones), which takes over two hours with the usual `periodic_update`. If the phone had no
+  connection, nobody misses it before that. Five seconds is our choice, because 3GPP leaves it to the gNB. There is one gap: if the last message of the
+  phone was still on its way on a slow radio, and a fault then loses the answer to it, the gNB never notices.
+- **A phone that comes back registers from the start**, at the gNB that it then hears best. If the network still counts it
+  as registered, the AMF reports `StillRegistered` and ends what was left: the old connection and the data sessions (TS
+  24.501 §5.5.1.2.8 f). Sessions that a step had opened stay closed, and what phones do by themselves, such as
+  `open_session_after`, happens again.
+- **It knows its temporary identity, but not its keys**, unless it had left the network before or `keeps_keys` is `true`:
+  a phone stores its keys as valid only when it leaves (TS 24.501 §4.4.2.1). So the core authenticates it again. A phone
+  that vanishes during its very first registration has neither.
+- **Only who was registered, or was registering, comes back with `for`.** If another step tells the phone meanwhile to
+  `register`, `vanish`, leave or misbehave, that one counts, and `for` does nothing for this phone any more.
+  Not so with `network_deregister`, which such a phone does not hear. A phone that is away cannot leave, so a step that
+  tells it to makes the dataset [invalid](datasets.md#is-the-dataset-valid). To spare those who vanished, use `except`, as the example file does.
+- **A phone that floods is not registered**, so it does not come back by `for`.
+- **It is not a fault**, because it is everyday life. `fault: true` makes it one.
+- A phone that is due back only after the end of the run stays away.
 
 ### Who does a step
 
@@ -699,6 +737,7 @@ and without it, it repeats until the run ends. Each round is for the same ones, 
 time in it. The end of the run can cut the last round short.
 
 - `over`, `for` and the whole queue of a `gap` have to fit into `every`, so that one round is over before the next.
+  For phones that [vanish](#phones-that-vanish), `for` comes on top of the others, because each one is away for so long.
   If only the run decides who is in the queue, as with `at_gnb`, nobody checks that, and rounds can overlap.
 - Links, `withdraw_slice` and `change_policy` need `for` too, because otherwise nothing would end between two rounds.
 - `stages` and `every` exclude each other.
@@ -1145,6 +1184,33 @@ demands (T3519, §10.2).
 
 NEA1, NIA1, NEA3 and NIA3 are not implemented. They use SNOW 3G and ZUC. NIA0,
 which would leave signaling open to changes, cannot be chosen.
+
+## Protection of packets
+
+What phones send and receive over the radio is also protected. The SMF decides that for each data session and tells
+the gNB, also when the phone moves to another one (TS 33.501 §6.6.1). `user_traffic` in `network.security` changes what it wants:
+
+```yaml
+network:
+  security:
+    user_traffic: {integrity: preferred, ciphering: required}
+gnbs:
+  old: {id: 000001/24, tracking_area: "000001", cannot_protect: [integrity]}
+```
+
+`integrity` keeps others from changing the packets, and `ciphering` from reading them. Each can be:
+
+| Value | A gNB that cannot do it |
+|---|---|
+| `required`, the default | refuses the data session. A phone that has one elsewhere is not handed over to this gNB with it |
+| `preferred` | serves the phone without it. The SMF reports `LessProtected` |
+| `not_needed` | has nothing to do. The others do not protect the packets either |
+
+gNBs can do both, except for what `cannot_protect` names. The event `SessionSetUp` of a gNB says what the SMF wanted and
+what the gNB does. If a gNB hands a phone over with another policy than that of the SMF, the SMF corrects
+the new gNB, and reports `WrongProtection`.
+
+The simulated radio has no packets that somebody could read, so there the protection is only agreed on.
 
 ## Hash
 

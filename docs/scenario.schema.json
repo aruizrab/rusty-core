@@ -19,6 +19,11 @@
           "type": "string"
         },
         {
+          "const": "vanish",
+          "description": "The phone is gone from one moment to the next and tells nobody, as with an empty battery.\nWith `for`, it registers again after that time, if it was registered before or about to be.",
+          "type": "string"
+        },
+        {
           "const": "network_deregister",
           "description": "The network deregisters the phone (TS 24.501 §5.5.2.3).",
           "type": "string"
@@ -521,6 +526,14 @@
     "GnbFile": {
       "additionalProperties": false,
       "properties": {
+        "cannot_protect": {
+          "description": "What it cannot do for the packets of phones on the radio. It refuses data sessions that\nrequire it.",
+          "items": {
+            "$ref": "#/$defs/RadioProtection"
+          },
+          "type": "array",
+          "uniqueItems": true
+        },
         "height": {
           "description": "Height of its antenna above the ground in meters. If absent, what is usual in the\n`environment`: 35, 25 or 10.",
           "format": "uint8",
@@ -832,7 +845,7 @@
             "ciphering": "nea2",
             "concealment": "profile_a"
           },
-          "description": "How signaling is protected."
+          "description": "How signaling and the packets of phones are protected."
         },
         "servers": {
           "additionalProperties": false,
@@ -973,6 +986,26 @@
       ],
       "type": "object"
     },
+    "Protection": {
+      "description": "Whether the radio has to do something for the packets of a data session (TS 23.501 §5.10.3).",
+      "oneOf": [
+        {
+          "const": "required",
+          "description": "A gNB that cannot do it refuses the session.",
+          "type": "string"
+        },
+        {
+          "const": "preferred",
+          "description": "A gNB that cannot do it says so, and serves the session without it.",
+          "type": "string"
+        },
+        {
+          "const": "not_needed",
+          "description": "No gNB does it.",
+          "type": "string"
+        }
+      ]
+    },
     "RadioFile": {
       "additionalProperties": false,
       "description": "How well phones hear the gNBs, by the model of TR 38.901.",
@@ -1012,6 +1045,21 @@
       ],
       "type": "object"
     },
+    "RadioProtection": {
+      "description": "Something that a gNB can do for the packets of data sessions.",
+      "oneOf": [
+        {
+          "const": "integrity",
+          "description": "Nobody can change them.",
+          "type": "string"
+        },
+        {
+          "const": "ciphering",
+          "description": "Nobody can read them.",
+          "type": "string"
+        }
+      ]
+    },
     "Rate": {
       "description": "How much may be sent: a whole number from 1 to 65535 and one of the units kbps, Mbps, Gbps\nand Tbps. At most 4Tbps.\n\nAny such rate fits the message to the phone, but 65537kbps does not (TS 24.501 §9.11.4.14).",
       "pattern": "^[1-9][0-9]{0,4}(kbps|Mbps|Gbps|Tbps)$",
@@ -1019,7 +1067,7 @@
     },
     "Security": {
       "additionalProperties": false,
-      "description": "How signaling is protected. Integrity protection is always 128-NIA2.",
+      "description": "How signaling and the packets of phones are protected. The integrity protection of signaling is\nalways 128-NIA2.",
       "properties": {
         "ciphering": {
           "$ref": "#/$defs/Ciphering",
@@ -1030,6 +1078,10 @@
           "$ref": "#/$defs/Concealment",
           "default": "profile_a",
           "description": "Concealment of the permanent identity when a phone sends it."
+        },
+        "user_traffic": {
+          "$ref": "#/$defs/UserTraffic",
+          "description": "Protection of the packets of phones on the radio."
         }
       },
       "type": "object"
@@ -1185,11 +1237,16 @@
         },
         "for": {
           "$ref": "#/$defs/TimeOrRange",
-          "description": "After how long it is undone: messages are safe again, a slice comes back, or a policy\nends. It can be a range. Until the end of the run if absent."
+          "description": "After how long it is undone: messages are safe again, a slice comes back, a policy ends, or\neach phone that vanished registers again, counted from its own turn. It can be a\nrange. Until the end of the run if absent."
         },
         "gap": {
           "$ref": "#/$defs/Time",
           "description": "They do it one after the other, in the order of their numbers, with this time in between."
+        },
+        "keeps_keys": {
+          "default": false,
+          "description": "Whether a phone still has its keys when it comes back after `vanish`. Without it, a phone\nthat was not deregistered before has lost them, as with an empty battery (TS 24.501 §4.4.2.1).",
+          "type": "boolean"
         },
         "optional": {
           "default": false,
@@ -1479,6 +1536,23 @@
           "type": "string"
         }
       ]
+    },
+    "UserTraffic": {
+      "additionalProperties": false,
+      "description": "How gNBs have to protect the packets of data sessions on the radio (TS 33.501 §6.6.1). The\nsimulated radio only signals it.",
+      "properties": {
+        "ciphering": {
+          "$ref": "#/$defs/Protection",
+          "default": "required",
+          "description": "Whether nobody can read them."
+        },
+        "integrity": {
+          "$ref": "#/$defs/Protection",
+          "default": "required",
+          "description": "Whether nobody can change the packets."
+        }
+      },
+      "type": "object"
     },
     "Who": {
       "anyOf": [
