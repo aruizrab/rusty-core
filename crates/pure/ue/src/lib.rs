@@ -574,29 +574,32 @@ impl Phone {
                 session,
                 session_type,
                 dnn,
-            } => self.advance(ctx, |phone, state, ctx| {
-                // The phone does at once what it would have done later.
-                let had_plan = phone.retries.withdraw(session, ctx).is_some();
-                let wanted = Wanted {
-                    session,
-                    session_type,
-                    dnn,
-                    tries: 0,
-                    asks_again: true,
-                };
-                let State::Registered(mut registered) = state else {
-                    phone.open_later(wanted, phone.will_register(&state), ctx);
-                    return state;
-                };
-                // If the network told it to wait, the plan stays.
-                let must_wait = phone.waits.forbid(wanted.dnn.as_ref(), ctx.now());
-                let plan = (had_plan && must_wait).then(|| wanted.clone());
-                phone.open_session(&mut registered, wanted, ctx);
-                if let Some(wanted) = plan {
-                    phone.retries.lost(wanted);
-                }
-                phone.stay(registered, ctx)
-            }),
+            } => {
+                self.want_again(session);
+                self.advance(ctx, |phone, state, ctx| {
+                    // The phone does at once what it would have done later.
+                    let had_plan = phone.retries.withdraw(session, ctx).is_some();
+                    let wanted = Wanted {
+                        session,
+                        session_type,
+                        dnn,
+                        tries: 0,
+                        asks_again: true,
+                    };
+                    let State::Registered(mut registered) = state else {
+                        phone.open_later(wanted, phone.will_register(&state), ctx);
+                        return state;
+                    };
+                    // If the network told it to wait, the plan stays.
+                    let must_wait = phone.waits.forbid(wanted.dnn.as_ref(), ctx.now());
+                    let plan = (had_plan && must_wait).then(|| wanted.clone());
+                    phone.open_session(&mut registered, wanted, ctx);
+                    if let Some(wanted) = plan {
+                        phone.retries.lost(wanted);
+                    }
+                    phone.stay(registered, ctx)
+                });
+            }
             Command::CloseSession(session) => self.advance(ctx, |phone, state, ctx| {
                 if phone.retries.withdraw(session, ctx).is_some() {
                     let reason = SessionFailure::Withdrawn;

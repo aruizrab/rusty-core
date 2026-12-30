@@ -208,6 +208,20 @@ impl Phone {
         }
     }
 
+    /// The phone wants this session again, if it is not done with it yet.
+    pub(crate) fn want_again(&mut self, session: PduSessionId) {
+        // What waits for a registration or a connection.
+        let mut want = |wanted: &mut Wanted| {
+            wanted.asks_again |= wanted.session == session;
+            true
+        };
+        self.wanted.retain_mut(&mut want);
+        if let State::Registered(registered) = &mut self.state {
+            registered.retain_opening(&mut want);
+            registered.sessions.want_again(session);
+        }
+    }
+
     /// Time to ask for a session again.
     pub(crate) fn open_again(&mut self, session: PduSessionId, ctx: &mut Ctx<'_>) {
         let Some(Retry { mut wanted, .. }) = self.retries.take(session) else {

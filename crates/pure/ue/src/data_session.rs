@@ -242,6 +242,13 @@ impl DataSessions {
         }
     }
 
+    /// The phone wants this session again, if it is not done with it yet.
+    pub(crate) fn want_again(&mut self, session: PduSessionId) {
+        if let Some(entry) = self.all.get_mut(&session) {
+            entry.asks_again = true;
+        }
+    }
+
     /// The phone does not ask by itself again for this session, or for any if absent.
     pub(crate) fn stop_wanting(&mut self, session: Option<PduSessionId>) {
         let entries = self.all.iter();
@@ -499,8 +506,6 @@ impl Phone {
             });
             if reason == SessionFailure::MustWait {
                 self.retries.failed(wanted, reason);
-            } else if let Some(entry) = registered.sessions.all.get_mut(&id) {
-                entry.asks_again = true;
             }
             return;
         }

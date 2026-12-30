@@ -897,6 +897,54 @@ fn does_not_ask_again_for_what_nobody_wants() {
     asks_again_after(did.last().unwrap(), 1);
 }
 
+/// Before the phone could ask for it even once.
+#[test]
+fn asks_again_for_what_somebody_wants_once_more() {
+    let in_use = [not_opened(1, SessionFailure::InUse)];
+    for session in [None, Some(id(1))] {
+        for is_told_again in [false, true] {
+            let change_mind = |bench: &mut Bench| {
+                assert_eq!(bench.tell(Command::StopWanting(session)), NOTHING);
+                if is_told_again {
+                    assert_eq!(bench.ask(1), in_use);
+                }
+            };
+            let check = |mut bench: Bench, did: &[Did]| {
+                assert!(did.ends_with(&[asked(1, 1, None)]), "{did:?}");
+                let did = bench.smf(1, 1, reject(SmCause::NetworkFailure));
+                assert_eq!(did.len(), if is_told_again { 2 } else { 1 }, "{did:?}");
+                if is_told_again {
+                    asks_again_after(&did[1], 1);
+                }
+            };
+
+            // While it asks for a connection.
+            let mut bench = Bench::registered();
+            bench.radio(Downlink::Release);
+            let did = bench.ask(1);
+            service_request(&mut bench, &did);
+            change_mind(&mut bench);
+            let did = bench.protected(service_accept(&[]));
+            check(bench, &did);
+
+            // While it registers.
+            let mut bench = Bench::registered();
+            bench.protected(NetworkDeregistrationRequest {
+                register_again: true,
+                access: AccessType::ThreeGpp,
+                wait: None,
+                cause: None,
+            });
+            bench.radio(Downlink::Release);
+            assert_eq!(bench.ask(1), NOTHING);
+            change_mind(&mut bench);
+            let mut did = bench.protected(registration_accept());
+            did.extend(bench.wait(Duration::from_secs(10)));
+            check(bench, &did);
+        }
+    }
+}
+
 #[test]
 fn asks_five_times_for_a_session() {
     let mut bench = Bench::registered();
