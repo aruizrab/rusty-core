@@ -28,12 +28,12 @@ use rusty_core_codec::{
 };
 use rusty_core_crypto::key::{KGnb, NextHop};
 use rusty_core_node::NodeId;
-use rusty_core_types::GnbId;
+use rusty_core_types::{GnbId, PduSessionId};
 
 use crate::{
     data_sessions::{
-        FIRST, SECOND, accept, activated, answer, answer_update, gnb_set_up, items, later, offer,
-        open, say, sent_to_phone, session, transfer, transferred, update,
+        FIRST, SECOND, accept, activated, answer, answer_update, gnb_set_up, items, later, notify,
+        offer, open, say, sent_to_phone, session, transfer, transferred, update,
     },
     network::*,
     recovery::{age, offer_new_keys, protected},
@@ -93,6 +93,7 @@ fn told(sent: &[Sent]) -> Vec<(u64, HandoverState, Option<FromGnb>)> {
             user_plane,
             handover,
             release,
+            after: _,
         } = request.operation.clone();
         assert_eq!((nas, user_plane, release), (None, None, None));
         (context.0, handover.unwrap(), gnb)
@@ -457,6 +458,74 @@ fn a_phone_moves_without_a_session_that_stays() {
     } = suspended.operation;
     let down = Some(nsmf::UserPlaneState::Deactivated);
     assert_eq!((context, user_plane), (SECOND, down));
+    // The new gNB has nothing to let go of.
+    assert_eq!(log.n2, []);
+}
+
+/// The sessions that the new gNB is told to let go of.
+fn released_by_new_gnb(log: &Log) -> Vec<PduSessionId> {
+    let sessions = |message: &ngap::Message| match message {
+        ngap::Message::PduSessionResourceReleaseCommand(command) => {
+            assert_eq!(command.ran_ue_id, NEW_RAN_ID);
+            command.sessions.iter().map(|it| it.session).collect()
+        }
+        _ => Vec::new(),
+    };
+    log.n2.iter().flat_map(sessions).collect()
+}
+
+/// Its SMF knows nothing of the handover (TS 23.502 §4.9.1.3.3).
+#[test]
+fn a_new_session_with_the_number_of_one_that_moved_did_not_move() {
+    let (mut network, mut phone) = with_sessions();
+    let id = commanded(&mut network);
+    open(&mut network, &mut phone, 6, SmContextRef(9));
+    let log = network.n2_from(OTHER_GNB, arrived(id));
+    let completed: Vec<_> = (updates(&log.smf).iter())
+        .filter(|it| it.operation.handover == Some(HandoverState::Completed))
+        .map(|it| it.operation.context)
+        .collect();
+    assert_eq!(completed, [FIRST]);
+    // The new gNB still has the one before.
+    assert_eq!(released_by_new_gnb(&log), [session(6)]);
+}
+
+/// The new gNB lets go of what it took if it does not move, or has ended meanwhile. Else it would
+/// refuse it later (TS 38.413 §8.2.1.4).
+#[test]
+fn the_new_gnb_releases_what_did_not_move() {
+    // Its SMF refuses after the new gNB took it.
+    let (mut network, _) = with_sessions();
+    let id = prepare(&mut network).amf_ue_id;
+    let asked = network.n2_from(OTHER_GNB, accepted(id, &[5, 6], &[]));
+    let answers = [for_gnb(ToGnb::HandOver(Transfer(vec![5]))), stays()];
+    answer_all(&mut network, &asked, answers);
+    let log = network.n2_from(OTHER_GNB, arrived(id));
+    assert_eq!(released_by_new_gnb(&log), [session(6)]);
+    assert_eq!(updates(&log.smf).len(), 2);
+    // So it can get the session again.
+    let log = transfer(&mut network, SMF, 6, ToGnb::SetUp(Transfer(vec![4])));
+    assert!(matches!(
+        log.n2[..],
+        [ngap::Message::PduSessionResourceSetupRequest(_)]
+    ));
+
+    // It ends while the phone moves.
+    let gone = |network: &mut Network| notify(network, SMF, 6, SECOND).unwrap();
+    let (mut network, _) = with_sessions();
+    let id = commanded(&mut network);
+    gone(&mut network);
+    let log = network.n2_from(OTHER_GNB, arrived(id));
+    assert_eq!(released_by_new_gnb(&log), [session(6)]);
+    assert_eq!(told(&log.smf), [(1, HandoverState::Completed, None)]);
+
+    // Its SMF has it released already.
+    let (mut network, _) = with_sessions();
+    let id = commanded(&mut network);
+    transfer(&mut network, SMF, 6, ToGnb::Release(Transfer(vec![3])));
+    gone(&mut network);
+    let log = network.n2_from(OTHER_GNB, arrived(id));
+    assert_eq!(released_by_new_gnb(&log), [session(6)]);
 }
 
 /// Nothing is left of a handover that did not get far.

@@ -51,8 +51,8 @@ pub trait Operation {
     type Error;
 }
 
-/// Tells the requests of one function apart. It has a meaning only for that
-/// function, which must not use it again while an answer can still arrive, except to repeat the same
+/// Tells the requests of one function apart. The function counts up, also after a restart, so this
+/// says which of its requests came first too. It must not use one again, except to repeat the same
 /// request.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(transparent)]

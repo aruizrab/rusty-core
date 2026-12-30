@@ -222,7 +222,7 @@ that support JSON Schema use it for completion when the file starts with:
 |---|---|
 | `format` | Version of the file format, always 2. For older files, see [Files in format 1](#files-in-format-1) |
 | `seed` | Start of all random streams |
-| `network` | Identity of the network, its slices, its [UPFs and servers](#upfs-and-servers), and how it protects signaling |
+| `network` | Identity of the network, its slices, its [UPFs and servers](#upfs-and-servers), how it protects signaling, and its [equipment register](#devices-that-are-not-allowed) |
 | `radio` | How well phones hear the gNBs, for groups that [move](#movement). Can be absent |
 | `gnbs` | Simulated base stations, by name |
 | `phones` | Simulated phones, by name, and whether the core knows them |
@@ -240,7 +240,7 @@ on something that this version ignores.
 
 Everything needs a name of its own, because steps and the output only have that to tell things apart. So a gNB, a
 phone, a group, a UPF and a server cannot share a name. Nor can one be called `amf`, `ausf`, `udm`, `smf`, `internet` or
-`timeline`, nor `nssf` or `pcf` if the network has one, or like a phone of a group, such as `sensors-1`. Only a UPF can
+`timeline`, nor `nssf`, `pcf` or `eir` if the network has one, or like a phone of a group, such as `sensors-1`. Only a UPF can
 be called `upf`.
 
 Subscriber keys are not in the file. They are generated from the seed. Every
@@ -452,6 +452,27 @@ which then keeps the 1 Gbit/s of its subscription until it registers again.
 
 [`policy-changes.yaml`](../scenarios/policy-changes.yaml) shows data sessions that open before and during a change.
 
+## Devices that are not allowed
+
+A network can check the device of a phone and not only its subscription, for example to keep stolen ones out. With
+`eir` in the section `network`, it has an equipment identity register (5G-EIR, TS 29.511). `prohibited` lists the phones
+and groups whose devices the register does not allow. One phone of a group cannot be listed by itself, and a group that
+a live run adds, also as a copy of a listed one, is not on the list:
+
+```yaml
+network:
+  plmn: "999-70"
+  slices: ["1"]
+  eir: {prohibited: [phone-2]}
+```
+
+Each simulated phone has a device of its own, which follows from its SUPI. When a phone registers, the AMF asks it for
+the identity of its device (IMEISV) and asks the register about it (TS 23.502 §4.2.2.2.2). The core rejects a phone
+whose device is not allowed with cause 6, illegal ME, and `sim` does not expect it to get in. If the register does not
+answer within 10 seconds, the phone gets in, so that a failing register does not take the network down. The event tables
+have the question and its answer on the interface `neir`, and the AMF reports `DeviceChecked` with the answer, or
+`DeviceNotChecked`. `eir: {}` checks every device and forbids none. Without `eir`, no phone is asked.
+
 ## Steps
 
 Everything that happens in a run by plan is a step of the `timeline`. Each one has a name of your choice, which the
@@ -470,7 +491,7 @@ timeline:
 | `at`, `after`, `with`, `each_after`, `when` | [When it begins](#when-a-step-begins) | One of them is required |
 | `who` | Who does it, or to whom it happens: a name, a list, or [some of many](#who-does-a-step) | Required, except with `each_after`: then it is everybody who did that step |
 | `do` | What happens | Required |
-| `for` | After how long it is undone: a time, or a range such as `{from: 1s, to: 5s}`. Only for messages, slices and policies | At the end of the run |
+| `for` | After how long it is undone: a time, or a range such as `{from: 1s, to: 5s}`. Only for messages, slices, policies and phones that [vanish](#phones-that-vanish) | At the end of the run, except that a phone stays away |
 | `over`, `gap`, `stages` | How the step [spreads](#many-phones-in-one-step) over many phones or gNBs | All at once |
 | `every`, `times` | How often it [repeats](#steps-that-repeat) | It happens once |
 | `fault` | Whether it is a fault, which the [labels](datasets.md#labels) of the event tables mark | `true` for what goes [wrong](#faults) and for phones that [misbehave](#misbehaving-phones), otherwise `false` |
@@ -568,6 +589,7 @@ fault of messages, it counts its rounds. A phone that misbehaves repeats that by
 | `register` | registers, as described under [Run](#run) |
 | `deregister` | leaves the network and stays on |
 | `switch_off` | leaves the network because it is switched off |
+| `vanish` | is gone without a word, as with an empty battery. See [Phones that vanish](#phones-that-vanish) |
 | `network_deregister` | is removed by the network, because it may not use it |
 | `open_session` | asks for a data session |
 | `close_session` | asks to release a data session |
@@ -614,6 +636,43 @@ waits until the core has connected the session again. If a step is not possible,
 that it could not. The same happens if the session is in use already, or if the network told
 the phone to wait before it asks again. A phone that registers again starts without data
 sessions.
+
+### Phones that vanish
+
+With `vanish`, a phone is gone from one moment to the next, whatever it is doing. It tells nobody, and hears nothing.
+Try [`dead-battery.yaml`](../scenarios/dead-battery.yaml), in which a crowd arrives, stays and leaves little by little.
+
+```yaml
+timeline:
+  arrive: {at: 1s, who: visitors, do: register, over: 10min}
+  dead: {at: 20min, for: {from: 1min, to: 10min}, who: {of: visitors, share: "10%"}, do: vanish, over: 5min}
+  leave: {at: 40min, who: visitors, do: deregister, over: 20min}
+```
+
+| Key | Says | If absent |
+|---|---|---|
+| `for` | After how long each phone is back, counted from its own turn. It then registers again. If it is a range, the time is chosen once, for all of them | It stays away until another step tells it to `register` |
+| `keeps_keys` | Whether it still has its keys when it is back, as after a time without coverage | `false` |
+
+- **The network finds out by itself.** The gNB lets a phone go that it has not heard for five seconds, and reports
+  `PhoneReleased` with the reason `PhoneSilent`. The core waits longer: it gives the phone up when it has been
+  [silent for too long](#quiet-phones), which takes over two hours with the usual `periodic_update`. If the phone had no
+  connection, nobody misses it before that. Five seconds is our choice, because 3GPP leaves it to the gNB. There is one gap: if the last message of the
+  phone was still on its way on a slow radio, and a fault then loses the answer to it, the gNB never notices.
+- **A phone that comes back registers from the start**, at the gNB that it then hears best. If the network still counts it
+  as registered, the AMF reports `StillRegistered` and ends what was left: the old connection and the data sessions (TS
+  24.501 §5.5.1.2.8 f). Sessions that a step had opened stay closed, and what phones do by themselves, such as
+  `open_session_after`, happens again.
+- **It knows its temporary identity, but not its keys**, unless it had left the network before or `keeps_keys` is `true`:
+  a phone stores its keys as valid only when it leaves (TS 24.501 §4.4.2.1). So the core authenticates it again. A phone
+  that vanishes during its very first registration has neither.
+- **Only who was registered, or was registering, comes back with `for`.** If another step tells the phone meanwhile to
+  `register`, `vanish`, leave or misbehave, that one counts, and `for` does nothing for this phone any more.
+  Not so with `network_deregister`, which such a phone does not hear. A phone that is away cannot leave, so a step that
+  tells it to makes the dataset [invalid](datasets.md#is-the-dataset-valid). To spare those who vanished, use `except`, as the example file does.
+- **A phone that floods is not registered**, so it does not come back by `for`.
+- **It is not a fault**, because it is everyday life. `fault: true` makes it one.
+- A phone that is due back only after the end of the run stays away.
 
 ### Who does a step
 
@@ -678,6 +737,7 @@ and without it, it repeats until the run ends. Each round is for the same ones, 
 time in it. The end of the run can cut the last round short.
 
 - `over`, `for` and the whole queue of a `gap` have to fit into `every`, so that one round is over before the next.
+  For phones that [vanish](#phones-that-vanish), `for` comes on top of the others, because each one is away for so long.
   If only the run decides who is in the queue, as with `at_gnb`, nobody checks that, and rounds can overlap.
 - Links, `withdraw_slice` and `change_policy` need `for` too, because otherwise nothing would end between two rounds.
 - `stages` and `every` exclude each other.
@@ -1004,7 +1064,7 @@ The output shows the name of the step with everything that it does. This can go 
 | `restart` | A core function or gNB loses its state and starts again at once. Phones without a connection still hear a gNB that calls them |
 | `disconnect` | The N2 association of a gNB is lost with the messages under way, and both ends learn of it |
 
-For `restart`, `who` is `amf`, `ausf`, `udm`, `smf`, `nssf`, `pcf`, a UPF or a gNB, and for `disconnect` a gNB. If the
+For `restart`, `who` is `amf`, `ausf`, `udm`, `smf`, `nssf`, `pcf`, `eir`, a UPF or a gNB, and for `disconnect` a gNB. If the
 AMF restarts, all its N2 associations are lost too, which only the gNBs learn. For the other four, `who` is a link:
 
 | Key of `who` | Says | If absent |
@@ -1034,7 +1094,11 @@ A few things to know:
   answer, and the AUSF repeats its request for authentication data to the UDM every second. So a phone still gets in if
   some of these messages are lost. After 10 seconds without an answer, or 5 for the AUSF, the core rejects the phone with
   cause 111, and the phone tries again after 12 minutes (TS 24.501 §5.5.1.2.7). A phone that is registered already and
-  only needs new keys keeps its old ones.
+  only needs new keys keeps its old ones. The AMF repeats its question to the equipment register in the same way, but
+  without an answer the phone [gets in](#devices-that-are-not-allowed).
+- A request between core functions that arrives after a later one of the same sender about the same session, or about who
+  serves a phone, does nothing, and neither does a copy. A late request to open a session for which the phone asked again gets
+  `LateOverlappingRequest` (TS 29.502 §5.2.3.3.1), and others that came too late get `TimedOutRequest` (TS 29.500 §6.11.2).
 - Messages of a procedure often happen at the same time. To hit one of them, use `skip` and `count`. For
   example, `skip: 2, count: 1` strikes only the third.
 - `drop` on `n2` or `xn` also drops what SCTP would send again, so it stands for a worse failure
@@ -1120,6 +1184,33 @@ demands (T3519, §10.2).
 
 NEA1, NIA1, NEA3 and NIA3 are not implemented. They use SNOW 3G and ZUC. NIA0,
 which would leave signaling open to changes, cannot be chosen.
+
+## Protection of packets
+
+What phones send and receive over the radio is also protected. The SMF decides that for each data session and tells
+the gNB, also when the phone moves to another one (TS 33.501 §6.6.1). `user_traffic` in `network.security` changes what it wants:
+
+```yaml
+network:
+  security:
+    user_traffic: {integrity: preferred, ciphering: required}
+gnbs:
+  old: {id: 000001/24, tracking_area: "000001", cannot_protect: [integrity]}
+```
+
+`integrity` keeps others from changing the packets, and `ciphering` from reading them. Each can be:
+
+| Value | A gNB that cannot do it |
+|---|---|
+| `required`, the default | refuses the data session. A phone that has one elsewhere is not handed over to this gNB with it |
+| `preferred` | serves the phone without it. The SMF reports `LessProtected` |
+| `not_needed` | has nothing to do. The others do not protect the packets either |
+
+gNBs can do both, except for what `cannot_protect` names. The event `SessionSetUp` of a gNB says what the SMF wanted and
+what the gNB does. If a gNB hands a phone over with another policy than that of the SMF, the SMF corrects
+the new gNB, and reports `WrongProtection`.
+
+The simulated radio has no packets that somebody could read, so there the protection is only agreed on.
 
 ## Hash
 

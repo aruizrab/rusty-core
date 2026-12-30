@@ -14,7 +14,7 @@ use rusty_core_node::HideKeys;
 use rusty_core_types::{Dnn, GnbId, Guami, PduSessionId, Snssai, Supi};
 use serde::{Deserialize, Serialize};
 
-use super::{Operation, RecoveryTime, Request, Response, ResponseTo};
+use super::{Operation, RecoveryTime, Request, RequestId, Response, ResponseTo};
 use crate::{nas::NasContainer, ngap::Transfer};
 
 /// A message of this service, in either direction.
@@ -80,6 +80,7 @@ impl HideKeys for Message {
                         user_plane: _,
                         handover: _,
                         release: _,
+                        after: _,
                     },
             })
             | Self::UpdateSmContextResponse(Response {
@@ -195,6 +196,11 @@ pub struct UpdateSmContext {
     pub handover: Option<HandoverState>,
     /// The SMF has to release the session, and why, `release` and `cause`.
     pub release: Option<ReleaseCause>,
+    /// The `N1N2MessageTransfer` of the SMF that the phone or the gNB answers with this, or the
+    /// latest that the phone got. The phone and the gNB don't say which command they answer, and
+    /// one that was late can have come after the SMF gave it up. 3GPP has nothing for this, so it is
+    /// ours.
+    pub after: Option<RequestId>,
 }
 
 /// The state of the tunnel between the gNB and the UPF, `UpCnxState` (TS 29.502
@@ -405,6 +411,12 @@ pub enum Error {
     InsufficientResources,
     /// `HANDOVER_RESOURCE_ALLOCATION_FAILURE`: the new gNB does not take the session.
     HandoverRefused,
+    /// `LATE_OVERLAPPING_REQUEST`: the phone has a session with this number for which the AMF asked
+    /// later (TS 29.502 §5.2.3.3.1.2).
+    LateOverlappingRequest,
+    /// `TIMED_OUT_REQUEST`: the AMF has asked for something else since, so it does not wait for
+    /// this any more (TS 29.500 §6.11.2).
+    TimedOutRequest,
     /// `UPF_NOT_RESPONDING`
     UpfNotResponding,
     /// `PEER_NOT_RESPONDING`: another function that the SMF needs, such as the UDM.

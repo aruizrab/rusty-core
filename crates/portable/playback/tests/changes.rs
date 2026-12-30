@@ -701,6 +701,19 @@ fn each_group_that_moves_does_the_same_when_it_is_added_later() {
     assert_eq!(each_step_later(MOVING), 3);
 }
 
+#[test]
+fn each_group_that_vanishes_does_the_same_when_it_is_added_later() {
+    let vanishing = "timeline:
+  b-gone: {at: 12s, for: 3s, who: walkers, do: vanish, over: 5s}
+  c-gone: {at: 13s, who: {of: walkers, share: \"50%\"}, do: vanish}
+  d-gone: {at: 14s, for: 2s, who: bus, do: vanish, keeps_keys: true, every: 6s, times: 2}
+";
+    // Nobody can vanish who has not arrived, so these are always there from the start.
+    let yaml = MOVING.replacen("timeline:\n", vanishing, 1);
+    let yaml = yaml.replace("{at: 1s, who", "{at: 0s, who");
+    assert_eq!(each_step_later(&yaml), 4);
+}
+
 /// Some follow one another directly.
 #[test]
 fn each_change_of_policy_does_the_same_when_it_is_added_later() {

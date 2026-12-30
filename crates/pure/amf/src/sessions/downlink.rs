@@ -10,11 +10,11 @@ use rusty_core_codec::{
         SessionToModify, SessionToSetUp,
     },
     sbi::{
-        Request, RequestId, Response, ResponseTo,
+        Arrival, Request, RequestId, Response, ResponseTo,
         namf::{self, N1N2MessageTransfer, Transferred},
         nsmf::{
-            self, CreateSmContext, NotifySmContextStatus, ToGnb, UpdateError, UpdateSmContext,
-            Updated,
+            self, CreateSmContext, NotifySmContextStatus, SmContextCreated, ToGnb, UpdateError,
+            UpdateSmContext, Updated,
         },
     },
 };
@@ -37,9 +37,16 @@ impl Amf {
         ctx: &mut Ctx<'_, Self>,
     ) {
         let id = request.id;
+        match self.sessions.transfers.receive(smf, id, ctx.now()) {
+            Arrival::New => {}
+            // The answer follows, and does for both.
+            Arrival::Open => return ctx.emit(|| Event::Ignored),
+            Arrival::Answered(result) => return send_transfer_answer(smf, id, result, ctx),
+        }
         let N1N2MessageTransfer {
             supi,
             session,
+            context,
             slice,
             nas,
             gnb,
@@ -56,7 +63,8 @@ impl Amf {
             Reach::Unknown => Err(namf::Error::ContextNotFound),
             Reach::Registering(_) | Reach::Accepted(_) => Err(namf::Error::RegistrationOngoing),
             Reach::Idle | Reach::ChangingKeys(_) | Reach::HandingOver(_) | Reach::Registered(_) => {
-                self.sessions.served_by(smf, supi, session)
+                let owner = Owner { smf, context };
+                self.sessions.next_transfer(owner, supi, session, id)
             }
         };
         match owner {
@@ -78,7 +86,7 @@ impl Amf {
             }
             Err(error) => {
                 ctx.emit(|| Event::TransferRefused(error));
-                answer_transfer(smf, id, Err(error), ctx);
+                self.answer_transfer(smf, id, Err(error), ctx);
             }
         }
     }
@@ -92,11 +100,26 @@ impl Amf {
     ) {
         let Response { id, result } = response;
         let Some(Question { supi, session, .. }) = self.sessions.answered(smf, id) else {
-            return ctx.emit(|| Event::Ignored);
+            ctx.emit(|| Event::Ignored);
+            // A very late copy of the question can have opened a session. The answer that named a
+            // session of a phone can arrive twice, too.
+            if let Ok(SmContextCreated { context, .. }) = result {
+                let owner = Owner { smf, context };
+                if !self.sessions.has(owner) {
+                    self.release_context(owner, ctx);
+                }
+            }
+            return;
         };
+        let gone = self.sessions.gone.remove(&id).unwrap_or_default();
         let route = self.sessions.route(supi, session);
         let waiting = route.filter(|route| route.state == State::Asked(id));
         match (waiting, result) {
+            // It said so before this arrived.
+            (Some(_), Ok(created)) if gone.contains(&created.context) => {
+                self.sessions.remove(supi, session);
+                ctx.emit(|| Event::SessionReleased { supi, session });
+            }
             (Some(mut route), Ok(created)) => {
                 route.state = State::Known(created.context);
                 self.sessions.insert(supi, session, route);
@@ -219,6 +242,13 @@ impl Amf {
             context,
         } = request.operation;
         let owner = Owner { smf, context };
+        let route = self.sessions.route(supi, session);
+        let route = route.filter(|route| route.smf == smf);
+        if let Some(State::Asked(question)) = route.map(|route| route.state) {
+            // The answer that names the session can be slower than this.
+            let gone = self.sessions.gone.entry(question).or_default();
+            gone.push(context);
+        }
         let result = if self.sessions.is_current(supi, session, owner) {
             self.sessions.remove(supi, session);
             ctx.emit(|| Event::SessionReleased { supi, session });
@@ -268,7 +298,7 @@ impl Amf {
     ) {
         for delivery in held {
             let result = self.pass_on(id, &delivery, ctx);
-            report_delivery(&delivery, result, ctx);
+            self.report_delivery(&delivery, result, ctx);
         }
     }
 
@@ -284,7 +314,7 @@ impl Amf {
     ) {
         for delivery in held {
             if delivery.nas.is_some() && self.phones.saves_counts(id) {
-                report_delivery(&delivery, Err(namf::Error::InsufficientResources), ctx);
+                self.report_delivery(&delivery, Err(namf::Error::InsufficientResources), ctx);
             } else {
                 self.deliver(delivery, ctx);
             }
@@ -306,15 +336,46 @@ impl Amf {
                 return self.renew_keys_if_needed(id, ctx);
             }
             Reach::Registered(id) => self.pass_on(id, &delivery, ctx),
+            // A new request of an SMF is refused then. This is an answer of one, which nobody would
+            // send again, or a request that waited before.
+            Reach::Accepted(id) if self.phones.is_updating(id) => {
+                return self.hold(id, delivery, ctx);
+            }
             Reach::Registering(_) | Reach::Accepted(_) => Err(namf::Error::RegistrationOngoing),
             Reach::Idle => self.deliver_to_idle(&delivery, ctx),
             Reach::Unknown => Err(namf::Error::ContextNotFound),
         };
-        report_delivery(&delivery, result, ctx);
+        self.report_delivery(&delivery, result, ctx);
         // These messages use up the counts of the keys too.
         if let Reach::Registered(id) = reach {
             self.renew_keys_if_needed(id, ctx);
         }
+    }
+
+    /// Reports what became of something, also to the SMF if it asked for that.
+    fn report_delivery(
+        &mut self,
+        delivery: &Delivery,
+        result: Result<Transferred, namf::Error>,
+        ctx: &mut Ctx<'_, Self>,
+    ) {
+        if let Err(error) = result {
+            ctx.emit(|| Event::TransferRefused(error));
+        }
+        if let Some((smf, id)) = delivery.asked_by {
+            self.answer_transfer(smf, id, result, ctx);
+        }
+    }
+
+    fn answer_transfer(
+        &mut self,
+        smf: NodeId,
+        id: RequestId,
+        result: Result<Transferred, namf::Error>,
+        ctx: &mut Ctx<'_, Self>,
+    ) {
+        self.sessions.transfers.answer(smf, id, result);
+        send_transfer_answer(smf, id, result, ctx);
     }
 
     /// What becomes of something for a phone that is registered but not connected (TS 29.518
@@ -360,13 +421,30 @@ impl Amf {
     pub(crate) fn hold(&mut self, id: AmfUeNgapId, delivery: Delivery, ctx: &mut Ctx<'_, Self>) {
         if let Some(delivery) = self.phones.hold(id, delivery) {
             let error = namf::Error::InsufficientResources;
-            report_delivery(&delivery, Err(error), ctx);
+            self.report_delivery(&delivery, Err(error), ctx);
         }
     }
 
     /// Sends it to a phone that is connected (TS 23.502 §4.3.2.2.1, step 12, and
     /// §4.3.4.2, step 4).
     fn pass_on(
+        &mut self,
+        id: AmfUeNgapId,
+        delivery: &Delivery,
+        ctx: &mut Ctx<'_, Self>,
+    ) -> Result<Transferred, namf::Error> {
+        let result = self.send_delivery(id, delivery, ctx);
+        if result.is_ok()
+            && delivery.nas.is_some()
+            && let Some(by) = delivery.asked_by
+            && let Some(radio) = self.phones.radio(id)
+        {
+            radio.told_phone(delivery.session, by);
+        }
+        result
+    }
+
+    fn send_delivery(
         &mut self,
         id: AmfUeNgapId,
         delivery: &Delivery,
@@ -473,7 +551,8 @@ impl Amf {
             return Err(namf::Error::SystemFailure);
         }
         if let Some(radio) = self.phones.radio(id) {
-            radio.told(session, task, Client::Smf(*owner), ctx.now());
+            let asked_by = delivery.asked_by.map(|(_, id)| id);
+            radio.told(session, task, (Client::Smf(*owner), asked_by), ctx.now());
         }
         Ok(Transferred::Initiated)
     }
@@ -521,6 +600,13 @@ impl Delivery {
         self.nas.is_some() && !has_part
     }
 
+    /// Whether it has the gNB release the session with this number.
+    pub(crate) fn releases(&self, session: PduSessionId) -> bool {
+        let part = self.gnb.as_ref();
+        self.session == session
+            && part.is_some_and(|part| matches!(part.command, ToGnb::Release(_)))
+    }
+
     /// For the session with this number. It has no content yet.
     pub(super) const fn new(supi: Supi, session: PduSessionId) -> Self {
         Self {
@@ -547,21 +633,7 @@ const fn is_about_move(command: &ToGnb) -> bool {
     }
 }
 
-/// Reports what became of something, also to the SMF if it asked for that.
-fn report_delivery(
-    delivery: &Delivery,
-    result: Result<Transferred, namf::Error>,
-    ctx: &mut Ctx<'_, Amf>,
-) {
-    if let Err(error) = result {
-        ctx.emit(|| Event::TransferRefused(error));
-    }
-    if let Some((smf, id)) = delivery.asked_by {
-        answer_transfer(smf, id, result, ctx);
-    }
-}
-
-fn answer_transfer(
+fn send_transfer_answer(
     smf: NodeId,
     id: RequestId,
     result: Result<Transferred, namf::Error>,
