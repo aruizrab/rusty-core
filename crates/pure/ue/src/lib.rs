@@ -165,6 +165,7 @@ use rusty_core_codec::{
         self, IdentityRequest, IdentityResponse, IdentityType, MobileIdentity, RegistrationAccept,
     },
     ngap::NasPdu,
+    rrc::InactiveRnti,
 };
 use rusty_core_crypto::key::{K, Opc};
 use rusty_core_node::{Input, Node, NodeId, TimerId};
@@ -273,6 +274,10 @@ pub struct Phone {
     moving: Option<Box<Moving>>,
     /// Where and with which identity it waits for the network to call.
     listening: Option<(NodeId, STmsi)>,
+    /// The gNB that has to know that the phone rests there, and with which identity, because another one let it
+    /// rest.
+    #[serde(default)]
+    listening_for_call: Option<(NodeId, InactiveRnti)>,
     /// T302. While it runs, the gNB has no room for the phone.
     no_room: Option<TimerId>,
     attempt: Attempt,
@@ -472,6 +477,7 @@ impl Phone {
             misbehaving: None,
             moving: movement.map(|movement| Box::new(Moving::new(movement))),
             listening: None,
+            listening_for_call: None,
             no_room: None,
             attempt: Attempt::default(),
             remainder: None,
@@ -1054,16 +1060,16 @@ impl Phone {
             }
             _ => None,
         };
-        if wanted == self.listening {
-            return;
+        if wanted != self.listening {
+            if let Some((gnb, identity)) = self.listening {
+                ctx.send(gnb, Message::Uplink(Uplink::StopListening(identity)));
+            }
+            if let Some((gnb, identity)) = wanted {
+                ctx.send(gnb, Message::Uplink(Uplink::Listen(identity)));
+            }
+            self.listening = wanted;
         }
-        if let Some((gnb, identity)) = self.listening {
-            ctx.send(gnb, Message::Uplink(Uplink::StopListening(identity)));
-        }
-        if let Some((gnb, identity)) = wanted {
-            ctx.send(gnb, Message::Uplink(Uplink::Listen(identity)));
-        }
-        self.listening = wanted;
+        self.listen_for_call(ctx);
     }
 
     fn drop_connection(&mut self, ctx: &mut Ctx<'_>) {
@@ -1152,6 +1158,8 @@ impl Node for Phone {
                 Message::Downlink(downlink) if from == self.gnb => {
                     self.handle_downlink(downlink, ctx);
                 }
+                // The gNB that let it rest calls it in its own cell too, where it is not any more.
+                Message::Downlink(Downlink::CallResting(_)) => {}
                 Message::Downlink(downlink) if self.is_second_gnb(from) => {
                     self.hear_second(downlink, ctx);
                 }

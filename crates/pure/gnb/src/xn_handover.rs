@@ -59,11 +59,18 @@ pub(crate) struct OnXn {
     pub(crate) source_id: UeXnapId,
     /// The number that the other gNB gave the phone, once it has answered.
     pub(crate) target_id: Option<UeXnapId>,
+    /// Whether the other gNB asked for the phone, which rested, and not this one that it takes the phone.
+    #[serde(default)]
+    pub(crate) is_fetched: bool,
 }
 
 impl OnXn {
-    /// Tells the other gNB that the phone does not come (TS 38.423 §8.2.3.2).
+    /// Tells the other gNB that the phone does not come (TS 38.423 §8.2.3.2). If that one has fetched the phone,
+    /// there is no message for this.
     pub(crate) fn cancel(self, cause: CauseRadioNetwork, ctx: &mut Ctx<'_>) {
+        if self.is_fetched {
+            return;
+        }
         let cancel = HandoverCancel {
             source_id: self.source_id,
             target_id: self.target_id,
@@ -76,18 +83,21 @@ impl OnXn {
 /// Another gNB sends a phone over Xn, and the AMF does not know yet that it is here.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub(crate) struct FromXn {
-    gnb: NodeId,
+    pub(crate) gnb: NodeId,
     /// The number that the phone has there.
-    source_id: UeXnapId,
+    pub(crate) source_id: UeXnapId,
     /// What to tell the SMFs whose sessions do not work here.
-    failed: Vec<SessionItem>,
+    pub(crate) failed: Vec<SessionItem>,
     /// Once the phone is here.
-    switch: Option<Switch>,
+    pub(crate) switch: Option<Switch>,
+    /// Whether the phone, which rested, only says where it is, and can rest again once the path is switched.
+    #[serde(default)]
+    pub(crate) rests_on: bool,
 }
 
 /// The AMF was asked to switch the path.
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
-struct Switch {
+pub(crate) struct Switch {
     timer: TimerId,
     /// How often it was asked.
     tries: u8,
@@ -95,7 +105,11 @@ struct Switch {
 
 impl Handovers {
     /// The phone that another gNB names with the number of a try, if that gNB was asked.
-    fn asked_for(&self, gnb: NodeId, source_id: UeXnapId) -> Option<(RanUeNgapId, OnXn)> {
+    pub(crate) fn asked_for(
+        &self,
+        gnb: NodeId,
+        source_id: UeXnapId,
+    ) -> Option<(RanUeNgapId, OnXn)> {
         let id = *self.asked.get(&source_id)?;
         let xn = self.on_xn(id).filter(|xn| xn.to == gnb)?;
         Some((id, xn))
@@ -203,13 +217,14 @@ impl Gnb {
             to,
             source_id,
             target_id: None,
+            is_fetched: false,
         };
         self.handovers.ask(connection.ran_id, xn, ctx);
         true
     }
 
     /// What another gNB needs to serve a phone, and the AMF of the phone.
-    fn context_for(
+    pub(crate) fn context_for(
         &self,
         connection: Connection,
         neighbor: &Neighbor,
@@ -256,6 +271,7 @@ impl Gnb {
                     to: gnb,
                     source_id: answer.source_id,
                     target_id: Some(answer.target_id),
+                    is_fetched: false,
                 };
                 nobody.cancel(CauseRadioNetwork::ProcedureCancelled, ctx);
             }
@@ -270,7 +286,8 @@ impl Gnb {
             return;
         };
         let admitted = answer.admitted.as_deref().unwrap_or_default();
-        self.forward_to(gnb, phone, id, admitted);
+        let wanted = (admitted.iter()).map(|it| (it.session, it.forwarding.as_ref()));
+        self.forward_to(gnb, phone, id, &wanted.collect::<Vec<_>>());
         self.deliver_before_leaving(id, ctx);
         self.handovers.enter(id, Stage::Left, ctx);
         self.end_second(id, CauseRadioNetwork::MnMobility, ctx);
@@ -383,6 +400,7 @@ impl Gnb {
             source_id,
             failed: failed.into_iter().flatten().collect(),
             switch: None,
+            rests_on: false,
         };
         self.handovers.from_xn.insert(ran_ue_id, from);
         let answer = HandoverRequestAcknowledge {
@@ -528,7 +546,7 @@ impl Gnb {
     /// Whether the gNB can wait for a phone that the AMF knows by this number, and which `gnb` sends
     /// here. It cannot if the phone is here, or somebody else is about to send it. When in doubt it
     /// refuses, because then the phone keeps its connection and is sent again soon.
-    fn may_expect(&self, amf_ue_id: AmfUeNgapId, gnb: NodeId) -> bool {
+    pub(crate) fn may_expect(&self, amf_ue_id: AmfUeNgapId, gnb: NodeId) -> bool {
         let Some(Connection { ran_id, .. }) = self.connections.of_amf_id(amf_ue_id) else {
             return true;
         };
@@ -543,7 +561,7 @@ impl Gnb {
     }
 
     /// Ends what [`Self::may_expect`] allows to end.
-    fn end_earlier_try(&mut self, amf_ue_id: AmfUeNgapId, ctx: &mut Ctx<'_>) {
+    pub(crate) fn end_earlier_try(&mut self, amf_ue_id: AmfUeNgapId, ctx: &mut Ctx<'_>) {
         let Some(Connection { ran_id, .. }) = self.connections.of_amf_id(amf_ue_id) else {
             return;
         };
@@ -699,6 +717,10 @@ impl Gnb {
                 self.let_go(connection, session, cause, ctx);
             }
         }
+        if from.rests_on {
+            // Its timer goes on. If the phone cannot rest now, it may do so then.
+            self.let_rest(ran_id, true, ctx);
+        }
     }
 
     /// The old gNB said something else about the protection of a session than the SMF wants, which
@@ -745,7 +767,7 @@ impl Gnb {
 }
 
 /// The number that the phone has for the other gNB, the same as for the AMF.
-const fn target_id(RanUeNgapId(id): RanUeNgapId) -> UeXnapId {
+pub(crate) const fn target_id(RanUeNgapId(id): RanUeNgapId) -> UeXnapId {
     UeXnapId(id)
 }
 

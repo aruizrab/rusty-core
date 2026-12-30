@@ -486,6 +486,8 @@ fn uplink_name(uplink: &gnb::Uplink) -> String {
             gnb::ResumeCause::Update => "news that it rests here",
         },
         gnb::Uplink::StopListening(_) => "phone ignores pages",
+        gnb::Uplink::ListenForCall(_) => "phone listens for calls while it rests",
+        gnb::Uplink::StopListeningForCall(_) => "phone ignores calls",
         gnb::Uplink::Silence => "the end of its signal",
         gnb::Uplink::Release => "loss of the radio connection",
     }
@@ -1446,8 +1448,25 @@ fn gnb_event(event: &gnb::Event, names: &BTreeMap<NodeId, String>) -> String {
             format!("lets {} go on resting", name(phone))
         }
         gnb::Event::RestingPhoneCalled { phone } => format!("calls {}, which rests", name(phone)),
-        gnb::Event::PhoneResumed { phone, .. } => {
+        gnb::Event::PhoneResumed {
+            phone, from: None, ..
+        } => {
             format!("gave {}, which rested, its radio back", name(phone))
+        }
+        gnb::Event::PhoneResumed {
+            phone,
+            from: Some(gnb),
+            ..
+        } => format!("took over {}, which rested at {}", name(phone), name(gnb)),
+        gnb::Event::RestingPhoneWanted { phone, from } => {
+            format!(
+                "asks {} about {}, which rested there",
+                name(from),
+                name(phone)
+            )
+        }
+        gnb::Event::RestingPhoneGone { phone, to } => {
+            format!("gives {}, which rested, to {}", name(phone), name(to))
         }
         gnb::Event::PhoneNotResumed { phone } => {
             format!("does not know {}, which rested", name(phone))
