@@ -142,7 +142,7 @@ impl Smf {
             Some((
                 &mut Stage::Connecting {
                     update,
-                    is_switch,
+                    switch,
                     then_suspend,
                     then_activate,
                     ref mut then_connect,
@@ -150,7 +150,7 @@ impl Smf {
                 seid,
             )) => {
                 let then_connect = then_connect.take();
-                self.user_plane_connected(id, (update, is_switch), ctx);
+                self.user_plane_connected(id, (update, switch), ctx);
                 if let Some(update) = then_suspend {
                     self.suspend(id, update, ctx);
                 }
