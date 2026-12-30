@@ -8,8 +8,8 @@ use rusty_core_control as control;
 use rusty_core_dataset::{Moment, ReachedLimit};
 use rusty_core_node::{Observer, Time};
 use rusty_core_playback::{Budget, Meter, advance_within};
-use rusty_core_scenario::{Growth, duration};
-use rusty_core_setup::{AnyNode, Network, memory_of_phones};
+use rusty_core_scenario::{Growth, Size, duration};
+use rusty_core_setup::{AnyNode, Network, describe_size, memory_besides, memory_of, named_phones};
 
 use crate::record::Recording;
 
@@ -24,6 +24,8 @@ pub(crate) struct RunLimits {
     time: Option<Duration>,
     memory_mib: Option<u64>,
     recording_mib: Option<u64>,
+    /// What the run needs besides its phones and what is on its way, if that counts.
+    besides: u64,
 }
 
 impl RunLimits {
@@ -73,26 +75,39 @@ impl RunLimits {
         Ok((limits, others))
     }
 
-    /// Refuses a scenario with too many phones, before they take any memory. What else is wrong with it is
-    /// for others to say.
-    pub(crate) fn check(&self, yaml: &str) -> Result<(), String> {
+    /// Refuses a scenario that is too large, if possible before it takes any memory, or else returns the limits
+    /// of a run of it. What else is wrong with it is for others to say.
+    pub(crate) fn check(&self, yaml: &str) -> Result<Self, String> {
         if self.phones.is_none() && self.memory_mib.is_none() {
-            return Ok(());
+            return Ok(*self);
         }
-        let phones = Growth::start(yaml).map_or(0, |growth| growth.size().phones);
+        // Reading it takes most of what the text needs.
+        self.check_memory(&Size::default(), yaml.len())?;
+        let size = Growth::start(yaml).map_or_else(|_| Size::default(), |growth| growth.size());
+        let phones = size.phones;
         if let Some(most) = self.phones.filter(|most| phones > *most) {
             return Err(format!(
-                "the scenario has {phones} phones, and the limit is {most}"
+                "the scenario has {}, and the limit is {most}",
+                named_phones(phones)
             ));
         }
-        let needs = memory_of_phones(phones);
-        if let Some(most) = self.memory_mib.filter(|most| needs > octets(*most)) {
-            return Err(format!(
-                "the scenario has {phones} phones, which need about {} MiB of memory, and the limit is {most}",
+        self.check_memory(&size, yaml.len())?;
+        Ok(Self {
+            besides: memory_besides(&size, yaml.len()),
+            ..*self
+        })
+    }
+
+    fn check_memory(&self, size: &Size, text: usize) -> Result<(), String> {
+        let needs = memory_of(size, text);
+        match self.memory_mib.filter(|most| needs > octets(*most)) {
+            Some(most) => Err(format!(
+                "the scenario has {}, which need about {} MiB of memory, and the limit is {most}",
+                describe_size(size, text),
                 needs.div_ceil(1 << 20)
-            ));
+            )),
+            None => Ok(()),
         }
-        Ok(())
     }
 
     /// Runs a simulation up to `end`, or until it reaches a limit. Then the recording says so, and
@@ -117,6 +132,7 @@ impl RunLimits {
         }
         let started = Instant::now();
         let mut meter = Meter::new(self.budget());
+        meter.count_besides(self.besides);
         let limit = loop {
             let slice = match &mut recording {
                 Some(recording) => {
@@ -195,8 +211,9 @@ impl fmt::Display for RunLimits {
             time,
             memory_mib,
             recording_mib,
+            besides: _,
         } = *self;
-        let time = time.map(|time| format!("{}ns", time.as_nanos()));
+        let time = time.map(shortest);
         let count = |count: Option<u64>| count.map(|count| count.to_string());
         let options = [
             ("--max-phones", count(phones)),
@@ -219,6 +236,23 @@ impl fmt::Display for Stopped {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "the run has reached the limit of {}", self.0)
     }
+}
+
+/// The time in the largest unit in which it is a whole number.
+fn shortest(time: Duration) -> String {
+    let nanoseconds = time.as_nanos();
+    let units = [
+        ("h", 3_600_000_000_000),
+        ("min", 60_000_000_000),
+        ("s", 1_000_000_000),
+        ("ms", 1_000_000),
+        ("us", 1_000),
+    ];
+    let whole = units
+        .into_iter()
+        .find(|(_, unit)| nanoseconds.is_multiple_of(*unit));
+    let (name, unit) = whole.unwrap_or(("ns", 1));
+    format!("{}{name}", nanoseconds / unit)
 }
 
 const fn octets(mebibytes: u64) -> u64 {
@@ -257,6 +291,7 @@ mod tests {
             time: Some(Duration::from_mins(3)),
             memory_mib: Some(4),
             recording_mib: Some(5),
+            besides: 0,
         };
         assert_eq!(limits, expected);
         assert_eq!(others, ["a.yaml", "b"]);
@@ -276,14 +311,14 @@ mod tests {
         // With the 30 of the other group they are 1024, and each needs 11 KiB.
         let yaml = example.replace("count: 20", "count: 994");
         let check = |words: &str| take(words).unwrap().0.check(&yaml);
-        assert_eq!(check("--max-phones 1024 --max-memory-mib 11"), Ok(()));
+        assert!(check("--max-phones 1024 --max-memory-mib 12").is_ok());
         let refused = check("--max-phones 1023").unwrap_err();
         assert_eq!(
             refused,
             "the scenario has 1024 phones, and the limit is 1023"
         );
-        let refused = check("--max-memory-mib 10").unwrap_err();
-        assert!(refused.contains("need about 11 MiB"), "{refused}");
+        let refused = check("--max-memory-mib 11").unwrap_err();
+        assert!(refused.contains("need about 12 MiB"), "{refused}");
     }
 
     #[test]

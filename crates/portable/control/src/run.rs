@@ -10,7 +10,7 @@ use rusty_core_playback::{
     StartError, Until,
 };
 use rusty_core_scenario::{self as scenario, Growth, Scenario, Size};
-use rusty_core_setup::{AnyNode, Simulation, memory_of_phones};
+use rusty_core_setup::{AnyNode, Simulation, describe_size, memory_besides, memory_of};
 
 use crate::events::Events;
 use crate::{Code, Error, Limits, v1alpha1 as api};
@@ -35,7 +35,7 @@ pub(crate) struct Run {
 }
 
 /// What a run may use.
-fn meter(limits: &Limits) -> Meter {
+fn meter(limits: &Limits, size: &Size, text: usize) -> Meter {
     let Limits {
         events,
         time,
@@ -44,12 +44,14 @@ fn meter(limits: &Limits) -> Meter {
         ..
     } = *limits;
     // The highest numbers stand for no limit, and nobody has to look for what cannot be.
-    Meter::new(Budget {
+    let mut meter = Meter::new(Budget {
         events: (events < u64::MAX).then_some(events),
         time: (time < Duration::MAX).then_some(time),
         memory: (memory_octets < u64::MAX).then_some(memory_octets),
         waiting: (waiting < u32::MAX).then_some(waiting as usize),
-    })
+    });
+    meter.count_besides(memory_besides(size, text));
+    meter
 }
 
 fn describe(limits: &Limits) -> api::RunLimits {
@@ -119,8 +121,8 @@ impl Run {
             playback,
             stage: Stage::Paused,
             scenario: scenario.hash(),
+            meter: meter(&limits, &size.size(), yaml.len()),
             size,
-            meter: meter(&limits),
             limits,
             time: Duration::ZERO,
             since: None,
@@ -135,10 +137,11 @@ impl Run {
             .map_err(|error| Error::invalid(error.to_string()))?;
         let (scenario, mut size) = check(snapshot.scenario(), &limits)?;
         let actions = snapshot.actions();
-        let octets = actions.iter().map(|action| action.added.len()).sum();
+        let octets: usize = actions.iter().map(|action| action.added.len()).sum();
         check_changes(actions.len(), snapshot.scenario().len(), octets, &limits)?;
+        let text = snapshot.scenario().len() + octets;
         for (number, action) in (1_usize..).zip(actions) {
-            size = grown(&size, &action.added, &limits).map_err(|error| {
+            size = grown(&size, &action.added, text, &limits).map_err(|error| {
                 let message = format!("change {number} in the snapshot: {}", error.message);
                 Error::new(error.code, message)
             })?;
@@ -152,8 +155,8 @@ impl Run {
             playback,
             stage: Stage::Restoring(restoring),
             scenario: scenario.hash(),
+            meter: meter(&limits, &size.size(), text),
             size,
-            meter: meter(&limits),
             limits,
             time: Duration::ZERO,
             since: None,
@@ -193,7 +196,8 @@ impl Run {
         let octets: usize = actions.iter().map(|action| action.added.len()).sum();
         let octets = octets.saturating_add(change.len());
         check_changes(actions.len() + 1, run.yaml().len(), octets, &self.limits)?;
-        let size = grown(&self.size, change, &self.limits)?;
+        let text = run.yaml().len() + octets;
+        let size = grown(&self.size, change, text, &self.limits)?;
         let event = self
             .playback
             .change(change, &mut (self.events.watch(), observer));
@@ -205,6 +209,7 @@ impl Run {
             }
         })?;
         self.events.learn(self.playback.simulation());
+        self.meter.count_besides(memory_besides(&size.size(), text));
         self.size = size;
         Ok(event)
     }
@@ -530,11 +535,14 @@ fn check_changes(
     Ok(())
 }
 
-/// How much a run has once something was added to it. Refuses what is beyond the limits.
-fn grown(size: &Growth, change: &str, limits: &Limits) -> Result<Growth, Error> {
+/// How much a run has once something was added to it, and its texts have so many octets. Refuses what is
+/// beyond the limits.
+fn grown(size: &Growth, change: &str, text: usize, limits: &Limits) -> Result<Growth, Error> {
+    check_memory(&size.size(), text, "the run would have", limits)?;
     let grown = size.with(change);
     let grown = grown.map_err(|problem| cannot_change(&[problem]))?;
     check_size(&grown.size(), "the run would have", limits)?;
+    check_memory(&grown.size(), text, "the run would have", limits)?;
     Ok(grown)
 }
 
@@ -566,12 +574,18 @@ fn check_size(size: &Size, what_has: &str, limits: &Limits) -> Result<(), Error>
             return Err(Error::new(Code::ResourceExhausted, message));
         }
     }
-    // What waits in the run comes on top, so it could not even begin.
-    let needs = memory_of_phones(size.phones);
+    Ok(())
+}
+
+/// Refuses what needs more memory from its start than the run may use. What waits in it comes on top.
+/// `text` is how many octets the scenario has with its changes.
+fn check_memory(size: &Size, text: usize, what_has: &str, limits: &Limits) -> Result<(), Error> {
+    let needs = memory_of(size, text);
     if needs > limits.memory_octets {
         let message = format!(
-            "{what_has} {} phones, which need about {needs} octets of memory, and the limit is {}",
-            size.phones, limits.memory_octets
+            "{what_has} {}, which need about {needs} octets of memory, and the limit is {}",
+            describe_size(size, text),
+            limits.memory_octets
         );
         return Err(Error::new(Code::ResourceExhausted, message));
     }
@@ -585,9 +599,12 @@ fn check(yaml: &str, limits: &Limits) -> Result<(Scenario, Growth), Error> {
         let message = format!("the scenario has more than {most} octets");
         return Err(Error::new(Code::ResourceExhausted, message));
     }
+    // Reading it takes most of what the text needs.
+    check_memory(&Size::default(), yaml.len(), "the scenario has", limits)?;
     let invalid = |problems| cannot_start(&StartError::Scenario(problems));
     let size = Growth::start(yaml).map_err(invalid)?;
     check_size(&size.size(), "the scenario has", limits)?;
+    check_memory(&size.size(), yaml.len(), "the scenario has", limits)?;
     Ok((Scenario::parse(yaml).map_err(invalid)?, size))
 }
 

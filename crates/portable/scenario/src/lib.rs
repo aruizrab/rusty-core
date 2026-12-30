@@ -457,6 +457,8 @@ pub struct Size {
     pub points: usize,
     /// Roughly how often a phone turns until the scenario ends, at most.
     pub turns: u64,
+    /// How many other gNBs all gNBs have to know together, at most, because phones can go there.
+    pub neighbors: u64,
 }
 
 /// A format of the event table. Each has the same rows.

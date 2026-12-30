@@ -116,6 +116,15 @@ impl Growth {
         for (name, group) in groups {
             self.size.points = self.size.points.max(group.points());
             self.size.turns = self.size.turns.max(group.turns(self.end));
+            if group.moves() {
+                let pairs = |gnbs: usize| (gnbs as u64).saturating_mul(gnbs as u64);
+                let neighbors = self
+                    .size
+                    .neighbors
+                    .saturating_add(pairs(group.listed_gnbs()));
+                // Several groups can go to the same gNBs.
+                self.size.neighbors = neighbors.min(pairs(self.size.gnbs));
+            }
             let size = GroupSize {
                 count: group.count.value,
                 listed_gnbs: group.listed_gnbs(),

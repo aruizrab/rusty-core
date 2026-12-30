@@ -10,9 +10,10 @@ use std::num::NonZeroU64;
 use std::time::Duration;
 
 use rusty_core_node::{EventId, Input, Time};
-use rusty_core_scenario::Scenario;
+use rusty_core_scenario::{Growth, Scenario, Size};
 use rusty_core_setup::{
-    AnyNode, CellLimits, Message, NetworkLimits, Simulation, Timer, memory, memory_of_phones,
+    AnyNode, CellLimits, Message, NetworkLimits, Simulation, Timer, describe_size, memory,
+    memory_besides, memory_of, named_phones,
 };
 
 const PING: &str = include_str!("../../../../scenarios/one-ping.yaml");
@@ -32,12 +33,37 @@ fn each_phone_counts() {
         let count = format!("count: {count}");
         memory(&start(&TRAFFIC.replace("count: 20", &count)).sim)
     };
-    assert_eq!(memory_of_phones(80), 80 * PHONE);
     let each = (of(120) - of(20)) / 100;
     // It has to start, too, which waits with its time and two numbers. The queue is half full.
     let waits =
         size_of::<(Time, EventId)>() + size_of::<u64>() + size_of::<Input<Message, Timer>>();
     assert_eq!(each, PHONE + 2 * waits as u64);
+}
+
+#[test]
+fn what_is_there_from_the_start_counts() {
+    const HANDOVER: &str = include_str!("../../../../scenarios/moving-phones.yaml");
+    let size = Growth::start(TRAFFIC).unwrap().size();
+    let (phones, gnbs) = (size.phones, size.gnbs);
+    assert_eq!(memory_besides(&size, 1000), 160 * 1000);
+    assert_eq!(memory_of(&size, 1000), phones * PHONE + 160 * 1000);
+    let words = format!("{phones} phones, {gnbs} gNB and 1000 octets of text");
+    assert_eq!(describe_size(&size, 1000), words);
+    let ping = Growth::start(PING).unwrap().size();
+    assert_eq!(
+        describe_size(&ping, 7),
+        "1 phone, 1 gNB and 7 octets of text"
+    );
+    assert_eq!(
+        [0, 1, 2].map(named_phones),
+        ["0 phones", "1 phone", "2 phones"]
+    );
+    // Nobody has read this one yet.
+    assert_eq!(describe_size(&Size::default(), 7), "7 octets of text");
+    let moving = Growth::start(HANDOVER).unwrap().size();
+    assert!(moving.neighbors > 0);
+    assert_eq!(memory_besides(&moving, 0), moving.neighbors * 80);
+    assert!(describe_size(&moving, 0).contains(" gNBs and"));
 }
 
 /// The memory while a thousand pings wait on one interface.
@@ -86,7 +112,7 @@ fn what_waits_at_a_limit_counts() {
     let others = run.sim.inputs().len() as u64;
     let kept = run.sim.waiting() as u64 - others;
     assert!(kept > 20, "{kept}");
-    let least = memory_of_phones(54) + kept * 2048;
+    let least = 54 * PHONE + kept * 2048;
     let found = memory(&run.sim);
     assert!((least..=least + others * 1000).contains(&found), "{found}");
 }

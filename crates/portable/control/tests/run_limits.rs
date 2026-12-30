@@ -162,8 +162,9 @@ fn a_run_can_have_as_many_events_as_its_limit() {
 #[test]
 fn a_run_ends_at_its_limit_of_memory_and_others_go_on() {
     let mut control = Control::default();
+    let most = 160 * PING.len() as u64 + (12 << 10);
     let small = RunLimits {
-        memory_octets: Some(12 << 10),
+        memory_octets: Some(most),
         ..RunLimits::default()
     };
     create(&mut control, small).unwrap();
@@ -172,7 +173,7 @@ fn a_run_ends_at_its_limit_of_memory_and_others_go_on() {
     let other = to_the_end(&mut control, "run-2", 1000);
     let run = get(&mut control, "run-1");
     assert_eq!(run.state(), RunState::Failed);
-    let limit = ReachedLimit::MemoryOctets(12 << 10);
+    let limit = ReachedLimit::MemoryOctets(most);
     assert_eq!(control.reached("run-1"), Some(limit));
     assert_eq!(
         run.problem,
@@ -184,8 +185,10 @@ fn a_run_ends_at_its_limit_of_memory_and_others_go_on() {
 /// The newest events that a core keeps are in its memory too.
 #[test]
 fn kept_events_count_as_memory() {
+    const MORE: &str =
+        "timeline: {more: {at: 0s, who: phone-1, do: ping, every: 1ms, times: 2000}}";
     let limits = |event_octets| Limits {
-        memory_octets: 60 << 10,
+        memory_octets: (60 << 10) + 160 * (PING.len() + MORE.len()) as u64,
         event_octets,
         ..Limits::default()
     };
@@ -194,10 +197,9 @@ fn kept_events_count_as_memory() {
         let mut control = Control::new(limits(octets));
         create(&mut control, RunLimits::default()).unwrap();
         // It only looks now and then, so this has more than enough to look at.
-        let more = "timeline: {more: {at: 0s, who: phone-1, do: ping, every: 1ms, times: 2000}}";
         let request = ChangeRunRequest {
             run: "run-1".to_owned(),
-            change: more.to_owned(),
+            change: MORE.to_owned(),
         };
         let _: ChangeRunResponse = call(&mut control, "ChangeRun", &request).unwrap();
         to_the_end(&mut control, "run-1", 1000).state()
@@ -316,9 +318,19 @@ fn phones_that_cannot_fit_are_refused() {
     };
     let error = create(&mut control, of(1000)).unwrap_err();
     assert_eq!(error.code, Code::ResourceExhausted);
-    let start = "the scenario has 1 phones, which need about 11264 octets of memory";
-    assert!(error.message.starts_with(start), "{error}");
-    create(&mut control, of(20_000)).unwrap();
+    let text = PING.len();
+    let start = format!(
+        "the scenario has {text} octets of text, which need about {}",
+        160 * text
+    );
+    assert!(error.message.starts_with(&start), "{error}");
+    let needs = 11264 + 160 * text as u64;
+    let error = create(&mut control, of(needs - 1)).unwrap_err();
+    let start = format!(
+        "the scenario has 1 phone, 1 gNB and {text} octets of text, which need about {needs}"
+    );
+    assert!(error.message.starts_with(&start), "{error}");
+    create(&mut control, of(needs + 10_000 + 160 * LATE.len() as u64)).unwrap();
     let request = ChangeRunRequest {
         run: "run-1".to_owned(),
         change: LATE.to_owned(),
@@ -326,6 +338,53 @@ fn phones_that_cannot_fit_are_refused() {
     let error = call::<ChangeRunResponse>(&mut control, "ChangeRun", &request).unwrap_err();
     assert_eq!(error.code, Code::ResourceExhausted);
     assert!(error.message.contains("2 phones"), "{error}");
+}
+
+/// Many steps that come much later take memory from the start, whether a scenario has them or a change.
+#[test]
+fn the_text_counts_as_memory() {
+    let mut control = Control::default();
+    let steps = |name: &str| -> String {
+        let steps = 0..200;
+        let steps = steps.map(|it| format!("  {name}-{it}: {{at: 3s, who: phone-1, do: ping}}\n"));
+        steps.collect()
+    };
+    let limits = RunLimits {
+        memory_octets: Some(5 << 19),
+        ..RunLimits::default()
+    };
+    create(&mut control, limits).unwrap();
+    let change = |control: &mut Control, name: &str| {
+        let request = ChangeRunRequest {
+            run: "run-1".to_owned(),
+            change: format!("timeline:\n{}", steps(name)),
+        };
+        call::<ChangeRunResponse>(control, "ChangeRun", &request)
+    };
+    change(&mut control, "one").unwrap();
+    let error = change(&mut control, "two").unwrap_err();
+    assert_eq!(error.code, Code::ResourceExhausted);
+    assert!(error.message.contains("octets of text"), "{error}");
+    // Nothing of it is there, and what is there leaves less room for the rest.
+    let kept = get(&mut control, "run-1");
+    assert_eq!(kept.changes, 1);
+    let saved: SavedRun = call(&mut control, "SaveRun", &SaveRunRequest { run: kept.run }).unwrap();
+    let mut restore = |octets| {
+        let request = RestoreRunRequest {
+            snapshot: saved.snapshot.clone(),
+            limits: Some(RunLimits {
+                memory_octets: Some(octets),
+                ..RunLimits::default()
+            }),
+        };
+        call::<Run>(&mut control, "RestoreRun", &request)
+    };
+    restore(3 << 20).unwrap();
+    let error = restore(1 << 20).unwrap_err();
+    assert!(
+        error.message.starts_with("change 1 in the snapshot: "),
+        "{error}"
+    );
 }
 
 #[test]

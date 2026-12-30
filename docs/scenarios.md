@@ -99,7 +99,8 @@ rusty-core sim scenario.yaml runs/limited --max-phones 1000 --max-events 1000000
 They work with `sim`, `batch`, `play`, `restore` and `fork`, in any order, and without them nothing is limited. With `batch`, each
 run has all of them for itself, so with `--jobs 8` the memory can be eight times as much.
 
-- `--max-phones` refuses the file before it takes any memory, and `--max-memory-mib` does if the phones alone need more.
+- `--max-phones` refuses the file before it takes any memory, and `--max-memory-mib` does if the phones, the gNBs or the text alone need
+  more. Each octet of the text counts as 160, because many short steps need so much.
 - `--max-time` is real time, such as `90s` or `2h`. The limits of events and memory end the same run at the same place, and that of
   the recording does not, because its size depends on when it is written.
 - `--max-memory-mib` limits an estimate of what the phones and everything on its way need. The program itself needs 20 to 40 MiB more.
@@ -107,7 +108,8 @@ run has all of them for itself, so with `--jobs 8` the memory can be eight times
   the end. They only get that large with a short `measure_every`, and a run that ends because of them ends at another place each time.
 - A recording can get larger than `--max-recording-mib` by what waits to be written: about 30 MiB more were the most in tests, with
   `jsonl` and large packets.
-- `--max-time` counts from the start of the run. Before that, the phones are made, which takes about 2 seconds for 500,000.
+- `--max-time` counts from the start of the run. Before that, the network is made, which takes about 2 seconds for
+  500,000 phones, or 5 for 4,000 gNBs if phones move between all of them. `--max-phones` and `--max-memory-mib` bound that.
 - A run that reaches a limit ends there, says which limit it was, and fails. Its recording is complete up to there, and
   [says so too](datasets.md#runs-with-limits).
 
