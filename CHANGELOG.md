@@ -99,19 +99,6 @@ says how a new section is made.
 - The core repeats a request to the AUSF, the UDM or the NSSF that nobody answers during a registration.
   So one lost message between them delays a phone by 1 or 2 seconds, where it kept it away for 12
   minutes. A scenario with such faults gives another run.
-- **Breaking:** a group can have [several streams of traffic](docs/scenarios.md#traffic) at the same time, such as one for
-  each app, so `traffic` holds names now. Times, sizes and rates can be random, for each phone or for each burst,
-  also with an exponential or a log-normal distribution. A burst can be a size or a rate instead of a number of packets, and a stream can use a data
-  session that the timeline opens. `every` is exact now, `timing` is gone, and packets have at least 40 octets
-  and no longer 32. `rusty-core validate` says what to write instead. The same scenario gives other bytes than before.
-- Servers can send to phones by themselves, in a stream without `uplink`, and so [wake up](docs/scenarios.md#quiet-phones) phones that
-  sleep. The new [`apps.yaml`](scenarios/apps.yaml) shows it.
-  The last line of a run says how many packets were dropped because too many waited for a phone that slept.
-- **Breaking:** in the events of a run, traffic has the name of its `stream` and its data session, and each stream has a UDP
-  port of its own. `StartTraffic` is gone, because traffic belongs to the phone and starts with the data session. New are
-  `TrafficOrdered` and the timer `Push` of a data network.
-- Packets of traffic have numbers, with which phones notice those that come twice. They report them as `TrafficRepeated`, and
-  the last line of a run says how many there were. Before, they counted as received.
 - `sim` tells everything in words, also what it showed as the inside of the program before. A phone that asks for nothing
   for a minute after five requests without an answer now says so. In the events, the reason is `Pausing` and
   not `NoAnswer`, or `NoUserPlane` for pings and traffic.
