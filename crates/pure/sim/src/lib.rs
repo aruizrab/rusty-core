@@ -99,6 +99,10 @@ impl<N: Node, H: Hook<N>> Underway for Kept<'_, N, H> {
     fn is_off(&self, peer: NodeId) -> bool {
         self.off.contains_key(&peer) || self.hook.is_silent(peer)
     }
+
+    fn weaker_by(&self, peer: NodeId) -> u16 {
+        self.hook.weaker_by(self.now, peer)
+    }
 }
 
 /// A simulation of nodes of type `N`, with a hook of type `H` between them. `R` says where they
@@ -839,7 +843,7 @@ impl<N: Node, H: Hook<N>, R: Randomness> Sim<N, H, R> {
         let fits = match event {
             Incident::Restart(_) | Incident::Fail => !was_off,
             Incident::Start(_) => was_off,
-            Incident::Disconnect { .. } => true,
+            Incident::Disconnect { .. } | Incident::Weaken { .. } => true,
         };
         if !fits {
             return;
@@ -885,6 +889,7 @@ impl<N: Node, H: Hook<N>, R: Randomness> Sim<N, H, R> {
                 self.off.insert(node, Some((fault, fault_id)));
                 self.lose_what_it_keeps(node, (fault, fault_id), observer);
             }
+            Incident::Weaken { by, over } => happened(FaultEffect::Weakened { by, over }),
             Incident::Disconnect {
                 from,
                 tells_other,

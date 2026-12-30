@@ -530,7 +530,7 @@ What `do` can say depends on `who`:
 |---|---|
 | A phone, such as `phone-1`, a group, or a phone of a group, such as `sensors-7` | [What phones do](#what-phones-do) |
 | A link, such as `{interface: n2, from: amf}` | `drop`, `delay`, `change`, `duplicate`, see [Faults](#faults) |
-| A core function, such as a UPF, or a gNB | `restart`, and for a gNB `fail` and `disconnect`, see [Faults](#faults) |
+| A core function, such as a UPF, or a gNB | `restart`, and for a gNB `fail`, `disconnect` and `weaken`, see [Faults](#faults) |
 | `nssf` | `withdraw_slice`, see [Slices that go away](#slices-that-go-away) |
 | `pcf` | `change_policy`, see [Policies that change](#policies-that-change) |
 
@@ -1007,6 +1007,7 @@ antenna in meters, from 10 to 150, is optional.
 | `environment` | The kind of place: `rural_macro`, `urban_macro`, or `urban_micro` for antennas below the roofs | Required |
 | `channel` | Number of the channel that all cells use (NR-ARFCN). From 100000 to 875000, which is 0.5 to 7.125 GHz | 632628, which is 3.49 GHz |
 | `power` | What each cell sends, in dBm | 46 |
+| `lowest_level` | The lowest level at which a phone can use a cell, in dBm. From -140 to -44 | -126 |
 | `measure_every` | How often a phone measures the cells and reports where it is. At least `1ms` | `200ms` |
 | `handover` | When a phone with a connection goes to another gNB, see below | See below |
 
@@ -1028,11 +1029,16 @@ registers for the first time. So with `path`, the `gap` or `over` of that step d
 
 Signals follow the model of 3GPP TR 38.901, with obstacles that depend on the seed and stay the same during
 the run. It is a statistical model of a typical place, not of a real one. Each gNB has one cell that sends
-the same in all directions, always with full power.
+the same in all directions, with the same power unless a step [weakens](#gnbs-that-get-weaker) it.
 
 A phone uses the gNB of its group that it hears best when it connects. While it has no connection, it
 also looks for a better one at each measurement. The other gNBs of the
-scenario still disturb it. No message is lost because the signal is weak.
+scenario still disturb it.
+
+If no gNB of its group reaches the `lowest_level`, the phone has no network and waits, as it does when its
+[gNB fails](#gnbs-that-fail). With a connection, it gives that up after a second below that level. Until then, no message is lost
+because the signal is weak. The gNB notices five seconds later that it does not hear the phone any more. The level is
+`Qrxlevmin` in TS 38.304 §5.2.3.2, and the one that counts if absent is our choice: 6 dB below the noise in the phone.
 
 A phone with a connection and a data session is handed over: it tells its gNB when it hears another one of
 its group clearly better, and the gNBs and the core move it there with its sessions. If the two gNBs are
@@ -1204,8 +1210,9 @@ The output shows the name of the step with everything that it does. This can go 
 | `restart` | A core function or gNB loses its state and starts again at once. Phones without a connection still hear a gNB that calls them |
 | `fail` | A gNB is off from one moment to the next, and tells nobody. See [gNBs that fail](#gnbs-that-fail) |
 | `disconnect` | The N2 association of a gNB is lost with the messages under way, and both ends learn of it. With `for`, everything between the gNB and the AMF is lost for so long. Without it, the gNB connects again at once |
+| `weaken` | A gNB sends weaker, so that phones hear it less far. See [gNBs that get weaker](#gnbs-that-get-weaker) |
 
-For `restart`, `who` is `amf`, `ausf`, `udm`, `smf`, `nssf`, `pcf`, `eir`, a UPF or a gNB, and for `fail` and `disconnect` one gNB
+For `restart`, `who` is `amf`, `ausf`, `udm`, `smf`, `nssf`, `pcf`, `eir`, a UPF or a gNB, and for `fail`, `disconnect` and `weaken` one gNB
 or a list of them. If the AMF restarts, all its N2 associations are lost too, which only the gNBs learn. For the other
 four, `who` is a link:
 
@@ -1320,6 +1327,29 @@ longer than the link:
 
 At the end of a run, a gNB that is still off or without its link is not a problem, nor is what became of phones that hear no
 gNB. `sim` counts only gNBs that are on as connected.
+
+### gNBs that get weaker
+
+Try [`weak-antenna.yaml`](../scenarios/weak-antenna.yaml), in which ice builds up on an antenna.
+
+```yaml
+timeline:
+  ice: {at: 25s, for: 60s, who: middle, do: weaken, by: 40, ramp: 20s}
+```
+
+| Key | Says | If absent |
+|---|---|---|
+| `by` | How much weaker the gNB sends than usual, in whole dB up to 100. 0 is as usual. Or a range such as `{from: 10, to: 30}`, from which the seed draws once for each round | Required |
+| `ramp` | How long it takes to get there, in a straight line in dB. After `for`, it takes as long to get back | It changes at once |
+| `for` | After how long it starts to get as strong as usual again | It stays weak |
+
+- **Phones hear it at their next [measurement](#movement).** Everything that depends on the level of a gNB follows: which one a
+  phone chooses, handovers, `rsrp` and `sinr`. Other cells are disturbed less. Phones that hear no gNB well enough any more have no
+  network until they do.
+- **It needs the section `radio`**, and does nothing to phones without a place, because they always hear their gNB.
+- **The newest `weaken` counts**, from the level that the gNB has by then. A later one with `by: 0` ends an earlier one.
+- **A gNB that restarts or fails stays as weak**, because that is about its antenna.
+- **A step that comes `after` it does not wait for the `ramp`**, only for `for`.
 
 ## Files in format 1
 

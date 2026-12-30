@@ -314,6 +314,7 @@ the names of the new `phones`, `groups` and `steps`.
 | `Restarted` | The node lost its state and starts again |
 | `Failed` | The gNB [is off](scenarios.md#gnbs-that-fail) from now on. It is the cause of what the phones and the core make of it |
 | `Started` | The gNB was off, and starts again without its state |
+| `Weakened` | The gNB [sends weaker](scenarios.md#gnbs-that-get-weaker), or as strong as usual again. In `data`, `by` is how much weaker than usual in hundredths of dB, and `over_ns` how long it takes to get there |
 | `Disconnected` | The node and `peer` lost their association. Both get an `N2Lost`, which is no real message, except an AMF that restarts at that moment |
 | `LostUnderWay` | A message to `peer` was lost with the association, or still waited in the cell of a gNB that restarted, or it reached a gNB that is off. `request` in `data` is the row that would have caused its arrival, and `cause` is the `Disconnected`, `Restarted` or `Failed` row |
 
@@ -463,6 +464,8 @@ the answer to a message that was only late. It misses what has no such trail:
   again when a timer expires, but it was the sending that set this timer, and not the fault.
 - **What a node remembers.** After a restart, an AMF does not know a phone that sends it a
   message. It refuses the phone because of that message.
+- **What phones hear.** If a gNB [gets weaker](scenarios.md#gnbs-that-get-weaker), phones leave it because of what they
+  measure, and that has no trail to the `Weakened` row. That row says when and how much.
 
 To find these too, compare with a run of the same scenario and seed without the fault.
 

@@ -123,6 +123,7 @@ fn outcome(simulation: &Simulation) -> (Totals, Vec<String>) {
                     .noticed_gnbs()
                     .next()
                     .is_some_and(|gnb| sim.is_off(gnb));
+                let has_cell = has_cell && phone.is_in_reach();
                 let is_predictable = has_cell && !expected.unpredictable.contains(&id);
                 match (is_registered, expected.registered.contains(&id)) {
                     _ if !is_predictable => {}

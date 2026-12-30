@@ -224,6 +224,12 @@ impl Expected {
         self.uncounted_traffic.insert(phone);
     }
 
+    /// The phone gave up its connection because its gNB got too weak, and with it what it had just asked for.
+    pub(crate) fn loses_link(&mut self, phone: NodeId) {
+        self.loses_signal(phone);
+        self.unpredictable.insert(phone);
+    }
+
     pub(crate) fn sessions_of(
         &self,
         phone: NodeId,

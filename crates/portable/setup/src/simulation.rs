@@ -11,7 +11,7 @@ use rusty_core_codec::{
 };
 use rusty_core_gnb::{self as gnb, Gnb};
 use rusty_core_node::{EventId, NodeId, Observer, Time};
-use rusty_core_radio::{Area, RadioMap};
+use rusty_core_radio::{Area, Level, RadioMap};
 use rusty_core_scenario::{
     Action, Added, Gnb as GnbSection, Group, Name, NamedStep, Phone as PhoneSection, Radio,
     Scenario, Subscription, What,
@@ -559,6 +559,7 @@ impl<'a> Movements<'a> {
             Arc::new(ue::Cells {
                 map: map.clone(),
                 gnbs: gnbs.collect(),
+                lowest: Level::from_hundredths(i32::from(radio.lowest_level) * 100),
                 senders: self.gnbs.values().map(|gnb| gnb_node(gnb.id)).collect(),
                 areas: areas.collect(),
                 identities: cell_identities(self.gnbs).collect(),

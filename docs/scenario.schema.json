@@ -119,6 +119,11 @@
           "type": "string"
         },
         {
+          "const": "weaken",
+          "description": "The gNB sends weaker by the number of dB in `by`, so that phones hear it less far. Needs the\nsection `radio`. With `for`, it is as strong as before after that time.",
+          "type": "string"
+        },
+        {
           "const": "withdraw_slice",
           "description": "The NSSF says that a slice is not there.",
           "type": "string"
@@ -188,6 +193,26 @@
         "octets"
       ],
       "type": "object"
+    },
+    "By": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Time",
+          "description": "A time, for `delay` and `duplicate`."
+        },
+        {
+          "description": "A number of dB, for `weaken`.",
+          "format": "uint16",
+          "maximum": 100,
+          "minimum": 0,
+          "type": "integer"
+        },
+        {
+          "$ref": "#/$defs/DecibelRange",
+          "description": "The same, drawn once for each round of the step."
+        }
+      ],
+      "description": "How much later, or how much weaker."
     },
     "CaptureFile": {
       "additionalProperties": false,
@@ -304,6 +329,31 @@
           "type": "string"
         }
       ]
+    },
+    "DecibelRange": {
+      "additionalProperties": false,
+      "description": "Two numbers of dB, of which the first is lower.",
+      "properties": {
+        "from": {
+          "description": "The least.",
+          "format": "uint16",
+          "maximum": 100,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "to": {
+          "description": "What is drawn is less than this.",
+          "format": "uint16",
+          "maximum": 100,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "from",
+        "to"
+      ],
+      "type": "object"
     },
     "Device": {
       "description": "A kind of device. Each has traffic of its own.",
@@ -1131,6 +1181,14 @@
           "$ref": "#/$defs/Handover",
           "description": "When a phone with a connection moves to another gNB."
         },
+        "lowest_level": {
+          "default": -126,
+          "description": "The lowest level at which a phone can use a cell, in dBm (`Qrxlevmin`, TS 38.304 §5.2.3.2).",
+          "format": "int16",
+          "maximum": -44,
+          "minimum": -140,
+          "type": "integer"
+        },
         "measure_every": {
           "$ref": "#/$defs/Time",
           "default": "200ms",
@@ -1302,8 +1360,8 @@
           "description": "It begins at this time since the start of the run, such as \"250ms\", or at a random one in a\nrange."
         },
         "by": {
-          "$ref": "#/$defs/Time",
-          "description": "How much later the message of `delay` or the copy of `duplicate` arrives. `delay` needs\nit. Without it, the copy arrives right after the original."
+          "$ref": "#/$defs/By",
+          "description": "How much later the message of `delay` or the copy of `duplicate` arrives. `delay` needs\nit. Without it, the copy arrives right after the original.\nFor `weaken`, how much weaker the gNB sends then, in whole dB. 0 is as usual. It can be a range."
         },
         "chance": {
           "$ref": "#/$defs/Percent",
@@ -1381,6 +1439,10 @@
           },
           "minItems": 2,
           "type": "array"
+        },
+        "ramp": {
+          "$ref": "#/$defs/Time",
+          "description": "How long `weaken` takes to get there, in a straight line in dB. It goes back in the same way. At once if absent."
         },
         "server": {
           "$ref": "#/$defs/Name",

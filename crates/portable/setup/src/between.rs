@@ -94,6 +94,10 @@ impl Hook<AnyNode> for Between {
         self.timeline.is_starting(node)
     }
 
+    fn weaker_by(&self, now: Time, node: NodeId) -> u16 {
+        self.timeline.weaker_by(now, node)
+    }
+
     fn keeps(&self) -> usize {
         self.limits.keeps()
     }
@@ -107,6 +111,14 @@ impl Hook<AnyNode> for Between {
         match &event.kind {
             EventKind::Reported(Event::Phone(ue::Event::Measured { sinr, .. })) => {
                 self.limits.heard(event.node, *sinr);
+            }
+            EventKind::Reported(Event::Phone(ue::Event::RadioLinkFailed { at }))
+                if !self.timeline.is_cut_off(*at) =>
+            {
+                self.expected.loses_link(event.node);
+            }
+            EventKind::Reported(Event::Phone(ue::Event::NoCell)) => {
+                self.expected.loses_signal(event.node);
             }
             EventKind::Input(Input::Message { from, message }) => {
                 let message = message.with_keys();

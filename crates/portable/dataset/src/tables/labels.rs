@@ -192,6 +192,8 @@ impl Labels {
                     .retain(|_, pending| pending.only_for != Some(node));
                 self.remember(id, own, Some(node));
             }
+            // It sends nothing, and what phones do about it comes from what they measure.
+            FaultEffect::Weakened { .. } => {}
             FaultEffect::Failed | FaultEffect::Started => {
                 self.pending
                     .retain(|_, pending| pending.only_for != Some(node));
@@ -290,7 +292,7 @@ mod tests {
                     FaultEffect::Started => {
                         self.timers.insert(id, event.node);
                     }
-                    FaultEffect::Disconnected { .. } => {}
+                    FaultEffect::Disconnected { .. } | FaultEffect::Weakened { .. } => {}
                 },
                 EventKind::Reported(Event::Limit(LimitEvent::Dropped { rest, .. })) => {
                     self.arrived(cause.unwrap());

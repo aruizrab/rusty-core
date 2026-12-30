@@ -110,6 +110,12 @@ pub trait Hook<N: Node>: Clone + Serialize + DeserializeOwned {
         false
     }
 
+    /// How much weaker than usual this node sends now, in hundredths of a dB. Another node can ask this with
+    /// [`Ctx::weaker_by`](rusty_core_node::Ctx::weaker_by).
+    fn weaker_by(&self, _now: Time, _node: NodeId) -> u16 {
+        0
+    }
+
     /// How many messages it keeps.
     fn keeps(&self) -> usize {
         0
@@ -280,6 +286,13 @@ pub enum Incident<N: Node> {
     /// It was off, and starts from the state given here, as after [`Incident::Restart`]. Nothing happens
     /// if it is on.
     Start(N),
+    /// Its signal gets weaker, or as strong as before. This only says so: [`Hook::weaker_by`] has to know it.
+    Weaken {
+        /// How much weaker than usual it is in the end, in hundredths of a dB.
+        by: u16,
+        /// How long that takes, in a straight line.
+        over: Duration,
+    },
     /// Its connection to another node is lost, and with it all messages between the two that
     /// are under way. The node gets a message that says so, in the name of the other, unless it is off.
     Disconnect {

@@ -1,12 +1,15 @@
 //! The section `timeline` as written.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
 use std::ptr;
 use std::time::Duration;
 
 use rusty_core_types::{Dnn, PduSessionId, Snssai, Tac};
 use schemars::JsonSchema;
-use serde::Deserialize;
+use serde::de::value::MapAccessDeserializer;
+use serde::de::{MapAccess, Visitor};
+use serde::{Deserialize, Deserializer};
 use serde_saphyr::Location;
 
 use super::moves::{Nowhere, ToFile};
@@ -21,8 +24,9 @@ use super::{
     without_default,
 };
 use crate::{
-    Action, FaultInterface, MessageEffect, MessageFault, Misbehavior, MisbehaviorKind, Name,
-    OpenSession, PhoneRate, Ping, PolicyChange, SessionType, Spread, Step, What, Who, Withdrawal,
+    Action, Decibels, FaultInterface, MessageEffect, MessageFault, Misbehavior, MisbehaviorKind,
+    Name, OpenSession, PhoneRate, Ping, PolicyChange, SessionType, Spread, Step, What, Who,
+    Withdrawal,
     events::Kind,
     faults::{DATA_NETWORK, EIR, FUNCTIONS, NSSF, PCF, UPF},
     spanned::Spanned,
@@ -179,9 +183,14 @@ pub(super) struct StepFile {
     count: Option<Spanned<u32>>,
     /// How much later the message of `delay` or the copy of `duplicate` arrives. `delay` needs
     /// it. Without it, the copy arrives right after the original.
+    /// For `weaken`, how much weaker the gNB sends then, in whole dB. 0 is as usual. It can be a range.
+    #[serde(default, deserialize_with = "present")]
+    #[schemars(with = "ByFile", transform = without_default)]
+    by: Option<Spanned<ByFile>>,
+    /// How long `weaken` takes to get there, in a straight line in dB. It goes back in the same way. At once if absent.
     #[serde(default, deserialize_with = "present")]
     #[schemars(with = "Time", transform = without_default)]
-    by: Option<Spanned<Time>>,
+    ramp: Option<Spanned<Time>>,
     /// The slice of `withdraw_slice` or `change_policy`, one of the network.
     #[serde(default, deserialize_with = "present")]
     #[schemars(with = "SliceText", transform = without_default)]
@@ -213,6 +222,71 @@ pub(super) struct StepFile {
     #[serde(default, deserialize_with = "present")]
     #[schemars(with = "PhoneRateFile", transform = without_default)]
     phone_rate: Option<Spanned<PhoneRateFile>>,
+}
+
+/// The most by which a gNB can get weaker, in dB.
+const MAX_WEAKER: u16 = 100;
+
+/// How much later, or how much weaker.
+#[derive(Clone, Copy, JsonSchema)]
+#[schemars(untagged, rename = "By")]
+enum ByFile {
+    /// A time, for `delay` and `duplicate`.
+    Later(Time),
+    /// A number of dB, for `weaken`.
+    Weaker(#[schemars(range(max = MAX_WEAKER))] u16),
+    /// The same, drawn once for each round of the step.
+    WeakerBetween(DecibelRange),
+}
+
+/// Two numbers of dB, of which the first is lower.
+#[derive(Clone, Copy, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct DecibelRange {
+    /// The least.
+    #[schemars(range(max = MAX_WEAKER))]
+    from: u16,
+    /// What is drawn is less than this.
+    #[schemars(range(max = MAX_WEAKER))]
+    to: u16,
+}
+
+/// An untagged enum of Serde would not say what is wrong.
+impl<'de> Deserialize<'de> for ByFile {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct TimeOrDecibels;
+
+        impl<'de> Visitor<'de> for TimeOrDecibels {
+            type Value = ByFile;
+
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("a time such as 250ms, or for `weaken` a whole number of dB such as 20")
+            }
+
+            fn visit_str<E: serde::de::Error>(self, text: &str) -> Result<ByFile, E> {
+                let time = Time::try_from(text.to_owned()).map_err(E::custom)?;
+                Ok(ByFile::Later(time))
+            }
+
+            fn visit_u64<E: serde::de::Error>(self, number: u64) -> Result<ByFile, E> {
+                // A higher one is reported with the step.
+                Ok(ByFile::Weaker(u16::try_from(number).unwrap_or(u16::MAX)))
+            }
+
+            fn visit_i64<E: serde::de::Error>(self, number: i64) -> Result<ByFile, E> {
+                let number = u64::try_from(number);
+                let number = number.map_err(|_| E::custom("this cannot be less than zero"))?;
+                self.visit_u64(number)
+            }
+
+            fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<ByFile, A::Error> {
+                let range = DecibelRange::deserialize(MapAccessDeserializer::new(map));
+                range.map(ByFile::WeakerBetween)
+            }
+        }
+
+        deserializer.deserialize_any(TimeOrDecibels)
+    }
 }
 
 /// What a phone may use in both directions. At least one of them.
@@ -288,6 +362,9 @@ pub(super) enum ActionWord {
     /// The gNB is off from one moment to the next and tells nobody, as in a power cut. With `for`, it
     /// starts again after that time, without its state.
     Fail,
+    /// The gNB sends weaker by the number of dB in `by`, so that phones hear it less far. Needs the
+    /// section `radio`. With `for`, it is as strong as before after that time.
+    Weaken,
     /// The NSSF says that a slice is not there.
     WithdrawSlice,
     /// The PCF lets the data sessions of a slice do more or less, or treats them in another way.
@@ -327,7 +404,7 @@ impl ActionWord {
             | Self::TakeOver => For::Phones,
             Self::Drop | Self::Delay | Self::Change | Self::Duplicate => For::Links,
             Self::Restart => For::Nodes,
-            Self::Disconnect | Self::Fail => For::Gnbs,
+            Self::Disconnect | Self::Fail | Self::Weaken => For::Gnbs,
             Self::WithdrawSlice => For::Function(NSSF),
             Self::ChangePolicy => For::Function(PCF),
         }
@@ -430,10 +507,10 @@ impl StepFile {
         let links = word.is_for() == For::Links;
         let withdraws = word == ActionWord::WithdrawSlice;
         let changes = word == ActionWord::ChangePolicy;
-        let of_many = "what phones do, and to `restart`, `disconnect` and `fail`";
+        let of_many = "what phones do, and to `restart`, `disconnect`, `fail` and `weaken`";
         let of_links = "`drop`, `delay`, `change` and `duplicate`";
         let of_sessions = "`open_session`, `close_session`, `network_close_session` and `ping`";
-        let ending = "`vanish`, `fail`, `disconnect`, `drop`, `delay`, `change`, `duplicate`, `withdraw_slice` and \
+        let ending = "`vanish`, `fail`, `disconnect`, `weaken`, `drop`, `delay`, `change`, `duplicate`, `withdraw_slice` and \
                       `change_policy`";
         let slices = "`withdraw_slice` and `change_policy`";
         let policy = "`change_policy`";
@@ -473,8 +550,17 @@ impl StepFile {
             (
                 "by",
                 place(self.by.as_ref()),
-                matches!(word, ActionWord::Delay | ActionWord::Duplicate),
-                "`delay` and `duplicate`",
+                matches!(
+                    word,
+                    ActionWord::Delay | ActionWord::Duplicate | ActionWord::Weaken
+                ),
+                "`delay`, `duplicate` and `weaken`",
+            ),
+            (
+                "ramp",
+                place(self.ramp.as_ref()),
+                word == ActionWord::Weaken,
+                "`weaken`",
             ),
             (
                 "slice",
@@ -513,7 +599,7 @@ impl StepFile {
         let word = self.word();
         let changes = word == ActionWord::ChangePolicy;
         let at = self.action.referenced;
-        if word == ActionWord::Delay && self.by.is_none() {
+        if matches!(word, ActionWord::Delay | ActionWord::Weaken) && self.by.is_none() {
             problems.add(at, "this step needs the key `by`".to_owned());
         }
         let rates = self.uplink.is_some() || self.downlink.is_some();
@@ -555,15 +641,11 @@ impl StepFile {
             ("gap", &self.gap),
             ("over", &self.over),
             ("every", &self.every),
+            ("ramp", &self.ramp),
         ] {
             check_more_than_zero(key, found.as_ref(), problems);
         }
-        if self.word() == ActionWord::Delay
-            && let Some(by) = self.by.as_ref().filter(|by| by.value.0.is_zero())
-        {
-            let message = "`by` has to be more than zero, or nothing happens".to_owned();
-            problems.add(by.referenced, message);
-        }
+        self.check_by(problems);
         if let Some(chance) = self.chance.as_ref().filter(|chance| chance.value.0 == 0) {
             let message = "`chance` has to be more than zero, or nothing happens".to_owned();
             problems.add(chance.referenced, message);
@@ -582,6 +664,35 @@ impl StepFile {
                 problems.add(found.referenced, message);
             }
         }
+    }
+
+    /// Reports a time where decibels belong, and the other way around, and numbers that mean nothing.
+    fn check_by(&self, problems: &mut Problems) {
+        let Some(by) = &self.by else { return };
+        let weakens = self.word() == ActionWord::Weaken;
+        let message = match by.value {
+            ByFile::Later(_) if weakens => {
+                "`by` has to be a whole number of dB here, such as 20".to_owned()
+            }
+            ByFile::Later(time) if time.0.is_zero() && self.word() == ActionWord::Delay => {
+                "`by` has to be more than zero, or nothing happens".to_owned()
+            }
+            ByFile::Weaker(_) | ByFile::WeakerBetween(_) if !weakens => {
+                "`by` has to be a time here, such as 250ms".to_owned()
+            }
+            ByFile::Weaker(number) | ByFile::WeakerBetween(DecibelRange { to: number, .. })
+                if number > MAX_WEAKER =>
+            {
+                format!(
+                    "`by` can be at most {MAX_WEAKER} dB, which is more than enough to silence a gNB"
+                )
+            }
+            ByFile::WeakerBetween(DecibelRange { from, to }) if from >= to => {
+                "`from` has to be less than `to`".to_owned()
+            }
+            _ => return,
+        };
+        problems.add(by.referenced, message);
     }
 
     /// `None` if something is missing, which has been reported then.
@@ -628,7 +739,19 @@ impl StepFile {
     /// `inherited` are those who do it if it does not say so itself.
     pub(super) fn into_step(self, inherited: Option<Who>) -> Option<Step> {
         let word = self.word();
-        let by = time(self.by.as_ref());
+        let by = self.by.as_ref().map(|by| by.value);
+        // A higher number has been reported.
+        let decibels = |number| u8::try_from(number).unwrap_or(u8::MAX);
+        let (by, weaker) = match by {
+            Some(ByFile::Later(time)) => (Some(time.0), None),
+            Some(ByFile::Weaker(number)) => (None, Some(Decibels::fixed(decibels(number)))),
+            Some(ByFile::WeakerBetween(range)) => (
+                None,
+                Some(Decibels::between(decibels(range.from), decibels(range.to))),
+            ),
+            None => (None, None),
+        };
+        let ramp = time(self.ramp.as_ref()).unwrap_or_default();
         let effect = match word {
             ActionWord::Drop => Some(MessageEffect::Drop),
             ActionWord::Delay => Some(MessageEffect::Delay(by?)),
@@ -676,6 +799,11 @@ impl StepFile {
             }
             For::Nodes => What::Restart(who?),
             For::Gnbs if word == ActionWord::Fail => What::Fail(who?),
+            For::Gnbs if word == ActionWord::Weaken => What::Weaken {
+                who: who?,
+                by: weaker?,
+                ramp,
+            },
             For::Gnbs => What::Disconnect(who?),
             For::Function(NSSF) => What::WithdrawSlice(Withdrawal {
                 slice: slice?,
@@ -766,6 +894,11 @@ impl File {
             }
             step.check_keys(problems);
             self.check_movement(step, &mut nowhere, problems);
+            if step.word() == ActionWord::Weaken && self.radio.is_none() {
+                let message =
+                    "`weaken` needs the section `radio`, because without it no gNB has a range";
+                problems.add(step.action.referenced, message.to_owned());
+            }
             step.check_numbers(problems);
             self.check_who(name, step, &windows, problems);
             if let Some(slice) = &step.slice {

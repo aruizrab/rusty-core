@@ -176,6 +176,17 @@ fn fault_effect(effect: &FaultEffect<'_, Message>, names: &BTreeMap<NodeId, Stri
         FaultEffect::Restarted => "loses its state and starts again".to_owned(),
         FaultEffect::Failed => "fails without a word".to_owned(),
         FaultEffect::Started => "starts again without its state".to_owned(),
+        FaultEffect::Weakened { by, over } => {
+            let level = match by {
+                0 => "as strong as usual".to_owned(),
+                _ => format!("{}.{:02} dB weaker than usual", by / 100, by % 100),
+            };
+            if over.is_zero() {
+                format!("is {level} from now on")
+            } else {
+                format!("gets {level} within {over:?}")
+            }
+        }
         FaultEffect::Disconnected { from } => {
             format!("loses its association with {}", name(names, *from))
         }

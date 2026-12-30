@@ -306,6 +306,11 @@ fn a_moving_phone_does_not_leave_the_gnbs_of_its_upf() {
     let yaml = example
         .replace("slices: [\"1\"]", upfs)
         .replace("timeline:", pings)
+        // Or the bus would lose its connection on the way.
+        .replace(
+            "environment: urban_macro",
+            "environment: urban_macro\n  lowest_level: -140",
+        )
         .replace("at: 30s", "at: 100s");
     // The bus is in the east then, without a UPF in the middle of its way.
     let without_middle = yaml.replace("edge: {gnbs: [west, middle]}", "edge: {gnbs: [west]}");

@@ -142,6 +142,9 @@ impl Observer<Memory> for Log {
                 FaultEffect::Restarted => format!("{fault} restarted"),
                 FaultEffect::Failed => format!("{fault} failed"),
                 FaultEffect::Started => format!("{fault} is on again"),
+                FaultEffect::Weakened { by, over } => {
+                    format!("{fault} weaker by {by} after {over:?}")
+                }
                 FaultEffect::Disconnected { from } => format!("{fault} disconnected from {from}"),
                 FaultEffect::LostUnderWay {
                     to,

@@ -945,7 +945,7 @@ impl Phone {
             return;
         }
         let wanted = match &self.state {
-            State::Registered(registered) if !registered.has_radio() && !ctx.is_off(self.gnb) => {
+            State::Registered(registered) if !registered.has_radio() && self.hears_gnb(ctx) => {
                 registered.guti.map(|guti| (self.gnb, guti.s_tmsi()))
             }
             _ => None,
@@ -1036,6 +1036,10 @@ impl Node for Phone {
                     Self::miss(from, &downlink, ctx);
                 }
                 Message::NotSent(_) if self.has_vanished() => {}
+                // Its gNB is too weak, but does not know that the phone gave up.
+                Message::Downlink(downlink) if from == self.gnb && self.reach == Reach::None => {
+                    Self::miss(from, &downlink, ctx);
+                }
                 // Also from a gNB that the phone used before.
                 Message::Downlink(downlink) if self.ends_remainder(from, &downlink) => {
                     self.released(ctx);

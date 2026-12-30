@@ -82,6 +82,12 @@ impl Level {
         f64::from(self.0) / 100.0
     }
 
+    /// This much lower, in hundredths of a dB.
+    #[must_use]
+    pub fn lowered(self, by: u16) -> Self {
+        Self(self.0.saturating_sub(by.into()))
+    }
+
     /// Of a power in dBm.
     fn milliwatts(self) -> f64 {
         milliwatts(self.decibels())
