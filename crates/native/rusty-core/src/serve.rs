@@ -66,9 +66,11 @@ pub(crate) fn serve(path: Option<&Path>) -> Result<(), String> {
     let mut lines = format!("listening at {scheme}://{address}\n{shown}\n");
     if let Some(recordings) = &parsed.recordings {
         let directory = directory.join(&recordings.directory);
-        writeln!(lines, "recordings go to {}", directory.display())
-            .map_err(|error| error.to_string())?;
-        control = control.with_recordings(Box::new(Shelf::new(directory, recordings)));
+        let shown = directory.display().to_string();
+        let shelf = Shelf::new(directory, recordings);
+        let shelf = shelf.map_err(|error| format!("cannot record in {shown}: {error}"))?;
+        writeln!(lines, "recordings go to {shown}").map_err(|error| error.to_string())?;
+        control = control.with_recordings(Box::new(shelf));
     }
     print(format_args!("{lines}"))?;
     server.run(control, end());

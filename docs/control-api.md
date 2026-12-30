@@ -150,14 +150,15 @@ rusty-core call stop-recording run=run-1
 
 - A recording has the same files as one of [`sim`](datasets.md), also of what was [added to the run](datasets.md#runs-that-somebody-changed). One that starts
   later [says what there was](datasets.md#a-part-of-a-run) then.
-- `recording` in the state of a run has its `name`, which is that of its directory: `recording-1`, `recording-2` and so on. No call
+- `recording` in the state of a run has its `name`, which is that of its directory: `recording-1`, `recording-2` and so on. A core
+  gives no name twice, but after a new start it only knows those that are still there. No call
   can choose or read a file. The one who started the core has them, and is the only one who can delete them.
 - It ends with `StopRecording` or when the run does. If the run is deleted or the core ends before that, the recording is completed
   too, but is [not valid](datasets.md#is-the-dataset-valid), because the run was cut off. So stop it first.
 - At a limit, it is completed there, its state is `RECORDING_STATE_FULL`, and the run goes on.
 - If something goes wrong, for example with the disk, its state is `RECORDING_STATE_FAILED`, `problem` says why, and the run goes on.
 - A run waits if the disk is slower than it. Other runs and calls do not wait for that, but all wait while a recording is
-  completed. That took up to 0.3 seconds with 10,000 phones, on a disk that works.
+  started or completed, and so also if the disk hangs then. That took up to 0.3 seconds with 10,000 phones, on a disk that works.
 - A fork is not recorded with its parent. A restored run with `record` in `RestoreRun` is recorded with everything from its start.
 
 **Streams.** The core keeps the newest events of each run, up to a limit of memory. A stream starts with the oldest, and each answer
@@ -288,7 +289,8 @@ tls:                       # Needed for every address that other machines can re
   certificate: cert.pem    # The certificate, and those between it and one that clients trust.
   key: key.pem             # Its private key, without a password.
 recordings:                # Without this, nobody can record.
-  directory: runs          # Each recording gets a directory in this one, which is made if it is missing.
+  directory: runs          # Each recording gets a directory in this one, which is made if it is missing. An
+                           # error at the start says if nothing can be written there.
   size_limit_mib: 1024     # A recording ends when its files have this size. This is the default.
   total_limit_mib: 10240   # How much all that is in the directory may take. This is the default.
   keep_free_mib: 1024      # How much of the disk stays free. This is the default. On Windows, nobody checks it.
@@ -298,7 +300,8 @@ limits:                    # What one run may use at most. These are the default
   memory_mib: 512          # Up to eight runs can need this at the same time.
 ```
 
-A recording can get larger than its limit by what waits to be written, usually a few MiB. One that goes on
+A recording can get larger than its limit by what waits to be written, usually a few MiB, and if
+several go on at once, this adds up for the total too. One that goes on
 counts for the total with the most that it may take, so the next one may get less, or is refused once less than 1 MiB is
 left. The core never deletes a recording. If it is killed, those that went on stay without a `manifest.json`.
 

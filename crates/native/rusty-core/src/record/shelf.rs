@@ -13,6 +13,8 @@ use rusty_core_playback::{Playback, Rest};
 use rusty_core_scenario::RecordingsConfiguration;
 use rusty_core_setup::{Event, Message, Timer};
 
+use crate::warn;
+
 use super::{Options, Recording, complete, join};
 
 /// What the names of recordings start with, before their number.
@@ -28,6 +30,8 @@ pub(crate) struct Shelf {
     limits: RecordingLimits,
     /// How much of the disk has to stay free.
     keep_free: u64,
+    /// The number of the newest recording. No other gets it, also once somebody has deleted that one.
+    newest: u64,
     open: Open,
 }
 
@@ -42,24 +46,48 @@ impl Open {
 }
 
 impl Shelf {
-    /// `directory` is there already, or is made for the first recording.
-    pub(crate) fn new(directory: PathBuf, configuration: &RecordingsConfiguration) -> Self {
-        Self {
+    /// Makes the directory if it is not there.
+    ///
+    /// # Errors
+    ///
+    /// If there can be no recordings in it.
+    pub(crate) fn new(
+        directory: PathBuf,
+        configuration: &RecordingsConfiguration,
+    ) -> io::Result<Self> {
+        fs::create_dir_all(&directory)?;
+        #[cfg(unix)]
+        {
+            use rustix::fs::Access;
+            rustix::fs::access(
+                &directory,
+                Access::READ_OK | Access::WRITE_OK | Access::EXEC_OK,
+            )?;
+        }
+        Ok(Self {
             directory,
             limits: RecordingLimits {
                 each: configuration.size_limit,
                 all: configuration.total_limit,
             },
             keep_free: configuration.keep_free,
+            newest: 0,
             open: Open::default(),
-        }
+        })
+    }
+
+    /// Without the path, because only the owner of the core chose it. The owner learns it here.
+    fn cannot_record(&self, error: &io::Error) -> Error {
+        let directory = self.directory.display();
+        warn(format_args!("cannot record in {directory}: {error}"));
+        Error::new(Code::Internal, format!("cannot record: {error}"))
     }
 
     /// How large the next recording may become. Those that go on count with all that they may still
     /// take, and everything else in the directory with what it has.
     fn room(&self) -> Result<u64, Error> {
-        fs::create_dir_all(&self.directory).map_err(|error| cannot_record(&error))?;
-        if !has_free(&self.directory, self.keep_free).map_err(|error| cannot_record(&error))? {
+        fs::create_dir_all(&self.directory).map_err(|error| self.cannot_record(&error))?;
+        if !has_free(&self.directory, self.keep_free).map_err(|error| self.cannot_record(&error))? {
             let least = self.keep_free >> 20;
             return Err(full(format!(
                 "less than {least} MiB of the disk are free, which have to stay so"
@@ -67,12 +95,12 @@ impl Shelf {
         }
         let mut used = 0_u64;
         let open = self.open.get();
-        for entry in fs::read_dir(&self.directory).map_err(|error| cannot_record(&error))? {
-            let entry = entry.map_err(|error| cannot_record(&error))?;
+        for entry in fs::read_dir(&self.directory).map_err(|error| self.cannot_record(&error))? {
+            let entry = entry.map_err(|error| self.cannot_record(&error))?;
             let limit = entry.file_name().to_str().and_then(|it| open.get(it));
             let size = match limit {
                 Some(&limit) => limit,
-                None => size(&entry).map_err(|error| cannot_record(&error))?,
+                None => size(&entry).map_err(|error| self.cannot_record(&error))?,
             };
             used = used.saturating_add(size);
         }
@@ -88,15 +116,14 @@ impl Shelf {
         Ok(room)
     }
 
-    /// The first number that no recording has, also none before that is gone, if a later one is
-    /// there.
+    /// The first number that no recording has or had, as far as this core or the directory knows.
     fn next(&self) -> io::Result<u64> {
-        let mut next = 1;
+        let mut next = self.newest.saturating_add(1);
         for entry in fs::read_dir(&self.directory)? {
             let name = entry?.file_name();
             let number = name.to_str().and_then(|name| name.strip_prefix(NAME));
             let number = number.and_then(|number| number.parse::<u64>().ok());
-            next = next.max(number.map_or(0, |number| number.saturating_add(1)));
+            next = next.max(number.and_then(|number| number.checked_add(1)).unwrap_or(0));
         }
         Ok(next)
     }
@@ -115,23 +142,27 @@ impl control::Recordings for Shelf {
     ) -> Result<Box<dyn control::Recording>, Error> {
         let limit = self.room()?.min(most.unwrap_or(u64::MAX));
         let options = Options::simulation(1);
-        for number in (self.next().map_err(|error| cannot_record(&error))?..).take(ATTEMPTS) {
+        for number in (self.next().map_err(|error| self.cannot_record(&error))?..).take(ATTEMPTS) {
             let name = format!("{NAME}{number}");
             match join(&self.directory.join(&name), options, run, history) {
                 Ok(recording) => {
+                    let place = Same::new(recording.directory());
+                    let place = place.map_err(|error| self.cannot_record(&error))?;
+                    self.newest = number;
                     self.open.get().insert(name.clone(), limit);
                     return Ok(Box::new(Reel {
                         recording: Some(recording),
                         limit,
                         keep_free: self.keep_free,
                         name,
+                        place,
                         open: self.open.clone(),
                         reached: None,
                     }));
                 }
                 // Another program that records here was faster.
                 Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
-                Err(error) => return Err(cannot_record(&error)),
+                Err(error) => return Err(self.cannot_record(&error)),
             }
         }
         let message = "others take every name for a recording".to_owned();
@@ -146,6 +177,7 @@ struct Reel {
     limit: u64,
     keep_free: u64,
     name: String,
+    place: Same,
     open: Open,
     /// The limit that it has reached.
     reached: Option<ReachedLimit>,
@@ -206,6 +238,10 @@ impl control::Recording for Reel {
     fn finish(mut self: Box<Self>, run: &Playback, rest: Rest) -> Result<Recorded, String> {
         let recording = self.recording.take();
         let mut recording = recording.ok_or_else(|| "it has ended already".to_owned())?;
+        // It would complete the recording of somebody else who has the same name now.
+        if !self.place.is_still(recording.directory()) {
+            return Err("cannot write it: its directory is gone".to_owned());
+        }
         if let Some((limit, recorder)) = self.reached.zip(recording.recorder()) {
             recorder.reached(limit);
         }
@@ -227,9 +263,41 @@ impl Drop for Reel {
     }
 }
 
-/// Without the path, because only the owner of the core chose it.
-fn cannot_record(error: &io::Error) -> Error {
-    Error::new(Code::Internal, format!("cannot record: {error}"))
+/// A directory, to find out whether another one has its name now.
+struct Same {
+    /// As long as it is open, the system gives its number to no other.
+    #[cfg(unix)]
+    directory: fs::File,
+}
+
+impl Same {
+    #[cfg_attr(
+        not(unix),
+        expect(clippy::unnecessary_wraps, reason = "elsewhere, this can fail")
+    )]
+    fn new(directory: &Path) -> io::Result<Self> {
+        #[cfg(not(unix))]
+        let _ = directory;
+        Ok(Self {
+            #[cfg(unix)]
+            directory: fs::File::open(directory)?,
+        })
+    }
+
+    #[cfg(unix)]
+    fn is_still(&self, path: &Path) -> bool {
+        use std::os::unix::fs::MetadataExt as _;
+        let [now, before] = [fs::metadata(path), self.directory.metadata()]
+            .map(|data| data.map(|data| (data.dev(), data.ino())).ok());
+        now.is_some() && now == before
+    }
+
+    /// Nobody looks here, where a directory with open files cannot be deleted.
+    #[cfg(not(unix))]
+    #[expect(clippy::unused_self, reason = "elsewhere, it has something")]
+    fn is_still(&self, _: &Path) -> bool {
+        true
+    }
 }
 
 fn full(why: String) -> Error {
@@ -290,6 +358,7 @@ mod tests {
             directory: std::env::temp_dir().join(name).join("runs"),
             limits: RecordingLimits { each, all },
             keep_free: 0,
+            newest: 0,
             open: Open::default(),
         }
     }
@@ -324,6 +393,50 @@ mod tests {
         first.finish(&run, Rest::Never).unwrap();
         fs::remove_dir_all(shelf.directory.join("recording-1")).unwrap();
         assert_eq!(start(&mut shelf).unwrap().name(), "recording-9");
+        // Also after the newest is gone, whether it goes on or not.
+        let tenth = start(&mut shelf).unwrap();
+        for name in ["recording-9", "recording-10"] {
+            fs::remove_dir_all(shelf.directory.join(name)).unwrap();
+        }
+        assert_eq!(start(&mut shelf).unwrap().name(), "recording-11");
+        assert_eq!(tenth.name(), "recording-10");
+        // No number comes after this one.
+        fs::create_dir(shelf.directory.join(format!("{NAME}{}", u64::MAX))).unwrap();
+        assert_eq!(start(&mut shelf).unwrap().name(), "recording-12");
+        remove(&shelf);
+    }
+
+    /// Another program that records here can take the name of a directory that somebody has deleted.
+    #[cfg(unix)]
+    #[test]
+    fn a_recording_does_not_end_in_the_directory_of_another() {
+        let mut ours = shelf("taken", 100 * MEBIBYTE, 100_000 * MEBIBYTE);
+        let mut theirs = shelf("taken", 100 * MEBIBYTE, 100_000 * MEBIBYTE);
+        let first = start(&mut ours).unwrap();
+        fs::remove_dir_all(ours.directory.join("recording-1")).unwrap();
+        let second = start(&mut theirs).unwrap();
+        assert_eq!(first.name(), second.name());
+        let (run, _) = run(PING);
+        let problem = first.finish(&run, Rest::Never).unwrap_err();
+        assert_eq!(problem, "cannot write it: its directory is gone");
+        assert!(!ours.directory.join("recording-1/manifest.json").exists());
+        second.finish(&run, Rest::Never).unwrap();
+        remove(&ours);
+    }
+
+    #[test]
+    fn a_shelf_needs_a_directory_that_it_can_use() {
+        let shelf = shelf("place", MEBIBYTE, MEBIBYTE);
+        let configuration = "format: 1\nrecordings: {directory: runs}";
+        let configuration = rusty_core_scenario::ServerConfiguration::parse(configuration);
+        let configuration = configuration.unwrap().recordings.unwrap();
+        let new = |directory: &Path| Shelf::new(directory.to_owned(), &configuration);
+        assert!(new(&shelf.directory).is_ok());
+        assert!(shelf.directory.is_dir());
+        let file = shelf.directory.join("file");
+        fs::write(&file, "").unwrap();
+        assert!(new(&file).is_err());
+        assert!(new(&file.join("below")).is_err());
         remove(&shelf);
     }
 
@@ -463,8 +576,10 @@ mod tests {
         shelf.keep_free = 0;
         let options = Options::simulation(1);
         let recording = join(&shelf.directory.join("other"), options, &run, &history);
+        let recording = recording.unwrap();
         let mut reel = Reel {
-            recording: Some(recording.unwrap()),
+            place: Same::new(recording.directory()).unwrap(),
+            recording: Some(recording),
             limit: u64::MAX,
             keep_free: u64::MAX,
             name: "other".to_owned(),
