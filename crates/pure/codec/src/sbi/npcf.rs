@@ -26,6 +26,10 @@ pub enum Message {
     UpdateNotify(Request<UpdateNotify>),
     /// Answers [`Message::UpdateNotify`].
     UpdateNotifyResponse(ResponseTo<UpdateNotify>),
+    /// Says how much a session used.
+    UpdateSmPolicy(Request<UpdateSmPolicy>),
+    /// Answers [`Message::UpdateSmPolicy`].
+    UpdateSmPolicyResponse(ResponseTo<UpdateSmPolicy>),
     /// Says that the session is gone.
     DeleteSmPolicy(Request<DeleteSmPolicy>),
     /// Answers [`Message::DeleteSmPolicy`].
@@ -71,6 +75,7 @@ impl HideKeys for Message {
                     Ok(SmPolicy {
                         reference: _,
                         decision: _,
+                        threshold: _,
                     })
                     | Err(_),
             })
@@ -81,15 +86,24 @@ impl HideKeys for Message {
                         policy: _,
                         context: _,
                         decision: _,
+                        counting: None | Some(Counting { threshold: _ }),
                     },
             })
             | Self::UpdateNotifyResponse(Response {
                 id: _,
                 result: Ok(()) | Err(_),
             })
+            | Self::UpdateSmPolicy(Request {
+                id: _,
+                operation: UpdateSmPolicy { policy: _, used: _ },
+            })
+            | Self::UpdateSmPolicyResponse(Response {
+                id: _,
+                result: Ok(Counting { threshold: _ }) | Err(_),
+            })
             | Self::DeleteSmPolicy(Request {
                 id: _,
-                operation: DeleteSmPolicy { policy: _ },
+                operation: DeleteSmPolicy { policy: _, used: _ },
             })
             | Self::DeleteSmPolicyResponse(Response {
                 id: _,
@@ -203,6 +217,38 @@ pub struct SmPolicy {
     pub reference: SmPolicyRef,
     /// What the session may do.
     pub decision: SessionRule,
+    /// `volumeThreshold` of a `UsageMonitoringData` for the whole session (§5.6.2.12): the SMF reports
+    /// each time that so many octets were used, in both directions together, and at the end. With 0, only
+    /// at the end. If absent, nobody counts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub threshold: Option<u64>,
+}
+
+/// How the usage of a session is counted from now on.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Counting {
+    /// Like [`SmPolicy::threshold`]. What was used since the last report counts for it.
+    pub threshold: Option<u64>,
+}
+
+/// How many octets a session used since the last report, an `AccuUsageReport` (TS 29.512 §5.6.2.18).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Used {
+    /// `volUsageUplink`: from the phone.
+    pub uplink: u64,
+    /// `volUsageDownlink`: to the phone.
+    pub downlink: u64,
+}
+
+impl Used {
+    /// Both together. It stops at the highest number.
+    #[must_use]
+    pub const fn plus(self, other: Self) -> Self {
+        Self {
+            uplink: self.uplink.saturating_add(other.uplink),
+            downlink: self.downlink.saturating_add(other.downlink),
+        }
+    }
 }
 
 /// Says what a session may do from now on: `POST {notificationUri}/update` with
@@ -218,6 +264,9 @@ pub struct UpdateNotify {
     pub context: SmContextRef,
     /// All of it, not only what changed.
     pub decision: SessionRule,
+    /// If absent, the usage is counted as before.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub counting: Option<Counting>,
 }
 
 impl Operation for UpdateNotify {
@@ -226,11 +275,33 @@ impl Operation for UpdateNotify {
     type Error = Error;
 }
 
+/// Says how much a session used: `POST /sm-policies/{smPolicyId}/update` with `accuUsageReports` and
+/// the trigger `US_RE` (TS 29.512 §4.2.4.10). It follows when a threshold is reached, and when the PCF
+/// does not want the usage counted any more, for the rest.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UpdateSmPolicy {
+    /// What this is about.
+    pub policy: SmPolicyRef,
+    /// `accuUsageReports`: since the last report.
+    pub used: Used,
+}
+
+impl Operation for UpdateSmPolicy {
+    /// The next threshold. The specification lets the PCF also change its decision here. This one
+    /// sends an [`UpdateNotify`] for that, so that there is one order of all decisions.
+    type Output = Counting;
+    type Error = Error;
+}
+
 /// Says that a session is gone: `POST /sm-policies/{smPolicyId}/delete` (TS 29.512 §4.2.5.2).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DeleteSmPolicy {
     /// What the PCF can forget.
     pub policy: SmPolicyRef,
+    /// `accuUsageReports`: what was used since the last report (TS 29.512 §4.2.5.3), if that was
+    /// counted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub used: Option<Used>,
 }
 
 impl Operation for DeleteSmPolicy {

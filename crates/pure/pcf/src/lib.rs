@@ -34,6 +34,7 @@
 //! - It tells an AMF only how much all sessions of a phone may use together, and no other policy
 //!   for phones (TS 29.507 §4.2.2.3).
 //! - An SMF that refuses a change is not asked again. The session stays as it is.
+//! - It never asks an SMF how much a session uses, and wants no more reports if one comes (#772).
 //! - It tells the SMF of a change once, and does not notice if that is lost (#625).
 
 #![no_std]
@@ -49,7 +50,7 @@ use rusty_core_codec::{
     sbi::{
         Life, Peers, Request, RequestId, ResponseTo,
         npcf::{
-            self, AmError, CreateSmPolicy, DeleteSmPolicy, Error, SessionRule, SmPolicy,
+            self, AmError, Counting, CreateSmPolicy, DeleteSmPolicy, Error, SessionRule, SmPolicy,
             SmPolicyRef, UpdateNotify,
         },
         nsmf::SmContextRef,
@@ -350,6 +351,7 @@ impl Pcf {
                 number,
             },
             decision: self.decide(slice, subscribed),
+            threshold: None,
         })
     }
 
@@ -369,12 +371,24 @@ impl Pcf {
         });
     }
 
-    /// Forgets a session (TS 29.512 §4.2.5.2).
-    fn delete(&mut self, policy: SmPolicyRef) -> Result<(), Error> {
+    /// An SMF tells it about a session, which must still be there.
+    fn check(&self, policy: SmPolicyRef) -> Result<(), Error> {
         let sessions = self.associations.get(&policy.supi);
         let known = sessions.and_then(|sessions| sessions.get(&policy.session));
         let known = known.filter(|known| known.number == policy.number);
-        known.ok_or(Error::PolicyAssociationNotFound)?;
+        known.map(|_| ()).ok_or(Error::PolicyAssociationNotFound)
+    }
+
+    /// Takes a report of what a session used (TS 29.512 §4.2.4.10). It never asks an SMF to count, so
+    /// it does not want to hear more.
+    fn used(&self, policy: SmPolicyRef) -> Result<Counting, Error> {
+        self.check(policy)?;
+        Ok(Counting::default())
+    }
+
+    /// Forgets a session (TS 29.512 §4.2.5.2).
+    fn delete(&mut self, policy: SmPolicyRef) -> Result<(), Error> {
+        self.check(policy)?;
         self.forget(policy);
         Ok(())
     }
@@ -452,6 +466,7 @@ impl Pcf {
                     policy,
                     context: known.context,
                     decision,
+                    counting: None,
                 };
                 let id = RequestId(id);
                 let notice = npcf::Message::UpdateNotify(Request { id, operation });
@@ -504,8 +519,15 @@ impl Pcf {
                 }
                 npcf::Message::CreateSmPolicyResponse(request.respond(result))
             }
+            npcf::Message::UpdateSmPolicy(request) => {
+                let result = self.used(request.operation.policy);
+                if let Err(error) = result {
+                    ctx.emit(|| Event::Refused(error));
+                }
+                npcf::Message::UpdateSmPolicyResponse(request.respond(result))
+            }
             npcf::Message::DeleteSmPolicy(request) => {
-                let DeleteSmPolicy { policy } = request.operation;
+                let DeleteSmPolicy { policy, used: _ } = request.operation;
                 let result = self.delete(policy);
                 if let Err(error) = result {
                     ctx.emit(|| Event::Refused(error));
@@ -534,6 +556,7 @@ impl Pcf {
             }
             npcf::Message::CreateSmPolicyResponse(_)
             | npcf::Message::UpdateNotify(_)
+            | npcf::Message::UpdateSmPolicyResponse(_)
             | npcf::Message::DeleteSmPolicyResponse(_)
             | npcf::Message::CreateAmPolicyResponse(_)
             | npcf::Message::UpdateAmPolicy(_)

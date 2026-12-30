@@ -188,6 +188,16 @@ enum Purpose {
     Usage(Seid),
 }
 
+impl Purpose {
+    /// The session that a report is about.
+    const fn session(&self) -> Option<Seid> {
+        match self {
+            Self::Heartbeat => None,
+            Self::Report(session, ..) | Self::Usage(session) => Some(*session),
+        }
+    }
+}
+
 /// The state of a UPF.
 ///
 /// After a restart it is a new one, with the same configuration.

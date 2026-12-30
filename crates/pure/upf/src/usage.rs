@@ -325,6 +325,18 @@ impl Meter {
         Some(limit.saturating_sub(self.time(now)))
     }
 
+    /// Makes a report for another reason than a limit. It also says which limits are reached just now,
+    /// because nothing is left to report about them afterwards.
+    fn report_early(
+        &mut self,
+        reason: UsageReportTrigger,
+        now: Time,
+        date: impl Fn(Time) -> Timestamp,
+    ) -> UsageReport {
+        let due = self.check(now);
+        self.report(reason | due, now, date)
+    }
+
     /// Makes a report, and starts the next measurement (§5.2.2.3.1).
     fn report(
         &mut self,
@@ -498,7 +510,7 @@ impl Upf {
                 continue;
             };
             if !meter.is_empty(now) {
-                let mut report = meter.report(UsageReportTrigger::IMMER, now, self.date());
+                let mut report = meter.report_early(UsageReportTrigger::IMMER, now, self.date());
                 report.query = request.query;
                 measured.reports.push(report);
             }
@@ -680,7 +692,7 @@ impl Upf {
             return;
         };
         meter.period_timer = Some(ctx.set_timer(period, Timer::Period(id, urr)));
-        let report = meter.report(UsageReportTrigger::PERIO, now, date);
+        let report = meter.report_early(UsageReportTrigger::PERIO, now, date);
         self.report_usage(id, [report].into(), ctx);
         self.check_usage(id, [urr], ctx);
     }

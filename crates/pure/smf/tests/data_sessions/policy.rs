@@ -13,7 +13,7 @@ use rusty_core_smf::ChangeFailure;
 
 use super::*;
 
-const PCF: NodeId = NodeId::new(7, 0);
+pub(crate) const PCF: NodeId = NodeId::new(7, 0);
 
 /// T3591 (TS 24.501 §10.3).
 const PHONE_TIMEOUT: Duration = Duration::from_secs(16);
@@ -151,6 +151,7 @@ impl Core {
         let result = result.map(|decision| SmPolicy {
             reference: reference(),
             decision,
+            threshold: None,
         });
         let answer = npcf::Message::CreateSmPolicyResponse(request.respond(result));
         self.network.arrive_at_smf(PCF, answer);
@@ -213,6 +214,7 @@ impl Core {
             policy,
             context,
             decision,
+            counting: None,
         });
         assert_eq!(answer, Ok(()));
         sent
@@ -248,7 +250,7 @@ impl Core {
 fn deletes(message: &Message) -> bool {
     let policy = reference();
     matches!(message, Message::Npcf(npcf::Message::DeleteSmPolicy(request))
-        if request.operation == DeleteSmPolicy { policy })
+        if request.operation == DeleteSmPolicy { policy, used: None })
 }
 
 /// TS 23.502 §4.3.2.2.1, step 7b.
@@ -386,6 +388,7 @@ fn a_change_can_overtake_the_answer() {
         policy: reference(),
         context,
         decision: rule(20, 1),
+        counting: None,
     };
     let refused = Err(npcf::Error::RulePermanentError);
     assert_eq!(core.notify(unusable), (refused, vec![]));
@@ -406,6 +409,7 @@ fn a_change_of_another_policy_does_not_overtake_the_answer() {
         },
         context: request.operation.notify,
         decision: rule(20, 8),
+        counting: None,
     };
     assert_eq!(core.notify(other), (Ok(()), vec![]));
     let mut other_session = other;
@@ -424,6 +428,7 @@ fn a_late_notice_does_not_bring_an_old_policy_back() {
         policy: reference(),
         context,
         decision: rule(megabits, 9),
+        counting: None,
     };
     // While the session waits for its policy, and afterwards.
     let mut core = with_pcf();
@@ -872,6 +877,7 @@ fn the_smf_says_what_it_cannot_do() {
         policy: reference(),
         context,
         decision: rule(20, 9),
+        counting: None,
     };
     let guaranteed = UpdateNotify {
         decision: rule(20, 1),

@@ -4,12 +4,12 @@ use std::time::Duration;
 
 use rusty_core_codec::{
     pfcp::{
-        ApplyAction, AssociationReleaseRequest, Body, Cause, CreateUrr, FailedRuleId,
-        MeasurementInformation, MeasurementMethod, Message as Pfcp, ModificationFlags,
-        NodeId as Name, PdrId, QueryUrr, RemovePdr, RemoveUrr, ReportResponseFlags, ReportType,
-        ReportingTriggers, SessionDeletionRequest, SessionModificationRequest,
-        SessionModificationResponse, SessionReportResponse, Timestamp, UpdateUrr, UrrId,
-        UsageReport, UsageReportTrigger, Volume, delivery::Datagram,
+        ApplyAction, AssociationReleaseRequest, Body, Cause, CreateUrr, DeletionResponseFlags,
+        FailedRuleId, MeasurementInformation, MeasurementMethod, Message as Pfcp,
+        ModificationFlags, NodeId as Name, PdrId, QueryUrr, RemovePdr, RemoveUrr,
+        ReportResponseFlags, ReportType, ReportingTriggers, SessionDeletionRequest,
+        SessionModificationRequest, SessionModificationResponse, SessionReportResponse, Timestamp,
+        UpdateUrr, UrrId, UsageReport, UsageReportTrigger, Volume, delivery::Datagram,
     },
     traffic::{Amount, IpPacket},
 };
@@ -454,6 +454,80 @@ fn other_reports_count_for_the_limits() {
         (11, UsageReportTrigger::VOLQU, 64),
     ];
     assert_eq!(upf.told(), expected);
+}
+
+/// A limit of time can end together with a regular report. Then one report is about both.
+#[test]
+fn a_regular_report_can_reach_a_limit() {
+    let mut rule = urr(
+        FIRST,
+        TIME,
+        ReportingTriggers::PERIO | ReportingTriggers::TIMTH,
+    );
+    rule.period = Some(10);
+    rule.time_threshold = Some(20);
+    let mut upf = Measuring::new(vec![rule]);
+    upf.uplink(1);
+    upf.wait_until(45);
+    let due = UsageReportTrigger::PERIO;
+    let both = due | UsageReportTrigger::TIMTH;
+    let expected = [(10, due, 10), (20, both, 10), (30, due, 10), (40, both, 10)];
+    assert_eq!(upf.told(), expected);
+
+    let quota = ReportingTriggers::PERIO | ReportingTriggers::TIMQU;
+    let mut rule = urr(FIRST, TIME, quota);
+    rule.period = Some(10);
+    rule.time_quota = Some(20);
+    let mut upf = Measuring::new(vec![rule]);
+    upf.uplink(1);
+    upf.wait_until(35);
+    let both = due | UsageReportTrigger::TIMQU;
+    let expected = [(10, due, 10), (20, both, 10), (30, due, 0)];
+    assert_eq!(upf.told(), expected);
+    assert_eq!(upf.uplink(1), 0);
+
+    // The same with a report that the SMF asks for.
+    let limits = ReportingTriggers::TIMTH | ReportingTriggers::TIMQU;
+    let mut rule = urr(FIRST, TIME, limits);
+    rule.time_threshold = Some(20);
+    rule.time_quota = Some(20);
+    let mut upf = Measuring::new(vec![rule]);
+    upf.uplink(1);
+    upf.upf.bench.now = upf.start.after(Duration::from_secs(20));
+    let request = with(modification(), |request| {
+        request.query_urrs = vec![QueryUrr { id: FIRST }];
+    });
+    let usage = upf.modify(request).usage;
+    let all = UsageReportTrigger::IMMER | UsageReportTrigger::TIMTH | UsageReportTrigger::TIMQU;
+    let [report] = &usage[..] else {
+        panic!("{usage:?}");
+    };
+    assert_eq!((report.trigger, amount(report)), (all, 20));
+    assert_eq!(upf.uplink(1), 0);
+    upf.wait_until(60);
+    assert_eq!(upf.told(), []);
+}
+
+/// TS 29.244 §5.2.2.3.1: the SMF should wait for what it has not answered.
+#[test]
+fn says_that_a_report_is_still_under_way() {
+    let mut rule = urr(FIRST, VOLUME, ReportingTriggers::VOLTH);
+    rule.volume_threshold = Some(total(32));
+    for is_answered in [true, false] {
+        let mut upf = Measuring::new(vec![rule.clone()]);
+        if is_answered {
+            upf.uplink(1);
+        } else {
+            upf.upf.uplink(&from_phone());
+        }
+        let id = upf.upf.id;
+        let answer = (upf.upf.bench).ask(SMF, Some(id), SessionDeletionRequest {});
+        let Body::SessionDeletionResponse(response) = answer else {
+            panic!("not deleted");
+        };
+        let is_waiting = response.flags.contains(DeletionResponseFlags::PURU);
+        assert_eq!(is_waiting, !is_answered);
+    }
 }
 
 /// What was measured already counts for a new limit.

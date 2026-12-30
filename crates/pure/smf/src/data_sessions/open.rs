@@ -292,6 +292,8 @@ impl Smf {
         let failure = Refusal::new(nsmf::Error::SystemFailure, SmCause::NetworkFailure);
         let session = self.data_sessions.contexts.get(&id).ok_or(failure)?;
         let (slice, dnn) = (session.slice, session.dnn.clone());
+        let policy = session.policy.as_deref();
+        let counted = policy.and_then(|policy| Some((policy.reference, policy.threshold?)));
         let no_upf = Refusal::new(
             nsmf::Error::PeerNotResponding,
             SmCause::InsufficientResources,
@@ -333,7 +335,8 @@ impl Smf {
         let session = self.data_sessions.contexts.get_mut(&id);
         let accept = session.and_then(|session| session.message(Some(session.transaction), accept));
         let result = accept.ok_or(failure).and_then(|accept| {
-            let rules = rules::user_plane(address, &dnn, terms.ambr);
+            let threshold = counted.map(|(_, threshold)| threshold);
+            let rules = rules::user_plane(address, &dnn, terms.ambr, threshold);
             let seid = self
                 .establish(upf, rules, ctx)
                 .map_err(|error| match error {
@@ -358,6 +361,9 @@ impl Smf {
         self.data_sessions.user_planes.insert(seid, plane);
         if let Some(session) = self.data_sessions.contexts.get_mut(&id) {
             session.user_plane = Some(seid);
+            if let Some((policy, threshold)) = counted {
+                self.start_counting((id, seid), policy, Some(threshold));
+            }
         }
         Ok(Stage::Creating {
             terms,
@@ -377,6 +383,7 @@ impl Smf {
         };
         let is_possible = ctx.now() < until;
         if is_possible {
+            self.forget_counting(id);
             self.create_again(id, terms, until, ctx);
         }
         is_possible
@@ -528,6 +535,7 @@ impl Smf {
         self.enter(id, Stage::Offering(offer), Some(GNB_TIMEOUT), ctx);
         let request = |id| namf::Message::N1N2MessageTransfer(Request { id, operation }).into();
         self.ask(id, amf, request, ctx);
+        self.change_counting(id, ctx);
     }
 
     /// What the AMF did with a message for the phone or the gNB.

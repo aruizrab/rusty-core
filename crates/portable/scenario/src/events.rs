@@ -479,13 +479,17 @@ pub const EXCHANGES: &[Exchange] = &[
         EventInterface::Npcf,
         SMF,
         THE_PCF,
-        &["CreateSmPolicy", "DeleteSmPolicy"],
+        &["CreateSmPolicy", "DeleteSmPolicy", "UpdateSmPolicy"],
     ),
     exchange(
         EventInterface::Npcf,
         THE_PCF,
         SMF,
-        &["CreateSmPolicyResponse", "DeleteSmPolicyResponse"],
+        &[
+            "CreateSmPolicyResponse",
+            "DeleteSmPolicyResponse",
+            "UpdateSmPolicyResponse",
+        ],
     ),
     exchange(EventInterface::Npcf, THE_PCF, SMF, &["UpdateNotify"]),
     exchange(
@@ -733,6 +737,7 @@ pub const REPORTS: &[Reports] = &[
             "DataSessionRefused",
             "DataSessionReleased",
             "DataSessionWaits",
+            "DataUsed",
             "Ignored",
             "LessProtected",
             "NoUpf",
