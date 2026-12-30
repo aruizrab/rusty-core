@@ -98,7 +98,7 @@ and use it like smartphones for up to a minute:
 | Download for the first recording, in addition | 1.60 MB | 1.9 MB |
 | From `new Core()` to its first answer, files from the same machine | 0.07 s | 1 s |
 | 60 seconds of 2,000 phones, as fast as possible | 8 s | 30 s |
-| Slowest answer to another call meanwhile | 0.06 s | 0.3 s |
+| Slowest answer to another call meanwhile | 0.1 s | 0.3 s |
 | Longest time in which the page could do nothing | 0.02 s | 0.15 s |
 | Recording the same run, 0.6 GB | 11 s | None |
 | The same with [JSONL](datasets.md#events) too, about 4 GB | 31 s | 120 s |
