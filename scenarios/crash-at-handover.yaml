@@ -1,0 +1,55 @@
+# yaml-language-server: $schema=../docs/scenario.schema.json
+#
+# The AMF restarts in the middle of the first handover, whenever that is: the first time that a gNB
+# asks another one to take over a phone. The phones have to register again after that, and are
+# handed over later. The format is described in docs/scenarios.md.
+format: 2
+seed: 1
+
+network:
+  plmn: 999-70 # Country code 999 is for internal use, so it matches no operator.
+  slices: ["1"]
+
+radio:
+  environment: urban_macro
+
+gnbs:
+  west:
+    id: 000001/24
+    tracking_area: "000001"
+    position: {x: 0, y: 0}
+  middle:
+    id: 000002/24
+    tracking_area: "000001"
+    position: {x: 500, y: 0}
+  east:
+    id: 000003/24
+    tracking_area: "000001"
+    position: {x: 1000, y: 0}
+    height: 40
+
+phones: {}
+
+groups:
+  walkers:
+    count: 20
+    first_supi: imsi-999700000000001
+    gnbs: [west, middle, east]
+    open_session_after: 1s
+    device: smartphone
+    mobility:
+      model: random_waypoint
+      area: {from: {x: -200, y: -200}, to: {x: 1200, y: 200}}
+      speed: 15km/h
+      pause: 10s
+
+timeline:
+  walkers-arrive: {at: 1s, who: walkers, do: register, over: 10s}
+  crash: {when: {kind: sent, interface: xn, name: HandoverRequest}, who: amf, do: restart}
+
+capture:
+  interfaces: [n1, n2, xn]
+  export_keys: true
+
+stop:
+  at: 30s

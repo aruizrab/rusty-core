@@ -27,6 +27,7 @@ use rusty_core_crypto::{
     key::{K, Opc},
 };
 use rusty_core_sim::Sim;
+use rusty_core_types::Imeisv;
 use rusty_core_ue::{
     Command, Config, Departure, Downlink, Event, Failure, Message, Phone, WrongNetwork,
 };
@@ -188,6 +189,7 @@ fn derives_the_same_keys_as_other_cores() {
             gnb: GNB,
             supi: supi.parse().unwrap(),
             network: "208-93".parse().unwrap(),
+            device: "imeisv-0020893000000101".parse().unwrap(),
             k: K::from_bytes(0x8baf_473f_2f8f_d094_87cc_cbd7_097c_6862_u128.to_be_bytes()),
             opc: Opc::from_bytes(0x8e27_b6af_0e69_2e75_0f32_667a_3b14_605d_u128.to_be_bytes()),
             concealment_key: None,
@@ -572,6 +574,10 @@ fn answers_what_it_cannot_use_with_a_status() {
     assert_eq!(bench.protected(GmmStatus { cause }), [reported]);
 }
 
+fn device() -> Imeisv {
+    common::config().device
+}
+
 #[test]
 fn says_who_it_is_when_registered() {
     let mut bench = Bench::secured();
@@ -579,7 +585,12 @@ fn says_who_it_is_when_registered() {
     for (identity, answer) in [
         (IdentityType::Suci, Some(suci())),
         (IdentityType::Guti, Some(MobileIdentity::Guti(guti()))),
-        (IdentityType::Imei, None),
+        (
+            IdentityType::Imei,
+            Some(MobileIdentity::Imei(device().imei())),
+        ),
+        (IdentityType::Imeisv, Some(MobileIdentity::Imeisv(device()))),
+        (IdentityType::MacAddress, None),
     ] {
         let answer = Did::Said(IdentityResponse { identity: answer }.into());
         assert_eq!(bench.protected(IdentityRequest { identity }), [answer]);
@@ -589,7 +600,7 @@ fn says_who_it_is_when_registered() {
 #[test]
 fn notices_when_the_radio_fails() {
     for (downlink, failure) in [
-        (Downlink::Reject, Failure::NoConnection),
+        (Downlink::Reject { wait: None }, Failure::NoConnection),
         (Downlink::Release, Failure::ConnectionLost),
     ] {
         let mut bench = Bench::registering();

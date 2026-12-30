@@ -13,9 +13,9 @@ use std::{
 };
 
 use crate::{
-    AmfId, AmfSet, ConcealedMsin, Dnn, GnbId, Guami, Guti, Imsi, InvalidIdentifier, Mcc, Mnc, Msin,
-    PduSessionId, Plmn, ProtectionScheme, Qfi, RoutingIndicator, STmsi, SchemeOutput, Sd,
-    ServingNetworkName, Snssai, Suci, Supi, Tac, Tai, Teid, Tmsi,
+    AmfId, AmfSet, ConcealedMsin, Dnn, GnbId, Guami, Guti, Imei, Imeisv, Imsi, InvalidIdentifier,
+    Mcc, Mnc, Msin, PduSessionId, Plmn, ProtectionScheme, Qfi, RoutingIndicator, STmsi,
+    SchemeOutput, Sd, ServingNetworkName, Snssai, Suci, Supi, Tac, Tai, Teid, Tmsi,
 };
 use proptest::{collection::vec, option, prelude::*};
 use serde::{Serialize, de::DeserializeOwned};
@@ -41,6 +41,25 @@ where
     assert_eq!(&parse::<T>(text), value);
     let json = serde_json::to_string(value).unwrap();
     assert_eq!(&serde_json::from_str::<T>(&json).unwrap(), value);
+}
+
+#[test]
+fn device_identities() {
+    let pei: Imeisv = parse("imeisv-0099970000000105");
+    round_trip(&pei, "imeisv-0099970000000105");
+    assert_eq!(pei.imei(), parse::<Imei>("00999700000001"));
+    assert_eq!(pei.software_version(), 5);
+    assert!(Imeisv::new(pei.imei(), 100).is_err());
+    rejects::<Imei>(&["0099970000000", "009997000000011", "0099970000000a"]);
+    rejects::<Imeisv>(&[
+        "0099970000000105",
+        "imeisv-009997000000010",
+        "imeisv-00999700000001050",
+        "imeisv-00999700000001+5",
+    ]);
+    for shown in [format!("{pei:?}"), format!("{:?}", pei.imei())] {
+        assert!(!shown.contains("99970"), "{shown}");
+    }
 }
 
 #[test]

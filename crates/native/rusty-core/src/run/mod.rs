@@ -513,7 +513,8 @@ const fn personal_data(capture: &LiveCapture) -> &'static str {
     }
 }
 
-/// Warns if other machines can do or read more than somebody may expect.
+/// Warns if other machines or phones can do, read or reach more than somebody may expect. Other
+/// programs of this machine can attach as a gNB too, but that is the default, which nobody opened.
 fn warn_about_others(parsed: &Configuration, path: &Path) {
     if parsed.gnbs.is_none() && !is_local(parsed) {
         warn(format_args!(
@@ -527,6 +528,27 @@ fn warn_about_others(parsed: &Configuration, path: &Path) {
             "every machine that reaches {metrics} can read the measurements, see docs/run.md"
         ));
     }
+    if let Some(reach) = what_phones_reach(parsed) {
+        warn(format_args!("{reach}"));
+    }
+}
+
+/// Says what the configuration opens for phones, if anything. It cannot say what an entry of the
+/// user opens: some addresses stay closed, and which ones changes with those of the machine.
+fn what_phones_reach(configuration: &Configuration) -> Option<String> {
+    let n6 = &configuration.n6;
+    if n6.access == Access::Simulated {
+        return None;
+    }
+    let public = "phones can reach every public address";
+    if n6.allow.is_empty() {
+        return Some(format!("{public}, see docs/run.md"));
+    }
+    let allow: Vec<_> = n6.allow.iter().map(ToString::to_string).collect();
+    let allow = allow.join(", ");
+    Some(format!(
+        "{public}. These entries of n6.allow can open more, see docs/run.md: {allow}"
+    ))
 }
 
 /// Where others can read the measurements, if they can.
@@ -590,6 +612,28 @@ mod tests {
         assert_eq!(open_page("metrics: {address: '::1'}"), None);
         let open = open_page("metrics: {address: 0.0.0.0}");
         assert_eq!(open.as_deref(), Some("0.0.0.0:9464"));
+    }
+
+    #[test]
+    fn what_the_configuration_opens_for_phones_is_named() {
+        let reach = |n6: &str| {
+            let yaml = format!("format: 1\nnetwork: {{plmn: 999-70, slices: [1]}}\nn6: {n6}");
+            what_phones_reach(&Configuration::parse(&yaml).unwrap())
+        };
+        assert_eq!(reach("{}"), None);
+        let public = "phones can reach every public address";
+        let alone = format!("{public}, see docs/run.md");
+        assert_eq!(reach("{access: sockets}").as_ref(), Some(&alone));
+        assert_eq!(
+            reach("{access: tun, device: rusty0}").as_ref(),
+            Some(&alone)
+        );
+        let more = "{access: sockets, allow: [192.168.1.0/24, 10.0.0.1]}";
+        let entries = "192.168.1.0/24, 10.0.0.1/32";
+        let expected = format!(
+            "{public}. These entries of n6.allow can open more, see docs/run.md: {entries}"
+        );
+        assert_eq!(reach(more), Some(expected));
     }
 
     /// The table in JSON Lines grows with each event.

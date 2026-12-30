@@ -4,9 +4,10 @@ use rusty_core_codec::ngap::{
     self, AmfUeNgapId, Cause, CauseMisc, CauseNas, CauseProtocol, CauseRadioNetwork,
     CriticalityDiagnostics, DownlinkNasTransport, DownlinkRanStatusTransfer, ErrorIndication,
     HandoverFailure, InitialContextSetupFailure, InitialUeMessage, NasPdu, NgReset,
-    PathSwitchRequest, PduSessionResourceModifyRequest, PduSessionResourceReleaseCommand,
-    PduSessionResourceSetupRequest, RanUeNgapId, TriggeringMessage, UeContextModificationFailure,
-    UeContextReleaseCommand, UeNgapIds, UplinkNasTransport,
+    PathSwitchRequest, PduSessionResourceModifyRequest, PduSessionResourceNotify,
+    PduSessionResourceReleaseCommand, PduSessionResourceSetupRequest, RanUeNgapId,
+    TriggeringMessage, UeContextModificationFailure, UeContextReleaseCommand, UeNgapIds,
+    UplinkNasTransport,
 };
 use rusty_core_node::{Ctx, NodeId};
 use rusty_core_types::Snssai;
@@ -74,9 +75,8 @@ impl Amf {
                 self.limit_not_changed(from, &failure, ctx);
             }
             ngap::Message::UeContextReleaseRequest(request) => {
-                let id = request.amf_ue_id;
-                if self.identify(from, id, request.ran_ue_id, ctx) {
-                    self.connection_lost(id, request.cause, ctx);
+                if self.identify(from, request.amf_ue_id, request.ran_ue_id, ctx) {
+                    self.connection_lost(request.amf_ue_id, request.cause, ctx);
                 }
             }
             // The last message about a phone, so wrong numbers get no answer (§10.6).
@@ -102,6 +102,9 @@ impl Amf {
                     self.sessions_released(id, response, ctx);
                 }
             }
+            ngap::Message::PduSessionResourceNotify(notify) => {
+                self.notified(from, notify, ignored, ctx);
+            }
             ngap::Message::HandoverRequired(request) => {
                 let id = request.amf_ue_id;
                 if self.identify(from, id, request.ran_ue_id, ctx) {
@@ -114,26 +117,26 @@ impl Amf {
             ngap::Message::HandoverFailure(failure) => self.handover_refused(from, &failure, ctx),
             ngap::Message::HandoverNotify(notify) => {
                 let id = notify.amf_ue_id;
-                if self.identify(from, id, notify.ran_ue_id, ctx) {
-                    report_ignored(from, id, notify.ran_ue_id, ignored, ctx);
+                if self.identify_and_report(from, (id, notify.ran_ue_id), ignored, ctx) {
                     self.phone_arrived(id, &notify, ctx);
                 }
             }
             ngap::Message::UplinkRanStatusTransfer(transfer) => {
                 let id = transfer.amf_ue_id;
-                if self.identify(from, id, transfer.ran_ue_id, ctx) {
-                    report_ignored(from, id, transfer.ran_ue_id, ignored, ctx);
+                if self.identify_and_report(from, (id, transfer.ran_ue_id), ignored, ctx) {
                     self.pass_status_on(id, transfer.status, ctx);
                 }
             }
             ngap::Message::HandoverCancel(cancel) => {
-                let id = cancel.amf_ue_id;
-                if self.identify(from, id, cancel.ran_ue_id, ctx) {
-                    self.handover_cancelled(id, in_answer(ignored), ctx);
+                if self.identify(from, cancel.amf_ue_id, cancel.ran_ue_id, ctx) {
+                    self.handover_cancelled(cancel.amf_ue_id, in_answer(ignored), ctx);
                 }
             }
             ngap::Message::PathSwitchRequest(request) if self.gnbs.contains_key(&from) => {
                 self.path_switch_requested(from, request, in_answer(ignored), ctx);
+            }
+            ngap::Message::NasNonDeliveryIndication(message) => {
+                self.not_delivered(from, message, ignored, ctx);
             }
             ngap::Message::ErrorIndication(error) => self.error_reported(from, &error, ctx),
             message => {
@@ -141,6 +144,36 @@ impl Amf {
                 ctx.emit(|| Event::Ignored);
             }
         }
+    }
+
+    /// The gNB let sessions of a phone go by itself (TS 38.413 §8.2.4.2).
+    fn notified(
+        &mut self,
+        from: NodeId,
+        notify: PduSessionResourceNotify,
+        ignored: Option<CriticalityDiagnostics>,
+        ctx: &mut Ctx<'_, Self>,
+    ) {
+        let id = notify.amf_ue_id;
+        if self.identify_and_report(from, (id, notify.ran_ue_id), ignored, ctx) {
+            self.sessions_let_go(id, notify.released.unwrap_or_default(), ctx);
+        }
+    }
+
+    /// Identifies a phone by a message that has no answer, so that the gNB learns in an error what
+    /// the AMF did not understand of it.
+    fn identify_and_report(
+        &mut self,
+        from: NodeId,
+        (id, ran_id): (AmfUeNgapId, RanUeNgapId),
+        ignored: Option<CriticalityDiagnostics>,
+        ctx: &mut Ctx<'_, Self>,
+    ) -> bool {
+        let is_known = self.identify(from, id, ran_id, ctx);
+        if is_known {
+            report_ignored(from, id, ran_id, ignored, ctx);
+        }
+        is_known
     }
 
     /// The gNB gave the connection to a phone up.
@@ -347,10 +380,10 @@ impl Amf {
         }
         self.connection_ends(id, cause, ctx);
         self.start_timer(id, &Step::Release, ctx);
-        // It does not wait for the gNB, which may be too late or never answer.
-        self.suspend_sessions(id, ctx);
-        self.command_release(id, cause, ctx);
         let held = self.phones.take_held(id);
+        // It does not wait for the gNB, which may be too late or never answer.
+        self.suspend_sessions(id, &held, ctx);
+        self.command_release(id, cause, ctx);
         self.deliver_held(held, ctx);
     }
 
@@ -392,7 +425,10 @@ impl Amf {
         }
         let held = self.phones.take_held(id);
         let supi = self.phones.supi(id);
-        self.suspend_sessions(id, ctx);
+        self.suspend_sessions(id, &held, ctx);
+        for _ in self.phones.take_not_delivered(id) {
+            ctx.emit(|| Event::NotRepeated(id));
+        }
         if self.phones.disconnect(id) {
             ctx.emit(|| Event::PhoneReleased(id));
         }
@@ -514,7 +550,7 @@ fn in_answer(ignored: Option<CriticalityDiagnostics>) -> Option<CriticalityDiagn
 
 /// Tells the gNB about elements that were ignored, if it wants to know. These messages
 /// have no answer that could say so (§10.3.4.2).
-fn report_ignored(
+pub(crate) fn report_ignored(
     gnb: NodeId,
     id: AmfUeNgapId,
     ran_id: RanUeNgapId,

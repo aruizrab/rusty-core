@@ -29,6 +29,9 @@ pub enum Message {
     Uplink(Uplink),
     /// From the gNB.
     Downlink(Downlink),
+    /// From whoever carries the radio, in the name of a gNB: this was not sent yet when the phone left
+    /// its cell. In a real phone, it never leaves its queue.
+    NotSent(Uplink),
 }
 
 /// NAS messages and packets carry no keys, so this changes nothing. RES* in an
@@ -73,7 +76,7 @@ impl HideKeys for Message {
                 | Uplink::Release,
             )
             | Self::Downlink(
-                Downlink::Reject
+                Downlink::Reject { .. }
                 | Downlink::Nas(NasPdu(_))
                 | Downlink::SessionReady { .. }
                 | Downlink::SessionReleased { .. }
@@ -93,8 +96,14 @@ impl HideKeys for Message {
                 flow: *flow,
                 packet: packet.without_keys(),
             }),
-            Self::Downlink(Downlink::Data { session, packet }) => Self::Downlink(Downlink::Data {
+            Self::NotSent(uplink) => Self::NotSent(uplink.clone()),
+            Self::Downlink(Downlink::Data {
+                session,
+                flow,
+                packet,
+            }) => Self::Downlink(Downlink::Data {
                 session: *session,
+                flow: *flow,
                 packet: packet.without_keys(),
             }),
         }
@@ -257,13 +266,18 @@ pub enum Uplink {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Downlink {
     /// The phone cannot connect.
-    Reject,
+    Reject {
+        /// If the gNB has no room, after how many seconds the phone may try again.
+        wait: Option<u8>,
+    },
     /// A message from the core.
     Nas(NasPdu),
     /// A packet from the data network of a session.
     Data {
         /// The session.
         session: PduSessionId,
+        /// The flow that the UPF put it in.
+        flow: Qfi,
         /// The packet.
         packet: IpPacket,
     },
@@ -347,6 +361,8 @@ pub enum Timer {
     Misbehave,
     /// The phone was switched off, and the network did not end its connection.
     PowerOff,
+    /// T302: the gNB may have room for the phone now.
+    NoRoom,
 }
 
 /// Why a phone refuses a challenge that comes with EAP (TS 24.501 §5.4.1.2.2.4).
@@ -504,6 +520,11 @@ pub enum Event {
         /// Why.
         reason: SendFailure,
     },
+    /// The gNB has no room for the phone, which waits before it asks for a connection again.
+    NoRoom {
+        /// How long at most.
+        after: Duration,
+    },
     /// The phone sent a burst of its traffic.
     BurstSent {
         /// The session that it was sent in.
@@ -559,6 +580,8 @@ pub enum Event {
     },
 }
 
+const PAUSING: &str = "the phone asks for nothing for a minute, because the network did not answer";
+
 /// Why a phone could not send a ping or a burst of traffic.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 pub enum SendFailure {
@@ -570,6 +593,9 @@ pub enum SendFailure {
     /// bring it back, or too much waits for that. Or it was a burst that waited for that when
     /// other traffic replaced it.
     NoUserPlane,
+    /// The session has no user plane, and the phone does not ask for one, because T3525 runs: the
+    /// network did not answer its last service requests (TS 24.501 §5.6.1.7 a).
+    Pausing,
     /// The phone has no IPv4 address in the session.
     NoIpv4Address,
     /// The rules of the session do not say in which flow to send it, or not in a way
@@ -583,6 +609,7 @@ impl fmt::Display for SendFailure {
             Self::NotRegistered => "the phone is not registered",
             Self::NotOpen => "the session is not open",
             Self::NoUserPlane => "the session has no user plane",
+            Self::Pausing => PAUSING,
             Self::NoIpv4Address => "the phone has no IPv4 address",
             Self::NoFlow => "the phone does not know which flow to use",
         })
@@ -629,6 +656,9 @@ pub enum SessionFailure {
     Aborted(SmCause),
     /// The network did not answer, however often the phone asked.
     NoAnswer,
+    /// The phone did not ask, because T3525 runs: the network did not answer its last service
+    /// requests (TS 24.501 §5.6.1.7 a).
+    Pausing,
     /// The connection ended before the network answered.
     ConnectionLost,
     /// The phone is not registered any more, or registers again.
@@ -667,6 +697,7 @@ impl fmt::Display for SessionFailure {
             }
             Self::UnknownToNetwork => "the network does not have it",
             Self::NoAnswer => "the network did not answer",
+            Self::Pausing => PAUSING,
             Self::ConnectionLost => "the connection ended too early",
             Self::RegistrationEnded => "the registration ended",
             Self::NotConnected => "the phone is not registered or has no connection",

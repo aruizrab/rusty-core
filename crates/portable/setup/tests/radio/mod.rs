@@ -43,6 +43,7 @@ pub(crate) fn radio(
         n3_address,
         upfs: BTreeMap::from([(configuration.n3_address, UPF)]),
         inactivity_timer: None,
+        most_phones: None,
         neighbors: std::collections::BTreeMap::new(),
     });
     radio
@@ -74,6 +75,7 @@ pub(crate) fn add_phone(
         gnb: GNB,
         supi,
         network: configuration.plmn,
+        device: "imeisv-0099970000000101".parse().unwrap(),
         k: keys.subscribers[&supi].k.clone(),
         opc: keys.subscribers[&supi].opc.clone(),
         concealment_key,

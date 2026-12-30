@@ -5,9 +5,9 @@ use std::net::Ipv4Addr;
 use std::str::FromStr;
 
 use serde::{Deserialize, Deserializer, de::Error as _};
-use serde_saphyr::Spanned;
 
 use crate::file::{Problems, Word, present};
+use crate::spanned::Spanned;
 
 /// What phones reach through the UPF.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]

@@ -21,9 +21,9 @@ use rusty_core_codec::{
     xnap,
 };
 use rusty_core_types::{
-    AmfId, ConcealedMsin, Dnn, GnbId, Guami, Guti, Mcc, Mnc, Msin, PduSessionId, Plmn,
-    ProtectionScheme, Qfi, RoutingIndicator, STmsi, SchemeOutput, Sd, Snssai, Suci, Tac, Tai, Teid,
-    Tmsi,
+    AmfId, ConcealedMsin, Dnn, GnbId, Guami, Guti, Imei, Imeisv, Mcc, Mnc, Msin, PduSessionId,
+    Plmn, ProtectionScheme, Qfi, RoutingIndicator, STmsi, SchemeOutput, Sd, Snssai, Suci, Tac, Tai,
+    Teid, Tmsi,
 };
 
 fn plmn() -> impl Strategy<Value = Plmn> {
@@ -714,6 +714,17 @@ fn session_message() -> impl Strategy<Value = ngap::Message> {
                 .into()
             }
         ),
+        (ue_ids(), of(session_items()), of(location())).prop_map(
+            |((amf_ue_id, ran_ue_id), released, location)| {
+                ngap::PduSessionResourceNotify {
+                    amf_ue_id,
+                    ran_ue_id,
+                    released,
+                    location,
+                }
+                .into()
+            }
+        ),
     ]
 }
 
@@ -865,6 +876,15 @@ fn other_ngap_message() -> impl Strategy<Value = ngap::Message> {
             }
             .into()
         }),
+        (ue_ids(), nas(), cause()).prop_map(|((amf_ue_id, ran_ue_id), nas, cause)| {
+            ngap::NasNonDeliveryIndication {
+                amf_ue_id,
+                ran_ue_id,
+                nas: Some(nas),
+                cause: Some(cause),
+            }
+            .into()
+        }),
         (
             ue_ids(),
             guami(),
@@ -978,6 +998,18 @@ fn identity() -> impl Strategy<Value = nas::MobileIdentity> {
         suci().prop_map(nas::MobileIdentity::Suci),
         guti().prop_map(nas::MobileIdentity::Guti),
     ]
+}
+
+/// What only an Identity Response can carry.
+fn device_identity() -> impl Strategy<Value = nas::MobileIdentity> {
+    (0..100_000_000_000_000_u64, 0..100_u8).prop_flat_map(|(number, version)| {
+        let imei: Imei = format!("{number:014}").parse().unwrap();
+        let imeisv = Imeisv::new(imei, version).unwrap();
+        prop_oneof![
+            Just(nas::MobileIdentity::Imei(imei)),
+            Just(nas::MobileIdentity::Imeisv(imeisv)),
+        ]
+    })
 }
 
 fn capability() -> impl Strategy<Value = nas::UeSecurityCapability> {
@@ -1172,7 +1204,8 @@ pub(crate) fn nas_message() -> impl Strategy<Value = nas::Message> {
             nas::AuthenticationFailure { cause, auts }.into()
         }),
         identity_type.prop_map(|identity| nas::IdentityRequest { identity }.into()),
-        of(identity()).prop_map(|identity| nas::IdentityResponse { identity }.into()),
+        of(prop_oneof![identity(), device_identity()])
+            .prop_map(|identity| nas::IdentityResponse { identity }.into()),
         (
             algorithm(),
             algorithm(),

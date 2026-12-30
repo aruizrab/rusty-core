@@ -505,6 +505,13 @@ impl Amf {
 }
 
 impl Delivery {
+    /// The session that it sets up after a release that the AMF ordered. The SMF got its answer
+    /// before that, so it has to hear in another way if nothing comes of it.
+    pub(crate) fn follows_release(&self) -> Option<PduSessionId> {
+        let sets_up = matches!(&self.gnb, Some(part) if matches!(part.command, ToGnb::SetUp(_)));
+        (sets_up && self.asked_by.is_none()).then_some(self.session)
+    }
+
     /// Whether the phone needs it also without what the gNB would do.
     const fn is_for_phone(&self) -> bool {
         let has_part = matches!(

@@ -33,6 +33,7 @@ On the branch `main`, these pages describe what comes next, and that can differ.
 - [Principles](principles.md): how we decide when the goals leave a choice open.
 - [Contributing](../CONTRIBUTING.md), [how work is tracked](tracking.md), [how it is tried](trying.md)
   and [how it is reviewed](review.md).
+- [Working on the core](working.md): what to think of when you add something, where the bugs were, and other traps.
 - [Work on the web console](../console/README.md): how to build it and work on it.
 - [Running the code of dependencies](dependencies.md): what it can reach, and where a new version runs first.
 - [Fuzzing](fuzzing.md): how made-up input looks for crashes, and what to do with a finding.

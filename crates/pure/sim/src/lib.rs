@@ -67,16 +67,33 @@ use alloc::{
     collections::{BTreeMap, BTreeSet},
     vec::Vec,
 };
-use core::{fmt, iter, mem, time::Duration};
+use core::{fmt, iter, marker::PhantomData, mem, time::Duration};
 
 use rusty_core_node::{
     Ctx, Effect, EventId, EventKind, FaultEffect, HideKeys, Input, Node, NodeId, Observed,
-    Observer, RunEvent, Time,
+    Observer, RunEvent, Time, Underway,
 };
 use serde::{Deserialize, Serialize};
 
-pub use hook::{Action, Hook, Incident, Interference, Nodes, Report, Sending, Tampering};
+pub use hook::{
+    Action, Carried, Hook, Incident, Interference, Nodes, Released, Report, Reports, Sending,
+    Tampering,
+};
 pub use random::{RandomStream, Randomness, Seed};
+
+/// What the hook keeps of the messages of one node.
+struct Kept<'a, N, H> {
+    hook: &'a H,
+    now: Time,
+    node: NodeId,
+    nodes: PhantomData<N>,
+}
+
+impl<N: Node, H: Hook<N>> Underway for Kept<'_, N, H> {
+    fn last_with(&self, peer: NodeId) -> Option<Time> {
+        self.hook.last_kept(self.now, self.node, peer)
+    }
+}
 
 /// A simulation of nodes of type `N`, with a hook of type `H` between them. `R` says where they
 /// get their random numbers from.
@@ -193,19 +210,24 @@ impl<N: Node, H: Hook<N>, R: Randomness> Sim<N, H, R> {
         let input = self.next_input();
         // Never in the past, whatever the hook says.
         let hook = self.hook.next_time().map(|time| time.max(self.now));
-        input.into_iter().chain(hook).min()
+        let release = self.next_release();
+        input.into_iter().chain(hook).chain(release).min()
     }
 
     /// How many messages and timers are on their way.
     #[must_use]
     pub fn waiting(&self) -> usize {
-        self.queue.len()
+        self.queue.len() + self.hook.keeps()
     }
 
     /// The number that the next event gets. Every event so far has a lower one.
     #[must_use]
     pub const fn next_event(&self) -> EventId {
         self.next_id
+    }
+
+    fn next_release(&self) -> Option<Time> {
+        self.hook.next_release().map(|time| time.max(self.now))
     }
 
     fn next_input(&self) -> Option<Time> {
@@ -346,14 +368,26 @@ impl<N: Node, H: Hook<N>, R: Randomness> Sim<N, H, R> {
                 self.report(time, observer);
             }
         }
-        if let Some(time) = self.hook.next_time()
-            && self
-                .next_input()
-                .is_none_or(|input| time < input || (time == input && !self.hook.gives_way()))
+        let others = self.next_input().into_iter().chain(self.next_release());
+        if let Some(time) = self.hook.next_time().map(|time| time.max(self.now))
+            && others
+                .min()
+                .is_none_or(|other| time < other || (time == other && !self.hook.gives_way()))
         {
-            self.now = self.now.max(time);
+            self.now = time;
             if let Some(action) = self.hook.act(self.now, &self.nodes) {
                 self.act(action, observer);
+            }
+            return true;
+        }
+        if let Some(time) = self.next_release()
+            && self.next_input().is_none_or(|input| time <= input)
+        {
+            self.now = time;
+            match self.with_reports(observer, |hook, reports| hook.release(time, reports)) {
+                Some(Released::Left(at, carried)) => self.enqueue(at, carried),
+                Some(Released::Arrived(carried)) => self.hand_over(carried, observer),
+                None => {}
             }
             return true;
         }
@@ -361,6 +395,49 @@ impl<N: Node, H: Hook<N>, R: Randomness> Sim<N, H, R> {
             return false;
         };
         self.now = time;
+        match input {
+            Input::Message { from, message } => {
+                let carried = Carried {
+                    cause: request,
+                    from,
+                    to,
+                    message,
+                };
+                let arrived = self.with_reports(observer, |hook, reports| {
+                    hook.arrive(time, carried, reports)
+                });
+                if let Some(carried) = arrived {
+                    self.hand_over(carried, observer);
+                }
+            }
+            input => self.handle(request, Pending { to, input }, observer),
+        }
+        true
+    }
+
+    /// Lets a node handle a message that has reached it.
+    fn hand_over(
+        &mut self,
+        Carried {
+            cause,
+            from,
+            to,
+            message,
+        }: Carried<N::Message>,
+        observer: &mut (impl Observer<N> + ?Sized),
+    ) {
+        let input = Input::Message { from, message };
+        self.handle(cause, Pending { to, input }, observer);
+    }
+
+    /// Lets a node handle an input.
+    fn handle(
+        &mut self,
+        request: EventId,
+        Pending { to, input }: Pending<N::Message, N::Timer>,
+        observer: &mut (impl Observer<N> + ?Sized),
+    ) {
+        let time = self.now;
         let id = self.next_id.take_next();
         let cause = match input {
             Input::Start => self.nodes.get(&to).and_then(|slot| slot.start_cause),
@@ -385,7 +462,7 @@ impl<N: Node, H: Hook<N>, R: Randomness> Sim<N, H, R> {
             if is_outside && let Input::Message { from, message } = input {
                 self.outbound.push(Outbound { from, to, message });
             }
-            return true;
+            return;
         };
 
         publish(
@@ -394,6 +471,12 @@ impl<N: Node, H: Hook<N>, R: Randomness> Sim<N, H, R> {
             &event(EventKind::Input(input.observed())),
         );
         let mut effects = mem::take(&mut self.effects);
+        let kept = Kept {
+            hook: &self.hook,
+            now: time,
+            node: to,
+            nodes: PhantomData,
+        };
         let mut ctx = Ctx::new(
             time,
             to,
@@ -401,13 +484,33 @@ impl<N: Node, H: Hook<N>, R: Randomness> Sim<N, H, R> {
             &mut self.next_id,
             &mut effects,
             observer.wants_events() || self.hook.observes(),
-        );
+        )
+        .with_underway(&kept);
         slot.node.handle(input, &mut ctx);
         for effect in effects.drain(..) {
             self.apply(to, Some(id), effect, observer);
         }
         self.effects = effects;
-        true
+    }
+
+    /// Asks the hook something, and publishes what it reports about it.
+    fn with_reports<A>(
+        &mut self,
+        observer: &mut (impl Observer<N> + ?Sized),
+        ask: impl FnOnce(&mut H, &mut Reports<'_, N::Event>) -> A,
+    ) -> A {
+        let mut reports = Vec::new();
+        let answer = ask(
+            &mut self.hook,
+            &mut Reports {
+                next_id: &mut self.next_id,
+                reports: &mut reports,
+            },
+        );
+        for (id, report) in reports {
+            publish_report(id, self.now, &report, observer);
+        }
+        answer
     }
 
     /// Does what `node` asked for, and publishes it.
@@ -519,7 +622,7 @@ impl<N: Node, H: Hook<N>, R: Randomness> Sim<N, H, R> {
             last = id;
         }
         if !is_dropped {
-            self.deliver((now.after(delay), last), [from, to], message);
+            self.deliver((now.after(delay), last), [from, to], message, observer);
         }
         // What is due at the same time arrives in the order of the numbers. So the copies get
         // theirs last, or they would overtake the original.
@@ -529,13 +632,56 @@ impl<N: Node, H: Hook<N>, R: Randomness> Sim<N, H, R> {
             let kind = EventKind::Fault { fault, effect };
             publish(&mut self.hook, observer, &event(id, cause, from, now, kind));
             let time = now.after(delay.saturating_add(after));
-            self.deliver((time, id), [from, to], copy);
+            self.deliver((time, id), [from, to], copy, observer);
         }
     }
 
-    fn deliver(&mut self, key: (Time, EventId), [from, to]: [NodeId; 2], message: N::Message) {
+    /// Sends a message on its way, unless the hook keeps it.
+    fn deliver(
+        &mut self,
+        (at, cause): (Time, EventId),
+        [from, to]: [NodeId; 2],
+        message: N::Message,
+        observer: &mut (impl Observer<N> + ?Sized),
+    ) {
+        let carried = Carried {
+            cause,
+            from,
+            to,
+            message,
+        };
+        let now = self.now;
+        let left = self.with_reports(observer, |hook, reports| {
+            hook.leave(now, at, carried, reports)
+        });
+        if let Some((at, carried)) = left {
+            self.enqueue(at, carried);
+        }
+    }
+
+    fn enqueue(&mut self, at: Time, carried: Carried<N::Message>) {
+        let Carried {
+            cause,
+            from,
+            to,
+            message,
+        } = carried;
         let input = Input::Message { from, message };
-        self.queue.insert(key, Pending { to, input });
+        let mut key = (at.max(self.now), cause);
+        let mut pending = Pending { to, input };
+        // A hook can send a message on in parts, which have one cause. Two of them at the same time come
+        // one after the other.
+        while let Some(earlier) = self.queue.insert(key, pending) {
+            pending = self
+                .queue
+                .insert(key, earlier)
+                .expect("it was just put there");
+            if key.0 == Time::MAX {
+                // The run never gets there.
+                return;
+            }
+            key.0 = key.0.after(Duration::from_nanos(1));
+        }
     }
 
     /// Discards the messages between two nodes that are under way, because of a fault.
@@ -552,11 +698,36 @@ impl<N: Node, H: Hook<N>, R: Randomness> Sim<N, H, R> {
             let [one, other] = ends;
             [from, pending.to] == [one, other] || [from, pending.to] == [other, one]
         };
-        let lost = self.queue.extract_if(.., |_, pending| is_between(pending));
-        for ((_, request), Pending { to, input }) in lost {
-            let Input::Message { from, message } = input else {
-                continue;
-            };
+        let under_way = self.queue.extract_if(.., |_, pending| is_between(pending));
+        let under_way = under_way.filter_map(|((_, cause), Pending { to, input })| match input {
+            Input::Message { from, message } => Some(Carried {
+                cause,
+                from,
+                to,
+                message,
+            }),
+            Input::Start | Input::Timer(_) => None,
+        });
+        let mut lost: Vec<_> = under_way.collect();
+        let now = self.now;
+        let kept = self.with_reports(observer, |hook, reports| hook.give_up(now, ends, reports));
+        lost.extend(kept);
+        self.publish_lost(lost, (fault, cause), observer);
+    }
+
+    fn publish_lost(
+        &mut self,
+        lost: Vec<Carried<N::Message>>,
+        (fault, cause): (u32, EventId),
+        observer: &mut (impl Observer<N> + ?Sized),
+    ) {
+        for Carried {
+            cause: request,
+            from,
+            to,
+            message,
+        } in lost
+        {
             let effect = FaultEffect::LostUnderWay {
                 to,
                 message: Observed::new(&message),
@@ -629,6 +800,10 @@ impl<N: Node, H: Hook<N>, R: Randomness> Sim<N, H, R> {
                 let input = Input::Start;
                 self.queue
                     .insert((self.now, fault_id), Pending { to: node, input });
+                let now = self.now;
+                let lost =
+                    self.with_reports(observer, |hook, reports| hook.restarted(now, node, reports));
+                self.publish_lost(lost, (fault, fault_id), observer);
             }
             Incident::Disconnect {
                 from,
@@ -651,7 +826,16 @@ impl<N: Node, H: Hook<N>, R: Randomness> Sim<N, H, R> {
                         },
                     };
                     publish(&mut self.hook, observer, &event);
-                    self.deliver((self.now, id), [sender, to], notice.clone());
+                    // It tells of a loss and is no message on the wire, so nothing holds it.
+                    self.enqueue(
+                        self.now,
+                        Carried {
+                            cause: id,
+                            from: sender,
+                            to,
+                            message: notice.clone(),
+                        },
+                    );
                 }
             }
         }
@@ -676,20 +860,29 @@ impl<N: Node, H: Hook<N>, R: Randomness> Sim<N, H, R> {
     /// Publishes what the hook reports about everything up to `time`.
     fn report(&mut self, time: Time, observer: &mut (impl Observer<N> + ?Sized)) {
         self.now = self.now.max(time);
-        for Report { node, cause, event } in self.hook.report() {
+        for report in self.hook.report() {
             // It takes a number even if nobody watches.
             let id = self.next_id.take_next();
-            let event = RunEvent {
-                id,
-                cause,
-                time: self.now,
-                node,
-                kind: EventKind::Reported(&event),
-            };
-            if observer.wants_events() {
-                observer.event(&event);
-            }
+            publish_report(id, self.now, &report, observer);
         }
+    }
+}
+
+/// Tells whoever watches what the hook reports. The hook itself is not told.
+fn publish_report<N: Node>(
+    id: EventId,
+    time: Time,
+    Report { node, cause, event }: &Report<N::Event>,
+    observer: &mut (impl Observer<N> + ?Sized),
+) {
+    if observer.wants_events() {
+        observer.event(&RunEvent {
+            id,
+            cause: *cause,
+            time,
+            node: *node,
+            kind: EventKind::Reported(event),
+        });
     }
 }
 

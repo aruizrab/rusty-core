@@ -390,6 +390,7 @@ enum NodeKind {
   NODE_KIND_PHONE = 8;
   NODE_KIND_NSSF = 10;
   NODE_KIND_PCF = 11;
+  NODE_KIND_EIR = 12;
 }
 
 message Node {

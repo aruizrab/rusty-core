@@ -224,7 +224,10 @@ fn says_what_it_could_not_send() {
     assert_eq!(bench.radio(Downlink::Release), [no_user_plane()]);
 
     let mut bench = asking();
-    assert_eq!(bench.radio(Downlink::Reject), [no_user_plane()]);
+    assert_eq!(
+        bench.radio(Downlink::Reject { wait: None }),
+        [no_user_plane()]
+    );
 
     // The phone may ask again after the first, but not after the second.
     for (cause, asks_again) in [
@@ -269,7 +272,7 @@ fn keeps_what_it_wants_to_send_until_it_has_asked_too_often() {
         );
     }
     bench.request(did.last().unwrap());
-    let failed = || not_sent(1, SendFailure::NoUserPlane);
+    let failed = || not_sent(1, SendFailure::Pausing);
     assert_eq!(bench.wait(T3517).last(), Some(&failed()));
     // T3525 runs.
     assert_eq!(bench.ping(1), [failed()]);
@@ -426,7 +429,7 @@ fn answers_during_a_pause() {
     bench.ping(1);
     // T3525 runs after the fifth try.
     bench.wait(T3517 * 5);
-    let refused = || [not_sent(1, SendFailure::NoUserPlane)];
+    let refused = || [not_sent(1, SendFailure::Pausing)];
     assert_eq!(bench.ping(1), refused());
     answer_to_page(&mut bench);
     assert_eq!(bench.ping(1), refused());
@@ -470,13 +473,13 @@ fn answers_in_a_restricted_area() {
     });
     // It cannot update its registration either.
     bench.radio(Downlink::Release);
-    bench.radio(Downlink::Reject);
+    bench.radio(Downlink::Reject { wait: None });
     assert_eq!(bench.ping(1), [not_sent(1, SendFailure::NoUserPlane)]);
 
     // Whether the network serves it then or not, it may ask for nothing else (§5.3.5.2).
     let refused = || [not_sent(1, SendFailure::NoUserPlane)];
     answer_to_page(&mut bench);
-    assert_eq!(bench.radio(Downlink::Reject), NOTHING);
+    assert_eq!(bench.radio(Downlink::Reject { wait: None }), NOTHING);
     assert_eq!(bench.ping(1), refused());
     answer_to_page(&mut bench);
     assert_eq!(bench.accept(Some(&[1, 2]), &[]), [SERVED]);

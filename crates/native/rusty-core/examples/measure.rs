@@ -332,6 +332,7 @@ const fn kind(message: &Message) -> Option<&'static str> {
         Message::N2(_) => "N2",
         Message::Namf(_) => "Namf",
         Message::Nausf(_) => "Nausf",
+        Message::Neir(_) => "Neir",
         Message::Nnssf(_) => "Nnssf",
         Message::Npcf(_) => "Npcf",
         Message::Nsmf(_) => "Nsmf",
@@ -343,6 +344,8 @@ const fn kind(message: &Message) -> Option<&'static str> {
         Message::Uplink(_) => "radio, uplink",
         Message::Downlink(_) => "radio, downlink",
         Message::N2Lost
+        | Message::UplinkNotSent(_)
+        | Message::DownlinkNotSent(_)
         | Message::Command(_)
         | Message::AmfCommand(_)
         | Message::SmfCommand(_)

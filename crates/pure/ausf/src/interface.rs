@@ -49,7 +49,6 @@ pub enum Timer {
 
 /// What the AUSF reports about itself.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
-#[non_exhaustive]
 pub enum Event {
     /// It passed a challenge on and waits for the answer.
     ChallengeSent(AuthCtxId),

@@ -156,12 +156,18 @@ fn forgets_a_refusal_when_it_leaves_or_is_switched_off() {
         refused(2, SliceRefusal::NotAuthenticated),
         refused(3, SliceRefusal::NotInArea),
     ];
-    for (command, expected) in [
-        (Command::Deregister, &[1, 3][..]),
-        (Command::SwitchOff, &[1, 2, 3]),
+    for (command, is_registering, expected) in [
+        (Command::Deregister, false, &[1, 3][..]),
+        (Command::Deregister, true, &[1, 3]),
+        (Command::SwitchOff, false, &[1, 2, 3]),
+        (Command::SwitchOff, true, &[1, 2, 3]),
     ] {
         let mut bench = registered(others);
-        bench.radio(Downlink::Release);
+        if is_registering {
+            assert_eq!(asks_for(&mut bench), Some(slices(&[1])));
+        } else {
+            bench.radio(Downlink::Release);
+        }
         tell(&mut bench, command);
         assert_eq!(asks_for(&mut bench), Some(slices(expected)));
     }
