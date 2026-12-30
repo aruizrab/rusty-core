@@ -96,7 +96,9 @@ fn gnbs_come_and_go_around_their_average() {
 ",
     );
     let mut log = Log::default();
-    simulation.sim.run_until(at(1), &mut log);
+    // Those that are not there from the start on have not failed.
+    let start = Time::ZERO.after(Duration::from_millis(1));
+    simulation.sim.run_until(start, &mut log);
     assert_eq!(log.counts[0], 0, "nothing fails as the run starts");
     for (minutes, expected) in [
         (1, 140),

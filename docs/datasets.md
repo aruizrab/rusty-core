@@ -157,7 +157,9 @@ send one.
 
 With steps that interfere with messages or nodes, as [faults](scenarios.md#faults) do, nobody can say how the run
 should end, so what differs at the end is a `note` too. A step that never ran and a fault that struck nothing
-make the dataset invalid also then, unless they are `optional`. Phones whose `subscription` is not `valid` are expected to be unable, so nothing is said
+make the dataset invalid also then, unless they are `optional`. If a step
+for phones or gNBs struck nothing, and some of them come and go by an [average](scenarios.md#averages), that is only a `note`, because chance
+decides who is there. A fault of messages gets no such excuse. Phones whose `subscription` is not `valid` are expected to be unable, so nothing is said
 about them.
 
 [`run`](run.md) has no scenario, so only `recording` is checked.

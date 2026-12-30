@@ -553,3 +553,37 @@ fn an_optional_step_may_have_nobody_to_do_it() {
     let (dataset, _) = record(&steps(", optional: true"), None);
     assert_eq!(dataset.problems, Vec::<String>::new());
 }
+
+#[test]
+fn a_fault_may_strike_nothing_if_chance_decides_who_is_there() {
+    // The only gNB of the group is off from the start on, so it has no link to lose. The messages between
+    // the functions of the core do not depend on that.
+    let start = PING
+        .split("timeline:")
+        .next()
+        .expect("what comes before the timeline");
+    let yaml = |more: &str| {
+        format!(
+            "{start}gnb_groups:
+  street: {{count: 1, first_id: 000101/24, tracking_area: \"000001\"}}
+timeline:
+  nobody: {{at: 0s, who: street, do: keep_online, average: \"0%\", stay: 1h}}
+  cut: {{at: 2s, who: street, do: disconnect}}
+{more}"
+        )
+    };
+
+    let (_, report) = record(&yaml(""), None);
+    assert_eq!(report["valid"], true, "{report}");
+    let faults = &report["checks"]["faults"];
+    assert_eq!(
+        faults["notes"],
+        json!(["fault `cut` struck nothing"]),
+        "{report}"
+    );
+
+    let drop = "  idle: {at: 0s, who: {interface: sbi}, do: drop, skip: 1000}\n";
+    let (dataset, report) = record(&yaml(drop), None);
+    assert_eq!(report["valid"], false, "{report}");
+    assert_eq!(dataset.problems, ["faults: fault `idle` struck nothing"]);
+}
