@@ -101,6 +101,19 @@
 //!  │── confirmed ─────>│── Update ───────>│── Session Modification ─────>│
 //! ```
 //!
+//! The PCF can also ask how much a session uses, in both directions together (TS 29.512 §4.2.6.5.3).
+//! The UPF counts that, over all handovers, also while the phone sleeps. The SMF passes on each report
+//! at once and keeps no sums, so only what was used since the last one is lost with a UPF or an SMF that
+//! restarts. What is left at the end of the session comes with the notice of that end
+//! (`DeleteSmPolicy`).
+//!
+//! ```text
+//!                                         SMF            PCF            UPF
+//!                                          │<─ Session Report ───────────│ so much was used
+//!                                          │─ UpdateSmPolicy ─>│         │
+//!                                          │<─ next threshold ─│         │
+//! ```
+//!
 //! If something fails halfway, the phone is told why if it can be, the AMF is told that the
 //! session is gone, and the UPF deletes what it has. Only then somebody else can get the
 //! address.
@@ -414,6 +427,7 @@ impl Node for Smf {
                 Timer::Heartbeat(upf) => self.heartbeat_is_due(upf, ctx),
                 Timer::Associate(upf) => self.associate(upf, ctx),
                 Timer::DeleteAgain(id) => self.delete_again(id, ctx),
+                Timer::LastReports(id) => self.last_reports_came(id, ctx),
                 Timer::DataSession(id) => self.data_session_expired(id, ctx),
                 Timer::Repeat(id) => self.repeat(id, ctx),
                 Timer::Relay(id) => self.relay_expired(id, ctx),
