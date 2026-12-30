@@ -459,7 +459,13 @@ impl File {
     /// Reports a place that is wrong, or that does not fit to how the phones of the group move.
     pub(super) fn check_place(&self, group: &GroupFile, problems: &mut Problems) {
         let Some(place) = group.place() else { return };
-        let area = place.area.map(|area| ("area", area.referenced));
+        let whose = group.kind();
+        let area_key = if group.has_position {
+            "position"
+        } else {
+            "area"
+        };
+        let area = place.area.map(|area| (area_key, area.referenced));
         let points = place.points.map(|points| ("points", points.referenced));
         if self.radio.is_none() {
             for (key, at) in area.into_iter().chain(points) {
@@ -492,10 +498,17 @@ impl File {
             if there.is_none() && is_there {
                 let message = match model {
                     ModelWord::Still => {
-                        "these phones stay at a place, so the group needs the key `area`".to_owned()
+                        let or = if group.is_listed {
+                            "`position` or "
+                        } else {
+                            ""
+                        };
+                        format!(
+                            "these phones stay at a place, so the {whose} needs the key {or}`area`"
+                        )
                     }
                     _ => format!(
-                        "these phones move with the model `{}`, so the group needs the key `{key}`",
+                        "these phones move with the model `{}`, so the {whose} needs the key `{key}`",
                         model.name()
                     ),
                 };
@@ -508,10 +521,13 @@ impl File {
             .filter_map(|(there, is_used)| Some((there?, is_used)))
         {
             if !is_used && !models.is_empty() {
-                let message = format!(
-                    "`{key}` means nothing here, because no phone of the group moves so that it needs \
-                     it"
-                );
+                let who = if group.is_listed {
+                    "the phone does not move"
+                } else {
+                    "no phone of the group moves"
+                };
+                let message =
+                    format!("`{key}` means nothing here, because {who} so that it needs it");
                 problems.add(at, message);
             }
         }
@@ -521,13 +537,23 @@ impl File {
                 .iter()
                 .any(|(model, _, is_there)| *is_there && *model == ModelWord::RandomWaypoint)
         {
-            let message = "there is nowhere to go in this area".to_owned();
+            let message = if group.has_position {
+                "a phone with a `position` stays there. To move at random, it needs `area` instead"
+            } else {
+                "there is nowhere to go in this area"
+            };
+            let message = message.to_owned();
             problems.add(area.referenced, message);
         }
     }
 }
 
 impl AreaFile {
+    /// Only this place.
+    pub(super) const fn point(at: PositionFile) -> Self {
+        Self { from: at, to: at }
+    }
+
     pub(super) fn area(&self) -> Area {
         Area {
             from: self.from.position(),

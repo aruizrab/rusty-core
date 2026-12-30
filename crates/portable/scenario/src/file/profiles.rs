@@ -626,7 +626,8 @@ impl GroupFile {
         for (key, at) in self.own.present() {
             if !ABOUT_SUBSCRIBERS.contains(&key) {
                 let message = format!(
-                    "`{key}` belongs into a profile, because this group has the key `profile`"
+                    "`{key}` belongs into a profile, because this {} has the key `profile`",
+                    self.kind()
                 );
                 problems.add(at, message);
                 continue;
@@ -637,8 +638,9 @@ impl GroupFile {
             };
             if let Some((_, name)) = names.iter().take(Mix::MOST).find(has_it) {
                 let message = format!(
-                    "the profile {name} has `{key}` too. Either the group or its profiles can say \
-                     it"
+                    "the profile {name} has `{key}` too. Either the {} or its profiles can say \
+                     it",
+                    self.kind()
                 );
                 problems.add(at, message);
             }
@@ -660,7 +662,7 @@ impl File {
             if let Some(server) = &profile.value.server
                 && !profile.value.sends()
             {
-                problems.add(server.referenced, without_traffic("server", false));
+                problems.add(server.referenced, without_traffic("server", None));
             }
         }
     }
@@ -717,8 +719,13 @@ impl File {
             {
                 let own = moving.keys.mobility.as_ref();
                 let own = own.filter(|_| moving.name.is_none());
-                let message = "`mobility` has no effect in this group, because it does not say where \
-                               its phones are, with `area` or `points`";
+                let message = if group.is_listed {
+                    "`mobility` has no effect on this phone, because it does not say where it is, with \
+                     `position`, `area` or `points`"
+                } else {
+                    "`mobility` has no effect in this group, because it does not say where its phones \
+                     are, with `area` or `points`"
+                };
                 hints.add(
                     own.map_or(moving.at, |own| own.referenced),
                     message.to_owned(),
@@ -759,9 +766,10 @@ impl File {
 }
 
 /// What is wrong with a key about traffic if there is none.
-pub(super) fn without_traffic(key: &str, has_profiles: bool) -> String {
-    if has_profiles {
-        format!("`{key}` needs a profile with the key `traffic` in this group")
+/// `whose` says whether this is about a group or a phone, if that has profiles.
+pub(super) fn without_traffic(key: &str, whose: Option<&str>) -> String {
+    if let Some(whose) = whose {
+        format!("`{key}` needs a profile with the key `traffic` in this {whose}")
     } else {
         format!("`{key}` needs the key `traffic`")
     }
