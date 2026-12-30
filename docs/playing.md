@@ -52,8 +52,8 @@ goes on at a time, and any number can follow each other. A directory after the s
 ends that recording too. One that goes on when the program ends is completed then.
 
 If a recording cannot be written, for example because the disk is full, the run goes on without it, and the program says so and
-fails at its end. If the list of what there is alone is larger than `--max-recording-mib`, `record` does not start. It has about
-300 to 500 octets for each phone, or more with several data sessions.
+fails at its end, with [exit code 1](command-line.md#what-they-have-in-common) unless the run itself failed. If the list of what there is alone is larger than `--max-recording-mib`, `record` does not start. It has about
+350 octets for each phone, and 400 more for each data session.
 
 Names of files are taken as they are, also `~` and quotes, because no shell reads these lines.
 
