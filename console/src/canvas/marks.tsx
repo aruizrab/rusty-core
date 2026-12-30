@@ -1,5 +1,6 @@
 // What is on the canvas: marks, lines, faults, and what moves right now.
 import { useSignal } from "@preact/signals";
+import { partOfAll } from "../run/parts.ts";
 import { kindNumber as kinds, NONE, type Run } from "../run/run.ts";
 import { groupOf, neverArrived } from "../run/view.ts";
 import { count, duration, nameOf } from "../text.ts";
@@ -94,6 +95,7 @@ function Body({ role, name, isSmall }: { role: Mark["role"]; name?: string; isSm
 }
 
 export function MarkOf(props: {
+  run: Run;
   mark: Mark;
   status: Status;
   isSelected: boolean;
@@ -103,9 +105,10 @@ export function MarkOf(props: {
   isFar: boolean;
   onSelect: () => void;
 }) {
-  const { mark, status, isSelected, isLive, isLit, isFar, onSelect } = props;
+  const { run, mark, status, isSelected, isLive, isLit, isFar, onSelect } = props;
   const { role, name, nodes, isGroup } = mark;
   const isCore = role === "function";
+  const part = partOfAll(run, nodes);
   // On the map, a phone can stand at its gNB, whose name is below.
   const isOnMap = mark.isPlaced && role === "phone";
   const isInside = isCore && !isGroup && name.length < 7;
@@ -127,7 +130,7 @@ export function MarkOf(props: {
       aria-label={status.words ? `${label}, ${status.words.replace(/^[✓✕…] /, "")}` : label}
       onClick={onSelect}
     >
-      <title>{label}</title>
+      <title>{part ? `${label}\n${part.name}. ${part.does}` : label}</title>
       {isOnMap ? (
         <circle class="grab" r="20" />
       ) : (

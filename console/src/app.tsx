@@ -1,4 +1,5 @@
 import { close, screen } from "./state.ts";
+import { Legend } from "./ui/legend.tsx";
 import { Layout, OpenRun, RunFacts } from "./ui/run.tsx";
 import { Choose, ChoosePart, Reading, Start, useDrop } from "./ui/start.tsx";
 
@@ -15,6 +16,7 @@ export function App() {
           <>
             <Layout />
             {now.about.place && <span class="live">On a core {now.about.place}</span>}
+            <Legend run={now.run} />
             <RunFacts about={now.about} />
             <button type="button" onClick={close}>
               Open another
