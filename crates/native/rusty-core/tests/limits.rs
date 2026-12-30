@@ -411,7 +411,6 @@ fn a_recording_is_limited_before_the_run_is_where_it_was_saved() {
     }
 }
 
-/// The run itself has not reached anything, and whoever plays it may want to see more of it.
 #[test]
 fn a_recording_does_not_start_if_what_there_is_is_too_large() {
     let place = directory("large-start");
@@ -436,6 +435,7 @@ timeline:
     assert!(!Path::new(&part).exists());
 }
 
+/// The run itself has not reached anything, and whoever plays it may want to see more of it.
 #[test]
 fn a_run_goes_on_after_its_recording_is_full() {
     let place = directory("full");
