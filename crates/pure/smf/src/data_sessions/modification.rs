@@ -2,7 +2,7 @@
 //! §6.3.2).
 
 use alloc::boxed::Box;
-use core::time::Duration;
+use core::{mem, time::Duration};
 
 use rusty_core_codec::{
     nas::sm::SmCause,
@@ -26,8 +26,9 @@ use serde::{Deserialize, Serialize};
 
 use super::{Asker, DataSession, Stage};
 use crate::{
-    ChangeFailure, Event, Smf, Timer,
-    policy::{Refusal, Terms},
+    ChangeFailure, Event, NotSent, Smf, Timer,
+    flows::{AtUpf, Numbers, OtherFlows},
+    policy::{Decision, Refusal, Terms},
     rules::{self, PlaneChange},
 };
 
@@ -39,7 +40,7 @@ const LAST_EXPIRY: u8 = 5;
 
 /// What the PCF decided about a session. Without a PCF there is none, and a session stays as it
 /// was set up.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) struct Policy {
     /// The name that the PCF gave it.
     pub(super) reference: SmPolicyRef,
@@ -52,6 +53,9 @@ pub(super) struct Policy {
     /// Whether the phone or the gNB may know something else than `terms`, because a change was
     /// not finished.
     is_unsure: bool,
+    /// The flows that the phone or the gNB may know, also from changes that were not finished.
+    told: Numbers,
+    pub(super) at_upf: AtUpf,
     /// The newest notice of the PCF that arrived.
     last_notice: Option<RequestId>,
     /// Only while the session is active.
@@ -59,16 +63,16 @@ pub(super) struct Policy {
 }
 
 /// What the PCF decided about a session that does not have its policy yet.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) struct Notice {
     id: RequestId,
     policy: SmPolicyRef,
-    decision: SessionRule,
+    decision: Decision,
     counting: Option<Counting>,
 }
 
 /// A change that is under way.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 struct Modification {
     /// The first request to the AMF about it. What answers an earlier one says nothing about it, also
     /// if the AMF got that one late and passed it on only now.
@@ -83,11 +87,13 @@ struct Modification {
 }
 
 impl Policy {
-    const fn new(reference: SmPolicyRef, terms: Terms) -> Self {
+    fn new(reference: SmPolicyRef, terms: Terms) -> Self {
         Self {
             reference,
+            told: terms.flows.numbers(),
+            at_upf: AtUpf::both(&terms.flows),
+            wanted: terms.clone(),
             terms,
-            wanted: terms,
             threshold: None,
             is_unsure: false,
             last_notice: None,
@@ -101,7 +107,7 @@ impl Policy {
     }
 
     /// Whatever goes on with the session now comes first. The change starts again after that.
-    pub(super) const fn abort(&mut self) {
+    pub(super) fn abort(&mut self) {
         self.modification = None;
     }
 }
@@ -112,7 +118,7 @@ impl Smf {
     pub(super) fn ask_for_policy(
         &mut self,
         id: SmContextRef,
-        terms: Terms,
+        terms: &Terms,
         ctx: &mut Ctx<'_, Self>,
     ) -> bool {
         let session = self.data_sessions.contexts.get(&id);
@@ -214,7 +220,7 @@ impl Smf {
             create,
             terms,
             newer,
-        } = session.stage
+        } = session.stage.clone()
         else {
             return;
         };
@@ -222,15 +228,22 @@ impl Smf {
             Ok(SmPolicy {
                 reference,
                 decision,
-                threshold: first,
+                threshold: first_threshold,
+                flows,
             }) => {
                 let newer = newer.filter(|notice| notice.policy == reference);
-                let decided = terms.with(newer.map_or(decision, |notice| notice.decision));
+                let last_notice = newer.as_ref().map(|notice| notice.id);
+                let counting = newer.as_ref().and_then(|notice| notice.counting);
+                let first = Decision {
+                    session: decision,
+                    flows,
+                };
+                let decision = newer.map_or(first, |notice| notice.decision);
+                let decided = terms.with(decision, &terms, Numbers::default());
                 // Also if the SMF cannot do that, because then the PCF has to forget it.
-                let mut policy = Policy::new(reference, decided.unwrap_or(terms));
-                policy.last_notice = newer.map(|notice| notice.id);
-                let counting = newer.and_then(|notice| notice.counting);
-                policy.threshold = counting.map_or(first, |counting| counting.threshold);
+                let mut policy = Policy::new(reference, decided.clone().unwrap_or(terms));
+                policy.last_notice = last_notice;
+                policy.threshold = counting.map_or(first_threshold, |it| it.threshold);
                 session.policy = Some(Box::new(policy));
                 decided.ok_or_else(Refusal::unusable_policy)
             }
@@ -249,21 +262,25 @@ impl Smf {
     ) -> Result<(), npcf::Error> {
         let (id, update) = (notice.id, &notice.operation);
         let SmPolicyRef { supi, session, .. } = update.policy;
+        let decision = Decision {
+            session: update.decision,
+            flows: update.flows.clone(),
+        };
         let known = self.data_sessions.contexts.get_mut(&update.context);
         let known = known.filter(|known| (known.supi, known.session) == (supi, session));
         let session = known.ok_or(npcf::Error::ResourceContextNotFound)?;
         if let Stage::Authorizing { terms, newer, .. } = &mut session.stage {
-            if newer.is_some_and(|newer| newer.id > id) {
+            if newer.as_ref().is_some_and(|newer| newer.id > id) {
                 return Ok(());
             }
-            let decided = terms.with(update.decision);
+            let decided = terms.with(decision.clone(), terms, Numbers::default());
             decided.ok_or(npcf::Error::RulePermanentError)?;
             // It may say nothing about counting, although an earlier one did.
-            let earlier = newer.and_then(|newer| newer.counting);
+            let earlier = newer.as_ref().and_then(|newer| newer.counting);
             *newer = Some(Notice {
                 id,
                 policy: update.policy,
-                decision: update.decision,
+                decision,
                 counting: update.counting.or(earlier),
             });
             return Ok(());
@@ -275,7 +292,7 @@ impl Smf {
             return Ok(());
         }
         policy.last_notice = Some(id);
-        let wanted = policy.wanted.with(update.decision);
+        let wanted = policy.wanted.with(decision, &policy.terms, policy.told);
         policy.wanted = wanted.ok_or(npcf::Error::RulePermanentError)?;
         if let Some(Counting { threshold }) = update.counting {
             self.count_as_noticed(update.context, threshold, ctx);
@@ -311,12 +328,51 @@ impl Smf {
         }
         let modification = Modification {
             first: self.data_sessions.next_request(),
-            terms: policy.wanted,
+            terms: policy.wanted.clone(),
             phone: true,
             gnb: true,
             expiries: 0,
         };
+        let flows = AtUpf::between(&policy.terms.flows, &policy.wanted.flows);
+        if self.use_flows(id, flows, ctx).is_err() {
+            return self.user_plane_failed(id, SmCause::NetworkFailure, ctx);
+        }
         self.send_change(id, modification, ctx);
+    }
+
+    /// Has the UPF use these flows, unless it does already (TS 23.502 §4.3.3.2, steps 2a and 12a). The
+    /// phone and the gNB hear of a change without waiting for its answer, because packets take the same
+    /// way or a longer one.
+    fn use_flows(
+        &mut self,
+        id: SmContextRef,
+        flows: AtUpf,
+        ctx: &mut Ctx<'_, Self>,
+    ) -> Result<(), NotSent> {
+        let Some(session) = self.data_sessions.contexts.get_mut(&id) else {
+            return Err(NotSent::UnknownSession);
+        };
+        let Some(policy) = session.policy.as_deref_mut() else {
+            return Ok(());
+        };
+        if policy.at_upf == flows {
+            return Ok(());
+        }
+        let seid = session.user_plane.ok_or(NotSent::UnknownSession)?;
+        let plane = self.data_sessions.user_planes.get(&seid);
+        let plane = plane.ok_or(NotSent::UnknownSession)?;
+        let tunnel = session.for_gnb.as_ref().and_then(rules::tunnel_of);
+        let counts = self.data_sessions.counting.is_counted(seid);
+        let change = OtherFlows {
+            before: mem::replace(&mut policy.at_upf, flows.clone()),
+            after: flows,
+            address: plane.address,
+            dnn: plane.dnn.clone(),
+            tunnel: tunnel.ok_or(NotSent::UnknownSession)?,
+            ambr: policy.terms.ambr,
+            counts,
+        };
+        self.change_plane(seid, PlaneChange::Flows(Box::new(change)), ctx)
     }
 
     fn active(&self, id: SmContextRef) -> Option<(&DataSession, &Policy)> {
@@ -332,8 +388,8 @@ impl Smf {
     }
 
     /// The change that is under way.
-    fn modification(&self, id: SmContextRef) -> Option<Modification> {
-        self.active(id)?.1.modification
+    fn modification(&self, id: SmContextRef) -> Option<&Modification> {
+        self.active(id)?.1.modification.as_ref()
     }
 
     /// Steps 3b to 5: tells the phone and the gNB, unless they are done.
@@ -350,15 +406,18 @@ impl Smf {
         if let Some(old) = session.timer.replace(timer) {
             ctx.cancel_timer(old);
         }
-        if let Some(policy) = session.policy.as_deref_mut() {
-            policy.is_unsure = true;
-            policy.modification = Some(modification);
-        }
+        let Some(policy) = session.policy.as_deref_mut() else {
+            return;
+        };
+        policy.is_unsure = true;
+        policy.told = policy.told.and(modification.terms.flows.numbers());
         let Modification {
             terms, phone, gnb, ..
-        } = modification;
-        let nas = phone.then(|| session.message(None, rules::modification_command(&terms)));
-        let gnb = gnb.then(|| rules::modify_request(&terms).encode().ok());
+        } = &modification;
+        let command = phone.then(|| rules::modification_command(terms, policy.told));
+        let gnb = gnb.then(|| rules::modify_request(terms, policy.told).encode().ok());
+        policy.modification = Some(modification);
+        let nas = command.map(|command| session.message(None, command));
         let operation = N1N2MessageTransfer {
             supi: session.supi,
             session: session.session,
@@ -417,13 +476,13 @@ impl Smf {
         let Some(modification) = self.modification(id) else {
             return;
         };
+        // An earlier command may have reached the phone.
+        let is_repeated = modification.expiries > 0;
         if is_elsewhere {
             // The change starts again at the new gNB, or once the phone stays or comes back. The
             // AMF may have said already that this gNB does not have the session any more.
             return self.stop_change(id, ctx);
         }
-        // An earlier command may have reached the phone.
-        let is_repeated = modification.expiries > 0;
         self.keep_terms(id, ChangeFailure::Gnb(cause), is_repeated, ctx);
     }
 
@@ -462,7 +521,7 @@ impl Smf {
         note: impl FnOnce(&mut Modification),
         ctx: &mut Ctx<'_, Self>,
     ) {
-        let Some(mut modification) = self.modification(id) else {
+        let Some(mut modification) = self.modification(id).cloned() else {
             return;
         };
         note(&mut modification);
@@ -477,12 +536,15 @@ impl Smf {
             return;
         }
         let terms = modification.terms;
-        let before = core::mem::replace(&mut policy.terms, terms);
+        let before = mem::replace(&mut policy.terms, terms.clone());
+        policy.told = terms.flows.numbers();
         policy.is_unsure = false;
         let for_gnb = session.for_gnb.as_ref();
         session.for_gnb = for_gnb.and_then(|for_gnb| with_terms(for_gnb, &terms));
         let (supi, number, plane) = (session.supi, session.session, session.user_plane);
         self.stop_change(id, ctx);
+        let flows = AtUpf::both(&terms.flows);
+        let mut told = self.use_flows(id, flows, ctx);
         if before != terms {
             ctx.emit(|| Event::DataSessionChanged {
                 supi,
@@ -492,10 +554,12 @@ impl Smf {
             });
         }
         if before.ambr != terms.ambr {
-            let change = PlaneChange::Limits(terms.ambr);
-            if plane.is_none_or(|seid| self.change_plane(seid, change, ctx).is_err()) {
-                return self.user_plane_failed(id, SmCause::NetworkFailure, ctx);
-            }
+            let change = PlaneChange::Limits(terms.ambr, !terms.flows.is_empty());
+            let plane = plane.ok_or(NotSent::UnknownSession);
+            told = told.and(plane.and_then(|seid| self.change_plane(seid, change, ctx)));
+        }
+        if told.is_err() {
+            return self.user_plane_failed(id, SmCause::NetworkFailure, ctx);
         }
         // The PCF may have decided something else since.
         self.apply_policy(id, ctx);
@@ -526,7 +590,7 @@ impl Smf {
         is_unsure: bool,
         ctx: &mut Ctx<'_, Self>,
     ) {
-        let Some(modification) = self.modification(id) else {
+        let Some(modification) = self.modification(id).cloned() else {
             return;
         };
         self.stop_change(id, ctx);
@@ -545,14 +609,18 @@ impl Smf {
         if policy.wanted == modification.terms {
             // If even what the session had before is refused, nothing helps.
             policy.is_unsure = is_unsure && modification.terms != policy.terms;
-            policy.wanted = policy.terms;
+            policy.wanted = policy.terms.clone();
+            let flows = AtUpf::both(&policy.terms.flows);
+            if self.use_flows(id, flows, ctx).is_err() {
+                return self.user_plane_failed(id, SmCause::NetworkFailure, ctx);
+            }
         }
         self.apply_policy(id, ctx);
     }
 
     /// T3591 expired (TS 24.501 §6.3.2.5 a).
     pub(super) fn change_is_late(&mut self, id: SmContextRef, ctx: &mut Ctx<'_, Self>) {
-        let Some(mut modification) = self.modification(id) else {
+        let Some(mut modification) = self.modification(id).cloned() else {
             return;
         };
         modification.expiries += 1;

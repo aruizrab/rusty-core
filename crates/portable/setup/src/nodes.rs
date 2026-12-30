@@ -194,7 +194,11 @@ impl HideKeys for Message {
                     uplink: _,
                     downlink: _,
                 })
-                | pcf::Command::EndLimit,
+                | pcf::Command::EndLimit
+                | pcf::Command::SetFlows(pcf::FlowsOfPhones {
+                    rules: _,
+                    phones: _,
+                }),
             )
             | Self::GnbCommand(
                 gnb::Command::AddNeighbor {

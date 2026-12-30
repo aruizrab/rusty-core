@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 use super::{
     Operation, RecoveryTime, Request, Response, ResponseTo, nsmf::SmContextRef, nudm::DefaultQos,
 };
-use crate::session::{Ambr, SessionType};
+use crate::session::{Ambr, FlowRates, PacketsOf, SessionType};
 
 /// A message of these services, in either direction.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -76,6 +76,7 @@ impl HideKeys for Message {
                         reference: _,
                         decision: _,
                         threshold: _,
+                        flows: _,
                     })
                     | Err(_),
             })
@@ -87,6 +88,7 @@ impl HideKeys for Message {
                         context: _,
                         decision: _,
                         counting: None | Some(Counting { threshold: _ }),
+                        flows: _,
                     },
             })
             | Self::UpdateNotifyResponse(Response {
@@ -210,8 +212,22 @@ impl Operation for CreateSmPolicy {
     type Error = Error;
 }
 
+/// Gives some packets of a session a flow of their own, with a `PccRule` and the `QosData` that it
+/// refers to (TS 29.512 §5.6.2.6 and §5.6.2.8).
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct FlowRule {
+    /// `pccRuleId`: names the rule, also when something else in it changes.
+    pub id: u16,
+    /// `flowInfos`: the packets, which are those that one of these describes.
+    pub packets: Vec<PacketsOf>,
+    /// `5qi` and `arp`: how the flow is treated.
+    pub qos: DefaultQos,
+    /// `gbrUl`, `gbrDl`, `maxbrUl` and `maxbrDl`: what it may send, if it has a guaranteed rate.
+    pub rates: Option<FlowRates>,
+}
+
 /// The answer to a [`CreateSmPolicy`].
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SmPolicy {
     /// Its name from now on.
     pub reference: SmPolicyRef,
@@ -222,6 +238,9 @@ pub struct SmPolicy {
     /// at the end. If absent, nobody counts.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub threshold: Option<u64>,
+    /// `pccRules`: what gets a flow of its own.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub flows: Vec<FlowRule>,
 }
 
 /// How the usage of a session is counted from now on.
@@ -256,7 +275,7 @@ impl Used {
 ///
 /// A PCF counts all its notices up in [`Request::id`], so that an SMF or AMF can tell which one is newer if
 /// they arrive in another order. The specification has nothing for that.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UpdateNotify {
     /// `resourceUri`: what this is about.
     pub policy: SmPolicyRef,
@@ -267,6 +286,11 @@ pub struct UpdateNotify {
     /// If absent, the usage is counted as before.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub counting: Option<Counting>,
+    /// `pccRules`: what gets a flow of its own from now on. All of them, too: a rule that is not here
+    /// ends. The specification has only those that changed, but one lost message would then count
+    /// for good.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub flows: Vec<FlowRule>,
 }
 
 impl Operation for UpdateNotify {

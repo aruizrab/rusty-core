@@ -72,6 +72,7 @@ impl Core {
             reference: policy(),
             decision: rule(100, 9),
             threshold,
+            flows: vec![],
         };
         let answer = npcf::Message::CreateSmPolicyResponse(request.respond(Ok(decided)));
         self.network.arrive_at_smf(PCF, answer);
@@ -180,6 +181,7 @@ impl Core {
             context,
             decision: rule(100, 9),
             counting,
+            flows: vec![],
         };
         let id = self.next();
         let request = npcf::Message::UpdateNotify(Request { id, operation });

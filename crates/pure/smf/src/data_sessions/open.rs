@@ -213,14 +213,14 @@ impl Smf {
         let terms = result
             .map_err(Refusal::by_udm)
             .and_then(|subscription| self.decide(id, wish, &subscription));
-        if let Ok(terms) = terms
+        if let Ok(terms) = &terms
             && self.ask_for_policy(id, terms, ctx)
         {
             // The timer goes on.
             if let Some(session) = self.data_sessions.contexts.get_mut(&id) {
                 session.stage = Stage::Authorizing {
                     create,
-                    terms,
+                    terms: terms.clone(),
                     newer: None,
                 };
             }
@@ -335,7 +335,7 @@ impl Smf {
         let accept = session.and_then(|session| session.message(Some(session.transaction), accept));
         let result = accept.ok_or(failure).and_then(|accept| {
             let threshold = counted.map(|(_, threshold)| threshold);
-            let rules = rules::user_plane(address, &dnn, terms.ambr, threshold);
+            let rules = rules::user_plane(address, &dnn, &terms, threshold);
             let seid = self
                 .establish(upf, rules, ctx)
                 .map_err(|error| match error {
@@ -376,12 +376,13 @@ impl Smf {
     /// Returns whether it does.
     pub(super) fn try_again(&mut self, id: SmContextRef, ctx: &mut Ctx<'_, Self>) -> bool {
         let session = self.data_sessions.contexts.get(&id);
-        let Some(&Stage::Creating { terms, until, .. }) = session.map(|session| &session.stage)
+        let Some(Stage::Creating { terms, until, .. }) = session.map(|session| &session.stage)
         else {
             return false;
         };
-        let is_possible = ctx.now() < until;
+        let is_possible = ctx.now() < *until;
         if is_possible {
+            let (terms, until) = (terms.clone(), *until);
             self.forget_counting(id);
             self.create_again(id, terms, until, ctx);
         }
@@ -431,8 +432,8 @@ impl Smf {
     pub(crate) fn end_waiting(&mut self, upf: NodeId, ctx: &mut Ctx<'_, Self>) {
         self.returning.remove(&upf);
         let all = self.data_sessions.contexts.iter();
-        let waiting = all.filter_map(|(id, session)| match session.stage {
-            Stage::Waiting { terms, until } => Some((*id, terms, until)),
+        let waiting = all.filter_map(|(id, session)| match &session.stage {
+            Stage::Waiting { terms, until } => Some((*id, terms.clone(), *until)),
             _ => None,
         });
         for (id, terms, until) in waiting.collect::<Vec<_>>() {

@@ -21,6 +21,10 @@
 //! then, also if it is more. A change says only what is different, and one slice has at most one
 //! change at a time.
 //!
+//! Some of its packets can have [flows of their own](FlowsOfPhones), also with a guaranteed rate. The
+//! operator says that for each phone, because no subscription in the UDM does. A slice changes only
+//! the ordinary flow.
+//!
 //! # When an SMF or an AMF restarts
 //!
 //! It has lost its sessions or phones then. The PCF notices it when it asks for the next policy,
@@ -29,7 +33,6 @@
 //!
 //! # What it leaves out
 //!
-//! - It has no rules for single flows (PCC rules), so no flow has a guaranteed rate.
 //! - It does not know subscribers, and has no UDR to ask.
 //! - It tells an AMF only how much all sessions of a phone may use together, and no other policy
 //!   for phones (TS 29.507 §4.2.2.3).
@@ -41,6 +44,7 @@
 
 extern crate alloc;
 
+mod flows;
 mod phones;
 
 use alloc::{collections::BTreeMap, vec::Vec};
@@ -62,6 +66,8 @@ use rusty_core_node::{Ctx, HideKeys, Input, Node, NodeId};
 use rusty_core_types::{PduSessionId, SmallMap, Snssai, Supi};
 use serde::{Deserialize, Serialize};
 
+use flows::Flows;
+pub use flows::FlowsOfPhones;
 pub use phones::Limit;
 use phones::Phones;
 
@@ -93,7 +99,7 @@ impl Change {
 }
 
 /// What an operator tells the PCF.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Command {
     /// Decide something else for a slice. This replaces an earlier change of it.
     Change {
@@ -112,6 +118,8 @@ pub enum Command {
     LimitPhones(Limit),
     /// Go by the subscriptions again for that.
     EndLimit,
+    /// Give data sessions of these phones other flows of their own.
+    SetFlows(FlowsOfPhones),
 }
 
 /// What the PCF and its peers send each other.
@@ -142,7 +150,11 @@ impl HideKeys for Message {
                     uplink: _,
                     downlink: _,
                 })
-                | Command::EndLimit,
+                | Command::EndLimit
+                | Command::SetFlows(FlowsOfPhones {
+                    rules: _,
+                    phones: _,
+                }),
             ) => self.clone(),
             Self::Npcf(message) => Self::Npcf(message.without_keys()),
         }
@@ -205,6 +217,11 @@ pub enum Event {
         /// How many registered phones this changes.
         phones: u32,
     },
+    /// Data sessions of some phones have other flows of their own now.
+    FlowsChanged {
+        /// How many open sessions this changes.
+        sessions: u32,
+    },
     /// An AMF did not take over such a limit.
     LimitRefused {
         /// The phone.
@@ -228,6 +245,8 @@ type Notices = Vec<(NodeId, npcf::Message)>;
 pub struct Pcf {
     /// What the operator changed.
     changes: BTreeMap<Snssai, Change>,
+    /// The flows that sessions have besides the ordinary one.
+    flows: Flows,
     /// The sessions that it knows.
     associations: BTreeMap<Supi, SmallMap<PduSessionId, Association>>,
     /// Which session each notice was about that has no answer yet.
@@ -279,6 +298,14 @@ impl Pcf {
     #[must_use]
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// The same, but these phones have flows of their own.
+    #[must_use]
+    pub fn with_flows(flows: FlowsOfPhones) -> Self {
+        let mut pcf = Self::new();
+        pcf.flows.set(flows);
+        pcf
     }
 
     /// The number of sessions that it knows.
@@ -361,6 +388,7 @@ impl Pcf {
             },
             decision: self.decide(slice, subscribed),
             threshold: None,
+            flows: self.flows.of(supi, session),
         })
     }
 
@@ -417,30 +445,43 @@ impl Pcf {
 
     /// Does what the operator says.
     fn obey(&mut self, command: Command, ctx: &mut Ctx<'_, Self>) {
-        let notices = match command {
+        let count = |notices: &Notices| u32::try_from(notices.len()).unwrap_or(u32::MAX);
+        let (notices, event) = match command {
             Command::Change { slice, change } => {
                 let before = self.changes.insert(slice, change).unwrap_or_default();
-                self.change(slice, before, change)
+                let notices = self.change(slice, before, change);
+                let event = Event::PolicyChanged {
+                    slice,
+                    change,
+                    sessions: count(&notices),
+                };
+                (notices, event)
             }
             Command::Revert { slice } => {
                 let before = self.changes.remove(&slice).unwrap_or_default();
-                self.change(slice, before, Change::default())
+                let notices = self.change(slice, before, Change::default());
+                let sessions = count(&notices);
+                (notices, Event::PolicyReverted { slice, sessions })
             }
-            Command::LimitPhones(limit) => self.limit_phones(limit),
-            Command::EndLimit => self.limit_phones(Limit::default()),
+            Command::LimitPhones(limit) => {
+                let notices = self.limit_phones(limit);
+                let phones = count(&notices);
+                (notices, Event::PhonesLimited { limit, phones })
+            }
+            Command::EndLimit => {
+                let notices = self.limit_phones(Limit::default());
+                let phones = count(&notices);
+                (notices, Event::LimitEnded { phones })
+            }
+            Command::SetFlows(flows) => {
+                let before = self.flows.set(flows);
+                let notices =
+                    self.notify(|flows, supi, session, _| before.differs(flows, supi, session));
+                let sessions = count(&notices);
+                (notices, Event::FlowsChanged { sessions })
+            }
         };
-        let concerned = u32::try_from(notices.len()).unwrap_or(u32::MAX);
-        let (sessions, phones) = (concerned, concerned);
-        ctx.emit(|| match command {
-            Command::Change { slice, change } => Event::PolicyChanged {
-                slice,
-                change,
-                sessions,
-            },
-            Command::Revert { slice } => Event::PolicyReverted { slice, sessions },
-            Command::LimitPhones(limit) => Event::PhonesLimited { limit, phones },
-            Command::EndLimit => Event::LimitEnded { phones },
-        });
+        ctx.emit(|| event);
         for (to, notice) in notices {
             ctx.send(to, Message::Npcf(notice));
         }
@@ -449,6 +490,17 @@ impl Pcf {
     /// What the SMFs have to know: what each open session of the slice may do now, if that is
     /// something else (TS 29.512 §4.2.3.2).
     fn change(&mut self, slice: Snssai, before: Change, after: Change) -> Notices {
+        self.notify(|_, _, _, known| {
+            let subscribed = known.subscribed;
+            known.slice == slice && before.apply(subscribed) != after.apply(subscribed)
+        })
+    }
+
+    /// Notices for the open sessions that a change concerns, with everything that they may do now.
+    fn notify(
+        &mut self,
+        is_concerned: impl Fn(&Flows, Supi, PduSessionId, &Association) -> bool,
+    ) -> Notices {
         let mut notices = Vec::new();
         for (&supi, sessions) in &mut self.associations {
             let numbers: Vec<_> = sessions.keys().copied().collect();
@@ -456,8 +508,7 @@ impl Pcf {
                 let Some(known) = sessions.get_mut(&session) else {
                     continue;
                 };
-                let decision = after.apply(known.subscribed);
-                if known.slice != slice || decision == before.apply(known.subscribed) {
+                if !is_concerned(&self.flows, supi, session, known) {
                     continue;
                 }
                 let policy = SmPolicyRef {
@@ -471,10 +522,12 @@ impl Pcf {
                     self.notices.remove(&old);
                 }
                 self.notices.insert(id, policy);
+                let change = self.changes.get(&known.slice).copied().unwrap_or_default();
                 let operation = UpdateNotify {
                     policy,
                     context: known.context,
-                    decision,
+                    decision: change.apply(known.subscribed),
+                    flows: self.flows.of(supi, session),
                     counting: None,
                 };
                 let id = RequestId(id);
@@ -523,8 +576,8 @@ impl Pcf {
         let answer = match message {
             npcf::Message::CreateSmPolicy(request) => {
                 let result = self.create(from, &request, ctx);
-                if let Err(error) = result {
-                    ctx.emit(|| Event::Refused(error));
+                if let Err(error) = &result {
+                    ctx.emit(|| Event::Refused(*error));
                 }
                 npcf::Message::CreateSmPolicyResponse(request.respond(result))
             }

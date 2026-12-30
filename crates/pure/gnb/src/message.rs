@@ -818,7 +818,7 @@ pub enum Rate {
     Phone,
     /// The sum of what the SMF said for each session (Session-AMBR).
     Sessions,
-    /// The most that a flow with a guaranteed rate may use (MFBR, §5.7.2.5).
+    /// The most that a flow with a guaranteed rate may use (MFBR, TS 23.501 §5.7.2.5).
     Flow(Qfi),
 }
 

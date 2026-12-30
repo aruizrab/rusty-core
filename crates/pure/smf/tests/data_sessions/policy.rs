@@ -18,7 +18,7 @@ pub(crate) const PCF: NodeId = NodeId::new(7, 0);
 /// T3591 (TS 24.501 §10.3).
 const PHONE_TIMEOUT: Duration = Duration::from_secs(16);
 
-fn with_pcf() -> Core {
+pub(crate) fn with_pcf() -> Core {
     with_pcf_and(None)
 }
 
@@ -38,7 +38,7 @@ pub(crate) fn rule(megabits: u64, five_qi: u8) -> SessionRule {
 }
 
 /// The name that the PCF gives the only session.
-fn reference() -> SmPolicyRef {
+pub(super) fn reference() -> SmPolicyRef {
     SmPolicyRef {
         supi: supi(1),
         session: number(),
@@ -75,7 +75,7 @@ pub(crate) fn gnb_changed() -> FromGnb {
     FromGnb::Modified(response.encode().unwrap())
 }
 
-fn gnb_did_not(cause: CauseRadioNetwork) -> FromGnb {
+pub(super) fn gnb_did_not(cause: CauseRadioNetwork) -> FromGnb {
     let failure = SetupFailureTransfer {
         cause: Cause::RadioNetwork(cause),
         diagnostics: None,
@@ -102,10 +102,16 @@ pub(crate) fn offers(sent: Message) -> (Option<SessionRule>, Option<SessionRule>
     let phone = transfer.nas.map(|nas| {
         let (transaction, body) = read(Some(&nas));
         assert_eq!(transaction, None);
-        let Body::ModificationCommand(ModificationCommand { cause, ambr, flows }) = body else {
+        let Body::ModificationCommand(ModificationCommand {
+            cause,
+            ambr,
+            rules,
+            flows,
+        }) = body
+        else {
             panic!("{body:?}");
         };
-        assert_eq!(cause, None);
+        assert_eq!((cause, rules), (None, vec![]));
         let [FlowChange::Modify(flow)] = &flows[..] else {
             panic!("{flows:?}");
         };
@@ -116,8 +122,13 @@ pub(crate) fn offers(sent: Message) -> (Option<SessionRule>, Option<SessionRule>
         let ToGnb::Modify(transfer) = gnb else {
             panic!("{gnb:?}");
         };
-        let ModifyRequestTransfer { ambr, flows } =
-            ModifyRequestTransfer::decode(&transfer.0).unwrap();
+        let transfer = ModifyRequestTransfer::decode(&transfer.0).unwrap();
+        let ModifyRequestTransfer {
+            ambr,
+            flows,
+            released,
+        } = transfer;
+        assert_eq!(released, []);
         assert_eq!((flows.len(), flows[0].id), (1, Qfi::new(1).unwrap()));
         assert_eq!(flows[0].arp, qos(9).arp);
         rule(ambr, flows[0].five_qi)
@@ -132,7 +143,7 @@ pub(crate) fn both(rule: SessionRule) -> (Option<SessionRule>, Option<SessionRul
 
 impl Core {
     /// A phone wants a session, and the SMF asks the PCF about it.
-    fn asked(&mut self) -> Request<CreateSmPolicy> {
+    pub(super) fn asked(&mut self) -> Request<CreateSmPolicy> {
         self.create(1);
         self.answer_question(Ok(subscription()));
         let (to, sent) = self.sent_one();
@@ -152,6 +163,7 @@ impl Core {
             reference: reference(),
             decision,
             threshold: None,
+            flows: vec![],
         });
         let answer = npcf::Message::CreateSmPolicyResponse(request.respond(result));
         self.network.arrive_at_smf(PCF, answer);
@@ -184,7 +196,10 @@ impl Core {
     }
 
     /// The PCF decides anew. Returns the answer, and what the SMF sent after it.
-    fn notify(&mut self, update: UpdateNotify) -> (Result<(), npcf::Error>, Vec<Message>) {
+    pub(super) fn notify(
+        &mut self,
+        update: UpdateNotify,
+    ) -> (Result<(), npcf::Error>, Vec<Message>) {
         let id = self.next();
         self.notify_as(id, update)
     }
@@ -216,6 +231,7 @@ impl Core {
             context,
             decision,
             counting: None,
+            flows: vec![],
         });
         assert_eq!(answer, Ok(()));
         sent
@@ -241,7 +257,7 @@ impl Core {
     }
 
     /// The phone and the gNB follow the change that they were told.
-    fn both_change(&mut self, context: SmContextRef) -> Vec<Message> {
+    pub(super) fn both_change(&mut self, context: SmContextRef) -> Vec<Message> {
         assert_eq!(self.gnb_answers(context, gnb_changed()), []);
         self.phone_changed(context)
     }
@@ -397,6 +413,7 @@ fn a_change_can_overtake_the_answer() {
         context,
         decision: rule(20, 1),
         counting: None,
+        flows: vec![],
     };
     let refused = Err(npcf::Error::RulePermanentError);
     assert_eq!(core.notify(unusable), (refused, vec![]));
@@ -418,8 +435,9 @@ fn a_change_of_another_policy_does_not_overtake_the_answer() {
         context: request.operation.notify,
         decision: rule(20, 8),
         counting: None,
+        flows: vec![],
     };
-    assert_eq!(core.notify(other), (Ok(()), vec![]));
+    assert_eq!(core.notify(other.clone()), (Ok(()), vec![]));
     let mut other_session = other;
     other_session.policy.session = PduSessionId::new(6).unwrap();
     let unknown = Err(npcf::Error::ResourceContextNotFound);
@@ -437,6 +455,7 @@ fn a_late_notice_does_not_bring_an_old_policy_back() {
         context,
         decision: rule(megabits, 9),
         counting: None,
+        flows: vec![],
     };
     // While the session waits for its policy, and afterwards.
     let mut core = with_pcf();
@@ -886,14 +905,15 @@ fn the_smf_says_what_it_cannot_do() {
         context,
         decision: rule(20, 9),
         counting: None,
+        flows: vec![],
     };
     let guaranteed = UpdateNotify {
         decision: rule(20, 1),
-        ..good
+        ..good.clone()
     };
-    let mut other_policy = good;
+    let mut other_policy = good.clone();
     other_policy.policy.number += 1;
-    let mut other_context = good;
+    let mut other_context = good.clone();
     other_context.context.0 += 1;
     for (update, error) in [
         (guaranteed, npcf::Error::RulePermanentError),

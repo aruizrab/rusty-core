@@ -68,6 +68,14 @@ impl Meter {
     }
 }
 
+impl Counting {
+    /// Whether the UPF counts in this session.
+    pub(super) fn is_counted(&self, seid: Seid) -> bool {
+        let meter = self.meters.get(&seid);
+        meter.is_some_and(|meter| meter.threshold.is_some())
+    }
+}
+
 /// The UPF is deleting its session. The PCF hears of the rest and of the end together
 /// (TS 29.512 §4.2.5.3).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -155,6 +163,7 @@ impl Smf {
             return;
         };
         let (reference, wanted, plane) = (policy.reference, policy.threshold, session.user_plane);
+        let of_flows = policy.at_upf.pdrs();
         let counting = &self.data_sessions.counting;
         let counted = counting.of_context.get(&context).copied();
         let Some(seid) = counted.or(plane.filter(|_| wanted.is_some())) else {
@@ -173,6 +182,7 @@ impl Smf {
         let change = PlaneChange::Count {
             is_new: threshold.is_none(),
             until: wanted,
+            of_flows,
         };
         match self.change_plane(seid, change, ctx) {
             Ok(()) => {

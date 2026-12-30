@@ -158,7 +158,7 @@ impl PacketsOf {
         let protocol = protocol.unwrap_or_else(|| "ip".to_owned());
         let remote = self.remote.map(|remote| remote.to_string());
         let remote = remote.unwrap_or_else(|| "any".to_owned());
-        let port = |port: Option<u16>| port.map(|port| format!(" {port}")).unwrap_or_default();
+        let port = |port: Option<u16>| port.map_or_default(|port| format!(" {port}"));
         let (from, to) = (port(self.remote_port), port(self.phone_port));
         format!("permit out {protocol} from {remote}{from} to assigned{to}")
     }

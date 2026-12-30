@@ -230,7 +230,7 @@ fn read_rule(from: &mut &[u8]) -> Option<Result<RuleChange, Fault>> {
 
     let (start, mut rest) = rule.split_first()?;
     if start >> 5 == DELETE {
-        let is_whole = *id != 0 && start & 0x0F == 0 && rest.is_empty();
+        let is_whole = *id != 0 && start.trailing_zeros() >= 4 && rest.is_empty();
         return Some(if is_whole {
             Ok(RuleChange::Delete(*id))
         } else {
