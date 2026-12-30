@@ -46,7 +46,7 @@ impl Phone {
         let is_end = match downlink {
             Downlink::Release | Downlink::Reject { .. } => true,
             // The answer to a packet that overtook the phone, see `handle_downlink`.
-            Downlink::NoConnection => !self.is_arriving(),
+            Downlink::NoConnection => !self.is_arriving() && !self.attempt.is_too_late(downlink),
             _ => false,
         };
         // This can also be the end of an earlier connection, which the phone has dropped.

@@ -561,6 +561,24 @@ fn an_older_end_does_not_end_the_connection_to_leave() {
     }
 }
 
+/// The phone may have sent something when the gNB had already ended its connection.
+#[test]
+fn a_late_answer_does_not_end_a_new_connection() {
+    for command in [Command::Register, Command::SwitchOff] {
+        let mut bench = Bench::registered_with(moving_config());
+        bench.radio(Downlink::Release);
+        let registers = matches!(command, Command::Register);
+        bench.tell(command);
+        assert_eq!(bench.radio(Downlink::NoConnection), []);
+        // It still waits for this.
+        let failed = bench.radio(Downlink::Release);
+        assert_eq!(!failed.is_empty(), registers, "{failed:?}");
+        if !registers {
+            assert_eq!(bench.wait(Duration::from_secs(20)), []);
+        }
+    }
+}
+
 #[test]
 fn a_phone_that_is_switched_off_measures_nothing() {
     let mut sim = moving();

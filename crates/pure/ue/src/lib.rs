@@ -75,12 +75,12 @@
 //! - If the network wants it to register again, it does not open its data sessions again.
 //! - It ignores a time that the network sets when it makes the phone leave or does not serve
 //!   it (T3346, issue #376).
-//! - What arrives over the radio does not say to which connection it belongs. If a phone
-//!   connects again, it takes a late message for the old connection as one for the new, also the end
-//!   of the old one. A real phone has another identity on the radio (C-RNTI) in each connection. Here
-//!   only a fault makes a message late, or keeps the end of a connection from the phone. For the same
-//!   reason, a gNB takes a late copy of the message of an earlier connection for a new one, and ends the
-//!   connection that the phone has by then.
+//! - What arrives over the radio does not say to which connection it belongs. A real phone has another
+//!   identity on the radio (C-RNTI) in each connection. Here, a phone that dropped a connection gives
+//!   the next one with that gNB a number, and ignores what comes until the gNB says that it has heard
+//!   it. A gNB does not know such a number of an earlier connection. So it takes a late copy of the
+//!   message of one, which only a fault makes, for a new connection, and ends the one that the phone
+//!   has by then.
 //! - It believes a Registration Reject without protection that has cause 81 or 82,
 //!   against TS 24.501 §4.4.4.2, because the codec reads both as an unspecified
 //!   error.
@@ -277,6 +277,8 @@ struct Attempt {
     last: u8,
     /// The gNB has not said yet that it heard the last one.
     is_unheard: bool,
+    /// Nothing has come from the gNB on the last one.
+    is_unanswered: bool,
 }
 
 impl Attempt {
@@ -291,6 +293,7 @@ impl Attempt {
     fn next(&mut self, gnb: NodeId) -> Option<u8> {
         let dropped = self.dropped.iter().position(|dropped| *dropped == gnb);
         self.is_unheard = dropped.is_some();
+        self.is_unanswered = true;
         self.dropped.swap_remove(dropped?);
         self.last = self.last.wrapping_add(1);
         Some(self.last)
@@ -299,11 +302,27 @@ impl Attempt {
     /// Whether this belongs to a connection that the phone has dropped, or only says that the gNB has heard it.
     fn has_to_ignore(&mut self, downlink: &Downlink) -> bool {
         if let Downlink::Heard(attempt) = downlink {
-            self.is_unheard &= *attempt != self.last;
+            if *attempt == self.last {
+                self.is_unheard = false;
+                self.is_unanswered = false;
+            }
             return true;
         }
         // The network calls a phone without a connection, so a page belongs to none.
-        self.is_unheard && !matches!(downlink, Downlink::Page(_))
+        if matches!(downlink, Downlink::Page(_)) {
+            return false;
+        }
+        if self.is_unheard || self.is_too_late(downlink) {
+            return true;
+        }
+        self.is_unanswered = false;
+        false
+    }
+
+    /// Whether this answers something that the phone sent when its gNB had already ended the connection before. A gNB
+    /// never answers the first message of a connection like this.
+    fn is_too_late(&self, downlink: &Downlink) -> bool {
+        self.is_unanswered && *downlink == Downlink::NoConnection
     }
 }
 
