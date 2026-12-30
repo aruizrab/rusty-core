@@ -314,7 +314,7 @@ the names of the new `phones`, `groups` and `steps`.
 | `Restarted` | The node lost its state and starts again |
 | `Failed` | The gNB [is off](scenarios.md#gnbs-that-fail) from now on. It is the cause of what the phones and the core make of it |
 | `Started` | The gNB was off, and starts again without its state |
-| `Disconnected` | The node and `peer` lost their association. Both get an `N2Lost`, which is no real message, except an AMF that restarts at that moment |
+| `Disconnected` | The node and `peer` lost their association. Both get an `N2Lost`, which is no real message, except an AMF that restarts at that moment, and a gNB that is off. If `node` is the AMF, only it gets one: the gNB had failed, and is on again without a link |
 | `LostUnderWay` | A message to `peer` was lost with the association, or still waited in the cell of a gNB that restarted, or it reached a gNB that is off. `request` in `data` is the row that would have caused its arrival, and `cause` is the `Disconnected`, `Restarted` or `Failed` row |
 
 | `interface` | Between | Content |
