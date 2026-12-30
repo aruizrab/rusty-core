@@ -433,6 +433,13 @@ impl Amf {
         self.phones.is_registered(supi)
     }
 
+    /// Whose number on N2 this is, also if the phone gets it only at the gNB that it is on its way to.
+    #[must_use]
+    pub fn phone_with(&self, id: ngap::AmfUeNgapId) -> Option<Supi> {
+        let id = self.phones.moves_to(id).unwrap_or(id);
+        self.phones.supi(id)
+    }
+
     /// How many phones are registered, whether they are connected or not.
     #[must_use]
     pub fn registered_phones(&self) -> usize {
