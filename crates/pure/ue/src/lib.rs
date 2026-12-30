@@ -73,8 +73,6 @@
 //!   register again, and in the last case not while a data session has a user plane (TS 24.501
 //!   §5.3.1.3 e). After a registration or service it would have to run too (cases b and f).
 //! - If the network wants it to register again, it does not open its data sessions again.
-//! - It ignores a time that the network sets when it makes the phone leave or does not serve
-//!   it (T3346, issue #376).
 //! - What arrives over the radio does not say to which connection it belongs. If a phone
 //!   connects again, it takes a late message for the old connection as one for the new, also the end
 //!   of the old one. A real phone has another identity on the radio (C-RNTI) in each connection. Here
@@ -256,6 +254,8 @@ pub struct Phone {
     no_room: Option<TimerId>,
     /// A connection that it does not use any more.
     remainder: Option<Remainder>,
+    /// T3346. While it runs, the core has too much to do.
+    core_is_busy: Option<TimerId>,
     state: State,
 }
 
@@ -290,8 +290,8 @@ struct Deregistered {
 enum Occasion {
     /// The network has ended the connection.
     Release,
-    /// Its gNB may have room for it.
-    Room,
+    /// Its gNB may have room for it, and the core time.
+    MayConnect,
 }
 
 impl Deregistered {
@@ -386,6 +386,7 @@ impl Phone {
             listening: None,
             no_room: None,
             remainder: None,
+            core_is_busy: None,
             state: State::Deregistered(Deregistered::default()),
         })
     }
@@ -707,6 +708,7 @@ impl Phone {
             Timer::Misbehave => return self.misbehave(ctx),
             Timer::NoRoom => return self.try_again_for_room(ctx),
             Timer::Release => return self.not_released(ctx),
+            Timer::CoreIsBusy => return self.try_core_again(ctx),
             _ => {}
         }
         if timer == Timer::Burst {

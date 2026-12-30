@@ -1116,6 +1116,7 @@ fn a_removed_phone_doubts_as_before() {
         register_again: false,
         access: AccessType::ThreeGpp,
         cause: Some(cause),
+        wait: None,
     });
     bench.network = None;
     bench.radio(Downlink::Release);

@@ -438,6 +438,7 @@ fn keeps_the_gnb_until_it_has_ended_the_connection() {
         register_again: true,
         access: AccessType::ThreeGpp,
         cause: None,
+        wait: None,
     });
     assert_eq!(did.len(), 2, "{did:?}");
     assert_eq!(measured(&bench.wait(Duration::from_secs(9))), WEST);
