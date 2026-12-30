@@ -704,32 +704,41 @@ timeline:
     }
 }
 
+/// A phone that sleeps after this many seconds without traffic.
+fn sleepy(seconds: u32, timeline: &str) -> Run {
+    let yaml = format!(
+        "format: 2
+seed: 1
+network: {{plmn: 999-70, slices: [\"1\"], pcf: {{}}}}
+gnbs:
+  gnb: {{id: 000001/24, tracking_area: \"000001\", inactivity_timer: {seconds}s}}
+phones:
+  p1: {{supi: imsi-999700000000001, gnb: gnb}}
+timeline:
+  register: {{at: 1s, who: p1, do: register}}
+  open: {{at: 2s, who: p1, do: open_session}}
+{timeline}
+capture: {{interfaces: []}}
+stop: {{at: 60s}}
+"
+    );
+    Run {
+        simulation: Simulation::new(&Scenario::parse(&yaml).unwrap()).unwrap(),
+        phones: vec!["p1".to_owned()],
+    }
+}
+
 /// The first change reaches the phone when the SMF has given it up and wants the old limits back. That
 /// one is late too, and finds the phone asleep.
 #[test]
 fn a_late_change_is_not_taken_for_the_next_one() {
-    let yaml = "format: 2
-seed: 1
-network: {plmn: 999-70, slices: [\"1\"], pcf: {}}
-gnbs:
-  gnb: {id: 000001/24, tracking_area: \"000001\", inactivity_timer: 3s}
-phones:
-  p1: {supi: imsi-999700000000001, gnb: gnb}
-timeline:
-  register: {at: 1s, who: p1, do: register}
-  open: {at: 2s, who: p1, do: open_session}
+    let timeline = "
   slower: {at: 4s, for: 2s, who: pcf, do: change_policy, slice: \"1\", uplink: 1Mbps, downlink: 5Mbps}
   first: {at: 4s, for: 1ms, who: {interface: sbi, from: smf, to: amf}, count: 1, do: delay, by: 6s}
   back: {at: 9s, who: p1, do: ping}
   second: {at: 9s, for: 1ms, who: {interface: sbi, from: smf, to: amf}, skip: 2, count: 1, do: delay, by: 6s}
-  again: {at: 30s, who: p1, do: ping}
-capture: {interfaces: []}
-stop: {at: 60s}
-";
-    let mut run = Run {
-        simulation: Simulation::new(&Scenario::parse(yaml).unwrap()).unwrap(),
-        phones: vec!["p1".to_owned()],
-    };
+  again: {at: 30s, who: p1, do: ping}";
+    let mut run = sleepy(3, timeline);
     let limits = |run: &Run| run.phone("p1").data_sessions().next().unwrap().1.ambr;
     run.until(3000);
     let before = limits(&run);
@@ -740,26 +749,17 @@ stop: {at: 60s}
     assert_eq!(limits(&run), before);
 }
 
-/// The phone opens its session again in the moment in which the late answer about the first one arrives,
-/// so the SMF asks the PCF twice at the same time. The first question is late.
+/// The phone asks for its session again in the moment in which the late answer about the first one
+/// arrives, so the SMF asks the PCF twice at the same time. The first question is late.
 #[test]
 fn a_late_question_does_not_take_the_policy_away() {
-    let steps = in_order(steps(
-        "p1",
-        &[(1000, "register"), (2000, "open_session"), (10_000, "ping")],
-    ));
-    let late = |name: &str, at: u32, from: &str, to: &str, by: u32| {
-        let who = format!("{{interface: sbi, from: {from}, to: {to}}}");
-        format!("  {name}: {{at: {at}s, for: 1ms, who: {who}, count: 1, do: delay, by: {by}s}}\n")
-    };
-    let faults = [
-        late("first", 2, "udm", "smf", 2),
-        late("second", 4, "smf", "pcf", 3),
-    ]
-    .concat();
-    let mut run = Run::new(&["p1"], &steps, &faults, 30);
-    run.until(30_000);
-    assert_eq!(run.all_agree(&faults).len(), 1);
+    let timeline = "
+  first: {at: 2s, for: 1ms, who: {interface: sbi, from: udm, to: smf}, count: 1, do: delay, by: 2s}
+  second: {at: 4s, for: 1ms, who: {interface: sbi, from: smf, to: pcf}, count: 1, do: delay, by: 3s}
+  ping: {at: 10s, who: p1, do: ping}";
+    let mut run = sleepy(2, timeline);
+    run.until(60_000);
+    assert_eq!(run.all_agree("in the end").len(), 1);
 }
 
 /// The registration at the UDM arrives when what it was for is over.
