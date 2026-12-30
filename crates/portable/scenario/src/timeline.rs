@@ -79,6 +79,9 @@ pub struct Who {
     /// A phone with one of these profiles, sorted. Any if empty.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub profiles: Vec<Name>,
+    /// A phone with one of these contracts, sorted. Any if empty.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub contracts: Vec<Name>,
     /// A phone that uses one of these gNBs at that moment. Any if empty.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub at_gnb: Vec<Name>,
@@ -180,6 +183,15 @@ pub struct PhoneRate {
     pub downlink: Option<BitRate>,
 }
 
+/// A rate that a step sets.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RateChange {
+    /// That of each data session of a slice.
+    Sessions(PolicyChange),
+    /// That of all data sessions of a phone together.
+    Phones(PhoneRate),
+}
+
 /// How the recording of a run calls a step.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
@@ -193,11 +205,25 @@ pub struct NamedStep {
     pub shows_itself: bool,
     /// The limit that it changes, if it does that.
     pub limits: Option<LimitChange>,
+    /// The rate that it sets, if it does that.
+    pub rates: Option<RateChange>,
     /// As [`Step::interferes`], but not if it changes a limit.
     pub interferes: bool,
 }
 
 impl Step {
+    /// The rate that it sets, if it does that.
+    #[must_use]
+    pub fn sets_rate(&self) -> Option<RateChange> {
+        match &self.what {
+            What::ChangePolicy(change) if change.uplink.is_some() || change.downlink.is_some() => {
+                Some(RateChange::Sessions(change.clone()))
+            }
+            What::ChangePhoneRate(rate) => Some(RateChange::Phones(rate.clone())),
+            _ => None,
+        }
+    }
+
     /// Whether it gets in the way of nodes that do what they should, so that nobody can say what
     /// comes out of it.
     #[must_use]
@@ -247,7 +273,15 @@ impl Scenario {
                 .any(|step| matches!(&step.what, What::ChangeLimits(change) if change.sets_limit()))
     }
 
-    /// The same, but only from the start.
+    /// Whether phones, gNBs and UPFs keep to the rates that the core tells them, and drop what is more (ADR 23). In
+    /// a scenario that says nothing about rates, nobody does.
+    #[must_use]
+    pub fn enforces_rates(&self) -> bool {
+        let mut steps = self.timeline.values();
+        !self.contracts.is_empty() || steps.any(|step| step.sets_rate().is_some())
+    }
+
+    /// The same as [`Self::has_limits`], but only from the start.
     #[must_use]
     pub fn starts_with_limits(&self) -> bool {
         let own = self.gnbs.values().filter_map(|gnb| gnb.limits.as_ref());
@@ -266,6 +300,7 @@ impl Scenario {
                 What::ChangeLimits(change) => Some(change.clone()),
                 _ => None,
             },
+            rates: step.sets_rate(),
             interferes: step.interferes() && !matches!(step.what, What::ChangeLimits(_)),
             shows_itself: match step.what {
                 What::Phones {

@@ -10,15 +10,14 @@ use rusty_core_codec::{
         ApplyAction, CreatePdr, Direction, ForwardingParameters, LocalTunnel, NetworkInstance,
         OuterHeaderCreation, Pdi, PdrId, PhoneTraffic, Seid, SourceInterface, Tunnel,
     },
+    rate::Way,
     traffic::{Amount, Example, IpPacket, Ipv4Header, TunnelDatagram, amount_of},
 };
 use rusty_core_node::{Ctx, NodeId};
 use rusty_core_types::{Qfi, Teid};
 
 use crate::{
-    DropReason, Event, Message, Session, Upf,
-    buffering::DownlinkData,
-    filter::{Filter, Way},
+    DropReason, Event, Message, Session, Upf, buffering::DownlinkData, filter::Filter,
     rules::given_address,
 };
 
@@ -45,6 +44,7 @@ pub(crate) enum Decision<'a> {
 }
 
 /// A user packet, or the example for several.
+#[derive(Clone, Copy)]
 pub(crate) struct UserPacket<'a> {
     pub(crate) octets: &'a [u8],
     pub(crate) stands_for: Option<Example>,
@@ -62,6 +62,12 @@ impl<'a> From<&'a IpPacket> for UserPacket<'a> {
 impl UserPacket<'_> {
     pub(crate) fn amount(&self) -> Amount {
         amount_of(self.stands_for, self.octets.len())
+    }
+
+    /// The packet, or the example for only the first of its packets.
+    pub(crate) fn first(self, amount: Amount) -> Self {
+        let stands_for = self.stands_for.map(|all| all.first(amount));
+        Self { stands_for, ..self }
     }
 }
 
@@ -381,7 +387,9 @@ impl Upf {
                         session = Some(id);
                         matched = Some(pdr.id);
                         match found.decide(pdr, way) {
-                            Ok(Decision::Forward(orders)) => self.send(&orders, packet, ctx),
+                            Ok(Decision::Forward(orders)) => {
+                                self.send_in_rate((found, pdr, way), &orders, packet, ctx)
+                            }
                             Ok(Decision::Buffer(data, notifies)) => {
                                 let pdr = pdr.id;
                                 self.hear_session(id, ctx);
@@ -396,10 +404,11 @@ impl Upf {
         if let Some(id) = session {
             self.hear_session(id, ctx);
         }
-        if let Err(reason) = result {
-            self.drop(session, reason, packet.amount(), ctx);
-        } else if let (Some(id), Some(pdr)) = (session, matched) {
-            self.count_forwarded(id, pdr, (way, packet.amount()), ctx);
+        match (result, session, matched) {
+            (Ok(sent), Some(id), Some(pdr)) => self.sent((id, pdr, way), packet, sent, ctx),
+            (Err(reason), ..) => self.drop(session, reason, packet.amount(), ctx),
+            // What was sent matched a rule of a session.
+            (Ok(_), ..) => {}
         }
     }
 
@@ -422,6 +431,7 @@ impl Upf {
         }
     }
 
+    /// Sends a packet to where its rules want it.
     pub(crate) fn send(
         &self,
         orders: &Orders<'_>,

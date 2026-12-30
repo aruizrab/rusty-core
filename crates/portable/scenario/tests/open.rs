@@ -270,7 +270,7 @@ fn lines_are_those_of_the_piece() {
         ),
         (
             "\n\nstop: {at: 1s}",
-            "3 unknown field `stop`, expected one of `phones`, `groups`, `profiles`, `copies`, `timeline`",
+            "3 unknown field `stop`, expected one of `phones`, `groups`, `profiles`, `contracts`, `copies`, `timeline`",
         ),
         (
             "timeline:\n  go: {at: 1ms, who: nobody, do: register}",
@@ -419,7 +419,7 @@ fn a_taken_name_is_the_only_problem() {
 fn new_steps_can_change_what_others_of_the_run_change() {
     let policy = |name: &str, at: &str| {
         format!(
-            "timeline: {{{name}: {{at: {at}, for: 10ms, who: pcf, do: change_policy, slice: \"1\", uplink: 1Mbps}}}}"
+            "timeline: {{{name}: {{at: {at}, for: 10ms, who: pcf, do: change_policy, slice: \"1\", session_rate: {{uplink: 1Mbps}}}}}}"
         )
     };
     let yaml = EXAMPLE.replace("network:", "network:\n  pcf: {}");

@@ -10,7 +10,7 @@ use rusty_core_node::{Time, TimerId};
 use rusty_core_types::{PduSessionId, Qfi};
 use serde::{Deserialize, Serialize};
 
-use crate::{Ctx, Event, Message, Phone, SendFailure, Timer, Timing, Traffic, Uplink};
+use crate::{Ctx, Event, Phone, SendFailure, Timer, Timing, Traffic};
 
 /// How much traffic a phone had since it was created.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -122,19 +122,18 @@ impl Phone {
             destination: host,
             wanted: traffic.downlink,
         };
-        for packet in traffic.uplink.send(first, traffic.real) {
-            let uplink = Uplink::Data {
-                session,
-                flow,
-                packet,
-            };
-            ctx.send(self.gnb_for(session), Message::Uplink(uplink));
-        }
-        let amount = traffic.uplink.amount();
+        let packets = traffic.uplink.send(first, traffic.real);
+        let mut sent = packets.map(|packet| self.send_packet(session, flow, packet, ctx));
+        // Only the first packet asks for something. What is more than the session may send does not count.
+        let first = sent.next().unwrap_or_default();
+        let amount = sent.fold(first, Amount::plus);
         let counts = &mut self.traffic.counts;
         counts.sent = counts.sent.plus(amount);
-        if let Some(downlink) = traffic.downlink {
+        if let Some(downlink) = traffic.downlink.filter(|_| first.packets > 0) {
             counts.wanted = counts.wanted.plus(downlink.amount());
+        }
+        if amount.packets == 0 {
+            return;
         }
         ctx.emit(|| Event::BurstSent { session, amount });
     }

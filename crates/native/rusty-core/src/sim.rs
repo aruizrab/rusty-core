@@ -322,7 +322,7 @@ mod tests {
         let scenario = Scenario::parse(&ping.replacen("timeline:", fault, 1)).unwrap();
         let mut simulation = Simulation::new(&scenario).unwrap();
         let end = Time::ZERO.after(scenario.stop.at);
-        let failed = run(&mut simulation, end, Vec::new(), ()).unwrap().nodes;
+        let failed = run(&mut simulation, end, Vec::new()).unwrap().nodes;
         let expected = "phone-1 is not registered in the core any more".to_owned();
         assert!(failed.contains(&expected), "{failed:?}");
     }

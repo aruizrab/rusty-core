@@ -55,7 +55,7 @@ replays the run up to there ([ADR 17](adr/0017-snapshots.md)).
 | Function | State |
 |---|---|
 | AMF, AUSF, UDM/UDR, simulated gNB and phone | Built |
-| SMF, UPF | Built |
+| SMF, UPF | Built. The UPF, gNB and phone drop what is above the rate of a data session or a phone, if a step of the scenario sets one |
 | NSSF | Built. It chooses the slices of phones, also when they change during a run, if the scenario has one. Without it, the AMF does |
 | 5G-EIR | Built. The AMF asks it whether the device of a phone may be used, and refuses one that may not. If it does not answer within 10 seconds, the phone gets in. A dataset records `DeviceChecked` with the answer, or `DeviceNotChecked`. A scenario adds it with `eir` in the section `network` ([scenarios](scenarios.md#devices-that-are-not-allowed)) |
 | PCF | Built. It decides what data sessions may do, and how much all those of a phone may use together, also when that changes while they are open, if the scenario has one. Without it, the subscription does |

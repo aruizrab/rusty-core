@@ -19,6 +19,7 @@ use rusty_core_codec::{
     },
     ngap,
     pfcp::{self, FailedRuleId, delivery::Datagram},
+    rate,
     sbi::{
         Response, namf, nausf,
         neir::{self, EquipmentStatus},
@@ -1210,6 +1211,21 @@ fn upf_event(event: &upf::Event, names: &BTreeMap<NodeId, String>) -> String {
                 dropped_by_upf(*reason)
             )
         }
+        upf::Event::AboveRate {
+            session,
+            way,
+            amount,
+            ..
+        } => format!(
+            "dropped {} {} the phone of session {:#x}, which may not {} more",
+            size(*amount),
+            from_or_for(*way),
+            session.0,
+            match way {
+                rate::Way::Uplink => "send",
+                rate::Way::Downlink => "receive",
+            }
+        ),
         upf::Event::UnreadableTunnelPacket(error) => {
             format!("got a tunnel packet it cannot read: {error}")
         }
@@ -1272,6 +1288,13 @@ fn because_of(rule: Option<FailedRuleId>) -> String {
         Some(FailedRuleId::Bar(id)) => ("BAR", u32::from(id.0)),
     };
     format!(" because of {kind} {number}")
+}
+
+const fn from_or_for(way: rate::Way) -> &'static str {
+    match way {
+        rate::Way::Uplink => "from",
+        rate::Way::Downlink => "for",
+    }
 }
 
 const fn dropped_by_upf(reason: upf::DropReason) -> &'static str {
@@ -1611,6 +1634,23 @@ fn gnb_event(event: &gnb::Event, names: &BTreeMap<NodeId, String>) -> String {
         gnb::Event::PacketDropped(reason) => {
             format!("dropped a packet: {}", dropped_by_gnb(*reason))
         }
+        gnb::Event::AboveRate {
+            phone,
+            session,
+            way,
+            rate,
+            amount,
+            slice: _,
+        } => format!(
+            "dropped {} {} {} in data session {session}: {}",
+            size(*amount),
+            from_or_for(*way),
+            name(phone),
+            match rate {
+                gnb::Rate::Phone => "the phone may not use more",
+                gnb::Rate::Sessions => "all its data sessions together may not use more",
+            }
+        ),
         gnb::Event::UnreadableTunnelPacket(error) => {
             format!("got a tunnel packet it cannot read: {error}")
         }
@@ -1788,6 +1828,12 @@ fn phone_event(event: &ue::Event, names: &BTreeMap<NodeId, String>) -> Option<St
         ue::Event::NotHeard => "did not hear that, because it vanished".to_owned(),
         ue::Event::Misbehaves(how) => format!("starts to {}", misbehavior(*how)),
         ue::Event::NothingToReplay => "has sent nothing that it could replay".to_owned(),
+        ue::Event::AboveRate {
+            session, amount, ..
+        } => format!(
+            "did not send {}, because data session {session} may not send more",
+            size(*amount)
+        ),
         ue::Event::PacketDropped { session } => {
             format!("dropped a packet that it did not expect in data session {session}")
         }

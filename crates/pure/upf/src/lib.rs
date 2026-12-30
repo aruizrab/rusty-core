@@ -19,6 +19,14 @@
 //! [`traffic`](rusty_core_codec::traffic). The UPF does the same with it as with one
 //! packet, but counts all of them.
 //!
+//! # Rates
+//!
+//! If [`Config::enforces_rates`] says so, packets above the maximum rate of a rule for quality of service are
+//! dropped (TS 29.244 §5.4.4), in each direction for itself. Several detection rules can share the rate of
+//! one rule, and a packet has to keep to the rates of all rules that its detection rule names. The module
+//! [`rate`](rusty_core_codec::rate) says how rates are measured. If only some packets fit of those that a
+//! message stands for, it goes on for these, and the others are dropped.
+//!
 //! # When it buffers
 //!
 //! If a rule says so, packets for a phone wait until the rule changes, up to 32 messages for
@@ -59,7 +67,8 @@
 //!
 //! # What it ignores
 //!
-//! - The bit rates of rules for quality of service. Nothing limits traffic yet (#168).
+//! - The guaranteed bit rates of rules for quality of service, because the UPF itself never gets full.
+//! - The number that joins such rules of several sessions. Each session has the whole rate for itself.
 //! - The network instance of packets from phones, because all gNBs are in one network.
 //! - That a gNB lost a tunnel. It reports an event, but does not tell the SMF
 //!   (#169).
@@ -74,6 +83,7 @@ mod early;
 mod filter;
 mod forwarding;
 mod interface;
+mod rates;
 mod rules;
 mod sessions;
 mod usage;
@@ -116,6 +126,8 @@ pub struct Config {
     /// its gNB waits up to a second, but only a few packets, so this is only for where strangers can
     /// be.
     pub checks_senders: bool,
+    /// Whether to drop what is above the maximum rates of the rules for quality of service.
+    pub enforces_rates: bool,
     /// What it reaches on N6. A rule that names no data network means the only one, and sends
     /// nothing if there are several.
     pub data_networks: BTreeMap<NodeId, DataNetwork>,
@@ -374,6 +386,11 @@ impl Node for Upf {
     type Message = Message;
     type Timer = Timer;
     type Event = Event;
+
+    /// Its configuration can have changed since the state for a restart was made.
+    fn restart_after(&mut self, before: &Self) {
+        self.config.enforces_rates |= before.config.enforces_rates;
+    }
 
     fn handle(&mut self, input: Input<Message, Timer>, ctx: &mut Ctx<'_, Self>) {
         match input {

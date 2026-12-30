@@ -598,7 +598,8 @@ pub enum Event {
         /// How long at most.
         after: Duration,
     },
-    /// The phone sent a burst of its traffic.
+    /// The phone sent a burst of its traffic, or as much of it as the session may send. Nothing
+    /// says so if that is nothing, but [`Event::AboveRate`] does.
     BurstSent {
         /// The session that it was sent in.
         session: PduSessionId,
@@ -660,6 +661,15 @@ pub enum Event {
     Misbehaves(Misbehavior),
     /// The phone was told to replay messages, but does not know any that it sent.
     NothingToReplay,
+    /// The phone dropped packets instead of sending them, because the session may not send more.
+    AboveRate {
+        /// The session.
+        session: PduSessionId,
+        /// The slice of the session.
+        slice: Option<Snssai>,
+        /// How much was dropped.
+        amount: Amount,
+    },
     /// A packet was dropped, because it is not an answer that the phone waits for.
     PacketDropped {
         /// The session that it came in.

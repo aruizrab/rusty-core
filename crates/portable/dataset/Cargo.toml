@@ -21,6 +21,7 @@ rusty-core-sctp = { path = "../../pure/sctp" }
 rusty-core-setup = { path = "../setup" }
 rusty-core-types = { path = "../../pure/types" }
 rusty-core-ue = { path = "../../pure/ue" }
+rusty-core-upf = { path = "../../pure/upf" }
 serde.workspace = true
 serde_json = { workspace = true }
 sha2 = "0.11"

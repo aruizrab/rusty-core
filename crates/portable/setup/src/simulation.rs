@@ -155,6 +155,7 @@ impl Simulation {
             allowed_gnbs: None,
             limits: None,
             checks_senders: false,
+            enforces_rates: scenario.enforces_rates(),
             upfs,
             upf_choice: user_plane::upf_choice(network),
             user_traffic: network.security.user_traffic,
@@ -182,6 +183,7 @@ impl Simulation {
                 inactivity_timer: gnb.inactivity_timer,
                 most_phones: limits_of(scenario, gnb).cell.phones,
                 protects: user_plane::protects(gnb),
+                enforces_rates: scenario.enforces_rates(),
                 neighbors: neighbors(scenario, &cells, name).collect(),
             })?;
             let id = gnb_node(gnb.id);
@@ -261,6 +263,9 @@ impl Simulation {
                 return Err(DuplicateNode(id).into());
             }
             node.remember();
+            if all.enforces_rates() {
+                node.enforce_rates();
+            }
             nodes.push((id, name.to_string(), AnyNode::Phone(Box::new(node))));
         }
         let subscribers = subscribers(new)?;
@@ -304,6 +309,9 @@ impl Simulation {
         if let Some(AnyNode::Udm(udm)) = self.sim.node_mut(UDM) {
             udm.add_subscribers(subscribers.clone());
         }
+        if new.enforces_rates() {
+            self.enforce_rates();
+        }
         let now = self.sim.now();
         let between = self.sim.hook_mut();
         between.faults.add(faults);
@@ -313,6 +321,19 @@ impl Simulation {
         between.timeline.add_subscribers(&subscribers);
         between.expected.change(&all, refused, now);
         Ok(event)
+    }
+
+    /// From now on, everybody keeps to the rates that the core says.
+    fn enforce_rates(&mut self) {
+        let ids: Vec<_> = self.sim.nodes().map(|(id, _)| id).collect();
+        for id in ids {
+            match self.sim.node_mut(id) {
+                Some(AnyNode::Phone(phone)) => phone.enforce_rates(),
+                Some(AnyNode::Gnb(gnb)) => gnb.enforce_rates(),
+                Some(AnyNode::Upf(upf)) => upf.enforce_rates(),
+                _ => {}
+            }
+        }
     }
 
     /// What gNBs have to learn, because phones that move can now go where nobody went before.
@@ -504,6 +525,7 @@ fn create_phone(
         concealment_key,
         slices: phone.requested_slices.clone(),
         movement,
+        enforces_rates: scenario.enforces_rates(),
     })?)
 }
 

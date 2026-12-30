@@ -11,17 +11,20 @@ mod online;
 use std::net::Ipv4Addr;
 use std::time::Duration;
 
-use common::{Bench, Did};
+use common::{Bench, Did, config};
 use online::{HOST, PHONE_ADDRESS, accept, id};
 use rusty_core_codec::{
     load::{Burst, LoadPacket},
     nas::sm::{ReleaseCommand, SmCause},
+    session::{FiveQi, FlowRates},
     traffic::{Amount, IpPacket},
 };
 use rusty_core_node::Time;
 use rusty_core_sim::Sim;
 use rusty_core_types::Qfi;
-use rusty_core_ue::{Command, Downlink, Event, Phone, SendFailure, Timing, Traffic, TrafficCounts};
+use rusty_core_ue::{
+    Command, Config, Downlink, Event, Phone, SendFailure, Timing, Traffic, TrafficCounts,
+};
 
 const NOTHING: [Did; 0] = [];
 const SECOND: Duration = Duration::from_secs(1);
@@ -357,4 +360,143 @@ fn a_saved_phone_goes_on_with_its_traffic() {
     assert!(did.len() > 10);
     assert_eq!(saved.wait(20 * SECOND), did);
     assert_eq!(saved.counts(), bench.counts());
+}
+
+/// The session may send 1 Mbit/s, so 250,000 octets in two seconds (TS 24.501 §6.2.5.1.2).
+#[test]
+fn sends_no_more_than_the_session_may() {
+    let above = |packets, octets| {
+        Did::Reported(Event::AboveRate {
+            session: id(1),
+            slice: None,
+            amount: amount(packets, octets),
+        })
+    };
+    let keeping_to_it = || {
+        Bench::online_with(Config {
+            enforces_rates: true,
+            ..config()
+        })
+    };
+    let traffic = |real| Traffic {
+        uplink: burst(300, 1000),
+        downlink: None,
+        real,
+        ..traffic()
+    };
+
+    // One message for all: those that fit go on.
+    let mut bench = keeping_to_it();
+    bench.start(traffic(false), Time::MAX);
+    let mut did = bench.wait(SECOND);
+    assert_eq!(did.remove(0), above(50, 50_000));
+    let (packets, all) = sent(&did);
+    assert_eq!(all, amount(250, 250_000));
+    assert_eq!(packets.len(), 1);
+    assert_eq!(packets[0].amount(), all);
+    // Half of that is free again a second later.
+    let mut did = bench.wait(SECOND);
+    assert_eq!(did.remove(0), above(175, 175_000));
+    assert_eq!(sent(&did).0[0].amount(), amount(125, 125_000));
+    assert_eq!(bench.counts().sent, amount(375, 375_000));
+
+    // Each packet by itself.
+    let mut bench = keeping_to_it();
+    bench.start(traffic(true), Time::MAX);
+    let mut did = bench.wait(SECOND);
+    did.retain(|did| *did != above(1, 1000));
+    let (packets, all) = sent(&did);
+    assert_eq!((packets.len(), all), (250, amount(250, 250_000)));
+    // A ping is a packet like any other. It gets no answer.
+    let (session, to) = (id(1), HOST);
+    let ping = bench.tell(Command::Ping { session, to });
+    assert_eq!(ping, [above(1, 84)]);
+
+    // Another session has its own limit, and what was sent counts also after a change.
+    let mut bench = keeping_to_it();
+    bench.open(2, 2, accept());
+    bench.start(traffic(false), Time::ZERO.after(SECOND * 2));
+    bench.wait(SECOND);
+    let ping = bench.tell(Command::Ping { session: id(2), to });
+    assert!(matches!(ping[..], [Did::Packet(..)]), "{ping:?}");
+}
+
+/// The host never hears of a burst that was dropped whole, so nobody waits for its answer.
+#[test]
+fn what_is_above_the_rate_is_neither_sent_nor_wanted() {
+    for real in [true, false] {
+        let mut bench = Bench::online_with(Config {
+            enforces_rates: true,
+            ..config()
+        });
+        let traffic = Traffic {
+            every: MOMENT,
+            uplink: burst(300, 1000),
+            real,
+            ..traffic()
+        };
+        bench.start(traffic, Time::MAX);
+        sent(
+            &bench
+                .wait(MOMENT)
+                .into_iter()
+                .filter(|did| !matches!(did, Did::Reported(Event::AboveRate { .. })))
+                .collect::<Vec<_>>(),
+        );
+        let expected = TrafficCounts {
+            sent: amount(250, 250_000),
+            wanted: amount(3, 600),
+            ..TrafficCounts::default()
+        };
+        assert_eq!(bench.counts(), expected);
+        for did in bench.wait(MOMENT) {
+            assert!(
+                matches!(did, Did::Reported(Event::AboveRate { .. })),
+                "{did:?}"
+            );
+        }
+        assert_eq!(bench.counts(), expected);
+    }
+}
+
+/// The rate of a session is not about such a flow (TS 23.501 §5.7.2.6).
+#[test]
+fn a_guaranteed_flow_is_not_held_to_the_rate_of_the_session() {
+    let mut bench = Bench::registered_with(Config {
+        enforces_rates: true,
+        ..config()
+    });
+    let mut accepted = accept();
+    let rate = accepted.ambr.uplink;
+    accepted.flows[0].rates = Some(FlowRates {
+        guaranteed_downlink: rate,
+        guaranteed_uplink: rate,
+        maximum_downlink: rate,
+        maximum_uplink: rate,
+    });
+    accepted.flows[0].five_qi = FiveQi::new(1).unwrap();
+    bench.open(1, 1, accepted);
+    let traffic = Traffic {
+        uplink: burst(1000, 1000),
+        real: false,
+        ..traffic()
+    };
+    bench.start(traffic, Time::MAX);
+    let did = bench.wait(SECOND);
+    assert_eq!(sent(&did).1, amount(1000, 1_000_000));
+}
+
+#[test]
+fn sends_everything_if_it_does_not_enforce_rates() {
+    let mut bench = Bench::online();
+    let traffic = Traffic {
+        uplink: burst(1000, 1000),
+        downlink: None,
+        real: false,
+        ..traffic()
+    };
+    bench.start(traffic, Time::MAX);
+    let did = bench.wait(SECOND);
+    let (packets, all) = sent(&did);
+    assert_eq!(packets[0].amount(), all);
 }
