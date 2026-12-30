@@ -1,7 +1,7 @@
 //! The table as lines of JSON.
 
 use std::borrow::Cow;
-use std::io::{self, BufWriter, IntoInnerError, Write};
+use std::io::{self, BufWriter, Write};
 
 use super::Row;
 use super::phones::{COLUMNS, PhoneRow};
@@ -39,29 +39,43 @@ impl<W: Write> Lines<W> {
     }
 }
 
-/// Writes the whole table of phones.
-pub(super) fn write_phones<W: Write>(
+/// The table of phones.
+pub(super) struct PhoneLines<W> {
     out: W,
-    phones: impl IntoIterator<Item = io::Result<PhoneRow>>,
-) -> io::Result<W> {
-    let mut out = BufWriter::with_capacity(MAX_WAITING, out);
-    let mut line = Vec::new();
-    for row in phones {
-        for (name, value) in COLUMNS.iter().zip(row?) {
-            let Some(value) = value else { continue };
-            let start = if line.is_empty() { '{' } else { ',' };
-            write!(line, "{start}\"{name}\":")?;
-            if *name == "values" {
-                line.extend(value.as_bytes());
-            } else {
-                text(&mut line, b"", Some(&value))?;
-            }
-        }
-        line.extend(b"}\n");
-        out.write_all(&line)?;
-        line.clear();
+}
+
+impl<W: Write> PhoneLines<W> {
+    pub(super) const fn new(out: W) -> Self {
+        Self { out }
     }
-    out.into_inner().map_err(IntoInnerError::into_error)
+
+    pub(super) fn add(
+        &mut self,
+        phones: impl Iterator<Item = io::Result<PhoneRow>>,
+    ) -> io::Result<()> {
+        let mut out = BufWriter::with_capacity(MAX_WAITING, &mut self.out);
+        let mut line = Vec::new();
+        for row in phones {
+            for (name, value) in COLUMNS.iter().zip(row?) {
+                let Some(value) = value else { continue };
+                let start = if line.is_empty() { '{' } else { ',' };
+                write!(line, "{start}\"{name}\":")?;
+                if *name == "values" {
+                    line.extend(value.as_bytes());
+                } else {
+                    text(&mut line, b"", Some(&value))?;
+                }
+            }
+            line.extend(b"}\n");
+            out.write_all(&line)?;
+            line.clear();
+        }
+        out.flush()
+    }
+
+    pub(super) fn finish(self) -> W {
+        self.out
+    }
 }
 
 /// Serde could do this too, but takes several times as long, and this is most of what a recorded

@@ -548,10 +548,8 @@
   }
 }
 
-@media (hover: hover) {
-  .grip:hover {
-    stroke: color-mix(in srgb, var(--ink), transparent 88%);
-  }
+.grip.under {
+  stroke: color-mix(in srgb, var(--ink), transparent 88%);
 }
 
 .grip:focus-visible {
