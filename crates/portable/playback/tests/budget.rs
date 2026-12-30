@@ -109,12 +109,14 @@ fn a_run_is_beyond_a_limit_by_one_step_at_most() {
         waiting.push(run.simulation().sim.waiting());
     }
     let all = *events.last().unwrap();
-    for most in (1..all).step_by(701) {
+    // Also if only what comes last is too much.
+    for most in (1..all).step_by(701).chain([all - 1]) {
         let budget = Budget {
             events: Some(most),
             ..Budget::default()
         };
-        let (cut, ..) = within(&yaml, budget, 1000);
+        let (cut, _, ended) = within(&yaml, budget, 1000);
+        assert_eq!(ended, Err(ReachedLimit::Events(most)));
         let expected = events.iter().find(|count| **count > most);
         assert_eq!(Some(&(cut.0.len() as u64)), expected, "at most {most}");
     }

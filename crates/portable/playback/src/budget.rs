@@ -145,14 +145,14 @@ pub fn advance_within(
                 run.run_until(report.max(run.now()), observer);
             }
             (Some(_), _) => _ = run.step(observer),
-            (None, _) => {
-                run.run_until(end, observer);
-                return Ok(true);
-            }
+            (None, _) => run.run_until(end, observer),
         }
         meter.count = count;
         if let Some(limit) = meter.after_step(run, count, 0) {
             return Err(limit);
+        }
+        if step.is_none() && report.is_none() {
+            return Ok(true);
         }
     }
     Ok(false)

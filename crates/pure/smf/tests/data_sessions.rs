@@ -4105,6 +4105,20 @@ fn a_session_can_end_while_its_phone_moves() {
         // Otherwise the AMF has the gNB let it go.
         assert_eq!(command.gnb.is_some(), moves_on);
     }
+
+    // The gNB has made two tunnels in turn, and the phone did not move.
+    let mut core = Core::new();
+    let context = core.opened(1);
+    core.network.fate = common::lose_first(common::MODIFICATION, 1);
+    for _ in 0..2 {
+        core.update_from(AMF, context, None, Some(gnb_is_ready()));
+    }
+    let request = message(CLOSING, ReleaseRequest { cause: None });
+    core.update_from(AMF, context, Some(request), None);
+    let answers = core.all_updated();
+    assert_eq!(answers[..2], [DONE, DONE]);
+    let command = answers[2].as_ref().unwrap();
+    assert!(command.nas.is_some() && command.gnb.is_some());
 }
 
 /// Step 2b. The AMF then takes the user plane down.

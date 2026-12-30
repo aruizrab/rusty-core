@@ -212,15 +212,15 @@ impl Playback {
             let snapshot = self.snapshot().map_err(io::Error::other)?;
             recorder.changed(self.actions.len(), &snapshot.to_json())?;
         }
-        if !self.has_ended() {
-            match rest {
-                Rest::Never => recorder.stopped_at(self.moment()),
-                Rest::Beyond(limit) => {
-                    recorder.stopped_at(self.moment());
-                    recorder.reached(limit);
-                }
-                Rest::Unrecorded => recorder.ended_at(self.moment()),
+        match rest {
+            // Also if it was the last step that went beyond the limit.
+            Rest::Beyond(limit) => {
+                recorder.stopped_at(self.moment());
+                recorder.reached(limit);
             }
+            _ if self.has_ended() => {}
+            Rest::Never => recorder.stopped_at(self.moment()),
+            Rest::Unrecorded => recorder.ended_at(self.moment()),
         }
         Ok(())
     }

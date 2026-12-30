@@ -151,10 +151,18 @@ fn a_run_can_have_as_many_events_as_its_limit() {
         RunState::Ended
     );
     assert_eq!(control.reached("run-2"), None);
+    let most = whole.events - 1;
+    create(&mut control, of(most)).unwrap();
+    let last = to_the_end(&mut control, "run-3", 1000);
+    assert_eq!(
+        (last.state(), last.events),
+        (RunState::Failed, whole.events)
+    );
+    assert_eq!(control.reached("run-3"), Some(ReachedLimit::Events(most)));
 
     // It gets as far each time, in whatever slices.
     let most = whole.events / 2;
-    for (name, inputs) in [("run-3", 1000), ("run-4", 1)] {
+    for (name, inputs) in [("run-4", 1000), ("run-5", 1)] {
         create(&mut control, of(most)).unwrap();
         let run = to_the_end(&mut control, name, inputs);
         assert_eq!(run.state(), RunState::Failed);
@@ -163,7 +171,7 @@ fn a_run_can_have_as_many_events_as_its_limit() {
         assert_eq!(control.reached(name), Some(ReachedLimit::Events(most)));
         assert!(run.events > most, "{run:?}");
     }
-    let [mut three, four] = ["run-3", "run-4"].map(|name| get(&mut control, name));
+    let [mut three, four] = ["run-4", "run-5"].map(|name| get(&mut control, name));
     three.run.clone_from(&four.run);
     assert_eq!(three, four);
     assert!(three.steps < whole.steps);
