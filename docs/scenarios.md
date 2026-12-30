@@ -11,8 +11,18 @@ rusty-core sim scenarios/one-ping.yaml [directory]
 
 This prints the hash of the scenario, its seed, and one line for each thing that
 happens: virtual time in seconds, the node, and what it did. Of a message it
-shows only the name and length, because some messages carry keys. The exit code
-is 0 if the run did what it should, 2 if the command is wrong, and 1 otherwise.
+shows only the name and length, because some messages carry keys.
+
+- **Another seed** than that of the file: `rusty-core sim --seed 7 scenarios/one-ping.yaml`. The recording has the scenario
+  with the seed that was used, so it gives the same again without the option.
+- **The directory** gets its name only once the [recording](datasets.md) is complete. Until then, that of `runs/7` is
+  `runs/.7.unfinished`, where you can watch the files grow, with a file `runs/.7.lock`. If the run is killed, both stay, and
+  the next `sim` with the same directory deletes them. For a name with more than 200 characters, these two have a number in its place.
+  If several machines may record for the same directory at the same time, their shared file system must
+  [pass on file locks](#several-machines).
+- **The exit code** is 0 if the run did what it should, and 3 if it failed. The [others](command-line.md#what-they-have-in-common)
+  mean that there was no run, or no recording of it.
+
 A run fails if, at the end:
 
 - a gNB is not connected to the core, or not over [Xn](#movement) to another gNB, although it should be;
@@ -109,8 +119,10 @@ run has all of them for itself, so with `--jobs 8` the memory can be eight times
   `jsonl` and large packets.
 - `--max-time` counts from the start of the run. Before that, the network is made, which takes about 2 seconds for
   500,000 phones, or 5 for 4,000 gNBs if phones move between all of them. `--max-phones` and `--max-memory-mib` bound that.
-- A run that reaches a limit ends there, says which limit it was, and fails. Its recording is complete up to there, and
-  [says so too](datasets.md#runs-with-limits). If `restore` or `fork` reaches one before the run is where it was saved, it records nothing.
+- A run that reaches a limit ends there, says which limit it was, and fails with [exit code 3](command-line.md#what-they-have-in-common).
+  Its recording is complete up to there, and [says so too](datasets.md#runs-with-limits). A file that is refused gives 2, or in a
+  batch 3 like a run that failed. If `restore` or `fork` reaches a limit before the run is where it was saved, it records nothing
+  and gives 2, or 1 for `--max-time`, because the same command can be faster on a machine that has less to do.
 
 ### Many at once
 
@@ -131,7 +143,7 @@ rusty-core batch --seeds 1-100 --record runs/many scenarios/first-dataset.yaml s
 
 It prints a line for each run once it and all before it are done, in the order of the list, or by name with `--part`:
 what `sim` says at the end, and the checksum of the recording. The last line says how many succeeded, and how fast that
-was. If any failed, the exit code is 1.
+was. If any failed, the [exit code](command-line.md#what-they-have-in-common) is 3, or 1 if starting the batch again can help.
 With `--record`, one more line names the [invalid datasets](datasets.md#is-the-dataset-valid), if there are any.
 The exit code does not depend on them.
 
