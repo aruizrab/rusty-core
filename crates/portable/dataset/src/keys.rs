@@ -16,7 +16,7 @@ use rusty_core_crypto::{
 };
 use rusty_core_node::{EventId, NodeId};
 use rusty_core_scenario::Scenario;
-use rusty_core_setup::{SimKeys, home_network_key, nas_ciphering};
+use rusty_core_setup::{SimKeys, home_network_key, nas_ciphering, phone_supi};
 use rusty_core_types::Supi;
 use serde::Serialize;
 
@@ -31,11 +31,15 @@ const ABBA: [u8; 2] = [0; 2];
 /// - `phones`: [`PhoneKeys`] by name;
 /// - `ciphering`: how NAS messages are encrypted;
 /// - `home_network_key`: a [`HomeNetworkKey`], if phones conceal their identities;
-/// - `authentications`: a list of [`Authentication`].
+/// - `authentications`: a list of [`Authentication`];
+/// - `added_phones`: like `phones`, for those that somebody added during the run, if there are any.
 pub(crate) struct KeyLog<W> {
     file: W,
     /// Whether no authentication is written yet.
     is_first: bool,
+    seed: u64,
+    /// Those that came during the run. The file has its place for them at the end.
+    added: Vec<(String, Supi)>,
 }
 
 /// Follows the authentications of a run, which give phones their keys.
@@ -89,17 +93,10 @@ pub(crate) struct Authentication {
 
 impl<W: Write> KeyLog<W> {
     pub(crate) fn new(scenario: &Scenario, mut file: W) -> io::Result<Self> {
-        file.write_all(b"{\n  \"phones\": {")?;
-        let mut is_first = true;
-        for (name, phone) in scenario.every_phone() {
-            let supi = phone.supi;
-            let SimKeys { k, opc } = SimKeys::derive(scenario.seed, supi);
-            separate(&mut file, &mut is_first)?;
-            serde_json::to_writer(&mut file, &name)?;
-            file.write_all(b": ")?;
-            value(&mut file, 2, &PhoneKeys { supi, k, opc })?;
-        }
-        file.write_all(if is_first { b"}" } else { b"\n  }" })?;
+        file.write_all(b"{\n  \"phones\": ")?;
+        let phones = scenario.every_phone().into_iter();
+        let phones = phones.map(|(name, phone)| (name.to_string(), phone.supi));
+        phone_keys(&mut file, scenario.seed, phones)?;
         file.write_all(b",\n  \"ciphering\": ")?;
         value(&mut file, 1, &scenario.network.security.ciphering)?;
         if let Some((id, key)) = home_network_key(scenario) {
@@ -115,6 +112,8 @@ impl<W: Write> KeyLog<W> {
         Ok(Self {
             file,
             is_first: true,
+            seed: scenario.seed,
+            added: Vec::new(),
         })
     }
 
@@ -123,14 +122,20 @@ impl<W: Write> KeyLog<W> {
         value(&mut self.file, 2, authentication)
     }
 
+    /// Learns which nodes are new, before any of them does something.
+    pub(crate) fn learn<'a>(&mut self, nodes: impl Iterator<Item = (NodeId, &'a str)>) {
+        let phones = nodes.filter_map(|(node, name)| Some((name.to_owned(), phone_supi(node)?)));
+        self.added.extend(phones);
+    }
+
     /// Completes the file.
     pub(crate) fn finish(mut self) -> io::Result<W> {
-        let end = if self.is_first {
-            "]\n}\n"
-        } else {
-            "\n  ]\n}\n"
-        };
-        self.file.write_all(end.as_bytes())?;
+        (self.file).write_all(if self.is_first { b"]" } else { b"\n  ]" })?;
+        if !self.added.is_empty() {
+            self.file.write_all(b",\n  \"added_phones\": ")?;
+            phone_keys(&mut self.file, self.seed, self.added.into_iter())?;
+        }
+        self.file.write_all(b"\n}\n")?;
         Ok(self.file)
     }
 }
@@ -165,6 +170,24 @@ impl Authentications {
             _ => None,
         }
     }
+}
+
+/// Writes the keys of these phones as an object that is a field of the file.
+fn phone_keys(
+    file: &mut impl Write,
+    seed: u64,
+    phones: impl Iterator<Item = (String, Supi)>,
+) -> io::Result<()> {
+    file.write_all(b"{")?;
+    let mut is_first = true;
+    for (name, supi) in phones {
+        let SimKeys { k, opc } = SimKeys::derive(seed, supi);
+        separate(file, &mut is_first)?;
+        serde_json::to_writer(&mut *file, &name)?;
+        file.write_all(b": ")?;
+        value(file, 2, &PhoneKeys { supi, k, opc })?;
+    }
+    file.write_all(if is_first { b"}" } else { b"\n  }" })
 }
 
 /// Begins the next entry of an object or a list that is a field of the file.
