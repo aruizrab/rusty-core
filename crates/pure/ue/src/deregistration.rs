@@ -29,10 +29,6 @@ const LAST_EXPIRY: u8 = 5;
 /// How long a phone that is switched off has to get its request out (TS 24.501 §5.5.2.2.1).
 /// It uses all of this time, unless the network ends the connection first.
 const POWER_OFF: Duration = Duration::from_secs(5);
-/// T3540: how long the phone waits for the network to end the connection (TS 24.501 §10.2). It also
-/// runs where TS 24.501 §5.3.1.3 does not ask for it, after any refusal and when the phone has to
-/// register again.
-pub(crate) const RELEASE_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// A phone that has asked the network to let it go, and waits for the answer.
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -159,7 +155,7 @@ impl Phone {
         if session.is_used_up() && !switch_off {
             self.drop_connection(ctx);
         }
-        wait_for_accept(guti, session, switch_off, ctx)
+        self.wait_for_accept(guti, session, switch_off, ctx)
     }
 
     /// Asks with the first message of a new connection.
@@ -194,7 +190,7 @@ impl Phone {
             nas: octets.into(),
         };
         self.send_signaling(connect, ctx);
-        wait_for_accept(guti, Session::new(Some(security)), switch_off, ctx)
+        self.wait_for_accept(guti, Session::new(Some(security)), switch_off, ctx)
     }
 
     /// T3521 expired (§5.5.2.2.6 c).
@@ -240,8 +236,8 @@ impl Phone {
             Outcome::NotGenuine => return self.stop_leaving(leaving, ctx),
             Outcome::Other(Nas::DeregistrationAccept(_)) => {
                 self.identity.forget_suci(ctx);
-                let state = gone(leaving.end(ctx), Departure::Wanted, ctx);
-                return wait_for_release(state, ctx);
+                self.expect_release(ctx);
+                return gone(leaving.end(ctx), Departure::Wanted, ctx);
             }
             // Both want the same. The phone need not register again, even if it should (d).
             Outcome::Other(Nas::NetworkDeregistrationRequest(request))
@@ -251,7 +247,8 @@ impl Phone {
                 let known = leaving.end(ctx);
                 if request.register_again {
                     self.waits.registers_again();
-                    return wait_for_release(gone(known, Departure::Wanted, ctx), ctx);
+                    self.expect_release(ctx);
+                    return gone(known, Departure::Wanted, ctx);
                 }
                 return self.removed(known, request.cause, ctx);
             }
@@ -265,8 +262,8 @@ impl Phone {
                 }
                 self.identity.forget_suci(ctx);
                 leaving.end(ctx);
-                let state = gone(Known::default(), Departure::AuthenticationRejected, ctx);
-                return wait_for_release(state, ctx);
+                self.expect_release(ctx);
+                return gone(Known::default(), Departure::AuthenticationRejected, ctx);
             }
             Outcome::Other(message @ (Nas::IdentityRequest(_) | Nas::GmmStatus(_))) => {
                 self.handle_any_time(&message, leaving.guti, &mut leaving.session, ctx);
@@ -296,7 +293,7 @@ impl Phone {
             // The cause does not count then.
             self.waits.registers_again();
             ctx.emit(|| Event::Deregistered(Departure::ToRegisterAgain));
-            return register_on_release(known, ctx);
+            return self.register_on_release(known, ctx);
         }
         self.removed(known, request.cause, ctx)
     }
@@ -311,7 +308,8 @@ impl Phone {
         if let Some(cause) = cause {
             self.refused_here(cause, false, ctx.now());
         }
-        let state = match cause {
+        self.expect_release(ctx);
+        match cause {
             // The phone could only ask for the slices again that it may not use.
             Some(GmmCause::NoNetworkSlicesAvailable) => gone(known, departure, ctx),
             Some(cause) if forbids_area(cause) => {
@@ -337,66 +335,57 @@ impl Phone {
                     ..Deregistered::default()
                 })
             }
-        };
-        wait_for_release(state, ctx)
+        }
     }
-}
 
-/// Registers again once the connection has ended.
-pub(crate) fn register_on_release(known: Known, ctx: &mut Ctx<'_>) -> State {
-    let state = State::Deregistered(Deregistered {
-        known,
-        register_on: Some(Occasion::Release),
-        ..Deregistered::default()
-    });
-    wait_for_release(state, ctx)
-}
-
-/// Starts T3540 for a phone that is not registered any more, because the network should end its
-/// connection now.
-pub(crate) fn wait_for_release(mut state: State, ctx: &mut Ctx<'_>) -> State {
-    if let State::Deregistered(deregistered) = &mut state {
-        deregistered.release_due = Some(ctx.set_timer(RELEASE_TIMEOUT, Timer::Release));
+    /// Registers again once the connection has ended.
+    pub(crate) fn register_on_release(&mut self, known: Known, ctx: &mut Ctx<'_>) -> State {
+        self.expect_release(ctx);
+        State::Deregistered(Deregistered {
+            known,
+            register_on: Some(Occasion::Release),
+            ..Deregistered::default()
+        })
     }
-    state
+
+    /// Waits for the answer. A phone that is switched off gets none, and only waits for the end
+    /// of its connection. If its request is lost, the gNB notices when the phone is gone.
+    fn wait_for_accept(
+        &mut self,
+        guti: Option<Guti>,
+        mut session: Session,
+        switch_off: bool,
+        ctx: &mut Ctx<'_>,
+    ) -> State {
+        if switch_off {
+            let known = Known {
+                guti,
+                security: session.end(ctx),
+            };
+            ctx.emit(|| Event::Deregistered(Departure::SwitchedOff));
+            self.expect_release_within(POWER_OFF, ctx);
+            return State::Deregistered(Deregistered {
+                known,
+                ..Deregistered::default()
+            });
+        }
+        if session.is_used_up() {
+            let security = session.end(ctx);
+            return gone(Known { guti, security }, Departure::Wanted, ctx);
+        }
+        session.expect_deregistration_accept();
+        State::Leaving(Leaving {
+            guti,
+            session,
+            answer_due: Some(ctx.set_timer(ANSWER_TIMEOUT, Timer::Deregistration)),
+            expired: 0,
+        })
+    }
 }
 
 /// Whether the network means the access that the phone uses. It has no other one.
 pub(crate) const fn concerns_this_access(request: NetworkDeregistrationRequest) -> bool {
     matches!(request.access, AccessType::ThreeGpp | AccessType::Both)
-}
-
-/// Waits for the answer. A phone that is switched off gets none, and only waits for the end
-/// of its connection. If its request is lost, the gNB notices when the phone is gone.
-fn wait_for_accept(
-    guti: Option<Guti>,
-    mut session: Session,
-    switch_off: bool,
-    ctx: &mut Ctx<'_>,
-) -> State {
-    if switch_off {
-        let known = Known {
-            guti,
-            security: session.end(ctx),
-        };
-        ctx.emit(|| Event::Deregistered(Departure::SwitchedOff));
-        return State::Deregistered(Deregistered {
-            known,
-            release_due: Some(ctx.set_timer(POWER_OFF, Timer::Release)),
-            ..Deregistered::default()
-        });
-    }
-    if session.is_used_up() {
-        let security = session.end(ctx);
-        return gone(Known { guti, security }, Departure::Wanted, ctx);
-    }
-    session.expect_deregistration_accept();
-    State::Leaving(Leaving {
-        guti,
-        session,
-        answer_due: Some(ctx.set_timer(ANSWER_TIMEOUT, Timer::Deregistration)),
-        expired: 0,
-    })
 }
 
 const fn departure(switch_off: bool) -> Departure {

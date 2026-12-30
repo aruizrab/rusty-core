@@ -16,7 +16,6 @@ use crate::{
     Ctx, Departure, Deregistered, Event, Failure, Known, Phone, Registered, SessionFailure, State,
     Timer, Uplink,
     data_session::Wanted,
-    deregistration::{register_on_release, wait_for_release},
     refusals::{forbids_area, is_about_area},
 };
 
@@ -526,7 +525,7 @@ impl Phone {
             service.attempts = 0;
         }
         registered.stop_asking(SessionFailure::ServiceRejected(cause), ctx);
-        State::Registered(self.disconnected(registered, ctx))
+        self.refused(registered, ctx)
     }
 
     /// Goes on after the network refused a service or an update of the registration, as far as
@@ -555,7 +554,7 @@ impl Phone {
                 } else {
                     Known::default()
                 };
-                register_on_release(known, ctx)
+                self.register_on_release(known, ctx)
             }
             GmmCause::IllegalUe
             | GmmCause::IllegalMe
@@ -569,12 +568,12 @@ impl Phone {
                 if let Some(after) = doubted {
                     ctx.emit(|| Event::WillRetry { after });
                 }
-                let state = State::Deregistered(Deregistered {
+                self.expect_release(ctx);
+                State::Deregistered(Deregistered {
                     register_after_refusal: doubted.is_some(),
                     register_elsewhere: is_about_area(cause),
                     ..Deregistered::default()
-                });
-                wait_for_release(state, ctx)
+                })
             }
             // The phone stays registered, but may not use this cell, area or network.
             GmmCause::RoamingNotAllowed
@@ -592,7 +591,7 @@ impl Phone {
                     limit: Limit::Barred { cause, is_doubted },
                     ..Service::default()
                 }));
-                State::Registered(self.disconnected(registered, ctx))
+                self.refused(registered, ctx)
             }
             _ => return ControlFlow::Continue(registered),
         })

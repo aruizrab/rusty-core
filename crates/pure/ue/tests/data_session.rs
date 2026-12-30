@@ -43,6 +43,7 @@ const TIMER: Duration = Duration::from_secs(16);
 const MOMENT: Duration = Duration::from_nanos(1);
 /// How long a phone waits after some refusals if the network says no time.
 const LONG: Duration = Duration::from_mins(12);
+const T3540: Duration = Duration::from_secs(10);
 /// Not long enough for T3512, after which the phone says that it is still there.
 const NEARLY_T3512: Duration = Duration::from_mins(53);
 /// Longer than any time in these tests.
@@ -1576,8 +1577,10 @@ fn a_phone_that_is_refused_a_service_can_stay_registered() {
             assert!(bench.phone().is_registered());
             assert_eq!(bench.ask(2), [not_opened(2, refused)]);
             assert_eq!(bench.close(1), [not_closed(1, refused)]);
+            // The network does not end the connection.
+            assert_eq!(bench.wait(T3540), [Did::Left]);
             // T3247 lifts it if anyone could have sent the reject.
-            assert_eq!(bench.wait(NEARLY_T3512), NOTHING);
+            assert_eq!(bench.wait(NEARLY_T3512.saturating_sub(T3540)), NOTHING);
             let did = bench.close(1);
             if is_protected {
                 assert_eq!(did, [not_closed(1, refused)]);
@@ -1603,15 +1606,22 @@ fn a_phone_that_is_refused_a_service_can_stay_registered() {
             assert_eq!(did[0], service_rejected(cause));
         }
     }
-    for cause in [
-        GmmCause::RestrictedServiceArea,
-        GmmCause::NotAuthorizedForCag,
+    for (cause, hears_the_end) in [
+        (GmmCause::RestrictedServiceArea, true),
+        (GmmCause::RestrictedServiceArea, false),
+        (GmmCause::NotAuthorizedForCag, true),
     ] {
         let mut bench = asking();
         bench.protected(refusal(cause));
         assert!(bench.phone().is_registered());
         // After the first, it updates its registration.
-        let did = bench.radio(Downlink::Release);
+        let did = if hears_the_end {
+            bench.radio(Downlink::Release)
+        } else {
+            let mut did = bench.wait(T3540);
+            assert_eq!(did.remove(0), Did::Left);
+            did
+        };
         let updates = matches!(did[..], [Did::Connected(..)]);
         assert_eq!(updates, cause == GmmCause::RestrictedServiceArea);
         assert_eq!(bench.wait(MOMENT), NOTHING);
@@ -1650,6 +1660,29 @@ fn a_phone_that_is_refused_a_service_can_stay_registered() {
             bench.plain(reject);
         }
         assert_eq!(bench.sessions(), expected);
+    }
+}
+
+/// TS 24.501 §5.3.1.3 asks for that after most of these, in the cases a and d.
+#[test]
+fn ends_the_connection_after_a_refused_service() {
+    for cause in [
+        GmmCause::IllegalUe,
+        GmmCause::UeIdentityCannotBeDerived,
+        GmmCause::ImplicitlyDeregistered,
+        GmmCause::NoSuitableCells,
+        GmmCause::RestrictedServiceArea,
+        GmmCause::Congestion,
+    ] {
+        let mut bench = asking();
+        bench.protected(refusal(cause));
+        assert_eq!(bench.wait(T3540.saturating_sub(MOMENT)), NOTHING);
+        assert_eq!(bench.wait(MOMENT)[0], Did::Left, "{cause:?}");
+
+        let mut bench = asking();
+        bench.protected(refusal(cause));
+        bench.radio(Downlink::Release);
+        assert!(!bench.wait(T3540).contains(&Did::Left), "{cause:?}");
     }
 }
 

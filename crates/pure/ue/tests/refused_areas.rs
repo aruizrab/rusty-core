@@ -37,6 +37,7 @@ const HERE: [GmmCause; 3] = [
 ];
 /// T3247 runs for at most this long.
 const T3247: Duration = Duration::from_hours(1);
+const T3540: Duration = Duration::from_secs(10);
 const MEASUREMENT: Duration = Duration::from_secs(10);
 /// The phone is in both areas in this time.
 const THERE_AND_BACK: Duration = Duration::from_secs(220);
@@ -410,23 +411,77 @@ fn a_phone_opens_a_session_once_it_is_registered_in_another_area() {
 }
 
 #[test]
-fn a_phone_without_another_area_opens_no_session() {
+fn a_phone_that_does_not_go_to_another_area_opens_no_session() {
     let not_opened = || {
         Did::Reported(Event::SessionNotOpened {
             session: online::id(1),
             reason: SessionFailure::NotConnected,
         })
     };
-    // It may not use its area any more, or would only try where it already did.
-    // The last cause counts everywhere.
+    // There is no other area, it may use its own again as soon as it comes to another one, or it may
+    // use none.
     for (config, cause) in [
         (moving_config(), GmmCause::NoSuitableCells),
-        (moving_config(), GmmCause::NoNetworkSlicesAvailable),
+        (two_area_config(10), GmmCause::NoNetworkSlicesAvailable),
         (two_area_config(10), GmmCause::IllegalUe),
     ] {
         let mut bench = Bench::registering_with(config).secure();
         bench.protected(RegistrationReject::new(cause));
         assert_eq!(opens_a_session(&mut bench), [not_opened()]);
+    }
+    let mut bench = Bench::registering_with(two_area_config(10)).secure();
+    bench.protected(RegistrationReject::new(GmmCause::NoSuitableCells));
+    bench.send(USER, Message::Command(Command::Deregister));
+    assert_eq!(opens_a_session(&mut bench), [not_opened()]);
+}
+
+/// TS 24.501 §5.3.1.3 a asks for that after most of these.
+#[test]
+fn a_phone_ends_the_connection_after_a_refused_update() {
+    for cause in [
+        GmmCause::TrackingAreaNotAllowed,
+        GmmCause::RoamingNotAllowed,
+        GmmCause::NoSuitableCells,
+        GmmCause::N1ModeNotAllowed,
+        GmmCause::NoNetworkSlicesAvailable,
+    ] {
+        for hears_the_end in [true, false] {
+            let mut bench = two_areas(70);
+            bench.radio(Downlink::Release);
+            arrives_in_the_east(&mut bench);
+            from_east(&mut bench, RegistrationReject::new(cause));
+            if hears_the_end {
+                release_in_the_east(&mut bench);
+            }
+            let did = bench.wait(T3540);
+            assert_eq!(did.contains(&Did::Left), !hears_the_end, "{cause:?}");
+        }
+    }
+}
+
+/// The gNB in the west would not hear of the new connection.
+#[test]
+fn a_phone_ends_the_old_connection_before_it_uses_another_gnb() {
+    // It goes there by itself, or because the user registers it.
+    for is_told in [false, true] {
+        let mut bench = two_areas(10);
+        bench.radio(Downlink::Release);
+        arrives_in_the_east(&mut bench);
+        from_east(
+            &mut bench,
+            RegistrationReject::new(GmmCause::NoSuitableCells),
+        );
+        let did = if is_told {
+            bench.register()
+        } else {
+            bench.wait(MEASUREMENT)
+        };
+        let left = did.iter().position(|did| *did == Did::Left);
+        let connected = (did.iter()).position(|did| matches!(did, Did::Connected(..)));
+        assert!(left.is_some() && left < connected, "{did:?}");
+        assert_eq!(gnb(&bench), WEST);
+        // The new one stays.
+        assert!(!bench.wait(T3540).contains(&Did::Left));
     }
 }
 

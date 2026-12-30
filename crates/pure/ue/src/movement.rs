@@ -334,15 +334,13 @@ impl Phone {
         })
     }
 
-    /// Whether there is a cell in another area than that of its last attempt, where the phone may
-    /// still try.
-    pub(crate) fn can_go_elsewhere(&self) -> bool {
+    /// Whether the phone goes to a cell in another area as soon as it has no connection, because it
+    /// was refused where it is.
+    pub(crate) fn will_go_elsewhere(&self) -> bool {
         self.moving.as_ref().is_some_and(|moving| {
             let mut gnbs = moving.movement.cells.gnbs.iter().flatten();
-            gnbs.any(|gnb| {
-                let area = moving.usable_area(*gnb);
-                area.is_some() && area != moving.tried_in
-            })
+            moving.usable_area(self.gnb).is_none()
+                && gnbs.any(|gnb| moving.usable_area(*gnb).is_some())
         })
     }
 
@@ -355,7 +353,7 @@ impl Phone {
                 self.has_left_area() || registered.is_put_off() && self.is_elsewhere()
             }
             State::Deregistered(deregistered) => {
-                deregistered.tries_elsewhere() && self.is_elsewhere()
+                deregistered.tries_elsewhere() && !self.waits_for_release() && self.is_elsewhere()
             }
             State::Registering(_) | State::Leaving(_) => false,
         };
@@ -412,7 +410,7 @@ impl Phone {
     pub(crate) fn has_radio(&self) -> bool {
         match &self.state {
             State::Registered(registered) => registered.has_radio(),
-            State::Deregistered(deregistered) => deregistered.waits_for_release(),
+            State::Deregistered(_) => self.waits_for_release(),
             State::Registering(_) | State::Leaving(_) => true,
         }
     }

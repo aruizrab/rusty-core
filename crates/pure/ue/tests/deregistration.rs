@@ -520,6 +520,11 @@ fn registers_again_although_it_missed_the_end_of_the_connection() {
         "{did:?}"
     );
 
+    // The gNB had none.
+    let mut bench = told();
+    let did = bench.radio(Downlink::Reject { wait: None });
+    assert!(matches!(did[..], [Did::Connected(..)]), "{did:?}");
+
     // The timer stops when the connection ends, also because the user registers the phone.
     let mut bench = told();
     bench.radio(Downlink::Release);

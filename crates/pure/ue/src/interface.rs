@@ -400,8 +400,12 @@ pub enum Timer {
     SecondArrival,
     /// Time for the next message of a phone that misbehaves, or to register after that.
     Misbehave,
-    /// T3540: the network did not end the connection. Also for a phone that is switched off.
+    /// T3540: the network did not end a connection that the phone does not use any more. Also for a
+    /// phone that is switched off.
     Release,
+    /// T3540: the network wants the phone to update its registration on a new connection, but did
+    /// not end this one.
+    ReleaseForUpdate,
     /// T302: the gNB may have room for the phone now.
     NoRoom,
 }

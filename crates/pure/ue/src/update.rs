@@ -17,8 +17,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     Ctx, Event, Failure, Phone, Registered, SessionFailure, State, Timer, Uplink,
-    deregistration::RELEASE_TIMEOUT,
     registration::{ANSWER_TIMEOUT, LONG_PAUSE, MAX_ATTEMPTS, SHORT_PAUSE},
+    release::RELEASE_TIMEOUT,
     session::CAPABILITY,
 };
 
@@ -112,7 +112,7 @@ impl Registered {
             return self.needs_update();
         }
         self.only_periodic = false;
-        let timer = ctx.set_timer(RELEASE_TIMEOUT, Timer::Release);
+        let timer = ctx.set_timer(RELEASE_TIMEOUT, Timer::ReleaseForUpdate);
         if let Some(update) = (self.update).replace(Box::new(Update::AfterRelease(timer))) {
             update.stop(ctx);
         }
@@ -367,7 +367,7 @@ impl Phone {
             }
         };
         self.update_later(&mut registered, failure, ctx);
-        State::Registered(self.disconnected(registered, ctx))
+        self.refused(registered, ctx)
     }
 
     /// An update ended without an answer of the network, because the connection failed

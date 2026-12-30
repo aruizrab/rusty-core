@@ -768,8 +768,9 @@ ends its data sessions. In the section `network`, `periodic_update` sets another
 times `2s`, `30s`, `1min`, `10min`, `1h`, `10h` or `320h` (TS 24.008 §10.5.7.4a).
 
 If a fault loses the message that ends a connection, the phone goes on as if it had one. It notices when it has
-something to send. If the core told it to register again, it also notices after 10 seconds, but not while a data
-session can carry packets (TS 24.501 §5.3.1.3 e). A phone that says nothing until then does not report that it is still
+something to send. After the core has let it go, refused what it asked for or told it to register again, it ends the
+connection itself after 10 seconds. It does not do that if it only has to register again and has a data session that can
+carry packets (TS 24.501 §5.3.1.3 e). A phone that says nothing until then does not report that it is still
 there, and the core gives it up.
 
 A phone that hears nothing, for example because of a fault, does not learn that the core gave it up. At the end of

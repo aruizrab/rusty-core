@@ -127,6 +127,7 @@ mod ping;
 mod radio_keys;
 mod refusals;
 mod registration;
+mod release;
 mod second_gnb;
 mod service;
 mod session;
@@ -168,6 +169,7 @@ use movement::Moving;
 use ping::Pings;
 use refusals::Refusals;
 use registration::Registration;
+use release::Remainder;
 use service::Service;
 use session::{Outcome, Security, Session};
 use sim_card::SimCard;
@@ -250,6 +252,8 @@ pub struct Phone {
     listening: Option<(NodeId, STmsi)>,
     /// T302. While it runs, the gNB has no room for the phone.
     no_room: Option<TimerId>,
+    /// A connection that it does not use any more.
+    remainder: Option<Remainder>,
     state: State,
 }
 
@@ -275,8 +279,6 @@ struct Deregistered {
     register_on: Option<Occasion>,
     /// Whether it registers by itself in another tracking area.
     register_elsewhere: bool,
-    /// Runs while the phone still has a connection, which the network should end.
-    release_due: Option<TimerId>,
 }
 
 /// What a phone waits for before it registers.
@@ -295,15 +297,10 @@ impl Deregistered {
         self.retry.is_some() || self.register_after_refusal || self.register_on.is_some()
     }
 
-    /// Whether it still needs the connection of its last gNB, until the network ends it.
-    const fn waits_for_release(&self) -> bool {
-        matches!(self.register_on, Some(Occasion::Release)) || self.release_due.is_some()
-    }
-
     /// Whether it would register at once in another tracking area (TS 24.501 §5.2.2.3.2 and
     /// §5.2.2.3.3 d).
     const fn tries_elsewhere(&self) -> bool {
-        (self.register_elsewhere || self.retry.is_some()) && !self.waits_for_release()
+        self.register_elsewhere || self.retry.is_some()
     }
 
     /// The phone does not register by itself any more.
@@ -312,13 +309,6 @@ impl Deregistered {
         self.register_after_refusal = false;
         self.register_elsewhere = false;
         if let Some(timer) = self.retry.take() {
-            ctx.cancel_timer(timer);
-        }
-    }
-
-    /// The radio connection has ended, or another one replaces it.
-    fn disconnected(&mut self, ctx: &mut Ctx<'_>) {
-        if let Some(timer) = self.release_due.take() {
             ctx.cancel_timer(timer);
         }
     }
@@ -391,6 +381,7 @@ impl Phone {
             moving: movement.map(|movement| Box::new(Moving::new(movement))),
             listening: None,
             no_room: None,
+            remainder: None,
             state: State::Deregistered(Deregistered::default()),
         })
     }
@@ -440,7 +431,7 @@ impl Phone {
             State::Registering(_) => true,
             State::Deregistered(deregistered) => {
                 deregistered.will_register()
-                    || deregistered.register_elsewhere && self.can_go_elsewhere()
+                    || deregistered.register_elsewhere && self.will_go_elsewhere()
                     || self.is_coming_back()
             }
             State::Registered(_) | State::Leaving(_) => false,
@@ -547,7 +538,6 @@ impl Phone {
         match state {
             State::Deregistered(mut deregistered) => {
                 deregistered.stop_waiting(ctx);
-                deregistered.disconnected(ctx);
                 deregistered.known
             }
             State::Registering(registration) => {
@@ -640,14 +630,11 @@ impl Phone {
                 State::Leaving(leaving),
                 Downlink::Release | Downlink::NoConnection | Downlink::Reject { .. },
             ) => deregistration::gone(leaving.end(ctx), Departure::Wanted, ctx),
-            (State::Deregistered(deregistered), Downlink::Release | Downlink::NoConnection) => {
-                phone.connection_has_ended(deregistered, ctx)
-            }
-            // The gNB had no connection for a phone that is switched off.
-            (State::Deregistered(mut deregistered), Downlink::Reject { .. }) => {
-                deregistered.disconnected(ctx);
-                State::Deregistered(deregistered)
-            }
+            // With a reject, the gNB says that it had none.
+            (
+                State::Deregistered(deregistered),
+                Downlink::Release | Downlink::NoConnection | Downlink::Reject { .. },
+            ) => phone.connection_has_ended(deregistered, ctx),
             (
                 state,
                 Downlink::Nas(_)
@@ -726,7 +713,7 @@ impl Phone {
                 if timer == Timer::LongPause {
                     phone.reset_attempts(ctx);
                 }
-                phone.start_over(deregistered, ctx)
+                phone.register(deregistered.known, ctx)
             }
             (state, Timer::Refusal) => {
                 phone.refusals.expired();
@@ -734,7 +721,7 @@ impl Phone {
                 match state {
                     State::Deregistered(deregistered) if deregistered.register_after_refusal => {
                         phone.reset_attempts(ctx);
-                        phone.start_over(deregistered, ctx)
+                        phone.register(deregistered.known, ctx)
                     }
                     State::Registered(mut registered) => {
                         service::doubt_is_over(&mut registered);
@@ -743,12 +730,8 @@ impl Phone {
                     other => other,
                 }
             }
-            (State::Deregistered(mut deregistered), Timer::Release) => {
-                deregistered.release_due = None;
-                phone.drop_connection(ctx);
-                phone.connection_has_ended(deregistered, ctx)
-            }
-            (State::Registered(registered), Timer::Release) => {
+            (state, Timer::Release) => phone.not_released(state, ctx),
+            (State::Registered(registered), Timer::ReleaseForUpdate) => {
                 phone.stop_waiting_for_release(registered, ctx)
             }
             (State::Registering(registration), Timer::Registration) => {
@@ -830,8 +813,8 @@ impl Phone {
                 registered.end(ctx);
                 self.identity.forget_suci(ctx);
                 ctx.emit(|| Event::Deregistered(Departure::AuthenticationRejected));
-                let state = State::Deregistered(Deregistered::default());
-                return deregistration::wait_for_release(state, ctx);
+                self.expect_release(ctx);
+                return State::Deregistered(Deregistered::default());
             }
             Outcome::Other(nas::Message::RegistrationAccept(accept)) if update.is_some() => {
                 self.update_accepted(&mut registered, &accept, ctx);
@@ -893,6 +876,13 @@ impl Phone {
         self.connect_if_needed(registered, ctx)
     }
 
+    /// The network refused what the phone asked for, and ends the connection. The phone stays
+    /// registered.
+    fn refused(&mut self, registered: Registered, ctx: &mut Ctx<'_>) -> State {
+        self.expect_release(ctx);
+        State::Registered(self.disconnected(registered, ctx))
+    }
+
     /// Ends all that belongs to the connection. The keys stay.
     fn disconnected(&mut self, mut registered: Registered, ctx: &mut Ctx<'_>) -> Registered {
         let was_connected = core::mem::take(&mut registered.connected);
@@ -943,16 +933,19 @@ impl Phone {
         self.listening = wanted;
     }
 
-    /// Registers with a new connection.
-    fn start_over(&mut self, mut deregistered: Deregistered, ctx: &mut Ctx<'_>) -> State {
-        deregistered.disconnected(ctx);
-        self.register(deregistered.known, ctx)
+    /// T3540 expired: the network did not end a connection that the phone does not use any more.
+    fn not_released(&mut self, state: State, ctx: &mut Ctx<'_>) -> State {
+        self.end_remainder(ctx);
+        match state {
+            State::Deregistered(deregistered) => self.connection_has_ended(deregistered, ctx),
+            State::Registered(registered) => self.stay(registered, ctx),
+            State::Registering(_) | State::Leaving(_) => state,
+        }
     }
 
     /// What a phone that is not registered does without its connection. The network ended it, or
     /// the phone waited long enough for that.
-    fn connection_has_ended(&mut self, mut deregistered: Deregistered, ctx: &mut Ctx<'_>) -> State {
-        deregistered.disconnected(ctx);
+    fn connection_has_ended(&mut self, deregistered: Deregistered, ctx: &mut Ctx<'_>) -> State {
         if matches!(deregistered.register_on, Some(Occasion::Release)) {
             return self.register(deregistered.known, ctx);
         }
@@ -1007,6 +1000,7 @@ impl Phone {
             self.stop_arriving(ctx);
             self.forget_second(ctx);
             self.choose_gnb(ctx.now());
+            self.replace_remainder(ctx);
             self.tries_here();
         }
         ctx.send(self.gnb, Message::Uplink(uplink));
@@ -1019,6 +1013,11 @@ impl Node for Phone {
     type Event = Event;
 
     fn handle(&mut self, input: Input<Message, Timer>, ctx: &mut Ctx<'_>) {
+        let ends_remainder = matches!(&input, Input::Message { from, message: Message::Downlink(it) }
+            if self.ends_remainder(*from, it));
+        if ends_remainder {
+            self.release_heard(ctx);
+        }
         match input {
             Input::Start => {}
             Input::Timer(timer) => self.handle_timer(timer, ctx),
@@ -1030,6 +1029,8 @@ impl Node for Phone {
                 Message::Downlink(downlink) if self.is_second_gnb(from) => {
                     self.hear_second(&downlink, ctx);
                 }
+                // From the gNB that the phone used before.
+                Message::Downlink(_) if ends_remainder => {}
                 Message::NotSent(uplink) => self.send_there(from, uplink, ctx),
                 Message::Downlink(_) | Message::Uplink(_) => {
                     ctx.emit(|| Event::Unexpected { from });
