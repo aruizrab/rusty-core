@@ -32,7 +32,8 @@ No checks run in it, and the rules that protect `main` do not hold for a merge f
 - the checks of [CONTRIBUTING.md](CONTRIBUTING.md) pass on your own machine, on the newest `main`;
 - a fresh agent reviews the fix as [docs/review.md](docs/review.md) says, but the message to it
   names the fork, and its review stays there;
-- the fix has an entry under `Unreleased` in the [changelog](CHANGELOG.md) that names the advisory.
+- the fix has an entry in [`changelog/`](changelog/README.md) that names the advisory, in a file named after it, such as
+  `GHSA-xxxx-xxxx-xxxx.md`.
 
 The maintainer merges it. That makes the fix public, so it is best to do it only when there is time for an
 [official release](docs/releasing.md#official-release) right after it, which takes about an hour, and while no other pull

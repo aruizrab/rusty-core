@@ -9,6 +9,7 @@ import type { Content } from "../run/source.ts";
 import { causesOf, effectsOf, groupOf, lostBefore, neverArrived, withoutArrival } from "../run/view.ts";
 import { choose, current, follow, openReader, phone, play, trail } from "../state.ts";
 import { count, duration, nameOf, seconds, sentence } from "../text.ts";
+import { FIRST_LINES, linesOf, MORE_LINES, mostWith, reasonOf, repeated } from "../why.ts";
 
 /** More text than this only makes the page slow. */
 const MOST_TEXT = 100_000;
@@ -72,6 +73,7 @@ function Event({ run, row }: { run: Run; row: number }) {
   const label = run.label[row] as number;
   const arrival = run.kind[row] === kinds.sent ? (run.message[row] as number) : NONE;
   const title = useRef<HTMLHeadingElement>(null);
+  const better = useMemo(() => reasonOf(run, row), [run, row]);
   // What opened this event is not in the page any more if it was a step or the last "Back". Tab goes on from here.
   useLayoutEffect(() => {
     if (document.activeElement === document.body) title.current?.focus({ preventScroll: true });
@@ -83,6 +85,7 @@ function Event({ run, row }: { run: Run; row: number }) {
       <h2 ref={title} tabIndex={-1}>
         {sentence(run, row)}
       </h2>
+      {better && <p>{better}</p>}
       <dl>
         <dt>Time</dt>
         <dd class="mono">{seconds(run.time[row] as number, 9)} s</dd>
@@ -149,14 +152,17 @@ function Event({ run, row }: { run: Run; row: number }) {
 function Step({ run, row, from }: { run: Run; row: number; from?: number }) {
   const later = from === undefined ? 0 : Math.abs((run.time[from] as number) - (run.time[row] as number));
   const on = run.interfaces[run.interface[row] as number];
+  const better = useMemo(() => reasonOf(run, row), [run, row]);
   return (
     <button
       type="button"
       class="step"
+      data-row={row}
       data-group={run.kind[row] === kinds.fault ? "Faults" : on ? groupOf(on) : ""}
       onClick={() => choose(row)}
     >
       <span>{sentence(run, row)}</span>
+      {better && <small>{better}</small>}
       {later > 0 && (
         <small>
           {duration(later)} {(from as number) > row ? "earlier" : "later"}
@@ -166,17 +172,40 @@ function Step({ run, row, from }: { run: Run; row: number; from?: number }) {
   );
 }
 
-const FIRST_STEPS = 8;
 /** More steps than this in a list without an end only make the page slow, and a recording can have millions of them. */
 const MOST_STEPS = 30;
 
 function Causes({ run, row }: { run: Run; row: number }) {
   const { rows, isComplete } = useMemo(() => causesOf(run, row), [run, row]);
   const lost = useMemo(() => lostBefore(run, row), [run, row]);
-  const most = useSignal(FIRST_STEPS);
-  const isFolded = rows.length > most.value + 1;
-  const steps = isFolded ? rows.slice(0, most.value) : rows;
-  const first = rows.at(-1);
+  const most = useSignal(FIRST_LINES);
+  /** The first rows of what repeats and somebody opened. */
+  const opened = useSignal<ReadonlySet<number>>(new Set());
+  const lines = useMemo(
+    () => linesOf(run, row, rows, most.value, opened.value),
+    [run, row, rows, most.value, opened.value],
+  );
+  // The button that opens something goes away. The keys go on from what it opened.
+  const list = useRef<HTMLOListElement>(null);
+  const next = useRef<number | undefined>(undefined);
+  useLayoutEffect(() => {
+    if (next.current === undefined) return;
+    list.current?.querySelector<HTMLElement>(`[data-row="${next.current}"]`)?.focus();
+    next.current = undefined;
+  });
+  const button = (text: string, first: number | undefined, isFirst: boolean, open: () => void) => (
+    <button
+      type="button"
+      class="step more"
+      data-row={isFirst ? first : undefined}
+      onClick={() => {
+        next.current = first;
+        open();
+      }}
+    >
+      {text}
+    </button>
+  );
   return (
     <section>
       <h3>Why it happened</h3>
@@ -195,30 +224,29 @@ function Causes({ run, row }: { run: Run; row: number }) {
         </>
       )}
       {rows.length === 0 && isComplete && <p>Nothing before it led to this.</p>}
-      <ol class="steps">
-        {steps.map((step, at) => (
-          <li key={step}>
-            <Step run={run} row={step} from={at === 0 ? row : (steps[at - 1] as number)} />
-          </li>
-        ))}
-        {isFolded && (
-          <li>
-            <button
-              type="button"
-              class="step more"
-              onClick={() => {
-                most.value += 100;
-              }}
-            >
-              {count(rows.length - most.value - 1, "more cause")}
-            </button>
-          </li>
-        )}
-        {isFolded && first !== undefined && (
-          <li>
-            <Step run={run} row={first} from={row} />
-          </li>
-        )}
+      <ol class="steps" ref={list}>
+        {lines.map((line, at) => {
+          if ("more" in line) {
+            const open = () => {
+              most.value += MORE_LINES;
+            };
+            return <li key={`more ${line.after}`}>{button(count(line.more, "more cause"), line.next, false, open)}</li>;
+          }
+          const [step] = line.rows as [number];
+          const open = () => {
+            opened.value = new Set([...opened.value, step]);
+            most.value = mostWith(most.value, at);
+          };
+          return (
+            <li key={step}>
+              {line.rows.length === 1 ? (
+                <Step run={run} row={step} from={line.from} />
+              ) : (
+                button(repeated(run, line), step, true, open)
+              )}
+            </li>
+          );
+        })}
       </ol>
       {!isComplete && <p class="soft">What came before is not among the open events.</p>}
     </section>

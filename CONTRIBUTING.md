@@ -38,8 +38,8 @@ In the documentation, write `cargo run --` in place of `rusty-core`, and `cargo 
 - **Tests.** New behavior and bug fixes come with automated tests. A change that
   adds major functionality without them is not accepted.
 - **Documentation**, updated in the same pull request. If users
-  need to know more than the title says, write it under `Unreleased` in the
-  [changelog](CHANGELOG.md). A new interface or actor, or a secret in
+  need to know more than the title says, write it into a new file in
+  [`changelog/`](changelog/README.md), not into `CHANGELOG.md`. A new interface or actor, or a secret in
   a new place, goes into the [threat model](docs/threat-model.md).
 - **Spec references**, where code follows a 3GPP rule. [How to write
   them](#references-to-specifications).
@@ -102,7 +102,9 @@ scripts/check-sctp.sh         # After changing SCTP or `run`. Needs Ubuntu, QEMU
 scripts/build-release-image.sh # After changing the Dockerfile or the script. Needs Docker, skopeo and archives of a release.
 scripts/check-image.sh        # After changing the Dockerfile. Needs Docker.
 scripts/check-compose.sh      # After changing it, compose.yaml or deploy/core. Needs Docker.
+scripts/check-cluster.sh      # After changing it, deploy/batch or `batch`. Needs Docker, kind and kubectl.
 scripts/check-simulators.sh   # After changing it, compose.yaml or deploy. Needs Docker and a kernel with SCTP.
+scripts/check-ipsec.sh        # The same. Needs a kernel with IPsec too.
 (cd console && npm run check)  # After changing the console or the control API. Needs Node.js.
 scripts/measure-scale.sh      # After changing what a phone costs. Needs Linux, jq and valgrind.
 ```

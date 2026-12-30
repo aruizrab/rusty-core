@@ -167,6 +167,25 @@ fn check_move(expected: &Move) -> Result<(), InvalidCell> {
     Ok(())
 }
 
+/// Expected values from Python's `hmac`.
+#[test]
+fn derives_keys_for_second_gnbs() {
+    let first = KGnb::from_bytes([0xAB; 32]);
+    let expected = [
+        (
+            0,
+            hex!("9da4cedaeb319a8d80a016c764863579b34e6b36bc4b12b932ca2b3af37941fa"),
+        ),
+        (
+            0x1234,
+            hex!("6247a9d0bcb162764bb29187d59bda7be0df07d979cb986888e16cfabc701b64"),
+        ),
+    ];
+    for (counter, key) in expected {
+        assert_eq!(first.for_second_gnb(counter).as_bytes(), &key);
+    }
+}
+
 /// Continues the first chain above.
 #[test]
 fn derives_the_keys_of_a_phone_that_moves() -> Result<(), InvalidCell> {
