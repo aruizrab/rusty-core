@@ -476,17 +476,17 @@ impl File {
             let model = mobility.map_or(ModelWord::Still, |it| it.value.model.value.0);
             let own = mobility.filter(|_| portion.name.is_none());
             let at = own.map_or(portion.at, |own| own.value.model.referenced);
-            (model, at)
+            (model, at, portion.count > 0)
         });
         let models: Vec<_> = models.collect();
         let mut is_used = [false, false];
-        for &(model, at) in &models {
+        for &(model, at, is_there) in &models {
             let (key, there, place) = match model {
                 ModelWord::Path => ("points", points, 1),
                 ModelWord::Still | ModelWord::RandomWaypoint => ("area", area, 0),
             };
             is_used[place] = true;
-            if there.is_none() {
+            if there.is_none() && is_there {
                 let message = match model {
                     ModelWord::Still => {
                         "these phones stay at a place, so the group needs the key `area`".to_owned()
@@ -516,7 +516,7 @@ impl File {
             && area.value.is_a_point()
             && models
                 .iter()
-                .any(|(model, _)| *model == ModelWord::RandomWaypoint)
+                .any(|(model, ..)| *model == ModelWord::RandomWaypoint)
         {
             let message = "there is nowhere to go in this area".to_owned();
             problems.add(area.referenced, message);

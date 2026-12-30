@@ -991,7 +991,8 @@ groups:
     count: 1
     first_supi: imsi-999700000001001
     gnbs: [west, east]
-    mobility: {{model: path, points: [{{x: 50, y: 10}}, {{x: 550, y: 10}}], speed: 30m/s}}
+    points: [{{x: 50, y: 10}}, {{x: 550, y: 10}}]
+    mobility: {{model: path, speed: 30m/s}}
 timeline:
   a: {{at: 1s, who: w-1, do: register}}
   b: {{at: 1500ms, who: w-1, do: open_session}}

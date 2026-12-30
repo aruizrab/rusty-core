@@ -423,9 +423,11 @@ impl File {
                     .reduce(|one, other| one + other);
             }
             let fitting = self.portions_of(name, &profiles);
-            let first = fitting.first()?;
-            varies |= first.count < self.count_of(&self.group_of(name)?);
-            Some(1)
+            let among = self.count_of(&self.group_of(name)?);
+            let fitting: Vec<_> = fitting.iter().map(|portion| portion.count).collect();
+            let fitting = fitting.into_iter().reduce(|one, other| one + other)?;
+            varies |= 0 < fitting && fitting < among;
+            Some(fitting.min(1))
         };
         let names = names.into_iter();
         let known = names.filter_map(|name| Some((name.clone(), count(name)?)));

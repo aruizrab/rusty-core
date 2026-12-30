@@ -513,6 +513,85 @@ fn steps_for_a_profile_count_only_the_phones_that_have_it() {
     }
 }
 
+/// Only some of a group open sessions and send, and only they count for that. Two groups with the same
+/// phones would count the same.
+#[test]
+fn what_phones_do_by_themselves_counts_only_for_their_profile() {
+    let start = Growth::start(&with("count: 1000, profile: {plain: 99%, talker: 1%}", "")).unwrap();
+    let copies = "copies: {c: {of: g, count: 3000, first_supi: imsi-999700000100001}}";
+    let start = start.with(copies).unwrap();
+    for (who, expected) in [
+        ("g", 1000 + 2 * 10),
+        ("{of: g, profile: talker}", 3 * 10),
+        ("{of: g, profile: plain}", 990),
+        ("{of: g, count: 5}", 3 * 5),
+        ("{of: g, profile: plain, count: 5}", 5),
+        ("c", 3000 + 2 * 30),
+        ("{of: c, profile: talker}", 3 * 30),
+        ("{profile: talker}", 3 * 40),
+        // Nobody knows here which profile this phone has.
+        ("g-1", 3),
+        ("{of: g-1, profile: plain}", 1),
+        // Those who did this step are all of `g`, and those of the other one all that can talk.
+        ("{step: all, profile: talker}", 3 * 10),
+        ("{step: talk, profile: [plain, talker]}", 3 * 40),
+        ("{step: talk, profile: plain}", 0),
+        ("{at_gnb: a, profile: plain}", 990 + 2970),
+        ("{at_gnb: a}", 1 + 4000 + 2 * 40),
+    ] {
+        let earlier = "all: {at: 1s, who: g, do: deregister}, \
+                       talk: {at: 1s, who: {profile: talker}, do: deregister}";
+        let start = start.with(&format!("timeline: {{{earlier}}}")).unwrap();
+        let step = format!("timeline: {{s: {{at: 2s, who: {who}, do: register}}}}");
+        let told = start.with(&step).unwrap().size().phone_steps - start.size().phone_steps;
+        assert_eq!(told, expected, "{who}");
+    }
+}
+
+/// What only phones with a profile would do that nobody has cannot be wrong.
+#[test]
+fn a_profile_that_nobody_gets_cannot_be_wrong() {
+    let edge = |yaml: String| {
+        yaml.replace(
+            "servers: {near: {}, far: {}}",
+            "servers: {near: {}}, upfs: {central: {servers: [internet]}, edge: {gnbs: [b], servers: [near, internet]}}",
+        )
+    };
+    let ping = |group: &str, who: &str| {
+        let steps = format!(
+            "a: {{at: 1s, who: g, do: register}}, \
+             p: {{at: 9s, who: {who}, do: ping, server: near}}"
+        );
+        // The first gNB has no way to this server.
+        Scenario::parse(&edge(with(group, &steps)).replace("gnbs: [a, b]", "gnbs: [a]"))
+    };
+    let small = "count: 20, profile: {plain: 99%, talker: 1%}";
+    let large = "count: 100, profile: {plain: 99%, talker: 1%}";
+    for who in [
+        "{profile: talker}",
+        "{of: g, profile: talker}",
+        "{of: g-1, profile: talker}",
+    ] {
+        ping(small, who).unwrap_or_else(|problems| panic!("{who}: {problems:?}"));
+        ping(large, who).expect_err(who);
+    }
+    ping(small, "{profile: plain}").expect_err("nobody has a way");
+
+    // Drivers need `points`, and those who send to a server a way to it.
+    let mix = |count: u32, profile: &str| {
+        let group = format!("count: {count}, profile: {{plain: 99%, {profile}: 1%}}");
+        let yaml = edge(with(&group, "")).replace(
+            "gnbs: [a, b]",
+            "area: {from: {x: 0, y: 0}, to: {x: 9, y: 9}}, gnbs: [a]",
+        );
+        Scenario::parse(&yaml.replace("traffic: {every", "server: near, traffic: {every"))
+    };
+    for profile in ["driver", "talker"] {
+        mix(20, profile).unwrap_or_else(|problems| panic!("{profile}: {problems:?}"));
+        mix(100, profile).expect_err(profile);
+    }
+}
+
 /// Phones that register for the first time shortly before the end do too little, each with the
 /// wait of its own profile. Those who have registered before do not count.
 #[test]
