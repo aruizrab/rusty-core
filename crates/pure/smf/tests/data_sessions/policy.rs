@@ -166,7 +166,8 @@ impl Core {
             &transfer_in(sent.next().unwrap()),
             Ok(Transferred::Initiated),
         );
-        core.gnb_says(context, gnb_is_ready()).0.unwrap();
+        let (_, sent) = core.gnb_says(context, gnb_is_ready());
+        core.registered(&sent);
         core.reported();
         (core, context)
     }

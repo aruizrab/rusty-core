@@ -9,21 +9,23 @@ use core::time::Duration;
 
 use common::{
     AMF, Bench, Did, GNB, OTHER_GNB, OTHER_PHONE, PHONE, THIRD_GNB, amf_id, arrive_with, config,
-    connect, downlink_nas, good, handover_request, session, set_up, uplink, wanted,
-    with_unknown_element,
+    connect, downlink_nas, good, handover_request, nas, release, session, set_up, uplink, wanted,
+    with_ignored_element, with_unknown_element,
     xn::{
         BETTER, CAPABILITIES, FIRST_KEY, FROM_GNB, HERE, NEXT_HOP, THERE, about, accept, after,
         arrive, arrived, arrived_at, command, connect_over_xn, connected, connected_with,
-        done_there, for_phone, is_switched, not_connected, radio, ready, sent_away, sent_away_from,
-        switch_request, switched, unexpected, with_session, with_session_on, xn,
+        done_there, for_phone, is_switched, not_connected, radio, ready, restarted, sent_away,
+        sent_away_from, switch_request, switched, unexpected, with_key_at, with_session,
+        with_session_on, xn,
     },
 };
 use rusty_core_codec::{
     ngap::{
         self, ChainingCount, HandoverPreparationFailure as RefusedByAmf, KGnb, ListedSession,
-        PathNotSwitchedTransfer, PathSwitchRequestAcknowledge, PathSwitchRequestFailure,
-        PathSwitchedTransfer, SecurityContext, SessionItem, SetupFailureTransfer, Transfer, Tunnel,
-        TunnelAddress, UeContextReleaseRequest, UeSecurityCapabilities,
+        NasNonDeliveryIndication, NasPdu, PathNotSwitchedTransfer, PathSwitchRequestAcknowledge,
+        PathSwitchRequestFailure, PathSwitchedTransfer, PduSessionResourceSetupRequest,
+        RanUeNgapId, SecurityContext, SessionItem, SetupFailureTransfer, SetupResponseTransfer,
+        Transfer, Tunnel, TunnelAddress, UeContextReleaseRequest, UeSecurityCapabilities,
     },
     rrc,
     session::{Ambr, BitRate},
@@ -540,7 +542,71 @@ fn a_phone_that_the_core_does_not_reach_here_is_released() {
         phone: PHONE,
         session: session(5),
     };
-    assert_eq!(bench.amf(answer)[0], Did::Reported(gone));
+    let told = Downlink::SessionReleased {
+        session: session(5),
+    };
+    let did = bench.amf(answer);
+    assert_eq!(did[..2], [Did::Reported(gone), Did::ToPhone(PHONE, told)]);
+}
+
+/// The phone is gone before the AMF has answered. The old gNB hears of it at once.
+#[test]
+fn a_phone_that_is_lost_during_the_path_switch_is_forgotten_everywhere() {
+    let is_told = |done: &[Did]| {
+        let release = |did: &&Did| {
+            matches!(
+                did,
+                Did::ToGnb(OTHER_GNB, xnap::Message::UeContextRelease(_))
+            )
+        };
+        done.iter().filter(release).count()
+    };
+    let mut bench = arrived();
+    assert_eq!(is_told(&bench.phone(PHONE, Uplink::Release)), 1);
+    assert_eq!(bench.amf(switched()), [unexpected(AMF)]);
+    // It connects anew.
+    let mut bench = arrived();
+    assert_eq!(is_told(&bench.phone(PHONE, connect())), 1);
+    // The AMF lets it go instead of answering.
+    let mut bench = arrived();
+    let let_go = ngap::UeContextReleaseCommand {
+        ue_ids: ngap::UeNgapIds::Pair {
+            amf: amf_id(7),
+            ran: HERE,
+        },
+        cause: Some(ngap::Cause::Nas(ngap::CauseNas::Deregister)),
+    };
+    assert_eq!(is_told(&bench.amf(let_go.clone())), 1);
+    // It has not arrived, so the old gNB still has it.
+    let mut bench = connected();
+    accept(&mut bench);
+    assert_eq!(is_told(&bench.amf(let_go)), 0);
+    // Not if the AMF has answered.
+    let mut bench = arrived();
+    bench.amf(switched());
+    assert_eq!(is_told(&bench.phone(PHONE, Uplink::Release)), 0);
+}
+
+/// The AMF answers what nobody asked, because the phone is not here yet.
+#[test]
+fn an_answer_about_a_phone_that_has_not_arrived_changes_nothing() {
+    let cause = ngap::Cause::RadioNetwork(ngap::CauseRadioNetwork::Unspecified);
+    let not_switched = SessionItem {
+        session: session(5),
+        transfer: PathNotSwitchedTransfer { cause }.encode().unwrap(),
+    };
+    let failure = PathSwitchRequestFailure {
+        amf_ue_id: amf_id(7),
+        ran_ue_id: HERE,
+        released: Some(vec![not_switched]),
+        diagnostics: None,
+    };
+    let mut bench = connected();
+    let identity = accept(&mut bench);
+    assert_eq!(bench.amf(failure), [unexpected(AMF)]);
+    assert_eq!(bench.amf(switched()), [unexpected(AMF)]);
+    bench.phone(PHONE, arrive(identity));
+    assert_eq!(bench.amf(switched()), is_switched());
 }
 
 #[test]
@@ -636,6 +702,102 @@ const fn cancel_early(source_id: u32) -> HandoverCancel {
         target_id: None,
         cause: Some(radio(CauseRadioNetwork::TxnRelocPrepExpiry)),
     }
+}
+
+/// What was under way when the gNB crashed matches nothing afterwards (issue #966).
+#[test]
+fn a_gnb_that_starts_anew_gives_no_number_again() {
+    // The phone had the first number, tunnel and try.
+    let mut before = with_session();
+    request(&before.phone(PHONE, BETTER), OTHER_GNB);
+    let ran_ue_id = RanUeNgapId(1);
+    let mut bench = with_key_at(restarted(&before), ran_ue_id);
+    let set_up = PduSessionResourceSetupRequest {
+        ran_ue_id,
+        ..set_up(vec![good(5)])
+    };
+    let done = bench.amf(set_up);
+    let Some(Did::ToAmf(ngap::Message::PduSessionResourceSetupResponse(answer))) = done.last()
+    else {
+        panic!("{done:?}");
+    };
+    let transfer = &answer.set_up.as_ref().unwrap()[0].transfer;
+    let transfer = SetupResponseTransfer::decode(&transfer.0).unwrap();
+    assert_eq!(transfer.downlink.teid, Teid(2));
+    let request = request(&bench.phone(PHONE, BETTER), OTHER_GNB);
+    assert_eq!(request.source_id, UeXnapId(2));
+    let late = xn(&mut bench, OTHER_GNB, ready(1));
+    assert_eq!(late[0], unexpected(OTHER_GNB));
+    let done = xn(&mut bench, OTHER_GNB, ready(2));
+    assert!(matches!(done[0], Did::ToPhone(PHONE, _)), "{done:?}");
+}
+
+/// A phone that was told to come before the crash does not take the place of another one.
+#[test]
+fn a_gnb_that_starts_anew_expects_nobody_from_before() {
+    let mut before = connected();
+    let identity = accept(&mut before);
+    let mut bench = restarted(&before);
+    let done = xn(&mut bench, OTHER_GNB, handover_request());
+    let Did::ToGnb(_, xnap::Message::HandoverRequestAcknowledge(answer)) = &done[0] else {
+        panic!("{done:?}");
+    };
+    assert_eq!(answer.target_id, UeXnapId(1));
+    let container = answer.container.as_ref().unwrap();
+    let command = rrc::HandoverCommand::decode(&container.0).unwrap();
+    assert_ne!(command.identity, identity);
+}
+
+/// The AMF does not know yet that the phone is on its way (TS 38.413 §8.6.4). It gets the message
+/// back, and nothing says that the phone lost its session, which moves with it.
+#[test]
+fn what_the_phone_does_not_get_goes_back_to_the_amf() {
+    let mut bench = sent_away();
+    let given_back = |message: NasPdu, cause| {
+        let told = NasNonDeliveryIndication {
+            amf_ue_id: amf_id(7),
+            ran_ue_id: HERE,
+            nas: Some(message),
+            cause: Some(ngap::Cause::RadioNetwork(cause)),
+        };
+        Did::ToAmf(told.into())
+    };
+    let cause = ngap::CauseRadioNetwork::XnHandoverTriggered;
+    let mut message = downlink_nas(7, 0);
+    message.nas = nas(0x54);
+    assert_eq!(bench.amf(message.clone()), [given_back(nas(0x54), cause)]);
+    let command = release(&[5]);
+    let nas_of_it = command.nas.clone().unwrap();
+    assert_eq!(
+        bench.amf(command.clone()),
+        [given_back(nas_of_it.clone(), cause)]
+    );
+    // The answer would have said what the gNB did not understand.
+    let done = bench.send(AMF, with_ignored_element(command.clone()));
+    assert!(
+        matches!(&done[1], Did::ToAmf(ngap::Message::ErrorIndication(told)) if told.diagnostics.is_some()),
+        "{done:?}"
+    );
+    let mut request = set_up(vec![good(6)]);
+    request.nas = Some(nas(0x68));
+    let done = bench.amf(request);
+    assert_eq!(done[0], given_back(nas(0x68), cause));
+    assert_eq!(bench.gnb().data_sessions(PHONE).count(), 1);
+
+    // It is not on its way, but gone.
+    let mut bench = with_session();
+    bench.phone(PHONE, Uplink::Release);
+    let cause = ngap::CauseRadioNetwork::RadioConnectionWithUeLost;
+    assert_eq!(bench.amf(message), [given_back(nas(0x54), cause)]);
+    let done = bench.amf(command);
+    assert_eq!(done[0], given_back(nas_of_it, cause));
+    assert!(
+        matches!(
+            done[1],
+            Did::ToAmf(ngap::Message::PduSessionResourceReleaseResponse(_))
+        ),
+        "{done:?}"
+    );
 }
 
 /// The gNB cannot know which of the two is the newer one, so the phone stays where it is.

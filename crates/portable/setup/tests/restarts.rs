@@ -13,6 +13,7 @@ use std::{
     time::Duration,
 };
 
+use rusty_core_gnb as gnb;
 use rusty_core_node::{EventKind, Observer, RunEvent, Time};
 use rusty_core_scenario::Scenario;
 use rusty_core_setup::{AnyNode, Event, Message, Simulation, Timer};
@@ -847,6 +848,67 @@ fn lost_messages_between_amf_and_smf_leave_nothing_behind() {
     }
 }
 
+/// One message is lost while a phone with two data sessions moves back and forth, over Xn or through
+/// the AMF. If a session does not move with it, the phone can still use it.
+#[test]
+fn a_lost_message_during_a_handover_does_not_cut_a_session_off() {
+    for (xn, moments) in [
+        (
+            XN[1],
+            [
+                "HandoverRequired",
+                "HandoverRequestAcknowledge",
+                "HandoverNotify",
+            ]
+            .as_slice(),
+        ),
+        (XN[0], ["PathSwitchRequest"].as_slice()),
+    ] {
+        for moment in moments {
+            for (from, to) in LOST_SBI {
+                for skip in ["", "skip: 1, "] {
+                    let fault = format!(
+                        "when: {{kind: sent, interface: n2, name: {moment}}}, for: 500ms, who: {{interface: sbi, from: {from}, to: {to}}}, {skip}count: 1, do: drop"
+                    );
+                    let yaml = format!(
+                        "format: 2
+seed: 1
+network: {{plmn: 999-70, slices: [\"1\"]}}
+radio: {{environment: urban_macro, measure_every: 100ms}}
+gnbs:
+  west: {{id: 000001/24, tracking_area: \"000001\", position: {{x: 0, y: 0}}{xn}}}
+  east: {{id: 000002/24, tracking_area: \"000001\", position: {{x: 600, y: 0}}{xn}}}
+phones: {{}}
+groups:
+  bus:
+    count: 1
+    first_supi: imsi-999700000000001
+    gnbs: [west, east]
+    open_session_after: 500ms
+    mobility: {{model: path, points: [{{x: 0, y: 30}}, {{x: 600, y: 30}}], speed: 36km/h}}
+timeline:
+  arrive: {{at: 1s, who: bus, do: register}}
+  second: {{at: 5s, who: bus, do: open_session, session: 2}}
+  lost: {{{fault}}}
+  ping-1: {{at: 40s, who: bus, do: ping, session: 1}}
+  ping-2: {{at: 40s, who: bus, do: ping, session: 2}}
+capture: {{interfaces: []}}
+stop: {{at: 50s}}
+"
+                    );
+                    let scenario = Scenario::parse(&yaml).unwrap();
+                    let mut run = Run {
+                        simulation: Simulation::new(&scenario).unwrap(),
+                        phones: vec!["bus-1".to_owned()],
+                    };
+                    run.until(50_000);
+                    assert_eq!(run.pings()["bus-1"], 2, "{fault}");
+                }
+            }
+        }
+    }
+}
+
 /// The SMF says that a session ended, and the message is lost. Other messages are late or come twice.
 #[test]
 fn a_lost_end_of_a_session_is_repeated() {
@@ -917,4 +979,58 @@ stop: {at: 60s}
     };
     assert_eq!(east.data_sessions(*id).count(), 1);
     assert_eq!(run.phone("bus-1").answered_pings(), 1);
+}
+
+/// Whom the gNBs let go, and which phones got a packet that is not for them.
+#[derive(Default)]
+struct Mistakes(Vec<Event>);
+
+impl Observer<AnyNode> for Mistakes {
+    fn event(&mut self, event: &RunEvent<'_, Message, Timer, Event>) {
+        if let EventKind::Reported(
+            reported @ (Event::Gnb(gnb::Event::PhoneReleased { .. })
+            | Event::Phone(rusty_core_ue::Event::PacketDropped { .. })),
+        ) = event.kind
+        {
+            self.0.push(reported.clone());
+        }
+    }
+}
+
+/// The gNB gives its numbers in a new order, and what was under way when it crashed fits nobody
+/// (issue #966).
+#[test]
+fn late_messages_for_a_phone_do_not_reach_another_one() {
+    let slow = |interface, at, length| {
+        let who = format!("{{interface: {interface}, to: gnb-1}}");
+        let at = format!("at: {at}ms, for: {length}ms");
+        format!("  slow: {{{at}, who: {who}, do: delay, by: 500ms}}\n")
+    };
+    let register = (1000, "register");
+    let other = [(2000, "register"), (5100, "open_session"), (7000, "ping")];
+    for (fault, mine) in [
+        // The answer to a ping, over N3.
+        (
+            slow("n3", 5000, 9),
+            [register, (3000, "open_session"), (5000, "ping")],
+        ),
+        // The end of a session, over N2.
+        (
+            slow("n2", 5000, 1),
+            [
+                register,
+                (3000, "open_session"),
+                (5000, "network_close_session"),
+            ],
+        ),
+    ] {
+        let timeline = in_order([steps("mine", &mine), steps("other", &other)].concat());
+        let crash = "  crash: {at: 5010ms, who: gnb-1, do: restart}\n";
+        let mut run = Run::new(&["mine", "other"], &timeline, &(fault + crash), 10);
+        let mut mistakes = Mistakes::default();
+        let end = Time::ZERO.after(Duration::from_secs(10));
+        run.simulation.sim.run_until(end, &mut mistakes);
+        assert_eq!(mistakes.0, []);
+        assert_eq!(run.pings()["other"], 1);
+    }
 }

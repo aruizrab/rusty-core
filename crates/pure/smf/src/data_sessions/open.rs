@@ -8,7 +8,7 @@ use rusty_core_codec::{
         NasContainer, Side,
         sm::{self, EstablishmentReject, SmCause, Status, Transaction},
     },
-    ngap::SetupResponseTransfer,
+    ngap::{Cause, SetupResponseTransfer},
     pfcp::{CreatedPdr, Seid, Tunnel},
     sbi::{
         Life, Request, RequestId,
@@ -22,7 +22,7 @@ use rusty_core_types::{Dnn, PduSessionId, Supi};
 
 use super::{
     Asker, DataSession, End, Offer, Stage, UserPlane, Way, answer_other_session, answer_unreadable,
-    encode, update_error,
+    encode, modification::is_handover, update_error,
 };
 use crate::{
     DataNetwork, Event, NoUpf, NotSent, Smf, Timer,
@@ -41,7 +41,7 @@ const PATIENCE: Duration = Duration::from_secs(15);
 /// How long to wait before the AMF is asked again about a phone that was registering, and
 /// how often to ask. Our choice.
 pub(super) const RETRY_AFTER: Duration = Duration::from_secs(2);
-const MAX_TRIES: u8 = 5;
+pub(super) const MAX_TRIES: u8 = 5;
 /// How long the AMF and the gNB may take to set a session up. Our choice: longer than the
 /// AMF holds messages back while a phone switches to new keys, which can take 30 seconds.
 pub(super) const GNB_TIMEOUT: Duration = Duration::from_secs(60);
@@ -547,12 +547,11 @@ impl Smf {
                 let offer = offer.clone();
                 self.enter(id, Stage::Postponed(offer), Some(RETRY_AFTER), ctx);
             }
-            // A release is tried again anyway when the timer expires.
-            (_, Ok(Transferred::Initiated))
-            | (
+            (_, Ok(Transferred::Initiated)) => {}
+            (
                 Stage::Releasing(_),
                 Err(namf::Error::RegistrationOngoing | namf::Error::InsufficientResources),
-            ) => {}
+            ) => self.tell_of_release_soon(id, ctx),
             // Another SMF has a newer session with this number, so the AMF must not be told
             // (TS 29.518 §5.2.2.3.1.2).
             (Stage::Offering(_) | Stage::Releasing(_), Err(namf::Error::InvalidSmContext)) => {
@@ -628,13 +627,25 @@ impl Smf {
     }
 
     /// Steps 14 and 18: the gNB has not set the session up. The phone did not get the message
-    /// that accepts a new one (TS 24.501 §6.4.1.7 e).
-    pub(super) fn not_set_up(&mut self, id: SmContextRef, update: Asker, ctx: &mut Ctx<'_, Self>) {
+    /// that accepts a new one (TS 24.501 §6.4.1.7 e). If it is going to another gNB, that one is asked
+    /// soon (TS 23.502 §4.9.1.2.1).
+    pub(super) fn not_set_up(
+        &mut self,
+        id: SmContextRef,
+        update: Asker,
+        cause: Option<Cause>,
+        ctx: &mut Ctx<'_, Self>,
+    ) {
         self.gnb_was_asked(id, ctx);
         let Some(session) = self.data_sessions.contexts.get_mut(&id) else {
             return;
         };
-        match session.stage {
+        match &session.stage {
+            Stage::Offering(offer) if is_handover(cause) && offer.tries < MAX_TRIES => {
+                let offer = offer.clone();
+                self.answer_update(update, Ok(Updated::default()), ctx);
+                self.enter(id, Stage::Postponed(offer), Some(RETRY_AFTER), ctx);
+            }
             Stage::Offering(_) => {
                 let cause = SmCause::InsufficientResources;
                 let nas = session.reject(EstablishmentReject::new(cause));
@@ -695,7 +706,9 @@ impl Smf {
         let seid = session.user_plane;
         self.enter(id, Stage::Active, None, ctx);
         let request = |id| nudm::Message::RegisterSmf(Request { id, operation }).into();
-        self.ask(id, self.config.udm, request, ctx);
+        let udm = self.config.udm;
+        let question = self.tell_until_answered(udm, request, ctx);
+        self.wait_for(id, udm, question);
         self.answer_update(update, Ok(Updated { nas: None, gnb }), ctx);
         let plane = seid.and_then(|seid| self.data_sessions.user_planes.get(&seid));
         if let Some(&UserPlane { address, .. }) = plane {

@@ -207,6 +207,18 @@ impl Smf {
             Some((Stage::Connecting { .. }, _)) => {
                 self.connect_next(id, (update, tunnel, Way::Switched), ctx);
             }
+            // The phone left before the old gNB could tell it. Without its session it might lose its
+            // connection, so it moves with it and hears of the end there.
+            Some((Stage::Releasing(release), _)) => {
+                release.moves();
+                let gnb = self
+                    .data_sessions
+                    .contexts
+                    .get(&id)
+                    .and_then(DataSession::path_switched);
+                self.answer_update(update, Ok(Updated { nas: None, gnb }), ctx);
+                self.tell_of_release_soon(id, ctx);
+            }
             _ => self.answer_update(update, Err(not_switched(Error::SystemFailure)), ctx),
         }
     }

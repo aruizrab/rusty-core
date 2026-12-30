@@ -379,14 +379,8 @@ impl Smf {
         }
         let failure = SetupFailureTransfer::decode(&transfer.0).ok();
         let cause = failure.map(|failure| failure.cause);
-        let is_elsewhere = matches!(
-            cause,
-            Some(Cause::RadioNetwork(
-                CauseRadioNetwork::NgIntraSystemHandoverTriggered
-                    | CauseRadioNetwork::XnHandoverTriggered
-                    | CauseRadioNetwork::UnknownPduSessionId
-            ))
-        );
+        let is_elsewhere = is_handover(cause)
+            || cause == Some(Cause::RadioNetwork(CauseRadioNetwork::UnknownPduSessionId));
         let Some(modification) = self.modification(id) else {
             return;
         };
@@ -549,4 +543,15 @@ impl Smf {
 fn with_terms(for_gnb: &Transfer, terms: &Terms) -> Option<Transfer> {
     let uplink = SetupRequestTransfer::decode(&for_gnb.0).ok()?.uplink;
     rules::setup_request(terms, uplink).encode().ok()
+}
+
+/// Whether a gNB says that the phone goes to another one.
+pub(super) const fn is_handover(cause: Option<Cause>) -> bool {
+    matches!(
+        cause,
+        Some(Cause::RadioNetwork(
+            CauseRadioNetwork::NgIntraSystemHandoverTriggered
+                | CauseRadioNetwork::XnHandoverTriggered
+        ))
+    )
 }
