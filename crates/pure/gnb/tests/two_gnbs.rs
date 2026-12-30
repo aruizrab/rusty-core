@@ -363,19 +363,22 @@ enum InCore {
     SetUp(u32),
     /// Treats its flow in this way.
     Change(u8),
-    /// The UPF does not know its tunnel any more, and says so when a packet comes.
+    /// The UPF does not know its tunnel any more, and says so when a packet comes from the first gNB.
     Lose,
+    /// The same with a packet from the second one.
+    LoseAtSecond,
 }
 
 fn change_in_core(sim: &mut World, random: &mut RandomStream, events: &mut Seen) {
     let index = random.below(known(sim).len() as u64);
     let number = SESSIONS[usize::try_from(random.below(3)).unwrap()];
     let any = u8::try_from(random.below(5)).unwrap();
-    let steps: &[_] = match random.below(5) {
+    let steps: &[_] = match random.below(6) {
         0 => &[InCore::End],
         1 => &[InCore::SetUp(any.into())],
         2 => &[InCore::End, InCore::SetUp(any.into())],
         3 => &[InCore::Lose],
+        4 => &[InCore::LoseAtSecond],
         _ => &[InCore::Change(5 + any)],
     };
     for step in steps {
@@ -394,7 +397,10 @@ fn in_core(sim: &mut World, index: u64, number: u8, step: InCore, events: &mut S
     let (node, ran_ue_id) = known(sim)[usize::try_from(index).unwrap()];
     let amf_ue_id = amf_id(index);
     let message: ngap::Message = match step {
-        InCore::Lose => {
+        InCore::Lose | InCore::LoseAtSecond => {
+            let gnbs = GNBS.into_iter();
+            let is_there = |it: &NodeId| (*it == node) == matches!(step, InCore::Lose);
+            let gnbs: Vec<_> = gnbs.filter(is_there).collect();
             // Only one of them can exist.
             for tunnel in 0..=FIRST_TUNNEL {
                 let unknown = Packet {
@@ -407,7 +413,9 @@ fn in_core(sim: &mut World, index: u64, number: u8, step: InCore, events: &mut S
                     },
                 };
                 let datagram = TunnelDatagram::new(unknown.encode().unwrap());
-                sim.send(UPF, node, Message::N3(datagram), events);
+                for gnb in &gnbs {
+                    sim.send(UPF, *gnb, Message::N3(datagram.clone()), events);
+                }
             }
             return;
         }
@@ -686,10 +694,12 @@ fn gnbs_agree_on_what_the_core_changes_meanwhile() {
         (&[], GNB, add(OTHER_GNB, &[5, 6]), true),
         (&[5, 6], GNB, add(THIRD_GNB, &[]), true),
     ];
-    let changes: [&[InCore]; 7] = [
+    let changes: [&[InCore]; 9] = [
         &[InCore::End],
         &[InCore::Lose],
         &[InCore::Lose, InCore::SetUp(1)],
+        &[InCore::LoseAtSecond],
+        &[InCore::LoseAtSecond, InCore::Lose, InCore::SetUp(1)],
         &[InCore::Change(8)],
         &[InCore::End, InCore::SetUp(1)],
         &[InCore::End, InCore::SetUp(1), InCore::Change(8)],

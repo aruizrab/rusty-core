@@ -16,7 +16,8 @@ use common::{
     xn::{
         GUEST_KEY as KEY, about, accept as accept_handover, after, arrive as arrive_for_good,
         connected, connected_with, for_the_phone, from_phone, from_upf, guest_request as request,
-        guest_session as to_add, not_connected, radio, unexpected, with_session, xn,
+        guest_session as to_add, not_connected, radio, unexpected, unknown_tunnel, with_session,
+        xn,
     },
 };
 use rusty_core_codec::{
@@ -25,8 +26,8 @@ use rusty_core_codec::{
     rrc::{self, SecondGnbCommand},
     xnap::{
         self, Activity, ActivityNotification, AddedSession, Cause, CauseProtocol,
-        CauseRadioNetwork, Changed, NotAdded, NotChanged, Outcome, PhoneChange, RefusedSession,
-        ReleasedSessions, SNodeAdditionRequest, SNodeAdditionRequestAcknowledge,
+        CauseRadioNetwork, CauseTransport, Changed, NotAdded, NotChanged, Outcome, PhoneChange,
+        RefusedSession, ReleasedSessions, SNodeAdditionRequest, SNodeAdditionRequestAcknowledge,
         SNodeAdditionRequestReject, SNodeChangeConfirm, SNodeChangeRefuse, SNodeChangeRequired,
         SNodeModificationConfirm, SNodeModificationRefuse, SNodeModificationRequest,
         SNodeModificationRequestAcknowledge, SNodeModificationRequestReject,
@@ -755,6 +756,32 @@ fn the_gnb_gives_sessions_back() {
     // None, and one that is not here.
     assert_eq!(give_back(&mut bench, &[]), [IGNORED]);
     assert_eq!(give_back(&mut bench, &[5, 6]), [IGNORED]);
+}
+
+/// The first gNB finds out by itself when the phone sends something there.
+#[test]
+fn the_gnb_gives_back_what_the_upf_lost() {
+    let mut bench = serving();
+    let lost = || Did::Reported(Event::TunnelLost(Teid(500)));
+    let gives_back = || {
+        to_first(SNodeModificationRequired {
+            first_id: FIRST,
+            second_id: HERE,
+            cause: Some(Cause::Transport(
+                CauseTransport::TransportResourceUnavailable,
+            )),
+            released: Some(ReleasedSessions(some(&[5]))),
+        })
+    };
+    let again = || [lost(), gives_back()];
+    assert_eq!(bench.send(UPF, unknown_tunnel()), again());
+    // The answer is on its way.
+    assert_eq!(bench.send(UPF, unknown_tunnel()), [lost()]);
+    // The first gNB is busy, so this one asks again after the next packet.
+    xn(&mut bench, OTHER_GNB, NOT_TAKEN_BACK);
+    assert_eq!(bench.send(UPF, unknown_tunnel()), again());
+    xn(&mut bench, OTHER_GNB, TAKEN_BACK);
+    assert_serves(&bench, &[6]);
 }
 
 fn in_doubt() -> [Did; 3] {

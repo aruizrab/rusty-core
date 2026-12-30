@@ -16,15 +16,13 @@ use common::{
     xn::{
         BETTER, CAPABILITIES, FIRST_KEY, HERE, NEXT_HOP, THERE, about, after, arrive, arrived,
         connected, connected_with, from_phone, not_connected, radio, ready, sent_away_from,
-        switched, unexpected, with_key, with_session, xn,
+        switched, unexpected, unknown_tunnel, with_key, with_session, xn,
     },
 };
 use rusty_core_codec::{
-    gtpu::{self, Packet},
     ngap::{self, KGnb, ModifyRequestTransfer, SessionToModify, Transfer, Tunnel, TunnelAddress},
     rrc::{self, SecondGnbCommand},
     session::{Ambr, BitRate},
-    traffic::TunnelDatagram,
     xnap::{
         self, Activity, ActivityNotification, AddedSession, Algorithms, Bearers, Cause,
         CauseProtocol, CauseRadioNetwork, Changed, NotAdded, NotChanged, Outcome, PhoneChange,
@@ -988,21 +986,6 @@ fn the_second_gnb_hears_which_sessions_the_core_ends() {
     assert_eq!(done, [to_gnb(OTHER_GNB, release_request(1, true, normal))]);
 }
 
-/// The UPF does not know a session any more, the one with the lowest number.
-fn lost_in_upf(bench: &mut Bench) -> Vec<Did> {
-    let unknown = Packet {
-        teid: Teid(0),
-        sequence: Some(0),
-        container: None,
-        message: gtpu::Message::ErrorIndication {
-            teid: wanted().uplink.teid,
-            address: [192, 0, 2, 100].into(),
-        },
-    };
-    let datagram = TunnelDatagram::new(unknown.encode().unwrap());
-    on_xn(bench.send(UPF, Message::N3(datagram)))
-}
-
 /// TS 23.527 §5.3.3.1: the gNB lets it go without being asked by the core.
 #[test]
 fn the_second_gnb_hears_which_sessions_the_upf_lost() {
@@ -1011,9 +994,10 @@ fn the_second_gnb_hears_which_sessions_the_upf_lost() {
         to_release: to_release(&[5]),
         ..PhoneChange::default()
     });
-    assert_eq!(lost_in_upf(&mut bench), [release_5]);
+    // It means the session with the lowest number, because all have the same tunnel here.
+    assert_eq!(on_xn(bench.send(UPF, unknown_tunnel())), [release_5]);
     // The next one waits for the answer.
-    assert_eq!(lost_in_upf(&mut bench), []);
+    assert_eq!(on_xn(bench.send(UPF, unknown_tunnel())), []);
     let done = xn(&mut bench, OTHER_GNB, is_changed(&[], &[5], &[]));
     let normal = CauseRadioNetwork::NormalRelease;
     let expected = to_gnb(OTHER_GNB, release_request(1, true, normal));

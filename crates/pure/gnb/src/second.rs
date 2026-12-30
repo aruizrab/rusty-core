@@ -296,7 +296,8 @@ impl Gnb {
                 let is_done = own.is_some_and(|connection| {
                     self.move_sessions(connection.ran_id, &to_second, &to_first, ctx)
                 });
-                let is_done = is_done || self.give_back(phone, &to_first, ctx);
+                let cause = Cause::RadioNetwork(CauseRadioNetwork::ReduceLoad);
+                let is_done = is_done || self.give_back(phone, &to_first, cause, ctx);
                 if !is_done {
                     ctx.emit(|| Event::CommandIgnored { phone });
                 }

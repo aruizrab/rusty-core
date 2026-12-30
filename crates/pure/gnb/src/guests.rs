@@ -15,8 +15,8 @@ use rusty_core_codec::{
     rrc::{self, SecondGnbCommand},
     xnap::{
         Activity, ActivityNotification, AddedSession, AdmittedSession, Cause, CauseMisc,
-        CauseRadioNetwork, Changed, NotAdded, NotChanged, Outcome, PhoneChange, RefusedSession,
-        ReleasedSessions, SNodeAdditionRequest, SNodeAdditionRequestAcknowledge,
+        CauseRadioNetwork, CauseTransport, Changed, NotAdded, NotChanged, Outcome, PhoneChange,
+        RefusedSession, ReleasedSessions, SNodeAdditionRequest, SNodeAdditionRequestAcknowledge,
         SNodeAdditionRequestReject, SNodeChangeConfirm, SNodeChangeRefuse, SNodeChangeRequired,
         SNodeModificationConfirm, SNodeModificationRefuse, SNodeModificationRequest,
         SNodeModificationRequestAcknowledge, SNodeModificationRequestReject,
@@ -508,12 +508,29 @@ impl Gnb {
         true
     }
 
+    /// A UPF does not know the tunnel of a session of a guest any more. TS 23.527 §5.3.3.1 leaves out
+    /// what a second gNB does. It gives the session back, so that the first one finds out as well when
+    /// the phone sends something there, and tells the core. If the first gNB is busy, the next packet
+    /// makes this one ask again.
+    pub(crate) fn guest_lost_uplink(
+        &mut self,
+        id: RanUeNgapId,
+        session: PduSessionId,
+        ctx: &mut Ctx<'_>,
+    ) {
+        if let Some(phone) = self.guests.phone_of(id) {
+            let cause = Cause::Transport(CauseTransport::TransportResourceUnavailable);
+            self.give_back(phone, &[session], cause, ctx);
+        }
+    }
+
     /// Gives sessions of a guest back to its first gNB (§8.3.4.2). Returns whether the gNB can ask
     /// for that now.
     pub(crate) fn give_back(
         &mut self,
         phone: NodeId,
         sessions: &[PduSessionId],
+        cause: Cause,
         ctx: &mut Ctx<'_>,
     ) -> bool {
         let Some((id, guest)) = self.guests.served(phone) else {
@@ -529,7 +546,7 @@ impl Gnb {
         let request = SNodeModificationRequired {
             first_id: guest.first_id,
             second_id: guest.second_id,
-            cause: Some(Cause::RadioNetwork(CauseRadioNetwork::ReduceLoad)),
+            cause: Some(cause),
             released: Some(ReleasedSessions(sessions.clone())),
         };
         send_xn(guest.first, request, ctx);

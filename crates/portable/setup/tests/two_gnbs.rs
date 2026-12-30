@@ -199,6 +199,46 @@ fn a_phone_sends_packets_over_its_second_gnb() {
     assert_eq!(guests(&simulation), 0);
 }
 
+/// Only the second gNB notices it, because the packets go there. It gives the session back, and the
+/// first one lets it go after the next packet.
+#[test]
+fn a_session_that_the_upf_lost_ends_at_both_gnbs() {
+    let restart = "timeline:\n  crash: {at: 5s, who: upf, do: restart}\n";
+    let yaml = EXAMPLE.replace("timeline:\n", restart);
+    let mut simulation = simulation(&yaml.replace("    device: smartphone\n", ""));
+    let node = |name: &str| {
+        let mut names = simulation.names.iter();
+        *names.find(|(_, it)| *it == name).expect("a node").0
+    };
+    let [bus, west, middle] = ["bus-1", "west", "middle"].map(node);
+    let mut found = Seen::default();
+    wait(&mut simulation, 4000, &mut found);
+    let command = Command::AddSecond {
+        phone: bus,
+        gnb: middle,
+        sessions: vec![],
+    };
+    let message = gnb::Message::Command(command).into();
+    simulation.sim.send(west, west, message, &mut found);
+    wait(&mut simulation, 1100, &mut found);
+    let sessions = |simulation: &Simulation| {
+        let mut gnbs = gnbs(simulation).into_iter();
+        let (_, gnb) = gnbs.find(|(id, _)| *id == west).expect("a gNB");
+        let second = gnb.second_of(bus).map(|(second, _)| second);
+        (gnb.data_sessions(bus).count(), second)
+    };
+    // One ping for each gNB. Neither gets an answer.
+    for expected in [(1, Some(middle)), (1, None), (0, None)] {
+        assert_eq!(sessions(&simulation), expected);
+        let ping = ue::Command::Ping {
+            session: PduSessionId::new(1).expect("a valid number"),
+            to: Ipv4Addr::new(198, 51, 100, 1),
+        };
+        simulation.sim.send(bus, bus, ping.into(), &mut found);
+        wait(&mut simulation, 200, &mut found);
+    }
+}
+
 fn simulation(yaml: &str) -> Simulation {
     let scenario = Scenario::parse(yaml).expect("a valid scenario");
     let mut simulation = Simulation::new(&scenario).expect("a scenario that can run");

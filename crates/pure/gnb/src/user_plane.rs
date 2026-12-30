@@ -166,6 +166,8 @@ impl Gnb {
         }
         if let Some(connection) = self.connections.of_ran_id(id) {
             self.let_go(connection, session, ctx);
+        } else {
+            self.guest_lost_uplink(id, session, ctx);
         }
     }
 

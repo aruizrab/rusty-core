@@ -426,6 +426,20 @@ pub(crate) fn from_upf(tunnel: u32) -> Message {
     Message::N3(TunnelDatagram::new(packet.encode().unwrap()))
 }
 
+/// The UPF does not know the tunnel of [`wanted`] any more.
+pub(crate) fn unknown_tunnel() -> Message {
+    let packet = Packet {
+        teid: Teid(0),
+        sequence: Some(0),
+        container: None,
+        message: gtpu::Message::ErrorIndication {
+            teid: wanted().uplink.teid,
+            address: [192, 0, 2, 100].into(),
+        },
+    };
+    Message::N3(TunnelDatagram::new(packet.encode().unwrap()))
+}
+
 /// The same packet for the phone.
 pub(crate) fn for_the_phone(number: u8) -> Did {
     let downlink = Downlink::Data {
