@@ -2421,6 +2421,8 @@ fn a_saved_phone_keeps_its_sessions() {
             before_planning(&bench.ask_for(3, ims.clone()), 3),
             must_wait
         );
+        // Without a plan, it asks only when a step says so.
+        assert_eq!(bench.close(3), withdrawn(3));
         assert_eq!(bench.smf(2, 2, accept()), [opened(2, &accept())]);
         assert_eq!(bench.wait(TIMER), [asked_to_close(1, 4)]);
         let regular = SmCause::RegularDeactivation;

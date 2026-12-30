@@ -149,8 +149,8 @@ test("a phone keeps its data session in a handover only if the core says so", as
   // It has none in the first handover, and a new one in the second.
   assert.equal(keeps(await run([losing(whole, answer)])), 1);
   // The UPF has forgotten the session, so the SMF ends it during the handover. The phone has another one in the second.
-  const first = whole.steps.findIndex(({ name }) => name === "Path switch request");
-  const forgotten = await run([restarting(whole, first, "upf")]);
+  const answered = whole.steps.findIndex(({ says }) => says.some((text) => text.includes("back at the phone")));
+  const forgotten = await run([restarting(whole, answered + 1, "upf")]);
   assert.equal(keeps(forgotten), 1);
   assert.ok(forgotten.steps.some(({ says }) => says.some((text) => text.includes("will ask for a data session again"))));
 });
