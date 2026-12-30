@@ -4,7 +4,8 @@ use core::time::Duration;
 use rusty_core_node::Time;
 use serde::{Deserialize, Serialize};
 
-use crate::{Position, field::mix};
+use crate::Position;
+use rusty_core_types::mix;
 
 /// The shortest time between two turns. It only matters where there is nowhere to go.
 const SHORTEST_LEG: Duration = Duration::from_millis(1);

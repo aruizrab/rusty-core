@@ -14,7 +14,9 @@ use crate::file::{
     self, MIN_MEASURE_EVERY, Problems, TablesFile, Time, Word, check_periodic_update, check_slices,
     check_tables, other_than_usual, present, table_formats, word,
 };
-use crate::{Ciphering, Interface, MEASURE_EVERY, Problem, TableFormat, spanned::Spanned};
+use crate::{
+    Ciphering, Interface, MEASURE_EVERY, Problem, TableFormat, UserTraffic, spanned::Spanned,
+};
 
 mod keys;
 mod n6;
@@ -39,6 +41,8 @@ pub struct Configuration {
     pub slices: Vec<Snssai>,
     /// Encryption of NAS signaling.
     pub ciphering: Ciphering,
+    /// Protection of the packets of phones on the radio.
+    pub user_traffic: UserTraffic,
     /// How often a phone without a connection says that it is still there, if not as often as
     /// usual.
     pub periodic_update: Option<Duration>,
@@ -51,6 +55,9 @@ pub struct Configuration {
     /// The gNBs that may attach, with the addresses that they have on N2 and N3. Without a
     /// list, every gNB may.
     pub gnbs: Option<BTreeMap<GnbId, BTreeSet<IpAddr>>>,
+    /// Whether something else protects N2 and N3 on the way to gNBs, as TS 33.501 §9.2 and §9.3
+    /// want. The core cannot see that.
+    pub protected_links: bool,
     /// Where Prometheus can ask for measurements. Without an address, it cannot.
     pub metrics: Option<SocketAddr>,
     /// What to record, if anything is recorded.
@@ -168,6 +175,8 @@ struct File {
     n6: n6::N6File,
     #[serde(default, deserialize_with = "present")]
     gnbs: Option<Spanned<Vec<GnbFile>>>,
+    #[serde(default)]
+    protected_links: bool,
     #[serde(default, deserialize_with = "present")]
     metrics: Option<MetricsFile>,
     #[serde(default)]
@@ -181,6 +190,8 @@ struct NetworkFile {
     slices: Spanned<Vec<Spanned<Snssai>>>,
     #[serde(default, deserialize_with = "word")]
     ciphering: Ciphering,
+    #[serde(default)]
+    user_traffic: UserTraffic,
     #[serde(default, deserialize_with = "present")]
     periodic_update: Option<Spanned<Time>>,
 }
@@ -424,6 +435,7 @@ impl File {
             plmn: self.network.plmn,
             slices,
             ciphering: self.network.ciphering,
+            user_traffic: self.network.user_traffic,
             periodic_update: other_than_usual(self.network.periodic_update),
             n2: N2 {
                 addresses: addresses.unwrap_or_else(|| vec![LOCAL.into()]),
@@ -433,6 +445,7 @@ impl File {
             n3_address: self.n3.address.map_or(LOCAL, |address| address.value),
             n6: self.n6.into(),
             gnbs,
+            protected_links: self.protected_links,
             metrics: self.metrics.map(|metrics| {
                 let address = metrics.address.value.to_canonical();
                 SocketAddr::new(address, metrics.port.value)

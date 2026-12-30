@@ -65,6 +65,7 @@ network:
   plmn: 999-70               # Mobile country code and network code.
   slices: [1, 2-0000FF]      # Type, and a differentiator if there is one. 1 to 16 slices.
   ciphering: nea2            # Encryption of the signaling of phones, or nea0 for none.
+  user_traffic: {integrity: required, ciphering: required} # What gNBs do with the packets of phones, see below.
   periodic_update: 1h        # How often sleeping phones say that they are there, see docs/scenarios.md.
 n2:
   addresses: [127.0.0.5]     # Where gNBs connect, on SCTP port 38412.
@@ -81,6 +82,7 @@ n6:
 gnbs:                        # Who may attach. Every gNB if absent.
   - id: 000001/24            # The number in hexadecimal, and its size in bits.
     addresses: [127.0.0.1]   # Those that it has on N2 and N3.
+protected_links: false       # Something protects N2 and N3 on the way to other machines, so do not warn.
 metrics:                     # Prometheus can ask for measurements. Not at all if absent.
   address: 127.0.0.5         # Where it asks.
   port: 9464
@@ -101,6 +103,12 @@ gNBs are told the addresses, so each has to be one that the machine has, and "an
 use one that others can reach, read [who may attach](#who-may-attach).
 
 There is one data network, `internet`. Phones get an IPv4 address there.
+
+The core tells gNBs to encrypt what phones send and receive over the radio, and to protect it against changes
+([the values](scenarios.md#protection-of-packets)). With `required`, a gNB that cannot do that refuses the data session. So a
+phone never does without protection. If a gNB cannot protect the integrity of packets, or a phone only up to 64 kbit/s
+(TS 24.501 §9.11.4.7), choose `integrity: preferred` or `not_needed`. The core believes what a gNB says about it, and between gNB and core, packets
+[need other protection](#links-to-other-machines).
 
 The core tells the phone and its gNB that each data session may receive 100 Mbit/s and send 50 Mbit/s, and tells the gNB
 that all those of a phone together may use 1 Gbit/s each way. It does not enforce that itself, but a gNB or phone may.
@@ -206,7 +214,8 @@ listen reads that too.
 
 What the core does about it:
 
-- By default, only its own machine reaches it. It warns if others can, and there is no list of gNBs.
+- By default, only its own machine reaches it. If others can, it warns that the links are open, and also if there is no
+  list of gNBs.
 - With a list, it ends connections and drops packets from other addresses, and refuses gNBs of other networks or with
   other identities. The addresses are those that the core sees. A gNB also tells the core its address for N3, which has
   to be the same, so a router between them must not change addresses. The core does not check which gNB on the list has
@@ -265,8 +274,9 @@ In these files, the core has the address `10.200.53.11` and the gNB `10.200.53.2
    sudo systemctl restart strongswan
    ```
 
-Then start the core and the gNB. `sudo swanctl --list-sas` shows the connection once the gNB sent something, and `sudo nft
-list table inet radio_links` how many packets the firewall dropped.
+Then set `protected_links: true` in the configuration of the core, so that it does not warn at every start. It cannot
+check that itself. Start the core and the gNB. `sudo swanctl --list-sas` shows the connection once the gNB sent
+something, and `sudo nft list table inet radio_links` how many packets the firewall dropped.
 
 - **The firewall is not optional.** It drops everything for N2 and N3 that is not in IPsec. Without it, other machines
   still reach the core without a certificate, and the two talk unencrypted if strongSwan does not run. It adds its own

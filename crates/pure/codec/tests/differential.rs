@@ -172,6 +172,43 @@ fn flow_parameters(dropped: bool) -> [(u64, QosFlowLevelQosParameters); 2] {
     ]
 }
 
+/// That of [`samples::security_policy`].
+fn security_indication() -> SecurityIndication {
+    let downlink = oxirush_ngap::encode(&MaximumIntegrityProtectedDataRate::bitrate64kbs);
+    let extension = ProtocolExtensionField {
+        id: ProtocolExtensionID(151),
+        criticality: Criticality::Ignore,
+        extension_value: downlink.unwrap().into(),
+    };
+    SecurityIndication {
+        integrity_protection_indication: IntegrityProtectionIndication::preferred,
+        confidentiality_protection_indication: ConfidentialityProtectionIndication::not_needed,
+        maximum_integrity_protected_data_rate_ul: Some(
+            MaximumIntegrityProtectedDataRate::maximum_UE_rate,
+        ),
+        ie_extensions: Some(ProtocolExtensionContainer(vec![extension])),
+    }
+}
+
+/// That of [`samples::path_switched_transfer`].
+fn all_required() -> SecurityIndication {
+    SecurityIndication {
+        integrity_protection_indication: IntegrityProtectionIndication::required,
+        confidentiality_protection_indication: ConfidentialityProtectionIndication::required,
+        maximum_integrity_protected_data_rate_ul: Some(
+            MaximumIntegrityProtectedDataRate::maximum_UE_rate,
+        ),
+        ie_extensions: None,
+    }
+}
+
+/// That of [`samples::PROTECTED`].
+const SECURITY_RESULT: SecurityResult = SecurityResult {
+    integrity_protection_result: IntegrityProtectionResult::performed,
+    confidentiality_protection_result: ConfidentialityProtectionResult::not_performed,
+    ie_extensions: None,
+};
+
 /// The part of [`samples::setup_request_transfer`], on request with everything set that
 /// is dropped.
 fn setup_request_transfer(dropped: bool) -> Vec<u8> {
@@ -199,6 +236,7 @@ fn setup_request_transfer(dropped: bool) -> Vec<u8> {
             [1, 2, 3, 4],
         )),
         ie::PDUSessionType::field_of::<Transfer>(PDUSessionType::ipv4v6),
+        ie::SecurityIndication::field_of::<Transfer>(security_indication()),
         ie::QosFlowSetupRequestList::field_of::<Transfer>(flows),
     ];
     let transfer = PDUSessionResourceSetupRequestTransfer {
@@ -229,7 +267,7 @@ fn setup_response_transfer(dropped: bool) -> Vec<u8> {
             ie_extensions: None,
         },
         additional_dl_qos_flow_per_tnl_information: None,
-        security_result: None,
+        security_result: Some(SECURITY_RESULT),
         qos_flow_failed_to_setup_list: Some(QosFlowListWithCause(vec![failed])),
         ie_extensions: None,
     })
@@ -376,7 +414,7 @@ fn handover_accepted_transfer() -> Vec<u8> {
     encoded(&HandoverRequestAcknowledgeTransfer {
         dl_ngu_up_tnl_information: tunnel(&[192, 0, 2, 2], [0xFF; 4]),
         dl_forwarding_up_tnl_information: Some(both_addresses()),
-        security_result: None,
+        security_result: Some(SECURITY_RESULT),
         qos_flow_setup_response_list: QosFlowListWithDataForwarding(vec![
             flow(1, true),
             flow(2, false),
@@ -734,6 +772,14 @@ fn handover() -> Vec<NGAPPDU<'static>> {
 }
 
 /// The messages about a path switch, for [`theirs`].
+fn security_information() -> UserPlaneSecurityInformation {
+    UserPlaneSecurityInformation {
+        security_result: SECURITY_RESULT,
+        security_indication: security_indication(),
+        ie_extensions: None,
+    }
+}
+
 fn path_switch() -> Vec<NGAPPDU<'static>> {
     let not_switched = || {
         encoded(&PathSwitchRequestSetupFailedTransfer {
@@ -764,7 +810,7 @@ fn path_switch() -> Vec<NGAPPDU<'static>> {
                     path_switch_request_transfer: encoded(&PathSwitchRequestTransfer {
                         dl_ngu_up_tnl_information: tunnel(&[192, 0, 2, 2], [0xFF; 4]),
                         dl_ngu_tnl_information_reused: None,
-                        user_plane_security_information: None,
+                        user_plane_security_information: Some(security_information()),
                         qos_flow_accepted_list: QosFlowAcceptedList(vec![
                             accepted(1),
                             accepted(63),
@@ -802,7 +848,7 @@ fn path_switch() -> Vec<NGAPPDU<'static>> {
                     path_switch_request_acknowledge_transfer: encoded(
                         &PathSwitchRequestAcknowledgeTransfer {
                             ul_ngu_up_tnl_information: Some(both_addresses()),
-                            security_indication: None,
+                            security_indication: Some(all_required()),
                             ie_extensions: None,
                         }
                     )
