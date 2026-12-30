@@ -474,11 +474,10 @@ impl ProfileFile {
         self.traffic.is_some()
     }
 
-    /// Whether they move by themselves and have a data session, as far as the keys say.
-    pub(super) fn moves_with_session(&self) -> bool {
+    /// Whether they move by themselves if they have a place.
+    pub(super) fn moves(&self) -> bool {
         let mobility = self.mobility.as_ref();
         mobility.is_some_and(|mobility| !mobility.value.is_still())
-            && (self.open_session_after.is_some() || self.sends())
     }
 
     /// Whether they do so as soon as they have the session of `open_session_after`.

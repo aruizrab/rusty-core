@@ -734,7 +734,7 @@ fn a_hint_says_that_phones_can_leave_their_upf() {
         ),
         (
             at_edge
-                .replace("open_session_after: 1s, ", "")
+                .replace(&format!("open_session_after: 1s, {APP}, "), "")
                 .replace(
                     "timeline:",
                     "timeline:\n  open: {at: 5s, who: many, do: open_session}",

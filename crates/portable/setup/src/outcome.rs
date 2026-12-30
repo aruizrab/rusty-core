@@ -176,8 +176,9 @@ struct Explained {
     no_room: BTreeMap<Ipv4Addr, Amount>,
     /// The phones that were at a gNB that the UPF of their session does not reach.
     out_of_reach: BTreeSet<NodeId>,
-    /// If there are such phones, everything that UPFs dropped, by the address of the phone.
-    dropped: BTreeMap<Ipv4Addr, Amount>,
+    /// What waited for phones until the core gave it up, by their address. It explains only what those
+    /// phones miss.
+    not_wanted: BTreeMap<Ipv4Addr, Amount>,
 }
 
 impl Explained {
@@ -203,11 +204,11 @@ impl Explained {
             }
             if let AnyNode::Upf(upf) = node {
                 for (_, session) in upf.sessions() {
-                    let amount = session.traffic().dropped;
-                    if !found.out_of_reach.is_empty() && amount != Amount::default() {
+                    let amount = session.traffic().not_wanted;
+                    if amount != Amount::default() {
                         let phones = session.rules().phones().into_iter();
                         found
-                            .dropped
+                            .not_wanted
                             .extend(phones.map(|address| (address, amount)));
                     }
                     let amount = session.traffic().no_room;
@@ -233,13 +234,11 @@ impl Explained {
         if received == wanted {
             return true;
         }
-        // What found no room is a part of what was dropped.
-        let dropped = if self.out_of_reach.contains(&id) {
-            &self.dropped
-        } else {
-            &self.no_room
-        };
-        is_everything([wanted, received, left], of_phone(dropped, phone))
+        let no_room = of_phone(&self.no_room, phone);
+        let not_wanted = of_phone(&self.not_wanted, phone);
+        let not_wanted = not_wanted.filter(|_| self.out_of_reach.contains(&id));
+        let dropped = no_room.into_iter().chain(not_wanted);
+        is_everything([wanted, received, left], dropped.reduce(Amount::plus))
     }
 
     /// How many packets of its traffic a phone missed because it was at a gNB that its UPF does not
@@ -251,9 +250,9 @@ impl Explained {
         let left = self.left.get(&id).copied().unwrap_or_default();
         let no_room = of_phone(&self.no_room, phone).unwrap_or_default();
         let known = received.plus(left).plus(no_room);
-        let dropped = of_phone(&self.dropped, phone).unwrap_or_default();
+        let not_wanted = of_phone(&self.not_wanted, phone).unwrap_or_default();
         let missing = wanted.packets.saturating_sub(known.packets);
-        missing.min(dropped.packets)
+        missing.min(not_wanted.packets)
     }
 }
 

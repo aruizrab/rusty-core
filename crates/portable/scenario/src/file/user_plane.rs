@@ -8,6 +8,7 @@ use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_saphyr::Location;
 
+use super::timeline::ActionWord;
 use super::{File, Problems, SliceText, check_repeated_slices, no_gnb, present, without_default};
 use crate::{
     Name, Upf, UpfChoice,
@@ -454,6 +455,9 @@ impl File {
     /// Says which groups move between gNBs that the UPF of their data sessions does not all reach. A data
     /// session keeps its UPF, so it carries nothing at some of them.
     pub(super) fn reach_hints(&self, hints: &mut Problems) {
+        // Whose sessions they open is not worth finding out.
+        let mut steps = self.timeline.values();
+        let steps_open = steps.any(|step| step.word() == ActionWord::OpenSession);
         for group in self.groups.values() {
             let gnbs = &group.gnbs;
             let gnbs: Vec<_> = gnbs.value.iter().map(|gnb| &gnb.value).collect();
@@ -461,7 +465,8 @@ impl File {
             // Without a place, `mobility` does nothing.
             let mut lost = portions
                 .filter(|_| group.place().is_some())
-                .filter(|portion| portion.count > 0 && portion.keys.moves_with_session())
+                .filter(|portion| portion.count > 0 && portion.keys.moves())
+                .filter(|portion| steps_open || portion.keys.open_session_after.is_some())
                 .filter_map(|portion| self.leaves_its_upf(&gnbs, portion.only_slice()));
             if let Some((from, upf, to)) = lost.next() {
                 let message = format!(

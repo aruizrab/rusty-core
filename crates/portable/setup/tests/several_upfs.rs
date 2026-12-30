@@ -555,3 +555,25 @@ fn nobody_is_out_of_reach_if_the_upf_reaches_both_gnbs() {
     assert!(!line.contains(AWAY), "{line}");
     assert_eq!(notes, [""; 0]);
 }
+
+/// That a phone was out of reach explains only what waited for it in vain.
+#[test]
+fn a_loss_with_another_reason_still_makes_a_run_fail() {
+    let yaml = LEAVING
+        .replace(
+            "edge: {gnbs: [west]}",
+            "edge: {gnbs: [west], servers: [cache]}",
+        )
+        .replace("radio:", "  servers: {cache: {}}\nradio:")
+        .replace("app: {", "app: {uplink: {packets: 1, octets: 300}, ");
+
+    // The UPF drops all that the phones send, because it has no way to the internet.
+    let (line, failed, notes) = verdict(&yaml);
+
+    assert_eq!(number(&line, "received"), 0);
+    assert_eq!(number(&line, AWAY), 10);
+    assert!(!line.contains("packets there"), "{line}");
+    assert_eq!(failed.len(), 10, "{failed:?}");
+    assert!(failed[0].starts_with("g-1 got 0 of "), "{failed:?}");
+    assert_eq!(notes[0], "g-1 was at a gNB that its UPF does not reach");
+}
