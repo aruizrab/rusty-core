@@ -159,6 +159,7 @@ use serde::{Deserialize, Serialize};
 
 use association::Association;
 use data_sessions::DataSessions;
+pub use data_sessions::InUpf;
 pub use interface::{
     ChangeFailure, Command, Event, Loss, Message, NewSession, NotForwarded, NotSent, Operation,
     Timer,

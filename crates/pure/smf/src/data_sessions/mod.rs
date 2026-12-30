@@ -397,7 +397,47 @@ fn answer_other_session(message: &sm::Message) -> Option<NasContainer> {
     })
 }
 
+/// What a data session has in a UPF.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct InUpf<'a> {
+    /// The permanent identity of the phone.
+    pub supi: Supi,
+    /// The number that the phone gave the session.
+    pub session: PduSessionId,
+    /// The UPF.
+    pub upf: NodeId,
+    /// What the SMF calls it on N4.
+    pub local: Seid,
+    /// What the UPF calls it there, once the SMF knows that.
+    pub remote: Option<Seid>,
+    /// The address that the phone has in it.
+    pub address: Ipv4Addr,
+    /// The slice.
+    pub slice: Snssai,
+    /// The data network that it leads to.
+    pub data_network: &'a Dnn,
+}
+
 impl Smf {
+    /// The data sessions that have something in a UPF, or are about to.
+    pub fn sessions_in_upfs(&self) -> impl Iterator<Item = InUpf<'_>> {
+        self.data_sessions.contexts.values().filter_map(|context| {
+            let local = context.user_plane?;
+            let session = self.sessions.get(&local)?;
+            let plane = self.data_sessions.user_planes.get(&local)?;
+            Some(InUpf {
+                supi: context.supi,
+                session: context.session,
+                upf: session.upf,
+                local,
+                remote: session.remote(),
+                address: plane.address,
+                slice: plane.slice,
+                data_network: &plane.dnn,
+            })
+        })
+    }
+
     /// The data sessions that it has a context for, with the address of each that has one.
     pub fn data_sessions(&self) -> impl Iterator<Item = (Supi, PduSessionId, Option<Ipv4Addr>)> {
         self.data_sessions.contexts.values().map(|session| {

@@ -177,6 +177,19 @@ impl Rows {
         self.steps.extend(steps);
     }
 
+    /// Follows the next event without its row. What of it arrives later has to be read again then.
+    pub(crate) fn follow(&mut self, event: &RunEvent<'_, Message, Timer, Event>) {
+        if !self.has_waited(event) {
+            self.limited(event);
+        }
+        self.labels.next(event, &self.steps);
+    }
+
+    /// Forgets the names of what is under way, which are found out again when it arrives.
+    pub(crate) fn forget_names(&mut self) {
+        self.under_way.clear();
+    }
+
     /// The row of the next event, or `None` if it is told in the row of a later one. `names` says
     /// what to call the nodes.
     ///
@@ -205,18 +218,7 @@ impl Rows {
         sent: Option<&mut Sent>,
         names: &'a BTreeMap<NodeId, String>,
     ) -> io::Result<bool> {
-        if let EventKind::Reported(Event::Limit(LimitEvent::Waited {
-            limit, nanos, part, ..
-        })) = event.kind
-            && let Some(cause) = event.cause
-        {
-            let turn = Turn {
-                limit: *limit,
-                waited: *nanos,
-                part: *part,
-            };
-            let end = self.limited.partition_point(|(other, _)| *other <= cause);
-            self.limited.insert(end, (cause, turn));
+        if self.has_waited(event) {
             // They count the parts that are under way.
             self.labels.next(event, &self.steps);
             return Ok(false);
@@ -237,6 +239,27 @@ impl Rows {
             self.under_way.insert(event.id, called);
         }
         Ok(true)
+    }
+
+    /// Remembers that a message waited at a limit, if the event says that, for the row of its arrival.
+    fn has_waited(&mut self, event: &RunEvent<'_, Message, Timer, Event>) -> bool {
+        let EventKind::Reported(Event::Limit(LimitEvent::Waited {
+            limit, nanos, part, ..
+        })) = event.kind
+        else {
+            return false;
+        };
+        let Some(cause) = event.cause else {
+            return false;
+        };
+        let turn = Turn {
+            limit: *limit,
+            waited: *nanos,
+            part: *part,
+        };
+        let end = self.limited.partition_point(|(other, _)| *other <= cause);
+        self.limited.insert(end, (cause, turn));
+        true
     }
 
     /// What limits did to a message, if it arrives with this event.
@@ -390,6 +413,12 @@ impl<W: Write + Send> Tables<W> {
         })
     }
 
+    /// Goes on with what somebody else has followed. Nothing may be in the files yet.
+    pub(crate) fn go_on_from(&mut self, rows: Rows) {
+        self.rows = rows;
+        self.missed();
+    }
+
     /// As [`Rows::add_steps`].
     pub(crate) fn add_steps(&mut self, steps: Vec<NamedStep>) {
         self.rows.add_steps(steps);
@@ -423,7 +452,7 @@ impl<W: Write + Send> Tables<W> {
     /// Events are missing. Messages under way may have arrived in them, and must not be remembered
     /// forever. The names of the others are found out again when they arrive.
     pub(crate) fn missed(&mut self) {
-        self.rows.under_way.clear();
+        self.rows.forget_names();
     }
 
     /// How many octets the files get only at the end, besides rows that wait.

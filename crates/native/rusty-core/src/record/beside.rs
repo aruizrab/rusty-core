@@ -8,7 +8,7 @@ use std::thread::{self, JoinHandle};
 
 use rusty_core_dataset::{Missing, Needed, News};
 use rusty_core_gnb::{Downlink, Uplink};
-use rusty_core_node::{EventKind, OwnedEvent, RunEvent};
+use rusty_core_node::{EventId, EventKind, OwnedEvent, RunEvent};
 use rusty_core_setup::{Event, Message, Timer};
 
 use super::{Keeper, Place};
@@ -91,7 +91,14 @@ pub(super) struct Beside {
 impl Beside {
     /// Records on this thread if the system does not let the program start another one, for example
     /// in a container that limits them.
-    pub(super) fn start(keeper: Keeper, queue: Queue, stack: usize) -> Place {
+    ///
+    /// `joined` is the first event, if the recording starts in the middle of a run.
+    pub(super) fn start(
+        keeper: Keeper,
+        queue: Queue,
+        joined: Option<EventId>,
+        stack: usize,
+    ) -> Place {
         let Queue { room, behind } = queue;
         // It would be lost if the thread took it before anybody knows that there is one.
         let (give, given) = channel();
@@ -107,6 +114,11 @@ impl Beside {
             return Place::Here(keeper);
         };
         drop(give.send(keeper)); // The thread waits for it.
+        let mut needed = Needed::default();
+        if let Some(first) = joined {
+            // What was sent before can still arrive.
+            needed.missed(first);
+        }
         Place::Beside(Self {
             behind,
             room,
@@ -116,7 +128,7 @@ impl Beside {
             thread,
             batch: Vec::with_capacity(EVENTS),
             octets: 0,
-            needed: Needed::default(),
+            needed,
             gap: None,
             has_ended: false,
         })
@@ -263,9 +275,9 @@ mod tests {
     use std::fs;
     use std::path::{Path, PathBuf};
 
-    use rusty_core_dataset::{Known, Recorder};
+    use rusty_core_dataset::{History, Known, Recorder};
     use rusty_core_node::{Observer, Time};
-    use rusty_core_playback::{Playback, Until};
+    use rusty_core_playback::{Playback, Rest, Until};
     use rusty_core_scenario::Scenario;
     use rusty_core_setup::{AnyNode, Simulation};
     use serde_json::Value;
@@ -292,6 +304,7 @@ mod tests {
             readers: Readers::Usual,
             limit: None,
             beside,
+            joined: None,
         };
         let new = |create| Recorder::new(&scenario, yaml, names, addresses, create);
         let recording = Recording::start(directory, &options, new).unwrap();
@@ -351,7 +364,8 @@ timeline: {late-registers: {at: 0s, who: late, do: register}}
             }
             let until = Until::Time(Time::MAX);
             run.advance(until, u64::MAX, &mut recording.observer());
-            run.describe(recording.recorder().unwrap()).unwrap();
+            run.describe(recording.recorder().unwrap(), Rest::Never)
+                .unwrap();
             let completed = recording.finish(Some(run.simulation())).unwrap();
             fs::remove_dir_all(directory).unwrap();
             completed.checksum
@@ -359,6 +373,47 @@ timeline: {late-registers: {at: 0s, who: late, do: register}}
         let here = recorded("news-here", None);
         assert_eq!(recorded("news-beside", Some(Queue::SIMULATION)), here);
         assert_eq!(recorded("news-skip", Some(Queue::live(true))), here);
+    }
+
+    struct Follow<'a>(&'a mut History);
+
+    impl Observer<AnyNode> for Follow<'_> {
+        fn event(&mut self, event: &RunEvent<'_, Message, Timer, Event>) {
+            self.0.follow(event);
+        }
+    }
+
+    #[test]
+    fn whichever_thread_records_can_join_a_run() {
+        let recorded = |name: String, after, beside| {
+            let directory = directory(&name);
+            let mut run = Playback::new(TRAFFIC).unwrap();
+            let mut history = History::new(run.scenario(), run.simulation());
+            run.advance(Until::Steps(after), u64::MAX, &mut Follow(&mut history));
+            let options = Options {
+                readers: Readers::Usual,
+                limit: None,
+                beside,
+                joined: Some(run.moment().next_event),
+            };
+            let new = |create| {
+                let (scenario, yaml) = (run.scenario(), run.yaml());
+                Recorder::join(&history, run.simulation(), scenario, yaml, create)
+            };
+            let mut recording = Recording::start(&directory, &options, new).unwrap();
+            let until = Until::Steps(200);
+            run.advance(until, u64::MAX, &mut recording.observer());
+            let completed = recording.finish(None).unwrap();
+            fs::remove_dir_all(directory).unwrap();
+            completed.checksum
+        };
+        // After some of these steps, messages are under way whose sending was not recorded.
+        for after in 100..110 {
+            let here = recorded(format!("join-here-{after}"), after, None);
+            let queue = Some(Queue::SIMULATION);
+            let beside = recorded(format!("join-beside-{after}"), after, queue);
+            assert_eq!(beside, here, "after {after} steps");
+        }
     }
 
     /// Counts the events that should be in the recording.
@@ -583,7 +638,7 @@ timeline: {late-registers: {at: 0s, who: late, do: register}}
         let Some(Place::Here(keeper)) = recording.place.take() else {
             panic!("it records on another thread");
         };
-        let place = Beside::start(keeper, Queue::SIMULATION, 1 << 60);
+        let place = Beside::start(keeper, Queue::SIMULATION, None, 1 << 60);
         assert!(matches!(place, Place::Here(_)));
         recording.place = Some(place);
         simulation

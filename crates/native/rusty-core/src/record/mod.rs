@@ -13,7 +13,7 @@ use std::thread;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use rusty_core_dataset::{Missing, News, ReachedLimit, Recorder};
-use rusty_core_node::{Observer, RunEvent};
+use rusty_core_node::{EventId, Observer, RunEvent};
 use rusty_core_scenario::Scenario;
 use rusty_core_setup::{AnyNode, Event, Message, Simulation, Timer};
 use serde::Serialize;
@@ -85,6 +85,8 @@ pub(crate) struct Options {
     pub(crate) limit: Option<u64>,
     /// To record on another thread, if the system lets this program start one.
     pub(crate) beside: Option<Queue>,
+    /// The first event, if the recording starts in the middle of a run.
+    pub(crate) joined: Option<EventId>,
 }
 
 impl Options {
@@ -96,6 +98,7 @@ impl Options {
             readers: Readers::Usual,
             limit: None,
             beside: is_idle.then_some(Queue::SIMULATION),
+            joined: None,
         }
     }
 }
@@ -260,6 +263,7 @@ impl Recording {
             readers,
             limit,
             beside,
+            joined,
         } = *options;
         let above = create(directory, |it| {
             // Those above are of the user, and may hold other things.
@@ -291,7 +295,7 @@ impl Recording {
             };
             match beside {
                 None => Place::Here(keeper),
-                Some(queue) => Beside::start(keeper, queue, STACK),
+                Some(queue) => Beside::start(keeper, queue, joined, STACK),
             }
         });
         let place = match place {
@@ -311,6 +315,11 @@ impl Recording {
             has_gaps: false,
             size,
         })
+    }
+
+    /// Where the files are.
+    pub(crate) fn directory(&self) -> &Path {
+        &self.directory
     }
 
     /// What has to watch the run.
