@@ -204,6 +204,10 @@ pre {
   white-space: nowrap;
 }
 
+.bar > button {
+  flex: none;
+}
+
 .problem {
   padding: 10px 14px;
   border-left: 4px solid var(--fault);
@@ -807,7 +811,7 @@ dialog::backdrop {
 }
 
 /* The name of the run needs the room, and "About this run" has the facts too. */
-@media (max-width: 1400px) {
+@media (max-width: 1560px) {
   .facts {
     display: none;
   }
