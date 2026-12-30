@@ -92,7 +92,7 @@ struct File {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RecordingsFile {
-    directory: String,
+    directory: Spanned<String>,
     #[serde(default, deserialize_with = "present")]
     size_limit_mib: Option<Spanned<Mebibytes>>,
     #[serde(default, deserialize_with = "present")]
@@ -117,8 +117,12 @@ impl RecordingsFile {
             }
             octets(limit.value.0)
         });
+        if self.directory.value.is_empty() {
+            let message = "`directory` has to name one".to_owned();
+            problems.add(self.directory.referenced, message);
+        }
         RecordingsConfiguration {
-            directory: self.directory,
+            directory: self.directory.value,
             size_limit,
             total_limit,
             keep_free: octets(self.keep_free_mib.map_or(1024, |Mebibytes(size)| size)),
@@ -277,6 +281,11 @@ mod tests {
         assert_eq!(parse(all), expected);
         let nowhere = problems("format: 1\nrecordings: {size_limit_mib: 1}");
         assert!(nowhere[0].contains("directory"), "{nowhere:?}");
+        let empty = problems("format: 1\nrecordings: {directory: ''}");
+        assert!(
+            empty[0].contains("`directory` has to name one"),
+            "{empty:?}"
+        );
         let nothing = "{directory: runs, size_limit_mib: 0, total_limit_mib: 0}";
         let found = problems(&format!("format: 1\nrecordings: {nothing}"));
         assert_eq!(found.len(), 2, "{found:?}");
