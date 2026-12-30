@@ -178,17 +178,17 @@ message Limits {
   uint32 phone_steps = 11;
   // How often something can be added to one run.
   uint32 changes = 12;
+  // Events in one run. A run with more fails, as with the two that follow.
+  uint64 events = 13;
+  // For how many seconds of real time one run may play or be restored. While it is paused, none pass.
+  uint64 seconds = 14;
+  // How much memory one run may take, roughly: its phones, what waits in it and the events that are kept.
+  uint64 memory_octets = 15;
   // How much disk space one recording may take, roughly. It ends there. 0 if this core does not
   // record.
-  uint64 recording_octets = 13;
+  uint64 recording_octets = 16;
   // How much disk space all recordings may take, also those that were made before.
-  uint64 all_recordings_octets = 14;
-  // Events in one run. A run with more fails, as with the two that follow.
-  uint64 events = 15;
-  // For how many seconds of real time one run may play or be restored. While it is paused, none pass.
-  uint64 seconds = 16;
-  // How much memory one run may take, roughly: its phones, what waits in it and the events that are kept.
-  uint64 memory_octets = 17;
+  uint64 all_recordings_octets = 17;
 }
 
 // Limits of one run, each at least 1 and at most as in Limits, which counts for those that are absent.
@@ -210,9 +210,9 @@ message CreateRunRequest {
   // nothing here but how often the core measures, and what a recording has.
   string scenario = 1;
   // Record it from its start, as StartRecording does. If that is not possible, there is no run.
-  bool record = 2;
+  bool record = 3;
   // To allow less than this core does.
-  RunLimits limits = 3;
+  RunLimits limits = 2;
 }
 
 // One simulation.
@@ -247,9 +247,9 @@ message Run {
   // How often something was added to it. If it is not 0, the scenario alone gives another run.
   uint32 changes = 16;
   // The recording that goes on, or else the last one. Absent if there was none.
-  Recording recording = 17;
+  Recording recording = 18;
   // What it may use. `recording_octets` is absent if this core does not record.
-  RunLimits limits = 18;
+  RunLimits limits = 17;
 }
 
 // A dataset that the core writes while a run goes on.
@@ -375,9 +375,9 @@ message RestoreRunRequest {
   // The content of the file.
   string snapshot = 1;
   // Record it, with everything from its start. If that is not possible, there is no run.
-  bool record = 2;
+  bool record = 3;
   // To allow less than this core does. A saved run knows no limits.
-  RunLimits limits = 3;
+  RunLimits limits = 2;
 }
 
 message StartRecordingRequest {
