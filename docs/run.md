@@ -267,8 +267,11 @@ list table inet radio_links` how many packets the firewall dropped.
 
 - **The firewall is not optional.** It drops everything for N2 and N3 that is not in IPsec. Without it, other machines
   still reach the core without a certificate, and the two talk unencrypted if strongSwan does not run. It adds its own
-  rules and changes no others. But whatever deletes all rules, such as `nft flush ruleset`, deletes these too. Then
-  `sudo systemctl restart radio-links` brings them back.
+  rules and changes no others. But whatever deletes all rules, such as `nft flush ruleset` or loading Ubuntu's
+  `/etc/nftables.conf` by hand, deletes these too. Then `sudo systemctl restart radio-links` brings them back, and `sudo nft
+  list table inet radio_links` shows whether they are there.
+- The firewall sees only what the machine itself sends and receives, not what it passes on. So a core or gNB in a
+  container has to use the network of the machine, with `--network host`.
 - For another gNB, make its certificate with the same command and directory, and add a second connection with its address
   to `core.conf`.
 - A certificate is valid for a year. For a new one, run the command again, copy the files to that machine as in step 1, and
