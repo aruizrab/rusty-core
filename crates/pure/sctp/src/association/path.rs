@@ -96,9 +96,14 @@ impl Path {
         self.timeout = (smooth + variation * 4).clamp(config.min_timeout, config.max_timeout);
     }
 
+    /// Waits longer for the next answer (RFC 9260 §6.3.3, rule E2).
+    pub(crate) fn back_off(&mut self, config: &Config) {
+        self.timeout = (self.timeout * 2).min(config.max_timeout);
+    }
+
     /// Nothing came back in time.
     pub(crate) fn failed(&mut self, local: &[IpAddr], config: &Config) {
-        self.timeout = (self.timeout * 2).min(config.max_timeout);
+        self.back_off(config);
         self.failures = self.failures.saturating_add(1);
         if self.failures > config.max_path_failures {
             self.active = false;

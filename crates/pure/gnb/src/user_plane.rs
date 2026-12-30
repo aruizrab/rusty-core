@@ -8,6 +8,7 @@ use rusty_core_codec::{
     ngap::{
         Cause, CauseRadioNetwork, NasNonDeliveryIndication, NasPdu, RanUeNgapId, TunnelAddress,
     },
+    rate::Way,
     traffic::{IpPacket, TunnelDatagram},
 };
 use rusty_core_node::NodeId;
@@ -44,8 +45,13 @@ impl Gnb {
             return;
         };
         match self.put_in_tunnel(id, session, flow, packet) {
-            Ok((upf, datagram)) => {
-                ctx.send(upf, Message::N3(datagram));
+            Ok((upf, mut datagram)) => {
+                let place = (id, session, flow);
+                let passes = self.keep_to_rate(place, Way::Uplink, packet.traffic(), ctx);
+                if let Some(amount) = passes {
+                    datagram.stands_for = datagram.stands_for.map(|all| all.first(amount));
+                    ctx.send(upf, Message::N3(datagram));
+                }
                 self.use_connection(id, ctx);
             }
             Err(reason) => ctx.emit(|| Event::PacketDropped(reason)),
@@ -242,7 +248,7 @@ impl Gnb {
         let gtpu::Message::Data(octets) = packet.message else {
             return;
         };
-        let inner = IpPacket {
+        let mut inner = IpPacket {
             octets: Vec::from(octets),
             stands_for: datagram.stands_for,
         };
@@ -274,6 +280,11 @@ impl Gnb {
         let Some(PduSessionContainer::Downlink(about)) = packet.container else {
             return;
         };
+        let place = (ran_id, session, about.qfi);
+        let Some(amount) = self.keep_to_rate(place, Way::Downlink, inner.traffic(), ctx) else {
+            return;
+        };
+        inner.stands_for = inner.stands_for.map(|all| all.first(amount));
         let downlink = Downlink::Data {
             session,
             flow: about.qfi,

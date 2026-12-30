@@ -86,6 +86,8 @@ pub enum DropReason {
     Rule,
     /// A rule for quality of service lets nothing pass in this direction.
     GateClosed,
+    /// They are more than the maximum rate of a rule for quality of service.
+    AboveRate,
     /// They are not IPv4 packets.
     NotIpv4,
     /// The rules send them to a gNB or a data network that the UPF does not know.
