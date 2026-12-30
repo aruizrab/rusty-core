@@ -10,11 +10,12 @@ use rusty_core_ausf::{self as ausf, Ausf};
 use rusty_core_codec::{
     ngap,
     pfcp::delivery::Datagram,
-    sbi::{namf, nausf, nnssf, npcf, nsmf, nudm},
+    sbi::{namf, nausf, neir, nnssf, npcf, nsmf, nudm},
     traffic::{IpPacket, TunnelDatagram},
     xnap,
 };
 use rusty_core_data_network::{self as data_network, DataNetwork};
+use rusty_core_eir::{self as eir, Eir};
 use rusty_core_gnb::{self as gnb, Downlink, Gnb, Uplink};
 use rusty_core_node::{Ctx, HideKeys, Input, Node, NodeId};
 use rusty_core_nssf::{self as nssf, Nssf};
@@ -27,6 +28,7 @@ use rusty_core_upf::{self as upf, Upf};
 use serde::{Deserialize, Serialize};
 
 use crate::{
+    limits::LimitEvent,
     measurements::Measured,
     timeline::{Change, StepEvent},
 };
@@ -46,6 +48,8 @@ pub enum AnyNode {
     Nssf(Box<Nssf>),
     /// The policy control function.
     Pcf(Box<Pcf>),
+    /// The equipment identity register.
+    Eir(Box<Eir>),
     /// The session management function.
     Smf(Box<Smf>),
     /// The user plane function.
@@ -79,6 +83,8 @@ pub enum Message {
     Nnssf(nnssf::Message),
     /// Between the PCF and an SMF or the AMF.
     Npcf(npcf::Message),
+    /// Between the AMF and the equipment identity register.
+    Neir(neir::Message),
     /// Between the AMF and an SMF, about its sessions.
     Nsmf(nsmf::Message),
     /// Between the UDM and a function that asks it.
@@ -97,6 +103,10 @@ pub enum Message {
     Uplink(Uplink),
     /// From a gNB to a phone.
     Downlink(Downlink),
+    /// Back to a phone, in the name of the gNB: this was not sent yet when the phone left the cell.
+    UplinkNotSent(Uplink),
+    /// Back to a gNB, in the name of the phone: the same.
+    DownlinkNotSent(Downlink),
     /// What the user of a phone makes it do.
     Command(Command),
     /// What the operator of the AMF makes it do.
@@ -130,6 +140,7 @@ impl HideKeys for Message {
             Self::Nausf(message) => Self::Nausf(message.without_keys()),
             Self::Nnssf(message) => Self::Nnssf(message.without_keys()),
             Self::Npcf(message) => Self::Npcf(message.without_keys()),
+            Self::Neir(message) => Self::Neir(message.without_keys()),
             Self::Nsmf(message) => Self::Nsmf(message.without_keys()),
             Self::Nudm(message) => Self::Nudm(message.without_keys()),
             Self::N4(datagram) => Self::N4(datagram.without_keys()),
@@ -139,6 +150,8 @@ impl HideKeys for Message {
             Self::N6(packet) => Self::N6(packet.without_keys()),
             Self::Uplink(uplink) => Self::Uplink(uplink.without_keys()),
             Self::Downlink(downlink) => Self::Downlink(downlink.without_keys()),
+            Self::UplinkNotSent(uplink) => Self::UplinkNotSent(uplink.without_keys()),
+            Self::DownlinkNotSent(downlink) => Self::DownlinkNotSent(downlink.without_keys()),
             // Carry no key.
             Self::N2Lost
             | Self::Command(
@@ -159,7 +172,11 @@ impl HideKeys for Message {
             })
             | Self::NssfCommand(
                 nssf::Command::Withdraw { slice: _, areas: _ }
-                | nssf::Command::Restore { slice: _, areas: _ },
+                | nssf::Command::Restore {
+                    slice: _,
+                    areas: _,
+                    except: _,
+                },
             )
             | Self::PcfCommand(
                 pcf::Command::Change {
@@ -197,6 +214,7 @@ impl std::fmt::Debug for Message {
             Self::Nausf(message) => message.fmt(f),
             Self::Nnssf(message) => message.fmt(f),
             Self::Npcf(message) => message.fmt(f),
+            Self::Neir(message) => message.fmt(f),
             Self::Nsmf(message) => message.fmt(f),
             Self::Nudm(message) => message.fmt(f),
             Self::N4(datagram) => datagram.fmt(f),
@@ -205,6 +223,8 @@ impl std::fmt::Debug for Message {
             Self::N6(packet) => packet.fmt(f),
             Self::Uplink(uplink) => uplink.fmt(f),
             Self::Downlink(downlink) => downlink.fmt(f),
+            Self::UplinkNotSent(uplink) => write!(f, "NotSent({uplink:?})"),
+            Self::DownlinkNotSent(downlink) => write!(f, "NotSent({downlink:?})"),
             Self::Command(command) => command.fmt(f),
             Self::AmfCommand(command) => command.fmt(f),
             Self::SmfCommand(command) => command.fmt(f),
@@ -245,6 +265,8 @@ pub enum Event {
     Nssf(nssf::Event),
     /// From the PCF.
     Pcf(pcf::Event),
+    /// From the equipment identity register.
+    Eir(eir::Event),
     /// From the SMF.
     Smf(smf::Event),
     /// From the UPF.
@@ -266,6 +288,9 @@ pub enum Event {
     Changed(Change),
     /// What was measured of the node in an interval that ends now.
     Measured(Measured),
+    /// What a limit did to the messages of others. The node is where it is, such as the gNB of a
+    /// cell.
+    Limit(LimitEvent),
 }
 
 impl Node for AnyNode {
@@ -307,6 +332,11 @@ impl Node for AnyNode {
             Self::Pcf(pcf) => {
                 if let Some(input) = accept(input, to_pcf, |_| None, ctx) {
                     ctx.delegate(|ctx| pcf.handle(input, ctx));
+                }
+            }
+            Self::Eir(eir) => {
+                if let Some(input) = accept(input, to_eir, |_| None, ctx) {
+                    ctx.delegate(|ctx| eir.handle(input, ctx));
                 }
             }
             Self::Smf(smf) => {
@@ -373,10 +403,13 @@ fn to_amf(message: Message) -> Option<amf::Message> {
         Message::Npcf(message) => Some(amf::Message::Npcf(message)),
         Message::Nsmf(message) => Some(amf::Message::Nsmf(message)),
         Message::Nudm(message) => Some(amf::Message::Nudm(message)),
+        Message::Neir(message) => Some(amf::Message::Neir(message)),
         Message::AmfCommand(command) => Some(amf::Message::Command(command)),
         Message::Xn(_)
         | Message::XnU(_)
         | Message::N4(_)
+        | Message::UplinkNotSent(_)
+        | Message::DownlinkNotSent(_)
         | Message::N3(_)
         | Message::N6(_)
         | Message::Uplink(_)
@@ -401,6 +434,8 @@ fn to_ausf(message: Message) -> Option<ausf::Message> {
         | Message::Namf(_)
         | Message::Nsmf(_)
         | Message::N4(_)
+        | Message::UplinkNotSent(_)
+        | Message::DownlinkNotSent(_)
         | Message::N3(_)
         | Message::N6(_)
         | Message::Uplink(_)
@@ -410,6 +445,7 @@ fn to_ausf(message: Message) -> Option<ausf::Message> {
         | Message::SmfCommand(_)
         | Message::NssfCommand(_)
         | Message::Npcf(_)
+        | Message::Neir(_)
         | Message::PcfCommand(_)
         | Message::GnbCommand(_) => None,
     }
@@ -427,6 +463,8 @@ fn to_udm(message: Message) -> Option<udm::Message> {
         | Message::Nnssf(_)
         | Message::Nsmf(_)
         | Message::N4(_)
+        | Message::UplinkNotSent(_)
+        | Message::DownlinkNotSent(_)
         | Message::N3(_)
         | Message::N6(_)
         | Message::Uplink(_)
@@ -436,6 +474,7 @@ fn to_udm(message: Message) -> Option<udm::Message> {
         | Message::SmfCommand(_)
         | Message::NssfCommand(_)
         | Message::Npcf(_)
+        | Message::Neir(_)
         | Message::PcfCommand(_)
         | Message::GnbCommand(_) => None,
     }
@@ -453,6 +492,8 @@ fn to_nssf(message: Message) -> Option<nssf::Message> {
         | Message::Nsmf(_)
         | Message::Nudm(_)
         | Message::N4(_)
+        | Message::UplinkNotSent(_)
+        | Message::DownlinkNotSent(_)
         | Message::N3(_)
         | Message::XnU(_)
         | Message::N6(_)
@@ -462,6 +503,7 @@ fn to_nssf(message: Message) -> Option<nssf::Message> {
         | Message::AmfCommand(_)
         | Message::SmfCommand(_)
         | Message::Npcf(_)
+        | Message::Neir(_)
         | Message::PcfCommand(_)
         | Message::GnbCommand(_) => None,
     }
@@ -480,6 +522,8 @@ fn to_pcf(message: Message) -> Option<pcf::Message> {
         | Message::Nsmf(_)
         | Message::Nudm(_)
         | Message::N4(_)
+        | Message::UplinkNotSent(_)
+        | Message::DownlinkNotSent(_)
         | Message::N3(_)
         | Message::XnU(_)
         | Message::N6(_)
@@ -488,8 +532,38 @@ fn to_pcf(message: Message) -> Option<pcf::Message> {
         | Message::Command(_)
         | Message::AmfCommand(_)
         | Message::SmfCommand(_)
+        | Message::Neir(_)
         | Message::NssfCommand(_)
         | Message::GnbCommand(_) => None,
+    }
+}
+
+fn to_eir(message: Message) -> Option<eir::Message> {
+    match message {
+        Message::Neir(message) => Some(eir::Message::Neir(message)),
+        Message::N2(_)
+        | Message::N2Lost
+        | Message::Xn(_)
+        | Message::XnU(_)
+        | Message::Namf(_)
+        | Message::Nausf(_)
+        | Message::Nnssf(_)
+        | Message::Npcf(_)
+        | Message::Nsmf(_)
+        | Message::Nudm(_)
+        | Message::N4(_)
+        | Message::N3(_)
+        | Message::N6(_)
+        | Message::Uplink(_)
+        | Message::Downlink(_)
+        | Message::Command(_)
+        | Message::AmfCommand(_)
+        | Message::SmfCommand(_)
+        | Message::NssfCommand(_)
+        | Message::PcfCommand(_)
+        | Message::GnbCommand(_)
+        | Message::UplinkNotSent(_)
+        | Message::DownlinkNotSent(_) => None,
     }
 }
 
@@ -507,8 +581,11 @@ fn to_smf(message: Message) -> Option<smf::Message> {
         | Message::XnU(_)
         | Message::Nausf(_)
         | Message::Nnssf(_)
+        | Message::Neir(_)
         | Message::N3(_)
         | Message::N6(_)
+        | Message::UplinkNotSent(_)
+        | Message::DownlinkNotSent(_)
         | Message::Uplink(_)
         | Message::Downlink(_)
         | Message::Command(_)
@@ -536,10 +613,13 @@ fn to_upf(message: Message) -> Option<upf::Message> {
         | Message::Uplink(_)
         | Message::Downlink(_)
         | Message::Command(_)
+        | Message::UplinkNotSent(_)
+        | Message::DownlinkNotSent(_)
         | Message::AmfCommand(_)
         | Message::SmfCommand(_)
         | Message::NssfCommand(_)
         | Message::Npcf(_)
+        | Message::Neir(_)
         | Message::PcfCommand(_)
         | Message::GnbCommand(_) => None,
     }
@@ -558,6 +638,8 @@ fn to_data_network(message: Message) -> Option<IpPacket> {
         | Message::Nsmf(_)
         | Message::Nudm(_)
         | Message::N4(_)
+        | Message::UplinkNotSent(_)
+        | Message::DownlinkNotSent(_)
         | Message::N3(_)
         | Message::Uplink(_)
         | Message::Downlink(_)
@@ -566,6 +648,7 @@ fn to_data_network(message: Message) -> Option<IpPacket> {
         | Message::SmfCommand(_)
         | Message::NssfCommand(_)
         | Message::Npcf(_)
+        | Message::Neir(_)
         | Message::PcfCommand(_)
         | Message::GnbCommand(_) => None,
     }
@@ -581,18 +664,21 @@ fn to_gnb(message: Message) -> Option<gnb::Message> {
         Message::Uplink(uplink) => Some(gnb::Message::Uplink(uplink)),
         Message::GnbCommand(command) => Some(gnb::Message::Command(command)),
         Message::Downlink(downlink) => Some(gnb::Message::Downlink(downlink)),
+        Message::DownlinkNotSent(downlink) => Some(gnb::Message::NotSent(downlink)),
         Message::Namf(_)
         | Message::Nausf(_)
         | Message::Nnssf(_)
         | Message::Nsmf(_)
         | Message::Nudm(_)
         | Message::N4(_)
+        | Message::UplinkNotSent(_)
         | Message::N6(_)
         | Message::Command(_)
         | Message::AmfCommand(_)
         | Message::SmfCommand(_)
         | Message::NssfCommand(_)
         | Message::Npcf(_)
+        | Message::Neir(_)
         | Message::PcfCommand(_) => None,
     }
 }
@@ -600,6 +686,7 @@ fn to_gnb(message: Message) -> Option<gnb::Message> {
 fn to_phone(message: Message) -> Option<ue::Message> {
     match message {
         Message::Downlink(downlink) => Some(ue::Message::Downlink(downlink_to_phone(downlink))),
+        Message::UplinkNotSent(uplink) => Some(ue::Message::NotSent(uplink_to_phone(uplink))),
         Message::Command(command) => Some(ue::Message::Command(command)),
         Message::N2(_)
         | Message::N2Lost
@@ -611,6 +698,7 @@ fn to_phone(message: Message) -> Option<ue::Message> {
         | Message::Nsmf(_)
         | Message::Nudm(_)
         | Message::N4(_)
+        | Message::DownlinkNotSent(_)
         | Message::N3(_)
         | Message::N6(_)
         | Message::Uplink(_)
@@ -618,6 +706,7 @@ fn to_phone(message: Message) -> Option<ue::Message> {
         | Message::SmfCommand(_)
         | Message::NssfCommand(_)
         | Message::Npcf(_)
+        | Message::Neir(_)
         | Message::PcfCommand(_)
         | Message::GnbCommand(_) => None,
     }
@@ -669,9 +758,17 @@ fn phone_timer(timer: Timer) -> Option<ue::Timer> {
 /// may depend on the other.
 fn downlink_to_phone(downlink: Downlink) -> ue::Downlink {
     match downlink {
-        Downlink::Reject => ue::Downlink::Reject,
+        Downlink::Reject { wait } => ue::Downlink::Reject { wait },
         Downlink::Nas(nas) => ue::Downlink::Nas(nas),
-        Downlink::Data { session, packet } => ue::Downlink::Data { session, packet },
+        Downlink::Data {
+            session,
+            flow,
+            packet,
+        } => ue::Downlink::Data {
+            session,
+            flow,
+            packet,
+        },
         Downlink::SessionReady { session } => ue::Downlink::SessionReady { session },
         Downlink::SessionReleased { session } => ue::Downlink::SessionReleased { session },
         Downlink::HandOver {
@@ -693,9 +790,17 @@ fn downlink_to_phone(downlink: Downlink) -> ue::Downlink {
 
 fn downlink_from_phone(downlink: ue::Downlink) -> Downlink {
     match downlink {
-        ue::Downlink::Reject => Downlink::Reject,
+        ue::Downlink::Reject { wait } => Downlink::Reject { wait },
         ue::Downlink::Nas(nas) => Downlink::Nas(nas),
-        ue::Downlink::Data { session, packet } => Downlink::Data { session, packet },
+        ue::Downlink::Data {
+            session,
+            flow,
+            packet,
+        } => Downlink::Data {
+            session,
+            flow,
+            packet,
+        },
         ue::Downlink::SessionReady { session } => Downlink::SessionReady { session },
         ue::Downlink::SessionReleased { session } => Downlink::SessionReleased { session },
         ue::Downlink::HandOver {
@@ -715,6 +820,48 @@ fn downlink_from_phone(downlink: ue::Downlink) -> Downlink {
     }
 }
 
+fn uplink_from_phone(uplink: ue::Uplink) -> Uplink {
+    match uplink {
+        ue::Uplink::Connect { cause, s_tmsi, nas } => Uplink::Connect { cause, s_tmsi, nas },
+        ue::Uplink::Nas(nas) => Uplink::Nas(nas),
+        ue::Uplink::Data {
+            session,
+            flow,
+            packet,
+        } => Uplink::Data {
+            session,
+            flow,
+            packet,
+        },
+        ue::Uplink::HearsBetter(gnb) => Uplink::HearsBetter(gnb),
+        ue::Uplink::Arrive { identity, code } => Uplink::Arrive { identity, code },
+        ue::Uplink::Listen(identity) => Uplink::Listen(identity),
+        ue::Uplink::StopListening(identity) => Uplink::StopListening(identity),
+        ue::Uplink::Release => Uplink::Release,
+    }
+}
+
+fn uplink_to_phone(uplink: Uplink) -> ue::Uplink {
+    match uplink {
+        Uplink::Connect { cause, s_tmsi, nas } => ue::Uplink::Connect { cause, s_tmsi, nas },
+        Uplink::Nas(nas) => ue::Uplink::Nas(nas),
+        Uplink::Data {
+            session,
+            flow,
+            packet,
+        } => ue::Uplink::Data {
+            session,
+            flow,
+            packet,
+        },
+        Uplink::HearsBetter(gnb) => ue::Uplink::HearsBetter(gnb),
+        Uplink::Arrive { identity, code } => ue::Uplink::Arrive { identity, code },
+        Uplink::Listen(identity) => ue::Uplink::Listen(identity),
+        Uplink::StopListening(identity) => ue::Uplink::StopListening(identity),
+        Uplink::Release => ue::Uplink::Release,
+    }
+}
+
 impl From<amf::Message> for Message {
     fn from(message: amf::Message) -> Self {
         match message {
@@ -723,6 +870,7 @@ impl From<amf::Message> for Message {
             amf::Message::N2Lost => Self::N2Lost,
             amf::Message::Namf(message) => Self::Namf(message),
             amf::Message::Nausf(message) => Self::Nausf(message),
+            amf::Message::Neir(message) => Self::Neir(message),
             amf::Message::Nnssf(message) => Self::Nnssf(message),
             amf::Message::Npcf(message) => Self::Npcf(message),
             amf::Message::Nsmf(message) => Self::Nsmf(message),
@@ -754,6 +902,14 @@ impl From<nssf::Message> for Message {
         match message {
             nssf::Message::Command(command) => Self::NssfCommand(command),
             nssf::Message::Nnssf(message) => Self::Nnssf(message),
+        }
+    }
+}
+
+impl From<eir::Message> for Message {
+    fn from(message: eir::Message) -> Self {
+        match message {
+            eir::Message::Neir(message) => Self::Neir(message),
         }
     }
 }
@@ -834,6 +990,7 @@ impl From<gnb::Message> for Message {
             gnb::Message::XnU(datagram) => Self::XnU(datagram),
             gnb::Message::Uplink(uplink) => Self::Uplink(uplink),
             gnb::Message::Downlink(downlink) => Self::Downlink(downlink),
+            gnb::Message::NotSent(downlink) => Self::DownlinkNotSent(downlink),
         }
     }
 }
@@ -842,27 +999,9 @@ impl From<ue::Message> for Message {
     fn from(message: ue::Message) -> Self {
         match message {
             ue::Message::Command(command) => Self::Command(command),
-            ue::Message::Uplink(uplink) => Self::Uplink(match uplink {
-                ue::Uplink::Connect { cause, s_tmsi, nas } => {
-                    Uplink::Connect { cause, s_tmsi, nas }
-                }
-                ue::Uplink::Nas(nas) => Uplink::Nas(nas),
-                ue::Uplink::Data {
-                    session,
-                    flow,
-                    packet,
-                } => Uplink::Data {
-                    session,
-                    flow,
-                    packet,
-                },
-                ue::Uplink::HearsBetter(gnb) => Uplink::HearsBetter(gnb),
-                ue::Uplink::Arrive { identity, code } => Uplink::Arrive { identity, code },
-                ue::Uplink::Listen(identity) => Uplink::Listen(identity),
-                ue::Uplink::StopListening(identity) => Uplink::StopListening(identity),
-                ue::Uplink::Release => Uplink::Release,
-            }),
+            ue::Message::Uplink(uplink) => Self::Uplink(uplink_from_phone(uplink)),
             ue::Message::Downlink(downlink) => Self::Downlink(downlink_from_phone(downlink)),
+            ue::Message::NotSent(uplink) => Self::UplinkNotSent(uplink_from_phone(uplink)),
         }
     }
 }
@@ -887,6 +1026,12 @@ impl From<udm::Timer> for Timer {
 
 impl From<nssf::Timer> for Timer {
     fn from(timer: nssf::Timer) -> Self {
+        match timer {}
+    }
+}
+
+impl From<eir::Timer> for Timer {
+    fn from(timer: eir::Timer) -> Self {
         match timer {}
     }
 }
@@ -948,6 +1093,12 @@ impl From<udm::Event> for Event {
 impl From<nssf::Event> for Event {
     fn from(event: nssf::Event) -> Self {
         Self::Nssf(event)
+    }
+}
+
+impl From<eir::Event> for Event {
+    fn from(event: eir::Event) -> Self {
+        Self::Eir(event)
     }
 }
 

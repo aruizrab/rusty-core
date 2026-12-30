@@ -34,15 +34,6 @@ impl SecurityHeader {
             Self::IntegrityCiphered | Self::IntegrityCipheredNewContext
         )
     }
-
-    /// Whether the message starts to use a new security context.
-    #[must_use]
-    pub const fn is_new_context(self) -> bool {
-        matches!(
-            self,
-            Self::IntegrityNewContext | Self::IntegrityCipheredNewContext
-        )
-    }
 }
 
 /// What arrives on N1: a message in the open or in a security envelope.

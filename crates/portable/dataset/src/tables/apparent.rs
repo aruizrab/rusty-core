@@ -14,7 +14,7 @@ pub struct Apparent {
     /// The input that a node handles now, and what to show as the cause of what the node does next.
     current: Option<(u64, Option<u64>)>,
     /// The same for hidden events that can still cause others. Those that can be shown are left out.
-    hidden: Open<Option<u64>>,
+    pub(super) hidden: Open<Option<u64>>,
 }
 
 /// How an event looks to somebody who does not know the scenario.
@@ -51,7 +51,7 @@ impl Apparent {
             }
             EventKind::Lost(input) => {
                 is_hidden |= is_from_scenario(input);
-                self.hidden.forget(cause);
+                self.hidden.ended(cause);
             }
             EventKind::Sent { to, .. } => {
                 is_hidden |= *to == TIMELINE;
@@ -74,6 +74,8 @@ impl Apparent {
                 }
                 // Whatever changed the value last can be long ago, and nobody remembers how it looked.
                 Event::Measured(_) => seen = None,
+                // Anybody can see what a limit does, so it can be shown as a cause.
+                Event::Limit(limited) => self.hidden.limited((id, None), cause, limited),
                 _ => {}
             },
             EventKind::Fault { effect, .. } => {

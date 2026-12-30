@@ -19,7 +19,7 @@ use rusty_core_codec::{
     sbi::{
         self, Challenge,
         nausf::{self, AuthCtxId, Authentication, Confirmation, Method},
-        nnssf, npcf,
+        neir, nnssf, npcf,
         nudm::{self, AccessData, SubscribedSlices},
     },
     session::Ambr,
@@ -37,6 +37,7 @@ pub(crate) const GNB: NodeId = NodeId::new(2, 0);
 pub(crate) const OTHER_GNB: NodeId = NodeId::new(2, 1);
 pub(crate) const AUSF: NodeId = NodeId::new(3, 0);
 pub(crate) const UDM: NodeId = NodeId::new(4, 0);
+pub(crate) const EIR: NodeId = NodeId::new(9, 0);
 /// Serves slice 1.
 pub(crate) const SMF: NodeId = NodeId::new(5, 0);
 /// Serves slice 3. Nobody serves slice 2.
@@ -161,6 +162,7 @@ pub(crate) struct Log {
     pub smf: Vec<Sent>,
     pub other_smf: Vec<Sent>,
     pub nssf: Vec<nnssf::Message>,
+    pub eir: Vec<neir::Message>,
     pub pcf: Vec<npcf::Message>,
     pub reported: Vec<Event>,
     /// The reports that are only there to be counted.
@@ -175,6 +177,7 @@ impl Observer<Amf> for Log {
                 Sent::Nausf(message) => self.ausf.push(message.clone()),
                 Sent::Nudm(message) => self.udm.push(message.clone()),
                 Sent::Nnssf(message) => self.nssf.push(message.clone()),
+                Sent::Neir(message) => self.eir.push(message.clone()),
                 Sent::Npcf(message) => self.pcf.push(message.clone()),
                 message @ (Sent::Command(_) | Sent::N2Lost) => {
                     panic!("the AMF sent {message:?}")
@@ -237,6 +240,7 @@ impl Log {
         assert_eq!(self.smf, []);
         assert_eq!(self.other_smf, []);
         assert_eq!(self.nssf, []);
+        assert_eq!(self.eir, []);
         assert_eq!(self.pcf, []);
     }
 }
@@ -271,6 +275,7 @@ pub(crate) fn config() -> Config {
         ausf: AUSF,
         udm: UDM,
         nssf: None,
+        eir: None,
         pcf: None,
         smfs: [("1", SMF, "internet"), ("3", OTHER_SMF, "company")]
             .map(|(slice, smf, dnn)| {
@@ -308,6 +313,14 @@ impl Network {
             ciphering,
             limits,
             nssf,
+            ..config()
+        })
+    }
+
+    /// With an equipment identity register.
+    pub(crate) fn with_eir() -> Self {
+        Self::with_config(Config {
+            eir: Some(EIR),
             ..config()
         })
     }

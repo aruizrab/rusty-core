@@ -71,7 +71,7 @@ impl History {
         &mut self,
         event: &RunEvent<'_, Message, Timer, Event>,
         names: &'a BTreeMap<NodeId, String>,
-    ) -> io::Result<Row<'a>> {
+    ) -> io::Result<Option<Row<'a>>> {
         self.look_at(event);
         self.rows.next(event, names)
     }

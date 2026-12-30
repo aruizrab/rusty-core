@@ -88,6 +88,9 @@ jq -Rs '{change: .}' change.yaml | call --json @- "$api/runs/run-1:change" | jq 
   `visitors-arrive: {at: 0s, who: visitors, do: register, over: 10s}`, in the same change or a later one.
 - Names of steps are new, too: the run cannot have a step with that name already. Steps at the same moment begin in the
   order of their names, but those of the run come first, and then those of each change.
+- New steps can [wait](scenarios.md#when-a-step-begins) for others, also for those of the run. If that step has already
+  begun or is over, and the wait after it too, they begin at once. What happened before the change does not count for
+  `when`, and `within` begins with the change.
 - Steps can be about every phone and group of the run, and [choose people](scenarios.md#who-does-a-step) by a step of the
   run, also one that is over. They are not checked for sense, because nobody knows which state the phone will be in. So a
   phone that is not registered may be told to open a session.

@@ -65,7 +65,7 @@ impl Labels {
                 self.current = Some((id, label));
                 self.is_harmless = cause.is_some_and(|cause| self.harmless.remove(&cause));
             }
-            EventKind::Lost(_) => self.pending.forget(cause),
+            EventKind::Lost(_) => self.pending.ended(cause),
             EventKind::Sent { .. } => {
                 self.pending.sent(id, label);
                 if cause.is_some_and(|cause| self.harmless.contains(&cause)) {
@@ -76,6 +76,9 @@ impl Labels {
             EventKind::TimerCancelled { set } => self.pending.forget(Some(set.as_u64())),
             EventKind::Reported(Event::Phone(ue::Event::Misbehaves(_))) if !self.is_harmless => {
                 self.current = cause.map(|cause| (cause, Some(id)));
+            }
+            EventKind::Reported(Event::Limit(said)) => {
+                self.pending.limited((id, label), cause, said);
             }
             EventKind::Reported(Event::Step(said)) => self.said(id, said),
             EventKind::Reported(_) => {}
@@ -110,43 +113,71 @@ impl Labels {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::{BTreeMap, BTreeSet};
+    use std::{collections::BTreeMap, num::NonZeroU64, time::Duration};
 
     use rusty_core_node::{FaultEffect, NodeId, Observer, Time};
     use rusty_core_scenario::Scenario;
-    use rusty_core_setup::{AnyNode, Simulation};
+    use rusty_core_setup::{
+        AnyNode, CellLimits, LimitEvent, LinkKind, LinkLimits, NetworkLimits, Simulation,
+    };
 
+    use super::super::apparent::{Apparent, Appearance};
     use super::*;
 
     /// Follows a run, and knows which events nothing has followed yet.
     #[derive(Default)]
     struct Open {
         labels: Labels,
+        apparent: Apparent,
+        /// The events that show what the scenario does.
+        hidden: BTreeSet<u64>,
         steps: Vec<NamedStep>,
-        /// What causes a message to arrive.
-        inputs: BTreeSet<u64>,
+        /// What causes a message to arrive, and how often.
+        inputs: BTreeMap<u64, usize>,
         /// Also starts, which are gone too if the node restarts.
         timers: BTreeMap<u64, NodeId>,
         most: usize,
+    }
+
+    impl Open {
+        /// Whether something was still to arrive because of this.
+        fn arrived(&mut self, cause: u64) -> bool {
+            let Some(count) = self.inputs.get_mut(&cause) else {
+                return false;
+            };
+            *count -= 1;
+            if *count == 0 {
+                self.inputs.remove(&cause);
+            }
+            true
+        }
     }
 
     impl Observer<AnyNode> for Open {
         fn event(&mut self, event: &RunEvent<'_, Message, Timer, Event>) {
             self.labels.next(event, &self.steps);
             let id = event.id.as_u64();
+            match self.apparent.next(event) {
+                Appearance::Hidden => _ = self.hidden.insert(id),
+                Appearance::Visible { cause } => {
+                    let cause = cause.filter(|cause| self.hidden.contains(cause));
+                    assert_eq!(cause, None, "event {id} names what is hidden");
+                }
+            }
             let cause = event.cause.map(EventId::as_u64);
             match &event.kind {
                 EventKind::Input(_) => {
                     if let Some(cause) = cause {
-                        assert!(self.inputs.remove(&cause) || self.timers.remove(&cause).is_some());
+                        assert!(self.arrived(cause) || self.timers.remove(&cause).is_some());
                     }
-                    let open = |id| self.inputs.contains(id) || self.timers.contains_key(id);
+                    let open = |id| self.inputs.contains_key(id) || self.timers.contains_key(id);
                     let pending = self.labels.pending.ids();
+                    let pending = pending.chain(self.apparent.hidden.ids());
                     assert_eq!(pending.filter(|id| !open(id)).count(), 0);
                     self.most = self.most.max(self.labels.pending.ids().len());
                 }
                 EventKind::Sent { .. } => {
-                    self.inputs.insert(id);
+                    self.inputs.insert(id, 1);
                 }
                 EventKind::TimerSet { .. } => {
                     self.timers.insert(id, event.node);
@@ -156,17 +187,17 @@ mod tests {
                 }
                 EventKind::Fault { effect, .. } => match effect {
                     FaultEffect::Dropped => {
-                        self.inputs.remove(&cause.unwrap());
+                        self.arrived(cause.unwrap());
                     }
                     FaultEffect::Delayed { .. } | FaultEffect::Changed(_) => {
-                        self.inputs.remove(&cause.unwrap());
-                        self.inputs.insert(id);
+                        self.arrived(cause.unwrap());
+                        self.inputs.insert(id, 1);
                     }
                     FaultEffect::Duplicated { .. } => {
-                        self.inputs.insert(id);
+                        self.inputs.insert(id, 1);
                     }
                     FaultEffect::LostUnderWay { request, .. } => {
-                        self.inputs.remove(&request.as_u64());
+                        self.arrived(request.as_u64());
                     }
                     FaultEffect::Restarted => {
                         self.timers.retain(|_, node| *node != event.node);
@@ -174,6 +205,19 @@ mod tests {
                     }
                     FaultEffect::Disconnected { .. } => {}
                 },
+                EventKind::Reported(Event::Limit(LimitEvent::Dropped { rest, .. })) => {
+                    self.arrived(cause.unwrap());
+                    self.inputs.extend(rest.map(|_| (id, 1)));
+                }
+                EventKind::Reported(Event::Limit(
+                    LimitEvent::Returned { .. } | LimitEvent::SentAgain { .. },
+                )) => {
+                    self.arrived(cause.unwrap());
+                    self.inputs.insert(id, 1);
+                }
+                EventKind::Reported(Event::Limit(LimitEvent::Waited { more: true, .. })) => {
+                    *self.inputs.get_mut(&cause.unwrap()).unwrap() += 1;
+                }
                 EventKind::Reported(_) | EventKind::Lost(_) => {}
             }
         }
@@ -191,14 +235,44 @@ mod tests {
   crash-again: {at: 12s, do: restart, who: amf}
   cut: {at: 14s, do: disconnect, who: gnb-1}";
         let scenario = Scenario::parse(&yaml.replace("timeline:", faults)).unwrap();
-        let mut simulation = Simulation::new(&scenario).unwrap();
-        let mut open = Open {
-            steps: scenario.named_steps(),
-            ..Open::default()
+        let simulation = Simulation::new(&scenario).unwrap();
+        let mut in_small_cells = simulation.clone();
+        let nodes = simulation.sim.nodes();
+        let gnbs = nodes.filter(|(_, node)| matches!(node, AnyNode::Gnb(_)));
+        let limits = CellLimits {
+            downlink: NonZeroU64::new(20_000),
+            uplink: NonZeroU64::new(20_000),
+            delay: Duration::from_millis(1),
+            queue: Some(100),
+            phones: Some(8),
         };
-        open.labels.learn(&open.steps);
-        let end = Time::ZERO.after(scenario.stop.at);
-        simulation.sim.run_until(end, &mut open);
-        assert!(open.most > 10, "{}", open.most);
+        let cells = gnbs.map(|(id, _)| (id, limits)).collect();
+        let link = |rate, queue| LinkLimits {
+            rate: NonZeroU64::new(rate),
+            delay: Duration::from_millis(1),
+            queue: Some(queue),
+        };
+        let links = BTreeMap::from([
+            (LinkKind::N2, link(20_000, 300)),
+            (LinkKind::N3, link(100_000, 1500)),
+            (LinkKind::N4, link(100_000, 500)),
+            (LinkKind::N6, link(100_000, 1500)),
+        ]);
+        let limits = NetworkLimits {
+            cells,
+            links,
+            ..NetworkLimits::default()
+        };
+        in_small_cells.limit(&limits, Duration::from_millis(100));
+        for mut simulation in [simulation, in_small_cells] {
+            let mut open = Open {
+                steps: scenario.named_steps(),
+                ..Open::default()
+            };
+            open.labels.learn(&open.steps);
+            let end = Time::ZERO.after(scenario.stop.at);
+            simulation.sim.run_until(end, &mut open);
+            assert!(open.most > 10, "{}", open.most);
+        }
     }
 }

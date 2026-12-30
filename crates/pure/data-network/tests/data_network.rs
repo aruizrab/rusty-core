@@ -10,7 +10,7 @@ use std::net::Ipv4Addr;
 use rusty_core_codec::{
     icmp::{Echo, EchoKind},
     load::{Burst, LoadPacket},
-    traffic::{Amount, IpPacket},
+    traffic::{Amount, Example, IpPacket},
 };
 use rusty_core_data_network::{Config, DataNetwork, Event, Timer};
 use rusty_core_node::{EventKind, NodeId, Observer, RunEvent, Time};
@@ -49,6 +49,7 @@ impl Observer<DataNetwork> for Log {
 }
 
 fn packet(octets: Vec<u8>, stands_for: Option<Amount>) -> IpPacket {
+    let stands_for = stands_for.map(Into::into);
     IpPacket { octets, stands_for }
 }
 
@@ -99,6 +100,34 @@ fn burst(packets: u16, octets: u16) -> Burst {
 
 fn load(packet: LoadPacket, real: bool) -> IpPacket {
     burst(5, 100).send(packet, real).next().unwrap()
+}
+
+#[test]
+fn only_the_first_part_of_a_burst_is_answered() {
+    let asking = LoadPacket {
+        wanted: Some(burst(3, 200)),
+        ..LOAD
+    };
+    for (before, answers) in [(0, 1), (2, 0)] {
+        let mut part = load(asking, false);
+        let amount = Amount {
+            packets: 2,
+            octets: 200,
+        };
+        part.stands_for = Some(Example {
+            amount,
+            before,
+            over_ns: 0,
+        });
+        let log = after(UPF, part);
+        assert_eq!(log.sent.len(), answers);
+        let received = Event::TrafficReceived {
+            from: PHONE,
+            amount,
+        };
+        assert_eq!(log.reports[0], received);
+        assert_eq!(log.reports.len(), 1 + answers);
+    }
 }
 
 #[test]

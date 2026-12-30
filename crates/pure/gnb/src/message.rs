@@ -53,6 +53,9 @@ pub enum Message {
     Uplink(Uplink),
     /// To a phone.
     Downlink(Downlink),
+    /// From whoever carries the radio, in the name of a phone: this was not sent yet when the phone left
+    /// the cell. In a real gNB, it never leaves its queue.
+    NotSent(Downlink),
 }
 
 impl HideKeys for Message {
@@ -67,6 +70,7 @@ impl HideKeys for Message {
             Self::Xn(octets) => Self::Xn(xnap::without_keys(octets)),
             Self::Uplink(uplink) => Self::Uplink(uplink.without_keys()),
             Self::Downlink(downlink) => Self::Downlink(downlink.without_keys()),
+            Self::NotSent(downlink) => Self::NotSent(downlink.without_keys()),
         }
     }
 }
@@ -82,6 +86,7 @@ impl fmt::Debug for Message {
             Self::Xn(octets) => write!(f, "Xn({} octets)", octets.len()),
             Self::Uplink(uplink) => uplink.fmt(f),
             Self::Downlink(downlink) => downlink.fmt(f),
+            Self::NotSent(downlink) => write!(f, "NotSent({downlink:?})"),
         }
     }
 }
@@ -166,14 +171,20 @@ impl HideKeys for Uplink {
 /// What the gNB tells a phone over the radio. See [`Uplink`].
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Downlink {
-    /// The phone cannot connect, because the gNB cannot pass its first message on.
-    Reject,
+    /// The phone cannot connect, because the gNB cannot pass its first message on or has no room (TS 38.331
+    /// §5.3.15).
+    Reject {
+        /// If there is no room, after how many seconds the phone may try again: 1 to 16.
+        wait: Option<u8>,
+    },
     /// A message from the core.
     Nas(NasPdu),
     /// A packet from the data network of a session.
     Data {
         /// The session.
         session: PduSessionId,
+        /// The flow that the UPF put it in.
+        flow: Qfi,
         /// The packet.
         packet: IpPacket,
     },
@@ -224,7 +235,7 @@ pub enum Downlink {
 impl HideKeys for Downlink {
     fn without_keys(&self) -> Self {
         match self {
-            Self::Reject
+            Self::Reject { .. }
             | Self::Nas(NasPdu(_))
             | Self::SessionReady { .. }
             | Self::SessionReleased { .. }
@@ -234,8 +245,13 @@ impl HideKeys for Downlink {
             | Self::Page(_)
             | Self::Release
             | Self::NoConnection => self.clone(),
-            Self::Data { session, packet } => Self::Data {
+            Self::Data {
+                session,
+                flow,
+                packet,
+            } => Self::Data {
                 session: *session,
+                flow: *flow,
                 packet: packet.without_keys(),
             },
         }
@@ -299,12 +315,19 @@ pub enum Event {
         /// The phone.
         phone: NodeId,
     },
-    /// A phone was turned away, because the AMF has not accepted the gNB or the
-    /// first message of the phone is too long.
+    /// A phone was turned away, because the AMF has not accepted the gNB, the
+    /// first message of the phone is too long, or there are too many phones.
     PhoneRejected {
         /// The phone.
         phone: NodeId,
+        /// If there are too many phones, how many seconds it has to wait.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        wait: Option<u8>,
     },
+    /// The gNB begins to turn phones away, because it has as many as it takes.
+    Full,
+    /// It takes phones again.
+    Free,
     /// The gNB has what it needs from the AMF to serve a phone.
     PhoneContextSetUp {
         /// The phone.
@@ -533,6 +556,8 @@ pub enum DropReason {
     TooLong,
     /// The phone is on its way to or from another gNB.
     BetweenGnbs,
+    /// It was not sent yet when the phone lost its connection.
+    NotSent,
 }
 
 /// Why a phone is no longer connected.

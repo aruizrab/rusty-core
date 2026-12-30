@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 
 use rusty_core_node::{FaultEffect, NodeId};
-use rusty_core_setup::Message;
+use rusty_core_setup::{LimitEvent, Message};
 
 /// Something to know about each event that can still cause others: messages under way, timers that
 /// are set, and faults that struck one of them. It forgets an event once nothing can follow from it.
@@ -18,6 +18,8 @@ pub(super) struct Open<T> {
 #[derive(Clone)]
 struct Known<T> {
     value: T,
+    /// How many parts of the message are under way, besides the one that ends it.
+    parts: u32,
     /// For a timer and the start of a node, whose it is. It is gone if that node restarts.
     only_for: Option<NodeId>,
 }
@@ -45,11 +47,45 @@ impl<T: Copy> Open<T> {
         self.remember(id, value, Some(node));
     }
 
-    /// A node got an input. Each message arrives once, and each timer expires once.
+    /// A node got an input. Each message arrives once, or in parts, and each timer expires once.
     pub(super) fn arrived(&mut self, cause: Option<u64>) {
-        self.forget(cause);
+        self.ended(cause);
         for id in std::mem::take(&mut self.ending) {
-            self.forget(Some(id));
+            self.ended(Some(id));
+        }
+    }
+
+    /// A message is at its end, or a part of it. Nothing else has parts.
+    pub(super) fn ended(&mut self, id: Option<u64>) {
+        match id.and_then(|id| self.known.get_mut(&id)) {
+            Some(known) if known.parts > 0 => known.parts -= 1,
+            _ => self.forget(id),
+        }
+    }
+
+    /// A limit did something to the message that `cause` sent. `value` is what to know about that.
+    pub(super) fn limited(
+        &mut self,
+        (id, value): (u64, Option<T>),
+        cause: Option<u64>,
+        event: &LimitEvent,
+    ) {
+        match event {
+            LimitEvent::Dropped { rest, .. } => {
+                self.ending.extend(cause);
+                self.remember(id, value.filter(|_| rest.is_some()), None);
+            }
+            LimitEvent::Returned { .. } | LimitEvent::SentAgain { .. } => {
+                self.ending.extend(cause);
+                self.remember(id, value, None);
+            }
+            LimitEvent::Waited { more, .. } => {
+                let known = cause.and_then(|cause| self.known.get_mut(&cause));
+                if let Some(known) = known.filter(|_| *more) {
+                    known.parts += 1;
+                }
+            }
+            LimitEvent::Full { .. } | LimitEvent::Free { .. } => {}
         }
     }
 
@@ -77,7 +113,7 @@ impl<T: Copy> Open<T> {
             // The original still arrives with the same cause.
             FaultEffect::Duplicated { .. } => self.remember(id, value, None),
             FaultEffect::LostUnderWay { request, .. } => {
-                self.forget(Some(request.as_u64()));
+                self.ended(Some(request.as_u64()));
             }
             FaultEffect::Disconnected { .. } => {
                 self.remember(id, value, None);
@@ -93,7 +129,12 @@ impl<T: Copy> Open<T> {
 
     fn remember(&mut self, id: u64, value: Option<T>, only_for: Option<NodeId>) {
         if let Some(value) = value {
-            self.known.insert(id, Known { value, only_for });
+            let known = Known {
+                value,
+                parts: 0,
+                only_for,
+            };
+            self.known.insert(id, known);
         }
     }
 

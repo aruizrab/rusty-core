@@ -105,6 +105,7 @@ impl Bench {
     pub(crate) fn packet(&mut self, session: u8, octets: Vec<u8>) -> Vec<Did> {
         self.radio(Downlink::Data {
             session: id(session),
+            flow: Qfi::new(1).unwrap(),
             packet: IpPacket {
                 octets,
                 stands_for: None,

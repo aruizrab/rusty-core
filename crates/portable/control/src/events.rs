@@ -170,10 +170,11 @@ impl Observer<AnyNode> for Watch<'_> {
         }
         let appearance = events.apparent.next(event);
         match events.history.next(event, &events.names) {
-            Ok(row) => {
+            Ok(Some(row)) => {
                 let event = row.into();
                 events.keep(Kept { event, appearance });
             }
+            Ok(None) => {}
             Err(error) => events.problem = Some(cannot_show(event, &error)),
         }
     }
