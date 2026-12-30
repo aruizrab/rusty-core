@@ -35,13 +35,18 @@ impl RunLimits {
         let mut args = args.iter();
         while let Some(arg) = args.next() {
             let name = arg.to_str().unwrap_or_default();
+            // `--max-events=5` is the same as `--max-events 5`.
+            let (name, same_word) = name.split_once('=').map_or((name, None), |(name, value)| {
+                (name, Some(OsString::from(value)))
+            });
+            let mut next = || same_word.as_ref().or_else(|| args.next());
             let count = match name {
                 "--max-phones" => &mut limits.phones,
                 "--max-events" => &mut limits.events,
                 "--max-memory-mib" => &mut limits.memory_mib,
                 "--max-recording-mib" => &mut limits.recording_mib,
                 "--max-time" => {
-                    let time = duration(value(name, args.next())?)
+                    let time = duration(value(name, next())?)
                         .map_err(|error| format!("{name}: {error}"))?;
                     if time.is_zero() {
                         return Err(format!("{name} has to be more than nothing"));
@@ -56,7 +61,7 @@ impl RunLimits {
                     continue;
                 }
             };
-            let text = value(name, args.next())?;
+            let text = value(name, next())?;
             let number = text.parse().ok().filter(|number| *number > 0);
             let number = number.ok_or_else(|| {
                 format!("{name} {text}: expected a whole number from 1 on, such as 1000")
@@ -140,11 +145,20 @@ impl RunLimits {
         Err(Stopped(limit))
     }
 
-    /// The limit of the size of a recording, if this one has reached it.
+    /// The limit of the size of a recording, or of the memory for what it still has to write, if this one
+    /// has reached it.
     pub(crate) fn too_large(&self, recording: &mut Recording) -> Option<ReachedLimit> {
-        let most = octets(self.recording_mib?);
+        if self.recording_mib.is_none() && self.memory_mib.is_none() {
+            return None;
+        }
         recording.flush();
-        (recording.octets() >= most).then_some(ReachedLimit::RecordingOctets(most))
+        let size = recording.size();
+        let most = self.recording_mib.map(octets);
+        if let Some(most) = most.filter(|most| size.octets() >= *most) {
+            return Some(ReachedLimit::RecordingOctets(most));
+        }
+        let most = self.memory_mib.map(octets)?;
+        (size.memory() > most).then_some(ReachedLimit::MemoryOctets(most))
     }
 
     fn budget(&self) -> Budget {
@@ -248,6 +262,9 @@ mod tests {
         assert_eq!(others, ["a.yaml", "b"]);
         let (again, others) = take(&limits.to_string()).unwrap();
         assert_eq!((again, others), (limits, Vec::new()));
+        let with_signs = all.replace("--max-events 2", "--max-events=2");
+        let with_signs = with_signs.replace("--max-time 3min", "--max-time=3min");
+        assert_eq!(take(&with_signs).unwrap(), take(all).unwrap());
         let (none, others) = take("a.yaml --other").unwrap();
         assert_eq!(none, RunLimits::default());
         assert_eq!(others, ["a.yaml", "--other"]);
@@ -274,6 +291,11 @@ mod tests {
         for (words, expected) in [
             ("--max-events", "--max-events needs a value"),
             ("--max-events --max-time 1s", "--max-events needs a value"),
+            ("--max-events=", "--max-events needs a value"),
+            (
+                "--max-events=1 --max-events 1",
+                "--max-events is there twice",
+            ),
             ("--max-events 0", "--max-events 0: expected a whole number"),
             (
                 "--max-phones -1",

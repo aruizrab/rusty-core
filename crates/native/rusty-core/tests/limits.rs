@@ -188,6 +188,52 @@ fn a_scenario_that_cannot_fit_is_refused_at_once() {
     }
 }
 
+/// Or a typing error would be the directory of a recording, and the run would have no limit.
+#[test]
+fn an_option_is_never_a_directory() {
+    let place = directory("options");
+    let snapshot = place("none.json");
+    for (command, file) in [
+        ("sim", PING),
+        ("play", PING),
+        ("restore", &*snapshot),
+        ("fork", &*snapshot),
+    ] {
+        let output = run(&[command, file, "--max-event=1"]);
+        assert_eq!(output.status.code(), Some(2));
+        let printed = text(&output.stderr);
+        let start = format!("{command} has no option --max-event=1\nUsage:");
+        assert!(printed.starts_with(&start), "{printed}");
+    }
+    for command in ["sim", "batch"] {
+        let output = run(&[command, PING, "--max-events=100"]);
+        assert_eq!(output.status.code(), Some(1));
+        let printed = [text(&output.stdout), text(&output.stderr)].concat();
+        assert!(printed.contains("limit of 100 events"), "{printed}");
+    }
+}
+
+/// Measurements are only written at the end.
+#[test]
+fn measurements_that_wait_count_as_memory() {
+    let place = directory("measurements");
+    let file = place("measured.yaml");
+    let yaml = fs::read_to_string(PING).unwrap();
+    let yaml = yaml.replace("  export_keys: true\n", "  measure_every: 1ms\n");
+    let yaml = yaml
+        .replace("  decrypted_n1: true\n", "")
+        .replace("at: 5s", "at: 100h");
+    fs::write(&file, yaml).unwrap();
+    let dataset = place("dataset");
+    let output = run(&["sim", &file, &dataset, "--max-memory-mib", "2"]);
+    assert_eq!(output.status.code(), Some(1));
+    let printed = text(&output.stderr);
+    assert!(printed.contains("limit of 2 MiB of memory"), "{printed}");
+    let size = fs::metadata(Path::new(&dataset).join("metrics.txt")).unwrap();
+    // They have four times as much text.
+    assert!((8 << 20..40 << 20).contains(&size.len()), "{}", size.len());
+}
+
 #[test]
 fn a_batch_runs_what_was_cut_again_only_if_somebody_deletes_it() {
     let place = directory("batch");

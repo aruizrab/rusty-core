@@ -88,7 +88,7 @@ because of that, `reached_limit` in the manifest has one of these keys. The numb
 |---|---|
 | `events` | The events of the run |
 | `seconds` | Real time. This one strikes at another place each time, so the dataset cannot be repeated |
-| `memory_octets` | The estimated memory of the run |
+| `memory_octets` | The estimated memory of the run, or on the command line that of its measurements, which are only written at the end |
 | `waiting` | Messages and timers that wait. Only a live core has this limit |
 | `recording_octets` | The size of the recording. `sim`, `batch`, a live core and [`run`](run.md) look at it from time to time, so files can be larger |
 | `free_disk_octets` | What has to stay free on the disk. Only a live core has this limit |

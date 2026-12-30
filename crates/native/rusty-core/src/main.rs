@@ -119,6 +119,18 @@ fn main() -> ExitCode {
         (RunLimits::default(), args)
     };
     let words: Vec<_> = args.iter().map(|arg| arg.to_str()).collect();
+    // Or a run would go on without the limit that somebody meant, in a directory with its name.
+    let is_option = |word: &&str| word.starts_with("--");
+    if has_limits
+        && words[0] != Some("batch")
+        && let Some(option) = words.iter().flatten().copied().find(is_option)
+    {
+        eprintln!(
+            "{} has no option {option}\n{USAGE}",
+            words[0].unwrap_or_default()
+        );
+        return ExitCode::from(2);
+    }
     let result = match words[..] {
         [Some("sim"), _] => simulate(Path::new(&args[1]), None, &limits),
         [Some("sim"), _, _] => simulate(Path::new(&args[1]), Some(Path::new(&args[2])), &limits),

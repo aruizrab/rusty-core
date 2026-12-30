@@ -100,10 +100,14 @@ They work with `sim`, `batch`, `play`, `restore` and `fork`, in any order, and w
 run has all of them for itself, so with `--jobs 8` the memory can be eight times as much.
 
 - `--max-phones` refuses the file before it takes any memory, and `--max-memory-mib` does if the phones alone need more.
-- `--max-time` is real time, such as `90s` or `2h`. The other limits always end the same run at the same place, except for that of the
-  recording, whose size depends on when it is written.
-- `--max-memory-mib` limits an estimate of what the phones and everything on its way need. The program itself needs 20 to 40 MiB more,
-  and a recording up to about 60 MiB.
+- `--max-time` is real time, such as `90s` or `2h`. The limits of events and memory end the same run at the same place, and that of
+  the recording does not, because its size depends on when it is written.
+- `--max-memory-mib` limits an estimate of what the phones and everything on its way need. The program itself needs 20 to 40 MiB more.
+  A recording needs up to about 60 MiB, and its measurements can need as much as the limit again, because they stay in memory until
+  the end. They only get that large with a short `measure_every`, and a run that ends because of them ends at another place each time.
+- A recording can get larger than `--max-recording-mib` by what waits to be written: about 30 MiB more were the most in tests, with
+  `jsonl` and large packets.
+- `--max-time` counts from the start of the run. Before that, the phones are made, which takes about 2 seconds for 500,000.
 - A run that reaches a limit ends there, says which limit it was, and fails. Its recording is complete up to there, and
   [says so too](datasets.md#runs-with-limits). In `play`, a full recording ends and the run goes on.
 

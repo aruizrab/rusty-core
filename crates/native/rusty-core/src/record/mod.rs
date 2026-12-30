@@ -73,6 +73,12 @@ impl Size {
     pub(crate) fn octets(&self) -> u64 {
         self.written.load(Ordering::Relaxed) + self.waiting.load(Ordering::Relaxed)
     }
+
+    /// How much memory is needed for what is written at the end, roughly. Nearly all of it are measurements,
+    /// which take a fourth of what their text has.
+    pub(crate) fn memory(&self) -> u64 {
+        self.waiting.load(Ordering::Relaxed) / 4
+    }
 }
 
 /// How to record.
