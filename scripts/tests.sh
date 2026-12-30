@@ -428,12 +428,13 @@ cat >bin/gh <<'EOF'
 case $2 in
   */releases/latest) echo v0.1.0 ;;
   *'?state=open&creator=github-actions%5Bbot%5D&'*) jq -c "$4" "$ANSWERS/issues" ;;
-  *) echo "$*" >"$ANSWERS/calls"; [[ $* != *--input* ]] || cat >>"$ANSWERS/calls" ;;
+  */issues/7/labels?per_page=100) jq -r "$4" <<<'[{"name": "type:chore"}, {"name": "status:ready"}]' ;;
+  *) echo "$*" >>"$ANSWERS/calls"; [[ $* != *--input* ]] || cat >>"$ANSWERS/calls" ;;
 esac
 EOF
 git init --quiet --initial-branch=main due
 mkdir due/scripts
-cp "$root/scripts/release-due.sh" due/scripts/
+cp "$root/scripts/release-due.sh" "$root/scripts/track-issue.sh" due/scripts/
 landed() { # title, days ago
   local date
   date="$(date --utc --date="$2 days ago 1 minute ago" +%FT%TZ)"
@@ -445,7 +446,8 @@ due() { # open issues
   PATH=$repo/bin:$PATH ANSWERS=$repo GH_REPO=o/r due/scripts/release-due.sh >log 2>&1 || echo failed
   head -n 1 calls
 }
-due_issue='[{"number": 7, "title": "A release is due"}]'
+# The pull request with the next release is by the same account.
+due_issue='[{"number": 6, "title": "chore: release 0.2.0"}, {"number": 7, "title": "A release is due"}]'
 close_due='api --silent -X PATCH repos/o/r/issues/7 -f state=closed -f state_reason=completed'
 landed 'feat: released' 9
 git -C due tag v0.1.0
@@ -453,13 +455,21 @@ landed 'fix(amf): a fix' 5
 landed 'docs: say what a feat: is' 5
 landed 'feat(ue): new today' 1
 expect "a feature of yesterday is not due, nor is a fix" "" "$(due '[]')"
-expect "the issue is closed when nothing is due" "$close_due" "$(due "$due_issue")"
+due "$due_issue" >/dev/null
+expect "the issue is closed without a status when nothing is due" \
+  "api --silent -X DELETE repos/o/r/issues/7/labels/status%3Aready,$close_due" "$(paste -sd , calls)"
 git -C due reset --quiet --hard v0.1.0
 landed 'fix(amf): a fix' 5
+git -C due switch --quiet --create side
+landed 'feat: a part of a branch' 5
+git -C due switch --quiet main
+GIT_COMMITTER_DATE=$(date --utc +%FT%TZ) git -C due -c user.name=a -c user.email=a@example.com merge --quiet --no-ff -m 'docs: a branch' side
 landed 'refactor(sim)!: change a file' 2
+git -C due tag v0.2.0 # Its release failed.
+landed 'feat!: change more' 1
 landed 'feat(ue): new today' 0
 expect "a change that has waited for two days opens an issue" "$create" "$(due '[]')"
-expect "it lists what waits" "refactor(sim)!: change a file,feat(ue): new today" \
+expect "it lists what waits" "refactor(sim)!: change a file,feat!: change more,feat(ue): new today" \
   "$(written .body | sed -n 's/^- [0-9-]*: //p' | paste -sd ,)"
 expect "it has the labels of a complete issue" "type:chore status:ready priority:high area:ci" "$(written '.labels | join(" ")')"
 expect "an issue that is open is kept current" "api --silent -X PATCH repos/o/r/issues/7 --input -" "$(due "$due_issue")"
