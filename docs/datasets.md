@@ -140,6 +140,8 @@ missing, so:
     restarted and the UPF does not know that yet, only the `address` says whose it was. If only the AMF still thinks that the SMF has a session, there is neither `address` nor `n4`.
 - **What was just under way is not listed.** An answer can have the `id` of a question from before, the AUSF the number of an authentication that had
   begun, and a phone on its way to another gNB arrives with an `identity` from there.
+- **A PCF can name a session that nobody else has any more,** after restarts of both the SMF and the AMF. Its messages say whose it is (`supi`,
+  `session`), as they do for the number of each policy, which `start.json` does not have.
 - **`cause` and `label` can name events that are not there.** Their numbers are lower than `next_event` in `started`. The same goes for
   `timer`.
 - **`keys.json` has the authentications that still matter.** These are the ones with whose keys a phone can still protect messages.
