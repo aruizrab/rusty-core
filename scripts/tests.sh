@@ -63,7 +63,12 @@ expect "a line that the newest history lacks is not lost" "a,b,c" "$(history "1 
 expect "a branch or a fork cannot change the history" "a" "$(history "1 main 1 1/a" "2 other 1 2/b" "3 main 2 3/c")"
 expect "a history that cannot be read is left out" "a" "$(history "1 main 1 1/a" "2 main 1 broken")"
 expect "but not all of them" "refused" "$(history "1 main 1 broken" "2 main 1 broken")"
+expect "without any history there is nothing" "" "$(history "1 other 1 1/a")"
 expect "the newest twenty are enough" "$(seq -s , 2 21)" "$(mapfile -t many < <(for i in {10..30}; do echo "$i main 1 $i/$((i - 9))"; done); history "${many[@]}")"
+
+ci=.github/workflows/ci.yml
+expect "a new run cancels each job that ci needs" "$(sed -n 's/^    needs: \[\(.*, .*\)\]$/\1/p' $ci)" \
+  "$(sed -n 's/^      group: ci-\([a-z]*\)-.*/\1/p' $ci | paste -sd , | sed 's/,/, /g')"
 
 goals=$(mktemp)
 milestones() { # text below the heading
