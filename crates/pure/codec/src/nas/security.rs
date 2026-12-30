@@ -350,6 +350,19 @@ impl SecurityContext {
         }
     }
 
+    /// Whether this is a copy of a message that was accepted before, one of the last 256.
+    ///
+    /// This changes nothing. A copy is never accepted again (TS 24.501 §4.4.3.2), but the receiver
+    /// can tell it from a message that someone forged.
+    #[must_use]
+    pub fn has_accepted(&self, octets: &[u8]) -> bool {
+        let Ok(Pdu::Protected(message)) = Pdu::decode(octets) else {
+            return false;
+        };
+        let count = self.next_received.latest(message.sequence_number());
+        count.is_some_and(|count| self.check(count, self.side.receives(), &message).is_ok())
+    }
+
     /// The count of the latest message that was accepted, or `None` before the first.
     ///
     /// `K_gNB` is derived from it, right after the Security Mode Complete or a request
@@ -504,6 +517,14 @@ impl Counter {
         let [.., expected] = self.0.to_be_bytes();
         let ahead = sequence_number.wrapping_sub(expected);
         Self(self.0.saturating_add(ahead.into()))
+    }
+
+    /// The last count before this one that has the sequence number of a message, if there is one.
+    fn latest(self, sequence_number: u8) -> Option<NasCount> {
+        let last = self.0.checked_sub(1)?;
+        let [.., last_number] = last.to_be_bytes();
+        let behind = last_number.wrapping_sub(sequence_number);
+        Self(last.checked_sub(behind.into())?).current()
     }
 }
 

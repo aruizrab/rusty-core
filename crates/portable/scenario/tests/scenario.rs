@@ -1120,3 +1120,21 @@ fn knows_how_large_a_file_is_before_checking_it() {
     let huge = traffic.replace("count: 20", "count: 4000000000");
     assert_eq!(size(&huge).phone_steps, (4_000_000_000 + 34) * 2);
 }
+
+#[test]
+fn refuses_devices_that_it_cannot_list() {
+    let groups =
+        "groups:\n  pair: {first_supi: imsi-999700000001001, gnbs: [gnb-1], count: 2}\ntimeline:";
+    for (names, message) in [
+        ("nobody", "there is no phone or group called nobody"),
+        ("gnb-1", "there is no phone or group called gnb-1"),
+        ("pair-2", "pair-2 is a phone of the group pair"),
+        ("pair-3", "there is no phone or group called pair-3"),
+        ("phone-1, phone-1", "phone-1 is already listed"),
+    ] {
+        let register = format!("network:\n  eir: {{prohibited: [{names}]}}\n");
+        let yaml = edited("timeline:", groups).replace("network:\n", &register);
+        let problems = Scenario::parse(&yaml).expect_err(message);
+        assert!(problems[0].message.contains(message), "{}", problems[0]);
+    }
+}

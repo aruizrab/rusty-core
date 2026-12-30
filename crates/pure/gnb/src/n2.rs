@@ -196,7 +196,7 @@ impl Gnb {
 
     /// Tells the AMF about elements that were ignored, if it wants to know and the
     /// message has no answer that could say so (§10.3.4.2).
-    fn report_ignored(
+    pub(crate) fn report_ignored(
         &self,
         ids: UeIds,
         ignored: Option<CriticalityDiagnostics>,
@@ -258,10 +258,7 @@ impl Gnb {
         let Some(connection) = self.identify(amf_id, ran_id, ctx) else {
             return;
         };
-        // The AMF may not know yet that the phone is gone.
-        if let Some(phone) = connection.phone {
-            ctx.send(phone, Message::Downlink(Downlink::Nas(message.nas)));
-        }
+        self.send_nas(connection, message.nas, ctx);
         self.report_ignored((Some(amf_id), Some(ran_id)), ignored, ctx);
     }
 
