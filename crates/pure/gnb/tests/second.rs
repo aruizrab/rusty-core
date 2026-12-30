@@ -8,31 +8,31 @@
 
 mod common;
 
+use core::time::Duration;
+
 use common::{
     Bench, Did, GNB, OTHER_GNB, OTHER_PHONE, PHONE, THIRD_GNB, UPF, amf_id, connect, good, release,
     session, set_up, wanted,
     xn::{
-        BETTER, CAPABILITIES, FIRST_KEY, HERE, NEXT_HOP, THERE, about, after, arrived, connected,
-        not_connected, radio, ready, sent_away_from, switched, unexpected, with_key, with_session,
-        xn,
+        BETTER, CAPABILITIES, FIRST_KEY, HERE, NEXT_HOP, THERE, about, after, arrive, arrived,
+        connected, connected_with, from_phone, not_connected, radio, ready, sent_away_from,
+        switched, unexpected, unknown_tunnel, with_key, with_session, xn,
     },
 };
 use rusty_core_codec::{
-    gtpu::{self, Packet},
     ngap::{self, KGnb, ModifyRequestTransfer, SessionToModify, Transfer, Tunnel, TunnelAddress},
     rrc::{self, SecondGnbCommand},
     session::{Ambr, BitRate},
-    traffic::TunnelDatagram,
     xnap::{
-        self, AddedSession, Algorithms, Bearers, Cause, CauseProtocol, CauseRadioNetwork, Changed,
-        NotAdded, NotChanged, Outcome, PhoneChange, RefusedSession, ReleasedSessions,
-        SNodeAdditionRequest, SNodeAdditionRequestAcknowledge, SNodeAdditionRequestReject,
-        SNodeChangeConfirm, SNodeChangeRefuse, SNodeChangeRequired, SNodeModificationConfirm,
-        SNodeModificationRefuse, SNodeModificationRequest, SNodeModificationRequestAcknowledge,
-        SNodeModificationRequestReject, SNodeModificationRequired, SNodeReconfigurationComplete,
-        SNodeReleaseConfirm, SNodeReleaseRequest, SNodeReleaseRequestAcknowledge,
-        SNodeReleaseRequired, Sender, SessionToAdd, SessionToChange, SessionToSetUp,
-        UeContextRelease, UeXnapId, XnSetupRequest,
+        self, Activity, ActivityNotification, AddedSession, Algorithms, Bearers, Cause,
+        CauseProtocol, CauseRadioNetwork, Changed, NotAdded, NotChanged, Outcome, PhoneChange,
+        RefusedSession, ReleasedSessions, SNodeAdditionRequest, SNodeAdditionRequestAcknowledge,
+        SNodeAdditionRequestReject, SNodeChangeConfirm, SNodeChangeRefuse, SNodeChangeRequired,
+        SNodeModificationConfirm, SNodeModificationRefuse, SNodeModificationRequest,
+        SNodeModificationRequestAcknowledge, SNodeModificationRequestReject,
+        SNodeModificationRequired, SNodeReconfigurationComplete, SNodeReleaseConfirm,
+        SNodeReleaseRequest, SNodeReleaseRequestAcknowledge, SNodeReleaseRequired, Sender,
+        SessionToAdd, SessionToChange, SessionToSetUp, UeContextRelease, UeXnapId, XnSetupRequest,
     },
 };
 use rusty_core_crypto::key;
@@ -907,6 +907,26 @@ fn a_new_session_is_only_at_the_first_gnb() {
     assert_eq!(done, [serves(&[5, 6]), changed(OTHER_GNB)]);
 }
 
+/// Or else it would send packets of the new one to the second gNB, which has only the old one.
+#[test]
+fn the_phone_does_not_take_a_new_session_for_an_ended_one() {
+    let replace = |bench: &mut Bench| {
+        bench.amf(release(&[5]));
+        bench.amf(set_up(vec![good(5)]));
+    };
+    let mut bench = with_sessions();
+    add(&mut bench, OTHER_GNB, &[5, 6]);
+    replace(&mut bench);
+    let done = xn(&mut bench, OTHER_GNB, accept(1, &[5, 6]));
+    assert_eq!(done, [use_second(OTHER_GNB, 0, &[6])]);
+
+    let mut bench = shared(&[5]);
+    move_sessions(&mut bench, &[6], &[]);
+    replace(&mut bench);
+    let done = xn(&mut bench, OTHER_GNB, is_changed(&[6], &[], &[]));
+    assert_eq!(done[0], serves(&[6]));
+}
+
 /// Whatever happened to a session before it goes to the second gNB is of no interest to that one.
 #[test]
 fn the_second_gnb_hears_nothing_of_what_was_before() {
@@ -968,21 +988,6 @@ fn the_second_gnb_hears_which_sessions_the_core_ends() {
     assert_eq!(done, [to_gnb(OTHER_GNB, release_request(1, true, normal))]);
 }
 
-/// The UPF does not know a session any more, the one with the lowest number.
-fn lost_in_upf(bench: &mut Bench) -> Vec<Did> {
-    let unknown = Packet {
-        teid: Teid(0),
-        sequence: Some(0),
-        container: None,
-        message: gtpu::Message::ErrorIndication {
-            teid: wanted().uplink.teid,
-            address: [192, 0, 2, 100].into(),
-        },
-    };
-    let datagram = TunnelDatagram::new(unknown.encode().unwrap());
-    on_xn(bench.send(UPF, Message::N3(datagram)))
-}
-
 /// TS 23.527 §5.3.3.1: the gNB lets it go without being asked by the core.
 #[test]
 fn the_second_gnb_hears_which_sessions_the_upf_lost() {
@@ -991,9 +996,10 @@ fn the_second_gnb_hears_which_sessions_the_upf_lost() {
         to_release: to_release(&[5]),
         ..PhoneChange::default()
     });
-    assert_eq!(lost_in_upf(&mut bench), [release_5]);
+    // It means the session with the lowest number, because all have the same tunnel here.
+    assert_eq!(on_xn(bench.send(UPF, unknown_tunnel())), [release_5]);
     // The next one waits for the answer.
-    assert_eq!(lost_in_upf(&mut bench), []);
+    assert_eq!(on_xn(bench.send(UPF, unknown_tunnel())), []);
     let done = xn(&mut bench, OTHER_GNB, is_changed(&[], &[5], &[]));
     let normal = CauseRadioNetwork::NormalRelease;
     let expected = to_gnb(OTHER_GNB, release_request(1, true, normal));
@@ -1413,4 +1419,156 @@ fn an_answer_about_sessions_that_nobody_waits_for_ends_it() {
     assert_eq!(done, in_doubt());
     let done = xn(&mut bench, OTHER_GNB, is_not_changed());
     assert_eq!(done, [unexpected(OTHER_GNB)]);
+}
+
+fn cannot_use_two() -> Uplink {
+    let Uplink::Connect {
+        cause, s_tmsi, nas, ..
+    } = connect()
+    else {
+        panic!("it connects");
+    };
+    Uplink::Connect {
+        cause,
+        s_tmsi,
+        nas,
+        can_use_two: false,
+    }
+}
+
+/// What the gNB says to the next one of a phone that goes there.
+fn said_to_next(bench: &mut Bench) -> Transfer {
+    match bench.phone(PHONE, BETTER).swap_remove(0) {
+        Did::ToGnb(OTHER_GNB, xnap::Message::HandoverRequest(request)) => request.context.rrc,
+        did => panic!("{did:?}"),
+    }
+}
+
+/// TS 37.340 §10.2.2 and TS 38.331 §11.2.2: each gNB tells the next one what the phone can do.
+#[test]
+fn a_phone_that_cannot_use_two_gnbs_is_not_asked() {
+    let not_allowed = Some(radio(CauseRadioNetwork::TargetNotAllowed));
+    let mut bench = connected();
+    bench.phone(PHONE, cannot_use_two());
+    let mut bench = common::xn::with_context(bench);
+    bench.amf(set_up(vec![good(5)]));
+    let done = add(&mut bench, OTHER_GNB, &[]);
+    assert_eq!(done, [not_added(OTHER_GNB, not_allowed)]);
+    let said = said_to_next(&mut bench);
+    assert_eq!(said.0, rrc::handover_preparation(false));
+
+    for can_use_two in [false, true] {
+        let mut bench = connected();
+        let mut request = common::handover_request();
+        let rrc = rrc::handover_preparation(can_use_two);
+        request.context.rrc = Transfer(rrc.to_vec());
+        let done = xn(&mut bench, OTHER_GNB, request);
+        assert_eq!(done.len(), 2);
+        bench.phone(PHONE, arrive(1));
+        bench.amf(switched());
+        bench.save_and_load();
+        if !can_use_two {
+            let done = add(&mut bench, OTHER_GNB, &[]);
+            assert_eq!(done, [not_added(OTHER_GNB, not_allowed)]);
+        }
+        assert_eq!(said_to_next(&mut bench).0, rrc);
+    }
+}
+
+const fn activity(activity: Activity) -> ActivityNotification {
+    ActivityNotification {
+        first_id: id(1),
+        second_id: THERE,
+        activity: Some(activity),
+    }
+}
+
+fn is_let_go(done: &[Did]) -> bool {
+    let asks = |did: &Did| matches!(did, Did::ToAmf(ngap::Message::UeContextReleaseRequest(_)));
+    done.iter().any(asks)
+}
+
+/// A gNB that lets phones go after ten seconds, and a phone that also uses another one.
+fn shared_and_quiet() -> Bench {
+    let bench = connected_with(Some(Duration::from_secs(10)));
+    let mut bench = common::xn::with_session_on(bench);
+    bench.amf(set_up(vec![good(6)]));
+    share(bench, &[5])
+}
+
+/// TS 38.423 §8.3.11.2. The first gNB cannot see what the phone does at the second one.
+#[test]
+fn a_phone_stays_while_it_uses_the_second_gnb() {
+    let mut bench = shared_and_quiet();
+    assert_eq!(bench.run_until(after(35)), []);
+    // Now it is quiet at both.
+    let done = xn(&mut bench, OTHER_GNB, activity(Activity::Inactive));
+    assert!(is_let_go(&done), "{done:?}");
+    // The AMF did not answer, so the gNB asks again.
+    assert!(is_let_go(&bench.run_until(after(45))));
+    let done = xn(&mut bench, OTHER_GNB, activity(Activity::Reactivated));
+    assert_eq!(done, []);
+    assert_eq!(bench.run_until(after(100)), []);
+
+    // It is quiet there first.
+    let mut bench = shared_and_quiet();
+    bench.run_until(after(5));
+    bench.phone(PHONE, from_phone(6));
+    let done = xn(&mut bench, OTHER_GNB, activity(Activity::Inactive));
+    assert_eq!(done, []);
+    bench.save_and_load();
+    assert_eq!(bench.run_until(after(14)), []);
+    assert!(is_let_go(&bench.run_until(after(15))));
+
+    // This gNB lets nobody go.
+    let mut bench = shared(&[5]);
+    let done = xn(&mut bench, OTHER_GNB, activity(Activity::Inactive));
+    assert_eq!(done, []);
+}
+
+/// Only the first gNB counts then, but it did not see what the phone sent until now.
+#[test]
+fn a_phone_is_not_quiet_when_it_has_just_lost_its_second_gnb() {
+    let ends: [End<'_>; 5] = [
+        &leave_second,
+        &|bench| xn(bench, OTHER_GNB, stops()),
+        &|bench| xn(bench, OTHER_GNB, give_back(&[5])),
+        &|bench| bench.phone(PHONE, LOST),
+        &|bench| starts_anew(bench, OTHER_GNB),
+    ];
+    for end in ends {
+        let mut bench = shared_and_quiet();
+        bench.run_until(after(15));
+        // It has not said that the phone is quiet there.
+        let mut quiet = Bench(bench.0.clone());
+        end(&mut bench);
+        assert_eq!(second(&bench), None);
+        assert!(!is_let_go(&bench.run_until(after(24))));
+        assert!(is_let_go(&bench.run_until(after(25))));
+
+        // It has said so.
+        quiet.phone(PHONE, from_phone(6));
+        xn(&mut quiet, OTHER_GNB, activity(Activity::Inactive));
+        quiet.run_until(after(20));
+        end(&mut quiet);
+        assert!(!is_let_go(&quiet.run_until(after(24))));
+        assert!(is_let_go(&quiet.run_until(after(25))));
+    }
+}
+
+#[test]
+fn only_the_second_gnb_can_say_that_a_phone_is_quiet() {
+    let mut bench = shared_and_quiet();
+    bench.run_until(after(15));
+    let quiet = || activity(Activity::Inactive);
+    let done = xn(&mut bench, THIRD_GNB, quiet());
+    assert_eq!(done, [unexpected(THIRD_GNB)]);
+    let mut about_others = [quiet(), quiet()];
+    about_others[0].first_id = id(2);
+    about_others[1].second_id = id(41);
+    for wrong in about_others {
+        let done = xn(&mut bench, OTHER_GNB, wrong);
+        assert_eq!(done, [unexpected(OTHER_GNB)]);
+    }
+    assert!(!is_let_go(&bench.run_until(after(60))));
 }

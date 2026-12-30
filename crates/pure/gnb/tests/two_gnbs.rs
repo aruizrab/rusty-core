@@ -14,7 +14,7 @@ use std::collections::BTreeSet;
 use common::{
     AMF, GNB, OTHER_GNB, THIRD_GNB, UPF, amf_id, config, connect, decode, flow, item, release,
     session, set_up, setup_response, wanted,
-    xn::{CAPABILITIES, FIRST_KEY, other},
+    xn::{CAPABILITIES, FIRST_KEY, from_phone, other},
 };
 use rusty_core_codec::{
     gtpu::{self, Packet},
@@ -236,6 +236,7 @@ fn world(seed: u64) -> World {
             neighbors: neighbors
                 .map(|(index, node)| (node, other(index)))
                 .collect(),
+            inactivity_timer: Some(Duration::from_secs(1)),
             ..config()
         };
         let gnb = Any::Gnb(Box::new(Gnb::new(config).unwrap()));
@@ -283,7 +284,7 @@ fn act(sim: &mut World, random: &mut RandomStream, events: &mut Seen) {
     let mut command = |node, command| {
         sim.send(node, node, Message::Command(command), events);
     };
-    match random.below(26) {
+    match random.below(32) {
         0..6 => command(
             own,
             Command::AddSecond {
@@ -329,8 +330,27 @@ fn act(sim: &mut World, random: &mut RandomStream, events: &mut Seen) {
             let better = Message::Uplink(Uplink::HearsBetter(other));
             sim.send(phone, own, better, events);
         }
+        25..31 => send_packets(sim, phone, own, events),
         _ => {
             sim.send(phone, own, Message::Uplink(connect()), events);
+        }
+    }
+}
+
+/// The phone sends a packet in each of its sessions, each to the gNB that has it.
+fn send_packets(sim: &mut World, phone: NodeId, first: NodeId, events: &mut Seen) {
+    let here = gnb(sim, first).data_sessions(phone).map(|(id, _)| id);
+    let here: Vec<_> = here.collect();
+    let Some(Any::Phone(second)) = sim.node(phone) else {
+        panic!("no phone");
+    };
+    let second = second.clone();
+    for number in SESSIONS {
+        let id = session(number);
+        let there = second.as_ref().filter(|(.., there)| there.contains(&id));
+        if there.is_some() || here.contains(&id) {
+            let to = there.map_or(first, |(gnb, ..)| *gnb);
+            sim.send(phone, to, Message::Uplink(from_phone(number)), events);
         }
     }
 }
@@ -343,19 +363,22 @@ enum InCore {
     SetUp(u32),
     /// Treats its flow in this way.
     Change(u8),
-    /// The UPF does not know its tunnel any more, and says so when a packet comes.
+    /// The UPF does not know its tunnel any more, and says so when a packet comes from the first gNB.
     Lose,
+    /// The same with a packet from the second one.
+    LoseAtSecond,
 }
 
 fn change_in_core(sim: &mut World, random: &mut RandomStream, events: &mut Seen) {
     let index = random.below(known(sim).len() as u64);
     let number = SESSIONS[usize::try_from(random.below(3)).unwrap()];
     let any = u8::try_from(random.below(5)).unwrap();
-    let steps: &[_] = match random.below(5) {
+    let steps: &[_] = match random.below(6) {
         0 => &[InCore::End],
         1 => &[InCore::SetUp(any.into())],
         2 => &[InCore::End, InCore::SetUp(any.into())],
         3 => &[InCore::Lose],
+        4 => &[InCore::LoseAtSecond],
         _ => &[InCore::Change(5 + any)],
     };
     for step in steps {
@@ -374,7 +397,10 @@ fn in_core(sim: &mut World, index: u64, number: u8, step: InCore, events: &mut S
     let (node, ran_ue_id) = known(sim)[usize::try_from(index).unwrap()];
     let amf_ue_id = amf_id(index);
     let message: ngap::Message = match step {
-        InCore::Lose => {
+        InCore::Lose | InCore::LoseAtSecond => {
+            let gnbs = GNBS.into_iter();
+            let is_there = |it: &NodeId| (*it == node) == matches!(step, InCore::Lose);
+            let gnbs: Vec<_> = gnbs.filter(is_there).collect();
             // Only one of them can exist.
             for tunnel in 0..=FIRST_TUNNEL {
                 let unknown = Packet {
@@ -387,7 +413,9 @@ fn in_core(sim: &mut World, index: u64, number: u8, step: InCore, events: &mut S
                     },
                 };
                 let datagram = TunnelDatagram::new(unknown.encode().unwrap());
-                sim.send(UPF, node, Message::N3(datagram), events);
+                for gnb in &gnbs {
+                    sim.send(UPF, *gnb, Message::N3(datagram.clone()), events);
+                }
             }
             return;
         }
@@ -494,7 +522,19 @@ fn run(seed: u64, faults: u64, total: &mut Seen) -> usize {
         return 0;
     }
     println!("seed {seed}");
-    check(&sim)
+    let pairs = check(&sim);
+    // The phones can send everything.
+    let mut later = Seen::default();
+    for phone in (0..PHONES).map(phone) {
+        let mut first = GNBS.into_iter();
+        let first = first.find(|it| gnb(&sim, *it).second_of(phone).is_some());
+        if let Some(first) = first {
+            send_packets(&mut sim, phone, first, &mut later);
+        }
+    }
+    wait(&mut sim, 100, &mut later);
+    assert_eq!(later.0, BTreeSet::new());
+    pairs
 }
 
 #[test]
@@ -510,6 +550,7 @@ fn gnbs_agree_whatever_overlaps() {
         "GuestNotChanged",
         "SessionModified",
         "SessionReleased",
+        "PacketDropped",
     ] {
         assert!(events.0.contains(name), "{name}");
     }
@@ -653,10 +694,12 @@ fn gnbs_agree_on_what_the_core_changes_meanwhile() {
         (&[], GNB, add(OTHER_GNB, &[5, 6]), true),
         (&[5, 6], GNB, add(THIRD_GNB, &[]), true),
     ];
-    let changes: [&[InCore]; 7] = [
+    let changes: [&[InCore]; 9] = [
         &[InCore::End],
         &[InCore::Lose],
         &[InCore::Lose, InCore::SetUp(1)],
+        &[InCore::LoseAtSecond],
+        &[InCore::LoseAtSecond, InCore::Lose, InCore::SetUp(1)],
         &[InCore::Change(8)],
         &[InCore::End, InCore::SetUp(1)],
         &[InCore::End, InCore::SetUp(1), InCore::Change(8)],

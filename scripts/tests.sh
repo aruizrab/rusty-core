@@ -491,3 +491,36 @@ expect "comments that name who has the copyright are there once" \
   "  b v1.0.0:,Copyright 2017 D,,  b v1.0.0:,# Copyright 2015, C,,  b v1.0.0:,// Copyright (c) A,// All of it.,,  b v1.0.0:,/* Portions, * copyright B */" \
   "$("$root/scripts/crate-licenses.sh" ours target | sed '1,/^Comments in the code/d' | sed '1{/^$/d}' | paste -sd ,)"
 unset -f cargo
+
+# A gh that knows runs on main, given as: workflow, commit, conclusion, event if it is not a push. The newest comes
+# first. Instead of a conclusion, "first" is a run that is not finished, and "again" one that runs again.
+state() {
+  export runs
+  runs=$(printf '%s\n' "$@")
+  # shellcheck disable=SC2317,SC2329 # The script under test calls it.
+  gh() {
+    jq -Rn --arg path "$2" '{workflow_runs: [inputs | split(" ") | (.[2] | IN("first", "again")) as $runs
+      | {name: .[0], head_sha: .[1], conclusion: (if $runs then null else .[2] end), event: (.[3] // "push"),
+        status: (if $runs then "in_progress" else "completed" end), run_attempt: (if .[2] == "again" then 2 else 1 end),
+        created_at: "2027-01-0\(9 - input_line_number)", head_commit: {message: "t\n\nmore"}, html_url: "u"}
+      | select(.name as $name | $path | contains("/\($name | ascii_downcase).yml/"))] | reverse}' <<<"$runs"
+  }
+  export -f gh
+  { "$root/scripts/main-state.sh" 2>&1 || echo refused; } | grep -oE 'passes.*|[A-Za-z]+ fails.*|no run of CI|refused' | paste -sd ,
+  unset -f gh
+}
+expect "main passes while newer checks run" "passes. Checks still run for 2 of its commits." \
+  "$(state "CI c first" "Security c first" "CI b first" "CI a success" "Security a success")"
+expect "a later commit that passes repairs main" "passes. Checks still run for 0 of its commits." \
+  "$(state "CI c success" "CI b failure" "CI a success")"
+expect "the first commit that fails is named, for each workflow" "CI fails since b t,Security fails since c t,refused" \
+  "$(state "CI d first" "CI c failure" "Security c timed_out" "CI b failure" "Security b success" "CI a success")"
+expect "a cancelled run does not count as passed" "CI fails since b t,refused" "$(state "CI b cancelled" "CI a success")"
+expect "a failed run that runs again does not hide the failure" "CI fails since b t,refused" "$(state "CI b again" "CI a success")"
+expect "Cluster counts too" "Cluster fails since a t,refused" "$(state "CI b success" "Cluster a failure")"
+expect "and a run that somebody started can repair it" "passes. Checks still run for 0 of its commits." \
+  "$(state "Cluster b success workflow_dispatch" "CI b success" "Cluster a failure")"
+expect "a weekly run counts too" "CI fails since b t,refused" "$(state "CI b failure schedule" "CI a success")"
+expect "a pull request from a branch called main says nothing about main" "passes. Checks still run for 0 of its commits." \
+  "$(state "CI f failure pull_request" "CI a success")"
+expect "without a finished run nothing is known" "no run of CI,refused" "$(state "CI a first" "Security a success")"
