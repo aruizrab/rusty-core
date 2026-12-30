@@ -141,8 +141,9 @@ export function Builder({ name, history }: Draft) {
   back.current = go;
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
+      if (!(event.ctrlKey || event.metaKey) || event.altKey) return;
       // In a field, the browser undoes what was typed there.
-      if (!(event.ctrlKey || event.metaKey) || event.altKey || (event.target as Element).closest?.("input")) return;
+      if ((event.target as Element).closest?.("input:not([type=checkbox])")) return;
       const key = event.key.toLowerCase();
       if (key !== "z" && key !== "y") return;
       event.preventDefault();

@@ -252,6 +252,7 @@ describe("a scenario that people build", () => {
     assert.deepEqual(changes(moving, moved), ["-    position: {x: 500, y: 0}", "+    position: {x: 480, y: -20}"]);
     assert.match(addGnb(moving, { x: 7, y: 8 }).text, /gnb-1:\n.*\n.*\n {4}position: {x: 7, y: 8}\n/);
     assert.throws(() => move(SMALL, "west", { x: 1, y: 1 }), Refusal);
+    assert.throws(() => move(moving, "middle", { x: Number.NaN, y: 1 }), /two numbers/);
     assert.throws(() => move(addPhone(moving, "west").text, "phone-1", { x: 1, y: 1 }), Refusal);
   });
 
