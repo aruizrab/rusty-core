@@ -14,7 +14,7 @@ import { LiveSource } from "../run/live.ts";
 import { load, open } from "../run/load.ts";
 import type { Row } from "../run/run.ts";
 import type { Transport } from "./client.ts";
-import { Live } from "./live.ts";
+import { Live, type Sink } from "./live.ts";
 
 const file = new File([await readFile(new URL("../../example/events.jsonl", import.meta.url))], "events.jsonl");
 const events = (await file.text())
@@ -102,6 +102,11 @@ class Example implements Transport {
   close() {}
 }
 
+const sinkOf = (source: LiveSource): Sink => ({
+  append: async (answer) => source.append(answer),
+  cut: (events) => source.cut(events),
+});
+
 const none = {
   ...{ cause: undefined, label: undefined, peer: undefined, interface: undefined, name: undefined },
   ...{ timer: undefined, expiresNs: undefined, octets: undefined, data: undefined },
@@ -111,7 +116,7 @@ describe("a live run", () => {
   test("becomes the same run as its recording, piece by piece", async () => {
     const source = new LiveSource();
     const core = new Example();
-    const live = await Live.start(core, "", async (answer) => source.append(answer));
+    const live = await Live.start(core, "", sinkOf(source));
     let before = 0;
     let steps = 0;
     for (; !live.isOver; steps++) {
@@ -183,6 +188,34 @@ describe("a live run", () => {
     await assert.rejects(source.content(40_000), /no such event/);
   });
 
+  test("forgets events, and takes others in their place", async () => {
+    const answer = (from: number, to: number, word: string) => {
+      const some = Array.from({ length: to - from }, (_, nth) => {
+        const at = from + nth;
+        const octets = new TextEncoder().encode(`${word} ${at}`.repeat(at % 4));
+        return { id: BigInt(at), timeNs: BigInt(at), node: "amf", kind: "sent", name: word, octets };
+      });
+      return toBinary(StreamEventsResponseSchema, create(StreamEventsResponseSchema, { events: some }));
+    };
+    // The events are in blocks of 16,384.
+    for (const cut of [0, 1, 16_383, 16_384, 16_385, 32_768, 39_999, 40_000]) {
+      const source = new LiveSource();
+      source.goesOn = false;
+      source.append(answer(0, 40_000, "old"));
+      source.cut(cut);
+      assert.deepEqual([source.events, source.end, source.goesOn], [cut, Math.max(cut - 1, 0), cut < 40_000]);
+      source.append(answer(cut, 41_000, "new"));
+      const octets = await source.octets(Array.from({ length: 41_000 }, (_, at) => at));
+      const wrong = octets.findIndex((own, at) => {
+        const word = `${at < cut ? "old" : "new"} ${at}`.repeat(at % 4);
+        return new TextDecoder().decode(own) !== word;
+      });
+      assert.equal(wrong, -1, `cut at ${cut}`);
+      const { run } = await load(source, {}, () => {});
+      assert.deepEqual([run.count, run.names[run.name[40_999] as number]], [41_000, "new"]);
+    }
+  });
+
   test("does not take a message for lost that is still on its way", async () => {
     const source = new LiveSource();
     const at = events.findIndex(({ kind }) => kind === "sent");
@@ -194,7 +227,7 @@ describe("a live run", () => {
 
   test("says why the core cannot go on", async () => {
     const source = new LiveSource();
-    const live = await Live.start(new Example(5e9), "", async (answer) => source.append(answer));
+    const live = await Live.start(new Example(5e9), "", sinkOf(source));
     await assert.rejects(async () => {
       while (!live.isOver) await live.goOn();
     }, /memory is full/);
@@ -230,7 +263,7 @@ describe("a live run", () => {
       },
       close() {},
     };
-    const live = await Live.start(core, "", async () => ({ cursor: read, dropped: 0 }));
+    const live = await Live.start(core, "", { append: async () => ({ cursor: read, dropped: 0 }), cut() {} });
     t.after(() => live.close());
     await live.goOn();
     assert.ok(read <= 40_000, `${read} events before the first can be shown`);
@@ -240,7 +273,7 @@ describe("a live run", () => {
   });
 
   test("says what ran", async () => {
-    const live = await Live.start(new Example(), "", async () => ({ cursor: 0, dropped: 0 }));
+    const live = await Live.start(new Example(), "", { append: async () => ({ cursor: 0, dropped: 0 }), cut() {} });
     assert.deepEqual([live.manifest.version, live.manifest.commit, live.manifest.seed], ["0.2.0+abc", "abc", "7"]);
   });
 });

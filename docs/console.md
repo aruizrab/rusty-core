@@ -90,6 +90,21 @@ A live run that meets its first fault later goes there when you look for a fault
 
 The canvas plays what the filters let through, and nothing else.
 
+## Act on a run
+
+A run on a core in the browser can be changed while you look at it. Choose a core function or a gNB on the canvas and press *Restart it now*: it
+loses its state and starts again, as with the step [`restart`](scenarios.md#faults).
+
+- **It happens at the moment that you see,** also if the core was further already. The run goes another way from there, and the playback goes
+  to where the restart strikes. In a silence, it happens at the start of it. After the last moment of a run, nothing can be done any more.
+- **What you did** is below the playback. Choose something there to go to it. What follows from it has it as its first cause.
+- **Undo** and *Redo*, or Ctrl+Z and Ctrl+Shift+Z, make the run as it was before, event by event. If you act before something that
+  you did, that goes away with all that came later, and *Undo* brings it back.
+
+For this, the core runs the scenario again up to that moment, as fast as it can. In a test with 96,000 events, that took up to a quarter of a second.
+A recorded run cannot be changed. What you did is gone when you close the page: it cannot be saved yet
+([#65](https://github.com/aruizrab/rusty-core/issues/65)).
+
 ## Find your way
 
 - **What is what** says what each part of the open network is called in full and what it does, and what the lines, colors and signs
