@@ -177,7 +177,7 @@ fn a_group_sends_the_same_whatever_the_others_do() {
     assert!(people.len() > 10);
     for change in [
         ("count: 30", "count: 60"),
-        ("device: camera", "device: smartphone"),
+        ("simple_camera/1", "simple_phone/1"),
         ("every: 5s", "every: 700ms"),
         ("cameras", "aliens"),
         ("\"0%\"", "\"100%\""),
@@ -192,8 +192,8 @@ fn a_group_sends_the_same_whatever_the_others_do() {
 #[test]
 fn a_phone_that_the_core_refuses_sends_nothing() {
     let refused = (
-        "device: camera",
-        "device: camera\n    subscription: wrong_key",
+        "simple_camera/1",
+        "simple_camera/1\n    subscription: wrong_key",
     );
     let run = Run::new(&edited(&[refused]));
     let camera = run.phones["cameras-1"];

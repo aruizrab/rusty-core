@@ -18,6 +18,10 @@ the release as its documentation says. If only that fails, the release is out bu
 documentation is wrong. Another run of
 [Published release](https://github.com/aruizrab/rusty-core/actions/workflows/check-published.yml) repeats it.
 
+When a new feature has waited on `main` for more than two days, the
+[workflow Release due](https://github.com/aruizrab/rusty-core/actions/workflows/release-due.yml) opens an issue that lists what
+waits, and closes it once an official release has it.
+
 The tag alone starts nothing. The workflow that creates it starts
 [`release.yml`](../.github/workflows/release.yml) on `main`, which first checks that the tagged commit
 is a release made from `main`. Whoever can push could tag any commit with a `release.yml` of its own, but a

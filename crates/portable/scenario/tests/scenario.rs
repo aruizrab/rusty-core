@@ -119,13 +119,33 @@ fn rejects_what_it_does_not_understand() {
             "seed: 2",
             "duplicate mapping key `seed`",
         ),
-        ("seed: 1", "seed: -1", "seed:", "invalid u64"),
-        ("seed: 1", "seed: 010", "seed:", "invalid u64"),
+        ("seed: 1", "seed: -1", "seed:", "expected u64"),
+        (
+            "seed: 1",
+            "seed: 007",
+            "seed:",
+            "expected a whole number, but this is 007",
+        ),
+        (
+            "seed: 1",
+            "seed: 18446744073709551616",
+            "seed:",
+            "expected a whole number, but this is 18446744073709551616",
+        ),
+        ("seed: 1", "seed: 1.5", "seed:", "expected a whole number"),
+        ("seed: 1", "seed: one", "seed:", "expected a whole number"),
+        (
+            "timeline:\n",
+            "timeline:\n  null: {at: 1s, who: phone-1, do: register}\n",
+            "null:",
+            "null is not allowed here",
+        ),
+        ("seed: 1", "seed: 010", "seed:", "expected a whole number"),
         (
             "export_keys: true",
             "export_keys: yes",
             "export_keys:",
-            "true or false expected",
+            "expected a boolean",
         ),
         (
             "at: 1s",
@@ -611,29 +631,28 @@ const WORDS: [(&str, &str, &str, &str); 23] = [
         "5g_aka",
     ),
     (
-        "/$defs/GroupFile/properties/device",
-        "timeline:",
-        "groups:\n  a: {count: 1, first_supi: imsi-999700000000002, gnbs: [gnb-1], \
-             open_session_after: 1ms, device: WORD}\ntimeline:",
-        "camera",
-    ),
-    (
         "/$defs/ProfileFile/properties/subscription",
         "timeline:",
         "profiles:\n  a: {subscription: WORD}\ntimeline:",
         "wrong_key",
     ),
     (
+        "/$defs/ChangedPreset/properties/subscription/anyOf/0",
+        "timeline:",
+        "profiles:\n  a: {preset: simple_phone/1, subscription: WORD}\ntimeline:",
+        "wrong_key",
+    ),
+    (
+        "/$defs/ChangedPreset/properties/authentication/anyOf/0",
+        "timeline:",
+        "profiles:\n  a: {preset: simple_phone/1, authentication: WORD}\ntimeline:",
+        "5g_aka",
+    ),
+    (
         "/$defs/ProfileFile/properties/authentication",
         "timeline:",
         "profiles:\n  a: {authentication: WORD}\ntimeline:",
         "5g_aka",
-    ),
-    (
-        "/$defs/ProfileFile/properties/device",
-        "timeline:",
-        "profiles:\n  a: {open_session_after: 1ms, device: WORD}\ntimeline:",
-        "camera",
     ),
     (
         "/$defs/Link/properties/interface",
@@ -838,6 +857,28 @@ fn a_network_says_how_often_phones_say_that_they_are_there() {
     for time in ["0s", "3s", "2500ms", "54min", "9921h"] {
         let expected = ("periodic_update:", "phones cannot be told this time");
         rejects(&with(time), &[expected]);
+    }
+}
+
+/// The UPF is told whole seconds, and 0 would mean never (TS 29.244 §8.2.83).
+#[test]
+fn a_network_says_how_long_a_session_may_be_quiet() {
+    let with = |time: &str| {
+        let network = format!("network:\n  session_inactivity_timer: {time}");
+        edited("network:", &network)
+    };
+    let default = Scenario::parse(EXAMPLE).unwrap();
+    assert_eq!(default.network.session_inactivity_timer, None);
+    for (time, seconds) in [("1s", 1), ("5min", 300), ("4294967295s", u32::MAX.into())] {
+        let scenario = Scenario::parse(&with(time)).unwrap();
+        let expected = Some(Duration::from_secs(seconds));
+        assert_eq!(scenario.network.session_inactivity_timer, expected);
+        assert_ne!(scenario.hash(), default.hash());
+    }
+    for time in ["0s", "999ms", "1500ms", "4294967296s"] {
+        let expected = "`session_inactivity_timer` has to be a number of whole seconds, from `1s` to \
+                        `4294967295s`";
+        rejects(&with(time), &[("session_inactivity_timer:", expected)]);
     }
 }
 

@@ -35,8 +35,8 @@ const OVERHEAD: u64 = 100;
 pub(crate) struct Buffer {
     /// The oldest first.
     waiting: Vec<Waiting>,
-    /// What the SMF knows already.
-    reported: BTreeSet<DownlinkData>,
+    /// What the SMF knows already, or is being told, and the number of the report.
+    reported: BTreeSet<(DownlinkData, u64)>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -71,11 +71,15 @@ impl Upf {
         packet: &UserPacket<'_>,
         ctx: &mut Ctx<'_, Self>,
     ) {
+        let number = self.last_report + 1;
         let Some(session) = self.sessions.get_mut(&id) else {
             return;
         };
         let buffer = session.buffer.get_or_insert_default();
-        let is_new = notifies && buffer.reported.insert(data);
+        let is_new = notifies && !buffer.reported.iter().any(|(known, _)| *known == data);
+        if is_new {
+            buffer.reported.insert((data, number));
+        }
         let amount = packet.amount();
         let memory = self.waiting + packet.octets.len() as u64 + OVERHEAD;
         if buffer.waiting.len() >= MAX_WAITING {
@@ -95,15 +99,18 @@ impl Upf {
             });
         }
         if is_new {
-            self.report(id, pdr, data, ctx);
+            self.last_report = number;
+            self.report(id, pdr, (data, number), ctx);
         }
     }
 
-    fn report(&mut self, id: Seid, pdr: PdrId, data: DownlinkData, ctx: &mut Ctx<'_, Self>) {
-        let Some(session) = self.sessions.get(&id) else {
-            return;
-        };
-        let (smf, remote) = (session.smf(), session.remote());
+    fn report(
+        &mut self,
+        id: Seid,
+        pdr: PdrId,
+        (data, number): (DownlinkData, u64),
+        ctx: &mut Ctx<'_, Self>,
+    ) {
         let information = data.flow.map(|flow| DownlinkDataServiceInformation {
             code_point: None,
             qfi: Some(flow),
@@ -118,7 +125,20 @@ impl Upf {
             error_indication: None,
             more_reports: None,
         };
-        let purpose = Purpose::Report(id, data);
+        self.send_report(id, request, Purpose::Report(id, data, number), ctx);
+    }
+
+    pub(crate) fn send_report(
+        &mut self,
+        id: Seid,
+        request: SessionReportRequest,
+        purpose: Purpose,
+        ctx: &mut Ctx<'_, Self>,
+    ) {
+        let Some(session) = self.sessions.get(&id) else {
+            return;
+        };
+        let (smf, remote) = (session.smf(), session.remote());
         if let Err(error) = (self.delivery).request(smf, Some(remote), request, purpose, ctx) {
             ctx.emit(|| Event::NotSent(error));
         }
@@ -126,16 +146,23 @@ impl Upf {
 
     /// The SMF answered a report, or did not. If it does not accept, the next packet is reported
     /// again.
+    ///
+    /// The answer means nothing any more if the SMF has changed the rule since: it is not about the
+    /// packets that came after that, and those have a report of their own.
     pub(crate) fn report_answered(
         &mut self,
         id: Seid,
-        data: DownlinkData,
+        (data, number): (DownlinkData, u64),
         result: Result<Body, Failure>,
         ctx: &mut Ctx<'_, Self>,
     ) {
-        let Some(session) = self.sessions.get_mut(&id) else {
+        let session = self.sessions.get_mut(&id);
+        let Some(buffer) = session.and_then(|session| session.buffer.as_mut()) else {
             return;
         };
+        if !buffer.reported.contains(&(data, number)) {
+            return;
+        }
         match result {
             // It cannot change how the UPF buffers, because the UPF does not announce that.
             Ok(Body::SessionReportResponse(response)) if response.cause.is_accepted() => {
@@ -146,9 +173,7 @@ impl Upf {
                 }
             }
             Ok(_) | Err(_) => {
-                if let Some(buffer) = &mut session.buffer {
-                    buffer.reported.remove(&data);
-                }
+                buffer.reported.remove(&(data, number));
                 ctx.emit(|| Event::NotReported(id));
             }
         }
@@ -162,7 +187,9 @@ impl Upf {
         let Some(buffer) = session.and_then(|session| session.buffer.as_mut()) else {
             return;
         };
-        buffer.reported.retain(|data| !fars.contains(&data.far));
+        buffer
+            .reported
+            .retain(|(data, _)| !fars.contains(&data.far));
         let mut still_waiting = Vec::new();
         for waiting in core::mem::take(&mut buffer.waiting) {
             let Some(session) = self.sessions.get(&id) else {

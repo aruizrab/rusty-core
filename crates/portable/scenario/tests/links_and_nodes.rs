@@ -300,7 +300,7 @@ fn rejects_those_who_cannot_be_concerned() {
         ),
         (
             "at: 1s, do: ping, who: 7",
-            "who: 7",
+            "7",
             "invalid type: integer `7`, expected a name in text, a list of names, a choice such as \
              {of: fans, share: 80%}, or a link such as {interface: n2, to: amf}",
         ),
