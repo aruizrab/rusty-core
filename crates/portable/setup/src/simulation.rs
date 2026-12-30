@@ -333,9 +333,12 @@ fn directory(scenario: &Scenario, names: &BTreeMap<NodeId, String>) -> Directory
 /// The phones that the core does not know, or not with their key.
 fn refused(scenario: &Scenario, directory: &Directory) -> Result<ByPhone<()>, SetupError> {
     let is_refused = |subscription| subscription != Subscription::Valid;
+    // Nor does the core let in who is in a device that its register does not allow.
+    let eir = scenario.network.eir.as_ref();
+    let is_prohibited = |name| eir.is_some_and(|eir| eir.prohibited.contains(name));
     let mut refused = ByPhone::default();
     for (name, phone) in &scenario.phones {
-        if is_refused(phone.subscription) {
+        if is_refused(phone.subscription) || is_prohibited(name) {
             refused.insert(directory.find(name)?, ());
         }
     }
@@ -344,10 +347,10 @@ fn refused(scenario: &Scenario, directory: &Directory) -> Result<ByPhone<()>, Se
         let portions = group.portions.iter();
         let portions = portions.map(|portion| is_refused(portion.profile.subscription));
         let portions: Vec<_> = portions.collect();
-        if portions.iter().all(|is_refused| *is_refused) {
+        if is_prohibited(name) || portions.iter().all(|is_refused| *is_refused) {
             refused.insert(row, ());
         } else if portions.contains(&true) {
-            // One by one, because the register below can add others between them.
+            // They can be anywhere in the group.
             let mix = group.mix(scenario.seed);
             let phones = (0..row.count).filter(|index| {
                 portions
@@ -359,10 +362,6 @@ fn refused(scenario: &Scenario, directory: &Directory) -> Result<ByPhone<()>, Se
                 refused.insert(Row::one(row.node(index)), ());
             }
         }
-    }
-    // Nor does the core let in who is in a device that its register does not allow.
-    for name in scenario.network.eir.iter().flat_map(|eir| &eir.prohibited) {
-        refused.insert(directory.find(name)?, ());
     }
     Ok(refused)
 }

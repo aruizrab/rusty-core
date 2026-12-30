@@ -9,9 +9,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
 use rusty_core_node::{EventKind, Observer, RunEvent, Time};
-use rusty_core_scenario::{Eir, OpenScenario, Scenario};
+use rusty_core_scenario::{OpenScenario, Scenario};
 use rusty_core_setup::{AnyNode, Event, Message, Simulation, Timer};
-use rusty_core_types::Supi;
 
 const YAML: &str = r#"
 format: 2
@@ -139,29 +138,27 @@ fn a_step_is_only_for_phones_with_the_profile() {
     );
 }
 
-/// Phones that the core has to refuse can be anywhere in a group.
+/// Phones that the core has to refuse can be anywhere in a group, also in one whose devices are not
+/// allowed.
 #[test]
 fn some_phones_of_a_group_are_refused() {
     let yaml = YAML.replace("MIX", "[talker, unknown]");
-    // A register that refuses the first one that the core knows, too.
-    let of = by_profile(&yaml);
-    let stolen = of["talker"].iter().next().unwrap();
-    let number: u32 = stolen.strip_prefix("g-").unwrap().parse().unwrap();
-    let mut scenario = Scenario::parse(&yaml).unwrap();
-    let supi = format!("imsi-9997000000{number:05}")
-        .parse::<Supi>()
-        .unwrap();
-    let eir = scenario.network.eir.insert(Eir::default());
-    eir.prohibited.extend([supi]);
+    let stolen = "groups:
+  stolen: {count: 10, first_supi: imsi-999700000001001, gnbs: [a], profile: [talker, unknown]}
+";
+    let yaml = yaml.replace("groups:\n", stolen);
+    let yaml = yaml.replace("who: g,", "who: [g, stolen],");
+    let yaml = yaml.replace("slices:", "eir: {prohibited: [stolen]}, slices:");
+    let scenario = Scenario::parse(&yaml).unwrap();
     let (simulation, _) = run_scenario(&scenario);
     assert_eq!(simulation.outcome().1, Vec::<String>::new());
     let phones = simulation.sim.nodes().filter_map(|(id, node)| match node {
         AnyNode::Phone(phone) if phone.is_registered() => Some(simulation.names[&id].clone()),
         _ => None,
     });
-    let mut expected = of["talker"].clone();
-    expected.remove(stolen);
-    assert_eq!(phones.collect::<BTreeSet<_>>(), expected);
+    let of = by_profile(&yaml);
+    let expected = of["talker"].iter().filter(|name| name.starts_with("g-"));
+    assert_eq!(phones.collect::<BTreeSet<_>>(), expected.cloned().collect());
 }
 
 /// Added groups have their own mix, and steps choose from all.

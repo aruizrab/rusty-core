@@ -812,7 +812,7 @@ impl File {
         known: &mut WaysOfOne<'a>,
     ) -> Option<String> {
         let is_sure = members.is_sure;
-        let mut why_not = members.of.names.iter().map(|name| {
+        let mut why_not = members.of.present().map(|name| {
             let who = self.moving_group_of(name).unwrap_or(name);
             let slices = self.slices_of(name, &members.of.profiles);
             let mut why_not = slices.into_iter().map(|slice| {

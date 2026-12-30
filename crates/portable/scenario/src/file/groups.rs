@@ -285,7 +285,8 @@ impl GroupFile {
     pub(super) fn turns(&self, profiles: &Profiles, during: Duration) -> u64 {
         let Some(place) = self.place() else { return 0 };
         let portions = self.portions(profiles).into_iter();
-        let turns = portions.filter_map(|portion| {
+        let turns = portions.filter(|portion| portion.count > 0);
+        let turns = turns.filter_map(|portion| {
             let mobility = portion.keys.mobility(place)?;
             Some(mobility.turns(during))
         });
@@ -411,7 +412,7 @@ impl File {
             }
         }
         let gnbs = group.used_gnbs(None);
-        for portion in sending {
+        for portion in sending.filter(|portion| portion.count > 0) {
             let server = portion.server();
             let traffic = portion.keys.traffic.as_ref();
             let traffic = traffic.map(|traffic| traffic.referenced);
