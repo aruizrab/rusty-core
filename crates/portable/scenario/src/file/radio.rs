@@ -5,13 +5,13 @@ use std::time::Duration;
 use rusty_core_radio::{A3Event, Area, Environment, InvalidCell, Level, Mobility, Position};
 use schemars::JsonSchema;
 use serde::Deserialize;
-use serde_saphyr::{Location, Spanned};
+use serde_saphyr::Location;
 
 use super::{
     File, GnbFile, MIN_MEASURE_EVERY, Problems, Time, Word, groups::GroupFile, present,
     without_default, word,
 };
-use crate::{Radio, Site};
+use crate::{Radio, Site, spanned::Spanned};
 
 /// In the band n78, which most networks use.
 const DEFAULT_CHANNEL: u32 = 632_628;

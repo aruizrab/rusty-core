@@ -22,7 +22,7 @@ pub(crate) fn run(
     end: Time,
     out: impl Write,
     observer: impl Observer<AnyNode>,
-) -> io::Result<Vec<String>> {
+) -> io::Result<Wrong> {
     let printer = Printer::new(&simulation.names, &simulation.steps, out);
     let mut observers = (printer, observer);
     simulation.sim.run_until(end, &mut observers);
@@ -39,22 +39,47 @@ pub(crate) fn run(
 /// connected to the core, a phone or data session that is not registered or open and
 /// should be, or the other way around, a phone that got more or fewer answers to its
 /// pings than it should, or one that did not get all the traffic that it asked for, except what was
-/// lost while it went to another gNB. If it is empty, the run was a success.
+/// lost while it went to another gNB. It also has the steps that never began and are not optional.
+/// If it is empty, the run was a success.
 ///
 /// # Errors
 ///
 /// If `out` cannot be written to.
-pub(crate) fn conclude(simulation: &Simulation, mut out: impl Write) -> io::Result<Vec<String>> {
-    let (totals, failed) = simulation.outcome();
+pub(crate) fn conclude(simulation: &Simulation, mut out: impl Write) -> io::Result<Wrong> {
+    let (totals, nodes) = simulation.outcome();
     writeln!(out, "{}  end: {totals}", simulation.sim.now())?;
     out.flush()?;
-    Ok(failed)
+    Ok(Wrong::new(simulation, nodes))
 }
 
-/// Whether a run in which this is `wrong` at the end failed. With faults, nobody can say what should
-/// happen. That it ends is all that is certain.
-pub(crate) fn is_failure(simulation: &Simulation, wrong: &[String]) -> bool {
-    !wrong.is_empty() && !simulation.has_interference()
+/// What is not as it should be at the end of a run.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(crate) struct Wrong {
+    /// The steps that never began or that were cut short, and why.
+    steps: Vec<String>,
+    /// What is wrong with nodes, as in [`conclude`].
+    nodes: Vec<String>,
+}
+
+impl Wrong {
+    /// `nodes` is what [`Simulation::outcome`] says of them.
+    pub(crate) fn new(simulation: &Simulation, nodes: Vec<String>) -> Self {
+        Self {
+            steps: simulation.wrong_steps(),
+            nodes,
+        }
+    }
+
+    /// What makes the run a failure, and what does not. With faults, nobody can say what should
+    /// happen to the nodes. That the steps begin that are not optional is certain also then.
+    pub(crate) fn judge(self, simulation: &Simulation) -> (Vec<String>, Vec<String>) {
+        let Self { mut steps, nodes } = self;
+        if simulation.has_interference() {
+            return (steps, nodes);
+        }
+        steps.extend(nodes);
+        (steps, Vec::new())
+    }
 }
 
 /// The name of a node, or its number if it has none.
@@ -151,7 +176,7 @@ mod tests {
         let scenario = Scenario::parse(&example.replacen("timeline:", fault, 1));
         let mut simulation = Simulation::new(&scenario.unwrap()).unwrap();
         let end = Time::from_nanos(500_000_000);
-        let failed = run(&mut simulation, end, Vec::new(), ()).unwrap();
+        let failed = run(&mut simulation, end, Vec::new(), ()).unwrap().nodes;
         let of_gnbs = failed.iter().filter(|it| it.contains("over Xn"));
         let expected = [
             "west is not connected over Xn to middle, east",
@@ -175,7 +200,7 @@ mod tests {
         simulation.sim = without_amf;
         let mut out = Vec::new();
 
-        let failed = run(&mut simulation, END, &mut out, ()).unwrap();
+        let failed = run(&mut simulation, END, &mut out, ()).unwrap().nodes;
 
         let expected = [
             "gnb-1 is not connected to the core",
@@ -195,6 +220,29 @@ mod tests {
         simulation.sim.run_until(end, &mut ());
         change(&mut simulation.sim.hook_mut().expected);
         simulation.outcome().1
+    }
+
+    /// Also if something else goes wrong on purpose, because that is no reason for it.
+    #[test]
+    fn a_step_that_never_began_makes_a_run_fail() {
+        let judged = |timeline: &str| {
+            let yaml = EXAMPLE.replacen("timeline:", timeline, 1);
+            let scenario = Scenario::parse(&yaml).unwrap();
+            let mut simulation = Simulation::new(&scenario).unwrap();
+            let end = Time::ZERO.after(scenario.stop.at);
+            simulation.sim.run_until(end, &mut ());
+            Wrong::new(&simulation, Vec::new()).judge(&simulation).0
+        };
+        let steps = "timeline:
+  crash: {when: {kind: reported, node: phone-1, name: Registered, nth: 7}, who: amf, do: restart}
+  after-that: {after: crash, who: amf, do: restart}";
+        let expected = [
+            "step crash never began, because Registered happened 1 of 7 times in time",
+            "step after-that never began, because step crash never began",
+        ];
+        assert_eq!(judged(steps), expected);
+        let optional = steps.replace("nth: 7}", "nth: 7}, optional: true");
+        assert_eq!(judged(&optional), [""; 0]);
     }
 
     #[test]
@@ -220,7 +268,7 @@ mod tests {
             let mut simulation = Simulation::new(&scenario).unwrap();
             let end = Time::ZERO.after(Duration::from_secs(seconds));
             let mut out = Vec::new();
-            let failed = run(&mut simulation, end, &mut out, ()).unwrap();
+            let failed = run(&mut simulation, end, &mut out, ()).unwrap().nodes;
             let text = String::from_utf8(out).unwrap();
             let last = text.lines().last().unwrap();
             if registered {
@@ -265,7 +313,7 @@ mod tests {
         let mut simulation = Simulation::new(&scenario).unwrap();
         let end = Time::from_nanos(3_500_000_000);
         let mut out = Vec::new();
-        let failed = run(&mut simulation, end, &mut out, ()).unwrap();
+        let failed = run(&mut simulation, end, &mut out, ()).unwrap().nodes;
         // Some phones are still to come.
         let is_about_traffic = |problem: &String| problem.contains("traffic");
         assert!(!failed.iter().any(is_about_traffic), "{failed:?}");
@@ -289,7 +337,7 @@ mod tests {
             }
         }
         simulation.sim = without;
-        let failed = run(&mut simulation, end, Vec::new(), ()).unwrap();
+        let failed = run(&mut simulation, end, Vec::new(), ()).unwrap().nodes;
         let expected = "cameras-1 got 0 of 5 packets of the traffic that it asked for".to_owned();
         assert!(failed.contains(&expected), "{failed:?}");
     }
@@ -316,7 +364,7 @@ mod tests {
             &mut out,
             (),
         );
-        assert_eq!(failed.unwrap(), Vec::<String>::new());
+        assert_eq!(failed.unwrap(), Wrong::default());
         let text = String::from_utf8(out).unwrap();
         let last = text.lines().last().unwrap();
         assert!(last.contains(" packets lost in handovers"), "{last}");
@@ -333,7 +381,7 @@ mod tests {
 
         let failed = run(&mut simulation, END, &mut out, ()).unwrap();
 
-        assert_eq!(failed, ["phone-1 does not have data session 1"]);
+        assert_eq!(failed.nodes, ["phone-1 does not have data session 1"]);
         let text = String::from_utf8(out).unwrap();
         for line in [
             "1.500000000  timeline  sends command to open data session 1 to phone-1\n",

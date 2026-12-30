@@ -394,17 +394,21 @@ impl Batch {
 /// What there is to say about a run at its end, and whether it ended as it should.
 fn outcome(simulation: &Simulation) -> (String, bool) {
     let (totals, wrong) = simulation.outcome();
-    let is_right = !sim::is_failure(simulation, &wrong);
-    let wrong = match &wrong[..] {
-        [] => return (totals.to_string(), is_right),
-        [first] => first.clone(),
-        [first, others @ ..] => format!("{first}, and {} more", others.len()),
+    let wrong = sim::Wrong::new(simulation, wrong);
+    let (failed, excused) = wrong.judge(simulation);
+    let shorten = |wrong: &[String]| match wrong {
+        [] => None,
+        [first] => Some(first.clone()),
+        [first, others @ ..] => Some(format!("{first}, and {} more", others.len())),
     };
-    if is_right {
-        let text = format!("{totals}, without faults this would be wrong: {wrong}");
-        return (text, true);
+    if let Some(wrong) = shorten(&failed) {
+        return (wrong, false);
     }
-    (wrong, false)
+    let text = match shorten(&excused) {
+        Some(wrong) => format!("{totals}, without faults this would be wrong: {wrong}"),
+        None => totals.to_string(),
+    };
+    (text, true)
 }
 
 fn ended(record: &Record, simulated: Option<Duration>, left: Option<Left>) -> Ended {

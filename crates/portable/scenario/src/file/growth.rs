@@ -5,9 +5,8 @@ use std::time::Duration;
 
 use super::open::PieceFile;
 use super::timeline::{ActionWord, For, StepFile};
-use super::who::Named;
 use super::{File, GroupFile, read, read_scenario};
-use crate::{Name, Problem, Size};
+use crate::{Name, Problem, Size, start::in_order};
 
 /// How much there is in a scenario and in what is added to it, known before anybody adds it. That
 /// could take long for a piece that is beyond all bounds.
@@ -17,8 +16,8 @@ pub struct Growth {
     groups: BTreeMap<Name, GroupSize>,
     /// The phones that are in no group.
     listed_phones: u64,
-    /// Whom each step names, unless it can be any phone.
-    members: BTreeMap<Name, Vec<Name>>,
+    /// How many each step names, unless it can be any phone.
+    members: BTreeMap<Name, Option<Crowd>>,
     end: Duration,
 }
 
@@ -29,6 +28,35 @@ struct GroupSize {
     listed_gnbs: usize,
     opens_sessions: bool,
     sends: bool,
+}
+
+/// Those whom a step may concern.
+#[derive(Clone, Copy, Default)]
+struct Crowd {
+    names: u64,
+    /// How many these are.
+    members: u64,
+    /// How many things all of them do by themselves after they register.
+    habits: u64,
+    /// The most that one of them does.
+    most_habits: u64,
+}
+
+impl Crowd {
+    /// Adds what one name stands for.
+    fn add(&mut self, count: u64, habits: u64) {
+        self.names += 1;
+        self.members = self.members.saturating_add(count);
+        self.habits = self.habits.saturating_add(count.saturating_mul(habits));
+        self.most_habits = self.most_habits.max(habits);
+    }
+}
+
+impl GroupSize {
+    /// How many things each phone does by itself after it registers.
+    fn habits(&self) -> u64 {
+        u64::from(self.opens_sessions) + u64::from(self.opens_sessions && self.sends)
+    }
 }
 
 impl Growth {
@@ -106,78 +134,74 @@ impl Growth {
     }
 
     fn add_steps(&mut self, steps: &BTreeMap<Name, StepFile>) {
-        for step in steps.values() {
-            let told = self.phone_steps(step, steps);
+        let all: Vec<_> = steps.iter().collect();
+        let numbers: BTreeMap<_, _> = steps.keys().zip(0..).collect();
+        let sources = all.iter().map(|(_, step)| {
+            let source = step.source().filter(|_| step.whom().is_none())?;
+            numbers.get(source).copied()
+        });
+        // Steps that name each other in a circle are wrong. What they do does not matter.
+        for number in in_order(&sources.collect::<Vec<_>>()) {
+            let (name, step) = all[number];
+            let crowd = match step.whom() {
+                Some(names) => Some(self.crowd(&names)),
+                None => step
+                    .source()
+                    .and_then(|other| self.members.get(other).copied())
+                    .flatten(),
+            };
+            self.members.insert(name.clone(), crowd);
+        }
+        for (name, step) in steps {
+            let crowd = self.members.get(name).copied().flatten();
+            let told = self.phone_steps(step, crowd);
             self.size.phone_steps = self.size.phone_steps.saturating_add(told);
             self.size.faults += usize::from(step.interferes());
         }
-        for (name, step) in steps {
-            if let Some(names) = self.names(step, steps) {
-                let names = names.into_iter().cloned().collect();
-                self.members.insert(name.clone(), names);
-            }
-        }
     }
 
-    /// The names of those whom this step may concern, or `None` if it can be any phone. `new` has
-    /// the steps that are not in here yet.
-    fn names<'a>(
-        &'a self,
-        step: &'a StepFile,
-        new: &'a BTreeMap<Name, StepFile>,
-    ) -> Option<Vec<&'a Name>> {
-        let mut whom = step.named();
-        // Steps that name each other in a circle are wrong, and this ends then too.
-        for _ in 0..=new.len() {
-            let other = match whom {
-                Named::These(names) => return Some(names),
-                Named::OfStep(other) => other,
-                Named::Anybody => return None,
-            };
-            if let Some(names) = self.members.get(other) {
-                return Some(names.iter().collect());
-            }
-            whom = new.get(other)?.named();
-        }
-        None
-    }
-
-    /// The most things that this step tells phones, with what they do by themselves after that.
-    /// If it is for others, what it does to them again and again.
-    fn phone_steps(&self, step: &StepFile, new: &BTreeMap<Name, StepFile>) -> u64 {
-        let rounds = step.all_rounds(self.end);
-        let names = self.names(step, new);
-        if step.word().is_for() != For::Phones {
-            let nodes = names.map_or(1, |names| names.len().max(1)) as u64;
-            return step.repeat().map_or(0, |_| rounds.saturating_mul(nodes));
-        }
-        let registers = step.word() == ActionWord::Register;
-        // How much each phone does.
-        let each = |group: Option<&GroupSize>| {
-            let opens = group.filter(|group| registers && group.opens_sessions);
-            1 + u64::from(opens.is_some()) + u64::from(opens.is_some_and(|group| group.sends))
-        };
-        let of_group = |group: &GroupSize| (u64::from(group.count), each(Some(group)));
-        let of_name = |name: &Name| {
+    fn crowd(&self, names: &[&Name]) -> Crowd {
+        let mut crowd = Crowd::default();
+        for &name in names {
             if let Some(group) = self.groups.get(name) {
-                return of_group(group);
+                crowd.add(group.count.into(), group.habits());
+                continue;
             }
             let group = name.as_phone_of_group().and_then(|(name, number)| {
                 let group = self.groups.get(&name)?;
                 (number <= group.count).then_some(group)
             });
-            (1, each(group))
-        };
-        let members: Vec<_> = if let Some(names) = names {
-            names.into_iter().map(of_name).collect()
-        } else {
-            let groups = self.groups.values().map(of_group);
-            groups.chain([(self.listed_phones, 1)]).collect()
-        };
-        let all = members.iter().map(|(count, own)| count * own);
-        let all = all.fold(0, u64::saturating_add);
-        let own = members.iter().map(|(_, own)| *own).max().unwrap_or(0);
-        let limit = step.most_members().map(|most| u64::from(most) * own);
+            crowd.add(1, group.map_or(0, GroupSize::habits));
+        }
+        crowd
+    }
+
+    /// Every phone so far.
+    fn everybody(&self) -> Crowd {
+        let mut crowd = Crowd::default();
+        crowd.add(self.listed_phones, 0);
+        for group in self.groups.values() {
+            crowd.add(group.count.into(), group.habits());
+        }
+        crowd
+    }
+
+    /// The most things that this step tells phones, with what they do by themselves after that.
+    /// If it is for others, what it does to them again and again. It can be any phone if there is
+    /// no `crowd`.
+    fn phone_steps(&self, step: &StepFile, crowd: Option<Crowd>) -> u64 {
+        let rounds = step.all_rounds(step.earliest(), self.end);
+        if step.word().is_for() != For::Phones {
+            let nodes = crowd.map_or(1, |crowd| crowd.names.max(1));
+            return step.repeat().map_or(0, |_| rounds.saturating_mul(nodes));
+        }
+        let mut crowd = crowd.unwrap_or_else(|| self.everybody());
+        if step.word() != ActionWord::Register {
+            (crowd.habits, crowd.most_habits) = (0, 0);
+        }
+        let all = crowd.members.saturating_add(crowd.habits);
+        let limit = step.most_members();
+        let limit = limit.map(|most| u64::from(most).saturating_mul(1 + crowd.most_habits));
         let round = all.min(limit.unwrap_or(u64::MAX));
         round.saturating_mul(rounds)
     }

@@ -244,7 +244,7 @@ fn session(
         let out = BufWriter::new(io::stdout().lock());
         result = conclude(playback.simulation(), out)
             .map_err(cannot_write_output)
-            .and_then(|failed| judge(path, playback.simulation(), &failed));
+            .and_then(|wrong| judge(path, playback.simulation(), wrong));
     }
     let Some(recording) = recording else {
         return result;

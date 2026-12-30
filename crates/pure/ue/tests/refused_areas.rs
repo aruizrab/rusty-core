@@ -381,3 +381,34 @@ fn a_phone_registers_at_once_in_another_area() {
     bench.radio(Downlink::Release);
     assert_silent(&mut bench, THERE_AND_BACK);
 }
+
+/// A gNB without room turned it away before. The one in the other area may have some, and has to
+/// hear first that the phone is there.
+#[test]
+fn does_not_wait_for_room_in_another_area() {
+    let idle = || {
+        let mut bench = two_areas(1);
+        bench.radio(Downlink::Release);
+        bench
+    };
+    let (arrives, _) = until_it_connects(&mut idle());
+
+    let mut bench = idle();
+    bench.wait(Duration::from_secs(arrives - 3));
+    let did = bench.tell(Command::OpenSession {
+        session: online::id(1),
+        session_type: SessionType::Ipv4,
+        dnn: None,
+    });
+    assert!(matches!(did[..], [Did::Connected(..)]), "{did:?}");
+    let after = Duration::from_secs(16);
+    let did = bench.radio(Downlink::Reject { wait: Some(16) });
+    assert_eq!(did, [Did::Reported(Event::NoRoom { after })]);
+    let (seconds, did) = until_it_connects(&mut bench);
+    assert_eq!(seconds, 3);
+    assert_eq!(
+        kind(&mut bench, &did),
+        Some(RegistrationKind::MobilityUpdate)
+    );
+    assert_eq!(gnb(&bench), EAST);
+}

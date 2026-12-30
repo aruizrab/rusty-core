@@ -12,6 +12,7 @@ mod counted;
 mod data_sessions;
 mod deregistration;
 mod eap;
+mod equipment;
 mod handover;
 mod limits;
 mod network;

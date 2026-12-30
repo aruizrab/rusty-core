@@ -113,7 +113,7 @@ fn every_connection_starts_the_time_anew() {
     assert!(matches!(did[..], [Did::Connected(..)]), "{did:?}");
     let did = bench.wait(Duration::from_secs(1));
     assert_eq!(did, NOTHING);
-    bench.radio(Downlink::Reject);
+    bench.radio(Downlink::Reject { wait: None });
     let is_update = |did: &Did| matches!(did, Did::Connected(..));
     assert!(!bench.wait(MINUTE * 53).iter().any(is_update));
     let did = bench.wait(MINUTE);
@@ -127,7 +127,7 @@ fn an_update_that_the_network_wants_replaces_the_periodic_one() {
     let did = bench.wait(MINUTE * 54);
     assert_says_it(&mut bench, &did);
     // That failed, and before the next attempt the phone connects for something else.
-    bench.radio(Downlink::Reject);
+    bench.radio(Downlink::Reject { wait: None });
     let open = Command::OpenSession {
         session: rusty_core_types::PduSessionId::new(1).unwrap(),
         session_type: rusty_core_codec::session::SessionType::Ipv4,

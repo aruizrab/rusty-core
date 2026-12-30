@@ -56,6 +56,11 @@ impl Connections {
         self.by_ran_id.len()
     }
 
+    /// How many phones are there. Those that are gone or on their way do not count.
+    pub(crate) fn phones(&self) -> usize {
+        self.by_phone.len()
+    }
+
     /// Connects a phone that is not connected, and gives it a number.
     ///
     /// Numbers count up, so that one is not used again soon after it became free

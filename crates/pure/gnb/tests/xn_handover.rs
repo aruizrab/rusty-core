@@ -8,7 +8,7 @@ mod common;
 use core::time::Duration;
 
 use common::{
-    AMF, Bench, Did, OTHER_GNB, OTHER_PHONE, PHONE, THIRD_GNB, amf_id, arrive_with, config,
+    AMF, Bench, Did, GNB, OTHER_GNB, OTHER_PHONE, PHONE, THIRD_GNB, amf_id, arrive_with, config,
     connect, downlink_nas, good, handover_request, session, set_up, uplink, wanted,
     with_unknown_element,
     xn::{
@@ -949,6 +949,30 @@ fn refused(bench: &mut Bench, request: HandoverRequest) -> Cause {
         &Did::Reported(Event::PhoneNotTaken { cause: reported })
     );
     cause
+}
+
+/// A phone on its way has its place already.
+#[test]
+fn a_full_gnb_takes_no_phone() {
+    let mut bench = connected();
+    let gnb = bench.0.node_mut(GNB).unwrap();
+    gnb.set_most_phones(Some(1));
+    accept(&mut bench);
+    let mut request = handover_request();
+    request.source_id = UeXnapId(10);
+    request.context.amf_ue_id = amf_id(8);
+    let done = xn(&mut bench, OTHER_GNB, request);
+    assert_eq!(done[0], Did::Reported(Event::Full));
+    let Did::ToGnb(_, xnap::Message::HandoverPreparationFailure(failure)) = &done[1] else {
+        panic!("{done:?}");
+    };
+    let cause = radio(CauseRadioNetwork::NoRadioResourcesAvailableInTargetCell);
+    assert_eq!(failure.cause, Some(cause));
+    let did = bench.phone(OTHER_PHONE, connect());
+    assert!(matches!(
+        did[0],
+        Did::ToPhone(_, Downlink::Reject { wait: Some(1..=16) })
+    ));
 }
 
 #[test]

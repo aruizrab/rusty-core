@@ -49,7 +49,8 @@ const UNTIL: [Until & string, string][] = [
   ["end", "the end"],
 ];
 
-export function Player({ play }: { play: Play }) {
+/** `widen` shows the whole network if the playback only follows a part of it, such as a phone. */
+export function Player({ play, widen }: { play: Play; widen?: (() => void) | undefined }) {
   useClock(play);
   const { run } = play;
   const steps = play.steps.value;
@@ -151,7 +152,23 @@ export function Player({ play }: { play: Play }) {
       </div>
       <p class="now" aria-live={isPlaying ? "off" : "polite"}>
         <span class="mono">{row === NONE ? "" : `${seconds(run.time[row] as number)} s`}</span>{" "}
-        {play.missing.value === until.value ? "Nothing like that comes after this. " : ""}
+        {play.missing.value === until.value && (
+          <>
+            {widen ? "Nothing like that comes for this phone any more. " : "Nothing like that comes after this. "}
+            {widen && (
+              <button
+                type="button"
+                class="link"
+                onClick={() => {
+                  widen();
+                  play.runUntil(until.value);
+                }}
+              >
+                Look in the whole network
+              </button>
+            )}{" "}
+          </>
+        )}
         {isWaiting ? "The core goes on. " : ""}
         {now}
       </p>
