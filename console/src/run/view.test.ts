@@ -18,6 +18,7 @@ import {
   histogram,
   lineOf,
   lostBefore,
+  neverArrived,
   proceduresIn,
   show,
   spanOf,
@@ -286,6 +287,7 @@ describe("why something happened", () => {
       ...[sent(14, 13, "gnb-1", "amf", "Done"), arrives(15, 14, "amf")],
       ...[sent(16, 15, "amf", "gnb-1", "Thanks"), drop(17, 16)],
       timer(18, 10, "timer_expired"),
+      { id: 19, node: "smf", kind: "reported", name: "Up" },
     ];
     const lines = events.map((event) => `${JSON.stringify({ time_ns: event.id >= 8 ? 1 : 0, ...event })}\n`);
     const { source } = await open({ name: "answers", jsonl: new File(lines, "events.jsonl") });
@@ -331,6 +333,34 @@ describe("why something happened", () => {
       assert.deepEqual([part.run.message[6], part.run.message[8]], [OUTSIDE, kind === "limit" ? OUTSIDE : NONE]);
     });
   }
+
+  test("says that a message never arrived that a limit gave back", async () => {
+    const events = [
+      { id: 0, node: "gnb-1", kind: "started" },
+      { id: 1, node: "phone-1", kind: "started" },
+      {
+        id: 2,
+        cause: 0,
+        node: "gnb-1",
+        peer: "phone-1",
+        kind: "sent",
+        interface: "radio",
+        name: "Setup",
+        octets: "01",
+      },
+      { id: 3, cause: 2, node: "gnb-1", kind: "limit", name: "Returned" },
+      { id: 4, cause: 3, node: "gnb-1", peer: "phone-1", kind: "received", interface: "radio", name: "NotSent" },
+      { id: 5, node: "gnb-1", kind: "reported", name: "Up" },
+    ];
+    const lines = events.map((event) => `${JSON.stringify({ time_ns: event.id, ...event })}\n`);
+    const { source } = await open({ name: "returned", jsonl: new File(lines, "events.jsonl") });
+    const { run } = await load(source, {}, () => {});
+    assert.ok(neverArrived(run, 2));
+    assert.equal((await source.content(run.content[4] as number)).octets, undefined);
+    // It is known before the run ends.
+    const part = await load(source, { span: { from: 0, to: 4 } }, () => {}, undefined, 0);
+    assert.ok(neverArrived(part.run, 2));
+  });
 
   test("goes forward too", () => {
     const { rows, more } = effectsOf(run, find("phone-1 sends RegistrationRequest to west"), 1);

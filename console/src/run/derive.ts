@@ -272,6 +272,7 @@ function messagesOf({ count, kind, cause, name, names }: Table, goesOn: boolean)
   const message = new Int32Array(count).fill(NONE);
   const isGone = new Uint8Array(count);
   const dropped = names.indexOf("Dropped");
+  const returned = names.indexOf("Returned");
   for (let row = 0; row < count; row++) {
     if (kind[row] !== kinds.received && kind[row] !== kinds.lost && !isUnderWay(kind[row])) continue;
     const from = cause[row] as number;
@@ -279,6 +280,11 @@ function messagesOf({ count, kind, cause, name, names }: Table, goesOn: boolean)
     if (from === OUTSIDE && isUnderWay(kind[row])) message[row] = OUTSIDE;
     if (from < 0) continue;
     const sent = kind[from] === kinds.sent ? from : isUnderWay(kind[from]) ? (message[from] as number) : NONE;
+    // What a limit gives back does not arrive. What comes next is another message, to the one that sent it.
+    if (sent !== NONE && kind[row] === kinds.limit && name[row] === returned) {
+      isGone[sent] = 1;
+      continue;
+    }
     message[row] = sent;
     if (sent !== NONE && kind[row] === kinds.received && message[sent] === NONE) message[sent] = row;
     // A limit can drop a part of a message.
@@ -294,11 +300,11 @@ function messagesOf({ count, kind, cause, name, names }: Table, goesOn: boolean)
 /** Where the content of each event is. For an arrival whose message was sent before the first row, nobody knows. */
 function contentOf({ count, kind, cause, name, names, place }: Table): Float64Array {
   const content = place.slice();
-  const changed = names.indexOf("Changed");
+  const own = [names.indexOf("Changed"), names.indexOf("Returned")];
   for (let row = 0; row < count; row++) {
     if (kind[row] !== kinds.received && kind[row] !== kinds.lost) continue;
     let from = cause[row] as number;
-    while (from >= 0 && isUnderWay(kind[from]) && name[from] !== changed) from = cause[from] as number;
+    while (from >= 0 && isUnderWay(kind[from]) && !own.includes(name[from] as number)) from = cause[from] as number;
     if (from !== NONE) content[row] = from >= 0 ? (place[from] as number) : OUTSIDE;
   }
   return content;

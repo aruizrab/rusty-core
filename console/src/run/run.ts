@@ -41,7 +41,10 @@ export const KINDS = [
 export type Kind = (typeof KINDS)[number];
 export const kindNumber = Object.fromEntries(KINDS.map((kind, number) => [kind, number])) as Record<Kind, number>;
 
-/** What can stand between a message and its arrival, one after the other. It has the node that sent the message. */
+/**
+ * What can stand between a message and its arrival, one after the other. Its node is the one that sent
+ * the message, or the gNB of the cell that has the limit.
+ */
 export const isUnderWay = (kind: number | undefined) =>
   kind === kindNumber.fault || kind === kindNumber.step || kind === kindNumber.limit;
 

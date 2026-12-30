@@ -278,6 +278,10 @@ export function NetworkCanvas({
   const under = useSignal<string | undefined>(undefined);
   /** Where the mouse is on the canvas while no button is down. */
   const mouse = useRef<Pointed | undefined>(undefined);
+  const lookAgain = ({ clientX, clientY, pointerType, buttons }: PointerEvent) => {
+    mouse.current = pointerType === "mouse" && buttons === 0 ? { clientX, clientY } : undefined;
+    lookUnder();
+  };
   const lookUnder = () => {
     const [at, sheet] = [mouse.current, box.current];
     const isOnLine = at && document.elementFromPoint(at.clientX, at.clientY)?.closest(".grip");
@@ -328,10 +332,9 @@ export function NetworkCanvas({
         onPointerDown={onPointerDown}
         onPointerMove={(event) => {
           onPointerMove(event);
-          const { clientX, clientY } = event;
-          mouse.current = event.pointerType === "mouse" && event.buttons === 0 ? { clientX, clientY } : undefined;
-          lookUnder();
+          lookAgain(event);
         }}
+        onPointerUp={lookAgain}
         onPointerLeave={() => {
           mouse.current = undefined;
           lookUnder();
