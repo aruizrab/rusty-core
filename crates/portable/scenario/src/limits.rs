@@ -1,12 +1,13 @@
 //! What a network can carry (ADR 22). What is absent has no limit, and takes no time.
 
 use std::collections::BTreeMap;
+use std::iter;
 use std::time::Duration;
 
 use rusty_core_codec::session::BitRate;
 use serde::Serialize;
 
-use crate::{FaultInterface, Name, as_nanos, as_nanos_if_there};
+use crate::{FaultInterface, Name, Scenario, What, as_nanos, as_nanos_if_there};
 
 /// After how long something that waits makes a limit full, if the scenario does not say it. This is our choice.
 const FULL_AFTER: Duration = Duration::from_millis(100);
@@ -103,6 +104,22 @@ pub enum LimitChange {
         #[serde(flatten)]
         change: LinkChange,
     },
+}
+
+impl Scenario {
+    /// Whether some cell has a rate, at least for a while.
+    pub(crate) fn has_limited_cell(&self) -> bool {
+        let gnbs = self.gnbs.values().filter_map(|gnb| gnb.limits.as_ref());
+        let mut limits = iter::once(&self.limits.all).chain(gnbs);
+        let mut steps = self.timeline.values();
+        limits.any(|limits| limits.cell.downlink.is_some() || limits.cell.uplink.is_some())
+            || steps.any(|step| match &step.what {
+                What::ChangeLimits(LimitChange::Cell { change, .. }) => {
+                    change.downlink.is_some() || change.uplink.is_some()
+                }
+                _ => false,
+            })
+    }
 }
 
 /// What changes in a cell. The keys are those of [`CellLimits`].

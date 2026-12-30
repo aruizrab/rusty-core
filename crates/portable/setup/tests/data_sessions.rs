@@ -80,6 +80,7 @@ fn addresses_in(first: [u8; 4], last: [u8; 4]) -> smf::DataNetwork {
         }],
         choice: smf::UpfChoice::Nearest,
         default_qos: DefaultQos {
+            priority: None,
             five_qi: FiveQi::new(9).unwrap(),
             arp: Arp {
                 priority: ArpPriority::new(8).unwrap(),

@@ -416,6 +416,7 @@ const fn npcf_name(message: &npcf::Message) -> &'static str {
 /// How much all data sessions of a phone may use together.
 fn limit_of_phones(limit: &pcf::Limit) -> String {
     policy(&pcf::Change {
+        priority: None,
         uplink: limit.uplink,
         downlink: limit.downlink,
         five_qi: None,
@@ -428,11 +429,14 @@ fn policy(change: &pcf::Change) -> String {
         uplink,
         downlink,
         five_qi,
+        priority,
     } = change;
     let uplink = uplink.map(|it| format!("{} up", rate(it)));
     let downlink = downlink.map(|it| format!("{} down", rate(it)));
     let five_qi = five_qi.map(|number| format!("5QI {}", number.get()));
-    list(uplink.into_iter().chain(downlink).chain(five_qi))
+    let priority = priority.map(|level| format!("priority {}", level.get()));
+    let what = uplink.into_iter().chain(downlink);
+    list(what.chain(five_qi).chain(priority))
 }
 
 /// Where a slice goes away or comes back.
@@ -1075,14 +1079,16 @@ fn smf_event(event: &smf::Event, names: &BTreeMap<NodeId, String>) -> String {
             session,
             ambr,
             five_qi,
+            priority,
             flows,
             ..
         } => {
             let (up, down) = (rate(ambr.uplink), rate(ambr.downlink));
             let five_qi = five_qi.get();
+            let priority = priority.map_or_default(|it| format!(", priority {}", it.get()));
             let flows = own_flows(flows);
             format!(
-                "changed session {session} of a phone to {up} up, {down} down, 5QI {five_qi}{flows}"
+                "changed session {session} of a phone to {up} up, {down} down, 5QI {five_qi}{priority}{flows}"
             )
         }
         smf::Event::DataSessionNotChanged {
@@ -2245,6 +2251,7 @@ timeline:
 
     fn own_flow(name: &str) -> smf::OwnFlow {
         smf::OwnFlow {
+            priority: None,
             name: name.into(),
             flow: Qfi::new(2).unwrap(),
             five_qi: FiveQi::new(80).unwrap(),

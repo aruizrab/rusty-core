@@ -43,6 +43,7 @@ pub(super) fn reference() -> SmPolicyRef {
 
 fn changed(megabits: u64, five_qi: u8) -> Event {
     Event::DataSessionChanged {
+        priority: None,
         supi: supi(1),
         session: number(),
         ambr: ambr(megabits),

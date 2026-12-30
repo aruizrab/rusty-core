@@ -143,7 +143,7 @@ fn flow_parameters(dropped: bool) -> [(u64, QosFlowLevelQosParameters); 2] {
     let parameters = |five_qi, level, capability, vulnerability| QosFlowLevelQosParameters {
         qos_characteristics: QosCharacteristics::nonDynamic5QI(NonDynamic5QIDescriptor {
             five_qi: FiveQI(five_qi),
-            priority_level_qos: dropped.then_some(PriorityLevelQos(127)),
+            priority_level_qos: (five_qi == 254).then_some(PriorityLevelQos(127)),
             averaging_window: dropped.then_some(AveragingWindow(2000)),
             maximum_data_burst_volume: dropped.then_some(MaximumDataBurstVolume(4095)),
             ie_extensions: None,
@@ -1374,7 +1374,7 @@ fn additions_of_a_later_release() {
     assert_eq!(error.elements()[0].id, 999);
 }
 
-/// What replaces the values of a 5QI, hints about the traffic, the number of a 4G
+/// What replaces other values of a 5QI than its priority, hints about the traffic, the number of a 4G
 /// bearer and the direction of a flow.
 #[test]
 fn dropped_parts_of_flows_change_nothing() {

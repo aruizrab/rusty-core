@@ -23,7 +23,8 @@ use super::{
     ies::{self, Presence, Sending},
 };
 use crate::session::{
-    Ambr, Arp, ArpPriority, BitRate, FiveQi, FlowRates, Protected, SecurityPolicy, SessionType,
+    Ambr, Arp, ArpPriority, BitRate, FiveQi, FlowRates, PriorityLevel, Protected, SecurityPolicy,
+    SessionType,
 };
 
 /// `maxnoofPDUSessions` (TS 38.413 §9.4.7).
@@ -341,8 +342,8 @@ impl Aper for Tunnel {
 /// A flow that the gNB has to set up (TS 38.413 §9.3.4.1).
 ///
 /// One whose treatment is described instead of numbered is not implemented and counts as not
-/// understood. These are dropped, because the gNB may do without them: values that replace those
-/// of the 5QI, hints for the gNB about the traffic, and the number of a 4G bearer. For a flow with
+/// understood. These are dropped, because the gNB may do without them: other values that replace those
+/// of the 5QI than its priority level, hints for the gNB about the traffic, and the number of a 4G bearer. For a flow with
 /// a guaranteed rate, these are dropped as well: the wish to hear when the gNB cannot keep the
 /// promise, how many packets may get lost, and other rates to fall back to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -351,6 +352,9 @@ pub struct QosFlow {
     pub id: Qfi,
     /// How its traffic is treated.
     pub five_qi: FiveQi,
+    /// Which flow goes first, if it is not [what the 5QI says](FiveQi::priority_level).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub priority: Option<PriorityLevel>,
     /// What it may send, if it has a guaranteed rate. A 5QI that needs one
     /// ([`FiveQi::has_guaranteed_rate`]) can come without it. The gNB then reports that it could not
     /// set up the flow (§8.2.1.4). For a 5QI that has none ([`FiveQi::has_no_guaranteed_rate`]), the
@@ -361,22 +365,25 @@ pub struct QosFlow {
     pub arp: Arp,
 }
 
-fn read_five_qi(from: &mut Decoder<'_>) -> Read<FiveQi> {
+/// The 5QI, and its priority level if that is another one than usual (§9.3.1.28).
+fn read_five_qi(from: &mut Decoder<'_>) -> Read<(FiveQi, Option<PriorityLevel>)> {
     // `dynamic5QI` describes the treatment.
     if from.choice(2)? != 0 {
         return Err(Unreadable::NotUnderstood);
     }
     from.sequence(|from, [has_priority, has_window, has_burst]| {
         let number = extensible_octet(from, u8::MAX)?;
-        if has_priority {
-            from.reader.unsigned(1, 127, true)?;
-        }
+        let priority = has_priority.then(|| from.reader.unsigned(1, 127, true));
+        let priority = priority.transpose()?;
+        // The receiver may do without one that it does not know.
+        let priority = priority.and_then(|level| PriorityLevel::new(u8::try_from(level).ok()?));
         for present in [has_window, has_burst] {
             if present {
                 from.reader.unsigned(0, 4095, true)?;
             }
         }
-        FiveQi::new(number).ok_or(Unreadable::NotUnderstood)
+        let five_qi = FiveQi::new(number).ok_or(Unreadable::NotUnderstood)?;
+        Ok((five_qi, priority))
     })
 }
 
@@ -411,12 +418,29 @@ impl Aper for FlowRates {
     }
 }
 
-/// `QosFlowLevelQosParameters`.
-pub(crate) type Treatment = (FiveQi, Arp, Option<FlowRates>);
+/// `QosFlowLevelQosParameters`: how a flow is treated.
+pub(crate) struct Treatment {
+    five_qi: FiveQi,
+    priority: Option<PriorityLevel>,
+    arp: Arp,
+    rates: Option<FlowRates>,
+}
+
+impl Treatment {
+    pub(crate) const fn of(self, id: Qfi) -> QosFlow {
+        QosFlow {
+            id,
+            five_qi: self.five_qi,
+            priority: self.priority,
+            rates: self.rates,
+            arp: self.arp,
+        }
+    }
+}
 
 pub(crate) fn read_treatment(from: &mut Decoder<'_>, priorities: PriorityRange) -> Read<Treatment> {
     from.sequence(|from, [has_rates, reflective, more_likely]| {
-        let five_qi = read_five_qi(from)?;
+        let (five_qi, priority) = read_five_qi(from)?;
         let arp = read_arp(from, priorities)?;
         let rates = has_rates.then(|| Aper::read(from)).transpose()?;
         for present in [reflective, more_likely] {
@@ -425,7 +449,12 @@ pub(crate) fn read_treatment(from: &mut Decoder<'_>, priorities: PriorityRange) 
             }
         }
         let rates = rates.filter(|_| !five_qi.has_no_guaranteed_rate());
-        Ok((five_qi, arp, rates))
+        Ok(Treatment {
+            five_qi,
+            priority,
+            arp,
+            rates,
+        })
     })
 }
 
@@ -433,16 +462,11 @@ impl QosFlow {
     pub(crate) fn read_with(from: &mut Decoder<'_>, priorities: PriorityRange) -> Read<Self> {
         from.sequence(|from, [has_bearer]| {
             let id = Aper::read(from)?;
-            let (five_qi, arp, rates) = read_treatment(from, priorities)?;
+            let treatment = read_treatment(from, priorities)?;
             if has_bearer {
                 from.reader.unsigned(0, 15, true)?;
             }
-            Ok(Self {
-                id,
-                five_qi,
-                rates,
-                arp,
-            })
+            Ok(treatment.of(id))
         })
     }
 
@@ -455,8 +479,11 @@ impl QosFlow {
         self.id.write(to)?;
         begin_sequence(to, [self.rates.is_some(), false, false]);
         to.index(0, 3, false);
-        begin_sequence(to, [false; 3]);
+        begin_sequence(to, [self.priority.is_some(), false, false]);
         to.unsigned(self.five_qi.get().into(), 0, 255, true)?;
+        if let Some(level) = self.priority {
+            to.unsigned(level.get().into(), 1, 127, true)?;
+        }
         write_arp(self.arp, priorities, to)?;
         self.rates.map_or(Ok(()), |rates| rates.write(to))
     }
@@ -475,13 +502,8 @@ impl Aper for FlowToModify {
             if has_bearer {
                 from.reader.unsigned(0, 15, true)?;
             }
-            let (five_qi, arp, rates) = treatment.ok_or(Unreadable::NotUnderstood)?;
-            Ok(Self(QosFlow {
-                id,
-                five_qi,
-                rates,
-                arp,
-            }))
+            let treatment = treatment.ok_or(Unreadable::NotUnderstood)?;
+            Ok(Self(treatment.of(id)))
         })
     }
 

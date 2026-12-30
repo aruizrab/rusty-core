@@ -202,20 +202,13 @@ impl<P: Ord + Copy, T: Clone> Cell<P, T> {
             .any(|(_, level)| level.phones.contains_key(&phone))
     }
 
-    /// How many octets of this phone would not be sent yet, in all levels, if all phones sent at once. A part of an
-    /// octet counts as one.
+    /// How many octets of this phone and level would not be sent yet if all phones sent at once. A part of an octet
+    /// counts as one.
     #[must_use]
-    pub fn octets_of(&mut self, now: Time, phone: P) -> u64 {
+    pub fn octets_of(&mut self, now: Time, (phone, level): (P, u8)) -> u64 {
         self.count(now);
-        let octets = self.levels.iter().filter_map(|(_, level)| {
-            let Ideal { end, share } = level.ideal.get(&phone)?;
-            let [with_this, with_best] = [share.0, share.1].map(u128::from);
-            let octet = OCTET * with_best;
-            // What an item needs is rounded up, which should not count as an octet.
-            let rest = ((end - level.progress) * with_this).saturating_sub(octet / 1000);
-            Some(u64::try_from(rest.div_ceil(octet)).unwrap_or(u64::MAX))
-        });
-        octets.fold(0, u64::saturating_add)
+        let level = self.levels.iter().find(|&&(it, _)| it == level);
+        level.map_or(0, |(_, level)| level.octets_of(phone))
     }
 
     /// Puts an item behind the others of its phone and level. `signal` counts if its turn begins at once.
@@ -231,7 +224,7 @@ impl<P: Ord + Copy, T: Clone> Cell<P, T> {
     }
 
     /// Puts something in that perhaps came over some time, if it finds room. `queue` is how many octets of a phone can
-    /// be there that would not be sent yet if all sent at once. `fit` gets how many octets have room, says how many
+    /// be there in this level that would not be sent yet if all sent at once. `fit` gets how many octets have room, says how many
     /// come in, and what they are.
     pub fn push_if_fits(
         &mut self,
@@ -243,13 +236,13 @@ impl<P: Ord + Copy, T: Clone> Cell<P, T> {
         fit: impl FnOnce(u64) -> Option<(u64, T)>,
     ) {
         self.count(now);
-        let there = queue.map_or(0, |_| self.octets_of(now, phone));
         let rate = self.rate;
         let place = self.levels.partition_point(|&(it, _)| it < level);
         if self.levels.get(place).is_none_or(|&(it, _)| it != level) {
             self.levels.insert(place, (level, Level::default()));
         }
         let level = &mut self.levels[place].1;
+        let there = level.octets_of(phone);
         let share = (level.phones.get(&phone)).map_or(signal.share(), |queue| queue.share);
         let start = level.start_of(phone, now, arrival, share, rate);
         // What would be sent already needs no room.
@@ -469,6 +462,17 @@ impl<P: Ord, T> Default for Level<P, T> {
 }
 
 impl<P: Ord + Copy, T> Level<P, T> {
+    fn octets_of(&self, phone: P) -> u64 {
+        let Some(Ideal { end, share }) = self.ideal.get(&phone) else {
+            return 0;
+        };
+        let [with_this, with_best] = [share.0, share.1].map(u128::from);
+        let octet = OCTET * with_best;
+        // What an item needs is rounded up, which should not count as an octet.
+        let rest = ((end - self.progress) * with_this).saturating_sub(octet / 1000);
+        u64::try_from(rest.div_ceil(octet)).unwrap_or(u64::MAX)
+    }
+
     /// A phone waits for its next turn.
     fn wait(&mut self, phone: P, queue: Queue<T>) {
         let number = queue.first.number;

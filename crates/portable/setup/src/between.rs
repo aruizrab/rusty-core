@@ -52,9 +52,10 @@ impl Hook<AnyNode> for Between {
         now: Time,
         at: Time,
         carried: Carried<Message>,
+        nodes: &dyn Nodes<AnyNode>,
         reports: &mut Reports<'_, Event>,
     ) -> Option<(Time, Carried<Message>)> {
-        self.limits.leave(now, at, carried, reports)
+        self.limits.leave(now, at, carried, nodes, reports)
     }
 
     fn next_release(&self) -> Option<Time> {
@@ -64,9 +65,10 @@ impl Hook<AnyNode> for Between {
     fn release(
         &mut self,
         now: Time,
+        nodes: &dyn Nodes<AnyNode>,
         reports: &mut Reports<'_, Event>,
     ) -> Option<Released<Message>> {
-        self.limits.release(now, reports)
+        self.limits.release(now, nodes, reports)
     }
 
     fn restarted(

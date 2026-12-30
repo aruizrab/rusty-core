@@ -109,14 +109,15 @@ use core::{net::Ipv4Addr, time::Duration};
 use rusty_core_codec::{
     ngap::{
         self, CellIdentity, EncodeError, GlobalGnbId, HandoverTarget, InitialUeMessage,
-        NgSetupRequest, NodeName, PagingDrx, TunnelAddress, UplinkNasTransport, UserLocation,
+        NgSetupRequest, NodeName, PagingDrx, QosFlow, TunnelAddress, UplinkNasTransport,
+        UserLocation,
     },
     session::{Ambr, Protected},
     traffic::Amount,
     xnap::CauseRadioNetwork,
 };
 use rusty_core_node::{Input, Node, NodeId, TimerId};
-use rusty_core_types::{GnbId, PduSessionId, Plmn, Snssai, Tac, Tai};
+use rusty_core_types::{GnbId, PduSessionId, Plmn, Qfi, Snssai, Tac, Tai};
 use serde::{Deserialize, Serialize};
 
 use admission::turn_away;
@@ -338,6 +339,16 @@ impl Gnb {
         let connection = self.connections.of_phone(phone);
         let sessions = connection.map(|connection| self.sessions.of(connection.ran_id));
         sessions.into_iter().flatten()
+    }
+
+    /// How the gNB has to treat a flow of a phone, also as its second gNB.
+    #[must_use]
+    pub fn flow(&self, phone: NodeId, session: PduSessionId, flow: Qfi) -> Option<&QosFlow> {
+        let connection = self.connections.of_phone(phone);
+        let id = connection.map(|connection| connection.ran_id);
+        let id = id.or_else(|| self.guests.id_of(phone))?;
+        let session = self.sessions.get(id, session)?;
+        session.flows.iter().find(|known| known.id == flow)
     }
 
     /// How many phones the gNB keeps a number for. Phones that are gone count until the AMF

@@ -16,7 +16,7 @@ use rusty_core_codec::{
         nsmf::{self, SmContextRef},
         nudm,
     },
-    session::{Ambr, FiveQi, FlowRates, Protected, TrafficProtection},
+    session::{Ambr, FiveQi, FlowRates, PriorityLevel, Protected, TrafficProtection},
 };
 use rusty_core_node::{HideKeys, NodeId};
 use rusty_core_types::{PduSessionId, Qfi, Supi};
@@ -219,6 +219,9 @@ pub struct OwnFlow {
     pub flow: Qfi,
     /// How it is treated.
     pub five_qi: FiveQi,
+    /// Which flow goes first in a full cell, if it is not what its 5QI says.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub priority: Option<PriorityLevel>,
     /// What it may send, if it has a guaranteed rate.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub rates: Option<FlowRates>,
@@ -253,6 +256,9 @@ pub enum Event {
         ambr: Ambr,
         /// How its ordinary flow is treated from now on.
         five_qi: FiveQi,
+        /// Whether its ordinary flow goes first in a full cell, if it is not what the 5QI says.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        priority: Option<PriorityLevel>,
         /// The address of the phone in the data network, if there are other flows.
         #[serde(skip_serializing_if = "Option::is_none")]
         address: Option<Ipv4Addr>,

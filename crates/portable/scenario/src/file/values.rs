@@ -1,6 +1,6 @@
 //! Values that only some steps have.
 
-use rusty_core_codec::session::{BitRate, FiveQi};
+use rusty_core_codec::session::{BitRate, FiveQi, PriorityLevel};
 use schemars::JsonSchema;
 use serde::Deserialize;
 
@@ -94,6 +94,23 @@ impl TryFrom<String> for Size {
 pub(super) struct FiveQiNumber(
     #[schemars(with = "u8", extend("enum" = NOT_GUARANTEED))] pub(super) FiveQi,
 );
+
+/// Which traffic goes first in a full cell, from 1 to 127. The lowest number goes first (TS 23.501 §5.7.3.3).
+#[derive(Clone, Copy, Deserialize, JsonSchema)]
+#[serde(try_from = "u8")]
+#[schemars(!try_from)]
+pub(super) struct ServingPriority(
+    #[schemars(with = "u8", range(min = 1, max = 127))] pub(super) PriorityLevel,
+);
+
+impl TryFrom<u8> for ServingPriority {
+    type Error = String;
+
+    fn try_from(number: u8) -> Result<Self, String> {
+        let level = PriorityLevel::new(number).map(Self);
+        level.ok_or_else(|| format!("no priority {number}, expected 1 to 127"))
+    }
+}
 
 /// The 5QIs of resource type Non-GBR in TS 23.501 table 5.7.4-1.
 const NOT_GUARANTEED: [u8; 10] = [5, 6, 7, 8, 9, 10, 69, 70, 79, 80];

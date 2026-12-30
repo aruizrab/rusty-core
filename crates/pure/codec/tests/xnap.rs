@@ -169,6 +169,7 @@ fn an_offer_to_forward_packets_is_read() {
     expected.context.sessions.remove(0);
     // These octets say no guaranteed rate for the flow with 5QI 254, which it may lack.
     expected.context.sessions[0].flows[1].rates = None;
+    expected.context.sessions[0].flows[1].priority = None;
     expected.context.sessions[0].forwarding = vec![Qfi::new(1).unwrap()];
     let received = Message::decode(&octets).unwrap();
     assert_eq!(received.message, expected.into());
@@ -204,7 +205,10 @@ fn only_the_tunnel_of_the_whole_session_is_read() {
 /// The priority of a flow counts from 0, and can be extended (§9.2.3.7).
 #[test]
 fn a_flow_with_an_unknown_priority_is_not_understood() {
-    let request = handover_request();
+    let mut request = handover_request();
+    for session in &mut request.context.sessions {
+        session.flows[1].priority = None;
+    }
     let mut octets = Message::from(request).encode().unwrap();
     // 5QI 254, then the priority 1 in the five bits after the two that start its SEQUENCE.
     let place = (octets.windows(2)).position(|pair| pair == [254, 0b0000_0010]);

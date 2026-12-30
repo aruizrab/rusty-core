@@ -445,6 +445,7 @@ fn flows(terms: &Terms) -> Vec<QosFlow> {
     let ordinary = QosFlow {
         id: FLOW,
         five_qi: terms.qos.five_qi,
+        priority: terms.qos.priority,
         rates: None,
         arp: terms.qos.arp,
     };

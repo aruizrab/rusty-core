@@ -252,6 +252,7 @@ pub(crate) fn session(number: u8) -> PduSessionId {
 
 pub(crate) fn flow(id: u8, five_qi: u8) -> QosFlow {
     QosFlow {
+        priority: None,
         id: Qfi::new(id).unwrap(),
         five_qi: FiveQi::new(five_qi).unwrap(),
         rates: None,
