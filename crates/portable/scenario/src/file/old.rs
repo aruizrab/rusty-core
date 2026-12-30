@@ -5,101 +5,14 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::time::Duration;
 
-use serde::de::{Deserialize, Deserializer, MapAccess, SeqAccess, Visitor};
 use serde_json::Value;
 use serde_saphyr::Location;
 
 use super::{FORMAT, Problems, Time, radio::belongs_into_group, read};
-use crate::{Name, Problem, spanned::Spanned};
-
-/// Any YAML, with the place of everything in it. A type for each section would make the program for
-/// browsers larger.
-enum Yaml {
-    Map(BTreeMap<String, Spanned<Self>>),
-    List(Vec<Spanned<Self>>),
-    /// A text, a number, `true`, `false` or nothing.
-    Plain(Value),
-}
-
-impl Yaml {
-    fn get(&self, key: &str) -> Option<&Spanned<Self>> {
-        match self {
-            Self::Map(map) => map.get(key),
-            Self::List(_) | Self::Plain(_) => None,
-        }
-    }
-
-    /// What it has under each key. Nothing if it is no map.
-    fn entries(&self) -> impl Iterator<Item = (&String, &Spanned<Self>)> {
-        let map = match self {
-            Self::Map(map) => Some(map),
-            Self::List(_) | Self::Plain(_) => None,
-        };
-        map.into_iter().flatten()
-    }
-
-    fn is_empty(&self) -> bool {
-        match self {
-            Self::Map(map) => map.is_empty(),
-            Self::List(list) => list.is_empty(),
-            Self::Plain(value) => value.is_null(),
-        }
-    }
-}
-
-impl<'de> Deserialize<'de> for Yaml {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        struct Any;
-        impl<'de> Visitor<'de> for Any {
-            type Value = Yaml;
-
-            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-                f.write_str("any YAML")
-            }
-
-            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Yaml, A::Error> {
-                let mut found = BTreeMap::new();
-                while let Some((key, value)) = map.next_entry()? {
-                    found.insert(key, value);
-                }
-                Ok(Yaml::Map(found))
-            }
-
-            fn visit_seq<A: SeqAccess<'de>>(self, mut list: A) -> Result<Yaml, A::Error> {
-                let mut found = Vec::new();
-                while let Some(value) = list.next_element()? {
-                    found.push(value);
-                }
-                Ok(Yaml::List(found))
-            }
-
-            fn visit_str<E>(self, value: &str) -> Result<Yaml, E> {
-                Ok(Yaml::Plain(value.into()))
-            }
-
-            fn visit_bool<E>(self, value: bool) -> Result<Yaml, E> {
-                Ok(Yaml::Plain(value.into()))
-            }
-
-            fn visit_u64<E>(self, value: u64) -> Result<Yaml, E> {
-                Ok(Yaml::Plain(value.into()))
-            }
-
-            fn visit_i64<E>(self, value: i64) -> Result<Yaml, E> {
-                Ok(Yaml::Plain(value.into()))
-            }
-
-            fn visit_f64<E>(self, value: f64) -> Result<Yaml, E> {
-                Ok(Yaml::Plain(value.into()))
-            }
-
-            fn visit_unit<E>(self) -> Result<Yaml, E> {
-                Ok(Yaml::Plain(Value::Null))
-            }
-        }
-        deserializer.deserialize_any(Any)
-    }
-}
+use crate::{
+    Name, Problem,
+    yaml::{Node, Yaml},
+};
 
 /// What to change in a file of another format, or in one that only says that it has this one.
 /// `None` if nothing in it looks like another format.
@@ -133,7 +46,7 @@ struct Written {
 }
 
 impl Written {
-    fn new(name: String, at: Option<&Spanned<Yaml>>, who: String, action: &str) -> Self {
+    fn new(name: String, at: Option<&Node>, who: String, action: &str) -> Self {
         let at = at.map_or_else(|| "0s".to_owned(), text);
         let keys = [("at", at), ("who", who), ("do", action.to_owned())];
         Self {
@@ -222,7 +135,7 @@ fn say_what_to_change(file: &Yaml, problems: &mut Problems) {
 
     let faults = faults.into_iter().flat_map(|faults| faults.value.entries());
     for (name, fault) in faults {
-        let step = of_fault(names.take(name), &fault.value);
+        let step = of_fault(names.take(&name.name), &fault.value);
         let message = format!("a fault is a step like others. In `timeline`, write `{step}`");
         problems.add(fault.referenced, message);
     }
@@ -239,8 +152,8 @@ fn say_what_to_change(file: &Yaml, problems: &mut Problems) {
     let groups = file.get("groups").into_iter();
     for (name, group) in groups.flat_map(|groups| groups.value.entries()) {
         if let Some(arrival) = group.value.get("arrival") {
-            let step = names.take(&format!("{name}-register"));
-            let step = of_arrival(step, name, &arrival.value);
+            let step = names.take(&format!("{}-register", name.name));
+            let step = of_arrival(step, &name.name, &arrival.value);
             let message = format!(
                 "a group registers in a step. Remove `arrival`, and in `timeline`, write `{step}`"
             );
@@ -268,7 +181,7 @@ fn say_what_to_change(file: &Yaml, problems: &mut Problems) {
     }
 }
 
-fn say_steps(steps: &[Spanned<Yaml>], names: &mut Names, problems: &mut Problems) {
+fn say_steps(steps: &[Node], names: &mut Names, problems: &mut Problems) {
     let mut of_phones = BTreeMap::<String, usize>::new();
     for step in steps {
         *of_phones.entry(who(&step.value)).or_default() += 1;
@@ -340,7 +253,7 @@ fn of_setting(name: String, who: &str, action: &str, setting: &Yaml) -> Written 
     step
 }
 
-fn time(value: &Spanned<Yaml>) -> Option<Duration> {
+fn time(value: &Node) -> Option<Duration> {
     let Yaml::Plain(Value::String(text)) = &value.value else {
         return None;
     };
@@ -364,27 +277,10 @@ fn in_units(time: Duration) -> String {
     format!("{}{name}", nanos / unit)
 }
 
-/// A value in YAML, in quotes if it would mean something else without.
-fn text(value: &Spanned<Yaml>) -> String {
+/// A value in YAML.
+fn text(value: &Node) -> String {
     match &value.value {
-        Yaml::Plain(Value::String(text)) => {
-            let is_word = |octet: u8| octet.is_ascii_alphanumeric() || b"-_.".contains(&octet);
-            let is_plain = text.starts_with(|first: char| first.is_ascii_alphanumeric())
-                && text.bytes().all(is_word)
-                && text.bytes().any(|octet| octet.is_ascii_alphabetic())
-                && text.parse::<f64>().is_err()
-                && !["true", "false", "null", "yes", "no", "on", "off"].contains(&&**text);
-            if is_plain {
-                text.clone()
-            } else {
-                Value::from(&**text).to_string()
-            }
-        }
-        Yaml::Plain(value) => value.to_string(),
-        Yaml::List(values) => {
-            let values = values.iter().map(text);
-            format!("[{}]", values.collect::<Vec<_>>().join(", "))
-        }
+        Yaml::Plain(_) | Yaml::List(_) => value.to_string(),
         Yaml::Map(_) => "{}".to_owned(),
     }
 }

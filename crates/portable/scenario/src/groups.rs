@@ -10,7 +10,9 @@ use rusty_core_types::Supi;
 use serde::{Serialize, Serializer};
 use serde_json::{Value, json};
 
-use crate::{Movement, Name, Phone, Portion, Profile, Scenario, Subscription, What, chance};
+use crate::{
+    Movement, Name, Phone, Portion, Profile, ProfileName, Scenario, Subscription, What, chance,
+};
 
 /// Phones that belong together.
 ///
@@ -43,7 +45,9 @@ pub struct Member<'a> {
     /// Its group, if it is in one.
     pub group: Option<&'a Name>,
     /// Its profile, if it has one.
-    pub profile: Option<&'a Name>,
+    pub profile: Option<&'a ProfileName>,
+    /// The preset of which this is made, if it is.
+    pub preset: Option<&'a ProfileName>,
     /// What the seed decided for it once and for the whole run, by the key in the file. The place
     /// of a phone that stays there is its `position`, in centimeters.
     pub values: BTreeMap<&'static str, Value>,
@@ -185,6 +189,7 @@ impl Scenario {
             supi: phone.supi,
             group: None,
             profile: None,
+            preset: None,
             values: BTreeMap::new(),
         });
         let seed = self.seed;
@@ -198,6 +203,7 @@ impl Scenario {
                     supi,
                     group: Some(name),
                     profile: portion.name.as_ref(),
+                    preset: portion.preset.as_ref(),
                     values: group.drawn(&portion.profile, seed, index),
                 })
             })

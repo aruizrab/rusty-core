@@ -16,11 +16,13 @@ use serde_saphyr::{Budget, Location, UserMessageFormatter};
 
 use crate::{
     Authentication, Capture, Eir, Gnb, Interface, MEASURE_EVERY, Name, Network, Nssf, Pcf, Phone,
-    Problem, RadioProtection, Scenario, Security, Stop, Subscription, TableFormat, UpfChoice,
+    Problem, ProfileName, RadioProtection, Scenario, Security, Stop, Subscription, TableFormat,
+    UpfChoice,
     events::TIMELINE,
     faults::{DATA_NETWORK, UPF},
     groups::traffic_end,
     spanned::Spanned,
+    yaml::Node,
 };
 
 mod groups;
@@ -40,7 +42,7 @@ mod who;
 use groups::GroupFile;
 pub use growth::Growth;
 pub use open::{Added, OpenScenario};
-use profiles::Profiles;
+use profiles::{Profiles, ReadProfiles};
 use radio::{PositionFile, RadioFile};
 use timeline::StepFile;
 use user_plane::{MAX_SERVERS, MAX_UPFS, Reach, ServerFile, ServerFiles, UpfFile, UpfFiles};
@@ -88,8 +90,11 @@ pub(crate) struct File {
     /// Simulated phones by name.
     phones: BTreeMap<Name, PhoneFile>,
     /// What phones of groups are and do by themselves, by the name of the profile.
-    #[serde(default)]
-    #[schemars(with = "BTreeMap<Name, profiles::ProfileFile>")]
+    #[serde(default, rename = "profiles", deserialize_with = "present")]
+    #[schemars(with = "BTreeMap<ProfileName, profiles::ProfileFile>", transform = without_default)]
+    written_profiles: Option<Node>,
+    /// What these say, and the presets that groups name themselves.
+    #[serde(skip)]
     profiles: Profiles,
     /// Groups of simulated phones by name.
     #[serde(default)]
@@ -457,13 +462,23 @@ pub(crate) fn table_formats(tables: Option<TablesFile>) -> Vec<TableFormat> {
 /// Reads a scenario, or says what has to change in one of an older format, also if only its
 /// `format` is new.
 fn read_scenario(yaml: &str) -> Result<File, Vec<Problem>> {
-    let file = read::<File>(yaml);
+    let file = read::<File>(yaml).map_err(|problem| vec![problem]);
+    let file = file.and_then(|mut file| {
+        let written = file.written_profiles.take();
+        // Another format is said before anything else.
+        if file.format.value == FORMAT {
+            let read = ReadProfiles::new(written, file.groups.values(), yaml)?;
+            file.profiles = read.presets;
+            file.profiles.extend(read.own.named);
+        }
+        Ok(file)
+    });
     match file {
         Ok(mut file) if file.format.value == FORMAT => {
             file.find_members();
             Ok(file)
         }
-        file => Err(old::problems(yaml).unwrap_or_else(|| file.err().into_iter().collect())),
+        file => Err(old::problems(yaml).unwrap_or_else(|| file.err().unwrap_or_default())),
     }
 }
 

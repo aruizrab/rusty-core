@@ -1,0 +1,10 @@
+kind: profile
+about: Rarely sends, and little
+values:
+  open_session_after: 1s
+  mobility: {model: still}
+  traffic: {every: 1min, timing: random, uplink: {packets: 1, octets: 100}, downlink: {packets: 1, octets: 60}}
+sources:
+  open_session_after: {kind: assumption}
+  mobility: {kind: assumption}
+  traffic: {kind: assumption}

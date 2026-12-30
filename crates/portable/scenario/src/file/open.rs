@@ -1,7 +1,7 @@
 //! What is added to a scenario while it runs.
 
 use std::collections::{BTreeMap, btree_map::Entry};
-use std::fmt;
+use std::fmt::{self, Display};
 use std::marker::PhantomData;
 use std::time::Duration;
 
@@ -10,9 +10,9 @@ use serde::de::{MapAccess, Visitor};
 use serde::{Deserialize, Deserializer};
 use serde_saphyr::Location;
 
-use super::profiles::ProfileFile;
+use super::profiles::{ProfileFile, Profiles, ReadProfiles};
 use super::{File, GroupFile, PhoneFile, Problems, StepFile, order, present, read, read_scenario};
-use crate::{Name, Problem, Scenario, spanned::Spanned};
+use crate::{Name, Problem, ProfileName, Scenario, spanned::Spanned, yaml::Node};
 
 /// A piece of a scenario file. All its times count from the moment at which it is added.
 #[derive(Deserialize)]
@@ -23,8 +23,14 @@ pub(super) struct PieceFile {
     #[serde(default)]
     pub(super) groups: Section<GroupFile>,
     /// New profiles for new groups. These can also have those of the run.
-    #[serde(default)]
-    pub(super) profiles: Section<Spanned<ProfileFile>>,
+    #[serde(default, rename = "profiles", deserialize_with = "present")]
+    written_profiles: Option<Node>,
+    /// What these say.
+    #[serde(skip)]
+    pub(super) profiles: Section<Spanned<ProfileFile>, ProfileName>,
+    /// The presets that groups name themselves.
+    #[serde(skip)]
+    pub(super) presets: Profiles,
     /// New groups that are like one of the run. Only a piece can have them.
     #[serde(default)]
     pub(super) copies: Section<CopyFile>,
@@ -34,12 +40,12 @@ pub(super) struct PieceFile {
 }
 
 /// What belongs to each name, and where the name is.
-pub(super) struct Section<T> {
-    pub(super) named: BTreeMap<Name, T>,
-    places: BTreeMap<Name, Location>,
+pub(super) struct Section<T, N = Name> {
+    pub(super) named: BTreeMap<N, T>,
+    pub(super) places: BTreeMap<N, Location>,
 }
 
-impl<T> Default for Section<T> {
+impl<T, N> Default for Section<T, N> {
     fn default() -> Self {
         Self {
             named: BTreeMap::new(),
@@ -161,7 +167,7 @@ impl OpenScenario {
         // Empty lines in front of it make its places unique.
         let mut text = "\n".repeat(usize::try_from(known_lines).unwrap_or(usize::MAX));
         text.push_str(yaml);
-        let mut piece: PieceFile = read(&text).map_err(|problem| vec![shift(problem)])?;
+        let mut piece = PieceFile::read(&text).map_err(shift_all)?;
         let mut problems = Problems::default();
         self.file.fill_copies(&mut piece, &mut problems);
         piece.move_to(now);
@@ -169,6 +175,9 @@ impl OpenScenario {
         self.file.check_new_names(&piece, &mut problems);
         let mut file = self.file.clone();
         extend("profile", &mut file.profiles, piece.profiles, &mut problems);
+        for (name, preset) in piece.presets {
+            file.profiles.entry(name).or_insert(preset);
+        }
         let mut new = file.clone();
         new.phones = piece.phones.named.clone();
         new.groups = piece.groups.named.clone();
@@ -228,7 +237,12 @@ fn lines(yaml: &str) -> u64 {
 }
 
 /// Adds `new` to `all`, and reports the names that are there already.
-fn extend<T>(what: &str, all: &mut BTreeMap<Name, T>, new: Section<T>, problems: &mut Problems) {
+fn extend<T, N: Ord + Display>(
+    what: &str,
+    all: &mut BTreeMap<N, T>,
+    new: Section<T, N>,
+    problems: &mut Problems,
+) {
     for (name, value) in new.named {
         match all.entry(name) {
             Entry::Vacant(free) => {
@@ -246,6 +260,16 @@ fn extend<T>(what: &str, all: &mut BTreeMap<Name, T>, new: Section<T>, problems:
 }
 
 impl PieceFile {
+    /// Fails at the first thing that it does not understand, or with all of that in the profiles.
+    pub(super) fn read(yaml: &str) -> Result<Self, Vec<Problem>> {
+        let mut piece: Self = read(yaml).map_err(|problem| vec![problem])?;
+        let written = piece.written_profiles.take();
+        let read = ReadProfiles::new(written, piece.groups.named.values(), yaml)?;
+        piece.profiles = read.own;
+        piece.presets = read.presets;
+        Ok(piece)
+    }
+
     /// Makes its times those of the run.
     fn move_to(&mut self, now: Duration) {
         for step in self.timeline.named.values_mut() {

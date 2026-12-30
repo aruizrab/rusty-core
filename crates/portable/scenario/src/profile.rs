@@ -8,7 +8,7 @@ use rusty_core_types::{Snssai, Supi};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::{Authentication, Device, Group, GroupTraffic, Name, Subscription, chance};
+use crate::{Authentication, Device, Group, GroupTraffic, ProfileName, Subscription, chance};
 
 /// What phones are and do by themselves. Those of a group share it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -66,7 +66,11 @@ impl Profile {
 pub struct Portion {
     /// What the profile is called, unless the group itself says what its phones are.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub name: Option<Name>,
+    pub name: Option<ProfileName>,
+    /// The preset of which this profile is made. The hash leaves it out, because the values are
+    /// in it.
+    #[serde(skip)]
+    pub preset: Option<ProfileName>,
     /// How many phones there are in this portion and all before it.
     pub until: u32,
     /// What these phones are and do.

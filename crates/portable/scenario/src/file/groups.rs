@@ -112,6 +112,7 @@ impl From<WrittenGroup> for GroupFile {
                 traffic: group.traffic,
                 server: group.server,
                 mobility: group.mobility,
+                ..ProfileFile::default()
             },
         }
     }

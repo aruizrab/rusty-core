@@ -439,7 +439,7 @@ fn check_changes(
 /// How much a run has once something was added to it. Refuses what is beyond the limits.
 fn grown(size: &Growth, change: &str, limits: &Limits) -> Result<Growth, Error> {
     let grown = size.with(change);
-    let grown = grown.map_err(|problem| cannot_change(&[problem]))?;
+    let grown = grown.map_err(|problems| cannot_change(&problems))?;
     check_size(&grown.size(), "the run would have", limits)?;
     Ok(grown)
 }

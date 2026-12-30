@@ -483,7 +483,10 @@ fn the_size_is_known_before_anything_is_added() {
     let slow = size(&format!("groups: {{b: {}}}", group(20, path)));
     assert_eq!(slow.turns, 360, "every ten seconds");
     assert!(found.turns > 10_000, "{found:?}");
-    let problem = base.with("phones: 3").err().unwrap();
+    let problems = base.with("phones: 3").err().unwrap();
+    let [problem] = &problems[..] else {
+        panic!("{problems:?}");
+    };
     assert_eq!((problem.line, problem.column), (1, 9));
 }
 

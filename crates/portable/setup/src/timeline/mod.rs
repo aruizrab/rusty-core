@@ -13,7 +13,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::time::Duration;
 
 use rusty_core_node::{EventId, EventKind, NodeId, RunEvent, Time};
-use rusty_core_scenario::{Name, Scenario};
+use rusty_core_scenario::{Name, ProfileName, Scenario};
 use rusty_core_sim::{Action, Incident, Nodes, Report, Sim};
 use rusty_core_types::Supi;
 use rusty_core_udm::Subscriber;
@@ -157,7 +157,7 @@ pub(crate) struct Addition {
     waiters: Waiters,
     habits: ByPhone<Habit>,
     /// The profile of each phone with one.
-    profiles: ByPhone<Name>,
+    profiles: ByPhone<ProfileName>,
     /// How the nodes start that one of the steps can restart.
     fresh: BTreeMap<NodeId, AnyNode>,
 }
@@ -234,7 +234,7 @@ pub(crate) struct Timeline {
     changes: Changes,
     habits: ByPhone<Habit>,
     /// The profile of each phone with one.
-    profiles: ByPhone<Name>,
+    profiles: ByPhone<ProfileName>,
     gnbs: Vec<NodeId>,
     /// How the nodes start that a step can restart.
     fresh: BTreeMap<NodeId, AnyNode>,

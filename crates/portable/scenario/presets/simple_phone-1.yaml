@@ -1,0 +1,10 @@
+kind: profile
+about: Mostly receives, about every 20 seconds
+values:
+  open_session_after: 1s
+  mobility: {model: still}
+  traffic: {every: 20s, timing: random, uplink: {packets: 20, octets: 100}, downlink: {packets: 100, octets: 1358}}
+sources:
+  open_session_after: {kind: assumption}
+  mobility: {kind: assumption}
+  traffic: {kind: assumption}
