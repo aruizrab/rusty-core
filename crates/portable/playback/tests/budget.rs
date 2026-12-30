@@ -154,6 +154,22 @@ fn memory_is_looked_at_now_and_then() {
 
 /// It looks at the memory only now and then, but not later than when much more waits.
 #[test]
+fn other_memory_counts_at_once_and_only_as_told_last() {
+    let (run, _) = start(PING);
+    let most = memory(&run.sim) + 5;
+    let mut meter = Meter::new(Budget {
+        memory: Some(most),
+        ..Budget::default()
+    });
+    assert_eq!(meter.after_step(&run.sim, 0, 0), None);
+    meter.count_besides(6);
+    let beyond = Some(ReachedLimit::MemoryOctets(most));
+    assert_eq!(meter.after_step(&run.sim, 0, 0), beyond);
+    meter.count_besides(5);
+    assert_eq!(meter.after_step(&run.sim, 0, 0), None);
+}
+
+#[test]
 fn memory_is_looked_at_again_and_in_a_burst_at_once() {
     let burst = "timeline:
   hold: {at: 0s, do: delay, by: 1h, who: {interface: n6}}
