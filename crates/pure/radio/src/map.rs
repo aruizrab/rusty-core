@@ -42,6 +42,14 @@ impl Position {
     }
 }
 
+/// In whole meters.
+impl fmt::Display for Position {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let [x, y] = [self.x, self.y].map(|centimeters| centimeters / 100);
+        write!(f, "({x}, {y})")
+    }
+}
+
 /// A power in dBm, or a ratio in dB, in hundredths.
 #[derive(
     Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,

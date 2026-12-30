@@ -148,6 +148,26 @@ expect "the pages that say how to get a release name the same one" "deploy/batch
 expect "no link to the documentation of a release has the version in its text" "" \
   "$(grep -nE '(\[[^]]*v[0-9][^]]*\]\([^)]*|href="[^"]*)/blob/v[^)"]*/docs/[^)"]*(\)|"[^>]*>[^<]*v[0-9])' README.md docs/README.md docs/quick-start.md docs/container.md site/index.html || true)"
 expect "so does the readme" "$version" "$(sed -nE 's/^tag=(v[0-9.]+).*/\1/p' README.md | sort -u)"
+# People who only use Rusty Core get a release. Whoever adds a section here says in it why it needs a clone.
+builds() { # page...: the sections with a command that clones or builds, in a block of any kind
+  awk 'FNR == 1 {inside = 0; heading = "the beginning"} /^ *(```|~~~)/ {inside = !inside} /^## / && !inside {heading = substr($0, 4)}
+    inside && /git clone|gh repo clone|cargo |target\/(release|debug)|npm |scripts\/build-|docker build .*rusty-core |compose .*--build/ &&
+      !seen[FILENAME, heading]++ {print FILENAME ": " heading}' "$@" | paste -sd ,
+}
+page=$(mktemp)
+for command in 'git clone https://example.org/a' 'cargo build --release' 'target/release/rusty-core sim a.yaml' 'npm run dev' \
+  'scripts/build-site.sh' 'docker build --tag rusty-core .' 'docker compose --profile core up --build'; do
+  printf '%s\n' '```sh' rusty-core '```' '## Two' '```bash' "$command" '```' >"$page"
+  expect "a guide with '$command' is noticed" "$page: Two" "$(builds "$page")"
+done
+# shellcheck disable=SC2016 # It is Markdown.
+printf '%s\n' 'To build it, run `cargo build`.' '```sh' 'rusty-core sim a.yaml' 'docker build --tag my-batch .' '```' >"$page"
+expect "one that only uses a release is not" "" "$(builds "$page")"
+rm "$page"
+mapfile -t pages < <(sed -n '/^## Use it$/,/^## Understand it$/ s,^- \[[^]]*\](\([a-z-]*\.md\)).*,docs/\1,p' docs/README.md)
+expect "the guides for users build nothing, except in these sections" \
+  "docs/ai-agents.md: Build it from a clone,docs/browser.md: Build it,docs/performance.md: Repeat it,docs/performance.md: Phones that move,docs/performance.md: Packets of phones in real networks,docs/container.md: Build it yourself" \
+  "$(builds README.md "${pages[@]}")"
 
 guide=$(mktemp)
 follow() { # guide, with ~~~ around its blocks
@@ -466,7 +486,7 @@ cargo() {
   fi
 }
 export -f cargo
-licenses() { "$root/scripts/crate-licenses.sh" ours target 2>&1 | grep -E '^(  [ab] |Text|error)' | paste -sd , || true; }
+licenses() { "$root/scripts/crate-licenses.sh" target ours 2>&1 | grep -E '^(  [ab] |Text|error)' | paste -sd , || true; }
 expect "a crate without a license is refused" "error: b v1.0.0 has no license text" "$(licenses)"
 mkdir "$crates/b/tests"
 echo "Notice" | tee "$crates/b/NOTICE" "$crates/b/COPYRIGHT" >"$crates/b/tests/LICENSE"
@@ -489,7 +509,7 @@ printf '%s\n' '# Copyright 2015, C' 'code;' >"$crates/b/four.pl"
 printf 'About it.\n\nCopyright 2017 D\n\nRead the copyright.\n' >"$crates/b/README.md"
 expect "comments that name who has the copyright are there once" \
   "  b v1.0.0:,Copyright 2017 D,,  b v1.0.0:,# Copyright 2015, C,,  b v1.0.0:,// Copyright (c) A,// All of it.,,  b v1.0.0:,/* Portions, * copyright B */" \
-  "$("$root/scripts/crate-licenses.sh" ours target | sed '1,/^Comments in the code/d' | sed '1{/^$/d}' | paste -sd ,)"
+  "$("$root/scripts/crate-licenses.sh" target ours | sed '1,/^Comments in the code/d' | sed '1{/^$/d}' | paste -sd ,)"
 unset -f cargo
 
 # A gh that knows runs on main, given as: workflow, commit, conclusion, event if it is not a push. The newest comes

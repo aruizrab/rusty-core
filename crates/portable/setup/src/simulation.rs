@@ -11,10 +11,10 @@ use rusty_core_codec::{
 };
 use rusty_core_gnb::{self as gnb, Gnb};
 use rusty_core_node::{EventId, NodeId, Observer, Time};
-use rusty_core_radio::RadioMap;
+use rusty_core_radio::{Area, RadioMap};
 use rusty_core_scenario::{
-    Added, Gnb as GnbSection, Group, Name, NamedStep, Phone as PhoneSection, Radio, Scenario,
-    Subscription, What,
+    Action, Added, Gnb as GnbSection, Group, Name, NamedStep, Phone as PhoneSection, Radio,
+    Scenario, Subscription, What,
 };
 use rusty_core_sim::{DuplicateNode, Report, Sim};
 use rusty_core_types::{GnbId, Imei, Imeisv, InvalidIdentifier, Plmn, Supi, Tai};
@@ -506,7 +506,19 @@ fn radio_map(scenario: &Scenario) -> Option<RadioMap> {
         .filter_map(|(portion, count)| Some((portion.profile.mobility.as_ref()?.area(), count)));
     let all = moving
         .reduce(|(area, count), (other, more)| (area.union(other), count.saturating_add(more)));
+    // Steps can send phones further.
+    let steps = scenario
+        .timeline
+        .values()
+        .filter_map(|step| match &step.what {
+            What::Phones {
+                action: Action::Move(mobility),
+                ..
+            } => Some(mobility.area()),
+            _ => None,
+        });
     if let Some((area, count)) = all {
+        let area = steps.fold(area, Area::union);
         let count = usize::try_from(count).unwrap_or(usize::MAX);
         map.prepare(area, count.saturating_mul(FOR_EACH_PHONE).min(AT_MOST));
     }

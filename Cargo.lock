@@ -2004,6 +2004,14 @@ dependencies = [
 name = "rusty-core-browser"
 version = "0.3.0"
 dependencies = [
+ "rusty-core-control",
+ "wasm-bindgen",
+]
+
+[[package]]
+name = "rusty-core-browser-recorder"
+version = "0.3.0"
+dependencies = [
  "js-sys",
  "rusty-core-control",
  "rusty-core-dataset",

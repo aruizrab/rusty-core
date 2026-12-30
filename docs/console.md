@@ -4,14 +4,8 @@ The console is a page that plays a run on a drawing of its network, message by m
 The run comes from a core in the page itself, or from the files of a [recorded one](datasets.md) on your disk. Neither
 leaves your computer.
 
-It is part of the [website](https://aruizrab.github.io/rusty-core/console/). To build that yourself, see
-[Landing page](landing-page.md#build-and-open-it). For recorded runs alone, [Node.js](https://nodejs.org) 22.18 or newer is enough:
-
-```sh
-cd console
-npm ci
-npm run dev       # Serves it on http://127.0.0.1:8123/
-```
+**[Open it on our website](https://aruizrab.github.io/rusty-core/console/).** There is nothing to install. To change it, or to serve it
+yourself, see [Work on the web console](../console/README.md#work-on-it).
 
 ## Open a run
 

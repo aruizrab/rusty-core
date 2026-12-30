@@ -182,7 +182,8 @@ From strongest to weakest:
   `who` and can spread: `calm: {after: show, wait: 5min, who: {step: show}, do: resume_habits, over: 5min}`.
 - **A phone that left does nothing.** One that comes back does what a step that still holds says, or else its habits.
 - **`move` replaces how and where a phone moves** until another `move`. Its `mobility` has the keys of a profile, with
-  `area` or `points` next to it.
+  `area` or `points` next to it. Phones start from where they are, so `still` does not go there: `to` and `speed` say
+  the same without a jump ([#667](https://github.com/aruizrab/rusty-core/issues/667)).
 
 ### Devices that misbehave by themselves
 
