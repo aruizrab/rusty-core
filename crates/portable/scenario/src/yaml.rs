@@ -203,10 +203,11 @@ impl Node {
                     key.keep_numbers(yaml);
                     value.keep_numbers(yaml);
                     // A key is always a name.
-                    if !key.value.is_empty()
-                        && let Some(written) = &key.written
+                    if key.name().is_empty()
+                        && !key.value.is_empty()
+                        && let Some(name) = key.written.clone().or_else(|| key.text())
                     {
-                        key.value = Yaml::Plain(written.as_str().into());
+                        key.value = Yaml::Plain(name.as_str().into());
                     }
                 }
             }

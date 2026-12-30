@@ -812,3 +812,13 @@ fn what_a_phone_drew_for_its_traffic_is_there() {
     drawn.dedup();
     assert_eq!(drawn.len(), 5);
 }
+
+/// Also one in quotes, which a tag makes a number.
+#[test]
+fn a_name_can_be_a_number() {
+    let [plain, tagged] = ["5", "!!int \"5\""].map(|name| {
+        let yaml = include_str!("../../../../scenarios/one-ping.yaml");
+        Scenario::parse(&format!("{yaml}\nprofiles: {{{name}: {{}}}}\n")).expect("a scenario")
+    });
+    assert_eq!(plain, tagged);
+}
