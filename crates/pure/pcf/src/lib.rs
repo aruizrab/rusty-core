@@ -47,7 +47,7 @@ use core::{fmt, time::Duration};
 
 use rusty_core_codec::{
     sbi::{
-        Life, Peers, Request, RequestId, ResponseTo,
+        AnsweredRequests, Arrival, Life, Peers, Request, RequestId, ResponseTo,
         npcf::{
             self, AmError, CreateSmPolicy, DeleteSmPolicy, Error, SessionRule, SmPolicy,
             SmPolicyRef, UpdateNotify,
@@ -234,6 +234,9 @@ pub struct Pcf {
     phones: Phones,
     /// When the SMFs and AMFs started that ask for policies.
     peers: Peers,
+    /// The questions of late, so that a copy does not bring back what was deleted since. An answer is
+    /// not kept, because the policy can change meanwhile.
+    questions: AnsweredRequests<()>,
     /// The number of the next session or phone.
     next_association: u64,
     /// The number of the next request to an SMF or an AMF.
@@ -318,8 +321,13 @@ impl Pcf {
             Life::New => self.forget_former_smf(from, ctx),
             Life::Former => return Err(Error::LateOverlappingRequest),
         }
-        let sessions = self.associations.entry(supi).or_default();
-        let known = sessions.get(&session);
+        let is_copy = self.questions.receive(from, request.id, ctx.now()) != Arrival::New;
+        let of_phone = self.associations.get(&supi);
+        let known = of_phone.and_then(|sessions| sessions.get(&session));
+        let is_known = known.is_some_and(|known| (known.smf, known.asked) == (from, asked));
+        if is_copy && !is_known {
+            return Err(Error::LateOverlappingRequest);
+        }
         if known.is_some_and(|known| is_older(asked, from, known.asked, known.smf)) {
             return Err(Error::LateOverlappingRequest);
         }
@@ -339,6 +347,7 @@ impl Pcf {
             notice: None,
         };
         // A phone has only one session with this number, so an old one is gone.
+        let sessions = self.associations.entry(supi).or_default();
         let old = sessions.insert(session, association);
         if let Some(notice) = old.and_then(|old| old.notice) {
             self.notices.remove(&notice);

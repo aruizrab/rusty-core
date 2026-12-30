@@ -25,7 +25,7 @@ use rusty_core_codec::{
 };
 use rusty_core_gnb::{self as gnb, Downlink, Uplink};
 use rusty_core_node::{EventId, EventKind, FaultEffect, Input, NodeId, Observed, RunEvent};
-use rusty_core_scenario::{NamedStep, Scenario, TableFormat};
+use rusty_core_scenario::{Member, NamedStep, TableFormat};
 use rusty_core_setup::{Antenna, Change, Event, Limit, LimitEvent, Measured, Message, Part, Timer};
 use serde::Serialize;
 use serde_json::{Map, Value, json};
@@ -95,16 +95,45 @@ pub struct Content {
     pub data: Option<String>,
 }
 
-/// Writes the table of phones in this format.
-pub(crate) fn write_phones<W: Write + Send>(
-    scenario: &Scenario,
-    format: TableFormat,
-    out: W,
-) -> io::Result<W> {
-    let rows = phones::rows(scenario);
-    match format {
-        TableFormat::Jsonl => jsonl::write_phones(out, rows),
-        TableFormat::Parquet => parquet::write_phones(out, rows),
+/// The table of phones in one format. It stays open, because phones can come during the run.
+pub(crate) struct PhoneTable<W: Write + Send> {
+    file: PhoneFile<W>,
+    rows: u64,
+}
+
+enum PhoneFile<W: Write + Send> {
+    Jsonl(jsonl::PhoneLines<W>),
+    Parquet(parquet::PhoneGroups<W>),
+}
+
+impl<W: Write + Send> PhoneTable<W> {
+    pub(crate) fn new(format: TableFormat, out: W) -> io::Result<Self> {
+        let file = match format {
+            TableFormat::Jsonl => PhoneFile::Jsonl(jsonl::PhoneLines::new(out)),
+            TableFormat::Parquet => PhoneFile::Parquet(parquet::PhoneGroups::new(out)?),
+        };
+        Ok(Self { file, rows: 0 })
+    }
+
+    pub(crate) fn add<'a>(&mut self, phones: impl Iterator<Item = Member<'a>>) -> io::Result<()> {
+        let written = &mut self.rows;
+        let rows = phones.map(phones::row).inspect(|_| *written += 1);
+        match &mut self.file {
+            PhoneFile::Jsonl(file) => file.add(rows),
+            PhoneFile::Parquet(file) => file.add(rows),
+        }
+    }
+
+    /// How many phones it has.
+    pub(crate) const fn rows(&self) -> u64 {
+        self.rows
+    }
+
+    pub(crate) fn finish(self) -> io::Result<W> {
+        match self.file {
+            PhoneFile::Jsonl(file) => Ok(file.finish()),
+            PhoneFile::Parquet(file) => file.finish(),
+        }
     }
 }
 
