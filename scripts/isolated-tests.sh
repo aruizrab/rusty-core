@@ -60,6 +60,14 @@ for output in 1 2; do
     exit 1
   fi
   echo "ok   it does not hear what is typed, through output $output"
+  # The terminal closes with the script, so what is not shown by then is lost.
+  shown=$(script --quiet --return --command "scripts/isolated.sh bash -c '{ seq 1 20000; echo last line; } >&$output; exit 3'" \
+    /dev/null </dev/null) && status=0 || status=$?
+  if [[ $shown != *"last line"* || $status != 3 ]]; then
+    echo "FAIL a terminal shows all of output $output, and the exit code is passed on: got $status" >&2
+    exit 1
+  fi
+  echo "ok   a terminal shows all of output $output, and the exit code is passed on"
 done
 expect "it sees no process of outside" no "[[ -e /proc/$server ]]"
 expect "it reads no other file" no "cat '$outside/file'"

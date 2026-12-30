@@ -201,6 +201,16 @@ fn a_path_switch_request_that_is_not_understood() {
         assert_eq!(answer.cause, Some(REJECT));
     }
 
+    // The answers to a Path Switch Request have the usual identifier. A list of security
+    // capabilities (119) without octets is no encoding.
+    let answer = [AMF_ID, RAN_ID, (119, 0, "")];
+    let error = Message::decode(&ngap([0x20, 25, 0], &answer)).unwrap_err();
+    let Some(Message::ErrorIndication(answer)) = error.answer() else {
+        panic!("{error:?}");
+    };
+    let ids = (answer.amf_ue_id.map(AmfUeNgapId::get), answer.ran_ue_id);
+    assert_eq!(ids, (Some(2), Some(RanUeNgapId(1))));
+
     // In another message, the numbers of these elements mean nothing.
     let error = Message::decode(&ngap(DOWNLINK, &[RAN_ID, SOURCE_AMF_ID])).unwrap_err();
     let Some(Message::ErrorIndication(answer)) = error.answer() else {
