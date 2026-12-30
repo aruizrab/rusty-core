@@ -21,6 +21,8 @@ use self::{
     links::Links,
     load::{Load, cut, packet, sent_over},
 };
+pub(crate) use load::encoded_octets;
+
 use crate::{Event, Message};
 
 pub(crate) mod changes;

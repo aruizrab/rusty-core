@@ -6,7 +6,8 @@
 rusty-core play scenarios/one-ping.yaml runs/played
 ```
 
-Without a directory, nothing is recorded. Enter commands, one on each line:
+Without a directory, nothing is recorded. [Limits](scenarios.md#limits), such as `--max-events 1000000`, end a run that goes
+beyond them. Enter commands, one on each line:
 
 | Command | Does |
 |---|---|
@@ -29,7 +30,7 @@ reading, such as a pager, the first one has to wait for it.
 Each command is an action of the [control API](control-api.md), and the same code carries it out. So a run goes on, is saved
 and is forked in the same way here, over gRPC and REST, and with [`call`](control-api.md#command-line).
 
-Messages take no time in a simulation, unless a [limit](scenarios.md#limits) or a fault delays them. So a phone registers in a single moment, also in real
+Messages take no time in a simulation, unless a [limit](scenarios.md#limits-of-the-network) or a fault delays them. So a phone registers in a single moment, also in real
 time. Use `message` to watch how.
 
 Standard output has the same lines as with `sim`, and answers to commands go to standard error. Pausing and the speed

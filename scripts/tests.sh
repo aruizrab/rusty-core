@@ -466,7 +466,7 @@ cargo() {
   fi
 }
 export -f cargo
-licenses() { "$root/scripts/crate-licenses.sh" ours target 2>&1 | grep -E '^(  [ab] |Text|error)' | paste -sd , || true; }
+licenses() { "$root/scripts/crate-licenses.sh" target ours 2>&1 | grep -E '^(  [ab] |Text|error)' | paste -sd , || true; }
 expect "a crate without a license is refused" "error: b v1.0.0 has no license text" "$(licenses)"
 mkdir "$crates/b/tests"
 echo "Notice" | tee "$crates/b/NOTICE" "$crates/b/COPYRIGHT" >"$crates/b/tests/LICENSE"
@@ -489,7 +489,7 @@ printf '%s\n' '# Copyright 2015, C' 'code;' >"$crates/b/four.pl"
 printf 'About it.\n\nCopyright 2017 D\n\nRead the copyright.\n' >"$crates/b/README.md"
 expect "comments that name who has the copyright are there once" \
   "  b v1.0.0:,Copyright 2017 D,,  b v1.0.0:,# Copyright 2015, C,,  b v1.0.0:,// Copyright (c) A,// All of it.,,  b v1.0.0:,/* Portions, * copyright B */" \
-  "$("$root/scripts/crate-licenses.sh" ours target | sed '1,/^Comments in the code/d' | sed '1{/^$/d}' | paste -sd ,)"
+  "$("$root/scripts/crate-licenses.sh" target ours | sed '1,/^Comments in the code/d' | sed '1{/^$/d}' | paste -sd ,)"
 unset -f cargo
 
 # A gh that knows runs on main, given as: workflow, commit, conclusion, event if it is not a push. The newest comes

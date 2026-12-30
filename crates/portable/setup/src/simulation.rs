@@ -46,11 +46,14 @@ const FIRST_GNB_GROUP: u32 = 100;
 /// Phones fill the groups from this one up to twice its number.
 const FIRST_PHONE_GROUP: u32 = 1 << 22;
 
+/// The nodes of a simulation, and what goes on between them.
+pub type Network = Sim<AnyNode, Between>;
+
 /// A run that is ready to start.
 #[derive(Clone)]
 pub struct Simulation {
     /// The nodes, none of which has started.
-    pub sim: Sim<AnyNode, Between>,
+    pub sim: Network,
     /// What to call each node in front of people.
     pub names: BTreeMap<NodeId, String>,
     /// The phones that were added while the run went on, in the order in which they came.
@@ -152,11 +155,12 @@ impl Simulation {
             simulation.add(id, &name, node)?;
         }
 
+        let cells = cells(scenario);
         for ((name, gnb), number) in scenario.gnbs.iter().zip(0..) {
             let node = Gnb::new(gnb::Config {
                 amf: AMF,
                 amf_address: TunnelAddress::V6(signaling_address(AMF)),
-                cell: cell(scenario, name),
+                cell: cells[name],
                 name: NodeName::try_from(name.as_str())?,
                 id: gnb.id,
                 plmn: network.plmn,
@@ -167,7 +171,7 @@ impl Simulation {
                 inactivity_timer: gnb.inactivity_timer,
                 most_phones: limits_of(scenario, gnb).cell.phones,
                 protects: user_plane::protects(gnb),
-                neighbors: neighbors(scenario, name).collect(),
+                neighbors: neighbors(scenario, &cells, name).collect(),
             })?;
             let id = gnb_node(gnb.id);
             simulation.add(id, name.as_str(), AnyNode::Gnb(Box::new(node)))?;
@@ -302,8 +306,10 @@ impl Simulation {
 
     /// What gNBs have to learn, because phones that move can now go where nobody went before.
     fn new_neighbors(&self, all: &Scenario) -> Vec<(NodeId, gnb::Command)> {
+        let cells = cells(all);
         let gnbs = all.gnbs.iter().flat_map(|(name, gnb)| {
-            neighbors(all, name).map(|(other, neighbor)| (gnb_node(gnb.id), other, neighbor))
+            neighbors(all, &cells, name)
+                .map(|(other, neighbor)| (gnb_node(gnb.id), other, neighbor))
         });
         let new = gnbs.filter(|(gnb, other, _)| match self.sim.node(*gnb) {
             Some(AnyNode::Gnb(gnb)) => !gnb.has_neighbor(*other),
@@ -400,15 +406,14 @@ fn cell_identities(gnbs: &BTreeMap<Name, GnbSection>) -> impl Iterator<Item = u1
     (0..IDENTITIES).cycle().take(gnbs.len())
 }
 
-/// What the keys of phones depend on.
-fn cell(scenario: &Scenario, gnb: &Name) -> gnb::Cell {
-    let mut cells = scenario.gnbs.keys().zip(cell_identities(&scenario.gnbs));
-    let cell = cells.find(|(other, _)| *other == gnb);
-    gnb::Cell {
-        pci: cell.map_or(0, |(_, identity)| identity),
-        // Without a radio model, no phone moves.
-        arfcn: scenario.radio.as_ref().map_or(0, |radio| radio.channel),
-    }
+/// What the keys of phones depend on, for each gNB. A network has many pairs of them, so nobody should look for
+/// one cell among all.
+fn cells(scenario: &Scenario) -> BTreeMap<&Name, gnb::Cell> {
+    // Without a radio model, no phone moves.
+    let arfcn = scenario.radio.as_ref().map_or(0, |radio| radio.channel);
+    let identities = cell_identities(&scenario.gnbs);
+    let cells = identities.map(|pci| gnb::Cell { pci, arfcn });
+    scenario.gnbs.keys().zip(cells).collect()
 }
 
 /// The address on N3 of the gNB with this position. It is private, and nothing else in a
@@ -684,6 +689,7 @@ impl From<DuplicateNode> for SetupError {
 /// The gNBs to which phones can go from this one.
 fn neighbors<'a>(
     scenario: &'a Scenario,
+    cells: &'a BTreeMap<&Name, gnb::Cell>,
     name: &'a Name,
 ) -> impl Iterator<Item = (NodeId, gnb::Neighbor)> + 'a {
     scenario.neighbors(name).filter_map(|(other, has_xn)| {
@@ -691,7 +697,7 @@ fn neighbors<'a>(
         let neighbor = gnb::Neighbor {
             plmn: scenario.network.plmn,
             id: gnb.id,
-            cell: cell(scenario, other),
+            cell: *cells.get(other)?,
             tracking_area: gnb.tracking_area,
             has_xn,
         };

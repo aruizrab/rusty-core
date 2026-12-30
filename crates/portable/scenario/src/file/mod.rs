@@ -379,6 +379,15 @@ impl TryFrom<String> for Time {
     }
 }
 
+/// Reads a time as scenario files have it: a whole number and one of the units ns, us, ms, s, min and h.
+///
+/// # Errors
+///
+/// What is wrong with it.
+pub fn duration(text: &str) -> Result<Duration, String> {
+    Time::try_from(text.to_owned()).map(|Time(time)| time)
+}
+
 /// A share: a whole number from 0 to 100 and a percent sign.
 #[derive(Clone, Copy, Deserialize, JsonSchema)]
 #[serde(try_from = "String")]

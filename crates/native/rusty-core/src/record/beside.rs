@@ -235,6 +235,7 @@ fn record(
                 }
             }
         }
+        keeper.measure();
         // At the end of the run, nobody wants it any more.
         drop(done.send(batch));
         waiting.fetch_sub(1, Ordering::Relaxed);
