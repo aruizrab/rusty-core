@@ -229,7 +229,7 @@ fn a_cell_carries_what_the_step_says() {
             let arrived = arrived.filter(|it| (seconds(from)..seconds(to)).contains(&it.at));
             8 * arrived.map(|it| it.octets).sum::<u64>() / (to - from)
         };
-        // The delay is 4 ms, so a little of the time before arrives in it.
+        // Large bursts go in parts of 10 ms, and one that began before can arrive in it. That is 0.33% of three seconds.
         assert!(during(9, 12) <= most.saturating_mul(1_003_400), "{new}");
         assert!(during(9, 12) >= most.min(60) * 980_000, "{new}");
         assert!(during(4, 8) <= 80_100_000 && during(4, 8) > 40_000_000);

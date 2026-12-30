@@ -524,6 +524,43 @@ fn a_connection_has_a_number_at_each_gnb_where_it_dropped_one() {
     assert_eq!(connections, [(WEST, false), (EAST, false), (WEST, true)]);
 }
 
+/// The phone waits for the end of the connection with which it says that it leaves, and that of an earlier one can come
+/// first.
+#[test]
+fn an_older_end_does_not_end_the_connection_to_leave() {
+    for older in [Downlink::Release, Downlink::Reject { wait: None }] {
+        let mut bench = Bench::registered_with(moving_config());
+        bench.radio(Downlink::Release);
+        let sim = &mut bench.sim;
+        // It drops this connection for the other one, which the gNB has not heard yet when the end arrives.
+        let open = Command::OpenSession {
+            session: id(1),
+            session_type: SessionType::Ipv4,
+            dnn: None,
+        };
+        sim.send(USER, PHONE, Message::Command(open), &mut ());
+        sim.send(USER, PHONE, Message::Command(Command::SwitchOff), &mut ());
+        sim.send(WEST, PHONE, Message::Downlink(older), &mut ());
+        let left = run(sim, 0);
+        // So the end of the other one is still to come too, and must not end this one.
+        let back = tell(sim, Command::Register);
+        for log in [left, back] {
+            let last = log.sent.last();
+            let is_numbered = matches!(
+                last,
+                Some((
+                    GNB,
+                    Uplink::Connect {
+                        attempt: Some(_),
+                        ..
+                    }
+                ))
+            );
+            assert!(is_numbered, "{last:?}");
+        }
+    }
+}
+
 #[test]
 fn a_phone_that_is_switched_off_measures_nothing() {
     let mut sim = moving();

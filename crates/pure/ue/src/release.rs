@@ -49,7 +49,9 @@ impl Phone {
             Downlink::NoConnection => !self.is_arriving(),
             _ => false,
         };
-        is_end && self.remainder.is_some_and(|it| it.gnb == from)
+        // This can also be the end of an earlier connection, which the phone has dropped.
+        let is_earlier = from == self.gnb && self.attempt.is_unheard;
+        is_end && !is_earlier && self.remainder.is_some_and(|it| it.gnb == from)
     }
 
     /// The connection moves along when the network hands the phone over.
