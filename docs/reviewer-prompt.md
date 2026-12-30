@@ -17,8 +17,15 @@ where a vulnerability is fixed before anyone may know of it. Then:
   whole review, and you post nothing.
 - Read the change, its issue or advisory and earlier reviews there, and this repository's documents
   from `main` here.
-- No checks run there. So run those that CONTRIBUTING.md lists for the change yourself, and say
-  which.
+- **See who pushed to it before you run anything.** GitHub lets the person who reported the
+  vulnerability push there, too. `gh api "repos/FORK/activity?per_page=100" -q '.[].actor.login'` lists who
+  pushed, to any branch. With 100 lines there may be more, so you cannot tell. The names in commits
+  prove nothing, since anyone can set them.
+- If every push to any branch came from the maintainer's account, which agents use, run the checks
+  that CONTRIBUTING.md lists for the change, because none run there. For a changed lock file, that
+  means only with `scripts/isolated.sh` of `main`.
+- If anyone else pushed, or you cannot tell, **do not build or run any of it**. Read it, and say at
+  the start of the review that nothing was run and no checks exist.
 
 ## Do
 
@@ -28,7 +35,8 @@ where a vulnerability is fixed before anyone may know of it. Then:
    commit. Do not use an existing checkout, which may hold the author's work.
 3. Read AGENTS.md, CONTRIBUTING.md and any ADR that applies, from `main`.
 4. Read the whole diff, and enough of the code around it to judge it.
-5. If the head branch is in this repository or in the private fork, and Dependabot did not open the pull
+5. For a pull request in a private fork, the rules above take the place of this step. If
+   the head branch is in this repository and Dependabot did not open the pull
    request, run the tests. Try inputs the author did not test, and reproduce a
    suspected bug where you can. Otherwise **do not build or run any of it**:
    build scripts and tests, also those of a new dependency version, would run

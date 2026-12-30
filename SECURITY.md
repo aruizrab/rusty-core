@@ -25,7 +25,8 @@ Tell us as well if this implementation is affected.
 
 Until its advisory is published, the fix is made in the
 [temporary private fork](https://docs.github.com/en/code-security/security-advisories/working-with-repository-security-advisories/collaborating-in-a-temporary-private-fork-to-resolve-a-repository-security-vulnerability)
-of the draft advisory. The maintainer creates it and decides who works there.
+of the draft advisory. The maintainer creates it and decides who works there. GitHub lets the reporter push there too, so
+agents never build or run what somebody else pushed. They write the fix themselves.
 
 No checks run in it, and the rules that protect `main` do not hold for a merge from it. So before the merge:
 
