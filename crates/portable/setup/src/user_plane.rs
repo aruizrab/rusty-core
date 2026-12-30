@@ -296,13 +296,11 @@ pub(crate) fn smf(
         (*slice, BTreeMap::from([(internet(), network)]))
     });
     let connected = upfs.iter().filter(|upf| !upf.upfs.is_empty());
-    let waypoints = connected.map(|upf| {
-        let waypoint = Waypoint {
-            gnbs: upf.gnb_ids.clone(),
-            slices: upf.slices.clone(),
-            upfs: upf.upfs.values().copied().collect(),
-        };
-        (upf.node, waypoint)
+    let waypoints = connected.map(|upf| Waypoint {
+        upf: upf.node,
+        gnbs: upf.gnb_ids.clone(),
+        slices: (upf.slices.as_ref()).map(|slices| slices.iter().copied().collect()),
+        upfs: upf.upfs.values().copied().collect(),
     });
     Smf::new(smf::Config {
         name: pfcp::NodeId::Ipv4(address),

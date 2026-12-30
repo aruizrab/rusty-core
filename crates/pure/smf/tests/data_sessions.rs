@@ -1396,16 +1396,13 @@ fn a_second_upf_without_a_tunnel_for_the_first_leaves_nothing_behind() {
     for network in config.networks.values_mut().flat_map(BTreeMap::values_mut) {
         network.anchors[0].gnbs = Some([].into());
     }
-    let waypoint = |gnbs: &[GnbId], upf| Waypoint {
+    let waypoint = |upf, gnbs: &[GnbId], next| Waypoint {
+        upf,
         gnbs: Some(gnbs.iter().copied().collect()),
         slices: None,
-        upfs: [upf].into(),
+        upfs: [next].into(),
     };
-    config.waypoints = [
-        (UPF, waypoint(&[], at_gnb)),
-        (at_gnb, waypoint(&[gnb], UPF)),
-    ]
-    .into();
+    config.waypoints = vec![waypoint(UPF, &[], at_gnb), waypoint(at_gnb, &[gnb], UPF)];
     let mut core = Core::with(config);
 
     // The test plays the second UPF.

@@ -152,7 +152,7 @@ impl Network {
             name: pfcp::NodeId::Name("smf.example".into()),
             address: original.addresses[&SMF],
             upfs: [UPF].into(),
-            waypoints: BTreeMap::new(),
+            waypoints: Vec::new(),
             udm,
             pcf: None,
             networks: BTreeMap::from([(

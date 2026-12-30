@@ -171,7 +171,7 @@ pub(super) struct Reach {
     neighbors: Vec<UpfSet>,
     /// For each slice of the network, groups of UPFs. Packets of the slice get from each UPF of a group
     /// to all others in it, and to no other UPF.
-    parts: BTreeMap<Snssai, Vec<UpfSet>>,
+    parts: Vec<(Snssai, Vec<UpfSet>)>,
 }
 
 impl Reach {
@@ -192,7 +192,7 @@ impl Reach {
             servers: ReachedBy::new(files().map(|upf| upf.servers.as_ref())),
             slices: ReachedBy::new(files().map(|upf| upf.slices.as_ref())),
             neighbors,
-            parts: BTreeMap::new(),
+            parts: Vec::new(),
         };
         reach.parts = slices.map(|slice| (slice, reach.parts_of(slice))).collect();
         reach
@@ -226,7 +226,7 @@ impl Reach {
     /// slice of the network.
     fn connected_to(&self, upfs: UpfSet, slice: Option<Snssai>) -> UpfSet {
         let parts = self.parts.iter();
-        let parts = parts.filter(|(of, _)| slice.is_none_or(|slice| slice == **of));
+        let parts = parts.filter(|(of, _)| slice.is_none_or(|slice| slice == *of));
         let parts = parts.flat_map(|(_, parts)| parts).copied();
         let connected = parts.filter(|part| part.overlaps(upfs));
         connected.fold(UpfSet::default(), UpfSet::or)
@@ -309,18 +309,6 @@ impl File {
         number.is_none_or(|&number| connected.contains(number))
     }
 
-    /// The UPFs to which each one is connected, whoever of the two says so.
-    fn connections(&self) -> BTreeMap<&Name, BTreeSet<&Name>> {
-        let mut connections: BTreeMap<_, BTreeSet<_>> = BTreeMap::new();
-        for (name, upf) in self.upfs().into_iter().flatten() {
-            for other in upf.value.upfs.iter().flat_map(|upfs| &upfs.value) {
-                connections.entry(name).or_default().insert(&other.value);
-                connections.entry(&other.value).or_default().insert(name);
-            }
-        }
-        connections
-    }
-
     /// Reports UPFs that reach something that does not exist, and gNBs and servers without a way to
     /// each other.
     pub(super) fn check_user_plane(&self, problems: &mut Problems) {
@@ -351,8 +339,8 @@ impl File {
         let Some(reach) = self.reach() else { return };
         self.check_ways_out(&written.value, reach, problems);
         let (to_gnb, to_server) = (reach.gnbs.of_any(), reach.servers.of_any());
-        for slice in &self.network.slices.value {
-            let mut parts = reach.parts.get(&slice.value).into_iter().flatten();
+        for (slice, (_, parts)) in self.network.slices.value.iter().zip(&reach.parts) {
+            let mut parts = parts.iter();
             if !parts.any(|part| part.overlaps(to_gnb) && part.overlaps(to_server)) {
                 let message = format!(
                     "no UPF or chain of UPFs for slice {} connects a gNB with a server",
@@ -508,17 +496,18 @@ impl File {
         let internet = Name(DATA_NETWORK.to_owned());
         let servers = self.network.servers.keys().cloned().chain([internet]);
         let servers: BTreeSet<_> = servers.collect();
-        let mut connections = self.connections();
         let listed = |names: &Option<Names>, all: &BTreeSet<Name>| match names {
             None => all.clone(),
             Some(names) => names.value.iter().map(|name| name.value.clone()).collect(),
         };
+        let names = || self.upfs().into_iter().flat_map(BTreeMap::keys);
         let upfs = self.upfs().into_iter().flatten().map(|(name, upf)| {
-            let connected = connections.remove(name).unwrap_or_default();
+            let connected =
+                names().filter(|&other| other != name && self.is_connected(name, other));
             let upf = Upf {
                 gnbs: listed(&upf.value.gnbs, &gnbs),
                 servers: listed(&upf.value.servers, &servers),
-                upfs: connected.into_iter().cloned().collect(),
+                upfs: connected.cloned().collect(),
                 slices: self.chosen_slices(&upf.value),
                 weight: upf.value.weight.as_ref().map_or(1, |weight| weight.value),
             };

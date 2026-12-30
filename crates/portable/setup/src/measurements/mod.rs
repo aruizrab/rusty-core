@@ -29,7 +29,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     Event, Message, Timer,
-    core::{AMF, SMF},
+    core::{AMF, SMF, UPF},
 };
 use count::{Counter, Gauge, Now, Times};
 use handovers::Handovers;
@@ -232,8 +232,6 @@ pub(crate) struct Measurements {
     smf: Sessions,
     /// For each UPF.
     upfs: BTreeMap<NodeId, Traffic>,
-    /// For each UPF that is connected to others.
-    paths: BTreeMap<NodeId, Paths>,
     gnbs: Handovers,
 }
 
@@ -271,6 +269,12 @@ impl Measurements {
     ) -> Self {
         let nanos = |duration: Duration| u64::try_from(duration.as_nanos()).unwrap_or(u64::MAX);
         // Slices that nobody asks for and UPFs that nobody uses have values too, all of them 0.
+        let mut upfs: BTreeMap<_, _> = upfs.map(|upf| (upf, Traffic::default())).collect();
+        for (upf, can_be_anchor) in connected {
+            if let Some(upf) = upfs.get_mut(&upf) {
+                upf.paths = Some(Paths::new(can_be_anchor));
+            }
+        }
         Self {
             clock: Clock {
                 every: nanos(every),
@@ -281,10 +285,7 @@ impl Measurements {
                 slices: (slices.iter().map(|slice| (*slice, OfSlice::default()))).collect(),
                 ..Sessions::default()
             },
-            upfs: upfs.map(|upf| (upf, Traffic::default())).collect(),
-            paths: connected
-                .map(|(upf, can_be_anchor)| (upf, Paths::new(can_be_anchor)))
-                .collect(),
+            upfs,
             ..Self::default()
         }
     }
@@ -322,9 +323,6 @@ impl Measurements {
         for (upf, traffic) in &mut self.upfs {
             traffic.close(&mut |what, part, value| add(*upf, what, part, value));
         }
-        for (upf, paths) in &mut self.paths {
-            paths.close(&mut |what, part, value| add(*upf, what, part, value));
-        }
         self.gnbs.close(&mut add);
         reports
     }
@@ -335,19 +333,10 @@ impl Measurements {
             time: event.time.as_nanos(),
             event: event.id,
         };
-        if let Some(paths) = self.paths.get_mut(&event.node) {
-            match &event.kind {
-                EventKind::Input(input) => {
-                    let message = match input {
-                        Input::Message { message, .. } => Some(message.without_keys()),
-                        _ => None,
-                    };
-                    paths.handles(message, now);
-                }
-                EventKind::Sent { message, .. } => paths.sent(&message.without_keys(), now),
-                EventKind::Reported(Event::Upf(report)) => paths.reported(report, now),
-                _ => {}
-            }
+        if event.node.group() == UPF.group()
+            && let Some(upf) = self.upfs.get_mut(&event.node)
+        {
+            upf.add(&event.kind, now);
         }
         match (&event.kind, event.node) {
             (EventKind::Reported(Event::Amf(report)), _) => self.amf.reported(report, now),
@@ -369,21 +358,9 @@ impl Measurements {
                     self.smf.answered(answer.id, result, now);
                 }
             }
-            (EventKind::Sent { message, .. }, node) if let Some(upf) = self.upfs.get_mut(&node) => {
-                if let Message::N3(datagram) = message.without_keys() {
-                    upf.sent.add(&datagram, now);
-                }
-            }
             (EventKind::Input(Input::Message { message, .. }), SMF) => {
                 if let Message::Nsmf(message) = message.without_keys() {
                     self.smf.received(&message, now);
-                }
-            }
-            (EventKind::Input(Input::Message { message, .. }), node)
-                if let Some(upf) = self.upfs.get_mut(&node) =>
-            {
-                if let Message::N3(datagram) = message.without_keys() {
-                    upf.received.add(&datagram, now);
                 }
             }
             // What the node counted goes on in the measurements, but what it had is gone.
@@ -627,6 +604,8 @@ impl Sessions {
 struct Traffic {
     received: Volume,
     sent: Volume,
+    /// If it is connected to other UPFs.
+    paths: Option<Paths>,
 }
 
 #[derive(Clone, Default, Serialize, Deserialize)]
@@ -662,10 +641,38 @@ impl Volume {
 }
 
 impl Traffic {
+    fn add(&mut self, event: &EventKind<'_, Message, Timer, Event>, now: Now) {
+        let message = match event {
+            EventKind::Input(Input::Message { message, .. }) | EventKind::Sent { message, .. } => {
+                Some(message.without_keys())
+            }
+            _ => None,
+        };
+        let is_sent = matches!(event, EventKind::Sent { .. });
+        if let Some(Message::N3(datagram)) = &message {
+            let volume = if is_sent {
+                &mut self.sent
+            } else {
+                &mut self.received
+            };
+            volume.add(datagram, now);
+        }
+        let Some(paths) = &mut self.paths else { return };
+        match (event, message) {
+            (EventKind::Input(_), message) => paths.handles(message, now),
+            (EventKind::Sent { .. }, Some(message)) => paths.sent(&message, now),
+            (EventKind::Reported(Event::Upf(report)), _) => paths.reported(report, now),
+            _ => {}
+        }
+    }
+
     fn close(&mut self, add: Add<'_>) {
         let (packets, octets) = (Measurement::PacketsIn, Measurement::OctetsIn);
         self.received.close([packets, octets], add);
         let (packets, octets) = (Measurement::PacketsOut, Measurement::OctetsOut);
         self.sent.close([packets, octets], add);
+        if let Some(paths) = &mut self.paths {
+            paths.close(add);
+        }
     }
 }

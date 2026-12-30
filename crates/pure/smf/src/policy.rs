@@ -631,7 +631,7 @@ mod tests {
         let slice = Snssai::new(1, None);
         let ways = |down: &[u32]| {
             let is_usable = |upf: NodeId| !down.contains(&upf.index());
-            Ways::new(&network.anchors, &BTreeMap::new(), (slice, gnb), is_usable)
+            Ways::new(&network.anchors, &[], (slice, gnb), is_usable)
         };
         let anchor = network.anchor_for(&ways(&[]), &ways(down), sessions);
         anchor.map(|(anchor, reason)| (anchor.upf.index(), reason))
@@ -738,7 +738,7 @@ mod tests {
             let at = ("1".parse().unwrap(), GnbId::new(gnb, 24).ok());
             let ways = |lists: &[&[u32]]| {
                 let is_usable = |upf: NodeId| lists.iter().any(|list| list.contains(&upf.index()));
-                Ways::new(&two.anchors, &BTreeMap::new(), at, is_usable)
+                Ways::new(&two.anchors, &[], at, is_usable)
             };
             let sessions = |upf: NodeId| sessions[upf.index() as usize - 1];
             let waits = two.has_to_wait(&ways(&[works]), || ways(&[works, returns]), sessions);

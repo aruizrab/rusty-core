@@ -74,7 +74,7 @@ pub(crate) fn smf_config() -> smf::Config {
         name: pfcp::NodeId::Name("smf.example".into()),
         address: Ipv4Addr::new(192, 0, 2, 3),
         upfs: [UPF].into(),
-        waypoints: BTreeMap::new(),
+        waypoints: Vec::new(),
         udm: UDM,
         pcf: None,
         networks: BTreeMap::new(),

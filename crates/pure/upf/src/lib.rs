@@ -69,7 +69,10 @@ mod paths;
 mod rules;
 mod sessions;
 
-use alloc::collections::{BTreeMap, BTreeSet};
+use alloc::{
+    collections::{BTreeMap, BTreeSet},
+    vec::Vec,
+};
 use core::{net::Ipv4Addr, time::Duration};
 
 use rusty_core_codec::pfcp::{
@@ -201,7 +204,7 @@ pub struct Upf {
     /// The sessions with a tunnel to each gNB and other UPF.
     served: BTreeSet<(NodeId, Seid)>,
     /// The paths to other UPFs that sessions use, or used in the last minute.
-    paths: BTreeMap<NodeId, Path>,
+    paths: Vec<Path>,
     next_session: u64,
     /// How many octets of memory the packets take that wait for phones.
     waiting: u64,
@@ -224,7 +227,7 @@ impl Upf {
             tunnels: BTreeMap::new(),
             phones: BTreeSet::new(),
             served: BTreeSet::new(),
-            paths: BTreeMap::new(),
+            paths: Vec::new(),
             next_session: 0,
             waiting: 0,
             early: BTreeMap::new(),

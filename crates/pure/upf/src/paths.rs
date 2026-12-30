@@ -16,7 +16,7 @@ use rusty_core_node::{Ctx, NodeId, Time};
 use rusty_core_types::Teid;
 use serde::{Deserialize, Serialize};
 
-use crate::{Event, Role, Session, Timer, Upf};
+use crate::{Event, Role, Timer, Upf};
 
 /// How often it asks. TS 29.281 §7.2.1 forbids more.
 const PERIOD: Duration = Duration::from_secs(60);
@@ -24,6 +24,7 @@ const PERIOD: Duration = Duration::from_secs(60);
 /// A path to another UPF. While there is one, its timer runs.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct Path {
+    to: NodeId,
     /// The number of the last question.
     sequence: u16,
     /// When it was asked, if there is no answer yet.
@@ -43,7 +44,7 @@ impl Upf {
         let rules = session.rules();
         let peers = rules.next_upfs().chain(rules.receivers_from_network());
         let upfs = peers.filter_map(|address| self.config.upfs.get(&address).copied());
-        let new = upfs.filter(|upf| !self.paths.contains_key(upf));
+        let new = upfs.filter(|upf| self.paths.iter().all(|path| path.to != *upf));
         for upf in new.collect::<Vec<_>>() {
             self.measure_path(upf, ctx);
         }
@@ -52,23 +53,25 @@ impl Upf {
     /// Asks a UPF, if any session still needs the path to it, and again later.
     pub(crate) fn measure_path(&mut self, upf: NodeId, ctx: &mut Ctx<'_, Self>) {
         if self.roles(upf).is_empty() {
-            self.paths.remove(&upf);
+            self.paths.retain(|path| path.to != upf);
             return;
         }
         // The first number is random, so that late answers from before a restart fit to nothing.
-        let path = self.paths.entry(upf).or_insert_with(|| {
+        let sequence = if let Some(path) = self.path_to(upf) {
+            path.sequence.wrapping_add(1)
+        } else {
             let [a, b, ..] = ctx.random_u64().to_be_bytes();
-            let sequence = u16::from_be_bytes([a, b]);
-            Path {
-                sequence,
-                asked: None,
-            }
+            u16::from_be_bytes([a, b])
+        };
+        self.paths.retain(|path| path.to != upf);
+        self.paths.push(Path {
+            to: upf,
+            sequence,
+            asked: Some(ctx.now()),
         });
-        path.sequence = path.sequence.wrapping_add(1);
-        path.asked = Some(ctx.now());
         let question = Packet {
             teid: Teid(0),
-            sequence: Some(path.sequence),
+            sequence: Some(sequence),
             container: None,
             message: TunnelMessage::EchoRequest,
         };
@@ -82,7 +85,7 @@ impl Upf {
         sequence: Option<u16>,
         ctx: &mut Ctx<'_, Self>,
     ) {
-        let path = self.paths.get_mut(&upf);
+        let path = self.path_to(upf);
         let path = path.filter(|path| Some(path.sequence) == sequence);
         // One that comes twice counts once.
         let Some(asked) = path.and_then(|path| path.asked.take()) else {
@@ -98,16 +101,25 @@ impl Upf {
         }
     }
 
+    fn path_to(&mut self, upf: NodeId) -> Option<&mut Path> {
+        self.paths.iter_mut().find(|path| path.to == upf)
+    }
+
     /// What this UPF is for the sessions that use the path to another one.
     fn roles(&self, upf: NodeId) -> Vec<Role> {
         let leads_there = |address| self.config.upfs.get(&address) == Some(&upf);
-        let is_anchor = |it: &Session| it.rules().receivers_from_network().any(leads_there);
-        let is_between = |it: &Session| it.rules().next_upfs().any(leads_there);
-        let anchor = self.sessions_with(upf).any(is_anchor);
-        let between = self.sessions_with(upf).any(is_between);
+        let (mut is_anchor, mut is_between) = (false, false);
+        for session in self.sessions_with(upf) {
+            let rules = session.rules();
+            is_anchor = is_anchor || rules.receivers_from_network().any(leads_there);
+            is_between = is_between || rules.next_upfs().any(leads_there);
+            if is_anchor && is_between {
+                break;
+            }
+        }
         let roles = [
-            anchor.then_some(Role::Anchor),
-            between.then_some(Role::Intermediate),
+            is_anchor.then_some(Role::Anchor),
+            is_between.then_some(Role::Intermediate),
         ];
         roles.into_iter().flatten().collect()
     }

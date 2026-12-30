@@ -144,7 +144,10 @@ mod rules;
 mod sessions;
 mod ways;
 
-use alloc::collections::{BTreeMap, BTreeSet};
+use alloc::{
+    collections::{BTreeMap, BTreeSet},
+    vec::Vec,
+};
 use core::net::Ipv4Addr;
 
 use rusty_core_codec::{
@@ -180,7 +183,7 @@ pub struct Config {
     pub upfs: BTreeSet<NodeId>,
     /// The UPFs that pass packets to other UPFs, all of them among [`Config::upfs`]. Two that
     /// reach each other name each other.
-    pub waypoints: BTreeMap<NodeId, Waypoint>,
+    pub waypoints: Vec<Waypoint>,
     /// Knows what phones may do.
     pub udm: NodeId,
     /// Decides what sessions may do. Without one, that is what the subscription says.
