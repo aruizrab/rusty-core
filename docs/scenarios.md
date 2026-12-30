@@ -85,7 +85,7 @@ session again. A scenario cannot change what the core uses:
 | SMF | 172.16.0.1 |
 | UPFs | From 172.16.0.2 on, in the order of their names |
 | Hosts that answer pings and traffic | 198.51.100.1 is `internet`, then the [servers](#upfs-and-servers) in the order of their names |
-| Quality of service | 5QI 9, up to 100 Mbit/s to the phone and 50 Mbit/s from it. A session is only [held to these rates](#rates-that-are-kept) if a step sets one, and [cells and links](#limits-of-the-network) can have limits |
+| Quality of service | 5QI 9, up to 100 Mbit/s to the phone and 50 Mbit/s from it. A session is only [held to these rates](#rates-that-are-kept) if the scenario has `contracts` or a step that sets a rate, and [cells and links](#limits-of-the-network) can have limits |
 
 With a directory, the run is also [recorded](datasets.md) there.
 

@@ -16,7 +16,7 @@ use super::spread::{StageFile, check_more_than_zero};
 use super::start::{SpanFile, WhenFile, Window, Windows};
 use super::user_plane::{Gnbs, chosen_server};
 use super::values::{FiveQiNumber, Rate, Size, TacText};
-use super::who::{Known, Link, Members, Names, WhoFile};
+use super::who::{Filter, Known, Link, Members, Names, WhoFile};
 use super::{
     DEFAULT_SESSION, DnnText, File, NO_XN, Percent, Problems, SliceText, TIMELINE, Time, Word,
     place, present, without_default,
@@ -945,7 +945,7 @@ impl File {
         let is_sure = members.is_sure;
         let mut why_not = members.of.present().map(|name| {
             let who = self.moving_group_of(name).unwrap_or(name);
-            let slices = self.slices_of(name, &members.of.filter.profiles);
+            let slices = self.slices_of(name, &members.of.filter);
             let mut why_not = slices.into_iter().map(|slice| {
                 let known = known.entry((who, slice, server, is_sure));
                 let why_not = known.or_insert_with(|| {
@@ -982,10 +982,9 @@ impl File {
         Some(self.groups.get(&group)?.used_gnbs(Some(number)))
     }
 
-    /// The slices in which phones of this name with one of these profiles, or any if there are none,
-    /// have their data sessions. `None` stands for a slice that is not known.
-    fn slices_of(&self, who: &Name, profiles: &[ProfileName]) -> BTreeSet<Option<Snssai>> {
-        let portions = self.portions_of(who, profiles).into_iter();
+    /// The slices in which the phones of this name that the filter chooses have their data sessions. `None` stands for a slice that is not known.
+    fn slices_of(&self, who: &Name, filter: &Filter) -> BTreeSet<Option<Snssai>> {
+        let portions = self.portions_for(who, filter).into_iter();
         let portions = portions.filter(|portion| portion.count > 0);
         let slices: BTreeSet<_> = portions.map(|portion| portion.only_slice()).collect();
         if slices.is_empty() {
@@ -1017,7 +1016,7 @@ impl File {
             for who in known.present() {
                 let mut profiles = vec![None];
                 if self.groups.contains_key(who) {
-                    let portions = self.portions_of(who, &known.filter.profiles).into_iter();
+                    let portions = self.portions_for(who, &known.filter).into_iter();
                     let portions = portions.filter(|portion| portion.count > 0);
                     profiles = portions.map(|portion| portion.name).collect();
                 }
@@ -1073,7 +1072,7 @@ impl File {
         let mut waits = Waits::new();
         for who in known.present() {
             let group = self.group_of(who);
-            for portion in self.portions_of(who, &known.filter.profiles) {
+            for portion in self.portions_for(who, &known.filter) {
                 let Some(wait) = &portion.keys.open_session_after else {
                     continue;
                 };

@@ -457,6 +457,46 @@ fn the_tables_say_what_was_more_than_a_rate() {
     assert_eq!(packets % (10_000 - 9_204), 0);
 }
 
+/// Only the newest step has an effect on a rate, so a row does not have the label of an older fault then.
+#[test]
+fn a_row_names_the_step_that_sets_the_rate() {
+    let steps = "timeline:
+  mistake: {at: 10s, for: 20s, who: pcf, do: change_policy, slice: \"1\", session_rate: {downlink: 400kbps}, fault: true}
+  repair: {at: 15s, for: 10s, who: pcf, do: change_policy, slice: \"1\", session_rate: {uplink: 9Mbps, downlink: 800kbps}}
+  start: {at: 1s, who: [camera, upload], do: register}
+  other: {at: 16s, for: 5s, who: pcf, do: change_policy, slice: \"1\", session_rate: {uplink: 8Mbps}}
+capture:";
+    let (before, rest) = RATES.split_once("timeline:").unwrap();
+    let (_, after) = rest.split_once("capture:").unwrap();
+    let scenario = Scenario::parse(&format!("{before}{steps}{after}")).unwrap();
+    let mut simulation = Simulation::new(&scenario).unwrap();
+    let mut watch = Watch {
+        rows: Rows::new(simulation.steps.clone(), places(&scenario)),
+        names: simulation.names.clone(),
+        said: Vec::new(),
+    };
+    simulation
+        .sim
+        .run_until(Time::from_nanos(40_000_000_000), &mut watch);
+    let mut found = BTreeMap::<_, (u64, u64)>::new();
+    for row in &watch.said {
+        if row.kind == "limit" && row.data["slice"] == "1" {
+            let second = row.time_ns / 1_000_000_000;
+            let kind = (row.data["steps"].to_string(), row.label.is_some());
+            let (_, last) = found.entry(kind).or_insert((second, second));
+            *last = second;
+        }
+    }
+    let of = |step: &str, has_label| ((format!("[\"{step}\"]"), has_label), ());
+    let expected = [of("mistake", true), of("repair", false)];
+    assert!(
+        found.keys().eq(expected.iter().map(|(kind, ())| kind)),
+        "{found:?}"
+    );
+    let repaired = found[&expected[1].0];
+    assert!(repaired.0 >= 15 && repaired.1 < 25, "{found:?}");
+}
+
 /// Reads the rows from an event on, and only follows what comes before it.
 struct Late {
     history: History,

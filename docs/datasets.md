@@ -458,8 +458,8 @@ phone, gNB or UPF that dropped them. At a gNB, `peer` is the phone. In `data`:
 - `way` is `Uplink` if they came from the phone, and `Downlink` if they were for it.
 - `amount` is what was lost. What fits of a burst goes on, with a `sent` row of its own.
 - `slice` is that of their data session, and `session` how `node` numbers it, as in its other rows.
-- `steps` are the steps with [`change_policy`](scenarios.md#policies-that-change) that hold for this rate, slice and
-  direction. If one of them is a fault, the row has its [label](#labels). Without any, it is a usual rate.
+- `steps` has the step with [`change_policy`](scenarios.md#policies-that-change) that sets this rate for the slice and
+  direction now, which is the newest if several do. If it is a fault, the row has its [label](#labels). Without any, it is a usual rate or that of the contract.
 
 A gNB reports `PhoneRejected` for each phone that it turns away. If it has no room, `wait` says how many seconds the
 phone has to wait.
@@ -519,7 +519,7 @@ A step with `fault: false` gets no labels.
 
 Labels come from causes. The only exception are the rows `Dropped`, `SentAgain`, `Full` and `Free` of a
 [limit](#limits) or rate that a step with `fault: true` changes: until it is undone, they lead to the `step`
-row in which it began, or the newest of several. The label of any other row is, in this order:
+row in which it began, or the newest of several. For a rate, only the step that sets it now counts. The label of any other row is, in this order:
 
 1. its `cause`, if that is a `fault` row, or a `step` row of the third kind above
 2. a `Misbehaves` row before it with the same `cause`, because a phone reports this first and then

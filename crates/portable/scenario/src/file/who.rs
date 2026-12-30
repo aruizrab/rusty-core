@@ -240,7 +240,7 @@ pub(super) struct Filter {
 }
 
 impl Filter {
-    const fn is_empty(&self) -> bool {
+    pub(super) const fn is_empty(&self) -> bool {
         self.profiles.is_empty() && self.contracts.is_empty()
     }
 
@@ -382,10 +382,12 @@ impl StepFile {
     /// Where it says which profiles or contracts its phones have, and which of both that is.
     pub(super) fn names_kind(&self) -> Option<(Location, &'static str)> {
         let choice = self.choice()?;
-        let profile = choice.profile.as_ref();
-        let profile = profile.map(|names| (names.referenced, "profile"));
-        let contract = choice.contract.as_ref();
-        profile.or(contract.map(|names| (names.referenced, "contract")))
+        match (&choice.profile, &choice.contract) {
+            (Some(profile), None) => Some((profile.referenced, "profile")),
+            (None, Some(contract)) => Some((contract.referenced, "contract")),
+            (Some(profile), Some(_)) => Some((profile.referenced, "profile and such a contract")),
+            (None, None) => None,
+        }
     }
 
     /// The profiles from which it chooses phones, sorted. Any if empty.
@@ -514,17 +516,7 @@ impl File {
             let counts = parts.map(|part| part.count);
             return counts.reduce(|one, other| one + other).map(sure);
         }
-        let portions = self.portions_of(name, profiles).into_iter();
-        let portions = portions.map(|portion| {
-            let having = if contracts.is_empty() {
-                Having::All
-            } else {
-                having(portion.contract(), contracts)
-            };
-            (portion, having)
-        });
-        let mut portions: Vec<_> = portions.collect();
-        portions.retain(|(_, having)| *having != Having::Nobody);
+        let portions = self.portions_having(name, filter);
         if portions.is_empty() {
             return None;
         }
@@ -588,6 +580,32 @@ impl File {
         } else {
             group.portions_with(profiles, &self.profiles)
         }
+    }
+
+    /// Those of [`Self::portions_of`] in which this filter can choose somebody.
+    pub(super) fn portions_for(&self, who: &Name, filter: &Filter) -> Vec<PortionFile<'_>> {
+        let portions = self.portions_having(who, filter).into_iter();
+        portions.map(|(portion, _)| portion).collect()
+    }
+
+    /// The same, and whether it can choose all who are in it.
+    fn portions_having(&self, who: &Name, filter: &Filter) -> Vec<(PortionFile<'_>, Having)> {
+        let Filter {
+            profiles,
+            contracts,
+        } = filter;
+        let portions = self.portions_of(who, profiles).into_iter();
+        let portions = portions.map(|portion| {
+            let having = if contracts.is_empty() {
+                Having::All
+            } else {
+                having(portion.contract(), contracts)
+            };
+            (portion, having)
+        });
+        portions
+            .filter(|(_, having)| *having != Having::Nobody)
+            .collect()
     }
 
     /// Those among `others` whom this filter chooses too.
