@@ -10,7 +10,7 @@ use rusty_core_dataset::{INTERFACES, KINDS, Row, Rows};
 use rusty_core_node::{NodeId, Observer, RunEvent};
 use rusty_core_playback::Playback;
 use rusty_core_setup::{
-    AnyNode, Event, Message, Simulation, TIMELINE, TIMELINE_NAME, Timer, antennas,
+    AnyNode, Event, Message, Simulation, TIMELINE, TIMELINE_NAME, Timer, places,
 };
 
 use crate::words::Words;
@@ -48,7 +48,7 @@ impl Events {
         // It can come later, and it is the first new node to be in an event.
         names.insert(TIMELINE, TIMELINE_NAME.to_owned());
         Self {
-            rows: Rows::new(simulation.steps.clone(), antennas(run.scenario())),
+            rows: Rows::new(simulation.steps.clone(), places(run.scenario())),
             known: sizes(simulation),
             names,
             kept: VecDeque::new(),

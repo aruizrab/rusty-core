@@ -14,7 +14,7 @@ use rusty_core_node::{EventId, NodeId, Observer, RunEvent, Time};
 use rusty_core_playback::{
     ChangeError, Playback, Progress, RestoreError, Restoring, Snapshot, Until,
 };
-use rusty_core_setup::{AnyNode, Event, Message, TIMELINE, TIMELINE_NAME, Timer, antennas};
+use rusty_core_setup::{AnyNode, Event, Message, TIMELINE, TIMELINE_NAME, Timer, places};
 use serde_json::{Value, json};
 
 const REGISTRATION: &str = include_str!("../../../../scenarios/one-registration.yaml");
@@ -52,7 +52,7 @@ impl Lines {
         let mut names = simulation.names.clone();
         names.insert(TIMELINE, TIMELINE_NAME.to_owned());
         Self {
-            rows: Rows::new(simulation.steps.clone(), antennas(playback.scenario())),
+            rows: Rows::new(simulation.steps.clone(), places(playback.scenario())),
             names,
             steps: simulation.steps.len(),
             text: Vec::new(),
@@ -509,7 +509,7 @@ fn slices_and_policies_change_live_too() {
         ),
         (
             POLICIES,
-            "timeline: {odd: {at: 1ms, for: 200ms, who: pcf, do: change_policy, slice: \"2\", uplink: 3Mbps}}",
+            "timeline: {odd: {at: 1ms, for: 200ms, who: pcf, do: change_policy, slice: \"2\", session_rate: {uplink: 3Mbps}}}",
             "pcf",
             "PolicyChanged",
         ),
@@ -718,12 +718,12 @@ fn each_group_that_vanishes_does_the_same_when_it_is_added_later() {
 #[test]
 fn each_change_of_policy_does_the_same_when_it_is_added_later() {
     let changes = "timeline:
-  b-first: {at: 5s, for: 1s, who: pcf, do: change_policy, slice: \"1\", uplink: 1Mbps}
-  c-next: {at: 6s, for: 1s, who: pcf, do: change_policy, slice: \"1\", uplink: 2Mbps}
+  b-first: {at: 5s, for: 1s, who: pcf, do: change_policy, slice: \"1\", session_rate: {uplink: 1Mbps}}
+  c-next: {at: 6s, for: 1s, who: pcf, do: change_policy, slice: \"1\", session_rate: {uplink: 2Mbps}}
   d-first: {at: 5s, for: 1s, who: pcf, do: change_policy, phone_rate: {uplink: 1Mbps}}
   e-next: {at: 6s, for: 1s, who: pcf, do: change_policy, phone_rate: {uplink: 2Mbps}}
-  f-first: {at: 8s, for: 1s, who: pcf, do: change_policy, slice: \"2\", uplink: 9Mbps}
-  g-other: {at: 9s, for: 1s, who: pcf, do: change_policy, slice: \"1\", uplink: 8Mbps}
+  f-first: {at: 8s, for: 1s, who: pcf, do: change_policy, slice: \"2\", session_rate: {uplink: 9Mbps}}
+  g-other: {at: 9s, for: 1s, who: pcf, do: change_policy, slice: \"1\", session_rate: {uplink: 8Mbps}}
 ";
     assert_eq!(
         each_step_later(&POLICIES.replacen("timeline:\n", changes, 1)),
@@ -1375,4 +1375,62 @@ fn rounds_of_new_steps_begin_when_they_are_added() {
     });
     let times: Vec<_> = told.map(|row| row["time_ns"].as_u64().unwrap()).collect();
     assert_eq!(times, [3_500_000_000; 20]);
+}
+
+/// A rate that comes later counts for everybody from then on, also after a restart, and for the phones that come with it.
+#[test]
+fn a_rate_that_is_added_counts_for_all() {
+    const YAML: &str = r#"
+format: 2
+seed: 1
+network: {plmn: 999-70, slices: ["1"], pcf: {}}
+gnbs:
+  gnb-1: {id: 000001/24, tracking_area: "000001"}
+phones: {}
+groups:
+  old:
+    count: 1
+    first_supi: imsi-999700000000001
+    gnbs: [gnb-1]
+    open_session_after: 100ms
+    traffic: {every: 1s, timing: steady, uplink: {packets: 9000, octets: 1358}}
+    real_packets: "0%"
+  viewer:
+    count: 1
+    first_supi: imsi-999700000000201
+    gnbs: [gnb-1]
+    open_session_after: 100ms
+    traffic: {every: 1s, timing: steady, uplink: {packets: 1, octets: 60}, downlink: {packets: 9900, octets: 1358}}
+    real_packets: "0%"
+timeline:
+  start: {at: 1s, who: [old, viewer], do: register}
+  gone: {at: 20s, who: [gnb-1, upf], do: restart}
+  again: {at: 25s, who: [old, viewer], do: register}
+capture: {interfaces: []}
+stop: {at: 60s}
+"#;
+    let mut playback = start(YAML);
+    let mut lines = Lines::new(&playback);
+    let by = |lines: &Lines, from: u64| -> BTreeSet<String> {
+        let rows = lines.json().filter(|row| row["kind"] == "limit");
+        let rows = rows.filter(|row| row["time_ns"].as_u64().unwrap() >= from * 1_000_000_000);
+        rows.map(|row| row["node"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    play_to(&mut playback, 10_000, &mut lines);
+    assert_eq!(by(&lines, 0), BTreeSet::new());
+    let rate = "timeline: {tight: {at: 0s, who: pcf, do: change_policy, phone_rate: {downlink: 1Mbps}}, \
+                slow: {at: 0s, who: pcf, do: change_policy, slice: \"1\", session_rate: {downlink: 10Mbps}}}";
+    change(&mut playback, rate, &mut lines);
+    let added = "groups: {new: {count: 1, first_supi: imsi-999700000000101, gnbs: [gnb-1], \
+                 open_session_after: 100ms, traffic: {every: 1s, timing: steady, \
+                 uplink: {packets: 9000, octets: 1358}}, real_packets: \"0%\"}}\n\
+                 timeline: {join: {at: 0s, who: new, do: register}, \
+                 return: {at: 25s, who: new, do: register}}";
+    change(&mut playback, added, &mut lines);
+    let all = ["gnb-1", "new-1", "old-1", "upf"].map(str::to_owned);
+    play_to(&mut playback, 19_000, &mut lines);
+    assert_eq!(by(&lines, 10), BTreeSet::from(all.clone()));
+    play_to(&mut playback, 60_000, &mut lines);
+    assert_eq!(by(&lines, 40), BTreeSet::from(all));
 }

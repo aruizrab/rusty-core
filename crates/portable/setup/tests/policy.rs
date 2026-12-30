@@ -178,8 +178,8 @@ fn open_sessions_follow_the_policy() {
 #[test]
 fn a_change_can_follow_another_at_once() {
     let mut run = Run::new(&with(
-        "  b: {at: 6s, for: 1s, who: pcf, do: change_policy, slice: 2, uplink: 2Mbps}\n  \
-         a: {at: 7s, who: pcf, do: change_policy, slice: 2, uplink: 3Mbps}",
+        "  b: {at: 6s, for: 1s, who: pcf, do: change_policy, slice: 2, session_rate: {uplink: 2Mbps}}\n  \
+         a: {at: 7s, who: pcf, do: change_policy, slice: 2, session_rate: {uplink: 3Mbps}}",
     ));
     run.until(10);
     assert_eq!(run.changes_of("tablets-1"), [(2, 100, 9), (3, 100, 9)]);
@@ -195,7 +195,7 @@ fn the_lowest_and_highest_rates_reach_the_phone() {
         ("4Tbps", 4_000_000_000),
     ] {
         let change = format!(
-            "  a: {{at: 6s, who: pcf, do: change_policy, slice: 2, uplink: {rate}, downlink: {rate}}}"
+            "  a: {{at: 6s, who: pcf, do: change_policy, slice: 2, session_rate: {{uplink: {rate}, downlink: {rate}}}}}"
         );
         let mut run = Run::new(&with(&change));
         run.until(10);

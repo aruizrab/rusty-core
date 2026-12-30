@@ -159,8 +159,11 @@ impl DataSessions {
         self.all.get(&id).is_some_and(|entry| entry.has_user_plane)
     }
 
-    /// What an open session may send, and what it sent so far.
-    pub(crate) fn rate(&mut self, id: PduSessionId) -> Option<(RateLimit, &mut Passed)> {
+    /// What an open session may send, what it sent so far, and its slice.
+    pub(crate) fn rate(
+        &mut self,
+        id: PduSessionId,
+    ) -> Option<(RateLimit, &mut Passed, Option<Snssai>)> {
         let entry = self.all.get_mut(&id)?;
         let State::Open(session) = &entry.state else {
             return None;
@@ -169,7 +172,7 @@ impl DataSessions {
             rate: session.ambr.uplink.get(),
             window: WINDOW,
         };
-        Some((limit, &mut entry.sent))
+        Some((limit, &mut entry.sent, session.slice))
     }
 
     /// The network brought the user plane of a session back.

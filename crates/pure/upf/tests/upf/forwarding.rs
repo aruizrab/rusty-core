@@ -181,7 +181,7 @@ impl Running {
     }
 
     /// The phone sends a packet in flow 9.
-    fn uplink(&mut self, packet: &[u8]) -> Vec<(NodeId, Message)> {
+    pub(crate) fn uplink(&mut self, packet: &[u8]) -> Vec<(NodeId, Message)> {
         let tunnel = self.tunnel;
         self.n3(in_tunnel(
             tunnel,

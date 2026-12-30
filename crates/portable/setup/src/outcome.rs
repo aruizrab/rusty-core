@@ -127,7 +127,8 @@ fn outcome(simulation: &Simulation) -> (Totals, Vec<String>) {
                 let answers = phone.answered_pings();
                 totals.answers += answers;
                 let wanted = expected.answered_pings.get(&id).copied().unwrap_or(0);
-                if answers != wanted && !expected.uncounted_pings.contains(&id) {
+                let is_counted = !expected.has_dropped;
+                if is_counted && answers != wanted && !expected.uncounted_pings.contains(&id) {
                     let name = name();
                     failed.push(format!(
                         "{name} has {answers} of {wanted} answers to its pings"
@@ -137,7 +138,10 @@ fn outcome(simulation: &Simulation) -> (Totals, Vec<String>) {
                 totals.add_traffic(&traffic);
                 let (got, all) = (traffic.received, traffic.wanted);
                 let lost = lost.get(&id).copied().unwrap_or_default();
-                if got != all && got.plus(lost) != all && !expected.uncounted_traffic.contains(&id)
+                if is_counted
+                    && got != all
+                    && got.plus(lost) != all
+                    && !expected.uncounted_traffic.contains(&id)
                 {
                     let name = name();
                     failed.push(format!(

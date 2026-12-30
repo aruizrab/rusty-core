@@ -75,7 +75,7 @@ session again. A scenario cannot change what the core uses:
 | SMF | 172.16.0.1 |
 | UPFs | From 172.16.0.2 on, in the order of their names |
 | Hosts that answer pings and traffic | 198.51.100.1 is `internet`, then the [servers](#upfs-and-servers) in the order of their names |
-| Quality of service | 5QI 9, up to 100 Mbit/s to the phone and 50 Mbit/s from it. Nothing holds a session to these rates yet, but [cells and links](#limits) can have limits |
+| Quality of service | 5QI 9, up to 100 Mbit/s to the phone and 50 Mbit/s from it. A session is only [held to these rates](#rates-that-are-kept) if a step sets one, and [cells and links](#limits) can have limits |
 
 With a directory, the run is also [recorded](datasets.md) there.
 
@@ -411,7 +411,7 @@ network:
   pcf: {}
 # and so on
 timeline:
-  limit: {at: 3s, for: 4s, who: pcf, do: change_policy, slice: "2", uplink: 1Mbps, downlink: 5Mbps}
+  limit: {at: 3s, for: 4s, who: pcf, do: change_policy, slice: "2", session_rate: {uplink: 1Mbps, downlink: 5Mbps}}
   urgent: {at: 5s, who: pcf, do: change_policy, slice: "1", five_qi: 8}
 ```
 
@@ -419,11 +419,10 @@ timeline:
 |---|---|---|
 | `slice` | The slice whose data sessions change, one of the network | Required, but see `phone_rate` below |
 | `for` | After how long the change ends | It stays |
-| `uplink` | The most that each data session may send, as a number up to 65535 with `kbps`, `Mbps`, `Gbps` or `Tbps`, and at most `4Tbps` | As before |
-| `downlink` | The most that it may receive | As before |
+| `session_rate` | The most that each data session may send as `uplink` and receive as `downlink`, or one of them. Each is a number up to 65535 with `kbps`, `Mbps`, `Gbps` or `Tbps`, and at most `4Tbps` | As before |
 | `five_qi` | How urgent its traffic is and how much of it may get lost, as a 5QI without a guaranteed rate from TS 23.501 table 5.7.4-1: 5 to 10, 69, 70, 79 or 80 | As before |
 
-A change needs at least one of the last three. If several changes of a slice overlap, the one that began last counts for
+A change needs at least one of the last two. If several changes of a slice overlap, the one that began last counts for
 what it says, and the others for the rest. When one is over, data sessions may do what the others say.
 Without such a step, they may do the same as without a PCF.
 
@@ -433,8 +432,7 @@ Without such a step, they may do the same as without a PCF.
 - The core does not call a phone without a connection for this. The data session changes when the phone uses it again.
 - The PCF tells the SMF once. If a fault loses that message, the data session keeps what it has until the next change
   of its slice.
-- **Nothing enforces the rates so far.** Phone, gNB and UPF know them, but let all packets through, and treat them all
-  alike.
+- Nothing treats traffic with another `five_qi` differently so far.
 
 The AMF also asks the PCF about each phone that registers (TS 29.507): how much all its data sessions may use together.
 That is 1 Gbit/s each way, or what a step with `phone_rate` says, which can be less or more:
@@ -443,7 +441,7 @@ That is 1 Gbit/s each way, or what a step with `phone_rate` says, which can be l
   slow-phones: {at: 2s, for: 2s, who: pcf, do: change_policy, phone_rate: {uplink: 20Mbps, downlink: 50Mbps}}
 ```
 
-`uplink` and `downlink` mean the same as in a change of a slice, and at least one of them has to be there. Such a step
+`uplink` and `downlink` mean the same as in `session_rate`, and at least one of them has to be there. Such a step
 has no `slice`, and of several at the same time the newest counts for what it says. It counts for all phones, and their gNB learns it: with the first data
 session, with a phone that moves to it, or at once if it changes in between. In the events of a run, a change is
 `PhonesLimited` or `LimitEnded` of the PCF, and for each phone that uses its data session then, `PhoneLimited` of the
@@ -451,6 +449,28 @@ gNB and `LimitChanged` of the AMF. A limit that comes with a data session or a m
 the message. Without a PCF, the limit is always 1 Gbit/s each way. If a fault loses what the PCF tells the AMF, the
 phone keeps what it has until the next limit. If it loses the question of the AMF, the PCF does not know the phone,
 which then keeps the 1 Gbit/s of its subscription until it registers again.
+
+#### Rates that are kept
+
+**As soon as a step of the scenario has `session_rate` or `phone_rate`, phones, gNBs and UPFs keep to all rates in the
+whole run**, and drop what is more. That includes the time before and after the step, and rates that no step changed,
+such as the usual 50 Mbit/s from a data session and 100 Mbit/s to it. In a run without such a step, nobody drops
+anything because of a rate. If a step that [is added to a live run](control-api.md#calls) has one of them, that counts from
+then on.
+
+| Rate | Who drops what is more |
+|---|---|
+| Of a data session | The phone for what it sends, and the UPF in both directions |
+| Of all data sessions of a phone together | The gNB in both directions |
+
+- **A rate is an average over two seconds.** After a quiet time, a phone can use what two seconds allow at once.
+  In two seconds, 1 Mbit/s are 250,000 octets of IP packets.
+- **The gNB never lets more through than all open data sessions of a phone may use together**, also if `phone_rate` is
+  higher.
+- **What is more is dropped at once** and never waits, unlike in a [cell or link](#limits) with a limit. Nobody sends it
+  again. Of a burst that stands for many packets, those that fit go on.
+- Such a loss is no fault. Each has a [row in the dataset](datasets.md#limits), and once there is one, nobody expects that
+  every ping is answered and all traffic arrives.
 
 [`policy-changes.yaml`](../scenarios/policy-changes.yaml) shows data sessions that open before and during a change.
 

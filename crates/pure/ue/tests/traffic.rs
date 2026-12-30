@@ -365,8 +365,11 @@ fn a_saved_phone_goes_on_with_its_traffic() {
 #[test]
 fn sends_no_more_than_the_session_may() {
     let above = |packets, octets| {
-        let (session, amount) = (id(1), amount(packets, octets));
-        Did::Reported(Event::AboveRate { session, amount })
+        Did::Reported(Event::AboveRate {
+            session: id(1),
+            slice: None,
+            amount: amount(packets, octets),
+        })
     };
     let keeping_to_it = || {
         Bench::online_with(Config {

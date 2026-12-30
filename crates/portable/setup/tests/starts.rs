@@ -357,8 +357,8 @@ fn the_newest_change_counts() {
     assert_eq!(undone.count(), 1);
 
     let log = run(r#"
-  long: {at: 1s, for: 5s, who: pcf, do: change_policy, slice: "1", uplink: 1Mbps}
-  short: {at: 2s, for: 1s, who: pcf, do: change_policy, slice: "1", uplink: 2Mbps}
+  long: {at: 1s, for: 5s, who: pcf, do: change_policy, slice: "1", session_rate: {uplink: 1Mbps}}
+  short: {at: 2s, for: 1s, who: pcf, do: change_policy, slice: "1", session_rate: {uplink: 2Mbps}}
 "#);
     let expected = [
         (1.0, "PolicyChanged"),

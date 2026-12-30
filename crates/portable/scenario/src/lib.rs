@@ -54,7 +54,8 @@ pub use radio::{Movement, Radio, Site};
 pub use server::{ServerConfiguration, TlsFiles};
 pub use start::{Anchor, Span, Start, When};
 pub use timeline::{
-    NamedStep, Part, PhoneRate, PolicyChange, Repeat, Spread, Stage, Step, What, Who, Withdrawal,
+    NamedStep, Part, PhoneRate, PolicyChange, RateChange, Repeat, Spread, Stage, Step, What, Who,
+    Withdrawal,
 };
 pub use traffic::{Device, GroupTraffic, Timing};
 pub use user_plane::{Upf, UpfChoice};

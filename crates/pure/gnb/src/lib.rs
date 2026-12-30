@@ -500,6 +500,7 @@ impl Node for Gnb {
         self.listeners.clone_from(&before.listeners);
         // A limit can be set after the state for a restart was made.
         self.config.most_phones = before.config.most_phones;
+        self.config.enforces_rates |= before.config.enforces_rates;
         // It says so when it starts.
         self.is_full = before.is_full;
         for (gnb, neighbor) in &before.config.neighbors {
