@@ -435,16 +435,20 @@ echo " " >"$crates/b/LICENSE"
 expect "a notice, an empty file and the license of a part are no license" "error: b v1.0.0 has no license text" "$(licenses)"
 rm -r "$crates/b/"{COPYRIGHT,LICENSE,tests}
 cp "$crates/a/LICENSE" "$crates/b/LICENSE-MIT"
-mkdir "$crates/b/c"
+mkdir "$crates/b/c" "$crates/b/.licenses"
+echo "Text five" >"$crates/b/.licenses/Somebody-MIT"
+echo "Text six: Permission is hereby granted" >"$crates/b/THANKS.md"
 echo "Text two" >"$crates/b/c/COPYING"
 echo "Text three" >"$crates/b/NOTICE"
 echo "Text four" >"$crates/b/ThirdPartyNotices.txt"
 expect "each text is there once, below all that have it" \
-  "  a v1.0.0: LICENSE ,  b v1.0.0: LICENSE-MIT ,Text one,  b v1.0.0: NOTICE ,Text three,  b v1.0.0: ThirdPartyNotices.txt ,Text four,  b v1.0.0: c/COPYING ,Text two" "$(licenses)"
+  "  a v1.0.0: LICENSE ,  b v1.0.0: LICENSE-MIT ,Text one,  b v1.0.0: .licenses/Somebody-MIT ,Text five,  b v1.0.0: NOTICE ,Text three,  b v1.0.0: THANKS.md ,Text six: Permission is hereby granted,  b v1.0.0: ThirdPartyNotices.txt ,Text four,  b v1.0.0: c/COPYING ,Text two" "$(licenses)"
 printf '// Copyright (c) A\n// All of it.\n\n// What it does.\nfn f() {}\n' >"$crates/b/one.rs"
 printf '#![no_std]\n/* Portions\n * copyright B */\nint f;\n' >"$crates/b/two.c"
 cp "$crates/b/one.rs" "$crates/b/three.rs"
+printf '%s\n' '# Copyright 2015, C' 'code;' >"$crates/b/four.pl"
+printf 'About it.\n\nCopyright 2017 D\n\nRead the copyright.\n' >"$crates/b/README.md"
 expect "comments that name who has the copyright are there once" \
-  "  b v1.0.0:,// Copyright (c) A,// All of it.,,  b v1.0.0:,/* Portions, * copyright B */" \
+  "  b v1.0.0:,Copyright 2017 D,,  b v1.0.0:,# Copyright 2015, C,,  b v1.0.0:,// Copyright (c) A,// All of it.,,  b v1.0.0:,/* Portions, * copyright B */" \
   "$("$root/scripts/crate-licenses.sh" ours target | sed '1,/^Comments in the code/d' | sed '1{/^$/d}' | paste -sd ,)"
 unset -f cargo
