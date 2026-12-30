@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 use super::{
     Cause, CauseProtocol, Criticality, CriticalityDiagnostics, EncodeError, Fault,
     HandoverAcceptedTransfer, HandoverCommandTransfer, HandoverRefusedTransfer,
-    HandoverRequiredTransfer, IeDiagnostics, ModifyResponseTransfer, NasPdu,
+    HandoverRequiredTransfer, IeDiagnostics, ModifyResponseTransfer, NasPdu, NotifyTransfer,
     PathNotSwitchedTransfer, PathSwitchTransfer, PathSwitchedTransfer, SourceContainer,
     TargetContainer, TriggeringMessage,
     aper::{Aper, Decoder, Read, Unreadable, Unwritable, Write, begin_sequence, write_list},
@@ -772,6 +772,7 @@ macro_rules! sequence_transfers {
 sequence_transfers! {
     SetupResponseTransfer, "If there is no flow, or more than 64 in one list.";
     ModifyResponseTransfer, "If there are more than 64 flows in one list.";
+    NotifyTransfer, "If there are more than 64 flows in one list.";
     SetupFailureTransfer, "If there are more than 256 elements in the diagnostics.";
     ReleaseCommandTransfer, "Never, but the other parts have errors.";
     ReleaseResponseTransfer, "Never, but the other parts have errors.";

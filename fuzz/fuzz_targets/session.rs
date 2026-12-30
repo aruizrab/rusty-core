@@ -40,7 +40,7 @@ fuzz_target!(|octets: &[u8]| {
     }
     transfers! {
         SetupRequestTransfer SetupResponseTransfer SetupFailureTransfer
-        ModifyRequestTransfer ModifyResponseTransfer
+        ModifyRequestTransfer ModifyResponseTransfer NotifyTransfer
         ReleaseCommandTransfer ReleaseResponseTransfer HandoverRequiredTransfer HandoverAcceptedTransfer
         HandoverCommandTransfer HandoverRefusedTransfer SourceContainer TargetContainer
     }

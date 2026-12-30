@@ -7,7 +7,10 @@ use rusty_core_codec::{
         Direction, FlowChange, FlowDescription, Matches, ModificationCommandReject, PacketFilter,
         QosRule, RuleChange,
     },
-    ngap::{CauseNas, ModifyRequestTransfer, QosFlow, SetupRequestTransfer},
+    ngap::{
+        CauseNas, ModifyRequestTransfer, ModifyResponseTransfer, NotifyTransfer, QosFlow,
+        SetupRequestTransfer, SetupResponseTransfer,
+    },
     pfcp::{CreatePdr, SourceInterface},
     sbi::npcf::{self, CreateSmPolicy, FlowRule, SmPolicy, UpdateNotify},
     session::{BitRate, FlowRates, PacketsOf},
@@ -489,4 +492,111 @@ fn rules_that_the_smf_cannot_follow_are_refused() {
     // One less is possible.
     let (core, ..) = Core::opened_with((0..15).map(game).collect());
     assert_eq!(core.directions().0.len(), 16);
+}
+
+/// Why a gNB does not serve these flows.
+fn no_room(flows: &[u8]) -> Vec<(Qfi, Cause)> {
+    let cause = Cause::RadioNetwork(CauseRadioNetwork::RadioResourcesNotAvailable);
+    let flows = flows.iter().map(|flow| Qfi::new(*flow).unwrap());
+    flows.map(|flow| (flow, cause)).collect()
+}
+
+fn gnb_let_go(flows: &[u8]) -> FromGnb {
+    let notice = NotifyTransfer {
+        kept: vec![(Qfi::new(1).unwrap(), false)],
+        released: no_room(flows),
+    };
+    FromGnb::Notified(notice.encode().unwrap())
+}
+
+/// TS 23.502 §4.3.3.2, step 1e. The packets go in the ordinary flow then.
+#[test]
+fn a_flow_that_the_gnb_lets_go_ends_everywhere() {
+    let flows = vec![call(500, 64), game(600)];
+    let (mut core, context, _) = Core::opened_with(flows.clone());
+    let sent = core.gnb_answers(context, gnb_let_go(&[2]));
+    let [sent] = <[_; 1]>::try_from(sent).unwrap();
+    let told = told(sent);
+    assert_eq!(told.phone.0, [2]);
+    assert_eq!(told.gnb, (vec![2], vec![gnb_flow(3, &game(600))]));
+    // Nothing more goes to the phone in it, but what is on its way from there still counts.
+    assert_eq!(core.directions(), (vec![2, 3, 1], vec![3, 1]));
+    assert_eq!(core.both_change(context), []);
+    core.network.run(Duration::ZERO);
+    assert_eq!(core.directions(), (vec![3, 1], vec![3, 1]));
+    let reported = core.reported();
+    let [Event::DataSessionChanged { flows: left, .. }] = &reported[..] else {
+        panic!("{reported:?}");
+    };
+    assert_eq!(left.len(), 1);
+    // The gNB says it again, or something about a flow that is not there.
+    assert_eq!(core.gnb_answers(context, gnb_let_go(&[2, 9])), []);
+
+    // When the PCF decides anew, the SMF tries again.
+    let told = core.want_flows(context, 50, flows).unwrap();
+    assert_eq!(told.gnb.1.len(), 2);
+}
+
+/// The rest of a change goes on, and a phone that comes back gets another chance.
+#[test]
+fn a_flow_without_room_does_not_hold_up_the_rest() {
+    let (mut core, context, _) = Core::opened_with(vec![]);
+    let flows = vec![call(500, 64), game(600)];
+    core.want_flows(context, 100, flows).unwrap();
+    let half = ModifyResponseTransfer {
+        flows: vec![Qfi::new(1).unwrap(), Qfi::new(3).unwrap()],
+        failed_flows: no_room(&[2]),
+    };
+    let half = FromGnb::Modified(half.encode().unwrap());
+    let sent = core.gnb_answers(context, half);
+    let [sent] = <[_; 1]>::try_from(sent).unwrap();
+    let left = told(sent);
+    assert_eq!(left.phone.0, [2]);
+    assert_eq!(left.gnb, (vec![2], vec![gnb_flow(3, &game(600))]));
+    assert!(matches!(
+        core.reported()[..],
+        [Event::DataSessionNotChanged {
+            reason: rusty_core_smf::ChangeFailure::Gnb(Some(_)),
+            ..
+        }]
+    ));
+    assert_eq!(core.both_change(context), []);
+    core.network.run(Duration::ZERO);
+    assert_eq!(core.directions(), (vec![3, 1], vec![3, 1]));
+
+    core.suspend(context);
+    core.sent();
+    core.activate(context);
+    let Some(ToGnb::SetUp(for_gnb)) = core.updated().0.unwrap().gnb else {
+        panic!("no tunnel");
+    };
+    let for_gnb = SetupRequestTransfer::decode(&for_gnb.0).unwrap();
+    assert_eq!(for_gnb.flows[1..], [gnb_flow(3, &game(600))]);
+    core.sent();
+    let sent = core.gnb_answers(context, gnb_is_ready());
+    let [again] = <[_; 1]>::try_from(sent).unwrap();
+    let again = told(again);
+    assert_eq!(again.gnb.1.len(), 2);
+}
+
+/// Also if the gNB says so when it sets the session up (TS 38.413 §8.2.1.2).
+#[test]
+fn a_new_session_does_without_a_flow_that_finds_no_room() {
+    let (mut core, context, _) = Core::opened_with(vec![call(500, 64)]);
+    core.suspend(context);
+    core.activate(context);
+    core.sent();
+    let FromGnb::SetUp(ready) = gnb_is_ready() else {
+        panic!("not ready");
+    };
+    let mut ready = SetupResponseTransfer::decode(&ready.0).unwrap();
+    ready.failed_flows = no_room(&[2]);
+    let ready = FromGnb::SetUp(ready.encode().unwrap());
+    let sent = core.gnb_answers(context, ready);
+    let [sent] = <[_; 1]>::try_from(sent).unwrap();
+    let told = told(sent);
+    assert_eq!((told.phone.0, told.gnb), (vec![2], (vec![2], vec![])));
+    assert_eq!(core.both_change(context), []);
+    core.network.run(Duration::ZERO);
+    assert_eq!(core.directions(), (vec![1], vec![1]));
 }

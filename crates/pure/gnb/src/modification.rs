@@ -13,18 +13,22 @@ use rusty_core_codec::ngap::{
     UeContextModificationFailure, UeContextModificationRequest, UeContextModificationResponse,
 };
 use rusty_core_node::NodeId;
-use rusty_core_types::PduSessionId;
+use rusty_core_types::{PduSessionId, Qfi};
 
 use crate::{
     Ctx, DataSession, Downlink, Event, Gnb, Message,
     sessions::{failure, listed, without_rates},
 };
 
-/// Changes a session, or leaves it as it was (§8.2.3.2 and §8.2.3.4).
-fn change(
-    session: &mut DataSession,
+/// The flows that a gNB can serve, and why it cannot serve the others.
+type Sorted = (Vec<QosFlow>, Vec<(Qfi, Cause)>);
+
+/// Checks whether the gNB can do what the SMF asks. Returns the flows that it can serve if there is room, and
+/// the others.
+fn check(
+    session: &DataSession,
     request: &ModifyRequestTransfer,
-) -> Result<ModifyResponseTransfer, SetupFailureTransfer> {
+) -> Result<Sorted, SetupFailureTransfer> {
     let released = request.released.iter().map(|(flow, _)| *flow);
     let ids = (request.flows.iter().map(|flow| flow.id)).chain(released.clone());
     let ids: BTreeSet<_> = ids.collect();
@@ -33,11 +37,6 @@ fn change(
         return Err(failure(CauseRadioNetwork::MultipleQosFlowIdInstances));
     }
     let (flows, failed_flows) = without_rates(&request.flows);
-    let has_more = request.ambr.is_some() || !request.released.is_empty();
-    if flows.is_empty() && !failed_flows.is_empty() && !has_more {
-        // Nothing of the request can be done, so the phone must not hear about it.
-        return Err(failure(CauseRadioNetwork::InvalidQosCombination));
-    }
     let ambr = request.ambr.or(session.ambr);
     if ambr.is_none() && flows.iter().any(|flow| flow.rates.is_none()) {
         // Our choice, as for a new session (§8.2.1.4). Nobody would know how much this flow may use.
@@ -48,7 +47,26 @@ fn change(
         // Our choice too. The SMF releases the session if it wants none of its flows.
         return Err(failure(CauseRadioNetwork::InvalidQosCombination));
     }
-    session.ambr = ambr;
+    Ok((flows, failed_flows))
+}
+
+/// Changes a session, or leaves it as it was (§8.2.3.2 and §8.2.3.4).
+fn change(
+    session: &mut DataSession,
+    request: &ModifyRequestTransfer,
+    (flows, failed_flows): Sorted,
+) -> Result<ModifyResponseTransfer, SetupFailureTransfer> {
+    let has_more = request.ambr.is_some() || !request.released.is_empty();
+    if let (Some((_, cause)), true) = (failed_flows.first(), flows.is_empty() && !has_more) {
+        // Nothing of the request can be done, so the phone must not hear about it.
+        return Err(SetupFailureTransfer {
+            cause: *cause,
+            diagnostics: None,
+        });
+    }
+    let released = request.released.iter().map(|(flow, _)| *flow);
+    let released: BTreeSet<_> = released.collect();
+    session.ambr = request.ambr.or(session.ambr);
     session.flows.retain(|flow| !released.contains(&flow.id));
     session.used.retain(|flow, _| !released.contains(flow));
     for new in &flows {
@@ -179,11 +197,15 @@ impl Gnb {
             // The other gNB knows the session as it was.
             return Err(failure(self.handovers.why_away(ran_ue_id)));
         }
-        let data = (self.sessions.get_mut(ran_ue_id, session))
-            .ok_or_else(|| failure(CauseRadioNetwork::UnknownPduSessionId))?;
+        let unknown = || failure(CauseRadioNetwork::UnknownPduSessionId);
+        let data = self.sessions.get(ran_ue_id, session).ok_or_else(unknown)?;
         let request = ModifyRequestTransfer::decode(&wanted.transfer.0)
             .map_err(|error| error.setup_failure())?;
-        let response = change(data, &request)?;
+        let (mut flows, mut failed) = check(data, &request)?;
+        let place = (ran_ue_id, session, data.slice);
+        failed.extend(self.find_room(place, &mut flows, ctx));
+        let data = self.sessions.get_mut(ran_ue_id, session);
+        let response = change(data.ok_or_else(unknown)?, &request, (flows, failed))?;
         self.seconds.note_change(ran_ue_id, session);
         ctx.emit(|| Event::SessionModified { phone, session });
         if let Some(nas) = wanted.nas {

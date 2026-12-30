@@ -55,6 +55,16 @@ pub struct CellLimits {
     pub phones: Option<u32>,
 }
 
+impl CellLimits {
+    /// What the gNB has to know, so that it guarantees no more.
+    pub(crate) const fn capacity(&self) -> gnb::Capacity {
+        gnb::Capacity {
+            downlink: self.downlink,
+            uplink: self.uplink,
+        }
+    }
+}
+
 /// What one link can carry in each direction, apart from the other one. What is absent has no limit.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LinkLimits {
@@ -300,8 +310,13 @@ impl Limits {
     }
 
     /// A step begins or is undone. If it changes limits, what waits already goes on with the new ones, and nothing of it
-    /// is lost. The answer is what to tell a gNB that takes more or fewer phones from now on.
-    pub(crate) fn step(&mut self, now: Time, step: u32, holds: bool) -> Option<(NodeId, Message)> {
+    /// is lost. The answer is what to tell a gNB that takes more or fewer phones or guarantees from now on.
+    pub(crate) fn step(
+        &mut self,
+        now: Time,
+        step: u32,
+        holds: bool,
+    ) -> Option<(NodeId, Vec<Message>)> {
         self.last_arrivals.retain(|_, last| *last > now);
         match self.changes.about(step)? {
             About::Cell(gnb) => {
@@ -313,8 +328,12 @@ impl Limits {
                 for direction in [Direction::Down, Direction::Up] {
                     self.wake_later(gnb, direction);
                 }
-                let command = gnb::Command::TakePhones(limits.phones);
-                (limits.phones != before.phones).then(|| (gnb, command.into()))
+                let phones = (limits.phones != before.phones)
+                    .then_some(gnb::Command::TakePhones(limits.phones));
+                let carries = (limits.capacity() != before.capacity())
+                    .then(|| gnb::Command::Carry(limits.capacity()));
+                let commands = phones.into_iter().chain(carries);
+                Some((gnb, commands.map(Message::from).collect()))
             }
             About::Links(links) => {
                 self.changes.turn(step, holds);

@@ -1242,6 +1242,7 @@ fn a_handover_copes_with_changes() {
 /// The gNB of the phone let sessions go by itself.
 pub(crate) fn let_go(network: &Network, released: Option<Vec<SessionItem>>) -> ngap::Message {
     let notify = ngap::PduSessionResourceNotify {
+        notified: None,
         amf_ue_id: network.id,
         ran_ue_id: network.ran_id(),
         released,

@@ -132,6 +132,13 @@ impl DataSessions {
         })
     }
 
+    pub(crate) fn all(&self) -> impl Iterator<Item = (RanUeNgapId, PduSessionId, &DataSession)> {
+        self.by_phone.iter().flat_map(|(phone, sessions)| {
+            let sessions = sessions.iter();
+            sessions.map(|(id, session)| (*phone, *id, session))
+        })
+    }
+
     pub(crate) fn get(&self, phone: RanUeNgapId, id: PduSessionId) -> Option<&DataSession> {
         self.by_phone.get(&phone)?.get(&id)
     }
@@ -368,7 +375,8 @@ impl Gnb {
         ctx: &mut Ctx<'_>,
     ) -> Result<SetupResponseTransfer, SetupFailureTransfer> {
         let session = wanted.session;
-        let admitted = self.admit_transfer(ran_ue_id, session, wanted.slice, &wanted.transfer)?;
+        let admitted =
+            self.admit_transfer(ran_ue_id, session, wanted.slice, &wanted.transfer, ctx)?;
         self.tell_set_up(phone, ran_ue_id, session, ctx);
         let downlink = (wanted.nas).map_or(Downlink::SessionReady { session }, Downlink::Nas);
         ctx.send(phone, Message::Downlink(downlink));
@@ -404,10 +412,11 @@ impl Gnb {
         session: PduSessionId,
         slice: Snssai,
         transfer: &Transfer,
+        ctx: &mut Ctx<'_>,
     ) -> Result<Admitted, SetupFailureTransfer> {
         let request = SetupRequestTransfer::decode(&transfer.0);
         let request = request.map_err(|error| error.setup_failure())?;
-        self.admit(ran_ue_id, session, slice, request)
+        self.admit(ran_ue_id, session, slice, request, ctx)
     }
 
     /// The end of a tunnel in this gNB.
@@ -425,11 +434,12 @@ impl Gnb {
         session: PduSessionId,
         slice: Snssai,
         wanted: SetupRequestTransfer,
+        ctx: &mut Ctx<'_>,
     ) -> Result<Admitted, SetupFailureTransfer> {
         let Accepted {
             request,
-            flows,
-            failed_flows,
+            mut flows,
+            mut failed_flows,
         } = check(wanted)?;
         self.upf_at(request.uplink.address).ok_or_else(no_way)?;
         let security = request.security.map(|policy| {
@@ -437,6 +447,11 @@ impl Gnb {
             Ok((policy, protected))
         });
         let security = security.transpose()?;
+        let no_room = self.find_room((ran_ue_id, session, slice), &mut flows, ctx);
+        failed_flows.extend(no_room);
+        if flows.is_empty() {
+            return Err(failure(CauseRadioNetwork::RadioResourcesNotAvailable));
+        }
         let downlink = self.sessions.new_tunnel(&self.forwards);
         let data = DataSession {
             slice,
@@ -480,6 +495,7 @@ impl Gnb {
                 let notify = PduSessionResourceNotify {
                     amf_ue_id,
                     ran_ue_id: connection.ran_id,
+                    notified: None,
                     released: listed([SessionItem { session, transfer }].into()),
                     location: Some(self.config.location()),
                 };

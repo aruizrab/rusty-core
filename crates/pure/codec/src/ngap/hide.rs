@@ -367,6 +367,7 @@ fn parts(message: &Message) -> Parts<'_> {
         | Message::PduSessionResourceNotify(PduSessionResourceNotify {
             amf_ue_id: _,
             ran_ue_id: _,
+            notified: _,
             released: _,
             location: _,
         })

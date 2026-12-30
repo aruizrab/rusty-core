@@ -208,6 +208,7 @@ impl HideKeys for Message {
                 }
                 | gnb::Command::HandOver { .. }
                 | gnb::Command::TakePhones(_)
+                | gnb::Command::Carry(_)
                 | gnb::Command::AddSecond { .. }
                 | gnb::Command::MoveSessions { .. }
                 | gnb::Command::ReleaseSecond { .. }

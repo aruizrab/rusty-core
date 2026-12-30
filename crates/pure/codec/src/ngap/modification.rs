@@ -12,7 +12,9 @@ use super::{
     error::Header,
     handover::{read_listed_flows, write_listed_flows},
     ies::{self, Presence, Sending},
-    session::{FlowToModify, MAX_SESSIONS, check_length, read_failed_flows, write_failed_flows},
+    session::{
+        FlowToModify, MAX_FLOWS, MAX_SESSIONS, check_length, read_failed_flows, write_failed_flows,
+    },
 };
 use crate::session::Ambr;
 
@@ -167,5 +169,64 @@ impl Aper for ModifyResponseTransfer {
             write_listed_flows(&self.flows, to)?;
         }
         write_failed_flows(&self.failed_flows, to)
+    }
+}
+
+/// What became of the flows of a session without a request (TS 38.413 §9.3.4.5).
+///
+/// The gNB can also say what it offers instead of new values that it did not accept after a path switch,
+/// and which one of several other rates it keeps. Both are dropped.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct NotifyTransfer {
+    /// The flows whose guaranteed rate the gNB cannot keep any more, with `false`, or can keep again, with
+    /// `true`, at most 64.
+    pub kept: Vec<(Qfi, bool)>,
+    /// The flows that it let go, and why, at most 64.
+    pub released: Vec<(Qfi, Cause)>,
+}
+
+/// `QosFlowNotifyItem`.
+struct Notified(Qfi, bool);
+
+impl Aper for Notified {
+    fn read(from: &mut Decoder<'_>) -> Read<Self> {
+        from.sequence(|from, []| {
+            let flow = Aper::read(from)?;
+            Ok(Self(flow, from.enumerated(2, 0)? == 0))
+        })
+    }
+
+    fn write(&self, to: &mut Writer<'_>) -> Write {
+        begin_sequence(to, []);
+        self.0.write(to)?;
+        to.index((!self.1).into(), 2, true);
+        Ok(())
+    }
+}
+
+impl Aper for NotifyTransfer {
+    fn read(from: &mut Decoder<'_>) -> Read<Self> {
+        from.sequence(|from, [has_kept, has_released]| {
+            let kept = has_kept.then(|| from.list::<Notified>(MAX_FLOWS));
+            let kept = kept.transpose()?.unwrap_or_default().into_iter();
+            Ok(Self {
+                kept: kept
+                    .map(|Notified(flow, is_kept)| (flow, is_kept))
+                    .collect(),
+                released: read_failed_flows(from, has_released)?,
+            })
+        })
+    }
+
+    fn write(&self, to: &mut Writer<'_>) -> Write {
+        begin_sequence(to, [!self.kept.is_empty(), !self.released.is_empty()]);
+        if !self.kept.is_empty() {
+            let kept = self.kept.iter();
+            let kept: Vec<_> = kept
+                .map(|(flow, is_kept)| Notified(*flow, *is_kept))
+                .collect();
+            write_list(&kept, MAX_FLOWS, to)?;
+        }
+        write_failed_flows(&self.released, to)
     }
 }

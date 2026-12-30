@@ -81,7 +81,9 @@ pub use messages::{
     UeContextModificationRequest, UeContextModificationResponse, UeContextReleaseCommand,
     UeContextReleaseComplete, UeContextReleaseRequest, UplinkNasTransport, UplinkRanStatusTransfer,
 };
-pub use modification::{ModifyRequestTransfer, ModifyResponseTransfer, SessionToModify};
+pub use modification::{
+    ModifyRequestTransfer, ModifyResponseTransfer, NotifyTransfer, SessionToModify,
+};
 pub use path_switch::{PathNotSwitchedTransfer, PathSwitchTransfer, PathSwitchedTransfer};
 pub use reset::{ConnectionIds, ResetType};
 pub use session::{

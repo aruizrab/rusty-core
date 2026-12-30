@@ -3,7 +3,7 @@ use std::slice;
 
 use rusty_core_codec::{
     sbi::nudm::DefaultQos,
-    session::{Ambr, BitRate},
+    session::{Ambr, Arp, BitRate},
 };
 use rusty_core_scenario::{self as scenario, Contract, Phone, Rates, Scenario, Subscription};
 use rusty_core_types::Supi;
@@ -13,7 +13,7 @@ use rusty_core_udm::{
 
 use crate::{
     keys::{SimKeys, wrong_k},
-    user_plane::{SESSION_LIMIT, USUAL_QOS, data_networks},
+    user_plane::{SESSION_LIMIT, USUAL_ARP, USUAL_QOS, data_networks},
 };
 
 /// The most that all sessions of a phone may use together, after its subscription: 1 Gbit/s each way.
@@ -66,10 +66,15 @@ pub fn subscribers(scenario: &Scenario) -> Result<BTreeMap<Supi, Subscriber>, In
 /// How the contract treats the ordinary flow of a data session. `None` leaves it to the SMF.
 fn qos(contract: &Contract) -> Option<DefaultQos> {
     let (five_qi, priority) = (contract.five_qi, contract.serving_priority);
-    (five_qi.is_some() || priority.is_some()).then(|| DefaultQos {
+    let admission = contract.admission_priority;
+    let is_said = five_qi.is_some() || priority.is_some() || admission.is_some();
+    is_said.then(|| DefaultQos {
         five_qi: five_qi.unwrap_or(USUAL_QOS.five_qi),
         priority,
-        ..USUAL_QOS
+        arp: Arp {
+            priority: admission.unwrap_or(USUAL_ARP.priority),
+            ..USUAL_ARP
+        },
     })
 }
 

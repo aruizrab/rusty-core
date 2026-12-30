@@ -20,10 +20,10 @@ use rusty_core_node::Ctx;
 use serde::{Deserialize, Serialize};
 
 use super::{
-    Asker, DataSession, NotUpdated, Stage, Switched, Way, protection::is_unprotected,
-    relay::commanded, update_error,
+    Asker, DataSession, NotUpdated, Stage, Switched, Way, modification::refused_flows,
+    protection::is_unprotected, relay::commanded, update_error,
 };
-use crate::{Event, NotForwarded, Smf, rules};
+use crate::{Event, NotForwarded, Smf, flows::Numbers, rules};
 
 /// A handover that is under way.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -36,6 +36,8 @@ pub(super) enum Handover {
     Prepared {
         /// That of the new gNB for packets to the phone.
         tunnel: Tunnel,
+        /// The flows for which the new gNB has no room.
+        refused: Numbers,
         /// Whether the UPF was asked for one between the gNBs.
         has_relay: bool,
     },
@@ -157,7 +159,16 @@ impl Smf {
             let flows = accepted.flows.iter().map(|flow| flow.id);
             rules::gnb_tunnel(accepted.downlink, flows)
         });
-        let prepared = |has_relay| tunnel.map(|tunnel| Handover::Prepared { tunnel, has_relay });
+        let no_room = accepted
+            .as_ref()
+            .map_or_default(|accepted| refused_flows(&accepted.failed_flows));
+        let prepared = |has_relay| {
+            tunnel.map(|tunnel| Handover::Prepared {
+                tunnel,
+                refused: no_room,
+                has_relay,
+            })
+        };
         self.set_handover(id, prepared(false));
         let (Some(accepted), Some(_)) = (accepted, tunnel) else {
             return self.answer_update(update, Err(refused(Error::N2SmError)), ctx);
@@ -191,13 +202,18 @@ impl Smf {
     fn complete_handover(&mut self, id: SmContextRef, update: Asker, ctx: &mut Ctx<'_, Self>) {
         let session = self.data_sessions.contexts.get(&id);
         let prepared = session.and_then(|session| Some((session.user_plane?, session)));
-        let Some((seid, Some(Handover::Prepared { tunnel, .. }))) =
-            prepared.map(|(seid, session)| (seid, session.handover.as_deref().copied()))
+        let Some((
+            seid,
+            Some(Handover::Prepared {
+                tunnel, refused, ..
+            }),
+        )) = prepared.map(|(seid, session)| (seid, session.handover.as_deref().copied()))
         else {
             self.set_handover(id, None);
             self.answer_update(update, Err(update_error(Error::SystemFailure)), ctx);
             return self.apply_policy(id, ctx);
         };
+        self.gnb_took(id, refused);
         self.connect(id, seid, tunnel, (update, Way::HandedOver), ctx);
     }
 
@@ -213,11 +229,18 @@ impl Smf {
         let switch = PathSwitchTransfer::decode(&transfer.0).ok();
         let accepted = switch.and_then(|switch| {
             let switched = self.check_security(id, switch.security, ctx)?;
-            Some((rules::gnb_tunnel(switch.downlink, switch.flows)?, switched))
+            let flows = switch.flows.clone();
+            let tunnel = rules::gnb_tunnel(switch.downlink, switch.flows)?;
+            Some((tunnel, flows, switched))
         });
-        let Some((tunnel, switched)) = accepted else {
+        let Some((tunnel, flows, switched)) = accepted else {
             return self.answer_update(update, Err(not_switched(Error::N2SmError)), ctx);
         };
+        // It only names those that it took.
+        let session = self.data_sessions.contexts.get(&id);
+        let policy = session.and_then(|session| session.policy.as_deref());
+        let refused = policy.map_or_default(|policy| policy.missing(&flows));
+        self.gnb_took(id, refused);
         let session = self.data_sessions.contexts.get_mut(&id);
         match session.map(|session| (&mut session.stage, session.user_plane)) {
             // If the old gNB was setting it up, for the first time or again, its answer comes later or

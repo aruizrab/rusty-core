@@ -392,6 +392,12 @@ pub(crate) fn modify_response_transfer() -> impl Strategy<Value = ngap::ModifyRe
     })
 }
 
+pub(crate) fn notify_transfer() -> impl Strategy<Value = ngap::NotifyTransfer> {
+    let kept = vec((flow(0), any::<bool>()), 0..=64);
+    let released = vec((flow(0), cause()), 0..=64);
+    (kept, released).prop_map(|(kept, released)| ngap::NotifyTransfer { kept, released })
+}
+
 pub(crate) fn setup_failure_transfer() -> impl Strategy<Value = ngap::SetupFailureTransfer> {
     (cause(), of(diagnostics()))
         .prop_map(|(cause, diagnostics)| ngap::SetupFailureTransfer { cause, diagnostics })
@@ -774,17 +780,22 @@ fn session_message() -> impl Strategy<Value = ngap::Message> {
                 .into()
             }
         ),
-        (ue_ids(), of(session_items()), of(location())).prop_map(
-            |((amf_ue_id, ran_ue_id), released, location)| {
+        (
+            ue_ids(),
+            of(session_items()),
+            of(session_items()),
+            of(location())
+        )
+            .prop_map(|((amf_ue_id, ran_ue_id), notified, released, location)| {
                 ngap::PduSessionResourceNotify {
                     amf_ue_id,
                     ran_ue_id,
+                    notified,
                     released,
                     location,
                 }
                 .into()
-            }
-        ),
+            }),
     ]
 }
 

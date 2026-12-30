@@ -221,6 +221,13 @@ pub(crate) fn modify_response_transfer() -> ngap::ModifyResponseTransfer {
     }
 }
 
+pub(crate) fn notify_transfer() -> ngap::NotifyTransfer {
+    ngap::NotifyTransfer {
+        kept: vec![(flow(1), false), (flow(2), true)],
+        released: setup_response_transfer().failed_flows,
+    }
+}
+
 pub(crate) fn release_command_transfer() -> ngap::ReleaseCommandTransfer {
     ngap::ReleaseCommandTransfer {
         cause: ngap::Cause::Nas(ngap::CauseNas::NormalRelease),
@@ -784,6 +791,7 @@ pub(crate) fn ngap() -> Vec<ngap::Message> {
         ngap::PduSessionResourceNotify {
             amf_ue_id,
             ran_ue_id,
+            notified: Some(vec![item(6, notify_transfer().encode().unwrap())]),
             released: Some(vec![item(5, release_command_transfer().encode().unwrap())]),
             location: Some(location()),
         }

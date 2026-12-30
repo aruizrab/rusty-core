@@ -1,6 +1,6 @@
 //! Values that only some steps have.
 
-use rusty_core_codec::session::{BitRate, FiveQi, PriorityLevel};
+use rusty_core_codec::session::{ArpPriority, BitRate, FiveQi, PriorityLevel};
 use schemars::JsonSchema;
 use serde::Deserialize;
 
@@ -109,6 +109,23 @@ impl TryFrom<u8> for ServingPriority {
     fn try_from(number: u8) -> Result<Self, String> {
         let level = PriorityLevel::new(number).map(Self);
         level.ok_or_else(|| format!("no priority {number}, expected 1 to 127"))
+    }
+}
+
+/// Who gets in first when there is no room, from 1 to 15. The lowest number gets in first (TS 23.501 §5.7.2.2).
+#[derive(Clone, Copy, Deserialize, JsonSchema)]
+#[serde(try_from = "u8")]
+#[schemars(!try_from)]
+pub(super) struct AdmissionPriority(
+    #[schemars(with = "u8", range(min = 1, max = 15))] pub(super) ArpPriority,
+);
+
+impl TryFrom<u8> for AdmissionPriority {
+    type Error = String;
+
+    fn try_from(number: u8) -> Result<Self, String> {
+        let level = ArpPriority::new(number).map(Self);
+        level.ok_or_else(|| format!("no priority {number}, expected 1 to 15"))
     }
 }
 

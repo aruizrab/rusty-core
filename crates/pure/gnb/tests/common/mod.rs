@@ -22,7 +22,9 @@ use rusty_core_codec::{
     xnap::{self, CauseRadioNetwork, HandoverRequest, History, UeContext},
 };
 use rusty_core_crypto::key;
-use rusty_core_gnb::{Cell, Config, Downlink, Event, Gnb, Message, Neighbor, Timer, Uplink};
+use rusty_core_gnb::{
+    Capacity, Cell, Config, Downlink, Event, Gnb, Message, Neighbor, Timer, Uplink,
+};
 use rusty_core_node::{EventKind, NodeId, Observer, RunEvent, Time};
 use rusty_core_sim::Sim;
 use rusty_core_types::{GnbId, PduSessionId, Qfi, Teid};
@@ -126,6 +128,7 @@ pub(crate) fn config() -> Config {
         upfs: [([192, 0, 2, 100].into(), UPF)].into(),
         inactivity_timer: None,
         most_phones: None,
+        capacity: Capacity::default(),
         neighbors: [(OTHER_GNB, neighbor()), (THIRD_GNB, neighbor())].into(),
     }
 }

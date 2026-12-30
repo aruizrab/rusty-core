@@ -1032,6 +1032,7 @@ timeline:
 | `phone_rate` | The most that all data sessions of a phone may use together | 1 Gbit/s in each direction |
 | `five_qi` | How the traffic of its data sessions is treated, with the same numbers as in [`change_policy`](#policies-that-change) | 9, or that of the subscriber |
 | `serving_priority` | What goes first in a [full cell](#who-goes-first-in-a-full-cell), 1 to 127. Lower goes first | That of the 5QI, which is 90 for 9 |
+| `admission_priority` | Whose flows [get in first](#who-gets-in-when-a-cell-is-full) when a cell has no room for all guaranteed rates, 1 to 15. Lower gets in first | 8 |
 | `flows` | [Flows of their own](#flows-of-their-own) for some streams of the phone, by name | Everything is in one flow |
 
 - **`contract` is a name, a list for equal parts, or names with shares**, as `profile` is. A group can have it, or a
@@ -1080,6 +1081,7 @@ timeline:
 | `guaranteed` | What it gets also when there is not enough for everybody, as `uplink` and `downlink`. A 5QI with a guaranteed rate needs it, and others cannot have it | No guarantee |
 | `highest` | The most that it may use, in the same way and for the same 5QIs. At least as much as `guaranteed` | It shares the rate of its data session |
 | `serving_priority` | What goes first in a [full cell](#who-goes-first-in-a-full-cell), 1 to 127. Lower goes first | That of its 5QI |
+| `admission_priority` | Whether it [gets in first](#who-gets-in-when-a-cell-is-full), 1 to 15. Lower gets in first. Only for a 5QI with a guaranteed rate | That of the contract |
 
 - **A flow is in each data session that one of its streams uses**, as long as that is open, also while the streams are
   quiet. A phone without such a stream does not get it. `validate` prints a hint if nobody does.
@@ -1093,8 +1095,8 @@ timeline:
   what is too much for a phone with one data session.
 - At most 15 streams of a data session can be in such flows, because phones have room for 16 packet filters
   (TS 24.501 §6.4.1.3).
-- **A [full cell](#who-goes-first-in-a-full-cell) sends what is guaranteed first.** But it never refuses a flow so far, so
-  more can be guaranteed than it carries. [#770](https://github.com/aruizrab/rusty-core/issues/770) will change that.
+- **A [full cell](#who-goes-first-in-a-full-cell) sends what is guaranteed first**, and
+  [refuses](#who-gets-in-when-a-cell-is-full) flows for whose guaranteed rate it has no room.
 
 In the events of a run, `DataSessionOpened` and `DataSessionChanged` of the SMF have all `flows` of a data session, with
 their names and numbers, and a change is `FlowsChanged` of the PCF.
@@ -1433,6 +1435,32 @@ that of the 5QI in TS 23.501 table 5.7.4-1, for example 20 for calls, 68 for gam
 - **What a flow sends above its guaranteed rate** goes by its priority level, and what comes later within the rate can
   overtake it.
 - **Links have no such order.** On N3, all user packets wait in one line.
+
+### Who gets in when a cell is full
+
+A cell guarantees no more than it carries. Try [`emergency-crews.yaml`](../scenarios/emergency-crews.yaml), in which
+rescuers get the places of others.
+
+- **A new flow with a guaranteed rate needs room for it in both directions**, beside the guaranteed rates of all other
+  flows in the cell. What counts are the `downlink` and `uplink` of the cell, as if every phone heard it as well as
+  possible, and not how much the flows send.
+- **If there is no room, the flow takes the places of others** with a higher `admission_priority`, the highest first, and
+  of those with the same one, the newest first. No more of them end than necessary. If that is not enough, the gNB
+  refuses the flow, and nobody loses anything.
+- **The data session goes on without the flow.** Its streams then share the ordinary flow with everything else, also
+  its rate. The flow does not come back by itself when there is room again. It gets another chance when the phone goes
+  to another cell or connects again, when a step changes the flows of the data session, or with a new data session.
+- **Everything without a guaranteed rate always gets in.** So `admission_priority` does not count for it, and not for
+  the number of `phones` either, because a gNB does not know it yet when a phone connects.
+- **Flows that a phone brings from another cell** are treated as new ones. A gNB that serves a phone together with
+  another one refuses flows too, but never ends one of such a phone.
+- **When a step makes the cell smaller**, flows that are in stay in.
+
+3GPP leaves to the operator who may take a place and who can lose one (TS 23.501 §5.7.2.2). Here, all flows with a
+guaranteed rate may and can.
+
+In the events of a run, `FlowRefused` and `FlowEnded` of the gNB say what happened to which flow, and
+`DataSessionChanged` of the SMF has the flows that are left. Phones hear of it as of every other change.
 
 ### Limits that change
 

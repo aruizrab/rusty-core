@@ -8,7 +8,7 @@
 use std::collections::BTreeMap;
 use std::time::Duration;
 
-use rusty_core_codec::session::PriorityLevel;
+use rusty_core_codec::session::{ArpPriority, PriorityLevel};
 use rusty_core_scenario::{Name, OpenScenario, Problem, Scenario, What};
 
 /// A scenario with two contracts and these groups and steps.
@@ -608,6 +608,56 @@ fn contracts_flows_and_steps_say_what_goes_first() {
         let yaml =
             with_flows(STREAMS, CALL, "").replace("  basic: {", &format!("  basic: {{{key}, "));
         let problems = Scenario::parse(&yaml).unwrap_err();
+        assert!(problems[0].message.contains(message), "{problems:?}");
+    }
+}
+
+/// The lowest number gets in first, and there are 15 (TS 23.501 §5.7.2.2).
+#[test]
+fn contracts_and_flows_say_who_gets_in_first() {
+    let priority = |level: Option<ArpPriority>| level.map(ArpPriority::get);
+    let call = CALL.replace("five_qi: 1", "five_qi: 1, admission_priority: 15");
+    assert_ne!(call, CALL);
+    let yaml =
+        with_flows(STREAMS, &call, "").replace("  basic: {", "  basic: {admission_priority: 1, ");
+    let (scenario, hints) = Scenario::parse_with_hints(&yaml).unwrap();
+    assert_eq!(
+        priority(scenario.contracts["basic"].admission_priority),
+        Some(1)
+    );
+    let caller = &scenario.contracts["caller"];
+    assert_eq!(caller.admission_priority, None);
+    assert_eq!(priority(caller.flows["call"].admission_priority), Some(15));
+
+    let useless = |hints: Vec<Problem>, why: &str| {
+        let hints = hints.into_iter().filter(|hint| hint.message.contains(why));
+        hints.count()
+    };
+    assert_eq!(useless(hints, "no cell ever gets full"), 1);
+    let limited = yaml.replacen("gnbs: {", "limits: {cell: {uplink: 1Mbps}}\ngnbs: {", 1);
+    let (_, hints) = Scenario::parse_with_hints(&limited).unwrap();
+    assert_eq!(useless(hints, "this changes nothing"), 0);
+    let game =
+        with_flows(STREAMS, GAME, "").replace("  basic: {", "  basic: {admission_priority: 1, ");
+    let (_, hints) = Scenario::parse_with_hints(&game).unwrap();
+    assert_eq!(useless(hints, "no flow has a guaranteed rate"), 1);
+
+    let game = GAME.replace("five_qi: 80", "five_qi: 80, admission_priority: 3");
+    let call = |priority: &str| {
+        CALL.replace(
+            "five_qi: 1",
+            &format!("five_qi: 1, admission_priority: {priority}"),
+        )
+    };
+    for (flows, message) in [
+        (call("0"), "no priority 0, expected 1 to 15"),
+        (call("16"), "no priority 16, expected 1 to 15"),
+        (
+            game,
+            "5QI 80 has no guaranteed rate, so it always gets in. Leave out `admission_priority`",
+        ),
+    ] {
+        let problems = Scenario::parse(&with_flows(STREAMS, &flows, "")).unwrap_err();
         assert!(problems[0].message.contains(message), "{problems:?}");
     }
 }

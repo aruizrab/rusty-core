@@ -109,6 +109,9 @@ A cell is a gNB, and its two directions do not disturb each other.
   2. flows with a guaranteed rate, up to that rate
   3. all else by the priority level of its flow, the lowest number first (TS 23.501 §5.7.3.3). That includes what a
      flow sends above its guaranteed rate, so what comes later within the rate can overtake it
+- **A cell guarantees no more than its `downlink` and `uplink`.** The gNB adds up the guaranteed rates, not what they
+  take on air: the signal changes all the time, and a flow that got in should not end because its phone walks away.
+  Who gets in is in [ADR 23](0023-contracts.md#keys-of-a-contract).
 - **Within a step of this list, all who wait get the same time on air, one after the other.** Whose next message, or
   [part of a burst](#one-message-for-many-packets), would be done first if all were sent at once, each with the same
   time on air, goes first. This is fair queueing, and works as real schedulers do, which hand out slots. So a small

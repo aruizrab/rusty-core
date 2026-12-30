@@ -1,0 +1,304 @@
+//! Which flows with a guaranteed rate a gNB takes (TS 23.501 §5.7.2.2).
+
+#![expect(
+    clippy::unwrap_used,
+    reason = "clippy.toml allows it in tests, but not in what tests call"
+)]
+
+mod common;
+
+use core::num::NonZeroU64;
+
+use common::{Bench, Did, amf_id, config, connect, downlink_nas, flow, item, session, wanted};
+use rusty_core_codec::{
+    ngap::{
+        self, Cause, CauseRadioNetwork, ModifyRequestTransfer, ModifyResponseTransfer,
+        NotifyTransfer, PduSessionResourceModifyRequest, PduSessionResourceSetupRequest, QosFlow,
+        RanUeNgapId, SessionToModify, SetupRequestTransfer, SetupResponseTransfer,
+    },
+    session::{Arp, ArpPriority, BitRate, FlowRates},
+};
+use rusty_core_gnb::{Capacity, Command, Event, Message};
+use rusty_core_node::NodeId;
+use rusty_core_types::{PduSessionId, Qfi};
+
+const NO_ROOM: Cause = Cause::RadioNetwork(CauseRadioNetwork::RadioResourcesNotAvailable);
+const FOR_ANOTHER: Cause = Cause::RadioNetwork(CauseRadioNetwork::ReleaseDueToPreEmption);
+const OPERATOR: NodeId = NodeId::new(9, 0);
+
+/// So many megabits each second towards the phones, and any from them.
+const fn megabits(downlink: u64) -> Capacity {
+    Capacity {
+        downlink: NonZeroU64::new(downlink * 1_000_000),
+        uplink: None,
+    }
+}
+
+/// A flow with this guaranteed rate in megabits, which can take the place of others and lose its own.
+fn call(id: u8, importance: u8, megabits: u64) -> QosFlow {
+    let rate = |megabits| BitRate::new(megabits * 1_000_000).unwrap();
+    QosFlow {
+        rates: Some(FlowRates {
+            guaranteed_downlink: rate(megabits),
+            guaranteed_uplink: rate(1),
+            maximum_downlink: rate(megabits),
+            maximum_uplink: rate(1),
+        }),
+        arp: Arp {
+            priority: ArpPriority::new(importance).unwrap(),
+            may_preempt: true,
+            preemptable: true,
+        },
+        ..flow(id, 1)
+    }
+}
+
+/// What happened to flows: which phone and flow, and why.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct Outcome {
+    refused: Vec<(u8, u8)>,
+    ended: Vec<(u8, u8)>,
+}
+
+impl Outcome {
+    /// Reads it from the events, and checks that the core learned the same.
+    #[track_caller]
+    fn of(did: &[Did]) -> Self {
+        let mut outcome = Self::default();
+        let (mut refused, mut ended) = (Vec::new(), Vec::new());
+        let phone_of = |id: RanUeNgapId| u8::try_from(id.0).unwrap();
+        let numbers = |flows: Vec<(Qfi, Cause)>, why| {
+            assert!(flows.iter().all(|(_, cause)| *cause == why), "{flows:?}");
+            flows.into_iter().map(|(flow, _)| flow.get())
+        };
+        for did in did {
+            match did {
+                Did::Reported(Event::FlowRefused { phone, flow, .. }) => {
+                    outcome.refused.push((number(phone.unwrap()), flow.get()));
+                }
+                Did::Reported(Event::FlowEnded { phone, flow, .. }) => {
+                    outcome.ended.push((number(*phone), flow.get()));
+                }
+                Did::ToAmf(ngap::Message::PduSessionResourceNotify(notify)) => {
+                    assert_eq!(notify.released, None);
+                    for item in notify.notified.iter().flatten() {
+                        let notice = NotifyTransfer::decode(&item.transfer.0).unwrap();
+                        assert_eq!(notice.kept, []);
+                        let flows = numbers(notice.released, FOR_ANOTHER);
+                        ended.extend(flows.map(|flow| (phone_of(notify.ran_ue_id), flow)));
+                    }
+                }
+                Did::ToAmf(ngap::Message::PduSessionResourceSetupResponse(response)) => {
+                    for item in response.set_up.iter().flatten() {
+                        let transfer = SetupResponseTransfer::decode(&item.transfer.0).unwrap();
+                        let flows = numbers(transfer.failed_flows, NO_ROOM);
+                        refused.extend(flows.map(|flow| (phone_of(response.ran_ue_id), flow)));
+                    }
+                }
+                Did::ToAmf(ngap::Message::PduSessionResourceModifyResponse(response)) => {
+                    for item in response.modified.iter().flatten() {
+                        let transfer = ModifyResponseTransfer::decode(&item.transfer.0).unwrap();
+                        let flows = numbers(transfer.failed_flows, NO_ROOM);
+                        refused.extend(flows.map(|flow| (phone_of(response.ran_ue_id), flow)));
+                    }
+                }
+                _ => {}
+            }
+        }
+        refused.sort_unstable();
+        let mut reported = outcome.refused.clone();
+        reported.sort_unstable();
+        assert_eq!((&reported, &outcome.ended), (&refused, &ended));
+        outcome
+    }
+}
+
+/// The phones have these nodes, in the order in which they come.
+fn node(phone: u8) -> NodeId {
+    NodeId::new(2, phone.into())
+}
+
+fn number(node: NodeId) -> u8 {
+    (0..=u8::MAX)
+        .find(|phone| self::node(*phone) == node)
+        .unwrap()
+}
+
+/// A gNB with so many phones and this capacity.
+fn with_phones(phones: u8, capacity: Capacity) -> Bench {
+    let mut bench = Bench::ready_with(rusty_core_gnb::Config {
+        capacity,
+        ..config()
+    });
+    for phone in 0..phones {
+        bench.phone(node(phone), connect());
+        bench.amf(downlink_nas(u64::from(phone), phone.into()));
+    }
+    bench
+}
+
+impl Bench {
+    /// Sets up a session with an ordinary flow and these.
+    fn open(&mut self, phone: u8, number: u8, flows: &[QosFlow]) -> Outcome {
+        let mut all = vec![flow(1, 9)];
+        all.extend(flows);
+        let transfer = SetupRequestTransfer {
+            flows: all,
+            ..wanted()
+        };
+        let request = PduSessionResourceSetupRequest {
+            amf_ue_id: amf_id(phone.into()),
+            ran_ue_id: RanUeNgapId(phone.into()),
+            nas: None,
+            sessions: vec![item(number, transfer.encode().unwrap())],
+            ue_ambr: None,
+        };
+        Outcome::of(&self.amf(request))
+    }
+
+    fn change(&mut self, phone: u8, number: u8, flows: &[QosFlow], released: &[u8]) -> Outcome {
+        let cause = Cause::RadioNetwork(CauseRadioNetwork::Unspecified);
+        let released = released.iter().map(|flow| Qfi::new(*flow).unwrap());
+        let transfer = ModifyRequestTransfer {
+            ambr: None,
+            flows: flows.to_vec(),
+            released: released.map(|flow| (flow, cause)).collect(),
+        };
+        let request = PduSessionResourceModifyRequest {
+            amf_ue_id: amf_id(phone.into()),
+            ran_ue_id: RanUeNgapId(phone.into()),
+            sessions: vec![SessionToModify {
+                session: session(number),
+                nas: None,
+                transfer: transfer.encode().unwrap(),
+            }],
+        };
+        Outcome::of(&self.amf(request))
+    }
+
+    fn flows(&self, phone: u8, session: PduSessionId) -> Vec<u8> {
+        let known = |flow: &u8| {
+            let flow = Qfi::new(*flow).unwrap();
+            self.gnb().flow(node(phone), session, flow).is_some()
+        };
+        (1..=63).filter(known).collect()
+    }
+}
+
+fn refused(flows: &[(u8, u8)]) -> Outcome {
+    Outcome {
+        refused: flows.to_vec(),
+        ended: vec![],
+    }
+}
+
+fn ended(flows: &[(u8, u8)]) -> Outcome {
+    Outcome {
+        refused: vec![],
+        ended: flows.to_vec(),
+    }
+}
+
+#[test]
+fn a_cell_guarantees_no_more_than_it_carries() {
+    let mut bench = with_phones(3, megabits(10));
+    assert_eq!(bench.open(0, 5, &[call(2, 8, 6)]), Outcome::default());
+    assert_eq!(bench.open(1, 5, &[call(2, 8, 4)]), Outcome::default());
+    // The rest of the session is there all the same.
+    assert_eq!(bench.open(2, 5, &[call(2, 8, 1)]), refused(&[(2, 2)]));
+    assert_eq!(bench.flows(2, session(5)), [1]);
+    bench.save_and_load();
+    // Only what has a guaranteed rate counts, and what ended makes room.
+    let other = [flow(1, 9), flow(3, 7)];
+    assert_eq!(bench.change(2, 5, &other, &[]), Outcome::default());
+    assert_eq!(bench.change(1, 5, &[flow(1, 9)], &[2]), Outcome::default());
+    let one = [flow(1, 9), call(2, 8, 4)];
+    assert_eq!(bench.change(2, 5, &one, &[]), Outcome::default());
+    // The earlier rate of a flow does not count when it gets another one.
+    let more = [flow(1, 9), call(2, 8, 5)];
+    assert_eq!(bench.change(2, 5, &more, &[]), refused(&[(2, 2)]));
+    let less = [flow(1, 9), call(2, 8, 3)];
+    assert_eq!(bench.change(2, 5, &less, &[]), Outcome::default());
+}
+
+#[test]
+fn both_directions_have_to_fit() {
+    let capacity = Capacity {
+        uplink: NonZeroU64::new(1_500_000),
+        downlink: None,
+    };
+    let mut bench = with_phones(2, capacity);
+    assert_eq!(bench.open(0, 5, &[call(2, 8, 500)]), Outcome::default());
+    assert_eq!(bench.open(1, 5, &[call(2, 8, 1)]), refused(&[(1, 2)]));
+}
+
+#[test]
+fn a_more_important_flow_takes_the_place_of_others() {
+    let mut bench = with_phones(6, megabits(10));
+    assert_eq!(bench.open(0, 5, &[call(2, 12, 2)]), Outcome::default());
+    assert_eq!(bench.open(1, 5, &[call(2, 12, 5)]), Outcome::default());
+    assert_eq!(bench.open(2, 5, &[call(2, 9, 3)]), Outcome::default());
+    // Nobody loses anything for one that is not more important, or that does not fit even then.
+    assert_eq!(bench.open(3, 5, &[call(2, 12, 1)]), refused(&[(3, 2)]));
+    assert_eq!(bench.open(3, 6, &[call(2, 10, 8)]), refused(&[(3, 2)]));
+    // The least important ones go first, and of those the newest, but none without need.
+    assert_eq!(bench.open(4, 5, &[call(2, 8, 5)]), ended(&[(1, 2)]));
+    assert_eq!(bench.flows(1, session(5)), [1]);
+    assert_eq!(bench.open(5, 5, &[call(2, 1, 5)]), ended(&[(0, 2), (2, 2)]));
+}
+
+/// One that is large enough alone spares the smaller ones that would go first.
+#[test]
+fn no_flow_ends_without_need() {
+    let mut bench = with_phones(4, megabits(10));
+    bench.open(0, 5, &[call(2, 10, 8)]);
+    bench.open(1, 5, &[call(2, 12, 1)]);
+    bench.open(2, 5, &[call(2, 12, 1)]);
+    assert_eq!(bench.open(3, 5, &[call(2, 5, 8)]), ended(&[(0, 2)]));
+}
+
+/// The priority alone is not enough (TS 38.413 §9.3.1.19).
+#[test]
+fn some_flows_may_not_take_places_or_lose_them() {
+    let alone = |importance, may_preempt, preemptable| {
+        let mut flow = call(2, importance, 6);
+        flow.arp.may_preempt = may_preempt;
+        flow.arp.preemptable = preemptable;
+        flow
+    };
+    for (first, second, takes) in [
+        (alone(9, true, true), alone(2, true, true), true),
+        (alone(9, true, false), alone(2, true, true), false),
+        (alone(9, true, true), alone(2, false, true), false),
+    ] {
+        let mut bench = with_phones(2, megabits(10));
+        bench.open(0, 5, &[first]);
+        let expected = if takes {
+            ended(&[(0, 2)])
+        } else {
+            refused(&[(1, 2)])
+        };
+        assert_eq!(bench.open(1, 5, &[second]), expected);
+    }
+}
+
+/// Of the flows of one session, the more important ones choose first, whatever their order.
+#[test]
+fn a_session_can_get_a_part_of_its_flows() {
+    let mut bench = with_phones(1, megabits(10));
+    let flows = [call(2, 9, 6), call(3, 4, 6), flow(4, 7)];
+    assert_eq!(bench.open(0, 5, &flows), refused(&[(0, 2)]));
+    assert_eq!(bench.flows(0, session(5)), [1, 3, 4]);
+}
+
+/// A smaller cell keeps what it has, and takes nothing new.
+#[test]
+fn an_operator_can_change_what_a_cell_carries() {
+    let mut bench = with_phones(3, Capacity::default());
+    assert_eq!(bench.open(0, 5, &[call(2, 8, 500)]), Outcome::default());
+    let carry = |capacity| Message::Command(Command::Carry(capacity));
+    bench.send(OPERATOR, carry(megabits(10)));
+    assert_eq!(bench.open(1, 5, &[call(2, 8, 1)]), refused(&[(1, 2)]));
+    assert_eq!(bench.flows(0, session(5)), [1, 2]);
+    assert_eq!(bench.open(2, 5, &[call(2, 7, 1)]), ended(&[(0, 2)]));
+}

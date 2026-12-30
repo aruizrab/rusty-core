@@ -8,6 +8,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::net::Ipv6Addr;
+use std::num::NonZeroU64;
 
 use rusty_core_amf as amf;
 use rusty_core_ausf as ausf;
@@ -328,6 +329,14 @@ fn gnb_command_name(command: &gnb::Command) -> String {
             return format!("command to take at most {most} phone{plural}");
         }
         gnb::Command::TakePhones(None) => "command to take any number of phones",
+        gnb::Command::Carry(capacity) => {
+            let most = |bits: Option<NonZeroU64>| {
+                let bits = bits.and_then(|bits| BitRate::new(bits.get()));
+                bits.map_or_else(|| "anything".to_owned(), rate)
+            };
+            let (up, down) = (most(capacity.uplink), most(capacity.downlink));
+            return format!("command to guarantee at most {up} up, {down} down");
+        }
         gnb::Command::AddSecond { .. } => "command to use a second gNB",
         gnb::Command::MoveSessions { .. } => "command to move sessions between two gNBs",
         gnb::Command::ReleaseSecond { .. } => "command to stop using a second gNB",
@@ -1471,6 +1480,34 @@ fn gnb_event(event: &gnb::Event, names: &BTreeMap<NodeId, String>) -> String {
         ),
         gnb::Event::Full => "has as many phones as it takes".to_owned(),
         gnb::Event::Free => "has room for phones again".to_owned(),
+        gnb::Event::FlowRefused {
+            phone,
+            session,
+            flow,
+            importance,
+            ..
+        } => {
+            let of = phone
+                .as_ref()
+                .map_or_default(|phone| format!(" of {}", name(phone)));
+            format!(
+                "has no room for what flow {flow} of data session {session}{of} is guaranteed, with priority {}",
+                importance.get()
+            )
+        }
+        gnb::Event::FlowEnded {
+            phone,
+            session,
+            flow,
+            importance,
+            other,
+            ..
+        } => format!(
+            "ended flow {flow} of data session {session} of {}, with priority {}, to make room for one with {}",
+            name(phone),
+            importance.get(),
+            other.get()
+        ),
         gnb::Event::PhonePaged { phone } => format!("called {}", name(phone)),
         gnb::Event::PhoneContextSetUp { phone } => {
             format!("can serve {}", name(phone))

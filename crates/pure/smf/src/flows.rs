@@ -40,7 +40,12 @@ pub(crate) struct Flows(Option<Box<SmallMap<Qfi, FlowRule>>>);
 pub(crate) struct Numbers(u64);
 
 impl Numbers {
-    const fn has(self, flow: Qfi) -> bool {
+    /// Those of a list.
+    pub(crate) fn of(flows: impl IntoIterator<Item = Qfi>) -> Self {
+        Self(flows.into_iter().fold(0, |all, flow| all | 1 << flow.get()))
+    }
+
+    pub(crate) const fn has(self, flow: Qfi) -> bool {
         self.0 >> flow.get() & 1 == 1
     }
 
@@ -50,8 +55,13 @@ impl Numbers {
     }
 
     /// These without those.
+    pub(crate) const fn except(self, other: Self) -> Self {
+        Self(self.0 & !other.0)
+    }
+
+    /// These without those, one by one.
     fn without(self, other: Self) -> impl Iterator<Item = Qfi> {
-        let left = Self(self.0 & !other.0);
+        let left = self.except(other);
         all().filter(move |flow| left.has(*flow))
     }
 }
@@ -106,6 +116,12 @@ impl Flows {
         flows.map(|(flow, rule)| (*flow, rule))
     }
 
+    /// The same without some.
+    pub(crate) fn except(&self, flows: Numbers) -> Self {
+        let left = self.iter().filter(|(flow, _)| !flows.has(*flow));
+        Self::from(left.map(|(flow, rule)| (flow, rule.clone())).collect())
+    }
+
     pub(crate) const fn is_empty(&self) -> bool {
         self.0.is_none()
     }
@@ -115,7 +131,7 @@ impl Flows {
     }
 
     pub(crate) fn numbers(&self) -> Numbers {
-        Numbers(self.iter().fold(0, |all, (flow, _)| all | 1 << flow.get()))
+        Numbers::of(self.iter().map(|(flow, _)| flow))
     }
 
     /// What the SMF reports.
