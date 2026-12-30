@@ -23,19 +23,23 @@ trap finish EXIT
 mkdir "$work/reader"
 cd "$work/reader"
 
-# The guide downloads a release and unpacks it, but the program to check is the one next to this script.
-curl() { :; }
-tar() {
-  # shellcheck disable=SC2154 # The guide sets it.
-  mkdir "$name"
+# The guide installs a release below the home directory, but the program to check is the one next to this script.
+# Python and Rust still find what they have in the real one.
+export PYTHONUSERBASE=${PYTHONUSERBASE:-$HOME/.local} CARGO_HOME=${CARGO_HOME:-$HOME/.cargo} RUSTUP_HOME=${RUSTUP_HOME:-$HOME/.rustup}
+export HOME=$work/home
+# Without the toolchain file, rustup would take the default toolchain.
+ln -s "$root/rust-toolchain.toml" .
+curl() {
+  local current=$HOME/.local/share/rusty-core/current
+  [[ $* == *https://raw.githubusercontent.com/aruizrab/rusty-core/main/install.sh ]]
+  mkdir -p "$current" "$HOME/.local/bin"
+  cp -r "${program:-$root}/scenarios" "$current/"
   if [[ -n $program ]]; then
-    ln -s "$program/rusty-core" "$program/scenarios" "$name/"
+    ln -s "$program/rusty-core" "$HOME/.local/bin/"
     return
   fi
-  # Without the toolchain file, rustup would take the default toolchain.
-  ln -s "$root/scenarios" "$root/rust-toolchain.toml" "$name/"
-  printf '#!/bin/sh\nexec cargo run --quiet --locked --manifest-path "%s/Cargo.toml" -- "$@"\n' "$root" >"$name/rusty-core"
-  chmod +x "$name/rusty-core"
+  printf '#!/bin/sh\nexec cargo run --quiet --locked --manifest-path "%s/Cargo.toml" -- "$@"\n' "$root" >"$HOME/.local/bin/rusty-core"
+  chmod +x "$HOME/.local/bin/rusty-core"
 }
 
 # The guides up to v0.3.0 clone and build instead.
