@@ -69,6 +69,11 @@ pub(crate) struct Connections {
 }
 
 impl Connections {
+    /// Gives no number again that was given before a restart.
+    pub(crate) const fn count_on_from(&mut self, before: &Self) {
+        self.next_id = before.next_id;
+    }
+
     pub(crate) fn len(&self) -> usize {
         self.by_ran_id.len()
     }

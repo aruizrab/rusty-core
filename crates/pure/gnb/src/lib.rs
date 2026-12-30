@@ -443,7 +443,14 @@ impl Node for Gnb {
     /// The phones in the cell still listen. They do not tell the gNB so again, because in a real
     /// cell it does not have to know them. Neighbors that an operator added belong to its
     /// configuration.
+    ///
+    /// It keeps on a disk which numbers it gave last, and goes on from there. So a message from before
+    /// the restart matches nothing, and no other phone gets it. TS 23.007 §15A.1.1 recommends this to an
+    /// eNodeB for its tunnels.
     fn restart_after(&mut self, before: &Self) {
+        self.connections.count_on_from(&before.connections);
+        self.sessions.count_on_from(&before.sessions);
+        self.handovers.count_on_from(&before.handovers);
         self.listeners.clone_from(&before.listeners);
         // A limit can be set after the state for a restart was made.
         self.config.most_phones = before.config.most_phones;

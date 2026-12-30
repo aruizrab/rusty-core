@@ -51,6 +51,11 @@ pub(crate) struct DataSessions {
 }
 
 impl DataSessions {
+    /// Gives no number again that was given before a restart.
+    pub(crate) const fn count_on_from(&mut self, before: &Self) {
+        self.last_tunnel = before.last_tunnel;
+    }
+
     /// The number for a new tunnel, which no other one has. They count up, so that late packets
     /// of an ended session do not reach another one soon. Zero is not allowed (TS 29.281 §5.1).
     pub(crate) fn new_tunnel(&mut self, forwards: &Forwards) -> Teid {

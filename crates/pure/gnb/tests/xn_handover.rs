@@ -14,16 +14,18 @@ use common::{
     xn::{
         BETTER, CAPABILITIES, FIRST_KEY, FROM_GNB, HERE, NEXT_HOP, THERE, about, accept, after,
         arrive, arrived, arrived_at, command, connect_over_xn, connected, connected_with,
-        done_there, for_phone, is_switched, not_connected, radio, ready, sent_away, sent_away_from,
-        switch_request, switched, unexpected, with_session, with_session_on, xn,
+        done_there, for_phone, is_switched, not_connected, radio, ready, restarted, sent_away,
+        sent_away_from, switch_request, switched, unexpected, with_key_at, with_session,
+        with_session_on, xn,
     },
 };
 use rusty_core_codec::{
     ngap::{
         self, ChainingCount, HandoverPreparationFailure as RefusedByAmf, KGnb, ListedSession,
         PathNotSwitchedTransfer, PathSwitchRequestAcknowledge, PathSwitchRequestFailure,
-        PathSwitchedTransfer, SecurityContext, SessionItem, SetupFailureTransfer, Transfer, Tunnel,
-        TunnelAddress, UeContextReleaseRequest, UeSecurityCapabilities,
+        PathSwitchedTransfer, PduSessionResourceSetupRequest, RanUeNgapId, SecurityContext,
+        SessionItem, SetupFailureTransfer, SetupResponseTransfer, Transfer, Tunnel, TunnelAddress,
+        UeContextReleaseRequest, UeSecurityCapabilities,
     },
     rrc,
     session::{Ambr, BitRate},
@@ -682,6 +684,50 @@ const fn cancel_early(source_id: u32) -> HandoverCancel {
         target_id: None,
         cause: Some(radio(CauseRadioNetwork::TxnRelocPrepExpiry)),
     }
+}
+
+/// What was under way when the gNB crashed matches nothing afterwards (issue #966).
+#[test]
+fn a_gnb_that_starts_anew_gives_no_number_again() {
+    // The phone had the first number, tunnel and try.
+    let mut before = with_session();
+    request(&before.phone(PHONE, BETTER), OTHER_GNB);
+    let ran_ue_id = RanUeNgapId(1);
+    let mut bench = with_key_at(restarted(&before), ran_ue_id);
+    let set_up = PduSessionResourceSetupRequest {
+        ran_ue_id,
+        ..set_up(vec![good(5)])
+    };
+    let done = bench.amf(set_up);
+    let Some(Did::ToAmf(ngap::Message::PduSessionResourceSetupResponse(answer))) = done.last()
+    else {
+        panic!("{done:?}");
+    };
+    let transfer = &answer.set_up.as_ref().unwrap()[0].transfer;
+    let transfer = SetupResponseTransfer::decode(&transfer.0).unwrap();
+    assert_eq!(transfer.downlink.teid, Teid(2));
+    let request = request(&bench.phone(PHONE, BETTER), OTHER_GNB);
+    assert_eq!(request.source_id, UeXnapId(2));
+    let late = xn(&mut bench, OTHER_GNB, ready(1));
+    assert_eq!(late[0], unexpected(OTHER_GNB));
+    let done = xn(&mut bench, OTHER_GNB, ready(2));
+    assert!(matches!(done[0], Did::ToPhone(PHONE, _)), "{done:?}");
+}
+
+/// A phone that was told to come before the crash does not take the place of another one.
+#[test]
+fn a_gnb_that_starts_anew_expects_nobody_from_before() {
+    let mut before = connected();
+    let identity = accept(&mut before);
+    let mut bench = restarted(&before);
+    let done = xn(&mut bench, OTHER_GNB, handover_request());
+    let Did::ToGnb(_, xnap::Message::HandoverRequestAcknowledge(answer)) = &done[0] else {
+        panic!("{done:?}");
+    };
+    assert_eq!(answer.target_id, UeXnapId(1));
+    let container = answer.container.as_ref().unwrap();
+    let command = rrc::HandoverCommand::decode(&container.0).unwrap();
+    assert_ne!(command.identity, identity);
 }
 
 /// The gNB cannot know which of the two is the newer one, so the phone stays where it is.
