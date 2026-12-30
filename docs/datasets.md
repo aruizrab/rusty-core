@@ -538,10 +538,10 @@ so some of what it shows is made up:
 - **Packets** have correct checksums, and there is one for each message. On N1 there is no packet
   around the message, only a header that tells Wireshark what it is. On N2 and Xn they are
   SCTP over IPv6, without a handshake or acknowledgements, as if the capture began
-  later. On N3 and N4 and in `xn-u.pcapng` they are UDP over IPv4.
-- **Addresses** on N1, N2 and Xn come from the range for documentation. On N3 and N4 and in
+  later. On N3, N4 and N9 and in `xn-u.pcapng` they are UDP over IPv4.
+- **Addresses** on N1, N2 and Xn come from the range for documentation. On N3, N4 and N9 and in
   `xn-u.pcapng` they are [those that the nodes use](scenarios.md#run). The file has the name of each.
-- **A comment** such as "stands for 100 packets with 135800 octets" marks a packet on N3 or in
+- **A comment** such as "stands for 100 packets with 135800 octets" marks a packet on N3 or N9 or in
   `xn-u.pcapng` that is sent in place of others, see [`real_packets`](scenarios.md#traffic).
 - **The packet identifier** is the number of the event in which the message was sent.
 
@@ -554,7 +554,7 @@ Every message is recorded once, when it is sent, even if nobody gets it. So
 before, and a copy is missing. The [event tables](#events) have both.
 
 K_gNB, the key that the AMF gives a gNB, and the one that a gNB gives another are always replaced by zeros. If a message
-cannot be decoded, nobody can say where it holds a key, so all of it is zeros. N3 and N4
+cannot be decoded, nobody can say where it holds a key, so all of it is zeros. N3, N4 and N9
 carry no keys.
 
 ## Encrypted messages

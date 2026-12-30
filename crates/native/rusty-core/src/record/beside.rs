@@ -237,7 +237,9 @@ fn record(
 fn octets(message: &Message) -> usize {
     match message {
         Message::N2(octets) | Message::Xn(octets) => octets.len(),
-        Message::N3(datagram) | Message::XnU(datagram) => datagram.octets.len(),
+        Message::N3(datagram) | Message::N9(datagram) | Message::XnU(datagram) => {
+            datagram.octets.len()
+        }
         Message::N6(packet)
         | Message::Uplink(Uplink::Data { packet, .. })
         | Message::Downlink(Downlink::Data { packet, .. }) => packet.octets.len(),
@@ -250,6 +252,7 @@ mod tests {
     use std::fs;
     use std::path::{Path, PathBuf};
 
+    use rusty_core_codec::traffic::TunnelDatagram;
     use rusty_core_dataset::Recorder;
     use rusty_core_node::{Observer, Time};
     use rusty_core_scenario::Scenario;
@@ -293,6 +296,19 @@ mod tests {
 
     const fn seconds(seconds: u64) -> Time {
         Time::from_nanos(seconds * 1_000_000_000)
+    }
+
+    /// Otherwise more of them wait than should.
+    #[test]
+    fn packets_in_tunnels_count_with_their_octets() {
+        let datagram = TunnelDatagram::new(vec![0; 1000]);
+        for message in [
+            Message::N3(datagram.clone()),
+            Message::N9(datagram.clone()),
+            Message::XnU(datagram),
+        ] {
+            assert_eq!(octets(&message), 1000, "{message:?}");
+        }
     }
 
     #[test]
