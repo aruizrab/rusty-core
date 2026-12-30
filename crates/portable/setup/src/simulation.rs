@@ -172,7 +172,13 @@ impl Simulation {
                 neighbors: neighbors(scenario, &cells, name).collect(),
             })?;
             let id = gnb_node(gnb.id);
-            simulation.add(id, name.as_str(), AnyNode::Gnb(Box::new(node)))?;
+            let node = AnyNode::Gnb(Box::new(node));
+            if gnb.off_at_start {
+                simulation.sim.insert_off(id, node)?;
+                simulation.names.insert(id, name.to_string());
+            } else {
+                simulation.add(id, name.as_str(), node)?;
+            }
             simulation.addresses.insert(id, gnb_address(number));
         }
         Ok(simulation)
@@ -252,7 +258,12 @@ impl Simulation {
         // A function or a gNB that restarts is then as it would be at the start of a run, but the
         // UDM knows the new phones.
         let mut restarts = new.timeline.values();
-        let restarts = restarts.any(|step| matches!(step.what, What::Restart(_) | What::Fail(_)));
+        let restarts = restarts.any(|step| {
+            matches!(
+                step.what,
+                What::Restart(_) | What::Fail(_) | What::SwitchOn(_) | What::SwitchOff(_)
+            )
+        });
         let fresh = restarts.then(|| Self::without_phones(&all)).transpose()?;
         let fresh = fresh.as_ref().map_or(&self.sim, |fresh| &fresh.sim);
         let directory = directory(&all, &self.names);
@@ -279,6 +290,17 @@ impl Simulation {
         };
         let event = self.sim.announce(change, observer);
         for (gnb, command) in neighbors {
+            // It has to know once it is on.
+            if self.sim.is_off(gnb)
+                && let Some(AnyNode::Gnb(gnb)) = self.sim.node_mut(gnb)
+                && let gnb::Command::AddNeighbor {
+                    gnb: other,
+                    neighbor,
+                } = command
+            {
+                gnb.know(other, neighbor);
+                continue;
+            }
             let command = Message::GnbCommand(command);
             (self.sim).send_because(Some(event), [TIMELINE, gnb], command, observer);
         }

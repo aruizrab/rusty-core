@@ -104,7 +104,12 @@ fn outcome(simulation: &Simulation) -> (Totals, Vec<String>) {
                 }
                 let missing = gnb
                     .missing_xn()
-                    .filter(|&other| !sim.is_off(id) && !sim.is_off(other));
+                    .filter(|&other| !sim.is_off(id) && !sim.is_off(other))
+                    .filter(|&other| {
+                        ![id, other]
+                            .map(|gnb| timeline.has_just_started(gnb, sim.now()))
+                            .contains(&true)
+                    });
                 let missing = missing.map(|other| self::name(names, other));
                 let missing: Vec<_> = missing.collect();
                 if !missing.is_empty() {

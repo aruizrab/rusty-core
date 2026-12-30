@@ -51,14 +51,14 @@ impl Gnb {
         let sessions = self.remove_sessions(ran_ue_id, false, ctx);
         if let Some(amf_ue_id) = connection.amf_id {
             // The numbers stay in use until the AMF answers (§10.6).
-            let cause = match reason {
+            let cause = Cause::RadioNetwork(match reason {
                 // TS 38.423 §8.2.7.4.
                 ReleaseReason::HandoverExpired if on_xn.is_some() => {
                     CauseRadioNetwork::TxnRelocOverallExpiry
                 }
                 ReleaseReason::HandoverExpired => CauseRadioNetwork::TngRelocOverallExpiry,
                 _ => CauseRadioNetwork::RadioConnectionWithUeLost,
-            };
+            });
             self.request_release(amf_ue_id, ran_ue_id, &sessions, cause, ctx);
             let lost = Lost {
                 timer: ctx.set_timer(RELEASE_TIMEOUT, Timer::Release(ran_ue_id)),
@@ -92,19 +92,19 @@ impl Gnb {
         }
     }
 
-    fn request_release(
+    pub(crate) fn request_release(
         &self,
         amf_ue_id: AmfUeNgapId,
         ran_ue_id: RanUeNgapId,
         sessions: &[PduSessionId],
-        cause: CauseRadioNetwork,
+        cause: Cause,
         ctx: &mut Ctx<'_>,
     ) {
         let request = UeContextReleaseRequest {
             amf_ue_id,
             ran_ue_id,
             sessions: listed(sessions),
-            cause: Some(Cause::RadioNetwork(cause)),
+            cause: Some(cause),
         };
         self.send_n2(request, ctx);
     }
@@ -134,7 +134,7 @@ impl Gnb {
         if lost.expired < LAST_EXPIRY {
             lost.timer = ctx.set_timer(RELEASE_TIMEOUT, Timer::Release(id));
             let sessions = lost.sessions.clone();
-            let cause = CauseRadioNetwork::RadioConnectionWithUeLost;
+            let cause = Cause::RadioNetwork(CauseRadioNetwork::RadioConnectionWithUeLost);
             self.request_release(amf_ue_id, id, &sessions, cause, ctx);
         } else {
             self.connections.remove(id);
@@ -215,7 +215,7 @@ impl Gnb {
         // Before its first answer, the AMF has no number for the phone.
         if let Some(amf_ue_id) = connection.and_then(|connection| connection.amf_id) {
             let sessions: Vec<_> = self.sessions.of(id).map(|(id, _)| id).collect();
-            let cause = CauseRadioNetwork::UserInactivity;
+            let cause = Cause::RadioNetwork(CauseRadioNetwork::UserInactivity);
             self.request_release(amf_ue_id, id, &sessions, cause, ctx);
         }
     }

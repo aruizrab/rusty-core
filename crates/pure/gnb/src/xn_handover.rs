@@ -31,7 +31,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     CELL, Ctx, Downlink, Event, Gnb, HandoverCause, HandoverPath, Message, Neighbor, ReleaseReason,
-    Setup, Timer,
+    Timer,
     connections::Connection,
     context::Context,
     handover::{Handovers, Reason, Stage, Stop},
@@ -398,7 +398,7 @@ impl Gnb {
         ctx: &mut Ctx<'_>,
     ) -> Result<(), Cause> {
         let here = self.config.location();
-        let cause = if self.setup != Setup::Complete || !self.links.is_up(gnb) {
+        let cause = if !self.takes_phones() || !self.links.is_up(gnb) {
             return Err(WRONG_STATE);
         } else if !self.links.belongs_to_group_of(&request.guami) {
             CauseRadioNetwork::UnknownGuami

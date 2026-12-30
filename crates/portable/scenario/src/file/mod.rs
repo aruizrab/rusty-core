@@ -241,6 +241,14 @@ struct GnbFile {
     #[serde(default)]
     #[schemars(with = "Vec<RadioProtection>", extend("uniqueItems" = true))]
     cannot_protect: Vec<Spanned<Word<RadioProtection>>>,
+    /// Whether it is on when the run starts. If not, it is off until a step switches it on.
+    #[serde(default = "yes")]
+    on_at_start: bool,
+}
+
+/// What a switch says that is on if absent.
+const fn yes() -> bool {
+    true
 }
 
 #[derive(Clone, Deserialize, JsonSchema)]
@@ -996,6 +1004,7 @@ impl File {
                 inactivity_timer: gnb.inactivity_timer.as_ref().map(|time| time.value.0),
                 site: gnb.site(radio.as_ref()),
                 cannot_protect: gnb.cannot_protect.iter().map(|it| it.value.0).collect(),
+                off_at_start: !gnb.on_at_start,
                 id: gnb.id.value,
                 tracking_area: gnb.tracking_area.value,
             };

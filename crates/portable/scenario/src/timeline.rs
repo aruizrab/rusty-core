@@ -65,6 +65,10 @@ pub enum What {
     /// These gNBs are off from one moment to the next. If the step is undone, they start again without
     /// their state.
     Fail(Who),
+    /// These gNBs start, if they were off. If the step is undone, they are switched off.
+    SwitchOn(Who),
+    /// These gNBs let their phones go and are off then. If the step is undone, they start again.
+    SwitchOff(Who),
     /// A slice is not there. No two steps take the same one away in the same place at the same
     /// time.
     WithdrawSlice(Withdrawal),
@@ -211,6 +215,8 @@ impl Step {
             What::Messages(_) | What::Restart(_) | What::Disconnect(_) | What::Fail(_) => true,
             What::Phones { .. }
             | What::HandOver { .. }
+            | What::SwitchOn(_)
+            | What::SwitchOff(_)
             | What::WithdrawSlice(_)
             | What::ChangePolicy(_)
             | What::ChangePhoneRate(_) => false,

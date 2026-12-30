@@ -6,7 +6,7 @@ use std::slice;
 use rusty_core_node::{NodeId, Time};
 use rusty_core_scenario::{Phone, Scenario, What};
 use rusty_core_types::{PduSessionId, Snssai};
-use rusty_core_ue::Command;
+use rusty_core_ue::{self as ue, Command};
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -219,9 +219,16 @@ impl Expected {
     }
 
     /// A gNB of the phone goes off, or is on again. What the phone sent meanwhile may be lost.
-    pub(crate) fn loses_signal(&mut self, phone: NodeId) {
-        self.uncounted_pings.insert(phone);
-        self.uncounted_traffic.insert(phone);
+    pub(crate) fn loses_signal(&mut self, node: NodeId, phone: &ue::Phone) {
+        self.uncounted_pings.insert(node);
+        self.uncounted_traffic.insert(node);
+        let is_open = |session| phone.data_sessions().any(|(own, _)| own == session);
+        let has_all =
+            phone.is_registered() && (self.sessions_of(node)).all(|(_, session)| is_open(session));
+        if self.registered.contains(&node) && !has_all {
+            // It was in the middle of something, and nobody can say when it tries that again.
+            self.expect_anything(node);
+        }
     }
 
     pub(crate) fn sessions_of(

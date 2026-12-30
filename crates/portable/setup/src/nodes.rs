@@ -202,6 +202,7 @@ impl HideKeys for Message {
                     gnb: _,
                     neighbor: _,
                 }
+                | gnb::Command::SwitchOff
                 | gnb::Command::HandOver { .. }
                 | gnb::Command::AddSecond { .. }
                 | gnb::Command::MoveSessions { .. }

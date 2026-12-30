@@ -181,8 +181,14 @@ impl Gnb {
         }
     }
 
-    pub(crate) fn add_neighbor(&mut self, gnb: NodeId, neighbor: Neighbor, ctx: &mut Ctx<'_>) {
+    /// Phones can go to this gNB too, once this one is on. Like [`Command::AddNeighbor`](crate::Command)
+    /// for one that is off, and so gets no message.
+    pub fn know(&mut self, gnb: NodeId, neighbor: Neighbor) {
         self.config.neighbors.entry(gnb).or_insert(neighbor);
+    }
+
+    pub(crate) fn add_neighbor(&mut self, gnb: NodeId, neighbor: Neighbor, ctx: &mut Ctx<'_>) {
+        self.know(gnb, neighbor);
         // Otherwise it asks once the AMF has accepted it.
         if self.is_ready() {
             self.set_up_xn(ctx);
@@ -190,6 +196,10 @@ impl Gnb {
     }
 
     fn ask_for_xn(&mut self, gnb: NodeId, ctx: &mut Ctx<'_>) {
+        // There is no association with it then (TS 38.422 §7). It asks by itself once it is on.
+        if ctx.is_off(gnb) {
+            return;
+        }
         let request = XnSetupRequest {
             gnb: Sender(self.config.global_id()),
             tracking_areas: TrackingAreas(self.config.tracking_areas()),

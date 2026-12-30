@@ -170,7 +170,7 @@ fn says_which_steps_show_themselves() {
 #[test]
 fn rejects_keys_that_are_missing_or_mean_nothing() {
     let links = "only belongs to `drop`, `delay`, `change` and `duplicate`";
-    let ending = "only belongs to `vanish`, `fail`, `disconnect`, `drop`, `delay`, `change`, `duplicate`, `withdraw_slice` and `change_policy`";
+    let ending = "only belongs to `vanish`, `fail`, `disconnect`, `switch_on` and `switch_off` of gNBs, `drop`, `delay`, `change`, `duplicate`, `withdraw_slice` and `change_policy`";
     for (step, word, message) in [
         (
             "at: 1s, do: drop",
@@ -215,7 +215,7 @@ fn rejects_keys_that_are_missing_or_mean_nothing() {
         (
             "at: 1s, do: drop, who: {interface: n2}, over: 9s",
             "9s",
-            "`over` only belongs to what phones do, and to `restart`, `disconnect` and `fail`"
+            "`over` only belongs to what phones do, and to `restart`, `disconnect`, `fail`, `switch_on` and `switch_off`"
                 .into(),
         ),
     ] {

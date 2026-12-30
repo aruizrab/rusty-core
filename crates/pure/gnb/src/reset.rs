@@ -57,7 +57,7 @@ impl Gnb {
         }
     }
 
-    fn release_all(&mut self, reason: ReleaseReason, ctx: &mut Ctx<'_>) {
+    pub(crate) fn release_all(&mut self, reason: ReleaseReason, ctx: &mut Ctx<'_>) {
         for id in self.connections.all() {
             self.release(id, reason, ctx);
         }

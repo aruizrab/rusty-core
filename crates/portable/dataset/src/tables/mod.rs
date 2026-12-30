@@ -579,6 +579,7 @@ impl<'a> Row<'a> {
             }
             FaultEffect::Restarted => "Restarted",
             FaultEffect::Failed => "Failed",
+            FaultEffect::SwitchedOff => "SwitchedOff",
             FaultEffect::Started => "Started",
             FaultEffect::Disconnected { from } => {
                 self.peer = Some(node_name(names, *from));

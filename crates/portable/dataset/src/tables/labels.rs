@@ -192,7 +192,7 @@ impl Labels {
                     .retain(|_, pending| pending.only_for != Some(node));
                 self.remember(id, own, Some(node));
             }
-            FaultEffect::Failed | FaultEffect::Started => {
+            FaultEffect::Failed | FaultEffect::SwitchedOff | FaultEffect::Started => {
                 self.pending
                     .retain(|_, pending| pending.only_for != Some(node));
                 // What phones hear and what is lost on the way to it follows from it, for as long as it is off.
@@ -284,7 +284,7 @@ mod tests {
                         self.timers.retain(|_, node| *node != event.node);
                         self.timers.insert(id, event.node);
                     }
-                    FaultEffect::Failed => {
+                    FaultEffect::Failed | FaultEffect::SwitchedOff => {
                         self.timers.retain(|_, node| *node != event.node);
                     }
                     FaultEffect::Started => {

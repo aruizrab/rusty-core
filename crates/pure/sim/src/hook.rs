@@ -271,6 +271,8 @@ pub enum Incident<N: Node> {
     /// It is off from now on: it loses its state and its timers, and whatever reaches it is lost. Others
     /// can find out with [`Ctx::is_off`](rusty_core_node::Ctx::is_off). Nothing happens if it is off already.
     Fail,
+    /// The same, but it knew before. Only the event says so.
+    SwitchOff,
     /// It was off, and starts from the state given here, as after [`Incident::Restart`]. Nothing happens
     /// if it is on.
     Start(N),

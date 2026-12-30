@@ -1,0 +1,309 @@
+//! gNBs that an operator switches on and off, and what the phones and the core make of it.
+
+#![expect(
+    clippy::unwrap_used,
+    reason = "clippy.toml allows it in tests, but not in what tests call"
+)]
+
+use std::collections::BTreeMap;
+use std::fmt::Write;
+use std::time::Duration;
+
+use rusty_core_gnb as gnb;
+use rusty_core_node::{EventKind, FaultEffect, NodeId, Observer, RunEvent, Time};
+use rusty_core_scenario::Scenario;
+use rusty_core_setup::{AnyNode, Between, Event, Message, Simulation, Timer};
+use rusty_core_sim::{RandomStream, Sim};
+use rusty_core_ue as ue;
+
+const MOVING: &str = include_str!("../../../../scenarios/moving-phones.yaml");
+const TWO: &str = r#"
+format: 2
+seed: 1
+network: {plmn: 999-70, slices: ["1"]}
+gnbs:
+  gnb-1: {id: 000001/24, tracking_area: "000001"}
+  gnb-2: {id: 000002/24, tracking_area: "000001", on_at_start: false}
+phones:
+  phone-1: {supi: imsi-999700000000001, gnb: gnb-1}
+  phone-2: {supi: imsi-999700000000002, gnb: gnb-2}
+capture: {interfaces: []}
+stop: {at: 5min}
+timeline:
+  join: {at: 1s, who: phone-1, do: register}
+  open: {at: 2s, who: phone-1, do: open_session}
+"#;
+
+/// What is of interest here, with the time in milliseconds and the name of the node.
+#[derive(Default)]
+struct Log {
+    names: BTreeMap<NodeId, String>,
+    said: Vec<(u128, String, &'static str)>,
+}
+
+impl Observer<AnyNode> for Log {
+    fn event(&mut self, event: &RunEvent<'_, Message, Timer, Event>) {
+        let what = match &event.kind {
+            EventKind::Fault { effect, .. } => match effect {
+                FaultEffect::Failed => "failed",
+                FaultEffect::SwitchedOff => "off",
+                FaultEffect::Started => "started",
+                FaultEffect::Restarted => "restarted",
+                FaultEffect::Disconnected { .. } => "disconnected",
+                _ => return,
+            },
+            EventKind::Reported(Event::Phone(event)) => match event {
+                ue::Event::RadioLinkFailed { .. } => "link failed",
+                ue::Event::NoCell => "no cell",
+                ue::Event::CellFound { .. } => "cell found",
+                ue::Event::Registered { .. } => "registered",
+                ue::Event::PingAnswered { .. } => "answered",
+                _ => return,
+            },
+            EventKind::Reported(Event::Gnb(event)) => match event {
+                gnb::Event::SetupComplete { .. } => "ready",
+                gnb::Event::SwitchingOff => "leaving",
+                gnb::Event::XnNotAnswered { .. } => "not answered",
+                _ => return,
+            },
+            _ => return,
+        };
+        let at = event.time.since(Time::ZERO).as_millis();
+        let name = self.names.get(&event.node).cloned().unwrap_or_default();
+        self.said.push((at, name, what));
+    }
+}
+
+impl Log {
+    /// When this happened to this node.
+    fn times(&self, node: &str, what: &str) -> Vec<u128> {
+        let said = self.said.iter();
+        let said = said.filter(|(_, name, said)| name == node && *said == what);
+        said.map(|(at, ..)| *at).collect()
+    }
+}
+
+fn ready(yaml: &str) -> Simulation {
+    Simulation::new(&Scenario::parse(yaml).unwrap_or_else(|error| panic!("{yaml}{error:?}")))
+        .unwrap()
+}
+
+/// Runs until the end. What the steps expect has to be true then.
+fn run(steps: &[&str]) -> (Simulation, Log) {
+    let steps = steps.iter().map(|step| format!("  {step}\n"));
+    let yaml = format!("{TWO}{}", steps.collect::<String>());
+    let mut simulation = ready(&yaml);
+    let mut log = Log {
+        names: simulation.names.clone(),
+        ..Log::default()
+    };
+    let end = Time::ZERO.after(Duration::from_mins(5));
+    simulation.sim.run_until(end, &mut log);
+    assert_eq!(simulation.outcome().1, [""; 0], "{yaml}");
+    assert_eq!(simulation.wrong_steps(), [""; 0], "{yaml}");
+    (simulation, log)
+}
+
+const OFF: &str = "off: {at: 10s, for: 30s, who: gnb-1, do: switch_off}";
+
+#[test]
+fn a_gnb_lets_its_phones_go_first() {
+    let ping = "ping: {at: 60s, who: phone-1, do: ping}";
+    let (simulation, log) = run(&[OFF, ping]);
+    assert!(!simulation.has_interference());
+    assert_eq!(log.times("gnb-1", "leaving"), [10_000]);
+    // It waits until the phone has heard that.
+    assert_eq!(log.times("gnb-1", "off"), [10_100]);
+    // The phone and the AMF know at once, without waiting for T310 or for the end of the association.
+    assert_eq!(log.times("phone-1", "link failed"), [0; 0]);
+    assert_eq!(log.times("phone-1", "no cell"), [10_100]);
+    assert_eq!(log.times("gnb-1", "disconnected"), [10_100]);
+    assert_eq!(log.times("gnb-1", "started"), [40_000]);
+    assert_eq!(log.times("gnb-1", "ready"), [0, 40_000]);
+    assert_eq!(log.times("phone-1", "cell found"), [40_000]);
+    assert_eq!(log.times("phone-1", "answered"), [60_000]);
+    assert_eq!(log.times("phone-1", "registered"), [1000]);
+}
+
+#[test]
+fn a_gnb_is_off_until_a_step_switches_it_on() {
+    let (simulation, log) = run(&[]);
+    assert_eq!(log.times("gnb-2", "ready"), [0; 0]);
+    let totals = simulation.outcome().0.to_string();
+    assert!(totals.starts_with("1 of 2 gNBs connected"), "{totals}");
+
+    let join = "join-too: {at: 1s, who: phone-2, do: register}";
+    let on = "on: {at: 20s, for: 1min, who: gnb-2, do: switch_on}";
+    let (_, log) = run(&[join, on]);
+    assert_eq!(log.times("gnb-2", "started"), [20_000]);
+    assert_eq!(log.times("gnb-2", "ready"), [20_000]);
+    assert_eq!(log.times("phone-2", "no cell"), [1000, 80_100]);
+    assert_eq!(log.times("phone-2", "registered"), [20_000]);
+    assert_eq!(log.times("gnb-2", "off"), [80_100]);
+
+    // Without phones, there is nobody to wait for.
+    let (_, log) = run(&["on: {at: 0s, for: 1min, who: gnb-2, do: switch_on}"]);
+    assert_eq!(log.times("gnb-2", "ready"), [0]);
+    assert_eq!(log.times("gnb-2", "off"), [60_000]);
+}
+
+/// The newest step says when the gNB is back.
+#[test]
+fn the_newest_step_counts() {
+    type Expected = (&'static str, &'static [u128], &'static [u128]);
+    let cases: [Expected; 11] = [
+        (
+            "{at: 20s, for: 1min, who: gnb-1, do: switch_off}",
+            &[10_100],
+            &[80_000],
+        ),
+        ("{at: 20s, who: gnb-1, do: switch_off}", &[10_100], &[]),
+        ("{at: 20s, who: gnb-1, do: switch_on}", &[10_100], &[20_000]),
+        (
+            "{at: 20s, for: 5s, who: gnb-1, do: switch_on}",
+            &[10_100, 25_000],
+            &[20_000],
+        ),
+        // It is wanted again before its phones are gone, but does not turn back.
+        (
+            "{at: 10050ms, who: gnb-1, do: switch_on}",
+            &[10_100],
+            &[10_100],
+        ),
+        (
+            "{at: 10050ms, for: 10ms, who: gnb-1, do: switch_on}",
+            &[10_100],
+            &[],
+        ),
+        // What is off on purpose cannot fail or restart, and has no link to lose.
+        (
+            "{at: 20s, for: 1s, who: gnb-1, do: fail}",
+            &[10_100],
+            &[40_000],
+        ),
+        ("{at: 20s, who: gnb-1, do: restart}", &[10_100], &[40_000]),
+        (
+            "{at: 10050ms, who: gnb-1, do: restart}",
+            &[10_100],
+            &[40_000],
+        ),
+        (
+            "{at: 20s, who: gnb-1, do: disconnect}",
+            &[10_100],
+            &[40_000],
+        ),
+        // That is not a goodbye any more.
+        (
+            "{at: 10050ms, for: 1s, who: gnb-1, do: fail}",
+            &[],
+            &[11_050],
+        ),
+    ];
+    for (other, off, back) in cases {
+        let (_, log) = run(&[OFF, &format!("other: {other}")]);
+        assert_eq!(log.times("gnb-1", "off"), off, "{other}");
+        assert_eq!(log.times("gnb-1", "started"), back, "{other}");
+        assert_eq!(log.times("gnb-1", "restarted"), [0; 0], "{other}");
+    }
+
+    // A gNB that failed is not needed any more, or is repaired earlier.
+    let fail = "gone: {at: 10s, for: 30s, who: gnb-1, do: fail}";
+    for (other, back) in [
+        ("{at: 20s, who: gnb-1, do: switch_off}", vec![]),
+        (
+            "{at: 20s, for: 1s, who: gnb-1, do: switch_off}",
+            vec![21_000],
+        ),
+        ("{at: 20s, who: gnb-1, do: switch_on}", vec![20_000]),
+    ] {
+        let (_, log) = run(&[fail, &format!("other: {other}")]);
+        assert_eq!(log.times("gnb-1", "started"), back, "{other}");
+        assert_eq!(log.times("gnb-1", "off"), [0; 0], "{other}");
+    }
+
+    // One that is on already stays on.
+    let (_, log) = run(&["on: {at: 10s, for: 5s, who: gnb-1, do: switch_on}"]);
+    assert_eq!(log.times("gnb-1", "off"), [0; 0]);
+    assert_eq!(log.times("gnb-1", "started"), [0; 0]);
+}
+
+/// The AMF may be gone when the gNB asks it to let the phones go.
+#[test]
+fn a_gnb_does_not_wait_for_ever() {
+    let cut = "cut: {at: 9s, for: 1min, who: gnb-1, do: disconnect}";
+    let (_, log) = run(&[cut, OFF]);
+    assert_eq!(log.times("gnb-1", "off"), [10_000]);
+    let lost = "lost: {at: 9s, for: 20s, who: {interface: n2, from: amf, to: gnb-1}, do: drop}";
+    let (_, log) = run(&[lost, OFF]);
+    assert_eq!(log.times("gnb-1", "off"), [15_100]);
+}
+
+/// The phones of a gNB that is switched off go to others, and other gNBs do not ask for one that is off.
+#[test]
+fn phones_find_another_gnb() {
+    let steps = "timeline:\n  off: {at: 15s, who: middle, do: switch_off}\n";
+    let yaml = MOVING.replacen("timeline:\n", steps, 1);
+    let mut simulation = ready(&yaml);
+    let mut log = Log::default();
+    let end = Time::ZERO.after(Duration::from_secs(30));
+    simulation.sim.run_until(end, &mut log);
+    assert_eq!(simulation.outcome().1, [""; 0]);
+    for unwanted in ["link failed", "no cell", "not answered"] {
+        assert!(!log.said.iter().any(|(.., said)| *said == unwanted));
+    }
+    let names = simulation.names.clone();
+    for (_, node) in simulation.sim.nodes() {
+        if let AnyNode::Phone(phone) = node {
+            assert_ne!(names[&phone.gnb()], "middle");
+        }
+    }
+}
+
+/// gNBs come and go at any time while phones move. That is no fault, so `sim` checks at the end what
+/// the steps promise.
+#[test]
+fn nobody_gets_lost() {
+    for seed in 0..24 {
+        let mut random = RandomStream::new(seed, NodeId::new(9, 9));
+        // Also right after a step, but after everybody has registered.
+        let end = 26_000 + random.below(50_000);
+        let mut steps = String::from("timeline:\n");
+        for number in 0..8 {
+            let at = random.below(end);
+            let lasts = random.below(20_000) + 1;
+            let gnb = ["west", "middle", "east"][usize::try_from(random.below(3)).unwrap()];
+            let lasts = match random.below(3) {
+                0 => String::new(),
+                _ => format!("for: {lasts}ms, "),
+            };
+            let what = ["switch_on", "switch_off"][usize::try_from(random.below(2)).unwrap()];
+            writeln!(
+                steps,
+                "  z-{number}: {{at: {at}ms, {lasts}who: {gnb}, do: {what}}}"
+            )
+            .unwrap();
+        }
+        let yaml = MOVING.replacen("timeline:\n", &steps, 1);
+        let yaml = yaml.replacen("at: 30s", &format!("at: {end}ms"), 1);
+        let mut yaml = yaml.replacen("seed: 1", &format!("seed: {seed}"), 1);
+        if random.below(2) == 0 {
+            yaml = yaml.replacen("  middle:\n", "  middle:\n    on_at_start: false\n", 1);
+        }
+        let mut simulation = ready(&yaml);
+        assert!(!simulation.has_interference());
+        // A saved run goes on in the same way.
+        let half = Time::ZERO.after(Duration::from_millis(random.below(end)));
+        simulation.sim.run_until(half, &mut ());
+        let saved = serde_json::to_string(&simulation.sim).unwrap();
+        let mut restored: Sim<AnyNode, Between> = serde_json::from_str(&saved).unwrap();
+        let end = Time::ZERO.after(Duration::from_millis(end));
+        simulation.sim.run_until(end, &mut ());
+        restored.run_until(end, &mut ());
+        assert_eq!(
+            serde_json::to_string(&simulation.sim).unwrap(),
+            serde_json::to_string(&restored).unwrap(),
+            "{yaml}"
+        );
+        assert_eq!(simulation.outcome().1, [""; 0], "{yaml}");
+    }
+}

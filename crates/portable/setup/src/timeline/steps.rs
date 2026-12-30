@@ -69,6 +69,8 @@ pub(super) enum Does {
     Restart,
     Disconnect,
     Fail,
+    SwitchOn,
+    SwitchOff,
     /// The gNB of each phone hands it over to this one.
     HandOver(NodeId),
     /// Only one function has this setting.
@@ -128,6 +130,8 @@ impl Planned {
             What::Restart(who) => (choice(who)?, Does::Restart),
             What::Disconnect(who) => (choice(who)?, Does::Disconnect),
             What::Fail(who) => (choice(who)?, Does::Fail),
+            What::SwitchOn(who) => (choice(who)?, Does::SwitchOn),
+            What::SwitchOff(who) => (choice(who)?, Does::SwitchOff),
             What::Messages(_) => (Choice::default(), Does::Strike),
             What::WithdrawSlice(Withdrawal {
                 slice,
@@ -296,6 +300,11 @@ impl Planned {
 }
 
 impl Does {
+    /// Whether a gNB can be off because of it, or start.
+    pub(super) const fn switches(&self) -> bool {
+        matches!(self, Self::Fail | Self::SwitchOn | Self::SwitchOff)
+    }
+
     /// Whether only one function can do it.
     pub(super) const fn is_of_function(&self) -> bool {
         matches!(self, Self::Set(_))

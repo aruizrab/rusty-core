@@ -175,7 +175,8 @@ fn fault_effect(effect: &FaultEffect<'_, Message>, names: &BTreeMap<NodeId, Stri
         }
         FaultEffect::Restarted => "loses its state and starts again".to_owned(),
         FaultEffect::Failed => "fails without a word".to_owned(),
-        FaultEffect::Started => "starts again without its state".to_owned(),
+        FaultEffect::SwitchedOff => "is off now".to_owned(),
+        FaultEffect::Started => "starts with an empty memory".to_owned(),
         FaultEffect::Disconnected { from } => {
             format!("loses its association with {}", name(names, *from))
         }
@@ -315,6 +316,7 @@ fn gnb_command_name(command: &gnb::Command) -> String {
         gnb::Command::AddNeighbor { neighbor, .. } => {
             return format!("command to let phones go to gNB {} too", neighbor.id);
         }
+        gnb::Command::SwitchOff => "command to prepare to be switched off",
         gnb::Command::HandOver { .. } => "command to hand over a phone",
         gnb::Command::AddSecond { .. } => "command to use a second gNB",
         gnb::Command::MoveSessions { .. } => "command to move sessions between two gNBs",
@@ -1388,6 +1390,8 @@ fn gnb_event(event: &gnb::Event, names: &BTreeMap<NodeId, String>) -> String {
             format!("got an error from {}: {}", name(gnb), xn_reason(*cause))
         }
         gnb::Event::AmfLost => "lost the AMF".to_owned(),
+        gnb::Event::SwitchingOff => "is being switched off and lets all phones go".to_owned(),
+        gnb::Event::ReadyToSwitchOff => "can be switched off now".to_owned(),
         gnb::Event::Reset { cause } => format!("was reset by the AMF: {}", reason(*cause)),
         gnb::Event::SetupNotAnswered => {
             "was neither accepted nor refused by the AMF and asks again".to_owned()
@@ -1597,6 +1601,7 @@ fn released(why: gnb::ReleaseReason) -> String {
         gnb::ReleaseReason::Reconnected => "the phone connected again",
         gnb::ReleaseReason::Mismatch => "the AMF knows it by other numbers",
         gnb::ReleaseReason::NotAccepted => "the AMF did not accept its first message",
+        gnb::ReleaseReason::SwitchedOff => "the gNB is being switched off",
         gnb::ReleaseReason::Reset => "the AMF reset the connection",
         gnb::ReleaseReason::AmfLost => "the AMF is lost",
         gnb::ReleaseReason::HandoverExpired => "nobody said in time that it arrived at its new gNB",

@@ -270,6 +270,7 @@ impl Gnb {
     /// Whoever operates the network wants something.
     pub(crate) fn obey(&mut self, command: Command, ctx: &mut Ctx<'_>) {
         match command {
+            Command::SwitchOff => self.switch_off(ctx),
             Command::AddNeighbor { gnb, neighbor } => self.add_neighbor(gnb, neighbor, ctx),
             Command::HandOver { phone, to, hears } => {
                 let is_possible = hears.then_some(()).ok_or(WhyNoHandover::NotHeard);

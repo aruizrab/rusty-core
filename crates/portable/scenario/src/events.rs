@@ -630,6 +630,7 @@ pub const EXCHANGES: &[Exchange] = &[
             "MoveSessions",
             "ReleaseSecond",
             "ReplaceSecond",
+            "SwitchOff",
         ],
     ),
 ];
@@ -848,6 +849,7 @@ pub const REPORTS: &[Reports] = &[
             "PhoneReleased",
             "PhoneSentAway",
             "ProtectionChanged",
+            "ReadyToSwitchOff",
             "ReleaseNotAnswered",
             "ReportedByAmf",
             "ReportedByGnb",
@@ -867,6 +869,7 @@ pub const REPORTS: &[Reports] = &[
             "SetupComplete",
             "SetupNotAnswered",
             "SetupRefused",
+            "SwitchingOff",
             "TunnelEnded",
             "TunnelLost",
             "TunnelNotEnded",

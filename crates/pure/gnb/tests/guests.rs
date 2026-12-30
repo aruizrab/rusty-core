@@ -157,6 +157,24 @@ fn serving() -> Bench {
     bench
 }
 
+/// The first gNB hears that a guest cannot stay, and goes on alone.
+#[test]
+fn guests_leave_a_gnb_that_is_switched_off() {
+    let mut bench = serving();
+    let command = Message::Command(Command::SwitchOff);
+    let done = bench.send(NodeId::new(0, 0), command);
+    assert_eq!(done[0], Did::Reported(Event::SwitchingOff));
+    assert_eq!(done[1], LEFT);
+    let stops = stops(CauseRadioNetwork::SwitchOffOngoing);
+    assert_eq!(done[2..], [Did::ToGnb(OTHER_GNB, stops.into())]);
+    assert_eq!(xn(&mut bench, OTHER_GNB, MAY_STOP), []);
+    let later = Time::ZERO.after(std::time::Duration::from_millis(100));
+    assert_eq!(
+        bench.run_until(later),
+        [Did::Reported(Event::ReadyToSwitchOff)]
+    );
+}
+
 #[track_caller]
 fn assert_serves(bench: &Bench, sessions: &[u8]) {
     let guests: Vec<_> = bench.gnb().guests().collect();

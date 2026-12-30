@@ -1,0 +1,64 @@
+# yaml-language-server: $schema=../docs/scenario.schema.json
+#
+# A match in a stadium. Its two gNBs are switched on for that and off again afterwards. Late at night, the
+# operator switches off one of the two others for a while, to save energy.
+#
+# The fans walk around in the stadium. While its gNBs are on, they go there. Before a gNB is off, it lets
+# its phones go, and they connect to another one as soon as they have something to send. The format is
+# described in docs/scenarios.md.
+format: 2
+seed: 1
+
+network:
+  plmn: 999-70 # Country code 999 is for internal use, so it matches no operator.
+  slices: ["1"]
+
+radio:
+  environment: urban_micro
+
+gnbs:
+  town-west:
+    id: 000001/24
+    tracking_area: "000001"
+    position: {x: 0, y: 0}
+  town-east:
+    id: 000002/24
+    tracking_area: "000001"
+    position: {x: 800, y: 0}
+
+gnb_groups:
+  stadium:
+    count: 2
+    first_id: 000101/24
+    tracking_area: "000001"
+    grid: {from: {x: 350, y: 0}, spacing: 100, columns: 2}
+    on_at_start: false
+
+phones: {}
+
+groups:
+  fans:
+    count: 40
+    first_supi: imsi-999700000000001
+    gnbs: [town-west, town-east, stadium]
+    area: {from: {x: 340, y: -50}, to: {x: 460, y: 50}}
+    open_session_after: 1s
+    mobility:
+      model: random_waypoint
+      speed: 3km/h
+    traffic:
+      every: 1s
+      uplink: {packets: 2, octets: 400}
+      downlink: {packets: 5, octets: 1000}
+
+timeline:
+  arrive: {at: 1s, who: fans, do: register, over: 10s}
+  match: {at: 5s, for: 60s, who: stadium, do: switch_on}
+  night: {at: 90s, for: 20s, who: town-east, do: switch_off}
+
+capture:
+  interfaces: [n1, n2, n3, xn]
+  export_keys: true
+
+stop:
+  at: 120s

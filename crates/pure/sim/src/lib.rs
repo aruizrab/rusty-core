@@ -837,13 +837,14 @@ impl<N: Node, H: Hook<N>, R: Randomness> Sim<N, H, R> {
     ) {
         let was_off = self.off.contains_key(&node);
         let fits = match event {
-            Incident::Restart(_) | Incident::Fail => !was_off,
+            Incident::Restart(_) | Incident::Fail | Incident::SwitchOff => !was_off,
             Incident::Start(_) => was_off,
             Incident::Disconnect { .. } => true,
         };
         if !fits {
             return;
         }
+        let is_planned = matches!(event, Incident::SwitchOff);
         let fault_id = self.next_id.take_next();
         let mut happened = |effect| {
             let event = RunEvent {
@@ -877,11 +878,15 @@ impl<N: Node, H: Hook<N>, R: Randomness> Sim<N, H, R> {
                 self.queue
                     .insert((self.now, fault_id), Pending { to: node, input });
             }
-            Incident::Fail => {
+            Incident::Fail | Incident::SwitchOff => {
                 if !self.nodes.contains_key(&node) {
                     return;
                 }
-                happened(FaultEffect::Failed);
+                happened(if is_planned {
+                    FaultEffect::SwitchedOff
+                } else {
+                    FaultEffect::Failed
+                });
                 self.off.insert(node, Some((fault, fault_id)));
                 self.lose_what_it_keeps(node, (fault, fault_id), observer);
             }
