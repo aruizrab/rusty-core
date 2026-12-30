@@ -37,6 +37,34 @@ rest='18.5 KiB | 19.5 KiB | 46 | 4000000 | A |'
 expect "the newest measurement comes first" "| 2222222 | $times | 6300000 | $rest
 | 1111111 | $times |  | $rest" "$({ scale 11111111; scale 22222222 6300000; } | scripts/scale-table.sh | tail -n +3)"
 
+# shellcheck disable=SC2317,SC2329 # The script under test calls them.
+history() { # each file: its time, a branch, a repository, and its lines (date and commit, "broken" if it cannot be read)
+  local files
+  files=$(printf '%s\n' "$@")
+  export files
+  gh() {
+    if [[ $2 == */zip ]]; then
+      local id=${2%/zip}
+      sed -n "${id##*/}p" <<<"$files" | cut -d ' ' -f 4-
+    else
+      jq -rR -n "{artifacts: [inputs | split(\" \") | {id: input_line_number, created_at: .[0], expired: false,
+        workflow_run: {head_branch: .[1], repository_id: 1, head_repository_id: (.[2] | tonumber)}}]} | $4" <<<"$files"
+    fi
+  }
+  unzip() {
+    ! grep -q broken "$2" && tr ' ' '\n' <"$2" | jq -cR 'split("/") | {date: .[0], commit: .[1]}'
+  }
+  export -f gh unzip
+  { REPOSITORY=a/b scripts/scale-history.sh 2>/dev/null || echo refused; } | { jq -r .commit 2>/dev/null || echo refused; } | paste -sd ,
+  unset -f gh unzip
+  unset files
+}
+expect "a line that the newest history lacks is not lost" "a,b,c" "$(history "1 main 1 1/a" "2 main 1 1/a 2/b" "3 main 1 1/a 3/c")"
+expect "a branch or a fork cannot change the history" "a" "$(history "1 main 1 1/a" "2 other 1 2/b" "3 main 2 3/c")"
+expect "a history that cannot be read is left out" "a" "$(history "1 main 1 1/a" "2 main 1 broken")"
+expect "but not all of them" "refused" "$(history "1 main 1 broken" "2 main 1 broken")"
+expect "the newest twenty are enough" "$(seq -s , 2 21)" "$(mapfile -t many < <(for i in {10..30}; do echo "$i main 1 $i/$((i - 9))"; done); history "${many[@]}")"
+
 goals=$(mktemp)
 milestones() { # text below the heading
   printf '# Goals\n\n## Milestones\n%b\n## Rules\n\n### No milestone\n' "$1" >"$goals"
