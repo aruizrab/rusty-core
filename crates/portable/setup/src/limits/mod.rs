@@ -533,7 +533,7 @@ impl Limits {
     }
 
     /// A node that restarts forgets what it had not sent yet: what a gNB had for phones, and what SCTP wanted to send
-    /// again. What waits in a phone stays there, and what is on a link arrives.
+    /// or to send again. What waits in a phone stays there, and what is on a link arrives.
     pub(crate) fn restarted(
         &mut self,
         now: Time,
@@ -541,6 +541,15 @@ impl Limits {
         reports: &mut Reports<'_, Event>,
     ) -> Vec<Carried<Message>> {
         let mut lost = self.links.restarted(node, reports);
+        // Its signaling that a fault delays before a link has not left it either. It could find no room there, and then
+        // nobody would send it again.
+        for (until, carried) in mem::take(&mut self.delayed) {
+            if carried.from == node && links::is_signaling(&carried.message) {
+                lost.push(carried);
+            } else {
+                self.delayed.push_back((until, carried));
+            }
+        }
         let Some(state) = self.cells.get_mut(&node) else {
             return lost;
         };
