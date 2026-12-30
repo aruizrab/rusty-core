@@ -667,6 +667,13 @@ const WORDS: [(&str, &str, &str, &str); 23] = [
         "received",
     ),
     (
+        "/$defs/Event/properties/limit",
+        "timeline:",
+        "timeline:\n  a: {when: {kind: limit, limit: WORD}, who: amf, do: restart}\n  b: {at: 1s, \
+         who: gnb-1, do: change_limits, phones: 5}",
+        "n2",
+    ),
+    (
         "/$defs/Event/properties/interface",
         "timeline:",
         "timeline:\n  a: {when: {kind: sent, interface: WORD}, who: amf, do: restart}",

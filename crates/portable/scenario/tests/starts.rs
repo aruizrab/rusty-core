@@ -133,6 +133,19 @@ fn accepts_events_that_can_happen() {
             ),
         ]);
     }
+    for event in [
+        "limit: downlink, name: Full",
+        "limit: downlink, node: west, peer: bus, name: Dropped",
+        "limit: phones, node: east, name: Free",
+        "limit: n2, peer: west, name: SentAgain",
+        "limit: function, node: amf, peer: ausf, name: Dropped",
+        "limit: user_plane, node: upf",
+        "name: Returned",
+    ] {
+        let step = format!("b: {{when: {{kind: limit, {event}}}, who: amf, do: restart}}");
+        let change = "a: {at: 2s, who: west, do: change_limits, downlink: 1Mbps}";
+        parse(&[change, &step]);
+    }
     // Such a phone sends anything without protection.
     parse(&[
         "a: {at: 2s, who: bus-1, do: malformed}",
@@ -225,6 +238,62 @@ fn rejects_events_that_cannot_happen() {
     let step = "\ntimeline:\n  a: {when: {kind: sent, interface: xn}, who: amf, do: restart}\n";
     let problems = Scenario::parse(&still.replacen("\ntimeline:\n", step, 1));
     assert_eq!(problems.expect_err("no Xn")[0].message, impossible);
+}
+
+#[test]
+fn rejects_limits_that_cannot_get_full() {
+    let impossible = "no such event can happen between these nodes in this scenario";
+    let unset = "nothing sets this limit, neither `limits` nor a step";
+    let change = "a: {at: 2s, who: west, do: change_limits, downlink: 1Mbps}";
+    let step = |event: &str| format!("b: {{when: {{{event}}}, who: amf, do: restart}}");
+    for (event, word, message) in [
+        ("kind: limit, node: walkers", "limit", impossible),
+        ("kind: limit, limit: phones, peer: bus", "limit", impossible),
+        (
+            "kind: limit, limit: user_plane, node: amf",
+            "limit",
+            impossible,
+        ),
+        ("kind: limit, limit: n4, peer: amf", "limit", impossible),
+        (
+            "kind: limit, limit: n2, name: Dropped",
+            "Dropped",
+            "nothing here is called Dropped, expected one of Free, Full, SentAgain",
+        ),
+        (
+            "kind: limit, interface: n2",
+            "n2",
+            "a limit has no `interface`, use `limit` instead",
+        ),
+        (
+            "kind: sent, limit: n2",
+            "n2",
+            "only `kind: limit` has a `limit`",
+        ),
+    ] {
+        rejects(&[change, &step(event)], word, message);
+    }
+    rejects(&[&step("kind: limit")], "limit", unset);
+
+    let limits = "\nlimits: {cell: {uplink: 1Mbps}, links: {n3: {rate: 1Mbps}, n4: {delay: 1ms}}, \
+                  functions: {smf: {at_once: 1, time: 1ms}}}\nradio:\n";
+    let result = |event: &str| {
+        let yaml = written(&[&step(event)]).replacen("\nradio:\n", limits, 1);
+        Scenario::parse(&yaml).map_err(|problems| problems[0].message.clone())
+    };
+    for event in ["uplink", "n3", "function, node: smf"] {
+        result(&format!("kind: limit, limit: {event}")).expect(event);
+    }
+    for event in [
+        "downlink",
+        "phones",
+        "n4",
+        "function, node: amf",
+        "user_plane",
+    ] {
+        let found = result(&format!("kind: limit, limit: {event}"));
+        assert_eq!(found.expect_err(event), unset, "{event}");
+    }
 }
 
 #[test]

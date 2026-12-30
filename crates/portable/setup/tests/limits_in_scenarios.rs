@@ -13,7 +13,9 @@ use std::{
 use rusty_core_gnb::{self as gnb, Downlink};
 use rusty_core_node::{EventId, EventKind, FaultEffect, Input, NodeId, Observer, RunEvent, Time};
 use rusty_core_scenario::Scenario;
-use rusty_core_setup::{AnyNode, Between, Event, Message, Simulation, StepEvent, Timer};
+use rusty_core_setup::{
+    AnyNode, Between, Event, Limit, LimitEvent, Message, Simulation, StepEvent, Timer,
+};
 use rusty_core_sim::Sim;
 
 const EXAMPLE: &str = include_str!("../../../../scenarios/crowded-cell.yaml");
@@ -325,6 +327,85 @@ fn a_step_waits_for_what_a_cell_gives_back() {
     let log = run(&yaml);
     assert!(log.given_back.is_some());
     assert_eq!(log.waited_for, log.given_back);
+}
+
+/// It begins in the moment of the row, also if the run was saved before.
+#[test]
+fn a_step_waits_until_something_is_full() {
+    for (event, wanted) in [
+        (
+            "limit: downlink, node: village, name: Full",
+            Limit::Downlink,
+        ),
+        (
+            "limit: downlink, peer: villagers, name: Dropped",
+            Limit::Downlink,
+        ),
+    ] {
+        let step = format!("when: {{kind: limit, {event}}}, who: udm, do: restart");
+        let narrow = "at: 2s, who: village, do: change_limits, downlink: 1Mbps";
+        let yaml = with(&[narrow, &step]);
+        let is_it = |event: &LimitEvent| match event {
+            LimitEvent::Full { limit, .. } | LimitEvent::Dropped { limit, .. } => *limit == wanted,
+            _ => false,
+        };
+        let (mut simulation, mut before) = simulation(&yaml);
+        simulation.sim.run_until(seconds(1), &mut before);
+        let saved = serde_json::to_string(&simulation.sim).unwrap();
+        let mut restored: Sim<AnyNode, Between> = serde_json::from_str(&saved).unwrap();
+        let logs = [&mut simulation.sim, &mut restored].map(|sim| {
+            let mut log = Reaction::default();
+            sim.run_until(END, &mut log);
+            log
+        });
+        for log in &logs {
+            let (began, cause) = log
+                .began
+                .unwrap_or_else(|| panic!("{event} {}", log.limits.len()));
+            let mut rows = log.limits.iter().filter(|(_, id, _)| Some(*id) == cause);
+            let (time, _, event) = rows.next().expect("the row that it waited for");
+            assert!(*time == began && is_it(event), "{event:?}");
+        }
+        assert_eq!(logs[0].began, logs[1].began);
+    }
+}
+
+/// The phones that a gNB takes are a limit too.
+#[test]
+fn a_step_waits_until_no_phone_finds_room() {
+    let step = "when: {kind: limit, limit: phones, name: Full}, who: udm, do: restart";
+    let (mut simulation, _) = simulation(&with(&[step]));
+    let mut log = Reaction::default();
+    simulation.sim.run_until(END, &mut log);
+    assert_eq!(log.began.map(|(_, cause)| cause), log.phones_full.map(Some));
+}
+
+/// What a step waited for.
+#[derive(Default)]
+struct Reaction {
+    /// When the step began that restarts the UDM, and because of what.
+    began: Option<(Time, Option<EventId>)>,
+    limits: Vec<(Time, EventId, LimitEvent)>,
+    phones_full: Option<EventId>,
+}
+
+impl Observer<AnyNode> for Reaction {
+    fn event(&mut self, event: &RunEvent<'_, Message, Timer, Event>) {
+        match event.kind {
+            EventKind::Reported(Event::Limit(limit)) => {
+                self.limits.push((event.time, event.id, limit.clone()));
+            }
+            EventKind::Reported(Event::Gnb(gnb::Event::Full)) => {
+                self.phones_full.get_or_insert(event.id);
+            }
+            EventKind::Reported(Event::Step(StepEvent::Began { event: seen, .. }))
+                if seen.is_some() =>
+            {
+                self.began.get_or_insert((event.time, *seen));
+            }
+            _ => {}
+        }
+    }
 }
 
 /// Also while a step holds, and while messages wait.
