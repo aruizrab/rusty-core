@@ -89,7 +89,7 @@ WebAssembly or the storage of the browser is full, so be careful with scenarios 
 
 ## How large a run can be
 
-Measured on 28 December 2026, and the recording without JSONL a day earlier, in headless Chromium, in a virtual machine with 4 cores, with phones that all open a data session
+Measured on 28 December 2026, the downloads on the 30th and the recording without JSONL on the 27th, in headless Chromium, in a virtual machine with 4 cores, with phones that all open a data session
 and use it like smartphones for up to a minute:
 
 | What | Measured | Limit in CI |
