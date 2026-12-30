@@ -53,6 +53,19 @@ pub(crate) struct Connection {
     pub tracking_area: Tai,
 }
 
+/// A phone at a gNB, as the AMF knows it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct OnN2 {
+    /// Who it is, once it proved that.
+    pub supi: Option<Supi>,
+    /// The gNB.
+    pub gnb: NodeId,
+    /// The number that the gNB gave it. `None` if that was only asked to take it over.
+    pub ran_id: Option<RanUeNgapId>,
+    /// The one that the AMF gave it there.
+    pub amf_id: AmfUeNgapId,
+}
+
 /// A phone that is connected.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 struct Phone {
@@ -600,6 +613,32 @@ impl Phones {
     pub(crate) fn connected(&self) -> usize {
         let phones = self.by_id.values();
         phones.filter(|phone| !phone.is_second).count()
+    }
+
+    /// All connections, also second ones, and those that a gNB was asked for.
+    pub(crate) fn connections(&self) -> impl Iterator<Item = OnN2> {
+        let there = self.by_id.iter().map(|(&amf_id, phone)| OnN2 {
+            supi: self.supi(self.moves_to(amf_id).unwrap_or(amf_id)),
+            gnb: phone.connection.gnb,
+            ran_id: Some(phone.connection.ran_id),
+            amf_id,
+        });
+        let asked_for = self.moving.iter().filter_map(|(&amf_id, id)| {
+            let phone = self.by_id.get(id)?;
+            let gnb = phone.handover.as_ref()?.gnb();
+            (!self.by_id.contains_key(&amf_id)).then_some(OnN2 {
+                supi: phone.supi,
+                gnb,
+                ran_id: None,
+                amf_id,
+            })
+        });
+        there.chain(asked_for)
+    }
+
+    /// Who has each temporary number.
+    pub(crate) fn temporary_numbers(&self) -> impl Iterator<Item = (Tmsi, Supi)> {
+        self.by_tmsi.iter().map(|(&tmsi, &supi)| (tmsi, supi))
     }
 
     /// How many are registered.

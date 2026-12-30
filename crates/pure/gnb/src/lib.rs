@@ -103,6 +103,7 @@ mod user_plane;
 mod xn;
 mod xn_handover;
 
+pub use forwarding::PassedOn;
 pub use message::{
     Command, Downlink, DropReason, Event, HandoverCause, HandoverPath, Message, Rate,
     ReleaseReason, Timer, Uplink, WhyNoHandover,
@@ -122,10 +123,10 @@ use rusty_core_codec::{
     },
     session::{Ambr, Protected},
     traffic::Amount,
-    xnap::CauseRadioNetwork,
+    xnap::{CauseRadioNetwork, UeXnapId},
 };
 use rusty_core_node::{Input, Node, NodeId, TimerId};
-use rusty_core_types::{GnbId, PduSessionId, Plmn, Snssai, Tac, Tai};
+use rusty_core_types::{GnbId, PduSessionId, Plmn, Snssai, Tac, Tai, Teid};
 use serde::{Deserialize, Serialize};
 
 use admission::turn_away;
@@ -264,6 +265,33 @@ impl Config {
     }
 }
 
+/// A phone, as a gNB and the AMF call it on N2.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct OnN2 {
+    /// `None` if the phone is not here yet, or not any more.
+    pub phone: Option<NodeId>,
+    /// The number that the gNB gave it.
+    pub ran_id: ngap::RanUeNgapId,
+    /// The one that the AMF gave it, once the gNB knows that.
+    pub amf_id: Option<ngap::AmfUeNgapId>,
+    /// If it goes to another gNB over Xn or comes from there, what the old and the new one call it, once
+    /// this gNB knows that.
+    pub on_xn: Option<(UeXnapId, Option<UeXnapId>)>,
+}
+
+/// The tunnels of a data session at a gNB.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Tunnels {
+    /// The session.
+    pub session: PduSessionId,
+    /// Where the UPF sends packets.
+    pub downlink: Teid,
+    /// Where the gNB sends them.
+    pub uplink: Teid,
+    /// Where the old gNB of the phone sends those that it still gets, if it may.
+    pub from_gnb: Option<Teid>,
+}
+
 /// How far the gNB got with its AMF.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 enum Setup {
@@ -341,6 +369,33 @@ impl Gnb {
     #[must_use]
     pub fn limit(&self, phone: NodeId) -> Option<Ambr> {
         self.connections.of_phone(phone)?.limit
+    }
+
+    /// What it has for each phone on N2, in the order of its numbers. That includes phones that are on their way
+    /// here, and those that are gone until the AMF has let them go too.
+    pub fn connections(&self) -> impl Iterator<Item = OnN2> {
+        self.connections.iter().map(|it| OnN2 {
+            phone: it.phone,
+            ran_id: it.ran_id,
+            amf_id: it.amf_id,
+            on_xn: self.handovers.numbers_on_xn(it.ran_id),
+        })
+    }
+
+    /// The tunnels of one of its [`Self::connections`], in the order of the numbers of its sessions.
+    pub fn tunnels(&self, connection: ngap::RanUeNgapId) -> impl Iterator<Item = Tunnels> {
+        let sessions = self.sessions.of(connection);
+        sessions.map(|(session, data)| Tunnels {
+            session,
+            downlink: data.downlink,
+            uplink: data.uplink.teid,
+            from_gnb: self.forwards.tunnel_from_gnb(data.downlink),
+        })
+    }
+
+    /// The tunnels whose packets it passes on, because the phone has left.
+    pub fn passed_on(&self) -> impl Iterator<Item = PassedOn> {
+        self.forwards.away()
     }
 
     /// The data sessions of a phone that are set up, in the order of their numbers.

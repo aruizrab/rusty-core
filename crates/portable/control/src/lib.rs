@@ -32,7 +32,7 @@ use std::fmt;
 use std::time::Duration;
 
 use prost::Message;
-use rusty_core_dataset::{ReachedLimit, VERSION};
+use rusty_core_dataset::{History, ReachedLimit, VERSION};
 use rusty_core_node::Observer;
 use rusty_core_playback::Playback;
 use rusty_core_setup::AnyNode;
@@ -456,6 +456,13 @@ impl Control {
     #[must_use]
     pub fn playback(&self, run: &str) -> Option<&Playback> {
         self.run(run).ok().map(Run::playback)
+    }
+
+    /// What such a program has to know to [record](rusty_core_dataset::Recorder::join) a run from now
+    /// on.
+    #[must_use]
+    pub fn history(&self, run: &str) -> Option<&History> {
+        self.run(run).ok().map(|run| run.events().history())
     }
 
     /// The limit that a run has reached, so that it cannot go on.
