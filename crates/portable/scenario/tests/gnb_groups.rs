@@ -393,9 +393,11 @@ fn each_gnb_of_a_group_has_its_limits() {
     assert_eq!(phones("masts-5"), Some(2));
     assert_eq!(phones("town"), None);
 
-    // What is wrong is said once.
-    let found = Scenario::parse(&with("{cell: {queue: 1MB}}")).expect_err("wrong");
-    assert_eq!(found.len(), 1, "{found:?}");
+    // What is wrong is said once, also if two things are.
+    for (limits, mistakes) in [("{cell: {queue: 1MB}}", 1), ("{cell: {queue: 1kB}}", 2)] {
+        let found = Scenario::parse(&with(limits)).expect_err("wrong");
+        assert_eq!(found.len(), mistakes, "{found:?}");
+    }
 }
 
 /// Phones of ten groups can move between a thousand gNBs, which all twenty UPFs reach. Comparing each pair

@@ -651,8 +651,11 @@ impl Problems {
     /// Returns them in the order of the file, if there are any.
     pub(crate) fn into_result(mut self) -> Result<(), Vec<Problem>> {
         (self.found).sort_by_key(|problem| (problem.line, problem.column));
-        // The gNBs of a group are at the same place, and often wrong for the same reason.
-        self.found.dedup();
+        // The gNBs of a group are at the same place, and often wrong for the same reasons.
+        let mut said = BTreeSet::new();
+        self.found.retain(|problem| {
+            said.insert((problem.line, problem.column, problem.message.clone()))
+        });
         if self.found.is_empty() {
             Ok(())
         } else {
