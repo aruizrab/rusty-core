@@ -260,9 +260,7 @@ fn message_name(message: &Message) -> String {
         Message::PcfCommand(pcf::Command::EndLimit) => {
             "command to end the limit for phones".to_owned()
         }
-        Message::GnbCommand(gnb::Command::AddNeighbor { neighbor, .. }) => {
-            format!("command to let phones go to gNB {} too", neighbor.id)
-        }
+        Message::GnbCommand(command) => gnb_command_name(command),
         Message::NssfCommand(command) => nssf_command_name(command),
     }
 }
@@ -311,6 +309,19 @@ const fn nausf_name(message: &nausf::Message) -> &'static str {
             Err(_) => "authentication error",
         },
     }
+}
+
+fn gnb_command_name(command: &gnb::Command) -> String {
+    let name = match command {
+        gnb::Command::AddNeighbor { neighbor, .. } => {
+            return format!("command to let phones go to gNB {} too", neighbor.id);
+        }
+        gnb::Command::AddSecond { .. } => "command to use a second gNB",
+        gnb::Command::MoveSessions { .. } => "command to move sessions between two gNBs",
+        gnb::Command::ReleaseSecond { .. } => "command to stop using a second gNB",
+        gnb::Command::ReplaceSecond { .. } => "command to use another second gNB",
+    };
+    name.to_owned()
 }
 
 const fn nsmf_name(message: &nsmf::Message) -> &'static str {
@@ -455,6 +466,8 @@ fn uplink_name(uplink: &gnb::Uplink) -> String {
         gnb::Uplink::Data { packet, .. } => return packet_name(packet),
         gnb::Uplink::HearsBetter(_) => "report of a better gNB",
         gnb::Uplink::Arrive { .. } => "arrival from another gNB",
+        gnb::Uplink::LostSecond { .. } => "loss of the second gNB",
+        gnb::Uplink::UsesSecond { .. } => "answer that it uses a second gNB",
         gnb::Uplink::Listen(_) => "phone listens for pages",
         gnb::Uplink::StopListening(_) => "phone ignores pages",
         gnb::Uplink::Release => "loss of the radio connection",
@@ -472,6 +485,9 @@ fn downlink_name(downlink: &gnb::Downlink) -> String {
         gnb::Downlink::HandOver { .. } => "command to go to another gNB",
         gnb::Downlink::NewKey(_) => "command to use its new keys",
         gnb::Downlink::Arrived => "welcome from the new gNB",
+        gnb::Downlink::LeaveSecond => "command to leave the second gNB",
+        gnb::Downlink::SecondServes(_) => "sessions of the second gNB",
+        gnb::Downlink::UseSecond { .. } => "command to use a second gNB",
         gnb::Downlink::Page(_) => "page",
         gnb::Downlink::Release => "radio connection release",
         gnb::Downlink::NoConnection => "missing connection",
@@ -1412,6 +1428,59 @@ fn gnb_event(event: &gnb::Event, names: &BTreeMap<NodeId, String>) -> String {
             "got no answer from the AMF about a lost phone with number {} and forgot it",
             ran_ue_id.0
         ),
+        gnb::Event::SecondGnbRequested { phone, gnb } => {
+            format!("asks {} to serve {} too", name(gnb), name(phone))
+        }
+        gnb::Event::SecondGnbNotAdded { phone, gnb, cause } => format!(
+            "does not get {} as second gNB of {}: {}",
+            name(gnb),
+            name(phone),
+            xn_reason(*cause)
+        ),
+        gnb::Event::SecondGnbAdded { phone, gnb } => {
+            format!("shares {} with {}", name(phone), name(gnb))
+        }
+        gnb::Event::SecondGnbChanged { phone, gnb } => {
+            format!("changed what {} does for {}", name(gnb), name(phone))
+        }
+        gnb::Event::SecondGnbNotChanged { phone, gnb, cause } => format!(
+            "could not change all that {} does for {}: {}",
+            name(gnb),
+            name(phone),
+            xn_reason(*cause)
+        ),
+        gnb::Event::SecondGnbReleased { phone, gnb } => {
+            format!("no longer shares {} with {}", name(phone), name(gnb))
+        }
+        gnb::Event::SecondGnbNotAnswered { gnb } => {
+            format!(
+                "waited in vain for {} to end a second connection",
+                name(gnb)
+            )
+        }
+        gnb::Event::CommandIgnored { phone } => {
+            format!("cannot do what the operator wants with {}", name(phone))
+        }
+        gnb::Event::GuestExpected { gnb } => format!("expects a phone of {}", name(gnb)),
+        gnb::Event::GuestNotTaken { gnb, cause } => {
+            format!("cannot serve a phone of {}: {cause}", name(gnb))
+        }
+        gnb::Event::GuestArrived { phone } => format!("is the second gNB of {}", name(phone)),
+        gnb::Event::GuestChanged { gnb } => {
+            format!("changed what it does for a phone of {}", name(gnb))
+        }
+        gnb::Event::GuestNotChanged { gnb, cause } => format!(
+            "goes on with a phone of {} as before: {}",
+            name(gnb),
+            xn_reason(*cause)
+        ),
+        gnb::Event::GuestLeft { gnb, phone: None } => {
+            format!("no longer expects a phone of {}", name(gnb))
+        }
+        gnb::Event::GuestLeft {
+            gnb,
+            phone: Some(phone),
+        } => format!("no longer serves {} for {}", name(phone), name(gnb)),
         gnb::Event::Unexpected { from } => {
             format!("dropped an unexpected message from {}", name(from))
         }
@@ -1508,6 +1577,7 @@ fn refused_slices(slices: &[RefusedSlice]) -> String {
     list(slices)
 }
 
+#[expect(clippy::too_many_lines, reason = "a table with one entry per event")]
 fn phone_event(event: &ue::Event, names: &BTreeMap<NodeId, String>) -> Option<String> {
     Some(match event {
         // Like the measurements of the network, there are too many.
@@ -1602,6 +1672,8 @@ fn phone_event(event: &ue::Event, names: &BTreeMap<NodeId, String>) -> Option<St
         ue::Event::TrafficReceived { session, amount } => {
             format!("got {} of traffic in data session {session}", size(*amount))
         }
+        ue::Event::UsesSecondGnb { gnb } => format!("uses {} too", name(names, *gnb)),
+        ue::Event::LostSecondGnb => "lost its second gNB".to_owned(),
         ue::Event::HandedOver { to } => format!("moves to {}", name(names, *to)),
         ue::Event::NotArrived { at } => format!("got no answer from {}", name(names, *at)),
         ue::Event::Misbehaves(how) => format!("starts to {}", misbehavior(*how)),

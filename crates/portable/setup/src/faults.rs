@@ -257,6 +257,8 @@ const fn octets(message: &mut Message) -> Option<&mut Vec<u8>> {
         Message::Uplink(
             Uplink::HearsBetter(_)
             | Uplink::Arrive { .. }
+            | Uplink::UsesSecond { .. }
+            | Uplink::LostSecond { .. }
             | Uplink::Listen(_)
             | Uplink::StopListening(_)
             | Uplink::Release,
@@ -268,6 +270,9 @@ const fn octets(message: &mut Message) -> Option<&mut Vec<u8>> {
             | Downlink::HandOver { .. }
             | Downlink::NewKey(_)
             | Downlink::Arrived
+            | Downlink::UseSecond { .. }
+            | Downlink::SecondServes(_)
+            | Downlink::LeaveSecond
             | Downlink::Page(_)
             | Downlink::Release
             | Downlink::NoConnection,

@@ -2,13 +2,18 @@
 //!
 //! It follows SEC 1, version 2, with the changes of §C.3.2 and §C.3.3.
 
-use alloc::vec::Vec;
+use alloc::{boxed::Box, sync::Arc, vec::Vec};
 use core::fmt;
 
 use aes::Aes128;
 use ctr::{
     Ctr32BE,
     cipher::{KeyIvInit as _, StreamCipher as _},
+};
+use curve25519_dalek::{
+    MontgomeryPoint,
+    edwards::EdwardsBasepointTable,
+    traits::{BasepointTable as _, IsIdentity as _},
 };
 use hmac::Mac as _;
 use p256::elliptic_curve::sec1::ToSec1Point as _;
@@ -42,9 +47,33 @@ impl Profile {
 }
 
 /// The public key of a home network, with which its phones conceal their identity.
+///
+/// Clones share their memory.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(try_from = "Vec<u8>", into = "Vec<u8>")]
-pub struct HomeNetworkPublicKey(Point);
+pub struct HomeNetworkPublicKey(Arc<Prepared>);
+
+/// A public key, with what makes it faster to use often.
+struct Prepared {
+    point: Point,
+    /// Multiples of the point, about 30 KiB. Only for profile A.
+    multiples: Option<Box<EdwardsBasepointTable>>,
+}
+
+/// The multiples follow from the point.
+impl PartialEq for Prepared {
+    fn eq(&self, other: &Self) -> bool {
+        self.point == other.point
+    }
+}
+
+impl Eq for Prepared {}
+
+impl fmt::Debug for Prepared {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.point.fmt(f)
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Point {
@@ -83,7 +112,7 @@ impl HomeNetworkPrivateKey {
     #[must_use]
     pub fn public_key(&self, profile: Profile) -> Option<HomeNetworkPublicKey> {
         let secret = PrivateKey::new(profile, self.as_bytes())?;
-        Some(HomeNetworkPublicKey(secret.public_key()))
+        Some(secret.public_key().into())
     }
 
     /// Recovers what [`HomeNetworkPublicKey::conceal`] was given (§C.3.3).
@@ -112,11 +141,29 @@ impl HomeNetworkPrivateKey {
 impl HomeNetworkPublicKey {
     /// The profile that the key belongs to.
     #[must_use]
-    pub const fn profile(&self) -> Profile {
-        match self.0 {
+    pub fn profile(&self) -> Profile {
+        match self.0.point {
             Point::A(_) => Profile::A,
             Point::B(_) => Profile::B,
         }
+    }
+
+    /// The same key, prepared for many phones: with profile A, each needs about a third of the
+    /// time to agree on a secret with it. Preparing takes as long as a few phones and 30 KiB, which
+    /// clones share. A key that was read from a snapshot is not prepared.
+    #[must_use]
+    pub fn prepared(self) -> Self {
+        let Point::A(key) = &self.0.point else {
+            return self;
+        };
+        // Both points with this coordinate give the same secret. There is none if the key is not on
+        // the curve but on its twist, which also gives a secret, only not this way.
+        let point = MontgomeryPoint(key.to_bytes()).to_edwards(0);
+        let multiples = point.map(|point| Box::new(EdwardsBasepointTable::create(&point)));
+        Self(Arc::new(Prepared {
+            point: self.0.point,
+            multiples,
+        }))
     }
 
     /// Conceals the subscriber's part of an identity (§C.3.2). The output has the
@@ -130,7 +177,7 @@ impl HomeNetworkPublicKey {
         loop {
             fill_random(&mut *octets);
             let secret = PrivateKey::new(self.profile(), &octets);
-            let shared = secret.as_ref().and_then(|secret| secret.agree(&self.0));
+            let shared = secret.as_ref().and_then(|secret| self.0.agree(secret));
             if let (Some(secret), Some(shared)) = (secret, shared) {
                 let mut output = secret.public_key().octets();
                 let keys = Keys::derive(&shared, &output);
@@ -147,7 +194,7 @@ impl HomeNetworkPublicKey {
 /// The octets of §C.3.4: 32 for profile A, and a compressed point for profile B.
 impl From<HomeNetworkPublicKey> for Vec<u8> {
     fn from(key: HomeNetworkPublicKey) -> Self {
-        key.0.octets()
+        key.0.point.octets()
     }
 }
 
@@ -156,12 +203,34 @@ impl TryFrom<Vec<u8>> for HomeNetworkPublicKey {
 
     fn try_from(octets: Vec<u8>) -> Result<Self, InvalidPublicKey> {
         let point = Point::new(&octets).ok_or(InvalidPublicKey)?;
-        let key = Self(point);
+        let key = Self::from(point);
         // Any private key shows whether one can agree on a secret with this key at all.
         PrivateKey::new(key.profile(), &[1; 32])
             .and_then(|any| any.agree(&point))
             .map(|_| key)
             .ok_or(InvalidPublicKey)
+    }
+}
+
+impl From<Point> for HomeNetworkPublicKey {
+    fn from(point: Point) -> Self {
+        Self(Arc::new(Prepared {
+            point,
+            multiples: None,
+        }))
+    }
+}
+
+impl Prepared {
+    /// What [`PrivateKey::agree`] gives.
+    fn agree(&self, secret: &PrivateKey) -> Option<Zeroizing<[u8; 32]>> {
+        let (PrivateKey::A(secret), Some(multiples)) = (secret, &self.multiples) else {
+            return secret.agree(&self.point);
+        };
+        let shared = multiples
+            .mul_base_clamped(secret.to_bytes())
+            .to_montgomery();
+        (!shared.is_identity()).then(|| Zeroizing::new(shared.to_bytes()))
     }
 }
 

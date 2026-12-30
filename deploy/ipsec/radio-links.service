@@ -1,0 +1,19 @@
+# Loads the firewall of the links before the network is there. Not in /etc/nftables.conf, because that file deletes the
+# rules of all others, such as Docker and ufw, whenever it is loaded.
+[Unit]
+Description=Drop N2 and N3 outside of IPsec
+Wants=network-pre.target
+Before=network-pre.target
+# If that one is used too, nftables.conf in this directory loads these rules again after it.
+After=nftables.service
+DefaultDependencies=no
+Conflicts=shutdown.target
+Before=shutdown.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/sbin/nft --file /etc/radio-links.nft
+
+[Install]
+WantedBy=sysinit.target
