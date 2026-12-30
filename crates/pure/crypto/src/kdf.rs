@@ -273,6 +273,14 @@ impl KGnb {
     pub fn for_target(&self, cell: TargetCell) -> Self {
         target_key(self.as_bytes(), cell)
     }
+
+    /// Annex A.16: `K_SN`, the key for the second gNB of a phone. The counter may never have the
+    /// same value twice for one key (§6.10.3.1).
+    #[must_use]
+    pub fn for_second_gnb(&self, counter: u16) -> Self {
+        let counter = counter.to_be_bytes();
+        Self::from_bytes(*kdf(self.as_bytes(), 0x79, &[Input::fixed(&counter)]))
+    }
 }
 
 impl NextHop {

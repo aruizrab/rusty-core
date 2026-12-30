@@ -16,6 +16,8 @@ says how a new section is made.
   where it was, and no longer fails for each recording that is there.
 - `batch` has the new option [`--then`](docs/scenarios.md#a-program-of-your-own), which gives each recording to a program of
   yours, for example to compress it and send it away. With `--then-delete`, the local copy is deleted afterwards.
+- [On servers and clusters](docs/clusters.md) has a service for a server and a job for Kubernetes that run a batch, and says what
+  programs that start many runs can rely on.
 - **Breaking:** scenario files have format 2, in which everything that happens is a step with a name in
   [`timeline`](docs/scenarios.md#steps), and files in format 1 are refused. `rusty-core validate` says for each place in
   an old file what to write instead, and [Files in format 1](docs/scenarios.md#files-in-format-1) lists the changes.
@@ -38,6 +40,8 @@ says how a new section is made.
 - The web console says what is wrong with a recording that is damaged, or made to be too much for a browser, and does not freeze.
 - The web console opens a run in which something goes wrong on a phone that a fault strikes, and shows in the list where a lost
   message was going.
+- In the web console, *Why it happened* says how strong a phone heard its gNB when it asked for another one, and takes
+  what repeats, such as a timer, as one line.
 - One command installs, updates and removes Rusty Core on Linux, without root. See [Installing](docs/install.md). The readme and
   the landing page use it, and the quick start uses a released program too, so nobody has to build Rusty Core to try it.
   [Building it yourself](CONTRIBUTING.md#build-and-run) is described for contributors.
@@ -58,17 +62,6 @@ says how a new section is made.
 - If a phone moves to another gNB before a message of the AMF has reached it, and its old gNB says so with a NAS Non
   Delivery Indication, the AMF sends the message again through the new gNB. Before, it reported the indication as
   `Unreadable`.
-- A phone keeps its connection and its data sessions if the message with which it connects comes twice, and if it asks for
-  service during a handover. After a handover, the new gNB no longer keeps sessions that ended or stayed behind.
-  A scenario with such faults gives another run.
-- A phone whose data session ends while it goes to another gNB over Xn learns it as soon as it is there. Before, it could
-  lose its connection, and kept the session for 16 seconds. A gNB now gives every message back to the core that it cannot
-  deliver, because the phone has left or is lost. If a phone opens a data session at that moment, it gets it 2 seconds
-  later at the new gNB, and not after 16.
-- A gNB that restarts goes on counting where it stopped. Before, a late message for one phone could reach another one, or
-  end its connection.
-- If the network closes a data session while the phone updates its registration, the phone learns it 2 seconds later, and
-  no longer after 16.
 - The new command `call` makes every call of the [control API](docs/control-api.md) from the command line,
   one at a time for scripts or as a prompt, on this machine or another. See [Command line](docs/control-api.md#command-line).
 - `Step` of the [control API](docs/control-api.md) can go on by a number of `messages`.

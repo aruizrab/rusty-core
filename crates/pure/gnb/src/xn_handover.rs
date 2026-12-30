@@ -14,7 +14,7 @@ use rusty_core_codec::{
         self, AmfUeNgapId, CauseTransport, CellIdentity, CriticalityDiagnostics, GlobalCell,
         PathNotSwitchedTransfer, PathSwitchRequest, PathSwitchRequestAcknowledge,
         PathSwitchRequestFailure, PathSwitchTransfer, PathSwitchedTransfer, RanUeNgapId,
-        SessionItem, SetupRequestTransfer, Transfer, Tunnel, TunnelAddress,
+        SessionItem, SetupRequestTransfer, Transfer,
     },
     rrc,
     session::{Ambr, BitRate},
@@ -93,16 +93,6 @@ struct Switch {
 }
 
 impl Handovers {
-    fn new_source_id(&mut self) -> UeXnapId {
-        loop {
-            self.last_source_id = self.last_source_id.wrapping_add(1);
-            let id = UeXnapId(self.last_source_id);
-            if !self.asked.contains_key(&id) {
-                return id;
-            }
-        }
-    }
-
     /// The phone that another gNB names with the number of a try, if that gNB was asked.
     fn asked_for(&self, gnb: NodeId, source_id: UeXnapId) -> Option<(RanUeNgapId, OnXn)> {
         let id = *self.asked.get(&source_id)?;
@@ -120,7 +110,7 @@ impl Handovers {
 
     /// Notes that the gNB heard of a try of another one, by its request or its cancellation. Returns
     /// whether that was the first time.
-    fn is_new(&mut self, gnb: NodeId, source_id: UeXnapId, now: Time) -> bool {
+    pub(crate) fn is_new(&mut self, gnb: NodeId, source_id: UeXnapId, now: Time) -> bool {
         let tries = self.tries_of_others.entry(gnb).or_default();
         while (tries.front()).is_some_and(|(_, since)| now.since(*since) >= MEMORY) {
             tries.pop_front();
@@ -151,6 +141,21 @@ impl Handovers {
 }
 
 impl Gnb {
+    /// A new number for a phone about which this gNB talks to another one. It is no other's, also not
+    /// that of a phone with two gNBs.
+    pub(crate) fn new_xnap_id(&mut self) -> UeXnapId {
+        loop {
+            self.handovers.last_source_id = self.handovers.last_source_id.wrapping_add(1);
+            let id = UeXnapId(self.handovers.last_source_id);
+            let is_used = self.handovers.asked.contains_key(&id)
+                || self.seconds.uses(id)
+                || self.guests.uses(id);
+            if !is_used {
+                return id;
+            }
+        }
+    }
+
     /// Asks another gNB over Xn to take over a phone (§8.2.1.2). Returns whether that was possible.
     pub(crate) fn ask_over_xn(
         &mut self,
@@ -173,7 +178,7 @@ impl Gnb {
             return false;
         };
         let history = History(self.history(connection, ctx.now()));
-        let source_id = self.handovers.new_source_id();
+        let source_id = self.new_xnap_id();
         let request = HandoverRequest {
             source_id,
             cause: Cause::RadioNetwork(CauseRadioNetwork::HandoverDesirableForRadioReasons),
@@ -203,14 +208,8 @@ impl Gnb {
         let context = self.handovers.contexts.get(&connection.ran_id)?;
         let (key, chaining_count) = context.key_for(neighbor.cell.as_target()?);
         let sessions = self.sessions.of(connection.ran_id);
-        let sessions = sessions.map(|(session, data)| SessionToSetUp {
-            session,
-            slice: data.slice,
-            ambr: data.ambr,
-            uplink: data.uplink,
-            session_type: data.session_type,
-            flows: data.flows.clone(),
-            forwarding: data.flows.iter().map(|flow| flow.id).collect(),
+        let sessions = sessions.map(|(session, data)| {
+            data.to_set_up(session, data.flows.iter().map(|flow| flow.id).collect())
         });
         let no_limit = Ambr {
             downlink: BitRate::MAX,
@@ -265,6 +264,7 @@ impl Gnb {
         self.forward_to(gnb, phone, id, admitted);
         self.deliver_before_leaving(id, ctx);
         self.handovers.enter(id, Stage::Left, ctx);
+        self.end_second(id, CauseRadioNetwork::MnMobility, ctx);
         let without = self.stay_behind(id, |id| admitted.iter().any(|it| it.session == id));
         let downlink = Downlink::HandOver {
             to: gnb,
@@ -301,6 +301,9 @@ impl Gnb {
         message: &UeContextRelease,
         ctx: &mut Ctx<'_>,
     ) {
+        if self.may_forget_guest(gnb, message, ctx) {
+            return;
+        }
         let asked = self.handovers.asked_for(gnb, message.source_id);
         // The gNB notes the number just before it sends the phone away.
         let asked = asked.filter(|(_, xn)| xn.target_id == Some(message.target_id));
@@ -408,7 +411,7 @@ impl Gnb {
 
     /// Sets up the sessions of a phone that is not there yet. Returns those that work, and those
     /// that do not with what to tell the SMF.
-    fn take_sessions(
+    pub(crate) fn take_sessions(
         &mut self,
         ran_ue_id: RanUeNgapId,
         sessions: Vec<SessionToSetUp>,
@@ -561,10 +564,7 @@ impl Gnb {
         let failed = listed(from.failed.clone());
         let sessions = self.sessions.of(id).filter_map(|(session, data)| {
             let transfer = PathSwitchTransfer {
-                downlink: Tunnel {
-                    address: TunnelAddress::V4(self.config.n3_address),
-                    teid: data.downlink,
-                },
+                downlink: self.tunnel_to(data.downlink),
                 flows: data.flows.iter().map(|flow| flow.id).collect(),
             };
             // What the gNB says about a session is never too much for the encoder.
