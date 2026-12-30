@@ -741,7 +741,7 @@
         "back_off": {
           "$ref": "#/$defs/TimeOrNone",
           "default": "30min",
-          "description": "Only for the AMF: the most that phones stay away that it turns away while it is full. It chooses a time from\nhalf of this on for each. `none` if it turns nobody away."
+          "description": "Only for the AMF and the SMF: the most that phones stay away that the AMF turns away while it is full, or wait for a\ndata session that the SMF refuses then. It chooses a time from half of this on for each. `none` if it turns nobody\naway."
         },
         "queue": {
           "$ref": "#/$defs/CountOrNone",

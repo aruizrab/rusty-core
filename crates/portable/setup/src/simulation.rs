@@ -13,8 +13,8 @@ use rusty_core_gnb::{self as gnb, Gnb};
 use rusty_core_node::{EventId, NodeId, Observer, Time};
 use rusty_core_radio::RadioMap;
 use rusty_core_scenario::{
-    ASK_GNBS, Added, BACK_OFF, Gnb as GnbSection, Group, Name, NamedStep, Phone as PhoneSection,
-    Radio, Scenario, Subscription, What,
+    ASK_GNBS, Added, BACK_OFF, FunctionLimits, Gnb as GnbSection, Group, Name, NamedStep,
+    Phone as PhoneSection, Radio, Scenario, Subscription, What,
 };
 use rusty_core_sim::{DuplicateNode, Report, Sim};
 use rusty_core_types::{GnbId, Imei, Imeisv, InvalidIdentifier, Plmn, Supi, Tai};
@@ -23,7 +23,7 @@ use rusty_core_ue::{self as ue, ConcealmentKey, Phone, WrongNetwork};
 
 use crate::{
     AnyNode, Between, Event, Expected, Faults, Message, SimKeys,
-    core::{AMF, AMF_NAME, Core, SMF, UDM, UPF},
+    core::{AMF, AMF_NAME, Core, Defenses, SMF, SMF_NAME, UDM, UPF},
     home_network_key,
     limits::{Limits, NetworkLimits, changes::Changes, limits_of, network_limits},
     measurements::Measurements,
@@ -678,17 +678,19 @@ fn neighbors<'a>(
     })
 }
 
-/// What the AMF does while it is full: for how long it turns phones away, and how long it waits before it asks the gNBs
-/// for more or fewer of them.
-fn defenses(scenario: &Scenario) -> (Option<Duration>, Option<Duration>) {
-    let mut functions = scenario.limits.functions.iter();
-    let amf = functions.find(|(name, _)| name.as_str() == AMF_NAME);
-    let time = |written: Option<Duration>, usual| {
+/// What functions do while they are full.
+fn defenses(scenario: &Scenario) -> Defenses {
+    let functions = &scenario.limits.functions;
+    let of = |name: &str, key: fn(&FunctionLimits) -> Option<Duration>, usual| {
+        let mut named = functions.iter().filter(|(other, _)| other.as_str() == name);
+        let written = named.next().and_then(|(_, limits)| key(limits));
         Some(written.unwrap_or(usual)).filter(|time| !time.is_zero())
     };
-    let written = amf.map(|(_, limits)| (limits.back_off, limits.ask_gnbs));
-    let (back_off, ask_gnbs) = written.unwrap_or_default();
-    (time(back_off, BACK_OFF), time(ask_gnbs, ASK_GNBS))
+    Defenses {
+        amf_back_off: of(AMF_NAME, |amf| amf.back_off, BACK_OFF),
+        ask_gnbs: of(AMF_NAME, |amf| amf.ask_gnbs, ASK_GNBS),
+        smf_back_off: of(SMF_NAME, |smf| smf.back_off, BACK_OFF),
+    }
 }
 
 #[cfg(test)]

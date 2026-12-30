@@ -409,6 +409,8 @@ pub enum Error {
     ContextNotFound,
     /// `INSUFFICIENT_RESOURCES_SLICE_DNN`: for example, no address is free.
     InsufficientResources,
+    /// `DNN_CONGESTION`: the SMF has too much to do for this data network.
+    DnnCongestion,
     /// `HANDOVER_RESOURCE_ALLOCATION_FAILURE`: the new gNB does not take the session.
     HandoverRefused,
     /// `LATE_OVERLAPPING_REQUEST`: the phone has a session with this number for which the AMF asked

@@ -411,6 +411,8 @@ pub enum Timer {
     ServicePause,
     /// T3580 or T3582: the network did not answer a request about this data session.
     SessionAnswer(PduSessionId),
+    /// T3396, T3584 or T3585: the core may have room for this data session now.
+    OpenAgain(PduSessionId),
     /// Nobody answered the ping with this number.
     PingAnswer(u16),
     /// Time for the next burst of traffic.
@@ -523,6 +525,13 @@ pub enum Event {
         session: PduSessionId,
         /// Why.
         reason: SessionFailure,
+    },
+    /// The phone may not ask for a data session now, because the network has too much to do. It asks again.
+    SessionPostponed {
+        /// Its number.
+        session: PduSessionId,
+        /// How long it waits before that.
+        after: Duration,
     },
     /// The network changed an open data session.
     SessionChanged {

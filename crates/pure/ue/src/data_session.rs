@@ -68,6 +68,8 @@ pub(crate) struct DataSessions {
     /// it. If the network did not get the confirmation, it closes the session again in
     /// that transaction (§6.3.3.3).
     closed: SmallMap<PduSessionId, Transaction>,
+    /// The sessions that the network had no room for, and the timers after which the phone asks for them again.
+    postponed: SmallMap<PduSessionId, (Wanted, TimerId)>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -83,7 +85,7 @@ struct Entry {
 /// The states of TS 24.501 §6.1.3.2 that are implemented, without the inactive one.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 enum State {
-    Opening(Procedure),
+    Opening(Procedure, SessionType),
     Open(Box<DataSession>),
     /// The session is absent if the phone could not use what the network offered.
     Closing(Procedure, Option<Box<DataSession>>),
@@ -128,7 +130,7 @@ impl Procedure {
 impl State {
     const fn procedure(&self) -> Option<&Procedure> {
         match self {
-            Self::Opening(procedure) | Self::Closing(procedure, _) => Some(procedure),
+            Self::Opening(procedure, _) | Self::Closing(procedure, _) => Some(procedure),
             Self::Open(_) => None,
         }
     }
@@ -140,7 +142,7 @@ impl DataSessions {
             .iter()
             .filter_map(|(id, entry)| match &entry.state {
                 State::Open(session) => Some((*id, &**session)),
-                State::Opening(_) | State::Closing(..) => None,
+                State::Opening(..) | State::Closing(..) => None,
             })
     }
 
@@ -202,7 +204,7 @@ impl DataSessions {
         let Some(known) = known else {
             return;
         };
-        let is_opening = |entry: &Entry| matches!(entry.state, State::Opening(_));
+        let is_opening = |entry: &Entry| matches!(entry.state, State::Opening(..));
         let there = self.all.iter().filter(|(_, entry)| !is_opening(entry));
         let gone: Vec<_> = there.map(|(id, _)| *id).collect();
         for id in gone.into_iter().filter(|id| !known.contains(id)) {
@@ -216,6 +218,26 @@ impl DataSessions {
         self.all.keys().copied().collect()
     }
 
+    /// What the phone asked for, if the network has not answered yet.
+    fn wanted(&self, id: PduSessionId) -> Option<Wanted> {
+        let Entry { dnn, state, .. } = self.all.get(&id)?;
+        let State::Opening(_, session_type) = state else {
+            return None;
+        };
+        Some(Wanted {
+            session: id,
+            session_type: *session_type,
+            dnn: dnn.clone(),
+        })
+    }
+
+    /// The phone asks for this session now, or does not want it any more.
+    fn no_longer_postponed(&mut self, id: PduSessionId, ctx: &mut Ctx<'_>) -> Option<Wanted> {
+        let (wanted, timer) = self.postponed.remove(&id)?;
+        ctx.cancel_timer(timer);
+        Some(wanted)
+    }
+
     fn is_closing(&self, id: PduSessionId) -> bool {
         let state = self.all.get(&id).map(|entry| &entry.state);
         matches!(state, Some(State::Closing(..)))
@@ -226,7 +248,7 @@ impl DataSessions {
             return Procedures::OfNetwork;
         };
         match self.all.get(&id).map(|entry| &entry.state) {
-            Some(State::Opening(procedure)) if procedure.transaction == transaction => {
+            Some(State::Opening(procedure, _)) if procedure.transaction == transaction => {
                 Procedures::Opening
             }
             Some(State::Closing(procedure, _)) if procedure.transaction == transaction => {
@@ -251,7 +273,7 @@ impl DataSessions {
             return;
         };
         match entry.state {
-            State::Opening(_) => ctx.emit(|| Event::SessionNotOpened {
+            State::Opening(..) => ctx.emit(|| Event::SessionNotOpened {
                 session: id,
                 reason,
             }),
@@ -270,6 +292,9 @@ impl DataSessions {
         let ids: Vec<_> = self.all.keys().copied().collect();
         for id in ids {
             self.drop_session(id, SessionFailure::RegistrationEnded, ctx);
+        }
+        for (_, timer) in self.postponed.values() {
+            ctx.cancel_timer(*timer);
         }
     }
 
@@ -316,7 +341,7 @@ impl DataSessions {
                 });
             }
             Some(Entry {
-                state: State::Opening(_) | State::Closing(_, None),
+                state: State::Opening(..) | State::Closing(_, None),
                 ..
             }) => self.drop_session(id, reason, ctx),
             Some(Entry {
@@ -407,6 +432,7 @@ impl Phone {
         ctx: &mut Ctx<'_>,
     ) {
         let id = wanted.session;
+        registered.sessions.no_longer_postponed(id, ctx);
         let refusal = if registered.sessions.has(id) || registered.will_open(id) {
             Some(SessionFailure::InUse)
         } else if self.waits.forbid(wanted.dnn.as_ref(), ctx.now()) {
@@ -419,6 +445,9 @@ impl Phone {
                 session: id,
                 reason,
             });
+            if matches!(reason, SessionFailure::MustWait) {
+                self.postpone(&mut registered.sessions, wanted, ctx);
+            }
             return;
         }
         if !registered.may_use_connection() {
@@ -433,7 +462,7 @@ impl Phone {
             ..EstablishmentRequest::default()
         };
         let procedure = self.start(registered, id, request.into(), ctx);
-        let state = State::Opening(procedure);
+        let state = State::Opening(procedure, session_type);
         let entry = Entry {
             dnn,
             state,
@@ -443,6 +472,57 @@ impl Phone {
         registered.sessions.all.insert(id, entry);
     }
 
+    /// The phone may not ask for a session at the moment. If that is because the network has too much to do, it asks
+    /// again as soon as it may. No clause says so, but whoever wanted the session still does.
+    fn postpone(&self, sessions: &mut DataSessions, wanted: Wanted, ctx: &mut Ctx<'_>) {
+        let now = ctx.now();
+        let Some(end) = self.waits.end_of_congestion(wanted.dnn.as_ref(), now) else {
+            return;
+        };
+        let (session, after) = (wanted.session, end.since(now));
+        let timer = ctx.set_timer(after, Timer::OpenAgain(session));
+        sessions.postponed.insert(session, (wanted, timer));
+        ctx.emit(|| Event::SessionPostponed { session, after });
+    }
+
+    /// Does what a timer of a session is for. The phone cancels them when its registration ends.
+    pub(crate) fn session_is_due(
+        &mut self,
+        id: PduSessionId,
+        act: fn(&mut Self, &mut Registered, PduSessionId, &mut Ctx<'_>),
+        ctx: &mut Ctx<'_>,
+    ) {
+        self.advance(ctx, |phone, state, ctx| match state {
+            PhoneState::Registered(mut registered) => {
+                act(phone, &mut registered, id, ctx);
+                phone.stay(registered, ctx)
+            }
+            state => state,
+        });
+    }
+
+    /// T3580 or T3582 expired.
+    pub(crate) fn not_answered(
+        &mut self,
+        registered: &mut Registered,
+        id: PduSessionId,
+        ctx: &mut Ctx<'_>,
+    ) {
+        self.repeat_session_request(registered, id, true, ctx);
+    }
+
+    /// The network may have room for a session that the phone still wants.
+    pub(crate) fn open_postponed(
+        &mut self,
+        registered: &mut Registered,
+        id: PduSessionId,
+        ctx: &mut Ctx<'_>,
+    ) {
+        if let Some(wanted) = registered.sessions.no_longer_postponed(id, ctx) {
+            self.open_session(registered, wanted, ctx);
+        }
+    }
+
     /// Asks to release a session (TS 24.501 §6.4.3.2).
     pub(crate) fn close_session(
         &mut self,
@@ -450,7 +530,8 @@ impl Phone {
         id: PduSessionId,
         ctx: &mut Ctx<'_>,
     ) {
-        if registered.will_open(id) {
+        let was_postponed = registered.sessions.no_longer_postponed(id, ctx).is_some();
+        if was_postponed || registered.will_open(id) {
             registered.withdraw(id);
             let reason = SessionFailure::Withdrawn;
             ctx.emit(|| Event::SessionNotOpened {
@@ -492,7 +573,7 @@ impl Phone {
     ) {
         let session = match entry.state {
             State::Open(session) => Some(session),
-            State::Opening(_) | State::Closing(..) => None,
+            State::Opening(..) | State::Closing(..) => None,
         };
         let request = ReleaseRequest { cause: Some(cause) };
         let procedure = self.start(registered, id, request.into(), ctx);
@@ -537,7 +618,9 @@ impl Phone {
         ctx: &mut Ctx<'_>,
     ) {
         let (procedure, request, dnn) = match &entry.state {
-            State::Opening(procedure) => (procedure, Some(RequestType::Initial), entry.dnn.clone()),
+            State::Opening(procedure, _) => {
+                (procedure, Some(RequestType::Initial), entry.dnn.clone())
+            }
             State::Closing(procedure, _) => (procedure, None, None),
             State::Open(_) => return,
         };
@@ -592,7 +675,7 @@ impl Phone {
             let is_closing = sessions.is_closing(id);
             let new = (!is_closing).then(|| sessions.new_transaction(&mut self.last_transaction));
             if let Some(Entry { state, .. }) = sessions.all.get_mut(&id)
-                && let (State::Opening(procedure), Some(new)) = (state, new)
+                && let (State::Opening(procedure, _), Some(new)) = (state, new)
             {
                 procedure.restart(new);
             }
@@ -613,7 +696,7 @@ impl Phone {
         let Some(entry) = registered.sessions.all.get_mut(&id) else {
             return;
         };
-        let (State::Opening(procedure) | State::Closing(procedure, _)) = &mut entry.state else {
+        let (State::Opening(procedure, _) | State::Closing(procedure, _)) = &mut entry.state else {
             return;
         };
         if procedure.sent >= MAX_SENT {
@@ -655,7 +738,7 @@ impl Phone {
     ) {
         let id = transport.session;
         if let Some(entry) = registered.sessions.all.get_mut(&id)
-            && let State::Opening(procedure) = &mut entry.state
+            && let State::Opening(procedure, _) = &mut entry.state
         {
             procedure.waits_for_timer = true;
         }
@@ -712,12 +795,16 @@ impl Phone {
             }
             // §6.4.1.4.
             (Body::EstablishmentReject(reject), Procedures::Opening) => {
-                if let Some(Entry { dnn, .. }) = registered.sessions.all.get(&id) {
+                let wanted = registered.sessions.wanted(id);
+                if let Some(Wanted { dnn, .. }) = &wanted {
                     let dnn = dnn.clone();
                     (self.waits).rejected(dnn, reject.cause, reject.back_off, ctx.now());
                 }
                 let reason = SessionFailure::Rejected(reject.cause);
                 registered.sessions.drop_session(id, reason, ctx);
+                if let Some(wanted) = wanted {
+                    self.postpone(&mut registered.sessions, wanted, ctx);
+                }
             }
             // The phone closes it anyway (§6.4.3.4).
             (Body::ReleaseReject(reject), Procedures::Closing) => {
@@ -968,7 +1055,7 @@ impl Phone {
             Procedures::OfNetwork => match sessions.all.get(&id).map(|entry| &entry.state) {
                 Some(State::Open(_) | State::Closing(..)) => None,
                 // The command is about an earlier session with this number (§6.4.1.6).
-                Some(State::Opening(_)) => {
+                Some(State::Opening(..)) => {
                     self.drop_message(ctx);
                     return;
                 }
@@ -1035,9 +1122,11 @@ impl Phone {
             return;
         };
         let procedure = sessions.procedure_of(id, message.transaction);
+        let mut again = None;
         match (message.body, procedure) {
             (Body::EstablishmentRequest(_), Procedures::Opening) => {
-                if let Some(Entry { dnn, .. }) = sessions.all.get(&id) {
+                again = sessions.wanted(id);
+                if let Some(Wanted { dnn, .. }) = &again {
                     let dnn = dnn.clone();
                     (self.waits).not_forwarded(dnn, cause, transport.back_off, ctx.now());
                 }
@@ -1053,6 +1142,9 @@ impl Phone {
             registered.needs_update();
         }
         (registered.sessions).drop_session(id, SessionFailure::NotForwarded(cause), ctx);
+        if let Some(wanted) = again {
+            self.postpone(&mut registered.sessions, wanted, ctx);
+        }
     }
 
     fn drop_message(&self, ctx: &mut Ctx<'_>) {

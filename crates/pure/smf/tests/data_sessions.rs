@@ -9,14 +9,20 @@
 #[expect(dead_code, reason = "other tests use the rest")]
 mod common;
 
-use std::{cell::RefCell, collections::BTreeMap, net::Ipv4Addr, rc::Rc, time::Duration};
+use std::{
+    cell::RefCell,
+    collections::{BTreeMap, BTreeSet},
+    net::Ipv4Addr,
+    rc::Rc,
+    time::Duration,
+};
 
 use common::{INTERNET, Network, UDM, UPF, deliver, smf_config};
 use rusty_core_codec::{
     gtpu,
     icmp::{Echo, EchoKind},
     nas::{
-        NasContainer,
+        self, NasContainer,
         sm::{
             self, Body, Direction, EstablishmentAccept, EstablishmentReject, EstablishmentRequest,
             Matches, PacketFilter, PduAddress, QosRule, ReleaseCommand, ReleaseComplete,
@@ -957,6 +963,64 @@ fn a_phone_that_may_not_have_a_session_is_refused() {
         core.answer_question(Ok(wrong));
         core.assert_refused(SystemFailure, NetworkFailure);
     }
+}
+
+/// TS 23.501 §5.19.7.3.
+#[test]
+fn an_smf_with_too_much_to_do_refuses_new_sessions() {
+    let mut core = Core::with(smf::Config {
+        back_off: Some(Duration::from_mins(10)),
+        ..config()
+    });
+    let open = core.opened(1);
+    core.sent();
+    core.reported();
+    core.network
+        .arrive_at_smf(OPERATOR, Message::Overloaded(true));
+    let mut times = BTreeSet::new();
+    for phone in 2..40 {
+        core.create(phone);
+        let refusal = core.created().unwrap_err();
+        assert_eq!(refusal.error, nsmf::Error::DnnCongestion);
+        let (transaction, body) = read(refusal.nas.as_ref());
+        let Body::EstablishmentReject(reject) = body else {
+            panic!("{body:?}");
+        };
+        assert_eq!(transaction, OPENING);
+        assert_eq!(reject.cause, SmCause::InsufficientResources);
+        let Some(nas::Timer::Seconds(seconds)) = reject.back_off else {
+            panic!("{reject:?}");
+        };
+        assert!((300..=600).contains(&seconds), "{seconds}");
+        times.insert(seconds);
+        let refused = Event::DataSessionRefused {
+            supi: supi(phone),
+            session: number(),
+            cause: reject.cause,
+        };
+        assert_eq!(core.reported(), [refused]);
+    }
+    assert!(times.len() > 5, "they come back together: {times:?}");
+
+    // What is there can end, and a network that does not exist is still the reason that counts.
+    core.create_from(AMF, 50, "1", "company", wants(SessionType::Ipv4));
+    let refusal = core.created().unwrap_err();
+    assert_eq!(refusal.error, nsmf::Error::DnnNotSupported);
+    core.reported();
+    core.release(open);
+    core.sent();
+    core.reported();
+    core.reported();
+
+    core.network
+        .arrive_at_smf(OPERATOR, Message::Overloaded(false));
+    core.opened(2);
+
+    // Nobody has to do that.
+    let mut core = Core::with(config());
+    core.network
+        .arrive_at_smf(OPERATOR, Message::Overloaded(true));
+    core.opened(1);
 }
 
 #[test]

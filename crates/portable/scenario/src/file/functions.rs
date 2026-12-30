@@ -17,7 +17,7 @@ use super::{File, Problems, Time, place, present, without_default};
 use crate::{
     EXCHANGES, EventInterface, FunctionChange, FunctionLimits, Kind, Name, NewLimit,
     UserPlaneChange, UserPlaneLimits,
-    events::AMF,
+    events::{AMF, SMF},
     faults::UPF,
     limits::{ASK_GNBS, BACK_OFF, MIN_QUEUE},
     spanned::Spanned,
@@ -29,6 +29,9 @@ const AT_ONCE: u32 = 1;
 const NEEDS_TIME: &str = "`time` or `times`, or with `at_once: none`";
 /// What the AMF can tell phones (TS 24.008 table 10.5.163).
 const BACK_OFFS: RangeInclusive<Duration> = Duration::from_secs(2)..=Duration::from_mins(186);
+/// What the SMF can tell phones, as far as it makes sense for a run (TS 24.008 table 10.5.163a).
+const SESSION_BACK_OFFS: RangeInclusive<Duration> =
+    Duration::from_secs(2)..=Duration::from_hours(31);
 /// Our choice, so that the AMF does not only talk to gNBs.
 const SHORTEST_ASK: Duration = Duration::from_millis(10);
 const NEEDS_SPEED: &str = "`packets` or `rate`";
@@ -54,8 +57,9 @@ pub(super) struct FunctionFile {
     #[serde(default, deserialize_with = "present")]
     #[schemars(with = "LimitSchema<Count>", transform = without_default)]
     queue: Option<Spanned<OrNone<Count>>>,
-    /// Only for the AMF: the most that phones stay away that it turns away while it is full. It chooses a time from
-    /// half of this on for each. `none` if it turns nobody away.
+    /// Only for the AMF and the SMF: the most that phones stay away that the AMF turns away while it is full, or wait for a
+    /// data session that the SMF refuses then. It chooses a time from half of this on for each. `none` if it turns nobody
+    /// away.
     #[serde(default, deserialize_with = "present")]
     #[schemars(with = "LimitSchema<Time>", extend("default" = "30min"))]
     back_off: Option<Spanned<OrNone<Time>>>,
@@ -239,15 +243,21 @@ impl FunctionFile {
         }
         if let Some(back_off) = &self.back_off {
             let at = back_off.referenced;
-            if kind != AMF {
-                problems.add(
-                    at,
-                    format!("{name} turns no phones away, only the AMF does"),
-                );
-            } else if matches!(back_off.value, OrNone::Is(Time(time)) if !BACK_OFFS.contains(&time))
-            {
-                let message = "phones can be told to stay away for `2s` to `186min`, or `none`";
-                problems.add(at, message.to_owned());
+            let is_wrong = |possible: RangeInclusive<Duration>| matches!(back_off.value, OrNone::Is(Time(time)) if !possible.contains(&time));
+            let problem = match kind {
+                AMF if is_wrong(BACK_OFFS) => Some(
+                    "phones can be told to stay away for `2s` to `186min`, or `none`".to_owned(),
+                ),
+                SMF if is_wrong(SESSION_BACK_OFFS) => {
+                    Some("phones can be told to wait for `2s` to `31h`, or `none`".to_owned())
+                }
+                AMF | SMF => None,
+                _ => Some(format!(
+                    "{name} turns no phones away, only the AMF and the SMF do"
+                )),
+            };
+            if let Some(problem) = problem {
+                problems.add(at, problem);
             }
         }
         if let Some(ask_gnbs) = &self.ask_gnbs {

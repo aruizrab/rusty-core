@@ -20,7 +20,7 @@ use super::{
     load::Load,
     pipe::Pipe,
 };
-use crate::{AMF, Event, Message};
+use crate::{AMF, Event, Message, core::SMF};
 
 /// The functions that need time, and what waits in them.
 #[derive(Clone, Default, Serialize, Deserialize)]
@@ -371,7 +371,7 @@ impl Messages {
 
     /// Lets a function know if it can do something about that.
     fn tell(&mut self, now: Time, node: NodeId, is_overloaded: bool, cause: Option<EventId>) {
-        if node == AMF
+        if [AMF, SMF].contains(&node)
             && let Some(cause) = cause
         {
             let news = News {

@@ -180,7 +180,7 @@ fn a_function_is_full_while_something_waits_for_too_long() {
             .turns
     };
     // The first phone asks for its session a moment after 2 s, and the second one 100 ms later.
-    let slow = "{smf: {times: {CreateSmContext: 3s}}}";
+    let slow = "{smf: {times: {CreateSmContext: 3s}, back_off: none}}";
     // From 5 s on, it handles the second request, and the answer of the gNB for the first one waits.
     let both = [
         ("full", 2200),
@@ -330,4 +330,31 @@ fn an_amf_that_turns_phones_away_serves_all_of_them_in_the_end() {
 #[test]
 fn an_amf_that_asks_the_gnbs_for_help_is_soon_done() {
     assert_eq!(registered("time: 5ms, back_off: none", 120), 600);
+}
+
+/// How many phones have a data session at this time, in seconds, if the SMF needs 50 ms for each message.
+fn with_sessions(smf: &str, at: u64) -> usize {
+    let yaml = CROWD.replacen("amf: {time: 5ms}", smf, 1).replacen(
+        "gnbs: [town]",
+        "gnbs: [town], open_session_after: 1s",
+        1,
+    );
+    let mut simulation = simulation(&yaml);
+    let end = Time::from_nanos(at * 1_000_000_000);
+    simulation.sim.run_until(end, &mut ());
+    let phones = simulation.sim.nodes().filter_map(|(_, node)| match node {
+        AnyNode::Phone(phone) => Some(phone.data_sessions().count()),
+        _ => None,
+    });
+    phones.sum()
+}
+
+#[test]
+fn an_smf_that_refuses_sessions_serves_nearly_all_of_them_in_the_end() {
+    // A few of the first ones wait for so long in the SMF that it gives up.
+    let refuses = with_sessions("smf: {time: 50ms, back_off: 10min}", 2000);
+    assert!(refuses > 590, "{refuses}");
+    // Without that, it works for phones that have already given up.
+    let without = with_sessions("smf: {time: 50ms, back_off: none}", 2000);
+    assert!(without < 100, "{without}");
 }

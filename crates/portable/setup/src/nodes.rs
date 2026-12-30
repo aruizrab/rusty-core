@@ -594,9 +594,9 @@ fn to_smf(message: Message) -> Option<smf::Message> {
         Message::Npcf(message) => Some(smf::Message::Npcf(message)),
         Message::N4(datagram) => Some(smf::Message::N4(datagram)),
         Message::SmfCommand(command) => Some(smf::Message::Command(command)),
+        Message::Overloaded(is_overloaded) => Some(smf::Message::Overloaded(is_overloaded)),
         Message::N2(_)
         | Message::N2Lost
-        | Message::Overloaded(_)
         | Message::Xn(_)
         | Message::XnU(_)
         | Message::Nausf(_)
@@ -1055,6 +1055,7 @@ impl From<smf::Message> for Message {
     fn from(message: smf::Message) -> Self {
         match message {
             smf::Message::Command(command) => Self::SmfCommand(command),
+            smf::Message::Overloaded(is_overloaded) => Self::Overloaded(is_overloaded),
             smf::Message::N4(datagram) => Self::N4(datagram),
             smf::Message::Nsmf(message) => Self::Nsmf(message),
             smf::Message::Namf(message) => Self::Namf(message),

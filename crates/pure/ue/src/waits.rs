@@ -15,7 +15,8 @@ const DEFAULT_WAIT: Duration = Duration::from_mins(12);
 
 /// What a phone may not ask for at the moment. It outlasts a registration.
 ///
-/// These are times and not timers, because nothing happens when one is over.
+/// These are times and not timers. What happens when one is over depends on what the phone still wants, see
+/// `DataSessions::postponed`.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub(crate) struct Waits(Vec<(Scope, Until)>);
 
@@ -44,22 +45,40 @@ enum Until {
     Forever,
 }
 
+impl Scope {
+    fn concerns(&self, dnn: Option<&Dnn>) -> bool {
+        match self {
+            Self::Network(other) | Self::NetworkInSlice(other) | Self::Refused(other) => {
+                other.as_ref() == dnn
+            }
+            Self::Slice => true,
+        }
+    }
+}
+
 impl Waits {
     /// Whether the phone may not ask for this data network now.
     pub(crate) fn forbid(&self, dnn: Option<&Dnn>, now: Time) -> bool {
         self.0.iter().any(|(scope, until)| {
-            let concerned = match scope {
-                Scope::Network(other) | Scope::NetworkInSlice(other) | Scope::Refused(other) => {
-                    other.as_ref() == dnn
-                }
-                Scope::Slice => true,
-            };
             let waiting = match until {
                 Until::Time(end) => now < *end,
                 Until::Forever => true,
             };
-            concerned && waiting
+            scope.concerns(dnn) && waiting
         })
+    }
+
+    /// When the phone may ask for this data network again, if only congestion keeps it from that now and the network
+    /// said for how long.
+    pub(crate) fn end_of_congestion(&self, dnn: Option<&Dnn>, now: Time) -> Option<Time> {
+        let ends = self.0.iter().filter(|(scope, _)| scope.concerns(dnn));
+        let ends = ends.map(|(scope, until)| match (scope, until) {
+            (Scope::Refused(_), Until::Time(end)) if *end <= now => Some(now),
+            (Scope::Refused(_), _) | (_, Until::Forever) => None,
+            (_, Until::Time(end)) => Some(*end),
+        });
+        let last = ends.max_by_key(|end| end.unwrap_or(Time::MAX))?;
+        last.filter(|end| *end > now)
     }
 
     /// The phone is switched off. The times go on even then (TS 24.501

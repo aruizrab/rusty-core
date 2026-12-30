@@ -67,6 +67,13 @@ fn not_opened(session: u8, reason: SessionFailure) -> Did {
     Did::Reported(Event::SessionNotOpened { session, reason })
 }
 
+fn postponed(session: u8, seconds: u64) -> Did {
+    Did::Reported(Event::SessionPostponed {
+        session: id(session),
+        after: Duration::from_secs(seconds),
+    })
+}
+
 fn not_closed(session: u8, reason: SessionFailure) -> Did {
     let session = id(session);
     Did::Reported(Event::SessionNotClosed { session, reason })
@@ -391,11 +398,16 @@ fn wait_after(cause: SmCause, back_off: Option<BackOff>, other: Option<&Dnn>) ->
 
 /// How long the phone may not ask for a data network, or `None` if that does not end.
 fn measure(bench: &mut Bench, other: Option<&Dnn>) -> Option<Duration> {
-    let must_wait = [not_opened(9, SessionFailure::MustWait)];
+    let must_wait = not_opened(9, SessionFailure::MustWait);
     let waits = |bench: &mut Bench| {
         let did = bench.ask_for(9, other.cloned());
-        let waits = did == must_wait;
+        let waits = did[0] == must_wait;
         assert!(waits || matches!(did[..], [Did::Said(_)]), "{did:?}");
+        // Otherwise it asks by itself when the time is over.
+        if did.len() == 2 {
+            let withdrawn = [not_opened(9, SessionFailure::Withdrawn)];
+            assert_eq!(bench.close(9), withdrawn);
+        }
         waits
     };
     if !waits(bench) {
@@ -468,6 +480,93 @@ fn waits_after_a_refusal() {
         let forever = if with_a_time == none { none } else { None };
         assert_eq!(wait(Some(BackOff::Deactivated), internet()), forever);
     }
+}
+
+/// The network refuses the sessions with these numbers because it has too much to do, and says for how long.
+fn refused(bench: &mut Bench, session: u8, number: u8, seconds: u64) -> Vec<Did> {
+    let refusal = EstablishmentReject {
+        back_off: Some(BackOff::Seconds(seconds)),
+        ..reject(SmCause::InsufficientResources)
+    };
+    bench.smf(session, number, refusal)
+}
+
+fn too_busy(session: u8, seconds: u64) -> [Did; 2] {
+    let reason = SessionFailure::Rejected(SmCause::InsufficientResources);
+    [not_opened(session, reason), postponed(session, seconds)]
+}
+
+#[test]
+fn asks_again_when_the_network_has_time() {
+    let mut bench = Bench::registered();
+    let ims = || Some(dnn("ims"));
+    bench.tell(Command::OpenSession {
+        session: id(1),
+        session_type: SessionType::Ethernet,
+        dnn: ims(),
+    });
+    let ethernet = |number| asked_for(SessionType::Ethernet, 1, number, ims());
+    let minute = Duration::from_mins(1).checked_sub(MOMENT).unwrap();
+    // As often as it has to.
+    for number in 1..=6 {
+        assert_eq!(refused(&mut bench, 1, number, 60), too_busy(1, 60));
+        assert_eq!(bench.sessions(), NONE);
+        assert_eq!(bench.wait(minute), NOTHING);
+        assert_eq!(bench.wait(MOMENT), [ethernet(number + 1)]);
+    }
+    // It does not say so of a refusal that says no time, or 0.
+    let reason = SessionFailure::Rejected(SmCause::InsufficientResources);
+    assert_eq!(refused(&mut bench, 1, 7, 0), [not_opened(1, reason)]);
+    assert_eq!(bench.wait(FOREVER), NOTHING);
+}
+
+/// The second refusal counts for both, because they are for the same data network.
+#[test]
+fn a_longer_wait_counts_for_all_sessions_there() {
+    let mut bench = Bench::registered();
+    bench.ask(1);
+    bench.ask(2);
+    assert_eq!(refused(&mut bench, 1, 1, 10), too_busy(1, 10));
+    assert_eq!(refused(&mut bench, 2, 2, 60), too_busy(2, 60));
+    let must_wait = not_opened(1, SessionFailure::MustWait);
+    let ten = Duration::from_secs(10);
+    assert_eq!(bench.wait(ten), [must_wait, postponed(1, 50)]);
+    let rest = Duration::from_secs(50);
+    assert_eq!(bench.wait(rest), [asked(2, 3, None), asked(1, 4, None)]);
+}
+
+#[test]
+fn does_not_ask_again_for_what_nobody_wants() {
+    let waiting = || {
+        let mut bench = Bench::registered();
+        bench.ask(1);
+        assert_eq!(refused(&mut bench, 1, 1, 60), too_busy(1, 60));
+        bench
+    };
+    let mut bench = waiting();
+    let withdrawn = [not_opened(1, SessionFailure::Withdrawn)];
+    assert_eq!(bench.close(1), withdrawn);
+    assert_eq!(
+        bench.close(1),
+        [not_closed(1, SessionFailure::NotOpen)],
+        "only once"
+    );
+    assert_eq!(bench.wait(FOREVER), NOTHING);
+
+    // The end of the registration is the end of its sessions too.
+    let mut bench = waiting();
+    bench.tell(Command::SwitchOff);
+    bench.register();
+    bench.protected(registration_accept());
+    assert!(bench.phone().is_registered());
+    assert_eq!(bench.wait(FOREVER), NOTHING);
+
+    // Whoever asks anew says what counts.
+    let mut bench = waiting();
+    let ims = || Some(dnn("ims"));
+    assert_eq!(bench.ask_for(1, ims()), [asked(1, 2, ims())]);
+    bench.smf(1, 2, accept());
+    assert_eq!(bench.wait(FOREVER), NOTHING);
 }
 
 #[test]
@@ -645,7 +744,7 @@ fn a_wait_can_end_with_the_registration() {
         bench.protected(registration_accept());
         assert!(bench.phone().is_registered());
         let did = bench.ask(1);
-        did == [not_opened(1, SessionFailure::MustWait)]
+        did[0] == not_opened(1, SessionFailure::MustWait)
     };
     for (back_off, switch_off, expected) in [
         (BackOff::Seconds(60), true, true),
@@ -1939,15 +2038,15 @@ fn a_saved_phone_keeps_its_sessions() {
     assert_eq!(copy(&restored).0, saved);
     for bench in [&mut bench, &mut restored] {
         let ims = Some(dnn("ims"));
-        let must_wait = [not_opened(3, SessionFailure::MustWait)];
+        let must_wait = [not_opened(3, SessionFailure::MustWait), postponed(3, 60)];
         assert_eq!(bench.ask_for(3, ims.clone()), must_wait);
         assert_eq!(bench.smf(2, 2, accept()), [opened(2, &accept())]);
         assert_eq!(bench.wait(TIMER), [asked_to_close(1, 4)]);
         let regular = SmCause::RegularDeactivation;
         let closed = [completed(1, 4), released(1, regular)];
         assert_eq!(bench.smf(1, 4, release(regular)), closed);
-        bench.wait(Duration::from_mins(1));
-        assert_eq!(bench.ask_for(3, ims.clone()), [asked(3, 5, ims)]);
+        let rest = Duration::from_mins(1).checked_sub(TIMER).unwrap();
+        assert_eq!(bench.wait(rest), [asked(3, 5, ims)]);
     }
     assert_eq!(copy(&restored).0, copy(&bench).0);
 }

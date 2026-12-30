@@ -120,7 +120,8 @@ pub struct FunctionLimits {
     /// How many messages can wait.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub queue: Option<u32>,
-    /// The most that phones stay away that the AMF turns away while it is full. Zero if it turns nobody away.
+    /// The most that phones stay away that the AMF turns away while it is full, or wait for a data session that the SMF
+    /// refuses then. Zero if it turns nobody away.
     #[serde(
         serialize_with = "as_nanos_if_there",
         skip_serializing_if = "Option::is_none"

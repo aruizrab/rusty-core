@@ -1729,6 +1729,9 @@ fn phone_event(event: &ue::Event, names: &BTreeMap<NodeId, String>) -> Option<St
         ue::Event::SessionNotOpened { session, reason } => {
             format!("could not open data session {session}: {reason}")
         }
+        ue::Event::SessionPostponed { session, after } => format!(
+            "will ask for data session {session} again in {after:?}, because the core has too much to do"
+        ),
         ue::Event::SessionClosed { session, reason } => {
             format!("has no data session {session} any more: {reason}")
         }

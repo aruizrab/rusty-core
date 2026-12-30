@@ -124,7 +124,7 @@ fn the_hash_only_knows_functions_with_limits() {
 }
 
 #[test]
-fn reads_how_long_the_amf_turns_phones_away() {
+fn reads_how_long_phones_are_turned_away() {
     let read = |amf: &str| parse(&with(AMF, amf));
     let time = |amf: &str| read(amf).limits.functions["amf"].back_off;
     assert_eq!(time("amf: {time: 1ms}"), None);
@@ -155,6 +155,10 @@ fn reads_how_long_the_amf_turns_phones_away() {
         read("amf: {time: 1ms, back_off: 30min, ask_gnbs: 1s}").hash(),
         read("amf: {time: 1ms}").hash()
     );
+    let of_smf = |smf: &str| read(smf).limits.functions["smf"].back_off;
+    assert_eq!(of_smf("smf: {time: 1ms}"), None);
+    let longest = Some(Duration::from_hours(31));
+    assert_eq!(of_smf("smf: {time: 1ms, back_off: 31h}"), longest);
     assert_ne!(
         read("amf: {time: 1ms, back_off: none}").hash(),
         read("amf: {time: 1ms}").hash()
@@ -196,9 +200,19 @@ fn rejects_functions_that_make_no_sense() {
             "amf handles no user packets, only a UPF does".to_owned(),
         ),
         (
-            "smf: {back_off: 1min}",
+            "ausf: {back_off: 1min}",
             "1min",
-            "smf turns no phones away, only the AMF does".to_owned(),
+            "ausf turns no phones away, only the AMF and the SMF do".to_owned(),
+        ),
+        (
+            "smf: {back_off: 1s}",
+            "1s",
+            "phones can be told to wait for `2s` to `31h`, or `none`".to_owned(),
+        ),
+        (
+            "smf: {back_off: 1861min}",
+            "1861min",
+            "phones can be told to wait for `2s` to `31h`, or `none`".to_owned(),
         ),
         (
             "smf: {ask_gnbs: 1s}",

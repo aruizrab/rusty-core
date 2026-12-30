@@ -136,6 +136,7 @@
 extern crate alloc;
 
 mod association;
+mod congestion;
 mod data_sessions;
 mod interface;
 mod policy;
@@ -144,7 +145,7 @@ mod rules;
 mod sessions;
 
 use alloc::collections::{BTreeMap, BTreeSet};
-use core::net::Ipv4Addr;
+use core::{net::Ipv4Addr, time::Duration};
 
 use rusty_core_codec::{
     pfcp::{
@@ -158,6 +159,7 @@ use rusty_core_types::{Dnn, Snssai};
 use serde::{Deserialize, Serialize};
 
 use association::Association;
+pub use congestion::BACK_OFF;
 use data_sessions::DataSessions;
 pub use interface::{
     ChangeFailure, Command, Event, Loss, Message, NewSession, NotForwarded, NotSent, Operation,
@@ -183,6 +185,11 @@ pub struct Config {
     /// The data networks that phones can reach in each slice. The same name in two slices
     /// means the same network, so the two need different addresses.
     pub networks: BTreeMap<Snssai, BTreeMap<Dnn, DataNetwork>>,
+    /// The most that phones wait before they ask for a data session again that the SMF refuses while it has
+    /// [too much to do](Message::Overloaded). It chooses a time from half of this on for each, see [`BACK_OFF`].
+    /// Phones can be told 2 seconds to 31 hours, and for anything else they are told no time. `None` if it refuses nobody
+    /// for that.
+    pub back_off: Option<Duration>,
     /// The date at the start of the run. Peers notice a restart if it happens at least a
     /// second after the last start.
     pub epoch: Timestamp,
@@ -209,6 +216,8 @@ pub struct Smf {
     sessions: BTreeMap<Seid, Session>,
     next_session: u64,
     data_sessions: DataSessions,
+    /// It gets more messages than it can handle.
+    is_overloaded: bool,
 }
 
 /// What a request to a UPF is for.
@@ -245,6 +254,7 @@ impl Smf {
             sessions: BTreeMap::new(),
             next_session: 0,
             data_sessions: DataSessions::default(),
+            is_overloaded: false,
         })
     }
 
@@ -385,6 +395,7 @@ impl Node for Smf {
             Input::Start => self.start(ctx),
             Input::Message { from, message } => match message {
                 Message::Command(command) => self.commanded(command, ctx),
+                Message::Overloaded(is_overloaded) => self.is_overloaded = is_overloaded,
                 Message::N4(datagram) => self.receive(from, datagram, ctx),
                 Message::Nsmf(message) => self.receive_nsmf(from, message, ctx),
                 Message::Namf(message) => self.receive_namf(from, &message, ctx),

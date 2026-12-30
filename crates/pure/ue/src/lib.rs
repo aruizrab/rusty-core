@@ -773,6 +773,8 @@ impl Phone {
             Timer::Misbehave => return self.misbehave(ctx),
             Timer::NoRoom => return self.try_again_for_room(ctx),
             Timer::CoreIsBusy => return self.try_core_again(ctx),
+            Timer::OpenAgain(id) => return self.session_is_due(id, Self::open_postponed, ctx),
+            Timer::SessionAnswer(id) => return self.session_is_due(id, Self::not_answered, ctx),
             _ => {}
         }
         if timer == Timer::Burst {
@@ -857,10 +859,6 @@ impl Phone {
             (State::Registered(mut registered), Timer::AnswerLifetime) => {
                 registered.session.forget_answer(ctx);
                 State::Registered(registered)
-            }
-            (State::Registered(mut registered), Timer::SessionAnswer(session)) => {
-                phone.repeat_session_request(&mut registered, session, true, ctx);
-                phone.stay(registered, ctx)
             }
             // The phone cancels a timer when it leaves the state that it belongs to.
             (state, _) => state,

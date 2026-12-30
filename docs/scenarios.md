@@ -1161,7 +1161,7 @@ of [several UPFs](#upfs-and-servers). It cannot name a function that the network
 | `times` | How long it needs for some messages instead, by their [`name`](datasets.md#events) in a recording | As `time` says |
 | `at_once` | How many messages it handles at the same time, or `none` for any number | One |
 | `queue` | How many other messages can wait. One more is lost, and who sent it waits for an answer until a timer expires | No limit |
-| `back_off` | Only for the AMF: the most that phones stay away that it [turns away](#phones-that-the-core-turns-away) while it is full, from `2s` to `186min`, or `none` if it turns nobody away | `30min` |
+| `back_off` | Only for the AMF and the SMF: the most that phones stay away that the AMF [turns away](#phones-that-the-core-turns-away) while it is full, from `2s` to `186min`, or that they wait for a data session that the SMF [refuses](#data-sessions-that-the-core-refuses) then, from `2s` to `31h`. `none` if it turns nobody away | `30min` |
 | `ask_gnbs` | Only for the AMF: how long it waits before it asks the gNBs to [turn away](#phones-that-the-core-turns-away) more or fewer phones, at least `10ms`, or `none` if it does not ask them | `1s` |
 | `user_plane` | Only for a UPF: what it can do with user packets in both directions together | No limit |
 
@@ -1237,6 +1237,29 @@ hears of them (TS 38.413 §8.7.7):
 
 With the first and third, the others come back after 15 to 30 minutes. With the last one, everybody keeps trying, and the
 AMF is busy with requests whose phones have already given up.
+
+#### Data sessions that the core refuses
+
+An SMF that is full refuses new data sessions with the cause `InsufficientResources`, and with a time for which the phone
+may not ask for one in that data network again (T3396, TS 23.501 §5.19.7.3 and TS 24.501 §6.4.1.4.2). When the time is
+over, the phone asks again by itself, unless it left the network or a step closed the session.
+
+- **Each phone gets a random time** from half of `back_off` to all of it. 3GPP leaves the time open, so the `30min` is our
+  choice, as for the AMF.
+- **What is open stays open.** The SMF only refuses new sessions, so it still handles handovers, calls and changes.
+- **A `back_off` that is too short keeps the SMF full for good**, because it needs its `time` for each refusal too. One
+  that is too long lets phones wait although there is room. Here is an SMF that needs `10ms` for a message, when 1,000
+  phones ask within 10 seconds. So many have a data session after a while:
+
+| `back_off` | 1 minute | 5 minutes | 40 minutes |
+|---|---|---|---|
+| `10s` | 11 | 11 | 11 |
+| `1min` | 326 | 1,000 | 1,000 |
+| `30min`, as usual | 12 | 12 | 1,000 |
+| `none` | 0 | 0 | 0 |
+
+With `none`, the answers come so late that the phones have given up. A phone that got no answer five times does not ask
+again by itself (TS 24.501 §6.4.1.6).
 
 ### Limits that change
 
