@@ -232,6 +232,45 @@ expect "a release without a date is refused" refused "$(notes 1.0.0)"
 expect "a release without changes is refused" refused "$(notes 0.9.0)"
 expect "a release that the changelog does not have is refused" refused "$(notes 1.1)"
 
+expect "the entries for the next release can go into the changelog" "" "$(scripts/changelog-entries.sh 2>&1 >/dev/null)"
+mkdir -p "$specs/scripts" "$specs/changelog"
+cp scripts/changelog-entries.sh "$specs/scripts/"
+touch "$specs/changelog/README.md"
+unreleased() { printf '%s\n' '## [Unreleased]' "$@" >"$specs/CHANGELOG.md"; }
+unreleased '' '- Old' '' '## [0.1.0]' '- First'
+entry() { # name, text
+  printf '%b' "$2" >"$specs/changelog/$1"
+  "$specs/scripts/changelog-entries.sh" 2>/dev/null || echo refused
+  rm "$specs/changelog/$1"
+}
+expect "without entries, the changelog stays as it is" "" \
+  "$("$specs/scripts/changelog-entries.sh" | diff - "$specs/CHANGELOG.md")"
+expect "an entry is a list, and comes after what is not released" $'## [Unreleased]\n
+- Old\n- One\n  goes on\n\n  - with more\n- Two\n\n## [0.1.0]\n- First' \
+  "$(entry 1.md '- One\n  goes on\n\n  - with more\n- Two')"
+unreleased '## [0.1.0]'
+expect "it gets its empty lines" $'## [Unreleased]\n\n- One\n\n## [0.1.0]' "$(entry 1.md '- One\n')"
+unreleased '' '[Unreleased]: https://example.org'
+expect "it can be the first" $'## [Unreleased]\n\n- One\n\n[Unreleased]: https://example.org' "$(entry 1.md '- One\n')"
+unreleased
+expect "also in a changelog that has nothing else" $'## [Unreleased]\n\n- One' "$(entry 1.md '- One\n')"
+echo '# Changelog' >"$specs/CHANGELOG.md"
+expect "a changelog without a place for it is refused" refused "$(entry 1.md '- One\n' | tail -n 1)"
+unreleased
+for text in '' '\n- After a line' 'Text\n' '  - Too far in\n' '- One\n## Heading\n' '- One\n[a]: b\n' '- One\nText\n' '-One\n' '- \n'; do
+  expect "an entry like $text is refused" refused "$(entry 1.md "$text")"
+done
+for name in 1.txt .1.md '1 2.md'; do
+  expect "a file with the name $name is refused" refused "$(entry "$name" '- One\n')"
+done
+mkdir "$specs/changelog/2.md"
+expect "a directory is refused" refused "$(entry 1.md '- One\n')"
+rmdir "$specs/changelog/2.md"
+echo '- One' >"$specs/entry"
+ln -s ../entry "$specs/changelog/2.md"
+expect "a link is refused" refused "$(entry 1.md '- One\n')"
+rm "$specs/changelog/2.md"
+
 repo=$(mktemp -d)
 trap 'rm -rf "$repo" "$specs"' EXIT
 cp -R scripts "$repo/"

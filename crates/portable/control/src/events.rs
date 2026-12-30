@@ -57,9 +57,7 @@ impl Events {
     pub(crate) fn learn(&mut self, simulation: &Simulation) {
         if let Some(News { steps, names }) = self.known.learn(simulation) {
             self.history.add_steps(steps);
-            if let Some(names) = names {
-                self.names = with_timeline(names);
-            }
+            self.names.extend(names);
         }
     }
 
