@@ -855,7 +855,17 @@ fn downlink_from_phone(downlink: ue::Downlink) -> Downlink {
 
 fn uplink_from_phone(uplink: ue::Uplink) -> Uplink {
     match uplink {
-        ue::Uplink::Connect { cause, s_tmsi, nas } => Uplink::Connect { cause, s_tmsi, nas },
+        ue::Uplink::Connect {
+            cause,
+            s_tmsi,
+            nas,
+            can_use_two,
+        } => Uplink::Connect {
+            cause,
+            s_tmsi,
+            nas,
+            can_use_two,
+        },
         ue::Uplink::Nas(nas) => Uplink::Nas(nas),
         ue::Uplink::Data {
             session,
@@ -887,7 +897,17 @@ fn uplink_from_phone(uplink: ue::Uplink) -> Uplink {
 
 fn uplink_to_phone(uplink: Uplink) -> ue::Uplink {
     match uplink {
-        Uplink::Connect { cause, s_tmsi, nas } => ue::Uplink::Connect { cause, s_tmsi, nas },
+        Uplink::Connect {
+            cause,
+            s_tmsi,
+            nas,
+            can_use_two,
+        } => ue::Uplink::Connect {
+            cause,
+            s_tmsi,
+            nas,
+            can_use_two,
+        },
         Uplink::Nas(nas) => ue::Uplink::Nas(nas),
         Uplink::Data {
             session,
