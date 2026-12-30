@@ -23,11 +23,16 @@ use rusty_core_codec::{
 use rusty_core_crypto::{TargetCell, key::KGnb};
 use rusty_core_node::{EventKind, NodeId, Observer, RunEvent, Time};
 use rusty_core_types::{PduSessionId, Qfi};
-use rusty_core_ue::{Command, Downlink, Event, Message, Phone, Timer, Timing, Traffic, Uplink};
+use rusty_core_ue::{
+    Command, Downlink, Event, Message, Misbehavior, Phone, Timer, Timing, Traffic, Uplink,
+};
 
 use common::{Bench, PHONE, USER, challenge};
 use moving::{EAST, PRIVATE, WEST, moving_config};
 use online::{HOST, accept, id};
+
+/// Some gNB that the phone has left.
+const BEFORE: NodeId = NodeId::new(1, 9);
 
 /// What the phone sent, and what it reported.
 #[derive(Default, Debug, PartialEq)]
@@ -339,6 +344,27 @@ fn sends_what_the_second_gnb_did_not_get_to_the_first() {
     assert_eq!(log.0, [(WEST, data)]);
 }
 
+/// The same when the phone has left another first gNB meanwhile.
+#[test]
+fn sends_what_an_earlier_gnb_did_not_get_to_the_second() {
+    let mut bench = with_a_session_at_each();
+    hear(&mut bench, Some(arrived(EAST)), 0);
+    let (_, packet) = ping(&mut bench, 1);
+    for (number, gnb) in [(1, WEST), (2, EAST)] {
+        let data = Uplink::Data {
+            session: id(number),
+            flow: Qfi::new(1).unwrap(),
+            packet: packet.clone(),
+        };
+        let mut log = Log::default();
+        bench
+            .sim
+            .send(BEFORE, PHONE, Message::NotSent(data.clone()), &mut ());
+        bench.sim.run_until(bench.sim.now(), &mut log);
+        assert_eq!(log.0, [(gnb, data)]);
+    }
+}
+
 /// The second gNB has only the one with the same number that has ended.
 #[test]
 fn sends_packets_of_a_new_session_to_the_first_gnb() {
@@ -418,18 +444,46 @@ fn says_whether_it_can_use_two_gnbs() {
         (cannot, false),
         (common::config(), false),
     ] {
-        let mut bench = Bench::registered_with(config);
-        bench.radio(Downlink::Release);
-        let mut log = Log::default();
-        bench
-            .sim
-            .send(USER, PHONE, Message::Command(Command::Register), &mut log);
-        let end = bench.sim.now().after(Duration::from_secs(5));
-        bench.sim.run_until(end, &mut log);
-        let said = log.0.iter().find_map(|(_, uplink)| match uplink {
-            Uplink::Connect { can_use_two, .. } => Some(*can_use_two),
-            _ => None,
-        });
-        assert_eq!(said, Some(expected));
+        let session = id(1);
+        let flood = Command::Misbehave {
+            how: Misbehavior::Flood,
+            count: 1,
+            every: Duration::from_secs(1),
+        };
+        // The phone connects in a way of its own for each. After it has left, it registers anew.
+        for commands in [
+            &[Command::Ping { session, to: HOST }][..],
+            &[Command::Register],
+            &[Command::Deregister],
+            &[Command::SwitchOff, Command::Register],
+            &[flood],
+            // Only the periodic update (TS 24.501 §5.5.1.3.2).
+            &[],
+        ] {
+            let mut bench = Bench::registered_with(config.clone());
+            bench.open(1, 1, accept());
+            bench.radio(Downlink::Release);
+            let mut log = Log::default();
+            for command in commands {
+                let message = Message::Command(command.clone());
+                bench.sim.send(USER, PHONE, message, &mut log);
+                let end = bench.sim.now().after(Duration::from_secs(5));
+                bench.sim.run_until(end, &mut log);
+            }
+            if commands.is_empty() {
+                let end = bench.sim.now().after(Duration::from_hours(1));
+                bench.sim.run_until(end, &mut log);
+            }
+            let connects = log.0.iter().filter_map(|(_, uplink)| match uplink {
+                Uplink::Connect { can_use_two, .. } => Some(*can_use_two),
+                _ => None,
+            });
+            let said: Vec<_> = connects.collect();
+            assert!(
+                said.len() >= commands.len().max(1),
+                "{commands:?}: {said:?}"
+            );
+            assert!(said.iter().all(|it| *it == expected), "{commands:?}");
+        }
     }
 }

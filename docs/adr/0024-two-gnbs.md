@@ -70,6 +70,9 @@ The simulated radio has no layers. A phone and a gNB exchange whole messages and
 - One lost, repeated or late message about sessions never leaves the two with different sessions. Two
   about the same change can, until the second gNB is ended. SCTP delivers each message once and in
   order (RFC 9260 §1), so only faults that a scenario asks for can do that.
+- If a UPF does not know the tunnel of a session any more, only the gNB that sends there notices it. TS
+  23.527 §5.3.3.1 leaves out what a second gNB does then. It gives the session back (§8.3.4), and the
+  first one finds out with the next packet and tells the core.
 
 **Quiet phones**
 

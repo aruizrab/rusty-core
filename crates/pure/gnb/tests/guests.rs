@@ -22,7 +22,7 @@ use common::{
 };
 use rusty_core_codec::{
     gtpu::Packet,
-    ngap::{KGnb, Transfer, Tunnel, TunnelAddress},
+    ngap::{KGnb, RanUeNgapId, Transfer, Tunnel, TunnelAddress},
     rrc::{self, SecondGnbCommand},
     xnap::{
         self, Activity, ActivityNotification, AddedSession, Cause, CauseProtocol,
@@ -37,8 +37,9 @@ use rusty_core_codec::{
     },
 };
 use rusty_core_crypto::key;
-use rusty_core_gnb::{Command, DataSession, Downlink, DropReason, Event, Message, Uplink};
-use rusty_core_node::NodeId;
+use rusty_core_gnb::{Command, DataSession, Downlink, DropReason, Event, Message, Timer, Uplink};
+use rusty_core_node::{Ctx, Effect, EventId, Input, Node, NodeId, Time, Underway};
+use rusty_core_sim::{Randomness, Seed};
 use rusty_core_types::{PduSessionId, Teid};
 use serde_json::json;
 
@@ -1100,4 +1101,44 @@ fn the_first_gnb_hears_when_a_guest_is_quiet() {
     let state = serde_json::to_value(bench.gnb()).unwrap();
     assert_eq!(state["connections"]["last_used"], json!([]));
     assert_eq!(bench.run_until(after(100)), []);
+}
+
+/// Something for the guest left its full cell at this moment.
+struct LeftCell(Time);
+
+impl Underway for LeftCell {
+    fn last_with(&self, peer: NodeId) -> Option<Time> {
+        (peer == PHONE).then_some(self.0)
+    }
+}
+
+#[test]
+fn a_guest_is_not_quiet_while_something_for_it_waits_in_the_cell() {
+    let mut bench = expecting_in(connected_with(Some(Duration::from_secs(10))));
+    bench.phone(PHONE, arrive(1, KEY));
+    xn(&mut bench, OTHER_GNB, complete(Outcome::Applied(None)));
+    let id = Timer::Inactivity(RanUeNgapId(0));
+    for (left_cell, is_quiet) in [(after(0), true), (after(7), false)] {
+        let mut gnb = bench.gnb().clone();
+        let mut effects = vec![];
+        let mut random = Seed(1).stream(GNB);
+        let mut next_id = EventId::default();
+        let underway = LeftCell(left_cell);
+        let mut ctx = Ctx::new(
+            after(10),
+            GNB,
+            Seed::draw(&mut random),
+            &mut next_id,
+            &mut effects,
+            true,
+        )
+        .with_underway(&underway);
+        gnb.handle(Input::Timer(id), &mut ctx);
+        let set = effects.iter().find_map(|effect| match effect {
+            Effect::SetTimer { id, .. } => Some(id.at()),
+            _ => None,
+        });
+        assert_eq!(set, (!is_quiet).then_some(after(17)));
+        assert_eq!(effects.len(), 1, "{effects:?}");
+    }
 }
