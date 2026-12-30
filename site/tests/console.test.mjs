@@ -355,13 +355,13 @@ stop: {at: 200s}
       assert.deepEqual([next[0] - sizeNow[0], next[1] - sizeNow[1]], by, `the size of a window follows Shift and ${key}`);
       sizeNow = next;
     }
-    await page.send("Emulation.setDeviceMetricsOverride", { ...PHONE, deviceScaleFactor: 1, mobile: false });
-    await page.until("the window fits on a narrow page", () => {
-      const { left, right } = document.querySelector(".window").getBoundingClientRect();
-      return left === 0 && right === innerWidth;
-    });
-    // Larger than its half of the page, as a window on a large page can be.
+    // Larger than its half of the pages below, as a window on a large page can be.
     await page.do(() => Object.assign(document.querySelector(".window").style, { width: "700px", height: "700px" }));
+    await page.send("Emulation.setDeviceMetricsOverride", { ...PHONE, deviceScaleFactor: 1, mobile: false });
+    await page.until("the window has the upper half of a narrow page", () => {
+      const { left, right, top, bottom } = document.querySelector(".window").getBoundingClientRect();
+      return left === 0 && right === innerWidth && top === 0 && bottom <= innerHeight / 2 + 1;
+    });
     await page.send("Emulation.setDeviceMetricsOverride", { width: 800, height: 400, deviceScaleFactor: 1, mobile: false });
     await page.until("the window has the left half of a low page", () => {
       const { left, right, top, bottom } = document.querySelector(".window").getBoundingClientRect();
