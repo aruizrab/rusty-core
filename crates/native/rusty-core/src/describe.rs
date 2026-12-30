@@ -1638,8 +1638,9 @@ fn gnb_event(event: &gnb::Event, names: &BTreeMap<NodeId, String>) -> String {
             from_or_for(*way),
             name(phone),
             match rate {
-                gnb::Rate::Phone => "the phone may not use more",
-                gnb::Rate::Sessions => "all its data sessions together may not use more",
+                gnb::Rate::Phone => "the phone may not use more".to_owned(),
+                gnb::Rate::Sessions => "all its data sessions together may not use more".to_owned(),
+                gnb::Rate::Flow(flow) => format!("flow {flow} may not use more"),
             }
         ),
         gnb::Event::UnreadableTunnelPacket(error) => {

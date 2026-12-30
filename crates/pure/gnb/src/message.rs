@@ -810,13 +810,16 @@ pub enum HandoverCause {
     Xn(xnap::Cause),
 }
 
-/// What limits all data sessions of a phone together: the lower one of these two (TS 23.501 §5.7.2.6).
+/// What limits the traffic of a phone: the lower one of the first two for all flows without a
+/// guaranteed rate together (TS 23.501 §5.7.2.6), and the last one for each of the others.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 pub enum Rate {
     /// What the AMF said for the phone (UE-AMBR).
     Phone,
     /// The sum of what the SMF said for each session (Session-AMBR).
     Sessions,
+    /// The most that a flow with a guaranteed rate may use (MFBR, §5.7.2.5).
+    Flow(Qfi),
 }
 
 /// Why a packet was dropped.

@@ -15,9 +15,9 @@ use common::{
 };
 use rusty_core_codec::{
     gtpu::{self, Packet, PduSessionContainer},
-    ngap::{PduSessionResourceSetupRequest, RanUeNgapId, UeContextModificationRequest},
+    ngap::{PduSessionResourceSetupRequest, QosFlow, RanUeNgapId, UeContextModificationRequest},
     rate::Way,
-    session::{Ambr, BitRate},
+    session::{Ambr, BitRate, FlowRates},
     traffic::{Amount, Example, IpPacket, TunnelDatagram},
 };
 use rusty_core_gnb::{Config, Downlink, Event, Message, Rate, Uplink};
@@ -178,7 +178,9 @@ fn a_phone_gets_no_more_than_the_amf_says() {
 fn a_guaranteed_flow_has_no_part_in_this() {
     let mut rates = Rates::new(&[1], None);
     let mut transfer = wanted();
-    transfer.flows = vec![flow(1, 9), guaranteed(2, 1)];
+    let mut voice = guaranteed(2, 1);
+    voice.rates.as_mut().unwrap().maximum_uplink = BitRate::new(100_000_000).unwrap();
+    transfer.flows = vec![flow(1, 9), voice];
     let with_two = item(2, transfer.encode().unwrap());
     rates.0.amf(set_up(vec![with_two]));
 
@@ -186,6 +188,36 @@ fn a_guaranteed_flow_has_no_part_in_this() {
     assert_eq!(rates.up(2, 2, 1000), (1000, None));
     assert_eq!(rates.up(2, 1, 2 * FULL + 1), (2 * FULL, above));
     assert_eq!(rates.up(2, 2, 1000), (1000, None));
+}
+
+/// The most that such a flow may use (TS 23.501 §5.7.1.8).
+#[test]
+fn a_guaranteed_flow_gets_no_more_than_its_maximum() {
+    let mut rates = Rates::new(&[1], None);
+    let mut transfer = wanted();
+    let rate = |rate| BitRate::new(rate).unwrap();
+    let voice = |id, uplink| QosFlow {
+        rates: Some(FlowRates {
+            guaranteed_downlink: rate(8000),
+            guaranteed_uplink: rate(8000),
+            maximum_downlink: rate(1_000_000),
+            maximum_uplink: rate(uplink),
+        }),
+        ..flow(id, 1)
+    };
+    transfer.flows = vec![flow(2, 9), voice(1, 1_000_000), voice(3, 400_000)];
+    let with_three = item(2, transfer.encode().unwrap());
+    rates.0.amf(set_up(vec![with_three]));
+
+    let above = |packets, flow| Some((packets, Rate::Flow(Qfi::new(flow).unwrap())));
+    assert_eq!(rates.up(2, 1, FULL + 50), (FULL, above(50, 1)));
+    assert_eq!(rates.up(2, 3, FULL), (100, above(150, 3)));
+    assert_eq!(rates.down(2, FULL + 1), (FULL, above(1, 1)));
+    rates.0.save_and_load();
+    assert_eq!(rates.up(2, 1, 1), (0, above(1, 1)));
+    // All this is not part of what the others may use.
+    let sessions = Some((1, Rate::Sessions));
+    assert_eq!(rates.up(2, 2, 2 * FULL + 1), (2 * FULL, sessions));
 }
 
 #[test]

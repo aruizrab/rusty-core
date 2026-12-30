@@ -15,6 +15,7 @@ use rusty_core_codec::{
         SetupFailureTransfer, SetupRequestTransfer, SetupResponseTransfer, Transfer, Tunnel,
         TunnelAddress,
     },
+    rate::BothWays,
     session::{Ambr, Protected, SecurityPolicy, SessionType},
     xnap,
 };
@@ -42,6 +43,10 @@ pub struct DataSession {
     pub security: Option<(SecurityPolicy, Protected)>,
     /// Its flows, at least one.
     pub flows: Vec<QosFlow>,
+    /// What those with a guaranteed rate used so far of what they may use at most, if the gNB keeps to
+    /// that.
+    #[serde(default)]
+    pub used: SmallMap<Qfi, BothWays>,
 }
 
 /// The data sessions of all phones. No two have the same tunnel.
@@ -444,6 +449,7 @@ impl Gnb {
             ambr: request.ambr,
             security,
             flows,
+            used: SmallMap::default(),
         };
         let admitted = Admitted {
             downlink: self.tunnel_to(downlink),

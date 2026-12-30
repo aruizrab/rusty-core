@@ -23,7 +23,7 @@ use rusty_core_codec::{
 };
 use rusty_core_gnb::{DataSession, Downlink, Event, Gnb, ReleaseReason, Uplink};
 use rusty_core_node::NodeId;
-use rusty_core_types::{Qfi, Teid};
+use rusty_core_types::{Qfi, SmallMap, Teid};
 
 const REPEATED: Cause = Cause::RadioNetwork(CauseRadioNetwork::MultiplePduSessionIdInstances);
 const INVALID_QOS: Cause = Cause::RadioNetwork(CauseRadioNetwork::InvalidQosCombination);
@@ -117,6 +117,7 @@ fn sets_up_a_session() {
         uplink: uplink(),
         ambr: wanted().ambr,
         flows: wanted().flows,
+        used: SmallMap::default(),
     };
     let found: Vec<_> = bench.gnb().data_sessions(PHONE).collect();
     assert_eq!(found, [(session(5), &expected)]);
@@ -496,7 +497,13 @@ mod modification {
         SessionToModify {
             session: session(number),
             nas: Some(nas(number + 0x10)),
-            transfer: ModifyRequestTransfer { ambr, flows }.encode().unwrap(),
+            transfer: ModifyRequestTransfer {
+                ambr,
+                flows,
+                released: vec![],
+            }
+            .encode()
+            .unwrap(),
         }
     }
 
@@ -594,6 +601,34 @@ mod modification {
         assert_eq!(did, done(&[2]));
         let flows = vec![flow(1, 7), flow(2, 9)];
         assert_eq!(found(&bench), (Some(rates(6000)), flows));
+
+        // The SMF takes one away. That it names one that is not there does no harm.
+        let less = |ids: &[u8], flows: &[QosFlow]| {
+            let released = ids.iter().map(|id| (Qfi::new(*id).unwrap(), REPEATED));
+            let request = ModifyRequestTransfer {
+                ambr: None,
+                flows: flows.to_vec(),
+                released: released.collect(),
+            };
+            modify(vec![SessionToModify {
+                transfer: request.encode().unwrap(),
+                ..change(5, None, &[])
+            }])
+        };
+        let did = bench.amf(less(&[2, 3], &[flow(4, 9)]));
+        assert_eq!(did, done(&[4]));
+        let flows = vec![flow(1, 7), flow(4, 9)];
+        assert_eq!(found(&bench), (Some(rates(6000)), flows.clone()));
+        // Not the last ones, and not one that it also wants to change.
+        let twice = Cause::RadioNetwork(CauseRadioNetwork::MultipleQosFlowIdInstances);
+        for (request, cause) in [
+            (less(&[1, 4], &[]), INVALID_QOS),
+            (less(&[1], &[flow(1, 9)]), twice),
+        ] {
+            let did = bench.amf(request);
+            assert_eq!(did, [not_modified(5, cause), answer(&[], &[(5, cause)])]);
+            assert_eq!(found(&bench), (Some(rates(6000)), flows.clone()));
+        }
 
         // The phone need not hear about it.
         let silent = SessionToModify {

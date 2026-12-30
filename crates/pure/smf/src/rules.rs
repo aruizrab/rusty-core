@@ -472,6 +472,7 @@ pub(crate) fn modify_request(terms: &Terms) -> ModifyRequestTransfer {
     ModifyRequestTransfer {
         ambr: Some(terms.ambr),
         flows: vec![flow(terms)],
+        released: Vec::new(),
     }
 }
 
@@ -481,6 +482,7 @@ pub(crate) fn modification_command(terms: &Terms) -> ModificationCommand {
     ModificationCommand {
         cause: None,
         ambr: Some(terms.ambr),
+        rules: Vec::new(),
         flows: vec![FlowChange::Modify(description(terms))],
     }
 }
