@@ -215,7 +215,6 @@ pub enum NotForwarded {
 /// A data session is what a phone has. The other events about sessions are about what a
 /// UPF has, and name it by the identifier that the SMF gave it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
-#[non_exhaustive]
 pub enum Event {
     /// A phone has a data session, and packets can go both ways.
     DataSessionOpened {
