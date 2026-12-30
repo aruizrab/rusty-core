@@ -80,6 +80,9 @@ struct Entry {
     /// Whether an open session can carry packets. It cannot after the connection ended,
     /// until the network brings the user plane back.
     has_user_plane: bool,
+    /// Whether somebody wanted to close it before the network answered. Then the phone takes what it gets, but does not
+    /// ask again.
+    is_given_up: bool,
 }
 
 /// The states of TS 24.501 §6.1.3.2 that are implemented, without the inactive one.
@@ -229,6 +232,11 @@ impl DataSessions {
             session_type: *session_type,
             dnn: dnn.clone(),
         })
+    }
+
+    /// Whether the phone asks for this session again if the network has no room for it now.
+    fn asks_again(&self, id: PduSessionId) -> bool {
+        self.all.get(&id).is_some_and(|entry| !entry.is_given_up)
     }
 
     /// The phone asks for this session now, or does not want it any more.
@@ -433,6 +441,9 @@ impl Phone {
     ) {
         let id = wanted.session;
         registered.sessions.no_longer_postponed(id, ctx);
+        if let Some(entry) = registered.sessions.all.get_mut(&id) {
+            entry.is_given_up = false;
+        }
         let refusal = if registered.sessions.has(id) || registered.will_open(id) {
             Some(SessionFailure::InUse)
         } else if self.waits.forbid(wanted.dnn.as_ref(), ctx.now()) {
@@ -467,6 +478,7 @@ impl Phone {
             dnn,
             state,
             has_user_plane: false,
+            is_given_up: false,
         };
         self.request(id, &entry, &mut registered.session, ctx);
         registered.sessions.all.insert(id, entry);
@@ -542,8 +554,9 @@ impl Phone {
         }
         let entry = registered.sessions.all.remove(&id);
         let reason = match entry {
-            Some(entry) => {
+            Some(mut entry) => {
                 let is_open = matches!(entry.state, State::Open(_));
+                entry.is_given_up = matches!(entry.state, State::Opening(..));
                 if is_open && registered.may_use_connection() {
                     self.start_closing(registered, id, entry, SmCause::RegularDeactivation, ctx);
                     return;
@@ -801,8 +814,9 @@ impl Phone {
                     (self.waits).rejected(dnn, reject.cause, reject.back_off, ctx.now());
                 }
                 let reason = SessionFailure::Rejected(reject.cause);
+                let asks_again = registered.sessions.asks_again(id);
                 registered.sessions.drop_session(id, reason, ctx);
-                if let Some(wanted) = wanted {
+                if let Some(wanted) = wanted.filter(|_| asks_again) {
                     self.postpone(&mut registered.sessions, wanted, ctx);
                 }
             }
@@ -963,6 +977,7 @@ impl Phone {
             dnn,
             state,
             has_user_plane: true,
+            is_given_up: false,
         };
         registered.sessions.all.insert(id, entry);
     }
@@ -1141,8 +1156,9 @@ impl Phone {
             // §5.5.1.3.2 t.
             registered.needs_update();
         }
+        let asks_again = registered.sessions.asks_again(id);
         (registered.sessions).drop_session(id, SessionFailure::NotForwarded(cause), ctx);
-        if let Some(wanted) = again {
+        if let Some(wanted) = again.filter(|_| asks_again) {
             self.postpone(&mut registered.sessions, wanted, ctx);
         }
     }

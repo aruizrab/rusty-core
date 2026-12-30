@@ -553,6 +553,24 @@ fn does_not_ask_again_for_what_nobody_wants() {
     );
     assert_eq!(bench.wait(FOREVER), NOTHING);
 
+    // Nor if somebody wanted to close it before the refusal, unless it is wanted again since.
+    for is_wanted in [false, true] {
+        let mut bench = Bench::registered();
+        bench.ask(1);
+        assert_eq!(bench.close(1), [not_closed(1, SessionFailure::NotOpen)]);
+        let did = if is_wanted {
+            assert_eq!(bench.ask(1), [not_opened(1, SessionFailure::InUse)]);
+            Vec::from(too_busy(1, 60))
+        } else {
+            let reason = SessionFailure::Rejected(SmCause::InsufficientResources);
+            vec![not_opened(1, reason)]
+        };
+        assert_eq!(refused(&mut bench, 1, 1, 60), did);
+        let asks: &[Did] = &[asked(1, 2, None)];
+        let next = if is_wanted { asks } else { &NOTHING };
+        assert_eq!(bench.wait(Duration::from_mins(1)), next);
+    }
+
     // The end of the registration is the end of its sessions too.
     let mut bench = waiting();
     bench.tell(Command::SwitchOff);

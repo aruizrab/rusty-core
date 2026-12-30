@@ -635,7 +635,8 @@ without a connection does not learn that the network released its session until 
 again, because the core cannot call it yet.
 
 `network_close_session` does nothing if the phone only asks for the session at the same time, because
-there is none yet. Nor does `close_session`, unless the phone still waits to be registered. A phone that
+there is none yet. Nor does `close_session`, unless the phone still waits to be registered. But if the core then
+[refuses the session for a while](#data-sessions-that-the-core-refuses), the phone does not ask again. A phone that
 still has a session does not open it again at the moment when it ends. And an `open_session` right before
 a `register` of the same moment is lost. So leave some time between these steps too.
 
@@ -1191,8 +1192,8 @@ of its own. A packet takes as long as the slower of `packets` and `rate` says:
   `limits` of gNBs and in steps: rates, `packets`, `phones`, and the queues of links and functions. What one phone has
   for itself stays, such as delays and the queue of a cell. A function handles as many at once and answers as fast, but
   can then do 5% as much. With few phones, chance matters more, and one phone alone can fill what is left.
-- **Only the AMF defends itself so far**, as the [next section](#phones-that-the-core-turns-away) says. The other
-  functions turn nobody away yet ([#730](https://github.com/aruizrab/rusty-core/issues/730)). Traffic goes on as before,
+- **Only the AMF and the SMF defend themselves so far.** The AMF [turns phones away](#phones-that-the-core-turns-away),
+  and the SMF [refuses data sessions](#data-sessions-that-the-core-refuses). The other functions turn nobody away yet ([#730](https://github.com/aruizrab/rusty-core/issues/730)). Traffic goes on as before,
   also if much of it gets lost.
 - **There is no measurement behind these numbers.** Choose what fits your study. For the reasons behind the model, see
   [ADR 22](adr/0022-limits-and-congestion.md).
@@ -1242,7 +1243,8 @@ AMF is busy with requests whose phones have already given up.
 
 An SMF that is full refuses new data sessions with the cause `InsufficientResources`, and with a time for which the phone
 may not ask for one in that data network again (T3396, TS 23.501 §5.19.7.3 and TS 24.501 §6.4.1.4.2). When the time is
-over, the phone asks again by itself, unless it left the network or a step closed the session.
+over, the phone asks again by itself, unless it registered again, left or vanished in the meantime, or was told to
+`close_session`. A `network_close_session` does not end the wait, because the network does not know of it.
 
 - **Each phone gets a random time** from half of `back_off` to all of it. 3GPP leaves the time open, so the `30min` is our
   choice, as for the AMF.

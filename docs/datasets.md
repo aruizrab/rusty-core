@@ -292,7 +292,7 @@ the names of the new `phones`, `groups` and `steps`.
 | `n6` | UPF and data network | The IP packet in `octets` |
 | `namf`, `nausf`, `neir`, `nnssf`, `npcf`, `nsmf`, `nudm` | Core functions, by the service that they use | The request or response in `data`, because it is not encoded. Octets in it are lists of numbers |
 | `command` | The timeline and a phone, the AMF, an SMF, the NSSF or the PCF | What a [step](scenarios.md#steps) makes it do |
-| `command`, named `Overloaded` | The AMF and itself | It [has too much to do](scenarios.md#phones-that-the-core-turns-away), or that is over. No real message: its cause is the row [`Full` or `Free`](#limits) |
+| `command`, named `Overloaded` | The AMF or the SMF and itself | It [has too much to do](scenarios.md#limits), or that is over. No real message: its cause is the row [`Full` or `Free`](#limits) |
 | `command`, named `AddNeighbor` | The timeline and a gNB | Phones that were [added to a live run](control-api.md#calls) can go from it to gNB `gnb` |
 
 A packet with `stands_for` in `data` is an example for that many packets. If it has `before` in there, it is a part of
