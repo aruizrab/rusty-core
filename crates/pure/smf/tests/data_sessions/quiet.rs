@@ -260,7 +260,7 @@ fn a_change_of_the_policy_goes_first() {
 fn a_path_switch_goes_first() {
     let (mut core, context) = opened();
     core.network.run(ALMOST);
-    core.network.fate = common::lose_first(common::MODIFICATION, 1);
+    core.network.fate = common::lose_first(common::MODIFICATION, 2);
     core.update_from(AMF, context, None, Some(has_moved(1)));
     core.network.run(SECONDS * 5);
     let (answer, sent) = core.updated();

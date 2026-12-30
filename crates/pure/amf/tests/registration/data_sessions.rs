@@ -1540,6 +1540,10 @@ fn a_refused_user_plane_is_not_taken_down_while_a_phone_registers_anew() {
 #[test]
 fn other_messages_of_smfs_take_no_user_plane_down_while_a_phone_registers_anew() {
     let (mut network, mut phone) = with_sessions();
+    age(&mut network, &mut phone, (1 << 24) - 1000);
+    let request = wants_to_send(&network);
+    network.disconnect();
+    network.connect_in(1, phone.protect_initial(request).unwrap());
     let asked = say(&mut network, &mut phone, later(5, 0xD1));
     let request = returning(&network);
     network.uplink(protected(&mut phone, request));
