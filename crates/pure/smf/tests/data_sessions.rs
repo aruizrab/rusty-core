@@ -2430,6 +2430,12 @@ fn assert_suspended(core: &Core) {
     assert_eq!(core.rules().fars[&FarId(1)].action, ApplyAction::FORW);
 }
 
+/// Nobody hears of packets for the phone.
+fn assert_drops(core: &Core) {
+    assert_eq!(core.rules().fars[&FarId(2)].action, ApplyAction::DROP);
+    assert_eq!(core.rules().fars[&FarId(1)].action, ApplyAction::FORW);
+}
+
 const DONE: Result<Updated, UpdateError> = Ok(Updated {
     nas: None,
     gnb: None,
@@ -2680,12 +2686,13 @@ fn a_session_stays_if_its_tunnel_does_not_come_back() {
     core.activate(context);
     assert_eq!(core.updated().0, Ok(again(&transfer)));
     assert_eq!(core.gnb_says(context, gnb_failed()), (DONE, vec![]));
-    assert_suspended(&core);
-    // The connection ends before the gNB answers.
+    assert_drops(&core);
+    // The phone may try again. The connection ends before the gNB answers.
     core.activate(context);
     assert_eq!(core.updated().0, Ok(again(&transfer)));
     core.suspend(context);
     assert_eq!(core.updated(), (DONE, vec![]));
+    assert_suspended(&core);
     core.activate(context);
     assert_eq!(core.updated().0, Ok(again(&transfer)));
     core.gnb_says(context, gnb_is_ready()).0.unwrap();
@@ -3079,7 +3086,10 @@ fn a_late_answer_to_a_call_does_not_count_for_the_next_one() {
 fn packets_are_lost_if_the_gnb_does_not_take_the_session() {
     for is_answered in [true, false] {
         let (mut core, context, _) = suspended();
-        for _ in 0..2 {
+        let mut tries = 0;
+        // The AMF hears of them less and less often. The last one is after a gNB took the session.
+        for wait in [10, 20, 40, 60, 60, 10] {
+            let wait = SECONDS * wait;
             assert_eq!(dropped(&data_arrives(&mut core)), 0);
             let call = core.transfer();
             if is_answered {
@@ -3087,11 +3097,58 @@ fn packets_are_lost_if_the_gnb_does_not_take_the_session() {
             }
             assert_eq!(core.gnb_says(context, gnb_failed()), (DONE, vec![]));
             assert_eq!(dropped(&core.network.settle().1), 1);
+            core.network
+                .run(wait.checked_sub(Duration::from_millis(1)).unwrap());
+            assert_drops(&core);
+            assert_eq!(dropped(&data_arrives(&mut core)), 1);
+            core.network.run(Duration::from_millis(1));
+            core.network.settle();
             assert_suspended(&core);
-            core.network.run(SECONDS * 60);
             assert_eq!(core.sent(), []);
+            tries += 1;
+            if tries == 5 {
+                core.activate(context);
+                core.updated().0.unwrap();
+                core.gnb_says(context, gnb_is_ready()).0.unwrap();
+                core.suspend(context);
+                core.updated().0.unwrap();
+            }
         }
     }
+}
+
+/// The phone was going to another gNB, which can take the session at once.
+#[test]
+fn packets_can_come_again_at_once_if_the_phone_was_on_its_way() {
+    let (mut core, context, _) = suspended();
+    core.activate(context);
+    core.updated().0.unwrap();
+    let cause = Cause::RadioNetwork(CauseRadioNetwork::XnHandoverTriggered);
+    let moving = SetupFailureTransfer {
+        cause,
+        diagnostics: None,
+    }
+    .encode()
+    .unwrap();
+    core.gnb_says(context, FromGnb::NotSetUp(moving)).0.unwrap();
+    assert_suspended(&core);
+    data_arrives(&mut core);
+    assert_eq!(core.transfer().operation.notify, Some(context));
+}
+
+/// The phone itself may ask while the UPF drops packets for it. The end of that time then changes nothing.
+#[test]
+fn a_phone_can_come_back_while_its_packets_are_dropped() {
+    let (mut core, context, _) = suspended();
+    core.activate(context);
+    core.updated().0.unwrap();
+    core.gnb_says(context, gnb_failed()).0.unwrap();
+    assert_drops(&core);
+    core.activate(context);
+    core.updated().0.unwrap();
+    core.gnb_says(context, gnb_is_ready()).0.unwrap();
+    core.network.run(SECONDS * 60);
+    assert_eq!(core.rules().fars[&FarId(2)].action, ApplyAction::FORW);
 }
 
 /// The UDM is asked at the same time whether the session can stay, and its answer counts too.

@@ -122,6 +122,8 @@ impl Smf {
             timer: Some(ctx.set_timer(UDM_TIMEOUT, Timer::DataSession(id))),
             question: None,
             data_waits: false,
+            in_vain: 0,
+            drops: false,
             call: None,
             user_plane: None,
             for_gnb: None,
@@ -674,8 +676,11 @@ impl Smf {
                 self.release_unprotected(id, update, ctx);
             }
             // TS 29.502 §5.2.2.3.2.2, step 3.
-            Stage::Activating => {
+            Stage::Activating if is_handover(cause) => {
                 self.give_up_activating(id, Some(update), ctx);
+            }
+            Stage::Activating => {
+                self.drop_for_a_while(id, update, ctx);
             }
             // The tunnel that the SMF knows is gone, see `set_up`.
             Stage::Active | Stage::Connecting { .. } => self.suspend(id, update, ctx),

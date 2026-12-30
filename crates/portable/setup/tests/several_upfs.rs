@@ -6,6 +6,7 @@ use std::net::Ipv4Addr;
 
 use rusty_core_codec::{nas::sm::PduAddress, sbi::nsmf};
 use rusty_core_data_network as data_network;
+use rusty_core_gnb as gnb;
 use rusty_core_node::{EventKind, NodeId, Observer, RunEvent, Time};
 use rusty_core_scenario::Scenario;
 use rusty_core_setup::{AnyNode, Event, Message, Simulation, Timer};
@@ -546,6 +547,38 @@ fn a_phone_that_leaves_its_upf_does_not_make_a_run_fail() {
     assert!(number(&up, "bursts not sent") > 0);
     assert!(!up.contains("packets there"), "{up}");
     assert_eq!(notes[0], "g-1 was at a gNB that its UPF does not reach");
+}
+
+/// When a gNB could not set up a data session.
+#[derive(Default)]
+struct Attempts(Vec<Time>);
+
+impl Observer<AnyNode> for Attempts {
+    fn event(&mut self, event: &RunEvent<'_, Message, Timer, Event>) {
+        if let EventKind::Reported(Event::Gnb(gnb::Event::SessionNotSetUp { .. })) = event.kind {
+            self.0.push(event.time);
+        }
+    }
+}
+
+/// One phone with a call, and then somebody who calls it. At the gNB that its UPF does not reach, nobody
+/// tries again for each packet.
+#[test]
+fn a_phone_out_of_reach_causes_no_storm() {
+    let yaml = LEAVING.replace("count: 10", "count: 1").replace(
+        "traffic: {app: {every: {each_time: {average: 15s}}, downlink: {packets: 1, octets: 300}}}",
+        "traffic: {voice: {first: 45s, every: 20ms, uplink: {size: 100B}}}",
+    );
+    for yaml in [yaml.clone(), yaml.replace("uplink", "downlink")] {
+        let scenario = Scenario::parse(&yaml).unwrap_or_else(|problems| panic!("{problems:?}"));
+        let mut simulation = Simulation::new(&scenario).expect("a scenario that can run");
+        let mut attempts = Attempts::default();
+        let end = Time::ZERO.after(scenario.stop.at);
+        simulation.sim.run_until(end, &mut attempts);
+        let waits = attempts.0.windows(2);
+        let waits: Vec<_> = waits.map(|it| it[1].since(it[0]).as_secs()).collect();
+        assert_eq!(waits, [10, 20], "{yaml}");
+    }
 }
 
 /// Packets for which there was no room count once, and all others are there too.

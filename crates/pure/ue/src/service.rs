@@ -8,7 +8,7 @@ use rusty_core_codec::{
     nas::{self, GmmCause, KeySet, ServiceAccept, ServiceReject, ServiceType},
     ngap::RrcEstablishmentCause,
 };
-use rusty_core_node::TimerId;
+use rusty_core_node::{NodeId, Time, TimerId};
 use rusty_core_types::{PduSessionId, STmsi};
 use serde::{Deserialize, Serialize};
 
@@ -202,10 +202,11 @@ impl Registered {
         }
     }
 
-    /// Asks for the user plane of an open session, if the phone may ask. [`Phone::stay`] does
-    /// so.
-    pub(crate) fn needs_user_plane(&mut self, session: PduSessionId) {
-        if !self.waits_for_user_plane(session) {
+    /// Asks this gNB for the user plane of an open session, if the phone may ask. [`Phone::stay`]
+    /// does so.
+    pub(crate) fn needs_user_plane(&mut self, session: PduSessionId, gnb: NodeId, now: Time) {
+        let is_too_early = self.sessions.asked_in_vain(session, gnb, now);
+        if !is_too_early && !self.waits_for_user_plane(session) {
             let service = self.service.get_or_insert_default();
             if matches!(service.limit, Limit::None) {
                 service.uplink_data.insert(session);
@@ -492,6 +493,10 @@ impl Phone {
         let Some(mut service) = registered.service.take() else {
             return;
         };
+        if let Some(asking) = &service.asking {
+            let asked = &asking.uplink_data;
+            registered.sessions.were_asked(asked, self.gnb, ctx.now());
+        }
         service.stop_asking(ctx);
         let limit = core::mem::take(&mut service.limit);
         if let Limit::Pausing(timer) = limit {
@@ -533,7 +538,7 @@ impl Phone {
         // It wanted to send something else in the meantime.
         for session in service.uplink_data {
             if registered.sessions.lacks_user_plane(session) {
-                registered.needs_user_plane(session);
+                registered.needs_user_plane(session, self.gnb, ctx.now());
             }
         }
     }

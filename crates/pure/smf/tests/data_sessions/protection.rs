@@ -250,7 +250,12 @@ fn a_session_ends_if_the_next_gnb_cannot_protect_it() {
         core.updated().0.unwrap();
         let failed = FromGnb::NotSetUp(failure(cause));
         let (answer, sent) = core.gnb_says(context, failed);
-        assert_outcome(&mut core, answer, &sent);
+        if is_over {
+            assert_outcome(&mut core, answer, &sent);
+        } else {
+            assert_eq!((answer, sent), (DONE, vec![]));
+            assert_drops(&core);
+        }
         // It moved, or its new gNB learned too late what the SMF wants.
         let transfer = PathNotSwitchedTransfer { cause }.encode().unwrap();
         for said in [

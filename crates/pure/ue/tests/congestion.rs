@@ -267,6 +267,7 @@ fn a_call_ends_the_wait() {
     // After the call, it may ask for what it likes.
     let mut bench = without_service();
     bench.radio(Downlink::Page(guti().s_tmsi()));
+    bench.radio(Downlink::SessionReady { session: id(1) });
     bench.protected(ServiceAccept {
         sessions: None,
         not_reactivated: None,
