@@ -218,6 +218,13 @@ impl Expected {
         }
     }
 
+    /// The phone hears no gNB while it is told something. It may do that later, in part or never.
+    pub(crate) fn hears_nothing(&mut self, node: NodeId) {
+        self.uncounted_pings.insert(node);
+        self.uncounted_traffic.insert(node);
+        self.expect_anything(node);
+    }
+
     /// A gNB of the phone goes off, or is on again. What the phone sent meanwhile may be lost.
     pub(crate) fn loses_signal(&mut self, node: NodeId, phone: &ue::Phone) {
         self.uncounted_pings.insert(node);

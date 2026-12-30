@@ -146,7 +146,8 @@ that wait for it.
 
 What a phone could not do is only a `note` if something that had happened by then can be why:
 
-- A fault had struck, anywhere in the network.
+- A fault had struck, or a gNB had been [switched on or off](scenarios.md#gnbs-that-come-and-go), anywhere in the network.
+- The phone had heard no gNB at some time since it was last told to register.
 - The phone had [misbehaved](scenarios.md#misbehaving-phones) since it was last told to register, or at that moment. That it had nothing
   to replay still counts.
 - Its slice had [gone away](scenarios.md#slices-that-go-away), in any tracking area.

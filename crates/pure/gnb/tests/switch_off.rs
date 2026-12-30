@@ -12,7 +12,8 @@ use rusty_core_codec::ngap::{
     self, Cause, CauseMisc, ListedSession, RanUeNgapId, UeContextReleaseCommand,
     UeContextReleaseRequest, UeNgapIds,
 };
-use rusty_core_gnb::{Command, Downlink, Event, Message, ReleaseReason};
+use rusty_core_codec::xnap;
+use rusty_core_gnb::{Command, Downlink, Event, HandoverCause, Message, ReleaseReason};
 use rusty_core_node::{NodeId, Time};
 
 const CAUSE: Cause = Cause::Misc(CauseMisc::OmIntervention);
@@ -146,7 +147,11 @@ fn it_takes_no_phone_from_another_gnb() {
                 OTHER_GNB,
                 rusty_core_codec::xnap::Message::HandoverPreparationFailure(_)
             ),
-            Did::Reported(Event::PhoneNotTaken { .. })
+            Did::Reported(Event::PhoneNotTaken {
+                cause: HandoverCause::Xn(xnap::Cause::RadioNetwork(
+                    xnap::CauseRadioNetwork::SwitchOffOngoing
+                ))
+            })
         ]
     ));
     assert_eq!(bench.gnb().known_phones(), 1);

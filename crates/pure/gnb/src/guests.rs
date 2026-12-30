@@ -245,6 +245,13 @@ impl Gnb {
             send_xn(gnb, refusal, ctx);
             ctx.emit(|| Event::GuestNotTaken { gnb, cause });
         };
+        if self.goodbye.is_some() {
+            refuse(
+                Cause::RadioNetwork(CauseRadioNetwork::SwitchOffOngoing),
+                ctx,
+            );
+            return;
+        }
         if !self.takes_phones() || !self.links.is_up(gnb) {
             refuse(WRONG_STATE, ctx);
             return;

@@ -340,6 +340,11 @@ fn a_gnb_that_cannot_serve_a_phone_says_so() {
     bench.send(common::AMF, Message::N2Lost);
     let done = xn(&mut bench, OTHER_GNB, request(vec![to_add(5)]));
     assert_eq!(done, refused(WRONG_STATE));
+    // The gNB is about to go too.
+    let mut bench = connected();
+    bench.send(NodeId::new(0, 0), Message::Command(Command::SwitchOff));
+    let done = xn(&mut bench, OTHER_GNB, request(vec![to_add(5)]));
+    assert_eq!(done, refused(radio(CauseRadioNetwork::SwitchOffOngoing)));
 }
 
 fn take_at_most(bench: &mut Bench, phones: u32) {

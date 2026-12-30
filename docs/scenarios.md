@@ -727,7 +727,7 @@ gNBs are on from the start, unless they have `on_at_start: false`. `for` undoes 
 - **`switch_on` starts a gNB.** It connects to the core and to its neighbors, and from then on phones hear it, as after
   [a failure](#gnbs-that-fail).
 - **`switch_off` lets the phones go first.** The gNB asks the AMF to end the connection of each phone, which stays registered
-  (TS 38.413 §8.3.2), and turns away those that want to connect. Once all are gone, it waits for 100 ms more, so that they get what
+  (TS 38.413 §8.3.2), and turns away those that want to connect or come from another gNB. Once all are gone, it waits for 100 ms more, so that they get what
   it sent last. If the AMF does not answer, it waits for no longer than 5 seconds. Then it is off, and the AMF knows that at once. All
   these times are our choice.
 - **Phones look for another gNB at once**, and connect there if they still have something to send. Without one they report `NoCell`,
@@ -735,12 +735,16 @@ gNBs are on from the start, unless they have `on_at_start: false`. `for` undoes 
 - **The gNB does not hand phones over first**, as a real one may (TS 38.300 §15.4.2.1), and does not tell its neighbors. Some
   packets on their way get lost.
 - **It is no fault**: `sim` still checks at the end that phones have what the steps promise. It leaves out what nobody can
-  say, such as packets that got lost then, and phones that hear no gNB.
+  say, such as packets that got lost then, phones that hear no gNB, and all that a phone is told while it hears none, until it is told to
+  register again.
 - **The newest step counts.** After a failure with `for`, a `switch_on` brings the gNB back earlier, and with a `switch_off` it
-  stays off.
+  stays off. A `switch_off` with `for` starts it again after that time, whatever had it off before. A second `switch_on` moves the end of
+  the first one, to its own `for` or to never.
 - **If a gNB is wanted again while it lets its phones go**, it goes off and starts again at once.
-- **A `switch_on` with `for` leaves a gNB alone that is on already.** It is not switched off after that time.
-- **A gNB that is off on purpose** cannot fail, restart or lose its link.
+- **A `switch_on` with `for` leaves a gNB alone that is on already**, unless it is on only for a time. It is not switched off after
+  that time.
+- **A gNB that is off on purpose** cannot fail, restart or lose its link. If it fails while it lets its phones go, it is off at once,
+  and for as long as the `switch_off` says.
 
 ### Who does a step
 

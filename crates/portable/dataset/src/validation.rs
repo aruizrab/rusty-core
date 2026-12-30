@@ -81,6 +81,8 @@ struct Excuses {
     struck: bool,
     /// The phone had misbehaved since it was last told to register.
     misbehaved: bool,
+    /// The phone had heard no gNB since it was last told to register.
+    unheard: bool,
     /// How many of the slices that have gone away had done so.
     gone: usize,
 }
@@ -96,6 +98,10 @@ pub(crate) struct Seen {
     associated: BTreeSet<NodeId>,
     /// The phones that have misbehaved since they were last told to register.
     misbehaved: BTreeSet<NodeId>,
+    /// The phones that hear no gNB.
+    without_cell: BTreeSet<NodeId>,
+    /// The phones that heard none at some time since they were last told to register.
+    unheard: BTreeSet<NodeId>,
     /// The slices that have gone away, in the order in which they did.
     gone: Vec<Snssai>,
     /// What phones could not do: when first, and how often.
@@ -111,6 +117,9 @@ impl Seen {
                 Message::N2(_) => self.associated.extend([event.node, *to]),
                 Message::Command(ue::Command::Register) => {
                     self.misbehaved.remove(to);
+                    if !self.without_cell.contains(to) {
+                        self.unheard.remove(to);
+                    }
                 }
                 Message::Command(ue::Command::Misbehave { .. }) => {
                     self.misbehaved.insert(*to);
@@ -151,10 +160,21 @@ impl Seen {
     }
 
     fn phone(&mut self, phone: NodeId, time: Time, report: &ue::Event) {
+        match report {
+            ue::Event::NoCell => {
+                self.without_cell.insert(phone);
+                self.unheard.insert(phone);
+            }
+            ue::Event::CellFound { .. } => {
+                self.without_cell.remove(&phone);
+            }
+            _ => {}
+        }
         if let Some(undone) = Undone::of(report) {
             let excuses = Excuses {
                 struck: !self.struck.is_empty(),
                 misbehaved: self.misbehaved.contains(&phone),
+                unheard: self.unheard.contains(&phone),
                 gone: self.gone.len(),
             };
             let entry = self.undone.entry((phone, undone, excuses));
@@ -278,14 +298,14 @@ impl Seen {
             if expected.is_refused(node) {
                 continue;
             }
-            // Nobody can say what a phone can do once it has misbehaved, or its slice has gone.
+            // Nobody can say what a phone can do once it has misbehaved, heard no gNB, or its slice has gone.
             // That it has nothing to replay is about the step itself. Nobody is told to send a
             // burst, so it is no step that a phone does not send one.
             let gone = self.gone.get(..excuses.gone).unwrap_or_default();
             let slice = expected.slice_that_goes_away(node);
             let is_open = undone == Undone::Burst
                 || excuses.struck
-                || (excuses.misbehaved && undone != Undone::Replay)
+                || ((excuses.misbehaved || excuses.unheard) && undone != Undone::Replay)
                 || slice.is_some_and(|slice| gone.contains(&slice));
             let found = if is_open { &mut notes } else { &mut problems };
             found.add(|| {

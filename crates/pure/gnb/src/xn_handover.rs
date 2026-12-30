@@ -398,7 +398,9 @@ impl Gnb {
         ctx: &mut Ctx<'_>,
     ) -> Result<(), Cause> {
         let here = self.config.location();
-        let cause = if !self.takes_phones() || !self.links.is_up(gnb) {
+        let cause = if self.goodbye.is_some() {
+            CauseRadioNetwork::SwitchOffOngoing
+        } else if !self.takes_phones() || !self.links.is_up(gnb) {
             return Err(WRONG_STATE);
         } else if !self.links.belongs_to_group_of(&request.guami) {
             CauseRadioNetwork::UnknownGuami

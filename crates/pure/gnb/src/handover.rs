@@ -663,7 +663,9 @@ impl Gnb {
         ctx: &mut Ctx<'_>,
     ) {
         let amf_ue_id = request.amf_ue_id;
-        let refusal = if !self.takes_phones() {
+        let refusal = if self.goodbye.is_some() {
+            Some(Cause::Misc(CauseMisc::OmIntervention))
+        } else if !self.takes_phones() {
             Some(WRONG_STATE)
         } else if self.handovers.is_full() {
             Some(NO_ROOM)

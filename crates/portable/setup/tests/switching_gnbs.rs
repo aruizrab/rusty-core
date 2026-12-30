@@ -148,6 +148,36 @@ fn a_gnb_is_off_until_a_step_switches_it_on() {
     assert_eq!(log.times("gnb-2", "off"), [60_000]);
 }
 
+/// Whatever a phone is told without a gNB, nobody can say what comes of it, also later.
+#[test]
+fn a_phone_without_a_gnb_fails_no_run() {
+    let told = "told: {at: 1s, who: phone-2, do: register}";
+    let open = "open-too: {at: 2s, who: phone-2, do: open_session}";
+    let ping = "ping: {at: 5s, every: 20s, times: 3, who: phone-2, do: ping}";
+    let on = "on: {at: 30s, who: gnb-2, do: switch_on}";
+    run(&[told, open, ping]);
+    run(&[told, open, ping, on]);
+
+    // One of two gNBs comes back. The other one is the first of a phone.
+    let start = MOVING.replace(
+        "    height: 40\n",
+        "    height: 40\n    on_at_start: false\n",
+    );
+    let start = start.replacen(
+        "    position: {x: 0, y: 0}\n",
+        "    position: {x: 0, y: 0}\n    on_at_start: false\n",
+        1,
+    );
+    let start = start.replacen("  middle:\n", "  middle:\n    on_at_start: false\n", 1);
+    for gnb in ["west", "middle", "east"] {
+        let on = format!("timeline:\n  on: {{at: 12s, who: {gnb}, do: switch_on}}\n");
+        let mut simulation = ready(&start.replacen("timeline:\n", &on, 1));
+        let end = Time::ZERO.after(Duration::from_secs(30));
+        simulation.sim.run_until(end, &mut ());
+        assert_eq!(simulation.outcome().1, [""; 0], "{gnb}");
+    }
+}
+
 /// Neither has to wait until the other one asks again.
 #[test]
 fn gnbs_that_start_together_connect_at_once() {
@@ -212,11 +242,11 @@ fn the_newest_step_counts() {
             &[10_100],
             &[40_000],
         ),
-        // That is not a goodbye any more.
+        // That is not a goodbye any more, but it still stays off as planned.
         (
             "{at: 10050ms, for: 1s, who: gnb-1, do: fail}",
             &[],
-            &[11_050],
+            &[40_000],
         ),
     ];
     for (other, off, back) in cases {
@@ -239,6 +269,24 @@ fn the_newest_step_counts() {
         let (_, log) = run(&[fail, &format!("other: {other}")]);
         assert_eq!(log.times("gnb-1", "started"), back, "{other}");
         assert_eq!(log.times("gnb-1", "off"), [0; 0], "{other}");
+    }
+
+    // The end of a visit moves too, if there is one.
+    let visit = "visit: {at: 10s, for: 20s, who: gnb-2, do: switch_on}";
+    for (other, off) in [
+        (
+            "{at: 15s, for: 5s, who: gnb-2, do: switch_on}",
+            vec![20_000],
+        ),
+        (
+            "{at: 15s, for: 1min, who: gnb-2, do: switch_on}",
+            vec![75_000],
+        ),
+        ("{at: 15s, who: gnb-2, do: switch_on}", vec![]),
+    ] {
+        let (_, log) = run(&[visit, &format!("other: {other}")]);
+        assert_eq!(log.times("gnb-2", "off"), off, "{other}");
+        assert_eq!(log.times("gnb-2", "started"), [10_000], "{other}");
     }
 
     // One that is on already stays on.

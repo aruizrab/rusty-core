@@ -686,7 +686,7 @@ impl Timeline {
                     let own = self.opening.get(&phone).map(|(number, _)| *number);
                     if own == Some(place.number) {
                         self.opening.remove(&phone);
-                        self.open(phone, cause, expected);
+                        self.open(phone, cause, nodes, expected);
                     }
                 }
                 Happens::Returns(node, step) => {
@@ -1287,7 +1287,13 @@ impl Timeline {
                         }
                         Some(Does::SwitchOn) => self.say_goodbye(node, step, cause),
                         _ => {
-                            self.tell(node, &Order::Phone(Command::Register), cause, expected);
+                            self.tell(
+                                node,
+                                &Order::Phone(Command::Register),
+                                cause,
+                                nodes,
+                                expected,
+                            );
                         }
                     }
                     return;
@@ -1324,7 +1330,7 @@ impl Timeline {
         }
         let step = number;
         match does {
-            Does::Tell(order) => self.tell(node, &order.in_round(round), cause, expected),
+            Does::Tell(order) => self.tell(node, &order.in_round(round), cause, nodes, expected),
             Does::HandOver(to) => {
                 if let Some(AnyNode::Phone(phone)) = nodes.node(node) {
                     let message = gnb::Command::HandOver {
@@ -1362,27 +1368,11 @@ impl Timeline {
                 }
                 self.due.push_back(Due::Restarted { step, cause, node });
             }
-            // Nobody counts on it.
-            Does::Fail if self.off.get(&node).is_some_and(|off| off.is_planned) => return false,
-            Does::Fail => {
-                // If it is off already, the newest step says when it is back.
-                self.returning.remove(&node);
-                self.leaving.remove(&node);
-                let gnb = node;
-                let now = Off {
-                    step: Some(step),
-                    is_planned: false,
-                    at: self.now,
-                    event: None,
-                };
-                if let Entry::Vacant(entry) = self.off.entry(gnb) {
-                    entry.insert(now);
-                    self.due.push_back(Due::Failed { step, cause, gnb });
-                }
-            }
+            Does::Fail => return self.fail(node, step, cause),
             Does::SwitchOn => {
-                self.returning.remove(&node);
-                return self.start_gnb(node, step, cause);
+                // One that was to go off again does so when the newest step says, if at all.
+                let was_to_end = self.returning.remove(&node).is_some();
+                return self.start_gnb(node, step, cause) || was_to_end;
             }
             Does::SwitchOff => {
                 self.returning.remove(&node);
@@ -1436,6 +1426,32 @@ impl Timeline {
     fn is_going_off(&self, gnb: NodeId) -> bool {
         let is_leaving = |leaving: &Leaving| leaving.start.is_none();
         self.off.contains_key(&gnb) || self.leaving.get(&gnb).is_some_and(is_leaving)
+    }
+
+    /// A gNB fails. Returns whether this step says when it is back.
+    fn fail(&mut self, gnb: NodeId, step: u32, cause: Option<EventId>) -> bool {
+        if self.off.get(&gnb).is_some_and(|off| off.is_planned) {
+            // Nobody counts on it.
+            return false;
+        }
+        // Without the time for its phones to go, it still stays off as planned.
+        let leaving = self.leaving.remove(&gnb);
+        let is_planned = leaving.is_some_and(|leaving| leaving.start.is_none());
+        if !is_planned {
+            // If it is off already, the newest step says when it is back.
+            self.returning.remove(&gnb);
+        }
+        let now = Off {
+            step: Some(step),
+            is_planned,
+            at: self.now,
+            event: None,
+        };
+        if let Entry::Vacant(entry) = self.off.entry(gnb) {
+            entry.insert(now);
+            self.due.push_back(Due::Failed { step, cause, gnb });
+        }
+        !is_planned
     }
 
     /// Starts a gNB that is off, or that will be. Returns whether it was.
@@ -1593,12 +1609,22 @@ impl Timeline {
         }
     }
 
+    /// Whether the gNB of this phone is off or only starts, so that nobody can say what the phone can do.
+    fn hears_nothing(&self, phone: NodeId, nodes: &dyn Nodes<AnyNode>) -> bool {
+        let Some(AnyNode::Phone(phone)) = nodes.node(phone) else {
+            return false;
+        };
+        let gnb = phone.noticed_gnbs().next();
+        gnb.is_some_and(|gnb| self.off.contains_key(&gnb) || self.is_starting(gnb))
+    }
+
     /// Tells this phone what to do, or the network about it.
     fn tell(
         &mut self,
         phone: NodeId,
         order: &Order,
         cause: Option<EventId>,
+        nodes: &dyn Nodes<AnyNode>,
         expected: &mut Expected,
     ) {
         if order.decides_over_vanished() {
@@ -1623,17 +1649,26 @@ impl Timeline {
         }
         let is_reaction = self.reacted == Some(self.now);
         expected.told(self.now, is_reaction, phone, order);
+        if self.hears_nothing(phone, nodes) {
+            expected.hears_nothing(phone);
+        }
         let (to, message) = order.message(phone, self.now, self.stop);
         self.due.push_back(Due::Told { cause, to, message });
     }
 
     /// A phone opens its data session by itself, and sends what it always sends.
-    fn open(&mut self, phone: NodeId, cause: Option<EventId>, expected: &mut Expected) {
+    fn open(
+        &mut self,
+        phone: NodeId,
+        cause: Option<EventId>,
+        nodes: &dyn Nodes<AnyNode>,
+        expected: &mut Expected,
+    ) {
         let habit = self.habits.get(phone);
         let orders = habit.map(|habit| habit.orders(self.seed, phone, self.now));
         let orders: Vec<_> = orders.into_iter().flatten().collect();
         for order in orders {
-            self.tell(phone, &order, cause, expected);
+            self.tell(phone, &order, cause, nodes, expected);
         }
     }
 
