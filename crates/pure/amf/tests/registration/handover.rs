@@ -457,6 +457,22 @@ fn a_phone_moves_without_a_session_that_stays() {
     } = suspended.operation;
     let down = Some(nsmf::UserPlaneState::Deactivated);
     assert_eq!((context, user_plane), (SECOND, down));
+    // The new gNB has nothing to let go of.
+    assert_eq!(log.n2, []);
+}
+
+/// Its SMF knows nothing of the handover (TS 23.502 §4.9.1.3.3).
+#[test]
+fn a_new_session_with_the_number_of_one_that_moved_did_not_move() {
+    let (mut network, mut phone) = with_sessions();
+    let id = commanded(&mut network);
+    open(&mut network, &mut phone, 6, SmContextRef(9));
+    let log = network.n2_from(OTHER_GNB, arrived(id));
+    let completed: Vec<_> = (updates(&log.smf).iter())
+        .filter(|it| it.operation.handover == Some(HandoverState::Completed))
+        .map(|it| it.operation.context)
+        .collect();
+    assert_eq!(completed, [FIRST]);
 }
 
 /// The new gNB lets go of what it took if it does not move, or has ended meanwhile. Else it would

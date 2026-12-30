@@ -8,14 +8,18 @@ use rusty_core_codec::{
         RegistrationKind, RegistrationReject, RegistrationRequest, SecurityContext, SliceRefusal,
         UeSecurityCapability,
     },
-    ngap,
-    sbi::nsmf::Updated,
+    ngap::{self, Transfer},
+    sbi::{
+        namf,
+        nsmf::{ToGnb, Updated},
+    },
 };
 use rusty_core_types::PduSessionId;
 
 use crate::{
     data_sessions::{
-        FIRST, SECOND, answer, answer_update, later, releases, say, session, update, with_sessions,
+        FIRST, SECOND, answer, answer_update, later, releases, say, session, transfer, transferred,
+        update, with_sessions,
     },
     network::*,
     recovery::{PHONE_TIMEOUT, protected},
@@ -96,6 +100,11 @@ fn an_answer_of_an_smf_waits_for_the_update() {
         gnb: None,
     };
     answer_update(&mut network, update(&asked.smf), Ok(answer)).assert_silent();
+    // It would send this one again (TS 29.518 §5.2.2.3.1.2).
+    let log = transfer(&mut network, SMF, 6, ToGnb::SetUp(Transfer(vec![1])));
+    let refused = transferred(Err(namf::Error::RegistrationOngoing));
+    assert_eq!(log.smf, refused);
+    assert_eq!(log.n2, []);
     let log = network.uplink(protected(&mut phone, RegistrationComplete));
     assert_eq!(log.n2.len(), 1, "{:?}", log.n2);
 }

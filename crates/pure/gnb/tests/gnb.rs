@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use common::{
     AMF, Bench, Did, GNB, OTHER_PHONE, PHONE, amf_id, config, connect, downlink_nas, good, nas,
-    session, set_up, setup_response,
+    session, set_up, setup_response, with_ignored_element,
 };
 use rusty_core_codec::ngap::{
     self, AmfUeNgapId, Cause, CauseMisc, CauseNas, CauseProtocol, CauseRadioNetwork,
@@ -838,18 +838,6 @@ fn refuses_a_setup_that_the_amf_starts() {
     assert!(bench.gnb().is_ready());
 }
 
-/// Appends an element that nobody knows and whose sender wants to be told so.
-fn with_unknown_element(message: impl Into<ngap::Message>) -> Message {
-    let mut octets = message.into().encode().expect("a valid message");
-    // Choice and procedure, criticality, length, extension bit, count, elements.
-    assert!(octets[3] < 0x7B, "the length must fit in one octet");
-    octets[3] += 5;
-    octets[6] += 1;
-    // Identifier 65000, criticality "notify", one octet of content.
-    octets.extend([0xFD, 0xE8, 0x80, 1, 0]);
-    Message::N2(octets)
-}
-
 #[test]
 fn tells_the_amf_which_elements_it_ignored() {
     let ignored = |code, part, criticality| {
@@ -869,7 +857,7 @@ fn tells_the_amf_which_elements_it_ignored() {
     // In an Error Indication, if the message has no answer.
     let mut bench = Bench::new();
     bench.run_until(Time::ZERO);
-    let did = bench.send(AMF, with_unknown_element(setup_response()));
+    let did = bench.send(AMF, with_ignored_element(setup_response()));
     let mut told = error(None, None, notify);
     let part = TriggeringMessage::SuccessfulOutcome;
     told.diagnostics = ignored(21, part, ngap::Criticality::Reject);
@@ -877,7 +865,7 @@ fn tells_the_amf_which_elements_it_ignored() {
     assert!(bench.gnb().is_ready());
 
     bench.phone(PHONE, connect());
-    let did = bench.send(AMF, with_unknown_element(downlink_nas(7, 0)));
+    let did = bench.send(AMF, with_ignored_element(downlink_nas(7, 0)));
     let mut told = error(Some(7), Some(0), notify);
     let part = TriggeringMessage::Initiating;
     told.diagnostics = ignored(4, part, ngap::Criticality::Ignore);
@@ -887,14 +875,14 @@ fn tells_the_amf_which_elements_it_ignored() {
     );
 
     // In the answer, if there is one.
-    let did = bench.send(AMF, with_unknown_element(context_request(7, 0)));
+    let did = bench.send(AMF, with_ignored_element(context_request(7, 0)));
     let expected = ignored(14, part, ngap::Criticality::Reject);
     assert!(
         matches!(&did[1], Did::ToAmf(ngap::Message::InitialContextSetupResponse(r))
             if r.diagnostics == expected)
     );
     let command = release(UeNgapIds::Amf(amf_id(7)));
-    let did = bench.send(AMF, with_unknown_element(command));
+    let did = bench.send(AMF, with_ignored_element(command));
     let expected = ignored(41, part, ngap::Criticality::Reject);
     assert!(
         matches!(&did[2], Did::ToAmf(ngap::Message::UeContextReleaseComplete(r))

@@ -472,7 +472,8 @@ impl Gnb {
         if let Some(nas) = command.nas {
             self.send_nas(connection, nas, ctx);
             if self.handovers.has_left(ran_ue_id) {
-                return;
+                let ids = (Some(amf_ue_id), Some(ran_ue_id));
+                return self.report_ignored(ids, ignored, ctx);
             }
         }
         // One that is named twice is released and confirmed once (§8.2.2.4).

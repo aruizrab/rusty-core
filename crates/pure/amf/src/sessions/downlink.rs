@@ -306,8 +306,9 @@ impl Amf {
                 return self.renew_keys_if_needed(id, ctx);
             }
             Reach::Registered(id) => self.pass_on(id, &delivery, ctx),
-            // Nobody would send it again.
-            Reach::Accepted(id) if delivery.asked_by.is_none() && self.phones.is_updating(id) => {
+            // A new request of an SMF is refused then. This is an answer of one, which nobody would
+            // send again, or a request that waited before.
+            Reach::Accepted(id) if self.phones.is_updating(id) => {
                 return self.hold(id, delivery, ctx);
             }
             Reach::Registering(_) | Reach::Accepted(_) => Err(namf::Error::RegistrationOngoing),

@@ -196,7 +196,7 @@ impl Gnb {
 
     /// Tells the AMF about elements that were ignored, if it wants to know and the
     /// message has no answer that could say so (§10.3.4.2).
-    fn report_ignored(
+    pub(crate) fn report_ignored(
         &self,
         ids: UeIds,
         ignored: Option<CriticalityDiagnostics>,

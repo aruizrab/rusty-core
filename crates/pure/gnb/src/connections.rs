@@ -34,8 +34,9 @@ pub(crate) struct Connection {
 }
 
 /// A number that differs for different messages, almost always. There is none for a message without
-/// protection, because a phone may send the same one again. One with protection has a count that the
-/// phone uses only once (TS 24.501 §4.4.3.1).
+/// protection, because a phone may send the same one again. One with protection has a count, and our
+/// phones use each count once. A phone may only use one again if it got no connection (TS 24.501
+/// §4.4.3.1), and then the gNB has none to compare it with.
 fn digest(NasPdu(octets): &NasPdu) -> Option<u64> {
     let Ok(Pdu::Protected(_)) = Pdu::decode(octets) else {
         return None;

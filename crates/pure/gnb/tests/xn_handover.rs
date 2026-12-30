@@ -10,7 +10,7 @@ use core::time::Duration;
 use common::{
     AMF, Bench, Did, GNB, OTHER_GNB, OTHER_PHONE, PHONE, THIRD_GNB, amf_id, arrive_with, config,
     connect, downlink_nas, good, handover_request, nas, release, session, set_up, uplink, wanted,
-    with_unknown_element,
+    with_ignored_element, with_unknown_element,
     xn::{
         BETTER, CAPABILITIES, FIRST_KEY, FROM_GNB, HERE, NEXT_HOP, THERE, about, accept, after,
         arrive, arrived, arrived_at, command, connect_over_xn, connected, connected_with,
@@ -563,6 +563,16 @@ fn a_phone_that_is_lost_during_the_path_switch_is_forgotten_everywhere() {
     // It connects anew.
     let mut bench = arrived();
     assert_eq!(is_told(&bench.phone(PHONE, connect())), 1);
+    // The AMF lets it go instead of answering.
+    let mut bench = arrived();
+    let let_go = ngap::UeContextReleaseCommand {
+        ue_ids: ngap::UeNgapIds::Pair {
+            amf: amf_id(7),
+            ran: HERE,
+        },
+        cause: Some(ngap::Cause::Nas(ngap::CauseNas::Deregister)),
+    };
+    assert_eq!(is_told(&bench.amf(let_go)), 1);
     // Not if the AMF has answered.
     let mut bench = arrived();
     bench.amf(switched());
@@ -753,6 +763,12 @@ fn what_the_phone_does_not_get_goes_back_to_the_amf() {
     assert_eq!(
         bench.amf(command.clone()),
         [given_back(nas_of_it.clone(), cause)]
+    );
+    // The answer would have said what the gNB did not understand.
+    let done = bench.send(AMF, with_ignored_element(command.clone()));
+    assert!(
+        matches!(&done[1], Did::ToAmf(ngap::Message::ErrorIndication(told)) if told.diagnostics.is_some()),
+        "{done:?}"
     );
     let mut request = set_up(vec![good(6)]);
     request.nas = Some(nas(0x68));
