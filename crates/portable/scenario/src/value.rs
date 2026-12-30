@@ -1,13 +1,13 @@
 //! Numbers that each phone draws for itself.
 
 use rusty_core_types::{Random, Supi, below};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::chance;
 
 /// Where a number of a phone comes from: a time in nanoseconds, a size in octets, a rate in bits per
 /// second or a count.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Value {
     /// Always the same.

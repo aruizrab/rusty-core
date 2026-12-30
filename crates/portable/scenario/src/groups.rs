@@ -90,7 +90,8 @@ impl Serialize for Group {
 }
 
 /// When the phones stop sending traffic in a run that ends then.
-pub(crate) const fn traffic_end(stop: Duration) -> Duration {
+#[must_use]
+pub const fn traffic_end(stop: Duration) -> Duration {
     stop.saturating_sub(LAST_ANSWERS)
 }
 

@@ -165,7 +165,8 @@ pub enum Command {
         /// The number of the change. Another one with the same number takes its place.
         change: u32,
         /// Its [key](Traffic::key) is always the same for a phone. That of each app is another one than
-        /// in its own traffic and in all other changes.
+        /// in its own traffic and in all other changes. If the phone has traffic of its own, that says
+        /// whether it is [real](Traffic::real).
         traffic: Box<Traffic>,
     },
     /// Go on with the traffic of before a change, where that would be by now.

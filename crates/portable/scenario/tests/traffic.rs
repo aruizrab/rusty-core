@@ -223,7 +223,7 @@ fn each_phone_keeps_what_it_drew() {
     assert_eq!(drawn(&parse(&more), 1, first), one);
 
     let traffic = traffic(&scenario, "meters").unwrap();
-    let streams: Vec<_> = traffic.of_phone(1, first.parse().unwrap()).collect();
+    let streams: Vec<_> = traffic.of_phone(None, 1, first.parse().unwrap()).collect();
     let (name, session, video) = &streams[2];
     assert_eq!((name.as_str(), session.get()), ("video", 1));
     let octets = Random::Fixed(one[2].1);

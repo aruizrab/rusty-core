@@ -465,6 +465,11 @@ impl Phone {
             Box::new(OwnTraffic::new(nothing))
         });
         own.begun = own.begun.saturating_add(1);
+        // It sends as much of it as of its own.
+        let traffic = Traffic {
+            real: own.own.traffic.real,
+            ..traffic
+        };
         // Each turn is another one than all before, or a host would take it for an old one.
         let layer = Layer::new(traffic, own.begun << 32);
         self.show(
@@ -474,6 +479,14 @@ impl Phone {
             },
             ctx,
         );
+    }
+
+    /// Whether this [change](crate::Command::ChangeTraffic) of its traffic still holds, also if a newer one
+    /// hides it.
+    #[must_use]
+    pub fn has_changed_traffic(&self, change: u32) -> bool {
+        let own = self.traffic.as_ref();
+        own.is_some_and(|own| own.changes.iter().any(|(other, _)| *other == change))
     }
 
     /// Ends a change, or all of them. The phone goes on with what came before it, where that would be by

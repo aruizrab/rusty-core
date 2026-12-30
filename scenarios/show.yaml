@@ -1,0 +1,67 @@
+# yaml-language-server: $schema=../docs/scenario.schema.json
+#
+# A show with 40 guests. They chat until the band comes on stage. At that moment, most of them start to
+# stream it, and two minutes later, they go on with their chats, where these would be by then. The box
+# office sells nothing meanwhile. The format is described in docs/scenarios.md.
+format: 2
+seed: 1
+
+network:
+  plmn: 999-70 # Country code 999 is for internal use, so it matches no operator.
+  slices: ["1"]
+
+gnbs:
+  hall:
+    id: 000001/24
+    tracking_area: "000001"
+
+phones:
+  box-office:
+    supi: imsi-999700000000001
+    gnb: hall
+
+groups:
+  guests:
+    count: 40
+    first_supi: imsi-999700000001001
+    gnbs: [hall]
+    open_session_after: 1s
+    real_packets: "5%" # For the others, one message stands for each burst.
+    traffic:
+      chat: # They write.
+        every: {each_time: {average: 20s}}
+        uplink: {packets: 1, octets: 300}
+        downlink: {packets: 1, octets: 100}
+      news: # Others write to them, so the server begins.
+        every: {each_time: {average: 10s}}
+        downlink: {packets: 1, octets: 400}
+
+timeline:
+  doors: {at: 1s, who: [guests, box-office], do: register, over: 30s}
+  till: {after: doors, wait: 1s, who: box-office, do: open_session}
+  # A single phone has no traffic of its own, but a step can give it some.
+  sales:
+    after: till
+    who: box-office
+    do: change_traffic
+    traffic:
+      payments: {every: 5s, uplink: {packets: 2, octets: 500}, downlink: {packets: 1, octets: 200}}
+  show:
+    at: 1min
+    who: {of: guests, share: "80%"}
+    do: change_traffic
+    for: 2min
+    traffic:
+      live: # Each camera has a quality of its own.
+        every: 1s
+        first: random
+        uplink: {rate: {from: 2Mbps, to: 6Mbps}}
+        downlink: {packets: 2, octets: 60}
+  quiet: {with: show, who: box-office, do: change_traffic, traffic: none}
+  break: {at: 3min, who: box-office, do: resume_habits}
+
+capture:
+  interfaces: [n2, n3]
+
+stop:
+  at: 4min

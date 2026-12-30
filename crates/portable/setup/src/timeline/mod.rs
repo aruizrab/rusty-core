@@ -334,6 +334,8 @@ enum Happens {
     Opens(NodeId, Option<EventId>),
     /// This phone comes back, which vanished because of the step with this number.
     Returns(NodeId, u32),
+    /// This phone has the traffic again that it had before the step with this number.
+    TrafficReturns(NodeId, u32),
     /// The run is over.
     Stops,
 }
@@ -503,6 +505,7 @@ impl Timeline {
                 | Happens::Ends(_)
                 | Happens::Opens(..)
                 | Happens::Returns(..)
+                | Happens::TrafficReturns(..)
                 | Happens::Stops => {}
             }
         }
@@ -591,6 +594,9 @@ impl Timeline {
                         self.opening.remove(&phone);
                         self.open(phone, cause, expected);
                     }
+                }
+                Happens::TrafficReturns(phone, step) => {
+                    return self.end_traffic(phone, step, nodes);
                 }
                 Happens::Returns(phone, step) => {
                     // Unless another step said meanwhile what the phone does.
@@ -1052,6 +1058,27 @@ impl Timeline {
         Some(self.say(number, phone, StepEvent::Undone(name)))
     }
 
+    /// The step does not change the traffic of this phone any more. Nothing is undone if another step has
+    /// already ended that.
+    fn end_traffic(
+        &mut self,
+        phone: NodeId,
+        number: u32,
+        nodes: &dyn Nodes<AnyNode>,
+    ) -> Option<Action<AnyNode>> {
+        let name = self.step(number)?.name.clone();
+        let holds = matches!(nodes.node(phone), Some(AnyNode::Phone(own)) if own.has_changed_traffic(number));
+        if !holds {
+            return None;
+        }
+        let command = Command::EndTraffic {
+            change: Some(number),
+        };
+        let times = vec![(self.now, phone)];
+        self.announce(number, None, times, Some(command.into()), None);
+        Some(self.say(number, phone, StepEvent::Undone(name)))
+    }
+
     /// The only cause is what added the step. It never names what it waited for, or what waits for
     /// a fault would count as a part of it.
     fn say(&self, step: u32, node: NodeId, event: StepEvent) -> Action<AnyNode> {
@@ -1125,6 +1152,12 @@ impl Timeline {
                 if let Some(end) = lasts.map(|lasts| self.now.after(lasts))
                     && end < self.stop
                 {
+                    let does = self.step(step).map(|step| &step.does);
+                    if let Some(Does::Tell(Order::ChangeTraffic { .. })) = does {
+                        let returns = Happens::TrafficReturns(node, step);
+                        self.enqueue(end, Turn::Undone, self.rank(step), returns);
+                        return;
+                    }
                     let returns = Happens::Returns(node, step);
                     let number = self.enqueue(end, Turn::Undone, self.rank(step), returns);
                     self.returning.insert(node, number);
@@ -1300,6 +1333,7 @@ impl Timeline {
                 | Happens::Ends(_)
                 | Happens::Opens(..)
                 | Happens::Returns(..)
+                | Happens::TrafficReturns(..)
                 | Happens::Stops => false,
             })
     }

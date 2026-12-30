@@ -172,13 +172,13 @@ fn a_stream_goes_on_where_it_would_be_without_the_change() {
             let own: Vec<_> = found.iter().filter(|(_, name, _)| name == "own").collect();
             let hidden = 20 * SECOND..40 * SECOND;
             let expected: Vec<_> = (all.iter())
-                .filter(|(at, ..)| !hidden.contains(&(*at - STEP)))
+                .filter(|(at, ..)| !hidden.contains(&at.saturating_sub(STEP)))
                 .collect();
             assert!(all.len() > expected.len() + 10);
             assert_eq!(own, expected, "{changes:?}");
             let others = found.iter().filter(|(_, name, _)| name == "other");
             for (at, ..) in others {
-                assert!(hidden.contains(&(*at - STEP)));
+                assert!(hidden.contains(&at.saturating_sub(STEP)));
             }
         }
     }

@@ -292,6 +292,12 @@ impl Growth {
             let crowd = whom.map(|whom| whom.crowd);
             let told = self.phone_steps(step, crowd);
             self.size.phone_steps = self.size.phone_steps.saturating_add(told);
+            if let Some((_, streams)) = step.new_streams() {
+                let limit = step.most_members().map_or(u64::MAX, u64::from);
+                let crowd = crowd.unwrap_or_else(|| self.everybody());
+                let streams = (crowd.members().min(limit)).saturating_mul(streams.count() as u64);
+                self.size.streams = self.size.streams.saturating_add(streams);
+            }
             self.size.faults += usize::from(step.interferes());
             self.size.points = self.size.points.max(step.points());
             let turns = step.movement().map_or(0, |it| it.turns(self.end));
@@ -372,10 +378,11 @@ impl Growth {
             return step.repeat().map_or(0, |_| rounds.saturating_mul(nodes));
         }
         let crowd = crowd.unwrap_or_else(|| self.everybody());
-        let comes_back = step.word() == ActionWord::Vanish && step.lasts.is_some();
+        let ends = step.lasts.is_some();
+        let comes_back = step.word() == ActionWord::Vanish && ends;
         let limit = step.most_members().map_or(u64::MAX, u64::from);
         let registers = step.word() == ActionWord::Register || comes_back;
-        let round = crowd.things(limit, 1 + u64::from(comes_back), registers);
+        let round = crowd.things(limit, 1 + u64::from(ends), registers);
         round.saturating_mul(rounds)
     }
 }

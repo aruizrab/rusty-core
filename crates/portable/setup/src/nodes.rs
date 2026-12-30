@@ -162,6 +162,8 @@ impl HideKeys for Message {
                 | Command::OpenSession { .. }
                 | Command::CloseSession(_)
                 | Command::Ping { .. }
+                | Command::ChangeTraffic { .. }
+                | Command::EndTraffic { .. }
                 | Command::Move { .. }
                 | Command::Misbehave { .. },
             )
