@@ -19,8 +19,8 @@ says how a new section is made.
 - [On servers and clusters](docs/clusters.md) has a service for a server and a job for Kubernetes that run a batch, and says what
   programs that start many runs can rely on.
 - **Breaking:** the [exit code](docs/command-line.md#what-they-have-in-common) says whether trying again can help. It is 3
-  instead of 1 if a run of `sim`, `play`, `restore`, `fork` or `batch` failed, and 2 instead of 1 if the scenario or snapshot is wrong, also for
-  `validate`, or if the directory exists already. A script that only asks whether it is 0 needs no change. One that looks
+  instead of 1 if a run of `sim`, `play`, `restore`, `fork` or `batch` failed, and 2 instead of 1 if the scenario,
+  snapshot or configuration is wrong, also for `validate`, `run` and `serve`, or if the directory exists already. `call` is as it was. A script that only asks whether it is 0 needs no change. One that looks
   for 1 to find failed runs has to look for 3.
 - An error that nobody reads, for example behind `2>&1 | head -1`, no longer ends the program with a panic and the exit code 101.
 - `sim` has the new option `--seed`, which takes the place of the seed in the file.

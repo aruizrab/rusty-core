@@ -117,18 +117,16 @@ fn main() -> ExitCode {
         [Some("fork"), _] => play::restore(Path::new(&args[1]), None, true),
         [Some("fork"), _, _] => play::restore(Path::new(&args[1]), Some(Path::new(&args[2])), true),
         #[cfg(target_os = "linux")]
-        [Some("run"), _, _] => {
-            run::run(Path::new(&args[1]), Path::new(&args[2]), None).map_err(Failure::from)
-        }
+        [Some("run"), _, _] => run::run(Path::new(&args[1]), Path::new(&args[2]), None),
         #[cfg(target_os = "linux")]
         [Some("run"), _, _, _] => {
             let directory = Some(Path::new(&args[3]));
-            run::run(Path::new(&args[1]), Path::new(&args[2]), directory).map_err(Failure::from)
+            run::run(Path::new(&args[1]), Path::new(&args[2]), directory)
         }
         #[cfg(not(target_os = "linux"))]
-        [Some("run"), ..] => Err(NO_RUN.to_owned().into()),
-        [Some("serve")] => serve::serve(None).map_err(Failure::from),
-        [Some("serve"), _] => serve::serve(Some(Path::new(&args[1]))).map_err(Failure::from),
+        [Some("run"), ..] => Err(Failure::wrong(NO_RUN)),
+        [Some("serve")] => serve::serve(None),
+        [Some("serve"), _] => serve::serve(Some(Path::new(&args[1]))),
         [Some("batch"), ..] => match Batch::parse(&args[1..]) {
             Ok(batch) => batch.run(),
             Err(message) => {

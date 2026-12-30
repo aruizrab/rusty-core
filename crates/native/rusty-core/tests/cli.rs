@@ -668,7 +668,7 @@ fn a_note_that_nobody_reads_does_not_stop_the_run() {
 fn says_that_run_needs_linux() {
     let output = run(&["run", "core.yaml", "keys.yaml"]);
 
-    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(output.status.code(), Some(2));
     let text = String::from_utf8(output.stderr).unwrap();
     assert!(text.contains("docs/run.md"), "{text}");
 }
@@ -688,13 +688,13 @@ mod live {
         path
     }
 
-    fn try_to_run(configuration: &Path, keys: &Path) -> String {
+    fn try_to_run(configuration: &Path, keys: &Path, code: i32) -> String {
         let output = run(&[
             "run",
             configuration.to_str().expect("a simple path"),
             keys.to_str().expect("a simple path"),
         ]);
-        assert_eq!(output.status.code(), Some(1));
+        assert_eq!(output.status.code(), Some(code));
         String::from_utf8(output.stderr).expect("it is text")
     }
 
@@ -710,7 +710,7 @@ mod live {
         let keys = file("open-keys.yaml", &keys);
         for (mode, warns) in [(0o644, true), (0o600, false)] {
             std::fs::set_permissions(&keys, PermissionsExt::from_mode(mode)).unwrap();
-            let text = try_to_run(&configuration, &keys);
+            let text = try_to_run(&configuration, &keys, 1);
             assert_eq!(text.contains("chmod 600"), warns, "{text}");
             assert!(text.contains("192.0.2.99"), "{text}");
             assert!(!text.contains(KEY), "{text}");
@@ -758,7 +758,7 @@ mod live {
         let configuration = file("small.yaml", configuration);
         let keys = format!("format: 1\nsubscribers:\n  - {{supi: {KEY}, k: {KEY}, {KEY}: 1}}\n");
         let keys = file("wrong-keys.yaml", &keys);
-        let text = try_to_run(&configuration, &keys);
+        let text = try_to_run(&configuration, &keys, 2);
         assert!(text.contains("wrong-keys.yaml:3:"), "{text}");
         assert!(!text.contains(KEY), "{text}");
     }
@@ -991,6 +991,11 @@ fn the_exit_code_says_whether_trying_again_can_help() {
         (&["sim", &binary], 2),
         (&["batch", &binary], 3),
         (&["restore", &binary], 2),
+        (&["serve", &broken], 2),
+        (&["serve", "missing.yaml"], 1),
+        #[cfg(target_os = "linux")]
+        (&["run", &broken, &broken], 2),
+        (&["sim", PING, &format!("{made}-too/.")], 0),
         (&["batch", &broken, REGISTRATION], 3),
         (&["batch", &wrong], 3),
         (&["batch", &wrong, "missing.yaml"], 1),

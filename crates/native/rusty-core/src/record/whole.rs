@@ -3,12 +3,16 @@
 use std::ffi::{OsStr, OsString};
 use std::fs::{self, File, TryLockError};
 use std::hash::{DefaultHasher, Hasher as _};
-use std::io::{self, ErrorKind};
+use std::io::{self, ErrorKind, Read, Write as _};
 use std::path::{Path, PathBuf};
 
 use super::{create, remove_empty};
 use crate::failure::Failure;
 use crate::files::{is_one_file, sync, sync_directory};
+
+/// In the lock file before there is a directory, so that nobody takes that of somebody else for
+/// what a run left.
+const MARK: &[u8] = b"rusty-core sim\n";
 
 /// The longest name, in octets, that the names of what is unfinished repeat.
 const LONGEST: usize = 200;
@@ -32,6 +36,8 @@ impl Unfinished {
     /// Fails if something is at this place already, so that no run is ever overwritten, or if
     /// another process records a run for it now.
     pub(crate) fn start(place: &Path) -> Result<Self, Failure> {
+        // A `.` at the end is no part of the name, but the system would look for it.
+        let place = &*place.components().collect::<PathBuf>();
         let cannot = |error: &dyn std::fmt::Display| {
             format!("cannot record in {}: {error}", place.display())
         };
@@ -55,18 +61,17 @@ impl Unfinished {
         });
         let above = above.map_err(|error| Failure::of(error.kind(), cannot(&error)))?;
         let Lock {
-            file,
+            mut file,
             is_locked,
-            is_new,
+            is_marked,
         } = lock.ok_or_else(|| cannot(&"it is not locked"))?;
         let shown = directory.display();
         if let Ok(found) = fs::symlink_metadata(&directory) {
-            // Whoever made it had the lock then, and would have left that too.
-            if is_new {
+            if !is_marked {
                 // What cannot be deleted is only an empty file.
                 drop(fs::remove_file(&lock_path));
             }
-            if is_new || !found.is_dir() {
+            if !is_marked || !found.is_dir() {
                 return Err(Failure::wrong(cannot(&format!(
                     "{shown} is in the way, and no run left it there"
                 ))));
@@ -79,6 +84,11 @@ impl Unfinished {
                 .into());
             }
         }
+        let marked = if is_marked {
+            Ok(())
+        } else {
+            file.write_all(MARK)
+        };
         // From here on, what is there belongs to this run, and goes away with it.
         let unfinished = Self {
             place: place.to_owned(),
@@ -87,6 +97,7 @@ impl Unfinished {
             above,
             _lock: file,
         };
+        marked.map_err(|error| cannot(&error))?;
         // Another process may have completed it before this one got the lock.
         if is_there(place) {
             return Err(refuse());
@@ -155,32 +166,16 @@ struct Lock {
     file: File,
     /// Whether the file system can lock.
     is_locked: bool,
-    /// Whether it was not there before.
-    is_new: bool,
+    /// Whether a run had it that may have made a directory.
+    is_marked: bool,
 }
 
 /// Makes the file if it is missing, and locks it unless another process has it.
 fn take(path: &Path) -> io::Result<Lock> {
     loop {
-        let (file, is_new) = match File::create_new(path) {
-            Ok(file) => (file, true),
-            Err(error) if error.kind() == ErrorKind::AlreadyExists => {
-                match File::options().write(true).open(path) {
-                    Ok(file) => (file, false),
-                    // It was deleted meanwhile.
-                    Err(error) if error.kind() == ErrorKind::NotFound && !is_there(path) => {
-                        continue;
-                    }
-                    Err(error) => return Err(error),
-                }
-            }
-            Err(error) => return Err(error),
-        };
-        let found = file.metadata()?;
-        if found.len() > 0 || !found.is_file() {
-            let why = format!("{} is in the way, and is of something else", path.display());
-            return Err(io::Error::new(ErrorKind::AlreadyExists, why));
-        }
+        let mut options = File::options();
+        let new = options.read(true).write(true).create(true).truncate(false);
+        let mut file = new.open(path)?;
         let is_locked = match file.try_lock() {
             Ok(()) => true,
             Err(TryLockError::WouldBlock) => {
@@ -195,12 +190,59 @@ fn take(path: &Path) -> io::Result<Lock> {
             Err(error) if error.kind() == ErrorKind::NotFound => false,
             Err(error) => return Err(error),
         };
-        if is_current {
-            return Ok(Lock {
-                file,
-                is_locked,
-                is_new,
-            });
+        if !is_current {
+            continue;
         }
+        let mut found = Vec::new();
+        let most = MARK.len() as u64 + 1;
+        Read::by_ref(&mut file).take(most).read_to_end(&mut found)?;
+        if !found.is_empty() && found != MARK {
+            let why = format!("{} is in the way, and is of something else", path.display());
+            return Err(io::Error::new(ErrorKind::AlreadyExists, why));
+        }
+        return Ok(Lock {
+            file,
+            is_locked,
+            is_marked: !found.is_empty(),
+        });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// What only its own process can see, and other tests of the program not.
+    #[test]
+    fn what_appears_during_a_run_is_not_replaced() {
+        let root = std::env::temp_dir().join(format!("appears-{}", std::process::id()));
+        let place = root.join("run");
+        let unfinished = Unfinished::start(&place).unwrap();
+        fs::create_dir(unfinished.directory()).unwrap();
+        fs::create_dir(&place).unwrap();
+
+        let error = unfinished.complete().unwrap_err();
+
+        assert_eq!(error.kind(), ErrorKind::AlreadyExists);
+        let names = fs::read_dir(&root).unwrap();
+        let names: Vec<_> = names.map(|name| name.unwrap().file_name()).collect();
+        assert_eq!(names, ["run"], "only what was not made by the run stays");
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    /// Another process may take the lock file before the one that made it, or be killed before
+    /// it had a directory.
+    #[test]
+    fn a_lock_alone_does_not_make_a_directory_that_of_a_run() {
+        let root = std::env::temp_dir().join(format!("alone-{}", std::process::id()));
+        let foreign = root.join(".run.unfinished");
+        fs::create_dir_all(foreign.join("mine")).unwrap();
+        fs::write(root.join(".run.lock"), "").unwrap();
+
+        let failure = Unfinished::start(&root.join("run")).err().unwrap();
+
+        assert!(failure.message.contains("is in the way"), "{failure:?}");
+        assert!(foreign.join("mine").exists());
+        fs::remove_dir_all(root).unwrap();
     }
 }
