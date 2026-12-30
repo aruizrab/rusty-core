@@ -69,6 +69,7 @@ pub fn without_keys(octets: &[u8]) -> Vec<u8> {
         | Message::SNodeChangeRequired(_)
         | Message::SNodeChangeConfirm(_)
         | Message::SNodeChangeRefuse(_)
+        | Message::XnUAddressIndication(_)
         | Message::ActivityNotification(_)
         | Message::XnSetupRequest(_)
         | Message::XnSetupResponse(_)

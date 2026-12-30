@@ -167,11 +167,20 @@ impl Amf {
         let mut result = response.result;
         let is_gone = matches!(&result, Err(error) if error.error == nsmf::Error::ContextNotFound);
         let id = self.phones.id_of(supi);
-        if let Some(id) = id.filter(|id| self.phones.is_waiting_to_move(*id, response.id)) {
+        let moves_tunnel = id.is_some_and(|id| {
+            let change = self.phones.tunnel_move(id);
+            change.is_some_and(|change| change.waits_for(response.id))
+        });
+        if let Some(id) =
+            id.filter(|id| moves_tunnel || self.phones.is_waiting_to_move(*id, response.id))
+        {
             if is_gone && self.sessions.is_current(supi, session, owner) {
                 self.session_lost(supi, session, ctx);
             }
             let about = (response.id, session);
+            if moves_tunnel {
+                return self.tunnel_moved(id, supi, about, result, ctx);
+            }
             if self.phones.path_switch(id).is_some() {
                 return self.switch_answered(id, supi, about, result, ctx);
             }
@@ -393,12 +402,14 @@ impl Amf {
             // protocol, so it wins. An SMF that releases a session must expect the error.
             // One that changes a session finds out in the same way.
             Some(ToGnb::Release(_) | ToGnb::Modify(_)) => Err(namf::Error::UeInCmIdle),
-            // Only the answer to a question about a handover can say this.
+            // Only the answer to a question about a handover or a tunnel can say this.
             Some(
                 ToGnb::HandOver(_)
                 | ToGnb::DoNotHandOver(_)
                 | ToGnb::PathSwitched(_)
-                | ToGnb::PathNotSwitched(_),
+                | ToGnb::PathNotSwitched(_)
+                | ToGnb::TunnelMoved(_)
+                | ToGnb::TunnelNotMoved(_),
             ) => Err(namf::Error::SystemFailure),
             None if delivery.skip_if_idle => Ok(Transferred::Skipped),
             // Packets wait for the phone. The SMF is asked again for what the gNB needs, once the
@@ -543,9 +554,9 @@ impl Amf {
             ToGnb::HandOver(_)
             | ToGnb::DoNotHandOver(_)
             | ToGnb::PathSwitched(_)
-            | ToGnb::PathNotSwitched(_) => {
-                return Err(namf::Error::SystemFailure);
-            }
+            | ToGnb::PathNotSwitched(_)
+            | ToGnb::TunnelMoved(_)
+            | ToGnb::TunnelNotMoved(_) => return Err(namf::Error::SystemFailure),
         };
         if !send_ngap(connection.gnb, &message, ctx) {
             return Err(namf::Error::SystemFailure);
@@ -622,13 +633,15 @@ impl Delivery {
     }
 }
 
-/// Whether a gNB needs this only while a phone moves.
+/// Whether a gNB needs this only while a phone or its packets move.
 const fn is_about_move(command: &ToGnb) -> bool {
     match command {
         ToGnb::HandOver(_)
         | ToGnb::DoNotHandOver(_)
         | ToGnb::PathSwitched(_)
-        | ToGnb::PathNotSwitched(_) => true,
+        | ToGnb::PathNotSwitched(_)
+        | ToGnb::TunnelMoved(_)
+        | ToGnb::TunnelNotMoved(_) => true,
         ToGnb::SetUp(_) | ToGnb::Modify(_) | ToGnb::Release(_) => false,
     }
 }

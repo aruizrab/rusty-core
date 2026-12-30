@@ -287,7 +287,7 @@ A scenario says which share of a group can do it. The radio model decides when a
 
 - A second gNB over Xn, added, changed, swapped and released: [#740](https://github.com/aruizrab/rusty-core/issues/740)
 - The phone with two gNBs, with keys for the second: [#741](https://github.com/aruizrab/rusty-core/issues/741)
-- Traffic through either gNB, or split by flow: [#742](https://github.com/aruizrab/rusty-core/issues/742)
+- Traffic through either gNB, or split by flow: [#742](https://github.com/aruizrab/rusty-core/issues/742), [#1053](https://github.com/aruizrab/rusty-core/issues/1053)
 - A share of a group, and the radio model or a step decides: [#743](https://github.com/aruizrab/rusty-core/issues/743)
 - Handovers of a phone that uses two gNBs: [#744](https://github.com/aruizrab/rusty-core/issues/744)
 - Failures, with labels: [#745](https://github.com/aruizrab/rusty-core/issues/745)

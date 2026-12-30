@@ -405,6 +405,62 @@ fn a_session_that_comes_back_is_at_the_first_gnb() {
     assert_eq!(ping(&mut bench, 2).0, WEST);
 }
 
+/// What a data network answers to a ping, on its way to the phone.
+fn answer(session: u8, packet: &IpPacket) -> Downlink {
+    Downlink::Data {
+        session: id(session),
+        flow: Qfi::new(1).unwrap(),
+        packet: IpPacket {
+            octets: Echo::decode(&packet.octets)
+                .unwrap()
+                .reply()
+                .encode()
+                .unwrap(),
+            stands_for: None,
+        },
+    }
+}
+
+fn is_answered(log: &Log) -> bool {
+    matches!(log.1[..], [Event::PingAnswered { .. }])
+}
+
+/// Packets can still be on their way when the phone leaves a gNB. It takes nothing else from there.
+#[test]
+fn takes_late_packets_of_the_gnb_that_it_left() {
+    let mut bench = with_a_session_at_each();
+    hear(&mut bench, Some(arrived(EAST)), 0);
+    let (_, first) = ping(&mut bench, 2);
+    let (_, second) = ping(&mut bench, 2);
+    hear(&mut bench, Some((WEST, Downlink::LeaveSecond)), 0);
+
+    let serves = Downlink::SecondServes(sessions(&[1]));
+    let mut other = with_a_session_at_each();
+    hear(&mut other, Some(arrived(EAST)), 0);
+    hear(&mut other, Some((WEST, Downlink::LeaveSecond)), 0);
+    hear(&mut other, Some((EAST, Downlink::Release)), 0);
+    hear(&mut other, Some((EAST, serves)), 0);
+    assert_eq!(ping(&mut other, 1).0, WEST);
+
+    hear(&mut bench, None, 999);
+    let log = hear(&mut bench, Some((EAST, answer(2, &first))), 0);
+    assert!(is_answered(&log), "{log:?}");
+    hear(&mut bench, None, 1);
+    let log = hear(&mut bench, Some((EAST, answer(2, &second))), 0);
+    assert!(!is_answered(&log), "{log:?}");
+}
+
+/// A phone without a connection has no radio on, so nothing reaches it.
+#[test]
+fn takes_no_late_packets_without_a_connection() {
+    let mut bench = with_a_session_at_each();
+    hear(&mut bench, Some(arrived(EAST)), 0);
+    let (_, packet) = ping(&mut bench, 2);
+    bench.radio(Downlink::Release);
+    let log = hear(&mut bench, Some((EAST, answer(2, &packet))), 0);
+    assert_eq!(log.1, [Event::Unexpected { from: EAST }]);
+}
+
 /// Traffic takes the same way as a ping.
 #[test]
 fn sends_bursts_over_both_gnbs() {

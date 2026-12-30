@@ -14,7 +14,7 @@ use rusty_core_node::Ctx;
 use crate::{
     Amf, Config, Event, Failure, Timer, availability, handover, paging,
     phones::{Question, Step},
-    reachability,
+    reachability, tunnel_move,
 };
 
 /// T3522, T3550, T3555, T3560 and T3570 (TS 24.501 §10.2).
@@ -61,6 +61,7 @@ impl Timer {
             Self::Paging(_) => paging::ANSWER_TIMEOUT,
             Self::Reachability(_) => config.periodic_update + reachability::LONGER,
             Self::Handover(_) => handover::TIMEOUT,
+            Self::Tunnels(_) => tunnel_move::SMF_TIMEOUT,
         }
     }
 }
@@ -120,6 +121,7 @@ impl Amf {
             Timer::Paging(supi) => return self.not_answered(supi, ctx),
             Timer::Reachability(supi) => return self.still_silent(supi, ctx),
             Timer::Handover(id) => return self.handover_expired(id, ctx),
+            Timer::Tunnels(id) => return self.tunnel_move_expired(id, ctx),
             Timer::Identity(id)
             | Timer::Authentication(id)
             | Timer::Accept(id)
@@ -181,6 +183,7 @@ impl Amf {
             | Timer::Paging(_)
             | Timer::Reachability(_)
             | Timer::Handover(_)
+            | Timer::Tunnels(_)
             | Timer::Configuration(_) => {}
         }
     }

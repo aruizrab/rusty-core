@@ -196,6 +196,7 @@ const fn stops(cause: CauseRadioNetwork) -> SNodeReleaseRequired {
 }
 
 const MAY_STOP: SNodeReleaseConfirm = SNodeReleaseConfirm {
+    released: None,
     first_id: FIRST,
     second_id: HERE,
     diagnostics: None,
@@ -725,6 +726,7 @@ fn takes_back(sessions: &[u8]) -> Did {
 }
 
 const TAKEN_BACK: SNodeModificationConfirm = SNodeModificationConfirm {
+    released: None,
     first_id: FIRST,
     second_id: HERE,
     diagnostics: None,
@@ -874,6 +876,7 @@ fn a_change_by_the_first_gnb_does_not_stop_a_replacement() {
 }
 
 const REPLACED: SNodeChangeConfirm = SNodeChangeConfirm {
+    moved: None,
     first_id: FIRST,
     second_id: HERE,
     diagnostics: None,
@@ -1045,9 +1048,13 @@ fn only_a_guest_that_is_here_sends_and_gets_packets() {
     let between = [dropped(DropReason::BetweenGnbs)];
     assert_eq!(bench.send(UPF, from_upf(1)), between);
 
-    // The first gNB ends it, and the phone does not know that yet.
+    // The first gNB ends it, but the phone and the core do not know that yet.
     let mut bench = serving();
     xn(&mut bench, OTHER_GNB, stop(Some(HERE)));
+    let done = bench.phone(PHONE, from_phone(5));
+    assert!(matches!(done[..], [Did::ToUpf(_)]), "{done:?}");
+    assert_eq!(bench.send(UPF, from_upf(1)), [for_the_phone(5)]);
+    xn(&mut bench, OTHER_GNB, MAY_FORGET);
     assert_eq!(bench.phone(PHONE, from_phone(5)), unknown);
     let done = bench.send(UPF, from_upf(1));
     assert!(!done.contains(&for_the_phone(5)), "{done:?}");
@@ -1100,6 +1107,8 @@ fn the_first_gnb_hears_when_a_guest_is_quiet() {
     assert!(done.contains(&LEFT), "{done:?}");
     let state = serde_json::to_value(bench.gnb()).unwrap();
     assert_eq!(state["connections"]["last_used"], json!([]));
+    // Also if a late packet comes.
+    assert_eq!(bench.send(UPF, from_upf(1)), [for_the_phone(5)]);
     assert_eq!(bench.run_until(after(100)), []);
 }
 

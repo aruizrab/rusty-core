@@ -130,6 +130,8 @@ pub enum Timer {
     /// The new gNB of a phone and the SMFs have to prepare a handover, and then the phone has to
     /// arrive. Or it moved already, and only the SMFs have to do something.
     Handover(AmfUeNgapId),
+    /// The SMFs have to send packets for the phone to another tunnel, as its gNB asked.
+    Tunnels(AmfUeNgapId),
 }
 
 /// What the AMF reports about itself. It names a phone by the number that it gave

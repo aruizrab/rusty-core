@@ -7,7 +7,7 @@ use rusty_core_codec::{
 };
 use rusty_core_node::Ctx;
 
-use super::{Asker, Stage, handover::not_switched, open::GNB_TIMEOUT, update_error};
+use super::{Asker, Stage, open::GNB_TIMEOUT, update_error};
 use crate::{Smf, rules::PlaneChange};
 
 impl Smf {
@@ -25,8 +25,8 @@ impl Smf {
             } => {
                 let (then_connect, then_activate) = (then_connect.take(), then_activate.take());
                 let earlier = then_suspend.replace(update);
-                if let Some((outdated, ..)) = then_connect.map(|next| *next) {
-                    self.answer_update(outdated, Err(not_switched(Error::SystemFailure)), ctx);
+                if let Some((outdated, _, way)) = then_connect.map(|next| *next) {
+                    self.answer_update(outdated, Err(way.refused(Error::SystemFailure)), ctx);
                 }
                 if let Some(outdated) = then_activate {
                     self.answer_update(outdated, Err(update_error(Error::SystemFailure)), ctx);
@@ -118,8 +118,8 @@ impl Smf {
             ) => {
                 let then_connect = then_connect.take();
                 let earlier = then_activate.replace(update);
-                if let Some((outdated, ..)) = then_connect.map(|next| *next) {
-                    self.answer_update(outdated, Err(not_switched(Error::SystemFailure)), ctx);
+                if let Some((outdated, _, way)) = then_connect.map(|next| *next) {
+                    self.answer_update(outdated, Err(way.refused(Error::SystemFailure)), ctx);
                 }
                 if let Some(earlier) = earlier {
                     self.answer_update(earlier, Err(update_error(Error::SystemFailure)), ctx);
@@ -142,7 +142,7 @@ impl Smf {
             Some((
                 &mut Stage::Connecting {
                     update,
-                    switch,
+                    way,
                     then_suspend,
                     then_activate,
                     ref mut then_connect,
@@ -150,7 +150,7 @@ impl Smf {
                 seid,
             )) => {
                 let then_connect = then_connect.take();
-                self.user_plane_connected(id, (update, switch), ctx);
+                self.user_plane_connected(id, (update, way), ctx);
                 if let Some(update) = then_suspend {
                     self.suspend(id, update, ctx);
                 }

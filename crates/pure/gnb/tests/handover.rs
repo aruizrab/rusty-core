@@ -758,6 +758,15 @@ fn a_phone_comes_from_another_gnb() {
     assert_eq!(container.history, history);
 }
 
+/// The core can change something for a phone before that is here.
+#[test]
+fn a_phone_that_has_not_arrived_is_not_quiet() {
+    let mut bench = common::xn::connected_with(Some(Duration::from_secs(1)));
+    expecting(&mut bench);
+    bench.amf(downlink_nas(70, 0));
+    assert_eq!(bench.run_until(after(3)), []);
+}
+
 /// Each gNB tells the next one whether the phone can use two gNBs (TS 38.331 §11.2.2).
 #[test]
 fn what_a_phone_can_do_goes_with_it() {

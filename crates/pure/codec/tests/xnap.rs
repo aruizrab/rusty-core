@@ -11,15 +11,16 @@ use common::{any::xnap_message, octets, samples};
 use proptest::prelude::*;
 use rusty_core_codec::{
     MAX_MESSAGE_LEN,
-    ngap::{IeDiagnostics, IeError, KGnb},
+    ngap::{IeDiagnostics, IeError, KGnb, Tunnel, TunnelAddress},
     xnap::{
         AdmittedSession, Cause, CauseProtocol, Criticality, CriticalityDiagnostics, DecodeError,
-        EncodeError, ErrorIndication, Fault, Forwarding, HandoverRequest,
+        EncodeError, ErrorIndication, Fault, Forwarding, ForwardingAddresses, HandoverRequest,
         HandoverRequestAcknowledge, Message, Outcome, SNodeModificationRefuse,
-        SNodeModificationRequestReject, UeXnapId, XnSetupRequest, without_keys,
+        SNodeModificationRequestReject, SessionForwarding, UeXnapId, XnSetupRequest,
+        XnUAddressIndication, without_keys,
     },
 };
-use rusty_core_types::{PduSessionId, Qfi};
+use rusty_core_types::{PduSessionId, Qfi, Teid};
 
 const REJECT: Cause = Cause::Protocol(CauseProtocol::AbstractSyntaxErrorReject);
 
@@ -392,6 +393,32 @@ fn an_arrival_at_the_second_gnb_octet_by_octet() {
         Some(Outcome::Applied(Some(vec![0].into())))
     );
     assert_eq!(Message::from(message).encode().unwrap(), complete);
+}
+
+/// By hand from the ASN.1 of §9.3.4 and §9.3.5: the procedure 5, the numbers 27 and 29, and the element
+/// 11 with one session, one flow and the tunnel 192.0.2.1 with the number 7.
+#[test]
+fn an_address_for_forwarding_octet_by_octet() {
+    let digits =
+        "00050022 000003 001B400200 01 001D400200 02 000B000F 00 4005 4000501F C0000201 00000007";
+    let addresses = vec![SessionForwarding {
+        session: PduSessionId::new(5).unwrap(),
+        forwarding: Forwarding {
+            flows: vec![Qfi::new(5).unwrap()],
+            downlink: Some(Tunnel {
+                address: TunnelAddress::V4([192, 0, 2, 1].into()),
+                teid: Teid(7),
+            }),
+        },
+    }];
+    let message = Message::from(XnUAddressIndication {
+        first_id: UeXnapId(1),
+        second_id: UeXnapId(2),
+        addresses: ForwardingAddresses(addresses),
+    });
+    let complete = octets(digits);
+    assert_eq!(message.encode().unwrap(), complete);
+    assert_eq!(Message::decode(&complete).unwrap().message, message);
 }
 
 /// Each request about a phone with two gNBs has a refusal of its own if the numbers are known. The

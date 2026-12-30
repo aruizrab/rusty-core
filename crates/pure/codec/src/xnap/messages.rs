@@ -10,9 +10,10 @@ use alloc::vec::Vec;
 use rusty_core_types::Guami;
 
 use super::{
-    Activity, AddedSession, AdmittedSession, Algorithms, AmfRegion, Bearers, Cause, Changed,
-    DecodeError, History, NotAdded, NotChanged, Outcome, PhoneChange, RefusedSession,
-    ReleasedSessions, Sender, SessionToAdd, TrackingAreas, UeContext, UeXnapId,
+    Activity, AddedSession, AdmittedSession, AfterChange, AfterModification, AfterRelease,
+    Algorithms, AmfRegion, Bearers, Cause, Changed, DecodeError, ForwardingAddresses, History,
+    NotAdded, NotChanged, Outcome, PhoneChange, RefusedSession, ReleasedSessions, Sender,
+    SessionToAdd, TrackingAreas, UeContext, UeXnapId,
 };
 use crate::ngap::{
     Criticality, CriticalityDiagnostics, EncodeError, Fault, GlobalCell, KGnb, TimeToWait,
@@ -214,6 +215,8 @@ messages! {
         23 Ignore Required first_id: UeXnapId,
         /// The number that the second gNB gave the phone.
         71 Ignore Required second_id: UeXnapId,
+        /// Where the packets go that the second gNB still gets.
+        40 Ignore Optional released: AfterModification,
         /// What the other gNB did not understand.
         10 Ignore Optional diagnostics: CriticalityDiagnostics,
     }
@@ -268,6 +271,8 @@ messages! {
         23 Ignore Required first_id: UeXnapId,
         /// The number that the second gNB gave the phone.
         71 Ignore Required second_id: UeXnapId,
+        /// Where the packets go that the second gNB still gets.
+        39 Ignore Optional released: AfterRelease,
         /// What the other gNB did not understand.
         10 Ignore Optional diagnostics: CriticalityDiagnostics,
     }
@@ -292,6 +297,8 @@ messages! {
         23 Ignore Required first_id: UeXnapId,
         /// The number that the second gNB gave the phone.
         71 Ignore Required second_id: UeXnapId,
+        /// Where the packets go that the second gNB still gets.
+        45 Ignore Optional moved: AfterChange,
         /// What the other gNB did not understand.
         10 Ignore Optional diagnostics: CriticalityDiagnostics,
     }
@@ -306,6 +313,19 @@ messages! {
         7 Ignore Expected cause: Cause,
         /// What the other gNB did not understand.
         10 Ignore Optional diagnostics: CriticalityDiagnostics,
+    }
+
+    /// The first gNB says where the second one passes on the packets that it still gets for the phone
+    /// (TS 38.423 §9.1.1.11).
+    ///
+    /// Its other use, after a gNB took the context of a phone from another, is not implemented.
+    XnUAddressIndication = 5 Initiating Reject {
+        /// The number that the first gNB gave the phone.
+        27 Ignore Required first_id: UeXnapId,
+        /// The number that the second gNB gave the phone.
+        29 Ignore Required second_id: UeXnapId,
+        /// Where they go.
+        11 Reject Required addresses: ForwardingAddresses,
     }
 
     /// A gNB introduces itself to another (TS 38.423 §9.1.3.1).
@@ -398,6 +418,7 @@ impl Message {
             | Self::SNodeChangeRequired(_)
             | Self::SNodeChangeConfirm(_)
             | Self::SNodeChangeRefuse(_)
+            | Self::XnUAddressIndication(_)
             | Self::ActivityNotification(_) => true,
             Self::ErrorIndication(error) => error.source_id.is_some() || error.target_id.is_some(),
         }

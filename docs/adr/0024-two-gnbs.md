@@ -58,7 +58,9 @@ The simulated radio has no layers. A phone and a gNB exchange whole messages and
   a new one. No gNB limits the traffic of a phone yet.
 - To end the second gNB always goes first, and nobody can refuse it. TS 38.423 §8.3.6.3 would allow
   a refusal.
-- A handover of the phone goes before anything about its second gNB (§8.3.4.4 and §8.3.5.4).
+- A handover of the phone goes before anything about its second gNB (§8.3.4.4 and §8.3.5.4). So the
+  first gNB does not ask the core to send packets elsewhere while it prepares one. If it asked before that,
+  the SMF does both, one after the other.
 - A swap adds the new second gNB before it releases the old one (TS 37.340 §10.5.2). If the new one
   does not take the phone, the old one stays.
 - Each request that is not answered ends by a timer at the side that sent it. The second gNB also
@@ -73,6 +75,24 @@ The simulated radio has no layers. A phone and a gNB exchange whole messages and
 - If a UPF does not know the tunnel of a session any more, only the gNB that sends there notices it. TS
   23.527 §5.3.3.1 leaves out what a second gNB does then. It gives the session back (§8.3.4), and the
   first one finds out with the next packet and tells the core.
+
+**Packets when a session changes sides**
+
+- The core learns the new tunnel only when the phone has arrived at the second gNB, or when the
+  second gNB has agreed to give the session back. It gets one request at a time for each phone. What
+  changes meanwhile waits, and then only the last state counts.
+- Until the core sends to the new tunnel, the old gNB passes packets on in a tunnel over Xn. The end
+  marker of the UPF closes that tunnel, so the phone gets its packets in order (TS 37.340 §10.2.2,
+  §10.3.2 and §10.4.2).
+- A session that comes back gets a new tunnel at the first gNB. In the old one, late packets for the
+  second gNB could not be told from new ones for the first.
+- In a swap, packets go from the old second gNB to the new one through the first (TS 37.340
+  §10.5.2). So the two need no tunnel between them.
+- The first gNB tells a second one to forget the phone only when the core has moved all tunnels away
+  from it, or when the phone is gone. Without that word, the second one forgets the phone after 15
+  seconds.
+- If the core refuses to send packets to the second gNB, the session goes back. If it refuses to
+  send them back to the first, that one asks up to three times, a second apart, and then gives up.
 
 **Quiet phones**
 
@@ -106,10 +126,17 @@ The simulated radio has no layers. A phone and a gNB exchange whole messages and
 ## Consequences
 
 - A session with one flow can use either gNB, but not both. To split it needs sessions with several
-  flows (#600).
+  flows (#1053).
 - The recording shows the real way of each packet, because each tunnel ends where the flow is.
 - A flow that changes sides changes its tunnel in the UPF. The core has to take part in that, as in
   a handover, and packets under way need the same care.
+- Packets from the phone can overtake each other when a session changes sides, because the two ways
+  to the UPF differ in length. Nothing puts them in order again.
+- A packet that the phone sends to the second gNB in the moment in which it has to leave it can get
+  lost, if the core and the gNBs are faster than the radio.
+- If an end marker gets lost, packets in the new tunnel wait up to a second. If messages between the
+  gNBs get lost, a few packets can get lost too. A few can come too late if the core refuses a new
+  tunnel.
 - More throughput for one flow, and sending each packet twice for reliability, are impossible.
   Either would need a model of the radio layers, which would have to say that it is one.
 - A gNB has two kinds of phones. Code that asks whether a phone is here has to say which kind it

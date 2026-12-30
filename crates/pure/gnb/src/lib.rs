@@ -65,9 +65,14 @@
 //! - It learns at once that a phone is gone. If it does not, only `inactivity_timer` ends the
 //!   connection of a phone that has been quiet for long.
 //! - It says how it protects packets on the radio, but the simulated radio does nothing for that.
-//! - Packets for a phone with two gNBs still all come through the first one (issue #742), and nothing
-//!   in a scenario makes a phone use two (issue #743). A handover ends the use of a second gNB,
-//!   although TS 37.340 §10.7 could keep it.
+//! - Nothing in a scenario makes a phone use two gNBs (issue #743). A handover ends the use of a second
+//!   gNB, although TS 37.340 §10.7 could keep it (issue #744).
+//! - All flows of a session go to the same gNB, although TS 37.340 §10.14 can split them, because the
+//!   simulated core has only one flow in each session (issue #1053).
+//! - What a full cell has not sent yet when a session leaves it stays there. The phone takes it for
+//!   another second, and what comes later is lost.
+//! - An `ACTIVITY NOTIFICATION` has no answer (TS 38.423 §8.3.11), and goes out once. If it is lost, the first
+//!   gNB does not know whether the phone is quiet at the second one until the next one comes.
 //! - A second gNB without [`Config::inactivity_timer`] never says that a phone is quiet, so the
 //!   first one does not let it go. One with a shorter time than the first says it earlier, and then the
 //!   phone goes earlier too, because each gNB only tells whether its own time has passed.
@@ -86,6 +91,7 @@ mod message;
 mod modification;
 mod n2;
 mod paging;
+mod paths;
 mod protection;
 mod release;
 mod reset;
@@ -521,6 +527,8 @@ impl Node for Gnb {
             Input::Timer(Timer::Forwarding(tunnel)) => self.forwarding_expired(tunnel, ctx),
             Input::Timer(Timer::SecondGnb(number)) => self.second_expired(number, ctx),
             Input::Timer(Timer::Guest(id)) => self.guest_expired(id, ctx),
+            Input::Timer(Timer::GuestSessions(id)) => self.guest_sessions_expired(id, ctx),
+            Input::Timer(Timer::Paths(id)) => self.core_expired(id, ctx),
             Input::Timer(Timer::XnSetup(gnb)) => self.xn_setup_expired(gnb, ctx),
             Input::Message { from, message } => match message {
                 Message::Command(command) => self.obey(command, ctx),

@@ -4,10 +4,10 @@ use rusty_core_codec::ngap::{
     self, AmfUeNgapId, Cause, CauseMisc, CauseNas, CauseProtocol, CauseRadioNetwork,
     CriticalityDiagnostics, DownlinkNasTransport, DownlinkRanStatusTransfer, ErrorIndication,
     HandoverFailure, InitialContextSetupFailure, InitialUeMessage, NasPdu, NgReset,
-    PathSwitchRequest, PduSessionResourceModifyRequest, PduSessionResourceNotify,
-    PduSessionResourceReleaseCommand, PduSessionResourceSetupRequest, RanUeNgapId,
-    TriggeringMessage, UeContextModificationFailure, UeContextReleaseCommand, UeNgapIds,
-    UplinkNasTransport,
+    PathSwitchRequest, PduSessionResourceModifyIndication, PduSessionResourceModifyRequest,
+    PduSessionResourceNotify, PduSessionResourceReleaseCommand, PduSessionResourceSetupRequest,
+    RanUeNgapId, TriggeringMessage, UeContextModificationFailure, UeContextReleaseCommand,
+    UeNgapIds, UplinkNasTransport,
 };
 use rusty_core_node::{Ctx, NodeId};
 use rusty_core_types::Snssai;
@@ -85,25 +85,25 @@ impl Amf {
             }
             // What the gNB did not understand of the request changes nothing.
             ngap::Message::PduSessionResourceSetupResponse(response) => {
-                let id = response.amf_ue_id;
-                if self.identify(from, id, response.ran_ue_id, ctx) {
-                    self.sessions_set_up(id, response, ctx);
+                if self.identify(from, response.amf_ue_id, response.ran_ue_id, ctx) {
+                    self.sessions_set_up(response.amf_ue_id, response, ctx);
                 }
             }
             ngap::Message::PduSessionResourceModifyResponse(response) => {
-                let id = response.amf_ue_id;
-                if self.identify(from, id, response.ran_ue_id, ctx) {
-                    self.sessions_modified(id, response, ctx);
+                if self.identify(from, response.amf_ue_id, response.ran_ue_id, ctx) {
+                    self.sessions_modified(response.amf_ue_id, response, ctx);
                 }
             }
             ngap::Message::PduSessionResourceReleaseResponse(response) => {
-                let id = response.amf_ue_id;
-                if self.identify(from, id, response.ran_ue_id, ctx) {
-                    self.sessions_released(id, response, ctx);
+                if self.identify(from, response.amf_ue_id, response.ran_ue_id, ctx) {
+                    self.sessions_released(response.amf_ue_id, response, ctx);
                 }
             }
             ngap::Message::PduSessionResourceNotify(notify) => {
                 self.notified(from, notify, ignored, ctx);
+            }
+            ngap::Message::PduSessionResourceModifyIndication(request) => {
+                self.tunnels_to_move(from, request, in_answer(ignored), ctx);
             }
             ngap::Message::HandoverRequired(request) => {
                 let id = request.amf_ue_id;
@@ -492,6 +492,11 @@ fn refuse(gnb: NodeId, message: &ngap::Message, ctx: &mut Ctx<'_, Amf>) {
         ),
         ngap::Message::PathSwitchRequest(request) => (
             PathSwitchRequest::PROCEDURE_CODE,
+            Some(request.amf_ue_id),
+            Some(request.ran_ue_id),
+        ),
+        ngap::Message::PduSessionResourceModifyIndication(request) => (
+            PduSessionResourceModifyIndication::PROCEDURE_CODE,
             Some(request.amf_ue_id),
             Some(request.ran_ue_id),
         ),

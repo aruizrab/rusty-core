@@ -46,6 +46,7 @@ impl Gnb {
             on_xn.cancel(cause, ctx);
         }
         self.tell_old_gnb(ran_ue_id, reason, ctx);
+        self.forget_paths(ran_ue_id, false, ctx);
         self.end_second(ran_ue_id, OnXnCause::RadioConnectionWithUeLost, ctx);
         self.handovers.forget(ran_ue_id, ctx);
         let sessions = self.remove_sessions(ran_ue_id, false, ctx);
@@ -147,6 +148,9 @@ impl Gnb {
         let Some(limit) = self.config.inactivity_timer else {
             return;
         };
+        if self.guests.is_over(id) {
+            return;
+        }
         if self.connections.last_used(id).is_none() {
             ctx.set_timer(limit, Timer::Inactivity(id));
             self.guest_wakes_up(id, ctx);
@@ -233,6 +237,7 @@ impl Gnb {
         let success = Cause::RadioNetwork(CauseRadioNetwork::SuccessfulHandover);
         let has_moved = reason == ReleaseReason::HandedOver
             || (self.handovers.has_left(id) && reason == ReleaseReason::Command(Some(success)));
+        self.forget_paths(id, has_moved, ctx);
         self.end_second(id, OnXnCause::NormalRelease, ctx);
         let is_expected = self.handovers.stop_expecting(id);
         self.tell_old_gnb(id, reason, ctx);

@@ -25,6 +25,7 @@
 mod cause;
 mod elements;
 mod error;
+mod forwarding;
 mod hide;
 mod messages;
 mod second;
@@ -35,6 +36,9 @@ pub use elements::{
     SessionToSetUp, TrackingAreas, UeContext, UeXnapId,
 };
 pub use error::DecodeError;
+pub use forwarding::{
+    AfterChange, AfterModification, AfterRelease, ForwardingAddresses, SessionForwarding,
+};
 pub use hide::without_keys;
 pub use messages::{
     ActivityNotification, ErrorIndication, HandoverCancel, HandoverPreparationFailure,
@@ -44,7 +48,7 @@ pub use messages::{
     SNodeModificationRequest, SNodeModificationRequestAcknowledge, SNodeModificationRequestReject,
     SNodeModificationRequired, SNodeReconfigurationComplete, SNodeReleaseConfirm,
     SNodeReleaseRequest, SNodeReleaseRequestAcknowledge, SNodeReleaseRequired, UeContextRelease,
-    XnSetupFailure, XnSetupRequest, XnSetupResponse,
+    XnSetupFailure, XnSetupRequest, XnSetupResponse, XnUAddressIndication,
 };
 pub use second::{
     Activity, AddedSession, Bearers, Changed, NotAdded, NotChanged, Outcome, PhoneChange,

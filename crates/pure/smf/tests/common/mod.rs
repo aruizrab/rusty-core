@@ -87,7 +87,10 @@ pub(crate) fn upf_config() -> upf::Config {
         n4_address: Ipv4Addr::new(192, 0, 2, 4),
         n3_address: Ipv4Addr::new(192, 0, 2, 5),
         smfs: [SMF].into(),
-        gnbs: Gnbs::Listed(BTreeMap::from([(GNB_ADDRESS, GNB)])),
+        gnbs: Gnbs::Listed(BTreeMap::from([
+            (GNB_ADDRESS, GNB),
+            (Ipv4Addr::new(192, 0, 2, 2), NodeId::new(3, 1)),
+        ])),
         checks_senders: false,
         data_networks: [(
             INTERNET,

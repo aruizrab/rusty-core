@@ -144,6 +144,16 @@ impl DataSessions {
         self.by_phone.entry(phone).or_default().insert(id, session);
     }
 
+    /// The UPF should send the packets for the phone in another tunnel of this gNB.
+    pub(crate) fn change_downlink(&mut self, phone: RanUeNgapId, id: PduSessionId, downlink: Teid) {
+        let sessions = self.by_phone.get_mut(&phone);
+        if let Some(session) = sessions.and_then(|sessions| sessions.get_mut(&id)) {
+            self.tunnels.remove(&session.downlink);
+            self.tunnels.insert(downlink, (phone, id));
+            session.downlink = downlink;
+        }
+    }
+
     /// The UPF gets the packets of the phone somewhere else now.
     pub(crate) fn change_uplink(&mut self, phone: RanUeNgapId, id: PduSessionId, uplink: Tunnel) {
         let sessions = self.by_phone.get_mut(&phone);
@@ -465,7 +475,7 @@ impl Gnb {
             return;
         };
         self.sessions_change(connection, ctx);
-        self.remove_session(connection.ran_id, session, ctx);
+        self.remove_session(connection.ran_id, session, false, ctx);
         ctx.emit(|| Event::SessionReleased { phone, session });
         let released = Downlink::SessionReleased { session };
         ctx.send(phone, Message::Downlink(released));
@@ -515,7 +525,7 @@ impl Gnb {
         }
         let mut released = Vec::new();
         for session in sessions {
-            let was_there = self.remove_session(ran_ue_id, session, ctx);
+            let was_there = self.remove_session(ran_ue_id, session, false, ctx);
             if let (true, Some(phone)) = (was_there, connection.phone) {
                 ctx.emit(|| Event::SessionReleased { phone, session });
                 if !is_told {

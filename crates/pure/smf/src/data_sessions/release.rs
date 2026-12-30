@@ -247,8 +247,7 @@ impl Smf {
         // A phone that moved needs its connection to hear of the release.
         let updates = session.iter().flat_map(|session| {
             let updates = session.stage.updates();
-            updates
-                .map(|(update, switch)| (update, switch.and_then(|it| session.path_switched(it))))
+            updates.map(|(update, way)| (update, way.and_then(|way| session.for_asking_gnb(way))))
         });
         for (update, gnb) in updates {
             self.answer_update(update, Ok(Updated { nas: None, gnb }), ctx);

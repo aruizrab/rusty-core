@@ -377,6 +377,23 @@ pub(crate) fn modify_response_transfer() -> impl Strategy<Value = ngap::ModifyRe
     })
 }
 
+pub(crate) fn modify_indication_transfer() -> impl Strategy<Value = ngap::ModifyIndicationTransfer>
+{
+    (tunnel(), vec(flow(0), 1..=64))
+        .prop_map(|(downlink, flows)| ngap::ModifyIndicationTransfer { downlink, flows })
+}
+
+pub(crate) fn modify_confirm_transfer() -> impl Strategy<Value = ngap::ModifyConfirmTransfer> {
+    let failed = vec((flow(0), cause()), 0..=64);
+    (vec(flow(0), 1..=64), tunnel(), failed).prop_map(|(flows, uplink, failed_flows)| {
+        ngap::ModifyConfirmTransfer {
+            flows,
+            uplink,
+            failed_flows,
+        }
+    })
+}
+
 pub(crate) fn setup_failure_transfer() -> impl Strategy<Value = ngap::SetupFailureTransfer> {
     (cause(), of(diagnostics()))
         .prop_map(|(cause, diagnostics)| ngap::SetupFailureTransfer { cause, diagnostics })
@@ -654,6 +671,33 @@ fn session_change() -> impl Strategy<Value = ngap::Message> {
                     .into()
                 }
             ),
+        (ue_ids(), session_items(), of(location())).prop_map(
+            |((amf_ue_id, ran_ue_id), sessions, location)| {
+                ngap::PduSessionResourceModifyIndication {
+                    amf_ue_id,
+                    ran_ue_id,
+                    sessions,
+                    location,
+                }
+                .into()
+            }
+        ),
+        (
+            ue_ids(),
+            of(session_items()),
+            of(session_items()),
+            of(diagnostics())
+        )
+            .prop_map(|((amf_ue_id, ran_ue_id), modified, failed, diagnostics)| {
+                ngap::PduSessionResourceModifyConfirm {
+                    amf_ue_id,
+                    ran_ue_id,
+                    modified,
+                    failed,
+                    diagnostics,
+                }
+                .into()
+            }),
     ]
 }
 
@@ -1916,56 +1960,82 @@ fn xnap_modification() -> impl Strategy<Value = xnap::Message> {
     prop_oneof![request, acknowledge]
 }
 
+fn xnap_forwarded() -> impl Strategy<Value = Vec<xnap::SessionForwarding>> {
+    let one = (session(), xnap_forwarding());
+    let one = one.prop_map(|(session, forwarding)| xnap::SessionForwarding {
+        session,
+        forwarding,
+    });
+    vec(one, 1..8)
+}
+
+fn xnap_addresses() -> impl Strategy<Value = xnap::Message> {
+    (xnap_id(), xnap_id(), xnap_forwarded()).prop_map(|(first_id, second_id, addresses)| {
+        xnap::XnUAddressIndication {
+            first_id,
+            second_id,
+            addresses: xnap::ForwardingAddresses(addresses),
+        }
+        .into()
+    })
+}
+
 /// What refuses or confirms something about a phone with two gNBs.
 fn xnap_answer_of_two() -> impl Strategy<Value = xnap::Message> {
     let parts = (xnap_id(), xnap_id(), of(xnap_cause()), of(diagnostics()));
-    (parts, 0..3_u8).prop_map(|((first_id, second_id, cause, diagnostics), kind)| {
-        if cause.is_none() {
-            return match kind {
-                0 => xnap::SNodeModificationConfirm {
+    let forwarded = of(xnap_forwarded());
+    (parts, forwarded, 0..3_u8).prop_map(
+        |((first_id, second_id, cause, diagnostics), forwarded, kind)| {
+            if cause.is_none() {
+                return match kind {
+                    0 => xnap::SNodeModificationConfirm {
+                        first_id,
+                        second_id,
+                        released: forwarded.map(xnap::AfterModification),
+                        diagnostics,
+                    }
+                    .into(),
+                    1 => xnap::SNodeReleaseConfirm {
+                        first_id,
+                        second_id,
+                        released: forwarded.map(xnap::AfterRelease),
+                        diagnostics,
+                    }
+                    .into(),
+                    _ => xnap::SNodeChangeConfirm {
+                        first_id,
+                        second_id,
+                        moved: forwarded.map(xnap::AfterChange),
+                        diagnostics,
+                    }
+                    .into(),
+                };
+            }
+            match kind {
+                0 => xnap::SNodeModificationRequestReject {
                     first_id,
                     second_id,
+                    cause,
                     diagnostics,
                 }
                 .into(),
-                1 => xnap::SNodeReleaseConfirm {
+                1 => xnap::SNodeModificationRefuse {
                     first_id,
                     second_id,
+                    cause,
                     diagnostics,
                 }
                 .into(),
-                _ => xnap::SNodeChangeConfirm {
+                _ => xnap::SNodeChangeRefuse {
                     first_id,
                     second_id,
+                    cause,
                     diagnostics,
                 }
                 .into(),
-            };
-        }
-        match kind {
-            0 => xnap::SNodeModificationRequestReject {
-                first_id,
-                second_id,
-                cause,
-                diagnostics,
             }
-            .into(),
-            1 => xnap::SNodeModificationRefuse {
-                first_id,
-                second_id,
-                cause,
-                diagnostics,
-            }
-            .into(),
-            _ => xnap::SNodeChangeRefuse {
-                first_id,
-                second_id,
-                cause,
-                diagnostics,
-            }
-            .into(),
-        }
-    })
+        },
+    )
 }
 
 /// What starts something about a phone with two gNBs, and is small.
@@ -2052,6 +2122,7 @@ pub(crate) fn xnap_message() -> impl Strategy<Value = xnap::Message> {
         xnap_addition(),
         xnap_modification(),
         xnap_answer_of_two(),
+        xnap_addresses(),
         xnap_rest_of_two()
     ]
 }

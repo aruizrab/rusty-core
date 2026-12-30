@@ -114,8 +114,9 @@ impl Gnb {
                     self.refuse_packet((link, from), &packet, ctx);
                     return;
                 };
-                if sender == Sender::OldGnb {
-                    self.note_forwarded(downlink, ctx);
+                match sender {
+                    Sender::OldGnb => self.note_forwarded(downlink, ctx),
+                    Sender::Upf => self.forwards.note_end(downlink, false),
                 }
                 let is_early = match sender {
                     Sender::Upf => self.forwards.has_to_wait(downlink),
@@ -202,9 +203,12 @@ impl Gnb {
         match sender {
             Sender::Upf => {
                 self.forward(downlink, packet, datagram, ctx);
+                if !self.forwards.is_away(downlink) {
+                    self.forwards.note_end(downlink, true);
+                }
                 self.stop_forwarding(downlink, ctx);
             }
-            Sender::OldGnb => self.let_through(downlink, ctx),
+            Sender::OldGnb => self.old_gnb_ends(downlink, packet, datagram, ctx),
         }
     }
 
@@ -247,8 +251,9 @@ impl Gnb {
             stands_for: datagram.stands_for,
         };
         if self.forwards.is_away(downlink) {
-            if let Some(phone) = self.forward(downlink, packet, datagram, ctx) {
-                self.lose_between_gnbs(Some(phone), inner.amount(), ctx);
+            if !self.forward(downlink, packet, datagram, ctx) {
+                let phone = self.sent_away(downlink);
+                self.lose_between_gnbs(phone, inner.amount(), ctx);
             }
             return;
         }
@@ -337,8 +342,10 @@ impl Gnb {
             // For anything else it is too late.
             _ => return,
         };
-        let found = self.data_sessions(phone).find(|(id, _)| *id == session);
-        let tunnel = found.map(|(_, data)| data.downlink);
+        let id = self.connections.of_phone(phone).map(|it| it.ran_id);
+        let id = id.or_else(|| self.guests.id_of(phone));
+        let data = id.and_then(|id| self.sessions.get(id, session));
+        let tunnel = data.map(|data| data.downlink);
         let Some(tunnel) = tunnel.filter(|tunnel| self.forwards.is_away(*tunnel)) else {
             let connection = self.connections.of_phone(phone);
             if connection.is_some_and(|it| self.handovers.has_left(it.ran_id)) {
@@ -361,7 +368,7 @@ impl Gnb {
             marking: None,
             stands_for: packet.stands_for,
         };
-        if let Some(phone) = self.forward(tunnel, &in_tunnel, &datagram, ctx) {
+        if !self.forward(tunnel, &in_tunnel, &datagram, ctx) {
             self.lose_between_gnbs(Some(phone), packet.amount(), ctx);
         }
     }
@@ -372,7 +379,7 @@ impl Gnb {
 pub(crate) enum Sender {
     /// The UPF, from a data network.
     Upf,
-    /// The gNB that the phone left.
+    /// The gNB that the phone left, or that had the session before.
     OldGnb,
 }
 
