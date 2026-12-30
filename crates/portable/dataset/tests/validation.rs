@@ -591,7 +591,7 @@ fn an_optional_step_may_have_nobody_to_do_it() {
 /// What a phone cannot do because its contract leaves out the area is a note.
 #[test]
 fn what_a_contract_leaves_out_does_not_make_a_run_invalid() {
-    let run = |area| {
+    let run = |area, steps| {
         let areas = format!("contracts: {{local: {{served_only_in: [\"{area}\"]}}}}\n\nphones:");
         let yaml = PING.replace("\nphones:", &format!("\n{areas}"));
         let yaml = yaml.replace("    gnb: gnb-1\n", "    gnb: gnb-1\n    contract: local\n");
@@ -599,11 +599,15 @@ fn what_a_contract_leaves_out_does_not_make_a_run_invalid() {
             "\ncontracts:",
             "  gnb-2: {id: 000002/24, tracking_area: \"000002\"}\n\ncontracts:",
         );
-        record(&yaml, None).1
+        record(&format!("{yaml}{steps}\n"), None).1
     };
-    assert_eq!(run("000001")["checks"]["steps"]["notes"], json!([]));
-    let report = run("000002");
+    assert_eq!(run("000001", "")["checks"]["steps"]["notes"], json!([]));
+    let report = run("000002", "");
     assert_eq!(report["valid"], true, "{report}");
     let notes = json!(["phone-1 could not send a ping at 3.000000000 s, 2 times in all"]);
     assert_eq!(report["checks"]["steps"]["notes"], notes);
+
+    // The area is not the reason for everything.
+    let report = run("000002", "  early: {at: 1ms, who: phone-1, do: replay}");
+    assert_eq!(report["valid"], false, "{report}");
 }

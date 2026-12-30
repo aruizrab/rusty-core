@@ -750,6 +750,13 @@ fn wrong_areas_are_reported() {
     ] {
         rejects(&with_areas(&format!("{{{contract}}}")), &[expected]);
     }
+    // 16 are not too many.
+    let many: Vec<_> = (0x10..0x20)
+        .map(|area| format!("\"0000{area:x}\""))
+        .collect();
+    let yaml = with_areas(&format!("{{served_only_in: [{}]}}", many.join(", ")));
+    let problems = Scenario::parse(&yaml).unwrap_err();
+    assert_eq!(problems.len(), 16, "{problems:?}");
     let yaml = with_areas("{not_served_in: [\"00000B\", \"00000b\"]}");
     let problems = Scenario::parse(&yaml).unwrap_err();
     assert!(

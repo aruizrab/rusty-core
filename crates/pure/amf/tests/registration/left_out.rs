@@ -19,7 +19,7 @@ use crate::{
     data_sessions::{
         FIRST, later, open, read, releases, say, session, transfer, transferred, update, wish,
     },
-    handover,
+    deregistration, handover,
     network::*,
     paging::packets_wait,
     recovery::protected,
@@ -64,7 +64,10 @@ fn left_out() -> (Network, SecurityContext) {
         accept.service_area.as_deref(),
         network.service_area.as_ref()
     );
-    network.uplink(protected(&mut phone, RegistrationComplete));
+    let done = network.uplink(protected(&mut phone, RegistrationComplete));
+    // Nobody had called it.
+    let mut reported = log.reported.iter().chain(&done.reported);
+    assert!(!reported.any(|event| matches!(event, Event::TransferRefused(_))));
     (network, phone)
 }
 
@@ -198,6 +201,16 @@ fn a_called_phone_that_updates_gets_no_user_plane() {
     assert!(matches!(all[..], [Sent::Namf(_)]), "{all:?}");
 }
 
+/// An answer to a call that comes when the phone has a connection again is none for itself either.
+#[test]
+fn a_late_answer_to_a_call_is_accepted() {
+    let (mut network, mut phone) = left_out();
+    let request = ask(&network, ServiceType::MobileTerminated);
+    let log = network.uplink(protected(&mut phone, request));
+    let accept = ServiceAccept::default().into();
+    assert_eq!(phone.open(log.nas()), Ok(accept));
+}
+
 /// Nor if it says that it has something to send, which it should not (TS 24.501 §5.3.5.2).
 #[test]
 fn a_called_phone_cannot_send_either() {
@@ -236,6 +249,12 @@ fn what_a_phone_wants_of_a_session_comes_back() {
                 back_off: None,
             };
             assert_eq!(read(&mut phone, &NasPdu(log.nas().to_vec())), expected);
+            // The gNB knows the rule already.
+            let is_repeated = |message: &ngap::Message| match message {
+                ngap::Message::DownlinkNasTransport(sent) => sent.restrictions.is_some(),
+                _ => false,
+            };
+            assert!(!log.n2.iter().any(is_repeated));
             // A session with the number of a new one is gone in any case (TS 24.501 §5.4.5.2.5 a) 12).
             let (ended, others) = releases(&log.smf);
             let is_new = request == RequestType::Initial && number == 5;
@@ -314,4 +333,18 @@ fn a_new_registration_brings_the_newest_rule() {
         _ => None,
     });
     assert_eq!(accept.unwrap().restrictions, None);
+}
+
+#[test]
+fn the_amf_forgets_the_rule_of_a_phone_that_leaves() {
+    let knows = |network: &Network| {
+        let saved = serde_json::to_value(network.amf()).unwrap();
+        !saved["service_areas"].as_object().unwrap().is_empty()
+    };
+    let (mut network, mut phone) = left_out();
+    assert!(knows(&network));
+    let request = deregistration::wish(&network, true);
+    network.uplink(protected(&mut phone, request));
+    assert!(!network.amf().is_registered(supi()));
+    assert!(!knows(&network));
 }

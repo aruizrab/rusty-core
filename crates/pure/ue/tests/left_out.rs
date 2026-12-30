@@ -157,6 +157,31 @@ fn what_a_phone_is_told_waits_for_another_area() {
     }
 }
 
+/// On the way, nobody knows yet whether it will be served.
+#[test]
+fn a_phone_that_left_the_area_does_not_say_that_it_waits() {
+    let mut bench = in_the_east();
+    bench.send(EAST, Message::Downlink(Downlink::Release));
+    until_it_connects(&mut bench);
+    assert_eq!(bench.tell(open(2)), NOTHING);
+    let did = bench.protected(accept_in(1, only_west(accept_update())));
+    assert_eq!(requests(&did), 1, "{did:?}");
+}
+
+/// The network can register it in several areas at once, of which only some are left out.
+#[test]
+fn the_area_where_the_phone_is_counts() {
+    let mut bench = two_areas(10);
+    bench.radio(Downlink::Release);
+    until_it_connects(&mut bench);
+    let both = RegistrationAccept {
+        tracking_areas: Some(vec![area(1), area(2)]),
+        ..only_west(accept_update())
+    };
+    let did = from_east(&mut bench, both);
+    assert!(did.contains(&LEFT_OUT), "{did:?}");
+}
+
 /// It can also change its mind before.
 #[test]
 fn a_session_that_waits_can_be_given_up() {
@@ -244,11 +269,17 @@ fn a_called_phone_answers() {
     let did = bench.wait(T3517);
     assert!(did.contains(&Did::Left), "{did:?}");
     assert_eq!(ping(&mut bench, 1), not_sent(1));
+    // The gNB ends the connection before the network answers. The phone does not ask by itself.
+    answers(&mut bench);
+    let did = bench.send(EAST, Message::Downlink(Downlink::Release));
+    assert_eq!(did, NOTHING);
+    assert_eq!(ping(&mut bench, 1), not_sent(1));
 
     answers(&mut bench);
     let did = from_east(&mut bench, ServiceAccept::default());
     assert!(did.contains(&Did::Reported(Event::ServiceAccepted)));
     assert_eq!(requests(&did), 0, "{did:?}");
+    assert!(!did.contains(&waits(2)[0]), "it said so already");
     assert_eq!(bench.tell(open(3)), waits(3));
     assert_eq!(ping(&mut bench, 1), not_sent(1));
     bench.send(EAST, Message::Downlink(Downlink::Release));

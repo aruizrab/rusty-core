@@ -123,6 +123,18 @@ impl Run {
         self
     }
 
+    /// Whether `sim` knows that a phone is left out somewhere, and that its data sessions, pings and traffic depend
+    /// on the way.
+    fn is_expected(&self, name: &str) -> (bool, bool) {
+        let mut names = self.simulation.names.iter();
+        let (node, _) = names.find(|(_, other)| *other == name).unwrap();
+        let expected = self.simulation.expected();
+        let is_unknown = expected.has_unknown_sessions(*node);
+        assert_eq!(expected.uncounted_pings.contains(node), is_unknown);
+        assert_eq!(expected.uncounted_traffic.contains(node), is_unknown);
+        (expected.is_left_out(*node), is_unknown)
+    }
+
     fn succeeds(&self) {
         assert_eq!(self.simulation.outcome().1, [""; 0]);
     }
@@ -154,6 +166,14 @@ fn a_phone_that_stays_in_a_left_out_area_uses_no_data() {
     run.succeeds();
     let served = ["an-1", "ao-1", "ball-1"];
     let left_out = ["bn-1", "bo-1"];
+    assert_eq!(
+        served.map(|name| run.is_expected(name)),
+        [(false, false); 3]
+    );
+    assert_eq!(
+        left_out.map(|name| run.is_expected(name)),
+        [(true, false); 2]
+    );
     assert_eq!(run.names(&run.log.left_out), left_out);
     assert_eq!(run.names(run.log.waited.keys()), left_out);
     assert_eq!(run.names(&run.log.not_sent), left_out);
@@ -185,6 +205,7 @@ fn the_bus_is_not_served_in_the_harbor() {
     run.succeeds();
     let local = ["bus-1", "bus-3", "readers-1"];
     let others = ["bus-2", "bus-4", "readers-2"];
+    assert_eq!(run.is_expected("bus-1"), (true, true));
     // The reader kept its connection until it was past the harbor.
     assert_eq!(run.names(&run.log.left_out), ["bus-1", "bus-3"]);
     assert_eq!(run.names(&run.log.not_sent), ["bus-1", "bus-3"]);
@@ -203,6 +224,26 @@ fn the_bus_is_not_served_in_the_harbor() {
             .map(|(_, count)| *count)
     };
     assert_eq!([answers("bus-1"), answers("bus-2")], [Some(5), Some(8)]);
+}
+
+/// Who is served nowhere on the way has no data session at the end, and `sim` knows it.
+#[test]
+fn a_moving_phone_can_be_left_out_everywhere() {
+    let areas = "not_served_in: [\"000001\", \"000002\", \"000003\"]";
+    let yaml = EXAMPLE.replace("not_served_in: [\"000002\"]", areas);
+    let run = Run::new(&yaml).until(170);
+    run.succeeds();
+    assert_eq!(
+        run.names(run.log.opened.keys()),
+        ["bus-2", "bus-4", "readers-2"]
+    );
+    assert_eq!(run.is_expected("bus-1"), (true, false));
+
+    let areas = "served_only_in: [\"000001\", \"000002\", \"000003\"]";
+    let run = Run::new(&EXAMPLE.replace("not_served_in: [\"000002\"]", areas)).until(170);
+    run.succeeds();
+    assert_eq!(run.log.opened.len(), 6);
+    assert_eq!(run.is_expected("bus-1"), (false, false));
 }
 
 /// A session that a phone is told to open in the harbor opens at the beach.
