@@ -66,5 +66,18 @@ These find them:
   reviewers and testers leave in the temporary directory.
 - **Without SCTP in the kernel**, as in most cloud containers, use [`check-sctp.sh`](../scripts/check-sctp.sh). It starts a
   virtual machine, also without KVM. Do not load the module on a machine that tests our own SCTP, because it ends those connections.
+- **kind in a cloud container** needs `KIND_PATCH` for [`check-cluster.sh`](../scripts/check-cluster.sh), a file with these lines,
+  if the container has cgroups v1 and may not protect a process from being killed when memory runs out:
+
+  ```yaml
+  kubeadmConfigPatches:
+  - |
+    kind: KubeletConfiguration
+    failCgroupV1: false
+  containerdConfigPatches:
+  - |-
+    [plugins."io.containerd.cri.v1.runtime"]
+      restrict_oom_score_adj = true
+  ```
 - **Compare two builds by their event tables**, not by snapshots, which fit only the build that wrote them.
 - **Measure speed several times in turn**, old and new. Equal runs differ by up to 20%.
