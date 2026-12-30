@@ -179,6 +179,32 @@ async function visit() {
     const above = [...page.querySelectorAll(".lanes title")].map((one) => one.textContent);
     if (!above.some((text) => /^amf\nAccess and Mobility Management Function/.test(text))) failures.push(`above the list: ${above}`);
 
+    // Somebody restarts functions, one of them before the other, and takes it all back.
+    const did = () => page.querySelector(".done")?.innerText ?? "";
+    const restart = async (name) => {
+      const mark = [...page.querySelectorAll("[data-mark]")].find((one) => one.dataset.mark === `node ${name}`);
+      mark.focus();
+      mark.dispatchEvent(new page.defaultView.KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+      await until(`${name} cannot be restarted`, () => page.querySelector(".card h2")?.innerText === name && button("Restart it now"));
+      button("Restart it now").click();
+      await until(`${name} did not restart`, () => now().includes(`A fault strikes ${name}: Restarted`));
+    };
+    const before = [now(), page.querySelector(".filters")?.innerText];
+    await restart("smf");
+    const place = now();
+    page.querySelector(".player .track input").value = "3";
+    page.querySelector(".player .track input").dispatchEvent(new page.defaultView.Event("input", { bubbles: true }));
+    await restart("amf");
+    if (/smf restarted/.test(did()) || !/What you did later went away/.test(did())) failures.push(`it does not say what went away: ${did()}`);
+    button("Undo").click();
+    await until("undo does not bring the later action back", () => /smf restarted/.test(did()) && !/amf restarted/.test(did()));
+    if (now() !== place) failures.push(`after undo, it is at ${now()} instead of ${place}`);
+    button("Undo").click();
+    await until("undo does not take the first action back", () => /You did nothing/.test(did()) && button("Undo").disabled);
+    if (before[0].split(" ")[0] !== now().split(" ")[0]) failures.push(`after undoing all, it is at ${now()} instead of ${before[0]}`);
+    button("Redo").click();
+    await until("redo does not do it again", () => /smf restarted/.test(did()) && now() === place);
+
     // The bar has room for all buttons and the name of a live run at each width, and for all of the name in a wide window.
     button("Open another").click();
     await until("the start page is not there", () => button("Start with nothing"));

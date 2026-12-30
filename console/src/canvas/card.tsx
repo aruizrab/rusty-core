@@ -22,11 +22,13 @@ export function Card(props: {
   onPick: (node: number) => void;
   /** Goes to an event, and shows the others of its procedure if the page can do that. */
   onShow: ((row: number) => void) | undefined;
+  /** Restarts it now, if that is possible. */
+  onRestart: (() => void) | undefined;
   onClose: () => void;
   /** Says how high it is, so that the network can stand below it. */
   onHeight: (height: number) => void;
 }) {
-  const { run, mark, past, status, followed, play, onPick, onShow, onClose, onHeight } = props;
+  const { run, mark, past, status, followed, play, onPick, onShow, onRestart, onClose, onHeight } = props;
   const { nodes, role, isGroup } = mark;
   const search = useSignal("");
   const all = useMemo(() => ({ nodes: new Set(nodes) }), [nodes]);
@@ -92,6 +94,15 @@ export function Card(props: {
         >
           Run until its next message
         </button>
+        {onRestart && (
+          <button
+            type="button"
+            title="It loses its state and starts again, at the moment that you see. You can undo it"
+            onClick={onRestart}
+          >
+            Restart it now
+          </button>
+        )}
       </div>
       {play.missing.value === all && <p role="status">None comes after this, or the filters hide it.</p>}
       {isGroup && nodes.length > 8 && (

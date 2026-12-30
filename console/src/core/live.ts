@@ -15,12 +15,52 @@ const FIRST = 1e9;
 /** How often to ask whether the core is there, in milliseconds. */
 const ASK = 15;
 
+/** The code of an error that says that an event was there already (gRPC's `OUT_OF_RANGE`). */
+const PASSED = 11;
+
+/** How many events to do before they are read. */
+const PIECE = 5_000;
+
 const { method } = ControlService;
+
+/** An action that has not happened yet. */
+export type Plan = Pick<Action, "title" | "node" | "change">;
+
+/** Takes the events of a run, one answer after the other. */
+export interface Sink {
+  append(answer: Uint8Array): Promise<Appended>;
+  /** Forgets all but the first events, because the run goes on in another way from there. */
+  cut(events: number): void | Promise<void>;
+}
+
+/** Something that people did in a run. The scenario and all of these make the same run again. */
+export interface Action {
+  /** What it did, for people. */
+  readonly title: string;
+  /** To whom. */
+  readonly node: string;
+  /** A piece of a scenario, whose times count from the moment of the action. */
+  readonly change: string;
+  /** The number of the event after which it happened. Without one, it happened at the start. */
+  readonly after: number | undefined;
+  /** How many events the run had before it. */
+  readonly events: number;
+  /** The number of the event that stands for it. What follows from it goes back to that one. */
+  readonly event: number;
+}
 
 export class Live {
   readonly #client: Client;
-  readonly #append: (answer: Uint8Array) => Promise<Appended>;
-  readonly #ended = new AbortController();
+  readonly #sink: Sink;
+  readonly #scenario: string;
+  /** Ends when nobody follows the run any more. */
+  #followed = new AbortController();
+  /** The answer that the sink takes now. */
+  #taking: Promise<unknown> = Promise.resolve();
+  /** After how many events the last change of `actions` made it another run. */
+  firstOther = 0;
+  /** What people did in it until now, in this order. */
+  actions: readonly Action[] = [];
   #run: CoreRun;
   #got = 0;
   /** How far the core went the last time that it was asked to go on. */
@@ -34,28 +74,19 @@ export class Live {
   /** Where the core is, to follow "a core". */
   readonly place: string;
 
-  /** `append` takes each answer with events, one after the other. */
-  static async start(
-    transport: Transport,
-    scenario: string,
-    append: (answer: Uint8Array) => Promise<Appended>,
-  ): Promise<Live> {
+  static async start(transport: Transport, scenario: string, sink: Sink): Promise<Live> {
     const client = new Client(transport);
     const { version } = await client.call(method.hello, {});
-    return new Live(client, transport.place, version, await client.call(method.createRun, { scenario }), append);
+    const run = await client.call(method.createRun, { scenario });
+    return new Live(client, transport.place, version, scenario, run, sink);
   }
 
-  private constructor(
-    client: Client,
-    place: string,
-    version: string,
-    run: CoreRun,
-    append: (answer: Uint8Array) => Promise<Appended>,
-  ) {
+  private constructor(client: Client, place: string, version: string, scenario: string, run: CoreRun, sink: Sink) {
     this.#client = client;
     this.place = place;
     this.#run = run;
-    this.#append = append;
+    this.#scenario = scenario;
+    this.#sink = sink;
     const commit = version.split("+")[1];
     this.manifest = {
       version,
@@ -69,7 +100,7 @@ export class Live {
       isFork: false,
       wasStopped: false,
     };
-    void this.#follow();
+    void this.#follow(0);
   }
 
   /** The virtual time at which the scenario ends. */
@@ -102,8 +133,104 @@ export class Live {
     }
   }
 
+  /**
+   * Does something right after an event, or at the start of the run. From there on it is another run, so what the core
+   * did after that event is gone, with later actions. If the core refuses, everything stays as it was.
+   */
+  async act({ title, node, change }: Plan, event: number | undefined): Promise<void> {
+    const kept = this.actions.filter((action) => event !== undefined && action.event <= event);
+    await this.#replace(kept, async (start) => {
+      const place = await this.#stepTo(start, event);
+      const done = await this.#client.call(method.changeRun, { run: place.run, change });
+      const action = { title, node, change, after: event, events: Number(place.events), event: Number(done.event) };
+      return { run: done.run ?? place, events: action.events, actions: [...kept, action] };
+    });
+  }
+
+  /** Does these actions instead, which come from an earlier state of `actions`. Everything before the first other one stays. */
+  async repeat(actions: readonly Action[]): Promise<void> {
+    const same = actions.findIndex((action, at) => action !== this.actions[at]);
+    const kept = same < 0 ? actions : actions.slice(0, same);
+    const others = [actions[kept.length], this.actions[kept.length]].filter((action) => action !== undefined);
+    const [first] = others.sort((one, other) => one.events - other.events);
+    if (!first) return;
+    await this.#replace(kept, async (start) => {
+      const run = await this.#stepTo(start, first.after);
+      return { run, events: Number(run.events), actions: kept };
+    });
+    for (const action of actions.slice(kept.length)) {
+      const last = action.after ?? 0;
+      // The core forgets events that nobody reads for too long.
+      for (let next = this.#got; next < last; ) {
+        next = Math.min(next + PIECE, last);
+        this.#run = await this.#stepTo(this.#run, next);
+        await this.#read();
+      }
+      const { run } = await this.#client.call(method.changeRun, { run: this.#run.run, change: action.change });
+      this.#run = run ?? this.#run;
+      this.actions = [...this.actions, action];
+    }
+    await this.#read();
+  }
+
+  /** Makes a new run with some of the actions, and takes it instead of this one once `prepare` is done with it. */
+  async #replace(
+    kept: readonly Action[],
+    prepare: (run: CoreRun) => Promise<{ run: CoreRun; events: number; actions: readonly Action[] }>,
+  ): Promise<void> {
+    if (this.dropped > 0)
+      throw new Error("The core forgot a part of this run, so nothing can be changed in it any more.");
+    let run = await this.#client.call(method.createRun, { scenario: this.#scenario });
+    const { run: name } = run;
+    try {
+      for (const { change, after } of kept) {
+        run = await this.#stepTo(run, after);
+        run = (await this.#client.call(method.changeRun, { run: name, change })).run ?? run;
+      }
+      const next = await prepare(run);
+      this.#followed.abort();
+      await this.#taking;
+      await this.#sink.cut(next.events);
+      const before = this.#run.run;
+      this.#run = next.run;
+      this.#got = next.events;
+      this.actions = next.actions;
+      this.firstOther = next.events;
+      this.#followed = new AbortController();
+      void this.#follow(next.events);
+      await this.#client.call(method.deleteRun, { run: before });
+    } catch (error) {
+      if (this.#run.run !== name) await this.#client.call(method.deleteRun, { run: name });
+      throw error;
+    }
+    await this.#read();
+  }
+
+  /** Lets a run go on until an event has happened, with all that happens in the same step. */
+  async #stepTo(run: CoreRun, event: number | undefined): Promise<CoreRun> {
+    if (event === undefined) return run;
+    try {
+      const to = { case: "event", value: BigInt(event) } as const;
+      return await this.#wait(await this.#client.call(method.step, { run: run.run, to }));
+    } catch (error) {
+      // It came with the last action.
+      if ((error as { code?: unknown }).code === PASSED) return run;
+      throw error;
+    }
+  }
+
+  async #wait(run: CoreRun): Promise<CoreRun> {
+    let now = run;
+    while (now.state === RunState.PLAYING) {
+      await new Promise((resolve) => setTimeout(resolve, ASK));
+      now = await this.#client.call(method.getRun, { run: run.run });
+    }
+    if (now.problem) throw new Error(now.problem);
+    return now;
+  }
+
   close(): void {
-    this.#ended.abort();
+    this.#followed.abort();
     this.#client.close();
   }
 
@@ -132,17 +259,22 @@ export class Live {
     }
   }
 
-  async #follow(): Promise<void> {
-    const { signal } = this.#ended;
+  async #follow(after: number): Promise<void> {
+    const { signal } = this.#followed;
     try {
-      const answers = this.#client.stream(method.streamEvents, { run: this.#run.run }, signal);
-      for await (const answer of answers) {
-        const { cursor, dropped } = await this.#append(answer);
+      const request = { run: this.#run.run, after: BigInt(after) };
+      for await (const answer of this.#client.stream(method.streamEvents, request, signal)) {
+        if (signal.aborted) return;
+        const taking = this.#sink.append(answer);
+        this.#taking = taking.catch(() => {});
+        const { cursor, dropped } = await taking;
+        if (signal.aborted) return;
         this.#got = cursor;
         this.dropped += dropped;
         this.#onEvents();
       }
     } catch (error) {
+      if (signal.aborted) return;
       this.#broken = error instanceof Error ? error : new Error(String(error));
       this.#onEvents();
     }

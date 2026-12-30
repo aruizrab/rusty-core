@@ -5,11 +5,12 @@ import type { Open } from "./canvas/between.ts";
 import { comesAfter, nextToFollow, Play } from "./canvas/play.ts";
 import type { More } from "./canvas/player.tsx";
 import { browserCore } from "./core/browser.ts";
+import { type Acts, actionsOf, did, newStep, nothingDone, restart, rowOf } from "./core/history.ts";
 import { Live } from "./core/live.ts";
 import type { Dataset } from "./run/files.ts";
 import { type About, type Loaded, messageOf, type Part } from "./run/load.ts";
 import { Reader } from "./run/reader.ts";
-import { LIMIT, NONE } from "./run/run.ts";
+import { LIMIT, NONE, type Run } from "./run/run.ts";
 import { type Filter, firstToFollow, type Group, show, spanOf } from "./run/view.ts";
 
 export type Screen =
@@ -32,6 +33,10 @@ export interface Draft {
 export const draft = signal<Draft | undefined>(undefined);
 /** The scenario that runs now, to change it. */
 export const source = signal<{ name: string; text: string } | undefined>(undefined);
+/** What people did in the live run that is open. */
+export const acts = signal<Acts>(nothingDone);
+/** Why the core did not do the last action. */
+export const refusal = signal<string | undefined>(undefined);
 /** Why the last attempt to open something failed. */
 export const problem = signal<string | undefined>(undefined);
 
@@ -107,8 +112,8 @@ effect(() => {
 const AHEAD = 12;
 effect(() => {
   const player = play.value;
-  if (!player?.isLive || isGoingOn.value) return;
-  if (player.wanted.value || (player.isPlaying.value && player.ahead.value < AHEAD)) void goOn();
+  if (!player?.isLive || isGoingOn.value || isActing.value) return;
+  if (player.wanted.value || (player.isPlaying.value && player.ahead.value < AHEAD)) going = goOn();
 });
 
 /** Which parts of an open run are on the screen. */
@@ -121,6 +126,10 @@ let reader: Reader | undefined;
 let live: Live | undefined;
 /** While the core plays, and what it did is read. */
 const isGoingOn = signal(false);
+/** The end of that. */
+let going: Promise<void> = Promise.resolve();
+/** While the core makes the run again because of an action. */
+export const isActing = signal(false);
 
 /** The worker that has the files of the open run. */
 export function openReader(): Reader {
@@ -134,6 +143,9 @@ export function close(): void {
   live?.close();
   live = undefined;
   isGoingOn.value = false;
+  isActing.value = false;
+  acts.value = nothingDone;
+  refusal.value = undefined;
   problem.value = undefined;
   source.value = undefined;
   screen.value = { is: "start" };
@@ -181,7 +193,7 @@ export async function runScenario(name: string, load: () => string | Promise<str
     const core = await browserCore();
     if (reader !== own) return core.close();
     await own.begin();
-    const started = await Live.start(core, scenario, (answer) => own.append(answer)).catch((error) => {
+    const started = await Live.start(core, scenario, own).catch((error) => {
       core.close();
       throw error;
     });
@@ -231,6 +243,96 @@ async function goOn(): Promise<void> {
     });
   } catch (error) {
     if (reader === own) fail(error);
+  }
+}
+
+/** Restarts a function or a gNB at the moment that is shown. */
+export function restartNode(node: string): Promise<void> {
+  const { text } = source.value ?? { text: "" };
+  const before = acts.value;
+  const action = restart(node, newStep(text, actionsOf(before)));
+  return change(async (core, event) => {
+    await core.act(action, event);
+    return did(before, core.actions);
+  });
+}
+
+/** Makes the run as it was before the last action, or as it was before that was undone. */
+export function undo(by: 1 | -1 = -1): Promise<void> {
+  const next = { ...acts.value, at: acts.value.at + by };
+  if (!next.lists[next.at]) return Promise.resolve();
+  return change(async (core) => {
+    await core.repeat(actionsOf(next));
+    return next;
+  });
+}
+
+/** Changes the run that is open, by something that people did. It gets the event after which it happens. */
+async function change(act: (core: Live, event: number | undefined) => Promise<Acts>): Promise<void> {
+  const [own, core, player] = [reader, live, play.peek()];
+  if (!own || !core || !player || isActing.peek()) return;
+  isActing.value = true;
+  refusal.value = undefined;
+  const { moving } = player;
+  // What is on its way arrives first.
+  if (moving.value?.is === "event") player.goTo(moving.value.row);
+  else player.stop();
+  const seen = player.seen.value;
+  const event = seen === NONE ? undefined : player.run.id[seen];
+  try {
+    await going;
+    if (reader !== own) return;
+    const { actions } = core;
+    let next: Acts;
+    try {
+      next = await act(core, event);
+    } catch (error) {
+      // Half of another run cannot be shown.
+      if (core.actions !== actions) throw error;
+      if (reader === own) refusal.value = messageOf(error);
+      return;
+    }
+    const same = core.firstOther;
+    /** Where to see what was done. */
+    let place: number | undefined;
+    // So what follows at once is there too.
+    await core.goOn();
+    if (reader !== own) return;
+    if (core.isOver) await own.finish();
+    const loaded = await own.load({}, () => {});
+    const now = screen.peek();
+    if (reader !== own || now.is !== "run") return;
+    batch(() => {
+      showOther(now.run, loaded.run, same);
+      acts.value = next;
+      const added = actionsOf(next).find((action) => !actions.includes(action));
+      place = added && rowOf(loaded.run, added);
+      const about = aboutLive(now.about.name, core, loaded);
+      screen.value = { is: "run", about, part: {}, ...loaded, isLive: !core.isOver && !loaded.isCut };
+    });
+    if (place !== undefined) choose(place);
+  } catch (error) {
+    if (reader === own) fail(error);
+  } finally {
+    if (reader === own) isActing.value = false;
+  }
+}
+
+/** Keeps the view where it was in a run that is another one from an event on. */
+function showOther(before: Run, run: Run, same: number): void {
+  const last = same - 1;
+  const isGone = (play.peek()?.row.peek() ?? NONE) > last;
+  trail.value = trail.peek().filter((row) => row <= last);
+  if (isGone && last >= 0) choose(last);
+  else if (isGone) play.peek()?.goTo(NONE);
+  const { from, to } = span.peek();
+  const { start, end } = spanOf(run);
+  span.value = to === spanOf(before).end || from > end ? { from: from > end ? start : from, to: end } : { from, to };
+  // Nodes that came later can have other numbers now.
+  if (phone.peek() !== undefined) {
+    const name = before.nodes[phone.peek() as number];
+    const node = run.nodes.indexOf(name as string);
+    phone.value = node < 0 ? undefined : node;
   }
 }
 

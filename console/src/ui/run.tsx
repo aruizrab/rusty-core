@@ -2,10 +2,12 @@ import { computed } from "@preact/signals";
 import { useEffect, useRef } from "preact/hooks";
 import { NetworkCanvas } from "../canvas/drawing.tsx";
 import { Player, playerKey } from "../canvas/player.tsx";
+import { canRestart } from "../core/history.ts";
 import type { About, Loaded, Part } from "../run/load.ts";
-import { LIMIT } from "../run/run.ts";
+import { LIMIT, type Run } from "../run/run.ts";
 import { spanOf } from "../run/view.ts";
 import {
+  acts,
   choose,
   chosen,
   follow,
@@ -15,11 +17,13 @@ import {
   phone,
   play,
   problem,
+  restartNode,
   screen,
   showProcedure,
   windows,
 } from "../state.ts";
 import { duration, seconds } from "../text.ts";
+import { Acts, undoKey } from "./acts.tsx";
 import { Copy, Detail } from "./detail.tsx";
 import { Filters } from "./filters.tsx";
 import { Messages } from "./messages.tsx";
@@ -44,6 +48,7 @@ export function OpenRun({ about, run, part, isCut, notes: problems }: { about: A
   useEffect(() => {
     if (!player) return;
     const onKey = (event: KeyboardEvent) => {
+      if (isLive.value && undoKey(event)) return;
       if (layout.value !== "messages" || isLive.value) playerKey(player, event);
     };
     window.addEventListener("keydown", onKey);
@@ -83,9 +88,11 @@ export function OpenRun({ about, run, part, isCut, notes: problems }: { about: A
               onProcedure={showProcedure}
               onSave={(messages) => openReader().capture(messages)}
               windows={windows}
+              onRestart={isLive.value ? restarts(run) : undefined}
             />
           )}
           {player && hasPlayer && <Player play={player} more={moreToShow.value} />}
+          {isLive.value && <Acts run={run} />}
           <Filters run={run} />
           {layout.value !== "network" && <Messages run={run} />}
         </div>
@@ -94,6 +101,12 @@ export function OpenRun({ about, run, part, isCut, notes: problems }: { about: A
     </>
   );
 }
+
+/** What restarts a node, if something can. */
+const restarts = (run: Run) => (node: number) =>
+  canRestart(run.roles[node] as string, run.parts[node])
+    ? () => void restartNode(run.nodes[node] as string)
+    : undefined;
 
 const LAYOUTS = [
   ["network", "Network"],
@@ -165,6 +178,9 @@ export function RunFacts({ about }: { about: About }) {
         </dl>
         {!manifest && <p>There was no manifest.json that could be read, so it is not known what ran.</p>}
         {manifest && !manifest.repeatable && <p>Radios outside took part, so this run cannot be repeated.</p>}
+        {isLive.value && acts.value.at > 0 && (
+          <p>You did something in it, so the scenario and the seed alone give another run.</p>
+        )}
         {manifest?.isFork && <p>It is a fork of another run.</p>}
         {manifest?.wasStopped && <p>Somebody stopped it before its scenario ended.</p>}
         {manifest?.replacedIdentities && <p>Permanent identities in it are not the real ones.</p>}

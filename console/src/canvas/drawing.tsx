@@ -35,6 +35,8 @@ export interface NetworkProps {
   onProcedure?: (row: number) => void;
   /** Makes a file of messages. Without it, the lines do not open. */
   onSave?: (messages: Messages) => Promise<Capture>;
+  /** What restarts a node, for a run in which people can do something. */
+  onRestart?: ((node: number) => (() => void) | undefined) | undefined;
   /** The open windows, for a page that takes the canvas away for a while. */
   windows?: Signal<Open[]>;
   /** On a page with more than this, the wheel and a finger that goes up or down scroll the page. */
@@ -52,6 +54,7 @@ export function NetworkCanvas({
   onChoose,
   onProcedure,
   onSave,
+  onRestart,
   windows: kept,
   isPart = false,
 }: NetworkProps) {
@@ -392,6 +395,7 @@ export function NetworkCanvas({
           play={play}
           onPick={pick}
           onShow={onProcedure ?? onChoose}
+          onRestart={active.isGroup ? undefined : onRestart?.(active.nodes[0] as number)}
           onHeight={(height) => {
             cardHeight.value = height;
           }}
