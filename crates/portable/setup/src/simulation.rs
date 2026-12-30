@@ -29,7 +29,7 @@ use crate::{
     measurements::Measurements,
     nas_ciphering, subscribers,
     timeline::{Addition, ByPhone, Change, Directory, Row, TIMELINE, TIMELINE_NAME, Timeline},
-    user_plane::{self, EPOCH, N4_ADDRESS_OF_SMF},
+    user_plane::{self, ENFORCES_RATES, EPOCH, N4_ADDRESS_OF_SMF},
 };
 
 /// Why the network removes a phone. The phone then stays away until it is told to register
@@ -171,6 +171,7 @@ impl Simulation {
                 inactivity_timer: gnb.inactivity_timer,
                 most_phones: limits_of(scenario, gnb).cell.phones,
                 protects: user_plane::protects(gnb),
+                enforces_rates: ENFORCES_RATES,
                 neighbors: neighbors(scenario, &cells, name).collect(),
             })?;
             let id = gnb_node(gnb.id);
@@ -513,6 +514,7 @@ fn create_phone(
         concealment_key,
         slices: phone.requested_slices.clone(),
         movement,
+        enforces_rates: ENFORCES_RATES,
         traffic,
     })?)
 }

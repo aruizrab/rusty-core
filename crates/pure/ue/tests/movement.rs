@@ -549,7 +549,7 @@ fn an_older_end_does_not_end_the_connection_to_leave() {
             let is_numbered = matches!(
                 last,
                 Some((
-                    GNB,
+                    WEST,
                     Uplink::Connect {
                         attempt: Some(_),
                         ..
