@@ -104,6 +104,7 @@ scripts/check-image.sh        # After changing the Dockerfile. Needs Docker.
 scripts/check-compose.sh      # After changing it, compose.yaml or deploy/core. Needs Docker.
 scripts/check-cluster.sh      # After changing it, deploy/batch or `batch`. Needs Docker, kind and kubectl.
 scripts/check-simulators.sh   # After changing it, compose.yaml or deploy. Needs Docker and a kernel with SCTP.
+scripts/check-ipsec.sh        # The same. Needs a kernel with IPsec too.
 (cd console && npm run check)  # After changing the console or the control API. Needs Node.js.
 scripts/measure-scale.sh      # After changing what a phone costs. Needs Linux, jq and valgrind.
 ```
