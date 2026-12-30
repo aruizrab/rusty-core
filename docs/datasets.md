@@ -154,14 +154,18 @@ that wait for it.
 What a phone could not do is only a `note` if something that had happened by then can be why:
 
 - A fault had struck, anywhere in the network.
+- The network had [limits](scenarios.md#limits-of-the-network), from the start or because of a step that had begun.
 - The phone had [misbehaved](scenarios.md#misbehaving-phones) since it was last told to register, or at that moment. That it had nothing
   to replay still counts.
 - Its slice had [gone away](scenarios.md#slices-that-go-away), in any tracking area.
 
+A phone that wanted to use its data session at a gNB that its [UPF](scenarios.md#upfs-and-servers) does not reach
+is always a `note` too, with the packets that it missed there, unless the data session has ended since. That is why it has less traffic than others.
+
 A burst of [traffic](scenarios.md#traffic) that a phone could not send is always a `note`. Nobody tells a phone to
 send one.
 
-With steps that interfere with messages or nodes, as [faults](scenarios.md#faults) do, nobody can say how the run
+With limits, or steps that interfere with messages or nodes, as [faults](scenarios.md#faults) do, nobody can say how the run
 should end, so what differs at the end is a `note` too. A step that never ran and a fault that struck nothing
 make the dataset invalid also then, unless they are `optional`. Phones whose `subscription` is not `valid` are expected to be unable, so nothing is said
 about them.
@@ -281,7 +285,8 @@ it while it is away. On the radio, the message `Silence` is not a real one: it s
 
 `name` of a `step` is `Began`, `Undone`, `NeverBegan` or `CutShort`, or `NextRound` or `NextStage` for each later
 [round](scenarios.md#steps-that-repeat) or [stage](scenarios.md#many-phones-in-one-step). `data` has the name of the step in
-the scenario as `step`, and whether it is a `fault`. `node` is `timeline`, or the NSSF or PCF if something of theirs is undone.
+the scenario as `step`, and whether it is a `fault`. `node` is `timeline`, or the NSSF or PCF if something of theirs is undone, or the gNB if it is
+about the limits of its cell.
 For phones that [vanish](scenarios.md#phones-that-vanish), each one that comes back has an `Undone` of its own.
 What the step makes nodes do has the row of its part as its cause, so the rows with this cause also say who did it. A step that
 is over at once, or only at the end of the run, has no row with `Undone`. Nor has one that ends while a
@@ -371,9 +376,8 @@ the Parquet file is the version of its columns, always 1 for now.
 
 ### Limits
 
-Cells and links can carry only so much, if they have limits. No scenario can set them yet
-([#849](https://github.com/aruizrab/rusty-core/issues/849)). Then messages wait for each other, and rows of the kind
-`limit` say what happens because of that. `limit` in `data` says which one it is:
+Cells and links can carry only so much, if a scenario [sets limits](scenarios.md#limits-of-the-network). Then messages wait for each
+other, and rows of the kind `limit` say what happens because of that. `limit` in `data` says which one it is:
 
 - **In a cell:** `Downlink` to the phones, `Uplink` from them, or `Phones`, the number of phones that can be connected.
   `node` is the gNB.
@@ -388,8 +392,12 @@ Cells and links can carry only so much, if they have limits. No scenario can set
 | `Full` | Something was dropped, or has waited for too long, or a phone was turned away | None |
 | `Free` | That is over: nothing waits any more, or a phone can connect again | None |
 
+While steps with [`change_limits`](scenarios.md#limits-that-change) hold for the limit, `steps` in `data` has their
+names. If one of them is a fault, the rows `Dropped`, `SentAgain`, `Full` and `Free` have its [label](#labels).
+
 There is no row for each message that waits. Instead, `data` in the row where it arrives has `waited`: for how many
-nanoseconds, for each limit. That is the time that it lost to others, and not what it takes alone.
+nanoseconds, for each limit. That is the time that it lost to others, and not what it takes alone. `steps` names the steps that held for these
+limits. This alone gives no label.
 
 A burst that stands for many packets can arrive in parts. Each has a `received` row of its own with the same `cause`,
 and says in `stands_for` how many packets it is and how many of the burst came `before`. `over_ns` is how long it took
@@ -397,6 +405,10 @@ at its last limit, because its packets went one after the other. The part arrive
 
 A gNB reports `PhoneRejected` for each phone that it turns away. If it has no room, `wait` says how many seconds the
 phone has to wait.
+
+A phone can drop a connection and connect to the same gNB again while something from the old connection is still on its
+way. So the first message of the new one has a number, `attempt` in `data`, and the gNB first answers `Heard` with it on
+`radio`. The phone ignores whatever arrives before that.
 
 ### Where phones are
 
@@ -442,12 +454,14 @@ them. It leads to a row of one of these kinds:
 
 - a `fault` row, with the name of the step in `data`
 - the row in which a phone reports that it `Misbehaves`, with how it does in `data`
-- a `step` row, with the name of the step in `data`, if another step is a fault, such as a `withdraw_slice` with
-  `fault: true`, or if a fault is undone
+- a `step` row, with the name of the step in `data`, if another step is a fault, such as a `withdraw_slice` or
+  `change_limits` with `fault: true`, or if a fault is undone
 
 A step with `fault: false` gets no labels.
 
-Labels come from causes alone. The label of a row is, in this order:
+Labels come from causes. The only exception are the rows `Dropped`, `SentAgain`, `Full` and `Free` of a
+[limit](#limits) that a step with `change_limits` and `fault: true` changes: until it is undone, they lead to the `step`
+row in which it began, or the newest of several. The label of any other row is, in this order:
 
 1. its `cause`, if that is a `fault` row, or a `step` row of the third kind above
 2. a `Misbehaves` row before it with the same `cause`, because a phone reports this first and then

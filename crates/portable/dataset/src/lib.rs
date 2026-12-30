@@ -144,6 +144,7 @@ impl<W: Write + Send, F: FnMut(&str) -> io::Result<W>> Recorder<W, F> {
         let manifest = Manifest::new(scenario);
         let tables = &scenario.capture.tables;
         let mut recorder = Self::start(rows, tables, manifest, names, addresses, create)?;
+        recorder.seen = Seen::new(scenario);
         recorder.write(SCENARIO, yaml.as_bytes())?;
         if let Some(full) = Preset::write_out(yaml) {
             recorder.write(SCENARIO_FULL, full.as_bytes())?;
@@ -444,6 +445,7 @@ impl<W: Write + Send, F> Recorder<W, F> {
     /// Learns what was added to the run, before anything of it is in an event.
     pub fn learn(&mut self, news: News) {
         let News { steps, names } = news;
+        self.seen.learn(&steps);
         if let Some(tables) = &mut self.tables {
             tables.add_steps(steps);
         }
