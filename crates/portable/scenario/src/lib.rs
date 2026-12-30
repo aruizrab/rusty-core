@@ -37,7 +37,7 @@ pub use events::{
     EXCHANGES, EventInterface, EventPattern, Exchange, Kind, REPORTS, Reports, SeenKind,
 };
 pub use faults::{FaultInterface, MessageEffect, MessageFault};
-pub use file::{Added, Growth, OpenScenario};
+pub use file::{Added, Growth, OpenScenario, duration};
 pub use groups::{Group, Member};
 pub use live::{
     Access, Block, Configuration, HomeNetworkKeySection, InvalidBlock, KeyFile, Limits,
@@ -46,7 +46,7 @@ pub use live::{
 pub use profile::{Mix, Portion, Profile};
 pub use protection::{Protection, RadioProtection, UserTraffic};
 pub use radio::{Movement, Radio, Site};
-pub use server::{ServerConfiguration, TlsFiles};
+pub use server::{RunLimitsConfiguration, ServerConfiguration, TlsFiles};
 pub use start::{Anchor, Span, Start, When};
 pub use timeline::{
     NamedStep, Part, PhoneRate, PolicyChange, Repeat, Spread, Stage, Step, What, Who, Withdrawal,
@@ -472,6 +472,8 @@ pub struct Size {
     pub points: usize,
     /// Roughly how often a phone turns until the scenario ends, at most.
     pub turns: u64,
+    /// How many other gNBs all gNBs have to know together, at most, because phones can go there.
+    pub neighbors: u64,
 }
 
 /// A format of the event table. Each has the same rows.
