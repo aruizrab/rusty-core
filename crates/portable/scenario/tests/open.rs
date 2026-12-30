@@ -502,7 +502,11 @@ fn the_size_is_known_before_anything_is_added() {
     let added = with_mixed.size().streams - start.streams;
     let copied = with_mixed.with("copies: {d: {of: b, count: 4}}").unwrap();
     assert_eq!(copied.size().streams - with_mixed.size().streams, 4 * 3);
-    let camera = size(&format!("groups: {{b: {}}}", group(1, "profile: simple_camera/1"))).streams;
+    let camera = size(&format!(
+        "groups: {{b: {}}}",
+        group(1, "profile: simple_camera/1")
+    ))
+    .streams;
     let camera = camera - start.streams;
     assert_eq!(camera, 1);
     assert_eq!(added, 5 * 3 + 3 * 2 + 7 * camera);

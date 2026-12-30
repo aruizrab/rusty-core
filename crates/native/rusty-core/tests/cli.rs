@@ -131,7 +131,7 @@ fn lists_and_prints_presets() {
     }
 
     let output = run(&["presets", "simple_phone"]);
-    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(output.status.code(), Some(2));
     let error = String::from_utf8(output.stderr).unwrap();
     assert!(error.contains("write simple_phone/1"), "{error}");
 }

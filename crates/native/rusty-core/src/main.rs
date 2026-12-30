@@ -185,18 +185,12 @@ fn main() -> ExitCode {
             }
         },
         [Some("validate"), _] => validate(Path::new(&args[1])),
-<<<<<<< HEAD
-        [Some("presets")] => list_presets(),
+        [Some("presets")] => list_presets().map_err(Failure::from),
         [Some("presets"), name] => print_preset(name.unwrap_or_default()),
-        [Some("schema")] => print(format_args!("{}", json_schema())),
-        [Some("--version")] => print(format_args!("rusty-core {}\n", rusty_core_dataset::VERSION)),
-        [Some("--help")] => print(format_args!("{USAGE}\n")),
-=======
         [Some("schema")] => print(format_args!("{}", json_schema())).map_err(Failure::from),
         [Some("--version")] => print(format_args!("rusty-core {}\n", rusty_core_dataset::VERSION))
             .map_err(Failure::from),
         [Some("--help")] => print(format_args!("{USAGE}\n")).map_err(Failure::from),
->>>>>>> origin/main
         _ => {
             say(format_args!("{USAGE}"));
             return ExitCode::from(2);
@@ -429,24 +423,20 @@ fn cannot_write_output(error: io::Error) -> String {
     format!("cannot write output: {error}")
 }
 
-<<<<<<< HEAD
 fn list_presets() -> Result<(), String> {
     let all = Preset::all();
     let all = all.map(|Preset { name, about, .. }| format!("{name:<20} {about}\n"));
     print(format_args!("{}", all.collect::<String>()))
 }
 
-fn print_preset(name: &str) -> Result<(), String> {
-    let preset = Preset::find(name)?;
-    print(format_args!("{}", preset.as_profile()))
+fn print_preset(name: &str) -> Result<(), Failure> {
+    let preset = Preset::find(name).map_err(Failure::wrong)?;
+    print(format_args!("{}", preset.as_profile()))?;
+    Ok(())
 }
 
-fn validate(path: &Path) -> Result<(), String> {
-    let (scenario, hints) = parse(path, &read(path)?)?;
-=======
 fn validate(path: &Path) -> Result<(), Failure> {
     let (scenario, hints) = parse(path, &read_input(path)?)?;
->>>>>>> origin/main
     let (file, identity) = (path.display(), identity(&scenario));
     // This is about a file that is valid, so nobody has to change anything.
     let hints = hints.iter().map(|hint| {
