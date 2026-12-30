@@ -128,7 +128,7 @@ impl Phone {
                 flow,
                 packet,
             };
-            ctx.send(self.gnb, Message::Uplink(uplink));
+            ctx.send(self.gnb_for(session), Message::Uplink(uplink));
         }
         let amount = traffic.uplink.amount();
         let counts = &mut self.traffic.counts;
