@@ -11,6 +11,7 @@ use rusty_core_codec::{
 };
 use rusty_core_gnb::{self as gnb, Gnb};
 use rusty_core_node::{EventId, NodeId, Observer, Time};
+use rusty_core_pcf::FlowsOfPhones;
 use rusty_core_radio::{Area, RadioMap};
 use rusty_core_scenario::{
     Action, Added, Gnb as GnbSection, Group, GroupTraffic, Name, NamedStep, Phone as PhoneSection,
@@ -23,7 +24,8 @@ use rusty_core_ue::{self as ue, ConcealmentKey, Phone, WrongNetwork};
 
 use crate::{
     AnyNode, Between, Event, Expected, Faults, Message, SimKeys,
-    core::{AMF, Core, SMF, UDM, UPF},
+    core::{AMF, Core, PCF, SMF, UDM, UPF},
+    flows::{self, PhoneKinds},
     home_network_key,
     limits::{Limits, NetworkLimits, changes::Changes, limits_of, network_limits},
     measurements::Measurements,
@@ -146,6 +148,7 @@ impl Simulation {
             slices: &network.slices,
             has_nssf: network.nssf.is_some(),
             has_pcf: network.pcf.is_some(),
+            flows: flows::at_start(scenario),
             prohibited_devices: prohibited_devices(scenario)?,
             ciphering: nas_ciphering(scenario),
             periodic_update: network.periodic_update,
@@ -312,6 +315,12 @@ impl Simulation {
         }
         if new.enforces_rates() {
             self.enforce_rates();
+        }
+        let (kinds, phones) = PhoneKinds::new(&all);
+        let kinds = self.sim.hook_mut().timeline.know_phones(kinds);
+        if let Some(AnyNode::Pcf(pcf)) = self.sim.node_mut(PCF) {
+            // Nobody has other flows before one of the new steps begins, and new phones have no session yet.
+            pcf.know_flows(FlowsOfPhones { kinds, phones });
         }
         let now = self.sim.now();
         let between = self.sim.hook_mut();

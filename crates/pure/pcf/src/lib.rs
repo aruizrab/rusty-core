@@ -22,8 +22,8 @@
 //! change at a time.
 //!
 //! Some of its packets can have [flows of their own](FlowsOfPhones), also with a guaranteed rate. The
-//! operator says that for each phone, because no subscription in the UDM does. A slice changes only
-//! the ordinary flow.
+//! operator says that for each phone, because no subscription in the UDM does. A change of a slice is
+//! only about the ordinary flow.
 //!
 //! # When an SMF or an AMF restarts
 //!
@@ -66,8 +66,7 @@ use rusty_core_node::{Ctx, HideKeys, Input, Node, NodeId};
 use rusty_core_types::{PduSessionId, SmallMap, Snssai, Supi};
 use serde::{Deserialize, Serialize};
 
-use flows::Flows;
-pub use flows::FlowsOfPhones;
+pub use flows::{FlowsOfKind, FlowsOfPhones, FlowsOfSessions};
 pub use phones::Limit;
 use phones::Phones;
 
@@ -118,7 +117,7 @@ pub enum Command {
     LimitPhones(Limit),
     /// Go by the subscriptions again for that.
     EndLimit,
-    /// Give data sessions of these phones other flows of their own.
+    /// Give data sessions other flows of their own.
     SetFlows(FlowsOfPhones),
 }
 
@@ -152,7 +151,7 @@ impl HideKeys for Message {
                 })
                 | Command::EndLimit
                 | Command::SetFlows(FlowsOfPhones {
-                    rules: _,
+                    kinds: _,
                     phones: _,
                 }),
             ) => self.clone(),
@@ -246,7 +245,7 @@ pub struct Pcf {
     /// What the operator changed.
     changes: BTreeMap<Snssai, Change>,
     /// The flows that sessions have besides the ordinary one.
-    flows: Flows,
+    flows: FlowsOfPhones,
     /// The sessions that it knows.
     associations: BTreeMap<Supi, SmallMap<PduSessionId, Association>>,
     /// Which session each notice was about that has no answer yet.
@@ -306,6 +305,12 @@ impl Pcf {
         let mut pcf = Self::new();
         pcf.flows.set(flows);
         pcf
+    }
+
+    /// As [`Command::SetFlows`], but without telling anybody. So it must not change the flows of a session
+    /// that is open.
+    pub fn know_flows(&mut self, flows: FlowsOfPhones) {
+        self.flows.set(flows);
     }
 
     /// The number of sessions that it knows.
@@ -388,7 +393,7 @@ impl Pcf {
             },
             decision: self.decide(slice, subscribed),
             threshold: None,
-            flows: self.flows.of(supi, session),
+            flows: self.flows.of(supi, session, slice).to_vec(),
         })
     }
 
@@ -475,8 +480,9 @@ impl Pcf {
             }
             Command::SetFlows(flows) => {
                 let before = self.flows.set(flows);
-                let notices =
-                    self.notify(|flows, supi, session, _| before.differs(flows, supi, session));
+                let notices = self.notify(|flows, supi, session, known| {
+                    before.differs(flows, supi, session, known.slice)
+                });
                 let sessions = count(&notices);
                 (notices, Event::FlowsChanged { sessions })
             }
@@ -499,7 +505,7 @@ impl Pcf {
     /// Notices for the open sessions that a change concerns, with everything that they may do now.
     fn notify(
         &mut self,
-        is_concerned: impl Fn(&Flows, Supi, PduSessionId, &Association) -> bool,
+        is_concerned: impl Fn(&FlowsOfPhones, Supi, PduSessionId, &Association) -> bool,
     ) -> Notices {
         let mut notices = Vec::new();
         for (&supi, sessions) in &mut self.associations {
@@ -527,7 +533,7 @@ impl Pcf {
                     policy,
                     context: known.context,
                     decision: change.apply(known.subscribed),
-                    flows: self.flows.of(supi, session),
+                    flows: self.flows.of(supi, session, known.slice).to_vec(),
                     counting: None,
                 };
                 let id = RequestId(id);

@@ -403,13 +403,15 @@ A burst that stands for many packets can arrive in parts. Each has a `received` 
 and says in `stands_for` how many packets it is and how many of the burst came `before`. `over_ns` is how long it took
 at its last limit, because its packets went one after the other. The part arrives with the last of them.
 
-Rows with `SessionRate` or `PhoneRate` as `limit` say that packets were more than a [rate](scenarios.md#rates-that-are-kept)
-of a data session, or of all those of a phone together. They are always `Dropped`, and nothing waits. `node` is the
+Rows with `SessionRate`, `PhoneRate` or `FlowRate` as `limit` say that packets were more than a
+[rate](scenarios.md#rates-that-are-kept) of a data session, of all those of a phone together, or of a
+[flow of its own](scenarios.md#flows-of-their-own). They are always `Dropped`, and nothing waits. `node` is the
 phone, gNB or UPF that dropped them. At a gNB, `peer` is the phone. In `data`:
 
 - `way` is `Uplink` if they came from the phone, and `Downlink` if they were for it.
 - `amount` is what was lost. What fits of a burst goes on, with a `sent` row of its own.
 - `slice` is that of their data session, and `session` how `node` numbers it, as in its other rows.
+- `flow` is the name of the flow, and `qfi` its number in the data session, for `FlowRate`.
 - `steps` are the steps with [`change_policy`](scenarios.md#policies-that-change) that hold for this rate, slice and
   direction. If one of them is a fault, the row has its [label](#labels). Without any, it is a usual rate.
 

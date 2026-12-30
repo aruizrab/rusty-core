@@ -115,7 +115,12 @@ const LAST_ANSWERS: Duration = Duration::from_secs(1);
 
 impl Group {
     /// The identity of the phone with this position, from 0.
-    pub(crate) fn supi(&self, index: u32) -> Supi {
+    ///
+    /// # Panics
+    ///
+    /// If the identities end before it, which no phone of a valid group does.
+    #[must_use]
+    pub fn supi(&self, index: u32) -> Supi {
         let supi = self.first_supi.plus(index);
         supi.expect("a valid scenario has enough identities")
     }

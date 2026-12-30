@@ -45,13 +45,14 @@ pub fn subscribers(scenario: &Scenario) -> Result<BTreeMap<Supi, Subscriber>, In
         // What the subscription leaves out is up to the SMF.
         let contract = phone.contract.as_ref();
         let contract = contract.and_then(|name| scenario.contracts.get(name));
-        let contract = contract.copied().unwrap_or_default();
-        let session_limit = Some(contract.session_rate).filter(|rate| *rate != Rates::default());
+        let (session_rate, phone_rate) =
+            contract.map_or_default(|contract| (contract.session_rate, contract.phone_rate));
+        let session_limit = Some(session_rate).filter(|rate| *rate != Rates::default());
         let session_limit = session_limit.map(|rate| limit(rate, SESSION_LIMIT));
         let subscriber = Subscriber {
             authentication,
             slices: SubscribedSlices::new(default, other)?,
-            ue_ambr: Some(limit(contract.phone_rate, PHONE_LIMIT)),
+            ue_ambr: Some(limit(phone_rate, PHONE_LIMIT)),
             data_networks: data_networks(slices, session_limit),
         };
         known.insert(phone.supi, subscriber);

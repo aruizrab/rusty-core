@@ -568,7 +568,7 @@ impl ProfileFile {
     }
 
     /// What they send and get.
-    fn streams(&self) -> Option<BTreeMap<Name, GroupStream>> {
+    pub(super) fn streams(&self) -> Option<BTreeMap<Name, GroupStream>> {
         let traffic = self.traffic.as_ref();
         traffic.map(|traffic| traffic::streams(&traffic.value))
     }

@@ -21,7 +21,10 @@ use rusty_core_codec::{
 use rusty_core_types::{Dnn, Qfi, SmallMap};
 use serde::{Deserialize, Serialize};
 
-use crate::rules::{self, FLOW, MARK, MEASURE, SESSION};
+use crate::{
+    OwnFlow,
+    rules::{self, FLOW, MARK, MEASURE, SESSION},
+};
 
 /// The most packet filters that all these flows of a session can have. The phone has room for 16 if it
 /// does not say more (TS 24.501 §6.4.1.3), and the ordinary flow has one. A phone that says more gets no
@@ -113,6 +116,17 @@ impl Flows {
 
     pub(crate) fn numbers(&self) -> Numbers {
         Numbers(self.iter().fold(0, |all, (flow, _)| all | 1 << flow.get()))
+    }
+
+    /// What the SMF reports.
+    pub(crate) fn report(&self) -> Vec<OwnFlow> {
+        let flows = self.iter().map(|(flow, rule)| OwnFlow {
+            name: rule.id.clone(),
+            flow,
+            five_qi: rule.qos.five_qi,
+            rates: rule.rates,
+        });
+        flows.collect()
     }
 
     /// What the gNB is told.

@@ -722,6 +722,10 @@ impl Smf {
         };
         let (supi, number) = (session.supi, session.session);
         let seid = session.user_plane;
+        let flows = session
+            .policy
+            .as_ref()
+            .map_or_default(|policy| policy.own_flows());
         self.enter(id, Stage::Active, None, ctx);
         let request = |id| nudm::Message::RegisterSmf(Request { id, operation }).into();
         let udm = self.config.udm;
@@ -737,6 +741,7 @@ impl Smf {
                 supi,
                 session: number,
                 address,
+                flows,
             });
         }
     }

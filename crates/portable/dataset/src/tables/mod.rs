@@ -2,6 +2,7 @@
 //!
 //! `docs/datasets.md` describes the columns. Each format has the same rows.
 
+mod flows;
 mod held;
 mod jsonl;
 mod labels;
@@ -28,13 +29,14 @@ use rusty_core_gnb::{self as gnb, Downlink, Uplink};
 use rusty_core_node::{EventId, EventKind, FaultEffect, Input, NodeId, Observed, RunEvent};
 use rusty_core_scenario::{Member, NamedStep, TableFormat};
 use rusty_core_setup::{Change, Event, Limit, LimitEvent, Measured, Message, Part, Places, Timer};
-use rusty_core_types::Snssai;
+use rusty_core_types::{Qfi, Snssai};
 use rusty_core_ue as ue;
 use rusty_core_upf as upf;
 use serde::Serialize;
 use serde_json::{Map, Value, json};
 
 use self::{
+    flows::FlowNames,
     held::{Held, Place},
     jsonl::Lines,
     labels::Labels,
@@ -149,7 +151,7 @@ pub(crate) struct Sent {
 }
 
 /// Packets that were dropped because of a rate.
-struct AboveRate {
+struct AboveRate<'a> {
     way: Way,
     /// The slice of their data session.
     slice: Option<Snssai>,
@@ -158,17 +160,26 @@ struct AboveRate {
     /// The phone, if the node knows which one it is.
     phone: Option<NodeId>,
     amount: Amount,
-    /// Whether this is the rate of the phone, and not of its data sessions.
-    is_of_phone: bool,
+    rate: DroppedBy<'a>,
 }
 
-impl AboveRate {
-    fn new(event: &Event, places: &Places) -> Option<Self> {
+/// The rate that packets were above.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum DroppedBy<'a> {
+    Phone,
+    Session,
+    /// Their flow alone, which has this number in the data session, and this name if somebody said it.
+    Flow(Qfi, Option<&'a str>),
+}
+
+impl<'a> AboveRate<'a> {
+    fn new(event: &Event, places: &Places, names: &'a FlowNames) -> Option<Self> {
         Some(match *event {
             Event::Upf(upf::Event::AboveRate {
                 session,
                 phone,
                 way,
+                flow,
                 amount,
             }) => Self {
                 way,
@@ -176,7 +187,10 @@ impl AboveRate {
                 session: session.0,
                 phone: None,
                 amount,
-                is_of_phone: false,
+                rate: flow.map_or(DroppedBy::Session, |flow| {
+                    let name = phone.and_then(|phone| names.at(phone, flow));
+                    DroppedBy::Flow(flow, name)
+                }),
             },
             Event::Gnb(gnb::Event::AboveRate {
                 phone,
@@ -191,7 +205,11 @@ impl AboveRate {
                 session: session.get().into(),
                 phone: Some(phone),
                 amount,
-                is_of_phone: rate == gnb::Rate::Phone,
+                rate: match rate {
+                    gnb::Rate::Phone => DroppedBy::Phone,
+                    gnb::Rate::Sessions => DroppedBy::Session,
+                    gnb::Rate::Flow(flow) => DroppedBy::Flow(flow, names.of(phone, session, flow)),
+                },
             },
             Event::Phone(ue::Event::AboveRate {
                 session,
@@ -203,23 +221,27 @@ impl AboveRate {
                 session: session.get().into(),
                 phone: None,
                 amount,
-                is_of_phone: false,
+                rate: DroppedBy::Session,
             },
             _ => return None,
         })
     }
 
-    const fn place(&self) -> Place {
-        if self.is_of_phone {
-            Place::PhoneRate(self.way)
-        } else {
-            Place::SessionRate(self.way, self.slice)
+    const fn place(&self) -> Place<'a> {
+        match self.rate {
+            DroppedBy::Phone => Place::PhoneRate(self.way),
+            DroppedBy::Session => Place::SessionRate(self.way, self.slice),
+            DroppedBy::Flow(_, name) => Place::FlowRate(name, self.slice),
         }
     }
 }
 
 /// The limit that an event is about, if there is one.
-fn place_of(event: &RunEvent<'_, Message, Timer, Event>, places: &Places) -> Option<Place> {
+fn place_of<'a>(
+    event: &RunEvent<'_, Message, Timer, Event>,
+    places: &Places,
+    flows: &'a FlowNames,
+) -> Option<Place<'a>> {
     match &event.kind {
         EventKind::Reported(Event::Limit(limit)) => {
             Some(Place::Between(limit.limit(), event.node, limit.peer()))
@@ -228,7 +250,7 @@ fn place_of(event: &RunEvent<'_, Message, Timer, Event>, places: &Places) -> Opt
             Some(Place::Phones(event.node))
         }
         EventKind::Reported(report) => {
-            AboveRate::new(report, places).map(|dropped| dropped.place())
+            AboveRate::new(report, places, flows).map(|dropped| dropped.place())
         }
         _ => None,
     }
@@ -244,6 +266,7 @@ pub struct Rows {
     /// The steps of the scenario. Events have the place in this list.
     steps: Vec<NamedStep>,
     places: Places,
+    flows: FlowNames,
     labels: Labels,
     /// What messages under way are called, by the event of sending them. To find out again
     /// when they arrive takes longer than all the rest of that row.
@@ -287,6 +310,7 @@ impl Rows {
         let mut rows = Self {
             steps: Vec::new(),
             places,
+            flows: FlowNames::default(),
             labels: Labels::default(),
             under_way: BTreeMap::new(),
             limited: VecDeque::new(),
@@ -336,8 +360,8 @@ impl Rows {
         })) = event.kind
             && let Some(cause) = event.cause
         {
-            let steps =
-                place_of(event, &self.places).map(|place| self.held.at(place, &self.steps, names));
+            let steps = place_of(event, &self.places, &self.flows)
+                .map(|place| self.held.at(place, &self.steps, names));
             let turn = Turn {
                 limit: *limit,
                 waited: *nanos,
@@ -367,7 +391,8 @@ impl Rows {
             ])?;
         }
         self.held.follow(event);
-        let place = place_of(event, &self.places);
+        self.flows.follow(event);
+        let place = place_of(event, &self.places, &self.flows);
         let from_limit = place
             .filter(|_| {
                 !matches!(
@@ -404,8 +429,8 @@ impl Rows {
         event: &RunEvent<'_, Message, Timer, Event>,
         names: &BTreeMap<NodeId, String>,
     ) -> Value {
-        let place =
-            place_of(event, &self.places).map(|place| self.held.at(place, &self.steps, names));
+        let place = place_of(event, &self.places, &self.flows)
+            .map(|place| self.held.at(place, &self.steps, names));
         self.names_of(place.unwrap_or_default())
     }
 
@@ -714,12 +739,13 @@ impl<'a> Row<'a> {
                     _ => "reported",
                 };
                 let steps = run.steps_at(event, names);
-                self.content = if let Some(dropped) = AboveRate::new(report, &run.places) {
-                    self.peer = dropped.phone.map(|phone| node_name(names, phone));
-                    dropped_content(&dropped, &steps)?
-                } else {
-                    report_content(report, &steps)?
-                };
+                self.content =
+                    if let Some(dropped) = AboveRate::new(report, &run.places, &run.flows) {
+                        self.peer = dropped.phone.map(|phone| node_name(names, phone));
+                        dropped_content(&dropped, &steps)?
+                    } else {
+                        report_content(report, &steps)?
+                    };
             }
             EventKind::Fault { fault, effect } => {
                 let number = usize::try_from(*fault).ok();
@@ -1148,10 +1174,10 @@ fn limit_content(event: &LimitEvent, steps: &Value) -> io::Result<Content> {
 }
 
 fn dropped_content(dropped: &AboveRate, steps: &Value) -> io::Result<Content> {
-    let limit = if dropped.is_of_phone {
-        "PhoneRate"
-    } else {
-        "SessionRate"
+    let (limit, flow) = match dropped.rate {
+        DroppedBy::Phone => ("PhoneRate", None),
+        DroppedBy::Session => ("SessionRate", None),
+        DroppedBy::Flow(flow, name) => ("FlowRate", Some((flow, name))),
     };
     Ok(Content {
         name: Some("Dropped".into()),
@@ -1161,6 +1187,8 @@ fn dropped_content(dropped: &AboveRate, steps: &Value) -> io::Result<Content> {
             ("way", json!(dropped.way)),
             ("slice", json!(dropped.slice)),
             ("session", json!(dropped.session)),
+            ("flow", json!(flow.and_then(|(_, name)| name))),
+            ("qfi", json!(flow.map(|(flow, _)| flow))),
             ("amount", json!(dropped.amount)),
         ])?,
         ..Content::default()

@@ -527,8 +527,8 @@ fn new_rules(changes: &[RuleChange]) -> Result<Vec<QosRule>, NotChanged> {
     };
     // The numbers of the flows 1 and 2 stand for guaranteed rates.
     let flows = [description(1, 9)];
-    let changed = command.change(&known_rules(), &flows, SessionType::Ipv4);
-    changed.map(|(rules, _)| rules)
+    let result = command.change(&known_rules(), &flows, SessionType::Ipv4);
+    result.map(|(rules, _)| rules)
 }
 
 /// TS 24.501 §6.3.2.4 a.

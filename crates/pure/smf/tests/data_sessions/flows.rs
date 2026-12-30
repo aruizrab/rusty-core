@@ -29,18 +29,18 @@ fn packets(port: u16) -> PacketsOf {
     }
 }
 
-/// A rule for packets on a port with the same number.
-fn game(id: u16) -> FlowRule {
+/// A rule for packets on this port, which is also its name.
+fn game(port: u16) -> FlowRule {
     FlowRule {
-        id,
-        packets: vec![packets(id)],
+        id: port.to_string().into(),
+        packets: vec![packets(port)],
         qos: qos(7),
         rates: None,
     }
 }
 
 /// The same with a guaranteed rate, and twice of that as the most, in kbit/s.
-fn call(id: u16, kbps: u64) -> FlowRule {
+fn call(port: u16, kbps: u64) -> FlowRule {
     let rate = |kbps| BitRate::new(kbps * 1000).unwrap();
     FlowRule {
         qos: qos(1),
@@ -50,7 +50,7 @@ fn call(id: u16, kbps: u64) -> FlowRule {
             maximum_downlink: rate(kbps * 2),
             maximum_uplink: rate(kbps * 2),
         }),
-        ..game(id)
+        ..game(port)
     }
 }
 

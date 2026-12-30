@@ -2,7 +2,7 @@
 //! SMF about a data session, with `Npcf_SMPolicyControl` (TS 29.512), and by the AMF about a phone,
 //! with `Npcf_AMPolicyControl` (TS 29.507).
 
-use alloc::vec::Vec;
+use alloc::{sync::Arc, vec::Vec};
 
 use core::time::Duration;
 
@@ -91,10 +91,7 @@ impl HideKeys for Message {
                         flows: _,
                     },
             })
-            | Self::UpdateNotifyResponse(Response {
-                id: _,
-                result: Ok(()) | Err(_),
-            })
+            | Self::UpdateNotifyResponse(Response { id: _, result: _ })
             | Self::UpdateSmPolicy(Request {
                 id: _,
                 operation: UpdateSmPolicy { policy: _, used: _ },
@@ -107,10 +104,7 @@ impl HideKeys for Message {
                 id: _,
                 operation: DeleteSmPolicy { policy: _, used: _ },
             })
-            | Self::DeleteSmPolicyResponse(Response {
-                id: _,
-                result: Ok(()) | Err(_),
-            })
+            | Self::DeleteSmPolicyResponse(Response { id: _, result: _ })
             | Self::CreateAmPolicy(Request {
                 id: _,
                 operation:
@@ -216,8 +210,9 @@ impl Operation for CreateSmPolicy {
 /// refers to (TS 29.512 §5.6.2.6 and §5.6.2.8).
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct FlowRule {
-    /// `pccRuleId`: names the rule, also when something else in it changes.
-    pub id: u16,
+    /// `pccRuleId`: names the rule, also when something else in it changes. No two rules of a session
+    /// have the same.
+    pub id: Arc<str>,
     /// `flowInfos`: the packets, which are those that one of these describes.
     pub packets: Vec<PacketsOf>,
     /// `5qi` and `arp`: how the flow is treated.

@@ -462,12 +462,12 @@ timeline:
 
 | Key of `change_policy` | Says | If absent |
 |---|---|---|
-| `slice` | The slice whose data sessions change, one of the network | Required, but see `phone_rate` below |
+| `slice` | The slice whose data sessions change, one of the network | Required, but see `phone_rate` and `flows` below |
 | `for` | After how long the change ends | It stays |
 | `session_rate` | The most that each data session may send as `uplink` and receive as `downlink`, or one of them. Each is a number up to 65535 with `kbps`, `Mbps`, `Gbps` or `Tbps`, and at most `4Tbps` | As before |
 | `five_qi` | How urgent its traffic is and how much of it may get lost, as a 5QI without a guaranteed rate from TS 23.501 table 5.7.4-1: 5 to 10, 69, 70, 79 or 80 | As before |
 
-A change needs at least one of the last two. If several changes of a slice overlap, the one that began last counts for
+A change needs `session_rate`, `five_qi` or both. If several changes of a slice overlap, the one that began last counts for
 what it says, and the others for the rest. When one is over, data sessions may do what the others say.
 Without such a step, they may do the same as without a PCF.
 
@@ -478,6 +478,7 @@ Without such a step, they may do the same as without a PCF.
 - The PCF tells the SMF once. If a fault loses that message, the data session keeps what it has until the next change
   of its slice.
 - Nothing treats traffic with another `five_qi` differently so far.
+- A step with [`flows`](#flows-of-their-own) leaves all of that as it is, and gives some streams a flow of their own.
 
 The AMF also asks the PCF about each phone that registers (TS 29.507): how much all its data sessions may use together.
 That is 1 Gbit/s each way, or what a step with `phone_rate` says, which can be less or more:
@@ -497,9 +498,9 @@ which then keeps the 1 Gbit/s of its subscription until it registers again.
 
 #### Rates that are kept
 
-**As soon as a scenario has [`contracts`](#contracts), or a step with `session_rate` or `phone_rate`, phones, gNBs and
-UPFs keep to all rates in the whole run**, and drop what is more. That includes the time before and after the step, and
-rates that neither a contract nor a step says, such as the usual 50 Mbit/s from a data session and 100 Mbit/s to it. In
+**As soon as a scenario has [`contracts`](#contracts), or a step with `session_rate`, `phone_rate` or `flows`, phones,
+gNBs and UPFs keep to all rates in the whole run**, and drop what is more. That includes the time before and after the
+step, and rates that neither a contract nor a step says, such as the usual 50 Mbit/s from a data session and 100 Mbit/s to it. In
 other runs, nobody drops anything because of a rate. If a contract or such a step [is added to a live
 run](control-api.md#calls), that counts from then on.
 
@@ -507,6 +508,7 @@ run](control-api.md#calls), that counts from then on.
 |---|---|
 | Of a data session | The phone for what it sends, and the UPF in both directions |
 | Of all data sessions of a phone together | The gNB in both directions |
+| `highest` of a [flow of its own](#flows-of-their-own) | The gNB and the UPF in both directions |
 
 - **A rate is an average over two seconds.** After a quiet time, a phone can use what two seconds allow at once.
   In two seconds, 1 Mbit/s are 250,000 octets of IP packets.
@@ -1058,6 +1060,7 @@ timeline:
 |---|---|---|
 | `session_rate` | The most that each data session may use, as `uplink`, `downlink` or both | 50 Mbit/s up, 100 Mbit/s down |
 | `phone_rate` | The most that all data sessions of a phone may use together | 1 Gbit/s in each direction |
+| `flows` | [Flows of their own](#flows-of-their-own) for some streams of the phone, by name | Everything is in one flow |
 
 - **`contract` is a name, a list for equal parts, or names with shares**, as `profile` is. A group can have it, or a
   profile, but not both for one phone. A phone in `phones` can have the name of one.
@@ -1073,6 +1076,56 @@ timeline:
   prints a hint about that.
 
 Included data, prices and priorities will follow. [ADR 23](adr/0023-contracts.md) has the plan.
+
+#### Flows of their own
+
+Usually, everything in a data session is treated alike and shares its rate. A flow is a part of a data session that is
+treated in another way (TS 23.501 §5.7.1), such as a call that must not suffer from a large download. Try
+[`calls.yaml`](../scenarios/calls.yaml).
+
+```yaml
+network:
+  # and everything else that a network needs
+  pcf: {}
+
+contracts:
+  caller:
+    session_rate: {uplink: 5Mbps, downlink: 5Mbps}
+    flows:
+      call:
+        streams: [voice]
+        five_qi: 1
+        guaranteed: {uplink: 32kbps, downlink: 32kbps}
+        highest: {uplink: 64kbps, downlink: 64kbps}
+
+timeline:
+  tournament: {at: 1h, for: 2h, who: pcf, do: change_policy, slice: "1", flows: {game: {streams: [game], five_qi: 80}}}
+```
+
+| Key of a flow | Says | If absent |
+|---|---|---|
+| `streams` | The names of the streams in [`traffic`](#traffic) that it carries | Required |
+| `five_qi` | How it is treated, as a 5QI from TS 23.501 table 5.7.4-1. For example, 1 is for calls, 2 for video calls, and 80 for games and other things that need quick answers | Required |
+| `guaranteed` | What it gets also when there is not enough for everybody, as `uplink` and `downlink`. A 5QI with a guaranteed rate needs it, and others cannot have it | No guarantee |
+| `highest` | The most that it may use, in the same way and for the same 5QIs. At least as much as `guaranteed` | It shares the rate of its data session |
+
+- **A flow is in each data session that one of its streams uses**, as long as that is open, also while the streams are
+  quiet. A phone without such a stream does not get it. `validate` prints a hint if nobody does.
+- **A flow with a guaranteed rate has a rate of its own**: neither `session_rate` nor `phone_rate` counts it. One without
+  shares both with everything else.
+- **With `change_policy`**, the flows come on top of those of the contracts, in the data sessions of `slice`, or in all
+  without it. One with the same name replaces the other as a whole. A stream is in one flow only, so of several, the
+  newest gets it. Such a step has no `session_rate`, `five_qi` or `phone_rate`.
+- **Open data sessions change too**, and lose no packets because of that. The UPF then counts the rate of the
+  data session anew, so for up to two seconds more can pass there than usual. The gNB still counts everything, and drops
+  what is too much for a phone with one data session.
+- At most 15 streams of a data session can be in such flows, because phones have room for 16 packet filters
+  (TS 24.501 §6.4.1.3).
+- **A full cell does not prefer such a flow so far**, so a guarantee only keeps it out of the other rates.
+  [#770](https://github.com/aruizrab/rusty-core/issues/770) will change that.
+
+In the events of a run, `DataSessionOpened` and `DataSessionChanged` of the SMF have all `flows` of a data session, with
+their names and numbers, and a change is `FlowsChanged` of the PCF.
 
 ### Movement
 

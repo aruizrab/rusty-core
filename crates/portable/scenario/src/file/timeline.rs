@@ -9,6 +9,7 @@ use rusty_core_types::{Dnn, PduSessionId, Snssai, Tac};
 use schemars::JsonSchema;
 use serde::Deserialize;
 
+use super::flows::{FlowFile, FlowFiles, into_flows};
 use super::limits::{ChangeFile, Changed, ChangedSchema, Phones, Place, Usual};
 use super::moves::{Nowhere, ToFile};
 use super::radio::{AreaFile, MobilityFile, Points, PositionFile, Speed};
@@ -22,9 +23,9 @@ use super::{
     place, present, without_default,
 };
 use crate::{
-    Action, FaultInterface, LimitChange, LinkLimits, MessageEffect, MessageFault, Misbehavior,
-    MisbehaviorKind, Name, OpenSession, PhoneRate, Ping, PolicyChange, ProfileName, SessionType,
-    Spread, Step, What, Who, Withdrawal,
+    Action, FaultInterface, FlowChange, LimitChange, LinkLimits, MessageEffect, MessageFault,
+    Misbehavior, MisbehaviorKind, Name, OpenSession, PhoneRate, Ping, PolicyChange, ProfileName,
+    SessionType, Spread, Step, What, Who, Withdrawal,
     events::Kind,
     faults::{DATA_NETWORK, EIR, FUNCTIONS, NSSF, PCF, UPF},
     spanned::Spanned,
@@ -241,6 +242,12 @@ pub(super) struct StepFile {
     #[serde(default, deserialize_with = "present")]
     #[schemars(with = "RatesFile", transform = without_default)]
     phone_rate: Option<Spanned<RatesFile>>,
+    /// Flows of their own for some streams after `change_policy`, by name. They are added to those of the
+    /// contracts, or replace those with the same name. For the data sessions of the `slice`, or for all
+    /// without it.
+    #[serde(default, deserialize_with = "present")]
+    #[schemars(with = "BTreeMap<Name, FlowFile>", extend("minProperties" = 1), transform = without_default)]
+    flows: Option<Spanned<FlowFiles>>,
 }
 
 /// What a phone or a data session may use in both directions. At least one of them.
@@ -259,6 +266,11 @@ pub(super) struct RatesFile {
 }
 
 impl RatesFile {
+    /// Whether it says something about both directions.
+    pub(super) const fn has_both(&self) -> bool {
+        self.uplink.is_some() && self.downlink.is_some()
+    }
+
     /// Whether it says nothing at all.
     pub(super) const fn is_empty(&self) -> bool {
         self.uplink.is_none() && self.downlink.is_none()
@@ -329,7 +341,7 @@ pub(super) enum ActionWord {
     WithdrawSlice,
     /// The PCF lets the data sessions of a slice do more or less, or treats them in another way.
     /// Needs `session_rate`, `five_qi` or both. Or it lets whole phones do more
-    /// or less, with `phone_rate`.
+    /// or less, with `phone_rate`, or gives some streams flows of their own, with `flows`.
     ChangePolicy,
     /// A cell or link carries more or less. Needs at least one of `downlink`, `uplink`, `delay`, `queue` and `phones` for
     /// a cell, and of `rate`, `delay` and `queue` for links.
@@ -546,6 +558,12 @@ impl StepFile {
                 changes,
                 policy,
             ),
+            (
+                "flows",
+                place(self.flows.as_ref()),
+                changes,
+                "`change_policy` and to contracts",
+            ),
         ] {
             if let Some(at) = found
                 && !allowed
@@ -594,10 +612,18 @@ impl StepFile {
         let is_moved = self.uplink.is_some() || self.downlink.is_some();
         let for_sessions = self.session_rate.is_some() || self.five_qi.is_some();
         if let Some(rate) = self.phone_rate.as_ref().filter(|_| changes) {
-            if self.slice.is_some() || for_sessions {
+            if self.slice.is_some() || for_sessions || self.flows.is_some() {
                 let message = "`phone_rate` is about all data sessions of a phone, so it needs a \
-                               step without `slice`, `session_rate` and `five_qi`";
+                               step without `slice`, `session_rate`, `five_qi` and `flows`";
                 problems.add(rate.referenced, message.to_owned());
+            }
+            return;
+        }
+        if let Some(flows) = self.flows.as_ref().filter(|_| changes) {
+            if for_sessions {
+                let message = "`flows` leaves the ordinary flow of data sessions as it is, so it needs a \
+                               step without `session_rate` and `five_qi`";
+                problems.add(flows.referenced, message.to_owned());
             }
             return;
         }
@@ -605,11 +631,12 @@ impl StepFile {
             problems.add(at, "this step needs the key `slice`".to_owned());
         }
         if changes && self.slice.is_none() {
-            let message = "this step needs the key `slice`, or `phone_rate` for whole phones";
+            let message =
+                "this step needs the key `slice`, `flows`, or `phone_rate` for whole phones";
             problems.add(at, message.to_owned());
         }
         if changes && !for_sessions && !is_moved {
-            let message = "this changes nothing, so add `session_rate` or `five_qi`";
+            let message = "this changes nothing, so add `session_rate`, `five_qi` or `flows`";
             problems.add(at, message.to_owned());
         }
     }
@@ -721,6 +748,11 @@ impl StepFile {
         })
     }
 
+    /// The flows that `change_policy` gives.
+    pub(super) const fn flows(&self) -> Option<&Spanned<FlowFiles>> {
+        self.flows.as_ref()
+    }
+
     fn limit_change(&self) -> Option<LimitChange> {
         let limits = self.limits();
         Some(match self.limited()? {
@@ -807,6 +839,11 @@ impl StepFile {
                 if let Some(rates) = self.phone_rate {
                     let (uplink, downlink) = rates.value.into_rates();
                     What::ChangePhoneRate(PhoneRate { uplink, downlink })
+                } else if let Some(flows) = self.flows {
+                    What::ChangeFlows(FlowChange {
+                        slice,
+                        flows: into_flows(flows.value),
+                    })
                 } else {
                     let rates = self.session_rate.map(|rates| rates.value.into_rates());
                     let (uplink, downlink) = rates.unwrap_or_default();
