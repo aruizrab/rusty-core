@@ -445,7 +445,8 @@ groups:
     first_supi: imsi-999700000000001
     gnbs: [west, east]
     open_session_after: 1s
-    mobility: {model: path, points: [{x: 0, y: 30}, {x: 600, y: 30}], speed: 200km/h}
+    points: [{x: 0, y: 30}, {x: 600, y: 30}]
+    mobility: {model: path, speed: 200km/h}
 timeline:
   start: {at: 1s, who: car, do: register}
   slow: {at: 0s, do: delay, by: 50ms, who: {interface: xn}}

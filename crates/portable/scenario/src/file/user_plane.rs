@@ -543,6 +543,6 @@ pub(super) fn chosen_server(server: Option<Spanned<Name>>) -> Option<Name> {
     server.filter(|server| server.as_str() != DATA_NETWORK)
 }
 
-fn no_server(name: &str) -> String {
+pub(super) fn no_server(name: &str) -> String {
     format!("there is no server named {name}")
 }

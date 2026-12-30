@@ -13,7 +13,7 @@ use rusty_core_gnb::{self as gnb, Gnb};
 use rusty_core_node::{EventId, NodeId, Observer, Time};
 use rusty_core_radio::RadioMap;
 use rusty_core_scenario::{
-    Added, Gnb as GnbSection, Name, NamedStep, Phone as PhoneSection, Radio, Scenario,
+    Added, Gnb as GnbSection, Group, Name, NamedStep, Phone as PhoneSection, Radio, Scenario,
     Subscription, What,
 };
 use rusty_core_sim::{DuplicateNode, Report, Sim};
@@ -339,19 +339,36 @@ fn directory(scenario: &Scenario, names: &BTreeMap<NodeId, String>) -> Directory
 
 /// The phones that the core does not know, or not with their key.
 fn refused(scenario: &Scenario, directory: &Directory) -> Result<ByPhone<()>, SetupError> {
-    let phones = scenario.phones.iter();
-    let phones = phones.map(|(name, phone)| (name, phone.subscription));
-    let groups = scenario.groups.iter();
-    let groups = groups.map(|(name, group)| (name, group.subscription));
+    let is_refused = |subscription| subscription != Subscription::Valid;
+    // Nor does the core let in who is in a device that its register does not allow.
+    let eir = scenario.network.eir.as_ref();
+    let is_prohibited = |name| eir.is_some_and(|eir| eir.prohibited.contains(name));
     let mut refused = ByPhone::default();
-    for (name, subscription) in phones.chain(groups) {
-        if subscription != Subscription::Valid {
+    for (name, phone) in &scenario.phones {
+        if is_refused(phone.subscription) || is_prohibited(name) {
             refused.insert(directory.find(name)?, ());
         }
     }
-    // Nor does the core let in who is in a device that its register does not allow.
-    for name in scenario.network.eir.iter().flat_map(|eir| &eir.prohibited) {
-        refused.insert(directory.find(name)?, ());
+    for (name, group) in &scenario.groups {
+        let row = directory.find(name)?;
+        let portions = group.portions.iter();
+        let portions = portions.map(|portion| is_refused(portion.profile.subscription));
+        let portions: Vec<_> = portions.collect();
+        if is_prohibited(name) || portions.iter().all(|is_refused| *is_refused) {
+            refused.insert(row, ());
+        } else if portions.contains(&true) {
+            // They can be anywhere in the group.
+            let mix = group.mix(scenario.seed);
+            let phones = (0..row.count).filter(|index| {
+                portions
+                    .get(mix.portion(*index))
+                    .copied()
+                    .unwrap_or_default()
+            });
+            for index in phones {
+                refused.insert(Row::one(row.node(index)), ());
+            }
+        }
     }
     Ok(refused)
 }
@@ -472,7 +489,10 @@ fn radio_map(scenario: &Scenario) -> Option<RadioMap> {
 
     let mut map = scenario.radio_map()?;
     let groups = scenario.groups.values();
-    let moving = groups.filter_map(|group| Some((group.mobility.as_ref()?.area(), group.count)));
+    let portions = groups.flat_map(Group::counts);
+    let portions = portions.filter(|(_, count)| *count > 0);
+    let moving = portions
+        .filter_map(|(portion, count)| Some((portion.profile.mobility.as_ref()?.area(), count)));
     let all = moving
         .reduce(|(area, count), (other, more)| (area.union(other), count.saturating_add(more)));
     if let Some((area, count)) = all {

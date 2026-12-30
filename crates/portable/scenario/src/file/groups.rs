@@ -7,14 +7,15 @@ use std::time::Duration;
 use rusty_core_codec::load::{Burst, InvalidBurst};
 use rusty_core_types::{Snssai, Supi};
 use schemars::JsonSchema;
-use serde::{Deserialize, Deserializer};
+use serde::Deserialize;
 use serde_saphyr::Location;
 
-use super::radio::MobilityFile;
-use super::user_plane::{Gnbs, chosen_server};
+use super::profiles::{MixFile, Part, ProfileFile, Profiles, with_profile_keys, without_traffic};
+use super::radio::{AreaFile, MobilityFile, Place, Points, PositionFile};
+use super::user_plane::Gnbs;
 use super::{
-    File, MAX_REQUESTED_SLICES, Percent, Problems, SliceText, Time, Word, check_requested_slices,
-    present, requested_slices, without_default, word,
+    File, MAX_REQUESTED_SLICES, Percent, Problems, SliceText, Time, Word, present, without_default,
+    word,
 };
 use crate::{
     Authentication, Device, Group, GroupTraffic, Name, Subscription, Timing, faults::DATA_NETWORK,
@@ -25,91 +26,102 @@ use crate::{
 /// a data session at once, whatever slices they use, if the slices times the UPFs are at most 16.
 const MAX_PHONES: u32 = 500_000;
 
-/// Phones that have the same configuration. They are called like the group, followed by a
-/// hyphen and their number from 1.
-#[derive(Clone, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub(super) struct GroupFile {
-    /// How many phones the group has. All groups together have at most 500000.
-    #[schemars(with = "u32", range(min = 1, max = MAX_PHONES))]
-    pub(super) count: Spanned<u32>,
-    /// Permanent identity of the first phone: "imsi-" and up to 15 digits that start with
-    /// the PLMN of the network. Each other phone is one higher than the one before.
-    #[schemars(with = "String", regex(pattern = r"^imsi-[0-9]{5,15}$"))]
-    first_supi: Spanned<Supi>,
-    /// Names of the gNBs that the phones connect to. They take turns: the first phone uses
-    /// the first gNB, the second phone the second one, and so on. With `mobility`, each phone
-    /// can use all of these gNBs, and takes the one that it hears best.
-    #[schemars(with = "Vec<Name>", length(min = 1), extend("uniqueItems" = true))]
-    pub(super) gnbs: Spanned<Vec<Spanned<Name>>>,
-    /// What the core knows about these phones.
-    #[serde(default, deserialize_with = "word")]
-    subscription: Subscription,
-    /// How these phones and the core authenticate each other.
-    #[serde(default, deserialize_with = "word")]
-    authentication: Authentication,
-    /// The only slice in the subscription of these phones. If absent, they may use every
-    /// slice of the network.
-    #[serde(default, deserialize_with = "present")]
-    #[schemars(with = "SliceText", transform = without_default)]
-    slice: Option<Spanned<Snssai>>,
-    /// The slices that the phones ask for, 1 to 8. They need not be in the subscription or
-    /// in the network, to see how the core refuses them. If absent, the core chooses.
-    #[serde(default, deserialize_with = "present")]
-    #[schemars(
-        with = "Vec<SliceText>",
-        length(min = 1, max = MAX_REQUESTED_SLICES),
-        extend("uniqueItems" = true),
-        transform = without_default
-    )]
-    requested_slices: Option<Spanned<Vec<Spanned<Snssai>>>>,
-    /// How long after it starts to register each phone opens an IPv4 data session, such as
-    /// "1s", each time that it registers. More than zero. If it is not registered by then, it
-    /// opens the session as soon as it is. If absent, it does not open one.
-    #[serde(default, deserialize_with = "present")]
-    #[schemars(with = "Time", transform = without_default)]
-    pub(super) open_session_after: Option<Spanned<Time>>,
-    /// What kind of device the phones are, which decides their traffic unless `traffic` does.
-    #[serde(default, deserialize_with = "present")]
-    #[schemars(with = "Device", transform = without_default)]
-    device: Option<Spanned<Word<Device>>>,
-    /// What each phone sends from when it opens its data session until one second before the
-    /// end of the run. If this and `device` are absent, nothing.
-    #[serde(default, deserialize_with = "present")]
-    #[schemars(with = "TrafficFile", transform = without_default)]
-    traffic: Option<Spanned<TrafficFile>>,
-    /// Which share of the phones sends and gets every packet of its traffic, such as "10%".
-    /// For the others, one message stands for many packets, which is much faster. It is the
-    /// chance of each phone, so the share of a small group can differ. All of them if absent.
-    #[serde(default, deserialize_with = "present")]
-    #[schemars(with = "Percent", extend("default" = "100%"))]
-    real_packets: Option<Spanned<Percent>>,
-    /// The server that the phones exchange this traffic with, by its name in `servers`. If absent,
-    /// `internet`.
-    #[serde(default, deserialize_with = "present")]
-    #[schemars(with = "Name", extend("default" = DATA_NETWORK))]
-    server: Option<Spanned<Name>>,
-    /// How the phones move, from when they first register on. If absent, they are nowhere, and always
-    /// hear their gNB.
-    #[serde(default, deserialize_with = "shared")]
-    #[schemars(with = "MobilityFile", transform = without_default)]
-    pub(super) mobility: Option<Arc<Spanned<MobilityFile>>>,
+with_profile_keys! {
+    /// Phones that belong together. They are called like the group, followed by a
+    /// hyphen and their number from 1.
+    #[derive(Deserialize, JsonSchema)]
+    #[serde(deny_unknown_fields)]
+    #[schemars(rename = "GroupFile")]
+    pub(super) struct WrittenGroup {
+        /// How many phones the group has. All groups together have at most 500000.
+        #[schemars(with = "u32", range(min = 1, max = MAX_PHONES))]
+        count: Spanned<u32>,
+        /// Permanent identity of the first phone: "imsi-" and up to 15 digits that start with
+        /// the PLMN of the network. Each other phone is one higher than the one before.
+        #[schemars(with = "String", regex(pattern = r"^imsi-[0-9]{5,15}$"))]
+        first_supi: Spanned<Supi>,
+        /// Names of the gNBs that the phones connect to. They take turns: the first phone uses
+        /// the first gNB, the second phone the second one, and so on. With `area` or `points`, each
+        /// phone can use all of these gNBs, and takes the one that it hears best.
+        #[schemars(with = "Vec<Name>", length(min = 1), extend("uniqueItems" = true))]
+        gnbs: Spanned<Vec<Spanned<Name>>>,
+        /// Where phones are that stay at a place or move at random. If this and `points` are absent, all
+        /// phones of the group always hear their gNB. Needs the section `radio`.
+        #[serde(default, deserialize_with = "present")]
+        #[schemars(with = "AreaFile", transform = without_default)]
+        area: Option<Spanned<AreaFile>>,
+        /// The places that phones with the model `path` pass. Needs the section `radio`.
+        #[serde(default, deserialize_with = "present")]
+        #[schemars(with = "Vec<PositionFile>", length(min = 2), transform = without_default)]
+        points: Option<Points>,
+        /// Which share of the phones sends and gets every packet of its traffic, such as "10%".
+        /// For the others, one message stands for many packets, which is much faster. It is the
+        /// chance of each phone, so the share of a small group can differ. All of them if absent.
+        #[serde(default, deserialize_with = "present")]
+        #[schemars(with = "Percent", extend("default" = "100%"))]
+        real_packets: Option<Spanned<Percent>>,
+        /// The profiles of the phones, from the section `profiles`. A group without this key can have
+        /// the keys of a profile itself.
+        #[serde(default, deserialize_with = "present")]
+        #[schemars(with = "MixFile", transform = without_default)]
+        profile: Option<Spanned<MixFile>>,
+    }
 }
 
-/// A long path is there only once, however often the group is copied.
-fn shared<'de, T, D>(deserializer: D) -> Result<Option<Arc<T>>, D::Error>
-where
-    T: Deserialize<'de>,
-    D: Deserializer<'de>,
-{
-    T::deserialize(deserializer).map(|value| Some(Arc::new(value)))
+/// A group of phones.
+#[derive(Clone, Deserialize)]
+#[serde(from = "WrittenGroup")]
+pub(super) struct GroupFile {
+    pub(super) count: Spanned<u32>,
+    first_supi: Spanned<Supi>,
+    pub(super) gnbs: Spanned<Vec<Spanned<Name>>>,
+    area: Option<Spanned<AreaFile>>,
+    /// A long path is there only once, however often the group is copied.
+    points: Option<Arc<Points>>,
+    pub(super) real_packets: Option<Spanned<Percent>>,
+    pub(super) profile: Option<Spanned<MixFile>>,
+    /// How many phones get each profile of this mix. Many steps need it.
+    pub(super) parts: Vec<Part>,
+    /// The keys of a profile that it has itself.
+    pub(super) own: ProfileFile,
+}
+
+fn parts(mix: Option<&Spanned<MixFile>>, count: u32) -> Vec<Part> {
+    mix.map_or_default(|mix| mix.value.parts(mix.referenced, count))
+}
+
+impl From<WrittenGroup> for GroupFile {
+    fn from(group: WrittenGroup) -> Self {
+        let parts = parts(group.profile.as_ref(), group.count.value);
+        Self {
+            count: group.count,
+            first_supi: group.first_supi,
+            gnbs: group.gnbs,
+            area: group.area,
+            points: group.points.map(Arc::new),
+            real_packets: group.real_packets,
+            profile: group.profile,
+            parts,
+            own: ProfileFile {
+                subscription: group.subscription,
+                authentication: group.authentication,
+                slice: group.slice,
+                requested_slices: group.requested_slices,
+                open_session_after: group.open_session_after,
+                device: group.device,
+                traffic: group.traffic,
+                server: group.server,
+                mobility: group.mobility,
+            },
+        }
+    }
 }
 
 /// Bursts of packets that a phone sends to a host in the data network, and what it gets
 /// back.
 #[derive(Clone, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-struct TrafficFile {
+pub(super) struct TrafficFile {
     /// Time from one burst of a phone to its next, and before its first. An average if
     /// `timing` is `random`.
     #[schemars(with = "Time")]
@@ -144,52 +156,32 @@ impl BurstFile {
     }
 }
 
-impl GroupFile {
-    /// Whether its phones send traffic.
+impl ProfileFile {
+    /// Whether such phones send traffic.
     pub(super) const fn sends(&self) -> bool {
         self.device.is_some() || self.traffic.is_some()
     }
 
-    /// Other phones like these.
-    pub(super) fn copy(&self, count: Spanned<u32>, first_supi: Spanned<Supi>) -> Self {
-        let mut copy = self.clone();
-        copy.count = count;
-        copy.first_supi = first_supi;
-        copy
-    }
-
-    pub(super) fn last_supi(&self) -> Option<Supi> {
-        let last = self.count.value.checked_sub(1)?;
-        self.first_supi.value.plus(last)
-    }
-
     /// What the phones send. Nothing if the file says something impossible.
-    fn traffic(&self) -> Option<GroupTraffic> {
-        let of_device = || self.device.as_ref().map(|device| device.value.0.traffic());
-        let traffic = match &self.traffic {
-            None => of_device()?,
-            Some(Spanned { value: written, .. }) => GroupTraffic {
-                every: written.every.value.0,
-                timing: written.timing,
-                uplink: written.uplink.value.burst().ok()?,
-                downlink: match &written.downlink {
-                    Some(downlink) => Some(downlink.value.burst().ok()?),
-                    None => None,
-                },
-                real_percent: 100,
-                server: None,
-            },
+    pub(super) fn traffic(&self) -> Option<GroupTraffic> {
+        let Some(Spanned { value: written, .. }) = &self.traffic else {
+            return self.device.as_ref().map(|device| device.value.0.traffic());
         };
-        let share = self.real_packets.as_ref();
         Some(GroupTraffic {
-            real_percent: share.map_or(100, |share| share.value.0),
-            server: chosen_server(self.server.clone()),
-            ..traffic
+            every: written.every.value.0,
+            timing: written.timing,
+            uplink: written.uplink.value.burst().ok()?,
+            downlink: match &written.downlink {
+                Some(downlink) => Some(downlink.value.burst().ok()?),
+                None => None,
+            },
+            real_percent: 100,
+            server: None,
         })
     }
 
     /// Reports what cannot be about data sessions and traffic.
-    fn check_traffic(&self, problems: &mut Problems) {
+    pub(super) fn check_traffic(&self, problems: &mut Problems) {
         match &self.open_session_after {
             Some(wait) if wait.value.0.is_zero() => {
                 let message = "a phone is not registered yet at the moment that it starts to \
@@ -209,19 +201,6 @@ impl GroupFile {
                 }
             }
         }
-        if let Some(share) = &self.real_packets
-            && self.device.is_none()
-            && self.traffic.is_none()
-        {
-            let message = "`real_packets` needs the key `device` or `traffic`".to_owned();
-            problems.add(share.referenced, message);
-        }
-        if let Some(server) = &self.server
-            && !self.sends()
-        {
-            let message = "`server` needs the key `device` or `traffic`".to_owned();
-            problems.add(server.referenced, message);
-        }
         let Some(traffic) = &self.traffic else { return };
         let TrafficFile {
             every,
@@ -239,41 +218,49 @@ impl GroupFile {
             }
         }
     }
-
-    pub(super) fn into_group(self) -> Group {
-        let traffic = self.traffic();
-        Group {
-            count: self.count.value,
-            first_supi: self.first_supi.value,
-            gnbs: (self.gnbs.value.into_iter()).map(|gnb| gnb.value).collect(),
-            subscription: self.subscription,
-            authentication: self.authentication,
-            slice: self.slice.map(|slice| slice.value),
-            requested_slices: requested_slices(self.requested_slices),
-            open_session_after: self.open_session_after.map(|wait| wait.value.0),
-            device: self.device.map(|device| device.value.0),
-            traffic,
-            mobility: (self.mobility).and_then(|mobility| mobility.value.mobility()),
-        }
-    }
 }
 
 impl GroupFile {
+    /// Other phones like these.
+    pub(super) fn copy(&self, count: Spanned<u32>, first_supi: Spanned<Supi>) -> Self {
+        let mut copy = self.clone();
+        copy.parts = parts(copy.profile.as_ref(), count.value);
+        copy.count = count;
+        copy.first_supi = first_supi;
+        copy
+    }
+
+    pub(super) fn last_supi(&self) -> Option<Supi> {
+        let last = self.count.value.checked_sub(1)?;
+        self.first_supi.value.plus(last)
+    }
+
+    pub(super) fn into_group(self, profiles: &Profiles) -> Group {
+        let gnbs = self.gnbs.value.iter();
+        Group {
+            count: self.count.value,
+            first_supi: self.first_supi.value,
+            gnbs: gnbs.map(|gnb| gnb.value.clone()).collect(),
+            portions: self.into_portions(profiles),
+        }
+    }
+
+    /// Where its phones are, if they are somewhere.
+    pub(super) fn place(&self) -> Option<Place<'_>> {
+        let (area, points) = (self.area.as_ref(), self.points.as_deref());
+        (area.is_some() || points.is_some()).then_some(Place { area, points })
+    }
+
     /// How many gNBs its phones can use, with those that are there twice by mistake.
     pub(super) const fn listed_gnbs(&self) -> usize {
         self.gnbs.value.len()
-    }
-
-    /// The slice of all data sessions of its phones, if it has a slice of its own.
-    pub(super) fn only_slice(&self) -> Option<Snssai> {
-        self.slice.as_ref().map(|slice| slice.value)
     }
 
     /// The gNBs that its phones use, or the one with this number.
     pub(super) fn used_gnbs(&self, number: Option<u32>) -> Gnbs<'_> {
         let gnbs = &self.gnbs.value;
         let all = || gnbs.iter().map(|gnb| &gnb.value).collect();
-        if self.mobility.is_some() {
+        if self.place().is_some() {
             return Gnbs::Any(all());
         }
         // They take turns.
@@ -289,17 +276,15 @@ impl GroupFile {
         })
     }
 
-    /// Roughly how often each of its phones turns in this time.
-    pub(super) fn turns(&self, during: Duration) -> u64 {
-        let mobility = self.mobility.as_ref();
-        let mobility = mobility.and_then(|mobility| mobility.value.mobility());
+    /// Roughly how often one of its phones turns in this time, if it moves as these keys say.
+    pub(super) fn turns(&self, keys: &ProfileFile, during: Duration) -> u64 {
+        let mobility = self.place().and_then(|place| keys.mobility(place));
         mobility.map_or(0, |mobility| mobility.turns(during))
     }
 
     /// How many points its phones pass on their way.
     pub(super) fn points(&self) -> usize {
-        let mobility = self.mobility.as_ref();
-        mobility.map_or(0, |mobility| mobility.value.points())
+        (self.points.as_ref()).map_or(0, |points| points.value.len())
     }
 }
 
@@ -308,7 +293,7 @@ impl File {
     pub(super) fn share_moving_phones(&self, one: &Name, other: &Name) -> bool {
         self.groups.values().any(|group| {
             let has = |name: &Name| group.gnbs.value.iter().any(|gnb| gnb.value == *name);
-            group.mobility.is_some() && has(one) && has(other)
+            group.place().is_some() && has(one) && has(other)
         })
     }
 
@@ -390,31 +375,51 @@ impl File {
             |gnb, place| format!("{gnb} is already {place}"),
         );
 
-        if let Some(slice) = &group.slice {
-            let mut slices = self.network.slices.value.iter();
-            if !slices.any(|other| other.value == slice.value) {
-                problems.add(
-                    slice.referenced,
-                    format!("the network has no slice {}", slice.value),
-                );
+        self.check_subscriber(&group.own, problems);
+        if group.profile.is_none() {
+            // Otherwise the other keys are in the wrong place, whatever they say.
+            group.own.check_behavior(problems);
+        }
+        group.check_mix(&self.profiles, problems);
+        self.check_place(group, problems);
+        self.check_server(group, problems);
+    }
+
+    /// Reports phones that send traffic to a server to which there is no way, and keys about traffic
+    /// if there is none.
+    fn check_server(&self, group: &GroupFile, problems: &mut Problems) {
+        let portions = group.portions(&self.profiles);
+        let mut sending = portions
+            .iter()
+            .filter(|portion| portion.keys.sends())
+            .peekable();
+        if sending.peek().is_none() && !portions.is_empty() {
+            let share = group.real_packets.as_ref().map(|share| share.referenced);
+            let server = group.own.server.as_ref().map(|server| server.referenced);
+            for (key, at) in [("real_packets", share), ("server", server)] {
+                let Some(at) = at else { continue };
+                problems.add(at, without_traffic(key, group.profile.is_some()));
             }
         }
-
-        if let Some(requested) = &group.requested_slices {
-            check_requested_slices(requested, problems);
-        }
-
-        group.check_traffic(problems);
-        if group.sends() {
-            let sends = group.traffic.as_ref().map(|traffic| traffic.referenced);
-            let sends = sends.or(group.device.as_ref().map(|device| device.referenced));
-            let at = sends.unwrap_or(group.gnbs.referenced);
-            let server = group.server.as_ref();
-            let at = server.map_or(at, |server| server.referenced);
+        let gnbs = group.used_gnbs(None);
+        for portion in sending.filter(|portion| portion.count > 0) {
+            let server = portion.server();
+            let traffic = portion.keys.traffic.as_ref();
+            let traffic = traffic.map(|traffic| traffic.referenced);
+            let device = portion.keys.device.as_ref();
+            let sends = traffic.or(device.map(|device| device.referenced));
+            let at = match (portion.name, &group.own.server) {
+                (_, Some(server)) => server.referenced,
+                // Other groups with this profile may have a way.
+                (Some(_), None) => portion.at,
+                (None, None) => sends.unwrap_or(portion.at),
+            };
             let server = server.map_or(DATA_NETWORK, |server| server.value.as_str());
-            if let Some(message) =
-                self.why_no_server(server, &group.used_gnbs(None), group.only_slice())
-            {
+            if !self.is_server(server) {
+                // This has been reported already.
+                continue;
+            }
+            if let Some(message) = self.why_no_server(server, &gnbs, portion.only_slice()) {
                 problems.add(at, message);
             }
         }

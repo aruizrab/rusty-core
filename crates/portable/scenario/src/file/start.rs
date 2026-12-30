@@ -510,7 +510,7 @@ impl File {
     fn has_xn(&self) -> bool {
         let mut groups = self.groups.values();
         self.radio.is_some()
-            && groups.any(|group| group.mobility.is_some() && group.gnbs.value.len() > 1)
+            && groups.any(|group| group.place().is_some() && group.gnbs.value.len() > 1)
     }
 
     /// What kind of node an event with this name is about.

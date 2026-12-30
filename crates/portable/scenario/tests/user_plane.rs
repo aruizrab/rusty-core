@@ -358,7 +358,10 @@ fn a_file_with_many_steps_and_long_lists_is_checked_soon() {
     parse(&file(&|_| lost.to_owned(), ""));
 
     let far = |number| format!("who: big-{}, do: ping, server: far", number + 1);
-    let found = problems(&file(&far, ", mobility: {model: still}"));
+    let found = problems(&file(
+        &far,
+        ", area: {from: {x: 0, y: 0}, to: {x: 1, y: 1}}",
+    ));
     let message = "no UPF brings packets from a gNB of these phones to far";
     let found = found.iter().filter(|problem| problem.1 == message);
     assert_eq!(found.count(), STEPS);
@@ -502,7 +505,13 @@ fn groups_send_to_a_server() {
         let group = format!("open_session_after: 1s, {sends}, server: cache");
         let scenario = parse(&with_group(everywhere, &group));
         let group = scenario.groups.values().next().unwrap();
-        let server = group.traffic.as_ref().unwrap().server.as_ref();
+        let server = group.portions[0]
+            .profile
+            .traffic
+            .as_ref()
+            .unwrap()
+            .server
+            .as_ref();
         assert_eq!(server.unwrap().as_str(), "cache");
         let yaml = with_group(
             TWO,
@@ -528,7 +537,7 @@ fn groups_send_to_a_server() {
 fn moving(lines: &str) -> String {
     with_group(
             lines,
-            "open_session_after: 1s, device: sensor, server: cache, mobility: {model: path, points: [{x: 0, y: 0}, {x: 500, y: 0}], speed: 5km/h}",
+            "open_session_after: 1s, device: sensor, server: cache, points: [{x: 0, y: 0}, {x: 500, y: 0}], mobility: {model: path, speed: 5km/h}",
         )
         .replace(
             "gnbs:\n  west",
@@ -798,6 +807,20 @@ servers:
     };
     let message = "no UPF for slice 2 brings packets from east to cache";
     rejects(&yaml("many"), &[("cache", message)]);
+    // The profiles of a group can have different slices.
+    let mixed = |step: &str| {
+        let profiles = "profiles: {one: {slice: \"1\"}, two: {slice: \"2\"}}\ngroups:\n  many: {profile: {one: \"50%\", two: \"50%\"},";
+        let step = format!("p: {{at: 2s, who: {step}, do: ping, server: cache}}");
+        let yaml = two_slices(upfs, &[&step]).replacen("gnbs: [west, east]}", "gnbs: [west]}", 1);
+        yaml.replacen("groups:\n  many: {", profiles, 1)
+    };
+    let message = "no UPF for slice 1 brings packets from west to cache";
+    parse(&mixed("{of: many, at_gnb: west}"));
+    parse(&mixed("{of: many, at_gnb: west, profile: two}"));
+    rejects(
+        &mixed("{of: many, at_gnb: west, profile: one}"),
+        &[("cache", message)],
+    );
     // With only one slice, the message does not name it.
     let upfs = "upfs: {center: {servers: [internet]}, near: {gnbs: [west]}}\nservers: {cache: {}}";
     let yaml = network(upfs, &["p: {at: 2s, who: many-2, do: ping, server: cache}"]);

@@ -30,3 +30,9 @@ test("takes a single file with another name", () => {
   assert.deepEqual(datasetsIn([found("a.jsonl"), found("b.jsonl")]), []);
   assert.deepEqual(datasetsIn([found("manifest.json")]), []);
 });
+
+test("does not take the table of phones for that of events", () => {
+  const [dataset] = datasetsIn(["runs/a/events (1).parquet", "runs/a/phones.parquet"].map(found));
+  assert.equal(dataset?.parquet?.name, "events (1).parquet");
+  assert.deepEqual(datasetsIn([found("phones.parquet")]), []);
+});
