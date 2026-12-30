@@ -443,7 +443,8 @@ fn asks_the_amf_to_let_a_lost_phone_go() {
         diagnostics: None,
     };
     assert_eq!(bench.amf(context_request(7, 0)), [to_amf(failure)]);
-    assert_eq!(bench.phone(PHONE, Uplink::Release), [unexpected(PHONE)]);
+    // There is nothing left to end, which is normal if the phone did not hear of it.
+    assert_eq!(bench.phone(PHONE, Uplink::Release), []);
 
     assert_eq!(bench.amf(release(both())), [to_amf(release_complete())]);
     let did = bench.amf(release(both()));

@@ -343,6 +343,7 @@ export function NetworkCanvas({
           {order.map(([mark, at]) => (
             <MarkOf
               key={mark.key}
+              run={run}
               mark={mark}
               status={statuses[at] as Status}
               isSelected={mark.key === selected.value}
