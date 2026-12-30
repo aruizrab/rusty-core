@@ -50,8 +50,16 @@ impl Held {
         let Some(&number) = self.numbers.get(&said.step().step) else {
             return;
         };
+        let holds = match said {
+            StepEvent::Began { .. } | StepEvent::NextRound { .. } => true,
+            StepEvent::Undone(_) => false,
+            // One that never began does not hold, and the end of the run changes nothing. A limit has no stages.
+            StepEvent::NextStage { .. }
+            | StepEvent::NeverBegan { .. }
+            | StepEvent::CutShort { .. } => return,
+        };
         self.now.retain(|held| held.number != number);
-        if !matches!(said, StepEvent::Undone(_)) {
+        if holds {
             let began = event.id;
             self.now.push(HeldStep { number, began });
         }

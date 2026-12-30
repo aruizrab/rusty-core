@@ -344,7 +344,37 @@ fn steps_can_change_the_same_number_at_the_same_time() {
     let n6 = "at: 1s, who: {interface: n6}, do: change_limits";
     let queue = format!("{n6}, queue: 10kB");
     parse(&steps(&[&format!("{n6}, rate: 1Mbps"), &queue]));
-    Scenario::parse(&steps(&[&queue])).unwrap_err();
+    for useless in [&queue, &format!("{queue}, rate: none")] {
+        Scenario::parse(&steps(&[useless])).unwrap_err();
+    }
+}
+
+#[test]
+fn only_what_can_make_a_difference_sets_a_limit() {
+    let sets_limit = |who: &str, change: &str| {
+        let step = format!("at: 1s, who: {who}, do: change_limits, {change}");
+        let steps = parse(&steps(&[&step])).named_steps();
+        let step = steps.iter().find(|step| step.name == "s1").unwrap();
+        step.limits.as_ref().unwrap().sets_limit()
+    };
+    for (who, change, expected) in [
+        ("town", "delay: 0s", false),
+        ("town", "queue: 10kB", false),
+        ("town", "phones: none", false),
+        ("town", "delay: 1ms", true),
+        ("town", "phones: 5", true),
+        ("town", "uplink: 1Mbps", true),
+        ("{interface: n6}", "delay: 0s", false),
+        ("{interface: n6}", "delay: 1ms", true),
+        ("{interface: n6}", "rate: 1Mbps", true),
+        ("amf", "time: 0s", false),
+        ("amf", "at_once: 2", false),
+        ("amf", "time: 1ms", true),
+        ("upf", "user_plane: {rate: none}", false),
+        ("upf", "user_plane: {packets: 5}", true),
+    ] {
+        assert_eq!(sets_limit(who, change), expected, "{who} {change}");
+    }
 }
 
 #[test]

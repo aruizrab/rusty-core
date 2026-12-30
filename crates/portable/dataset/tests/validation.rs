@@ -470,6 +470,8 @@ fn what_failed_before_a_limit_makes_a_run_invalid() {
         format!("  z: {{at: 900ms, who: gnb-1, {change}: 7}}"),
         format!("  z: {{at: 100ms, who: gnb-1, {change}: none}}"),
         format!("  z: {{{NEVER}, optional: true, who: gnb-1, {change}: 7}}"),
+        "  z: {at: 100ms, who: gnb-1, do: change_limits, delay: 0s}".to_owned(),
+        "  z: {at: 100ms, who: {interface: n3}, do: change_limits, delay: 0s}".to_owned(),
     ] {
         let (problems, _) = steps(&with_steps(&format!("{early}\n{step}")));
         assert_eq!(problems, json!([failed]), "{step}");

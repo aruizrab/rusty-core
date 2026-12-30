@@ -254,35 +254,34 @@ impl NetworkLimits {
 }
 
 impl Limited {
-    /// Whether nothing has a limit.
+    /// Whether it says nothing.
     #[must_use]
     pub fn is_empty(&self) -> bool {
         *self == Self::default()
     }
+
+    /// Whether it can make a difference.
+    #[must_use]
+    pub(crate) fn limits_something(&self) -> bool {
+        self.cell.limits_something() || self.links.values().any(LinkLimits::limits_something)
+    }
 }
 
 impl LimitChange {
-    /// Whether it limits something that had no limit. A share only is of a limit that there is.
+    /// Whether it can make a difference where nothing had a limit. A share only is of a limit that there is.
     #[must_use]
     pub fn sets_limit(&self) -> bool {
         match self {
-            Self::Cell { change, .. } => !CellLimits::default().changed(change).is_empty(),
-            Self::Links { change, .. } => {
-                LinkLimits::default().changed(change) != LinkLimits::default()
-            }
+            Self::Cell { change, .. } => CellLimits::default().changed(change).limits_something(),
+            Self::Links { change, .. } => LinkLimits::default().changed(change).limits_something(),
             Self::Function { change, .. } => {
-                let FunctionChange {
-                    at_once,
-                    time,
-                    queue,
-                    user_plane,
-                } = change;
-                is_new(*at_once)
-                    || is_new(*time)
-                    || is_new(*queue)
-                    || is_new(user_plane.packets)
-                    || is_new(user_plane.rate)
-                    || is_new(user_plane.queue)
+                let new_time = match change.time {
+                    Some(NewLimit::Is(time)) => Some(time),
+                    _ => None,
+                };
+                takes_time(new_time)
+                    || is_new(change.user_plane.packets)
+                    || is_new(change.user_plane.rate)
             }
         }
     }
@@ -295,6 +294,12 @@ const fn is_new<T: Copy>(change: Option<NewLimit<T>>) -> bool {
 impl CellLimits {
     fn is_empty(&self) -> bool {
         *self == Self::default()
+    }
+
+    /// Whether it can make a difference. Nothing waits in a queue without a rate.
+    fn limits_something(&self) -> bool {
+        let has_rate = self.downlink.is_some() || self.uplink.is_some();
+        has_rate || self.phones.is_some() || takes_time(self.delay)
     }
 
     /// What holds instead while a step changes this.
@@ -311,6 +316,11 @@ impl CellLimits {
 }
 
 impl LinkLimits {
+    /// See [`CellLimits::limits_something`].
+    fn limits_something(&self) -> bool {
+        self.rate.is_some() || takes_time(self.delay)
+    }
+
     /// What holds instead while a step changes this.
     #[must_use]
     pub fn changed(self, by: &LinkChange) -> Self {
@@ -319,6 +329,17 @@ impl LinkLimits {
             delay: change(self.delay, by.delay),
             queue: change(self.queue, by.queue),
         }
+    }
+}
+
+impl FunctionLimits {
+    /// Whether it can make a difference. Without time for messages, it handles them all at once.
+    pub(crate) fn limits_something(&self) -> bool {
+        let mut times = self.times.iter();
+        takes_time(self.time)
+            || times.any(|(_, time)| !time.is_zero())
+            || self.user_plane.packets.is_some()
+            || self.user_plane.rate.is_some()
     }
 }
 
@@ -332,6 +353,10 @@ impl UserPlaneChange {
     fn is_empty(&self) -> bool {
         *self == Self::default()
     }
+}
+
+fn takes_time(delay: Option<Duration>) -> bool {
+    delay.is_some_and(|delay| !delay.is_zero())
 }
 
 fn change<T: Quantity>(usual: Option<T>, by: Option<NewLimit<T>>) -> Option<T> {

@@ -132,6 +132,24 @@ async function visit() {
     button("Look in the whole network").click();
     await until("it does not show the whole network", () => page.querySelector(".phones .entry[aria-current=true]").innerText.includes("Whole network"));
 
+    // The causes of a handover say in a few lines why the phone wanted it, and what repeats can be opened.
+    button("Open another").click();
+    await until("the start page is not there", () => button("Write your own"));
+    [...page.querySelectorAll("button")].find((one) => one.innerText.startsWith("Phones on the move")).click();
+    await until("the scenario with handovers did not start", () => button("Run until"));
+    set(".until select", "handover", "change");
+    button("Run until").click();
+    await until("it does not say why a phone is handed over", () =>
+      /It heard \S+ clearly better than/.test(page.querySelector(".detail")?.innerText));
+    const repeated = page.querySelector(".detail .step.more");
+    if (!/ran out [0-9]+ times/.test(repeated?.innerText)) failures.push(`a timer is not one line: ${repeated?.innerText}`);
+    repeated?.click();
+    await until("the keys do not go on from what was opened", () =>
+      page.activeElement.matches(".detail .step") && /runs out/.test(page.activeElement.innerText));
+    [...page.querySelectorAll(".detail .step.more")].find((one) => /more cause/.test(one.innerText)).click();
+    await until("the keys do not go on from the first cause that was hidden", () =>
+      page.activeElement === page.querySelectorAll(".detail ol .step")[8]);
+
     // A recording from a stranger is text, whatever it says.
     const choose = async (name, content, place = -1) => {
       button("Open another")?.click();

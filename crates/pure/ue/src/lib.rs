@@ -248,10 +248,10 @@ pub struct Phone {
 }
 
 /// How a phone that connects again tells what belongs to its new connection.
-#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 struct Attempt {
-    /// The gNB whose connection it dropped, so that something from there may still be on its way.
-    dropped: Option<NodeId>,
+    /// The gNBs whose connections it dropped, so that something from there may still be on its way.
+    dropped: Vec<NodeId>,
     last: u8,
     /// The gNB has not said yet that it heard the last one.
     is_unheard: bool,
@@ -260,11 +260,9 @@ struct Attempt {
 impl Attempt {
     /// The number to connect with, if it needs one.
     fn next(&mut self, gnb: NodeId) -> Option<u8> {
-        self.is_unheard = self.dropped == Some(gnb);
-        if !self.is_unheard {
-            return None;
-        }
-        self.dropped = None;
+        let dropped = self.dropped.iter().position(|dropped| *dropped == gnb);
+        self.is_unheard = dropped.is_some();
+        self.dropped.swap_remove(dropped?);
         self.last = self.last.wrapping_add(1);
         Some(self.last)
     }
@@ -959,7 +957,9 @@ impl Phone {
     }
 
     fn drop_connection(&mut self, ctx: &mut Ctx<'_>) {
-        self.attempt.dropped = Some(self.gnb);
+        if !self.attempt.dropped.contains(&self.gnb) {
+            self.attempt.dropped.push(self.gnb);
+        }
         ctx.send(self.gnb, Message::Uplink(Uplink::Release));
     }
 

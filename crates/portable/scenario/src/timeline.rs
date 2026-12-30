@@ -7,7 +7,10 @@ use rusty_core_codec::session::{BitRate, FiveQi};
 use rusty_core_types::{Snssai, Tac};
 use serde::{Deserialize, Serialize};
 
-use crate::{Action, LimitChange, MessageFault, Name, Scenario, Span, Start, as_nanos, is_off};
+use crate::{
+    Action, FunctionLimits, LimitChange, Limited, MessageFault, Name, Scenario, Span, Start,
+    as_nanos, is_off,
+};
 
 /// Something that happens, under its name in [`Scenario::timeline`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -63,7 +66,7 @@ pub enum What {
     /// All phones may use something else in all their data sessions together. No two steps do that
     /// at the same time.
     ChangePhoneRate(PhoneRate),
-    /// A cell or links carry something else. No two steps change the same number at the same time.
+    /// A cell or links carry something else. If several steps change the same number, the one that began last counts.
     ChangeLimits(LimitChange),
 }
 
@@ -256,7 +259,8 @@ impl Scenario {
     pub fn starts_with_limits(&self) -> bool {
         let own = self.gnbs.values().filter_map(|gnb| gnb.limits.as_ref());
         let mut limits = own.chain([&self.limits.all]);
-        limits.any(|limits| !limits.is_empty()) || !self.limits.functions.is_empty()
+        limits.any(Limited::limits_something)
+            || (self.limits.functions.values()).any(FunctionLimits::limits_something)
     }
 
     /// How the recording calls each step, at the place of its number.

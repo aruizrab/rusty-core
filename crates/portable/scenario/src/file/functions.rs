@@ -1,6 +1,7 @@
 //! What core functions can do: `functions` in the section `limits`, and the step `change_limits` for one of them.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::time::Duration;
 
 use schemars::JsonSchema;
 use serde::Deserialize;
@@ -233,7 +234,8 @@ impl FunctionFile {
 
 /// Whether a message can have to wait.
 fn can_wait(limits: &FunctionLimits) -> bool {
-    let takes_time = limits.time.is_some() || limits.times.iter().any(|(_, time)| !time.is_zero());
+    let takes_time = limits.time.is_some_and(|time| !time.is_zero())
+        || limits.times.iter().any(|(_, time)| !time.is_zero());
     takes_time && limits.at_once.is_some()
 }
 
@@ -310,6 +312,11 @@ fn no_function(file: &File, name: &Name) -> String {
     )
 }
 
+/// Whether a step sets a limit instead of taking it away.
+fn is_there<T: PartialEq>(change: Option<NewLimit<T>>) -> bool {
+    change.is_some_and(|change| change != NewLimit::None)
+}
+
 /// The keys of a step with `change_limits`, for a function.
 #[derive(Clone, Copy)]
 pub(super) struct FunctionChangeFile<'a> {
@@ -335,15 +342,14 @@ impl FunctionChangeFile<'_> {
     }
 
     /// Whether messages can have to wait because of it, or user packets.
-    pub(super) const fn makes_wait(&self) -> bool {
-        self.time.is_some() || self.at_once.is_some() || self.has_speed()
+    pub(super) fn makes_wait(&self) -> bool {
+        let time = new(self.time).filter(|time| *time != NewLimit::Is(Duration::ZERO));
+        is_there(time) || is_there(new(self.at_once)) || self.has_speed()
     }
 
-    const fn has_speed(&self) -> bool {
-        match self.user_plane {
-            Some(written) => written.value.packets.is_some() || written.value.rate.is_some(),
-            None => false,
-        }
+    fn has_speed(&self) -> bool {
+        let user_plane = self.change().user_plane;
+        is_there(user_plane.packets) || is_there(user_plane.rate)
     }
 
     /// Reports what makes no sense for this function, whose limits these are without the step. Another step may make
