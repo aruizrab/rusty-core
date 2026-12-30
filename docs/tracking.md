@@ -112,7 +112,9 @@ machine, or in the notes or files of an agent, except [what must not be public](
   one lands next. Once yours has a passed review and green checks, and merges and compiles with everything above it, add
   it at the end of the ready ones there. If the first is not ready when its turn comes, the next ready one goes. Ask
   whoever coordinates only when two do not fit together, or when something should overtake others. After yours has
-  landed, take its line out there and move the next one up, in the same step as telling the next one.
+  landed, take its line out there and move the next one up, in the same step as telling the next one. During the
+  [trial](../GOVERNANCE.md#trial-landing-without-being-up-to-date), only pull requests that conflict or need the same room
+  in the core for browsers have an order. The others land once they are ready.
 - **Decisions of the maintainer** that were made elsewhere: write on the issue what was decided and when. Where
   [GOVERNANCE.md](../GOVERNANCE.md#merging) wants their own comment, ask for it.
 - **What you learned:** put it where the next one will look. That is the document about the topic, a comment in the code, or

@@ -491,3 +491,26 @@ expect "comments that name who has the copyright are there once" \
   "  b v1.0.0:,Copyright 2017 D,,  b v1.0.0:,# Copyright 2015, C,,  b v1.0.0:,// Copyright (c) A,// All of it.,,  b v1.0.0:,/* Portions, * copyright B */" \
   "$("$root/scripts/crate-licenses.sh" ours target | sed '1,/^Comments in the code/d' | sed '1{/^$/d}' | paste -sd ,)"
 unset -f cargo
+
+# A gh that knows runs on main, given as: workflow, commit, conclusion or - while it runs. The newest comes first.
+state() {
+  # shellcheck disable=SC2317,SC2329 # The script under test calls it.
+  gh() {
+    jq -Rn '{workflow_runs: [inputs | split(" ") | {name: (.[:-2] | join(" ")), head_sha: .[-2], display_title: "t",
+      created_at: "2027-01-0\(9 - input_line_number)", html_url: "u", conclusion: (if .[-1] == "-" then null else .[-1] end),
+      status: (if .[-1] == "-" then "in_progress" else "completed" end)}]}' <<<"$runs"
+  }
+  export -f gh
+  { runs=$(printf '%s\n' "$@") "$root/scripts/main-state.sh" 2>&1 || echo refused; } | grep -oE 'passes.*|[A-Za-z]+ fails.*|no run of CI|refused' | paste -sd ,
+  unset -f gh
+}
+expect "main passes while newer checks run" "passes. Checks still run for 2 of its commits." \
+  "$(state "CI c -" "Security c -" "CI b -" "CI a success" "Security a success")"
+expect "a later commit that passes repairs main" "passes. Checks still run for 0 of its commits." \
+  "$(state "CI c success" "CI b failure" "CI a success")"
+expect "the first commit that fails is named, for each workflow" "CI fails since b t,Security fails since c t,refused" \
+  "$(state "CI d -" "CI c failure" "Security c timed_out" "CI b failure" "Security b success" "CI a success")"
+expect "a cancelled run does not count as passed" "CI fails since b t,refused" "$(state "CI b cancelled" "CI a success")"
+expect "other workflows do not count" "passes. Checks still run for 0 of its commits." \
+  "$(state "Landing page b failure" "CI a success")"
+expect "without a finished run nothing is known" "no run of CI,refused" "$(state "CI a -")"
