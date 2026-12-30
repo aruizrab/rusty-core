@@ -900,12 +900,15 @@ impl Association {
                 .retransmit_at
                 .is_some_and(|at| at <= ctx.now)
             {
-                self.paths[path].failed(&local.addresses, config);
-                let other = self.paths.other_than(path);
-                let paths = &mut self.paths;
-                if self.outbound.time_out(path, other, paths, config) {
+                if self.paths[path].window.refused {
+                    self.paths[path].back_off(config);
+                } else {
+                    self.paths[path].failed(&local.addresses, config);
                     self.failures += 1;
                 }
+                let other = self.paths.other_than(path);
+                let paths = &mut self.paths;
+                self.outbound.time_out(path, other, paths, config);
             }
             let is_current = path == self.paths.current();
             if self.paths[path].expire_heartbeat(&local.addresses, config, ctx) && is_current {

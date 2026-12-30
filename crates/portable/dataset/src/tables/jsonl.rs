@@ -1,5 +1,6 @@
 //! The table as lines of JSON.
 
+use std::borrow::Cow;
 use std::io::{self, BufWriter, Write};
 
 use super::Row;
@@ -92,7 +93,10 @@ fn write_row(line: &mut Vec<u8>, row: &Row<'_>) -> io::Result<()> {
     number(line, br#","expires_ns":"#, row.expires_ns)?;
     let content = &row.content;
     word(line, br#","interface":"#, content.interface);
-    text(line, br#","name":"#, content.name.as_deref())?;
+    match &content.name {
+        Some(Cow::Borrowed(name)) => word(line, br#","name":"#, Some(name)),
+        name => text(line, br#","name":"#, name.as_deref())?,
+    }
     if let Some(octets) = &content.octets {
         line.extend(br#","octets":""#);
         hexadecimal(line, octets);
@@ -187,7 +191,7 @@ mod tests {
             expires_ns: Some(3),
             content: Content {
                 interface: Some("n2"),
-                name: Some("Ä".into()),
+                name: Some("Ä\"".to_owned().into()),
                 octets: Some(vec![0x0F, 0xA0]),
                 data: Some("{\"x\":1}".to_owned()),
             },
@@ -201,7 +205,7 @@ mod tests {
             serde_json::from_slice::<Value>(line).unwrap(),
             json!({ "id": 7, "cause": 6, "label": 5, "time_ns": u64::MAX, "node": "a \"b\"\\\n",
                 "kind": "sent", "peer": "gnb-1", "timer": 4, "expires_ns": 3, "interface": "n2",
-                "name": "Ä", "octets": "0fa0", "data": { "x": 1 } })
+                "name": "Ä\"", "octets": "0fa0", "data": { "x": 1 } })
         );
     }
 }

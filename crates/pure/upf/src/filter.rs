@@ -2,17 +2,8 @@
 
 use core::net::Ipv4Addr;
 
-use rusty_core_codec::{pfcp::SdfFilter, traffic::Ipv4Header};
+use rusty_core_codec::{pfcp::SdfFilter, rate::Way, traffic::Ipv4Header};
 use serde::{Deserialize, Serialize};
-
-/// The way that a packet goes.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Way {
-    /// From the phone.
-    Uplink,
-    /// To the phone.
-    Downlink,
-}
 
 /// A packet filter, read once when its rule arrives. A field that is `None` matches
 /// everything.
