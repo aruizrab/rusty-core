@@ -397,3 +397,32 @@ fn each_gnb_of_a_group_has_its_limits() {
     let found = Scenario::parse(&with("{cell: {queue: 1MB}}")).expect_err("wrong");
     assert_eq!(found.len(), 1, "{found:?}");
 }
+
+/// Phones of ten groups can move between a thousand gNBs, which all twenty UPFs reach. Comparing each pair
+/// of them would take a minute.
+#[test]
+fn whether_phones_leave_their_upf_is_found_out_quickly() {
+    let upfs: Vec<_> = (0..20)
+        .map(|n| format!("u{n}: {{gnbs: [masts]}}"))
+        .collect();
+    let groups = (1..=10).map(|n| {
+        format!(
+            "  g{n}: {{count: 1, first_supi: imsi-9997000000001{n:02}, gnbs: [masts], open_session_after: 1s, \
+             mobility: {{model: random_waypoint, speed: 5km/h}}, area: {{from: {{x: 0, y: 0}}, to: {{x: 9, y: 9}}}}}}\n"
+        )
+    });
+    let yaml = edited(&[
+        (
+            "plmn: 999-70",
+            &format!("plmn: 999-70, upfs: {{{}}}", upfs.join(", ")),
+        ),
+        ("count: 5", "xn: [], count: 1000"),
+        ("gnbs: [masts, town]", "gnbs: [masts]"),
+        (
+            "\ngroups:\n",
+            &format!("\ngroups:\n{}", groups.collect::<Vec<_>>().concat()),
+        ),
+    ]);
+    let (_, hints) = Scenario::parse_with_hints(&yaml).expect("valid");
+    assert_eq!(hints.len(), 0);
+}
