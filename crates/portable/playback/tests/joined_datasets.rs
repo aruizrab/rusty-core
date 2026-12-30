@@ -6,6 +6,7 @@
     reason = "clippy.toml allows it in tests, but not in what tests call"
 )]
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use std::time::Duration;
 
@@ -22,6 +23,9 @@ const MOVING: &str = include_str!("../../../../scenarios/moving-phones.yaml");
 const ON_THE_MOVE: &str = include_str!("../../../../scenarios/on-the-move.yaml");
 const STOLEN: &str = include_str!("../../../../scenarios/stolen-handover.yaml");
 const MIXED: &str = include_str!("../../../../scenarios/mixed-group.yaml");
+const SLICES: &str = include_str!("../../../../scenarios/slices.yaml");
+const OUTAGES: &str = include_str!("../../../../scenarios/slice-outages.yaml");
+const UPFS: &str = include_str!("../../../../scenarios/several-upfs.yaml");
 
 type Create = fn(&str) -> io::Result<Vec<u8>>;
 type Files = Recorder<Vec<u8>, Create>;
@@ -205,10 +209,22 @@ fn check(yaml: &str, places: &[u64], changes: &[(u64, &str)]) {
 fn it_is_the_end_of_a_whole_one() {
     check(PING, &[1, 5, 10, 20, 30, 40, 60, 80], &[]);
     check(FAULTS, &[3, 50, 111, 200, 300, 400], &[]);
+}
+
+#[test]
+fn it_is_so_with_misbehaving_phones() {
     check(MISBEHAVING, &[50, 100, 150, 200, 300, 500, 700], &[]);
-    check(MOVING, &[100, 500, 1000, 2000], &[]);
+}
+
+#[test]
+fn it_is_so_with_a_mixed_group() {
     check(MIXED, &[100, 1000], &[]);
-    let less_traffic = ON_THE_MOVE.replace("every: 10ms", "every: 1s");
+}
+
+#[test]
+fn it_is_so_with_moving_phones() {
+    check(MOVING, &[100, 500, 1000, 2000], &[]);
+    let less_traffic = ON_THE_MOVE.replace("{each_time: {from: 0s, to: 20ms}}", "1s");
     assert_ne!(less_traffic, ON_THE_MOVE);
     check(&less_traffic, &[100, 500, 1500], &[]);
 }
@@ -282,13 +298,24 @@ fn it_lists_what_there_was() {
     let session = &phone["data_sessions"][0];
     assert_eq!(session["number"], 1);
     assert_eq!(session["address"], "10.0.0.1");
-    assert_eq!(session["n4"]["upf"], "upf");
-    assert!(session.get("only_in_network").is_none());
+    assert!(phone["gutis"][0].as_str().unwrap().starts_with("5g-guti-"));
+    let [in_network] = &start["network_sessions"].as_array().unwrap()[..] else {
+        panic!("{start}");
+    };
+    for key in ["number", "address", "data_network", "slice"] {
+        assert_eq!(in_network[key], session[key], "{key}: {in_network}");
+    }
+    assert_eq!(in_network["phone"], "phone-1");
+    assert_eq!(in_network["smf"], "smf");
+    let n4 = &in_network["n4"];
+    assert_eq!(n4["upf"], "upf");
+    assert_eq!(n4["upf_teids"], json!([tunnel["upf_teid"]]));
     for (at, key) in [
         (tunnel, "gnb_teid"),
         (tunnel, "upf_teid"),
-        (&session["n4"], "smf_seid"),
-        (&session["n4"], "upf_seid"),
+        (in_network, "context"),
+        (n4, "smf_seid"),
+        (n4, "upf_seid"),
     ] {
         assert!(at[key].is_u64(), "{key}: {at}");
     }
@@ -461,11 +488,10 @@ fn it_lists_sessions_that_only_the_network_has() {
     let lost =
         "  lose: {at: 2s, who: {interface: radio, from: gnb-1, to: phone-1}, do: drop, count: 1}";
     let start = json(&part_with(lost, 2500), "start.json");
-    let sessions = start["phones"][0]["data_sessions"].as_array().unwrap();
-    let [session] = &sessions[..] else {
+    assert_eq!(start["phones"][0]["data_sessions"], json!([]));
+    let [session] = &start["network_sessions"].as_array().unwrap()[..] else {
         panic!("{start}");
     };
-    assert_eq!(session["only_in_network"], true);
     assert_eq!(session["number"], 1);
     assert_eq!(session["address"], "10.0.0.1");
     assert_eq!(session["data_network"], "internet");
@@ -496,4 +522,181 @@ fn it_has_a_snapshot_if_the_scenario_is_not_enough() {
         let found = files.contains_key("snapshot.json");
         assert_eq!(found, expected, "from {from} until {until}, {rest:?}");
     }
+}
+
+/// Adds steps to a scenario.
+fn with(yaml: &str, steps: &str) -> String {
+    let changed = yaml.replacen("\ntimeline:\n", &format!("\ntimeline:\n{steps}\n"), 1);
+    assert_ne!(changed, yaml);
+    changed
+}
+
+const CLOSE: &str = "  slow: {at: 2900ms, who: {interface: n4}, do: delay, by: 500ms}
+  close: {at: 3s, who: phone-1, do: close_session}";
+const LEAVE: &str = "  slow: {at: 2900ms, who: {interface: n2}, do: delay, by: 100ms}
+  leave: {at: 3s, who: phone-1, do: deregister}";
+const CRASH: &str = "  slow: {at: 2900ms, who: {interface: n4}, do: delay, by: 500ms}
+  crash: {at: 3s, who: smf, do: restart}";
+
+/// The list from this time on, of a ping with more steps.
+fn start_at(steps: &str, millis: u64) -> Value {
+    let mut run = Run::new(&everything(&with(PING, steps)));
+    run.play_to(millis);
+    run.record();
+    json(&run.finish(Rest::Unrecorded), "start.json")
+}
+
+#[test]
+fn it_lists_what_only_one_side_still_has() {
+    // The phone and the SMF are done with it, but the UPF has not said so.
+    let start = start_at(CLOSE, 3200);
+    assert_eq!(start["phones"][0]["data_sessions"], json!([]));
+    assert_eq!(start["connections"][0]["data_sessions"], json!([]));
+    let [ending] = &start["network_sessions"].as_array().unwrap()[..] else {
+        panic!("{start}");
+    };
+    assert_eq!(ending["phone"], "phone-1");
+    assert_eq!(ending["number"], 1);
+    assert_eq!(ending["address"], "10.0.0.1");
+    assert!(ending.get("context").is_none());
+    assert!(ending["n4"]["upf_seid"].is_u64());
+
+    // The SMF has forgotten everything, and the UPF does not know that yet.
+    let start = start_at(CRASH, 3200);
+    let [forgotten] = &start["network_sessions"].as_array().unwrap()[..] else {
+        panic!("{start}");
+    };
+    assert_eq!(forgotten["address"], "10.0.0.1");
+    assert_eq!(forgotten["smf"], "smf");
+    for key in ["phone", "number", "context"] {
+        assert!(forgotten.get(key).is_none(), "{key}: {forgotten}");
+    }
+    let tunnel = &start["connections"][0]["data_sessions"][0]["upf_teid"];
+    assert_eq!(forgotten["n4"]["upf_teids"], json!([tunnel]));
+
+    // The gNB has let the phone go, and the AMF does not know that yet.
+    let has_left = |millis| {
+        let start = start_at(LEAVE, millis);
+        let connections = start["connections"].as_array().unwrap().clone();
+        let count = connections.len();
+        (count == 1 && connections[0]["data_sessions"] == json!([])).then(|| start.clone())
+    };
+    let start = (3000..3600).step_by(50).find_map(has_left).unwrap();
+    let connection = &start["connections"][0];
+    assert_eq!(connection["phone"], "phone-1", "{start}");
+    assert_eq!(connection["ran_ue_ngap_id"], 0);
+    assert_eq!(connection["amf_ue_ngap_id"], 1);
+}
+
+/// The numbers in a row that functions call phones and data sessions by. Those of the AMF count from 1, and
+/// the others are large.
+fn numbers_in(row: &Value) -> BTreeSet<(bool, u64)> {
+    fn search(value: &Value, found: &mut BTreeSet<(bool, u64)>) {
+        match value {
+            Value::Number(number) => {
+                let large = number.as_u64().filter(|number| *number >= 1 << 32);
+                found.extend(large.map(|number| (false, number)));
+            }
+            Value::Array(values) => values.iter().for_each(|value| search(value, found)),
+            Value::Object(values) => {
+                for (key, value) in values {
+                    // The numbers of requests.
+                    if key != "id" && key != "after" {
+                        search(value, found);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut found = BTreeSet::new();
+    let (kind, data) = (row["kind"].as_str().unwrap(), &row["data"]);
+    // What it calls streams of packets is only for itself.
+    if row["node"] == "internet" || kind == "started" || kind == "measured" {
+        return found;
+    }
+    search(data, &mut found);
+    let is_count = row["name"] == "RegisteredPhones";
+    if row["node"] == "amf" && (kind == "reported" || kind == "timer_set") && !is_count {
+        let number = data.as_u64().or_else(|| data["phone"].as_u64());
+        found.extend(number.map(|number| (true, number)));
+    }
+    found
+}
+
+/// All numbers in a value.
+fn all_numbers(value: &Value) -> Vec<u64> {
+    match value {
+        Value::Number(number) => number.as_u64().into_iter().collect(),
+        Value::Array(values) => values.iter().flat_map(all_numbers).collect(),
+        Value::Object(values) => values.values().flat_map(all_numbers).collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// Starts recordings at many places of a run. Whatever has a number then and is called by it later has to be in
+/// their lists.
+fn check_numbers(yaml: &str) {
+    let mut run = Run::new(&everything(yaml));
+    run.record();
+    let mut starts = Vec::new();
+    let mut steps = 5;
+    while !run.playback.has_ended() {
+        run.go(Until::Steps(steps));
+        steps += steps / 8 + 1;
+        run.record();
+        let whole = run.watching.recorders.remove(0);
+        let start = json(&run.finish(Rest::Unrecorded), "start.json");
+        run.watching.recorders.push(whole);
+        starts.push((run.playback.moment().next_event.as_u64(), start));
+    }
+    let table = run
+        .finish(Rest::Never)
+        .files
+        .remove("events.jsonl")
+        .unwrap();
+    let mut seen = BTreeMap::<_, Vec<_>>::new();
+    for row in String::from_utf8(table).unwrap().lines() {
+        let row: Value = serde_json::from_str(row).unwrap();
+        for number in numbers_in(&row) {
+            seen.entry(number).or_default().push(row.clone());
+        }
+    }
+    let (starts_made, numbers) = (starts.len(), seen.len());
+    assert!(starts_made > 10 && numbers > 2, "{starts_made}, {numbers}");
+    for (next, start) in starts {
+        let is_before = |row: &Value| row["id"].as_u64().unwrap() < next;
+        let of_amf = (start["connections"].as_array().unwrap().iter())
+            .filter_map(|it| Some((true, it["amf_ue_ngap_id"].as_u64()?)));
+        let large = ["nodes", "phones", "network_sessions"].map(|list| all_numbers(&start[list]));
+        let large = large.into_iter().flatten().map(|number| (false, number));
+        let listed: BTreeSet<_> = of_amf.chain(large).collect();
+        for (number, rows) in &seen {
+            let Some(row) = rows.iter().find(|row| !is_before(row)) else {
+                continue;
+            };
+            // After a restart, the AMF begins again. The SMF can call a session what it called something
+            // else.
+            let is_new = ["PhoneConnected", "SessionEstablished"]
+                .iter()
+                .any(|it| row["name"] == *it);
+            let is_known = listed.contains(number) || is_new || !is_before(&rows[0]);
+            assert!(is_known, "{number:?} is not in {start}, but in {row}");
+        }
+    }
+}
+
+#[test]
+fn it_explains_the_numbers_that_follow() {
+    for steps in [CLOSE, LEAVE, CRASH] {
+        check_numbers(&with(PING, steps));
+    }
+    let slow = "  slow-n2: {at: 0s, who: {interface: n2}, do: delay, by: 30ms, fault: false}
+  slow-n4: {at: 0s, who: {interface: n4}, do: delay, by: 300ms, fault: false}
+  slow-n11: {at: 0s, who: {interface: sbi}, do: delay, by: 70ms, fault: false}";
+    for yaml in [SLICES, STOLEN, UPFS, OUTAGES] {
+        check_numbers(yaml);
+        check_numbers(&with(yaml, slow));
+    }
+    check_numbers(FAULTS);
 }

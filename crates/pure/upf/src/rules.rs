@@ -38,7 +38,8 @@ pub struct Rules {
 
 impl Rules {
     /// The tunnels that packets of the session arrive in. Rules can share one.
-    pub(crate) fn tunnels(&self) -> BTreeSet<Teid> {
+    #[must_use]
+    pub fn tunnels(&self) -> BTreeSet<Teid> {
         let tunnels = self.pdrs.values().filter_map(|pdr| pdr.detection.tunnel);
         let teids = tunnels.filter_map(|tunnel| match tunnel {
             LocalTunnel::Given(tunnel) => Some(tunnel.teid),

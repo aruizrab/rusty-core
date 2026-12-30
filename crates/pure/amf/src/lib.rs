@@ -281,14 +281,14 @@ use rusty_core_codec::{
 };
 use rusty_core_crypto::NasAlgorithm;
 use rusty_core_node::{Ctx, Input, Node, NodeId};
-use rusty_core_types::{Dnn, GnbId, Guami, PduSessionId, Plmn, Snssai, Supi, Tac};
+use rusty_core_types::{Dnn, GnbId, Guami, Guti, PduSessionId, Plmn, Snssai, Supi, Tac};
 use serde::{Deserialize, Serialize};
 
 use availability::Availability;
 pub use interface::{Command, Departure, Event, Failure, Message, Timer};
 use paging::Pages;
 use phones::Phones;
-pub use phones::Registration;
+pub use phones::{OnN2, Registration};
 use policy::Policies;
 pub use reachability::PERIODIC_UPDATE;
 use reachability::Silent;
@@ -433,11 +433,16 @@ impl Amf {
         self.phones.is_registered(supi)
     }
 
-    /// Whose number on N2 this is, also if the phone gets it only at the gNB that it is on its way to.
-    #[must_use]
-    pub fn phone_with(&self, id: ngap::AmfUeNgapId) -> Option<Supi> {
-        let id = self.phones.moves_to(id).unwrap_or(id);
-        self.phones.supi(id)
+    /// The phones that are connected to a gNB or on their way to one, as far as the AMF knows.
+    pub fn connections(&self) -> impl Iterator<Item = OnN2> {
+        self.phones.connections()
+    }
+
+    /// The temporary identities that phones can use, with whose they are.
+    pub fn temporary_identities(&self) -> impl Iterator<Item = (Supi, Guti)> {
+        let guami = self.config.guami;
+        let numbers = self.phones.temporary_numbers();
+        numbers.map(move |(tmsi, supi)| (supi, Guti { guami, tmsi }))
     }
 
     /// How many phones are registered, whether they are connected or not.

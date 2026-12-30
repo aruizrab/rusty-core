@@ -12,6 +12,7 @@ publish.workspace = true
 bytes = "1.12"
 # The version decides the octets of a file, so changing it changes every dataset.
 parquet = { version = "=60.2.0", default-features = false, features = ["snap"] }
+rusty-core-amf = { path = "../../pure/amf" }
 rusty-core-codec = { path = "../../pure/codec" }
 rusty-core-crypto = { path = "../../pure/crypto" }
 rusty-core-gnb = { path = "../../pure/gnb" }
@@ -19,7 +20,6 @@ rusty-core-node.workspace = true
 rusty-core-scenario = { path = "../scenario" }
 rusty-core-sctp = { path = "../../pure/sctp" }
 rusty-core-setup = { path = "../setup" }
-rusty-core-smf = { path = "../../pure/smf" }
 rusty-core-types = { path = "../../pure/types" }
 rusty-core-ue = { path = "../../pure/ue" }
 serde.workspace = true
@@ -28,7 +28,6 @@ sha2 = "0.11"
 
 [dev-dependencies]
 bytes = "1.12"
-rusty-core-amf = { path = "../../pure/amf" }
 rusty-core-radio = { path = "../../pure/radio" }
 rusty-core-sim = { path = "../../pure/sim" }
 

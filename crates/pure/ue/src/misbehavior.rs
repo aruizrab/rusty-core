@@ -318,7 +318,9 @@ impl Phone {
         }
     }
 
-    const fn guti(&self) -> Option<Guti> {
+    /// The temporary identity that it would name itself by, unless it is just registering or leaving.
+    #[must_use]
+    pub const fn guti(&self) -> Option<Guti> {
         match &self.state {
             State::Registered(registered) => registered.guti,
             State::Registering(_) | State::Leaving(_) => None,
