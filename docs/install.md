@@ -74,3 +74,5 @@ The script says at the end which of these it did. If `gh` is there but refuses t
 - **macOS and Windows:** there are [no programs yet](https://github.com/aruizrab/rusty-core/issues/242). On Windows, the script should work in a Linux
   distribution in WSL. The [container image](container.md) should run on both with Docker. We have tried neither.
 - **Other processors**, such as 32-bit ARM and RISC-V: [build it from source](../CONTRIBUTING.md#build-and-run). We have not tried that either.
+- **ARM64 in the emulator QEMU:** set `QEMU_CPU=neoverse-n1`. With its default processor, QEMU (seen with 8.2.2 to 11.0.3) can crash
+  when a recording ends, by [a fault of its own](https://github.com/aruizrab/rusty-core/issues/1080). Real ARM64 machines are not affected.

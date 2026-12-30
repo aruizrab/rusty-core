@@ -673,6 +673,9 @@ impl Gnb {
             let session = *session;
             if self.remove_session(ran_id, session, ctx) {
                 ctx.emit(|| Event::SessionReleased { phone, session });
+                // Nobody else tells the phone, which would send its packets for nothing.
+                let released = Downlink::SessionReleased { session };
+                ctx.send(phone, Message::Downlink(released));
             }
         }
         self.expect_end(ran_id, HandoverPath::Xn, ctx);

@@ -63,7 +63,7 @@ pub(super) fn commanded(command: &HandoverCommandTransfer) -> Result<Updated, No
 impl Smf {
     /// Tells the AMF how the phone can move.
     fn answer_with_tunnel(
-        &self,
+        &mut self,
         (update, flows): (Asker, Vec<Qfi>),
         tunnel: Option<ngap::Tunnel>,
         ctx: &mut Ctx<'_, Self>,
