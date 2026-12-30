@@ -960,7 +960,10 @@ impl Phone {
             return;
         }
         let Some(Entry {
-            dnn, session_type, ..
+            dnn,
+            session_type,
+            asks_again,
+            ..
         }) = registered.sessions.take(id, ctx)
         else {
             return;
@@ -986,7 +989,7 @@ impl Phone {
             dnn,
             session_type,
             tries: 0,
-            asks_again: true,
+            asks_again,
             state,
             has_user_plane: true,
             sent: Passed::default(),

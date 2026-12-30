@@ -888,13 +888,26 @@ fn does_not_ask_again_for_what_nobody_wants() {
         }
     }
 
-    // A session that opens nevertheless is wanted again.
-    let mut bench = Bench::registered();
-    bench.ask(1);
-    bench.tell(Command::StopWanting(None));
-    bench.smf(1, 1, accept());
-    let did = bench.smf(1, 0, release(SmCause::NetworkFailure));
-    asks_again_after(did.last().unwrap(), 1);
+    // While the network opens it. It stays unwanted, unless a step opens it once more.
+    for (command, is_told_again) in [
+        (Command::StopWanting(None), false),
+        (Command::StopWanting(Some(id(1))), false),
+        (Command::CloseSession(id(1)), false),
+        (Command::StopWanting(None), true),
+    ] {
+        let mut bench = Bench::registered();
+        bench.ask(1);
+        bench.tell(command);
+        assert_eq!(bench.smf(1, 1, accept()), [opened(1, &accept())]);
+        if is_told_again {
+            assert_eq!(bench.ask(1), [not_opened(1, SessionFailure::InUse)]);
+        }
+        let did = bench.smf(1, 0, release(SmCause::NetworkFailure));
+        assert_eq!(did.len(), if is_told_again { 3 } else { 2 }, "{did:?}");
+        if is_told_again {
+            asks_again_after(&did[2], 1);
+        }
+    }
 }
 
 /// Before the phone could ask for it even once.
