@@ -16,7 +16,7 @@ use rusty_core_codec::{
 };
 use rusty_core_crypto::NasAlgorithm;
 use rusty_core_node::{HideKeys, NodeId, Time};
-use rusty_core_radio::{Level, Position};
+use rusty_core_radio::{Level, Mobility, Position};
 use rusty_core_types::{Dnn, Guti, PduSessionId, Qfi, STmsi, Snssai};
 use serde::{Deserialize, Serialize};
 
@@ -51,6 +51,10 @@ impl HideKeys for Message {
                 }
                 | Command::CloseSession(_)
                 | Command::Ping { session: _, to: _ }
+                | Command::Move {
+                    mobility: _,
+                    key: _,
+                }
                 | Command::Misbehave {
                     how: _,
                     count: _,
@@ -62,6 +66,7 @@ impl HideKeys for Message {
                     cause: _,
                     s_tmsi: _,
                     nas: NasPdu(_),
+                    can_use_two: _,
                 }
                 | Uplink::Nas(NasPdu(_))
                 | Uplink::HearsBetter(_)
@@ -149,6 +154,14 @@ pub enum Command {
         /// The host to ask.
         to: Ipv4Addr,
     },
+    /// Move like this from now on, from where the phone is. That does not depend on what the phone
+    /// does with the network, so it also moves while it is off.
+    Move {
+        /// Where it goes, and how.
+        mobility: Mobility,
+        /// Decides which random places it goes to.
+        key: u64,
+    },
     /// Do what no honest phone does, in place of any earlier misbehavior. It ends early if
     /// the phone is told to register, to leave or to switch off. If it sent something at
     /// the moment when it has to register, it waits for 1 ns, so that no answer to that gets
@@ -226,6 +239,10 @@ pub enum Uplink {
         s_tmsi: Option<STmsi>,
         /// Its first message to the core.
         nas: NasPdu,
+        /// Whether it can use a second gNB (TS 37.340 §4.1.3.3). A real gNB asks for that, and the
+        /// phone answers with its `UECapabilityInformation` (TS 38.331 §5.6.1.3).
+        #[serde(default, skip_serializing_if = "Not::not")]
+        can_use_two: bool,
     },
     /// Another message to the core.
     Nas(NasPdu),
@@ -389,6 +406,8 @@ pub enum Timer {
     PingAnswer(u16),
     /// Time for the next burst of the stream with this number.
     Burst(u8),
+    /// Time to count what a host sends next in the stream with this number.
+    Count(u8),
     /// Time for the next measurement of the cells around a phone that moves.
     Measurement,
     /// T304: the gNB to which the phone was handed over did not answer.
@@ -592,8 +611,6 @@ pub enum Event {
         session: PduSessionId,
         /// The [name](App::name) of the stream.
         stream: Arc<str>,
-        /// How much the host will send in all.
-        amount: Amount,
     },
     /// Traffic arrived that the phone had asked for.
     TrafficReceived {
@@ -624,6 +641,15 @@ pub enum Event {
         /// How much stronger that is than everything else in dB (TS 38.215 §5.1.5).
         sinr: Level,
     },
+    /// The phone was told to move in another way, and leaves for this place.
+    Moves {
+        /// Where it is.
+        from: Position,
+        /// Where it goes first.
+        to: Position,
+    },
+    /// The phone was told to move, but has no place. It hears its gNB everywhere.
+    NotMoved,
     /// Its gNB handed the phone over to another one, with its data sessions.
     HandedOver {
         /// The new gNB.

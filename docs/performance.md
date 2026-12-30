@@ -25,6 +25,8 @@ soon as it can and does not wait for the 60 seconds of virtual time.
 
 ## Repeat it
 
+These measurements have a program of their own, which is not in the releases, so this needs [a clone](../CONTRIBUTING.md#build-and-run):
+
 ```sh
 cargo build --release --example measure
 target/release/examples/measure phones 100000            # Nothing recorded
@@ -108,7 +110,7 @@ open a data session. The maintainer accepted about 2 minutes for 100,000 moving 
 
 About half of the added time goes into the levels of the cells, although the map of the radio works out all obstacles
 of the area before the run, with at most 64 MiB. The rest goes into waking up the phones: each one waits in
-memory that the processor has long forgotten. CI does not measure this scenario. Repeat it with
+memory that the processor has long forgotten. CI does not measure this scenario. In the clone [from above](#repeat-it), repeat it with
 
 ```sh
 target/release/examples/measure moving 100000            # Nothing recorded
@@ -134,8 +136,7 @@ multiply it. The run has 332,000 events, 332 for each phone. The last line is fr
 machine, where the run had 376,000 events and took 1.03 to 1.23 s with JSONL. Repeat it with GNU time:
 
 ```sh
-cargo build --release
-/usr/bin/time -v target/release/rusty-core sim scenarios/first-dataset.yaml runs/first-dataset >/dev/null
+/usr/bin/time -v rusty-core sim scenarios/first-dataset.yaml runs/first-dataset >/dev/null
 ```
 
 ## Many runs at once
@@ -161,9 +162,8 @@ Measured on 27 December 2026 on a shared cloud machine with 4 processors, an Int
 repeat it:
 
 ```sh
-cargo build --release
-target/release/rusty-core batch --seeds 1-24 --jobs 4 scenarios/first-dataset.yaml | tail -n 1
-target/release/rusty-core batch --seeds 1-12 --jobs 4 --record runs/many scenarios/first-dataset.yaml | tail -n 1
+rusty-core batch --seeds 1-24 --jobs 4 scenarios/first-dataset.yaml | tail -n 1
+rusty-core batch --seeds 1-12 --jobs 4 --record runs/many scenarios/first-dataset.yaml | tail -n 1
 ```
 
 ## A thread for the recording
@@ -283,7 +283,7 @@ allow more:
 sudo sysctl net.core.rmem_max=4194304
 ```
 
-To repeat it, on a machine whose kernel has no SCTP loaded:
+This is one of our tests, so it needs [a clone](../CONTRIBUTING.md#build-and-run). To repeat it on a machine whose kernel has no SCTP loaded:
 
 ```sh
 cargo test --release -p rusty-core --test speed --no-run     # Prints the name of the program.

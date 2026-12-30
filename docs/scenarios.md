@@ -87,6 +87,32 @@ rusty-core validate scenarios/one-phone.yaml
 
 This prints the hash, or each problem with its line and column.
 
+### Limits
+
+A small file can describe a run that takes days or all of the memory. So give a run limits if its scenario comes from somebody else:
+
+```sh
+rusty-core sim scenario.yaml runs/limited --max-phones 1000 --max-events 10000000 --max-time 10min \
+  --max-memory-mib 1024 --max-recording-mib 1024
+```
+
+They work with `sim`, `batch`, `play`, `restore` and `fork`, in any order, and without them nothing is limited. With `batch`, each
+run has all of them for itself, so with `--jobs 8` the memory can be eight times as much.
+
+- `--max-phones` refuses the file before it takes any memory, and `--max-memory-mib` does if the phones with their streams of traffic, the gNBs or the text alone
+  need more. Each octet of the text counts as 160, because many short steps need so much.
+- `--max-time` is real time, such as `90s` or `2h`. The limits of events and memory end the same run at the same place, and that of
+  the recording does not, because its size depends on when it is written.
+- `--max-memory-mib` limits an estimate of what the phones and everything on its way need. The program itself needs 20 to 40 MiB more.
+  A recording needs up to about 60 MiB, and its measurements can need as much as the limit again, because they stay in memory until
+  the end. They only get that large with a short `measure_every`, and a run that ends because of them ends at another place each time.
+- A recording can get larger than `--max-recording-mib` by what waits to be written: about 30 MiB more were the most in tests, with
+  `jsonl` and large packets.
+- `--max-time` counts from the start of the run. Before that, the network is made, which takes about 2 seconds for
+  500,000 phones, or 5 for 4,000 gNBs if phones move between all of them. `--max-phones` and `--max-memory-mib` bound that.
+- A run that reaches a limit ends there, says which limit it was, and fails. Its recording is complete up to there, and
+  [says so too](datasets.md#runs-with-limits). If `restore` or `fork` reaches one before the run is where it was saved, it records nothing.
+
 ### Many at once
 
 `batch` runs a list of scenarios side by side in one process, each file with each of the seeds:
@@ -138,10 +164,12 @@ Next to each directory, `batch` writes a file such as `runs/many/one-ping-seed-7
 | `sha256` | The checksum of the recording |
 | `handed_over` | Which [programs of yours](#a-program-of-your-own) had the recording |
 | `deleted` | Whether `--then-delete` applied to it |
+| `cut_by` | Only if it reached one of its [limits](#limits): the options with all of them |
 
 A run that has this file is finished, and `batch` does not make it again. So once the file is there, you can move the
 directory away or delete it, also while the batch goes on. To make a run again, delete both. A run that ended wrong counts as finished too, because it
-would end the same way. One that could not be recorded, for example because the disk was full, has no file and is tried again.
+would end the same way. If it reached one of its [limits](#limits), it is only finished for a batch with the same limits, which are in
+`cut_by`, and others say what to delete. One that could not be recorded, for example because the disk was full, has no file and is tried again.
 
 All these files together are the table of the batch: `cat runs/many/*.json` puts them into one, and
 [DuckDB](https://duckdb.org) reads them, and also the events of all runs, as they are:
@@ -596,6 +624,8 @@ fault of messages, it counts its rounds. A phone that misbehaves repeats that by
 | `close_session` | asks to release a data session |
 | `network_close_session` | loses a data session, because the network releases it |
 | `ping` | sends one ping to a [server](#upfs-and-servers) in the data network |
+| `move` | goes to another place, or moves in another way. See [Moving phones during a run](#moving-phones-during-a-run) |
+| `hand_over` | is handed over to another gNB, whatever it hears |
 | `replay`, `flood`, `malformed`, `wrong_keys`, `take_over` | [misbehaves](#misbehaving-phones) |
 
 A step about a data session has more keys, all optional:
@@ -658,8 +688,9 @@ timeline:
 - **The network finds out by itself.** The gNB lets a phone go that it has not heard for five seconds, and reports
   `PhoneReleased` with the reason `PhoneSilent`. The core waits longer: it gives the phone up when it has been
   [silent for too long](#quiet-phones), which takes over two hours with the usual `periodic_update`. If the phone had no
-  connection, nobody misses it before that. Five seconds is our choice, because 3GPP leaves it to the gNB. There is one gap: if the last message of the
-  phone was still on its way on a slow radio, and a fault then loses the answer to it, the gNB never notices.
+  connection, nobody misses it before that. Five seconds is our choice, because 3GPP only defines how the phone detects a
+  failed radio link (TS 38.331 §5.3.10.3), and not how the gNB does. There is one gap: if the last message of the phone
+  was still on its way on a slow radio, and a fault then loses the answer to it, the gNB never notices.
 - **A phone that comes back registers from the start**, at the gNB that it then hears best. If the network still counts it
   as registered, the AMF reports `StillRegistered` and ends what was left: the old connection and the data sessions (TS
   24.501 §5.5.1.2.8 f). Sessions that a step had opened stay closed, and what phones do by themselves, such as
@@ -1054,6 +1085,54 @@ More packets for a phone that is not there yet are lost.
 A handover without Xn does not wait for a slow UPF. If the way through it is not ready after 0.7 seconds, the phone moves,
 and the packets that reach the old gNB after that are lost. If the SMF does not answer for a second, the core gives up
 the handover. The phone then stays at its gNB, and the next measurement can start another try.
+
+#### Moving phones during a run
+
+Steps can send the phones of a group with `area` or `points` somewhere, or only one of them, such as `bus-2`. Try
+[`on-the-move.yaml`](../scenarios/on-the-move.yaml), in which phones change their gNB while they get videos.
+
+```yaml
+timeline:
+  leave: {at: 5s, who: bus, do: move, to: {x: 550, y: 20}, speed: 90km/h}
+  close:
+    at: 10s
+    who: visitors
+    do: move
+    to: {from: {x: 380, y: -20}, to: {x: 400, y: 0}}
+    speed: 7km/h
+    over: 5s
+  line:
+    at: 26s
+    who: bus
+    do: move
+    mobility: {model: path, speed: 50km/h}
+    points: [{x: 50, y: 20}, {x: 550, y: 20}]
+  order: {at: 15s, who: camera, do: hand_over, to: east}
+```
+
+| Key of `move` | Says |
+|---|---|
+| `to` | Where the phones go in a straight line and stay: a position, or an area in which each goes to a random place. Needs `speed` |
+| `speed` | How fast they go there |
+| `mobility` | How they move from now on instead, with the keys of a [group](#movement), so `speed` is in it. `path` needs `points` next to it, and `random_waypoint` needs `area`. `still` is not possible, because that is what `to` is for |
+
+- **Everybody starts from where they are**, also in the middle of a way, so nobody jumps. `path` first leads to the first point.
+- **It holds until the next `move`**, also when a phone leaves and registers again. Whether it is registered or on does not
+  matter, because somebody carries it. A phone that never registered leaves with the step, and not only when it registers.
+- **A phone without a place stays without one.** The file can't name such a phone here, but `at_gnb` can find it. It then
+  reports `NotMoved`.
+- **The step is over as soon as the phones have left.** How long the way takes follows from its length and `speed`.
+- **In a step that repeats**, each round of `to` with an area leads each phone to another random place in it.
+- Handovers follow from what the phones hear on their way, as always.
+
+`hand_over` tells the gNB of each phone to hand it over to the gNB in `to`, one of the `gnbs` of its group, over
+[Xn](#xn) or through the AMF (TS 23.502 §4.9.1). It does not wait until the phone hears that one better, nor for a pause
+after a failure. What the phone hears then counts as before: if its old gNB is clearly better, it goes back as
+soon as `time_to_trigger` has passed. To keep it there, choose a place where neither is.
+
+A phone can only be handed over if it has a connection and a data session, and if it can hear the other gNB: `at_gnb`
+can also find phones without a place, or of a group that does not use that gNB. If it can't, its gNB reports
+`HandoverNotStarted` and why. The run goes on, and does not fail because of that.
 
 The [event tables](datasets.md#where-phones-are) say where each phone was and what it heard. That is a row
 for each phone and measurement, so choose a longer `measure_every` for many phones.

@@ -44,6 +44,8 @@ struct PartSize {
     habits: usize,
     /// How often each of them turns until the end of the run, at most.
     turns: u64,
+    /// How many streams each of them has.
+    streams: usize,
 }
 
 /// Those whom a step may concern.
@@ -134,6 +136,7 @@ impl GroupSize {
             count,
             habits: part.habits,
             turns: part.turns,
+            streams: part.streams,
         });
         Self::new(parts.collect(), self.mix.clone(), self.listed_gnbs)
     }
@@ -222,6 +225,15 @@ impl Growth {
         self.listed_phones = self.listed_phones.saturating_add(phones as u64);
         for (name, group) in groups {
             self.size.points = self.size.points.max(group.points());
+            if group.place().is_some() {
+                let pairs = |gnbs: usize| (gnbs as u64).saturating_mul(gnbs as u64);
+                let neighbors = self
+                    .size
+                    .neighbors
+                    .saturating_add(pairs(group.listed_gnbs()));
+                // Several groups can go to the same gNBs.
+                self.size.neighbors = neighbors.min(pairs(self.size.gnbs));
+            }
             let mix = group.profile.clone().map(Arc::new);
             let parts = if mix.is_none() {
                 vec![PartSize {
@@ -229,6 +241,7 @@ impl Growth {
                     count: group.count.value,
                     habits: habits(&group.own),
                     turns: group.turns(&group.own, self.end),
+                    streams: group.own.count_streams(),
                 }]
             } else {
                 let parts = group.parts.iter().map(|part| {
@@ -239,6 +252,7 @@ impl Growth {
                         count: part.count,
                         habits: keys.map_or(0, |keys| habits(&keys.value)),
                         turns: keys.map_or(0, |keys| group.turns(&keys.value, self.end)),
+                        streams: keys.map_or(0, |keys| keys.value.count_streams()),
                     }
                 });
                 parts.collect()
@@ -252,6 +266,10 @@ impl Growth {
         let size = &mut self.size;
         size.phones = size.phones.saturating_add(group.all.members());
         size.listed_gnbs = size.listed_gnbs.saturating_add(group.listed_gnbs);
+        for part in &*group.parts {
+            let streams = u64::from(part.count).saturating_mul(part.streams as u64);
+            size.streams = size.streams.saturating_add(streams);
+        }
         // A copy can be the first in which somebody has a profile.
         let present = group.parts.iter().filter(|part| part.count > 0);
         let turns = present.map(|part| part.turns).max();
@@ -279,6 +297,9 @@ impl Growth {
             let told = self.phone_steps(step, crowd);
             self.size.phone_steps = self.size.phone_steps.saturating_add(told);
             self.size.faults += usize::from(step.interferes());
+            self.size.points = self.size.points.max(step.points());
+            let turns = step.movement().map_or(0, |it| it.turns(self.end));
+            self.size.turns = self.size.turns.max(turns);
         }
     }
 

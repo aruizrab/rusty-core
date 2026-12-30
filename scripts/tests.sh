@@ -148,6 +148,26 @@ expect "the pages that say how to get a release name the same one" "docs/README.
 expect "no link to the documentation of a release has the version in its text" "" \
   "$(grep -nE '(\[[^]]*v[0-9][^]]*\]\([^)]*|href="[^"]*)/blob/v[^)"]*/docs/[^)"]*(\)|"[^>]*>[^<]*v[0-9])' README.md docs/README.md docs/quick-start.md docs/container.md site/index.html || true)"
 expect "so does the readme" "$version" "$(sed -nE 's/^tag=(v[0-9.]+).*/\1/p' README.md | sort -u)"
+# People who only use Rusty Core get a release. Whoever adds a section here says in it why it needs a clone.
+builds() { # page...: the sections with a command that clones or builds, in a block of any kind
+  awk 'FNR == 1 {inside = 0; heading = "the beginning"} /^ *(```|~~~)/ {inside = !inside} /^## / && !inside {heading = substr($0, 4)}
+    inside && /git clone|gh repo clone|cargo |target\/(release|debug)|npm |scripts\/build-|docker build .*rusty-core |compose .*--build/ &&
+      !seen[FILENAME, heading]++ {print FILENAME ": " heading}' "$@" | paste -sd ,
+}
+page=$(mktemp)
+for command in 'git clone https://example.org/a' 'cargo build --release' 'target/release/rusty-core sim a.yaml' 'npm run dev' \
+  'scripts/build-site.sh' 'docker build --tag rusty-core .' 'docker compose --profile core up --build'; do
+  printf '%s\n' '```sh' rusty-core '```' '## Two' '```bash' "$command" '```' >"$page"
+  expect "a guide with '$command' is noticed" "$page: Two" "$(builds "$page")"
+done
+# shellcheck disable=SC2016 # It is Markdown.
+printf '%s\n' 'To build it, run `cargo build`.' '```sh' 'rusty-core sim a.yaml' 'docker build --tag my-batch .' '```' >"$page"
+expect "one that only uses a release is not" "" "$(builds "$page")"
+rm "$page"
+mapfile -t pages < <(sed -n '/^## Use it$/,/^## Understand it$/ s,^- \[[^]]*\](\([a-z-]*\.md\)).*,docs/\1,p' docs/README.md)
+expect "the guides for users build nothing, except in these sections" \
+  "docs/ai-agents.md: Build it from a clone,docs/browser.md: Build it,docs/performance.md: Repeat it,docs/performance.md: Phones that move,docs/performance.md: Packets of phones in real networks,docs/container.md: Build it yourself" \
+  "$(builds README.md "${pages[@]}")"
 
 guide=$(mktemp)
 follow() { # guide, with ~~~ around its blocks
@@ -487,7 +507,7 @@ cargo() {
   fi
 }
 export -f cargo
-licenses() { "$root/scripts/crate-licenses.sh" ours target 2>&1 | grep -E '^(  [ab] |Text|error)' | paste -sd , || true; }
+licenses() { "$root/scripts/crate-licenses.sh" target ours 2>&1 | grep -E '^(  [ab] |Text|error)' | paste -sd , || true; }
 expect "a crate without a license is refused" "error: b v1.0.0 has no license text" "$(licenses)"
 mkdir "$crates/b/tests"
 echo "Notice" | tee "$crates/b/NOTICE" "$crates/b/COPYRIGHT" >"$crates/b/tests/LICENSE"
@@ -510,5 +530,38 @@ printf '%s\n' '# Copyright 2015, C' 'code;' >"$crates/b/four.pl"
 printf 'About it.\n\nCopyright 2017 D\n\nRead the copyright.\n' >"$crates/b/README.md"
 expect "comments that name who has the copyright are there once" \
   "  b v1.0.0:,Copyright 2017 D,,  b v1.0.0:,# Copyright 2015, C,,  b v1.0.0:,// Copyright (c) A,// All of it.,,  b v1.0.0:,/* Portions, * copyright B */" \
-  "$("$root/scripts/crate-licenses.sh" ours target | sed '1,/^Comments in the code/d' | sed '1{/^$/d}' | paste -sd ,)"
+  "$("$root/scripts/crate-licenses.sh" target ours | sed '1,/^Comments in the code/d' | sed '1{/^$/d}' | paste -sd ,)"
 unset -f cargo
+
+# A gh that knows runs on main, given as: workflow, commit, conclusion, event if it is not a push. The newest comes
+# first. Instead of a conclusion, "first" is a run that is not finished, and "again" one that runs again.
+state() {
+  export runs
+  runs=$(printf '%s\n' "$@")
+  # shellcheck disable=SC2317,SC2329 # The script under test calls it.
+  gh() {
+    jq -Rn --arg path "$2" '{workflow_runs: [inputs | split(" ") | (.[2] | IN("first", "again")) as $runs
+      | {name: .[0], head_sha: .[1], conclusion: (if $runs then null else .[2] end), event: (.[3] // "push"),
+        status: (if $runs then "in_progress" else "completed" end), run_attempt: (if .[2] == "again" then 2 else 1 end),
+        created_at: "2027-01-0\(9 - input_line_number)", head_commit: {message: "t\n\nmore"}, html_url: "u"}
+      | select(.name as $name | $path | contains("/\($name | ascii_downcase).yml/"))] | reverse}' <<<"$runs"
+  }
+  export -f gh
+  { "$root/scripts/main-state.sh" 2>&1 || echo refused; } | grep -oE 'passes.*|[A-Za-z]+ fails.*|no run of CI|refused' | paste -sd ,
+  unset -f gh
+}
+expect "main passes while newer checks run" "passes. Checks still run for 2 of its commits." \
+  "$(state "CI c first" "Security c first" "CI b first" "CI a success" "Security a success")"
+expect "a later commit that passes repairs main" "passes. Checks still run for 0 of its commits." \
+  "$(state "CI c success" "CI b failure" "CI a success")"
+expect "the first commit that fails is named, for each workflow" "CI fails since b t,Security fails since c t,refused" \
+  "$(state "CI d first" "CI c failure" "Security c timed_out" "CI b failure" "Security b success" "CI a success")"
+expect "a cancelled run does not count as passed" "CI fails since b t,refused" "$(state "CI b cancelled" "CI a success")"
+expect "a failed run that runs again does not hide the failure" "CI fails since b t,refused" "$(state "CI b again" "CI a success")"
+expect "Cluster counts too" "Cluster fails since a t,refused" "$(state "CI b success" "Cluster a failure")"
+expect "and a run that somebody started can repair it" "passes. Checks still run for 0 of its commits." \
+  "$(state "Cluster b success workflow_dispatch" "CI b success" "Cluster a failure")"
+expect "a weekly run counts too" "CI fails since b t,refused" "$(state "CI b failure schedule" "CI a success")"
+expect "a pull request from a branch called main says nothing about main" "passes. Checks still run for 0 of its commits." \
+  "$(state "CI f failure pull_request" "CI a success")"
+expect "without a finished run nothing is known" "no run of CI,refused" "$(state "CI a first" "Security a success")"

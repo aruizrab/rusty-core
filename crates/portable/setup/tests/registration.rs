@@ -133,6 +133,7 @@ impl Core {
             cause: RrcEstablishmentCause::MoSignalling,
             s_tmsi: None,
             nas: NasPdu(encoded(request())),
+            can_use_two: false,
         })
     }
 

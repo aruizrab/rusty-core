@@ -682,35 +682,7 @@ impl Sent {
             Message::NssfCommand(command) => in_words("command", tagged(command)?),
             Message::PcfCommand(command) => in_words("command", tagged(command)?),
             Message::GnbCommand(command) => in_words("command", tagged(command)?),
-            Message::Uplink(uplink) => match uplink {
-                Uplink::Connect { cause, s_tmsi, nas } => {
-                    let mut content = on_n1(mem::take(&mut nas.0));
-                    content.data = present([("cause", json!(cause)), ("s_tmsi", json!(s_tmsi))])?;
-                    content
-                }
-                Uplink::Nas(nas) => on_n1(mem::take(&mut nas.0)),
-                Uplink::Data {
-                    session,
-                    flow,
-                    packet: IpPacket { octets, stands_for },
-                } => {
-                    let mut content = on_wire("radio", Some("Data"), mem::take(octets));
-                    content.data = present([
-                        ("session", json!(session)),
-                        ("flow", json!(flow)),
-                        ("stands_for", json!(stands_for)),
-                    ])?;
-                    content
-                }
-                uplink @ (Uplink::HearsBetter(_)
-                | Uplink::Arrive { .. }
-                | Uplink::UsesSecond { .. }
-                | Uplink::LostSecond { .. }
-                | Uplink::Listen(_)
-                | Uplink::StopListening(_)
-                | Uplink::Silence
-                | Uplink::Release) => in_words("radio", tagged(uplink)?),
-            },
+            Message::Uplink(uplink) => uplink_content(uplink)?,
             Message::Downlink(downlink) => match downlink {
                 Downlink::Nas(nas) => on_n1(mem::take(&mut nas.0)),
                 Downlink::Data {
@@ -752,6 +724,48 @@ impl Sent {
             },
         })
     }
+}
+
+/// It takes the octets out of the message, because it is the last to read them.
+fn uplink_content(uplink: &mut Uplink) -> io::Result<Content> {
+    Ok(match uplink {
+        Uplink::Connect {
+            cause,
+            s_tmsi,
+            nas,
+            can_use_two,
+        } => {
+            let mut content = on_n1(mem::take(&mut nas.0));
+            content.data = present([
+                ("cause", json!(cause)),
+                ("s_tmsi", json!(s_tmsi)),
+                ("can_use_two", json!(can_use_two.then_some(true))),
+            ])?;
+            content
+        }
+        Uplink::Nas(nas) => on_n1(mem::take(&mut nas.0)),
+        Uplink::Data {
+            session,
+            flow,
+            packet: IpPacket { octets, stands_for },
+        } => {
+            let mut content = on_wire("radio", Some("Data"), mem::take(octets));
+            content.data = present([
+                ("session", json!(session)),
+                ("flow", json!(flow)),
+                ("stands_for", json!(stands_for)),
+            ])?;
+            content
+        }
+        uplink @ (Uplink::HearsBetter(_)
+        | Uplink::Arrive { .. }
+        | Uplink::UsesSecond { .. }
+        | Uplink::LostSecond { .. }
+        | Uplink::Listen(_)
+        | Uplink::StopListening(_)
+        | Uplink::Silence
+        | Uplink::Release) => in_words("radio", tagged(uplink)?),
+    })
 }
 
 fn nanoseconds(duration: Duration) -> Value {

@@ -93,11 +93,13 @@ impl Told {
             Order::Phone(Command::OpenSession { .. } | Command::Ping { .. }) => Self::UseSession,
             Order::Phone(
                 Command::CloseSession(_)
+                | Command::Move { .. }
                 | Command::Deregister
                 | Command::SwitchOff
                 | Command::Vanish { .. }
                 | Command::Misbehave { .. },
             )
+            | Order::Move { .. }
             | Order::NetworkDeregister
             | Order::NetworkCloseSession(_)
             | Order::Misbehave { .. } => Self::Other,
@@ -142,6 +144,10 @@ impl Expected {
     /// A phone, or the network about it, is told this. `is_reaction` says whether that is because
     /// of something that happened at this very moment.
     pub(crate) fn told(&mut self, time: Time, is_reaction: bool, node: NodeId, order: &Order) {
+        if matches!(order, Order::Move { .. }) {
+            // It changes nothing for its registration and sessions.
+            return;
+        }
         if time != self.now.time {
             self.now = Now {
                 time,
@@ -201,6 +207,7 @@ impl Expected {
                 self.expect_closed((node, *session));
             }
             Order::Phone(Command::Ping { session, .. }) => self.expect_answer((node, *session)),
+            Order::Phone(Command::Move { .. }) | Order::Move { .. } => {}
             Order::Phone(Command::Misbehave { .. }) | Order::Misbehave { .. } => {
                 self.expect_anything(node);
             }

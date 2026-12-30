@@ -29,7 +29,7 @@ binary=$(jq -er 'select(.reason == "compiler-artifact" and .target.name == "rust
 mkdir "$work/$name"
 cp -R "$binary" LICENSE CHANGELOG.md scenarios "$work/$name/"
 scripts/build-skill.sh --release "$work/$name/skills/rusty-core"
-scripts/crate-licenses.sh rusty-core "$target" >"$work/$name/THIRD-PARTY-CRATES.txt"
+scripts/crate-licenses.sh "$target" rusty-core >"$work/$name/THIRD-PARTY-CRATES.txt"
 cp "$(rustc --print sysroot)/share/doc/rust/COPYRIGHT-library.html" "$work/$name/RUST-STANDARD-LIBRARY.html"
 # Rust links its own copy of musl into the binary, and ships no license text for it. The
 # text here comes from the source of that version. libunwind, which it also links, asks

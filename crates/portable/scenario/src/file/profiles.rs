@@ -12,7 +12,7 @@ use serde_saphyr::Location;
 
 use super::groups::GroupFile;
 use super::open::Section;
-use super::radio::{MobilityFile, Place};
+use super::radio::{MobilityFile, Place, belongs_into_group};
 use super::traffic::{self, StreamFile, TrafficFile};
 use super::user_plane::{chosen_server, no_server};
 use super::{
@@ -478,6 +478,12 @@ impl ProfileFile {
         used.any(|(_, session)| session == DEFAULT_SESSION)
     }
 
+    /// How many streams each of them has, before anybody looks whether that makes sense.
+    pub(super) fn count_streams(&self) -> usize {
+        let traffic = self.traffic.as_ref();
+        traffic.map_or(0, |traffic| traffic.value.count())
+    }
+
     /// The data sessions that the traffic uses, each with a place.
     pub(super) fn used_sessions(&self) -> Vec<(Location, PduSessionId)> {
         let traffic = self.traffic.iter();
@@ -499,7 +505,7 @@ impl ProfileFile {
     /// Reports what is wrong in what the phones do.
     pub(super) fn check_behavior(&self, problems: &mut Problems) {
         if let Some(mobility) = &self.mobility {
-            mobility.value.check(problems);
+            mobility.value.check(belongs_into_group, problems);
         }
         if let Some(wait) = &self.open_session_after
             && wait.value.0.is_zero()

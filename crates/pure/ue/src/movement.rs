@@ -10,7 +10,7 @@ use rusty_core_codec::{
 };
 use rusty_core_crypto::{TargetCell, key::KAmf};
 use rusty_core_node::{NodeId, Time, TimerId};
-use rusty_core_radio::{A3Event, A3Monitor, Level, Position, RadioMap, Route};
+use rusty_core_radio::{A3Event, A3Monitor, Level, Mobility, Position, RadioMap, Route};
 use rusty_core_types::{PduSessionId, Tai};
 use serde::{Deserialize, Serialize};
 
@@ -74,7 +74,7 @@ impl Cells {
 /// Where a phone goes, and what it hears there.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Movement {
-    /// Where it goes. It leaves only when it registers for the first time.
+    /// Where it goes. It leaves only when it registers for the first time or is told to move.
     pub route: Route,
     /// What it can hear.
     pub cells: Arc<Cells>,
@@ -83,6 +83,9 @@ pub struct Movement {
     /// When another cell is so much better that the phone tells its gNB, while it has a
     /// connection.
     pub handover: A3Event,
+    /// Whether it can use a second gNB.
+    #[serde(default)]
+    pub can_use_two: bool,
 }
 
 /// How long a phone keeps away from the areas where it was refused. TS 24.501 §5.3.13 allows 12 to
@@ -103,7 +106,7 @@ struct RefusedArea {
 pub(crate) struct Moving {
     movement: Movement,
     /// Whether it has left the place where its route starts, which it does when it registers for
-    /// the first time.
+    /// the first time or is told to move.
     has_left: bool,
     timer: Option<TimerId>,
     /// The cells that are better than that of its gNB, while it has a connection.
@@ -130,6 +133,10 @@ impl Moving {
     fn position(&mut self, now: Time) -> Position {
         let now = if self.has_left { now } else { Time::ZERO };
         self.movement.route.position(now)
+    }
+
+    pub(crate) const fn can_use_two(&self) -> bool {
+        self.movement.can_use_two
     }
 
     pub(crate) fn new(movement: Movement) -> Self {
@@ -195,6 +202,13 @@ impl Registered {
 }
 
 impl Phone {
+    /// Whether the phone moves and can use this gNB, however far away it is now.
+    #[must_use]
+    pub fn can_hear(&self, gnb: NodeId) -> bool {
+        let moving = self.moving.as_ref();
+        moving.is_some_and(|moving| moving.movement.cells.target(gnb).is_some())
+    }
+
     /// Measures at once and from now on, if the phone moves. It has no connection.
     pub(crate) fn start_measuring(&mut self, ctx: &mut Ctx<'_>) {
         if let Some(moving) = &mut self.moving {
@@ -207,6 +221,24 @@ impl Phone {
             }
             self.measure(Radio::Free, ctx);
         }
+    }
+
+    /// Whoever has the phone goes somewhere else. Its next measurement finds out what that means for
+    /// its gNB.
+    pub(crate) fn move_on(&mut self, mobility: Mobility, key: u64, ctx: &mut Ctx<'_>) {
+        let now = ctx.now();
+        let Some(moving) = &mut self.moving else {
+            ctx.emit(|| Event::NotMoved);
+            return;
+        };
+        let from = moving.position(now);
+        let route = &mut moving.movement.route;
+        if !moving.has_left {
+            moving.has_left = true;
+            route.start(now);
+        }
+        let to = route.change(mobility, key, now);
+        ctx.emit(|| Event::Moves { from, to });
     }
 
     /// A phone that is switched off measures nothing.
@@ -460,17 +492,16 @@ impl Phone {
 
     /// The phone left a gNB before this was sent, so the new one gets it, if there is one.
     pub(crate) fn send_there(&self, left: NodeId, uplink: Uplink, ctx: &mut Ctx<'_>) {
-        if self.gnb == left || !self.has_radio() {
-            return;
-        }
-        let can_go = match &uplink {
-            Uplink::Nas(_) => true,
-            Uplink::Data { session, .. } => self.way_out(*session).is_ok(),
+        let to = match &uplink {
+            Uplink::Nas(_) => self.gnb,
+            Uplink::Data { session, .. } if self.way_out(*session).is_ok() => {
+                self.gnb_for(*session)
+            }
             // Only the old one has a use for the others.
-            _ => false,
+            _ => return,
         };
-        if can_go {
-            ctx.send(self.gnb, Message::Uplink(uplink));
+        if to != left && self.has_radio() {
+            ctx.send(to, Message::Uplink(uplink));
         }
     }
 

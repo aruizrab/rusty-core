@@ -91,7 +91,7 @@ impl Phone {
         });
         match (what, way) {
             (What::Ping(to), Ok(way)) => self.ping((session, to), since, way, ctx),
-            (What::Traffic(due), Ok(way)) => self.send_burst(due, way, ctx),
+            (What::Traffic(due), Ok(way)) => self.send_burst((session, due), way, ctx),
             (What::Ping(_), Err(reason)) => ctx.emit(|| Event::PingNotSent { session, reason }),
             (What::Traffic(due), Err(reason)) => self.burst_not_sent(due, reason, ctx),
         }

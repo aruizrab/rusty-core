@@ -292,7 +292,9 @@ fn random_streams_bring_what_the_order_says() {
             let log = after_orders([(1, order)], second(1100));
             let sum = |all: Amount, (_, packet): &(_, IpPacket)| all.plus(packet.amount());
             let sent = log.sent.iter().fold(Amount::default(), sum);
-            assert_eq!(sent, order.schedule.amount());
+            let expected = order.schedule.count(order.schedule.beginning());
+            // All of it at once, because it is less than the most.
+            assert_eq!((sent, None), expected);
             let bursts = log.reports.len() - 1;
             assert!((900..1100).contains(&bursts), "{bursts}");
             assert_eq!(log.sent.len() == bursts, !is_real);

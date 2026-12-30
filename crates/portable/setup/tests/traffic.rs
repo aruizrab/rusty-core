@@ -294,10 +294,11 @@ fn phones_have_several_streams_and_hosts_wake_them_up() {
     assert!(of_stream(&run, "people", "video").0 > 20 * 50);
     assert!(of_stream(&run, "people", "photos").0 > 10);
     for (phone, events, counts) in run.group("pagers") {
-        let [(_, ue::Event::TrafficOrdered { stream, amount, .. })] = &events[..] else {
+        let [(_, ue::Event::TrafficOrdered { stream, .. })] = &events[..] else {
             panic!("{phone}: {events:?}");
         };
-        assert_eq!((&**stream, *amount), ("messages", counts.wanted));
+        assert_eq!(&**stream, "messages");
+        assert!(counts.wanted.packets > 0, "{phone}");
         assert_eq!(counts.sent.packets, 1, "{phone}");
     }
     assert!(run.log.calls > 20, "{}", run.log.calls);

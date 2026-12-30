@@ -9,7 +9,7 @@ use core::net::{Ipv4Addr, SocketAddrV4};
 
 use rusty_core_codec::{
     load::{self, LoadPacket, port_of, stream_of},
-    stream::{Key, ORDER_PORT, Order, Schedule},
+    stream::{Key, ORDER_PORT, Order, Place, Schedule},
     traffic::{Amount, IpPacket},
 };
 use rusty_core_node::{Time, TimerId};
@@ -25,7 +25,8 @@ use crate::{App, Ctx, Event, Message, Phone, SendFailure, State, Timer, Traffic,
 pub struct TrafficCounts {
     /// What it sent.
     pub sent: Amount,
-    /// What it asked hosts to send, also what they will send later.
+    /// What it asked hosts to send, also what they will send later. Of a long stream that a host begins, it
+    /// has at least what came until now.
     pub wanted: Amount,
     /// What came, without copies.
     pub received: Amount,
@@ -57,7 +58,22 @@ struct Progress {
     /// a stream that the host begins would leave gaps between those of the others.
     wanted: u64,
     arrivals: Arrivals,
+    /// What it still has to count of a stream that it ordered.
+    ordered: Option<Box<Ordered>>,
 }
+
+/// A stream that a host begins, of which the phone has not counted everything yet.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct Ordered {
+    schedule: Schedule,
+    place: Place,
+    /// When it goes on.
+    next: TimerId,
+}
+
+/// How many numbers a phone leaves out if it orders a stream anew before it has counted all of the old
+/// one, which the host goes on with until it knows. This is our choice, more than can come until then.
+const LEFT_OUT: u64 = 1 << 32;
 
 /// A burst of the phone, or an order for a stream that the host begins.
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
@@ -75,6 +91,7 @@ impl OwnTraffic {
             next: None,
             wanted: 0,
             arrivals: Arrivals::default(),
+            ordered: None,
         });
         Self {
             progress: progress.collect(),
@@ -85,6 +102,12 @@ impl OwnTraffic {
 
     pub(crate) const fn counts(&self) -> TrafficCounts {
         self.counts
+    }
+
+    /// How many streams it has, and how many gaps it remembers in all of them.
+    pub(crate) fn size(&self) -> [usize; 2] {
+        let gaps = self.progress.iter().map(|it| it.arrivals.len());
+        [self.progress.len(), gaps.sum()]
     }
 
     /// The number of the first packet that each stream ever gets. Another phone that had its address
@@ -105,6 +128,25 @@ impl OwnTraffic {
         if let Some(progress) = self.progress.get_mut(usize::from(stream)) {
             progress.wanted = progress.wanted.saturating_add(amount.packets);
         }
+    }
+
+    /// Counts what a host sends from this place on, or a part of it, and goes on in time.
+    fn count(&mut self, stream: u8, schedule: Schedule, place: Place, ctx: &mut Ctx<'_>) -> Amount {
+        let (amount, rest) = schedule.count(place);
+        self.want(stream, amount);
+        let ordered = rest.map(|place| {
+            let wait = Time::ZERO.after(place.at).since(ctx.now());
+            let next = ctx.set_timer(wait, Timer::Count(stream));
+            Box::new(Ordered {
+                schedule,
+                place,
+                next,
+            })
+        });
+        if let Some(progress) = self.progress.get_mut(usize::from(stream)) {
+            progress.ordered = ordered;
+        }
+        amount
     }
 
     /// Sets the timer for the next burst of a stream, if there is one before the end.
@@ -170,6 +212,15 @@ impl Phone {
         }
     }
 
+    /// Counts the next part of a stream that a host begins.
+    pub(crate) fn count_on(&mut self, stream: u8, ctx: &mut Ctx<'_>) {
+        let Some(own) = &mut self.traffic else { return };
+        let progress = own.progress.get_mut(usize::from(stream));
+        if let Some(ordered) = progress.and_then(|progress| progress.ordered.take()) {
+            own.count(stream, ordered.schedule, ordered.place, ctx);
+        }
+    }
+
     /// Sends the burst of a stream that is due, and plans the next one.
     pub(crate) fn burst_is_due(&mut self, stream: u8, ctx: &mut Ctx<'_>) {
         let Some(own) = &mut self.traffic else { return };
@@ -201,29 +252,36 @@ impl Phone {
     /// Sends a burst, or tells the host to begin a stream.
     pub(crate) fn send_burst(
         &mut self,
-        due: Due,
+        (session, due): (PduSessionId, Due),
         (from, flow): (Ipv4Addr, Qfi),
         ctx: &mut Ctx<'_>,
     ) {
+        let gnb = self.gnb_for(session);
         let Some(own) = &mut self.traffic else { return };
         let Some((app, progress)) = own.app(due.stream) else {
             return;
         };
-        let App {
-            session, stream, ..
-        } = *app;
+        let stream = app.stream;
         let (key, name) = (progress.key, Arc::clone(&app.name));
         let source = SocketAddrV4::new(from, port_of(due.stream));
-        let number = own.first_number().saturating_add(progress.wanted);
+        let mut number = own.first_number().saturating_add(progress.wanted);
         let send = |packet, ctx: &mut Ctx<'_>| {
             let uplink = Uplink::Data {
                 session,
                 flow,
                 packet,
             };
-            ctx.send(self.gnb, Message::Uplink(uplink));
+            ctx.send(gnb, Message::Uplink(uplink));
         };
         let Some(uplink) = stream.uplink(key, due.burst) else {
+            let progress = own.progress.get_mut(usize::from(due.stream));
+            if let Some(progress) = progress
+                && let Some(before) = progress.ordered.take()
+            {
+                ctx.cancel_timer(before.next);
+                progress.wanted = progress.wanted.saturating_add(LEFT_OUT);
+                number = number.saturating_add(LEFT_OUT);
+            }
             let schedule = Schedule {
                 stream,
                 key,
@@ -232,7 +290,7 @@ impl Phone {
                 real: own.traffic.real,
                 number,
             };
-            let amount = schedule.amount();
+            let amount = own.count(due.stream, schedule, schedule.beginning(), ctx);
             if amount == Amount::default() {
                 return;
             }
@@ -243,12 +301,10 @@ impl Phone {
             };
             let packet = order.encode();
             own.counts.sent = own.counts.sent.plus(packet.amount());
-            own.want(due.stream, amount);
             send(packet, ctx);
             return ctx.emit(|| Event::TrafficOrdered {
                 session,
                 stream: name,
-                amount,
             });
         };
         let downlink = stream.downlink(key, due.burst);

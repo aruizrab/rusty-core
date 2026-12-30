@@ -44,6 +44,11 @@ impl Arrivals {
         }
     }
 
+    /// How many ranges it remembers.
+    pub(crate) const fn len(&self) -> usize {
+        self.later.len()
+    }
+
     /// The place of the first range that ends after this packet.
     fn after(&self, packet: u64) -> usize {
         self.later.partition_point(|range| range.end <= packet)
