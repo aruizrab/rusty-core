@@ -122,7 +122,7 @@ This repository is public. These never go here, neither in code nor in an issue:
 - **A vulnerability before its advisory is published**, and its fix. That is one that somebody
   [reported privately](../SECURITY.md), or one that you found and that is [a vulnerability by this test](breaking.md). Push no
   branch for it and do not mention it on an issue or in a pull request. This comes before all of the above. Other bugs go
-  on issues as always.
+  on issues as always. [SECURITY.md](../SECURITY.md#how-a-fix-gets-out) says where the fix is made and how it gets out.
 - **Secrets and data of real subscribers.**
 - **Personal things about the maintainer**, such as whom they work with or why they need something, and quotes from
   private chats. Write down what was decided, not the conversation. Do not link to private chats or files either. Only the

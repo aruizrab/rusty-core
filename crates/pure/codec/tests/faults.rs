@@ -368,9 +368,15 @@ fn nas_faults() {
             E::InvalidMandatory,
             Some(GmmCause::InvalidMandatoryInformation),
         ),
-        // An Identity Response with an IMEI.
+        // A Registration Request with an IMEI, which only an Identity Response may carry here.
         (
-            "7E005C 0008 4B09515042000032",
+            "7E004179 0008 4B09515042000032",
+            E::UnsupportedIdentity,
+            Some(GmmCause::ProtocolErrorUnspecified),
+        ),
+        // An Identity Response with a MAC address.
+        (
+            "7E005C 0007 06010203040506",
             E::UnsupportedIdentity,
             Some(GmmCause::ProtocolErrorUnspecified),
         ),

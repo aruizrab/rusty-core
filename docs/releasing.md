@@ -69,6 +69,8 @@ or opens a new one.
   for example what users have to change, or the advisory of a fixed vulnerability. It
   comes first in the next release, after any text that is still under `Unreleased` in the
   [changelog](../CHANGELOG.md). Preparing the release removes the files.
+- **A merge from the private fork of an advisory:** GitHub gives it the title `Merge commit from fork`. It counts as a
+  `fix`, so [a release comes after it](../SECURITY.md#how-a-fix-gets-out).
 - **Another version:** set a higher one in `Cargo.toml` and both lock files, such as `1.0.0-dev`.
   The maintainer decides on 1.0.
 

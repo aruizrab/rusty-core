@@ -9,6 +9,7 @@ the rules. Add to this page what cost you time and will cost the next one time t
 |---|---|
 | A message or element to the codec | Put it into `samples.rs` and `any.rs` in `crates/pure/codec/tests/common`. The comparison with Wireshark and other libraries and the random tests start from there. For PFCP and GTP-U it is `user_traffic.rs` |
 | An event of a node | Give it words in `crates/native/rusty-core/src/describe.rs`. Its name and that of a `DropReason` go into the event tables, so a new name for an old one changes datasets |
+| An event of a node, a message or a kind of node | Add its name to `crates/portable/scenario/src/events.rs`, or no step of a scenario can wait for it. Generate `docs/scenario.schema.json` again for a new interface. Two branches can merge cleanly and miss this, and then a test fails |
 | A kind of step | Add an example to the tests with `each_step_later` in `crates/portable/playback/tests/changes.rs`: a step that is added to a live run has to do the same as one that was in the file. What follows from several steps has to be worked out again when one is added |
 | A kind of node | Add it to `NodeKind` in `control.proto` and to `crates/portable/control/src/nodes.rs` |
 | A way for a data session to end | It goes through `forget` in the SMF. Add it to `crates/portable/setup/tests/data_sessions.rs`, which looks for sessions and addresses that are left over |
@@ -34,6 +35,8 @@ These find them:
 
 - **Random scenarios**, with faults on each interface, moving phones and restarts, and many seeds. Compare at the end what the phone, the
   gNB, the AMF, the SMF and the UPF believe.
+- **The random test of N4**, after a change to the SMF, the UPF or PFCP. It loses, delays and repeats messages. Give it more
+  cases than CI does: `PROPTEST_CASES=2500 cargo test --release -p rusty-core-smf --test n4`.
 - **[cargo-mutants](https://mutants.rs) on the difference to `main`** (`--in-diff`). It does not take out single statements or
   parts of a condition, so do that by hand.
 
@@ -47,6 +50,14 @@ These find them:
 - **Move a branch that stands on another one** with `git rebase --onto origin/main OLD_BASE` once the other is merged. It is
   squashed on `main`, so a merge would conflict with its own commits.
 - **If the check `pr-policy` was cancelled**, because the description changed right after a push, run it again.
+
+## When you change a workflow
+
+- **A skipped job counts as passed**, also where the check is required. The job `ci` therefore looks at the results of the
+  others itself.
+- **A cancelled run still needs a machine** for a job with `if: always()`, and the next run of its group waits for that.
+- **To repeat something that fails only on GitHub's machines**, push a throwaway workflow with `on: push` to a branch
+  without a pull request. Take it out again before you open one.
 
 ## On your machine
 

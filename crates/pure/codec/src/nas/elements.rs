@@ -3,7 +3,7 @@
 use alloc::vec::Vec;
 use core::fmt;
 
-use rusty_core_types::{Guti, Snssai, Suci};
+use rusty_core_types::{Guti, Imei, Imeisv, Snssai, Suci};
 use serde::{Deserialize, Serialize};
 
 /// Who a phone says it is (TS 24.501 §9.11.3.4).
@@ -14,6 +14,11 @@ pub enum MobileIdentity {
     Suci(Suci),
     /// The temporary identity that an AMF gave it.
     Guti(Guti),
+    /// The identity of its device, IMEI. Only an Identity Response carries it here.
+    Imei(Imei),
+    /// The identity of its device with the version of its software, IMEISV. Only an Identity
+    /// Response carries it here.
+    Imeisv(Imeisv),
 }
 
 /// A slice that the network refused to a phone (TS 24.501 §9.11.3.46).
