@@ -284,6 +284,8 @@ struct Question {
 struct UserPlane {
     /// The session that needs it, if there still is one.
     context: Option<SmContextRef>,
+    supi: Supi,
+    session: PduSessionId,
     slice: Snssai,
     dnn: Dnn,
     address: Ipv4Addr,
@@ -397,44 +399,70 @@ fn answer_other_session(message: &sm::Message) -> Option<NasContainer> {
     })
 }
 
-/// What a data session has in a UPF.
+/// What the SMF has for a data session, or still has in a UPF after its end.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct InUpf<'a> {
+pub struct Known<'a> {
+    /// What it calls the session on N11. `None` once that has ended.
+    pub context: Option<SmContextRef>,
     /// The permanent identity of the phone.
     pub supi: Supi,
     /// The number that the phone gave the session.
     pub session: PduSessionId,
-    /// The UPF.
-    pub upf: NodeId,
-    /// What the SMF calls it on N4.
-    pub local: Seid,
-    /// What the UPF calls it there, once the SMF knows that.
-    pub remote: Option<Seid>,
-    /// The address that the phone has in it.
-    pub address: Ipv4Addr,
     /// The slice.
     pub slice: Snssai,
     /// The data network that it leads to.
     pub data_network: &'a Dnn,
+    /// The address of the phone in it, and where that is used, once there is one.
+    pub in_upf: Option<InUpf>,
+}
+
+/// What the SMF has in a UPF for a data session, or has asked for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct InUpf {
+    /// The address of the phone.
+    pub address: Ipv4Addr,
+    /// The UPF.
+    pub upf: NodeId,
+    /// What the SMF calls the session on N4.
+    pub local: Seid,
+    /// What the UPF calls it there, once the SMF knows that.
+    pub remote: Option<Seid>,
 }
 
 impl Smf {
-    /// The data sessions that have something in a UPF, or are about to.
-    pub fn sessions_in_upfs(&self) -> impl Iterator<Item = InUpf<'_>> {
-        self.data_sessions.contexts.values().filter_map(|context| {
-            let local = context.user_plane?;
-            let session = self.sessions.get(&local)?;
-            let plane = self.data_sessions.user_planes.get(&local)?;
-            Some(InUpf {
-                supi: context.supi,
-                session: context.session,
-                upf: session.upf,
-                local,
-                remote: session.remote(),
-                address: plane.address,
-                slice: plane.slice,
-                data_network: &plane.dnn,
-            })
+    /// All that it has for data sessions: first those that go on, then what has to go from UPFs.
+    pub fn known_sessions(&self) -> impl Iterator<Item = Known<'_>> {
+        let DataSessions {
+            contexts,
+            user_planes,
+            ..
+        } = &self.data_sessions;
+        let going_on = contexts.iter().map(|(&id, context)| Known {
+            context: Some(id),
+            supi: context.supi,
+            session: context.session,
+            slice: context.slice,
+            data_network: &context.dnn,
+            in_upf: context.user_plane.and_then(|local| self.in_upf(local)),
+        });
+        let ended = user_planes.iter().filter(|(_, it)| it.context.is_none());
+        going_on.chain(ended.map(|(&local, plane)| Known {
+            context: None,
+            supi: plane.supi,
+            session: plane.session,
+            slice: plane.slice,
+            data_network: &plane.dnn,
+            in_upf: self.in_upf(local),
+        }))
+    }
+
+    fn in_upf(&self, local: Seid) -> Option<InUpf> {
+        let session = self.sessions.get(&local)?;
+        Some(InUpf {
+            address: self.data_sessions.user_planes.get(&local)?.address,
+            upf: session.upf,
+            local,
+            remote: session.remote(),
         })
     }
 

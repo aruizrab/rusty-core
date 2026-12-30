@@ -86,6 +86,7 @@ pub(crate) fn add_phone(
         concealment_key,
         slices: vec![],
         movement: None,
+        traffic: None,
     });
     let phone = AnyNode::Phone(Box::new(phone.unwrap()));
     radio.insert(id, phone, Time::ZERO).unwrap();

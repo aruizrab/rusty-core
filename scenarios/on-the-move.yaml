@@ -33,10 +33,11 @@ groups:
     area: {from: {x: 50, y: 20}, to: {x: 60, y: 22}} # A bus stop.
     open_session_after: 1s
     device: camera
-    traffic: # 8 Mbit/s for each phone
-      every: 10ms
-      uplink: {packets: 1, octets: 100}
-      downlink: {packets: 10, octets: 1000}
+    traffic:
+      video: # 8 Mbit/s for each phone
+        every: {each_time: {from: 0s, to: 20ms}}
+        uplink: {packets: 1, octets: 100}
+        downlink: {packets: 10, octets: 1000}
   visitors:
     count: 20
     first_supi: imsi-999700000001001
