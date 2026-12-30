@@ -61,7 +61,7 @@ old='v[0-9]+\.[0-9]+\.[0-9]+(-rc\.[0-9]+)?'
 sed -i -E "s,^tag=$old,tag=v$version,
   s,(ghcr\.io/aruizrab/rusty-core:)$old,\1v$version,g
   s,(rusty-core/blob/)$old/docs/,\1v$version/docs/,g" \
-  README.md docs/README.md docs/quick-start.md docs/container.md site/index.html
+  README.md docs/README.md docs/quick-start.md docs/container.md site/index.html deploy/batch/job.yaml
 
 rm -rf skills/rusty-core
 scripts/build-skill.sh --release skills/rusty-core
