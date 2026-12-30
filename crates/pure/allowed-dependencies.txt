@@ -4,6 +4,7 @@
 aes
 cmac
 ctr
+curve25519-dalek
 hmac
 libm
 oxirush-aper
