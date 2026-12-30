@@ -21,7 +21,11 @@ pub(super) fn rows(scenario: &Scenario) -> impl Iterator<Item = io::Result<Phone
 }
 
 fn row(phone: Member<'_>) -> io::Result<PhoneRow> {
-    let values = Some(phone.values).filter(|values| !values.is_empty());
+    let mut values = phone.values;
+    if let Some(contract) = phone.contract {
+        values.insert("contract".into(), contract.to_string().into());
+    }
+    let values = Some(values).filter(|values| !values.is_empty());
     let values = values.map(|values| serde_json::to_string(&values));
     Ok([
         Some(phone.name.to_string()),

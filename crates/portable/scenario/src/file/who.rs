@@ -10,7 +10,8 @@ use serde::de::{DeserializeSeed, IntoDeserializer as _, MapAccess, SeqAccess, Vi
 use serde::{Deserialize, Deserializer};
 use serde_saphyr::Location;
 
-use super::profiles::{PortionFile, no_profile, part_of};
+use super::contracts::{Having, having};
+use super::profiles::{PortionFile, part_of};
 use super::start::Windows;
 use super::timeline::{ActionWord, For, StepFile};
 use super::{File, Percent, Problems, Word, no_gnb, present, without_default};
@@ -54,6 +55,10 @@ pub(super) struct ChoiceFile {
     #[serde(default, deserialize_with = "present")]
     #[schemars(with = "Names", transform = without_default)]
     profile: Option<Spanned<Names>>,
+    /// Only phones with one of these contracts. That is decided before `share` and `count`.
+    #[serde(default, deserialize_with = "present")]
+    #[schemars(with = "Names", transform = without_default)]
+    contract: Option<Spanned<Names>>,
     /// Only phones that use one of these gNBs when the step begins.
     #[serde(default, deserialize_with = "present")]
     #[schemars(with = "Names", transform = without_default)]
@@ -211,15 +216,79 @@ pub(super) struct Known {
     sorted: BTreeSet<Name>,
     /// How many these are.
     pub(super) total: u32,
-    /// Only phones with one of these profiles, sorted. Any if empty.
-    pub(super) profiles: Vec<Name>,
-    /// Whether only the seed knows if one of them has such a profile.
+    pub(super) filter: Filter,
+    /// Whether only the seed knows if one of them has such a profile or contract. Then there can be
+    /// fewer than `total`.
     varies: bool,
 }
 
-/// Those who have certain profiles, so that many steps for the same ones share them. The first part
+/// Which phones a step chooses, sorted. Any if both are empty.
+#[derive(Clone, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) struct Filter {
+    /// Only phones with one of these profiles.
+    pub(super) profiles: Vec<Name>,
+    /// Only phones with one of these contracts.
+    pub(super) contracts: Vec<Name>,
+}
+
+impl Filter {
+    const fn is_empty(&self) -> bool {
+        self.profiles.is_empty() && self.contracts.is_empty()
+    }
+
+    fn each<'a>(&'a self, other: &'a Self) -> [(&'a [Name], &'a [Name]); 2] {
+        [
+            (&self.profiles, &other.profiles),
+            (&self.contracts, &other.contracts),
+        ]
+    }
+
+    /// Whether all phones that it chooses are among those that the other one chooses.
+    fn is_within(&self, other: &Self) -> bool {
+        self.each(other).into_iter().all(|(own, others)| {
+            others.is_empty() || !own.is_empty() && own.iter().all(|name| others.contains(name))
+        })
+    }
+
+    /// Whether both can choose the same phone.
+    fn can_share(&self, other: &Self) -> bool {
+        self.each(other).into_iter().all(|(own, others)| {
+            own.is_empty() || others.is_empty() || own.iter().any(|name| others.contains(name))
+        })
+    }
+
+    /// What both choose, unless that is nobody.
+    fn and(&self, other: &Self) -> Option<Self> {
+        if !self.can_share(other) {
+            return None;
+        }
+        let [profiles, contracts] = self.each(other).map(|(own, others)| {
+            if own.is_empty() {
+                return others.to_vec();
+            }
+            let both = own
+                .iter()
+                .filter(|name| others.is_empty() || others.contains(name));
+            both.cloned().collect()
+        });
+        Some(Self {
+            profiles,
+            contracts,
+        })
+    }
+}
+
+/// How many phones a name stands for with a certain filter.
+struct Fitting {
+    /// At most.
+    count: u32,
+    /// Whether it depends on the seed if a phone is among them.
+    varies: bool,
+}
+
+/// Those who have certain profiles or contracts, so that many steps for the same ones share them. The first part
 /// says among whom, if not among all.
-type ByProfile = BTreeMap<(Option<*const Known>, Vec<Name>), Arc<Known>>;
+type ByFilter = BTreeMap<(Option<*const Known>, Filter), Arc<Known>>;
 
 impl Default for Members {
     fn default() -> Self {
@@ -233,18 +302,10 @@ impl Default for Members {
 }
 
 impl Known {
-    /// Those of these names that stand for somebody. No phone of a group may have such a profile.
+    /// Those of these names that stand for somebody. No phone of a group may have such a profile or contract.
     pub(super) fn present(&self) -> impl Iterator<Item = &Name> {
         let all = self.names.iter().zip(&self.counts);
         all.filter(|(_, count)| **count > 0).map(|(name, _)| name)
-    }
-
-    /// Whether nobody of these has a profile that is not among those of the others.
-    fn has_only_profiles_of(&self, others: &Self) -> bool {
-        let mut profiles = self.profiles.iter();
-        others.profiles.is_empty()
-            || !self.profiles.is_empty()
-                && profiles.all(|profile| others.profiles.contains(profile))
     }
 }
 
@@ -287,18 +348,29 @@ impl ChoiceFile {
         let share = self.share.map(|share| Part::Share(share.value.0));
         let count = self.count.map(|count| Part::Count(count.value));
         // Nobody queues by them, so their order means nothing.
-        let [mut at_gnb, mut profiles] = [self.at_gnb, self.profile].map(names);
-        at_gnb.sort();
-        profiles.sort();
+        let mut others = [self.at_gnb, self.profile, self.contract].map(names);
+        for names in &mut others {
+            names.sort();
+        }
+        let [at_gnb, profiles, contracts] = others;
         Who {
             of: names(self.of),
             profiles,
+            contracts,
             at_gnb,
             step: self.step.map(|step| step.value),
             except: self.except.map(|step| step.value),
             part: share.or(count),
         }
     }
+}
+
+fn sorted(names: Option<&Spanned<Names>>) -> Vec<Name> {
+    let names = names.map_or_default(|names| names.value.all());
+    let mut names: Vec<Name> = names.into_iter().cloned().collect();
+    names.sort();
+    names.dedup();
+    names
 }
 
 impl StepFile {
@@ -309,20 +381,27 @@ impl StepFile {
         }
     }
 
-    /// Where it says which profiles its phones have.
-    pub(super) fn names_profile(&self) -> Option<Location> {
-        let profile = self.choice()?.profile.as_ref()?;
-        Some(profile.referenced)
+    /// Where it says which profiles or contracts its phones have, and which of both that is.
+    pub(super) fn names_kind(&self) -> Option<(Location, &'static str)> {
+        let choice = self.choice()?;
+        let profile = choice.profile.as_ref().map(|names| (names, "profile"));
+        let contract = choice.contract.as_ref().map(|names| (names, "contract"));
+        let (names, what) = profile.or(contract)?;
+        Some((names.referenced, what))
     }
 
     /// The profiles from which it chooses phones, sorted. Any if empty.
     pub(super) fn chosen_profiles(&self) -> Vec<Name> {
         let profile = self.choice().and_then(|choice| choice.profile.as_ref());
-        let profiles = profile.map_or_default(|names| names.value.all());
-        let mut profiles: Vec<Name> = profiles.into_iter().cloned().collect();
-        profiles.sort();
-        profiles.dedup();
-        profiles
+        sorted(profile)
+    }
+
+    fn filter(&self) -> Filter {
+        let contract = self.choice().and_then(|choice| choice.contract.as_ref());
+        Filter {
+            profiles: self.chosen_profiles(),
+            contracts: sorted(contract),
+        }
     }
 
     /// How many do it at most, if the step says that.
@@ -394,6 +473,7 @@ impl File {
             Some(ChoiceFile {
                 of: Some(_),
                 profile: _,
+                contract: _,
                 at_gnb: None,
                 step: None,
                 except: Some(other),
@@ -407,27 +487,82 @@ impl File {
         is_for_all && step.reaches_all(step.members.of.total)
     }
 
-    /// Those of these who have one of these profiles, or all if there are none.
-    fn known<'a>(&self, names: impl IntoIterator<Item = &'a Name>, profiles: Vec<Name>) -> Known {
+    /// How many phones with this name the filter can choose. `None` if nobody with this name could ever
+    /// be chosen, whatever the seed.
+    fn fitting(&self, name: &Name, filter: &Filter) -> Option<Fitting> {
+        let Filter {
+            profiles,
+            contracts,
+        } = filter;
+        let sure = |count| Fitting {
+            count,
+            varies: false,
+        };
+        if filter.is_empty() {
+            return Some(sure(self.count_of(name)));
+        }
+        if let Some(phone) = self.phones.get(name) {
+            let contract = phone.contract.as_ref()?;
+            let fits = profiles.is_empty() && contracts.contains(&contract.value);
+            return fits.then(|| sure(1));
+        }
+        let own_group = self.groups.get(name);
+        if let Some(group) = own_group
+            && contracts.is_empty()
+        {
+            let parts = profiles
+                .iter()
+                .filter_map(|profile| part_of(&group.parts, profile));
+            let counts = parts.map(|part| part.count);
+            return counts.reduce(|one, other| one + other).map(sure);
+        }
+        let portions = self.portions_of(name, profiles).into_iter();
+        let portions = portions.map(|portion| {
+            let having = if contracts.is_empty() {
+                Having::All
+            } else {
+                having(portion.contract(), contracts)
+            };
+            (portion, having)
+        });
+        let mut portions: Vec<_> = portions.collect();
+        portions.retain(|(_, having)| *having != Having::Nobody);
+        if portions.is_empty() {
+            return None;
+        }
+        let count: u32 = portions.iter().map(|(portion, _)| portion.count).sum();
+        let varies = portions.iter().any(|(_, having)| *having == Having::Some) && count > 0;
+        let Some(group) = own_group else {
+            let among = self.count_of(&self.group_of(name)?);
+            return Some(Fitting {
+                count: count.min(1),
+                varies: varies || 0 < count && count < among,
+            });
+        };
+        // With its own mix, the group knows how many of its phones have each contract.
+        let own = group
+            .own
+            .contract
+            .as_ref()
+            .filter(|_| !contracts.is_empty());
+        let own = own.map_or(count, |mix| {
+            let parts = mix.value.parts(mix.referenced, group.count.value);
+            let parts = parts.iter().filter(|part| contracts.contains(&part.name));
+            parts.map(|part| part.count).sum()
+        });
+        Some(Fitting {
+            count: count.min(own),
+            varies,
+        })
+    }
+
+    /// Those of these whom the filter chooses.
+    fn known<'a>(&self, names: impl IntoIterator<Item = &'a Name>, filter: Filter) -> Known {
         let mut varies = false;
         let mut count = |name: &Name| {
-            if profiles.is_empty() {
-                return Some(self.count_of(name));
-            }
-            if let Some(group) = self.groups.get(name) {
-                let parts = profiles
-                    .iter()
-                    .filter_map(|profile| part_of(&group.parts, profile));
-                return parts
-                    .map(|part| part.count)
-                    .reduce(|one, other| one + other);
-            }
-            let fitting = self.portions_of(name, &profiles);
-            let among = self.count_of(&self.group_of(name)?);
-            let fitting: Vec<_> = fitting.iter().map(|portion| portion.count).collect();
-            let fitting = fitting.into_iter().reduce(|one, other| one + other)?;
-            varies |= 0 < fitting && fitting < among;
-            Some(fitting.min(1))
+            let fitting = self.fitting(name, &filter)?;
+            varies |= fitting.varies;
+            Some(fitting.count)
         };
         let names = names.into_iter();
         let known = names.filter_map(|name| Some((name.clone(), count(name)?)));
@@ -437,7 +572,7 @@ impl File {
             sorted: names.iter().cloned().collect(),
             names,
             counts,
-            profiles,
+            filter,
             varies,
         }
     }
@@ -457,23 +592,12 @@ impl File {
         }
     }
 
-    /// Those among `others` who also have one of these profiles.
-    fn known_among(
-        &self,
-        others: &Arc<Known>,
-        profiles: Vec<Name>,
-        all: &mut ByProfile,
-    ) -> Arc<Known> {
-        let known = all.entry((Some(Arc::as_ptr(others)), profiles));
-        let known = known.or_insert_with_key(|(_, profiles)| {
-            let mut both = profiles.clone();
-            if !others.profiles.is_empty() {
-                both.retain(|profile| others.profiles.contains(profile));
-            }
-            if both.is_empty() {
-                return Arc::default();
-            }
-            Arc::new(self.known(&others.names, both))
+    /// Those among `others` whom this filter chooses too.
+    fn known_among(&self, others: &Arc<Known>, filter: Filter, all: &mut ByFilter) -> Arc<Known> {
+        let known = all.entry((Some(Arc::as_ptr(others)), filter));
+        let known = known.or_insert_with_key(|(_, filter)| {
+            let both = filter.and(&others.filter);
+            both.map_or_default(|both| Arc::new(self.known(&others.names, both)))
         });
         Arc::clone(known)
     }
@@ -487,17 +611,20 @@ impl File {
             .map(|step| numbers.get(step.source()?).copied());
         let sources: Vec<Option<usize>> = sources.collect();
         let anyone = Members {
-            of: Arc::new(self.known(self.phones.keys().chain(self.groups.keys()), Vec::new())),
+            of: Arc::new(self.known(
+                self.phones.keys().chain(self.groups.keys()),
+                Filter::default(),
+            )),
             is_sure: false,
             depends: true,
             is_named: false,
         };
         // Steps that name each other in a circle are wrong, and keep this.
         let mut found = vec![anyone.clone(); steps.len()];
-        let mut by_profile = ByProfile::new();
+        let mut by_filter = ByFilter::new();
         for number in in_order(&sources) {
             let source = sources[number].map(|source| (steps[source], &found[source]));
-            found[number] = self.members_of(steps[number], source, &anyone, &mut by_profile);
+            found[number] = self.members_of(steps[number], source, &anyone, &mut by_filter);
         }
         for (step, members) in self.timeline.values_mut().zip(found) {
             step.members = members;
@@ -510,19 +637,22 @@ impl File {
         step: &StepFile,
         source: Option<(&StepFile, &Members)>,
         anyone: &Members,
-        by_profile: &mut ByProfile,
+        by_filter: &mut ByFilter,
     ) -> Members {
-        let profiles = step.chosen_profiles();
+        let filter = step.filter();
         let own = match step.who.as_ref().map(|who| &who.value) {
             None => None,
             Some(WhoFile::Link(_)) => return Members::default(),
-            Some(WhoFile::Named(names)) => Some(Arc::new(self.known(names.all(), Vec::new()))),
+            Some(WhoFile::Named(names)) => {
+                Some(Arc::new(self.known(names.all(), Filter::default())))
+            }
             Some(WhoFile::Choice(choice)) => match &choice.of {
-                Some(of) => Some(Arc::new(self.known(of.value.all(), profiles.clone()))),
-                None if source.is_none() && !profiles.is_empty() => {
-                    let all = by_profile.entry((None, profiles.clone()));
-                    let all = all.or_insert_with_key(|(_, profiles)| {
-                        Arc::new(self.known(self.groups.keys(), profiles.clone()))
+                Some(of) => Some(Arc::new(self.known(of.value.all(), filter.clone()))),
+                None if source.is_none() && !filter.is_empty() => {
+                    let all = by_filter.entry((None, filter.clone()));
+                    let all = all.or_insert_with_key(|(_, filter)| {
+                        let phones = self.phones.keys().chain(self.groups.keys());
+                        Arc::new(self.known(phones, filter.clone()))
                     });
                     Some(Arc::clone(all))
                 }
@@ -545,12 +675,12 @@ impl File {
             if source.is_some() {
                 let mut names = own.names.iter();
                 members.is_sure &= names.all(|name| self.is_among(name, &members.of))
-                    && own.has_only_profiles_of(&members.of);
+                    && own.filter.is_within(&members.of.filter);
             }
             members.of = own;
             members.is_named = true;
-        } else if !profiles.is_empty() {
-            members.of = self.known_among(&members.of, profiles, by_profile);
+        } else if !filter.is_empty() {
+            members.of = self.known_among(&members.of, filter, by_filter);
             members.is_named = true;
         }
         if members.of.varies {
@@ -592,11 +722,8 @@ impl File {
             let mut names = these.names.iter();
             names.any(|name| self.is_among(name, others))
         };
-        let mut profiles = one.of.profiles.iter();
-        let can_have_both = one.of.profiles.is_empty()
-            || two.of.profiles.is_empty()
-            || profiles.any(|profile| two.of.profiles.contains(profile));
-        can_have_both && (shares(&one.of, &two.of) || shares(&two.of, &one.of))
+        one.of.filter.can_share(&two.of.filter)
+            && (shares(&one.of, &two.of) || shares(&two.of, &one.of))
     }
 
     /// Those who do each step that does not say it itself.
@@ -747,11 +874,12 @@ impl File {
             }
         } else if choice.of.is_none()
             && choice.profile.is_none()
+            && choice.contract.is_none()
             && choice.at_gnb.is_none()
             && choice.step.is_none()
         {
-            let message = "this does not say whom to choose from, so add `of`, `profile`, `at_gnb` or \
-                           `step`";
+            let message = "this does not say whom to choose from, so add `of`, `profile`, `contract`, \
+                           `at_gnb` or `step`";
             let at = step.who.as_ref().map(|who| who.referenced);
             problems.add(at.unwrap_or(step.action.referenced), message.to_owned());
         }
@@ -764,8 +892,17 @@ impl File {
         if let Some(of) = &choice.of {
             self.check_named(&of.value, of.referenced, is_for, problems);
         }
-        if let Some(profiles) = &choice.profile {
-            self.check_chosen_profiles(step, profiles, problems);
+        let has_profile = |name: &Name| self.profiles.contains_key(name);
+        let has_contract = |name: &Name| self.contracts.contains_key(name);
+        let mut all_exist = true;
+        if let Some(names) = &choice.profile {
+            all_exist &= check_kinds(step, names, "profile", has_profile, problems);
+        }
+        if let Some(names) = &choice.contract {
+            all_exist &= check_kinds(step, names, "contract", has_contract, problems);
+        }
+        if all_exist {
+            self.check_somebody_fits(step, problems);
         }
         if let Some(gnbs) = &choice.at_gnb {
             if is_for == For::Phones {
@@ -801,36 +938,15 @@ impl File {
         check_count(choice.count.as_ref(), known, problems);
     }
 
-    /// Reports profiles that nobody has who could do the step.
-    fn check_chosen_profiles(
-        &self,
-        step: &StepFile,
-        profiles: &Spanned<Names>,
-        problems: &mut Problems,
-    ) {
-        let at = profiles.referenced;
-        if step.word().is_for() != For::Phones {
-            let message = "only phones have a profile, and this step is not for them".to_owned();
-            problems.add(at, message);
+    /// Reports a choice of profiles or contracts that nobody has who could do the step.
+    fn check_somebody_fits(&self, step: &StepFile, problems: &mut Problems) {
+        let Some((at, what)) = step.names_kind() else {
             return;
-        }
-        let places = profiles.value.places(at);
-        if places.is_empty() {
-            problems.add(at, "this list needs at least one name".to_owned());
-            return;
-        }
-        let mut all_exist = true;
-        for &(at, name) in &places {
-            if !self.profiles.contains_key(name) {
-                problems.add(at, no_profile(name));
-                all_exist = false;
-            }
-        }
-        problems.repeats(places, |name, place| format!("{name} is already {place}"));
+        };
         let of = step.choice().and_then(|choice| choice.of.as_ref());
         let mut named = of.map_or_default(|of| of.value.all()).into_iter();
-        if all_exist && step.members.of.names.is_empty() && named.all(|name| self.exists(name)) {
-            let message = "nobody who could do this step has such a profile".to_owned();
+        if step.members.of.names.is_empty() && named.all(|name| self.exists(name)) {
+            let message = format!("nobody who could do this step has such a {what}");
             problems.add(at, message);
         }
     }
@@ -903,4 +1019,35 @@ pub(super) fn check_count(count: Option<&Spanned<u32>>, of: Option<u32>, problem
         return;
     };
     problems.add(count.referenced, message);
+}
+
+/// Reports names of profiles or contracts that do not exist, or that make no sense here. `what` they are is
+/// one of both. Returns whether all is fine.
+fn check_kinds(
+    step: &StepFile,
+    names: &Spanned<Names>,
+    what: &str,
+    exists: impl Fn(&Name) -> bool,
+    problems: &mut Problems,
+) -> bool {
+    let at = names.referenced;
+    if step.word().is_for() != For::Phones {
+        let message = format!("only phones have a {what}, and this step is not for them");
+        problems.add(at, message);
+        return false;
+    }
+    let places = names.value.places(at);
+    if places.is_empty() {
+        problems.add(at, "this list needs at least one name".to_owned());
+        return false;
+    }
+    let mut all_exist = true;
+    for &(at, name) in &places {
+        if !exists(name) {
+            problems.add(at, format!("there is no {what} named {name}"));
+            all_exist = false;
+        }
+    }
+    problems.repeats(places, |name, place| format!("{name} is already {place}"));
+    all_exist
 }

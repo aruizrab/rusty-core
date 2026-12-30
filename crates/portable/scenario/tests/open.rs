@@ -270,7 +270,7 @@ fn lines_are_those_of_the_piece() {
         ),
         (
             "\n\nstop: {at: 1s}",
-            "3 unknown field `stop`, expected one of `phones`, `groups`, `profiles`, `copies`, `timeline`",
+            "3 unknown field `stop`, expected one of `phones`, `groups`, `profiles`, `contracts`, `copies`, `timeline`",
         ),
         (
             "timeline:\n  go: {at: 1ms, who: nobody, do: register}",

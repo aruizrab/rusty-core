@@ -9,7 +9,7 @@ use rusty_core_types::{Snssai, Supi};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::{Authentication, Device, Group, GroupTraffic, Name, Subscription, chance};
+use crate::{Authentication, ContractMix, Device, Group, GroupTraffic, Name, Subscription, chance};
 
 /// What phones are and do by themselves. Those of a group share it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -46,6 +46,10 @@ pub struct Profile {
     /// phones of a group have this or none.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub mobility: Option<Mobility>,
+    /// Which contracts these phones have, in all groups together. Only a profile with a name has this, and
+    /// only if [`Group::contract`] is absent.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub contract: Option<ContractMix>,
 }
 
 impl Profile {
@@ -81,7 +85,7 @@ pub struct Portion {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Mix(
     /// The place of the portion for each phone. Empty if there is only one.
-    Vec<u8>,
+    pub(crate) Vec<u8>,
 );
 
 impl Mix {

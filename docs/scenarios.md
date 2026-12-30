@@ -255,6 +255,7 @@ that support JSON Schema use it for completion when the file starts with:
 | `limits` | What cells and links [can carry](#limits-of-the-network). Can be absent, and then nothing has a limit |
 | `gnbs` | Simulated base stations, by name |
 | `phones` | Simulated phones, by name, and whether the core knows them |
+| `contracts` | What the network lets phones do, by the name of the [contract](#contracts). Can be absent |
 | `profiles` | What phones of groups are and do by themselves, by the name of the [profile](#profiles). Can be absent |
 | `groups` | [Groups](#groups) of phones that belong together. Can be absent |
 | `timeline` | What happens and when, as [steps](#steps) with names: what phones do, what goes [wrong](#faults) on purpose, and what the operator of the network changes |
@@ -265,7 +266,7 @@ Quote identifiers that consist only of digits, such as `"1"` or `"000001"`.
 `validate` also reads them without quotes, but an editor takes them for numbers
 and marks them as wrong.
 
-Every section but `radio`, `limits`, `profiles` and `groups` is required, and unknown keys are errors, so a file
+Every section but `radio`, `limits`, `contracts`, `profiles` and `groups` is required, and unknown keys are errors, so a file
 never relies on something that this version ignores.
 
 Everything needs a name of its own, because steps and the output only have that to tell things apart. So a gNB, a
@@ -480,11 +481,11 @@ which then keeps the 1 Gbit/s of its subscription until it registers again.
 
 #### Rates that are kept
 
-**As soon as a step of the scenario has `session_rate` or `phone_rate`, phones, gNBs and UPFs keep to all rates in the
-whole run**, and drop what is more. That includes the time before and after the step, and rates that no step changed,
-such as the usual 50 Mbit/s from a data session and 100 Mbit/s to it. In a run without such a step, nobody drops
-anything because of a rate. If a step that [is added to a live run](control-api.md#calls) has one of them, that counts from
-then on.
+**As soon as a scenario has [`contracts`](#contracts), or a step with `session_rate` or `phone_rate`, phones, gNBs and
+UPFs keep to all rates in the whole run**, and drop what is more. That includes the time before and after the step, and
+rates that neither a contract nor a step says, such as the usual 50 Mbit/s from a data session and 100 Mbit/s to it. In
+other runs, nobody drops anything because of a rate. If a contract or such a step [is added to a live
+run](control-api.md#calls), that counts from then on.
 
 | Rate | Who drops what is more |
 |---|---|
@@ -740,13 +741,14 @@ timeline:
 | `{of: fans, share: "80%"}` | A share of them |
 | `{of: fans, count: 20}` | Exactly so many of them. More than the group has are refused |
 | `{of: village, profile: resident}` | Those of them who have this [profile](#profiles). With a list, one of these |
+| `{contract: basic}` | The phones with this [contract](#contracts). With a list, one of these |
 | `{at_gnb: north}` | The phones that are registered and use this gNB at the moment when the step begins. With a list, one of these |
 | `{step: stream}` | Those who have begun the step `stream` by then |
 | `{of: fans, except: stream}` | Those who have not. Both keys take the name of one step |
 
 The keys of a choice work together: `{of: fans, at_gnb: north, share: "50%"}` is about half of the fans that are there.
 `share` and `count` choose last, from those who are left by the others.
-With `profile`, `at_gnb` or `step` alone, all phones and groups count. To choose from gNBs or core functions, always say `of`.
+With `profile`, `contract`, `at_gnb` or `step` alone, all phones and groups count. To choose from gNBs or core functions, always say `of`.
 `share`, `count` and `except` need one of the other keys.
 
 - **A `share` is the chance of each one**, so a small group can miss it: 80% of 200 fans were 154 in the example.
@@ -932,6 +934,7 @@ timeline:
 | `authentication` P | How they prove who they are, as in `phones` | `5g_aka` |
 | `slice` P | The only slice in their subscription | All slices of the network |
 | `requested_slices` P | The slices that each phone asks for, up to 8. They need not be in the subscription or the network | The core chooses |
+| `contract` P | The [contracts](#contracts) of the phones. Does not go with `slice` | The usual rates |
 | `open_session_after` P | Time from when a phone starts to register until it opens data session 1, with IPv4, each time that the timeline makes it register. More than zero. If it is not registered by then, it opens the session as soon as it is. If the timeline makes it register again or leave before, it does not | No data session by itself |
 | `device` P | Kind of [device](#traffic), which decides what the phones send | No kind |
 | `traffic` P | What the phones send and get, instead of what the `device` does | That of the `device`, or none |
@@ -988,7 +991,7 @@ timeline:
 - **A share can be too small for a group.** 1% of 20 phones is none. `validate` then prints a hint, and the file is
   valid all the same. It also does that for a step that is for a profile that none of its phones got. A group can have up to 100 profiles.
 - **A profile can have the keys that are marked with P** in the table above. A group with `profile` can't have them, with
-  one exception: `subscription`, `authentication`, `slice`, `requested_slices` and `server` can be in the group if none of
+  one exception: `subscription`, `authentication`, `slice`, `requested_slices`, `contract` and `server` can be in the group if none of
   its profiles has the same key. A group with one kind of phones needs no profile.
 - **Where phones are is up to the group**, and how they move to the profile. So one group can have cameras that stand
   still and people who walk, in the same `area`.
@@ -996,6 +999,48 @@ timeline:
   group with `count: 1`.
 
 The dataset says [which phone has which profile](datasets.md#phones).
+
+### Contracts
+
+A profile says what a phone does, and a contract what the network lets it do. Try
+[`contracts.yaml`](../scenarios/contracts.yaml).
+
+```yaml
+contracts:
+  basic:
+    session_rate: {uplink: 2Mbps, downlink: 10Mbps}
+  fast:
+    session_rate: {uplink: 100Mbps, downlink: 500Mbps}
+    phone_rate: {downlink: 400Mbps}
+
+groups:
+  people:
+    # and everything else that a group needs
+    profile: resident
+    contract: {basic: "80%", fast: "20%"}
+
+timeline:
+  leave: {at: 1h, who: {contract: basic}, do: deregister}
+```
+
+| Key of a contract | Says | If absent |
+|---|---|---|
+| `session_rate` | The most that each data session may use, as `uplink`, `downlink` or both | 50 Mbit/s up, 100 Mbit/s down |
+| `phone_rate` | The most that all data sessions of a phone may use together | 1 Gbit/s in each direction |
+
+- **`contract` is a name, a list for equal parts, or names with shares**, as `profile` is. A group can have it, or a
+  profile, but not both for one phone. A phone in `phones` can have the name of one.
+- **How many phones have a contract is exact**, among the phones that this `contract` is for: those of the group, or all
+  phones with the profile in all groups together. Which ones these are is random and has nothing to do with their
+  profiles. Phones that are [added to a live run](control-api.md#calls) share a mix only with those that are added at the
+  same time, so nobody gets another contract because of them.
+- **With `contracts`, everybody keeps to all rates**, as [Rates that are kept](#rates-that-are-kept) says. For a phone
+  without a contract, these are the usual ones.
+- **A step `change_policy` wins over the contract**, for the time that it holds and only for what it says.
+- **A phone with one data session never gets more than its `session_rate`**, also if `phone_rate` is higher. `validate`
+  prints a hint about that.
+
+Included data, prices and priorities will follow. [ADR 23](adr/0023-contracts.md) has the plan.
 
 ### Movement
 
@@ -1519,7 +1564,8 @@ The hash identifies what a scenario means. It stays the same when you change:
 - formatting, comments or the order of keys, names, slices, interfaces and formats;
 - how a time is written, such as `1s` or `1000ms`;
 - whether a default is spelled out;
-- the shares of [profiles](#profiles), if each still has the same number of phones.
+- the shares of [profiles](#profiles), if each still has the same number of phones;
+- how a mix of [contracts](#contracts) is written, such as `[basic, fast]` or both with `"50%"`.
 
 It also leaves out the seed, so runs of one scenario with several seeds share a
 hash. Record both. A new version of Rusty Core may change the hash of a file

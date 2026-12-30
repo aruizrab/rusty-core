@@ -11,7 +11,10 @@ use rusty_core_types::Supi;
 use serde::{Serialize, Serializer};
 use serde_json::{Value, json};
 
-use crate::{Movement, Name, Phone, Portion, Profile, Scenario, Subscription, What, chance};
+use crate::{
+    ContractMix, Contracts, Movement, Name, Phone, Portion, Profile, Scenario, Subscription, What,
+    chance,
+};
 
 /// Phones that belong together.
 ///
@@ -31,6 +34,11 @@ pub struct Group {
     /// Its phones by what they are and do, at least one portion. Each has a name if there are
     /// several, and they are in the order of these names.
     pub portions: Vec<Portion>,
+    /// Which contracts its phones have, if the group says that and not their profiles.
+    pub contract: Option<ContractMix>,
+    /// Which text brought it into the run, if its phones share the contracts of a profile with others that
+    /// came with it: 0 for the scenario itself. It is not a part of the hash.
+    pub(crate) added_at: u64,
 }
 
 /// A phone, and what it got from its group and the seed.
@@ -45,6 +53,8 @@ pub struct Member<'a> {
     pub group: Option<&'a Name>,
     /// Its profile, if it has one.
     pub profile: Option<&'a Name>,
+    /// Its contract, if it has one.
+    pub contract: Option<Name>,
     /// What the seed decided for it once and for the whole run, by the key in the file. The place
     /// of a phone that stays there is its `position`, in centimeters. Numbers of its traffic have the way
     /// to them, such as `traffic/video/downlink/rate`: nanoseconds, octets or bits per second.
@@ -59,6 +69,8 @@ impl Serialize for Group {
             count: u32,
             first_supi: Supi,
             gnbs: &'a [Name],
+            #[serde(skip_serializing_if = "Option::is_none")]
+            contract: Option<&'a ContractMix>,
             #[serde(flatten)]
             phones: Phones<'a>,
         }
@@ -74,6 +86,7 @@ impl Serialize for Group {
             count: self.count,
             first_supi: self.first_supi,
             gnbs: &self.gnbs,
+            contract: self.contract.as_ref(),
             phones: match self.portions.as_slice() {
                 [
                     Portion {
@@ -144,6 +157,28 @@ impl Group {
     }
 }
 
+/// The profile and the contract of a phone.
+type Kind<'a> = (Option<&'a Name>, Option<&'a Name>);
+
+impl Group {
+    /// Each profile with each contract that at least one phone of this group, which has this name, has.
+    fn kinds<'a>(&'a self, name: &Name, seed: u64, contracts: &'a Contracts) -> BTreeSet<Kind<'a>> {
+        if contracts.names().is_empty() {
+            let there = self.counts().filter(|(_, count)| *count > 0);
+            return there
+                .map(|(portion, _)| (portion.name.as_ref(), None))
+                .collect();
+        }
+        let mix = self.mix(seed);
+        let kinds = (0..self.count).map(|index| {
+            let portion = self.portions.get(mix.portion(index));
+            let profile = portion.and_then(|portion| portion.name.as_ref());
+            (profile, contracts.of(name, index))
+        });
+        kinds.collect()
+    }
+}
+
 impl Scenario {
     /// When the phones stop sending traffic, so that what they asked for still arrives.
     #[must_use]
@@ -159,6 +194,7 @@ impl Scenario {
     #[must_use]
     pub fn every_phone(&self) -> BTreeMap<Name, Phone> {
         let mut phones = self.phones.clone();
+        let contracts = self.group_contracts();
         for (group_name, group) in &self.groups {
             let all: Arc<[Name]> = group.gnbs.as_slice().into();
             let mix = group.mix(self.seed);
@@ -172,6 +208,7 @@ impl Scenario {
                     authentication: profile.authentication,
                     slice: profile.slice,
                     requested_slices: profile.requested_slices.clone(),
+                    contract: contracts.of(group_name, index).cloned(),
                     movement: group.movement(profile, self.seed, index, &all),
                 };
                 Some((group_name.of_phone(index), phone))
@@ -192,11 +229,14 @@ impl Scenario {
             supi: phone.supi,
             group: None,
             profile: None,
+            contract: phone.contract.clone(),
             values: BTreeMap::new(),
         });
         let seed = self.seed;
+        let contracts = Arc::new(self.group_contracts());
         let of_groups = self.groups.iter().flat_map(move |(name, group)| {
             let mix = group.mix(seed);
+            let contracts = Arc::clone(&contracts);
             (0..group.count).filter_map(move |index| {
                 let portion = group.portions.get(mix.portion(index))?;
                 let supi = group.supi(index);
@@ -205,6 +245,7 @@ impl Scenario {
                     supi,
                     group: Some(name),
                     profile: portion.name.as_ref(),
+                    contract: contracts.of(name, index).cloned(),
                     values: group.drawn(&portion.profile, seed, index),
                 })
             })
@@ -212,26 +253,47 @@ impl Scenario {
         listed.chain(of_groups)
     }
 
-    /// The steps that choose phones by their profile, although nobody has one of these.
+    /// The steps that choose phones by their profile or contract, although nobody has what they ask
+    /// for.
     pub(crate) fn for_nobody(&self) -> impl Iterator<Item = &Name> {
-        let mut mixes = BTreeMap::new();
-        let of_groups = self.groups.iter().map(|(name, group)| {
-            let there = group.counts().filter(|(_, count)| *count > 0);
-            let there = there.filter_map(|(portion, _)| portion.name.as_ref());
-            (name, there.collect::<BTreeSet<_>>())
-        });
+        let contracts = self.group_contracts();
+        let of_groups = self
+            .groups
+            .iter()
+            .map(|(name, group)| (name, group.kinds(name, self.seed, &contracts)));
         let of_groups: BTreeMap<_, _> = of_groups.collect();
-        let of_all: BTreeSet<_> = of_groups.values().flatten().copied().collect();
-        let steps = self.timeline.iter().filter(move |(_, step)| {
+        let of_phones = self
+            .phones
+            .values()
+            .map(|phone| (None, phone.contract.as_ref()));
+        let of_phones: BTreeSet<_> = of_phones.collect();
+        let of_all: BTreeSet<_> = of_groups
+            .values()
+            .flatten()
+            .chain(&of_phones)
+            .copied()
+            .collect();
+        let mut mixes = BTreeMap::new();
+        let mut found = Vec::new();
+        for (name, step) in &self.timeline {
             let What::Phones { who, .. } = &step.what else {
-                return false;
+                continue;
             };
-            if who.profiles.is_empty() {
-                return false;
+            if who.profiles.is_empty() && who.contracts.is_empty() {
+                continue;
             }
+            let fits = |&(profile, contract): &Kind<'_>| {
+                let is_in = |all: &[Name], own: Option<&Name>| {
+                    all.is_empty() || own.is_some_and(|own| all.contains(own))
+                };
+                is_in(&who.profiles, profile) && is_in(&who.contracts, contract)
+            };
             let mut has_it = |of: &Name| {
+                if let Some(phone) = self.phones.get(of) {
+                    return fits(&(None, phone.contract.as_ref()));
+                }
                 if let Some(there) = of_groups.get(of) {
-                    return who.profiles.iter().any(|name| there.contains(name));
+                    return there.iter().any(fits);
                 }
                 let Some((name, number)) = of.as_phone_of_group() else {
                     return false;
@@ -239,18 +301,22 @@ impl Scenario {
                 let Some(group) = self.groups.get(&name) else {
                     return false;
                 };
+                let index = number.saturating_sub(1);
+                let contract = contracts.of(&name, index);
                 let mix = mixes.entry(name).or_insert_with(|| group.mix(self.seed));
-                let portion = group.portions.get(mix.portion(number.saturating_sub(1)));
-                let name = portion.and_then(|portion| portion.name.as_ref());
-                name.is_some_and(|name| who.profiles.contains(name))
+                let portion = group.portions.get(mix.portion(index));
+                fits(&(portion.and_then(|portion| portion.name.as_ref()), contract))
             };
-            if who.of.is_empty() {
-                !who.profiles.iter().any(|name| of_all.contains(name))
+            let is_for_somebody = if who.of.is_empty() {
+                of_all.iter().any(fits)
             } else {
-                !who.of.iter().any(&mut has_it)
+                who.of.iter().any(&mut has_it)
+            };
+            if !is_for_somebody {
+                found.push(name);
             }
-        });
-        steps.map(|(name, _)| name)
+        }
+        found.into_iter()
     }
 
     /// How many phones it has, with those of the groups. This takes no time, however many there

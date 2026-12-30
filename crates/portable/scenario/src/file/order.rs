@@ -234,7 +234,7 @@ fn steps_of<'a>(
                 most,
             };
             before = before.saturating_add(count);
-            let profiles = &members.of.profiles;
+            let profiles = &members.of.filter.profiles;
             let mix = mixes.get(who).map_or(&[][..], Vec::as_slice);
             let mut is_for_all = true;
             for &profile in mix {
