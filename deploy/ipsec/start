@@ -4,7 +4,7 @@
 set -eu
 nft --file /etc/ipsec/firewall.nft # First, so that nothing goes out before strongSwan is ready.
 cp -r "/keys/$1/." /etc/swanctl
-/usr/lib/ipsec/charon &
+stdbuf --output=L /usr/lib/ipsec/charon & # With each line of its log at once.
 trap 'kill $!' TERM INT
 until swanctl --stats >/dev/null 2>&1; do sleep 0.2; done
 swanctl --load-all --noprompt

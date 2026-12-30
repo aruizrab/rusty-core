@@ -926,8 +926,7 @@ fn a_phone_that_makes_this_its_first_gnb_is_no_guest() {
     let mut bench = serving();
     let done = bench.phone(PHONE, Uplink::Release);
     assert_eq!(done, [LEFT, to_first(stops(lost))]);
-    let done = bench.phone(PHONE, Uplink::Release);
-    assert_eq!(done, [unexpected(PHONE)]);
+    assert_eq!(bench.phone(PHONE, Uplink::Release), []);
 
     // It comes from its first gNB for good.
     let mut bench = connected();

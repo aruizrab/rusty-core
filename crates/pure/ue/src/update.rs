@@ -18,6 +18,7 @@ use serde::{Deserialize, Serialize};
 use crate::{
     Ctx, Event, Failure, Phone, Registered, SessionFailure, State, Timer, Uplink,
     registration::{ANSWER_TIMEOUT, LONG_PAUSE, MAX_ATTEMPTS, SHORT_PAUSE},
+    release::RELEASE_TIMEOUT,
     session::CAPABILITY,
 };
 
@@ -27,7 +28,8 @@ pub(crate) enum Update {
     /// The phone asks as soon as nothing else goes on.
     Needed,
     /// The network wants to be asked, but only after it has ended the connection (§5.4.4.3).
-    AfterRelease,
+    /// T3540 runs.
+    AfterRelease(TimerId),
     /// The network has not answered yet.
     Asking {
         /// T3510. It stops while T3520 runs.
@@ -43,7 +45,8 @@ pub(crate) enum Update {
 
 impl Update {
     pub(crate) fn stop(self, ctx: &mut Ctx<'_>) {
-        if let Self::Pausing(timer)
+        if let Self::AfterRelease(timer)
+        | Self::Pausing(timer)
         | Self::Asking {
             answer_due: Some(timer),
             ..
@@ -97,7 +100,7 @@ impl Registered {
         match self.update.as_deref_mut() {
             Some(Update::Asking { again, .. }) => *again = true,
             // The next attempt says it.
-            Some(Update::Needed | Update::AfterRelease | Update::Pausing(_)) => {}
+            Some(Update::Needed | Update::AfterRelease(_) | Update::Pausing(_)) => {}
             None => self.update = Some(Box::new(Update::Needed)),
         }
     }
@@ -109,7 +112,8 @@ impl Registered {
             return self.needs_update();
         }
         self.only_periodic = false;
-        if let Some(update) = self.update.replace(Box::new(Update::AfterRelease)) {
+        let timer = ctx.set_timer(RELEASE_TIMEOUT, Timer::ReleaseForUpdate);
+        if let Some(update) = (self.update).replace(Box::new(Update::AfterRelease(timer))) {
             update.stop(ctx);
         }
     }
@@ -118,7 +122,7 @@ impl Registered {
     pub(crate) fn has_to_update_first(&self) -> bool {
         matches!(
             self.update.as_deref(),
-            Some(Update::AfterRelease | Update::Asking { .. })
+            Some(Update::AfterRelease(_) | Update::Asking { .. })
         )
     }
 
@@ -195,7 +199,7 @@ impl Phone {
             Some(Update::Needed) => (true, true),
             // Another AMF may have to answer, so the gNB must not learn who knows the phone
             // (TS 23.502 §4.2.4.2, step 4).
-            Some(Update::AfterRelease) => (!registered.connected, false),
+            Some(Update::AfterRelease(_)) => (!registered.connected, false),
             _ => (false, true),
         };
         if !is_needed
@@ -251,12 +255,30 @@ impl Phone {
             };
             self.send_signaling(connect, ctx);
         }
-        registered.update = Some(Box::new(Update::Asking {
+        let asking = Update::Asking {
             answer_due: Some(ctx.set_timer(ANSWER_TIMEOUT, Timer::Registration)),
             request: whole,
             again: false,
-        }));
+        };
+        if let Some(waited) = registered.update.replace(Box::new(asking)) {
+            waited.stop(ctx);
+        }
         State::Registered(registered)
+    }
+
+    /// T3540 expired: the network did not end the connection, so the phone does (§5.3.1.3 e). It
+    /// keeps a connection that has a user plane.
+    pub(crate) fn stop_waiting_for_release(
+        &mut self,
+        registered: Registered,
+        ctx: &mut Ctx<'_>,
+    ) -> State {
+        if !registered.connected || registered.sessions.have_user_plane() {
+            return State::Registered(registered);
+        }
+        self.drop_connection(ctx);
+        let registered = self.disconnected(registered, ctx);
+        self.stay(registered, ctx)
     }
 
     /// The network accepted the update (§5.5.1.3.4).
@@ -345,7 +367,7 @@ impl Phone {
             }
         };
         self.update_later(&mut registered, failure, ctx);
-        State::Registered(self.disconnected(registered, ctx))
+        self.refused(registered, ctx)
     }
 
     /// An update ended without an answer of the network, because the connection failed

@@ -60,7 +60,8 @@
 //!   a session cannot remove a flow.
 //! - Pages go out at once, not only when a phone listens (TS 38.304 §7.1), and never get lost in a
 //!   full cell.
-//! - It learns at once that a phone is gone.
+//! - It learns at once that a phone is gone. If it does not, only `inactivity_timer` ends the
+//!   connection of a phone that has been quiet for long.
 //! - It says how it protects packets on the radio, but the simulated radio does nothing for that.
 //! - The packets of a phone with two gNBs still all go through the first one (issue #741), and
 //!   nothing in a scenario makes a phone use two (issue #743). A handover ends the use of a second
@@ -458,11 +459,10 @@ impl Gnb {
             Uplink::StopListening(identity) => self.listeners.remove(identity, phone),
             Uplink::Silence => self.hears_nothing(phone, ctx),
             Uplink::Release => {
-                let was_guest =
-                    self.leave_phone(phone, CauseRadioNetwork::RadioConnectionWithUeLost, ctx);
-                if !self.lose(phone, ReleaseReason::PhoneLost, ctx) && !was_guest {
-                    ctx.emit(|| Event::Unexpected { from: phone });
-                }
+                // Often there is no connection any more, because the phone did not hear that the
+                // gNB ended it.
+                self.leave_phone(phone, CauseRadioNetwork::RadioConnectionWithUeLost, ctx);
+                self.lose(phone, ReleaseReason::PhoneLost, ctx);
             }
         }
     }

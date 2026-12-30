@@ -207,10 +207,10 @@ undo that, except for `ip_forward`. If nothing else on the machine needs it, suc
 
 ## Who may attach
 
-**N2 and N3 are not encrypted, and nothing in them proves who a gNB is.** 3GPP asks for IPsec on both, unless the place is
-physically secure (TS 33.501 §9.2, §9.3). Usual simulators do not have it, and neither does the core itself. So unless you [protect the links](#links-to-other-machines), whoever reaches
-the ports can be a gNB, gets the keys with which it talks to its phones, and reads what they send. Whoever can only
-listen reads that too.
+**N2 and N3 are not encrypted, and nothing in them proves who a gNB is.** 3GPP asks for IPsec on both, unless the place
+is physically secure (TS 33.501 §9.2, §9.3). Usual simulators do not have it, and neither does the core itself. So
+unless you [protect the links](#links-to-other-machines), whoever reaches the ports can be a gNB, gets the keys with
+which it talks to its phones, and reads what they send. Whoever can only listen reads that too.
 
 What the core does about it:
 
@@ -275,8 +275,9 @@ In these files, the core has the address `10.200.53.11` and the gNB `10.200.53.2
    ```
 
 Then set `protected_links: true` in the configuration of the core, so that it does not warn at every start. It cannot
-check that itself. Start the core and the gNB. `sudo swanctl --list-sas` shows the connection once the gNB sent
-something, and `sudo nft list table inet radio_links` how many packets the firewall dropped.
+check that itself. The same setting fits links that need no IPsec, because the place is physically secure. Start the
+core and the gNB. `sudo swanctl --list-sas` shows the connection as soon as strongSwan runs on both, and `sudo nft list
+table inet radio_links` how many packets the firewall dropped.
 
 - **The firewall is not optional.** It drops everything for N2 and N3 that is not in IPsec. Without it, other machines
   still reach the core without a certificate, and the two talk unencrypted if strongSwan does not run. It adds its own
@@ -285,11 +286,13 @@ something, and `sudo nft list table inet radio_links` how many packets the firew
   list table inet radio_links` shows whether they are there.
 - The firewall sees only what the machine itself sends and receives, not what it passes on. So a core or gNB in a
   container has to use the network of the machine, with `--network host`.
+- If strongSwan or one of the machines crashes, the link comes back by itself, seconds after strongSwan runs there again.
+  The gNB then has to connect to the core again, if that restarted too.
 - For another gNB, make its certificate with the same command and directory, and add a second connection with its address
   to `core.conf`.
-- A certificate is valid for a year. For a new one, run the command again, copy the files to that machine as in step 1, and
-  run `sudo systemctl restart strongswan` there. That interrupts the link for a moment. With `reload`, a connection that is
-  there keeps the old one. The two check each other's every day.
+- A certificate is valid for a year. For a new one, run the command again, copy the files to that machine as in step 1,
+  and run `sudo systemctl restart strongswan` there. That interrupts the link for a moment. With `reload`, a gNB keeps
+  the old one for a connection that is there. The two check each other's every day.
 - To shut a gNB out, take its connection out of `core.conf` and restart strongSwan. There are no lists of revoked
   certificates, which TS 33.310 §6.1.3 wants. If you need them, use an authority of your own.
 - Between the two, nothing may change addresses, such as a router with NAT.

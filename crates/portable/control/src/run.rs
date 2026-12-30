@@ -555,7 +555,7 @@ impl Run {
         let kept = self.events.memory();
         let run = &self.playback.simulation().sim;
         let reached = self.meter.after_step(run, self.events.count(), kept);
-        if let Some(limit) = reached.filter(|_| !self.playback.has_ended()) {
+        if let Some(limit) = reached {
             return Err(Problem::Reached(limit));
         }
         Ok(pause)
