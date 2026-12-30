@@ -3,8 +3,8 @@
 use rusty_core_codec::ngap::{
     self, AmfUeNgapId, Cause, CauseMisc, CauseNas, CauseProtocol, CauseRadioNetwork,
     CriticalityDiagnostics, DownlinkNasTransport, DownlinkRanStatusTransfer, ErrorIndication,
-    HandoverFailure, InitialContextSetupFailure, InitialUeMessage, NasPdu, NgReset,
-    PathSwitchRequest, PduSessionResourceModifyRequest, PduSessionResourceNotify,
+    HandoverFailure, InitialContextSetupFailure, InitialUeMessage, NasPdu, NgReset, OverloadStart,
+    OverloadStop, PathSwitchRequest, PduSessionResourceModifyRequest, PduSessionResourceNotify,
     PduSessionResourceReleaseCommand, PduSessionResourceSetupRequest, RanUeNgapId,
     TriggeringMessage, UeContextModificationFailure, UeContextReleaseCommand, UeNgapIds,
     UplinkNasTransport,
@@ -485,6 +485,8 @@ fn refuse(gnb: NodeId, message: &ngap::Message, ctx: &mut Ctx<'_, Amf>) {
     }
     let (procedure_code, amf_ue_id, ran_ue_id) = match message {
         ngap::Message::NgReset(_) => (NgReset::PROCEDURE_CODE, None, None),
+        ngap::Message::OverloadStart(_) => (OverloadStart::PROCEDURE_CODE, None, None),
+        ngap::Message::OverloadStop(_) => (OverloadStop::PROCEDURE_CODE, None, None),
         ngap::Message::InitialUeMessage(message) => (
             InitialUeMessage::PROCEDURE_CODE,
             None,

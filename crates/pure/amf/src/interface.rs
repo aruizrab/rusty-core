@@ -133,6 +133,9 @@ pub enum Timer {
     /// The mobile reachable timer, and then the implicit de-registration timer: a phone without a
     /// connection has to say that it is still there.
     Reachability(Supi),
+    /// The gNBs are asked for more or fewer phones, while the AMF has [too much to do](Message::Overloaded) and until it
+    /// has recovered.
+    Overload,
     /// The new gNB of a phone and the SMFs have to prepare a handover, and then the phone has to
     /// arrive. Or it moved already, and only the SMFs have to do something.
     Handover(AmfUeNgapId),

@@ -258,13 +258,18 @@ fn a_run_can_be_saved_while_messages_wait() {
 #[test]
 fn a_part_of_the_phones_waits_as_long_as_all() {
     let mean = |scale: &str, count: &str| {
-        // All of them come within 2 s, and the AMF needs longer than that for them.
+        // All of them come within 2 s, and the AMF needs longer than that for them. Nobody is turned away, which would
+        // depend on chance.
+        let amf = "{at_once: 1, time: 2ms, back_off: none, ask_gnbs: none}";
         let yaml = small("{amf: {at_once: none, time: 0ms}}", "")
-            .replacen("{at_once: none, time: 0ms}", "{at_once: 1, time: 2ms}", 1)
+            .replacen("{at_once: none, time: 0ms}", amf, 1)
             .replacen("limits:\n", &format!("limits:\n  scale: {scale}\n"), 1)
             .replacen("count: 20", count, 1)
             .replacen("do: register}", "do: register, over: 2s}", 1);
-        let (simulation, seen) = run(&yaml);
+        let mut simulation = simulation(&yaml);
+        let mut seen = Seen::default();
+        let end = Time::from_nanos(10_000_000_000);
+        simulation.sim.run_until(end, &mut seen);
         let took = &seen.took[&node(&simulation, "amf")];
         // Whatever the scale, a message without others before it takes its usual time.
         assert_eq!(
@@ -301,11 +306,10 @@ capture: {interfaces: []}
 stop: {at: 2000s}
 "#;
 
-/// How many of them are registered in the end.
-fn registered(yaml: &str) -> usize {
-    let mut simulation = simulation(yaml);
-    // Longer than the 30 minutes for which a phone stays away at most that knows no keys of the network.
-    let end = Time::from_nanos(2_000_000_000_000);
+/// How many of them are registered at this time, in seconds.
+fn registered(functions: &str, at: u64) -> usize {
+    let mut simulation = simulation(&CROWD.replacen("time: 5ms", functions, 1));
+    let end = Time::from_nanos(at * 1_000_000_000);
     simulation.sim.run_until(end, &mut ());
     let phones = simulation.sim.nodes();
     let phones =
@@ -313,10 +317,17 @@ fn registered(yaml: &str) -> usize {
     phones.count()
 }
 
+/// Longer than the 30 minutes for which a phone stays away at most that knows no keys of the network.
 #[test]
 fn an_amf_that_turns_phones_away_serves_all_of_them_in_the_end() {
-    assert_eq!(registered(CROWD), 600);
+    assert_eq!(registered("time: 5ms, ask_gnbs: none", 2000), 600);
     // Without that, it works for phones that have already given up.
-    let without = registered(&CROWD.replacen("5ms", "5ms, back_off: none", 1));
-    assert!(without < 300, "{without}");
+    let without = registered("time: 5ms, back_off: none, ask_gnbs: none", 300);
+    assert!(without < 200, "{without}");
+}
+
+/// The gNBs keep so many away that the AMF has time for the others.
+#[test]
+fn an_amf_that_asks_the_gnbs_for_help_is_soon_done() {
+    assert_eq!(registered("time: 5ms, back_off: none", 120), 600);
 }

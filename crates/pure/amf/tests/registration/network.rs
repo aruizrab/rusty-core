@@ -298,6 +298,8 @@ pub(crate) fn config() -> Config {
         gnbs: None,
         limits: None,
         back_off: Some(BACK_OFF),
+        // Most tests look at what one phone and its gNB hear.
+        ask_gnbs: None,
         ciphering: NasAlgorithm::Aes,
         periodic_update: PERIODIC_UPDATE,
         ausf: AUSF,

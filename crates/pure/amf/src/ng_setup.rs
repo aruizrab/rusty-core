@@ -64,6 +64,7 @@ impl Amf {
             };
             self.gnbs.insert(from, known);
             ctx.emit(|| Event::GnbAccepted(gnb));
+            self.ask_new_gnb(from, ctx);
             self.report_slices(ctx);
         }
     }

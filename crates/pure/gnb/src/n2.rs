@@ -7,9 +7,9 @@ use rusty_core_codec::ngap::{
     DownlinkNasTransport, ErrorIndication, HandoverCancel, HandoverNotify,
     HandoverPreparationFailure, InitialContextSetupFailure, InitialContextSetupRequest,
     InitialContextSetupResponse, InitialUeMessage, Message as Ngap, NgReset, NgSetupFailure,
-    NgSetupResponse, Paging, RanUeNgapId, Received, TimeToWait, TriggeringMessage,
-    UeContextReleaseCommand, UeContextReleaseComplete, UeContextReleaseRequest, UeNgapIds,
-    UplinkNasTransport, UplinkRanStatusTransfer,
+    NgSetupResponse, OverloadStart, OverloadStop, Paging, RanUeNgapId, Received, TimeToWait,
+    TriggeringMessage, UeContextReleaseCommand, UeContextReleaseComplete, UeContextReleaseRequest,
+    UeNgapIds, UplinkNasTransport, UplinkRanStatusTransfer,
 };
 use rusty_core_crypto::key::KGnb;
 
@@ -118,6 +118,12 @@ impl Gnb {
             Ngap::NgReset(reset) if self.setup == Setup::Complete => {
                 self.reset(reset, ignored, ctx);
             }
+            Ngap::OverloadStart(message) if self.setup == Setup::Complete => {
+                self.amf_overloaded(Some(&message), ignored, ctx);
+            }
+            Ngap::OverloadStop(_) if self.setup == Setup::Complete => {
+                self.amf_overloaded(None, ignored, ctx);
+            }
             Ngap::ErrorIndication(error) => self.error_reported(&error, ctx),
 
             message => self.refuse_request(message, ctx),
@@ -129,6 +135,8 @@ impl Gnb {
         match message {
             Ngap::Paging(_) => self.refuse(Paging::PROCEDURE_CODE, (None, None), ctx),
             Ngap::NgReset(_) => self.refuse(NgReset::PROCEDURE_CODE, (None, None), ctx),
+            Ngap::OverloadStart(_) => self.refuse(OverloadStart::PROCEDURE_CODE, (None, None), ctx),
+            Ngap::OverloadStop(_) => self.refuse(OverloadStop::PROCEDURE_CODE, (None, None), ctx),
             Ngap::NgSetupRequest(_) => {
                 let failure = NgSetupFailure {
                     cause: Some(WRONG_STATE),
@@ -227,6 +235,8 @@ impl Gnb {
 
     fn accepted(&mut self, response: NgSetupResponse, ctx: &mut Ctx<'_>) {
         self.setup = Setup::Complete;
+        // An AMF that still has too much to do says so again.
+        self.overload = None;
         self.stop_setup_timer(ctx);
         self.links.belongs_to(&response.served_guamis);
         ctx.emit(|| Event::SetupComplete { amf: response.name });

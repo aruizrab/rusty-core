@@ -157,6 +157,7 @@ fn a_gnb_of_another_network_is_refused_and_stays_down() {
         gnbs: None,
         limits: None,
         back_off: None,
+        ask_gnbs: None,
         ciphering: NasAlgorithm::Aes,
         periodic_update: amf::PERIODIC_UPDATE,
         ausf: node(&original, "ausf"),

@@ -4,10 +4,13 @@ mod common;
 
 use std::collections::BTreeSet;
 
-use common::{Bench, Did, GNB, OTHER_PHONE, PHONE, connect, nas};
-use rusty_core_codec::ngap::RrcEstablishmentCause;
-use rusty_core_gnb::{Downlink, Event, Uplink};
-use rusty_core_node::NodeId;
+use common::{AMF, Bench, Did, GNB, OTHER_PHONE, PHONE, connect, nas, setup_response};
+use rusty_core_codec::ngap::{
+    self, LoadReduction, OverloadAction, OverloadResponse, OverloadStart, OverloadStop,
+    RrcEstablishmentCause,
+};
+use rusty_core_gnb::{Downlink, Event, Message, Uplink};
+use rusty_core_node::{NodeId, Time};
 
 impl Bench {
     fn take_at_most(&mut self, phones: u32) {
@@ -119,4 +122,153 @@ fn nobody_has_to_leave_when_the_limit_falls() {
     assert!(!did.contains(&Did::Reported(Event::Free)), "{did:?}");
     let did = bench.phone(OTHER_PHONE, Uplink::Release);
     assert_eq!(did.last(), Some(&Did::Reported(Event::Free)));
+}
+
+fn start(action: OverloadAction, percent: Option<u8>) -> OverloadStart {
+    OverloadStart {
+        response: Some(OverloadResponse(action)),
+        reduction: percent.and_then(LoadReduction::new),
+    }
+}
+
+fn connect_for(cause: RrcEstablishmentCause) -> Uplink {
+    Uplink::Connect {
+        cause,
+        s_tmsi: None,
+        nas: nas(0x4C),
+        attempt: None,
+    }
+}
+
+/// How many of 1,000 attempts reach the AMF.
+fn of_a_thousand(bench: &mut Bench, cause: RrcEstablishmentCause) -> usize {
+    let mut attempts = (0..1000).map(|_| {
+        let did = bench.phone(PHONE, connect_for(cause));
+        is_connected(&did)
+    });
+    attempts.by_ref().filter(|connected| *connected).count()
+}
+
+/// TS 38.413 §8.7.7.2.
+#[test]
+fn an_amf_with_too_much_to_do_chooses_who_can_come() {
+    use OverloadAction as Action;
+    use RrcEstablishmentCause as Why;
+    let all = Why::ALL;
+    for (action, refused) in [
+        (
+            Action::RejectMoData,
+            &[Why::MoData, Why::MoVoiceCall, Why::MoVideoCall, Why::MoSms][..],
+        ),
+        (
+            Action::RejectSignalling,
+            &[
+                Why::MoSignalling,
+                Why::MoData,
+                Why::MoVoiceCall,
+                Why::MoVideoCall,
+                Why::MoSms,
+            ],
+        ),
+    ] {
+        for cause in all {
+            let mut bench = Bench::ready();
+            let did = bench.amf(start(action, None));
+            let reduction = None;
+            assert_eq!(did, [Did::Reported(Event::AmfOverloaded { reduction })]);
+            let did = bench.phone(PHONE, connect_for(*cause));
+            assert_ne!(is_connected(&did), refused.contains(cause), "{cause:?}");
+            if refused.contains(cause) {
+                turned_away(&did, PHONE);
+            }
+        }
+    }
+    for (action, permitted) in [
+        (
+            Action::PermitEmergencyAndMt,
+            &[Why::Emergency, Why::MtAccess][..],
+        ),
+        (
+            Action::PermitHighPriorityAndMt,
+            &[
+                Why::HighPriorityAccess,
+                Why::MtAccess,
+                Why::MpsPriorityAccess,
+                Why::McsPriorityAccess,
+                Why::MoExceptionData,
+            ],
+        ),
+    ] {
+        for cause in all {
+            let mut bench = Bench::ready();
+            bench.amf(start(action, None));
+            let did = bench.phone(PHONE, connect_for(*cause));
+            assert_eq!(is_connected(&did), permitted.contains(cause), "{cause:?}");
+        }
+    }
+}
+
+#[test]
+fn a_part_of_them_gets_in_until_the_amf_recovers() {
+    let mut bench = Bench::ready();
+    bench.amf(start(OverloadAction::RejectSignalling, Some(75)));
+    let come = of_a_thousand(&mut bench, RrcEstablishmentCause::MoData);
+    assert!((200..300).contains(&come), "{come}");
+    // The newest message counts, also after a pause.
+    bench.amf(start(OverloadAction::RejectSignalling, Some(99)));
+    bench.save_and_load();
+    let come = of_a_thousand(&mut bench, RrcEstablishmentCause::MoData);
+    assert!((1..40).contains(&come), "{come}");
+
+    assert_eq!(
+        bench.amf(OverloadStop {}),
+        [Did::Reported(Event::AmfRecovered)]
+    );
+    assert_eq!(
+        of_a_thousand(&mut bench, RrcEstablishmentCause::MoData),
+        1000
+    );
+}
+
+/// It is not known which phones it is about.
+#[test]
+fn nobody_is_turned_away_without_an_action() {
+    let mut bench = Bench::ready();
+    bench.amf(OverloadStart {
+        response: None,
+        reduction: LoadReduction::new(99),
+    });
+    assert_eq!(
+        of_a_thousand(&mut bench, RrcEstablishmentCause::MoData),
+        1000
+    );
+}
+
+#[test]
+fn an_amf_that_comes_back_has_to_say_it_again() {
+    let mut bench = Bench::ready();
+    bench.amf(start(OverloadAction::RejectSignalling, None));
+    turned_away(&bench.phone(PHONE, connect()), PHONE);
+    bench.send(AMF, Message::N2Lost);
+    bench.run_until(Time::from_nanos(60_000_000_000));
+    bench.amf(setup_response());
+    assert!(bench.gnb().is_ready());
+    assert!(is_connected(&bench.phone(PHONE, connect())));
+}
+
+/// Before the setup, it makes no sense (TS 38.413 §10.4).
+#[test]
+fn a_gnb_that_is_not_ready_refuses_it() {
+    let mut bench = Bench::new();
+    for message in [
+        ngap::Message::from(start(OverloadAction::RejectSignalling, None)),
+        OverloadStop {}.into(),
+    ] {
+        let did = bench.amf(message);
+        assert!(
+            did.iter()
+                .any(|did| matches!(did, Did::ToAmf(ngap::Message::ErrorIndication(_)))),
+            "{did:?}"
+        );
+    }
 }

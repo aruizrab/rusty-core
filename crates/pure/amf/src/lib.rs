@@ -190,6 +190,10 @@
 //! priority or that it calls, and lets all go that want to leave. Phones that are connected go on. What it knows about a
 //! registered phone stays, and it does not give the phone up during the time.
 //!
+//! A refusal is work too, so the AMF also asks the gNBs to turn away half of these phones before it hears of them (TS
+//! 38.413 §8.7.7). As long as it has too much to do, it lets only half as many come each time, down to 1 in 100. Once
+//! that is over, it doubles them each time, until all can come.
+//!
 //! # When an SMF restarts
 //!
 //! The SMF has lost its sessions then. The next time it answers about any session, or has something
@@ -289,7 +293,7 @@ use rusty_core_types::{Dnn, GnbId, Guami, PduSessionId, Plmn, Snssai, Supi, Tac}
 use serde::{Deserialize, Serialize};
 
 use availability::Availability;
-pub use congestion::BACK_OFF;
+pub use congestion::{ASK_GNBS, BACK_OFF};
 pub use interface::{Command, Departure, Event, Failure, Message, Timer};
 use paging::Pages;
 use phones::Phones;
@@ -335,6 +339,9 @@ pub struct Config {
     /// chooses a time from half of this on for each (T3346, TS 24.501 §5.3.9). Usually [`BACK_OFF`]. If this is
     /// absent, it turns nobody away.
     pub back_off: Option<Duration>,
+    /// How long the AMF waits before it asks the gNBs to turn away more or fewer phones, while it has too much to do
+    /// and until it has recovered (TS 38.413 §8.7.7). Usually [`ASK_GNBS`]. If this is absent, it does not ask them.
+    pub ask_gnbs: Option<Duration>,
 }
 
 /// How many strangers an AMF remembers. Each can send only messages of limited length, also
@@ -393,6 +400,8 @@ pub struct Amf {
     smfs: Peers,
     /// Whether it gets more messages than it can handle.
     is_overloaded: bool,
+    /// How much it asked of the gNBs, as a place in a list. Zero if nothing.
+    asked_of_gnbs: usize,
     /// Until when phones stay away that were told to for longer than they are silent anyway. Only until their
     /// connection ends.
     told_to_wait: BTreeMap<Supi, Time>,
@@ -424,6 +433,7 @@ impl Amf {
             has_started: false,
             smfs: Peers::default(),
             is_overloaded: false,
+            asked_of_gnbs: 0,
             told_to_wait: BTreeMap::new(),
         })
     }
@@ -487,7 +497,7 @@ impl Node for Amf {
                 }
                 Message::N2(octets) => self.receive_ngap(from, &octets, ctx),
                 Message::N2Lost => self.gnb_lost(from, ctx),
-                Message::Overloaded(is_overloaded) => self.is_overloaded = is_overloaded,
+                Message::Overloaded(is_overloaded) => self.overloaded(is_overloaded, ctx),
                 Message::Namf(message) => self.receive_namf(from, message, ctx),
                 Message::Nsmf(message) => self.receive_nsmf(from, message, ctx),
                 Message::Nausf(message) if from == self.config.ausf => {

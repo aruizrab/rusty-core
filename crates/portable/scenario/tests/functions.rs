@@ -6,8 +6,7 @@ use rusty_core_codec::session::BitRate;
 use rusty_core_scenario::{LimitChange, NewLimit, Problem, Scenario, What};
 
 const EXAMPLE: &str = include_str!("../../../../scenarios/busy-core.yaml");
-const AMF: &str =
-    "amf: {at_once: 1, time: 4ms, times: {InitialUeMessage: 10ms}, queue: 80, back_off: none}";
+const AMF: &str = "amf: {at_once: 1, time: 4ms, times: {InitialUeMessage: 10ms}, queue: 80, back_off: none, ask_gnbs: none}";
 const CHANGE: &str = "user_plane: {packets: \"20%\"}";
 
 /// The example with this instead of that.
@@ -141,9 +140,19 @@ fn reads_how_long_the_amf_turns_phones_away() {
         time("amf: {time: 1ms, back_off: none}"),
         Some(Duration::ZERO)
     );
+    let asks = |amf: &str| read(amf).limits.functions["amf"].ask_gnbs;
+    assert_eq!(asks("amf: {time: 1ms}"), None);
+    assert_eq!(
+        asks("amf: {time: 1ms, ask_gnbs: 10ms}"),
+        Some(Duration::from_millis(10))
+    );
+    assert_eq!(
+        asks("amf: {time: 1ms, ask_gnbs: none}"),
+        Some(Duration::ZERO)
+    );
     // It makes no difference whether a file spells out what holds anyway.
     assert_eq!(
-        read("amf: {time: 1ms, back_off: 30min}").hash(),
+        read("amf: {time: 1ms, back_off: 30min, ask_gnbs: 1s}").hash(),
         read("amf: {time: 1ms}").hash()
     );
     assert_ne!(
@@ -190,6 +199,16 @@ fn rejects_functions_that_make_no_sense() {
             "smf: {back_off: 1min}",
             "1min",
             "smf turns no phones away, only the AMF does".to_owned(),
+        ),
+        (
+            "smf: {ask_gnbs: 1s}",
+            "1s",
+            "smf asks no gNBs, only the AMF does".to_owned(),
+        ),
+        (
+            "amf: {ask_gnbs: 9ms}",
+            "9ms",
+            "the AMF asks the gNBs again after `10ms` at least, or `none`".to_owned(),
         ),
         (
             "amf: {back_off: 1999ms}",

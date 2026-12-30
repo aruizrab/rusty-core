@@ -1162,6 +1162,7 @@ of [several UPFs](#upfs-and-servers). It cannot name a function that the network
 | `at_once` | How many messages it handles at the same time, or `none` for any number | One |
 | `queue` | How many other messages can wait. One more is lost, and who sent it waits for an answer until a timer expires | No limit |
 | `back_off` | Only for the AMF: the most that phones stay away that it [turns away](#phones-that-the-core-turns-away) while it is full, from `2s` to `186min`, or `none` if it turns nobody away | `30min` |
+| `ask_gnbs` | Only for the AMF: how long it waits before it asks the gNBs to [turn away](#phones-that-the-core-turns-away) more or fewer phones, at least `10ms`, or `none` if it does not ask them | `1s` |
 | `user_plane` | Only for a UPF: what it can do with user packets in both directions together | No limit |
 
 User packets do not count in the other keys, because a UPF handles them apart from its signaling. `user_plane` has keys
@@ -1215,8 +1216,27 @@ a time for which they stay away (TS 24.501 §5.3.9).
 - **Some are never turned away:** phones that are already connected, that the network calls, that leave, or that have an
   emergency or a high priority.
 - **A phone that is turned away stays registered** if it was. It keeps its data sessions, but cannot use them meanwhile.
-- **With `back_off: none` everybody keeps trying.** Then an AMF can be busy for a long time with requests whose phones
-  have already given up, and register almost nobody.
+
+A refusal is work for the AMF too. So it also asks the gNBs with an `OverloadStart` to turn some phones away before it
+hears of them (TS 38.413 §8.7.7):
+
+- **First half of them, then more.** As long as the AMF is full, it asks again after each `ask_gnbs`, and each time half
+  as many can come as before, down to 1%. Once it is not full any more, twice as many can come each time. At the end it
+  sends an `OverloadStop`. The steps are our own choice, because 3GPP leaves them open.
+- **The gNB chooses by chance**, among the phones that the AMF would turn away too. Each of the others has to wait 1 to 16
+  seconds, as in a full cell.
+- **Each of the two can be turned off alone.** Here is what they do in an AMF that needs `5ms` for a message, when
+  phones come for the first time within 10 seconds. So many are registered after 5 minutes:
+
+| | 1,000 phones | 3,000 phones |
+|---|---|---|
+| Both, as usual | 507 | 1,182 |
+| Only the gNBs, `back_off: none` | 1,000 | 3,000 |
+| Only the AMF, `ask_gnbs: none` | 22 | 9 |
+| None of them | 81 | 6 |
+
+With the first and third, the others come back after 15 to 30 minutes. With the last one, everybody keeps trying, and the
+AMF is busy with requests whose phones have already given up.
 
 ### Limits that change
 

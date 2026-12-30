@@ -7,16 +7,27 @@ use core::{num::NonZeroU16, time::Duration};
 
 use rusty_core_codec::{
     nas::{GmmCause, RegistrationKind, RegistrationReject, ServiceReject, ServiceType},
-    ngap::{AmfUeNgapId, Cause, CauseNas, EncodeError, RrcEstablishmentCause},
+    ngap::{
+        self, AmfUeNgapId, Cause, CauseNas, EncodeError, LoadReduction, OverloadAction,
+        OverloadResponse, OverloadStart, OverloadStop, RrcEstablishmentCause,
+    },
 };
-use rusty_core_node::Ctx;
+use rusty_core_node::{Ctx, NodeId};
 use rusty_core_types::Supi;
 
-use crate::{Amf, Event, Failure};
+use crate::{Amf, Event, Failure, Timer, n2::send_ngap};
 
 /// The most that phones stay away, unless the configuration names another value. That is our choice: 15 to 30 minutes
 /// is also what a phone takes by itself if nobody protects what it is told (TS 24.008 table 11.3a).
 pub const BACK_OFF: Duration = Duration::from_mins(30);
+
+/// How long the AMF waits before it asks the gNBs for more or fewer phones, unless the configuration names another
+/// value. Our choice: TS 38.413 §8.7.7 says nothing about it.
+pub const ASK_GNBS: Duration = Duration::from_secs(1);
+
+/// How many percent of the phones the gNBs turn away, one after the other while the AMF has too much to do. Each time,
+/// half as many can come as before, as far as whole numbers allow it.
+const REDUCTIONS: [u8; 6] = [50, 75, 88, 94, 97, 99];
 
 /// What a phone asks for on a new connection.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -72,6 +83,55 @@ fn waits(most: Duration) -> impl Iterator<Item = NonZeroU16> {
 }
 
 impl Amf {
+    /// The AMF gets more messages than it can handle, or not any more.
+    pub(crate) fn overloaded(&mut self, is_overloaded: bool, ctx: &mut Ctx<'_, Self>) {
+        self.is_overloaded = is_overloaded;
+        // Otherwise a timer runs, and decides what comes next.
+        if is_overloaded && self.asked_of_gnbs == 0 {
+            self.ask_gnbs(ctx);
+        }
+    }
+
+    /// Asks the gNBs to turn away more phones, or fewer if the AMF can do more again.
+    pub(crate) fn ask_gnbs(&mut self, ctx: &mut Ctx<'_, Self>) {
+        let Some(time) = self.config.ask_gnbs else {
+            return;
+        };
+        let before = self.asked_of_gnbs;
+        self.asked_of_gnbs = if self.is_overloaded {
+            (before + 1).min(REDUCTIONS.len())
+        } else {
+            before.saturating_sub(1)
+        };
+        if self.asked_of_gnbs != before {
+            let message = self.asks();
+            let message = message.unwrap_or_else(|| OverloadStop {}.into());
+            for gnb in self.gnbs.keys() {
+                send_ngap(*gnb, &message, ctx);
+            }
+        }
+        if self.asked_of_gnbs > 0 {
+            ctx.set_timer(time, Timer::Overload);
+        }
+    }
+
+    /// Tells a gNB that is new what the others know already.
+    pub(crate) fn ask_new_gnb(&self, gnb: NodeId, ctx: &mut Ctx<'_, Self>) {
+        if let Some(message) = self.asks() {
+            send_ngap(gnb, &message, ctx);
+        }
+    }
+
+    /// What the gNBs have to do now. The phones that they may turn away are those that the AMF would refuse too.
+    fn asks(&self) -> Option<ngap::Message> {
+        let percent = REDUCTIONS.get(self.asked_of_gnbs.checked_sub(1)?)?;
+        let start = OverloadStart {
+            response: Some(OverloadResponse(OverloadAction::RejectSignalling)),
+            reduction: LoadReduction::new(*percent),
+        };
+        Some(start.into())
+    }
+
     /// Turns a phone away if the AMF has too much to do and does not call it. The answer is whether it did.
     pub(crate) fn turns_away(
         &mut self,

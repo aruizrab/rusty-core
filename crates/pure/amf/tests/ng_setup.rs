@@ -33,6 +33,7 @@ fn config() -> Config {
         gnbs: None,
         limits: None,
         back_off: None,
+        ask_gnbs: None,
         ciphering: NasAlgorithm::Aes,
         periodic_update: PERIODIC_UPDATE,
         ausf: NodeId::new(3, 0),

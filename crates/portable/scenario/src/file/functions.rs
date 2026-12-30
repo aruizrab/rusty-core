@@ -19,7 +19,7 @@ use crate::{
     UserPlaneChange, UserPlaneLimits,
     events::AMF,
     faults::UPF,
-    limits::{BACK_OFF, MIN_QUEUE},
+    limits::{ASK_GNBS, BACK_OFF, MIN_QUEUE},
     spanned::Spanned,
 };
 
@@ -29,6 +29,8 @@ const AT_ONCE: u32 = 1;
 const NEEDS_TIME: &str = "`time` or `times`, or with `at_once: none`";
 /// What the AMF can tell phones (TS 24.008 table 10.5.163).
 const BACK_OFFS: RangeInclusive<Duration> = Duration::from_secs(2)..=Duration::from_mins(186);
+/// Our choice, so that the AMF does not only talk to gNBs.
+const SHORTEST_ASK: Duration = Duration::from_millis(10);
 const NEEDS_SPEED: &str = "`packets` or `rate`";
 
 /// What a core function can do.
@@ -57,6 +59,11 @@ pub(super) struct FunctionFile {
     #[serde(default, deserialize_with = "present")]
     #[schemars(with = "LimitSchema<Time>", extend("default" = "30min"))]
     back_off: Option<Spanned<OrNone<Time>>>,
+    /// Only for the AMF: how long it waits, while it is full and until it has recovered, before it asks the gNBs to turn
+    /// away more or fewer phones. `none` if it does not ask them.
+    #[serde(default, deserialize_with = "present")]
+    #[schemars(with = "LimitSchema<Time>", extend("default" = "1s"))]
+    ask_gnbs: Option<Spanned<OrNone<Time>>>,
     /// What a UPF can do with user packets, in both directions together. They do not count above.
     #[serde(default, deserialize_with = "present")]
     #[schemars(with = "UserPlaneFile", transform = without_default)]
@@ -203,9 +210,8 @@ impl FunctionFile {
             time,
             times,
             queue: or_usual(self.queue.as_ref(), None),
-            back_off: (self.back_off.as_ref())
-                .map(|written| or_usual(Some(written), None).unwrap_or_default())
-                .filter(|time| *time != BACK_OFF),
+            back_off: unless_usual(self.back_off.as_ref(), BACK_OFF),
+            ask_gnbs: unless_usual(self.ask_gnbs.as_ref(), ASK_GNBS),
             user_plane: user_plane.unwrap_or_default(),
         }
     }
@@ -244,6 +250,15 @@ impl FunctionFile {
                 problems.add(at, message.to_owned());
             }
         }
+        if let Some(ask_gnbs) = &self.ask_gnbs {
+            let at = ask_gnbs.referenced;
+            if kind != AMF {
+                problems.add(at, format!("{name} asks no gNBs, only the AMF does"));
+            } else if matches!(ask_gnbs.value, OrNone::Is(Time(time)) if time < SHORTEST_ASK) {
+                let message = "the AMF asks the gNBs again after `10ms` at least, or `none`";
+                problems.add(at, message.to_owned());
+            }
+        }
         let Some(user_plane) = &self.user_plane else {
             return;
         };
@@ -261,6 +276,12 @@ impl FunctionFile {
 }
 
 /// Whether a message can have to wait.
+/// A time of the AMF. Zero stands for `none`. It makes no difference whether a file spells out what holds anyway.
+fn unless_usual(written: Option<&Spanned<OrNone<Time>>>, usual: Duration) -> Option<Duration> {
+    let time = or_usual(Some(written?), None).unwrap_or_default();
+    (time != usual).then_some(time)
+}
+
 pub(super) fn can_wait(limits: &FunctionLimits) -> bool {
     let takes_time = limits.time.is_some_and(|time| !time.is_zero())
         || limits.times.iter().any(|(_, time)| !time.is_zero());

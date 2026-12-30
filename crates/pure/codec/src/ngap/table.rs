@@ -118,6 +118,11 @@ macro_rules! messages {
                     Ok(Received { message, ignored })
                 }
 
+                #[allow(
+                    clippy::allow_attributes,
+                    unused_mut,
+                    reason = "used only if the message has elements"
+                )]
                 fn write(&self) -> Result<Vec<u8>, EncodeError> {
                     let mut ies = Sending::default();
                     $(ies.value::<$type>(

@@ -73,8 +73,9 @@ pub(crate) struct Core<'a> {
     pub(crate) allowed_gnbs: Option<BTreeSet<GnbId>>,
     /// What strangers can use up in the AMF.
     pub(crate) limits: Option<amf::Limits>,
-    /// For how long the AMF turns phones away, if it does.
-    pub(crate) back_off: Option<Duration>,
+    /// For how long the AMF turns phones away while it is full, and how long it waits before it asks the gNBs for more
+    /// or fewer, if it does.
+    pub(crate) defenses: (Option<Duration>, Option<Duration>),
     /// Whether there can be strangers on N3.
     pub(crate) checks_senders: bool,
     /// At least one, in the order of their nodes.
@@ -106,7 +107,7 @@ impl Core<'_> {
             home_network_keys,
             allowed_gnbs,
             limits,
-            back_off,
+            defenses: (back_off, ask_gnbs),
             checks_senders,
             upfs,
             upf_choice,
@@ -133,6 +134,7 @@ impl Core<'_> {
             smfs: user_plane::smf_choices(slices, SMF, &upfs),
             limits,
             back_off,
+            ask_gnbs,
         })?;
         let ausf = Ausf::new(ausf::Config {
             udm: UDM,

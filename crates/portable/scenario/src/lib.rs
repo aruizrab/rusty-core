@@ -42,8 +42,8 @@ pub use faults::{FaultInterface, MessageEffect, MessageFault};
 pub use file::{Added, Growth, OpenScenario};
 pub use groups::{Group, Member};
 pub use limits::{
-    BACK_OFF, CellChange, CellLimits, FunctionChange, FunctionLimits, LimitChange, Limited,
-    LinkChange, LinkLimits, NetworkLimits, NewLimit, Quantity, Scale, UserPlaneChange,
+    ASK_GNBS, BACK_OFF, CellChange, CellLimits, FunctionChange, FunctionLimits, LimitChange,
+    Limited, LinkChange, LinkLimits, NetworkLimits, NewLimit, Quantity, Scale, UserPlaneChange,
     UserPlaneLimits,
 };
 pub use live::{

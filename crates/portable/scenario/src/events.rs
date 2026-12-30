@@ -430,6 +430,8 @@ pub const EXCHANGES: &[Exchange] = &[
             "NgResetAcknowledge",
             "NgSetupFailure",
             "NgSetupResponse",
+            "OverloadStart",
+            "OverloadStop",
             "Paging",
             "PathSwitchRequestAcknowledge",
             "PathSwitchRequestFailure",
@@ -932,6 +934,8 @@ pub const REPORTS: &[Reports] = &[
         node: Kind::Gnb,
         names: &[
             "AmfLost",
+            "AmfOverloaded",
+            "AmfRecovered",
             "ArrivalRefused",
             "CommandIgnored",
             "GuestArrived",

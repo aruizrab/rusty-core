@@ -12,10 +12,10 @@ use rusty_core_types::{Guami, STmsi, Snssai};
 use super::{
     AmfUeNgapId, BearerStatus, Cause, ConnectionIds, Criticality, CriticalityDiagnostics,
     DecodeError, EncodeError, Fault, GlobalGnbId, HandoverTarget, HandoverType, KGnb,
-    ListedSession, NasPdu, NodeName, PagingAreas, PagingDrx, PagingIdentity, PlmnSupport,
-    RanUeNgapId, ResetType, RrcEstablishmentCause, SecurityContext, ServedGuami, SessionItem,
-    SessionToModify, SessionToSetUp, SessionToTakeOver, SupportedTa, TimeToWait, Transfer,
-    TriggeringMessage, UeNgapIds, UeSecurityCapabilities, UserLocation,
+    ListedSession, LoadReduction, NasPdu, NodeName, OverloadResponse, PagingAreas, PagingDrx,
+    PagingIdentity, PlmnSupport, RanUeNgapId, ResetType, RrcEstablishmentCause, SecurityContext,
+    ServedGuami, SessionItem, SessionToModify, SessionToSetUp, SessionToTakeOver, SupportedTa,
+    TimeToWait, Transfer, TriggeringMessage, UeNgapIds, UeSecurityCapabilities, UserLocation,
     elements::Requested,
     error::{Flaw, Header},
     ies::{self, Presence, Sending},
@@ -604,6 +604,17 @@ messages! {
         /// The temporary identity of the phone.
         26 Ignore Optional s_tmsi: STmsi,
     }
+
+    /// The AMF has too much to do and wants fewer phones (TS 38.413 §9.2.6.14). Lists of slices are not implemented.
+    OverloadStart = 22 Initiating Ignore {
+        /// Which phones it is about.
+        2 Reject Optional response: OverloadResponse,
+        /// How many of them are turned away. All if absent.
+        9 Ignore Optional reduction: LoadReduction,
+    }
+
+    /// The AMF takes all phones again (TS 38.413 §9.2.6.15).
+    OverloadStop = 23 Initiating Reject {}
 }
 
 impl Message {
@@ -618,7 +629,9 @@ impl Message {
             | Self::NgReset(_)
             | Self::NgResetAcknowledge(_)
             // It has no connection yet (TS 38.413 §8.5.1.1).
-            | Self::Paging(_) => false,
+            | Self::Paging(_)
+            | Self::OverloadStart(_)
+            | Self::OverloadStop(_) => false,
             Self::InitialUeMessage(_)
             | Self::DownlinkNasTransport(_)
             | Self::UplinkNasTransport(_)

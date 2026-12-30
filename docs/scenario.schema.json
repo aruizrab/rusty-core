@@ -728,6 +728,11 @@
       "additionalProperties": false,
       "description": "What a core function can do.",
       "properties": {
+        "ask_gnbs": {
+          "$ref": "#/$defs/TimeOrNone",
+          "default": "1s",
+          "description": "Only for the AMF: how long it waits, while it is full and until it has recovered, before it asks the gNBs to turn\naway more or fewer phones. `none` if it does not ask them."
+        },
         "at_once": {
           "$ref": "#/$defs/CountOrNone",
           "default": 1,

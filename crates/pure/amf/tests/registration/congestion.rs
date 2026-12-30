@@ -8,7 +8,10 @@ use rusty_core_codec::{
         self, AccessType, DeregistrationRequest, GmmCause, MobileIdentity, RegistrationKind,
         RegistrationRequest, ServiceType,
     },
-    ngap::{Cause, CauseNas, InitialUeMessage, RrcEstablishmentCause},
+    ngap::{
+        self, Cause, CauseNas, InitialUeMessage, OverloadAction, OverloadResponse,
+        RrcEstablishmentCause,
+    },
 };
 
 use crate::{
@@ -225,4 +228,59 @@ fn the_amf_does_not_give_up_a_phone_that_it_told_to_wait() {
         network.wait(minutes(40));
         assert_eq!(network.amf().registered_phones(), 0);
     }
+}
+
+/// What the gNBs were asked in one step, which is the same for all.
+#[track_caller]
+fn asked(log: &Log) -> Option<u8> {
+    let [first, others @ ..] = &log.n2[..] else {
+        panic!("nobody was asked");
+    };
+    assert!(others.iter().all(|other| other == first));
+    match first {
+        ngap::Message::OverloadStart(start) => {
+            // Those that the AMF would refuse too.
+            let action = OverloadResponse(OverloadAction::RejectSignalling);
+            assert_eq!(start.response, Some(action));
+            Some(start.reduction.unwrap().percent())
+        }
+        ngap::Message::OverloadStop(_) => None,
+        other => panic!("unexpected {other:?}"),
+    }
+}
+
+/// TS 38.413 §8.7.7 and §8.7.8, TS 23.501 §5.19.5.2.
+#[test]
+fn the_gnbs_turn_away_more_until_it_is_over_and_then_fewer() {
+    let second = Duration::from_secs(1);
+    let mut network = Network::with_config(Config {
+        ask_gnbs: Some(second),
+        ..config()
+    });
+    let log = network.send(OPERATOR, Sent::Overloaded(true));
+    assert_eq!(asked(&log), Some(50));
+    // Hearing it twice changes nothing.
+    let log = network.send(OPERATOR, Sent::Overloaded(true));
+    log.assert_silent();
+    for percent in [75, 88, 94, 97, 99] {
+        assert_eq!(asked(&network.wait(second)), Some(percent));
+    }
+    network.wait(3 * second).assert_silent();
+
+    let log = network.send(OPERATOR, Sent::Overloaded(false));
+    log.assert_silent();
+    for percent in [97, 94] {
+        assert_eq!(asked(&network.wait(second)), Some(percent));
+    }
+    // It can get worse again in between.
+    network
+        .send(OPERATOR, Sent::Overloaded(true))
+        .assert_silent();
+    assert_eq!(asked(&network.wait(second)), Some(97));
+    network.send(OPERATOR, Sent::Overloaded(false));
+    for percent in [94, 88, 75, 50] {
+        assert_eq!(asked(&network.wait(second)), Some(percent));
+    }
+    assert_eq!(asked(&network.wait(second)), None);
+    network.wait(10 * second).assert_silent();
 }

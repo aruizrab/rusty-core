@@ -13,8 +13,8 @@ use rusty_core_gnb::{self as gnb, Gnb};
 use rusty_core_node::{EventId, NodeId, Observer, Time};
 use rusty_core_radio::RadioMap;
 use rusty_core_scenario::{
-    Added, BACK_OFF, Gnb as GnbSection, Group, Name, NamedStep, Phone as PhoneSection, Radio,
-    Scenario, Subscription, What,
+    ASK_GNBS, Added, BACK_OFF, Gnb as GnbSection, Group, Name, NamedStep, Phone as PhoneSection,
+    Radio, Scenario, Subscription, What,
 };
 use rusty_core_sim::{DuplicateNode, Report, Sim};
 use rusty_core_types::{GnbId, Imei, Imeisv, InvalidIdentifier, Plmn, Supi, Tai};
@@ -138,7 +138,7 @@ impl Simulation {
             home_network_keys: home_network_key.into_iter().collect(),
             allowed_gnbs: None,
             limits: None,
-            back_off: back_off(scenario),
+            defenses: defenses(scenario),
             checks_senders: false,
             upfs,
             upf_choice: user_plane::upf_choice(network),
@@ -678,12 +678,17 @@ fn neighbors<'a>(
     })
 }
 
-/// For how long the AMF turns phones away while it is full, if it does.
-fn back_off(scenario: &Scenario) -> Option<Duration> {
+/// What the AMF does while it is full: for how long it turns phones away, and how long it waits before it asks the gNBs
+/// for more or fewer of them.
+fn defenses(scenario: &Scenario) -> (Option<Duration>, Option<Duration>) {
     let mut functions = scenario.limits.functions.iter();
     let amf = functions.find(|(name, _)| name.as_str() == AMF_NAME);
-    let written = amf.and_then(|(_, limits)| limits.back_off);
-    Some(written.unwrap_or(BACK_OFF)).filter(|time| !time.is_zero())
+    let time = |written: Option<Duration>, usual| {
+        Some(written.unwrap_or(usual)).filter(|time| !time.is_zero())
+    };
+    let written = amf.map(|(_, limits)| (limits.back_off, limits.ask_gnbs));
+    let (back_off, ask_gnbs) = written.unwrap_or_default();
+    (time(back_off, BACK_OFF), time(ask_gnbs, ASK_GNBS))
 }
 
 #[cfg(test)]
