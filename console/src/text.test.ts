@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { count, duration, seconds } from "./text.ts";
+import { load, open } from "./run/load.ts";
+import { count, duration, seconds, sentence } from "./text.ts";
 
 test("times have the digits that they need", () => {
   assert.equal(seconds(14_495_673_633), "14.495");
@@ -17,4 +18,35 @@ test("lengths have the unit that fits", () => {
 test("numbers agree with their words", () => {
   assert.equal(count(1, "event"), "1 event");
   assert.equal(count(2000, "event"), "2,000 events");
+});
+
+test("every event has a title, also without a name or without its message", async () => {
+  const on = { peer: "gnb-1", interface: "n1" };
+  const rows = [
+    [{ kind: "started" }, "amf starts"],
+    [{ kind: "sent", ...on, name: "Paging" }, "amf sends Paging to gnb-1"],
+    [{ kind: "sent", ...on }, "amf sends Unreadable message to gnb-1"],
+    [{ kind: "sent", interface: "n6" }, "amf sends IP packet to nobody"],
+    [{ kind: "received", ...on, interface: "n2" }, "amf gets Message without a name from gnb-1"],
+    [{ kind: "lost", ...on, name: "Paging" }, "Paging is for amf, which does not exist"],
+    [{ kind: "timer_set", name: "Retry" }, "amf sets the timer Retry"],
+    [{ kind: "timer_cancelled" }, "amf cancels a timer"],
+    [{ kind: "timer_expired", name: "Retry" }, "The timer Retry of amf runs out"],
+    [{ kind: "reported", name: "Overload" }, "amf reports Overload"],
+    [{ kind: "measured", name: "Phones" }, "amf is measured: Phones"],
+    [{ kind: "fault", name: "Crashed" }, "A fault strikes amf: Crashed"],
+    [{ kind: "fault", name: "Dropped", cause: 1 }, "A fault strikes Paging of amf: Dropped"],
+    [
+      { kind: "fault", name: "Changed", cause: 99 },
+      "A fault strikes a message of amf outside of the open part: Changed",
+    ],
+    [{ kind: "new_kind" }, "amf: new_kind New kind"],
+  ] as const;
+  const lines = rows.map(([event], id) => `${JSON.stringify({ id, time_ns: 0, node: "amf", ...event })}\n`);
+  const { source } = await open({ name: "titles", jsonl: new File(lines, "events.jsonl") });
+  const { run } = await load(source, {}, () => {});
+  assert.deepEqual(
+    rows.map((_, row) => sentence(run, row)),
+    rows.map(([, title]) => title),
+  );
 });

@@ -4,7 +4,7 @@
 //! Then add it to `samples.rs` and `any.rs` of the tests, which every check uses.
 
 use alloc::{collections::BTreeSet, vec::Vec};
-use core::fmt;
+use core::{fmt, num::NonZeroU16};
 
 use oxirush_nas::{Error as WireError, nas_5gs as wire};
 use rusty_core_types::{Dnn, Guti, PduSessionId, STmsi, Snssai, Tai};
@@ -23,6 +23,7 @@ use super::{
         request_to_wire, response_from_wire, response_to_wire, s_tmsi_from_wire, s_tmsi_to_wire,
         service_from_wire, service_to_wire, sessions_from_wire, sessions_to_wire, slice_from_wire,
         slice_to_wire, slices_from_wire, slices_to_wire, timer_from_wire, timer_to_wire,
+        wait_from_wire, wait_to_wire,
     },
     envelope::Pdu,
     sm::{back_off_from_wire, back_off_to_wire},
@@ -342,6 +343,9 @@ pub struct RegistrationReject {
     pub cause: GmmCause,
     /// The slices that it asked for and may not use, up to 8.
     pub refused_slices: Vec<RefusedSlice>,
+    /// How long the phone waits before it asks for anything again (T3346), if the cause is
+    /// [`GmmCause::Congestion`]. Multiples of 2 s up to 62 s, of a minute up to 31, or of 6 minutes up to 186.
+    pub wait: Option<NonZeroU16>,
 }
 
 impl RegistrationReject {
@@ -351,6 +355,7 @@ impl RegistrationReject {
         Self {
             cause,
             refused_slices: Vec::new(),
+            wait: None,
         }
     }
 }
@@ -362,12 +367,14 @@ impl Convert for RegistrationReject {
         Ok(Self {
             cause: cause_from_wire(wire.fgmm_cause),
             refused_slices: (wire.rejected_nssai.as_ref()).map_or_else(Vec::new, refused_from_wire),
+            wait: wire.t3346_value.as_ref().and_then(wait_from_wire),
         })
     }
 
     fn to_wire(&self) -> Result<Self::Wire, EncodeError> {
         let mut wire = Self::Wire::new(cause_to_wire(self.cause));
         wire.rejected_nssai = refused_to_wire(&self.refused_slices)?;
+        wire.t3346_value = self.wait.map(wait_to_wire).transpose()?;
         Ok(wire)
     }
 }
@@ -610,6 +617,9 @@ pub struct ServiceReject {
     pub cause: GmmCause,
     /// The sessions that the network has, as in [`ServiceAccept`].
     pub sessions: Option<BTreeSet<PduSessionId>>,
+    /// How long the phone waits before it asks for anything again (T3346), if the cause is
+    /// [`GmmCause::Congestion`]. Multiples of 2 s up to 62 s, of a minute up to 31, or of 6 minutes up to 186.
+    pub wait: Option<NonZeroU16>,
 }
 
 impl Convert for ServiceReject {
@@ -619,12 +629,14 @@ impl Convert for ServiceReject {
         Ok(Self {
             cause: cause_from_wire(wire.fgmm_cause),
             sessions: status_from_wire(wire.pdu_session_status),
+            wait: wire.t3346_value.as_ref().and_then(wait_from_wire),
         })
     }
 
     fn to_wire(&self) -> Result<Self::Wire, EncodeError> {
         let mut wire = Self::Wire::new(cause_to_wire(self.cause));
         wire.pdu_session_status = status_to_wire(self.sessions.as_ref())?;
+        wire.t3346_value = self.wait.map(wait_to_wire).transpose()?;
         Ok(wire)
     }
 }
@@ -676,6 +688,9 @@ pub struct NetworkDeregistrationRequest {
     pub access: AccessType,
     /// Why.
     pub cause: Option<GmmCause>,
+    /// How long the phone waits before it asks for anything again (T3346), if the cause is
+    /// [`GmmCause::Congestion`]. Multiples of 2 s up to 62 s, of a minute up to 31, or of 6 minutes up to 186.
+    pub wait: Option<NonZeroU16>,
 }
 
 impl Convert for NetworkDeregistrationRequest {
@@ -687,6 +702,7 @@ impl Convert for NetworkDeregistrationRequest {
             register_again: kind.re_registration_required(),
             access: deregistration_access(kind)?,
             cause: wire.fgmm_cause.map(cause_from_wire),
+            wait: wire.t3346_value.as_ref().and_then(wait_from_wire),
         })
     }
 
@@ -695,6 +711,7 @@ impl Convert for NetworkDeregistrationRequest {
         kind.set_re_registration_required(self.register_again);
         let mut wire = Self::Wire::new(kind);
         wire.fgmm_cause = self.cause.map(cause_to_wire);
+        wire.t3346_value = self.wait.map(wait_to_wire).transpose()?;
         Ok(wire)
     }
 }
