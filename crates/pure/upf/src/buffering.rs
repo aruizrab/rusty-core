@@ -176,14 +176,15 @@ impl Upf {
                     still_waiting.push(waiting);
                     continue;
                 }
-                Ok(Decision::Forward(orders)) => self.send(&orders, &packet, ctx),
+                Ok(Decision::Forward(orders)) => pdr.ok_or(DropReason::Rule).and_then(|pdr| {
+                    self.send_in_rate((session, pdr, Way::Downlink), &orders, &packet, ctx)
+                }),
                 Err(reason) => Err(reason),
             };
-            let amount = packet.amount();
             self.waiting -= waiting.memory();
             match sent {
-                Ok(()) => self.count_forwarded(id, Way::Downlink, amount),
-                Err(reason) => self.drop(Some(id), reason, amount, ctx),
+                Ok(sent) => self.sent((id, waiting.pdr, Way::Downlink), &packet, sent, ctx),
+                Err(reason) => self.drop(Some(id), reason, packet.amount(), ctx),
             }
         }
         if let Some(session) = self.sessions.get_mut(&id)

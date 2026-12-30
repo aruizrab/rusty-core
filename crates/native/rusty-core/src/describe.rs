@@ -1222,6 +1222,7 @@ const fn dropped_by_upf(reason: upf::DropReason) -> &'static str {
         upf::DropReason::NoMatch => "no rule is about it",
         upf::DropReason::Rule => "a rule says so",
         upf::DropReason::GateClosed => "nothing may pass in this direction",
+        upf::DropReason::AboveRate => "they are more than the highest rate",
         upf::DropReason::NotIpv4 => "it is not an IPv4 packet",
         upf::DropReason::NoRoute => "the UPF does not know where it should go",
         upf::DropReason::TooLong => "it does not fit in a tunnel",
