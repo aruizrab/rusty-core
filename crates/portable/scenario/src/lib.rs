@@ -47,7 +47,7 @@ pub use live::{
 pub use profile::{Mix, Portion, Profile};
 pub use protection::{Protection, RadioProtection, UserTraffic};
 pub use radio::{Movement, Radio, Site};
-pub use server::{RunLimitsConfiguration, ServerConfiguration, TlsFiles};
+pub use server::{RecordingsConfiguration, RunLimitsConfiguration, ServerConfiguration, TlsFiles};
 pub use start::{Anchor, Span, Start, When};
 pub use timeline::{
     NamedStep, Part, PhoneRate, PolicyChange, Repeat, Spread, Stage, Step, What, Who, Withdrawal,

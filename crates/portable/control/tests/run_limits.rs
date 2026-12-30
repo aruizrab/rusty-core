@@ -31,6 +31,7 @@ fn create(control: &mut Control, limits: RunLimits) -> Result<Run, Error> {
     let request = CreateRunRequest {
         scenario: PING.to_owned(),
         limits: Some(limits),
+        ..CreateRunRequest::default()
     };
     call(control, "CreateRun", &request)
 }
@@ -75,6 +76,7 @@ fn a_core_says_what_it_allows() {
         events: Some(limits.events),
         seconds: Some(limits.seconds),
         memory_octets: Some(limits.memory_octets),
+        recording_octets: None,
     };
     assert_eq!(run.limits, Some(expected));
 }
@@ -90,6 +92,7 @@ fn a_run_can_have_stricter_limits_but_no_looser_ones() {
         events: Some(2),
         seconds: Some(3),
         memory_octets: Some(1 << 20),
+        recording_octets: None,
     };
     assert_eq!(create(&mut control, strict).unwrap().limits, Some(strict));
 
@@ -123,6 +126,13 @@ fn a_run_can_have_stricter_limits_but_no_looser_ones() {
             assert!(error.message.contains(&problem), "{error}");
         }
     }
+    // Nobody records here, so nobody can say how much.
+    let recorded = RunLimits {
+        recording_octets: Some(1),
+        ..RunLimits::default()
+    };
+    let error = create(&mut control, recorded).unwrap_err();
+    assert_eq!(error.code, Code::Unimplemented);
 }
 
 #[test]
@@ -384,6 +394,7 @@ fn the_text_counts_as_memory() {
                 memory_octets: Some(octets),
                 ..RunLimits::default()
             }),
+            record: false,
         };
         call::<Run>(&mut control, "RestoreRun", &request)
     };
@@ -411,6 +422,7 @@ fn a_restored_run_has_limits_of_its_own() {
                 events: Some(events),
                 ..RunLimits::default()
             }),
+            ..RestoreRunRequest::default()
         };
         call::<Run>(control, "RestoreRun", &request)
     };

@@ -10,7 +10,7 @@ pub(crate) const TOKEN: &str = "a-token-of-32-characters-or-more";
 
 /// A core that ends with the test, and the directory of its files.
 pub(crate) struct Core {
-    server: Child,
+    pub(crate) server: Child,
     pub(crate) address: String,
     pub(crate) directory: PathBuf,
 }
