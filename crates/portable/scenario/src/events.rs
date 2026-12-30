@@ -942,6 +942,7 @@ pub const REPORTS: &[Reports] = &[
             "TrafficOrdered",
             "TrafficReceived",
             "TrafficRepeated",
+            "TrafficTooLate",
             "Undecodable",
             "UndecodableSession",
             "Unexpected",
