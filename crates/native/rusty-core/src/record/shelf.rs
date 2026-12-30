@@ -146,6 +146,17 @@ impl control::Recordings for Shelf {
             let name = format!("{NAME}{number}");
             match join(&self.directory.join(&name), options, run, history) {
                 Ok(recording) => {
+                    // What there is now can be large.
+                    if recording.octets() >= limit {
+                        recording
+                            .abandon()
+                            .map_err(|error| self.cannot_record(&error))?;
+                        return Err(full(format!(
+                            "the list of what there is alone goes beyond the {} MiB that the \
+                             recording may have",
+                            limit >> 20
+                        )));
+                    }
                     let place = Same::new(recording.directory());
                     let place = place.map_err(|error| self.cannot_record(&error))?;
                     self.newest = number;
@@ -492,10 +503,35 @@ mod tests {
 
     #[test]
     fn a_small_limit_leaves_room_for_one() {
-        let mut shelf = shelf("small", 1000, 1000);
+        let mut shelf = shelf("small", 10_000, 10_000);
         let first = start(&mut shelf).unwrap();
         assert!(start(&mut shelf).is_err());
         drop(first);
+        remove(&shelf);
+    }
+
+    struct Follow<'a>(&'a mut History);
+
+    impl rusty_core_node::Observer<AnyNode> for Follow<'_> {
+        fn event(&mut self, event: &RunEvent<'_, Message, Timer, Event>) {
+            self.0.follow(event);
+        }
+    }
+
+    #[test]
+    fn what_there_is_has_to_fit() {
+        let group =
+            "groups: {many: {count: 5000, first_supi: imsi-999700000001001, gnbs: [gnb-1]}}";
+        let yaml = PING.replace("timeline:", &format!("{group}\ntimeline:"));
+        let (mut run, mut history) = run(&yaml);
+        run.advance(Until::Steps(1), u64::MAX, &mut Follow(&mut history));
+        let mut shelf = shelf("start", MEBIBYTE, 10 * MEBIBYTE);
+        let error = shelf.start(&run, &history, None).err().unwrap();
+        assert_eq!(error.code, Code::ResourceExhausted);
+        assert!(error.message.contains("beyond the 1 MiB"), "{error}");
+        assert_eq!(fs::read_dir(&shelf.directory).unwrap().count(), 0);
+        shelf.limits.each = 5 * MEBIBYTE;
+        assert!(shelf.start(&run, &history, None).is_ok());
         remove(&shelf);
     }
 

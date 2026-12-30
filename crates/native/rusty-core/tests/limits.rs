@@ -413,6 +413,30 @@ fn a_recording_is_limited_before_the_run_is_where_it_was_saved() {
 
 /// The run itself has not reached anything, and whoever plays it may want to see more of it.
 #[test]
+fn a_recording_does_not_start_if_what_there_is_is_too_large() {
+    let place = directory("large-start");
+    let yaml = fs::read_to_string(PING).unwrap();
+    let more = "groups:
+  many: {count: 5000, first_supi: imsi-999700000001001, gnbs: [gnb-1]}
+timeline:
+  all: {at: 1s, who: many, do: register}";
+    let file = place("many-phones.yaml");
+    fs::write(&file, yaml.replace("timeline:", more)).unwrap();
+    let part = place("part");
+    let output = enter(
+        &format!("to 2\nrecord {part}\nend\n"),
+        &["play", &file, "--max-recording-mib", "1"],
+    );
+    let printed = text(&output.stderr);
+    assert!(output.status.success(), "{printed}");
+    let note = format!(
+        "cannot record in {part}: its start alone goes beyond the limit of 1 MiB for a recording"
+    );
+    assert!(printed.contains(&note), "{printed}");
+    assert!(!Path::new(&part).exists());
+}
+
+#[test]
 fn a_run_goes_on_after_its_recording_is_full() {
     let place = directory("full");
     let dataset = place("dataset");

@@ -1633,6 +1633,43 @@ timeline:
 }
 
 #[test]
+#[cfg(unix)]
+fn a_run_goes_on_after_a_recording_that_cannot_be_written() {
+    use std::io::BufRead as _;
+
+    let path = directory("lost-recording");
+    let lost = path("lost");
+    let mut child = Command::new(env!("CARGO_BIN_EXE_rusty-core"))
+        .args(["play", PING])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut input = child.stdin.take().unwrap();
+    let answers = std::io::BufReader::new(child.stderr.take().unwrap());
+    let mut answers = answers.lines().map(Result::unwrap);
+    writeln!(input, "to 1\nrecord {lost}").unwrap();
+    answers
+        .find(|line| line.starts_with("recording in"))
+        .unwrap();
+    std::fs::remove_dir_all(&lost).unwrap();
+    let next = path("next");
+    writeln!(input, "stop\nrecord {next}\nend").unwrap();
+    let answers: Vec<_> = answers.collect();
+    let problem = format!("cannot record in {lost}: ");
+    let told = answers.iter().filter(|line| line.contains(&problem));
+    assert_eq!(
+        told.count(),
+        2,
+        "when it happens and at the end: {answers:?}"
+    );
+    assert!(answers.iter().any(|line| line.starts_with("ended at")));
+    assert_eq!(child.wait().unwrap().code(), Some(1));
+    assert!(std::path::Path::new(&next).join("manifest.json").exists());
+}
+
+#[test]
 fn a_recording_can_start_and_end_while_a_run_goes_on() {
     let path = directory("parts");
     let [one, two, whole] = ["one", "two", "whole"].map(&path);
