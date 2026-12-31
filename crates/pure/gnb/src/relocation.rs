@@ -1,14 +1,18 @@
 //! A phone that rested comes back at another gNB, which gets what the last one knows of it (TS 23.502
 //! §4.8.2.2, TS 38.423 §8.2.4 to §8.2.6).
 //!
-//! The new gNB finds the last one by the identity of the phone, and asks it over Xn. The last one checks that
+//! The new gNB finds the last one by the identity of the phone, and asks it over Xn. The identity has only a
+//! part of the number of the gNB, so several can fit. They are asked one after the other. The last one checks that
 //! it is the phone, and hands it over as in a handover: the new one switches the path at the AMF and says
 //! when the phone is not needed any more. What waits for the phone at the last gNB follows it.
 //!
 //! What comes to the last gNB while the phone still rests has it call the phone in the whole area.
 
 use alloc::vec::Vec;
-use core::time::Duration;
+use core::{
+    ops::Bound::{Excluded, Unbounded},
+    time::Duration,
+};
 
 use rusty_core_codec::{
     gtpu::Packet,
@@ -38,7 +42,7 @@ use crate::{
     xn_handover::{FromXn, OnXn, target_id},
 };
 
-/// How long another gNB may take to say what it knows of a phone. Our choice: less than the 2 s for which the
+/// How long the other gNBs may take to say what they know of a phone. Our choice: less than the 2 s for which the
 /// phone waits (T319), so that it hears in time that it has to connect anew.
 const FETCH_TIMEOUT: Duration = Duration::from_secs(1);
 
@@ -46,6 +50,9 @@ const FETCH_TIMEOUT: Duration = Duration::from_secs(1);
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
 pub(crate) struct Fetch {
     phone: NodeId,
+    identity: InactiveRnti,
+    code: [u8; 2],
+    /// Which one is asked now.
     gnb: NodeId,
     cause: ResumeCause,
     timer: TimerId,
@@ -85,10 +92,7 @@ impl Gnb {
             // The request came twice.
             return true;
         }
-        let mut neighbors = self.config.neighbors.iter();
-        let last =
-            neighbors.find(|(gnb, it)| identity.is_of(it.id.value()) && self.links.is_up(**gnb));
-        let (Some((&gnb, _)), Some(code)) = (last, code) else {
+        let (Some(gnb), Some(code)) = (self.last_gnb(identity, None), code) else {
             return false;
         };
         let goes_first = cause == ResumeCause::Called;
@@ -96,29 +100,44 @@ impl Gnb {
             return false;
         }
         let id = self.connections.reserve();
-        let request = RetrieveUeContextRequest {
-            target_id: target_id(id),
-            phone: RestedPhone {
-                identity,
-                c_rnti: rrc::c_rnti(id.0),
-                pci: self.config.cell.pci,
-            },
-            code: ResumeCode(code),
-            cell: AnyCell(self.config.location().cell),
-        };
-        if !send_xn(gnb, request, ctx) {
-            return false;
-        }
         self.connections.hold(id);
         let fetch = Fetch {
             phone,
+            identity,
+            code,
             gnb,
             cause,
             timer: ctx.set_timer(FETCH_TIMEOUT, Timer::Fetch(id)),
         };
+        self.ask(id, fetch, ctx);
+        true
+    }
+
+    /// The next gNB after this one at which a phone with this identity can have rested.
+    fn last_gnb(&self, identity: InactiveRnti, after: Option<NodeId>) -> Option<NodeId> {
+        let start = after.map_or(Unbounded, Excluded);
+        let mut neighbors = self.config.neighbors.range((start, Unbounded));
+        neighbors
+            .find(|(gnb, it)| identity.is_of(it.id.value()) && self.links.is_up(**gnb))
+            .map(|(&gnb, _)| gnb)
+    }
+
+    /// Asks a gNB about a phone.
+    fn ask(&mut self, id: RanUeNgapId, fetch: Fetch, ctx: &mut Ctx<'_>) {
+        let Fetch { phone, gnb, .. } = fetch;
+        let request = RetrieveUeContextRequest {
+            target_id: target_id(id),
+            phone: RestedPhone {
+                identity: fetch.identity,
+                c_rnti: rrc::c_rnti(id.0),
+                pci: self.config.cell.pci,
+            },
+            code: ResumeCode(fetch.code),
+            cell: AnyCell(self.config.location().cell),
+        };
+        send_xn(gnb, request, ctx);
         self.rests.fetches.insert(id, fetch);
         ctx.emit(|| Event::RestingPhoneWanted { phone, from: gnb });
-        true
     }
 
     /// The phone does not wait for the answer of its last gNB any more.
@@ -136,37 +155,44 @@ impl Gnb {
         Some(fetch)
     }
 
-    /// Ends what the answer of this gNB with this number is about.
+    /// What the answer of this gNB with this number is about.
     fn answered(
-        &mut self,
+        &self,
         gnb: NodeId,
         UeXnapId(number): UeXnapId,
         ctx: &mut Ctx<'_>,
     ) -> Option<(RanUeNgapId, Fetch)> {
         let id = RanUeNgapId(number);
-        let is_asked = (self.rests.fetches.get(&id)).is_some_and(|it| it.gnb == gnb);
-        let fetch = is_asked.then(|| self.end_fetch(id, ctx)).flatten();
+        let fetch = self.rests.fetches.get(&id).filter(|it| it.gnb == gnb);
         if fetch.is_none() {
             ctx.emit(|| Event::Unexpected { from: gnb });
         }
-        Some((id, fetch?))
+        Some((id, *fetch?))
     }
 
-    /// The last gNB of a phone did not answer.
+    /// The last gNB of a phone did not answer in time. Another one that fits is not asked then, because the
+    /// phone does not wait much longer.
     pub(crate) fn fetch_expired(&mut self, id: RanUeNgapId, ctx: &mut Ctx<'_>) {
         if let Some(fetch) = self.end_fetch(id, ctx) {
             cannot_resume(fetch.phone, ctx);
         }
     }
 
-    /// The last gNB of a phone does not know it (TS 38.423 §8.2.4.3).
+    /// A gNB does not know a phone (TS 38.423 §8.2.4.3). Another one may.
     pub(crate) fn not_fetched(
         &mut self,
         gnb: NodeId,
         failure: &RetrieveUeContextFailure,
         ctx: &mut Ctx<'_>,
     ) {
-        if let Some((_, fetch)) = self.answered(gnb, failure.target_id, ctx) {
+        let Some((id, mut fetch)) = self.answered(gnb, failure.target_id, ctx) else {
+            return;
+        };
+        if let Some(next) = self.last_gnb(fetch.identity, Some(gnb)) {
+            fetch.gnb = next;
+            self.ask(id, fetch, ctx);
+        } else {
+            self.end_fetch(id, ctx);
             cannot_resume(fetch.phone, ctx);
         }
     }
@@ -184,6 +210,7 @@ impl Gnb {
         let Some((id, fetch)) = self.answered(gnb, response.target_id, ctx) else {
             return;
         };
+        self.end_fetch(id, ctx);
         let phone = fetch.phone;
         let Some((sessions, refused)) = self.take_rested(id, &fetch, response, ctx) else {
             cannot_resume(phone, ctx);

@@ -85,8 +85,13 @@ pub(crate) fn connected_with(inactivity_timer: Option<Duration>) -> Bench {
 }
 
 pub(crate) fn connected_as(config: Config) -> Bench {
+    connected_to(&[OTHER_GNB, THIRD_GNB], config)
+}
+
+/// The rest of its neighbors have not answered yet.
+pub(crate) fn connected_to(gnbs: &[NodeId], config: Config) -> Bench {
     let mut bench = start(gnb(config));
-    for node in [OTHER_GNB, THIRD_GNB] {
+    for &node in gnbs {
         connect_over_xn(&mut bench, node);
     }
     bench

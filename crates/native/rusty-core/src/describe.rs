@@ -1481,11 +1481,7 @@ fn gnb_event(event: &gnb::Event, names: &BTreeMap<NodeId, String>) -> String {
             ..
         } => format!("took over {}, which rested at {}", name(phone), name(gnb)),
         gnb::Event::RestingPhoneWanted { phone, from } => {
-            format!(
-                "asks {} about {}, which rested there",
-                name(from),
-                name(phone)
-            )
+            format!("asks {} about {}, which rested", name(from), name(phone))
         }
         gnb::Event::RestingPhoneGone { phone, to } => {
             format!("gives {}, which rested, to {}", name(phone), name(to))

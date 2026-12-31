@@ -526,7 +526,8 @@ pub enum Event {
         #[serde(skip_serializing_if = "Option::is_none")]
         from: Option<NodeId>,
     },
-    /// A phone that rested at another gNB wants to come back here, and that one was asked about it.
+    /// A phone that rested at another gNB wants to come back here, and one that can be that one was
+    /// asked about it.
     RestingPhoneWanted {
         /// The phone.
         phone: NodeId,

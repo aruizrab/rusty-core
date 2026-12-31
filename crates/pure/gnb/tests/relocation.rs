@@ -35,8 +35,8 @@ use rusty_core_codec::{
 };
 use rusty_core_crypto::{TargetCell, key};
 use rusty_core_gnb::{
-    Command, Config, Downlink, DropReason, Event, Message, ReleaseReason, ResumeCause, Uplink,
-    WhyNoHandover, cell_identity,
+    Command, Config, Downlink, DropReason, Event, Message, Neighbor, ReleaseReason, ResumeCause,
+    Uplink, WhyNoHandover, cell_identity,
 };
 use rusty_core_node::{NodeId, Time};
 use rusty_core_types::{GnbId, Qfi, STmsi, Teid};
@@ -61,6 +61,10 @@ fn come(cause: ResumeCause) -> Uplink {
 
 /// What the gNB asks the last one of the phone, which it calls so.
 fn asks(here: UeXnapId) -> [Did; 2] {
+    asks_at(OTHER_GNB, here)
+}
+
+fn asks_at(gnb: NodeId, here: UeXnapId) -> [Did; 2] {
     let request = RetrieveUeContextRequest {
         target_id: here,
         phone: RestedPhone {
@@ -72,10 +76,10 @@ fn asks(here: UeXnapId) -> [Did; 2] {
         cell: AnyCell(cell(1)),
     };
     [
-        Did::ToGnb(OTHER_GNB, request.into()),
+        Did::ToGnb(gnb, request.into()),
         Did::Reported(Event::RestingPhoneWanted {
             phone: PHONE,
-            from: OTHER_GNB,
+            from: gnb,
         }),
     ]
 }
@@ -265,6 +269,52 @@ fn a_last_gnb_can_refuse() {
     // It may ask again.
     let did = bench.phone(PHONE, come(ResumeCause::Data));
     assert_eq!(did, asks(UeXnapId(1)));
+}
+
+/// The identity of a phone has only the last 20 bits of the number of its gNB.
+#[test]
+fn several_gnbs_can_be_the_last_one() {
+    let similar = Neighbor {
+        id: GnbId::new(0x10_0002, 24).unwrap(),
+        ..xn::other(3)
+    };
+    let neighbors = [(OTHER_GNB, xn::other(2)), (THIRD_GNB, similar)];
+    let config = Config {
+        neighbors: neighbors.into(),
+        ..config()
+    };
+    let failure = RetrieveUeContextFailure {
+        target_id: UeXnapId(0),
+        cause: Some(radio(CauseRadioNetwork::UeContextIdNotKnown)),
+        diagnostics: None,
+    };
+    let refused_once = || {
+        let mut bench = asking_from(xn::connected_as(config.clone()), ResumeCause::Data);
+        let did = xn::xn(&mut bench, OTHER_GNB, failure.clone());
+        assert_eq!(did, asks_at(THIRD_GNB, UeXnapId(0)));
+        // It has said so already.
+        let did = xn::xn(&mut bench, OTHER_GNB, failure.clone());
+        assert_eq!(did, [unexpected(OTHER_GNB)]);
+        bench
+    };
+
+    let mut bench = refused_once();
+    let did = xn::xn(&mut bench, THIRD_GNB, answer());
+    assert!(did.contains(&Did::ToPhone(PHONE, Downlink::Resumed)));
+    assert_eq!(bench.gnb().known_phones(), 1);
+
+    let mut bench = refused_once();
+    let did = xn::xn(&mut bench, THIRD_GNB, failure.clone());
+    assert_eq!(did, cannot());
+    assert_eq!(bench.run_until(after(2)), []);
+
+    // The phone waits for all of them together.
+    let mut bench = refused_once();
+    assert_eq!(bench.run_until(after(1)), cannot());
+
+    // One that is not connected is not asked.
+    let mut bench = asking_from(xn::connected_to(&[OTHER_GNB], config), ResumeCause::Data);
+    assert_eq!(xn::xn(&mut bench, OTHER_GNB, failure.clone()), cannot());
 }
 
 #[test]
