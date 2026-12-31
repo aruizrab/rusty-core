@@ -265,7 +265,11 @@ fn unreadable_packets_are_lost_too() {
         for is_dropped in [false, true] {
             let who = format!("{{interface: n3, from: {from}}}");
             let fault = |what| format!("  {what}: {{at: 6s, for: 2s, who: {who}, do: {what}}}\n");
-            let drop = is_dropped.then(|| fault("drop")).unwrap_or_default();
+            let drop = if is_dropped {
+                fault("drop")
+            } else {
+                String::new()
+            };
             let timeline = format!("timeline:\n{}{drop}", fault("change"));
             let run = run(&changed(TRAFFIC, "timeline:\n", &timeline));
             let struck = run.packets(|row| {
