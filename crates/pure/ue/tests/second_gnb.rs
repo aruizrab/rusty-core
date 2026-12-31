@@ -457,6 +457,38 @@ fn takes_late_packets_of_the_gnb_that_it_left() {
     assert!(!is_answered(&log), "{log:?}");
 }
 
+/// A gNB hears later than the phone that another one takes its place, and that one can be gone by then.
+#[test]
+fn takes_late_packets_of_several_gnbs() {
+    let mut bench = with_a_session_at_each();
+    hear(&mut bench, Some(arrived(EAST)), 0);
+    let packets = [(); 4].map(|()| ping(&mut bench, 2).1);
+    let use_third = Downlink::UseSecond {
+        gnb: BEFORE,
+        command: SecondGnbCommand { identity: 8 },
+        counter: 1,
+        sessions: sessions(&[2]),
+    };
+    hear(&mut bench, Some((WEST, use_third)), 0);
+    hear(&mut bench, None, 500);
+    hear(&mut bench, Some((WEST, Downlink::LeaveSecond)), 0);
+    hear(&mut bench, None, 499);
+    let [first, second, third, fourth] = &packets;
+    for (gnb, packet) in [(EAST, first), (BEFORE, second)] {
+        let log = hear(&mut bench, Some((gnb, answer(2, packet))), 0);
+        assert!(is_answered(&log), "{gnb:?}: {log:?}");
+    }
+    // Each has its own end.
+    hear(&mut bench, None, 1);
+    let log = hear(&mut bench, Some((EAST, answer(2, third))), 0);
+    assert!(!is_answered(&log), "{log:?}");
+    let log = hear(&mut bench, Some((BEFORE, answer(2, third))), 0);
+    assert!(is_answered(&log), "{log:?}");
+    hear(&mut bench, None, 500);
+    let log = hear(&mut bench, Some((BEFORE, answer(2, fourth))), 0);
+    assert!(!is_answered(&log), "{log:?}");
+}
+
 /// A phone without a connection has no radio on, so nothing reaches it.
 #[test]
 fn takes_no_late_packets_without_a_connection() {

@@ -604,9 +604,7 @@ fn packets_follow_after_late_copies() {
 #[test]
 fn packets_follow_through_several_gnbs() {
     let ways = ["from: amf, to: west", "from: west, to: amf"];
-    // Here, all gNBs are connected to each other.
-    let yaml = slow_network().replace("    xn: [east]\n", "");
-    assert_ne!(yaml, slow_network());
+    let yaml = connected();
     let [east, middle] = [Some("east"), Some("middle")];
     for way in ways {
         for start in [6000, 8400] {
@@ -652,6 +650,17 @@ fn packets_follow(
     steps: impl IntoIterator<Item = (u64, Option<&'static str>)>,
     gap: u64,
 ) {
+    let end = if gap < 100 { 45_000 } else { 160_000 };
+    packets_follow_until(end, yaml, fault, steps, gap);
+}
+
+fn packets_follow_until(
+    end: u64,
+    yaml: &str,
+    fault: &str,
+    steps: impl IntoIterator<Item = (u64, Option<&'static str>)>,
+    gap: u64,
+) {
     let yaml = yaml.replace("timeline:\n", &format!("timeline:\n{fault}"));
     let mut simulation = simulation(&yaml);
     let [phone, west] = ["bus-1", "west"].map(|name| node(&simulation, name));
@@ -671,7 +680,6 @@ fn packets_follow(
         let message = gnb::Message::Command(command).into();
         simulation.sim.send(west, west, message, &mut all);
     }
-    let end = if gap < 100 { 45_000 } else { 160_000 };
     ping_until(&mut simulation, phone, end, gap, &mut all);
     all.are_complete(&mut simulation, &case);
 }
@@ -704,6 +712,29 @@ fn a_phone_goes_to_its_second_gnb() {
             all.are_complete(&mut simulation, &format!("{pause}"));
         }
     }
+}
+
+/// Nor when it changes its second gNB and leaves the new one at any moment of that, or goes back to the one before.
+#[test]
+fn a_phone_leaves_its_second_gnbs_quickly() {
+    let yaml = connected();
+    for last in [None, Some("east")] {
+        for pause in 0..40 {
+            let steps = [
+                (5000, Some("east")),
+                (6000, Some("middle")),
+                (6000 + pause, last),
+            ];
+            packets_follow_until(8000, &yaml, "", steps, 1);
+        }
+    }
+}
+
+/// The slow network, but all gNBs are connected to each other.
+fn connected() -> String {
+    let yaml = slow_network().replace("    xn: [east]\n", "");
+    assert_ne!(yaml, slow_network());
+    yaml
 }
 
 fn node(simulation: &Simulation, name: &str) -> NodeId {

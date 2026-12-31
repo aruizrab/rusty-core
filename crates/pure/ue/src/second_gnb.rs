@@ -20,7 +20,7 @@ const T304: Duration = Duration::from_secs(1);
 /// more. Our choice.
 const LATE_DATA: Duration = Duration::from_secs(1);
 
-/// The last gNB that was the second one.
+/// A gNB that was the second one until just now.
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
 pub(crate) struct Former {
     gnb: NodeId,
@@ -67,8 +67,8 @@ impl Phone {
 
     /// Whether this gNB was the second one until shortly before, so that its packets still count.
     pub(crate) fn is_late_data(&self, from: NodeId, now: Time) -> bool {
-        let former = self.moving.as_ref().and_then(|moving| moving.former_second);
-        former.is_some_and(|former| former.gnb == from && now < former.until)
+        let mut former = self.moving.iter().flat_map(|it| &it.former_seconds);
+        former.any(|former| former.gnb == from && now < former.until)
     }
 
     /// Goes to a second gNB too, or to another one than before (TS 38.331 §5.3.5.3).
@@ -135,9 +135,12 @@ impl Phone {
     pub(crate) fn forget_second(&mut self, ctx: &mut Ctx<'_>) -> Option<u16> {
         let moving = self.moving.as_mut()?;
         let second = moving.second.take()?;
-        moving.former_second = Some(Former {
+        // The one before can still send too, because it hears later that it is not needed.
+        let now = ctx.now();
+        moving.former_seconds.retain(|former| now < former.until);
+        moving.former_seconds.push(Former {
             gnb: second.gnb,
-            until: ctx.now().after(LATE_DATA),
+            until: now.after(LATE_DATA),
         });
         if let Some(timer) = second.arrival {
             ctx.cancel_timer(timer);
@@ -185,7 +188,7 @@ impl Phone {
         if !self.has_radio() {
             self.forget_second(ctx);
             if let Some(moving) = &mut self.moving {
-                moving.former_second = None;
+                moving.former_seconds.clear();
             }
         }
     }

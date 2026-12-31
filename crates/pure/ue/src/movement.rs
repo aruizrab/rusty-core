@@ -127,7 +127,7 @@ pub(crate) struct Moving {
     #[serde(default)]
     pub(crate) second: Option<Box<Second>>,
     #[serde(default)]
-    pub(crate) former_second: Option<Former>,
+    pub(crate) former_seconds: Vec<Former>,
     /// What the keys for its gNBs come from, once it has keys for the core.
     pub(crate) keys: Option<RadioKeys>,
 }
@@ -155,7 +155,7 @@ impl Moving {
             refused_until: Time::ZERO,
             tried_in: None,
             second: None,
-            former_second: None,
+            former_seconds: Vec::new(),
             keys: None,
         }
     }
