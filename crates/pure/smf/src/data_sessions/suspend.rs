@@ -215,6 +215,7 @@ impl Smf {
                 // Packets may have come in the meantime, or still wait from before.
                 self.wake_phone(id, ctx);
             }
+            Some((Stage::Active, _)) => self.upf_is_ready(id, ctx),
             _ => {}
         }
     }

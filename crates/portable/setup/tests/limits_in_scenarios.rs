@@ -116,7 +116,7 @@ impl Observer<AnyNode> for Log {
                 self.counts.push((event.time, self.here.len()));
             }
             EventKind::Fault {
-                effect: FaultEffect::Restarted,
+                effect: FaultEffect::Restarted | FaultEffect::Failed,
                 ..
             } if is_village => self.here.clear(),
             _ => {}
@@ -446,6 +446,14 @@ fn a_gnb_takes_as_many_phones_as_the_step_says() {
     ]));
     assert_eq!(log.most(seconds(10), seconds(15)), 7);
     assert!((8..=18).contains(&log.most(seconds(15), END)));
+
+    // One that is off hears of a change when it starts.
+    let log = run(&with(&[
+        "at: 8s, for: 4s, who: village, do: fail",
+        "at: 9s, who: village, do: change_limits, phones: 7",
+    ]));
+    assert_eq!(log.told, [(12, 7)]);
+    assert_eq!(log.most(seconds(12), END), 7);
 }
 
 /// Like for slices: of several steps, the one that began last counts, and without it the others.
@@ -589,6 +597,31 @@ fn a_step_waits_until_a_rate_is_too_low() {
     }
 }
 
+/// And that of a flow of its own. The gNB drops what is more from the phones, and the UPF what is more for them.
+#[test]
+fn a_step_waits_until_the_rate_of_a_flow_is_too_low() {
+    let example = include_str!("../../../../scenarios/calls.yaml");
+    let example = example.replace(
+        "highest: {uplink: 2Mbps, downlink: 2Mbps}",
+        "highest: {uplink: 1kbps, downlink: 1kbps}",
+    );
+    let example = example.replace(
+        "guaranteed: {uplink: 1Mbps, downlink: 1Mbps}",
+        "guaranteed: {uplink: 1kbps, downlink: 1kbps}",
+    );
+    for (event, node) in [("node: upf", "upf"), ("peer: people", "gnb")] {
+        let step = format!(
+            "\ntimeline:\n  react: {{when: {{kind: limit, limit: flow_rate, {event}}}, who: udm, do: restart}}\n"
+        );
+        let (mut simulation, _) = simulation(&example.replacen("\ntimeline:\n", &step, 1));
+        let mut log = Reaction::default();
+        simulation.sim.run_until(seconds(5), &mut log);
+        let (_, cause) = log.began.unwrap_or_else(|| panic!("{event}"));
+        let mut dropped = log.of_flows.iter().filter(|(_, kind)| *kind == node);
+        assert_eq!(dropped.next().map(|(id, _)| *id), cause, "{event}");
+    }
+}
+
 /// The data of a contract is one too, if it stops the phone.
 #[test]
 fn a_step_waits_until_the_data_of_a_contract_is_used_up() {
@@ -615,6 +648,8 @@ struct Reaction {
     phones_full: Option<EventId>,
     /// The packets above a rate, with the kind of node that dropped them, and the phone if it says so.
     above_rates: Vec<(EventId, &'static str, Option<NodeId>)>,
+    /// Those above the rate of their flow.
+    of_flows: Vec<(EventId, &'static str)>,
 }
 
 impl Observer<AnyNode> for Reaction {
@@ -627,6 +662,16 @@ impl Observer<AnyNode> for Reaction {
                 self.phones_full.get_or_insert(event.id);
             }
             EventKind::Reported(report) if report.is_above_rate() => {
+                match report {
+                    Event::Upf(upf::Event::AboveRate { flow: Some(_), .. }) => {
+                        self.of_flows.push((event.id, "upf"));
+                    }
+                    Event::Gnb(gnb::Event::AboveRate {
+                        rate: gnb::Rate::Flow(_),
+                        ..
+                    }) => self.of_flows.push((event.id, "gnb")),
+                    _ => {}
+                }
                 let (node, phone) = match report {
                     Event::Phone(_) => ("phone", Some(event.node)),
                     Event::Gnb(gnb::Event::AboveRate { phone, .. }) => ("gnb", Some(*phone)),

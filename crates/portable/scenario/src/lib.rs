@@ -39,7 +39,9 @@ mod user_plane;
 mod value;
 mod yaml;
 
-pub use contracts::{Contract, ContractMix, Contracts, FirstRenewal, IncludedData, Rates, Then};
+pub use contracts::{
+    Contract, ContractMix, Contracts, FirstRenewal, Flow, IncludedData, Rates, Then,
+};
 pub use events::{
     EXCHANGES, EventInterface, EventLimit, EventPattern, Exchange, Kind, LimitRows, REPORTS,
     Reports, SeenKind, limit_rows,
@@ -62,8 +64,8 @@ pub use radio::{Movement, Neighbors, Radio, Site};
 pub use server::{RecordingsConfiguration, RunLimitsConfiguration, ServerConfiguration, TlsFiles};
 pub use start::{Anchor, Span, Start, When};
 pub use timeline::{
-    NamedStep, Part, PhoneRate, PolicyChange, RateChange, Repeat, Spread, Stage, Step, What, Who,
-    Withdrawal,
+    FlowChange, NamedStep, Part, PhoneRate, PolicyChange, RateChange, Repeat, Spread, Stage, Step,
+    What, Who, Withdrawal,
 };
 pub use traffic::{BurstSize, FirstBurst, GroupStream, GroupTraffic, stream_key, traffic_key};
 pub use user_plane::{Upf, UpfChoice};
@@ -521,7 +523,7 @@ pub struct Size {
     pub phones: u64,
     /// The gNBs.
     pub gnbs: usize,
-    /// The steps that strike messages, or that restart or disconnect a node.
+    /// The steps that strike messages, or that restart, switch off or disconnect a node.
     pub faults: usize,
     /// What phones are told to do, one by one, and each round of steps for others that repeat.
     pub phone_steps: u64,

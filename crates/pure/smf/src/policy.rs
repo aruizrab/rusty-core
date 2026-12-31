@@ -11,7 +11,7 @@ use rusty_core_codec::{
     nas::sm::{EstablishmentReject, EstablishmentRequest, IntegrityRate, SmCause, SscModes},
     pfcp,
     sbi::{
-        npcf::{self, SessionRule},
+        npcf::{self, FlowRule, SessionRule},
         nsmf,
         nudm::{self, Allowed, DefaultQos, SessionData},
     },
@@ -24,7 +24,10 @@ use rusty_core_node::NodeId;
 use rusty_core_types::{Dnn, GnbId, Snssai};
 use serde::{Deserialize, Serialize};
 
-use crate::AddressRange;
+use crate::{
+    AddressRange,
+    flows::{Flows, Numbers},
+};
 
 /// A UPF that connects phones to a data network, the anchor of their sessions.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -52,7 +55,7 @@ pub struct DataNetwork {
     pub choice: UpfChoice,
     /// How the first flow of a session is treated if the subscription does not say it. Its
     /// 5QI must not stand for a guaranteed rate. TS 23.501 §5.7.2.7 allows one here, but
-    /// this SMF has no guaranteed rates yet.
+    /// this SMF has them only for flows of their own.
     pub default_qos: DefaultQos,
     /// The most that a session may use if the subscription does not say it. The phone can
     /// only be told a rate of whole kbit/s (TS 24.501 §9.11.4.14).
@@ -269,25 +272,37 @@ const fn checked_rate(rate: IntegrityRate) -> CheckedRate {
 
 /// What a phone gets: always an IPv4 session with SSC mode 1, the only one that the SMF
 /// has.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct Terms {
     /// Why that is not the type that the phone asked for.
     pub(crate) cause: Option<SmCause>,
     pub(crate) qos: DefaultQos,
     pub(crate) ambr: Ambr,
     pub(crate) security: SecurityPolicy,
+    /// Besides the ordinary one.
+    pub(crate) flows: Flows,
+}
+
+/// Everything that the PCF decided about a session.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct Decision {
+    pub(crate) session: SessionRule,
+    pub(crate) flows: Vec<FlowRule>,
 }
 
 impl Terms {
-    /// The same session after the PCF decided about it. `None` if the SMF cannot do that,
-    /// because it has no guaranteed rates.
-    pub(crate) fn with(self, decision: SessionRule) -> Option<Self> {
-        let SessionRule { ambr, default_qos } = decision;
+    /// The same session after the PCF decided about it. The flows get [their
+    /// numbers](Flows::choose) with regard to those `before`. `None` if the SMF cannot do that. For
+    /// example, the ordinary flow cannot have a guaranteed rate.
+    pub(crate) fn with(&self, decision: Decision, before: &Self, told: Numbers) -> Option<Self> {
+        let SessionRule { ambr, default_qos } = decision.session;
+        let flows = Flows::choose(decision.flows, [&self.flows, &before.flows], told)?;
         (!default_qos.five_qi.has_guaranteed_rate()).then_some(Self {
             cause: self.cause,
             qos: default_qos,
             ambr,
             security: self.security,
+            flows,
         })
     }
 }
@@ -392,6 +407,7 @@ pub(crate) fn decide(
             wanted,
             rates: is_checked.then_some(wish.rates),
         },
+        flows: Flows::default(),
     })
 }
 

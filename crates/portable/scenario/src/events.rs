@@ -77,6 +77,8 @@ pub enum EventLimit {
     SessionRate,
     /// The rate of all data sessions of a phone together.
     PhoneRate,
+    /// The highest rate of a flow of its own.
+    FlowRate,
     /// The data that the contract of a phone includes, if the phone is stopped once it is used up.
     IncludedData,
 }
@@ -250,7 +252,7 @@ const LOSES: &[&str] = &["Dropped", "Full", "Free"];
 const CHANGES: &[&str] = &["Full", "Free"];
 
 /// Only a gNB knows whose packets they are.
-const RATES: [LimitRows; 5] = [
+const RATES: [LimitRows; 7] = [
     rows(EventLimit::SessionRate, Kind::Phone, None, &["Dropped"]),
     rows(EventLimit::SessionRate, Kind::Upf, None, &["Dropped"]),
     rows(EventLimit::IncludedData, Kind::Upf, None, &["Dropped"]),
@@ -262,6 +264,13 @@ const RATES: [LimitRows; 5] = [
     ),
     rows(
         EventLimit::PhoneRate,
+        Kind::Gnb,
+        Some(Kind::Phone),
+        &["Dropped"],
+    ),
+    rows(EventLimit::FlowRate, Kind::Upf, None, &["Dropped"]),
+    rows(
+        EventLimit::FlowRate,
         Kind::Gnb,
         Some(Kind::Phone),
         &["Dropped"],
@@ -377,6 +386,7 @@ pub const EXCHANGES: &[Exchange] = &[
             "Arrive",
             "Data",
             "HearsBetter",
+            "HearsSecond",
             "Listen",
             "ListenForCall",
             "LostSecond",
@@ -412,6 +422,8 @@ pub const EXCHANGES: &[Exchange] = &[
             "SecondServes",
             "SessionReady",
             "SessionReleased",
+            "Signal",
+            "Silence",
             "UseSecond",
         ],
     ),
@@ -785,6 +797,7 @@ pub const EXCHANGES: &[Exchange] = &[
             "LimitPhones",
             "RenewData",
             "Revert",
+            "SetFlows",
             "UseUpData",
         ],
     ),
@@ -977,6 +990,7 @@ pub const REPORTS: &[Reports] = &[
             "DataAdded",
             "DataTaken",
             "DataUsedUp",
+            "FlowsChanged",
             "Ignored",
             "LimitEnded",
             "LimitRefused",
@@ -1078,6 +1092,7 @@ pub const REPORTS: &[Reports] = &[
             "BurstNotSent",
             "BurstSent",
             "CameBack",
+            "CellFound",
             "ChallengeRefused",
             "CoreIsBusy",
             "Deregistered",
@@ -1089,6 +1104,7 @@ pub const REPORTS: &[Reports] = &[
             "Misbehaves",
             "Moves",
             "NetworkAuthenticated",
+            "NoCell",
             "NoRoom",
             "NotArrived",
             "NotHeard",
@@ -1102,6 +1118,7 @@ pub const REPORTS: &[Reports] = &[
             "PingAnswered",
             "PingNotAnswered",
             "PingNotSent",
+            "RadioLinkFailed",
             "Registered",
             "RegistrationFailed",
             "RegistrationUpdateFailed",

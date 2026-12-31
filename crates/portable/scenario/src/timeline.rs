@@ -1,6 +1,6 @@
 //! What happens in a run: the steps of a scenario.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
 use rusty_core_codec::session::{BitRate, FiveQi};
@@ -8,8 +8,8 @@ use rusty_core_types::{Snssai, Tac};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    Action, FunctionLimits, LimitChange, Limited, MessageFault, Name, ProfileName, Scenario, Span,
-    Start, as_nanos, is_off,
+    Action, Flow, FunctionLimits, LimitChange, Limited, MessageFault, Name, ProfileName, Scenario,
+    Span, Start, as_nanos, is_off,
 };
 
 /// Something that happens, under its name in [`Scenario::timeline`].
@@ -58,12 +58,26 @@ pub enum What {
         /// The other gNB: a key of [`Scenario::gnbs`].
         to: Name,
     },
+    /// The gNB of each phone has another one serve it too (TS 37.340 §10.2.2), or in place of the
+    /// second one that it has (§10.5.2).
+    AddSecondGnb {
+        /// Which phones.
+        who: Who,
+        /// The other gNB: a key of [`Scenario::gnbs`].
+        gnb: Name,
+    },
+    /// The second gNB of each phone serves it no longer (TS 37.340 §10.4.2).
+    ReleaseSecondGnb(Who),
     /// Something happens to messages on their way.
     Messages(MessageFault),
     /// Core functions or gNBs lose their state and start again.
     Restart(Who),
-    /// The N2 associations of these gNBs are lost.
+    /// The N2 associations of these gNBs are lost. If the step is undone after some time, they stay away
+    /// until then.
     Disconnect(Who),
+    /// These gNBs are off from one moment to the next. If the step is undone, they start again without
+    /// their state.
+    Fail(Who),
     /// A slice is not there. No two steps take the same one away in the same place at the same
     /// time.
     WithdrawSlice(Withdrawal),
@@ -73,6 +87,8 @@ pub enum What {
     /// All phones may use something else in all their data sessions together. No two steps do that
     /// at the same time.
     ChangePhoneRate(PhoneRate),
+    /// Some streams of phones get flows of their own.
+    ChangeFlows(FlowChange),
     /// A cell or links carry something else. If several steps change the same number, the one that began last counts.
     ChangeLimits(LimitChange),
 }
@@ -191,6 +207,19 @@ pub struct PhoneRate {
     pub downlink: Option<BitRate>,
 }
 
+/// Which streams have flows of their own instead.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[non_exhaustive]
+pub struct FlowChange {
+    /// Only in data sessions of this slice, one of [`Network::slices`](crate::Network::slices). In all if
+    /// absent.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub slice: Option<Snssai>,
+    /// These are added, or replace those with the same name. A stream in one of them is in no other
+    /// flow any more.
+    pub flows: BTreeMap<Name, Flow>,
+}
+
 /// A rate that a step sets.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RateChange {
@@ -198,6 +227,8 @@ pub enum RateChange {
     Sessions(PolicyChange),
     /// That of all data sessions of a phone together.
     Phones(PhoneRate),
+    /// Those of flows of their own.
+    Flows(FlowChange),
 }
 
 /// How the recording of a run calls a step.
@@ -228,6 +259,7 @@ impl Step {
                 Some(RateChange::Sessions(change.clone()))
             }
             What::ChangePhoneRate(rate) => Some(RateChange::Phones(rate.clone())),
+            What::ChangeFlows(change) => Some(RateChange::Flows(change.clone())),
             _ => None,
         }
     }
@@ -237,14 +269,19 @@ impl Step {
     #[must_use]
     pub const fn interferes(&self) -> bool {
         match self.what {
-            What::Messages(_) | What::Restart(_) | What::Disconnect(_) | What::ChangeLimits(_) => {
-                true
-            }
+            What::Messages(_)
+            | What::Restart(_)
+            | What::Disconnect(_)
+            | What::Fail(_)
+            | What::ChangeLimits(_) => true,
             What::Phones { .. }
             | What::HandOver { .. }
+            | What::AddSecondGnb { .. }
+            | What::ReleaseSecondGnb(_)
             | What::WithdrawSlice(_)
             | What::ChangePolicy(_)
-            | What::ChangePhoneRate(_) => false,
+            | What::ChangePhoneRate(_)
+            | What::ChangeFlows(_) => false,
         }
     }
 }

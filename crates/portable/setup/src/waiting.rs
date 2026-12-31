@@ -582,8 +582,12 @@ impl<'a> Seen<'a> {
                         let limit = match rate {
                             gnb::Rate::Phone => EventLimit::PhoneRate,
                             gnb::Rate::Sessions => EventLimit::SessionRate,
+                            gnb::Rate::Flow(_) => EventLimit::FlowRate,
                         };
                         (SeenKind::Limit, Some(*phone), Some(limit))
+                    }
+                    Event::Upf(upf::Event::AboveRate { flow: Some(_), .. }) => {
+                        (SeenKind::Limit, None, Some(EventLimit::FlowRate))
                     }
                     Event::Upf(upf::Event::Stopped { .. }) => {
                         (SeenKind::Limit, None, Some(EventLimit::IncludedData))

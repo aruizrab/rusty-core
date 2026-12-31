@@ -29,6 +29,7 @@ mod changes;
 mod contracts;
 mod data;
 mod drawn;
+mod flows;
 mod functions;
 mod gnb_groups;
 mod groups;
@@ -57,7 +58,7 @@ use limits::{GnbLimitsFile, LimitsFile};
 pub use open::{Added, OpenScenario};
 use phones::{PhoneFile, WrittenPhone};
 use profiles::{Profiles, ReadProfiles};
-use radio::{PositionFile, RadioFile};
+use radio::{FIRST_CHANNEL, LAST_CHANNEL, PositionFile, RadioFile};
 use timeline::StepFile;
 use user_plane::{MAX_SERVERS, MAX_UPFS, Reach, ServerFile, ServerFiles, UpfFile, UpfFiles};
 
@@ -289,6 +290,11 @@ struct GnbFile {
     #[serde(default, deserialize_with = "present")]
     #[schemars(with = "GnbLimitsFile", transform = without_default)]
     limits: Option<GnbLimitsFile>,
+    /// Number of the channel of its cell, if that is not the one in `radio` (NR-ARFCN, TS 38.104 §5.4.2.1).
+    /// Needs the section `radio`.
+    #[serde(default, deserialize_with = "present")]
+    #[schemars(with = "u32", range(min = FIRST_CHANNEL, max = LAST_CHANNEL), transform = without_default)]
+    channel: Option<Spanned<u32>>,
     /// What it cannot do for the packets of phones on the radio. It refuses data sessions that
     /// require it.
     #[serde(default)]
@@ -541,6 +547,7 @@ pub(crate) fn parse_with_hints(yaml: &str) -> Result<(Scenario, Vec<Problem>), V
     file.profile_hints(&mut hints);
     file.reach_hints(&mut hints);
     file.contract_hints(&mut hints);
+    file.flow_hints(&mut hints);
     let chosen = file.chosen_kinds();
     let scenario = file.into_scenario();
     for step in scenario.for_nobody() {
@@ -878,6 +885,15 @@ impl File {
         gnbs.gather()
     }
 
+    /// Whether any two of these gNBs are connected. What only one of two wants is reported elsewhere.
+    fn are_some_connected(&self, gnbs: &BTreeSet<&Name>) -> bool {
+        let xn = |name| Some(self.gnbs.get(name)?.xn.as_ref());
+        // Without `xn`, a gNB is connected to each that does not refuse.
+        let open = gnbs.iter().filter(|name| matches!(xn(**name), Some(None)));
+        let mut named = gnbs.iter().filter_map(|name| xn(*name)?);
+        open.count() > 1 || named.any(|xn| xn.value.iter().any(|other| gnbs.contains(&other.value)))
+    }
+
     /// Reports gNBs that cannot be connected as they say.
     fn check_xn(&self, problems: &mut Problems) {
         let moving = self.gnbs_of_moving_phones();
@@ -1017,6 +1033,7 @@ impl File {
         }
         self.check_profiles(problems);
         self.check_contracts(problems);
+        self.check_flows(problems);
         self.check_groups(problems);
         self.check_radio(problems);
         self.check_limits(problems);

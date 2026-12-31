@@ -11,7 +11,7 @@ use rusty_core_codec::{
 };
 use rusty_core_gnb::{self as gnb, Gnb};
 use rusty_core_node::{EventId, NodeId, Observer, Time};
-use rusty_core_pcf as pcf;
+use rusty_core_pcf::{self as pcf, FlowsOfPhones};
 use rusty_core_radio::{Area, RadioMap};
 use rusty_core_scenario::{
     Action, Added, Gnb as GnbSection, Group, GroupTraffic, Name, NamedStep, Phone as PhoneSection,
@@ -27,6 +27,7 @@ use rusty_core_ue::{self as ue, ConcealmentKey, Phone, WrongNetwork};
 use crate::{
     AnyNode, Between, Event, Expected, Faults, Message, SimKeys,
     core::{AMF, Core, PCF, SMF, UDM, UPF},
+    flows::{self, PhoneKinds},
     home_network_key,
     limits::{Limits, NetworkLimits, changes::Changes, limits_of, network_limits},
     measurements::Measurements,
@@ -164,6 +165,7 @@ impl Simulation {
             slices: &network.slices,
             has_nssf: network.nssf.is_some(),
             has_pcf: network.pcf.is_some(),
+            flows: flows::at_start(scenario),
             prohibited_devices: prohibited_devices(scenario)?,
             ciphering: nas_ciphering(scenario),
             periodic_update: network.periodic_update,
@@ -307,7 +309,7 @@ impl Simulation {
         // A function or a gNB that restarts is then as it would be at the start of a run, but the
         // UDM knows the new phones.
         let mut restarts = new.timeline.values();
-        let restarts = restarts.any(|step| matches!(step.what, What::Restart(_)));
+        let restarts = restarts.any(|step| matches!(step.what, What::Restart(_) | What::Fail(_)));
         let fresh = restarts.then(|| Self::without_phones(&all)).transpose()?;
         let fresh = fresh.as_ref().map_or(&self.sim, |fresh| &fresh.sim);
         let steps = Addition::new(new, &directory, |name| added.number_of(name), fresh)?;
@@ -339,9 +341,13 @@ impl Simulation {
             }),
         };
         let event = self.sim.announce(change, observer);
-        for (gnb, command) in neighbors {
-            let command = Message::GnbCommand(command);
-            (self.sim).send_because(Some(event), [TIMELINE, gnb], command, observer);
+        for (id, gnb, neighbor) in neighbors {
+            // The message is lost if this one is off, now or before it arrives.
+            if let Some(AnyNode::Gnb(node)) = self.sim.node_mut(id) {
+                node.learn_neighbor(gnb, neighbor);
+            }
+            let command = Message::GnbCommand(gnb::Command::AddNeighbor { gnb, neighbor });
+            (self.sim).send_because(Some(event), [TIMELINE, id], command, observer);
         }
         for (id, _, node) in nodes {
             self.sim.join(id, node, event)?;
@@ -355,6 +361,12 @@ impl Simulation {
         }
         if new.enforces_rates() {
             self.enforce_rates();
+        }
+        let (kinds, phones) = PhoneKinds::new(&all);
+        let kinds = self.sim.hook_mut().timeline.know_phones(kinds);
+        if let Some(AnyNode::Pcf(pcf)) = self.sim.node_mut(PCF) {
+            // Nobody has other flows before one of the new steps begins, and new phones have no session yet.
+            pcf.know_flows(FlowsOfPhones { kinds, phones });
         }
         let now = self.sim.now();
         let between = self.sim.hook_mut();
@@ -381,7 +393,7 @@ impl Simulation {
     }
 
     /// What gNBs have to learn, because phones that move can now go where nobody went before.
-    fn new_neighbors(&self, all: &Scenario) -> Vec<(NodeId, gnb::Command)> {
+    fn new_neighbors(&self, all: &Scenario) -> Vec<(NodeId, NodeId, gnb::Neighbor)> {
         let cells = cells(all);
         let all_neighbors = all.neighbors();
         let gnbs = all.gnbs.iter().flat_map(|(name, gnb)| {
@@ -392,8 +404,7 @@ impl Simulation {
             Some(AnyNode::Gnb(gnb)) => !gnb.has_neighbor(*other),
             _ => false,
         });
-        new.map(|(to, gnb, neighbor)| (to, gnb::Command::AddNeighbor { gnb, neighbor }))
-            .collect()
+        new.collect()
     }
 
     /// What should come out of what the phones were told so far.
@@ -508,11 +519,17 @@ fn physical_identities(gnbs: &BTreeMap<Name, GnbSection>) -> impl Iterator<Item 
 /// What the keys of phones depend on, for each gNB. A network has many pairs of them, so nobody should look for
 /// one cell among all.
 fn cells(scenario: &Scenario) -> BTreeMap<&Name, gnb::Cell> {
-    // Without a radio model, no phone moves.
-    let arfcn = scenario.radio.as_ref().map_or(0, |radio| radio.channel);
-    let identities = physical_identities(&scenario.gnbs);
-    let cells = identities.map(|pci| gnb::Cell { pci, arfcn });
-    scenario.gnbs.keys().zip(cells).gather()
+    let gnbs = scenario
+        .gnbs
+        .iter()
+        .zip(physical_identities(&scenario.gnbs));
+    gnbs.map(|((name, gnb), pci)| {
+        let radio = scenario.radio.as_ref().zip(gnb.site);
+        // Without a radio model, no phone moves.
+        let arfcn = radio.map_or(0, |(radio, site)| radio.channel_of(site));
+        (name, gnb::Cell { pci, arfcn })
+    })
+    .gather()
 }
 
 /// The address on N3 of the gNB with this position. It is private, and nothing else in a
@@ -738,6 +755,7 @@ impl<'a> Movements<'a> {
             Arc::new(ue::Cells {
                 map: map.clone(),
                 gnbs: gnbs.collect(),
+                senders: self.gnbs.values().map(|gnb| gnb_node(gnb.id)).collect(),
                 areas: areas.collect(),
                 identities: physical_identities(self.gnbs).collect(),
                 cell_identities: broadcast.collect(),
@@ -748,8 +766,8 @@ impl<'a> Movements<'a> {
             cells: Arc::clone(cells),
             measure_every: radio.measure_every,
             handover: radio.handover,
-            // No scenario can say so yet (issue #743).
-            can_use_two: false,
+            can_use_two: movement.can_use_two,
+            second: radio.second_gnb.filter(|_| movement.can_use_two),
         })
     }
 }

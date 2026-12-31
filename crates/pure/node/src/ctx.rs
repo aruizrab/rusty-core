@@ -62,6 +62,11 @@ pub fn random_below(rng: &mut dyn Rng, bound: u64) -> u64 {
 pub trait Underway {
     /// See [`Ctx::last_underway`].
     fn last_with(&self, peer: NodeId) -> Option<Time>;
+
+    /// See [`Ctx::is_off`].
+    fn is_off(&self, _peer: NodeId) -> bool {
+        false
+    }
 }
 
 /// Nothing waits on its way.
@@ -123,6 +128,15 @@ impl<'a, N: Node> Ctx<'a, N> {
     #[must_use]
     pub fn last_underway(&self, peer: NodeId) -> Option<Time> {
         self.underway.last_with(peer)
+    }
+
+    /// Whether another node is off, or on without sending yet, so that nobody hears it. Only a node that would really notice
+    /// that may ask, such as a phone that listens for a cell.
+    ///
+    /// Like the time, this is no event.
+    #[must_use]
+    pub fn is_off(&self, peer: NodeId) -> bool {
+        self.underway.is_off(peer)
     }
 
     /// The current time. It does not advance while an input is handled.

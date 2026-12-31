@@ -227,7 +227,7 @@ fn rejects_events_that_cannot_happen() {
             // A cell gives it back, so nobody sends it.
             "kind: sent, node: bus-1, interface: radio, name: NotSent",
             "NotSent",
-            "nothing here is called NotSent, expected one of Arrive, Data, HearsBetter, Listen, \
+            "nothing here is called NotSent, expected one of Arrive, Data, HearsBetter, HearsSecond, Listen, \
              ListenForCall, LostSecond, Release, Resume, Silence, StopListening, \
              StopListeningForCall, UsesSecond",
         ),
@@ -235,7 +235,7 @@ fn rejects_events_that_cannot_happen() {
             // No cell has limits here.
             "kind: received, node: west, peer: bus, interface: radio, name: NotSent",
             "NotSent",
-            "nothing here is called NotSent, expected one of Arrive, Data, HearsBetter, Listen, \
+            "nothing here is called NotSent, expected one of Arrive, Data, HearsBetter, HearsSecond, Listen, \
              ListenForCall, LostSecond, Release, Resume, Silence, StopListening, \
              StopListeningForCall, UsesSecond",
         ),
@@ -267,7 +267,7 @@ fn rejects_limits_that_cannot_get_full() {
     let impossible = "no such event can happen between these nodes in this scenario";
     let unset = "nothing sets this limit, neither `limits` nor a step";
     let no_rates = "nobody keeps to rates here, because there is neither a contract nor a step \
-                    that sets a rate";
+                    that sets a rate or gives `flows`";
     let change = "a: {at: 2s, who: west, do: change_limits, downlink: 1Mbps}";
     let step = |event: &str| format!("b: {{when: {{{event}}}, who: amf, do: restart}}");
     for (event, word, message) in [
@@ -405,6 +405,48 @@ fn a_rate_is_a_limit_too() {
         let yaml = written(&[&step(event)]).replacen("\nradio:\n", contracts, 1);
         Scenario::parse(&yaml).unwrap_or_else(|problems| panic!("{event}: {problems:?}"));
     }
+}
+
+#[test]
+fn the_rate_of_a_flow_is_a_limit_too() {
+    let step = "b: {when: {kind: limit, limit: flow_rate, node: NODE}, who: amf, do: restart}";
+    let rates =
+        "guaranteed: {uplink: 1Mbps, downlink: 1Mbps}, highest: {uplink: 1Mbps, downlink: 1Mbps}";
+    let own = format!("{{streams: [app], five_qi: 1, {rates}}}");
+    let ordinary = "{streams: [app], five_qi: 9}";
+    let traffic = "traffic: {app: {every: 1s, uplink: {packets: 1, octets: 90}}}";
+    let unset = "no flow here has a rate of its own, neither in a contract nor in a step";
+    for (flow, has_rate) in [(own.as_str(), true), (ordinary, false)] {
+        for node in ["upf", "west, peer: walkers"] {
+            let step = step.replace("NODE", node);
+            let change =
+                format!("a: {{at: 2s, who: pcf, do: change_policy, flows: {{call: {flow}}}}}");
+            let of_step = written(&[&change, &step]);
+            let of_contract = written(&[&step]).replacen(
+                "\nradio:\n",
+                &format!("\ncontracts: {{basic: {{flows: {{call: {flow}}}}}}}\nradio:\n"),
+                1,
+            );
+            for yaml in [of_step, of_contract] {
+                let yaml = yaml.replacen("  bus:\n", &format!("  bus:\n    {traffic}\n"), 1);
+                let message =
+                    Scenario::parse(&yaml).map_err(|problems| problems[0].message.clone());
+                assert_eq!(
+                    message.err().as_deref(),
+                    (!has_rate).then_some(unset),
+                    "{yaml}"
+                );
+            }
+        }
+    }
+    // Then everybody keeps to the other rates too.
+    let change = format!("a: {{at: 2s, who: pcf, do: change_policy, flows: {{call: {ordinary}}}}}");
+    let yaml = written(&[
+        &change,
+        "b: {when: {kind: limit, limit: session_rate}, who: amf, do: restart}",
+    ]);
+    let yaml = yaml.replacen("  bus:\n", &format!("  bus:\n    {traffic}\n"), 1);
+    Scenario::parse(&yaml).unwrap_or_else(|problems| panic!("{problems:?}"));
 }
 
 #[test]

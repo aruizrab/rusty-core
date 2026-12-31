@@ -90,6 +90,9 @@ fn describe(simulation: &Simulation, id: NodeId, node: &AnyNode) -> api::Node {
         AnyNode::Upf(upf) => Some(api::node::State::Upf(api::UpfState {
             data_sessions: number(upf.sessions().count()),
         })),
+        AnyNode::Gnb(_) if simulation.sim.is_off(id) => {
+            Some(api::node::State::Gnb(api::GnbState::default()))
+        }
         AnyNode::Gnb(gnb) => Some(api::node::State::Gnb(api::GnbState {
             ready: gnb.is_ready(),
             phones: number(gnb.known_phones()),

@@ -5,7 +5,7 @@ Date: 2026-12-27. Status: accepted.
 ## Context
 
 The console shows saved runs, a core in the same page, one on the user's machine and one in a cluster
-([goals](https://github.com/aruizrab/rusty-core/blob/v0.5.0/docs/goals.md#a-saved-run-opens-in-the-browser)). For a live core, it draws a map of the network
+([goals](https://github.com/aruizrab/rusty-core/blob/v0.7.0/docs/goals.md#a-saved-run-opens-in-the-browser)). For a live core, it draws a map of the network
 ([#67](https://github.com/aruizrab/rusty-core/issues/67)). Playing a saved run on such a canvas, also on the
 landing page, is a proposal that waits for the maintainer
 ([#552](https://github.com/aruizrab/rusty-core/issues/552)). This ADR says how a canvas is drawn, not where

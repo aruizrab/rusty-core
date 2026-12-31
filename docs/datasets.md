@@ -129,7 +129,8 @@ missing, so:
   and one can still have what another has already let go, so there is a list for each kind. TEIDs are hexadecimal text, as in the event table. The file has the place of the start (`time_ns` and
   `next_event`) and these lists. A key is missing if nobody knows it.
   - `nodes` has everything but phones, each with its name (`node`) and the `number` that `data` in the event table calls it. A
-    node on N3 or N4 also has its `address`, and a gNB says whether the AMF had accepted it (`ready`) and [where it is](#where-phones-are) (`antenna`).
+    node on N3 or N4 also has its `address`, and a gNB says whether the AMF had accepted it (`ready`) and [where it is](#where-phones-are) (`antenna`). One that
+    [failed](scenarios.md#gnbs-that-fail) and has not started again has `off: true`.
   - `phones` has each phone with its `node`, `number` and `supi`, whether it takes itself for `registered`, and its `gnb`, or the
     last one. `gutis` are the temporary identities that the phone or the AMF uses for it. A phone that has
     [vanished](scenarios.md#phones-that-vanish) and is still away has `vanished: true`. `data_sessions` has the `number`, `address`,
@@ -138,6 +139,9 @@ missing, so:
     to another over Xn, and the tunnels on N3 of its `data_sessions` at the gNB. A phone that changes its gNB can have two, because the new gNB prepares one before the phone
     arrives, and the old one ends later. In `from_gnb_teid` the new gNB gets what still reaches the old one. A connection also stays
     for a moment after its phone is gone. `phone` is missing if neither the gNB nor the AMF knows who it is.
+  - `second_gnbs` has each `phone` that [uses two gNBs](scenarios.md#two-gnbs-at-once), is about to, or did until just now: its second
+    `gnb`, the `first_gnb`, which has the one in `connections`, the numbers that Xn calls it by, and the tunnels of the `data_sessions` that the second gNB has. In
+    `from_gnb_teid` it gets what still reaches the first one. A key is missing if neither of them knows it, and a phone can have two entries while it changes its second gNB.
   - `passed_on` has the tunnels in which packets still reach the old `gnb` of a `phone` (`gnb_teid`), and where that one sends them:
     `to` the new gNB, or to a UPF that knows the way. `phone` is missing if the old gNB does not know who it is.
   - `network_sessions` has each data session of an `smf`, or of a UPF for this SMF: whose it is (`phone`, `number`), its `address`,
@@ -191,7 +195,7 @@ many there are.
 |---|---|
 | `recording` | Somebody [stopped the run](playing.md) or it reached a [limit](#runs-with-limits) before its scenario ended, or a [capture](#capture) has not as many messages as the event table has `sent` rows on its interface, apart from `N2Lost`, which [is no real message](#events), or the table of [phones](#phones) has not as many rows as the run has phones |
 | `steps` | A [step](scenarios.md#steps) of the timeline, or one of its rounds or stages, never began or did not reach everyone whom it was for, except in a later round of a step that repeats [without `times`](scenarios.md#steps-that-repeat), or it had [nobody](scenarios.md#who-does-a-step) to do it, or a phone said that it could not do what it was told, such as sending a ping without a data session |
-| `faults` | A step that goes [wrong](scenarios.md#faults) struck nothing, also with `fault: false`. One that is `optional` may do that. A `disconnect` of a gNB that has not set up its association again strikes nothing |
+| `faults` | A step that goes [wrong](scenarios.md#faults) struck nothing, also with `fault: false`. One that is `optional` may do that. A `disconnect` of a gNB that has not set up its association again strikes nothing, nor does a `restart` or another `fail` of one that is off |
 | `outcome` | At the end, something is not as it [should be](scenarios.md#run). A stopped run has no such end, so this is `not_checked` |
 
 That a recording is only [a part of a run](#a-part-of-a-run) does not make it invalid. What went wrong before it started is not
@@ -334,6 +338,7 @@ A phone that leaves and one that vanishes differ:
 
 Without a `StillRegistered`, the network did not count the phone that is back as registered any more, or not yet. The phone reports `NotHeard` for what is sent to
 it while it is away. On the radio, the message `Silence` is not a real one: it stands for the end of its signal.
+If it comes from a gNB, that [is off](scenarios.md#gnbs-that-fail), and `Signal` says that phones hear it again.
 
 `name` of a `step` is `Began`, `Undone`, `NeverBegan` or `CutShort`, or `NextRound` or `NextStage` for each later
 [round](scenarios.md#steps-that-repeat) or [stage](scenarios.md#many-phones-in-one-step). `data` has the name of the step in
@@ -375,8 +380,10 @@ the names of the new `phones`, `groups` and `steps`.
 | `Changed` | It arrives as in `octets` of this row. These are all zeros if it is an N2 or Xn message that cannot be read any more, because nobody can tell where a key is |
 | `Duplicated` | A copy arrives too, `after_ns` later. This row is the cause of the copy only |
 | `Restarted` | The node lost its state and starts again |
-| `Disconnected` | The node and `peer` lost their association. Both get an `N2Lost`, which is no real message, except an AMF that restarts at that moment |
-| `LostUnderWay` | A message to `peer` was lost with the association, or still waited in the cell of a gNB or in a core function that restarted. `request` in `data` is the row that would have caused its arrival, and `cause` is the `Disconnected` or `Restarted` row |
+| `Failed` | The gNB [is off](scenarios.md#gnbs-that-fail) from now on. It is the cause of what the phones and the core make of it |
+| `Started` | The gNB was off, and starts again without its state |
+| `Disconnected` | The node and `peer` lost their association. Both get an `N2Lost`, which is no real message, except an AMF that restarts at that moment, and a gNB that is off. If `node` is the AMF, only it gets one: the gNB had failed, and is on again without a link |
+| `LostUnderWay` | A message to `peer` was lost with the association, or it had not left a node that restarted or failed: it still waited in the cell of that gNB, in that core function, or before a link with a [rate](scenarios.md#limits-of-the-network) that a fault or a lack of room kept it from. Or it reached a gNB that is off. `request` in `data` is the row that would have caused its arrival, and `cause` is the `Disconnected`, `Restarted` or `Failed` row |
 
 | `interface` | Between | Content |
 |---|---|---|
@@ -449,6 +456,8 @@ other, and rows of the kind `limit` say what happens because of that. `limit` in
 While steps with [`change_limits`](scenarios.md#limits-that-change) hold for the limit, `steps` in `data` has their
 names. If one of them is a fault, the rows `Dropped`, `SentAgain`, `Full` and `Free` have its [label](#labels).
 
+[Measurements](#measurements) say how busy each limit was and how long its queue.
+
 There is no row for each message that waits. Instead, `data` in the row where it arrives has `waited`: for how many
 nanoseconds, for each limit. That is the time that it lost to others, and not what it takes alone. `steps` names the steps that held for these
 limits. This alone gives no label.
@@ -457,8 +466,9 @@ A burst that stands for many packets can arrive in parts. Each has a `received` 
 and says in `stands_for` how many packets it is and how many of the burst came `before`. `over_ns` is how long it took
 at its last limit, because its packets went one after the other. The part arrives with the last of them.
 
-Rows with `SessionRate` or `PhoneRate` as `limit` say that packets were more than a [rate](scenarios.md#rates-that-are-kept)
-of a data session, or of all those of a phone together. Those with `IncludedData` say that the phone has used up the
+Rows with `SessionRate`, `PhoneRate` or `FlowRate` as `limit` say that packets were more than a
+[rate](scenarios.md#rates-that-are-kept) of a data session, of all those of a phone together, or of a
+[flow of its own](scenarios.md#flows-of-their-own). Those with `IncludedData` say that the phone has used up the
 [data](scenarios.md#included-data) of its contract, which stops it then. They are always `Dropped`, and nothing waits. `node` is the
 phone, gNB or UPF that dropped them. At a gNB, `peer` is the phone. There `SessionRate` means the rates of all its data
 sessions together, which only matters if more comes than the phone and the UPF let through, such as copies that a fault
@@ -467,6 +477,7 @@ made. A UPF also has rows `Dropped` of the kind `reported`, for packets that it 
 - `way` is `Uplink` if they came from the phone, and `Downlink` if they were for it.
 - `amount` is what was lost. What fits of a burst goes on, with a `sent` row of its own.
 - `slice` is that of their data session, and `session` how `node` numbers it, as in its other rows.
+- `flow` is the name of the flow, and `qfi` its number in the data session, for `FlowRate`.
 - `steps` has the step with [`change_policy`](scenarios.md#policies-that-change) that sets this rate for the slice and
   direction now, which is the newest if several do. If it is a fault, the row has its [label](#labels). Without any, it is a usual rate, that of the contract, or `IncludedData`.
 
@@ -505,7 +516,8 @@ registers on. `data` has:
 | `position` | Where it is: centimeters to the east (`x`) and north (`y`) |
 | `gnb` | The number of its gNB, as in the `started` row of that node, whether it has a connection or not |
 | `rsrp` | How strong it receives this gNB, in hundredths of dBm (TS 38.215 §5.1.1) |
-| `sinr` | How much stronger that is than the noise and all other gNBs, in hundredths of dB (TS 38.215 §5.1.5) |
+| `sinr` | How much stronger that is than the noise and all other gNBs on its [channel](scenarios.md#two-gnbs-at-once), in hundredths of dB (TS 38.215 §5.1.5) |
+| `second` | `gnb`, `rsrp` and `sinr` of its second gNB. Absent if it uses only one |
 
 If a step tells a phone to [move](scenarios.md#moving-phones-during-a-run), it reports `Moves`, and `data` has the positions
 `from`, where it is, and `to`, where it goes first. In a handover that a step ordered, the cause in the request between the gNBs or to the AMF is
@@ -582,7 +594,7 @@ At the end of each, the [table](#events) gets a row for each measurement:
 | `time_ns` | The end of the interval |
 | `node`, `name` | What is measured, see below |
 | `cause` | The last event that changed the value. For a maximum, the one that reached it |
-| `data` | `value`, the length of the interval as `interval_ns`, and for some `slice` or `cause` |
+| `data` | `value`, the length of the interval as `interval_ns`, and for some `slice`, `cause` or `limit` |
 
 The Parquet file is much faster to read for this than a JSONL file. This gives the registered phones
 over time:
@@ -611,6 +623,8 @@ FROM 'runs/first/events.parquet' WHERE name = 'RM.RegisteredSubNbrMean' ORDER BY
 | `RRC.ConnMean`, `RRC.ConnMax` | §5.1.1.4.1, §5.1.1.4.2 | Phones that are connected to this gNB. Those that [rest](#phones-that-rest) are not |
 | `RRC.ConnEstabFailCause.NetworkReject` | §5.1.1.15.3 | Phones that this gNB turned away, for example because it [has no room](#limits) |
 | `SM.PDUSessionSetupFail` | §5.1.1.5.3 | Data sessions that this gNB could not serve, by `cause` |
+| `RRU.PrbTotDl`, `RRU.PrbTotUl` | §5.1.1.2.1, §5.1.1.2.2 | How much of its cell this gNB used, to phones and from them, in percent. Only if the cell has a [limit](scenarios.md#limits-of-the-network) in this direction |
+| `DRB.AirIfDelayDl` | §5.1.1.1.1 | How long it took until a user packet was sent to its phone, on average, in tenths of a millisecond. Only if the cell has a limit in this direction |
 | `MM.HoPrepInterReq` | §5.1.1.6.1.1 | [Handovers](scenarios.md#movement) that this gNB asked for, over Xn or N2 |
 | `MM.HoPrepInterSucc` | §5.1.1.6.1.2 | Those that the other gNB agreed to |
 | `MM.HoPrepInterFail` | §5.1.1.6.1.3 | Those that were refused or given up before the phone left, by `cause` |
@@ -622,12 +636,25 @@ FROM 'runs/first/events.parquet' WHERE name = 'RM.RegisteredSubNbrMean' ORDER BY
 | `MM.HoExeInterFail` | §5.1.1.6.1.9 | Those whose connection ended here for another reason, by `cause` |
 | `MM.HoExeInterReq.TimeMean`, `MM.HoExeInterReq.TimeMax` | §5.1.1.6.1.10, §5.1.1.6.1.11 | Milliseconds from telling the phone to go until this gNB may forget it. After a handover through the AMF, that is a second after the phone arrived, so that no packet gets lost |
 
+TS 28.552 has nothing for queues, so these names are our own. Every cell, link and function has them that has a
+[limit](scenarios.md#limits-of-the-network) for which something can wait, so not for a `delay` alone, a `time` with
+`at_once: none`, or the number of `phones` in a cell, which `RRC.ConnMax` and `NetworkReject` are about. `limit` in
+`data` says which one it is, with the names of [these rows](#limits), and on a link, `peer` is the receiver:
+
+| `name` | Counts |
+|---|---|
+| `Limit.Use` | How much of what the link or function can do it did, in percent. For a function, that is how many messages it handled at once. A cell has `RRU.PrbTotDl` and `RRU.PrbTotUl` instead |
+| `Limit.QueueMean`, `Limit.QueueMax` | Octets that were there and not completely through, with those that were being sent. In a function, messages that waited |
+| `Limit.WaitMean`, `Limit.WaitMax` | Microseconds that a packet or message lost to others, without what it takes alone. In a cell, only user packets count |
+| `Limit.Dropped` | Packets or messages that found no room and were lost. Signaling on N2 and Xn never is, it has rows [`SentAgain`](#limits) |
+
 What happens at the end of an interval still belongs to it, and not to the next one. What happens at
 the start of the run belongs to the first. The last interval ends with the run and can be shorter.
 
 A time has no row if nothing was timed in the interval, and a failure has none before the first with
 its cause. The rows about handovers of a gNB begin with its first one, and so do those about phones that it turned away
-and about packets that it lost. Everything else has a row for each interval, also if it is 0.
+and about packets that it lost. Those about the limit of a link or function begin with its first message, and those
+about any limit end with it, or when nothing is left that waited. Everything else has a row for each interval, also if it is 0.
 
 What differs from TS 28.552, or is easy to misread:
 
@@ -651,12 +678,22 @@ What differs from TS 28.552, or is easy to misread:
   it counts once. A request that comes after its own cancellation is dropped there too, and does not
   count at the new gNB. A copy of a request for a data session counts as a request, but the SMF
   answers only the first one.
-- **Lost packets are counted where they get lost**, by a full link or a [fault](scenarios.md#faults). A
-  packet that a fault made unreadable is lost too. The document counts missing numbers in the headers, which our packets
+- **Lost packets are counted where they get lost**, by a full link or a [fault](scenarios.md#faults), or because
+  their gNB is [off](scenarios.md#gnbs-that-fail). A packet that a fault made unreadable is lost too. The document counts missing numbers in the headers, which our packets
   don't have. Each packet that was sent counts once at most. If a fault makes a copy of it, what happens to the copy does
   not count. What comes to a UPF that has no room for it, or that restarts before it is its turn, is not lost on N3.
 - **A data session for a phone that is already gone** fails without a `SM.PDUSessionSetupFail`, though the document counts
   it.
+- **The use of a cell** is the time in which it sent something, because phones take turns here. A weak signal needs more
+  time for the same packet, as it needs more resource blocks in a real cell.
+- **The delay on the radio** counts from when the gNB has the packet until all of it is sent. So it has the time in the
+  queue, but not the `delay` of the cell. Lost packets do not count. There is no `DRB.AirIfDelayUl`, because that
+  only begins when the gNB lets the phone send. `Limit.WaitMean` for `Uplink` has the time that packets waited in phones.
+- **Bursts** that [stand for many](scenarios.md#traffic) packets go through a limit in parts of 10 ms at most. For the
+  times, each packet of them counts as if it had come and gone in its turn, but a queue holds a part until all of it is through.
+  A part goes on to the next limit only with its last packet. So a cell behind a slower link shows a wait of up to 10 ms for
+  them that real packets would not have. `real_packets: "100%"` avoids that.
+- **A limit that begins or ends** within an interval counts as if it had nothing to do in the rest of it.
 - **A phone that a gNB sends to another one** is no longer connected to it from that moment on.
 - **Only refusals of new connections count** as `NetworkReject`. The other two causes of the document never happen here:
   phones always answer, and nothing else fails.
@@ -694,7 +731,8 @@ prometheus --config.file=runs/prometheus.yml --storage.tsdb.path=runs/prometheus
 A name is made of `fivegs`, what is measured, and the name of the measurement in lower case, such as
 `fivegs_amffunction_rm_reginitreq_total`. [Open5GS](https://open5gs.org) does it the same way.
 A counter goes on over the whole recording, so ask for the `rate` or `increase` of it. Labels are `node`, and
-`snssai` for the slice or `cause`.
+`snssai` for the slice, `cause`, or `limit` and `peer`. Our own names begin with `rusty_core`, such as
+`rusty_core_limit_use`.
 
 A core in real time also [answers Prometheus while it runs](run.md#prometheus).
 

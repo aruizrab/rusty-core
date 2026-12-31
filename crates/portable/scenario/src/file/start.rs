@@ -617,7 +617,10 @@ impl File {
             let message = match limit {
                 Some(EventLimit::SessionRate | EventLimit::PhoneRate) => {
                     "nobody keeps to rates here, because there is neither a contract nor a step \
-                     that sets a rate"
+                     that sets a rate or gives `flows`"
+                }
+                Some(EventLimit::FlowRate) => {
+                    "no flow here has a rate of its own, neither in a contract nor in a step"
                 }
                 Some(EventLimit::IncludedData) => {
                     "no contract here stops phones once their data is used up"

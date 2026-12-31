@@ -2,7 +2,7 @@
 
 use rusty_core_node::{EventKind, Input, NodeId, RunEvent, Time};
 use rusty_core_sim::{
-    Action, Carried, Hook, Interference, Nodes, Released, Report, Reports, Sending,
+    Action, Carried, Hook, Interference, Nodes, Released, Report, Reports, Sending, Tampering,
 };
 use rusty_core_ue as ue;
 use serde::{Deserialize, Serialize};
@@ -28,6 +28,10 @@ pub struct Between {
 
 impl Hook<AnyNode> for Between {
     fn sending(&mut self, sending: &Sending<'_, Message>) -> Vec<Interference<Message>> {
+        if let Some(fault) = self.timeline.cut_by(sending.from, sending.to) {
+            let tampering = Tampering::Drop;
+            return vec![Interference { fault, tampering }];
+        }
         self.faults.sending(sending)
     }
 
@@ -100,6 +104,10 @@ impl Hook<AnyNode> for Between {
         self.limits.last_kept(now, node, peer)
     }
 
+    fn is_silent(&self, node: NodeId) -> bool {
+        self.timeline.is_starting(node)
+    }
+
     fn keeps(&self) -> usize {
         self.limits.keeps()
     }
@@ -111,8 +119,9 @@ impl Hook<AnyNode> for Between {
     fn observe(&mut self, event: &RunEvent<'_, Message, Timer, Event>) {
         self.timeline.observe(event);
         match &event.kind {
-            EventKind::Reported(Event::Phone(ue::Event::Measured { sinr, .. })) => {
-                self.limits.heard(event.node, *sinr);
+            EventKind::Reported(Event::Phone(ue::Event::Measured { sinr, second, .. })) => {
+                let second = second.map(|second| (second.gnb, second.sinr));
+                self.limits.heard(event.node, *sinr, second);
             }
             EventKind::Reported(report) if report.is_above_rate() => {
                 self.expected.has_dropped = true;
@@ -131,6 +140,6 @@ impl Hook<AnyNode> for Between {
     }
 
     fn report(&mut self) -> Vec<Report<Event>> {
-        self.measurements.report()
+        self.measurements.report(&mut self.limits)
     }
 }

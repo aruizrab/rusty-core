@@ -88,14 +88,17 @@ Parquet files also depend on the program that writes them, so its version is fix
 
 ### Runs with limits
 
-Whoever starts a run can [limit it](scenarios.md#limits). If a run or its recording ends because of that, `reached_limit` in the manifest has one of these keys. The number is the limit, not what there was:
+Whoever starts a run can [limit it](scenarios.md#limits), and so does a [live core](control-api.md#calls). If a run or its recording ends
+because of that, `reached_limit` in the manifest has one of these keys. The number is the limit, not what there was:
 
 | Key | Limit of |
 |---|---|
 | `events` | The events of the run |
 | `seconds` | Real time. This one strikes at another place each time, so the dataset cannot be repeated |
-| `memory_octets` | The estimated memory of the run, or that of its measurements, which are only written at the end |
-| `recording_octets` | The size of the recording. `sim`, `batch`, `play` and [`run`](run.md) look at it from time to time, so files can be larger |
+| `memory_octets` | The estimated memory of the run, or on the command line that of its measurements, which are only written at the end |
+| `waiting` | Messages and timers that wait. Only a live core has this limit |
+| `recording_octets` | The size of the recording. `sim`, `batch`, `play`, a live core and [`run`](run.md) look at it from time to time, so files can be larger |
+| `free_disk_octets` | What has to stay free on the disk. Only a live core has this limit |
 
 If the run itself could not go on, the manifest has `stopped` too, and the dataset is [not valid](#is-the-dataset-valid), because the
 scenario did not end. If only its recording ended, it has `ended` or, from `run`, neither, and what it has is complete.
@@ -118,7 +121,7 @@ rusty-core restore runs/changed/snapshot.json runs/again </dev/null
 
 ### A part of a run
 
-With [`play`](playing.md), a recording can start and end at any moment while the run goes on. From its start to its end it has
+With [`play`](playing.md#record-a-part) and the [control API](control-api.md#calls), a recording can start and end at any moment while the run goes on. From its start to its end it has
 the same events, labels and messages as a recording of the whole run, also in `n1-decrypted.pcapng`. What happened before is
 missing, so:
 
@@ -126,7 +129,8 @@ missing, so:
   and one can still have what another has already let go, so there is a list for each kind. TEIDs are hexadecimal text, as in the event table. The file has the place of the start (`time_ns` and
   `next_event`) and these lists. A key is missing if nobody knows it.
   - `nodes` has everything but phones, each with its name (`node`) and the `number` that `data` in the event table calls it. A
-    node on N3 or N4 also has its `address`, and a gNB says whether the AMF had accepted it (`ready`) and [where it is](#where-phones-are) (`antenna`).
+    node on N3 or N4 also has its `address`, and a gNB says whether the AMF had accepted it (`ready`) and [where it is](#where-phones-are) (`antenna`). One that
+    [failed](scenarios.md#gnbs-that-fail) and has not started again has `off: true`.
   - `phones` has each phone with its `node`, `number` and `supi`, whether it takes itself for `registered`, and its `gnb`, or the
     last one. `gutis` are the temporary identities that the phone or the AMF uses for it. A phone that has
     [vanished](scenarios.md#phones-that-vanish) and is still away has `vanished: true`. `data_sessions` has the `number`, `address`,
@@ -135,8 +139,11 @@ missing, so:
     to another over Xn, and the tunnels on N3 of its `data_sessions` at the gNB. A phone that changes its gNB can have two, because the new gNB prepares one before the phone
     arrives, and the old one ends later. In `from_gnb_teid` the new gNB gets what still reaches the old one. A connection also stays
     for a moment after its phone is gone. `phone` is missing if neither the gNB nor the AMF knows who it is.
+  - `second_gnbs` has each `phone` that [uses two gNBs](scenarios.md#two-gnbs-at-once), is about to, or did until just now: its second
+    `gnb`, the `first_gnb`, which has the one in `connections`, the numbers that Xn calls it by, and the tunnels of the `data_sessions` that the second gNB has. In
+    `from_gnb_teid` it gets what still reaches the first one. A key is missing if neither of them knows it, and a phone can have two entries while it changes its second gNB.
   - `passed_on` has the tunnels in which packets still reach the old `gnb` of a `phone` (`gnb_teid`), and where that one sends them:
-    `to` the new gNB, or to a UPF that knows the way.
+    `to` the new gNB, or to a UPF that knows the way. `phone` is missing if the old gNB does not know who it is.
   - `network_sessions` has each data session of an `smf`, or of a UPF for this SMF: whose it is (`phone`, `number`), its `address`,
     `data_network` and `slice`, what the functions of the core call it between them (`context`), and what N4 does (`n4`), with the tunnels in which the UPF gets
     its packets (`upf_teids`) and sends them `to_gnbs`. It belongs to the entry in `phones` with the same `phone`, `number` and `address`. If there is none, the phone
@@ -188,7 +195,7 @@ many there are.
 |---|---|
 | `recording` | Somebody [stopped the run](playing.md) or it reached a [limit](#runs-with-limits) before its scenario ended, or a [capture](#capture) has not as many messages as the event table has `sent` rows on its interface, apart from `N2Lost`, which [is no real message](#events), or the table of [phones](#phones) has not as many rows as the run has phones |
 | `steps` | A [step](scenarios.md#steps) of the timeline, or one of its rounds or stages, never began or did not reach everyone whom it was for, except in a later round of a step that repeats [without `times`](scenarios.md#steps-that-repeat), or it had [nobody](scenarios.md#who-does-a-step) to do it, or a phone said that it could not do what it was told, such as sending a ping without a data session |
-| `faults` | A step that goes [wrong](scenarios.md#faults) struck nothing, also with `fault: false`. One that is `optional` may do that. A `disconnect` of a gNB that has not set up its association again strikes nothing |
+| `faults` | A step that goes [wrong](scenarios.md#faults) struck nothing, also with `fault: false`. One that is `optional` may do that. A `disconnect` of a gNB that has not set up its association again strikes nothing, nor does a `restart` or another `fail` of one that is off |
 | `outcome` | At the end, something is not as it [should be](scenarios.md#run). A stopped run has no such end, so this is `not_checked` |
 
 That a recording is only [a part of a run](#a-part-of-a-run) does not make it invalid. What went wrong before it started is not
@@ -208,7 +215,8 @@ What a phone could not do is only a `note` if something that had happened by the
 - Its slice had [gone away](scenarios.md#slices-that-go-away), in any tracking area.
 
 A phone that wanted to use its data session at a gNB that its [UPF](scenarios.md#upfs-and-servers) does not reach
-is always a `note` too, with the packets that it missed there, unless the data session has ended since. That is why it has less traffic than others.
+is always a `note` too, with the packets that it missed because of that, unless the data session has ended since. That is why it has less
+traffic than others. If the core [does not know](scenarios.md#upfs-and-servers) at once that it is back, some of them are from the time after that.
 
 A burst of [traffic](scenarios.md#traffic) that a phone could not send is always a `note`. Nobody tells a phone to
 send one.
@@ -288,7 +296,7 @@ numbers have no sign. They can need all 64 bits, also in `data`, so do not read 
 | `reported` | The node says that its state changed, or that something went wrong | What the node was handling |
 | `fault` | A [fault](scenarios.md#faults) of the scenario struck a message of the node, or the node itself | The `sent` row of the message, or the `fault` that struck it before. None if it struck a node |
 | `step` | A [step](scenarios.md#steps) of the scenario, or a part of one, begins, is undone or never begins, or one with `fault: false` struck a message or node | None if it struck nothing, or the `Changed` row that added it later. Otherwise as for `fault` |
-| `limit` | Something in the network [got full](#limits), or dropped or gave back a message because of that | Depends on `name` |
+| `limit` | Something in the network [got full](#limits), or dropped or gave back a message because of that, or packets were more than a rate | Depends on `name` |
 | `measured` | An interval is over, and this is a [measurement](#measurements) of the node | The last event that changed the value. None if there was none |
 
 Apart from what a node says when it starts, `octets` and `data` are only where a message is
@@ -330,6 +338,7 @@ A phone that leaves and one that vanishes differ:
 
 Without a `StillRegistered`, the network did not count the phone that is back as registered any more, or not yet. The phone reports `NotHeard` for what is sent to
 it while it is away. On the radio, the message `Silence` is not a real one: it stands for the end of its signal.
+If it comes from a gNB, that [is off](scenarios.md#gnbs-that-fail), and `Signal` says that phones hear it again.
 
 `name` of a `step` is `Began`, `Undone`, `NeverBegan` or `CutShort`, or `NextRound` or `NextStage` for each later
 [round](scenarios.md#steps-that-repeat) or [stage](scenarios.md#many-phones-in-one-step). `data` has the name of the step in
@@ -371,8 +380,10 @@ the names of the new `phones`, `groups` and `steps`.
 | `Changed` | It arrives as in `octets` of this row. These are all zeros if it is an N2 or Xn message that cannot be read any more, because nobody can tell where a key is |
 | `Duplicated` | A copy arrives too, `after_ns` later. This row is the cause of the copy only |
 | `Restarted` | The node lost its state and starts again |
-| `Disconnected` | The node and `peer` lost their association. Both get an `N2Lost`, which is no real message, except an AMF that restarts at that moment |
-| `LostUnderWay` | A message to `peer` was lost with the association, or still waited in the cell of a gNB that restarted. `request` in `data` is the row that would have caused its arrival, and `cause` is the `Disconnected` or `Restarted` row |
+| `Failed` | The gNB [is off](scenarios.md#gnbs-that-fail) from now on. It is the cause of what the phones and the core make of it |
+| `Started` | The gNB was off, and starts again without its state |
+| `Disconnected` | The node and `peer` lost their association. Both get an `N2Lost`, which is no real message, except an AMF that restarts at that moment, and a gNB that is off. If `node` is the AMF, only it gets one: the gNB had failed, and is on again without a link |
+| `LostUnderWay` | A message to `peer` was lost with the association, or it had not left a node that restarted or failed: it still waited in the cell of that gNB, in that core function, or before a link with a [rate](scenarios.md#limits-of-the-network) that a fault or a lack of room kept it from. Or it reached a gNB that is off. `request` in `data` is the row that would have caused its arrival, and `cause` is the `Disconnected`, `Restarted` or `Failed` row |
 
 | `interface` | Between | Content |
 |---|---|---|
@@ -408,7 +419,7 @@ the phones that the scenario lists, then those of each group by their numbers.
 | `group` | Text | Its group, if it is in one |
 | `profile` | Text | Its [profile](scenarios.md#profiles), if it has one |
 | `preset` | Text | The [preset](presets.md) on which its profile builds, such as `simple_phone/1`, if there is one |
-| `values` | JSON | What the seed decided for this phone once and for the whole run, by the key in the scenario. That is whether it sends `real_packets`, if just a share of its group does; its `position` if it stays at a random place, in centimeters to the east (`x`) and north (`y`); and the numbers of its [traffic](scenarios.md#traffic) that it drew once, by the way to each, such as `traffic/video/downlink/rate`: times in nanoseconds, sizes in octets, rates in bits per second |
+| `values` | JSON | What the seed decided for this phone once and for the whole run, by the key in the scenario. That is whether it sends `real_packets`, if just a share of its group does; the name of its [`contract`](scenarios.md#contracts), if it has one; its `first_renewal` in nanoseconds since the start, if the contract says `random`; its `position` if it stays at one place, in centimeters to the east (`x`) and north (`y`); and the numbers of its [traffic](scenarios.md#traffic) that it drew once, by the way to each, such as `traffic/video/downlink/rate`: times in nanoseconds, sizes in octets, rates in bits per second |
 
 This counts the messages that phones of each profile sent:
 
@@ -424,17 +435,19 @@ the Parquet file is the version of its columns, always 1 for now.
 
 ### Limits
 
-Cells and links can carry only so much, if a scenario [sets limits](scenarios.md#limits-of-the-network). Then messages wait for each
+Cells, links and core functions can do only so much, if a scenario [sets limits](scenarios.md#limits-of-the-network). Then messages wait for each
 other, and rows of the kind `limit` say what happens because of that. `limit` in `data` says which one it is:
 
 - **In a cell:** `Downlink` to the phones, `Uplink` from them, or `Phones`, the number of phones that can be connected.
   `node` is the gNB.
 - **On a link:** `N2`, `N3`, `N4`, `N6` or `Xn`. Each direction is a limit of its own: `node` is the sender, and `peer`
   the receiver.
+- **In a core function:** `Function` for its messages, or `UserPlane` for the user packets in a UPF. `node` is the
+  function. In a `Dropped` row, `peer` is who sent the message.
 
 | `name` | Means | `cause` |
 |---|---|---|
-| `Dropped` | A message found no room in the queue of its phone or of the link, or only a part of its packets did. `amount` is what is lost, and `rest` what goes on, if any | What happened to the message before, such as its `sent` row |
+| `Dropped` | A message found no room in the queue of its phone, of the link or of the function, or only a part of its packets did. `amount` is what is lost, and `rest` what goes on, if any | What happened to the message before, such as its `sent` row |
 | `SentAgain` | Signaling found no room on N2 or Xn. As SCTP does, the node sends it again at `at_ns`, after 1 s, then 2 s, 4 s and so on, up to 60 s. Later signaling on this link waits for it, and goes on afterwards as soon as there is room | The same |
 | `Returned` | A message was not sent completely when the phone left the cell, and goes back to its sender with `NotSent`. `amount` has its user packets | The same |
 | `Full` | Something was dropped, or has waited for too long, or a phone was turned away | None |
@@ -451,6 +464,17 @@ A burst that stands for many packets can arrive in parts. Each has a `received` 
 and says in `stands_for` how many packets it is and how many of the burst came `before`. `over_ns` is how long it took
 at its last limit, because its packets went one after the other. The part arrives with the last of them.
 
+Rows with `SessionRate` or `PhoneRate` as `limit` say that packets were more than a [rate](scenarios.md#rates-that-are-kept)
+of a data session, or of all those of a phone together. Those with `IncludedData` say that the phone has used up the
+[data](scenarios.md#included-data) of its contract, which stops it then. They are always `Dropped`, and nothing waits. `node` is the
+phone, gNB or UPF that dropped them. At a gNB, `peer` is the phone. In `data`:
+
+- `way` is `Uplink` if they came from the phone, and `Downlink` if they were for it.
+- `amount` is what was lost. What fits of a burst goes on, with a `sent` row of its own.
+- `slice` is that of their data session, and `session` how `node` numbers it, as in its other rows.
+- `steps` has the step with [`change_policy`](scenarios.md#policies-that-change) that sets this rate for the slice and
+  direction now, which is the newest if several do. If it is a fault, the row has its [label](#labels). Without any, it is a usual rate, that of the contract, or `IncludedData`.
+
 A gNB reports `PhoneRejected` for each phone that it turns away. If it has no room, `wait` says how many seconds the
 phone has to wait.
 
@@ -458,9 +482,27 @@ A phone can drop a connection and connect to the same gNB again while something 
 way. So the first message of the new one has a number, `attempt` in `data`, and the gNB first answers `Heard` with it on
 `radio`. The phone ignores whatever arrives before that.
 
+### Phones that rest
+
+A phone can [rest](scenarios.md#quiet-phones) while the core takes it for connected:
+
+| What happens | The phone reports | The gNB reports |
+|---|---|---|
+| It is quiet, and rests | `Rests` | `PhoneRests` |
+| Something comes for it | | `RestingPhoneCalled`, for each call |
+| It comes back. `cause` says why: `Called`, `Signaling` or `Data`, or `Update` if it wanted to say that it is still there but cannot go on resting. `from` has the gNB where it rested if that is another one | `Resumed` | `PhoneResumed` |
+| It comes to another gNB, which asks the last one about it | | `RestingPhoneWanted`, and the last gNB `RestingPhoneGone` if it gives the phone away. The path of its packets is switched as in a [handover](#where-phones-are) |
+| It says that it is still there | | `PhoneStillRests` |
+| The gNB cannot take it back: it cannot ask the last one, has no room, or somebody forgot the phone. Then it connects anew | `NotResumed` | `PhoneNotResumed` |
+| It does not come | | `PhoneReleased` with the reason `NotReached` |
+| It sends something without asking, more than 60 ms after its gNB let it rest. It has not heard that, because a message got lost or the cell has a long delay | | `PhoneReleased` with the reason `MissedRest` |
+
+With `report_rests`, the AMF also reports `Rests` and `RestsNoMore`. A packet for a phone that rests is dropped with the
+reason `Resting` if too many wait already, and with `NotReached` if the phone does not come.
+
 ### Where phones are
 
-A phone of a group that [moves](scenarios.md#movement) reports `Measured` at regular times, from when it
+A phone that has a place or [moves](scenarios.md#movement) reports `Measured` at regular times, from when it
 registers on. `data` has:
 
 | Field | Says |
@@ -468,7 +510,8 @@ registers on. `data` has:
 | `position` | Where it is: centimeters to the east (`x`) and north (`y`) |
 | `gnb` | The number of its gNB, as in the `started` row of that node, whether it has a connection or not |
 | `rsrp` | How strong it receives this gNB, in hundredths of dBm (TS 38.215 §5.1.1) |
-| `sinr` | How much stronger that is than the noise and all other gNBs, in hundredths of dB (TS 38.215 §5.1.5) |
+| `sinr` | How much stronger that is than the noise and all other gNBs on its [channel](scenarios.md#two-gnbs-at-once), in hundredths of dB (TS 38.215 §5.1.5) |
+| `second` | `gnb`, `rsrp` and `sinr` of its second gNB. Absent if it uses only one |
 
 If a step tells a phone to [move](scenarios.md#moving-phones-during-a-run), it reports `Moves`, and `data` has the positions
 `from`, where it is, and `to`, where it goes first. In a handover that a step ordered, the cause in the request between the gNBs or to the AMF is
@@ -502,14 +545,14 @@ them. It leads to a row of one of these kinds:
 
 - a `fault` row, with the name of the step in `data`
 - the row in which a phone reports that it `Misbehaves`, with how it does in `data`
-- a `step` row, with the name of the step in `data`, if another step is a fault, such as a `withdraw_slice` or
-  `change_limits` with `fault: true`, or if a fault is undone
+- a `step` row, with the name of the step in `data`, if another step is a fault, such as a `withdraw_slice`,
+  `change_policy` or `change_limits` with `fault: true`, or if a fault is undone
 
 A step with `fault: false` gets no labels.
 
 Labels come from causes. The only exception are the rows `Dropped`, `SentAgain`, `Full` and `Free` of a
-[limit](#limits) that a step with `change_limits` and `fault: true` changes: until it is undone, they lead to the `step`
-row in which it began, or the newest of several. The label of any other row is, in this order:
+[limit](#limits) or rate that a step with `fault: true` changes: until it is undone, they lead to the `step`
+row in which it began, or the newest of several. For a rate, only the step that sets it now counts. The label of any other row is, in this order:
 
 1. its `cause`, if that is a `fault` row, or a `step` row of the third kind above
 2. a `Misbehaves` row before it with the same `cause`, because a phone reports this first and then
@@ -568,6 +611,12 @@ FROM 'runs/first/events.parquet' WHERE name = 'RM.RegisteredSubNbrMean' ORDER BY
 | `SM.PduSessionTimeMean`, `SM.PduSessionTimeMax` | §5.3.1.11, §5.3.1.12 | Milliseconds from the request of the AMF until the SMF hears that the gNB is ready, by `slice` |
 | `GTP.InDataPktN3UPF`, `GTP.InDataOctN3UPF` | §5.4.1.1, §5.4.1.3 | User packets that each UPF got from gNBs, and their octets with the GTP-U header |
 | `GTP.OutDataPktN3UPF`, `GTP.OutDataOctN3UPF` | §5.4.1.2, §5.4.1.4 | The same from each UPF to gNBs |
+| `GTP.InDataPktPacketLossN3UPF` | §5.4.1.7 | User packets that gNBs sent to each UPF and that were lost on N3 |
+| `GTP.OutDataPktPacketLossN3UPF` | §5.4.1.8 | The same from each UPF to gNBs. `GTP.OutDataPktN3UPF` has them too |
+| `GTP.InDataPktPacketLossN3gNB` | §5.1.1.34 | User packets that UPFs sent to this gNB and that were lost on N3 |
+| `RRC.ConnMean`, `RRC.ConnMax` | §5.1.1.4.1, §5.1.1.4.2 | Phones that are connected to this gNB. Those that [rest](#phones-that-rest) are not |
+| `RRC.ConnEstabFailCause.NetworkReject` | §5.1.1.15.3 | Phones that this gNB turned away, for example because it [has no room](#limits) |
+| `SM.PDUSessionSetupFail` | §5.1.1.5.3 | Data sessions that this gNB could not serve, by `cause` |
 | `MM.HoPrepInterReq` | §5.1.1.6.1.1 | [Handovers](scenarios.md#movement) that this gNB asked for, over Xn or N2 |
 | `MM.HoPrepInterSucc` | §5.1.1.6.1.2 | Those that the other gNB agreed to |
 | `MM.HoPrepInterFail` | §5.1.1.6.1.3 | Those that were refused or given up before the phone left, by `cause` |
@@ -583,8 +632,8 @@ What happens at the end of an interval still belongs to it, and not to the next 
 the start of the run belongs to the first. The last interval ends with the run and can be shorter.
 
 A time has no row if nothing was timed in the interval, and a failure has none before the first with
-its cause. The rows of a gNB begin with its first handover. Everything else has a row for each interval,
-also if it is 0.
+its cause. The rows about handovers of a gNB begin with its first one, and so do those about phones that it turned away
+and about packets that it lost. Everything else has a row for each interval, also if it is 0.
 
 What differs from TS 28.552, or is easy to misread:
 
@@ -608,6 +657,15 @@ What differs from TS 28.552, or is easy to misread:
   it counts once. A request that comes after its own cancellation is dropped there too, and does not
   count at the new gNB. A copy of a request for a data session counts as a request, but the SMF
   answers only the first one.
+- **Lost packets are counted where they get lost**, by a full link or a [fault](scenarios.md#faults), or because
+  their gNB is [off](scenarios.md#gnbs-that-fail). A packet that a fault made unreadable is lost too. The document counts missing numbers in the headers, which our packets
+  don't have. Each packet that was sent counts once at most. If a fault makes a copy of it, what happens to the copy does
+  not count. What comes to a UPF that has no room for it, or that restarts before it is its turn, is not lost on N3.
+- **A data session for a phone that is already gone** fails without a `SM.PDUSessionSetupFail`, though the document counts
+  it.
+- **A phone that a gNB sends to another one** is no longer connected to it from that moment on.
+- **Only refusals of new connections count** as `NetworkReject`. The other two causes of the document never happen here:
+  phones always answer, and nothing else fails.
 - **All user packets on N3 count**, also those that the UPF then drops. One that
   [stands for many](scenarios.md#traffic) counts as all of them.
 - **A function that restarts** has nothing registered or open any more. What it counted in the

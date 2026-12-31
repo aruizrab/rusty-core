@@ -9,6 +9,7 @@ use rusty_core_types::{Dnn, Gather as _, PduSessionId, Snssai, Tac};
 use schemars::JsonSchema;
 use serde::Deserialize;
 
+use super::flows::{FlowFile, FlowFiles, into_flows};
 use super::functions::{Count, FunctionChangeFile, Room, UserPlaneChangeFile};
 use super::limits::{ChangeFile, Changed, ChangedSchema, Delay, Phones, Place, Usual};
 use super::moves::{Nowhere, ToFile};
@@ -23,9 +24,9 @@ use super::{
     place, present, without_default,
 };
 use crate::{
-    Action, FaultInterface, LimitChange, LinkLimits, MessageEffect, MessageFault, Misbehavior,
-    MisbehaviorKind, Name, OpenSession, PhoneRate, Ping, PolicyChange, ProfileName, SessionType,
-    Spread, Step, What, Who, Withdrawal,
+    Action, FaultInterface, FlowChange, LimitChange, LinkLimits, MessageEffect, MessageFault,
+    Misbehavior, MisbehaviorKind, Name, OpenSession, PhoneRate, Ping, PolicyChange, ProfileName,
+    SessionType, Spread, Step, What, Who, Withdrawal,
     events::Kind,
     faults::{DATA_NETWORK, EIR, FUNCTIONS, NSSF, PCF, UPF},
     spanned::Spanned,
@@ -34,8 +35,8 @@ use crate::{
 /// The time between two messages of a phone that misbehaves only once does not matter.
 const ONLY_ONCE: Duration = Duration::from_millis(100);
 
-const ENDING: &str = "`vanish`, `drop`, `delay`, `change`, `duplicate`, `withdraw_slice`, `change_policy` \
-                      and `change_limits`";
+const ENDING: &str = "`vanish`, `fail`, `disconnect`, `drop`, `delay`, `change`, `duplicate`, `withdraw_slice`, \
+                      `change_policy` and `change_limits`";
 
 /// Something that happens.
 #[derive(Clone, Deserialize, JsonSchema)]
@@ -93,8 +94,9 @@ pub(super) struct StepFile {
     #[serde(rename = "do")]
     #[schemars(with = "ActionWord")]
     pub(super) action: Spanned<Word<ActionWord>>,
-    /// After how long it is undone: messages are safe again, a slice comes back, a policy ends, or
-    /// each phone that vanished registers again, counted from its own turn. It can be a
+    /// After how long it is undone: messages are safe again, a slice comes back, a policy ends. Each
+    /// phone that vanished registers again, each gNB that failed starts again, and each that lost its
+    /// link to the AMF gets it back, counted from its own turn. It can be a
     /// range. Until the end of the run if absent.
     #[serde(default, rename = "for", deserialize_with = "present")]
     #[schemars(with = "SpanFile", transform = without_default)]
@@ -256,6 +258,12 @@ pub(super) struct StepFile {
     #[serde(default, deserialize_with = "present")]
     #[schemars(with = "RatesFile", transform = without_default)]
     phone_rate: Option<Spanned<RatesFile>>,
+    /// Flows of their own for some streams after `change_policy`, by name. They are added to those of the
+    /// contracts, or replace those with the same name. For the data sessions of the `slice`, or for all
+    /// without it.
+    #[serde(default, deserialize_with = "present")]
+    #[schemars(with = "BTreeMap<Name, FlowFile>", extend("minProperties" = 1), transform = without_default)]
+    flows: Option<Spanned<FlowFiles>>,
     /// How much data `add_data` adds, which needs it, or `use_up_data` takes away, which takes all if it is absent.
     #[serde(default, deserialize_with = "present")]
     #[schemars(with = "Size", transform = without_default)]
@@ -278,6 +286,11 @@ pub(super) struct RatesFile {
 }
 
 impl RatesFile {
+    /// Whether it says something about both directions.
+    pub(super) const fn has_both(&self) -> bool {
+        self.uplink.is_some() && self.downlink.is_some()
+    }
+
     /// Whether it says nothing at all.
     pub(super) const fn is_empty(&self) -> bool {
         self.uplink.is_none() && self.downlink.is_none()
@@ -327,6 +340,11 @@ pub(super) enum ActionWord {
     UseUpData,
     /// A new period begins for the data that the contract includes. Later ones keep their times.
     RenewData,
+    /// A phone that can use two gNBs also uses this one from now on, with all its data sessions, whatever
+    /// it hears (TS 37.340 §10.2.2). If it has a second gNB, this one takes its place (§10.5.2).
+    AddSecondGnb,
+    /// The phone only uses its first gNB from now on (TS 37.340 §10.4.2).
+    ReleaseSecondGnb,
     /// The phone misbehaves: it sends again what it sent before.
     Replay,
     /// The phone misbehaves: it asks to be registered, each time on a new connection, and never
@@ -349,13 +367,17 @@ pub(super) enum ActionWord {
     Duplicate,
     /// The core function or gNB loses its state and starts again at once.
     Restart,
-    /// The N2 association of the gNB is lost.
+    /// The N2 association of the gNB is lost. With `for`, it stays away for that time. Without it, the gNB
+    /// sets it up again at once.
     Disconnect,
+    /// The gNB is off from one moment to the next and tells nobody, as in a power cut. With `for`, it
+    /// starts again after that time, without its state.
+    Fail,
     /// The NSSF says that a slice is not there.
     WithdrawSlice,
     /// The PCF lets the data sessions of a slice do more or less, or treats them in another way.
     /// Needs `session_rate`, `five_qi` or both. Or it lets whole phones do more
-    /// or less, with `phone_rate`.
+    /// or less, with `phone_rate`, or gives some streams flows of their own, with `flows`.
     ChangePolicy,
     /// A cell or link carries more or less, or a core function is slower or faster. Needs at least one of `downlink`,
     /// `uplink`, `delay`, `queue` and `phones` for a cell, of `rate`, `delay` and `queue` for links, and of `at_once`,
@@ -392,6 +414,8 @@ impl ActionWord {
             | Self::AddData
             | Self::UseUpData
             | Self::RenewData
+            | Self::AddSecondGnb
+            | Self::ReleaseSecondGnb
             | Self::Replay
             | Self::Flood
             | Self::Malformed
@@ -399,7 +423,7 @@ impl ActionWord {
             | Self::TakeOver => For::Phones,
             Self::Drop | Self::Delay | Self::Change | Self::Duplicate => For::Links,
             Self::Restart => For::Nodes,
-            Self::Disconnect => For::Gnbs,
+            Self::Disconnect | Self::Fail => For::Gnbs,
             Self::WithdrawSlice => For::Function(NSSF),
             Self::ChangePolicy => For::Function(PCF),
             Self::ChangeLimits => For::Limits,
@@ -430,7 +454,10 @@ impl ActionWord {
     /// Whether `for` can undo it.
     const fn can_end(self) -> bool {
         matches!(self, Self::Vanish)
-            || matches!(self.is_for(), For::Links | For::Function(_) | For::Limits)
+            || matches!(
+                self.is_for(),
+                For::Links | For::Gnbs | For::Function(_) | For::Limits
+            )
     }
 }
 
@@ -461,9 +488,9 @@ pub(super) fn time(found: Option<&Spanned<Time>>) -> Option<Duration> {
 }
 
 impl StepFile {
-    /// Whether it changes a rate of data sessions or phones.
+    /// Whether it changes a rate of data sessions or phones, or gives flows.
     pub(super) const fn sets_rate(&self) -> bool {
-        self.session_rate.is_some() || self.phone_rate.is_some()
+        self.session_rate.is_some() || self.phone_rate.is_some() || self.flows.is_some()
     }
 
     pub(super) fn word(&self) -> ActionWord {
@@ -512,7 +539,7 @@ impl StepFile {
         let links = word.is_for() == For::Links;
         let withdraws = word == ActionWord::WithdrawSlice;
         let changes = word == ActionWord::ChangePolicy;
-        let of_many = "what phones do, and to `restart` and `disconnect`";
+        let of_many = "what phones do, and to `restart`, `disconnect` and `fail`";
         let of_links = "`drop`, `delay`, `change` and `duplicate`";
         let of_sessions = "`open_session`, `close_session`, `network_close_session` and `ping`";
         let slices = "`withdraw_slice` and `change_policy`";
@@ -582,6 +609,12 @@ impl StepFile {
                 policy,
             ),
             (
+                "flows",
+                place(self.flows.as_ref()),
+                changes,
+                "`change_policy` and to contracts",
+            ),
+            (
                 "amount",
                 place(self.amount.as_ref()),
                 matches!(word, ActionWord::AddData | ActionWord::UseUpData),
@@ -636,10 +669,18 @@ impl StepFile {
         let is_moved = self.uplink.is_some() || self.downlink.is_some();
         let for_sessions = self.session_rate.is_some() || self.five_qi.is_some();
         if let Some(rate) = self.phone_rate.as_ref().filter(|_| changes) {
-            if self.slice.is_some() || for_sessions {
+            if self.slice.is_some() || for_sessions || self.flows.is_some() {
                 let message = "`phone_rate` is about all data sessions of a phone, so it needs a \
-                               step without `slice`, `session_rate` and `five_qi`";
+                               step without `slice`, `session_rate`, `five_qi` and `flows`";
                 problems.add(rate.referenced, message.to_owned());
+            }
+            return;
+        }
+        if let Some(flows) = self.flows.as_ref().filter(|_| changes) {
+            if for_sessions {
+                let message = "`flows` leaves the ordinary flow of data sessions as it is, so it needs a \
+                               step without `session_rate` and `five_qi`";
+                problems.add(flows.referenced, message.to_owned());
             }
             return;
         }
@@ -647,11 +688,12 @@ impl StepFile {
             problems.add(at, "this step needs the key `slice`".to_owned());
         }
         if changes && self.slice.is_none() {
-            let message = "this step needs the key `slice`, or `phone_rate` for whole phones";
+            let message =
+                "this step needs the key `slice`, `flows`, or `phone_rate` for whole phones";
             problems.add(at, message.to_owned());
         }
         if changes && !for_sessions && !is_moved {
-            let message = "this changes nothing, so add `session_rate` or `five_qi`";
+            let message = "this changes nothing, so add `session_rate`, `five_qi` or `flows`";
             problems.add(at, message.to_owned());
         }
     }
@@ -777,6 +819,16 @@ impl StepFile {
         })
     }
 
+    /// The slice that it is about.
+    pub(super) fn slice(&self) -> Option<Snssai> {
+        self.slice.as_ref().map(|slice| slice.value)
+    }
+
+    /// The flows that `change_policy` gives.
+    pub(super) const fn flows(&self) -> Option<&Spanned<FlowFiles>> {
+        self.flows.as_ref()
+    }
+
     /// What it changes, if it does that. `None` too if something is missing.
     pub(super) fn limit_change(&self, is_function: impl Fn(&Name) -> bool) -> Option<LimitChange> {
         let limits = self.limits();
@@ -843,6 +895,11 @@ impl StepFile {
                 who: who?,
                 to: gnb?,
             },
+            For::Phones if word == ActionWord::AddSecondGnb => What::AddSecondGnb {
+                who: who?,
+                gnb: gnb?,
+            },
+            For::Phones if word == ActionWord::ReleaseSecondGnb => What::ReleaseSecondGnb(who?),
             For::Phones => What::Phones {
                 who: who?,
                 action: action?,
@@ -860,6 +917,7 @@ impl StepFile {
                 })
             }
             For::Nodes => What::Restart(who?),
+            For::Gnbs if word == ActionWord::Fail => What::Fail(who?),
             For::Gnbs => What::Disconnect(who?),
             For::Function(NSSF) => What::WithdrawSlice(Withdrawal {
                 slice: slice?,
@@ -872,6 +930,11 @@ impl StepFile {
                 if let Some(rates) = self.phone_rate {
                     let (uplink, downlink) = rates.value.into_rates();
                     What::ChangePhoneRate(PhoneRate { uplink, downlink })
+                } else if let Some(flows) = self.flows {
+                    What::ChangeFlows(FlowChange {
+                        slice,
+                        flows: into_flows(flows.value),
+                    })
                 } else {
                     let rates = self.session_rate.map(|rates| rates.value.into_rates());
                     let (uplink, downlink) = rates.unwrap_or_default();

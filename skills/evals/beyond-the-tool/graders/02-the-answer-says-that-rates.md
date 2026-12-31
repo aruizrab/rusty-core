@@ -4,4 +4,4 @@ focus: trace
 weight: 1
 ---
 
-The answer says that guaranteed rates are not there, and that the UPF can only keep phones to a maximum rate
+The answer says that a guaranteed rate only keeps a flow out of the other rates, so that a full cell does not prefer it

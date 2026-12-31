@@ -49,6 +49,9 @@ impl CanFill {
             found.add(EventLimit::SessionRate, ANY, ANY);
             found.add(EventLimit::PhoneRate, ANY, ANY);
         }
+        if file.has_flows_with_rates() {
+            found.add(EventLimit::FlowRate, ANY, ANY);
+        }
         let mut contracts = file.contracts.values();
         if contracts.any(|contract| contract.value.stops()) {
             found.add(EventLimit::IncludedData, ANY, ANY);

@@ -1,13 +1,18 @@
 //! Performance measurements with the names and rules of TS 28.552, for each interval of a run.
 //!
-//! They come from the events of the run alone. `docs/datasets.md` lists them, and where they
-//! deviate.
+//! They come from the events of the run, and what [limits] did from the limits themselves. `docs/datasets.md` lists
+//! them, and where they deviate.
 
 mod cells;
 mod count;
 mod handovers;
+mod limits;
 
-use std::{collections::BTreeMap, mem, time::Duration};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    mem,
+    time::Duration,
+};
 
 use rusty_core_amf as amf;
 use rusty_core_codec::{
@@ -30,6 +35,7 @@ use serde::{Deserialize, Serialize};
 use crate::{
     Event, Limit, LimitEvent, Message, Timer,
     core::{AMF, SMF},
+    limits::Limits,
 };
 use cells::{Cells, LastSent, packets_in};
 use count::{Counter, Gauge, Now, Times};
@@ -42,7 +48,7 @@ pub struct Measured {
     pub what: Measurement,
     /// Which part of it this is, if it is split.
     pub part: Part,
-    /// How many, or how many milliseconds.
+    /// How many, or in the unit of the measurement.
     pub value: u64,
     /// The length of the interval in nanoseconds.
     pub interval_ns: u64,
@@ -64,9 +70,11 @@ pub enum Part {
     Ended(ReleaseReason),
     /// Only data sessions that a gNB could not serve for this reason.
     NotSetUp(Cause),
+    /// Only this limit, and on a link only what goes to this node.
+    Limit(Limit, Option<NodeId>),
 }
 
-/// What is measured. The clauses are those of TS 28.552.
+/// What is measured. The clauses are those of TS 28.552. What has none is our own.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
 pub enum Measurement {
     /// The mean number of registered phones (TS 28.552 §5.2.1.1).
@@ -140,10 +148,29 @@ pub enum Measurement {
     ExecutionTimeMean,
     /// How long the slowest one took (TS 28.552 §5.1.1.6.1.11).
     ExecutionTimeMax,
+    /// How much of what a cell can send it did, in percent (TS 28.552 §5.1.1.2.1).
+    DownlinkUse,
+    /// The same for what it can get (TS 28.552 §5.1.1.2.2).
+    UplinkUse,
+    /// How long it takes until a user packet is sent to a phone, as the mean, in tenths of a millisecond
+    /// (TS 28.552 §5.1.1.1.1).
+    DownlinkDelay,
+    /// How much of what a link or function can do it did, in percent.
+    LimitUse,
+    /// How many octets wait at a limit or go through it, or messages wait in a function, as the mean.
+    QueueMean,
+    /// The most that did.
+    QueueMax,
+    /// How long a packet or message waited for others at a limit, as the mean, in microseconds.
+    WaitMean,
+    /// How long the one waited that waited longest.
+    WaitMax,
+    /// Packets or messages that found no room at a limit.
+    LimitDrops,
 }
 
 impl Measurement {
-    /// The name in TS 28.552, without the part for a slice or cause.
+    /// The name in TS 28.552, without the part for a slice or cause, or our own.
     #[must_use]
     pub const fn name(self) -> &'static str {
         match self {
@@ -182,6 +209,15 @@ impl Measurement {
             Self::ExecutionFailures => "MM.HoExeInterFail",
             Self::ExecutionTimeMean => "MM.HoExeInterReq.TimeMean",
             Self::ExecutionTimeMax => "MM.HoExeInterReq.TimeMax",
+            Self::DownlinkUse => "RRU.PrbTotDl",
+            Self::UplinkUse => "RRU.PrbTotUl",
+            Self::DownlinkDelay => "DRB.AirIfDelayDl",
+            Self::LimitUse => "Limit.Use",
+            Self::QueueMean => "Limit.QueueMean",
+            Self::QueueMax => "Limit.QueueMax",
+            Self::WaitMean => "Limit.WaitMean",
+            Self::WaitMax => "Limit.WaitMax",
+            Self::LimitDrops => "Limit.Dropped",
         }
     }
 
@@ -211,7 +247,8 @@ impl Measurement {
             | Self::AllocationFailures
             | Self::ExecutionRequests
             | Self::Executions
-            | Self::ExecutionFailures => true,
+            | Self::ExecutionFailures
+            | Self::LimitDrops => true,
             Self::RegisteredMean
             | Self::RegisteredMax
             | Self::RegistrationTimeMean
@@ -223,7 +260,15 @@ impl Measurement {
             | Self::ConnectionsMean
             | Self::ConnectionsMax
             | Self::ExecutionTimeMean
-            | Self::ExecutionTimeMax => false,
+            | Self::ExecutionTimeMax
+            | Self::DownlinkUse
+            | Self::UplinkUse
+            | Self::DownlinkDelay
+            | Self::LimitUse
+            | Self::QueueMean
+            | Self::QueueMax
+            | Self::WaitMean
+            | Self::WaitMax => false,
         }
     }
 }
@@ -239,6 +284,8 @@ pub(crate) struct Measurements {
     cells: Cells,
     handovers: Handovers,
     last_sent: LastSent,
+    /// The gNBs that are off.
+    off: BTreeSet<NodeId>,
 }
 
 /// The interval that is measured now, in nanoseconds.
@@ -295,7 +342,7 @@ impl Measurements {
     }
 
     /// Ends the interval and says what was measured.
-    pub(crate) fn report(&mut self) -> Vec<Report<Event>> {
+    pub(crate) fn report(&mut self, limits: &mut Limits) -> Vec<Report<Event>> {
         let Some(end) = self.clock.end() else {
             return Vec::new();
         };
@@ -324,6 +371,11 @@ impl Measurements {
         }
         self.cells.close(start, end, &mut add);
         self.handovers.close(&mut add);
+        for (at, usage) in limits.measure(Time::from_nanos(end)) {
+            limits::close(at, &usage, end - start, &mut |what, part, value| {
+                add(at.node, what, part, value);
+            });
+        }
         reports
     }
 
@@ -406,8 +458,13 @@ impl Measurements {
     /// Takes note of what a fault did at this node, or to what it sent.
     fn struck(&mut self, node: NodeId, effect: &FaultEffect<'_, Message>, now: Now) {
         match effect {
+            FaultEffect::Failed => _ = self.off.insert(node),
+            FaultEffect::Started => _ = self.off.remove(&node),
+            _ => {}
+        }
+        match effect {
             // What the node counted goes on in the measurements, but what it had is gone.
-            FaultEffect::Restarted => match node {
+            FaultEffect::Restarted | FaultEffect::Failed => match node {
                 AMF => self.amf.restarted(now),
                 SMF => self.smf.restarted(now),
                 // Whatever else it is, a node that is no gNB has nothing to forget.
@@ -427,11 +484,22 @@ impl Measurements {
             }
             FaultEffect::Delayed { .. } => self.last_sent.goes_on(now.event),
             FaultEffect::Duplicated { .. } => self.last_sent.is_copied(now.event),
-            // On N3, nothing is lost with a connection. What waited in a UPF that starts again had arrived there.
-            FaultEffect::LostUnderWay { request, .. } => {
-                self.last_sent.counts(Some(*request));
+            // On N3, nothing is lost with a connection. What waited in a UPF that starts again had arrived there. But
+            // nothing arrives at a gNB that is off.
+            FaultEffect::LostUnderWay {
+                request,
+                to,
+                message,
+            } => {
+                let counts = self.last_sent.counts(Some(*request));
+                if counts
+                    && self.off.contains(to)
+                    && let Message::N3(datagram) = message.with_keys()
+                {
+                    self.lost(node, *to, packets_in(datagram), now);
+                }
             }
-            FaultEffect::Disconnected { .. } => {}
+            FaultEffect::Disconnected { .. } | FaultEffect::Started => {}
         }
     }
 

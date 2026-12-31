@@ -134,8 +134,13 @@ fn steps_wait_for_what_the_tables_show() {
         include_str!("../../../../scenarios/one-phone.yaml"),
         include_str!("../../../../scenarios/policy-changes.yaml"),
         include_str!("../../../../scenarios/slice-outages.yaml"),
+        include_str!("../../../../scenarios/two-gnbs.yaml"),
         include_str!("../../../../scenarios/two-groups.yaml"),
         include_str!("rates.yaml"),
+        // Less than the calls need.
+        &include_str!("../../../../scenarios/calls.yaml")
+            .replace("Mbps, downlink: 2Mbps", "kbps, downlink: 2kbps")
+            .replace("1Mbps, downlink: 1Mbps", "1kbps, downlink: 1kbps"),
         include_str!("../../../../scenarios/included-data.yaml"),
         include_str!("../../../../scenarios/crowded-cell.yaml"),
     ] {

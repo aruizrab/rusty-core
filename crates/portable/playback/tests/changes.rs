@@ -312,6 +312,28 @@ fn new_phones_can_go_from_one_gnb_to_another() {
     check_repeats(&yaml, [&group, restart, LEAVE, &more]);
 }
 
+/// Whichever of the two is off when they become neighbors, both know it once it is back.
+#[test]
+fn a_gnb_that_is_off_learns_of_new_neighbors() {
+    let (start_of_file, _) = MOVING.split_once("groups:").unwrap();
+    let group = moving(GROUP);
+    for who in ["west", "east", "west, east"] {
+        let fail = format!("timeline: {{gone: {{at: 500ms, for: 2s, do: fail, who: [{who}]}}}}");
+        let yaml =
+            format!("{start_of_file}{fail}\ncapture: {{interfaces: []}}\nstop: {{at: 20s}}\n");
+        let mut playback = start(&yaml);
+        let mut lines = Lines::new(&playback);
+        play_to(&mut playback, 1000, &mut lines);
+        change(&mut playback, &group, &mut lines);
+        to_the_end(&mut playback, &mut lines);
+        assert!(lines.has("west", "XnSetUp"), "{who}");
+        assert!(lines.has("east", "XnSetUp"), "{who}");
+        for gnb in ["west", "east"] {
+            assert!(lines.has(gnb, "PathSwitched"), "{who}: from {gnb}");
+        }
+    }
+}
+
 /// Somebody can add it between two messages of the same moment.
 #[test]
 fn a_fault_begins_before_it_strikes() {
@@ -663,6 +685,9 @@ fn contents(lines: &Lines) -> Vec<String> {
     let contents = rows.map(|mut row| {
         let time = row["time_ns"].as_u64().unwrap();
         row["id"].take();
+        if let Some(data) = row["data"].as_object_mut() {
+            data.remove("request");
+        }
         row["cause"].take();
         row["timer"].take();
         row["label"] = (!row["label"].is_null()).into();
@@ -691,6 +716,25 @@ fn each_step_with_several_upfs_does_the_same_when_it_is_added_later() {
     assert_eq!(each_step_later(yaml), 6);
 }
 
+/// The PCF learns of phones and their streams when a step can be about them for the first time.
+#[test]
+fn each_step_with_flows_does_the_same_when_it_is_added_later() {
+    let flows = "flows: {small: {streams: [call], five_qi: 2, guaranteed: {uplink: 500kbps, \
+                 downlink: 500kbps}, highest: {uplink: 500kbps, downlink: 500kbps}}}";
+    let step = format!("  help: {{at: 10s, for: 4s, who: pcf, do: change_policy, {flows}}}\n");
+    let yaml = include_str!("../../../../scenarios/calls.yaml");
+    let help = yaml.find("  help:\n").unwrap();
+    let end = yaml.find("capture:\n").unwrap();
+    let yaml = format!("{}{step}\n{}", &yaml[..help], &yaml[end..]);
+    let yaml = yaml.replace("at: 40s", "at: 16s");
+    assert_eq!(each_step_later(&yaml), 2);
+    // Without a contract that has flows, the PCF knows nothing of them before.
+    let flows = yaml.find("    flows:\n").unwrap();
+    let end = yaml.find("phones: {}").unwrap();
+    let without = format!("{}{}", &yaml[..flows], &yaml[end..]);
+    assert_eq!(each_step_later(&without), 2);
+}
+
 #[test]
 fn each_outage_does_the_same_when_it_is_added_later() {
     assert_eq!(each_step_later(SLICES), 3);
@@ -716,6 +760,21 @@ fn each_move_does_the_same_when_it_is_added_later() {
 }
 
 #[test]
+fn each_step_about_a_second_gnb_does_the_same_when_it_is_added_later() {
+    let yaml = include_str!("../../../../scenarios/two-gnbs.yaml");
+    let more = "timeline:
+  b-get: {at: 11s, who: {of: tram, share: \"50%\"}, do: add_second_gnb, to: west, every: 4s, times: 2}
+  c-lose: {at: 14s, who: tram, do: release_second_gnb, over: 2s}
+";
+    let yaml = yaml.replacen("timeline:\n", more, 1);
+    let yaml = yaml.replacen("{at: 1s, who: [tram", "{at: 0s, who: [tram", 1);
+    let yaml = yaml.replacen("two_gnbs: 50%", "two_gnbs: 100%", 1);
+    let yaml = yaml.replacen("count: 10", "count: 3", 1);
+    let yaml = yaml.replacen("at: 60s", "at: 25s", 1);
+    assert_eq!(each_step_later(&yaml), 4);
+}
+
+#[test]
 fn each_group_that_vanishes_does_the_same_when_it_is_added_later() {
     let vanishing = "timeline:
   b-gone: {at: 12s, for: 3s, who: walkers, do: vanish, over: 5s}
@@ -726,6 +785,19 @@ fn each_group_that_vanishes_does_the_same_when_it_is_added_later() {
     let yaml = MOVING.replacen("timeline:\n", vanishing, 1);
     let yaml = yaml.replace("{at: 1s, who", "{at: 0s, who");
     assert_eq!(each_step_later(&yaml), 4);
+}
+
+#[test]
+fn each_failure_of_a_gnb_does_the_same_when_it_is_added_later() {
+    let failures = "timeline:
+  b-gone: {at: 12s, for: 3s, who: [west, middle], do: fail, gap: 2s}
+  c-cut: {at: 13s, for: 6s, who: east, do: disconnect}
+  d-gone: {at: 14s, for: 2s, who: east, do: fail, every: 6s, times: 2}
+  e-gone: {at: 25s, who: middle, do: fail}
+";
+    let yaml = MOVING.replacen("timeline:\n", failures, 1);
+    let yaml = yaml.replace("{at: 1s, who", "{at: 0s, who");
+    assert_eq!(each_step_later(&yaml), 5);
 }
 
 /// Some follow one another directly.
@@ -1469,4 +1541,43 @@ fn a_contract_that_is_added_makes_all_rates_count() {
         nodes,
         BTreeSet::from(["\"old-1\"", "\"upf\""].map(str::to_owned))
     );
+}
+
+/// The PCF knows the streams of new phones too, whatever holds at that time.
+#[test]
+fn new_phones_have_the_flows_of_their_contract_and_of_steps() {
+    let yaml = include_str!("../../../../scenarios/calls.yaml");
+    let mut playback = start(yaml);
+    let mut lines = Lines::new(&playback);
+    play_to(&mut playback, 15_000, &mut lines);
+    let group = |name: &str, first: u32, contract: &str| {
+        format!(
+            "  {name}: {{count: 1, first_supi: imsi-999700000000{first}, gnbs: [gnb-1], profile: person, \
+             contract: {contract}, real_packets: \"0%\"}}\n"
+        )
+    };
+    let added = format!(
+        "groups:\n{}{}timeline: {{join: {{at: 0s, who: [rich, poor], do: register}}}}",
+        group("rich", 101, "caller"),
+        group("poor", 102, "plain"),
+    );
+    change(&mut playback, &added, &mut lines);
+    to_the_end(&mut playback, &mut lines);
+    let flows = |phone: u32| -> Vec<(u64, u64)> {
+        let rows = lines.json().filter(|row| {
+            let name = row["name"].as_str().unwrap_or_default();
+            let is_said = ["DataSessionOpened", "DataSessionChanged"].contains(&name);
+            is_said && row["data"]["supi"] == format!("imsi-999700000000{phone}")
+        });
+        let of = |row: Value| {
+            let flows = row["data"]["flows"].as_array().map_or(0, Vec::len);
+            (
+                row["time_ns"].as_u64().unwrap() / 1_000_000_000,
+                flows as u64,
+            )
+        };
+        rows.map(of).collect()
+    };
+    assert_eq!(flows(101), [(15, 1)]);
+    assert_eq!(flows(102), [(15, 0), (20, 1), (30, 0)]);
 }
