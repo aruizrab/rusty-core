@@ -17,7 +17,7 @@ use super::{
     fullness::Where,
     load::Load,
     pipe::Pipe,
-    usage::Usage,
+    usage::{Usage, take_ended},
 };
 use crate::{Event, Message};
 
@@ -149,7 +149,7 @@ impl Links {
 
     /// What each did in the interval that ends now.
     pub(super) fn measure(&mut self, end: Time, changes: &Changes, all: &mut Vec<(Where, Usage)>) {
-        all.append(&mut self.ended);
+        take_ended(&mut self.ended, all);
         let wires = self.used.iter_mut();
         let usages = wires.map(|(&place, wire)| (place, wire.pipe.measure(end)));
         let usages: Vec<_> = usages.collect();

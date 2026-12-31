@@ -679,6 +679,8 @@ What differs from TS 28.552, or is easy to misread:
   only begins when the gNB lets the phone send. `Limit.WaitMean` for `Uplink` has the time that packets waited in phones.
 - **Bursts** that [stand for many](scenarios.md#traffic) packets go through a limit in parts of 10 ms at most. For the
   times, each packet of them counts as if it had come and gone in its turn, but a queue holds a part until all of it is through.
+  A part goes on to the next limit only with its last packet. So a cell behind a slower link shows a wait of up to 10 ms for
+  them that real packets would not have. `real_packets: "100%"` avoids that.
 - **A limit that begins or ends** within an interval counts as if it had nothing to do in the rest of it.
 - **A phone that a gNB sends to another one** is no longer connected to it from that moment on.
 - **Only refusals of new connections count** as `NetworkReject`. The other two causes of the document never happen here:

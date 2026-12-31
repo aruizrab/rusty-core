@@ -94,7 +94,7 @@ impl Pipe {
         sent_over(&mut carried.message, sent.over);
         let stay = time_there(since, now, whole, stands_for(&carried.message));
         let usage = &mut self.fullness.usage;
-        usage.goes(now, sent.octets);
+        usage.goes(now, sent.octets, carried.cause);
         usage.went_on(stay, alone, carried.cause);
         let waited = now.since(since).saturating_sub(alone);
         fullness::went_on(at, &carried, waited, (sent.before, more), reports);

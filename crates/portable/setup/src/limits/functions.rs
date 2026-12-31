@@ -19,7 +19,7 @@ use super::{
     links,
     load::Load,
     pipe::Pipe,
-    usage::{ALL, Stay, Usage},
+    usage::{ALL, Stay, Usage, take_ended},
 };
 use crate::{Event, Message};
 
@@ -164,7 +164,7 @@ impl Functions {
 
     /// What each did in the interval that ends now.
     pub(super) fn measure(&mut self, end: Time, all: &mut Vec<(Where, Usage)>) {
-        all.append(&mut self.ended);
+        take_ended(&mut self.ended, all);
         for (&node, function) in &mut self.used {
             let limits = self.now.get(&node);
             let has_limit = limits.is_some_and(FunctionLimits::makes_messages_wait);
@@ -308,9 +308,10 @@ impl Messages {
             self.free(at, reports);
             return;
         }
-        self.fullness.usage.last = Some(carried.cause);
+        let cause = carried.cause;
         self.server.push(now, takes, carried);
         self.count(now);
+        self.fullness.usage.last = Some(cause);
     }
 
     /// Notes how much there is to do from now on.
@@ -318,7 +319,11 @@ impl Messages {
         let waiting = self.server.waiting();
         let handled = (self.server.count() - waiting) as u64;
         // It ends what it has begun, also if it can do less from now on.
-        let busy = (handled * ALL / u64::from(self.server.at_once().get())).min(ALL);
+        // If it can do any number at once, none of them takes anything from another one.
+        let busy = match self.server.at_once() {
+            NonZeroU32::MAX => 0,
+            at_once => (handled * ALL / u64::from(at_once.get())).min(ALL),
+        };
         self.fullness.usage.set(now, waiting as u64, busy);
     }
 
@@ -351,7 +356,9 @@ impl Messages {
         self.count(now);
         let carried = done.item;
         let stay = Stay::of_one(done.waited);
-        (self.fullness.usage).went_on(stay, Duration::ZERO, carried.cause);
+        let usage = &mut self.fullness.usage;
+        usage.last = Some(carried.cause);
+        usage.went_on(stay, Duration::ZERO, carried.cause);
         fullness::went_on(at, &carried, done.waited, (0, false), reports);
         self.free(at, reports);
         Some(carried)

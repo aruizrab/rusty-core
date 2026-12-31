@@ -22,7 +22,7 @@ use self::{
     functions::Functions,
     links::Links,
     load::{Load, cut, packet, sent_over, stands_for},
-    usage::time_there,
+    usage::{take_ended, time_there},
 };
 pub(crate) use self::{fullness::Where as Place, load::encoded_octets, usage::Usage};
 
@@ -464,7 +464,8 @@ impl Limits {
 
     /// What each limit did in the interval that ends now, in the order of the nodes.
     pub(crate) fn measure(&mut self, end: Time) -> Vec<(Where, Usage)> {
-        let mut all = mem::take(&mut self.ended);
+        let mut all = Vec::new();
+        take_ended(&mut self.ended, &mut all);
         for (&gnb, cell) in &mut self.cells {
             for direction in [Direction::Down, Direction::Up] {
                 let has_limit = cell.rate(direction).is_some();
@@ -769,8 +770,8 @@ impl Limits {
         let signal_of = |phone| signal(signals, phone, direction);
         for Removed { before, item } in side.cell.remove(now, phone, signal_of) {
             side.fullness.leaves(item.too_long, item.carried.cause);
-            side.fullness.usage.goes(now, item.octets - before);
             let mut carried = item.carried;
+            (side.fullness.usage).goes(now, item.octets - before, carried.cause);
             cut(&mut carried.message, 0, before, u64::MAX);
             // Its packets go on together.
             sent_over(&mut carried.message, Duration::ZERO);
@@ -946,7 +947,7 @@ impl Side {
         }
         sent_over(&mut carried.message, over);
         let usage = &mut self.fullness.usage;
-        usage.goes(now, octets);
+        usage.goes(now, octets, carried.cause);
         // Signaling goes first and hardly has a size, so it would only hide how long packets wait.
         if packet(&carried.message).is_some() {
             let stay = time_there(since, now, whole, stands_for(&carried.message));

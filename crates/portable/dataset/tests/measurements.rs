@@ -72,7 +72,14 @@ fn run(yaml: &str) -> Run {
     let rows: Vec<Value> = rows.collect();
     let times: Vec<_> = rows.iter().map(|row| row["time_ns"].as_u64()).collect();
     assert!(times.is_sorted(), "the rows are not in the order of time");
-    let (measured, events) = (rows.into_iter()).partition(|row| row["kind"] == "measured");
+    let (measured, events): (Vec<_>, _) =
+        (rows.into_iter()).partition(|row| row["kind"] == "measured");
+    for row in &measured {
+        if row["data"]["limit"].is_string() {
+            // What is 0 has no cause, and everything else has one.
+            assert_eq!(row["cause"].is_null(), row["data"]["value"] == 0, "{row}");
+        }
+    }
     Run {
         pages,
         events,
@@ -298,7 +305,7 @@ fn waiting_is_measured() {
 }
 
 /// The packets that each limit dropped, by its node, its name and the other end. The measurements and the events have to
-/// agree.
+/// agree, also about which was the last one of an interval.
 fn same_drops(run: &Run) -> BTreeMap<[String; 3], u64> {
     let of = |row: &Value| {
         let of = [&row["node"], &row["data"]["limit"], &row["peer"]];
@@ -324,6 +331,22 @@ fn same_drops(run: &Run) -> BTreeMap<[String; 3], u64> {
         row["data"]["value"].as_u64().unwrap()
     });
     assert_eq!(measured, of_events);
+    let key = |row: &Value| {
+        let mut key = of(row);
+        if row["data"]["limit"] != "N3" {
+            key[2].clear();
+        }
+        key
+    };
+    let rows = run.measured.iter();
+    for row in rows.filter(|row| row["name"] == "Limit.Dropped" && row["data"]["value"] != 0) {
+        let mut before = run.events.iter().rev().filter(|event| {
+            event["name"] == "Dropped"
+                && event["time_ns"].as_u64() <= row["time_ns"].as_u64()
+                && key(event) == key(row)
+        });
+        assert_eq!(row["cause"], before.next().unwrap()["cause"], "{row}");
+    }
     measured
 }
 
@@ -367,7 +390,11 @@ stop: {at: 16s}
 
 /// The rows of a run with the traffic of `BURST`: node, name, second and value.
 fn rows_about_limits(limits: &str, real: &str, end: &str) -> Vec<(String, String, u64, u64)> {
-    let yaml = changed(&changed(BURST, "LIMITS", limits), "REAL", real);
+    rows_about(BURST, limits, real, end)
+}
+
+fn rows_about(yaml: &str, limits: &str, real: &str, end: &str) -> Vec<(String, String, u64, u64)> {
+    let yaml = changed(&changed(yaml, "LIMITS", limits), "REAL", real);
     let yaml = changed(
         &yaml,
         "UP",
@@ -407,7 +434,51 @@ fn the_packets_of_a_burst_wait_as_long_as_real_ones() {
     }
 }
 
-/// Also if nothing is sent any more that could notice it.
+/// Something small that comes later has waited for nothing, and nothing waits for it.
+#[test]
+fn a_maximum_names_what_reached_it() {
+    let second = "  other:
+    count: 1
+    first_supi: imsi-999700000000002
+    gnbs: [gnb-1]
+    traffic: {app: {every: 10s, uplink: {packets: 1, octets: 1000}, downlink: {packets: 1, octets: 1000}}}
+timeline:
+  other: {at: 1s, who: other, do: register}
+  open-other: {at: 2500ms, who: other, do: open_session}
+";
+    let yaml = changed(BURST, "timeline:\n", second);
+    let yaml = changed(
+        &changed(&yaml, "LIMITS", "{cell: {downlink: 8Mbps}}"),
+        "REAL",
+        "100%",
+    );
+    let run = run(&changed(&changed(&yaml, "UP", "1"), "END", ""));
+    let time = |name| run.cause(name, 13)["time_ns"].as_u64().unwrap();
+    // The burst comes at 12 s, and the small one half a second later.
+    for name in ["Limit.QueueMax", "Limit.WaitMax"] {
+        assert_eq!(time(name) / (SECOND / 10), 120, "{name}");
+        let id = &run.cause(name, 13)["id"];
+        let sent = run.events.iter().filter(|row| row["node"] == "gnb-1");
+        let sent = sent.filter(|row| row["interface"] == "radio" && row["kind"] == "sent");
+        let mut of_burst = sent.filter(|row| row["time_ns"] == time(name));
+        assert_eq!(*id, of_burst.next_back().unwrap()["id"], "{name}");
+    }
+    for name in ["Limit.QueueMean", "Limit.WaitMean", "DRB.AirIfDelayDl"] {
+        assert_eq!(time(name) / (SECOND / 10), 125, "{name}");
+    }
+}
+
+/// Nothing new comes while a function works, and it is still busy because of what came before.
+#[test]
+fn what_goes_on_keeps_its_cause() {
+    let limits = "limits: {functions: {amf: {at_once: 1, time: 3s}}}\n\ngnbs:\n";
+    let run = run(&changed(PING, "gnbs:\n", limits));
+    let busy = run.values("Limit.Use");
+    let alone = busy.iter().filter(|(_, percent)| *percent == 100);
+    assert!(alone.count() > 1, "{busy:?}");
+}
+
+/// Also if nothing is sent any more that could notice it, or only much later.
 #[test]
 fn a_limit_has_no_rows_after_its_end() {
     let change = |who, limits| format!("off: {{at: 14500ms, {who}, do: change_limits, {limits}}}");
@@ -438,6 +509,29 @@ fn a_limit_has_no_rows_after_its_end() {
         assert_eq!(last(""), Some(16), "{limits}");
         let ended = last(&end).unwrap();
         assert!(ended <= 15, "{limits}: {ended}");
+    }
+    // The bursts come at 7 s and 12 s.
+    let more = changed(BURST, "every: 10s", "every: 5s");
+    for (limits, end) in [
+        (
+            "{cell: {downlink: 8Mbps}}",
+            "who: gnb-1, do: change_limits, downlink: none",
+        ),
+        (
+            "{links: {n3: {rate: 8Mbps}}}",
+            "who: {interface: n3}, do: change_limits, rate: none",
+        ),
+        (
+            "{functions: {upf: {user_plane: {packets: 1000}}}}",
+            "who: upf, do: change_limits, user_plane: {packets: none}",
+        ),
+    ] {
+        for real in ["0%", "100%"] {
+            let end = format!("off: {{at: 7500ms, {end}}}");
+            let rows = rows_about(&more, limits, real, &end);
+            let last = rows.iter().map(|(_, _, second, _)| *second).max();
+            assert_eq!(last, Some(8), "{limits}");
+        }
     }
     // Nothing ever waits there.
     let rows = rows_about_limits("{functions: {amf: {at_once: none, time: 1ms}}}", "0%", "");

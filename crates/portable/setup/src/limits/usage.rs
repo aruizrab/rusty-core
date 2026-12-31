@@ -21,33 +21,38 @@ pub(crate) struct Usage {
     busy: u64,
     /// The sum of what was there, times how long.
     pub(crate) there_for: u128,
-    /// The most that was there for some time.
+    /// The most that was there for some time, and what made it so much.
     pub(crate) most: u64,
+    pub(crate) most_by: Option<EventId>,
     /// The same sum of what was busy.
     busy_for: u128,
-    /// How many packets or messages went through.
+    /// How many packets or messages went through, and the last one.
     pub(crate) through: u64,
-    /// For how long they waited for others, all together and at most, in nanoseconds.
+    pub(crate) through_by: Option<EventId>,
+    /// For how long they waited for others, all together and at most, in nanoseconds, and which one waited longest.
     pub(crate) waited: u128,
     pub(crate) longest: u64,
+    pub(crate) longest_by: Option<EventId>,
     /// For how long they were there, all together.
     pub(crate) took: u128,
-    /// How many found no room.
+    /// How many found no room, and the last one.
     pub(crate) dropped: u64,
-    /// The last event that changed something.
+    pub(crate) dropped_by: Option<EventId>,
+    /// The last thing that came or went, so why there is as much as there is.
     pub(crate) last: Option<EventId>,
 }
 
 impl Usage {
     /// Something came that has so many octets.
     pub(super) fn comes(&mut self, now: Time, octets: u64, cause: EventId) {
-        self.last = Some(cause);
         self.holds(now, self.there.saturating_add(octets));
+        self.last = Some(cause);
     }
 
     /// So many octets are through, or gone.
-    pub(super) fn goes(&mut self, now: Time, octets: u64) {
+    pub(super) fn goes(&mut self, now: Time, octets: u64, cause: EventId) {
         self.holds(now, self.there.saturating_sub(octets));
+        self.last = Some(cause);
     }
 
     /// So many octets are there from now on. As long as there are some, it is busy.
@@ -75,12 +80,16 @@ impl Usage {
             longest,
         } = stay;
         let count = u128::from(packets);
-        self.last = Some(cause);
         self.through += packets;
+        self.through_by = Some(cause);
         self.took += mean.as_nanos() * count;
         self.waited += mean.saturating_sub(alone).as_nanos() * count;
         let waited = longest.saturating_sub(alone).as_nanos();
-        self.longest = self.longest.max(u64::try_from(waited).unwrap_or(u64::MAX));
+        let waited = u64::try_from(waited).unwrap_or(u64::MAX);
+        if waited > self.longest {
+            self.longest = waited;
+            self.longest_by = Some(cause);
+        }
     }
 
     /// Whether nothing was there that had to wait, or that something else could have waited for.
@@ -89,8 +98,8 @@ impl Usage {
     }
 
     pub(super) fn dropped(&mut self, count: u64, cause: EventId) {
-        self.last = Some(cause);
         self.dropped = self.dropped.saturating_add(count);
+        self.dropped_by = Some(cause);
     }
 
     /// Ends the interval, and begins the next one with what is there.
@@ -100,6 +109,7 @@ impl Usage {
             counted_until: self.counted_until,
             there: self.there,
             busy: self.busy,
+            last: self.last,
             ..Self::default()
         };
         std::mem::replace(self, next)
@@ -108,14 +118,22 @@ impl Usage {
     /// Takes in what the same limit did when it was there before, in the same interval.
     pub(super) fn add(&mut self, before: &Self) {
         self.there_for += before.there_for;
-        self.most = self.most.max(before.most);
+        if before.most > self.most {
+            self.most = before.most;
+            self.most_by = before.most_by;
+        }
         self.busy_for += before.busy_for;
         self.through += before.through;
+        self.through_by = self.through_by.or(before.through_by);
         self.waited += before.waited;
-        self.longest = self.longest.max(before.longest);
+        if before.longest > self.longest {
+            self.longest = before.longest;
+            self.longest_by = before.longest_by;
+        }
         self.took += before.took;
         self.dropped = self.dropped.saturating_add(before.dropped);
-        self.last = self.last.max(before.last);
+        self.dropped_by = self.dropped_by.or(before.dropped_by);
+        self.last = self.last.or(before.last);
     }
 
     /// For how many nanoseconds of an interval it was busy with all it can do. Some of what it did at the start can
@@ -133,8 +151,17 @@ impl Usage {
         self.counted_until = now;
         self.there_for += u128::from(self.there) * u128::from(stood);
         self.busy_for += u128::from(self.busy) * u128::from(stood);
-        self.most = self.most.max(self.there);
+        if self.there > self.most {
+            self.most = self.there;
+            self.most_by = self.last;
+        }
     }
+}
+
+/// Moves over what limits did that have ended since. One that did nothing in this interval ended before it, but only
+/// what came now noticed.
+pub(super) fn take_ended<T>(ended: &mut Vec<(T, Usage)>, all: &mut Vec<(T, Usage)>) {
+    all.extend(ended.drain(..).filter(|(_, usage)| !usage.is_nothing()));
 }
 
 /// How long the packets of a message were at a limit, or of a part of it.
@@ -212,20 +239,22 @@ mod tests {
         usage.comes(at(1), 500, cause(1));
         // This is through at the same moment, so it never waited.
         usage.comes(at(2), 9_000, cause(2));
-        usage.goes(at(2), 9_000);
+        usage.goes(at(2), 9_000, cause(2));
         usage.comes(at(2), 300, cause(3));
-        usage.goes(at(4), 500);
+        usage.goes(at(4), 500, cause(1));
         let first = usage.close(at(5));
         assert_eq!(
             first.there_for,
             u128::from((500 + 2 * 800 + 300) * MILLISECOND)
         );
-        assert_eq!((first.most, first.last), (800, Some(cause(3))));
+        assert_eq!((first.most, first.most_by), (800, Some(cause(3))));
+        assert_eq!(first.last, Some(cause(1)));
         assert_eq!(first.busy_for(5 * MILLISECOND), u128::from(4 * MILLISECOND));
-        // The rest is still there.
-        usage.goes(at(7), 300);
+        // The rest is still there, since the other one went.
+        usage.goes(at(7), 300, cause(3));
         let second = usage.close(at(10));
-        assert_eq!((second.most, second.last), (300, None));
+        assert_eq!((second.most, second.most_by), (300, Some(cause(1))));
+        assert_eq!(second.last, Some(cause(3)));
         assert_eq!(
             second.busy_for(5 * MILLISECOND),
             u128::from(2 * MILLISECOND)
@@ -256,8 +285,10 @@ mod tests {
         usage.dropped(1, cause(7));
         usage.add(&before);
         assert_eq!((usage.through, usage.took), (3, 105));
+        assert_eq!(usage.through_by, Some(cause(6)));
         assert_eq!((usage.waited, usage.longest), (80, 60));
-        assert_eq!((usage.dropped, usage.last), (4, Some(cause(7))));
+        assert_eq!(usage.longest_by, Some(cause(4)));
+        assert_eq!((usage.dropped, usage.dropped_by), (4, Some(cause(7))));
     }
 
     #[test]
