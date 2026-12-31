@@ -56,7 +56,7 @@ pub use presets::Preset;
 pub use profile::{Mix, Portion, Profile};
 pub use protection::{Protection, RadioProtection, UserTraffic};
 pub use radio::{Movement, Radio, Site};
-pub use server::{RunLimitsConfiguration, ServerConfiguration, TlsFiles};
+pub use server::{RecordingsConfiguration, RunLimitsConfiguration, ServerConfiguration, TlsFiles};
 pub use start::{Anchor, Span, Start, When};
 pub use timeline::{
     NamedStep, Part, PhoneRate, PolicyChange, Repeat, Spread, Stage, Step, What, Who, Withdrawal,
@@ -219,8 +219,8 @@ pub struct Phone {
     /// gives it the default one.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub requested_slices: Vec<Snssai>,
-    /// How it moves, if its group says so. This is not a part of the hash, because no listed
-    /// phone has it.
+    /// How it moves, if it is somewhere. This is not a part of the hash, because no phone in
+    /// [`Scenario::phones`] has it.
     #[serde(skip)]
     pub movement: Option<Box<Movement>>,
 }

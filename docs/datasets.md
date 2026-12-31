@@ -88,14 +88,17 @@ Parquet files also depend on the program that writes them, so its version is fix
 
 ### Runs with limits
 
-Whoever starts a run can [limit it](scenarios.md#limits). If a run or its recording ends because of that, `reached_limit` in the manifest has one of these keys. The number is the limit, not what there was:
+Whoever starts a run can [limit it](scenarios.md#limits), and so does a [live core](control-api.md#calls). If a run or its recording ends
+because of that, `reached_limit` in the manifest has one of these keys. The number is the limit, not what there was:
 
 | Key | Limit of |
 |---|---|
 | `events` | The events of the run |
 | `seconds` | Real time. This one strikes at another place each time, so the dataset cannot be repeated |
-| `memory_octets` | The estimated memory of the run, or that of its measurements, which are only written at the end |
-| `recording_octets` | The size of the recording. `sim`, `batch`, `play` and [`run`](run.md) look at it from time to time, so files can be larger |
+| `memory_octets` | The estimated memory of the run, or on the command line that of its measurements, which are only written at the end |
+| `waiting` | Messages and timers that wait. Only a live core has this limit |
+| `recording_octets` | The size of the recording. `sim`, `batch`, `play`, a live core and [`run`](run.md) look at it from time to time, so files can be larger |
+| `free_disk_octets` | What has to stay free on the disk. Only a live core has this limit |
 
 If the run itself could not go on, the manifest has `stopped` too, and the dataset is [not valid](#is-the-dataset-valid), because the
 scenario did not end. If only its recording ended, it has `ended` or, from `run`, neither, and what it has is complete.
@@ -118,7 +121,7 @@ rusty-core restore runs/changed/snapshot.json runs/again </dev/null
 
 ### A part of a run
 
-With [`play`](playing.md), a recording can start and end at any moment while the run goes on. From its start to its end it has
+With [`play`](playing.md#record-a-part) and the [control API](control-api.md#calls), a recording can start and end at any moment while the run goes on. From its start to its end it has
 the same events, labels and messages as a recording of the whole run, also in `n1-decrypted.pcapng`. What happened before is
 missing, so:
 
@@ -408,7 +411,7 @@ the phones that the scenario lists, then those of each group by their numbers.
 | `group` | Text | Its group, if it is in one |
 | `profile` | Text | Its [profile](scenarios.md#profiles), if it has one |
 | `preset` | Text | The [preset](presets.md) on which its profile builds, such as `simple_phone/1`, if there is one |
-| `values` | JSON | What the seed decided for this phone once and for the whole run, by the key in the scenario. That is whether it sends `real_packets`, if just a share of its group does; its `position` if it stays at a random place, in centimeters to the east (`x`) and north (`y`); and the numbers of its [traffic](scenarios.md#traffic) that it drew once, by the way to each, such as `traffic/video/downlink/rate`: times in nanoseconds, sizes in octets, rates in bits per second |
+| `values` | JSON | What the seed decided for this phone once and for the whole run, by the key in the scenario. That is whether it sends `real_packets`, if just a share of its group does; its `position` if it stays at one place, in centimeters to the east (`x`) and north (`y`); and the numbers of its [traffic](scenarios.md#traffic) that it drew once, by the way to each, such as `traffic/video/downlink/rate`: times in nanoseconds, sizes in octets, rates in bits per second |
 
 This counts the messages that phones of each profile sent:
 
@@ -480,7 +483,7 @@ reason `Resting` if too many wait already, and with `NotReached` if the phone do
 
 ### Where phones are
 
-A phone of a group that [moves](scenarios.md#movement) reports `Measured` at regular times, from when it
+A phone that has a place or [moves](scenarios.md#movement) reports `Measured` at regular times, from when it
 registers on. `data` has:
 
 | Field | Says |
