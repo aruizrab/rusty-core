@@ -38,7 +38,7 @@ timeline:
   # One second apart, so that some open their session before the change and some during it.
   tablets-start: {at: 1s, who: tablets, do: register, gap: 1s}
   phones-start: {at: 1s, who: phones, do: register, gap: 1s}
-  limit: {at: 3500ms, for: 4s, who: pcf, do: change_policy, slice: "2", uplink: 1Mbps, downlink: 5Mbps, five_qi: 8}
+  limit: {at: 3500ms, for: 4s, who: pcf, do: change_policy, slice: "2", session_rate: {uplink: 1Mbps, downlink: 5Mbps}, five_qi: 8}
 
 capture:
   interfaces: [n1, n2, n3, n4]
