@@ -59,7 +59,7 @@ mod flows;
 mod notices;
 mod phones;
 
-use alloc::{collections::BTreeMap, vec::Vec};
+use alloc::vec::Vec;
 use core::{fmt, time::Duration};
 
 use rusty_core_codec::{
@@ -74,7 +74,7 @@ use rusty_core_codec::{
     session::{Ambr, BitRate, FiveQi},
 };
 use rusty_core_node::{Ctx, HideKeys, Input, Node, NodeId};
-use rusty_core_types::{PduSessionId, SmallMap, Snssai, Supi};
+use rusty_core_types::{PduSessionId, SmallMap, Snssai, Supi, collections::BTreeMap};
 use serde::{Deserialize, Serialize};
 
 use allowance::Accounts;

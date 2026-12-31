@@ -2,7 +2,6 @@
 //! registration from time to time. If it does not, the AMF first stops to call it, and then ends
 //! its registration.
 
-use alloc::collections::BTreeMap;
 use core::time::Duration;
 
 use rusty_core_codec::{
@@ -10,7 +9,7 @@ use rusty_core_codec::{
     ngap::{AmfUeNgapId, EncodeError},
 };
 use rusty_core_node::{Ctx, TimerId};
-use rusty_core_types::Supi;
+use rusty_core_types::{Supi, collections::BTreeMap};
 use serde::{Deserialize, Serialize};
 
 use crate::{Amf, Departure, Timer, phones::Reach};

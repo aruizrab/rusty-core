@@ -1,12 +1,13 @@
 //! Sending messages: splitting them, repeating what got lost, and no faster than the
 //! network and the peer can take (RFC 9260 §6 and §7).
 
-use alloc::collections::{BTreeMap, VecDeque};
+use alloc::collections::VecDeque;
 use alloc::vec;
 use alloc::vec::Vec;
 use core::net::IpAddr;
 
 use rusty_core_node::Time;
+use rusty_core_types::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 
 use super::path::Paths;

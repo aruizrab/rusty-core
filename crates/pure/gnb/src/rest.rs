@@ -8,12 +8,7 @@
 //!
 //! How a phone comes back at another gNB is in [`relocation`](crate::relocation).
 
-use alloc::{
-    boxed::Box,
-    collections::{BTreeMap, BTreeSet},
-    vec,
-    vec::Vec,
-};
+use alloc::{boxed::Box, vec, vec::Vec};
 use core::time::Duration;
 
 use rusty_core_codec::{
@@ -26,7 +21,10 @@ use rusty_core_codec::{
     xnap::CauseRadioNetwork as OnXnCause,
 };
 use rusty_core_node::{NodeId, Time, TimerId};
-use rusty_core_types::PduSessionId;
+use rusty_core_types::{
+    PduSessionId,
+    collections::{BTreeMap, BTreeSet},
+};
 use serde::{Deserialize, Serialize};
 
 use crate::{

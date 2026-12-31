@@ -1,10 +1,7 @@
 //! Changes of the data sessions of connected phones (TS 38.413 §8.2.3), and of what the gNB knows
 //! about a phone (§8.3.4).
 
-use alloc::{
-    collections::{BTreeMap, BTreeSet},
-    vec::Vec,
-};
+use alloc::vec::Vec;
 
 use rusty_core_codec::ngap::{
     Cause, CauseRadioNetwork, CriticalityDiagnostics, InactiveReports, ModifyRequestTransfer,
@@ -13,7 +10,10 @@ use rusty_core_codec::ngap::{
     UeContextModificationFailure, UeContextModificationRequest, UeContextModificationResponse,
 };
 use rusty_core_node::NodeId;
-use rusty_core_types::{Gather as _, PduSessionId};
+use rusty_core_types::{
+    Gather as _, PduSessionId,
+    collections::{BTreeMap, BTreeSet},
+};
 
 use crate::{
     Ctx, DataSession, Downlink, Event, Gnb, Message,

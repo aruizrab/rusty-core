@@ -1,7 +1,6 @@
 //! Networks with several UPFs and servers, through the whole core, against
 //! `scenarios/several-upfs.yaml`.
 
-use std::collections::{BTreeMap, BTreeSet};
 use std::net::Ipv4Addr;
 
 use rusty_core_codec::{nas::sm::PduAddress, sbi::nsmf};
@@ -11,7 +10,10 @@ use rusty_core_node::{EventKind, NodeId, Observer, RunEvent, Time};
 use rusty_core_scenario::Scenario;
 use rusty_core_setup::{AnyNode, Event, Message, Simulation, Timer};
 use rusty_core_smf::{self as smf, NoUpf, UpfReason};
-use rusty_core_types::Supi;
+use rusty_core_types::{
+    Supi,
+    collections::{BTreeMap, BTreeSet},
+};
 use rusty_core_ue as ue;
 
 const EXAMPLE: &str = include_str!("../../../../scenarios/several-upfs.yaml");

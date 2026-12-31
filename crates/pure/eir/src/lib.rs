@@ -15,12 +15,11 @@
 
 extern crate alloc;
 
-use alloc::collections::BTreeSet;
 use core::fmt;
 
 use rusty_core_codec::sbi::neir::{self, EquipmentStatus};
 use rusty_core_node::{Ctx, HideKeys, Input, Node};
-use rusty_core_types::{Imei, Supi};
+use rusty_core_types::{Imei, Supi, collections::BTreeSet};
 use serde::{Deserialize, Serialize};
 
 /// What an operator decides about a register.

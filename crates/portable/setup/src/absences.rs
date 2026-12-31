@@ -1,8 +1,7 @@
 //! When phones heard no gNB, and what they missed because of that.
 
-use std::collections::BTreeMap;
-
 use rusty_core_node::{NodeId, Time};
+use rusty_core_types::collections::BTreeMap;
 use rusty_core_ue::PING_TIMEOUT;
 use serde::{Deserialize, Serialize};
 

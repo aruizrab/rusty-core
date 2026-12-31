@@ -6,7 +6,6 @@
     reason = "clippy.toml allows it in tests, but not in what tests call"
 )]
 
-use std::collections::BTreeSet;
 use std::time::Duration;
 
 use rusty_core_amf as amf;
@@ -14,6 +13,7 @@ use rusty_core_gnb as gnb;
 use rusty_core_node::{EventKind, NodeId, Observer, RunEvent, Time};
 use rusty_core_scenario::Scenario;
 use rusty_core_setup::{AnyNode, Event, Message, Simulation, StepEvent, Timer};
+use rusty_core_types::collections::BTreeSet;
 use rusty_core_ue::{self as ue, Command};
 
 const DEAD_BATTERY: &str = include_str!("../../../../scenarios/dead-battery.yaml");

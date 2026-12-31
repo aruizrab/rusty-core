@@ -1,13 +1,11 @@
 //! Runs a scenario on virtual time and tells what happens, one line per event.
 
-use std::{
-    collections::BTreeMap,
-    io::{self, Write},
-};
+use std::io::{self, Write};
 
 use rusty_core_node::{NodeId, Observer, RunEvent, Time};
 use rusty_core_scenario::NamedStep;
 use rusty_core_setup::{AnyNode, Event, Message, Simulation, Timer, outside_name};
+use rusty_core_types::collections::BTreeMap;
 
 use crate::describe::describe;
 use crate::limits::{RunLimits, Stopped};
