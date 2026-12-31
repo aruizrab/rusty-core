@@ -4,6 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::{fmt, net::Ipv4Addr};
 
 use rusty_core_codec::{nas::sm::PduAddress, traffic::Amount};
+use rusty_core_gnb::Gnb;
 use rusty_core_node::NodeId;
 use rusty_core_types::PduSessionId;
 use rusty_core_ue::{Phone, TrafficCounts};
@@ -118,12 +119,10 @@ fn outcome(simulation: &Simulation) -> (Totals, Vec<String>) {
                 if !gnb.is_ready() {
                     failed.push(format!("{} is not connected to the core", name()));
                 }
-                let missing = gnb.missing_xn().map(|other| self::name(names, other));
-                let missing: Vec<_> = missing.collect();
-                if !missing.is_empty() {
-                    let others = missing.join(", ");
-                    failed.push(format!("{} is not connected over Xn to {others}", name()));
-                }
+                let others = without_xn(gnb, names);
+                failed.extend(
+                    others.map(|others| format!("{} is not connected over Xn to {others}", name())),
+                );
             }
             AnyNode::Phone(phone) => {
                 totals.phones += 1;
@@ -164,9 +163,9 @@ fn outcome(simulation: &Simulation) -> (Totals, Vec<String>) {
                 let wanted = expected.answered_pings.get(&id).copied().unwrap_or(0);
                 let is_counted = !expected.has_dropped && !was_turned_away;
                 if is_counted && answers != wanted && !expected.uncounted_pings.contains(&id) {
+                    let name = name();
                     failed.push(format!(
-                        "{} has {answers} of {wanted} answers to its pings",
-                        name()
+                        "{name} has {answers} of {wanted} answers to its pings"
                     ));
                 }
                 let traffic = phone.traffic();
@@ -204,6 +203,13 @@ fn outcome(simulation: &Simulation) -> (Totals, Vec<String>) {
         .collect();
     failed.extend(wrong_sessions(&wanted, &sessions, names));
     (totals, failed)
+}
+
+/// The gNBs to which this one has no connection but should, if there are any.
+fn without_xn(gnb: &Gnb, names: &BTreeMap<NodeId, String>) -> Option<String> {
+    let missing = gnb.missing_xn().map(|other| name(names, other));
+    let missing: Vec<_> = missing.collect();
+    (!missing.is_empty()).then(|| missing.join(", "))
 }
 
 /// Packets of traffic that did not arrive although nothing went wrong.
