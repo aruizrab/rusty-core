@@ -518,7 +518,7 @@ impl Upf {
                     DropReason::BufferFull | DropReason::AllBuffersFull => {
                         traffic.no_room = traffic.no_room.plus(amount);
                     }
-                    DropReason::NotWanted => {
+                    DropReason::NotWanted | DropReason::Rule => {
                         traffic.not_wanted = traffic.not_wanted.plus(amount);
                     }
                     _ => {}

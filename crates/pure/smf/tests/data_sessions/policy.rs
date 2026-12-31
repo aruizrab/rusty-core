@@ -809,6 +809,7 @@ fn a_change_waits_for_the_end_of_a_handover() {
             gnb: None,
             user_plane: None,
             handover: Some(to),
+            location: None,
             release: None,
             after: None,
         };
@@ -851,6 +852,7 @@ fn a_change_starts_when_a_handover_fails() {
                 gnb: Some(answer.clone()),
                 user_plane: None,
                 handover: Some(HandoverState::Prepared),
+                location: None,
                 release: None,
                 after: None,
             },

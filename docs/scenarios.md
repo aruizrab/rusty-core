@@ -362,7 +362,13 @@ A server has no keys, so write `{}`. A network has at most 256 UPFs and 253 serv
   and keeps its data session, however bad the signal is. If only some of its data sessions have a UPF that reaches the
   gNB, the phone goes there, and the others carry nothing until it is back. The same happens to all of them if it has no
   connection when it gets there
-  ([#737](https://github.com/aruizrab/rusty-core/issues/737)). `validate` gives a hint if phones whose `mobility`
+  ([#737](https://github.com/aruizrab/rusty-core/issues/737)). There, a phone with something to send asks for its
+  data session again after 10 seconds, then after 20 and 40, and then once a minute, and at once at another gNB. For
+  packets that come for it, the SMF waits as long before it tries again, and the UPF drops them in the meantime. The
+  core ends this wait when it learns that the phone is at another gNB, which is when it is handed over, connects or
+  registers again. It does not learn where an idle phone is, so one that is back can miss packets for up to a
+  minute. The same holds whenever a gNB cannot set up a session again. These times are our
+  choice (TS 24.501 §5.6.1.4.1, NOTE 1, leaves it to the phone). `validate` gives a hint if phones whose `mobility`
   says so can move to a gNB that their UPF does not reach. The [traffic](#traffic) that they miss there is no failure of
   the run, whoever sends it: the last line says how many phones were at such a gNB, and
   [`validation.json`](datasets.md#is-the-dataset-valid) names them. A `ping` there gets no answer,
