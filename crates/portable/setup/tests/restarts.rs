@@ -636,7 +636,8 @@ fn slow_messages_undo_nothing() {
 /// The same while the limits of the sessions change.
 #[test]
 fn slow_messages_leave_no_old_limits() {
-    let change = "who: pcf, do: change_policy, slice: \"1\", uplink: 2Mbps, downlink: 7Mbps";
+    let change =
+        "who: pcf, do: change_policy, slice: \"1\", session_rate: {uplink: 2Mbps, downlink: 7Mbps}";
     for (seed, xn, by) in [
         (2, XN[0], "4s"),
         (6, XN[1], "4s"),
@@ -659,7 +660,7 @@ fn slow_messages_leave_no_old_limits() {
 fn a_late_change_of_a_policy_does_not_bring_old_limits_back() {
     // The ping keeps it connected, or it would get the limits when it comes back.
     let phone = [(1000, "register"), (2000, "open_session"), (15_000, "ping")];
-    let change = "do: change_policy, slice: \"1\", uplink: 1Mbps, downlink: 5Mbps";
+    let change = "do: change_policy, slice: \"1\", session_rate: {uplink: 1Mbps, downlink: 5Mbps}";
     let timeline = format!(
         "{}  slower: {{at: 6s, for: 6s, who: pcf, {change}}}\n",
         in_order(steps("p1", &phone))
@@ -774,7 +775,7 @@ groups:
     mobility: {model: path, speed: 36km/h}
 timeline:
   go: {at: 1s, who: bus, do: register}
-  slower: {at: 31700ms, who: pcf, do: change_policy, slice: \"1\", uplink: 1Mbps, downlink: 5Mbps}
+  slower: {at: 31700ms, who: pcf, do: change_policy, slice: \"1\", session_rate: {uplink: 1Mbps, downlink: 5Mbps}}
   sbi: {at: 20s, for: 40s, who: {interface: sbi}, do: delay, by: 10ms}
   amf: {at: 20s, for: 40s, who: {interface: n2, from: amf}, do: delay, by: 10ms}
   west-n2: {at: 20s, for: 40s, who: {interface: n2, from: west}, do: delay, by: 10ms}
@@ -824,7 +825,7 @@ stop: {{at: 60s}}
 #[test]
 fn a_late_change_is_not_taken_for_the_next_one() {
     let timeline = "
-  slower: {at: 4s, for: 2s, who: pcf, do: change_policy, slice: \"1\", uplink: 1Mbps, downlink: 5Mbps}
+  slower: {at: 4s, for: 2s, who: pcf, do: change_policy, slice: \"1\", session_rate: {uplink: 1Mbps, downlink: 5Mbps}}
   first: {at: 4s, for: 1ms, who: {interface: sbi, from: smf, to: amf}, count: 1, do: delay, by: 6s}
   back: {at: 9s, who: p1, do: ping}
   second: {at: 9s, for: 1ms, who: {interface: sbi, from: smf, to: amf}, skip: 2, count: 1, do: delay, by: 6s}

@@ -1268,8 +1268,8 @@ mod first {
             core.note(&bench.run_until(after(second)));
         }
         let saved = serde_json::to_string(&bench.0).unwrap();
-        let mut bench_of_other = Bench(serde_json::from_str(&saved).unwrap());
-        let mut core_of_other = Core(core.0.clone());
+        let bench_of_other = Bench(serde_json::from_str(&saved).unwrap());
+        let core_of_other = Core(core.0.clone());
         core.refuses(&mut bench);
         let present = |bench: &Bench| {
             let mut sessions = bench.gnb().data_sessions(PHONE);

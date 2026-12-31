@@ -2,6 +2,7 @@
 
 use std::collections::BTreeMap;
 use std::fmt;
+use std::marker::PhantomData;
 use std::ptr;
 use std::time::Duration;
 
@@ -12,12 +13,14 @@ use serde::de::{MapAccess, SeqAccess, Visitor};
 use serde::{Deserialize, Deserializer};
 use serde_saphyr::Location;
 
+use super::contracts::into_mix;
 use super::groups::GroupFile;
 use super::open::Section;
 use super::radio::{MobilityFile, Place, belongs_into_group};
 use super::timeline::ActionWord;
 use super::traffic::{self, StreamFile, TrafficFile};
 use super::user_plane::{chosen_server, no_server};
+use super::who::Readable;
 use super::{
     DEFAULT_SESSION, File, MAX_REQUESTED_SLICES, Percent, Problems, SliceText, Time, Word,
     check_requested_slices, present, requested_slices, without_default,
@@ -99,6 +102,11 @@ macro_rules! with_profile_keys {
             #[serde(default, deserialize_with = "present")]
             #[schemars(with = "Name", extend("default" = DATA_NETWORK))]
             pub(super) server: Option<Spanned<Name>>,
+            /// The contracts of these phones, from the section `contracts`, which say what the network
+            /// lets them do. Does not go with `slice`. If absent, they have the usual rates.
+            #[serde(default, deserialize_with = "present")]
+            #[schemars(with = "MixFile<Name>", transform = without_default)]
+            pub(super) contract: Option<Spanned<MixFile<Name>>>,
             /// How the phones move from when they first register on, if they or their group say where they are. If
             /// absent, each one stays at its `position` or at a random place in the `area`.
             #[serde(default, deserialize_with = "present")]
@@ -239,46 +247,46 @@ fn read_keys(profile: Node, presets: &mut Presets, problems: &mut Problems) -> O
     .ok()
 }
 
-/// Which profiles the phones of a group have: the name of one, a list of names for equal parts, or names with
+/// Which profiles or contracts phones have: the name of one, a list of names for equal parts, or names with
 /// shares that add up to 100%. Which phone has which one is random, but how many is not.
 #[derive(Clone, JsonSchema)]
-#[schemars(untagged, rename = "Mix")]
-pub(super) enum MixFile {
+#[schemars(untagged, rename = "{N}Mix")]
+pub(super) enum MixFile<N = ProfileName> {
     /// All phones have this one.
-    One(ProfileName),
+    One(N),
     /// Each of these has the same number of phones, or one more than others.
     Equal(
-        #[schemars(with = "Vec<ProfileName>", length(min = 1, max = Mix::MOST), extend("uniqueItems" = true))]
-         Vec<Spanned<ProfileName>>,
+        #[schemars(with = "Vec<N>", length(min = 1, max = Mix::MOST), extend("uniqueItems" = true))]
+         Vec<Spanned<N>>,
     ),
     /// Each of these has its share of the phones.
     Shares(
-        #[schemars(with = "BTreeMap<ProfileName, Percent>", extend("minProperties" = 1))]
-        Vec<(Spanned<ProfileName>, Spanned<Percent>)>,
+        #[schemars(with = "BTreeMap<N, Percent>", extend("minProperties" = 1))]
+        Vec<(Spanned<N>, Spanned<Percent>)>,
     ),
 }
 
 /// Serde would lose the places in an untagged enum.
-impl<'de> Deserialize<'de> for MixFile {
+impl<'de, N: Readable<'de>> Deserialize<'de> for MixFile<N> {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        struct Any;
+        struct Any<N>(PhantomData<N>);
 
-        impl<'de> Visitor<'de> for Any {
-            type Value = MixFile;
+        impl<'de, N: Readable<'de>> Visitor<'de> for Any<N> {
+            type Value = MixFile<N>;
 
             fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
                 f.write_str(
-                    "the name of a profile, a list of names for equal parts, or names with shares \
+                    "a name, a list of names for equal parts, or names with shares \
                      such as {resident: 70%, camera: 30%}",
                 )
             }
 
-            fn visit_str<E: serde::de::Error>(self, name: &str) -> Result<MixFile, E> {
-                let name = ProfileName::try_from(name.to_owned()).map_err(E::custom)?;
+            fn visit_str<E: serde::de::Error>(self, name: &str) -> Result<MixFile<N>, E> {
+                let name = N::try_from(name.to_owned()).map_err(E::custom)?;
                 Ok(MixFile::One(name))
             }
 
-            fn visit_seq<A: SeqAccess<'de>>(self, mut names: A) -> Result<MixFile, A::Error> {
+            fn visit_seq<A: SeqAccess<'de>>(self, mut names: A) -> Result<MixFile<N>, A::Error> {
                 let mut found = Vec::new();
                 while let Some(name) = names.next_element()? {
                     found.push(name);
@@ -286,7 +294,7 @@ impl<'de> Deserialize<'de> for MixFile {
                 Ok(MixFile::Equal(found))
             }
 
-            fn visit_map<A: MapAccess<'de>>(self, mut shares: A) -> Result<MixFile, A::Error> {
+            fn visit_map<A: MapAccess<'de>>(self, mut shares: A) -> Result<MixFile<N>, A::Error> {
                 let mut found = Vec::new();
                 while let Some(share) = shares.next_entry()? {
                     found.push(share);
@@ -295,23 +303,23 @@ impl<'de> Deserialize<'de> for MixFile {
             }
         }
 
-        deserializer.deserialize_any(Any)
+        deserializer.deserialize_any(Any(PhantomData))
     }
 }
 
 /// The phones of a group that get one of the profiles of its mix.
 #[derive(Clone)]
-pub(super) struct Part {
-    pub(super) name: ProfileName,
-    at: Location,
+pub(super) struct Part<N = ProfileName> {
+    pub(super) name: N,
+    pub(super) at: Location,
     /// How many there are in this part and all before it.
     until: u32,
     pub(super) count: u32,
 }
 
-impl MixFile {
+impl<N: Clone + Ord + fmt::Display> MixFile<N> {
     /// Its names and where they are. `at` is where the mix is.
-    fn names(&self, at: Location) -> Vec<(Location, &ProfileName)> {
+    pub(super) fn names(&self, at: Location) -> Vec<(Location, &N)> {
         match self {
             Self::One(name) => vec![(at, name)],
             Self::Equal(names) => {
@@ -325,8 +333,47 @@ impl MixFile {
         }
     }
 
-    /// Its parts for a group with this many phones, sorted by their names. `at` is where the mix is.
-    pub(super) fn parts(&self, at: Location, all: u32) -> Vec<Part> {
+    /// Reports a mix that does not say who gets what. Returns each name and where it is. `what` it
+    /// is a mix of is a profile or a contract.
+    pub(super) fn check(
+        &self,
+        at: Location,
+        what: &str,
+        problems: &mut Problems,
+    ) -> Vec<(Location, &N)> {
+        let names = self.names(at);
+        if let Self::Shares(shares) = self {
+            for (_, share) in shares {
+                if share.value.0 == 0 {
+                    let message = format!("no phone would have this {what}, so leave it out");
+                    problems.add(share.referenced, message);
+                }
+            }
+            let sum = shares.iter().map(|(_, share)| u64::from(share.value.0));
+            let sum: u64 = sum.sum();
+            if !shares.is_empty() && sum != 100 {
+                let message = format!("these shares have to add up to 100%, but give {sum}%");
+                problems.add(at, message);
+            }
+        }
+        if names.is_empty() {
+            problems.add(at, format!("this needs at least one {what}"));
+        }
+        if names.len() > Mix::MOST {
+            let message = match what {
+                "profile" => format!("a group has at most {} profiles", Mix::MOST),
+                _ => format!("a mix has at most {} {what}s", Mix::MOST),
+            };
+            problems.add(at, message);
+        }
+        problems.repeats(names.clone(), |name, place| {
+            format!("{name} is already {place}")
+        });
+        names
+    }
+
+    /// Each name with its place and its part, relative to the sum of all, sorted by the names.
+    pub(super) fn weights(&self, at: Location) -> Vec<(&N, Location, u32)> {
         let mut parts: Vec<_> = match self {
             Self::One(name) => vec![(name, at, 1)],
             Self::Equal(names) => {
@@ -343,6 +390,12 @@ impl MixFile {
             }
         };
         parts.sort_by_key(|(name, ..)| *name);
+        parts
+    }
+
+    /// Its parts for a group with this many phones, sorted by their names. `at` is where the mix is.
+    pub(super) fn parts(&self, at: Location, all: u32) -> Vec<Part<N>> {
+        let parts = self.weights(at);
         let whole = parts.iter().map(|(_, _, part)| *part).sum::<u32>().max(1);
         let mut part_until = 0;
         let mut before = 0;
@@ -392,6 +445,12 @@ impl<'a> PortionFile<'a> {
         slice.map(|slice| slice.value)
     }
 
+    /// Which contracts they have, if a key says it. That of the group is for all its phones together,
+    /// and that of a profile for all phones with it.
+    pub(super) fn contract(&self) -> Option<&'a Spanned<MixFile<Name>>> {
+        self.either(|keys| &keys.contract)
+    }
+
     /// The server that they exchange traffic with, if a key says it.
     pub(super) fn server(&self) -> Option<&'a Spanned<Name>> {
         self.either(|keys| &keys.server)
@@ -419,17 +478,19 @@ impl<'a> PortionFile<'a> {
                 server: chosen_server(self.server().cloned()),
             }),
             mobility: group.place().and_then(|place| self.keys.mobility(place)),
+            contract: into_mix(self.name.and(self.keys.contract.as_ref())),
         }
     }
 }
 
 /// The keys that a group can have although its phones have a profile, if the profile leaves
 /// them out.
-const ABOUT_SUBSCRIBERS: [&str; 5] = [
+const ABOUT_SUBSCRIBERS: [&str; 6] = [
     "subscription",
     "authentication",
     "slice",
     "requested_slices",
+    "contract",
     "server",
 ];
 
@@ -462,6 +523,7 @@ impl ProfileFile {
             open_session_after,
             traffic,
             server,
+            contract,
             mobility,
             // These say nothing about the phones.
             preset: _,
@@ -475,6 +537,7 @@ impl ProfileFile {
             ("open_session_after", place(open_session_after.as_ref())),
             ("traffic", place(traffic.as_ref())),
             ("server", place(server.as_ref())),
+            ("contract", place(contract.as_ref())),
             ("mobility", place(mobility.as_ref())),
         ];
         all.into_iter().filter_map(|(key, at)| Some((key, at?)))
@@ -606,29 +669,7 @@ impl GroupFile {
     /// Reports a mix that does not say who gets which profile, and keys that are in the wrong place.
     pub(super) fn check_mix(&self, profiles: &Profiles, problems: &mut Problems) {
         let Some(mix) = &self.profile else { return };
-        let names = mix.value.names(mix.referenced);
-        if let MixFile::Shares(shares) = &mix.value {
-            for (_, share) in shares {
-                if share.value.0 == 0 {
-                    let message = "no phone would have this profile, so leave it out";
-                    problems.add(share.referenced, message.to_owned());
-                }
-            }
-            let sum = shares.iter().map(|(_, share)| u64::from(share.value.0));
-            let sum: u64 = sum.sum();
-            if !shares.is_empty() && sum != 100 {
-                let message = format!("these shares have to add up to 100%, but give {sum}%");
-                problems.add(mix.referenced, message);
-            }
-        }
-        if names.is_empty() {
-            let message = "this needs at least one profile".to_owned();
-            problems.add(mix.referenced, message);
-        }
-        if names.len() > Mix::MOST {
-            let message = format!("a group has at most {} profiles", Mix::MOST);
-            problems.add(mix.referenced, message);
-        }
+        let names = mix.value.check(mix.referenced, "profile", problems);
         for &(at, name) in &names {
             if !profiles.contains_key(name) {
                 problems.add(at, no_profile(name));
@@ -656,7 +697,6 @@ impl GroupFile {
                 problems.add(at, message);
             }
         }
-        problems.repeats(names, |name, place| format!("{name} is already {place}"));
     }
 }
 
@@ -699,10 +739,11 @@ impl File {
         }
     }
 
-    /// The steps that choose phones by their profile, and where they say so.
-    pub(super) fn chosen_profiles(&self) -> BTreeMap<Name, Location> {
+    /// The steps that choose phones by their profile or contract, where they say so, and which of both
+    /// it is.
+    pub(super) fn chosen_kinds(&self) -> BTreeMap<Name, (Location, &'static str)> {
         let steps = self.timeline.iter();
-        let chosen = steps.filter_map(|(name, step)| Some((name.clone(), step.names_profile()?)));
+        let chosen = steps.filter_map(|(name, step)| Some((name.clone(), step.names_kind()?)));
         chosen.collect()
     }
 
@@ -733,9 +774,13 @@ impl File {
                 let Some(group) = group.cloned().or_else(|| self.group_of(who)) else {
                     continue;
                 };
-                let profiles = known.profiles.iter().map(Some);
-                let of_all = known.profiles.is_empty().then_some(None);
-                for profile in profiles.chain(of_all) {
+                let profiles = if known.filter.is_empty() {
+                    vec![None]
+                } else {
+                    let portions = self.portions_for(who, &known.filter).into_iter();
+                    portions.map(|portion| portion.name).collect()
+                };
+                for profile in profiles {
                     let at = beginnings.entry((group.clone(), profile, session));
                     let at = at.or_insert(first);
                     *at = first.min(*at);

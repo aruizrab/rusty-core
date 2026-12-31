@@ -9,7 +9,7 @@ use rusty_core_codec::pfcp::Seid;
 use rusty_core_gnb::Tunnels;
 use rusty_core_node::NodeId;
 use rusty_core_scenario::Scenario;
-use rusty_core_setup::{Antenna, AnyNode, Simulation, antennas};
+use rusty_core_setup::{Antenna, AnyNode, Simulation, places};
 use rusty_core_smf::InUpf;
 use rusty_core_types::{PduSessionId, Supi, Teid};
 use rusty_core_ue::Phone;
@@ -176,7 +176,7 @@ impl Start {
                 }
             }
         }
-        let mut antennas = antennas(scenario);
+        let mut antennas = places(scenario).antennas;
         let mut nodes = Vec::new();
         let mut phones = Vec::new();
         for (id, node) in simulation.sim.nodes() {

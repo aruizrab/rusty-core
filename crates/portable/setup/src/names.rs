@@ -10,8 +10,10 @@ use rusty_core_codec::{
     traffic::TunnelDatagram,
     xnap,
 };
-use rusty_core_gnb::{Downlink, Uplink};
+use rusty_core_gnb::{self as gnb, Downlink, Uplink};
 use rusty_core_scenario::EventInterface;
+use rusty_core_ue as ue;
+use rusty_core_upf as upf;
 use serde::ser::{self, Impossible, Serialize};
 
 use crate::{Event, Message};
@@ -99,10 +101,23 @@ fn of_nas(NasPdu(octets): &NasPdu) -> Option<&'static str> {
 }
 
 impl Event {
+    /// Whether packets of a phone were dropped because they are more than it may send or receive.
+    #[must_use]
+    pub const fn is_above_rate(&self) -> bool {
+        matches!(
+            self,
+            Self::Upf(upf::Event::AboveRate { .. })
+                | Self::Gnb(gnb::Event::AboveRate { .. })
+                | Self::Phone(ue::Event::AboveRate { .. })
+        )
+    }
+
     /// What the event tables call a report of a node. `None` for what is no such report.
     #[must_use]
     pub fn name(&self) -> Option<&'static str> {
         match self {
+            // As at every other limit.
+            _ if self.is_above_rate() => Some("Dropped"),
             Event::Amf(event) => of_variant(event),
             Event::Ausf(event) => of_variant(event),
             Event::Udm(event) => of_variant(event),
@@ -300,11 +315,16 @@ mod tests {
         assert_eq!(REPORTS.len(), others.len() + kinds.len());
         for (kind, source) in others.into_iter().chain(kinds) {
             let reports = REPORTS.iter().find(|reports| reports.node == kind);
-            assert_eq!(
-                reports.unwrap().names,
-                variants(source, "Event"),
-                "{kind:?}"
-            );
+            let mut names = variants(source, "Event");
+            // See `Event::name`.
+            for name in &mut names {
+                if name == "AboveRate" {
+                    "Dropped".clone_into(name);
+                }
+            }
+            names.sort_unstable();
+            names.dedup();
+            assert_eq!(reports.unwrap().names, names, "{kind:?}");
         }
     }
 
