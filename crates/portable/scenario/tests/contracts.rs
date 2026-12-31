@@ -240,11 +240,34 @@ fn says_what_is_probably_not_wanted() {
                  higher too",
             ),
             (
+                "fast: 1%",
+                "no phone gets the contract fast, because this mix is for only 3",
+            ),
+            (
                 "fast}",
                 "nobody who could do this step gets such a contract",
             ),
         ],
     );
+}
+
+/// The phones of all groups with a profile share its contracts, so all of them count.
+#[test]
+fn says_when_a_share_is_too_small() {
+    let one = group("g", 1, 1, "profile: mixed");
+    let two = format!("{one}, {}", group("h", 101, 3, "profile: mixed"));
+    let hint = "no phone gets the contract fast, because this mix is for only 1";
+    for (groups, fast, expected) in [(&one, 0, vec![hint]), (&two, 1, vec![])] {
+        let (scenario, hints) = Scenario::parse_with_hints(&with(groups, "")).unwrap();
+        let all = kinds(&scenario);
+        let having = all
+            .values()
+            .filter(|(profile, contract)| profile.is_some() && contract.as_deref() == Some("fast"));
+        assert_eq!(having.count(), fast);
+        let hints = hints.iter().map(|hint| hint.message.as_str());
+        let hints: Vec<_> = hints.filter(|hint| hint.contains("contract")).collect();
+        assert_eq!(hints, expected);
+    }
 }
 
 #[test]

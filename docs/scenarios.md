@@ -498,7 +498,7 @@ which then keeps the 1 Gbit/s of its subscription until it registers again.
 
 #### Rates that are kept
 
-**As soon as a scenario has [`contracts`](#contracts), or a step with `session_rate` or `phone_rate`, phones, gNBs and
+**As soon as a scenario has a [contract](#contracts), or a step with `session_rate` or `phone_rate`, phones, gNBs and
 UPFs keep to all rates in the whole run**, and drop what is more. That includes the time before and after the step, and
 rates that neither a contract nor a step says, such as the usual 50 Mbit/s from a data session and 100 Mbit/s to it. In
 other runs, nobody drops anything because of a rate. If a contract or such a step [is added to a live
@@ -511,6 +511,9 @@ run](control-api.md#calls), that counts from then on.
 
 - **A rate is an average over two seconds.** After a quiet time, a phone can use what two seconds allow at once.
   In two seconds, 1 Mbit/s are 250,000 octets of IP packets.
+- **A higher rate counts from now on.** A phone that has used up a rate has also used it up right after it rises, so a
+  burst in the first two seconds can still lose packets. The same goes for the rate of the whole phone when another data
+  session opens.
 - **The gNB never lets more through than all open data sessions of a phone may use together**, also if `phone_rate` is
   higher.
 - **What is more is dropped at once** and never waits, unlike in a [cell or link](#limits-of-the-network) with a limit. Nobody sends it
@@ -1084,9 +1087,9 @@ timeline:
   profile, but not both for one phone. A phone in `phones` can have the name of one.
 - **How many phones have a contract is exact**, among the phones that this `contract` is for: those of the group, or all
   phones with the profile in all groups together. Which ones these are is random and has nothing to do with their
-  profiles. Phones that are [added to a live run](control-api.md#calls) share a mix only with those that are added at the
+  profiles. `validate` prints a hint if a share is too small for anybody. Phones that are [added to a live run](control-api.md#calls) share a mix only with those that are added at the
   same time, so nobody gets another contract because of them.
-- **With `contracts`, everybody keeps to all rates**, as [Rates that are kept](#rates-that-are-kept) says. For a phone
+- **With at least one contract, everybody keeps to all rates**, as [Rates that are kept](#rates-that-are-kept) says. For a phone
   without a contract, these are the usual ones.
 - **A phone with a contract cannot have `slice` yet**, because contracts will say themselves which slices it may use.
 - **A step `change_policy` wins over the contract**, for the time that it holds and only for what it says.

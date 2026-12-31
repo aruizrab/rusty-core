@@ -311,7 +311,7 @@ impl<'de, N: Readable<'de>> Deserialize<'de> for MixFile<N> {
 #[derive(Clone)]
 pub(super) struct Part<N = ProfileName> {
     pub(super) name: N,
-    at: Location,
+    pub(super) at: Location,
     /// How many there are in this part and all before it.
     until: u32,
     pub(super) count: u32,
