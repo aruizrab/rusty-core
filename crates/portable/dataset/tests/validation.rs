@@ -481,13 +481,13 @@ fn short_delays_excuse_orders_that_met() {
     assert_eq!(both, (json!([]), json!([twice])));
     let again = "\n  z-again: {at: 6s, who: phone-1, do: register}";
     let after = steps(&delayed(&format!("{met}{again}{}", ping("8s"))));
-    assert_eq!(after, (json!([twice]), json!([])));
+    let last = "phone-1 could not send a ping at 8.000000000 s";
+    assert_eq!(after, (json!([last]), json!([soon])));
 
-    // One before that has no excuse, and then nobody can tell which of them has one.
     let before = "  a: {at: 500ms, who: phone-1, do: ping}";
-    let twice = "phone-1 could not send a ping at 0.500000000 s, 2 times in all";
+    let early = "phone-1 could not send a ping at 0.500000000 s";
     let all = steps(&delayed(&format!("{before}\n{met}")));
-    assert_eq!(all, (json!([twice]), json!([])));
+    assert_eq!(all, (json!([early]), json!([soon])));
 
     let replay = "  a: {at: 500ms, who: phone-1, do: replay}";
     let (problems, notes) = steps(&delayed(&format!("{replay}\n{met}")));
@@ -497,12 +497,17 @@ fn short_delays_excuse_orders_that_met() {
     );
     assert_eq!(notes, json!([soon]));
 
-    // What has an excuse of its own does not count, whether a phone misbehaved or its slice went away.
+    // Misbehavior has nothing to do with it, whether it came before or after.
     let flood = "  a: {at: 500ms, who: phone-1, do: flood, every: 100ms, times: 2}
   b: {at: 900ms, who: phone-1, do: ping}";
     let excused = "phone-1 could not send a ping at 0.900000000 s";
     let all = steps(&delayed(&format!("{flood}\n{met}")));
     assert_eq!(all, (json!([]), json!([soon, excused])));
+    let flood = "\n  z-a: {at: 5s, who: phone-1, do: flood, every: 100ms, times: 2}";
+    let after = format!("{met}{flood}{}{again}{}", ping("5500ms"), ping("8s"));
+    let excused = "phone-1 could not send a ping at 5.500000000 s";
+    let all = steps(&delayed(&after));
+    assert_eq!(all, (json!([last]), json!([soon, excused])));
 }
 
 /// A limit excuses only what failed after it was there, and one that limits nothing excuses nothing.

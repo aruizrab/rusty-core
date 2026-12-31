@@ -313,6 +313,23 @@ fn new_phones_can_go_from_one_gnb_to_another() {
     check_repeats(&yaml, [&group, restart, LEAVE, &more]);
 }
 
+/// With delays, that takes a moment, in which nothing is wrong. A gNB that does not connect later is.
+#[test]
+fn gnbs_take_a_moment_to_know_each_other() {
+    let (start_of_file, _) = MOVING.split_once("groups:").unwrap();
+    let limits = "limits: {links: {n2: {delay: 8ms}, xn: {delay: 8ms}}}";
+    let rest = "timeline: {}\ncapture: {interfaces: []}\nstop: {at: 20s}\n";
+    let mut playback = start(&format!("{start_of_file}{limits}\n{rest}"));
+    let mut lines = Lines::new(&playback);
+    play_to(&mut playback, 9000, &mut lines);
+    change(&mut playback, &moving(GROUP), &mut lines);
+    for millis in (9000..9700).step_by(3) {
+        play_to(&mut playback, millis, &mut lines);
+        assert_eq!(playback.simulation().outcome().1, [""; 0], "{millis}");
+    }
+    assert!(lines.has("west", "XnSetUp"));
+}
+
 /// Somebody can add it between two messages of the same moment.
 #[test]
 fn a_fault_begins_before_it_strikes() {
