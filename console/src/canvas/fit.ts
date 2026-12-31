@@ -34,7 +34,7 @@ export function fitWithWords(net: Network, marks: Mark[], room: { width: number;
   return view;
 }
 
-function fit(
+export function fit(
   home: { x: number; y: number }[],
   marks: Mark[],
   { width, height }: { width: number; height: number },
