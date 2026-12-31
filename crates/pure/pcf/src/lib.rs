@@ -64,7 +64,7 @@ use core::{fmt, time::Duration};
 
 use rusty_core_codec::{
     sbi::{
-        AnsweredRequests, Arrival, Life, Peers, Request, RequestId, ResponseTo,
+        AnsweredRequests, Arrival, Life, OwnOverload, Peers, Request, RequestId, ResponseTo,
         npcf::{
             self, AmError, CreateSmPolicy, Error, SessionRule, SmPolicy, SmPolicyRef, UpdateNotify,
         },
@@ -374,6 +374,8 @@ pub struct Pcf {
     questions: AnsweredRequests<()>,
     /// The number of the next session or phone.
     next_association: u64,
+    /// What it tells others while it gets more messages than it can handle.
+    overload: OwnOverload,
 }
 
 fn count<T>(concerned: &[T]) -> u32 {
@@ -438,6 +440,13 @@ impl Pcf {
             accounts: Accounts::new(phones),
             ..Self::default()
         }
+    }
+
+    /// What it adds to its answers while it gets more messages than it can handle (TS 29.500 §6.4.3). Whoever runs it
+    /// says whether it does, because it cannot know that by itself. Usually it says nothing.
+    #[must_use]
+    pub const fn overload(&mut self) -> &mut OwnOverload {
+        &mut self.overload
     }
 
     /// The number of sessions that it knows.
@@ -740,6 +749,7 @@ impl Pcf {
             | npcf::Message::UpdateAmPolicy(_)
             | npcf::Message::DeleteAmPolicyResponse(_) => return ctx.emit(|| Event::Ignored),
         };
+        let answer = answer.telling(self.overload.tell(ctx.now()));
         ctx.send(from, Message::Npcf(answer));
     }
 }

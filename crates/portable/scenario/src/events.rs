@@ -295,7 +295,7 @@ const fn rows(
     }
 }
 
-const AMF: Kind = Kind::Other("amf");
+pub(crate) const AMF: Kind = Kind::Other("amf");
 const AUSF: Kind = Kind::Other("ausf");
 const UDM: Kind = Kind::Other("udm");
 pub(crate) const SMF: Kind = Kind::Other("smf");
@@ -483,6 +483,8 @@ pub const EXCHANGES: &[Exchange] = &[
             "NgResetAcknowledge",
             "NgSetupFailure",
             "NgSetupResponse",
+            "OverloadStart",
+            "OverloadStop",
             "Paging",
             "PathSwitchRequestAcknowledge",
             "PathSwitchRequestFailure",
@@ -1027,6 +1029,8 @@ pub const REPORTS: &[Reports] = &[
         node: Kind::Gnb,
         names: &[
             "AmfLost",
+            "AmfOverloaded",
+            "AmfRecovered",
             "ArrivalRefused",
             "CommandIgnored",
             "FlowEnded",

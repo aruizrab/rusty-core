@@ -45,6 +45,8 @@ pub enum Command {
 pub enum Message {
     /// To the SMF, from whoever operates it.
     Command(Command),
+    /// To the SMF, from whoever runs it: it gets more messages than it can handle, or not any more.
+    Overloaded(bool),
     /// One PFCP message, to or from a UPF.
     N4(Datagram),
     /// An AMF opens, changes or closes a data session, or the SMF says that one is gone.
@@ -65,7 +67,8 @@ impl HideKeys for Message {
                 supi: _,
                 session: _,
                 cause: _,
-            }) => self.clone(),
+            })
+            | Self::Overloaded(_) => self.clone(),
             Self::N4(datagram) => Self::N4(datagram.without_keys()),
             Self::Nsmf(message) => Self::Nsmf(message.without_keys()),
             Self::Namf(message) => Self::Namf(message.without_keys()),

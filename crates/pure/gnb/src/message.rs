@@ -579,11 +579,11 @@ pub enum Event {
         phone: NodeId,
     },
     /// A phone was turned away, because the AMF has not accepted the gNB, the
-    /// first message of the phone is too long, or there are too many phones.
+    /// first message of the phone is too long, there are too many phones, or the AMF has too much to do.
     PhoneRejected {
         /// The phone.
         phone: NodeId,
-        /// If there are too many phones, how many seconds it has to wait.
+        /// In the last two cases, how many seconds it has to wait.
         #[serde(skip_serializing_if = "Option::is_none")]
         wait: Option<u8>,
     },
@@ -652,6 +652,15 @@ pub enum Event {
         /// How important it is.
         importance: ArpPriority,
     },
+
+    /// The AMF has too much to do, so the gNB turns away many of the phones that nobody calls and that have no priority.
+    AmfOverloaded {
+        /// How many percent of them. All if absent.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        reduction: Option<u8>,
+    },
+    /// The AMF takes all phones again.
+    AmfRecovered,
     /// The gNB has what it needs from the AMF to serve a phone.
     PhoneContextSetUp {
         /// The phone.

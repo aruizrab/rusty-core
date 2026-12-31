@@ -16,8 +16,9 @@ use rusty_core_node::{EventId, NodeId, Observer, Time};
 use rusty_core_pcf::{self as pcf, FlowsOfPhones};
 use rusty_core_radio::{Area, RadioMap};
 use rusty_core_scenario::{
-    Action, Added, Gnb as GnbSection, Group, GroupTraffic, Name, NamedStep, Phone as PhoneSection,
-    Radio, Scenario, Subscription, What, chance, stream_key, traffic_key,
+    ASK_GNBS, Action, Added, BACK_OFF, FunctionLimits, Gnb as GnbSection, Group, GroupTraffic,
+    Name, NamedStep, Phone as PhoneSection, Radio, Scenario, Subscription, What, chance,
+    stream_key, traffic_key,
 };
 use rusty_core_sim::{DuplicateNode, Report, Sim};
 use rusty_core_types::{
@@ -29,7 +30,7 @@ use rusty_core_ue::{self as ue, ConcealmentKey, Phone, WrongNetwork};
 
 use crate::{
     AnyNode, Between, Event, Expected, Faults, Message, SimKeys,
-    core::{AMF, Core, PCF, SMF, UDM, UPF},
+    core::{AMF, AMF_NAME, Core, Defenses, PCF, SMF, SMF_NAME, UDM, UPF},
     flows::{self, PhoneKinds},
     home_network_key,
     limits::{CellLimits, Limits, NetworkLimits, changes::Changes, limits_of, network_limits},
@@ -179,6 +180,7 @@ impl Simulation {
             home_network_keys: home_network_key.into_iter().gather(),
             allowed_gnbs: None,
             limits: None,
+            defenses: defenses(scenario),
             checks_senders: false,
             enforces_rates: scenario.enforces_rates(),
             upfs,
@@ -956,6 +958,29 @@ fn neighbors<'a>(
         };
         Some((gnb_node(gnb.id), neighbor))
     })
+}
+
+/// What functions do while they are full.
+fn defenses(scenario: &Scenario) -> Defenses {
+    let functions = &scenario.limits.functions;
+    let of = |name: &str, key: fn(&FunctionLimits) -> Option<Duration>, usual| {
+        let mut named = functions.iter().filter(|(other, _)| other.as_str() == name);
+        let written = named.next().and_then(|(_, limits)| key(limits));
+        Some(written.unwrap_or(usual)).filter(|time| !time.is_zero())
+    };
+    let tell_others = functions.iter().filter_map(|(name, limits)| {
+        let time = limits.tell_others?;
+        Some((
+            name.as_str().to_owned(),
+            Some(time).filter(|time| !time.is_zero()),
+        ))
+    });
+    Defenses {
+        amf_back_off: of(AMF_NAME, |amf| amf.back_off, BACK_OFF),
+        ask_gnbs: of(AMF_NAME, |amf| amf.ask_gnbs, ASK_GNBS),
+        smf_back_off: of(SMF_NAME, |smf| smf.back_off, BACK_OFF),
+        tell_others: tell_others.collect(),
+    }
 }
 
 #[cfg(test)]

@@ -36,6 +36,7 @@ mod element;
 mod error;
 mod flags;
 mod messages;
+mod overload;
 mod rules;
 mod values;
 
@@ -51,6 +52,7 @@ pub use self::{
     error::{DecodeError, DecodeFault, EncodeError},
     flags::*,
     messages::*,
+    overload::OverloadInformation,
     rules::*,
     values::*,
 };

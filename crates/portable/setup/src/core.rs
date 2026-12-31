@@ -7,7 +7,10 @@ use std::num::NonZeroU8;
 
 use rusty_core_amf::{self as amf, Amf};
 use rusty_core_ausf::{self as ausf, Ausf};
-use rusty_core_codec::pfcp::Timestamp;
+use rusty_core_codec::{
+    pfcp::Timestamp,
+    sbi::{OwnOverload, TELL_OTHERS},
+};
 use rusty_core_crypto::NasAlgorithm;
 use rusty_core_data_network::{self as data_network, DataNetwork};
 use rusty_core_eir::{self as eir, Eir};
@@ -87,6 +90,7 @@ pub(crate) struct Core<'a> {
     pub(crate) allowed_gnbs: Option<BTreeSet<GnbId>>,
     /// What strangers can use up in the AMF.
     pub(crate) limits: Option<amf::Limits>,
+    pub(crate) defenses: Defenses,
     /// Whether there can be strangers on N3.
     pub(crate) checks_senders: bool,
     /// Whether UPFs drop what is above the rates that the core tells them.
@@ -103,6 +107,32 @@ pub(crate) struct Core<'a> {
     pub(crate) smf_address: Ipv4Addr,
     /// The date at time zero.
     pub(crate) epoch: Timestamp,
+}
+
+/// What functions do while they are full. Without a time, they do not do it.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Defenses {
+    /// For how long the AMF turns phones away.
+    pub(crate) amf_back_off: Option<Duration>,
+    /// How long the AMF waits before it asks the gNBs to turn away more or fewer of them.
+    pub(crate) ask_gnbs: Option<Duration>,
+    /// How long phones wait before they ask for a data session again that the SMF refuses.
+    pub(crate) smf_back_off: Option<Duration>,
+    /// How long functions wait before they tell others to ask for less or more, by their names. Those that are not here
+    /// wait as long as usual.
+    pub(crate) tell_others: BTreeMap<String, Option<Duration>>,
+}
+
+impl Defenses {
+    /// Lets a function tell others how much it has to do.
+    fn tell_others(&self, nodes: &mut [(NodeId, String, AnyNode)]) {
+        for (_, name, node) in nodes {
+            let every = self.tell_others.get(name).copied();
+            if let Some(overload) = node.overload() {
+                *overload = OwnOverload::new(every.unwrap_or(Some(TELL_OTHERS)));
+            }
+        }
+    }
 }
 
 impl Core<'_> {
@@ -124,6 +154,7 @@ impl Core<'_> {
             home_network_keys,
             allowed_gnbs,
             limits,
+            defenses,
             checks_senders,
             enforces_rates,
             upfs,
@@ -151,6 +182,8 @@ impl Core<'_> {
             smfs: user_plane::smf_choices(slices, SMF, &upfs),
             limits,
             rest,
+            back_off: defenses.amf_back_off,
+            ask_gnbs: defenses.ask_gnbs,
         })?;
         let ausf = Ausf::new(ausf::Config {
             udm: UDM,
@@ -165,7 +198,7 @@ impl Core<'_> {
             has_pcf.then_some(PCF),
             (
                 user_plane::protection(user_traffic),
-                session_inactivity_timer,
+                [session_inactivity_timer, defenses.smf_back_off],
             ),
             epoch,
         );
@@ -202,6 +235,7 @@ impl Core<'_> {
             let eir = Eir::new(eir::Config { prohibited });
             nodes.push((EIR, EIR_NAME.to_owned(), AnyNode::Eir(Box::new(eir))));
         }
+        defenses.tell_others(&mut nodes);
         Ok(nodes)
     }
 }

@@ -731,7 +731,8 @@ because the session is in use, and the run can fail.
 
 `network_close_session` does nothing if the phone only asks for the session at the same time, because
 there is none yet. Nor does `close_session`, unless the phone still waits to be registered, or for a connection
-because it [slept](#quiet-phones). Then it has not asked yet, and does not any more. A phone that
+because it [slept](#quiet-phones). Then it has not asked yet, and does not any more. But if the core
+[refuses the session for a while](#data-sessions-that-the-core-refuses) after a phone asked, the phone does not ask again. A phone that
 still has a session does not open it again at the moment when it ends. And an `open_session` right before
 a `register` of the same moment is lost. So leave some time between these steps too.
 
@@ -1816,6 +1817,9 @@ names of [several UPFs](#upfs-and-servers). It cannot name a function that the n
 | `times` | How long it needs for some messages instead, by their [`name`](datasets.md#events) in a recording | As `time` says |
 | `at_once` | How many messages it handles at the same time, or `none` for any number | One |
 | `queue` | How many other messages can wait. One more is lost, and who sent it waits for an answer until a timer expires | No limit |
+| `back_off` | Only for the AMF and the SMF: the most that phones stay away that the AMF [turns away](#phones-that-the-core-turns-away) while it is full, from `2s` to `186min`, or that they wait for a data session that the SMF [refuses](#data-sessions-that-the-core-refuses) then, from `2s` to `31h`. `none` if it turns nobody away | `30min` |
+| `ask_gnbs` | Only for the AMF: how long it waits before it asks the gNBs to [turn away](#phones-that-the-core-turns-away) more or fewer phones, at least `10ms`, or `none` if it does not ask them | `1s` |
+| `tell_others` | Not for the AMF: how long the function waits before it asks others to [send it less or more](#functions-that-ask-others-to-hold-back), at least `10ms`, or `none` if it never asks | `1s` |
 | `user_plane` | Only for a UPF: what it can do with user packets in both directions together | No limit |
 
 User packets do not count in the other keys, because a UPF handles them apart from its signaling. `user_plane` has keys
@@ -1858,8 +1862,10 @@ of its own. A packet takes as long as the slower of `packets` and `rate` says:
   that needs several of them in a row, such as for a registration, waits longer. Messages about a gNB or a UPF itself
   and not about a phone, such as when a gNB starts, take only their own time. So keep all gNBs in the scenario. With few phones, chance matters more, and one
   phone alone can fill what is left.
-- **Phones and functions do not react yet.** Traffic goes on as before, also if much of it gets lost, and a function that
-  has too much to do turns nobody away ([#730](https://github.com/aruizrab/rusty-core/issues/730)).
+- **Core functions defend themselves.** The AMF [turns phones away](#phones-that-the-core-turns-away), the SMF
+  [refuses data sessions](#data-sessions-that-the-core-refuses), and the others
+  [ask these two to hold back](#functions-that-ask-others-to-hold-back). Traffic goes on as before, also if much
+  of it gets lost.
 - **There is no measurement behind these numbers.** Choose what fits your study. For the reasons behind the model, see
   [ADR 22](adr/0022-limits-and-congestion.md).
 
@@ -2017,6 +2023,110 @@ phone does not hear of it, and a later `open_session` fails, with delays as with
 
 A step that makes a delay longer with a share, such as `delay: "200%"`, counts as a limit, however short the
 delay is then. Give the delay itself to keep the check.
+
+### Phones that the core turns away
+
+An AMF with a `time` is full from the moment when a message has waited for `full_after` or found no room in the
+`queue`, until nothing waits any more. Meanwhile it answers phones that want to connect with the cause `Congestion` and
+a time for which they stay away (TS 24.501 §5.3.9).
+
+- **Each phone gets a random time** from half of `back_off` to all of it, so that they do not come back together. 3GPP
+  leaves the time open, so the `30min` is our choice.
+- **A phone that has no keys yet does not trust the time**, because anybody could have sent it. It chooses 15 to 30
+  minutes by itself (TS 24.008 table 11.3a), whatever `back_off` says. That is so for every phone that comes for the first
+  time. So let a run last longer than 30 minutes if you want to see all of them come back.
+- **A short `back_off` can make it worse**, because the AMF needs its `time` for each phone that it turns away too. With
+  `2s`, 300 phones that come back in the same second can keep an AMF that needs `5ms` for a message full for good.
+- **Some are never turned away:** phones that are already connected, that the network calls, that leave, or that have an
+  emergency or a high priority.
+- **A phone that is turned away stays registered** if it was. It keeps its data sessions, but cannot use them meanwhile.
+
+A refusal is work for the AMF too. So it also asks the gNBs with an `OverloadStart` to turn some phones away before it
+hears of them (TS 38.413 §8.7.7):
+
+- **First half of them, then more.** As long as the AMF is full, it asks again after each `ask_gnbs`, and each time half
+  as many can come as before, down to 1%. Once it is not full any more, twice as many can come each time. At the end it
+  sends an `OverloadStop`. The steps are our own choice, because 3GPP leaves them open.
+- **The gNB chooses by chance**, among the phones that the AMF would turn away too. Each of the others has to wait 1 to 16
+  seconds, as in a full cell.
+- **Each of the two can be turned off alone.** Here is what they do in an AMF that needs `5ms` for a message, when
+  phones come to one gNB for the first time within 10 seconds. So many are registered after 5 minutes:
+
+| | 1,000 phones | 3,000 phones |
+|---|---|---|
+| Both, as usual | 541 | 1,371 |
+| Only the gNBs, `back_off: none` | 1,000 | 3,000 |
+| Only the AMF, `ask_gnbs: none` | 22 | 9 |
+| None of them | 81 | 6 |
+
+With the first and third, the others come back after 15 to 30 minutes. With the last one, everybody keeps trying, and the
+AMF is busy with requests whose phones have already given up.
+
+#### Data sessions that the core refuses
+
+An SMF that is full refuses new data sessions with the cause `InsufficientResources`, and with a time for which the phone
+may not ask for one in that data network again (T3396, TS 23.501 §5.19.7.3 and TS 24.501 §6.4.1.4.2). Some seconds after
+the time is over, the phone [asks again by itself](#sessions-that-a-phone-asks-for-again).
+
+- **Each phone gets a random time** from half of `back_off` to all of it. 3GPP leaves the time open, so the `30min` is our
+  choice, as for the AMF.
+- **What is open stays open.** The SMF only refuses new sessions, so it still handles handovers, calls and changes.
+- **Refusing takes time too**: the SMF needs its `time` for each refusal. So a short `back_off` keeps it busy with phones
+  that come back too early, until they wait longer by themselves. A long one lets phones wait although there is room.
+- **It does not help an SMF that is far too slow.** The AMF asks again when an answer takes longer than 2 seconds, and gives
+  the session up after 24. Each repeated question also takes `time`.
+
+Here is an SMF that needs `10ms` for a message, when 1,000 phones ask within 10 seconds. So many have a data session
+after a while. The second number is without the [help of the AMF](#functions-that-ask-others-to-hold-back), with
+`tell_others: none`:
+
+| `back_off` of the SMF | 1 minute | 5 minutes | 40 minutes |
+|---|---|---|---|
+| `10s` | 218, 318 | 218, 1,000 | 1,000, 1,000 |
+| `1min` | 198, 246 | 247, 1,000 | 1,000, 1,000 |
+| `30min`, as usual | 111, 12 | 111, 12 | 1,000, 1,000 |
+| `none` | 141, 0 | 141, 0 | 1,000, 248 |
+
+The AMF uses its own `back_off`, `30min` here, for the phones that it refuses. So with `1min` for the SMF alone, the help
+makes the others wait longer. Give both the same if you change it.
+
+#### Functions that ask others to hold back
+
+An SMF, AUSF, UDM, NSSF, PCF, EIR or UPF that is full says so in its answers, and by how many percent others should
+reduce their requests (TS 29.500 §6.4.3, and TS 29.244 §6.2.4 for UPFs). Functions here do not send some requests less, but refuse what would lead to them:
+
+| Full function | Who holds back | What it refuses, with a time to wait |
+|---|---|---|
+| AUSF, UDM, NSSF, PCF, EIR | AMF | Phones that come for the first time or were away, as if it were [full itself](#phones-that-the-core-turns-away) |
+| SMF | AMF | New data sessions, with the cause `Congestion` |
+| UDM, PCF, UPF | SMF | New data sessions, for a UPF only those that would go to it, as if it were [full itself](#data-sessions-that-the-core-refuses) |
+
+- **First half of them, then more**, with the same steps as for [gNBs](#phones-that-the-core-turns-away), one after each
+  `tell_others`. If several functions are full, the highest number counts. Which ones are refused is chance.
+- **Each answer says it again**, and holds for 10 seconds, or for twice `tell_others` if that is longer. So a function that
+  restarts is soon asked as usual. The steps and these times are our choice.
+- **Who holds back needs a `back_off`.** With `back_off: none`, the AMF or the SMF ignores what others ask for.
+- **What goes on is not held back**, such as handovers, updates and phones that leave. Neither are urgent requests.
+- **The SMF does not take another UPF** instead of a full one. It refuses the session.
+- **A UPF that is far too full is lost anyway.** If an answer takes longer than all tries of the SMF, the SMF takes the UPF
+  for dead and ends its sessions ([#1104](https://github.com/aruizrab/rusty-core/issues/1104)).
+- **An AUSF asks the UDM as before**, because the AMF has already held back for both. An AMF asks nobody, because it has
+  the gNBs.
+
+Here is a UDM that needs `10ms` for a message, when 1,000 phones come for the first time within 10 seconds. So many are
+registered after a while:
+
+| `tell_others` of the UDM | 1 minute | 5 minutes | 40 minutes |
+|---|---|---|---|
+| `1s`, as usual | 181 | 181 | 1,000 |
+| `none` | 94 | 94 | 475 |
+
+With `none`, the answers come so late that the AMF rejects the phones. They come back after 12 minutes (T3502, TS 24.501
+§5.5.1.2.7), all within some seconds again, so the same happens to many of them.
+
+For a UPF that needs `10ms`, when 600 phones come within 4 seconds, 167 have a data session after 5 minutes, and all after
+40. With `none`, the SMF loses the UPF and all sessions there after 18 seconds. But the phones ask again soon, so all have
+one after 5 minutes. So holding back protects what is open, but the wait of `30min` can cost more than it helps.
 
 ### Limits that change
 

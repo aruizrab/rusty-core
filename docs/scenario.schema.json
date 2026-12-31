@@ -1138,14 +1138,29 @@
       "additionalProperties": false,
       "description": "What a core function can do.",
       "properties": {
+        "ask_gnbs": {
+          "$ref": "#/$defs/TimeOrNone",
+          "default": "1s",
+          "description": "Only for the AMF: how long it waits, while it is full and until it has recovered, before it asks the gNBs to turn\naway more or fewer phones. `none` if it does not ask them."
+        },
         "at_once": {
           "$ref": "#/$defs/CountOrNone",
           "default": 1,
           "description": "How many messages it handles at the same time. `none` for any number."
         },
+        "back_off": {
+          "$ref": "#/$defs/TimeOrNone",
+          "default": "30min",
+          "description": "Only for the AMF and the SMF: the most that phones stay away that the AMF turns away while it is full, or wait for a\ndata session that the SMF refuses then. It chooses a time from half of this on for each. `none` if it turns nobody\naway."
+        },
         "queue": {
           "$ref": "#/$defs/CountOrNone",
           "description": "How many messages can wait. One more is lost."
+        },
+        "tell_others": {
+          "$ref": "#/$defs/TimeOrNone",
+          "default": "1s",
+          "description": "Not for the AMF: how long the function waits, while it is full and until it has recovered, before its answers ask\nother functions to hold back more or fewer new phones and data sessions. `none` if they do not ask that."
         },
         "time": {
           "$ref": "#/$defs/TimeOrNone",

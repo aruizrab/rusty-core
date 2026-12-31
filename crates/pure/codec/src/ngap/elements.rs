@@ -653,6 +653,114 @@ enumerated! {
 }
 
 enumerated! {
+    /// Which phones a gNB turns away while the AMF has too much to do, by their reason to connect (TS 38.413
+    /// §9.3.1.105, §8.7.7.2).
+    #[derive(Serialize, Deserialize)]
+    pub OverloadAction {
+        /// Those that want to send data, except for emergencies.
+        RejectMoData,
+        /// The same, and those that only want to send signaling.
+        RejectSignalling,
+        /// All but emergencies and answers to a page.
+        PermitEmergencyAndMt,
+        /// All but those with a high priority and answers to a page.
+        PermitHighPriorityAndMt,
+        ...
+    }
+}
+
+impl OverloadAction {
+    /// Whether it is about phones that connect for this reason (TS 38.413 §8.7.7.2).
+    #[must_use]
+    pub const fn is_about(self, cause: RrcEstablishmentCause) -> bool {
+        use RrcEstablishmentCause as Why;
+        let is_data = matches!(
+            cause,
+            Why::MoData | Why::MoSms | Why::MoVideoCall | Why::MoVoiceCall
+        );
+        match self {
+            Self::RejectMoData => is_data,
+            Self::RejectSignalling => is_data || matches!(cause, Why::MoSignalling),
+            Self::PermitEmergencyAndMt => !matches!(cause, Why::Emergency | Why::MtAccess),
+            Self::PermitHighPriorityAndMt => !matches!(
+                cause,
+                Why::HighPriorityAccess
+                    | Why::MpsPriorityAccess
+                    | Why::McsPriorityAccess
+                    | Why::MoExceptionData
+                    | Why::MtAccess
+            ),
+        }
+    }
+}
+
+/// What a gNB has to do while the AMF has too much to do (TS 38.413 §9.3.1.104).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct OverloadResponse(pub OverloadAction);
+
+impl Aper for OverloadResponse {
+    fn read(from: &mut Decoder<'_>) -> Read<Self> {
+        from.choice(1)?;
+        Aper::read(from).map(Self)
+    }
+
+    fn write(&self, to: &mut Writer<'_>) -> Write {
+        to.index(0, 2, false);
+        self.0.write(to)
+    }
+}
+
+/// How many percent of some phones a gNB turns away, 1 to 99 (TS 38.413 §9.3.1.106).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(try_from = "u8", into = "u8")]
+pub struct LoadReduction(u8);
+
+impl LoadReduction {
+    /// `None` if it is not from 1 to 99.
+    #[must_use]
+    pub const fn new(percent: u8) -> Option<Self> {
+        if percent == 0 || percent > 99 {
+            return None;
+        }
+        Some(Self(percent))
+    }
+
+    /// The number of percent.
+    #[must_use]
+    pub const fn percent(self) -> u8 {
+        self.0
+    }
+}
+
+impl TryFrom<u8> for LoadReduction {
+    type Error = InvalidElement;
+
+    fn try_from(percent: u8) -> Result<Self, InvalidElement> {
+        Self::new(percent).ok_or(InvalidElement {
+            expected: "1 to 99 percent",
+        })
+    }
+}
+
+impl From<LoadReduction> for u8 {
+    fn from(reduction: LoadReduction) -> Self {
+        reduction.0
+    }
+}
+
+impl Aper for LoadReduction {
+    fn read(from: &mut Decoder<'_>) -> Read<Self> {
+        let percent = from.reader.unsigned(1, 99, false)?;
+        let percent = u8::try_from(percent).ok().and_then(Self::new);
+        percent.ok_or(Unreadable::Malformed)
+    }
+
+    fn write(&self, to: &mut Writer<'_>) -> Write {
+        Ok(to.unsigned(self.0.into(), 1, 99, false)?)
+    }
+}
+
+enumerated! {
     /// Why a phone connected (TS 38.413 §9.3.1.111).
     #[derive(Serialize, Deserialize)]
     pub RrcEstablishmentCause {

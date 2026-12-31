@@ -704,6 +704,7 @@ impl Upf {
 
     fn report_usage(&mut self, id: Seid, usage: Vec<UsageReport>, ctx: &mut Ctx<'_, Self>) {
         let request = SessionReportRequest {
+            overload: None,
             kind: ReportType::USAR,
             downlink_data: None,
             usage,
@@ -737,6 +738,7 @@ impl Upf {
         silence.timer = None;
         ctx.emit(|| Event::SessionInactive(id));
         let request = SessionReportRequest {
+            overload: None,
             kind: ReportType::UPIR,
             downlink_data: None,
             usage: Vec::new(),

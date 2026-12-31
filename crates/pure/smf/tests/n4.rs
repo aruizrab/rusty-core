@@ -569,6 +569,7 @@ fn reports_reach_the_right_session_only() {
             }],
         }),
         more_reports: None,
+        overload: None,
     };
     let message = |id| Message::session(id, 1, report.clone());
     let stranger = NodeId::new(9, 9);

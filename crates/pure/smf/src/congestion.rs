@@ -1,0 +1,62 @@
+//! What the SMF does while it gets more messages than it can handle (TS 23.501 §5.19.6 and §5.19.7.3).
+//!
+//! It refuses new data sessions, and tells phones for how long they may not ask for one in that data network again
+//! (T3396). What is open stays open and can change, so that what has begun comes to an end.
+//!
+//! It does the same with a share of the new sessions if the UDM, the PCF or a UPF has too much to do and says so (TS
+//! 29.500 §6.4.3.5.2, TS 29.244 §6.2.4). Then it fails them as if the other function had refused them.
+
+use core::{iter, time::Duration};
+
+use rusty_core_codec::{
+    nas::{
+        Timer as BackOff,
+        sm::{EstablishmentReject, SmCause},
+    },
+    sbi::nsmf,
+};
+use rusty_core_node::{Ctx, NodeId};
+
+use crate::{Smf, policy::Refusal};
+
+/// The most that phones wait, unless the configuration names another value. Our choice: the same as for what the AMF
+/// refuses.
+pub const BACK_OFF: Duration = Duration::from_mins(30);
+
+impl Smf {
+    /// How to refuse a new session, if the SMF or one that it has to ask has too much to do.
+    pub(crate) fn congestion(&self, ctx: &mut Ctx<'_, Self>) -> Option<Refusal> {
+        let most = self.config.back_off?;
+        let asked = iter::once(self.config.udm).chain(self.config.pcf);
+        if !self.is_overloaded && !self.holds_back(asked, ctx) {
+            return None;
+        }
+        Some(Self::congested(most, ctx))
+    }
+
+    /// How to refuse a new session in this UPF, if it has too much to do.
+    pub(crate) fn congestion_of(&self, upf: NodeId, ctx: &mut Ctx<'_, Self>) -> Option<Refusal> {
+        let most = self.config.back_off?;
+        self.holds_back([upf], ctx)
+            .then(|| Self::congested(most, ctx))
+    }
+
+    /// Whether not to ask these for something new now.
+    fn holds_back(&self, asked: impl IntoIterator<Item = NodeId>, ctx: &mut Ctx<'_, Self>) -> bool {
+        let now = ctx.now();
+        let reduction = self.peers.highest(asked, now);
+        reduction > 0 && ctx.random_below(100) < u64::from(reduction)
+    }
+
+    fn congested(most: Duration, ctx: &mut Ctx<'_, Self>) -> Refusal {
+        // Phones that are told the same would all come back together.
+        let count = u64::try_from(BackOff::waits(most).count()).unwrap_or(u64::MAX);
+        let chosen = usize::try_from(ctx.random_below(count.max(1))).unwrap_or_default();
+        let reject = EstablishmentReject {
+            back_off: BackOff::waits(most).nth(chosen).map(BackOff::Seconds),
+            ..EstablishmentReject::new(SmCause::InsufficientResources)
+        };
+        let error = nsmf::Error::DnnCongestion;
+        Refusal { error, reject }
+    }
+}

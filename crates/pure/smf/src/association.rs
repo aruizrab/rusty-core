@@ -87,7 +87,7 @@ impl Smf {
             node: self.config.name.clone(),
             started: self.started,
             up_features: UpFeatures::default(),
-            cp_features: CpFeatures::default(),
+            cp_features: CpFeatures::OVRL,
         };
         if self.request(upf, request, Purpose::Associate, ctx) {
             let requested = Association::Requested { started };
