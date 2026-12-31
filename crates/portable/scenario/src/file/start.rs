@@ -673,9 +673,7 @@ impl File {
                 .collect()
         };
         let is_alone = match (&when.node, &when.peer) {
-            (Some(node), Some(peer)) => {
-                node.value == peer.value && !self.groups.contains_key(&node.value)
-            }
+            (Some(node), Some(peer)) => node.value == peer.value && !self.is_group(&node.value),
             _ => false,
         };
         if known.is_empty() || is_alone {

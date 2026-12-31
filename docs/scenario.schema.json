@@ -235,7 +235,7 @@
       "additionalProperties": false,
       "properties": {
         "delay": {
-          "$ref": "#/$defs/TimeOrNone",
+          "$ref": "#/$defs/DelayOrNone",
           "description": "How long everything takes from when it is sent until it arrives."
         },
         "downlink": {
@@ -261,6 +261,19 @@
       "anyOf": [
         {
           "$ref": "#/$defs/Count"
+        },
+        {
+          "$ref": "#/$defs/ShareText"
+        },
+        {
+          "$ref": "#/$defs/NoLimit"
+        }
+      ]
+    },
+    "ChangedDelay": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Delay"
         },
         {
           "$ref": "#/$defs/ShareText"
@@ -320,7 +333,7 @@
               "const": "none"
             }
           ],
-          "description": "How the phones move from when they first register on, if their group says where they are. If\nabsent, each one stays at a random place in the `area` of the group."
+          "description": "How the phones move from when they first register on, if they or their group say where they are. If\nabsent, each one stays at its `position` or at a random place in the `area`."
         },
         "open_session_after": {
           "anyOf": [
@@ -622,6 +635,27 @@
       "anyOf": [
         {
           "$ref": "#/$defs/Count"
+        },
+        {
+          "$ref": "#/$defs/NoLimit"
+        }
+      ]
+    },
+    "Delay": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Time"
+        },
+        {
+          "$ref": "#/$defs/TimeEachTime"
+        }
+      ],
+      "description": "A time that is always the same, or how it varies."
+    },
+    "DelayOrNone": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Delay"
         },
         {
           "$ref": "#/$defs/NoLimit"
@@ -989,6 +1023,10 @@
           "$ref": "#/$defs/Position",
           "description": "Where its antenna is. Needed with the section `radio`, and only possible then."
         },
+        "rest_after": {
+          "$ref": "#/$defs/Time",
+          "description": "After how long without a message or packet it lets a phone rest (`RRC_INACTIVE`), such as \"2s\". At\nleast one second, and less than the `inactivity_timer`. For the core, the phone stays connected. The\ngNB keeps what comes for it, and calls it. If absent, phones never rest here."
+        },
         "tracking_area": {
           "description": "Tracking area code of its cell: six hexadecimal digits.",
           "pattern": "^[0-9A-Fa-f]{6}$",
@@ -1078,7 +1116,7 @@
         },
         "mobility": {
           "$ref": "#/$defs/MobilityFile",
-          "description": "How the phones move from when they first register on, if their group says where they are. If\nabsent, each one stays at a random place in the `area` of the group."
+          "description": "How the phones move from when they first register on, if they or their group say where they are. If\nabsent, each one stays at its `position` or at a random place in the `area`."
         },
         "open_session_after": {
           "$ref": "#/$defs/Time",
@@ -1260,7 +1298,7 @@
       "description": "What each direction of a link can carry.",
       "properties": {
         "delay": {
-          "$ref": "#/$defs/TimeOrNone",
+          "$ref": "#/$defs/DelayOrNone",
           "description": "How long everything takes from when it is sent until it arrives."
         },
         "queue": {
@@ -1423,6 +1461,10 @@
           "description": "Mobile country code and network code, such as \"999-70\".",
           "pattern": "^[0-9]{3}-[0-9]{2,3}$",
           "type": "string"
+        },
+        "report_rests": {
+          "description": "Whether gNBs tell the core each time that a phone starts or stops resting. Needs a gNB with\n`rest_after`.",
+          "type": "boolean"
         },
         "security": {
           "$ref": "#/$defs/Security",
@@ -1753,18 +1795,56 @@
     },
     "PhoneFile": {
       "additionalProperties": false,
+      "description": "A phone with a name of its own.",
       "properties": {
+        "area": {
+          "$ref": "#/$defs/Area",
+          "description": "Where the phone stays at a random place or moves at random. Needs the section `radio`."
+        },
         "authentication": {
           "$ref": "#/$defs/Authentication",
           "default": "5g_aka",
-          "description": "How this phone and the core authenticate each other."
+          "description": "How these phones and the core authenticate each other."
         },
         "gnb": {
           "$ref": "#/$defs/Name",
-          "description": "Name of the gNB it connects to."
+          "description": "Name of the gNB it connects to. Either this or `gnbs` is needed."
+        },
+        "gnbs": {
+          "description": "Names of the gNBs that it can use, in place of `gnb`. It takes the one that it hears best. Several\nneed `position`, `area` or `points`.",
+          "items": {
+            "$ref": "#/$defs/Name"
+          },
+          "minItems": 1,
+          "type": "array",
+          "uniqueItems": true
+        },
+        "mobility": {
+          "$ref": "#/$defs/MobilityFile",
+          "description": "How the phones move from when they first register on, if they or their group say where they are. If\nabsent, each one stays at its `position` or at a random place in the `area`."
+        },
+        "open_session_after": {
+          "$ref": "#/$defs/Time",
+          "description": "How long after it starts to register each phone opens an IPv4 data session, such as\n\"1s\", each time that it registers. More than zero. If it is not registered by then, it\nopens the session as soon as it is. If absent, it does not open one."
+        },
+        "points": {
+          "description": "The places that a phone with the model `path` passes. Needs the section `radio`.",
+          "items": {
+            "$ref": "#/$defs/Position"
+          },
+          "minItems": 2,
+          "type": "array"
+        },
+        "position": {
+          "$ref": "#/$defs/Position",
+          "description": "Where the phone stays, until a step sends it somewhere. If this, `area` and `points` are\nabsent, it always hears its gNB. Needs the section `radio`."
+        },
+        "profile": {
+          "$ref": "#/$defs/ProfileName",
+          "description": "The profile of the phone, from the section `profiles`, or a preset. Without this key, it can\nhave the keys of a profile itself."
         },
         "requested_slices": {
-          "description": "The slices that the phone asks for, 1 to 8. They need not be in the subscription or\nin the network, to see how the core refuses them. If absent, the core chooses.",
+          "description": "The slices that the phones ask for, 1 to 8. They need not be in the subscription or\nin the network, to see how the core refuses them. If absent, the core chooses.",
           "items": {
             "$ref": "#/$defs/SliceText"
           },
@@ -1773,20 +1853,40 @@
           "type": "array",
           "uniqueItems": true
         },
+        "server": {
+          "$ref": "#/$defs/Name",
+          "default": "internet",
+          "description": "The server that the phones exchange this traffic with, by its name in `servers`. If absent,\n`internet`."
+        },
+        "slice": {
+          "$ref": "#/$defs/SliceText",
+          "description": "The only slice in the subscription of these phones. If absent, they may use every\nslice of the network."
+        },
         "subscription": {
           "$ref": "#/$defs/Subscription",
           "default": "valid",
-          "description": "What the core knows about this phone."
+          "description": "What the core knows about these phones."
         },
         "supi": {
           "description": "Permanent identity: \"imsi-\" and up to 15 digits that start with the\nPLMN of the network.",
           "pattern": "^imsi-[0-9]{5,15}$",
           "type": "string"
+        },
+        "traffic": {
+          "additionalProperties": false,
+          "description": "What each phone sends and gets while it has its data sessions, until one second before\nthe end of the run: up to 32 streams by name, such as one for each app. If\nabsent, nothing.",
+          "maxProperties": 32,
+          "minProperties": 1,
+          "patternProperties": {
+            "^[a-z0-9-]{1,63}$": {
+              "$ref": "#/$defs/Stream"
+            }
+          },
+          "type": "object"
         }
       },
       "required": [
-        "supi",
-        "gnb"
+        "supi"
       ],
       "type": "object"
     },
@@ -1861,7 +1961,7 @@
         },
         "mobility": {
           "$ref": "#/$defs/MobilityFile",
-          "description": "How the phones move from when they first register on, if their group says where they are. If\nabsent, each one stays at a random place in the `area` of the group."
+          "description": "How the phones move from when they first register on, if they or their group say where they are. If\nabsent, each one stays at its `position` or at a random place in the `area`."
         },
         "open_session_after": {
           "$ref": "#/$defs/Time",
@@ -1972,7 +2072,7 @@
         "measure_every": {
           "$ref": "#/$defs/Time",
           "default": "200ms",
-          "description": "How often a phone in a group with `area` or `points` measures the cells and reports where it is.\nAt least `1ms`."
+          "description": "How often a phone that has a place, or whose group has one, measures the cells and reports where it is.\nAt least `1ms`."
         },
         "power": {
           "default": 46,
@@ -2142,7 +2242,7 @@
       "additionalProperties": false,
       "properties": {
         "delay": {
-          "$ref": "#/$defs/TimeOrNone",
+          "$ref": "#/$defs/DelayOrNone",
           "description": "How long each message takes."
         }
       },
@@ -2433,7 +2533,7 @@
           "type": "integer"
         },
         "delay": {
-          "$ref": "#/$defs/ChangedTime",
+          "$ref": "#/$defs/ChangedDelay",
           "description": "How long everything takes on the link or in the cell after `change_limits`. As before if absent."
         },
         "dnn": {
@@ -2813,6 +2913,73 @@
       ],
       "description": "A value, or how each phone draws one."
     },
+    "TimeEachTime": {
+      "additionalProperties": false,
+      "description": "It varies all the time.",
+      "properties": {
+        "each_time": {
+          "anyOf": [
+            {
+              "additionalProperties": false,
+              "description": "Each value between these two has the same chance.",
+              "properties": {
+                "from": {
+                  "$ref": "#/$defs/Time"
+                },
+                "to": {
+                  "$ref": "#/$defs/Time"
+                }
+              },
+              "required": [
+                "from",
+                "to"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "description": "Exponential, like the time between events that do not depend on each other. What is more than `at_most` becomes that.",
+              "properties": {
+                "at_most": {
+                  "$ref": "#/$defs/Time"
+                },
+                "average": {
+                  "$ref": "#/$defs/Time"
+                }
+              },
+              "required": [
+                "average"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "description": "Log-normal: mostly small, with a few very large ones. What is more than `at_most` becomes that.",
+              "properties": {
+                "at_most": {
+                  "$ref": "#/$defs/Time"
+                },
+                "average": {
+                  "$ref": "#/$defs/Time"
+                },
+                "median": {
+                  "$ref": "#/$defs/Time"
+                }
+              },
+              "required": [
+                "median",
+                "average"
+              ],
+              "type": "object"
+            }
+          ]
+        }
+      },
+      "required": [
+        "each_time"
+      ],
+      "type": "object"
+    },
     "TimeOrNone": {
       "anyOf": [
         {
@@ -3072,7 +3239,7 @@
     },
     "profiles": {
       "additionalProperties": false,
-      "description": "What phones of groups are and do by themselves, by the name of the profile.",
+      "description": "What phones are and do by themselves, by the name of the profile.",
       "patternProperties": {
         "^([a-z0-9-]{1,63}|[a-z0-9_]{1,63}/[1-9][0-9]{0,3})$": {
           "$ref": "#/$defs/WrittenProfile"

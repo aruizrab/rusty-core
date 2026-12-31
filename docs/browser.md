@@ -71,7 +71,8 @@ for await (const answer of core.stream(streamEvents.name, encode(streamEvents, {
 ### Record a dataset
 
 A dataset is recorded separately, by running the scenario again in another worker. It has the same bytes, because runs
-are [reproducible](architecture.md), so a live core does not have to record anything in advance:
+are [reproducible](architecture.md), so a live core does not have to record anything in advance. Its call `StartRecording` says
+so too:
 
 ```js
 const { checksum, file } = await Core.record({ scenario }, { signal }); // Or { snapshot }, up to its place.

@@ -227,14 +227,14 @@ fn rejects_events_that_cannot_happen() {
             "kind: sent, node: bus-1, interface: radio, name: NotSent",
             "NotSent",
             "nothing here is called NotSent, expected one of Arrive, Data, HearsBetter, Listen, \
-             LostSecond, Release, Silence, StopListening, UsesSecond",
+             LostSecond, Release, Resume, Silence, StopListening, UsesSecond",
         ),
         (
             // No cell has limits here.
             "kind: received, node: west, peer: bus, interface: radio, name: NotSent",
             "NotSent",
             "nothing here is called NotSent, expected one of Arrive, Data, HearsBetter, Listen, \
-             LostSecond, Release, Silence, StopListening, UsesSecond",
+             LostSecond, Release, Resume, Silence, StopListening, UsesSecond",
         ),
         (
             "kind: reported, node: internet, name: Registered",

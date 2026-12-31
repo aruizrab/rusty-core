@@ -703,7 +703,9 @@ const WORDS: [(&str, &str, &str, &str); 24] = [
 fn rejects_a_map_in_place_of_a_word() {
     let schema = serde_json::from_str(&json_schema()).expect("a schema in JSON");
     let mut tested = BTreeSet::from(WORDS.map(|(place, ..)| place.to_owned()));
-    for kind in ["Rate", "Size", "Time", "Phones", "Count", "Packets"] {
+    for kind in [
+        "Rate", "Size", "Delay", "Time", "Phones", "Count", "Packets",
+    ] {
         tested.insert(format!("/$defs/{kind}OrNone/anyOf/1"));
         tested.insert(format!("/$defs/Changed{kind}/anyOf/2"));
     }
@@ -731,7 +733,13 @@ fn rejects_a_map_in_place_of_a_word() {
             assert!(Scenario::parse(&edited(from, &to(&format!("{key}: none")))).is_ok());
             let yaml = edited(from, &to(&format!("{key}: {{none: }}")));
             let problems = Scenario::parse(&yaml).expect_err(&yaml);
-            let expected = "invalid type: map, expected a limit or `none`";
+            let expected = if key == "delay" {
+                // It can be a map with other keys.
+                "unknown field `none`, expected one of `from`, `to`, `one_of`, `each_time`, `median`, \
+                 `average`, `at_most`"
+            } else {
+                "invalid type: map, expected a limit or `none`"
+            };
             assert_eq!(problems[0].message, expected);
         }
     }
@@ -866,6 +874,50 @@ fn a_gnb_can_let_quiet_phones_go() {
         &with("999ms"),
         &[("inactivity_timer:", "has to be at least `1s`")],
     );
+}
+
+#[test]
+fn a_gnb_can_let_quiet_phones_rest() {
+    let area = "    tracking_area: \"000001\"";
+    let with = |keys: &str| edited(area, &format!("{area}\n    {keys}"));
+    let default = Scenario::parse(EXAMPLE).unwrap();
+    let mut gnbs = default.gnbs.values();
+    assert!(gnbs.all(|gnb| gnb.rest_after.is_none()));
+    assert!(!default.network.report_rests);
+    for keys in [
+        "rest_after: 1s",
+        "rest_after: 1s\n    inactivity_timer: 1001ms",
+    ] {
+        let scenario = Scenario::parse(&with(keys)).unwrap();
+        let mut rests = scenario.gnbs.values().map(|gnb| gnb.rest_after);
+        assert_eq!(rests.next(), Some(Some(Duration::from_secs(1))));
+        assert_ne!(scenario.hash(), default.hash());
+    }
+    let short = with("rest_after: 999ms");
+    rejects(&short, &[("rest_after:", "has to be at least `1s`")]);
+    let late = with("inactivity_timer: 5s\n    rest_after: 5s");
+    let expected = "`rest_after` has to be less than the `inactivity_timer`";
+    rejects(&late, &[("rest_after:", expected)]);
+}
+
+#[test]
+fn a_network_can_know_which_phones_rest() {
+    let area = "    tracking_area: \"000001\"";
+    let restful = edited(area, &format!("{area}\n    rest_after: 5s"));
+    let with = |yaml: &str, reports: bool| {
+        let network = format!("network:\n  report_rests: {reports}");
+        yaml.replacen("network:", &network, 1)
+    };
+    let before = Scenario::parse(&restful).unwrap();
+    let silent = Scenario::parse(&with(&restful, false)).unwrap();
+    assert_eq!(silent.hash(), before.hash());
+    let known = Scenario::parse(&with(&restful, true)).unwrap();
+    assert!(known.network.report_rests);
+    assert_ne!(known.hash(), before.hash());
+    // No phone rests.
+    assert!(Scenario::parse(&with(EXAMPLE, false)).is_ok());
+    let expected = "`report_rests` needs a gNB with `rest_after`";
+    rejects(&with(EXAMPLE, true), &[("report_rests:", expected)]);
 }
 
 /// Phones can be told only some times (TS 24.008 §10.5.7.4a).

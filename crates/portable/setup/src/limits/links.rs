@@ -8,6 +8,7 @@ use std::{
 
 use rusty_core_node::{NodeId, Time};
 use rusty_core_sim::{Carried, Report, Reports, pairs};
+use rusty_core_types::Random;
 use serde::{Deserialize, Serialize};
 
 use super::{
@@ -48,7 +49,7 @@ pub(super) struct Links {
 struct Wire {
     pipe: Pipe,
     /// How long everything still takes that is sent.
-    delay: Duration,
+    delay: Random,
     /// Signaling that found no room, and what came after it.
     unsent: VecDeque<Unsent>,
     /// When the first of these is sent again, and how long it waits for that. Without a time, it goes as soon as
@@ -180,7 +181,7 @@ impl Links {
         now: Time,
         full_after: Duration,
         reports: &mut Reports<'_, Event>,
-    ) -> Option<(Duration, Carried<Message>)> {
+    ) -> Option<(Random, Carried<Message>)> {
         let &(_, place) = self.wakes.first()?;
         let wire = self.used.get_mut(&place)?;
         let passed = wire.act(now, place, full_after, reports);
@@ -404,10 +405,18 @@ mod tests {
     const OTHER: NodeId = NodeId::new(100, 1);
     const CORE: NodeId = NodeId::new(1, 0);
 
+    const KINDS: [LinkKind; 5] = [
+        LinkKind::N2,
+        LinkKind::N3,
+        LinkKind::N4,
+        LinkKind::N6,
+        LinkKind::Xn,
+    ];
+
     /// At one megabit per second, an octet takes 8 microseconds.
     const LIMITS: LinkLimits = LinkLimits {
         rate: NonZeroU64::new(1_000_000),
-        delay: Duration::from_millis(3),
+        delay: Random::Fixed(3_000_000),
         queue: Some(1000),
     };
 
@@ -445,19 +454,12 @@ mod tests {
     }
 
     fn sim_with(limits: LinkLimits) -> Sim<AnyNode, Between> {
-        let kinds = [
-            LinkKind::N2,
-            LinkKind::N3,
-            LinkKind::N4,
-            LinkKind::N6,
-            LinkKind::Xn,
-        ];
         let limits = NetworkLimits {
-            links: kinds.map(|kind| (kind, limits)).into(),
+            links: KINDS.map(|kind| (kind, limits)).into(),
             ..NetworkLimits::default()
         };
         let between = Between {
-            limits: Limits::new(&limits, Duration::from_millis(100)),
+            limits: Limits::new(&limits, Duration::from_millis(100), 1),
             ..Between::default()
         };
         Sim::with_hook(1, between)
@@ -645,11 +647,49 @@ mod tests {
         assert_eq!(log.0, said(expected));
     }
 
+    /// The size of each message says when it was sent, in milliseconds. A step makes the delay fall from about a second
+    /// to a few milliseconds, and it varies before and after that.
+    #[test]
+    fn nothing_overtakes_where_the_delay_varies() {
+        let varies = |average| LinkLimits {
+            rate: None,
+            delay: Random::Exponential {
+                average,
+                at_most: None,
+            },
+            queue: None,
+        };
+        let messages: [fn(usize) -> Message; 2] = [n2, |octets| Message::Xn(vec![0; octets])];
+        for message in messages {
+            let (mut sim, mut log) = (sim_with(varies(1_000_000_000)), Log::default());
+            for number in 1..=3000 {
+                until(&mut sim, number * 1000, &mut log);
+                if number == 1000 {
+                    let limits = &mut sim.hook_mut().limits;
+                    limits.links.of_kind = KINDS.map(|kind| (kind, varies(5_000_000))).into();
+                }
+                sim.send(
+                    GNB,
+                    OTHER,
+                    message(usize::try_from(number).unwrap()),
+                    &mut log,
+                );
+            }
+            until(&mut sim, 100_000_000, &mut log);
+            let arrived: Vec<_> = log.0.iter().map(|(_, text)| text.clone()).collect();
+            let sent: Vec<_> = (1..=3000).map(|size| format!("{size} octets")).collect();
+            assert_eq!(arrived, sent);
+            // Without order, some would have been faster than those before them.
+            let together = log.0.windows(2).filter(|two| two[0].0 == two[1].0).count();
+            assert!(together > 10, "{together}");
+        }
+    }
+
     #[test]
     fn a_link_of_its_own_counts_instead_of_its_kind() {
         let own = LinkLimits {
             rate: None,
-            delay: Duration::from_millis(7),
+            delay: Random::Fixed(7_000_000),
             queue: None,
         };
         let limits = NetworkLimits {
@@ -658,7 +698,7 @@ mod tests {
             ..NetworkLimits::default()
         };
         let mut sim = sim();
-        sim.hook_mut().limits = Limits::new(&limits, Duration::from_millis(100));
+        sim.hook_mut().limits = Limits::new(&limits, Duration::from_millis(100), 1);
         let mut log = Log::default();
         sim.send(GNB, CORE, n2(100), &mut log);
         sim.send(OTHER, CORE, n2(101), &mut log);
