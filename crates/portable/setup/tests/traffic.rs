@@ -617,3 +617,33 @@ fn a_phone_that_vanishes_gets_its_streams_again() {
     );
     assert_eq!(counts.repeated, Amount::default());
 }
+
+/// When a flow of its own comes or goes, packets are under way in the flow that they had before.
+#[test]
+fn no_packets_are_lost_when_flows_come_and_go() {
+    let run = Run::new(
+        "format: 2
+seed: 1
+network: {plmn: 999-70, slices: [1], pcf: {}}
+limits: {cell: {delay: 20ms}}
+gnbs: {gnb-1: {id: 000001/24, tracking_area: \"000001\"}}
+phones: {}
+groups:
+  g:
+    count: 1
+    first_supi: imsi-999700000000001
+    gnbs: [gnb-1]
+    open_session_after: 500ms
+    traffic: {video: {every: 40ms, uplink: {packets: 5, octets: 1100}, downlink: {packets: 5, octets: 1100}}}
+timeline:
+  join: {at: 0s, who: g, do: register}
+  own: {at: 1s, every: 1010ms, times: 10, for: 500ms, who: pcf, do: change_policy,
+    flows: {video: {streams: [video], five_qi: 80}}}
+capture: {interfaces: []}
+stop: {at: 12s}
+",
+    );
+    assert_eq!(run.wrong, [""; 0]);
+    let counts = run.phones["g-1"];
+    assert!(counts.received.packets > 1200, "{counts:?}");
+}

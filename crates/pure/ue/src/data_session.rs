@@ -1104,11 +1104,11 @@ impl Phone {
             let DataSession {
                 qos_rules, flows, ..
             } = &**session;
-            let flows = command.change(qos_rules, flows, session.session_type)?;
-            Ok((flows, command.ambr.unwrap_or(session.ambr)))
+            let (rules, flows) = command.change(qos_rules, flows, session.session_type)?;
+            Ok((rules, flows, command.ambr.unwrap_or(session.ambr)))
         });
         self.waits.modified(dnn.clone());
-        let (flows, ambr) = match changed {
+        let (rules, flows, ambr) = match changed {
             Ok(changed) => changed,
             Err(NotChanged::Released(cause)) => {
                 if let Some(entry) = registered.sessions.take(id, ctx) {
@@ -1125,8 +1125,9 @@ impl Phone {
             }
         };
         // The network repeats a command if it did not get the answer. Then nothing is new.
-        let is_new = (&flows, ambr) != (&session.flows, session.ambr);
-        (session.flows, session.ambr) = (flows, ambr);
+        let before = (&session.qos_rules, &session.flows, session.ambr);
+        let is_new = (&rules, &flows, ambr) != before;
+        (session.qos_rules, session.flows, session.ambr) = (rules, flows, ambr);
         if is_new {
             ctx.emit(|| Event::SessionChanged {
                 session: id,

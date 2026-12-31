@@ -206,6 +206,10 @@ pub(crate) fn modify_request_transfer() -> ngap::ModifyRequestTransfer {
     ngap::ModifyRequestTransfer {
         ambr: Some(ambr()),
         flows: setup_request_transfer().flows,
+        released: vec![(
+            flow(3),
+            ngap::Cause::RadioNetwork(ngap::CauseRadioNetwork::Unspecified),
+        )],
     }
 }
 
@@ -883,6 +887,13 @@ pub(crate) fn sm() -> Vec<sm::Message> {
     };
     // UDP to port 53 (TS 24.501 table 9.11.4.13.1).
     let dns = sm::Matches::Components(vec![0x30, 17, 0x50, 0, 53]);
+    let new_rule = sm::QosRule {
+        id: 4,
+        default: false,
+        filters: vec![filter(0, sm::Direction::Both, dns.clone())],
+        precedence: 9,
+        flow: flow(2),
+    };
     let rules = vec![
         sm::QosRule {
             id: 1,
@@ -968,6 +979,7 @@ pub(crate) fn sm() -> Vec<sm::Message> {
         sm::ModificationCommand {
             cause: Some(sm::SmCause::RegularDeactivation),
             ambr: Some(ambr()),
+            rules: vec![sm::RuleChange::Create(new_rule), sm::RuleChange::Delete(3)],
             flows: vec![
                 sm::FlowChange::Create(described(2, 7)),
                 sm::FlowChange::Modify(described(1, 8)),

@@ -139,6 +139,7 @@ impl Pcf {
             is_stopped: self.is_stopped(supi),
             // Otherwise it says nothing about that.
             counting: monitoring.map(|_| Counting { monitoring }),
+            flows: self.flows.of(supi, policy.session, known.slice).to_vec(),
         };
         let message = npcf::Message::UpdateNotify(Request { id, operation });
         Some((known.smf, message))
