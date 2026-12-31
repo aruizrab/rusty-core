@@ -84,7 +84,7 @@ fn a_contract_says_rates() {
     let megabits = |rates: rusty_core_scenario::Rates| {
         [rates.uplink, rates.downlink].map(|rate| rate.map(|rate| rate.get() / 1_000_000))
     };
-    let [basic, fast] = ["basic", "fast"].map(|name| scenario.contracts[name]);
+    let [basic, fast] = ["basic", "fast"].map(|name| &scenario.contracts[name]);
     assert_eq!(megabits(basic.session_rate), [Some(2), Some(10)]);
     assert_eq!(megabits(basic.phone_rate), [None, None]);
     assert_eq!(megabits(fast.session_rate), [None, Some(500)]);
@@ -594,6 +594,286 @@ fn what_is_added_has_its_own_mix() {
         )
         .is_err()
     );
+}
+
+/// The scenario of [`with`], where the phones of a group send these streams and `caller` has these flows.
+fn with_flows(streams: &str, flows: &str, timeline: &str) -> String {
+    let group = group(
+        "g",
+        1,
+        2,
+        &format!("open_session_after: 1s, contract: caller, traffic: {{{streams}}}"),
+    );
+    let contract = format!("contracts:\n  caller: {{flows: {{{flows}}}}}\n");
+    with(&group, timeline).replace("contracts:\n", &contract)
+}
+
+const STREAMS: &str = "a: {every: 1s, uplink: {size: 1kB}}, b: {every: 1s, uplink: {size: 1kB}}, \
+                       c: {every: 1s, uplink: {size: 1kB}}";
+const CALL: &str = "call: {streams: [a, c], five_qi: 1, guaranteed: {uplink: 1Mbps, downlink: 2Mbps}, \
+                    highest: {uplink: 3Mbps, downlink: 4Mbps}}";
+const GAME: &str = "game: {streams: [b], five_qi: 80}";
+
+#[test]
+fn a_contract_and_a_step_can_have_flows() {
+    let step = format!(
+        "s: {{at: 1s, who: pcf, do: change_policy, flows: {{{GAME}}}}}, \
+                        t: {{at: 2s, for: 1s, who: pcf, do: change_policy, slice: \"2\", flows: {{{CALL}}}}}"
+    );
+    let yaml = with_flows(STREAMS, &format!("{CALL}, {GAME}"), &step);
+    let scenario = parse(&yaml);
+    let flows = &scenario.contracts["caller"].flows;
+    let rates = flows["call"].rates.unwrap();
+    let rates = [
+        rates.guaranteed_uplink,
+        rates.guaranteed_downlink,
+        rates.maximum_uplink,
+        rates.maximum_downlink,
+    ];
+    assert_eq!(rates.map(|rate| rate.get() / 1_000_000), [1, 2, 3, 4]);
+    let streams: Vec<_> = flows["call"].streams.iter().map(Name::as_str).collect();
+    assert_eq!(streams, ["a", "c"]);
+    assert_eq!(
+        (flows["call"].five_qi.get(), flows["game"].five_qi.get()),
+        (1, 80)
+    );
+    assert_eq!(flows["game"].rates, None);
+    let changes = scenario.timeline.values().map(|step| match &step.what {
+        What::ChangeFlows(change) => (
+            change.slice.map(rusty_core_types::Snssai::sst),
+            change.flows.clone(),
+        ),
+        other => panic!("{other:?}"),
+    });
+    let of = |name: &str| BTreeMap::from([(name.parse::<Name>().unwrap(), flows[name].clone())]);
+    let expected = [(None, of("game")), (Some(2), of("call"))];
+    assert_eq!(changes.collect::<Vec<_>>(), expected);
+    let hints = Scenario::parse_with_hints(&yaml).unwrap().1;
+    assert!(
+        !hints.iter().any(|hint| hint.message.contains("flow")),
+        "{hints:?}"
+    );
+}
+
+#[test]
+fn a_step_with_flows_turns_the_rates_on() {
+    let step = format!("s: {{at: 1s, who: pcf, do: change_policy, flows: {{{GAME}}}}}");
+    let yaml = with(
+        &group(
+            "g",
+            1,
+            2,
+            &format!("open_session_after: 1s, traffic: {{{STREAMS}}}"),
+        ),
+        &step,
+    );
+    let start = yaml.find("contracts:").unwrap();
+    let end = yaml.find("profiles:").unwrap();
+    let without = format!("{}{}", &yaml[..start], &yaml[end..]);
+    let without = without.replace(", contract: fast", "");
+    let without = without.replace("contract: {basic: 75%, fast: 25%}", "");
+    assert!(parse(&without).enforces_rates());
+}
+
+#[test]
+fn rejects_flows_that_cannot_be() {
+    let flow = |keys: &str| with_flows(STREAMS, &format!("f: {{{keys}}}"), "");
+    rejects(
+        &flow("streams: [a, x], five_qi: 80"),
+        &[("x", "no `traffic` has a stream named x")],
+    );
+    rejects(
+        &flow("streams: [], five_qi: 80"),
+        &[("[]", "a flow needs at least one stream")],
+    );
+    rejects(
+        &flow("streams: [a, a], five_qi: 80"),
+        &[(
+            "a]",
+            "a stream is in one flow only, and a is already on line 7",
+        )],
+    );
+    rejects(
+        &flow("streams: [a], five_qi: 80, highest: {uplink: 1Mbps, downlink: 1Mbps}"),
+        &[(
+            "{uplink",
+            "5QI 80 has no guaranteed rate, so leave out `highest`",
+        )],
+    );
+    rejects(
+        &flow("streams: [a], five_qi: 1, highest: {uplink: 1Mbps}"),
+        &[
+            (
+                "1,",
+                "5QI 1 has a guaranteed rate, so it needs `guaranteed`",
+            ),
+            ("{uplink", "`highest` needs `uplink` and `downlink`"),
+        ],
+    );
+    rejects(
+        &flow(
+            "streams: [a], five_qi: 1, guaranteed: {uplink: 1Mbps, downlink: 2Mbps}, highest: \
+             {uplink: 1Mbps, downlink: 1Mbps}",
+        ),
+        &[(
+            "{uplink: 1Mbps, downlink: 1Mbps}",
+            "`highest` is less than `guaranteed`",
+        )],
+    );
+    let two = "f: {streams: [a], five_qi: 80}, g: {streams: [b, a], five_qi: 7}";
+    rejects(
+        &with_flows(STREAMS, two, ""),
+        &[(
+            "a]",
+            "a stream is in one flow only, and a is already on line 7",
+        )],
+    );
+    rejects(
+        &with_flows(STREAMS, "", ""),
+        &[("{}", "`flows` holds at least one flow")],
+    );
+    let without_pcf = with_flows(STREAMS, GAME, "").replace(", pcf: {}", "");
+    let message =
+        "`flows` need the function that decides about them, so add `pcf: {}` to `network`";
+    rejects(&without_pcf, &[("{game", message)]);
+
+    let many = |count: u8| {
+        let streams = (0..count).map(|it| format!("s{it}: {{every: 1s, uplink: {{size: 1kB}}}}"));
+        let streams: Vec<_> = streams.collect();
+        let names: Vec<_> = (0..count).map(|it| format!("s{it}")).collect();
+        let flow = format!("f: {{streams: [{}], five_qi: 80}}", names.join(", "));
+        with_flows(&streams.join(", "), &flow, "")
+    };
+    parse(&many(15));
+    let message = "at most 15 streams of a data session can be in `flows`, and those of all contracts and steps count together";
+    rejects(&many(16), &[("{s0", message)]);
+}
+
+#[test]
+fn a_step_with_flows_leaves_the_rest_alone() {
+    let step = |keys: &str| {
+        let step = format!("s: {{at: 1s, who: pcf, do: change_policy, {keys}, flows: {{{GAME}}}}}");
+        with_flows(STREAMS, CALL, &step)
+    };
+    let message = "`flows` leaves the ordinary flow of data sessions as it is, so it needs a step without \
+                   `session_rate` and `five_qi`";
+    rejects(&step("slice: \"1\", five_qi: 7"), &[("{game", message)]);
+    let message = "`phone_rate` is about all data sessions of a phone, so it needs a step without \
+                   `slice`, `session_rate`, `five_qi` and `flows`";
+    rejects(
+        &step("phone_rate: {uplink: 1Mbps}"),
+        &[("{uplink", message)],
+    );
+    let yaml = with_flows(
+        STREAMS,
+        CALL,
+        &format!("s: {{at: 1s, who: g, do: register, flows: {{{GAME}}}}}"),
+    );
+    rejects(
+        &yaml,
+        &[(
+            "{game",
+            "`flows` only belongs to `change_policy` and to contracts",
+        )],
+    );
+}
+
+/// Where a phone may use several slices, nobody knows which one it takes.
+#[test]
+fn says_which_flow_of_a_step_nobody_gets() {
+    let step = |keys: &str| format!("s: {{at: 1s, who: pcf, do: change_policy, {keys}}}");
+    let hints = |yaml: &str| {
+        let hints = Scenario::parse_with_hints(yaml).unwrap().1;
+        let hints = hints.into_iter().filter(|it| it.message.contains("flow"));
+        hints.collect::<Vec<_>>()
+    };
+    let game = |slice: &str| step(&format!("{slice}flows: {{{GAME}}}"));
+    assert_eq!(
+        hints(&with_flows(STREAMS, CALL, &game("slice: \"2\", "))),
+        []
+    );
+    let one_slice = |slice: &str| {
+        let own = format!("open_session_after: 1s, traffic: {{{STREAMS}}}, slice: \"1\"");
+        with(&group("g", 1, 2, &own), &game(slice))
+    };
+    assert_eq!(hints(&one_slice("")), []);
+    assert_eq!(hints(&one_slice("slice: \"1\", ")), []);
+    let yaml = one_slice("slice: \"2\", ");
+    let message = "nobody gets the flow game, because no phone in slice 2 has one of its streams";
+    points(&yaml, &hints(&yaml), &[("{streams: [b]", message)]);
+    let unused = with_flows(
+        "a: {every: 1s, uplink: {size: 1kB}}",
+        "x: {streams: [a], five_qi: 80}",
+        &game(""),
+    );
+    let profile =
+        format!("profiles:\n  spare: {{open_session_after: 1s, traffic: {{{STREAMS}}}}}\n");
+    let yaml = unused.replace("profiles:\n", &profile);
+    let message = "nobody gets the flow game, because no phone has one of its streams";
+    points(&yaml, &hints(&yaml), &[("{streams: [b]", message)]);
+}
+
+/// The place is in what is added, because the rest was right without it.
+#[test]
+fn flows_that_a_live_run_cannot_take_are_reported_where_they_are_added() {
+    let streams =
+        |range: std::ops::Range<u32>| range.map(|number| format!("s{number}")).collect::<Vec<_>>();
+    let traffic = streams(0..16).join(": {every: 1s, uplink: {size: 1kB}}, ")
+        + ": {every: 1s, uplink: {size: 1kB}}";
+    let flow = |range| {
+        format!(
+            "f: {{streams: [{}], five_qi: 80}}",
+            streams(range).join(", ")
+        )
+    };
+    let yaml = with_flows(&traffic, &flow(0..10), "");
+    let more = format!(
+        "timeline:\n  s: {{at: 1s, who: pcf, do: change_policy, flows: {{{}}}}}",
+        flow(10..16)
+    );
+    let found = |yaml: &str, piece: &str| {
+        let open = OpenScenario::parse(yaml).unwrap();
+        open.add(piece, Duration::from_secs(1)).err().unwrap()
+    };
+    let message = "at most 15 streams of a data session can be in `flows`, and those of all contracts and steps count together";
+    points(&more, &found(&yaml, &more), &[("{f: {streams", message)]);
+
+    let without_pcf = with(
+        &group(
+            "g",
+            1,
+            2,
+            &format!("open_session_after: 1s, traffic: {{{STREAMS}}}"),
+        ),
+        "",
+    )
+    .replace(", pcf: {}", "");
+    let contract = format!(
+        "contracts: {{new: {{flows: {{{GAME}}}}}}}\nphones: {{n: {{supi: imsi-999700000007777, gnb: a}}}}"
+    );
+    let message = "`flows` need a `pcf`, but the run has none, and that cannot change";
+    points(
+        &contract,
+        &found(&without_pcf, &contract),
+        &[("{game", message)],
+    );
+}
+
+#[test]
+fn says_which_flow_nobody_gets() {
+    let yaml = with_flows(STREAMS, CALL, "")
+        .replace("  basic: {", &format!("  basic: {{flows: {{{GAME}}}, "));
+    let yaml = yaml.replace(
+        "imsi-999700000009998",
+        "imsi-999700000009998, contract: basic",
+    );
+    let hints = Scenario::parse_with_hints(&yaml).unwrap().1;
+    let message = "nobody gets the flow game, because no phone with the contract basic has one of its streams";
+    let hints: Vec<_> = hints
+        .into_iter()
+        .filter(|it| it.message.contains("flow"))
+        .collect();
+    points(&yaml, &hints, &[("{streams: [b]", message)]);
 }
 
 /// A scenario in which the contract `basic` includes data.

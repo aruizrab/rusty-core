@@ -1,6 +1,7 @@
 //! The data sessions of the connected phones (TS 38.413 §8.2.1 and §8.2.2).
 
 use alloc::{
+    boxed::Box,
     collections::{BTreeMap, BTreeSet},
     vec::Vec,
 };
@@ -15,6 +16,7 @@ use rusty_core_codec::{
         SetupFailureTransfer, SetupRequestTransfer, SetupResponseTransfer, Transfer, Tunnel,
         TunnelAddress,
     },
+    rate::BothWays,
     session::{Ambr, Protected, SecurityPolicy, SessionType},
     xnap,
 };
@@ -42,6 +44,17 @@ pub struct DataSession {
     pub security: Option<(SecurityPolicy, Protected)>,
     /// Its flows, at least one.
     pub flows: Vec<QosFlow>,
+    /// What there is to know about more flows than the ordinary one. Few sessions have any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub more: Option<Box<MoreFlows>>,
+}
+
+/// What a gNB remembers about flows with a guaranteed rate.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MoreFlows {
+    /// What those with a guaranteed rate used so far of what they may use at most, if the gNB keeps to
+    /// that.
+    pub(crate) used: SmallMap<Qfi, BothWays>,
 }
 
 /// The data sessions of all phones. No two have the same tunnel.
@@ -454,6 +467,7 @@ impl Gnb {
             ambr: request.ambr,
             security,
             flows,
+            more: None,
         };
         let admitted = Admitted {
             downlink: self.tunnel_to(downlink),

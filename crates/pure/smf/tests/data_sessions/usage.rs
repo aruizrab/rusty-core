@@ -92,6 +92,7 @@ impl Core {
             decision: rule(100, 9),
             is_stopped: false,
             monitoring: self.numbered(until(threshold)).monitoring,
+            flows: vec![],
         };
         let answer = npcf::Message::CreateSmPolicyResponse(request.respond(Ok(decided)));
         self.network.arrive_at_smf(PCF, answer);
@@ -244,6 +245,7 @@ impl Core {
             decision: rule(100, 9),
             is_stopped,
             counting: counting.map(|counting| self.numbered(counting)),
+            flows: vec![],
         };
         let id = self.next();
         let request = npcf::Message::UpdateNotify(Request { id, operation });
@@ -957,6 +959,7 @@ fn the_first_answer_can_be_later_than_a_notice() {
         decision: rule(100, 9),
         is_stopped: false,
         monitoring: later.monitoring,
+        flows: vec![],
     };
     let answer = npcf::Message::CreateSmPolicyResponse(request.respond(Ok(decided)));
     core.network.arrive_at_smf(PCF, answer);
@@ -1071,6 +1074,7 @@ fn the_pcf_can_stop_a_session() {
         decision: rule(100, 9),
         is_stopped: false,
         counting: None,
+        flows: vec![],
     };
     let late = npcf::Message::UpdateNotify(Request { id, operation });
     core.network.arrive_at_smf(PCF, late);
@@ -1116,6 +1120,7 @@ fn a_new_session_can_be_stopped() {
             decision: rule(100, 9),
             is_stopped: first,
             monitoring: None,
+            flows: vec![],
         };
         let answer = npcf::Message::CreateSmPolicyResponse(request.respond(Ok(decided)));
         core.network.arrive_at_smf(PCF, answer);
