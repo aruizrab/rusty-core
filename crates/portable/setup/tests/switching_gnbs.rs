@@ -306,6 +306,30 @@ fn a_gnb_does_not_wait_for_ever() {
     assert_eq!(log.times("gnb-1", "off"), [15_100]);
 }
 
+/// Phones that rest have to hear that they are let go, so the gNB calls them first. Those of a group rest since
+/// different times, and some of them have packets on their way.
+#[test]
+fn a_gnb_calls_phones_that_rest() {
+    let resting = include_str!("../../../../scenarios/resting-phones.yaml");
+    for at in [30_000, 31_700, 33_333] {
+        let step =
+            format!("timeline:\n  off: {{at: {at}ms, for: 5s, who: gnb-1, do: switch_off}}\n");
+        let mut simulation = ready(&resting.replacen("timeline:\n", &step, 1));
+        let mut log = Log {
+            names: simulation.names.clone(),
+            ..Log::default()
+        };
+        let end = Time::ZERO.after(Duration::from_mins(1));
+        simulation.sim.run_until(end, &mut log);
+        assert_eq!(simulation.outcome().1, [""; 0]);
+        let off = log.times("gnb-1", "off");
+        assert!(off.len() == 1 && off[0] - at < 5000, "{off:?}");
+        assert!(!log.said.iter().any(|(.., said)| *said == "link failed"));
+        assert_eq!(log.times("meters-1", "no cell"), off);
+        assert_eq!(log.times("displays-1", "no cell"), off);
+    }
+}
+
 /// The phones of a gNB that is switched off go to others, and other gNBs do not ask for one that is off.
 #[test]
 fn phones_find_another_gnb() {

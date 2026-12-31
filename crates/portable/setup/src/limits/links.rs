@@ -6,15 +6,17 @@ use std::{
     time::Duration,
 };
 
-use rusty_core_limits::Link;
 use rusty_core_node::{NodeId, Time};
 use rusty_core_sim::{Carried, Report, Reports, pairs};
+use rusty_core_types::Random;
 use serde::{Deserialize, Serialize};
 
 use super::{
-    Limit, LimitEvent, LinkKind, LinkLimits, NetworkLimits,
-    fullness::{self, Fullness, Where},
-    load::{Load, cut, sent_over},
+    Limit, LimitEvent, LinkKind, LinkLimits, NetworkLimits, UNLIMITED,
+    changes::{self, Changes},
+    fullness::Where,
+    load::Load,
+    pipe::Pipe,
 };
 use crate::{Event, Message};
 
@@ -45,9 +47,9 @@ pub(super) struct Links {
 
 #[derive(Clone, Serialize, Deserialize)]
 struct Wire {
-    link: Link<Waiting>,
-    limits: LinkLimits,
-    fullness: Fullness,
+    pipe: Pipe,
+    /// How long everything still takes that is sent.
+    delay: Random,
     /// Signaling that found no room, and what came after it.
     unsent: VecDeque<Unsent>,
     /// When the first of these is sent again, and how long it waits for that. Without a time, it goes as soon as
@@ -64,17 +66,6 @@ struct Unsent {
     since: Time,
 }
 
-#[derive(Clone, Serialize, Deserialize)]
-struct Waiting {
-    carried: Carried<Message>,
-    /// When it was sent for the first time.
-    since: Time,
-    /// How long it would have taken alone, or a single packet of it.
-    alone: Duration,
-    header: u64,
-    too_long: Time,
-}
-
 impl Links {
     pub(super) fn new(limits: &NetworkLimits) -> Self {
         Self {
@@ -84,18 +75,23 @@ impl Links {
         }
     }
 
-    /// The link on which a message is sent, and its limits. `None` if no link has some.
-    pub(super) fn of(&self, carried: &Carried<Message>) -> Option<(Place, LinkLimits)> {
-        if self.of_kind.is_empty() && self.of_gnbs.is_empty() {
+    /// The link on which a message is sent, and its limits now. `None` if no link ever has some.
+    pub(super) fn of(
+        &self,
+        carried: &Carried<Message>,
+        changes: &Changes,
+    ) -> Option<(Place, LinkLimits)> {
+        if self.of_kind.is_empty() && self.of_gnbs.is_empty() && changes.is_empty() {
             return None;
         }
         let kind = kind(&carried.message)?;
         let Carried { from, to, .. } = *carried;
         let place = Place { kind, from, to };
-        Some((place, self.limits_of(place)))
+        Some((place, changes.link(place, self.usual(place))))
     }
 
-    fn limits_of(&self, Place { kind, from, to }: Place) -> LinkLimits {
+    /// What a link carries without any step.
+    fn usual(&self, Place { kind, from, to }: Place) -> LinkLimits {
         let own = match kind {
             LinkKind::N2 | LinkKind::N3 => {
                 self.of_gnbs.get(&from).or_else(|| self.of_gnbs.get(&to))
@@ -107,11 +103,38 @@ impl Links {
         limits.copied().unwrap_or_default()
     }
 
+    /// The rate at which a link sends. If there is no limit any more, that is `None` once nothing is left of what waited.
+    pub(super) fn rate_of(&mut self, place: Place, limits: LinkLimits) -> Option<NonZeroU64> {
+        limits.rate.or_else(|| {
+            let wire = self.used.get(&place)?;
+            if wire.pipe.count() == 0 && wire.unsent.is_empty() {
+                self.used.remove(&place);
+                return None;
+            }
+            Some(UNLIMITED)
+        })
+    }
+
+    /// A step changed the limits of some links. What waits goes on with the new ones.
+    pub(super) fn change(&mut self, now: Time, links: changes::Links, changes: &Changes) {
+        let places = self.used.keys().copied();
+        let places: Vec<_> = places.filter(|&place| links.have(place)).collect();
+        for place in places {
+            let limits = changes.link(place, self.usual(place));
+            if let Some(wire) = self.used.get_mut(&place) {
+                wire.delay = limits.delay;
+                let rate = limits.rate.unwrap_or(UNLIMITED);
+                wire.pipe.change(now, (Some(rate), None), limits.queue);
+            }
+            self.wake_later(place);
+        }
+    }
+
     /// How many messages wait.
     pub(super) fn keeps(&self) -> usize {
         let wires = self.used.values();
         wires
-            .map(|wire| wire.fullness.count() + wire.unsent.len())
+            .map(|wire| wire.pipe.count() + wire.unsent.len())
             .sum()
     }
 
@@ -130,21 +153,24 @@ impl Links {
         reports: &mut Reports<'_, Event>,
     ) {
         let wire = self.used.entry(place).or_insert_with(|| Wire {
-            link: Link::new(rate),
-            limits,
-            fullness: Fullness::default(),
+            pipe: Pipe::new((Some(rate), None), limits.queue),
+            delay: limits.delay,
             unsent: VecDeque::new(),
             again: None,
             wake: None,
         });
-        if matches!(carried.message, Message::N2(_) | Message::Xn(_)) {
+        if is_signaling(&carried.message) {
             let since = now;
             wire.unsent.push_back(Unsent { carried, since });
             if wire.unsent.len() == 1 {
                 wire.send_unsent(now, place, full_after, true, reports);
             }
         } else {
-            wire.send_once(now, place, full_after, carried, reports);
+            let at = (place.into(), place.to);
+            if !wire.pipe.send(now, at, full_after, carried, reports) {
+                // Nothing else may be there.
+                wire.free(place, reports);
+            }
         }
         self.wake_later(place);
     }
@@ -155,11 +181,11 @@ impl Links {
         now: Time,
         full_after: Duration,
         reports: &mut Reports<'_, Event>,
-    ) -> Option<(Duration, Carried<Message>)> {
+    ) -> Option<(Random, Carried<Message>)> {
         let &(_, place) = self.wakes.first()?;
         let wire = self.used.get_mut(&place)?;
         let passed = wire.act(now, place, full_after, reports);
-        let delay = wire.limits.delay;
+        let delay = wire.delay;
         self.wake_later(place);
         passed.map(|carried| (delay, carried))
     }
@@ -197,14 +223,8 @@ impl Links {
             let Some(wire) = self.used.get_mut(&place) else {
                 continue;
             };
-            for (before, waiting) in in_link_at
-                .into_iter()
-                .flat_map(|now| wire.link.remove_all(now))
-            {
-                let mut carried = waiting.carried;
-                wire.fullness.leaves(waiting.too_long, carried.cause);
-                cut(&mut carried.message, waiting.header, before, u64::MAX);
-                taken.push((waiting.since, carried));
+            if let Some(now) = in_link_at {
+                taken.extend(wire.pipe.take(now));
             }
             wire.again = None;
             let unsent = wire.unsent.drain(..);
@@ -235,15 +255,8 @@ impl Links {
 impl Wire {
     /// When something is through, has waited for too long, or is sent again.
     fn next_time(&self) -> Option<Time> {
-        let too_long = self.fullness.next_time();
         let again = self.again.map(|(time, _)| time);
-        (self
-            .link
-            .next_time()
-            .into_iter()
-            .chain(too_long)
-            .chain(again))
-        .min()
+        self.pipe.next_time().into_iter().chain(again).min()
     }
 
     fn act(
@@ -253,66 +266,19 @@ impl Wire {
         full_after: Duration,
         reports: &mut Reports<'_, Event>,
     ) -> Option<Carried<Message>> {
-        let at = place.into();
-        let Some(sent) = self.link.pop(now) else {
+        let Some(carried) = self.pipe.act(now, place.into(), reports) else {
             if self.again.is_some_and(|(time, _)| time <= now) {
                 self.send_unsent(now, place, full_after, true, reports);
             } else {
-                self.fullness.wait_too_long(now, at, reports);
+                self.pipe.wait_too_long(now, place.into(), reports);
             }
             return None;
         };
-        let Waiting {
-            mut carried,
-            since,
-            alone,
-            header,
-            too_long,
-        } = sent.item;
-        let more = sent.after > 0;
-        if !more {
-            self.fullness.leaves(too_long, carried.cause);
-        }
-        if more || sent.before > 0 {
-            cut(&mut carried.message, header, sent.before, sent.octets);
-        }
-        sent_over(&mut carried.message, sent.over);
-        let waited = now.since(since).saturating_sub(alone);
-        fullness::went_on(at, &carried, waited, (sent.before, more), reports);
         if self.again.is_none() {
             self.send_unsent(now, place, full_after, false, reports);
         }
         self.free(place, reports);
         Some(carried)
-    }
-
-    /// Sends something that is lost if it finds no room, or the part of it that finds none.
-    fn send_once(
-        &mut self,
-        now: Time,
-        place: Place,
-        full_after: Duration,
-        carried: Carried<Message>,
-        reports: &mut Reports<'_, Event>,
-    ) {
-        let load = Load::of(&carried.message);
-        let room = self.room(now, load);
-        let to = (place.into(), place.to);
-        if let Some((octets, carried)) = self.fullness.admit(to, carried, load, room, reports) {
-            self.enter(
-                now,
-                load,
-                octets,
-                full_after,
-                Unsent {
-                    carried,
-                    since: now,
-                },
-            );
-        } else {
-            // Nothing else may be there.
-            self.free(place, reports);
-        }
     }
 
     /// Sends signaling in its order, as much as finds room now.
@@ -333,13 +299,15 @@ impl Wire {
         while let Some(mut first) = self.unsent.pop_front() {
             let load = Load::of(&first.carried.message);
             // Something longer than the queue goes too once nothing else is there, or it never would.
-            let is_alone = self.link.is_empty();
-            if is_alone || load.octets() <= self.room(now, load) {
-                self.enter(now, load, load.octets(), full_after, first);
+            let is_alone = self.pipe.is_empty();
+            if is_alone || load.octets() <= self.pipe.room(now, load) {
+                let Unsent { carried, since } = first;
+                let all = load.octets();
+                (self.pipe).enter(now, load, all, full_after, (since, carried));
                 is_sent = false;
                 continue;
             }
-            if !is_sent && !self.link.is_empty() {
+            if !is_sent && !self.pipe.is_empty() {
                 self.unsent.push_front(first);
                 return;
             }
@@ -353,7 +321,7 @@ impl Wire {
                     at,
                 }),
             });
-            self.fullness.fill(place.into(), reports);
+            self.pipe.fill(place.into(), reports);
             self.unsent.push_front(first);
             self.again = Some((at, wait));
             return;
@@ -363,35 +331,8 @@ impl Wire {
     /// Says that it is not full any more, once nothing is there and nothing has to be sent again.
     fn free(&mut self, place: Place, reports: &mut Reports<'_, Event>) {
         if self.unsent.is_empty() {
-            self.fullness.free(place.into(), reports);
+            self.pipe.free(place.into(), reports);
         }
-    }
-
-    fn room(&mut self, now: Time, load: Load) -> u64 {
-        let queue = self.limits.queue;
-        queue.map_or(u64::MAX, |queue| self.link.room(now, load.arrival(), queue))
-    }
-
-    /// Puts so many octets of something into the link.
-    fn enter(
-        &mut self,
-        now: Time,
-        load: Load,
-        octets: u64,
-        full_after: Duration,
-        Unsent { carried, since }: Unsent,
-    ) {
-        let alone = self.link.time_alone(load.of_one());
-        let too_long = now.after(alone).after(full_after);
-        self.fullness.enters(too_long, carried.cause);
-        let waiting = Waiting {
-            carried,
-            since,
-            alone,
-            header: load.header,
-            too_long,
-        };
-        self.link.push(now, load.arrival(), octets, waiting);
     }
 }
 
@@ -446,6 +387,11 @@ pub(super) const fn kind(message: &Message) -> Option<LinkKind> {
     })
 }
 
+/// Whether SCTP carries it, which sends again what finds no room.
+pub(super) const fn is_signaling(message: &Message) -> bool {
+    matches!(message, Message::N2(_) | Message::Xn(_))
+}
+
 /// Whether these are the same two nodes, in any order.
 pub(super) fn is_between(ends: [NodeId; 2], [from, to]: [NodeId; 2]) -> bool {
     ends == [from, to] || ends == [to, from]
@@ -464,10 +410,18 @@ mod tests {
     const OTHER: NodeId = NodeId::new(100, 1);
     const CORE: NodeId = NodeId::new(1, 0);
 
+    const KINDS: [LinkKind; 5] = [
+        LinkKind::N2,
+        LinkKind::N3,
+        LinkKind::N4,
+        LinkKind::N6,
+        LinkKind::Xn,
+    ];
+
     /// At one megabit per second, an octet takes 8 microseconds.
     const LIMITS: LinkLimits = LinkLimits {
         rate: NonZeroU64::new(1_000_000),
-        delay: Duration::from_millis(3),
+        delay: Random::Fixed(3_000_000),
         queue: Some(1000),
     };
 
@@ -505,19 +459,12 @@ mod tests {
     }
 
     fn sim_with(limits: LinkLimits) -> Sim<AnyNode, Between> {
-        let kinds = [
-            LinkKind::N2,
-            LinkKind::N3,
-            LinkKind::N4,
-            LinkKind::N6,
-            LinkKind::Xn,
-        ];
         let limits = NetworkLimits {
-            links: kinds.map(|kind| (kind, limits)).into(),
+            links: KINDS.map(|kind| (kind, limits)).into(),
             ..NetworkLimits::default()
         };
         let between = Between {
-            limits: Limits::new(&limits, Duration::from_millis(100)),
+            limits: Limits::new(&limits, Duration::from_millis(100), 1),
             ..Between::default()
         };
         Sim::with_hook(1, between)
@@ -705,11 +652,49 @@ mod tests {
         assert_eq!(log.0, said(expected));
     }
 
+    /// The size of each message says when it was sent, in milliseconds. A step makes the delay fall from about a second
+    /// to a few milliseconds, and it varies before and after that.
+    #[test]
+    fn nothing_overtakes_where_the_delay_varies() {
+        let varies = |average| LinkLimits {
+            rate: None,
+            delay: Random::Exponential {
+                average,
+                at_most: None,
+            },
+            queue: None,
+        };
+        let messages: [fn(usize) -> Message; 2] = [n2, |octets| Message::Xn(vec![0; octets])];
+        for message in messages {
+            let (mut sim, mut log) = (sim_with(varies(1_000_000_000)), Log::default());
+            for number in 1..=3000 {
+                until(&mut sim, number * 1000, &mut log);
+                if number == 1000 {
+                    let limits = &mut sim.hook_mut().limits;
+                    limits.links.of_kind = KINDS.map(|kind| (kind, varies(5_000_000))).into();
+                }
+                sim.send(
+                    GNB,
+                    OTHER,
+                    message(usize::try_from(number).unwrap()),
+                    &mut log,
+                );
+            }
+            until(&mut sim, 100_000_000, &mut log);
+            let arrived: Vec<_> = log.0.iter().map(|(_, text)| text.clone()).collect();
+            let sent: Vec<_> = (1..=3000).map(|size| format!("{size} octets")).collect();
+            assert_eq!(arrived, sent);
+            // Without order, some would have been faster than those before them.
+            let together = log.0.windows(2).filter(|two| two[0].0 == two[1].0).count();
+            assert!(together > 10, "{together}");
+        }
+    }
+
     #[test]
     fn a_link_of_its_own_counts_instead_of_its_kind() {
         let own = LinkLimits {
             rate: None,
-            delay: Duration::from_millis(7),
+            delay: Random::Fixed(7_000_000),
             queue: None,
         };
         let limits = NetworkLimits {
@@ -718,7 +703,7 @@ mod tests {
             ..NetworkLimits::default()
         };
         let mut sim = sim();
-        sim.hook_mut().limits = Limits::new(&limits, Duration::from_millis(100));
+        sim.hook_mut().limits = Limits::new(&limits, Duration::from_millis(100), 1);
         let mut log = Log::default();
         sim.send(GNB, CORE, n2(100), &mut log);
         sim.send(OTHER, CORE, n2(101), &mut log);

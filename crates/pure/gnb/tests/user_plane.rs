@@ -8,12 +8,15 @@
 mod common;
 
 use common::{
-    AMF, Bench, Did, OTHER_PHONE, PHONE, UPF, amf_id, flow, good, item, release, session, set_up,
-    wanted,
+    AMF, Bench, Did, OTHER_PHONE, PHONE, UPF, amf_id, flow, good, item, nas, release, session,
+    set_up, wanted,
 };
 use rusty_core_codec::{
     gtpu::{self, Packet, PduSessionContainer},
-    ngap::{self, Cause, CauseTransport, RanUeNgapId, ReleaseCommandTransfer},
+    ngap::{
+        self, Cause, CauseTransport, PduSessionResourceReleaseCommand, RanUeNgapId,
+        ReleaseCommandTransfer,
+    },
     traffic::{Amount, Example, IpPacket, TunnelDatagram},
 };
 use rusty_core_gnb::{Downlink, DropReason, Event, Gnb, Message, Uplink};
@@ -149,8 +152,11 @@ fn a_phone_can_only_use_its_own_sessions_and_flows() {
         (PHONE, 2, 1, DropReason::UnknownSession),
         (PHONE, 1, 2, DropReason::UnknownFlow),
     ] {
-        let did = bench.phone(phone, from_phone(number, in_flow, ip(b"packet")));
-        assert_eq!(did, [dropped(reason)]);
+        let mut did = bench.phone(phone, from_phone(number, in_flow, ip(b"packet")));
+        assert_eq!(did.pop(), Some(dropped(reason)));
+        // It missed that this one has no radio any more, if it ever had.
+        let told = (reason == DropReason::UnknownSession).then(|| no_radio(number));
+        assert_eq!(did, Vec::from_iter(told));
     }
 }
 
@@ -182,6 +188,29 @@ fn the_upf_learns_that_a_tunnel_does_not_exist() {
 
     let did = bench.upf(&for_phone(Teid(0), 1, b"packet"));
     assert_eq!(did, [dropped(DropReason::UnknownTunnel)]);
+}
+
+fn no_radio(session: u8) -> Did {
+    let session = common::session(session);
+    Did::ToPhone(PHONE, Downlink::SessionReleased { session })
+}
+
+/// TS 38.413 §8.2.2.2. If the session ends, the NAS message of the core says so.
+#[test]
+fn tells_the_phone_that_a_session_has_no_radio() {
+    let mut bench = Bench::with_session();
+    let command = PduSessionResourceReleaseCommand {
+        nas: None,
+        ..release(&[1])
+    };
+    assert!(bench.amf(command.clone()).contains(&no_radio(1)));
+    // It does not have it any more.
+    assert!(!bench.amf(command).contains(&no_radio(1)));
+
+    let mut bench = Bench::with_session();
+    let did = bench.amf(release(&[1]));
+    assert!(!did.contains(&no_radio(1)));
+    assert!(did.contains(&Did::ToPhone(PHONE, Downlink::Nas(nas(0xD3)))));
 }
 
 /// The phone missed that the gNB let it go, or it is not at this gNB.

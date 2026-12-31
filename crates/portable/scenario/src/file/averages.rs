@@ -7,11 +7,14 @@ use schemars::JsonSchema;
 use serde_json::Value;
 use serde_saphyr::Location;
 
-use super::timeline::{ActionWord, StepFile, place, time};
+use super::timeline::{ActionWord, StepFile, time};
 use super::user_plane::Gnbs;
-use super::yaml::{Wrong, Yaml};
-use super::{File, Percent, Problems};
-use crate::{Average, Name, Part, Who, events::Kind, spanned::Spanned};
+use super::{File, Percent, Problems, place};
+use crate::{
+    Average, Name, Part, Who,
+    events::Kind,
+    yaml::{Node, WrongAt, Yaml},
+};
 
 /// How many are there on average: a share such as "30%", a number, or a range from which the seed
 /// draws one for everybody in each round.
@@ -40,7 +43,7 @@ pub(super) struct HowManyRange {
     to: HowMany,
 }
 
-fn how_many(written: &Spanned<Yaml>) -> Result<Part, Wrong> {
+fn how_many(written: &Node) -> Result<Part, WrongAt> {
     let expected = "expected a share such as 30%, a whole number such as 200, or a range such as \
                     {from: 20%, to: 40%}";
     match &written.value {
@@ -56,7 +59,7 @@ fn how_many(written: &Spanned<Yaml>) -> Result<Part, Wrong> {
 }
 
 /// The lowest and the highest average.
-fn range(written: &Spanned<Yaml>) -> Result<[Part; 2], Wrong> {
+fn range(written: &Node) -> Result<[Part; 2], WrongAt> {
     if !matches!(written.value, Yaml::Map(_)) {
         return how_many(written).map(|one| [one, one]);
     }
@@ -82,6 +85,23 @@ impl StepFile {
     /// How long the average takes to change.
     pub(super) fn ramp(&self) -> Duration {
         time(self.ramp.as_ref()).unwrap_or_default()
+    }
+
+    /// Reports the keys of an average in a step that keeps none.
+    pub(super) fn check_average_keys(&self, problems: &mut Problems) {
+        if self.keeps_average() {
+            return;
+        }
+        for (key, found) in [
+            ("average", self.average.as_ref().map(|it| it.referenced)),
+            ("stay", place(self.stay.as_ref())),
+            ("abrupt", place(self.abrupt.as_ref())),
+            ("ramp", place(self.ramp.as_ref())),
+        ] {
+            if let Some(at) = found {
+                problems.add(at, format!("`{key}` only belongs to `keep_online`"));
+            }
+        }
     }
 
     /// Whether some leave without a word.

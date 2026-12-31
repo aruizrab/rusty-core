@@ -7,7 +7,7 @@ use rusty_core_codec::{
     nas::{GmmCause, OpenError, ProtectError, RegistrationKind, ServiceType},
     ngap::{self, AmfUeNgapId, Cause, DecodeError, EncodeError, GlobalGnbId},
     sbi::{
-        namf, nausf,
+        RequestId, namf, nausf,
         neir::{self, EquipmentStatus},
         nnssf::{self, AreaSlices},
         npcf, nsmf, nudm,
@@ -116,6 +116,8 @@ pub enum Timer {
     Removal(AmfUeNgapId),
     /// The AUSF, the UDM or the NSSF has to answer.
     Function(AmfUeNgapId),
+    /// An SMF has to answer this question, or it gets it again.
+    Smf(RequestId),
     /// The NSSF has to answer what the AMF says about all areas, or the AMF says it again.
     Report,
     /// T3555: the phone has to confirm other slices.
@@ -269,6 +271,11 @@ pub enum Event {
         /// Why, if the gNB said so.
         cause: Option<Cause>,
     },
+    /// A phone rests: its gNB let go of the radio, but not of the connection with the AMF. Only a gNB that was
+    /// asked reports it.
+    Rests(AmfUeNgapId),
+    /// A phone that rested uses its radio again.
+    RestsNoMore(AmfUeNgapId),
     /// The PCF does not decide about a phone, so the subscription counts.
     NoPolicy {
         /// The phone.
@@ -394,6 +401,14 @@ pub enum Event {
     /// The AMF ended a data session, because the phone started anew, replaced it or is
     /// gone. The SMF is told as soon as it has a context for it.
     SessionGivenUp {
+        /// The phone.
+        supi: Supi,
+        /// The session.
+        session: PduSessionId,
+    },
+    /// An SMF did not answer what it was asked about a data session, also not when it was asked again.
+    /// The AMF ends the session.
+    SmfSilent {
         /// The phone.
         supi: Supi,
         /// The session.

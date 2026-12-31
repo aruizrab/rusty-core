@@ -162,6 +162,7 @@ impl Network {
                     (company, addresses_in([10, 46, 0, 2], [10, 46, 0, 9])),
                 ]),
             )]),
+            inactivity_timer: None,
             epoch: EPOCH,
         })
         .unwrap();
@@ -173,6 +174,7 @@ impl Network {
             smfs: [SMF].into(),
             gnbs: Gnbs::Listed([(original.addresses[&gnb], gnb)].into()),
             checks_senders: false,
+            enforces_rates: false,
             data_networks: BTreeMap::from([
                 (INTERNET, whole(b"internet")),
                 (COMPANY, whole(b"company")),
@@ -569,8 +571,14 @@ fn a_session_can_end_at_any_moment() {
         vec![(network.phone, command.into())]
     };
     let none: Excuse = |_| false;
-    let too_early: Excuse =
-        |event| matches!(event, Event::Smf(smf::Event::NothingToRelease { .. }));
+    // Before the session is there, the SMF can only refuse it, and then the phone asks again.
+    let too_early: Excuse = |event| match event {
+        Event::Smf(smf::Event::NothingToRelease { .. }) => true,
+        Event::Phone(ue::Event::SessionNotOpened { reason, .. }) => {
+            *reason == ue::SessionFailure::Rejected(SmCause::RequestRejectedUnspecified)
+        }
+        _ => false,
+    };
     let not_open_yet: Excuse =
         |event| matches!(event, Event::Phone(ue::Event::SessionNotClosed { .. }));
     let opened_again: Excuse =

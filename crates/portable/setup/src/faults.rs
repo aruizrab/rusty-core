@@ -100,6 +100,12 @@ impl Faults {
         }
     }
 
+    /// The numbers of the steps that strike messages now.
+    pub(crate) fn that_strike(&self) -> impl Iterator<Item = u32> {
+        let faults = self.0.iter().filter(|fault| fault.is_on);
+        faults.map(|fault| fault.number)
+    }
+
     fn of_step(&mut self, number: u32) -> Option<&mut OnMessages> {
         let mut faults = self.0.iter_mut();
         faults.find(|fault| fault.number == number)
@@ -210,7 +216,13 @@ impl OnMessages {
 /// a phone that listens or is silent, because no network carries them.
 const fn interface(message: &Message) -> Option<FaultInterface> {
     Some(match message {
-        Message::Uplink(Uplink::Listen(_) | Uplink::StopListening(_) | Uplink::Silence)
+        Message::Uplink(
+            Uplink::Listen(_)
+            | Uplink::StopListening(_)
+            | Uplink::ListenForCall(_)
+            | Uplink::StopListeningForCall(_)
+            | Uplink::Silence,
+        )
         | Message::Downlink(Downlink::Silence | Downlink::Signal)
         // No node sends these.
         | Message::UplinkNotSent(_)
@@ -258,12 +270,16 @@ const fn octets(message: &mut Message) -> Option<&mut Vec<u8>> {
             | Uplink::UsesSecond { .. }
             | Uplink::LostSecond { .. }
             | Uplink::Listen(_)
+            | Uplink::Resume { .. }
+            | Uplink::ListenForCall(_)
+            | Uplink::StopListeningForCall(_)
             | Uplink::StopListening(_)
             | Uplink::Silence
             | Uplink::Release,
         )
         | Message::Downlink(
-            Downlink::Reject { .. }
+            Downlink::Heard(_)
+            | Downlink::Reject { .. }
             | Downlink::SessionReady { .. }
             | Downlink::SessionReleased { .. }
             | Downlink::HandOver { .. }
@@ -275,6 +291,10 @@ const fn octets(message: &mut Message) -> Option<&mut Vec<u8>> {
             | Downlink::Silence
             | Downlink::Signal
             | Downlink::Page(_)
+            | Downlink::Rest { .. }
+            | Downlink::CallResting(_)
+            | Downlink::Resumed
+            | Downlink::CannotResume
             | Downlink::Release
             | Downlink::NoConnection,
         )

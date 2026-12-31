@@ -14,10 +14,12 @@ use rusty_core_data_network::{self as data_network, DataNetwork};
 use rusty_core_eir::{self as eir, Eir};
 use rusty_core_node::NodeId;
 use rusty_core_nssf::{self as nssf, Nssf};
-use rusty_core_pcf::Pcf;
+use rusty_core_pcf::{Allowance, Pcf};
 use rusty_core_scenario::UserTraffic;
 use rusty_core_smf::UpfChoice;
-use rusty_core_types::{AmfId, GnbId, Guami, Imei, Plmn, Snssai, Supi};
+use rusty_core_types::{
+    AmfId, Gather as _, GnbId, Guami, Imei, Plmn, ServingNetworkName, Snssai, Supi,
+};
 use rusty_core_udm::{HomeNetworkKey, Subscriber, Udm};
 use rusty_core_upf::Upf;
 
@@ -55,6 +57,10 @@ pub(crate) const PCF_NAME: &str = "pcf";
 pub(crate) const EIR_NAME: &str = "eir";
 
 /// What differs between the cores of two runs.
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "what a core has and does, which is independent"
+)]
 pub(crate) struct Core<'a> {
     pub(crate) plmn: Plmn,
     pub(crate) slices: &'a [Snssai],
@@ -67,7 +73,13 @@ pub(crate) struct Core<'a> {
     pub(crate) ciphering: NasAlgorithm,
     /// How often phones say that they are still there, if not as often as usual.
     pub(crate) periodic_update: Option<Duration>,
+    /// After how long without a packet a data session gives its radio back, if at all.
+    pub(crate) session_inactivity_timer: Option<Duration>,
+    /// Whether gNBs may let phones rest.
+    pub(crate) rest: amf::Rest,
     pub(crate) subscribers: BTreeMap<Supi, Subscriber>,
+    /// How much data the contracts of phones include, for those that include some.
+    pub(crate) allowances: Vec<(Supi, Allowance)>,
     pub(crate) home_network_keys: BTreeMap<NonZeroU8, HomeNetworkKey>,
     /// The gNBs that may attach, or all.
     pub(crate) allowed_gnbs: Option<BTreeSet<GnbId>>,
@@ -75,6 +87,8 @@ pub(crate) struct Core<'a> {
     pub(crate) limits: Option<amf::Limits>,
     /// Whether there can be strangers on N3.
     pub(crate) checks_senders: bool,
+    /// Whether UPFs drop what is above the rates that the core tells them.
+    pub(crate) enforces_rates: bool,
     /// At least one, in the order of their nodes.
     pub(crate) upfs: Vec<UpfPlace>,
     /// What decides which of them a session gets.
@@ -100,11 +114,15 @@ impl Core<'_> {
             prohibited_devices,
             ciphering,
             periodic_update,
+            session_inactivity_timer,
+            rest,
             subscribers,
+            allowances,
             home_network_keys,
             allowed_gnbs,
             limits,
             checks_senders,
+            enforces_rates,
             upfs,
             upf_choice,
             user_traffic,
@@ -129,10 +147,11 @@ impl Core<'_> {
             pcf: has_pcf.then_some(PCF),
             smfs: user_plane::smf_choices(slices, SMF, &upfs),
             limits,
+            rest,
         })?;
         let ausf = Ausf::new(ausf::Config {
             udm: UDM,
-            serving_networks: BTreeSet::from([plmn.into()]),
+            serving_networks: std::iter::once(ServingNetworkName::from(plmn)).gather(),
         });
         let udm = Udm::new(subscribers, home_network_keys);
         let smf = user_plane::smf(
@@ -141,13 +160,16 @@ impl Core<'_> {
             &upfs,
             upf_choice,
             has_pcf.then_some(PCF),
-            user_plane::protection(user_traffic),
+            (
+                user_plane::protection(user_traffic),
+                session_inactivity_timer,
+            ),
             epoch,
         );
         let hosts = servers.iter().map(|server| {
             let host = DataNetwork::new(data_network::Config {
                 // Each UPF knows itself which servers it reaches.
-                upfs: upfs.iter().map(|upf| upf.node).collect(),
+                upfs: upfs.iter().map(|upf| upf.node).gather(),
                 host: server.address,
                 // Only simulated phones send any. Strangers could ask for more than there is time for.
                 takes_orders: !checks_senders,
@@ -158,7 +180,8 @@ impl Core<'_> {
         let hosts: Vec<_> = hosts.collect();
         let upfs = upfs.into_iter().map(|place| {
             let (node, name) = (place.node, place.name.clone());
-            let upf = Upf::new(user_plane::upf(place, &servers, checks_senders, SMF, epoch));
+            let does = (checks_senders, enforces_rates);
+            let upf = Upf::new(user_plane::upf(place, &servers, does, SMF, epoch));
             (node, name, AnyNode::Upf(Box::new(upf)))
         });
         let mut nodes = vec![
@@ -172,12 +195,12 @@ impl Core<'_> {
         if has_nssf {
             let nssf = Nssf::new(nssf::Config {
                 plmn,
-                slices: slices.iter().copied().collect(),
+                slices: slices.iter().copied().gather(),
             });
             nodes.push((NSSF, NSSF_NAME.to_owned(), AnyNode::Nssf(Box::new(nssf))));
         }
         if has_pcf {
-            let pcf = AnyNode::Pcf(Box::new(Pcf::new()));
+            let pcf = AnyNode::Pcf(Box::new(Pcf::with_allowances(allowances)));
             nodes.push((PCF, PCF_NAME.to_owned(), pcf));
         }
         if let Some(prohibited) = prohibited_devices {

@@ -111,6 +111,32 @@ fn prints_the_published_schema() {
 }
 
 #[test]
+fn lists_and_prints_presets() {
+    let text = |args: &[&str]| {
+        let output = run(args);
+        assert!(output.status.success());
+        String::from_utf8(output.stdout).unwrap()
+    };
+    let list = text(&["presets"]);
+    assert_eq!(list.lines().count(), 8, "{list}");
+    for line in list.lines() {
+        let (name, about) = line.split_once(' ').unwrap();
+        let profile = text(&["presets", name]);
+        let title = format!("# {name}: {}.\n", about.trim());
+        assert!(profile.starts_with(&title), "{profile}");
+        assert!(
+            profile.contains(&format!("\nbased_on: {name}\n")),
+            "{profile}"
+        );
+    }
+
+    let output = run(&["presets", "simple_phone"]);
+    assert_eq!(output.status.code(), Some(2));
+    let error = String::from_utf8(output.stderr).unwrap();
+    assert!(error.contains("write simple_phone/1"), "{error}");
+}
+
+#[test]
 fn accepts_a_valid_scenario() {
     let output = run(&["validate", EXAMPLE]);
 
@@ -168,7 +194,7 @@ fn runs_a_scenario_and_tells_what_happens() {
 0.000000000  smf       sends AssociationSetupRequest (25 octets) to upf
 0.000000000  gnb-1     connected to AMF amf
 0.000000000  upf       works for smf
-0.000000000  upf       sends AssociationSetupResponse (36 octets) to smf
+0.000000000  upf       sends AssociationSetupResponse (38 octets) to smf
 0.000000000  upf       sends HeartbeatRequest (16 octets) to smf
 0.000000000  smf       can use upf
 0.000000000  smf       sends HeartbeatResponse (16 octets) to upf
@@ -1762,7 +1788,7 @@ fn a_fork_names_its_parent() {
     let mut one = manifest("one");
     let expected = serde_json::json!({
         "snapshot": sha256(&snapshot),
-        "until": {"time_ns": 1_500_000_000, "next_event": 157},
+        "until": {"time_ns": 1_500_000_000, "next_event": 161},
     });
     assert_eq!(one["parent"], expected);
 
@@ -1824,6 +1850,103 @@ timeline:
     let manifest: serde_json::Value = serde_json::from_slice(&manifest).unwrap();
     assert_eq!(manifest["changes"], 1);
     assert_eq!(manifest["parent"]["until"]["time_ns"], 2_000_000_000_u64);
+}
+
+#[test]
+#[cfg(unix)]
+fn a_run_goes_on_after_a_recording_that_cannot_be_written() {
+    use std::io::BufRead as _;
+
+    let path = directory("lost-recording");
+    let lost = path("lost");
+    let mut child = Command::new(env!("CARGO_BIN_EXE_rusty-core"))
+        .args(["play", PING])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut input = child.stdin.take().unwrap();
+    let answers = std::io::BufReader::new(child.stderr.take().unwrap());
+    let mut answers = answers.lines().map(Result::unwrap);
+    writeln!(input, "to 1\nrecord {lost}").unwrap();
+    // At the start, and after each of the commands.
+    let mut places = answers
+        .by_ref()
+        .filter(|line| line.starts_with("paused at"));
+    places.nth(2).unwrap();
+    std::fs::remove_dir_all(&lost).unwrap();
+    let next = path("next");
+    writeln!(input, "stop\nrecord {next}\nend").unwrap();
+    let answers: Vec<_> = answers.collect();
+    let problem = format!("cannot record in {lost}: ");
+    let told = answers.iter().filter(|line| line.contains(&problem));
+    assert_eq!(
+        told.count(),
+        2,
+        "when it happens and at the end: {answers:?}"
+    );
+    assert!(answers.iter().any(|line| line.starts_with("ended at")));
+    assert_eq!(child.wait().unwrap().code(), Some(1));
+    assert!(std::path::Path::new(&next).join("manifest.json").exists());
+}
+
+#[test]
+fn a_recording_can_start_and_end_while_a_run_goes_on() {
+    let path = directory("parts");
+    let [one, two, whole] = ["one", "two", "whole"].map(&path);
+    let input = format!(
+        "stop\nto 1.5\nrecord {one}\nrecord {two}\nto 2.5\nsave {one}/saved.json\nstop\nstop\n\
+         record {one}\nto 3\nrecord {two}\nend\n"
+    );
+    let (code, printed, answers) = enter(&input, &["play", PING]);
+    assert_eq!(code, Some(0), "{answers}");
+    let sim = String::from_utf8(run(&["sim", PING, &whole]).stdout).unwrap();
+    // It prints the same as ever, and at the end which recording was still going on.
+    let last = printed.lines().last().unwrap();
+    assert!(
+        last.starts_with(&format!("recorded in {two}, sha256:")),
+        "{last}"
+    );
+    assert_eq!(without_last_line(&printed), without_last_line(&sim));
+
+    let nothing = "nothing is recorded, but `record` can start that";
+    assert_eq!(answers.matches(nothing).count(), 2, "{answers}");
+    assert!(
+        answers.contains(&format!("this is recorded in {one} already")),
+        "{answers}"
+    );
+    assert!(
+        answers.contains("only the recording can write in its directory"),
+        "{answers}"
+    );
+    assert!(
+        answers.contains(&format!("cannot record in {one}: ")),
+        "{answers}"
+    );
+    let told = answers
+        .lines()
+        .find(|line| line.starts_with("recorded in "));
+    let manifest = |name: &str| std::fs::read(path(&format!("{name}/manifest.json"))).unwrap();
+    let expected = format!("recorded in {one}, sha256:");
+    assert!(
+        told.is_some_and(|told| told.starts_with(&expected)),
+        "{answers}"
+    );
+    assert!(!answers.contains("invalid"), "{answers}");
+
+    let read =
+        |name: &str| -> serde_json::Value { serde_json::from_slice(&manifest(name)).unwrap() };
+    let (one, two) = (read("one"), read("two"));
+    let times = [&one["started"], &one["ended"], &two["started"]].map(|it| it["time_ns"].as_u64());
+    assert_eq!(
+        times,
+        [1_500_000_000, 2_500_000_000, 3_000_000_000].map(Some)
+    );
+    assert!(
+        two.get("ended").is_none() && two.get("stopped").is_none(),
+        "{two}"
+    );
 }
 
 #[test]
@@ -1967,11 +2090,11 @@ fn an_interrupted_restore_leaves_nothing() {
 /// The last measurements come with the end.
 #[test]
 fn an_event_can_come_with_the_end() {
-    let (_, _, answers) = enter("event 303\n", &["play", PING]);
+    let (_, _, answers) = enter("event 329\n", &["play", PING]);
     assert!(answers.contains("ended at 5"), "{answers}");
     assert!(!answers.contains("before event"), "{answers}");
-    let (_, _, answers) = enter("event 304\n", &["play", PING]);
-    assert!(answers.contains("the run ended before event 304"));
+    let (_, _, answers) = enter("event 330\n", &["play", PING]);
+    assert!(answers.contains("the run ended before event 330"));
 }
 
 #[test]

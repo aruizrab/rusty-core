@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::time::Duration;
 
+use rusty_core_types::Gather as _;
 use schemars::JsonSchema;
 use serde::de::value::MapAccessDeserializer;
 use serde::de::{MapAccess, Visitor};
@@ -13,8 +14,8 @@ use serde_saphyr::Location;
 use super::timeline::{ActionWord, StepFile};
 use super::{File, Problems, Time, Word, present, without_default};
 use crate::{
-    Anchor, EventInterface, EventPattern, Name, SeenKind, Span, Start, When,
-    events::{ENCRYPTED, EXCHANGES, Exchange, Kind, REPORTS, TIMELINE},
+    Anchor, CellLimits, EventInterface, EventPattern, Name, SeenKind, Span, Start, When,
+    events::{ENCRYPTED, EXCHANGES, Exchange, Kind, NOT_SENT, REPORTS, TIMELINE},
     spanned::Spanned,
     start::in_order,
 };
@@ -91,7 +92,7 @@ pub(super) struct WhenFile {
     #[serde(default, deserialize_with = "present")]
     #[schemars(with = "String", transform = without_default)]
     name: Option<Spanned<String>>,
-    /// The node that it happens to, or a group of phones for any of them.
+    /// The node that it happens to, or a group of phones or gNBs for any of them.
     #[serde(default, deserialize_with = "present")]
     #[schemars(with = "Name", transform = without_default)]
     node: Option<Spanned<Name>>,
@@ -388,7 +389,7 @@ impl File {
 
     /// The number of the step that each step names.
     fn named_steps(&self) -> Vec<Option<usize>> {
-        let numbers: BTreeMap<_, _> = self.timeline.keys().zip(0..).collect();
+        let numbers: BTreeMap<_, _> = self.timeline.keys().zip(0..).gather();
         let named = self.timeline.values().map(|step| {
             let named = step.named()?;
             numbers.get(&named.value).copied()
@@ -512,6 +513,15 @@ impl File {
             && groups.any(|group| group.place().is_some() && group.gnbs.value.len() > 1)
     }
 
+    /// Whether a cell has a limit, from the start or because of a step.
+    fn can_limit_cells(&self) -> bool {
+        let usual = self.usual_limits().all;
+        let mut gnbs = self.gnbs.values();
+        let mut steps = self.timeline.values();
+        gnbs.any(|gnb| gnb.limits(&usual).cell != CellLimits::default())
+            || steps.any(|step| step.word() == ActionWord::ChangeLimits)
+    }
+
     /// What kind of node an event with this name is about.
     fn kind_of_event(&self, name: &Name) -> Option<Kind> {
         if self.groups.contains_key(name) {
@@ -594,7 +604,7 @@ impl File {
         let is_alone = match (&when.node, &when.peer) {
             (Some(node), Some(peer)) => {
                 node.value == peer.value
-                    && !self.groups.contains_key(&node.value)
+                    && !self.is_group(&node.value)
                     && !self.gnb_groups.contains_key(&node.value)
             }
             _ => false,
@@ -605,13 +615,13 @@ impl File {
             return;
         }
         let Some(name) = &when.name else { return };
-        if known
-            .iter()
-            .any(|names| names.contains(&name.value.as_str()))
-        {
+        let mut names: Vec<_> = known.concat();
+        if when.kind.value.0 == SeenKind::Sent || !self.can_limit_cells() {
+            names.retain(|name| *name != NOT_SENT);
+        }
+        if names.contains(&name.value.as_str()) {
             return;
         }
-        let mut names: Vec<_> = known.concat();
         names.sort_unstable();
         names.dedup();
         let is_message = when.kind.value.0 != SeenKind::Reported;

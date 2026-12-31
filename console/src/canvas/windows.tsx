@@ -7,6 +7,7 @@ import { groupOf, neverArrived } from "../run/view.ts";
 import { count, nameOf, seconds, sentence } from "../text.ts";
 import { type Between, countUntil, endsNow, inside, messagesBetween, type Open, sharesWith } from "./between.ts";
 import type { Mark } from "./network.ts";
+import { saveFile } from "./save.ts";
 import { Sign } from "./sign.tsx";
 import { lineHeight } from "./touch.ts";
 
@@ -137,11 +138,18 @@ function MessageWindow(
     onClose();
   };
   const moveByKey = (event: KeyboardEvent) => {
+    if (event.altKey || event.ctrlKey || event.metaKey) return;
     const way = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] }[event.key];
     if (!way) return;
     event.preventDefault();
     event.stopPropagation();
-    onMove(...place(x + (way[0] as number) * 20, y + (way[1] as number) * 20));
+    const [right, down] = [(way[0] as number) * 20, (way[1] as number) * 20];
+    const own = element.current;
+    if (!event.shiftKey || !own) return onMove(...place(x + right, y + down));
+    // As when its corner is dragged. On a phone, its size is fixed.
+    if (getComputedStyle(own).resize === "none") return;
+    own.style.width = `${own.offsetWidth + right}px`;
+    own.style.height = `${own.offsetHeight + down}px`;
   };
   const title = window.names.join(" – ");
   return (
@@ -168,7 +176,12 @@ function MessageWindow(
           grip.current = undefined;
         }}
       >
-        <button type="button" class="title" title="Drag it, or use the arrow keys" onKeyDown={moveByKey}>
+        <button
+          type="button"
+          class="title"
+          title="Drag it, or use the arrow keys. With Shift, they change the size of the window."
+          onKeyDown={moveByKey}
+        >
           <b>{title}</b>
         </button>
         <span class="acts">
@@ -353,12 +366,7 @@ function Save(props: { run: Run; rows: Int32Array; name: string; onSave: Shared[
         says.value = "The run has no bytes of these";
         return;
       }
-      const link = document.createElement("a");
-      link.href = URL.createObjectURL(file);
-      link.download = `${name.replace(/[^\w.-]+/g, "-")}.pcapng`;
-      link.click();
-      // Later, because the browser reads it after the click.
-      setTimeout(() => URL.revokeObjectURL(link.href), 60_000);
+      saveFile(file, `${name}.pcapng`);
       if (messages < rows.length) says.value = `Saved ${messages.toLocaleString("en")}. The others have no bytes.`;
     } catch (error) {
       says.value = messageOf(error);

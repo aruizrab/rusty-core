@@ -6,11 +6,13 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use rusty_core_node::{EventKind, FaultEffect, NodeId, RunEvent, Time};
-use rusty_core_setup::{Event, Message, Simulation, StepEvent, Timer};
+use rusty_core_scenario::{LimitChange, NamedStep, Scenario};
+use rusty_core_setup::{Event, Message, Simulation, StepEvent, Timer, phone_supi};
 use rusty_core_types::Snssai;
 use rusty_core_ue as ue;
 use serde::Serialize;
 
+use crate::VALIDATION;
 use crate::manifest::{Moment, ReachedLimit};
 use crate::node_name;
 
@@ -34,6 +36,8 @@ pub(crate) struct Lost {
     pub stopped: Option<Moment>,
     /// The limit at which it ended, if it was at one.
     pub reached_limit: Option<ReachedLimit>,
+    /// Whether the recording ended while the run could go on.
+    pub has_ended: bool,
     /// How many events were not recorded, because the run did not wait.
     pub missing: u64,
 }
@@ -77,7 +81,7 @@ impl Undone {
 /// What could be why a phone could not do something, as it was when the phone said so.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 struct Excuses {
-    /// A fault had struck.
+    /// A fault had struck, or the network had limits.
     struck: bool,
     /// The phone had misbehaved since it was last told to register.
     misbehaved: bool,
@@ -88,10 +92,16 @@ struct Excuses {
 }
 
 /// What has to be remembered of a run.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(crate) struct Seen {
     /// The numbers of the steps that struck something.
     struck: BTreeSet<u32>,
+    /// The numbers of the steps that were over when the recording started.
+    over: BTreeSet<u32>,
+    /// Whether the network has limits, or had some because of a step.
+    limited: bool,
+    /// The names of the steps that set a limit.
+    limiting: BTreeSet<String>,
     /// The names of the steps that began, and had nobody to do them.
     nobody: BTreeSet<String>,
     /// The ends of an N2 association that has carried something since it was last cut.
@@ -111,6 +121,33 @@ pub(crate) struct Seen {
 }
 
 impl Seen {
+    /// Forgets what a dataset that starts now is not about. What was before stays the reason for
+    /// what comes. `now` is the run at this moment.
+    pub(crate) fn start(&mut self, now: &Simulation) {
+        self.over = now.steps_over();
+        self.nobody.clear();
+        self.undone.clear();
+        self.sent.clear();
+    }
+
+    /// Before a run of this scenario.
+    pub(crate) fn new(scenario: &Scenario) -> Self {
+        let mut seen = Self {
+            limited: scenario.starts_with_limits(),
+            ..Self::default()
+        };
+        seen.learn(&scenario.named_steps());
+        seen
+    }
+
+    /// Learns steps before anything happens because of them.
+    pub(crate) fn learn(&mut self, steps: &[NamedStep]) {
+        let sets_limit =
+            |step: &&NamedStep| step.limits.as_ref().is_some_and(LimitChange::sets_limit);
+        let limiting = steps.iter().filter(sets_limit);
+        self.limiting.extend(limiting.map(|step| step.name.clone()));
+    }
+
     pub(crate) fn event(&mut self, event: &RunEvent<'_, Message, Timer, Event>) {
         match &event.kind {
             EventKind::Sent { to, message } => match message.with_keys() {
@@ -141,12 +178,11 @@ impl Seen {
                 }
             }
             EventKind::Reported(Event::Step(said)) => match said {
-                StepEvent::Began {
-                    step,
-                    members: Some(0),
-                    ..
-                } => {
-                    self.nobody.insert(step.step.clone());
+                StepEvent::Began { step, members, .. } => {
+                    self.limited |= self.limiting.contains(&step.step);
+                    if *members == Some(0) {
+                        self.nobody.insert(step.step.clone());
+                    }
                 }
                 // A later part of the step has somebody after all.
                 StepEvent::NextStage { step, members, .. } if *members > 0 => {
@@ -172,7 +208,7 @@ impl Seen {
         }
         if let Some(undone) = Undone::of(report) {
             let excuses = Excuses {
-                struck: !self.struck.is_empty(),
+                struck: self.limited || !self.struck.is_empty(),
                 misbehaved: self.misbehaved.contains(&phone),
                 unheard: self.unheard.contains(&phone),
                 gone: self.gone.len(),
@@ -189,17 +225,22 @@ impl Seen {
         }
     }
 
-    /// `end` is the simulation as it is now, and absent for a core for radios outside.
+    /// `phones` has how many phones are in each table of them. `end` is the simulation as it is now, and absent for a core for radios outside.
     pub(crate) fn judge(
         &self,
         captured: &[Captured],
+        phones: &[(&'static str, u64)],
         lost: Lost,
         end: Option<&Simulation>,
     ) -> Report {
-        let recording = self.recording(captured, lost);
+        let recording = self.recording(captured, phones, lost, end);
         let (steps, faults, outcome) = match end {
+            // What comes later is none of its business.
+            Some(end) if lost.has_ended => {
+                (self.steps(end, false), Check::default(), Check::default())
+            }
             Some(end) => (
-                self.steps(end),
+                self.steps(end, true),
                 self.faults(end),
                 outcome(end, lost.stopped),
             ),
@@ -222,7 +263,13 @@ impl Seen {
         }
     }
 
-    fn recording(&self, captured: &[Captured], lost: Lost) -> Check {
+    fn recording(
+        &self,
+        captured: &[Captured],
+        phones: &[(&'static str, u64)],
+        lost: Lost,
+        end: Option<&Simulation>,
+    ) -> Check {
         let mut problems = Found::default();
         if let missing @ 1.. = lost.missing {
             problems.add(|| {
@@ -256,20 +303,32 @@ impl Seen {
                 });
             }
         }
+        if let Some(end) = end {
+            // Those that were added are there too, and so are those that have left.
+            let nodes = end.names.keys();
+            let there = nodes.filter(|node| phone_supi(**node).is_some()).count() as u64;
+            for (file, rows) in phones {
+                if *rows != there {
+                    problems.add(|| format!("{file} has {rows} phones, and the run has {there}"));
+                }
+            }
+        }
         Check::new(problems, Found::default())
     }
 
     /// Every step has to happen. What a phone then could not do counts against the dataset
-    /// unless something that had happened by then can be why.
-    fn steps(&self, end: &Simulation) -> Check {
+    /// unless something that had happened by then can be why. With `is_whole`, none may be left to
+    /// do.
+    fn steps(&self, end: &Simulation, is_whole: bool) -> Check {
         // It knows the names of all nodes, also of those that were added while it went on.
         let names = &end.names;
         let mut problems = Found::default();
         let mut notes = Found::default();
-        for wrong in end.wrong_steps() {
+        let wrong_steps = end.wrong_steps_after(&self.over);
+        for wrong in wrong_steps.into_iter().filter(|_| is_whole) {
             problems.add(|| wrong);
         }
-        for (at, number, node) in end.steps_to_come() {
+        for (at, number, node) in end.steps_to_come().into_iter().filter(|_| is_whole) {
             problems.add(|| {
                 let step = usize::try_from(number)
                     .ok()
@@ -330,7 +389,8 @@ impl Seen {
         for (step, number) in end.steps.iter().zip(0..) {
             // Chance decides whether somebody fails who comes and goes by an average.
             let is_to_strike = step.interferes && !step.keeps_average;
-            let is_idle = is_to_strike && !self.struck.contains(&number);
+            let is_idle =
+                is_to_strike && !self.struck.contains(&number) && !self.over.contains(&number);
             if is_idle && !end.is_optional(number) {
                 let name = &step.name;
                 let found = if end.is_left_to_chance(number) {
@@ -355,11 +415,15 @@ fn outcome(end: &Simulation, stopped: Option<Moment>) -> Check {
         found.add(|| wrong);
     }
     // With interference, nobody can say what should happen.
-    if end.has_interference() {
-        Check::new(Found::default(), found)
+    let (problems, mut notes) = if end.has_interference() {
+        (Found::default(), found)
     } else {
-        Check::new(found, Found::default())
+        (found, Found::default())
+    };
+    for away in end.out_of_reach() {
+        notes.add(|| away);
     }
+    Check::new(problems, notes)
 }
 
 /// What a check found: the first of them, and how many there are.
@@ -442,6 +506,24 @@ pub(crate) struct Report {
 }
 
 impl Report {
+    /// The same for somebody who may not know what the scenario does. What went wrong with its steps
+    /// and faults would name them, so it is one line that does not even say which of the two it was.
+    pub(crate) fn apparent_problems(&self) -> Vec<String> {
+        let mut problems = self.problems();
+        let before = problems.len();
+        problems.retain(|problem| {
+            !["steps: ", "faults: "]
+                .iter()
+                .any(|it| problem.starts_with(it))
+        });
+        if problems.len() < before {
+            problems.push(format!(
+                "scenario: {VALIDATION} says what did not go as it should"
+            ));
+        }
+        problems
+    }
+
     /// A line for each check that failed, with its first problem.
     pub(crate) fn problems(&self) -> Vec<String> {
         let checks = self.checks.all().into_iter();
@@ -468,13 +550,15 @@ mod tests {
             ..Lost::default()
         };
 
-        let report = Seen::default().judge(&[], lost, None);
+        let report = Seen::default().judge(&[], &[], lost, None);
 
         assert!(!report.valid);
         assert_eq!(
             report.problems(),
             ["recording: 3 events are missing, because they came faster than they were recorded"]
         );
+        // Nothing in it is about the scenario.
+        assert_eq!(report.apparent_problems(), report.problems());
     }
 
     /// No scenario leads to this, because the same code writes both.
@@ -489,8 +573,8 @@ mod tests {
             messages,
         };
 
-        assert!(seen.judge(&[capture(2)], Lost::default(), None).valid);
-        let report = seen.judge(&[capture(1)], Lost::default(), None);
+        assert!(seen.judge(&[capture(2)], &[], Lost::default(), None).valid);
+        let report = seen.judge(&[capture(1)], &[], Lost::default(), None);
 
         assert!(!report.valid);
         assert_eq!(

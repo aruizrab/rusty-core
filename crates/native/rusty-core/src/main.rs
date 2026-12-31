@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use rusty_core_node::Time;
-use rusty_core_scenario::{Problem, Scenario, json_schema};
+use rusty_core_scenario::{Preset, Problem, Scenario, json_schema};
 use rusty_core_setup::Simulation;
 
 mod batch;
@@ -90,6 +90,8 @@ Usage:
                                        Make a call of the control API of a live
                                        core. --help lists the calls and options
   rusty-core validate <file>           Check a scenario without running it
+  rusty-core presets [<name>]          List the profiles of phones that a scenario can
+                                       use by their names, or print one of them
   rusty-core schema                    Print the JSON Schema of scenario files
   rusty-core --version                 Print the version"
 );
@@ -183,6 +185,8 @@ fn main() -> ExitCode {
             }
         },
         [Some("validate"), _] => validate(Path::new(&args[1])),
+        [Some("presets")] => list_presets().map_err(Failure::from),
+        [Some("presets"), name] => print_preset(name.unwrap_or_default()),
         [Some("schema")] => print(format_args!("{}", json_schema())).map_err(Failure::from),
         [Some("--version")] => print(format_args!("rusty-core {}\n", rusty_core_dataset::VERSION))
             .map_err(Failure::from),
@@ -348,7 +352,8 @@ fn judge(path: &Path, simulation: &Simulation, wrong: sim::Wrong) -> Result<(), 
     if !excused.is_empty() {
         let wrong = excused.join(", ");
         print(format_args!(
-            "without faults, this would be wrong: {wrong}\n"
+            "{}, this would be wrong: {wrong}\n",
+            sim::without(simulation)
         ))?;
     }
     if failed.is_empty() {
@@ -417,6 +422,18 @@ fn print(text: fmt::Arguments<'_>) -> Result<(), String> {
 #[expect(clippy::needless_pass_by_value, reason = "fits `map_err`")]
 fn cannot_write_output(error: io::Error) -> String {
     format!("cannot write output: {error}")
+}
+
+fn list_presets() -> Result<(), String> {
+    let all = Preset::all();
+    let all = all.map(|Preset { name, about, .. }| format!("{name:<20} {about}\n"));
+    print(format_args!("{}", all.collect::<String>()))
+}
+
+fn print_preset(name: &str) -> Result<(), Failure> {
+    let preset = Preset::find(name).map_err(Failure::wrong)?;
+    print(format_args!("{}", preset.as_profile()))?;
+    Ok(())
 }
 
 fn validate(path: &Path) -> Result<(), Failure> {

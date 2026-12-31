@@ -35,6 +35,7 @@ use rusty_core_ue::{
 const SERVED: Did = Did::Reported(Event::ServiceAccepted);
 const NOTHING: [Did; 0] = [];
 const SECOND: Duration = Duration::from_secs(1);
+const MOMENT: Duration = Duration::from_millis(1);
 const T3517: Duration = Duration::from_secs(15);
 
 fn set(numbers: &[u8]) -> BTreeSet<PduSessionId> {
@@ -188,7 +189,8 @@ fn a_connected_phone_asks_too() {
         bench.accept(None, &[1]),
         [SERVED, not_sent(1, SendFailure::NoUserPlane)]
     );
-    // It can try again.
+    // It can try again after a while.
+    assert_eq!(bench.wait(SECOND * 10), NOTHING);
     assert_eq!(bench.ping(1), [later_request(&[1])]);
     assert_eq!(pings(&bench.ready(1)), [id(1)]);
 
@@ -197,6 +199,59 @@ fn a_connected_phone_asks_too() {
     let failed = not_sent(1, SendFailure::NoUserPlane);
     assert_eq!(bench.wait(T3517), [failed]);
     assert_eq!(bench.ping(1), [later_request(&[1])]);
+}
+
+/// The network accepts each request, but brings no user plane. How long the phone then waits is our choice.
+#[test]
+fn asks_less_and_less_often_for_a_user_plane_that_does_not_come() {
+    let mut bench = Bench::cut_off();
+    let failed = || not_sent(1, SendFailure::NoUserPlane);
+    let mut did = bench.ping(1);
+    bench.request(&did[0]);
+    for wait in [10, 20, 40, 60, 60] {
+        assert_eq!(bench.accept(None, &[]), [SERVED, failed()]);
+        bench.wait((SECOND * wait).checked_sub(MOMENT).unwrap());
+        assert_eq!(bench.ping(1), [failed()]);
+        // The other session does not matter.
+        assert_eq!(bench.wait(MOMENT), NOTHING);
+        did = bench.ping(1);
+        assert_eq!(did, [later_request(&[1])]);
+    }
+    assert_eq!(pings(&bench.ready(1)), [id(1)]);
+    assert_eq!(bench.accept(None, &[]), [SERVED]);
+
+    // Once it had one, it starts anew, also without a connection.
+    bench.radio(Downlink::SessionReleased { session: id(1) });
+    assert_eq!(bench.ping(1), [later_request(&[1])]);
+    assert_eq!(bench.accept(None, &[]), [SERVED, failed()]);
+    bench.radio(Downlink::Release);
+    assert_eq!(bench.wait(SECOND * 9), NOTHING);
+    assert_eq!(bench.ping(1), [failed()]);
+    // Another session has its own wait, and the network can still bring the user plane.
+    let did = bench.ping(2);
+    assert_eq!(bench.request(&did[0]).uplink_data, Some(set(&[2])));
+    bench.ready(1);
+    assert_eq!(pings(&bench.ping(1)), [id(1)]);
+}
+
+/// The end of the connection aborts the request (§5.6.1.7 l), but the data still wait (§5.6.1.1 d).
+#[test]
+fn asks_again_if_the_connection_ends_first() {
+    let asking = || {
+        let mut bench = Bench::cut_off();
+        bench.tell(Command::CloseSession(id(2)));
+        bench.protected(ServiceAccept::default());
+        assert_eq!(bench.ping(1), [later_request(&[1])]);
+        let did = bench.radio(Downlink::Release);
+        let request = bench.request(did.last().unwrap());
+        assert_eq!(request.uplink_data, Some(set(&[1])));
+        bench
+    };
+    assert_eq!(pings(&asking().ready(1)), [id(1)]);
+
+    // But not for ever, if the network ends that connection as well.
+    let failed = not_sent(1, SendFailure::NoUserPlane);
+    assert_eq!(asking().radio(Downlink::Release).last(), Some(&failed));
 }
 
 /// The network was never asked for what the phone wanted in the meantime.
@@ -246,7 +301,11 @@ fn says_what_it_could_not_send() {
     ] {
         let mut bench = asking();
         let sessions = None;
-        let did = bench.protected(ServiceReject { cause, sessions });
+        let did = bench.protected(ServiceReject {
+            cause,
+            sessions,
+            wait: None,
+        });
         assert_eq!(did.last(), Some(&no_user_plane()));
         let did = bench.ping(1);
         assert_eq!(matches!(did[..], [Did::Connected(..)]), asks_again);
@@ -257,6 +316,7 @@ fn says_what_it_could_not_send() {
     let did = bench.protected(ServiceReject {
         cause: GmmCause::ImplicitlyDeregistered,
         sessions: None,
+        wait: None,
     });
     let not_registered = not_sent(1, SendFailure::NotRegistered);
     assert_eq!(did.last(), Some(&not_registered));
@@ -445,6 +505,17 @@ fn answers_during_a_pause() {
     assert_eq!(bench.request(&did[0]).kind, ServiceType::Data);
 }
 
+/// The gNB did not even hear the last attempt, but it hears the phone again now.
+#[test]
+fn answers_after_nobody_heard_it() {
+    let mut bench = Bench::cut_off();
+    bench.ping(1);
+    // Nobody says that the gNB heard these attempts.
+    let end = bench.sim.now().after(T3517 * 5);
+    bench.sim.run_until(end, &mut ());
+    answer_to_page(&mut bench);
+}
+
 #[test]
 fn does_not_answer_where_it_may_not_be_served() {
     let mut bench = Bench::cut_off();
@@ -453,6 +524,7 @@ fn does_not_answer_where_it_may_not_be_served() {
     bench.protected(ServiceReject {
         cause: GmmCause::NoSuitableCells,
         sessions: None,
+        wait: None,
     });
     assert_eq!(bench.radio(Downlink::Page(guti().s_tmsi())), [PAGED]);
 }
@@ -466,6 +538,7 @@ fn answers_in_a_restricted_area() {
     bench.protected(ServiceReject {
         cause: GmmCause::RestrictedServiceArea,
         sessions: None,
+        wait: None,
     });
     // It cannot update its registration either.
     bench.radio(Downlink::Release);
@@ -508,4 +581,21 @@ fn a_session_without_a_radio_part_is_asked_for_again() {
     assert_eq!(did.last(), Some(&not_sent(1, SendFailure::NotOpen)));
     assert_eq!(bench.ping(1), [not_sent(1, SendFailure::NotOpen)]);
     assert_eq!(pings(&bench.ping(2)), [id(2)]);
+}
+
+/// TS 23.502 §4.3.7. The connection stays, and so does the other session.
+#[test]
+fn a_session_without_radio_can_come_back() {
+    let mut bench = Bench::online();
+    bench.open(2, 2, accept());
+    let released = |session| Downlink::SessionReleased {
+        session: id(session),
+    };
+    assert_eq!(bench.radio(released(1)), NOTHING);
+    // One that it does not have changes nothing.
+    assert_eq!(bench.radio(released(9)), NOTHING);
+    assert_eq!(pings(&bench.ping(2)), [id(2)]);
+    assert_eq!(bench.ping(1), [later_request(&[1])]);
+    assert_eq!(pings(&bench.ready(1)), [id(1)]);
+    assert_eq!(bench.accept(None, &[]), [SERVED]);
 }

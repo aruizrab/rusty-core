@@ -252,7 +252,7 @@ fn hints_are_about_what_is_probably_not_meant() {
         assert_eq!(scenario, parse(&yaml));
         let hints = hints.into_iter().map(|hint| hint.message);
         // Each case uses only some of the profiles.
-        let hints = hints.filter(|hint| !hint.starts_with("no group has"));
+        let hints = hints.filter(|hint| !hint.starts_with("no phone has"));
         hints.collect::<Vec<_>>()
     };
     assert_eq!(
@@ -273,6 +273,18 @@ fn hints_are_about_what_is_probably_not_meant() {
     let (_, unused) = Scenario::parse_with_hints(&with("count: 2, profile: plain", "")).unwrap();
     assert_eq!(unused.len(), 3);
     assert_eq!(Scenario::parse_with_hints(EXAMPLE).unwrap().1, []);
+}
+
+/// Of 20 phones, 1% is none, so nobody opens a session by itself.
+#[test]
+fn a_profile_that_nobody_gets_opens_no_session() {
+    let yaml = with(
+        "count: 20, profile: {talker: 1%, plain: 99%}",
+        "a: {at: 1s, who: g, do: register}, b: {at: 9s, who: g-1, do: close_session}",
+    );
+    let found = Scenario::parse(&yaml).unwrap_err();
+    assert_eq!(found.len(), 1, "{found:?}");
+    parse(&yaml.replace("{talker: 1%, plain: 99%}", "talker"));
 }
 
 #[test]
@@ -382,7 +394,7 @@ fn a_key_in_the_wrong_place_has_one_problem() {
         "count: 9, profile: [plain], real_packets: \"50%\"",
         &[(
             "\"50%\"",
-            "`real_packets` needs a profile with the key `device` or `traffic` in this group",
+            "`real_packets` needs a profile with the key `traffic` in this group",
         )],
     );
 }
@@ -749,11 +761,11 @@ fn somebody_has_to_open_the_sessions_of_a_profile() {
         &Scenario::parse(&no_wait).unwrap_err(),
         &[("talker]", first), ("talker]", message)],
     );
-    let device = no_wait.replace(APPS, "device: camera");
+    let camera = no_wait.replace(APPS, "preset: simple_camera/1, open_session_after: none");
     points(
-        &device,
-        &Scenario::parse(&device).unwrap_err(),
-        &[("talker]", &first.replace("traffic", "device"))],
+        &camera,
+        &Scenario::parse(&camera).unwrap_err(),
+        &[("talker]", first)],
     );
 
     let open = "y: {at: 1s, who: g, do: register}, \
@@ -799,4 +811,14 @@ fn what_a_phone_drew_for_its_traffic_is_there() {
     assert_eq!(drawn.len(), 5);
     drawn.dedup();
     assert_eq!(drawn.len(), 5);
+}
+
+/// Also one in quotes, which a tag makes a number.
+#[test]
+fn a_name_can_be_a_number() {
+    let [plain, tagged] = ["5", "!!int \"5\""].map(|name| {
+        let yaml = include_str!("../../../../scenarios/one-ping.yaml");
+        Scenario::parse(&format!("{yaml}\nprofiles: {{{name}: {{}}}}\n")).expect("a scenario")
+    });
+    assert_eq!(plain, tagged);
 }

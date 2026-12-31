@@ -1,11 +1,13 @@
 //! Which fault or misbehavior each event goes back to.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 
-use rusty_core_node::{EventId, EventKind, FaultEffect, NodeId, RunEvent};
+use rusty_core_node::{EventId, EventKind, RunEvent};
 use rusty_core_scenario::NamedStep;
-use rusty_core_setup::{Event, LimitEvent, Message, StepEvent, Timer, is_fault};
+use rusty_core_setup::{Event, Message, StepEvent, Timer, is_fault};
 use rusty_core_ue as ue;
+
+use super::open::Open;
 
 /// Follows the causes of a run while it goes on.
 ///
@@ -21,10 +23,7 @@ pub(super) struct Labels {
     current: Option<(u64, Option<u64>)>,
     /// The labels of events that can still cause others. Those without a label are left out, so
     /// a run without faults and misbehavior needs no memory for this.
-    pending: BTreeMap<u64, Pending>,
-    /// Events that cause no more once the next input is handled. A copy of a message can still
-    /// name them until then, although a later fault struck the original.
-    ending: Vec<u64>,
+    pending: Open<u64>,
     /// What was said about steps that are faults, but do nothing that says so itself.
     steps: BTreeSet<u64>,
     /// What tells a phone to misbehave although that is no fault: the beginning of such a step, and
@@ -32,15 +31,6 @@ pub(super) struct Labels {
     harmless: BTreeSet<u64>,
     /// Whether the input that a node handles now is one of these messages.
     is_harmless: bool,
-}
-
-#[derive(Clone)]
-struct Pending {
-    label: u64,
-    /// How many parts of the message are under way, besides the one that ends it.
-    parts: u32,
-    /// For a timer and the start of a node, whose it is. It is gone if that node restarts.
-    only_for: Option<NodeId>,
 }
 
 impl Labels {
@@ -51,11 +41,13 @@ impl Labels {
             .extend(shown.map(|step| step.name.clone()));
     }
 
-    /// The label of the next event. Has to see every event of a run, in their order.
+    /// The label of the next event. Has to see every event of a run, in their order. `from_limit` is that of the step
+    /// that holds for the limit of the event, if there is one (ADR 22).
     pub(super) fn next(
         &mut self,
         event: &RunEvent<'_, Message, Timer, Event>,
         steps: &[NamedStep],
+        from_limit: Option<u64>,
     ) -> Option<u64> {
         let id = event.id.as_u64();
         // Without a cause, an event has no label. But what it causes can have one.
@@ -64,50 +56,32 @@ impl Labels {
             Some((input, label)) if Some(input) == cause => label,
             _ => cause.and_then(|cause| {
                 let of_step = self.steps.contains(&cause).then_some(cause);
-                of_step.or_else(|| Some(self.pending.get(&cause)?.label))
+                of_step.or_else(|| self.pending.get(cause))
             }),
         };
+        let label = from_limit.or(label);
         match &event.kind {
             // It is about a whole interval, and not only about its cause.
             EventKind::Reported(Event::Measured(_)) => return None,
             EventKind::Input(_) => {
-                // Each message arrives once, or in parts, and each timer expires once.
-                self.arrived(cause);
-                for id in std::mem::take(&mut self.ending) {
-                    self.arrived(Some(id));
-                }
+                self.pending.arrived(cause);
                 self.current = Some((id, label));
                 self.is_harmless = cause.is_some_and(|cause| self.harmless.remove(&cause));
             }
-            EventKind::Lost(_) => self.arrived(cause),
+            EventKind::Lost(_) => self.pending.ended(cause),
             EventKind::Sent { .. } => {
-                self.remember(id, label, None);
+                self.pending.sent(id, label);
                 if cause.is_some_and(|cause| self.harmless.contains(&cause)) {
                     self.harmless.insert(id);
                 }
             }
-            EventKind::TimerSet { .. } => self.remember(id, label, Some(event.node)),
-            EventKind::TimerCancelled { set } => self.forget(Some(set.as_u64())),
+            EventKind::TimerSet { .. } => self.pending.timer_set(id, label, event.node),
+            EventKind::TimerCancelled { set } => self.pending.forget(Some(set.as_u64())),
             EventKind::Reported(Event::Phone(ue::Event::Misbehaves(_))) if !self.is_harmless => {
                 self.current = cause.map(|cause| (cause, Some(id)));
             }
-            EventKind::Reported(Event::Limit(LimitEvent::Dropped { rest, .. })) => {
-                self.ending.extend(cause);
-                if rest.is_some() {
-                    self.remember(id, label, None);
-                }
-            }
-            EventKind::Reported(Event::Limit(
-                LimitEvent::Returned { .. } | LimitEvent::SentAgain { .. },
-            )) => {
-                self.ending.extend(cause);
-                self.remember(id, label, None);
-            }
-            EventKind::Reported(Event::Limit(LimitEvent::Waited { more: true, .. })) => {
-                let pending = cause.and_then(|cause| self.pending.get_mut(&cause));
-                if let Some(pending) = pending {
-                    pending.parts += 1;
-                }
+            EventKind::Reported(Event::Limit(said)) => {
+                self.pending.limited((id, label), cause, said);
             }
             EventKind::Reported(Event::Step(said)) => self.said(id, said),
             EventKind::Reported(_) => {}
@@ -119,36 +93,10 @@ impl Labels {
                 } else {
                     label
                 };
-                self.injected((id, own), cause, event.node, effect);
+                self.pending.struck((id, own), cause, event.node, effect);
             }
         }
         label
-    }
-
-    /// A message is at its end, or a part of it. Nothing else has parts.
-    fn arrived(&mut self, id: Option<u64>) {
-        match id.and_then(|id| self.pending.get_mut(&id)) {
-            Some(pending) if pending.parts > 0 => pending.parts -= 1,
-            _ => self.forget(id),
-        }
-    }
-
-    /// The event causes nothing more.
-    fn forget(&mut self, id: Option<u64>) {
-        if let Some(id) = id {
-            self.pending.remove(&id);
-        }
-    }
-
-    fn remember(&mut self, id: u64, label: Option<u64>, only_for: Option<NodeId>) {
-        if let Some(label) = label {
-            let pending = Pending {
-                label,
-                parts: 0,
-                only_for,
-            };
-            self.pending.insert(id, pending);
-        }
     }
 
     /// The timeline says something about a step.
@@ -164,62 +112,29 @@ impl Labels {
             _ => {}
         }
     }
-
-    /// `own` is the label of what follows from it.
-    fn injected(
-        &mut self,
-        (id, own): (u64, Option<u64>),
-        cause: Option<u64>,
-        node: NodeId,
-        effect: &FaultEffect<'_, Message>,
-    ) {
-        match effect {
-            FaultEffect::Dropped => self.ending.extend(cause),
-            FaultEffect::Delayed { .. } | FaultEffect::Changed(_) => {
-                self.remember(id, own, None);
-                self.ending.extend(cause);
-            }
-            // The original still arrives with the same cause.
-            FaultEffect::Duplicated { .. } => self.remember(id, own, None),
-            FaultEffect::LostUnderWay { request, .. } => self.arrived(Some(request.as_u64())),
-            FaultEffect::Disconnected { .. } => {
-                self.remember(id, own, None);
-                self.ending.push(id);
-            }
-            FaultEffect::Restarted => {
-                // Its timers are gone without a word, and a start that is still to come.
-                self.pending
-                    .retain(|_, pending| pending.only_for != Some(node));
-                self.remember(id, own, Some(node));
-            }
-            FaultEffect::Failed | FaultEffect::SwitchedOff | FaultEffect::Started => {
-                self.pending
-                    .retain(|_, pending| pending.only_for != Some(node));
-                // What phones hear and what is lost on the way to it follows from it, for as long as it is off.
-                if own == Some(id) {
-                    self.steps.insert(id);
-                } else {
-                    self.remember(id, own, Some(node));
-                }
-            }
-        }
-    }
 }
 
 #[cfg(test)]
 mod tests {
-    use std::{num::NonZeroU64, time::Duration};
+    use std::{collections::BTreeMap, num::NonZeroU64, time::Duration};
 
-    use rusty_core_node::{Observer, Time};
+    use rusty_core_node::{FaultEffect, NodeId, Observer, Time};
     use rusty_core_scenario::Scenario;
-    use rusty_core_setup::{AnyNode, CellLimits, LinkKind, LinkLimits, NetworkLimits, Simulation};
+    use rusty_core_setup::{
+        AnyNode, CellLimits, LimitEvent, LinkKind, LinkLimits, NetworkLimits, Simulation,
+    };
+    use rusty_core_types::Random;
 
+    use super::super::apparent::{Apparent, Appearance};
     use super::*;
 
     /// Follows a run, and knows which events nothing has followed yet.
     #[derive(Default)]
     struct Open {
         labels: Labels,
+        apparent: Apparent,
+        /// The events that show what the scenario does.
+        hidden: BTreeSet<u64>,
         steps: Vec<NamedStep>,
         /// What causes a message to arrive, and how often.
         inputs: BTreeMap<u64, usize>,
@@ -244,8 +159,15 @@ mod tests {
 
     impl Observer<AnyNode> for Open {
         fn event(&mut self, event: &RunEvent<'_, Message, Timer, Event>) {
-            self.labels.next(event, &self.steps);
+            self.labels.next(event, &self.steps, None);
             let id = event.id.as_u64();
+            match self.apparent.next(event) {
+                Appearance::Hidden => _ = self.hidden.insert(id),
+                Appearance::Visible { cause } => {
+                    let cause = cause.filter(|cause| self.hidden.contains(cause));
+                    assert_eq!(cause, None, "event {id} names what is hidden");
+                }
+            }
             let cause = event.cause.map(EventId::as_u64);
             match &event.kind {
                 EventKind::Input(_) => {
@@ -253,9 +175,10 @@ mod tests {
                         assert!(self.arrived(cause) || self.timers.remove(&cause).is_some());
                     }
                     let open = |id| self.inputs.contains_key(id) || self.timers.contains_key(id);
-                    let pending = self.labels.pending.keys();
+                    let pending = self.labels.pending.ids();
+                    let pending = pending.chain(self.apparent.hidden.ids());
                     assert_eq!(pending.filter(|id| !open(id)).count(), 0);
-                    self.most = self.most.max(self.labels.pending.len());
+                    self.most = self.most.max(self.labels.pending.ids().len());
                 }
                 EventKind::Sent { .. } => {
                     self.inputs.insert(id, 1);
@@ -331,14 +254,14 @@ mod tests {
         let limits = CellLimits {
             downlink: NonZeroU64::new(20_000),
             uplink: NonZeroU64::new(20_000),
-            delay: Duration::from_millis(1),
+            delay: Random::Fixed(1_000_000),
             queue: Some(100),
             phones: Some(8),
         };
         let cells = gnbs.map(|(id, _)| (id, limits)).collect();
         let link = |rate, queue| LinkLimits {
             rate: NonZeroU64::new(rate),
-            delay: Duration::from_millis(1),
+            delay: Random::Fixed(1_000_000),
             queue: Some(queue),
         };
         let links = BTreeMap::from([

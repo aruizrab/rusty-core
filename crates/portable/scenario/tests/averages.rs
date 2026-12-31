@@ -189,7 +189,7 @@ fn rejects_keys_that_are_missing_or_mean_nothing() {
         );
     }
     let many = "only belongs to what phones do, and to `restart`, `disconnect`, `fail`, `switch_on` and `switch_off`. For `keep_online`, there is `ramp`";
-    let ending = "only belongs to `vanish`, `fail`, `disconnect`, `switch_on` and `switch_off` of gNBs, `drop`, `delay`, `change`, `duplicate`, `withdraw_slice` and `change_policy`";
+    let ending = "only belongs to `vanish`, `fail`, `disconnect`, `switch_on` and `switch_off` of gNBs, `drop`, `delay`, `change`, `duplicate`, `withdraw_slice`, `change_policy` and `change_limits`";
     for (key, value, message) in [
         ("over", "3s", many),
         ("gap", "3s", many),

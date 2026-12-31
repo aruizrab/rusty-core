@@ -46,10 +46,12 @@ impl Phone {
         let is_end = match downlink {
             Downlink::Release | Downlink::Reject { .. } => true,
             // The answer to a packet that overtook the phone, see `handle_downlink`.
-            Downlink::NoConnection => !self.is_arriving(),
+            Downlink::NoConnection => !self.is_arriving() && !self.attempt.is_too_late(downlink),
             _ => false,
         };
-        is_end && self.remainder.is_some_and(|it| it.gnb == from)
+        // This can also be the end of an earlier connection, which the phone has dropped.
+        let is_earlier = from == self.gnb && self.attempt.is_unheard;
+        is_end && !is_earlier && self.remainder.is_some_and(|it| it.gnb == from)
     }
 
     /// The connection moves along when the network hands the phone over.
@@ -97,6 +99,8 @@ impl Phone {
     pub(crate) fn replace_remainder(&mut self, ctx: &mut Ctx<'_>) {
         if self.remainder.is_some_and(|it| it.gnb == self.gnb) {
             self.forget_remainder(ctx);
+            // The end of the old one may still be on its way.
+            self.attempt.drops(self.gnb);
         } else {
             self.end_remainder(ctx);
         }
@@ -104,6 +108,8 @@ impl Phone {
 
     fn end_remainder(&mut self, ctx: &mut Ctx<'_>) {
         if let Some(gnb) = self.forget_remainder(ctx) {
+            self.stop_resting(ctx);
+            self.attempt.drops(gnb);
             ctx.send(gnb, Message::Uplink(Uplink::Release));
         }
     }

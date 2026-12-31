@@ -219,6 +219,9 @@ fn refuses_a_session_that_it_cannot_serve() {
             [not_up(5, cause), answer(&[], &[(5, cause)])]
         );
         assert_eq!(sessions(bench.gnb(), PHONE), []);
+        let has_way = !matches!(cause, Cause::Transport(_));
+        let away: Vec<_> = bench.gnb().out_of_reach().collect();
+        assert_eq!(away.is_empty(), has_way, "{away:?}");
     }
 }
 
@@ -665,6 +668,33 @@ mod modification {
         }
     }
 
+    /// Nobody said how much the ordinary flow may use.
+    #[test]
+    fn refuses_a_flow_without_any_rate() {
+        let mut transfer = wanted();
+        transfer.ambr = None;
+        transfer.flows = vec![guaranteed(1, 1)];
+        let mut bench = Bench::with_phone(7);
+        bench.amf(set_up(vec![item(5, transfer.encode().unwrap())]));
+        let before = (None, vec![guaranteed(1, 1)]);
+        assert_eq!(found(&bench), before);
+        let did = bench.amf(modify(vec![change(5, None, &[flow(2, 9)])]));
+        let expected = [
+            not_modified(5, INVALID_QOS),
+            answer(&[], &[(5, INVALID_QOS)]),
+        ];
+        assert_eq!(did, expected);
+        assert_eq!(found(&bench), before);
+
+        // It is fine with one, and one for a guaranteed flow needs none.
+        let more = [guaranteed(3, 1)];
+        bench.amf(modify(vec![change(5, None, &more)]));
+        assert_eq!(found(&bench).1.len(), 2);
+        bench.amf(modify(vec![change(5, Some(rates(5000)), &[flow(2, 9)])]));
+        assert_eq!(found(&bench).0, Some(rates(5000)));
+        assert_eq!(found(&bench).1.len(), 3);
+    }
+
     #[test]
     fn changes_nothing_for_a_phone_that_is_gone() {
         let mut bench = with_sessions(&[5]);
@@ -684,6 +714,8 @@ mod modification {
 
     fn limit(ue_ambr: Option<Ambr>) -> UeContextModificationRequest {
         UeContextModificationRequest {
+            assistance: None,
+            reports: None,
             amf_ue_id: amf_id(7),
             ran_ue_id: RanUeNgapId(0),
             ue_ambr,
@@ -708,6 +740,7 @@ mod modification {
         assert_eq!(limit_of(&bench), Some(rates(5000)));
 
         let response = UeContextModificationResponse {
+            state: None,
             amf_ue_id: amf_id(7),
             ran_ue_id: RanUeNgapId(0),
             location: None,

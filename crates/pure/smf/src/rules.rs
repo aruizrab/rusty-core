@@ -14,13 +14,15 @@ use rusty_core_codec::{
         TunnelAddress,
     },
     pfcp::{
-        Addresses, ApplyAction, BitRates, CreateFar, CreatePdr, CreateQer, CreatedPdr,
+        Addresses, ApplyAction, BitRates, CreateFar, CreatePdr, CreateQer, CreateUrr, CreatedPdr,
         DestinationInterface, Direction, Family, FarId, ForwardingParameters, GateStatus,
-        LocalTunnel, ModificationFlags, NetworkInstance, OuterHeaderCreation, OuterHeaderRemoval,
-        Pdi, PdnType, PdrId, PhoneAddress, PhoneTraffic, QerId, RemoveFar, RemovePdr,
-        SessionModificationRequest, SourceInterface, Tunnel, UpdateFar, UpdateForwardingParameters,
-        UpdateQer,
+        LocalTunnel, MeasurementInformation, MeasurementMethod, ModificationFlags, NetworkInstance,
+        OuterHeaderCreation, OuterHeaderRemoval, Pdi, PdnType, PdrId, PhoneAddress, PhoneTraffic,
+        QerId, RemoveFar, RemovePdr, RemoveUrr, ReportingTriggers, SessionModificationRequest,
+        SourceInterface, Tunnel, UpdateFar, UpdateForwardingParameters, UpdatePdr, UpdateQer,
+        UpdateUrr, UrrId, Volume,
     },
+    sbi::npcf::Monitoring,
     session::{Ambr, SessionType, SscMode},
 };
 use rusty_core_types::{Dnn, Qfi, Snssai};
@@ -50,8 +52,15 @@ const RELAY: (PdrId, FarId) = (PdrId(3), FarId(3));
 const LIMITS: QerId = QerId(1);
 
 /// The rules for the UPF (TS 23.501 §5.8.2.11). It drops packets for the phone until
-/// [`PlaneChange::Towards`] says where the gNB is.
-pub(crate) fn user_plane(address: Ipv4Addr, dnn: &Dnn, ambr: Ambr) -> NewSession {
+/// [`PlaneChange::Towards`] says where the gNB is. If there is a `monitoring`, it counts the
+/// packets of the phone, and unless `is_open`, none pass.
+pub(crate) fn user_plane(
+    address: Ipv4Addr,
+    dnn: &Dnn,
+    ambr: Ambr,
+    is_open: bool,
+    monitoring: Option<Monitoring>,
+) -> NewSession {
     let data_network = NetworkInstance(dnn.as_str().as_bytes().to_vec());
     let phone = |direction| {
         vec![PhoneTraffic {
@@ -65,7 +74,7 @@ pub(crate) fn user_plane(address: Ipv4Addr, dnn: &Dnn, ambr: Ambr) -> NewSession
         detection,
         outer_header_removal,
         far: Some(far),
-        urrs: Vec::new(),
+        urrs: monitoring.map(urr).into_iter().collect(),
         qers: vec![LIMITS],
         predefined_rules: Vec::new(),
     };
@@ -116,26 +125,45 @@ pub(crate) fn user_plane(address: Ipv4Addr, dnn: &Dnn, ambr: Ambr) -> NewSession
                 bar: None,
             },
         ],
-        qers: vec![limits(ambr)],
+        qers: vec![limits(ambr, is_open)],
+        urrs: monitoring.map(count_until).into_iter().collect(),
     }
 }
 
 /// Marks packets for the phone with their flow, and limits the rate of the whole session,
 /// which has no other flow.
-fn limits(ambr: Ambr) -> CreateQer {
+fn limits(ambr: Ambr, is_open: bool) -> CreateQer {
     CreateQer {
         id: LIMITS,
         correlation: None,
-        gate: GateStatus {
-            uplink_open: true,
-            downlink_open: true,
-        },
+        gate: gates(is_open),
         maximum: Some(maximum(ambr)),
         guaranteed: None,
         qfi: Some(FLOW),
         reflective: None,
         paging_policy: None,
         averaging_window: None,
+    }
+}
+
+/// Changes nothing about them.
+const SAME_LIMITS: UpdateQer = UpdateQer {
+    id: LIMITS,
+    correlation: None,
+    gate: None,
+    maximum: None,
+    guaranteed: None,
+    qfi: None,
+    reflective: None,
+    paging_policy: None,
+    averaging_window: None,
+};
+
+/// Lets all pass, or nothing in either direction (TS 29.244 §5.4.3).
+const fn gates(is_open: bool) -> GateStatus {
+    GateStatus {
+        uplink_open: is_open,
+        downlink_open: is_open,
     }
 }
 
@@ -193,8 +221,24 @@ pub(crate) enum PlaneChange {
     TowardsNobody,
     /// The same, but without the packets that wait already (TS 29.244 §8.2.31).
     GiveUpWaiting,
+    /// Drop what comes for the phone, and what waits already.
+    Drop,
     /// Keep to these limits (TS 23.502 §4.3.3.2, step 12a).
     Limits(Ambr),
+    /// Let packets pass, or none.
+    Gates {
+        /// Whether they pass.
+        is_open: bool,
+    },
+    /// Count something else, or nothing any more.
+    Count {
+        /// The key of what is counted so far.
+        before: Option<u32>,
+        /// What to count from now on.
+        after: Option<Monitoring>,
+    },
+    /// Go on as before, but report again after a while without packets (TS 29.244 §5.11.2).
+    WatchAgain,
 }
 
 impl From<PlaneChange> for SessionModificationRequest {
@@ -235,21 +279,107 @@ impl From<PlaneChange> for SessionModificationRequest {
                 update_fars: keep(),
                 ..Self::default()
             },
+            PlaneChange::Drop => Self {
+                flags: ModificationFlags::DROBU,
+                update_fars: far(ApplyAction::DROP, None),
+                ..Self::default()
+            },
             PlaneChange::Limits(ambr) => Self {
                 update_qers: vec![UpdateQer {
-                    id: LIMITS,
-                    correlation: None,
-                    gate: None,
                     maximum: Some(maximum(ambr)),
-                    guaranteed: None,
-                    qfi: None,
-                    reflective: None,
-                    paging_policy: None,
-                    averaging_window: None,
+                    ..SAME_LIMITS
                 }],
                 ..Self::default()
             },
+            PlaneChange::Gates { is_open } => Self {
+                update_qers: vec![UpdateQer {
+                    gate: Some(gates(is_open)),
+                    ..SAME_LIMITS
+                }],
+                ..Self::default()
+            },
+            PlaneChange::Count {
+                before: Some(key),
+                after: Some(after),
+            } if key == after.key => Self {
+                update_urrs: vec![UpdateUrr {
+                    id: UrrId(key),
+                    method: None,
+                    triggers: None,
+                    period: None,
+                    volume_threshold: Some(total(after.threshold)),
+                    volume_quota: None,
+                    time_threshold: None,
+                    time_quota: None,
+                    quota_holding_time: None,
+                    inactivity_detection_time: None,
+                    information: MeasurementInformation::default(),
+                }],
+                ..Self::default()
+            },
+            // The UPF takes the old rule from the detection rules too, and says what it has counted
+            // (TS 29.244 §5.2.2.3.1).
+            PlaneChange::Count { before, after } => Self {
+                remove_urrs: before
+                    .map(|key| RemoveUrr { id: UrrId(key) })
+                    .into_iter()
+                    .collect(),
+                create_urrs: after.map(count_until).into_iter().collect(),
+                update_pdrs: after.map_or_default(|after| {
+                    [UPLINK, DOWNLINK]
+                        .map(|(id, _)| counted(id, urr(after)))
+                        .into()
+                }),
+                ..Self::default()
+            },
+            // The time comes with every change that needs it.
+            PlaneChange::WatchAgain => Self::default(),
         }
+    }
+}
+
+/// The rule that counts what a session uses under a key.
+const fn urr(monitoring: Monitoring) -> UrrId {
+    UrrId(monitoring.key)
+}
+
+const fn total(octets: u64) -> Volume {
+    Volume {
+        total: Some(octets),
+        uplink: None,
+        downlink: None,
+    }
+}
+
+/// Reports each time that so much was used, in both directions together (TS 29.244 §5.2.2.2).
+fn count_until(monitoring: Monitoring) -> CreateUrr {
+    CreateUrr {
+        id: urr(monitoring),
+        method: MeasurementMethod::VOLUM,
+        triggers: ReportingTriggers::VOLTH,
+        period: None,
+        volume_threshold: Some(total(monitoring.threshold)),
+        volume_quota: None,
+        time_threshold: None,
+        time_quota: None,
+        quota_holding_time: None,
+        inactivity_detection_time: None,
+        information: MeasurementInformation::default(),
+    }
+}
+
+/// Has the UPF count what fits this detection rule.
+fn counted(id: PdrId, urr: UrrId) -> UpdatePdr {
+    UpdatePdr {
+        id,
+        outer_header_removal: None,
+        precedence: None,
+        detection: None,
+        far: None,
+        urrs: vec![urr],
+        qers: Vec::new(),
+        activate: Vec::new(),
+        deactivate: Vec::new(),
     }
 }
 

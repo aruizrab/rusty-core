@@ -2,11 +2,16 @@
 
 use alloc::{vec, vec::Vec};
 
-use super::{HandoverRequest, Message, PhoneChange, SNodeModificationRequest, UeContext};
+use super::{
+    HandoverRequest, Message, PhoneChange, RestedContext, RetrieveUeContextResponse,
+    SNodeModificationRequest, UeContext,
+};
 use crate::ngap::{KGnb, Transfer, ies::with_value};
 
 /// The identifier of the element with the phone, `id-UEContextInfoHORequest` (TS 38.423 §9.3.7).
 const UE_CONTEXT: u16 = 83;
+/// That of a phone that comes back, `id-UEContextInfoRetrUECtxtResp`.
+const RESTED_CONTEXT: u16 = 84;
 /// That of the key for a second gNB, `id-s-ng-RANnode-SecurityKey`.
 const SECOND_KEY: u16 = 69;
 /// That of a change at a second gNB, `id-UEContextInfo-SNModRequest`.
@@ -26,14 +31,18 @@ pub fn without_keys(octets: &[u8]) -> Vec<u8> {
         return hidden();
     };
     let no_key = || KGnb::from_bytes([0; 32]);
+    let hide_in = |context: UeContext| UeContext {
+        key: no_key(),
+        rrc: Transfer(vec![0; context.rrc.0.len()]),
+        ..context
+    };
     match received.message {
         Message::HandoverRequest(HandoverRequest { context, .. }) => {
-            let context = UeContext {
-                key: no_key(),
-                rrc: Transfer(vec![0; context.rrc.0.len()]),
-                ..context
-            };
-            with_value(octets, UE_CONTEXT, &context).unwrap_or_else(hidden)
+            with_value(octets, UE_CONTEXT, &hide_in(context)).unwrap_or_else(hidden)
+        }
+        Message::RetrieveUeContextResponse(RetrieveUeContextResponse { context, .. }) => {
+            let context = RestedContext(hide_in(context.0));
+            with_value(octets, RESTED_CONTEXT, &context).unwrap_or_else(hidden)
         }
         Message::SNodeAdditionRequest(_) => {
             with_value(octets, SECOND_KEY, &no_key()).unwrap_or_else(hidden)
@@ -52,6 +61,10 @@ pub fn without_keys(octets: &[u8]) -> Vec<u8> {
         Message::HandoverRequestAcknowledge(_)
         | Message::HandoverPreparationFailure(_)
         | Message::HandoverCancel(_)
+        | Message::RetrieveUeContextRequest(_)
+        | Message::RetrieveUeContextFailure(_)
+        | Message::RanPaging(_)
+        | Message::XnUAddressIndication(_)
         | Message::UeContextRelease(_)
         | Message::SNodeAdditionRequestAcknowledge(_)
         | Message::SNodeAdditionRequestReject(_)

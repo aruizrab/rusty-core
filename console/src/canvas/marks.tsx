@@ -1,6 +1,6 @@
 // What is on the canvas: marks, lines, faults, and what moves right now.
 import { useSignal } from "@preact/signals";
-import { partOfAll } from "../run/parts.ts";
+import type { Part } from "../run/parts.ts";
 import { kindNumber as kinds, NONE, type Run } from "../run/run.ts";
 import { groupOf, neverArrived } from "../run/view.ts";
 import { count, duration, nameOf } from "../text.ts";
@@ -35,8 +35,14 @@ export function Wire(props: { link: Link; from: Mark; to: Mark; isLive: boolean;
  * Wide lines that nobody sees, for the pointer and the keys. They are one place in the order of tabs, and the arrow
  * keys go from one to the next.
  */
-export function Grips(props: { links: Link[]; marks: Mark[]; onOpen: (link: Link, event?: MouseEvent) => void }) {
-  const { links, marks, onOpen } = props;
+export function Grips(props: {
+  links: Link[];
+  marks: Mark[];
+  /** The one that a click would open. */
+  under: string | undefined;
+  onOpen: (link: Link, event?: MouseEvent) => void;
+}) {
+  const { links, marks, under, onOpen } = props;
   const current = useSignal<string | undefined>(undefined);
   const at = Math.max(
     links.findIndex(({ key }) => key === current.value),
@@ -64,7 +70,7 @@ export function Grips(props: { links: Link[]; marks: Mark[]; onOpen: (link: Link
           // biome-ignore lint/a11y/useSemanticElements: There are no HTML buttons in SVG.
           <line
             key={link.key}
-            class="grip"
+            class={`grip${link.key === under ? " under" : ""}`}
             data-line={link.key}
             role="button"
             tabindex={nth === at ? 0 : -1}
@@ -95,7 +101,8 @@ function Body({ role, name, isSmall }: { role: Mark["role"]; name?: string; isSm
 }
 
 export function MarkOf(props: {
-  run: Run;
+  /** What it is, for those who point at it. */
+  part?: Part | undefined;
   mark: Mark;
   status: Status;
   isSelected: boolean;
@@ -105,19 +112,14 @@ export function MarkOf(props: {
   isFar: boolean;
   onSelect: () => void;
 }) {
-  const { run, mark, status, isSelected, isLive, isLit, isFar, onSelect } = props;
-  const { role, name, nodes, isGroup } = mark;
+  const { mark, part, status, isSelected, isLive, isLit, isFar, onSelect } = props;
+  const { role, name, nodes, isGroup, amount = nodes.length } = mark;
   const isCore = role === "function";
-  const part = partOfAll(run, nodes);
   // On the map, a phone can stand at its gNB, whose name is below.
   const isOnMap = mark.isPlaced && role === "phone";
   const isInside = isCore && !isGroup && name.length < 7;
   const short = name.length > 14 ? `${name.slice(0, 13)}…` : name;
-  const label = isGroup
-    ? `${name}, ${count(nodes.length, "node")}`
-    : mark.site
-      ? `${name}, drawn beside its place`
-      : name;
+  const label = isGroup ? `${name}, ${count(amount, "node")}` : mark.site ? `${name}, drawn beside its place` : name;
   return (
     // biome-ignore lint/a11y/useSemanticElements: There are no HTML buttons in SVG.
     <g
@@ -155,7 +157,7 @@ export function MarkOf(props: {
         {short}
         {isGroup && (
           <tspan class="amount" {...(isFar ? { x: 0, dy: "1.1em" } : {})}>
-            {` × ${nodes.length.toLocaleString("en")}`}
+            {` × ${amount.toLocaleString("en")}`}
           </tspan>
         )}
       </text>

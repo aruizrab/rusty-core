@@ -6,6 +6,9 @@ use std::marker::PhantomData;
 use serde::de::{Deserialize, Deserializer, Error, IgnoredAny, MapAccess, Visitor};
 use serde_saphyr::Location;
 
+/// The library knows this name and answers with a map.
+pub(crate) const SPANNED: &str = "__yaml_spanned";
+
 /// A value and where it is.
 ///
 /// It is read as the type of the same name in the YAML library. That one can also read values that
@@ -26,8 +29,7 @@ impl<T> Spanned<T> {
 
 impl<'de, T: Deserialize<'de>> Deserialize<'de> for Spanned<T> {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        // The library knows this name and answers with a map.
-        deserializer.deserialize_newtype_struct("__yaml_spanned", Place(PhantomData))
+        deserializer.deserialize_newtype_struct(SPANNED, Place(PhantomData))
     }
 }
 
@@ -55,6 +57,6 @@ impl<'de, T: Deserialize<'de>> Visitor<'de> for Place<T> {
 }
 
 /// Only another version of the library could leave out something.
-fn known<T, E: Error>(found: Option<T>) -> Result<T, E> {
+pub(crate) fn known<T, E: Error>(found: Option<T>) -> Result<T, E> {
     found.ok_or_else(|| E::custom("a value has no place"))
 }

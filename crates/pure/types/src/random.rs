@@ -1,6 +1,6 @@
 //! Numbers that look random and depend only on what they are made of.
 
-use core::f64::consts::PI;
+use core::f64::consts::{FRAC_1_SQRT_2, PI};
 
 use serde::{Deserialize, Serialize};
 
@@ -55,6 +55,13 @@ pub enum Random {
     },
 }
 
+/// Always zero.
+impl Default for Random {
+    fn default() -> Self {
+        Self::Fixed(0)
+    }
+}
+
 impl Random {
     /// The number that these bits stand for.
     #[must_use]
@@ -70,16 +77,59 @@ impl Random {
                 let [first, _] = units(bits);
                 cut(-libm::log(first) * float(average), at_most)
             }
+            Self::LogNormal { .. } => self.of_normal(normal(bits)),
+        }
+    }
+
+    /// The number that is larger than as many others as `normal` is in a normal distribution with mean 0 and
+    /// variance 1. So of numbers that change slowly and are distributed normally, it makes some that change slowly
+    /// and are distributed like this.
+    #[must_use]
+    pub fn of_normal(self, normal: f64) -> u64 {
+        // The share of larger numbers.
+        let above = || libm::erfc(normal * FRAC_1_SQRT_2) / 2.0;
+        match self {
+            Self::Fixed(value) => value,
+            Self::Uniform { from, to } => {
+                let range = float(to.saturating_sub(from));
+                from.saturating_add(cut(range * (1.0 - above()), None))
+                    .min(to)
+            }
+            Self::Exponential { average, at_most } => {
+                cut(-libm::log(above()) * float(average), at_most)
+            }
             Self::LogNormal {
                 median,
                 average,
                 at_most,
             } => {
+                let median = float(median.max(1));
                 // The average of the distribution is `median * exp(spread² / 2)`.
-                let spread = libm::sqrt(2.0 * libm::log(float(average) / float(median)).max(0.0));
-                cut(float(median) * libm::exp(spread * normal(bits)), at_most)
+                let spread = libm::sqrt(2.0 * libm::log(float(average) / median).max(0.0));
+                cut(median * libm::exp(spread * normal), at_most)
             }
         }
+    }
+
+    /// The standard deviation of what is drawn, or more if there is a limit.
+    #[must_use]
+    pub fn deviation(self) -> u64 {
+        let (deviation, at_most) = match self {
+            Self::Fixed(_) => return 0,
+            Self::Uniform { from, to } => (float(to.saturating_sub(from)) / libm::sqrt(12.0), None),
+            Self::Exponential { average, at_most } => (float(average), at_most),
+            Self::LogNormal {
+                median,
+                average,
+                at_most,
+            } => {
+                let ratio = float(average) / float(median.max(1));
+                let square = (ratio * ratio - 1.0).max(0.0);
+                (float(average) * libm::sqrt(square), at_most)
+            }
+        };
+        // Numbers from zero to a limit cannot deviate by more than half of it.
+        cut(deviation, at_most.map(|at_most| at_most / 2))
     }
 
     /// Whether the limits and averages fit together, so that numbers really come out like that.
@@ -126,7 +176,8 @@ fn units(bits: u64) -> [f64; 2] {
 }
 
 /// A normally distributed number with mean 0 and variance 1, by the Box-Muller transform.
-fn normal(bits: u64) -> f64 {
+#[must_use]
+pub fn normal(bits: u64) -> f64 {
     let [first, second] = units(bits);
     libm::sqrt(-2.0 * libm::log(first)) * libm::cos(2.0 * PI * second)
 }

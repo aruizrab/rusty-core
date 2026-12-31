@@ -240,7 +240,7 @@ impl Timeline {
                 } else {
                     Command::Deregister
                 };
-                self.tell(node, &Order::Phone(command), cause, nodes, expected);
+                self.tell(node, &Order::Phone(command), cause, (nodes, expected));
             }
         }
     }

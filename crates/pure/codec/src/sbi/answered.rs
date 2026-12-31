@@ -10,8 +10,8 @@ use super::RequestId;
 /// function repeats one.
 const LIFETIME: Duration = Duration::from_mins(1);
 /// So long it is remembered in any case, however many there are, because its sender may still repeat
-/// it. An AMF does so for 8 seconds.
-const REPEATED: Duration = Duration::from_secs(10);
+/// it. An AMF does so for 14 seconds if a session waits for the answer.
+const REPEATED: Duration = Duration::from_secs(16);
 /// How many requests of a sender are remembered for longer than that. Our choice.
 const MAX_REQUESTS: usize = 16_384;
 
@@ -23,7 +23,7 @@ const MAX_REQUESTS: usize = 16_384;
 /// is the sender with its number, which a sender does not use again after a restart either, see
 /// [`RecoveryTime::first_number`](super::RecoveryTime::first_number).
 ///
-/// Its size has no fixed limit, but grows only with what arrives in ten seconds.
+/// Its size has no fixed limit, but grows only with what arrives in 16 seconds.
 ///
 /// `A` is what is remembered of an answer. An operation that changes nothing, or that does no harm if it
 /// is done again, does not need this.
@@ -161,8 +161,8 @@ mod tests {
             assert_eq!(requests.receive(AMF, id, at(0)), Arrival::New);
         }
         let (first, last) = (RequestId(0), RequestId(2 * MAX_REQUESTS as u64 - 1));
-        assert_eq!(requests.receive(AMF, first, at(9)), Arrival::Open);
-        assert_eq!(requests.receive(AMF, last, at(10)), Arrival::Open);
+        assert_eq!(requests.receive(AMF, first, at(15)), Arrival::Open);
+        assert_eq!(requests.receive(AMF, last, at(16)), Arrival::Open);
         assert_eq!(requests.by_sender[0].1.len(), MAX_REQUESTS - 1);
         assert_eq!(requests.receive(AMF, last, at(59)), Arrival::Open);
         assert_eq!(requests.receive(AMF, first, at(59)), Arrival::New);

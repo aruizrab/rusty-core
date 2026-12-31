@@ -44,22 +44,41 @@ enum Until {
     Forever,
 }
 
+impl Scope {
+    fn concerns(&self, dnn: Option<&Dnn>) -> bool {
+        match self {
+            Self::Network(other) | Self::NetworkInSlice(other) | Self::Refused(other) => {
+                other.as_ref() == dnn
+            }
+            Self::Slice => true,
+        }
+    }
+}
+
 impl Waits {
     /// Whether the phone may not ask for this data network now.
     pub(crate) fn forbid(&self, dnn: Option<&Dnn>, now: Time) -> bool {
         self.0.iter().any(|(scope, until)| {
-            let concerned = match scope {
-                Scope::Network(other) | Scope::NetworkInSlice(other) | Scope::Refused(other) => {
-                    other.as_ref() == dnn
-                }
-                Scope::Slice => true,
-            };
+            let concerned = scope.concerns(dnn);
             let waiting = match until {
                 Until::Time(end) => now < *end,
                 Until::Forever => true,
             };
             concerned && waiting
         })
+    }
+
+    /// From when on the phone may ask for this data network, or `None` if the network has to lift
+    /// that first.
+    pub(crate) fn end(&self, dnn: Option<&Dnn>, now: Time) -> Option<Time> {
+        let mut end = now;
+        for (_, until) in self.0.iter().filter(|(scope, _)| scope.concerns(dnn)) {
+            match until {
+                Until::Time(time) => end = end.max(*time),
+                Until::Forever => return None,
+            }
+        }
+        Some(end)
     }
 
     /// The phone is switched off. The times go on even then (TS 24.501

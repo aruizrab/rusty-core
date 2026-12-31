@@ -16,6 +16,7 @@ use rusty_core_codec::{
         PhoneTraffic, QerId, RemoveFar, RemovePdr, Seid, SessionDeletionRequest,
         SessionEstablishmentRequest, SourceInterface, UpdateFar, UpdateQer,
     },
+    rate::Way,
     traffic::{Amount, IpPacket, TunnelDatagram},
 };
 use rusty_core_node::{Input, NodeId};
@@ -33,10 +34,10 @@ pub(crate) const HTTPS: u16 = 443;
 pub(crate) const AT_GNB: u32 = 0x77;
 
 /// Numbers of rules. A pair of detection and forwarding rule has the same number.
-const UPLINK: u16 = 1;
+pub(crate) const UPLINK: u16 = 1;
 pub(crate) const DOWNLINK: u16 = 2;
 
-fn qfi(number: u8) -> Qfi {
+pub(crate) fn qfi(number: u8) -> Qfi {
     Qfi::new(number).unwrap()
 }
 
@@ -52,7 +53,7 @@ pub(crate) fn udp(source: (Ipv4Addr, u16), destination: (Ipv4Addr, u16)) -> Vec<
     packet
 }
 
-fn from_phone() -> Vec<u8> {
+pub(crate) fn from_phone() -> Vec<u8> {
     udp((PHONE, 40_000), (SERVER, DNS))
 }
 
@@ -74,7 +75,7 @@ pub(crate) fn in_tunnel(
     packet.encode().unwrap()
 }
 
-fn uplink_flow(flow: u8) -> PduSessionContainer {
+pub(crate) fn uplink_flow(flow: u8) -> PduSessionContainer {
     PduSessionContainer::Uplink(Uplink::new(qfi(flow)))
 }
 
@@ -118,7 +119,7 @@ fn forward_to_gnb(id: u16, teid: u32) -> CreateFar {
     })
 }
 
-fn qer(id: u32, flow: u8) -> CreateQer {
+pub(crate) fn qer(id: u32, flow: u8) -> CreateQer {
     CreateQer {
         id: QerId(id),
         correlation: None,
@@ -181,7 +182,7 @@ impl Running {
     }
 
     /// The phone sends a packet in flow 9.
-    fn uplink(&mut self, packet: &[u8]) -> Vec<(NodeId, Message)> {
+    pub(crate) fn uplink(&mut self, packet: &[u8]) -> Vec<(NodeId, Message)> {
         let tunnel = self.tunnel;
         self.n3(in_tunnel(
             tunnel,
@@ -199,7 +200,7 @@ impl Running {
     }
 
     #[track_caller]
-    fn forwards_uplink(&mut self, packet: &[u8]) {
+    pub(crate) fn forwards_uplink(&mut self, packet: &[u8]) {
         assert_eq!(self.uplink(packet), [on_n6(INTERNET, packet)]);
         assert_eq!(self.bench.events, []);
     }
@@ -213,16 +214,45 @@ impl Running {
     }
 
     #[track_caller]
-    fn drops_uplink(&mut self, packet: &[u8], reason: DropReason) {
+    pub(crate) fn drops_uplink(&mut self, packet: &[u8], reason: DropReason) {
         assert_eq!(self.uplink(packet), []);
         self.dropped(Some(self.id), reason, packet.len());
     }
 
     #[track_caller]
-    fn drops_downlink(&mut self, packet: Vec<u8>, session: Option<Seid>, reason: DropReason) {
+    pub(crate) fn drops_downlink(
+        &mut self,
+        packet: Vec<u8>,
+        session: Option<Seid>,
+        reason: DropReason,
+    ) {
         let length = packet.len();
         assert_eq!(self.downlink(packet), []);
         self.dropped(session, reason, length);
+    }
+
+    /// Nothing may pass in this direction.
+    #[track_caller]
+    pub(crate) fn stops(&mut self, way: Way, packet: Vec<u8>) {
+        let amount = Amount {
+            packets: 1,
+            octets: packet.len() as u64,
+        };
+        let sent = match way {
+            Way::Uplink => self.uplink(&packet),
+            Way::Downlink => self.downlink(packet),
+        };
+        assert_eq!(sent, []);
+        assert_eq!(self.bench.events, [self.stopped(way, amount)]);
+    }
+
+    pub(crate) fn stopped(&self, way: Way, amount: Amount) -> Event {
+        Event::Stopped {
+            session: self.id,
+            phone: Some(PHONE),
+            way,
+            amount,
+        }
     }
 
     /// Nothing but this was reported.
@@ -271,7 +301,7 @@ impl Running {
 }
 
 /// A packet as it goes to a data network.
-fn on_n6(to: NodeId, packet: &[u8]) -> (NodeId, Message) {
+pub(crate) fn on_n6(to: NodeId, packet: &[u8]) -> (NodeId, Message) {
     let packet = IpPacket {
         octets: packet.to_vec(),
         stands_for: None,
@@ -297,6 +327,7 @@ fn packets_are_forwarded_both_ways() {
         downlink: packets(2),
         dropped: Amount::default(),
         no_room: Amount::default(),
+        not_wanted: Amount::default(),
     };
     assert_eq!(upf.traffic(), expected);
 }
@@ -447,14 +478,25 @@ fn a_gate_closes_one_direction() {
         if uplink_open {
             upf.forwards_uplink(&from_phone());
         } else {
-            upf.drops_uplink(&from_phone(), DropReason::GateClosed);
+            upf.stops(Way::Uplink, from_phone());
         }
         if downlink_open {
             upf.forwards_downlink(to_phone(), AT_GNB, 9);
         } else {
-            upf.drops_downlink(to_phone(), Some(id), DropReason::GateClosed);
+            upf.stops(Way::Downlink, to_phone());
         }
     }
+    let one = |packet: Vec<u8>| Amount {
+        packets: 1,
+        octets: packet.len() as u64,
+    };
+    let expected = Traffic {
+        uplink: one(from_phone()),
+        downlink: one(to_phone()),
+        dropped: one(from_phone()).plus(one(to_phone())),
+        ..Traffic::default()
+    };
+    assert_eq!(upf.traffic(), expected);
 }
 
 /// One closed gate is enough, whichever rule has it.
@@ -466,7 +508,7 @@ fn every_gate_has_to_be_open() {
         request.qers.push(closed);
         request.pdrs[0].qers.push(QerId(2));
     });
-    upf.drops_uplink(&from_phone(), DropReason::GateClosed);
+    upf.stops(Way::Uplink, from_phone());
 }
 
 #[test]
@@ -738,6 +780,7 @@ fn examples_are_counted_for_all_that_they_stand_for() {
         downlink: amount,
         dropped: amount,
         no_room: Amount::default(),
+        not_wanted: Amount::default(),
     };
     assert_eq!(upf.traffic(), expected);
 }

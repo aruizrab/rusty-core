@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::time::Duration;
 
-use rusty_core_types::{GnbId, Plmn, Snssai};
+use rusty_core_types::{Gather as _, GnbId, Plmn, Snssai};
 use serde::de::Error as _;
 use serde::{Deserialize, Deserializer};
 
@@ -153,7 +153,7 @@ pub(crate) struct Mebibytes(pub(crate) u32);
 
 impl<'de> Deserialize<'de> for Mebibytes {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let why = "a size in MiB has to be a number from 1 to 4294967295";
+        let why = "a size in MiB has to be a whole number up to 4294967295";
         let size = u32::deserialize(deserializer);
         size.map(Self).map_err(|_| D::Error::custom(why))
     }
@@ -425,9 +425,9 @@ impl File {
             let gnbs = gnbs.value.into_iter().map(|gnb| {
                 let addresses = gnb.addresses.value.into_iter();
                 let addresses = addresses.map(|address| address.value.to_canonical());
-                (gnb.id.value, addresses.collect())
+                (gnb.id.value, addresses.gather())
             });
-            gnbs.collect()
+            gnbs.gather()
         });
         let every = self.capture.measure_every;
         let limit = self.capture.size_limit_mib;

@@ -119,13 +119,33 @@ fn rejects_what_it_does_not_understand() {
             "seed: 2",
             "duplicate mapping key `seed`",
         ),
-        ("seed: 1", "seed: -1", "seed:", "invalid u64"),
-        ("seed: 1", "seed: 010", "seed:", "invalid u64"),
+        ("seed: 1", "seed: -1", "seed:", "expected u64"),
+        (
+            "seed: 1",
+            "seed: 007",
+            "seed:",
+            "expected a whole number, but this is 007",
+        ),
+        (
+            "seed: 1",
+            "seed: 18446744073709551616",
+            "seed:",
+            "expected a whole number, but this is 18446744073709551616",
+        ),
+        ("seed: 1", "seed: 1.5", "seed:", "expected a whole number"),
+        ("seed: 1", "seed: one", "seed:", "expected a whole number"),
+        (
+            "timeline:\n",
+            "timeline:\n  null: {at: 1s, who: phone-1, do: register}\n",
+            "null:",
+            "null is not allowed here",
+        ),
+        ("seed: 1", "seed: 010", "seed:", "expected a whole number"),
         (
             "export_keys: true",
             "export_keys: yes",
             "export_keys:",
-            "true or false expected",
+            "expected a boolean",
         ),
         (
             "at: 1s",
@@ -523,7 +543,14 @@ fn places_of_words(schema: &Value, at: &str) -> BTreeSet<String> {
 }
 
 /// Where the schema expects a word, how to get a word there in the example, and one of them.
-const WORDS: [(&str, &str, &str, &str); 24] = [
+const WORDS: [(&str, &str, &str, &str); 25] = [
+    (
+        "/$defs/FirstRenewal/anyOf/1",
+        "gnbs:\n",
+        "  pcf: {}\ncontracts:\n  c: {data: {included: 1GB, renews_every: 1h, \
+             first_renewal: WORD, then: stop}}\ngnbs:\n",
+        "random",
+    ),
     (
         "/$defs/StepFile/properties/session_type",
         "do: deregister",
@@ -618,29 +645,28 @@ const WORDS: [(&str, &str, &str, &str); 24] = [
         "5g_aka",
     ),
     (
-        "/$defs/GroupFile/properties/device",
-        "timeline:",
-        "groups:\n  a: {count: 1, first_supi: imsi-999700000000002, gnbs: [gnb-1], \
-             open_session_after: 1ms, device: WORD}\ntimeline:",
-        "camera",
-    ),
-    (
         "/$defs/ProfileFile/properties/subscription",
         "timeline:",
         "profiles:\n  a: {subscription: WORD}\ntimeline:",
         "wrong_key",
     ),
     (
+        "/$defs/ChangedPreset/properties/subscription/anyOf/0",
+        "timeline:",
+        "profiles:\n  a: {preset: simple_phone/1, subscription: WORD}\ntimeline:",
+        "wrong_key",
+    ),
+    (
+        "/$defs/ChangedPreset/properties/authentication/anyOf/0",
+        "timeline:",
+        "profiles:\n  a: {preset: simple_phone/1, authentication: WORD}\ntimeline:",
+        "5g_aka",
+    ),
+    (
         "/$defs/ProfileFile/properties/authentication",
         "timeline:",
         "profiles:\n  a: {authentication: WORD}\ntimeline:",
         "5g_aka",
-    ),
-    (
-        "/$defs/ProfileFile/properties/device",
-        "timeline:",
-        "profiles:\n  a: {open_session_after: 1ms, device: WORD}\ntimeline:",
-        "camera",
     ),
     (
         "/$defs/Link/properties/interface",
@@ -683,8 +709,16 @@ const WORDS: [(&str, &str, &str, &str); 24] = [
 #[test]
 fn rejects_a_map_in_place_of_a_word() {
     let schema = serde_json::from_str(&json_schema()).expect("a schema in JSON");
-    let tested = WORDS.map(|(place, ..)| place.to_owned());
-    assert_eq!(places_of_words(&schema, ""), BTreeSet::from(tested));
+    let mut tested = BTreeSet::from(WORDS.map(|(place, ..)| place.to_owned()));
+    for kind in [
+        "Rate", "Size", "Delay", "Time", "Phones", "Count", "Packets",
+    ] {
+        tested.insert(format!("/$defs/{kind}OrNone/anyOf/1"));
+        tested.insert(format!("/$defs/Changed{kind}/anyOf/2"));
+    }
+    tested.insert("/$defs/ChangedRoom/anyOf/2".to_owned());
+    tested.insert("/$defs/Then/anyOf/0".to_owned());
+    assert_eq!(places_of_words(&schema, ""), tested);
 
     for (_, from, to, word) in WORDS {
         let written = |value: &str| edited(from, &to.replace("WORD", value));
@@ -693,6 +727,40 @@ fn rejects_a_map_in_place_of_a_word() {
             let yaml = written(&format!("{{{word}:{nothing}}}"));
             let problems = Scenario::parse(&yaml).expect_err(&yaml);
             assert_eq!(problems[0].message, "expected string scalar");
+        }
+    }
+    // The word that stands among maps.
+    let then = |then: &str| {
+        let data = format!(
+            "  pcf: {{}}\ncontracts:\n  c: {{data: {{included: 1GB, then: {then}}}}}\ngnbs:\n"
+        );
+        edited("gnbs:\n", &data)
+    };
+    assert!(Scenario::parse(&then("stop")).is_ok());
+    rejects(
+        &then("{stop: }"),
+        &[("c:", "unknown field `stop`, expected `slow_down`")],
+    );
+    // The word of limits, which stands among numbers.
+    let cell = |new: &str| format!("limits: {{cell: {{{new}}}}}\ngnbs:");
+    let step =
+        |new: &str| format!("timeline:\n  a: {{at: 1s, who: gnb-1, do: change_limits, {new}}}");
+    for key in ["downlink", "queue", "delay", "phones"] {
+        for (from, to) in [
+            ("gnbs:", &cell as &dyn Fn(&str) -> String),
+            ("timeline:", &step),
+        ] {
+            assert!(Scenario::parse(&edited(from, &to(&format!("{key}: none")))).is_ok());
+            let yaml = edited(from, &to(&format!("{key}: {{none: }}")));
+            let problems = Scenario::parse(&yaml).expect_err(&yaml);
+            let expected = if key == "delay" {
+                // It can be a map with other keys.
+                "unknown field `none`, expected one of `from`, `to`, `one_of`, `each_time`, `median`, \
+                 `average`, `at_most`"
+            } else {
+                "invalid type: map, expected a limit or `none`"
+            };
+            assert_eq!(problems[0].message, expected);
         }
     }
     let block = edited("do: register", "do:\n      register:");
@@ -828,6 +896,50 @@ fn a_gnb_can_let_quiet_phones_go() {
     );
 }
 
+#[test]
+fn a_gnb_can_let_quiet_phones_rest() {
+    let area = "    tracking_area: \"000001\"";
+    let with = |keys: &str| edited(area, &format!("{area}\n    {keys}"));
+    let default = Scenario::parse(EXAMPLE).unwrap();
+    let mut gnbs = default.gnbs.values();
+    assert!(gnbs.all(|gnb| gnb.rest_after.is_none()));
+    assert!(!default.network.report_rests);
+    for keys in [
+        "rest_after: 1s",
+        "rest_after: 1s\n    inactivity_timer: 1001ms",
+    ] {
+        let scenario = Scenario::parse(&with(keys)).unwrap();
+        let mut rests = scenario.gnbs.values().map(|gnb| gnb.rest_after);
+        assert_eq!(rests.next(), Some(Some(Duration::from_secs(1))));
+        assert_ne!(scenario.hash(), default.hash());
+    }
+    let short = with("rest_after: 999ms");
+    rejects(&short, &[("rest_after:", "has to be at least `1s`")]);
+    let late = with("inactivity_timer: 5s\n    rest_after: 5s");
+    let expected = "`rest_after` has to be less than the `inactivity_timer`";
+    rejects(&late, &[("rest_after:", expected)]);
+}
+
+#[test]
+fn a_network_can_know_which_phones_rest() {
+    let area = "    tracking_area: \"000001\"";
+    let restful = edited(area, &format!("{area}\n    rest_after: 5s"));
+    let with = |yaml: &str, reports: bool| {
+        let network = format!("network:\n  report_rests: {reports}");
+        yaml.replacen("network:", &network, 1)
+    };
+    let before = Scenario::parse(&restful).unwrap();
+    let silent = Scenario::parse(&with(&restful, false)).unwrap();
+    assert_eq!(silent.hash(), before.hash());
+    let known = Scenario::parse(&with(&restful, true)).unwrap();
+    assert!(known.network.report_rests);
+    assert_ne!(known.hash(), before.hash());
+    // No phone rests.
+    assert!(Scenario::parse(&with(EXAMPLE, false)).is_ok());
+    let expected = "`report_rests` needs a gNB with `rest_after`";
+    rejects(&with(EXAMPLE, true), &[("report_rests:", expected)]);
+}
+
 /// Phones can be told only some times (TS 24.008 §10.5.7.4a).
 #[test]
 fn a_network_says_how_often_phones_say_that_they_are_there() {
@@ -845,6 +957,28 @@ fn a_network_says_how_often_phones_say_that_they_are_there() {
     for time in ["0s", "3s", "2500ms", "54min", "9921h"] {
         let expected = ("periodic_update:", "phones cannot be told this time");
         rejects(&with(time), &[expected]);
+    }
+}
+
+/// The UPF is told whole seconds, and 0 would mean never (TS 29.244 §8.2.83).
+#[test]
+fn a_network_says_how_long_a_session_may_be_quiet() {
+    let with = |time: &str| {
+        let network = format!("network:\n  session_inactivity_timer: {time}");
+        edited("network:", &network)
+    };
+    let default = Scenario::parse(EXAMPLE).unwrap();
+    assert_eq!(default.network.session_inactivity_timer, None);
+    for (time, seconds) in [("1s", 1), ("5min", 300), ("4294967295s", u32::MAX.into())] {
+        let scenario = Scenario::parse(&with(time)).unwrap();
+        let expected = Some(Duration::from_secs(seconds));
+        assert_eq!(scenario.network.session_inactivity_timer, expected);
+        assert_ne!(scenario.hash(), default.hash());
+    }
+    for time in ["0s", "999ms", "1500ms", "4294967296s"] {
+        let expected = "`session_inactivity_timer` has to be a number of whole seconds, from `1s` to \
+                        `4294967295s`";
+        rejects(&with(time), &[("session_inactivity_timer:", expected)]);
     }
 }
 

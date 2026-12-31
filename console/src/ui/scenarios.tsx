@@ -1,6 +1,6 @@
-import { useSignal } from "@preact/signals";
-import { useEffect, useRef } from "preact/hooks";
-import { problem, runScenario, screen } from "../state.ts";
+import { useRef } from "preact/hooks";
+import { EMPTY, textOf } from "../build/scenario.ts";
+import { build, drafts, problem, runScenario } from "../state.ts";
 
 /** More would only stop the page that shows it. The largest of the repository has a few thousand octets. */
 const LARGEST = 1 << 20;
@@ -16,7 +16,7 @@ const READY: [name: string, words: string][] = [
 
 const isReady = (name: string | null) => READY.some(([ready]) => ready === name);
 
-async function textOf(name: string): Promise<string> {
+async function load(name: string): Promise<string> {
   const answer = await fetch(`scenarios/${name}.yaml`).catch(() => undefined);
   if (!answer?.ok) throw new Error("The scenario could not be loaded.");
   return answer.text();
@@ -24,7 +24,7 @@ async function textOf(name: string): Promise<string> {
 
 /** Starts one of them, because a button or an address says so. */
 function runReady(name: string): void {
-  void runScenario(name, () => textOf(name));
+  void runScenario(name, () => load(name));
   // As long as it is open, so that it can be reloaded and shared.
   history.replaceState(null, "", `?run=${name}`);
 }
@@ -37,23 +37,8 @@ export function runFromAddress(): void {
   else problem.value = "The address names a scenario that does not come with this page.";
 }
 
-/** What was written last, so that a mistake can be corrected. */
-let draft: { name: string; text: string } | undefined;
-
 export function Scenarios() {
-  const own = useSignal(draft);
   const input = useRef<HTMLInputElement>(null);
-  useEffect(() => {
-    draft = own.value;
-  }, [own.value]);
-  const write = async (name: string) => {
-    const before = own.value;
-    const text = await textOf(name).catch((error: Error) => error);
-    // Something else may have been chosen meanwhile.
-    if (own.value !== before || screen.value.is !== "start") return;
-    if (text instanceof Error) problem.value = text.message;
-    else own.value = { name, text };
-  };
   return (
     <>
       <h2>Run a network in this browser</h2>
@@ -70,70 +55,40 @@ export function Scenarios() {
           </li>
         ))}
       </ul>
-      {own.value ? (
-        <form
-          onSubmit={(event) => {
-            event.preventDefault();
-            if (!own.value) return;
-            const { name, text } = own.value;
-            void runScenario(name, () => text);
+      <h2>Build a network</h2>
+      <p>Place gNBs and phones with the mouse, or write the scenario file. Both are the same.</p>
+      <div class="choices">
+        <button type="button" class="main" onClick={() => build("My network", EMPTY)}>
+          Start with nothing
+        </button>
+        {drafts.value.map(({ name, history }) => (
+          <button key={name} type="button" onClick={() => build(name, textOf(history))}>
+            Go on with {name}
+          </button>
+        ))}
+        <button type="button" onClick={() => input.current?.click()}>
+          Choose a scenario file
+        </button>
+        <input
+          ref={input}
+          // Without `accept`, because phones know no type for these files and would not let anybody choose one.
+          type="file"
+          hidden
+          onChange={async ({ currentTarget }) => {
+            const [file] = currentTarget.files ?? [];
+            currentTarget.value = "";
+            problem.value = undefined;
+            if (!file) return;
+            if (file.size > LARGEST) {
+              problem.value = `${file.name} is too large for a scenario. If it is a recorded run, open it further below.`;
+            } else {
+              // `file.text()` drops the byte order mark, and then it would also be gone when somebody saves the file.
+              const decoder = new TextDecoder("utf-8", { ignoreBOM: true });
+              build(file.name, decoder.decode(await file.arrayBuffer()), true);
+            }
           }}
-        >
-          <label class="own">
-            Your scenario, in{" "}
-            <a target="_blank" href="https://github.com/aruizrab/rusty-core/blob/main/docs/scenarios.md" rel="noopener">
-              this format
-            </a>
-            <textarea
-              rows={16}
-              spellcheck={false}
-              autocapitalize="off"
-              autocorrect="off"
-              value={own.value.text}
-              onInput={({ currentTarget }) => {
-                own.value = { name: "Your scenario", text: currentTarget.value };
-              }}
-            />
-          </label>
-          <div class="choices">
-            <button type="submit" class="main">
-              Run it
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                own.value = undefined;
-              }}
-            >
-              Close it
-            </button>
-          </div>
-        </form>
-      ) : (
-        <div class="choices">
-          <button type="button" onClick={() => write("one-ping")}>
-            Write your own
-          </button>
-          <button type="button" onClick={() => input.current?.click()}>
-            Choose a scenario file
-          </button>
-          <input
-            ref={input}
-            // Without `accept`, because phones know no type for these files and would not let anybody choose one.
-            type="file"
-            hidden
-            onChange={async ({ currentTarget }) => {
-              const [file] = currentTarget.files ?? [];
-              currentTarget.value = "";
-              problem.value = undefined;
-              if (!file) return;
-              if (file.size > LARGEST) {
-                problem.value = `${file.name} is too large for a scenario. If it is a recorded run, open it further below.`;
-              } else own.value = { name: file.name, text: await file.text() };
-            }}
-          />
-        </div>
-      )}
+        />
+      </div>
     </>
   );
 }

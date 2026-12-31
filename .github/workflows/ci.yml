@@ -10,13 +10,6 @@ on:
 
 permissions: {}
 
-# The run of a draft has a group of its own. Otherwise the run that starts when it is ready would
-# cancel it, which leaves a failed check, and wait until the last job of the draft has a machine.
-# So has each commit on main, because GitHub cancels a waiting run when another one of its group comes.
-concurrency:
-  group: ci-${{ github.ref }}${{ github.event.pull_request.draft && '-draft' || '' }}${{ github.event_name == 'push' && github.sha || '' }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
-
 env:
   CARGO_TERM_COLOR: always
   # rust-cache does not look at the root Cargo.toml. After a change there of how dependencies
@@ -27,9 +20,17 @@ env:
 
 # A draft cannot be merged. So it gets only the quick jobs, and all of them once it is ready for
 # review, because all branches together share 20 machines.
+#
+# A new run for a pull request cancels the jobs of the one before it. So each job that `ci` needs has a group. One
+# for the whole workflow would make the new run wait until `ci` of the old one, which runs always, has a machine.
+# The jobs of a draft have groups of their own, because cancelling them once it is ready leaves a failed check.
+# Outside of pull requests each run has its own groups, so that every commit on main gets all checks.
 jobs:
   rust:
     name: Format, lint, test, docs
+    concurrency:
+      group: ci-rust-${{ github.event.pull_request.number || github.run_id }}-${{ github.event.pull_request.draft }}
+      cancel-in-progress: true
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:
@@ -47,10 +48,12 @@ jobs:
       - run: cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
       - run: scripts/version-tests.sh
       - run: cargo test --workspace --all-features --locked
+      - run: scripts/check-presets.sh
       - run: cargo run --locked -- sim scenarios/one-gnb.yaml
       - run: cargo run --locked -- sim scenarios/one-registration.yaml
       - run: cargo run --locked -- sim scenarios/one-ping.yaml
       - run: cargo run --locked -- sim scenarios/mixed-group.yaml
+      - run: cargo run --locked -- sim scenarios/devices.yaml
       - run: cargo run --locked -- sim scenarios/two-groups.yaml
       - run: cargo run --locked -- sim scenarios/crowd.yaml
       - run: cargo run --locked -- sim scenarios/dead-battery.yaml
@@ -58,10 +61,15 @@ jobs:
       - run: cargo run --locked -- sim scenarios/slices.yaml
       - run: cargo run --locked -- sim scenarios/slice-outages.yaml
       - run: cargo run --locked -- sim scenarios/policy-changes.yaml
+      - run: cargo run --locked -- sim scenarios/contracts.yaml
+      - run: cargo run --locked -- sim scenarios/included-data.yaml
+      - run: cargo run --locked -- sim scenarios/crowded-cell.yaml
+      - run: cargo run --locked -- sim scenarios/busy-core.yaml
       - run: cargo run --locked -- sim scenarios/traffic.yaml
       - run: cargo run --locked -- sim scenarios/apps.yaml
       - run: cargo run --locked -- sim scenarios/several-upfs.yaml
       - run: cargo run --locked -- sim scenarios/moving-phones.yaml
+      - run: cargo run --locked -- sim scenarios/single-phones.yaml
       - run: cargo run --locked -- sim scenarios/crash-at-handover.yaml
       - run: cargo run --locked -- sim scenarios/faults.yaml
       - run: cargo run --locked -- sim scenarios/power-cut.yaml
@@ -75,6 +83,9 @@ jobs:
   codec:
     name: Wireshark, DuckDB, Prometheus and fuzzing
     if: ${{ !github.event.pull_request.draft }}
+    concurrency:
+      group: ci-codec-${{ github.event.pull_request.number || github.run_id }}-${{ github.event.pull_request.draft }}
+      cancel-in-progress: true
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     permissions:
@@ -116,6 +127,9 @@ jobs:
   sctp:
     name: Our SCTP against that of the Linux kernel
     if: ${{ !github.event.pull_request.draft }}
+    concurrency:
+      group: ci-sctp-${{ github.event.pull_request.number || github.run_id }}-${{ github.event.pull_request.draft }}
+      cancel-in-progress: true
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
@@ -139,6 +153,9 @@ jobs:
   repeatable:
     name: Same bytes on every run
     if: ${{ !github.event.pull_request.draft }}
+    concurrency:
+      group: ci-repeatable-${{ github.event.pull_request.number || github.run_id }}-${{ github.event.pull_request.draft }}
+      cancel-in-progress: true
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
@@ -161,6 +178,9 @@ jobs:
   browser:
     name: The core in a browser
     if: ${{ !github.event.pull_request.draft }}
+    concurrency:
+      group: ci-browser-${{ github.event.pull_request.number || github.run_id }}-${{ github.event.pull_request.draft }}
+      cancel-in-progress: true
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
@@ -183,6 +203,9 @@ jobs:
 
   console:
     name: Web console
+    concurrency:
+      group: ci-console-${{ github.event.pull_request.number || github.run_id }}-${{ github.event.pull_request.draft }}
+      cancel-in-progress: true
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -205,6 +228,9 @@ jobs:
   scale:
     name: Speed and memory with 100,000 phones
     if: ${{ !github.event.pull_request.draft }}
+    concurrency:
+      group: ci-scale-${{ github.event.pull_request.number || github.run_id }}-${{ github.event.pull_request.draft }}
+      cancel-in-progress: true
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     permissions:
@@ -242,6 +268,9 @@ jobs:
   container:
     name: Container image, also with outside simulators
     if: ${{ !github.event.pull_request.draft }}
+    concurrency:
+      group: ci-container-${{ github.event.pull_request.number || github.run_id }}-${{ github.event.pull_request.draft }}
+      cancel-in-progress: true
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     permissions:
@@ -280,6 +309,9 @@ jobs:
   unused:
     name: Architecture rules, unused dependencies and files
     if: ${{ !github.event.pull_request.draft }}
+    concurrency:
+      group: ci-unused-${{ github.event.pull_request.number || github.run_id }}-${{ github.event.pull_request.draft }}
+      cancel-in-progress: true
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
@@ -301,6 +333,9 @@ jobs:
 
   dependencies:
     name: Dependency licenses and advisories
+    concurrency:
+      group: ci-dependencies-${{ github.event.pull_request.number || github.run_id }}-${{ github.event.pull_request.draft }}
+      cancel-in-progress: true
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -316,6 +351,9 @@ jobs:
 
   workflows:
     name: Workflow and script checks
+    concurrency:
+      group: ci-workflows-${{ github.event.pull_request.number || github.run_id }}-${{ github.event.pull_request.draft }}
+      cancel-in-progress: true
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:

@@ -9,6 +9,9 @@
 //! new connection when it needs one, as after a handover that failed. The time that it takes to count bad
 //! signals before T310 starts (N310) is left out.
 //!
+//! One that rests looks for another gNB at once, like one without a connection, and goes on resting
+//! without any (TS 38.304 §5.2.7). If it has something to say then, it cannot come back, and has no connection any more.
+//!
 //! A phone that hears no gNB keeps what it wants for later (TS 24.501 §5.2.2.3.6 and
 //! §5.2.3.2.6). No attempt counts, because none was made.
 
@@ -39,15 +42,20 @@ impl Phone {
         }
     }
 
+    /// Whether the phone only listens, because it has no connection or rests.
+    fn is_quiet(&self) -> bool {
+        !self.has_radio() || self.rests_quietly()
+    }
+
     pub(crate) fn hears_nothing_from(&mut self, gnb: NodeId, ctx: &mut Ctx<'_>) {
         if !ctx.is_silent(gnb) || !self.noticed_gnbs().any(|own| own == gnb) {
             return;
         }
         if self.gnb != gnb {
             self.lose_second(ctx);
-        } else if !self.has_radio() {
+        } else if self.is_quiet() {
             self.look_for_cell(ctx);
-        } else if !matches!(self.reach, Reach::Silent(_)) {
+        } else if !matches!(self.reach, Reach::Silent(_) | Reach::None) {
             self.stop_waiting_for_room(ctx);
             self.reach = Reach::Silent(ctx.set_timer(T310, Timer::Silence));
         }
@@ -80,7 +88,7 @@ impl Phone {
         if !ctx.is_silent(at) {
             return;
         }
-        if self.has_radio() {
+        if !self.is_quiet() {
             ctx.emit(|| Event::RadioLinkFailed { at });
             self.stop_arriving(ctx);
             if self.waits_for_release() {
@@ -89,12 +97,12 @@ impl Phone {
                 self.handle_downlink(Downlink::Release, ctx);
             }
         }
-        if !self.has_radio() && ctx.is_silent(self.gnb) && self.uses_radio() {
+        if self.is_quiet() && ctx.is_silent(self.gnb) && self.uses_radio() {
             self.look_for_cell(ctx);
         }
     }
 
-    /// The gNB of a phone without a connection is off.
+    /// The gNB of a phone that only listens is off.
     fn look_for_cell(&mut self, ctx: &mut Ctx<'_>) {
         self.choose_gnb(ctx);
         if ctx.is_silent(self.gnb) {
@@ -105,6 +113,7 @@ impl Phone {
             self.try_again(ctx);
         }
         self.check_area(ctx);
+        self.may_have_left(ctx);
     }
 
     /// There is no gNB that the phone can use.

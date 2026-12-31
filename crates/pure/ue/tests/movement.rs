@@ -367,10 +367,18 @@ fn a_phone_without_a_list_of_areas_says_nothing() {
     );
 }
 
+/// A gNB says at the end that it heard the phone, if the phone waits for that.
 fn run(sim: &mut Sim<Phone>, seconds: u64) -> Log {
     let mut log = Log::default();
     let end = sim.now().after(Duration::from_secs(seconds));
     sim.run_until(end, &mut log);
+    if let Some((gnb, Uplink::Connect { attempt, .. })) = log.sent.last()
+        && let Some(attempt) = *attempt
+    {
+        let heard = Message::Downlink(Downlink::Heard(attempt));
+        sim.send(*gnb, PHONE, heard, &mut ());
+        sim.run_until(end, &mut log);
+    }
     log
 }
 
@@ -439,6 +447,7 @@ fn keeps_the_gnb_until_it_has_ended_the_connection() {
         register_again: true,
         access: AccessType::ThreeGpp,
         cause: None,
+        wait: None,
     });
     assert_eq!(did.len(), 2, "{did:?}");
     assert_eq!(measured(&bench.wait(Duration::from_secs(9))), WEST);
@@ -463,6 +472,7 @@ fn keeps_the_gnb_that_it_asks_for_a_service() {
     assert_eq!(measured(&bench.wait(Duration::from_secs(4))), WEST);
     assert_eq!(measured(&bench.wait(Duration::from_secs(10))), WEST);
     bench.radio(Downlink::Reject { wait: None });
+    bench.send(USER, Message::Command(Command::CloseSession(id(1))));
     assert_eq!(measured(&bench.wait(Duration::from_secs(10))), EAST);
 }
 
@@ -494,6 +504,81 @@ fn drops_the_connection_of_the_old_gnb_before_it_uses_another() {
     assert_eq!(log.sent[0], (WEST, Uplink::Release));
     assert_eq!(connected_to(&log), [EAST]);
     assert_eq!(log.sent.len(), 2);
+}
+
+/// What the first gNB sent may still be on its way when the phone comes back from another one.
+#[test]
+fn a_connection_has_a_number_at_each_gnb_where_it_dropped_one() {
+    let mut sim = moving();
+    let mut log = Log::default();
+    for seconds in [0, 60, 160] {
+        sim.run_until(Time::ZERO.after(Duration::from_secs(seconds)), &mut log);
+        sim.send(USER, PHONE, Message::Command(Command::Register), &mut log);
+    }
+    sim.run_until(sim.now(), &mut log);
+
+    let connections = log.sent.iter().filter_map(|(gnb, uplink)| match uplink {
+        Uplink::Connect { attempt, .. } => Some((*gnb, attempt.is_some())),
+        _ => None,
+    });
+    let mut connections: Vec<_> = connections.collect();
+    connections.dedup_by_key(|(gnb, _)| *gnb);
+    assert_eq!(connections, [(WEST, false), (EAST, false), (WEST, true)]);
+}
+
+/// The phone waits for the end of the connection with which it says that it leaves, and that of an earlier one can come
+/// first.
+#[test]
+fn an_older_end_does_not_end_the_connection_to_leave() {
+    for older in [Downlink::Release, Downlink::Reject { wait: None }] {
+        let mut bench = Bench::registered_with(moving_config());
+        bench.radio(Downlink::Release);
+        let sim = &mut bench.sim;
+        // It drops this connection for the other one, which the gNB has not heard yet when the end arrives.
+        let open = Command::OpenSession {
+            session: id(1),
+            session_type: SessionType::Ipv4,
+            dnn: None,
+        };
+        sim.send(USER, PHONE, Message::Command(open), &mut ());
+        sim.send(USER, PHONE, Message::Command(Command::SwitchOff), &mut ());
+        sim.send(WEST, PHONE, Message::Downlink(older), &mut ());
+        let left = run(sim, 0);
+        // So the end of the other one is still to come too, and must not end this one.
+        let back = tell(sim, Command::Register);
+        for log in [left, back] {
+            let last = log.sent.last();
+            let is_numbered = matches!(
+                last,
+                Some((
+                    WEST,
+                    Uplink::Connect {
+                        attempt: Some(_),
+                        ..
+                    }
+                ))
+            );
+            assert!(is_numbered, "{last:?}");
+        }
+    }
+}
+
+/// The phone may have sent something when the gNB had already ended its connection.
+#[test]
+fn a_late_answer_does_not_end_a_new_connection() {
+    for command in [Command::Register, Command::SwitchOff] {
+        let mut bench = Bench::registered_with(moving_config());
+        bench.radio(Downlink::Release);
+        let registers = matches!(command, Command::Register);
+        bench.tell(command);
+        assert_eq!(bench.radio(Downlink::NoConnection), []);
+        // It still waits for this.
+        let failed = bench.radio(Downlink::Release);
+        assert_eq!(!failed.is_empty(), registers, "{failed:?}");
+        if !registers {
+            assert_eq!(bench.wait(Duration::from_secs(20)), []);
+        }
+    }
 }
 
 #[test]
@@ -608,6 +693,76 @@ fn asks_for_a_session_that_did_not_move_with_it() {
             _ => false,
         };
         assert!(is_right, "{sent:?}");
+    }
+}
+
+/// The core accepts a request of the phone, but brings no user plane. That says nothing about a gNB to
+/// which the phone went in the meantime, nor about the first one, because it was leaving.
+#[test]
+fn asks_again_at_once_after_a_handover() {
+    let ping = Command::Ping {
+        session: id(1),
+        to: online::HOST,
+    };
+    let asks = |bench: &mut Bench| {
+        let sent = tell(&mut bench.sim, ping.clone()).sent;
+        assert!(sent.len() < 2, "{sent:?}");
+        matches!(sent[..], [(_, Uplink::Nas(_))])
+    };
+    let accept = |bench: &mut Bench, gnb| {
+        let accept = Nas::from(nas::ServiceAccept {
+            sessions: None,
+            not_reactivated: None,
+        });
+        let octets = bench.network.as_mut().unwrap().protect(&accept).unwrap();
+        bench.send(gnb, Message::Downlink(Downlink::Nas(NasPdu(octets))))
+    };
+    for moves_first in [true, false] {
+        let mut bench = Bench::registered_with(moving_config());
+        bench.open(1, 1, online::accept());
+        bench.radio(Downlink::SessionReleased { session: id(1) });
+        assert!(asks(&mut bench));
+        let gnb = if moves_first {
+            hand_over(&mut bench, [WEST, EAST], 0, false);
+            accept(&mut bench, EAST);
+            EAST
+        } else {
+            accept(&mut bench, WEST);
+            assert!(!asks(&mut bench));
+            hand_over(&mut bench, [WEST, EAST], 0, false);
+            hand_over(&mut bench, [EAST, WEST], 0, false);
+            WEST
+        };
+        assert!(asks(&mut bench), "{moves_first}");
+        // Now the phone stays, so it waits.
+        accept(&mut bench, gnb);
+        assert!(!asks(&mut bench));
+    }
+}
+
+/// Its last measurement is long ago, so it has not noticed yet that it is at another gNB.
+#[test]
+fn asks_another_gnb_at_once_without_a_connection() {
+    for (seconds, expected) in [(20, vec![]), (45, vec![EAST])] {
+        let mut config = moving_config();
+        config.movement.as_mut().unwrap().measure_every = Duration::from_secs(70);
+        let mut bench = Bench::registered_with(config);
+        bench.open(1, 1, online::accept());
+        run(&mut bench.sim, seconds);
+        bench.radio(Downlink::SessionReleased { session: id(1) });
+        let ping = || Command::Ping {
+            session: id(1),
+            to: online::HOST,
+        };
+        assert_eq!(tell(&mut bench.sim, ping()).sent.len(), 1);
+        bench.protected(nas::ServiceAccept {
+            sessions: None,
+            not_reactivated: None,
+        });
+        bench.radio(Downlink::Release);
+        run(&mut bench.sim, 9);
+        assert_eq!(bench.phone().gnb(), WEST);
+        assert_eq!(connected_to(&tell(&mut bench.sim, ping())), expected);
     }
 }
 

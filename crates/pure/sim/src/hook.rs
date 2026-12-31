@@ -76,7 +76,7 @@ pub trait Hook<N: Node>: Clone + Serialize + DeserializeOwned {
     }
 
     /// Gives up the messages between two nodes that it keeps, in either direction, because their
-    /// connection is lost. They have to be in the order in which they were sent.
+    /// connection is lost. Those that waited in the same place come in the order in which they were sent.
     fn give_up(
         &mut self,
         _now: Time,
@@ -87,7 +87,7 @@ pub trait Hook<N: Node>: Clone + Serialize + DeserializeOwned {
     }
 
     /// A node loses its state and starts again. The answer is what is lost with it of the messages that the hook
-    /// keeps, in the order in which they were sent.
+    /// keeps. Those that waited in the same place come in the order in which they were sent.
     fn restarted(
         &mut self,
         _now: Time,

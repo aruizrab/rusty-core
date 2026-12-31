@@ -15,7 +15,7 @@ use std::{
 
 use rusty_core_gnb as gnb;
 use rusty_core_node::{EventKind, Observer, RunEvent, Time};
-use rusty_core_scenario::Scenario;
+use rusty_core_scenario::{Authentication, Scenario, Subscription};
 use rusty_core_setup::{AnyNode, Event, Message, Simulation, Timer};
 use rusty_core_types::{PduSessionId, Supi};
 
@@ -215,29 +215,28 @@ fn phones_from_before_during_and_long_after_a_restart_are_served() {
             (202_000, "ping"),
         ],
     ));
-    // The silent phone sends something at last, only to learn what became of its session.
+    // The silent phone sends something at last, only to learn what became of its session. It opens
+    // it again some seconds later.
     timeline.extend(steps("silent", &[(210_000, "ping")]));
     let timeline = in_order(timeline);
     for function in FUNCTIONS {
         for at in [5000, 10_000, 10_500] {
             let fault = format!("  crash: {{at: {at}ms, who: {function}, do: restart}}\n");
             let context = format!("{function} at {at} ms");
-            let mut run = Run::new(&phones, &timeline, &fault, 220);
-            run.until(220_000);
+            let mut run = Run::new(&phones, &timeline, &fault, 230);
+            run.until(230_000);
             let pings = run.pings();
             assert_eq!(pings["during"], 2, "{context}");
             assert_eq!(pings["late"], 1, "{context}");
             assert!(pings["old"] >= 2, "{context}: {pings:?}");
             let left = run.all_agree(&context);
             let loses_sessions = ["amf", "smf", "upf"].contains(&function);
-            let expected: Vec<_> = if loses_sessions {
+            if loses_sessions {
                 assert_eq!(pings["silent"], 0, "{context}");
-                ["old", "during", "late"].map(|name| run.supi(name)).into()
             } else {
                 assert_eq!((pings["old"], pings["silent"]), (3, 1), "{context}");
-                phones.map(|name| run.supi(name)).into()
-            };
-            assert_eq!(left, expected, "{context}");
+            }
+            assert_eq!(left, phones.map(|name| run.supi(name)), "{context}");
         }
     }
 }
@@ -343,8 +342,8 @@ fn a_restart_while_phones_move_and_send_leaves_nothing_behind() {
             let at = 20_000 + seed * 137;
             let fault = format!("  crash: {{at: {at}ms, who: {function}, do: restart}}\n");
             let left = stays_consistent(seed, xn, &fault);
-            // Phones of a group do not open their sessions again.
-            assert_eq!(left, 1, "{function}");
+            // All phones open their sessions again.
+            assert_eq!(left, 11, "{function}");
         }
     }
 }
@@ -393,6 +392,91 @@ fn late_messages_to_the_upf_bring_no_session_back() {
     }
 }
 
+/// A step ended the session, but the phone sleeps and learns only later that it is gone, or it knows
+/// that already and waits before it asks again.
+#[test]
+fn a_session_that_a_step_closed_stays_closed() {
+    let restart = |name, at| format!("  crash: {{at: {at}s, who: {name}, do: restart}}\n");
+    let all = |second| STATEFUL.map(|name| (restart(name, 50), "close_session", second));
+    let mut cases = [all(52), all(100)].concat();
+    // The phone has just learned it from its ping.
+    cases.extend(all(63));
+    for step in ["network_close_session", "network_deregister"] {
+        cases.push((String::new(), step, 60));
+        cases.push((restart("upf", 50), step, 63));
+    }
+    for (fault, step, second) in cases {
+        let mut timeline = vec![(1000, "register"), (2000, "open_session")];
+        if second == 63 {
+            timeline.push((62_000, "ping"));
+        }
+        timeline.push((second * 1000, step));
+        // Now it learns the rest.
+        timeline.push((150_000, "ping"));
+        let mut run = Run::new(&["one"], &in_order(steps("one", &timeline)), &fault, 300);
+        run.until(300_000);
+        let context = format!("{fault}{step} at {second} s");
+        let left = run.phone("one").data_sessions().count();
+        assert_eq!(left, 0, "{context}");
+    }
+}
+
+/// The network refused to update the registration of a phone that waits to ask for its session. To
+/// ask nevertheless would cost it its registration.
+#[test]
+fn a_phone_that_waits_for_its_slice_does_not_ask_for_a_session() {
+    let yaml = "format: 2
+seed: 1
+network: {plmn: 999-70, slices: [\"1\", \"2\"], nssf: {}}
+gnbs: {a: {id: 000001/24, tracking_area: \"000001\", inactivity_timer: 10s}}
+phones: {one: {supi: imsi-999700000000001, gnb: a, requested_slices: [\"1\"]}}
+timeline:
+  join: {at: 1s, who: one, do: register}
+  open: {at: 2s, who: one, do: open_session}
+  crash: {at: 4s, who: upf, do: restart}
+  learn: {at: 5s, who: one, do: ping}
+  away: {at: 6s, for: 60s, who: nssf, do: withdraw_slice, slice: \"1\"}
+capture: {interfaces: []}
+stop: {at: 20min}
+";
+    let scenario = Scenario::parse(yaml).unwrap_or_else(|problems| panic!("{problems:?}"));
+    let mut run = Run {
+        simulation: Simulation::new(&scenario).unwrap(),
+        phones: Vec::new(),
+    };
+    run.until(700_000);
+    assert_eq!(run.phone("one").data_sessions().count(), 0);
+    run.until(1_200_000);
+    assert!(run.phone("one").is_registered());
+    assert_eq!(run.phone("one").data_sessions().count(), 1);
+}
+
+/// A core that is too slow for all phones serves them as soon as it is fast enough again, and not
+/// all at the same moment.
+#[test]
+fn phones_get_their_sessions_after_a_slow_core_recovered() {
+    let phones = ["one", "two", "three", "four", "five"];
+    let start = [(1000, "register"), (3000, "open_session")];
+    let timeline = in_order(phones.iter().flat_map(|name| steps(name, &start)).collect());
+    // The phones give up after 80 seconds.
+    let slow = "  slow: {at: 2s, for: 150s, who: {interface: n4}, do: delay, by: 1min}\n";
+    let mut run = Run::new(&phones, &timeline, slow, 500);
+    let has_session = |run: &Run, name| run.phone(name).data_sessions().next().is_some();
+    run.until(152_000);
+    assert!(!phones.iter().any(|name| has_session(&run, name)));
+    let mut opened = BTreeSet::new();
+    for second in 153..=500_u64 {
+        run.until(second * 1000);
+        let with = phones.iter().filter(|name| has_session(&run, name)).count();
+        opened.insert(with);
+    }
+    assert_eq!(
+        run.all_agree("in the end"),
+        phones.map(|name| run.supi(name))
+    );
+    assert!(opened.len() > 3, "{opened:?}");
+}
+
 /// The gNB learns from the UPF that it lost a session, so nobody waits until the SMF asks the UPF
 /// whether it still works, which can take a minute.
 #[test]
@@ -422,7 +506,11 @@ fn a_packet_is_enough_to_find_out_that_the_upf_restarted() {
     assert_eq!(run.all_agree("after the packet"), []);
     run.until(30_000);
     assert_eq!(run.pings()["sends"], 1);
-    assert_eq!(run.all_agree("in the end"), [run.supi("sends")]);
+    // It has opened its session again too.
+    assert_eq!(
+        run.all_agree("in the end"),
+        phones.map(|name| run.supi(name))
+    );
 }
 
 /// What a former SMF had for a phone comes when the phone has a new session with the same number.
@@ -548,7 +636,8 @@ fn slow_messages_undo_nothing() {
 /// The same while the limits of the sessions change.
 #[test]
 fn slow_messages_leave_no_old_limits() {
-    let change = "who: pcf, do: change_policy, slice: \"1\", uplink: 2Mbps, downlink: 7Mbps";
+    let change =
+        "who: pcf, do: change_policy, slice: \"1\", session_rate: {uplink: 2Mbps, downlink: 7Mbps}";
     for (seed, xn, by) in [
         (2, XN[0], "4s"),
         (6, XN[1], "4s"),
@@ -571,7 +660,7 @@ fn slow_messages_leave_no_old_limits() {
 fn a_late_change_of_a_policy_does_not_bring_old_limits_back() {
     // The ping keeps it connected, or it would get the limits when it comes back.
     let phone = [(1000, "register"), (2000, "open_session"), (15_000, "ping")];
-    let change = "do: change_policy, slice: \"1\", uplink: 1Mbps, downlink: 5Mbps";
+    let change = "do: change_policy, slice: \"1\", session_rate: {uplink: 1Mbps, downlink: 5Mbps}";
     let timeline = format!(
         "{}  slower: {{at: 6s, for: 6s, who: pcf, {change}}}\n",
         in_order(steps("p1", &phone))
@@ -686,7 +775,7 @@ groups:
     mobility: {model: path, speed: 36km/h}
 timeline:
   go: {at: 1s, who: bus, do: register}
-  slower: {at: 31700ms, who: pcf, do: change_policy, slice: \"1\", uplink: 1Mbps, downlink: 5Mbps}
+  slower: {at: 31700ms, who: pcf, do: change_policy, slice: \"1\", session_rate: {uplink: 1Mbps, downlink: 5Mbps}}
   sbi: {at: 20s, for: 40s, who: {interface: sbi}, do: delay, by: 10ms}
   amf: {at: 20s, for: 40s, who: {interface: n2, from: amf}, do: delay, by: 10ms}
   west-n2: {at: 20s, for: 40s, who: {interface: n2, from: west}, do: delay, by: 10ms}
@@ -736,7 +825,7 @@ stop: {{at: 60s}}
 #[test]
 fn a_late_change_is_not_taken_for_the_next_one() {
     let timeline = "
-  slower: {at: 4s, for: 2s, who: pcf, do: change_policy, slice: \"1\", uplink: 1Mbps, downlink: 5Mbps}
+  slower: {at: 4s, for: 2s, who: pcf, do: change_policy, slice: \"1\", session_rate: {uplink: 1Mbps, downlink: 5Mbps}}
   first: {at: 4s, for: 1ms, who: {interface: sbi, from: smf, to: amf}, count: 1, do: delay, by: 6s}
   back: {at: 9s, who: p1, do: ping}
   second: {at: 9s, for: 1ms, who: {interface: sbi, from: smf, to: amf}, skip: 2, count: 1, do: delay, by: 6s}
@@ -765,6 +854,125 @@ fn a_late_question_does_not_take_the_policy_away() {
     assert_eq!(run.all_agree("in the end").len(), 1);
 }
 
+/// The UPF has forgotten its answer when the first request arrives, and makes a second session with the
+/// address of the phone.
+#[test]
+fn a_very_late_request_to_the_upf_does_not_cut_a_phone_off() {
+    let mut phone = vec![(1000, "register"), (2000, "open_session")];
+    phone.extend((1..=10).map(|round| (round * 10_000 - 5000, "ping")));
+    let timeline = in_order(steps("p1", &phone));
+    for what in ["do: delay, by: 30s", "do: duplicate, by: 26s"] {
+        let who = "{interface: n4, from: smf}";
+        let fault = format!("  late: {{at: 2s, for: 1ms, who: {who}, count: 1, {what}}}\n");
+        let mut run = Run::new(&["p1"], &timeline, &fault, 120);
+        run.until(120_000);
+        assert_eq!(run.pings()["p1"], 10, "{what}");
+        assert_eq!(run.all_agree(what).len(), 1);
+    }
+}
+
+/// Whenever the AUSF restarts, also while the phone answers a challenge that it then does not know.
+#[test]
+fn a_phone_registers_although_the_ausf_restarts() {
+    let timeline = in_order(steps("p1", &[(1000, "register")]));
+    let slow = "  slow: {at: 0s, who: {interface: sbi}, do: delay, by: 10ms, fault: false}\n";
+    for at in (1000..1200).step_by(10) {
+        let crash = format!("{slow}  crash: {{at: {at}ms, who: ausf, do: restart}}\n");
+        for method in [Authentication::FiveGAka, Authentication::EapAkaPrime] {
+            for subscription in [Subscription::Valid, Subscription::WrongKey] {
+                let mut scenario = scenario(&["p1"], &timeline, &crash, 20);
+                for phone in scenario.phones.values_mut() {
+                    phone.authentication = method;
+                    phone.subscription = subscription;
+                }
+                let mut run = Run {
+                    simulation: Simulation::new(&scenario).unwrap(),
+                    phones: vec!["p1".to_owned()],
+                };
+                run.until(5000);
+                let is_genuine = subscription == Subscription::Valid;
+                let context = format!("{at} ms, {method:?}, {subscription:?}");
+                assert_eq!(run.phone("p1").is_registered(), is_genuine, "{context}");
+            }
+        }
+    }
+}
+
+/// The AMF repeats a challenge after 6 seconds, so a slow phone answers it twice. The second answer comes when
+/// there is another challenge already, because the AUSF or the UDM forgot what it knew.
+#[test]
+fn a_late_answer_to_an_old_challenge_does_not_keep_a_phone_away() {
+    let first = [(1000, "register")];
+    let again = [
+        (1000, "register"),
+        (3000, "deregister"),
+        (10_000, "register"),
+    ];
+    // The requests that pass first are the ones to register and, for a phone that the AMF does not know, for
+    // its identity.
+    for (phone, crash, slow_from, skip) in [
+        (
+            &first[..],
+            "  crash: {at: 5s, who: ausf, do: restart}\n",
+            1000,
+            1,
+        ),
+        (
+            &again[..],
+            "  udm: {at: 5s, who: udm, do: restart}\n  amf: {at: 5s, who: amf, do: restart}\n",
+            10_000,
+            2,
+        ),
+    ] {
+        for by in [6000, 6500, 8000] {
+            let who = "{interface: radio, from: p1}";
+            let slow = format!(
+                "  slow: {{at: {slow_from}ms, for: 10s, who: {who}, do: delay, by: {by}ms, skip: {skip}}}\n"
+            );
+            let mut run = Run::new(
+                &["p1"],
+                &in_order(steps("p1", phone)),
+                &format!("{crash}{slow}"),
+                60,
+            );
+            run.until(50_000);
+            assert!(run.phone("p1").is_registered(), "{crash}{by}");
+        }
+    }
+}
+
+/// The answer to a ping is on its way to a phone whose session ended with the SMF.
+#[test]
+fn a_phone_does_not_get_the_address_from_before_a_restart_of_the_smf() {
+    let mut phones = steps(
+        "p1",
+        &[(1000, "register"), (2000, "open_session"), (5000, "ping")],
+    );
+    phones.extend(steps("p2", &[(1000, "register"), (5100, "open_session")]));
+    let slow = "  slow: {at: 0s, who: {interface: n6, from: internet}, do: delay, by: 500ms}\n";
+    let crash = "  crash: {at: 5010ms, who: smf, do: restart}\n";
+    let mut run = Run::new(
+        &["p1", "p2"],
+        &in_order(phones),
+        &format!("{slow}{crash}"),
+        10,
+    );
+    run.until(5000);
+    let old: Vec<_> = run
+        .at_smf()
+        .into_iter()
+        .map(|(.., address)| address)
+        .collect();
+    assert_eq!(old.len(), 1);
+    run.until(10_000);
+    let new = run.at_smf();
+    let [(supi, _, address)] = new[..] else {
+        panic!("{new:?}");
+    };
+    assert_eq!(supi, run.supi("p2"));
+    assert_ne!(address, old[0]);
+}
+
 /// The registration at the UDM arrives when what it was for is over.
 #[test]
 fn a_late_registration_at_the_udm_leaves_nothing_there() {
@@ -791,6 +999,198 @@ fn a_late_registration_at_the_udm_leaves_nothing_there() {
         let is_served = udm.serving_amf(run.supi("p1")).is_some();
         assert_eq!(is_served, is_registered, "{fault}");
     }
+}
+
+const LOST_SBI: [(&str, &str); 2] = [("amf", "smf"), ("smf", "amf")];
+
+/// Any single message between the AMF and the SMF is lost while a phone opens a session, sleeps, is
+/// called, closes the session, leaves without a word and comes back.
+#[test]
+fn a_lost_message_between_amf_and_smf_leaves_nothing_behind() {
+    let phone = [
+        (1000, "register"),
+        (2000, "open_session"),
+        (30_000, "ping"),
+        (70_000, "ping"),
+        (80_000, "close_session"),
+        (120_000, "open_session"),
+        (130_000, "switch_off"),
+        (170_000, "register"),
+        (171_000, "open_session, session: 2"),
+        (200_000, "ping, session: 2"),
+    ];
+    let timeline = in_order(steps("p1", &phone));
+    for (from, to) in LOST_SBI {
+        for number in 0..16 {
+            let skip = match number {
+                0 => String::new(),
+                _ => format!("skip: {number}, "),
+            };
+            let who = format!("{{interface: sbi, from: {from}, to: {to}}}");
+            let fault =
+                format!("  lost: {{at: 0s, for: 240s, who: {who}, {skip}count: 1, do: drop}}\n");
+            let mut run = Run::new(&["p1"], &timeline, &fault, 240);
+            run.until(240_000);
+            assert_eq!(run.pings()["p1"], 3, "{fault}");
+            assert_eq!(run.all_agree(&fault).len(), 1, "{fault}");
+        }
+    }
+}
+
+/// Messages between the AMF and the SMF are lost at random, or all of them for a while, when phones
+/// open sessions, move, sleep and come back.
+#[test]
+fn lost_messages_between_amf_and_smf_leave_nothing_behind() {
+    for seed in 1..=2 {
+        for xn in XN {
+            for (from, to) in LOST_SBI {
+                for what in [
+                    "for: 60s, chance: \"20%\"",
+                    "for: 15s, chance: \"100%\"",
+                    "for: 45s, chance: \"100%\"",
+                ] {
+                    let who = format!("{{interface: sbi, from: {from}, to: {to}}}");
+                    let fault = format!("  lost: {{at: 9s, {what}, who: {who}, do: drop}}\n");
+                    stays_consistent(seed, xn, &fault);
+                }
+            }
+        }
+    }
+}
+
+/// One message is lost while a phone with two data sessions moves back and forth, over Xn or through
+/// the AMF. If a session does not move with it, the phone can still use it.
+#[test]
+fn a_lost_message_during_a_handover_does_not_cut_a_session_off() {
+    for (xn, moments) in [
+        (
+            XN[1],
+            [
+                "HandoverRequired",
+                "HandoverRequestAcknowledge",
+                "HandoverNotify",
+            ]
+            .as_slice(),
+        ),
+        (XN[0], ["PathSwitchRequest"].as_slice()),
+    ] {
+        for moment in moments {
+            for (from, to) in LOST_SBI {
+                for skip in ["", "skip: 1, "] {
+                    let fault = format!(
+                        "when: {{kind: sent, interface: n2, name: {moment}}}, for: 500ms, who: {{interface: sbi, from: {from}, to: {to}}}, {skip}count: 1, do: drop"
+                    );
+                    let yaml = format!(
+                        "format: 2
+seed: 1
+network: {{plmn: 999-70, slices: [\"1\"]}}
+radio: {{environment: urban_macro, measure_every: 100ms}}
+gnbs:
+  west: {{id: 000001/24, tracking_area: \"000001\", position: {{x: 0, y: 0}}{xn}}}
+  east: {{id: 000002/24, tracking_area: \"000001\", position: {{x: 600, y: 0}}{xn}}}
+phones: {{}}
+groups:
+  bus:
+    count: 1
+    first_supi: imsi-999700000000001
+    gnbs: [west, east]
+    open_session_after: 500ms
+    mobility: {{model: path, speed: 36km/h}}
+    points: [{{x: 0, y: 30}}, {{x: 600, y: 30}}]
+timeline:
+  arrive: {{at: 1s, who: bus, do: register}}
+  second: {{at: 5s, who: bus, do: open_session, session: 2}}
+  lost: {{{fault}}}
+  ping-1: {{at: 40s, who: bus, do: ping, session: 1}}
+  ping-2: {{at: 40s, who: bus, do: ping, session: 2}}
+capture: {{interfaces: []}}
+stop: {{at: 50s}}
+"
+                    );
+                    let scenario = Scenario::parse(&yaml).unwrap();
+                    let mut run = Run {
+                        simulation: Simulation::new(&scenario).unwrap(),
+                        phones: vec!["bus-1".to_owned()],
+                    };
+                    run.until(50_000);
+                    assert_eq!(run.pings()["bus-1"], 2, "{fault}");
+                }
+            }
+        }
+    }
+}
+
+/// The SMF says that a session ended, and the message is lost. Other messages are late or come twice.
+#[test]
+fn a_lost_end_of_a_session_is_repeated() {
+    let lost = "do: drop, chance: \"30%\"";
+    for (seed, xn, other) in [
+        (19, XN[0], "do: delay, by: 3s, chance: \"20%\""),
+        (23, XN[0], "do: delay, by: 3s, chance: \"20%\""),
+        (28, XN[0], "do: duplicate, by: 5s, chance: \"50%\""),
+    ] {
+        let faults = format!(
+            "  a: {{at: 5s, for: 60s, who: {{interface: sbi, from: smf}}, {lost}}}
+  b: {{at: 5s, for: 60s, who: {{interface: sbi, from: amf, to: smf}}, {other}}}
+"
+        );
+        stays_consistent(seed, xn, &faults);
+    }
+}
+
+/// The PCF knows a session, but the SMF gives it up before it hears of that.
+#[test]
+fn a_policy_does_not_outlast_its_session() {
+    let lost = |name: &str, from: &str| {
+        let who = format!("{{interface: sbi, from: {from}, to: smf}}");
+        format!("  {name}: {{at: 5s, for: 60s, who: {who}, do: drop, chance: \"30%\"}}\n")
+    };
+    for (seed, xn, others) in [(1, XN[0], ["pcf", "udm"]), (2, XN[1], ["amf", "pcf"])] {
+        let faults = [lost("a", others[0]), lost("b", others[1])].concat();
+        stays_consistent(seed, xn, &faults);
+    }
+}
+
+/// The new gNB has the phone, and the SMF does not get to know at first. Until then, packets go to
+/// the old gNB, which does not know the phone any more.
+#[test]
+fn a_lost_end_of_a_handover_is_repeated() {
+    let yaml = "format: 2
+seed: 1
+network: {plmn: 999-70, slices: [\"1\"]}
+radio: {environment: urban_macro, measure_every: 100ms}
+gnbs:
+  west: {id: 000001/24, tracking_area: \"000001\", position: {x: 0, y: 0}, xn: []}
+  east: {id: 000002/24, tracking_area: \"000001\", position: {x: 600, y: 0}, xn: []}
+phones: {}
+groups:
+  bus:
+    count: 1
+    first_supi: imsi-999700000000001
+    gnbs: [west, east]
+    open_session_after: 500ms
+    mobility: {model: path, speed: 36km/h}
+    points: [{x: 0, y: 30}, {x: 600, y: 30}]
+timeline:
+  arrive: {at: 1s, who: bus, do: register}
+  ping: {at: 45s, who: bus, do: ping}
+  lost: {at: 20s, for: 30s, who: {interface: sbi, from: amf, to: smf}, skip: 2, count: 1, do: drop}
+capture: {interfaces: []}
+stop: {at: 60s}
+";
+    let scenario = Scenario::parse(yaml).unwrap();
+    let mut run = Run {
+        simulation: Simulation::new(&scenario).unwrap(),
+        phones: Vec::new(),
+    };
+    run.until(60_000);
+    let mut names = run.simulation.names.iter();
+    let (id, _) = names.find(|(_, name)| *name == "bus-1").unwrap();
+    let AnyNode::Gnb(east) = run.node("east") else {
+        panic!("no gNB");
+    };
+    assert_eq!(east.data_sessions(*id).count(), 1);
+    assert_eq!(run.phone("bus-1").answered_pings(), 1);
 }
 
 /// Whom the gNBs let go, and which phones got a packet that is not for them.
