@@ -17,7 +17,9 @@ use super::{File, Problems, Time, Word, present, without_default};
 use crate::{
     Anchor, CellLimits, EventInterface, EventLimit, EventPattern, FaultInterface, LimitChange,
     Name, NewLimit, SeenKind, Span, Start, When,
-    events::{ENCRYPTED, EXCHANGES, Exchange, Kind, NOT_SENT, REPORTS, TIMELINE, limit_rows},
+    events::{
+        ENCRYPTED, EXCHANGES, Exchange, Kind, LimitRows, NOT_SENT, REPORTS, TIMELINE, limit_rows,
+    },
     spanned::Spanned,
     start::in_order,
 };
@@ -307,30 +309,6 @@ impl StepFile {
     }
 }
 
-/// Whether a step gives something this limit. A share is only of a limit that there is without the step.
-fn sets(change: &LimitChange, limit: EventLimit, node: Option<&Name>) -> bool {
-    const fn is_new<T: Copy>(change: Option<NewLimit<T>>) -> bool {
-        matches!(change, Some(NewLimit::Is(_)))
-    }
-    let is_here = |name: &Name| node.is_none_or(|node| node == name);
-    match change {
-        LimitChange::Cell { gnb, change } => {
-            is_here(gnb)
-                && match limit {
-                    EventLimit::Downlink => is_new(change.downlink),
-                    EventLimit::Uplink => is_new(change.uplink),
-                    EventLimit::Phones => is_new(change.phones),
-                    _ => false,
-                }
-        }
-        LimitChange::Links {
-            interface, change, ..
-        } => on_interface(limit) == Some(*interface) && is_new(change.rate),
-        // Other steps and the file have a part in it.
-        LimitChange::Function { .. } => false,
-    }
-}
-
 fn is_of_limit(name: &str) -> bool {
     limit_rows().any(|rows| rows.names.contains(&name))
 }
@@ -598,12 +576,60 @@ impl File {
             || steps.any(|step| step.word() == ActionWord::ChangeLimits)
     }
 
-    /// Whether something waits at such a limit, from the start or because of a step. `node` is where it is.
-    fn can_be_full(&self, limit: EventLimit, node: Option<&Name>) -> bool {
+    /// Whether a step gives something the limit of these rows. A share is only of a limit that there is without the
+    /// step.
+    fn sets(
+        &self,
+        change: &LimitChange,
+        rows: &LimitRows,
+        [node, peer]: [Option<&Name>; 2],
+    ) -> bool {
+        const fn is_new<T: Copy>(change: Option<NewLimit<T>>) -> bool {
+            matches!(change, Some(NewLimit::Is(_)))
+        }
+        let LimitRows { limit, .. } = *rows;
+        match change {
+            LimitChange::Cell { gnb, change } => {
+                node.is_none_or(|node| node == gnb)
+                    && match limit {
+                        EventLimit::Downlink => is_new(change.downlink),
+                        EventLimit::Uplink => is_new(change.uplink),
+                        EventLimit::Phones => is_new(change.phones),
+                        _ => false,
+                    }
+            }
+            LimitChange::Links {
+                interface,
+                from,
+                to,
+                change,
+            } => {
+                let is_end = |end: &Option<Name>, wanted: Option<&Name>, kind| {
+                    end.as_ref().is_none_or(|end| {
+                        wanted.is_none_or(|wanted| wanted == end)
+                            // A name that nothing has is a mistake of that step.
+                            && self.kind_of_event(end).is_none_or(|found| found == kind)
+                    })
+                };
+                on_interface(limit) == Some(*interface)
+                    && is_new(change.rate)
+                    && is_end(from, node, rows.node)
+                    && rows.peer.is_none_or(|kind| is_end(to, peer, kind))
+            }
+            // Other steps and the file have a part in it.
+            LimitChange::Function { .. } => false,
+        }
+    }
+
+    /// Whether something waits at the limit of these rows, from the start or because of a step. `ends` are the node and
+    /// the peer that they have to name.
+    fn can_be_full(&self, rows: &LimitRows, ends: [Option<&Name>; 2]) -> bool {
+        let LimitRows { limit, .. } = *rows;
+        let [node, peer] = ends;
         let is_function = |name: &Name| self.function(name).is_some();
         let mut steps = self.timeline.values();
         let is_set = steps.any(|step| match step.limit_change(is_function) {
-            Some(change) => sets(&change, limit, node),
+            Some(change) => self.sets(&change, rows, ends),
             // Such a step has a mistake of its own.
             None => step.word() == ActionWord::ChangeLimits,
         });
@@ -628,7 +654,13 @@ impl File {
                     .get(&interface)
                     .is_some_and(|link| link.rate.is_some())
             };
-            has(&usual.all.links) || gnbs().any(|(_, limits)| has(&limits.links))
+            // On Xn, the limits of the gNB that sends count.
+            let gnb = match (limit, rows.node) {
+                (EventLimit::N4 | EventLimit::N6, _) => return has(&usual.all.links),
+                (_, Kind::Gnb) => node,
+                _ => peer,
+            };
+            gnbs().any(|(name, limits)| gnb.is_none_or(|gnb| gnb == name) && has(&limits.links))
         };
         let at_function = |waits: fn(MakesWait) -> bool| {
             let mut functions: BTreeSet<_> = usual.functions.keys().collect();
@@ -697,8 +729,8 @@ impl File {
         });
         let mut rows: Vec<_> = rows.collect();
         let is_possible = !rows.is_empty();
-        let at = when.node.as_ref().map(|node| &node.value);
-        rows.retain(|rows| self.can_be_full(rows.limit, at));
+        let ends = [&when.node, &when.peer].map(|end| end.as_ref().map(|end| &end.value));
+        rows.retain(|rows| self.can_be_full(rows, ends));
         if is_possible && rows.is_empty() {
             let message = "nothing sets this limit, neither `limits` nor a step";
             problems.add(when.kind.referenced, message.to_owned());

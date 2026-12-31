@@ -625,7 +625,8 @@ timeline:
   a link, and `function` or `user_plane` for a core function. `{kind: limit, node: town, limit: downlink, name: Full}`
   waits until the cell of `town` is full. [Datasets](datasets.md#limits) lists the names. The rows `Full` and `Free` of a
   cell or function have no `peer`. A message that only waits has no row, so no step can wait for it.
-  `validate` also refuses a limit that neither `limits` nor a step sets.
+  `validate` also refuses a limit that neither `limits` nor a step sets. Each direction of a link counts for itself: `node`
+  is who sends, `peer` who gets it.
 - **Only the simulation counts**, never a real clock. The same file and seed always give the same run.
 
 If it never happens, the step never begins, nor do those that name it. The event tables then have a row `NeverBegan` with

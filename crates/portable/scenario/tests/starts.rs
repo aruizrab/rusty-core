@@ -347,6 +347,81 @@ fn rejects_limits_that_cannot_get_full() {
 }
 
 #[test]
+fn each_direction_of_a_link_gets_full_for_itself() {
+    let unset = "nothing sets this limit, neither `limits` nor a step";
+    let step = |event: &str| format!("b: {{when: {{{event}}}, who: amf, do: restart}}");
+    let one_way =
+        "a: {at: 2s, who: {interface: n3, from: upf, to: west}, do: change_limits, rate: 1kbps}";
+    for event in [
+        "node: west",
+        "node: west, peer: upf",
+        "peer: upf",
+        "peer: east",
+        "node: upf, peer: east",
+    ] {
+        rejects(
+            &[one_way, &step(&format!("kind: limit, limit: n3, {event}"))],
+            "limit",
+            unset,
+        );
+    }
+    for event in [
+        "limit: n3",
+        "node: upf",
+        "peer: west",
+        "node: upf, peer: west",
+    ] {
+        parse(&[one_way, &step(&format!("kind: limit, {event}"))]);
+    }
+}
+
+#[test]
+fn the_links_of_a_gnb_with_its_own_limits_can_get_full() {
+    // Only `west` has a rate on N3 and Xn, and only `east` has none on N2.
+    let result = |event: &str| {
+        let step = format!("b: {{when: {{kind: limit, {event}}}, who: amf, do: restart}}");
+        let yaml = written(&[&step]);
+        let yaml = yaml.replacen(
+            "\nradio:\n",
+            "\nlimits: {links: {n2: {rate: 1Mbps}}}\nradio:\n",
+            1,
+        );
+        let limits = |yaml: String, gnb: &str, links: &str| {
+            let head = format!("\n  {gnb}:\n");
+            assert!(yaml.contains(&head), "{yaml}");
+            yaml.replacen(
+                &head,
+                &format!("{head}    limits: {{links: {{{links}}}}}\n"),
+                1,
+            )
+        };
+        let yaml = limits(yaml, "west", "n3: {rate: 1Mbps}, xn: {rate: 1Mbps}");
+        let yaml = limits(yaml, "east", "n2: {rate: none}");
+        Scenario::parse(&yaml).map_err(|problems| problems[0].message.clone())
+    };
+    for event in [
+        "limit: n3",
+        "limit: n3, node: west",
+        "limit: n3, peer: west",
+        "limit: n2, node: west",
+        "limit: n2, node: amf",
+        "limit: xn, node: west",
+        "limit: xn, peer: east",
+    ] {
+        result(event).expect(event);
+    }
+    let unset = "nothing sets this limit, neither `limits` nor a step";
+    for event in [
+        "limit: n3, node: east",
+        "limit: n3, peer: east",
+        "limit: n2, node: east",
+        "limit: xn, node: east",
+    ] {
+        assert_eq!(result(event).expect_err(event), unset, "{event}");
+    }
+}
+
+#[test]
 fn rejects_steps_that_do_not_say_when() {
     let when = "when: {kind: sent}";
     for (keys, word, message) in [
