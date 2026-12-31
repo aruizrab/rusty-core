@@ -1,7 +1,5 @@
 //! A registered phone that lost its connection asks for a service (TS 24.501 §5.6.1).
 
-use std::collections::BTreeSet;
-
 use rusty_core_amf::{Command, Event, Message as Sent};
 use rusty_core_codec::{
     nas::{
@@ -16,7 +14,7 @@ use rusty_core_crypto::{
     key::{KAmf, KGnb},
 };
 use rusty_core_sim::Sim;
-use rusty_core_types::PduSessionId;
+use rusty_core_types::{PduSessionId, collections::BTreeSet};
 
 use crate::{
     Amf,

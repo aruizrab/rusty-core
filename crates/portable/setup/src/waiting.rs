@@ -1,12 +1,13 @@
 //! When the steps of a scenario begin.
 
-use std::{collections::BTreeMap, time::Duration};
+use std::time::Duration;
 
 use rusty_core_gnb as gnb;
 use rusty_core_node::{EventId, EventKind, Input, NodeId, Observed, RunEvent, Time};
 use rusty_core_scenario::{
     Anchor, EventInterface, EventLimit, EventPattern, Name, Scenario, SeenKind, Span, Step, When,
 };
+use rusty_core_types::collections::BTreeMap;
 use rusty_core_upf as upf;
 use serde::{Deserialize, Serialize};
 

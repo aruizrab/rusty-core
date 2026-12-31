@@ -6,7 +6,6 @@
 //! that everybody sends from. A socket for one association from the start (the "one-to-one
 //! style" of RFC 6458) would do that too, but Linux lets it neither send ABORT nor tell why.
 
-use std::collections::BTreeMap;
 use std::io;
 use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
@@ -20,6 +19,7 @@ use lksctp::{
 };
 use rustix::io::Errno;
 use rusty_core_sctp::{AssociationId, CloseReason, Config, Event, Message, SendError};
+use rusty_core_types::collections::BTreeMap;
 
 use crate::shared::{Backend, PATIENCE, Shared, State, spawn};
 use crate::{Report, Settings};

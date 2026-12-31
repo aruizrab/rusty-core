@@ -1,9 +1,7 @@
 //! What the phones of a group send and receive.
 
-use std::collections::BTreeMap;
-
 use rusty_core_codec::stream::{First, Key, Size, Stream};
-use rusty_core_types::{PduSessionId, Random, Supi};
+use rusty_core_types::{PduSessionId, Random, Supi, collections::BTreeMap};
 use serde::Serialize;
 
 use crate::{Name, Value, chance};

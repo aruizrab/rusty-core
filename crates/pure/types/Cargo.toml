@@ -1,6 +1,6 @@
 [package]
 name = "rusty-core-types"
-description = "Identifiers and a small map shared by the Rusty Core crates"
+description = "Identifiers and ordered maps shared by the Rusty Core crates"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

@@ -5,10 +5,7 @@
     reason = "clippy.toml allows it in tests, but not in what tests call"
 )]
 
-use std::{
-    collections::{BTreeMap, BTreeSet},
-    time::Duration,
-};
+use std::time::Duration;
 
 use rusty_core_gnb::{self as gnb, Downlink};
 use rusty_core_node::{EventId, EventKind, FaultEffect, Input, NodeId, Observer, RunEvent, Time};
@@ -18,7 +15,10 @@ use rusty_core_setup::{
     Simulation, StepEvent, Timer,
 };
 use rusty_core_sim::Sim;
-use rusty_core_types::Random;
+use rusty_core_types::{
+    Random,
+    collections::{BTreeMap, BTreeSet},
+};
 use rusty_core_upf as upf;
 
 const EXAMPLE: &str = include_str!("../../../../scenarios/crowded-cell.yaml");

@@ -1,7 +1,7 @@
-use alloc::collections::BTreeMap;
 use core::{cmp::Ordering, time::Duration};
 
 use rusty_core_node::{NodeId, Time};
+use rusty_core_types::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 
 /// When a function started, counted from the start of the run. A later one than before says that

@@ -1,9 +1,6 @@
 //! The rules of one session (TS 29.244 §5.2), and changes of them.
 
-use alloc::{
-    collections::{BTreeMap, BTreeSet},
-    vec::Vec,
-};
+use alloc::vec::Vec;
 use core::net::Ipv4Addr;
 
 use rusty_core_codec::pfcp::{
@@ -13,7 +10,10 @@ use rusty_core_codec::pfcp::{
     PhoneAddress, PhoneTraffic, QerId, RemoveBar, RemoveFar, RemovePdr, RemoveQer, RemoveUrr,
     SourceInterface, Tunnel, UpdateBar, UpdateFar, UpdatePdr, UpdateQer, UrrId,
 };
-use rusty_core_types::{Gather as _, SmallMap, Teid};
+use rusty_core_types::{
+    Gather as _, SmallMap, Teid,
+    collections::{BTreeMap, BTreeSet},
+};
 use serde::{Deserialize, Serialize};
 
 use crate::filter::Filter;

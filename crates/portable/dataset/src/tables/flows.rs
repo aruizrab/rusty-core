@@ -1,6 +1,5 @@
 //! What the flows of data sessions are called.
 
-use std::collections::BTreeMap;
 use std::net::Ipv4Addr;
 use std::sync::Arc;
 use std::time::Duration;
@@ -8,7 +7,7 @@ use std::time::Duration;
 use rusty_core_node::{EventKind, NodeId, RunEvent, Time};
 use rusty_core_setup::{Event, Message, Timer, phone_supi};
 use rusty_core_smf as smf;
-use rusty_core_types::{PduSessionId, Qfi, Supi};
+use rusty_core_types::{PduSessionId, Qfi, Supi, collections::BTreeMap};
 
 /// How long packets of a flow that is gone can still be dropped. Another flow can get its number after that,
 /// and nobody hears its name before all know it. This is our choice.
