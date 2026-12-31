@@ -39,7 +39,9 @@ mod user_plane;
 mod value;
 mod yaml;
 
-pub use contracts::{Contract, ContractMix, Contracts, FirstRenewal, IncludedData, Rates, Then};
+pub use contracts::{
+    Contract, ContractMix, Contracts, FirstRenewal, Flow, IncludedData, Rates, Then,
+};
 pub use events::{
     EXCHANGES, EventInterface, EventPattern, Exchange, Kind, REPORTS, Reports, SeenKind,
 };
@@ -61,8 +63,8 @@ pub use radio::{Movement, Neighbors, Radio, Site};
 pub use server::{RecordingsConfiguration, RunLimitsConfiguration, ServerConfiguration, TlsFiles};
 pub use start::{Anchor, Span, Start, When};
 pub use timeline::{
-    Decibels, NamedStep, Part, PhoneRate, PolicyChange, RateChange, Repeat, Spread, Stage, Step,
-    What, Who, Withdrawal,
+    Decibels, FlowChange, NamedStep, Part, PhoneRate, PolicyChange, RateChange, Repeat, Spread,
+    Stage, Step, What, Who, Withdrawal,
 };
 pub use traffic::{BurstSize, FirstBurst, GroupStream, GroupTraffic, stream_key, traffic_key};
 pub use user_plane::{Upf, UpfChoice};

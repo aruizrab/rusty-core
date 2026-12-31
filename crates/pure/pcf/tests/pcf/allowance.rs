@@ -629,7 +629,7 @@ fn the_whole_phone_gets_slower() {
     };
     let subscribed = Some(subscribed().ambr);
     assert_eq!(ask(&mut network, subscribed), subscribed);
-    let log = network.send(OPERATOR, take);
+    let log = network.send(OPERATOR, take.clone());
     assert_eq!(limits(log), [(OTHER_SMF, Some(slower))]);
     assert_eq!(ask(&mut network, subscribed), Some(slower));
     // The limit for all phones counts before it.
@@ -655,7 +655,7 @@ fn the_whole_phone_gets_slower() {
     assert_eq!(limits(log), []);
     // Without a limit there is nothing to decide.
     assert_eq!(ask(&mut network, None), None);
-    assert_eq!(limits(network.send(OPERATOR, take)), []);
+    assert_eq!(limits(network.send(OPERATOR, take.clone())), []);
 
     // Only the sessions get slower.
     let mut network = Network::allowing(allowance(Then::SlowDown {
@@ -730,7 +730,7 @@ fn a_new_phone_can_be_added() {
     let Some((_, npcf::Message::CreateSmPolicyResponse(answer))) = answer.sent.first() else {
         panic!("{:?}", answer.sent);
     };
-    let policy = answer.result.unwrap();
+    let policy = answer.result.clone().unwrap();
     assert_eq!(
         without_number(policy.monitoring),
         monitoring(1, 500).monitoring
@@ -759,7 +759,9 @@ fn the_latest_decision_has_the_highest_number() {
     let mut network = Network::allowing(allowance(Then::Stop));
     let numbers = |log: &Log| -> Vec<(u64, u64)> {
         let sent = log.sent.iter().map(|(_, message)| match message {
-            npcf::Message::CreateSmPolicyResponse(response) => response.result.unwrap().monitoring,
+            npcf::Message::CreateSmPolicyResponse(response) => {
+                response.result.as_ref().unwrap().monitoring
+            }
             npcf::Message::UpdateNotify(notice) => notice.operation.counting.unwrap().monitoring,
             npcf::Message::UpdateSmPolicyResponse(response) => response.result.unwrap().monitoring,
             other => panic!("{other:?}"),
@@ -776,7 +778,7 @@ fn the_latest_decision_has_the_highest_number() {
     let npcf::Message::CreateSmPolicyResponse(answer) = &log.sent[0].1 else {
         panic!("{:?}", log.sent);
     };
-    let policy = answer.result.unwrap().reference;
+    let policy = answer.result.as_ref().unwrap().reference;
     let mut decided = numbers(&log);
     let change = Command::Change {
         slice: slice(1),

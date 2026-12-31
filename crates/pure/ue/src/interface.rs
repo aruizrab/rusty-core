@@ -877,8 +877,7 @@ pub enum SendFailure {
     NoCell,
     /// The phone has no IPv4 address in the session.
     NoIpv4Address,
-    /// The rules of the session do not say in which flow to send it, or not in a way
-    /// that the phone understands.
+    /// The rules of the session do not say in which flow to send it.
     NoFlow,
 }
 

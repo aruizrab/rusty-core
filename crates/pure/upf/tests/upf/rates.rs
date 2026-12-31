@@ -73,6 +73,7 @@ fn above(upf: &Running, way: Way, amount: Amount) -> Event {
         session: upf.id,
         phone: Some(PHONE),
         way,
+        flow: None,
         amount,
     }
 }
