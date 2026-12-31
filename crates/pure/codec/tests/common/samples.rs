@@ -1604,6 +1604,7 @@ fn xnap_modification() -> Vec<xnap::Message> {
                     ambr: setup_request_transfer().ambr,
                     uplink: Some(setup_request_transfer().uplink),
                     flows: setup_request_transfer().flows,
+                    released: vec![Qfi::new(9).unwrap(), Qfi::new(63).unwrap()],
                 }],
                 to_release: vec![refused(2, NO_RESOURCES), refused(3, None)],
             }),

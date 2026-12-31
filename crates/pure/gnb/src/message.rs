@@ -488,6 +488,8 @@ pub enum Timer {
     /// Nothing more comes for the sessions that the phone with this number does not have here any
     /// more, although it is still a phone of two gNBs.
     GuestSessions(RanUeNgapId),
+    /// The first gNB of this guest was busy when this one wanted to give a session back.
+    GiveBack(RanUeNgapId),
     /// The core has not said whether it sends the packets for the phone with this number to the gNB
     /// that serves each session.
     Paths(RanUeNgapId),
@@ -590,7 +592,7 @@ pub enum Event {
     /// It takes phones again.
     Free,
     /// There is no room for the guaranteed rate of a flow, also not in place of less important ones. The
-    /// rest of its data session goes on.
+    /// rest of its data session goes on, but not at a second gNB.
     FlowRefused {
         /// Where there is none.
         full: Room,
@@ -602,6 +604,8 @@ pub enum Event {
         slice: Snssai,
         /// The flow.
         flow: Qfi,
+        /// Whether it stays with the rate that it had, because it only wanted a higher one.
+        stays: bool,
         /// How important it is.
         importance: ArpPriority,
     },

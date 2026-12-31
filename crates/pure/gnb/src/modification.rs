@@ -213,12 +213,19 @@ impl Gnb {
         let request = ModifyRequestTransfer::decode(&wanted.transfer.0)
             .map_err(|error| error.setup_failure())?;
         let (mut flows, mut failed) = check(data, &request)?;
-        let place = (ran_ue_id, session, data.slice);
+        let place = (ran_ue_id, session, data.slice, data.uplink);
         let released: Vec<_> = request.released.iter().map(|(flow, _)| *flow).collect();
-        failed.extend(self.find_room(place, &mut flows, &released, ctx));
+        // If the second gNB of the phone has the session, that one looks for room. It gives a session with a new
+        // flow back.
+        let is_known = |flow: &QosFlow| data.flows.iter().any(|it| it.id == flow.id);
+        let is_there = self.seconds.has_there(ran_ue_id, session) && flows.iter().all(is_known);
+        if !is_there {
+            failed.extend(self.find_room(place, &mut flows, &released, false, ctx));
+        }
         let data = self.sessions.get_mut(ran_ue_id, session);
         let response = change(data.ok_or_else(unknown)?, &request, (flows, failed))?;
         self.seconds.note_change(ran_ue_id, session);
+        (self.seconds).note_ended_flows(ran_ue_id, session, &released);
         ctx.emit(|| Event::SessionModified { phone, session });
         if let Some(nas) = wanted.nas {
             ctx.send(phone, Message::Downlink(Downlink::Nas(nas)));

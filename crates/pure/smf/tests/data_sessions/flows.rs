@@ -733,6 +733,9 @@ fn a_flow_without_room_does_not_hold_up_the_rest() {
             ..
         }]
     ));
+    // The phone answers the first command too, which says nothing about the second one.
+    assert_eq!(core.phone_changed(context), []);
+    assert_eq!(core.reported(), []);
     assert_eq!(core.both_change(context), []);
     core.network.run(Duration::ZERO);
     assert_eq!(core.directions(), (vec![3, 1], vec![3, 1]));
@@ -802,5 +805,32 @@ fn an_operator_learns_which_rates_a_gnb_keeps() {
             panic!("{reported:?}");
         };
         assert_eq!((&**name, flow.get(), *reported), ("500", 2, is_kept));
+    }
+}
+
+/// A gNB that takes a flow keeps its rate, whatever was before.
+#[test]
+fn a_rate_is_kept_again_once_a_gnb_takes_the_flow_anew() {
+    let news = |core: &mut Core| {
+        let reported = core.reported().into_iter();
+        let news = reported.filter_map(|event| match event {
+            Event::GuaranteeChanged { flow, is_kept, .. } => Some((flow.get(), is_kept)),
+            _ => None,
+        });
+        news.collect::<Vec<_>>()
+    };
+    let (mut core, context, _) = Core::opened_with(vec![call(500, 64), call(600, 64)]);
+    let notice = NotifyTransfer {
+        kept: vec![(Qfi::new(2).unwrap(), false)],
+        released: vec![],
+    };
+    core.gnb_answers(context, FromGnb::Notified(notice.encode().unwrap()));
+    assert_eq!(news(&mut core), [(2, false)]);
+    for expected in [vec![(2, true)], vec![]] {
+        core.suspend(context);
+        core.activate(context);
+        core.sent();
+        core.gnb_answers(context, gnb_is_ready());
+        assert_eq!(news(&mut core), expected);
     }
 }

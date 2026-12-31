@@ -217,7 +217,7 @@ impl Smf {
             self.answer_update(update, Err(update_error(Error::SystemFailure)), ctx);
             return self.apply_policy(id, ctx);
         };
-        self.gnb_took(id, refused);
+        self.gnb_took(id, refused, ctx);
         let way = Way::HandedOver;
         if is_busy {
             self.connect_next(id, (update, tunnel, way), ctx);
@@ -253,7 +253,7 @@ impl Smf {
         let session = self.data_sessions.contexts.get(&id);
         let policy = session.and_then(|session| session.policy.as_deref());
         let refused = policy.map_or_default(|policy| policy.missing(&flows));
-        self.gnb_took(id, refused);
+        self.gnb_took(id, refused, ctx);
         let session = self.data_sessions.contexts.get_mut(&id);
         match session.map(|session| (&mut session.stage, session.user_plane)) {
             // If the old gNB was setting it up, for the first time or again, its answer comes later or
