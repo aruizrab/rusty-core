@@ -12,6 +12,7 @@ publish.workspace = true
 rand_core.workspace = true
 rusty-core-crypto = { path = "../crypto" }
 rusty-core-node.workspace = true
+rusty-core-types = { path = "../types" }
 serde.workspace = true
 
 [dev-dependencies]

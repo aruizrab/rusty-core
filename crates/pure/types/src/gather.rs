@@ -1,12 +1,11 @@
 //! Collecting into sets and maps with little code.
 
-/// Collects into a [`BTreeSet`](alloc::collections::BTreeSet) or a
-/// [`BTreeMap`](alloc::collections::BTreeMap) by inserting one after the other.
+/// Another name for `collect`, for a [`BTreeSet`](crate::collections::BTreeSet) or a
+/// [`BTreeMap`](crate::collections::BTreeMap).
 ///
-/// `collect` sorts everything first. That brings a copy of the sort of the standard library for
-/// each type and each place that collects, and everybody who opens the core in a browser downloads
-/// all of them. What comes out is the same. Only of keys that are equal but not the same, such as a
-/// [`Dnn`](crate::Dnn) in capitals, does this keep the first, and `collect` the last.
+/// The `collect` of the maps in `alloc` sorts everything first, which brings a copy of that sort for each
+/// type and each place. This was the way around it. The maps here have no such copy, so new code can
+/// use `collect`.
 pub trait Gather: Iterator + Sized {
     /// Collects everything. If a key comes twice, the last value counts.
     fn gather<C: Default + Extend<Self::Item>>(self) -> C {
@@ -20,7 +19,7 @@ impl<I: Iterator> Gather for I {}
 
 #[cfg(test)]
 mod tests {
-    use std::collections::{BTreeMap, BTreeSet};
+    use crate::collections::{BTreeMap, BTreeSet};
 
     use super::Gather as _;
 

@@ -270,7 +270,7 @@ pub(super) struct StepFile {
     /// contracts, or replace those with the same name. For the data sessions of the `slice`, or for all
     /// without it.
     #[serde(default, deserialize_with = "present")]
-    #[schemars(with = "BTreeMap<Name, FlowFile>", extend("minProperties" = 1), transform = without_default)]
+    #[schemars(with = "crate::file::SchemaMap<Name, FlowFile>", extend("minProperties" = 1), transform = without_default)]
     flows: Option<Spanned<FlowFiles>>,
     /// How much data `add_data` adds, which needs it, or `use_up_data` takes away, which takes all if it is absent.
     #[serde(default, deserialize_with = "present")]

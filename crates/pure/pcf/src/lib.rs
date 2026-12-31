@@ -618,7 +618,7 @@ impl Pcf {
         let before = self.flows.set(flows);
         let mut concerned = Vec::new();
         for (&supi, sessions) in &self.associations {
-            for (&session, known) in sessions.iter() {
+            for (&session, known) in sessions {
                 if before.differs(&self.flows, supi, session, known.slice) {
                     concerned.push(SmPolicyRef {
                         supi,
