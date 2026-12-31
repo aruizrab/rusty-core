@@ -1,5 +1,7 @@
 //! Tests of groups of gNBs.
 
+use std::time::{Duration, Instant};
+
 use rusty_core_radio::Position;
 use rusty_core_scenario::{Growth, Name, OpenScenario, Scenario};
 
@@ -414,6 +416,65 @@ fn a_group_says_to_whom_it_is_connected() {
         1001 + 1000 * 1000
     );
     Scenario::parse(&many).expect("valid");
+}
+
+/// Phones may use only some gNBs of a group. A name is wrong only if nobody goes anywhere there.
+#[test]
+fn the_name_of_a_group_means_those_that_need_a_connection() {
+    let some = "gnbs: [masts-1, masts-2, town]";
+    let xn = |xn: &str| format!("tracking_area: \"000002\", xn: {xn}");
+    for (wanted, town) in [("[masts]", false), ("[masts, town]", true)] {
+        let edits = [
+            ("gnbs: [masts, town]", some),
+            ("tracking_area: \"000002\"", &xn(wanted)),
+        ];
+        let scenario = Scenario::parse(&edited(&edits)).expect("valid");
+        let neighbors = scenario.neighbors();
+        let of = |name: &str| {
+            let name: Name = name.parse().expect("a name");
+            let of = neighbors.of(&name);
+            of.map(|(other, has_xn)| (other.to_string(), has_xn))
+                .collect::<Vec<_>>()
+        };
+        let named = |name: &str, has_xn| (name.to_owned(), has_xn);
+        assert_eq!(of("masts-1"), [named("masts-2", true), named("town", town)]);
+        assert_eq!(of("masts-3"), []);
+    }
+    let edits = [
+        ("gnbs: [masts, town]", "gnbs: [masts-1, town]"),
+        ("tracking_area: \"000002\"", &xn("[masts, town]")),
+    ];
+    let message =
+        "no group with `area` or `points` has both masts-1 and masts-2, so they need no connection";
+    assert_eq!(problems(&edits), [(8, message.to_owned())]);
+}
+
+/// Each of many groups can have all gNBs. Going through all of them for each gNB took minutes.
+#[test]
+fn neighbors_of_many_groups_are_found_quickly() {
+    let groups: String = (0..300)
+        .map(|number| {
+            format!(
+                "  g{number}: {{count: 1, first_supi: imsi-9997000001{number:05}, gnbs: [masts], area: {{from: {{x: 0, y: 0}}, to: {{x: 100, y: 100}}}}}}\n"
+            )
+        })
+        .collect();
+    let yaml = edited(&[
+        ("count: 5", "count: 999"),
+        ("columns: 3", "columns: 30"),
+        (
+            "tracking_area: \"000002\"",
+            "tracking_area: \"000002\", xn: []",
+        ),
+        ("groups:\n  fans", &format!("groups:\n{groups}  fans")),
+    ]);
+    let scenario = Scenario::parse(&yaml).expect("valid");
+    let begin = Instant::now();
+    let neighbors = scenario.neighbors();
+    let pairs = scenario.gnbs.keys().map(|name| neighbors.of(name).count());
+    assert_eq!(pairs.sum::<usize>(), 1000 * 999);
+    // It takes about 2 s in a debug build.
+    assert!(begin.elapsed() < Duration::from_secs(60));
 }
 
 #[test]

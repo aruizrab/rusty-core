@@ -10,6 +10,7 @@ use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_saphyr::Location;
 
+use super::contracts::into_mix;
 use super::profiles::{
     MixFile, Part, PortionFile, ProfileFile, Profiles, with_profile_keys, without_traffic,
 };
@@ -87,6 +88,8 @@ pub(super) struct GroupFile {
     pub(super) parts: Vec<Part>,
     /// The keys of a profile that it has itself.
     pub(super) own: ProfileFile,
+    /// Which text brought it into the run: 0 for the scenario itself.
+    pub(super) added_at: u64,
     /// Whether this is no group, but one phone of the section `phones`.
     pub(super) is_listed: bool,
     /// Whether it has the key `gnb`, so that no group of gNBs can be there.
@@ -132,9 +135,11 @@ impl From<WrittenGroup> for GroupFile {
                 open_session_after: group.open_session_after,
                 traffic: group.traffic,
                 server: group.server,
+                contract: group.contract,
                 mobility: group.mobility,
                 ..ProfileFile::default()
             },
+            added_at: 0,
             is_listed: false,
             has_one_gnb: false,
             has_position: false,
@@ -157,6 +162,7 @@ impl GroupFile {
             real_packets: None,
             profile,
             own: phone.own,
+            added_at: 0,
             is_listed: true,
             has_one_gnb: phone.has_one_gnb,
             has_position: phone.has_position,
@@ -184,12 +190,21 @@ impl GroupFile {
 
     pub(super) fn into_group(self, profiles: &Profiles) -> Group {
         let gnbs = self.gnbs.value.iter();
+        let gnbs = gnbs.map(|gnb| gnb.value.clone()).collect();
+        let (count, first_supi) = (self.count.value, self.first_supi.value);
+        let contract = into_mix(self.own.contract.as_ref());
+        let (added_at, is_listed) = (self.added_at, self.is_listed);
+        let portions = self.into_portions(profiles);
+        let mut own = portions.iter().map(|portion| &portion.profile);
+        let shares = own.any(|profile| profile.contract.is_some());
         Group {
-            count: self.count.value,
-            first_supi: self.first_supi.value,
-            gnbs: gnbs.map(|gnb| gnb.value.clone()).collect(),
-            is_listed: self.is_listed,
-            portions: self.into_portions(profiles),
+            count,
+            first_supi,
+            gnbs,
+            contract,
+            added_at: if shares { added_at } else { 0 },
+            is_listed,
+            portions,
         }
     }
 
@@ -339,6 +354,7 @@ impl File {
             group.own.check_behavior(problems);
         }
         group.check_mix(&self.profiles, problems);
+        self.check_contract_of_group(group, problems);
         self.check_place(group, problems);
         self.check_server(group, problems);
     }

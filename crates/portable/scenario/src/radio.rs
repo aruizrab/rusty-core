@@ -8,7 +8,7 @@ use rusty_core_radio::{A3Event, Cell, Environment, InvalidCell, Position, RadioM
 use rusty_core_types::GnbId;
 use serde::{Serialize, Serializer};
 
-use crate::{Gnb, Name, Scenario, as_nanos};
+use crate::{Gnb, Group, Name, Scenario, as_nanos};
 
 /// How wide each cell is, which is 40 MHz: 106 resource blocks (TS 38.104 Table 5.3.2-1) with
 /// subcarriers that are 30 kHz apart. This is our choice, because a common width of real
@@ -111,17 +111,59 @@ impl Scenario {
         Some(map.expect("a valid scenario only has cells that the model covers"))
     }
 
-    /// The gNBs to which phones can go from this one, and whether the two are connected over Xn. Phones
-    /// only go to the gNBs of their group.
-    pub fn neighbors(&self, name: &Name) -> impl Iterator<Item = (&Name, bool)> {
-        let groups = self.groups.values();
-        let moving = groups.filter(|group| group.has_place() && group.gnbs.contains(name));
-        let others: BTreeSet<&Name> = moving.flat_map(|group| &group.gnbs).collect();
+    /// Between which gNBs phones can go. It takes time, so ask once for all gNBs.
+    #[must_use]
+    pub fn neighbors(&self) -> Neighbors<'_> {
+        let names: Vec<&Name> = self.gnbs.keys().collect();
+        let moving = self.groups.values().filter(|group| group.has_place());
+        let list = |group: &Group| {
+            let places = group.gnbs.iter();
+            let mut places: Vec<_> = places
+                .filter_map(|name| names.binary_search(&name).ok())
+                .collect();
+            places.sort_unstable();
+            places
+        };
+        // Many groups can have the same gNBs.
+        let lists: BTreeSet<_> = moving.map(list).collect();
+        Neighbors {
+            scenario: self,
+            names,
+            lists: lists.into_iter().collect(),
+        }
+    }
+}
+
+/// Between which gNBs phones can go. Phones only go to the gNBs of their group.
+#[derive(Debug, Clone)]
+pub struct Neighbors<'a> {
+    scenario: &'a Scenario,
+    /// All gNBs, in order.
+    names: Vec<&'a Name>,
+    /// The places in `names` of those that the same phones can use, in order.
+    lists: Vec<Vec<usize>>,
+}
+
+impl<'a> Neighbors<'a> {
+    /// The gNBs to which phones can go from this one, in order, and whether the two are connected over Xn.
+    pub fn of(&self, name: &Name) -> impl Iterator<Item = (&'a Name, bool)> {
+        let mut is_other = vec![false; self.names.len()];
+        if let Ok(place) = self.names.binary_search(&name) {
+            for list in &self.lists {
+                if list.binary_search(&place).is_ok() {
+                    for other in list {
+                        is_other[*other] = true;
+                    }
+                }
+            }
+            is_other[place] = false;
+        }
         let wants = |one: &Name, other: &Name| {
-            let wanted = self.gnbs.get(one).and_then(|gnb| gnb.xn.as_ref());
+            let wanted = self.scenario.gnbs.get(one).and_then(|gnb| gnb.xn.as_ref());
             wanted.is_none_or(|wanted| wanted.contains(other))
         };
-        let others = others.into_iter().filter(move |other| *other != name);
-        others.map(move |other| (other, wants(name, other) && wants(other, name)))
+        let others = self.names.iter().zip(is_other);
+        let others = others.filter(|(_, is_other)| *is_other);
+        others.map(move |(other, _)| (*other, wants(name, other) && wants(other, name)))
     }
 }

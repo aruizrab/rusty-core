@@ -25,6 +25,7 @@ use crate::{
 };
 
 mod changes;
+mod contracts;
 mod drawn;
 mod functions;
 mod gnb_groups;
@@ -46,6 +47,7 @@ mod user_plane;
 mod values;
 mod who;
 
+use contracts::ContractFiles;
 use gnb_groups::GnbGroups;
 use groups::GroupFile;
 pub use growth::Growth;
@@ -113,6 +115,11 @@ pub(crate) struct File {
     /// Those of them that do nothing by themselves and are nowhere. The others are in `groups`.
     #[serde(skip)]
     phones: BTreeMap<Name, PhoneFile>,
+    /// What the network lets phones do, by the name of the contract. As soon as a file has this, phones, gNBs
+    /// and UPFs drop what is more than a rate.
+    #[serde(default)]
+    #[schemars(with = "BTreeMap<Name, contracts::ContractFile>")]
+    contracts: ContractFiles,
     /// What phones are and do by themselves, by the name of the profile.
     #[serde(default, rename = "profiles")]
     #[schemars(with = "BTreeMap<ProfileName, changes::WrittenProfile>", transform = without_default)]
@@ -531,11 +538,12 @@ pub(crate) fn parse_with_hints(yaml: &str) -> Result<(Scenario, Vec<Problem>), V
     let mut hints = Problems::default();
     file.profile_hints(&mut hints);
     file.reach_hints(&mut hints);
-    let chosen = file.chosen_profiles();
+    file.contract_hints(&mut hints);
+    let chosen = file.chosen_kinds();
     let scenario = file.into_scenario();
     for step in scenario.for_nobody() {
-        if let Some(at) = chosen.get(step) {
-            let message = "nobody who could do this step gets such a profile".to_owned();
+        if let Some((at, what)) = chosen.get(step) {
+            let message = format!("nobody who could do this step gets such a {what}");
             hints.add(*at, message);
         }
     }
@@ -841,7 +849,7 @@ fn check_repeated_slices(slices: &Spanned<Vec<Spanned<Snssai>>>, problems: &mut 
 }
 
 /// Whether one of these has both.
-fn have_both(all: &[BTreeSet<&Name>], one: &Name, other: &Name) -> bool {
+fn have_both(all: &BTreeSet<BTreeSet<&Name>>, one: &Name, other: &Name) -> bool {
     (all.iter()).any(|gnbs| gnbs.contains(one) && gnbs.contains(other))
 }
 
@@ -861,8 +869,8 @@ impl File {
         chosen.collect()
     }
 
-    /// For each group of phones that can go from one gNB to another, those that they can use.
-    fn gnbs_of_moving_phones(&self) -> Vec<BTreeSet<&Name>> {
+    /// For groups of phones that can go from one gNB to another, those that they can use. Many can have the same.
+    fn gnbs_of_moving_phones(&self) -> BTreeSet<BTreeSet<&Name>> {
         let moving = self.groups.values().filter(|group| group.place().is_some());
         let gnbs = moving.map(|group| group.gnbs.value.iter().map(|gnb| &gnb.value).collect());
         gnbs.collect()
@@ -878,6 +886,9 @@ impl File {
         let wanted: BTreeMap<&Name, BTreeSet<&Name>> = wanted.collect();
         // One name in the file can stand for a whole group of gNBs.
         let mut reported = BTreeSet::new();
+        // Such a name is only wrong if none of them needs the connection.
+        let mut needed = BTreeSet::new();
+        let mut not_needed = Vec::new();
         for (name, gnb) in &self.gnbs {
             let Some(others) = &gnb.xn else { continue };
             if self.radio.is_none() {
@@ -892,6 +903,7 @@ impl File {
                 |other, place| format!("{other} is already {place}"),
             );
             for other in others {
+                let place = (other.referenced.line(), other.referenced.column());
                 let message = if other.value == *name {
                     "a gNB has no connection to itself".to_owned()
                 } else if self.gnbs.contains_key(&other.value) {
@@ -902,19 +914,27 @@ impl File {
                             other.value
                         )
                     } else if self.radio.is_none() || have_both(&moving, name, &other.value) {
+                        needed.insert(place);
                         continue;
                     } else {
-                        format!(
-                            "no group with `area` or `points` has both {name} and {}, so they need no connection",
-                            other.value
-                        )
+                        not_needed.push((place, name, other));
+                        continue;
                     }
                 } else {
                     self.no_gnb(&other.value)
                 };
-                if reported.insert((other.referenced.line(), other.referenced.column())) {
+                if reported.insert(place) {
                     problems.add(other.referenced, message);
                 }
+            }
+        }
+        for (place, name, other) in not_needed {
+            if !needed.contains(&place) && reported.insert(place) {
+                let message = format!(
+                    "no group with `area` or `points` has both {name} and {}, so they need no connection",
+                    other.value
+                );
+                problems.add(other.referenced, message);
             }
         }
     }
@@ -990,6 +1010,7 @@ impl File {
             }
         }
         self.check_profiles(problems);
+        self.check_contracts(problems);
         self.check_groups(problems);
         self.check_radio(problems);
         self.check_limits(problems);
@@ -1135,6 +1156,7 @@ impl File {
                 authentication: phone.authentication,
                 slice: None,
                 requested_slices: requested_slices(phone.requested_slices),
+                contract: None,
                 movement: None,
             };
             (name, phone)
@@ -1170,6 +1192,9 @@ impl File {
             radio,
             limits,
             phones: phones.collect(),
+            contracts: (self.contracts.into_iter())
+                .map(|(name, contract)| (name, contract.value.into_contract()))
+                .collect(),
             groups: groups.collect(),
             timeline: timeline.collect(),
             capture: Capture {

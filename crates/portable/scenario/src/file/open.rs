@@ -10,6 +10,7 @@ use serde::de::{IgnoredAny, MapAccess, Visitor};
 use serde::{Deserialize, Deserializer};
 use serde_saphyr::Location;
 
+use super::contracts::ContractFile;
 use super::phones::{PhoneFile, WrittenPhone};
 use super::profiles::{ProfileFile, Profiles, ReadProfiles};
 use super::{
@@ -39,6 +40,9 @@ pub(super) struct PieceFile {
     /// The presets that groups name themselves.
     #[serde(skip)]
     pub(super) presets: Profiles,
+    /// New contracts for new phones and groups. These can also have those of the run.
+    #[serde(default)]
+    pub(super) contracts: Section<Spanned<ContractFile>>,
     /// New groups that are like one of the run. Only a piece can have them.
     #[serde(default)]
     pub(super) copies: Section<CopyFile>,
@@ -145,8 +149,8 @@ impl OpenScenario {
         self.file.clone().into_scenario()
     }
 
-    /// Adds a piece of a scenario file with some of the sections `phones`, `profiles`, `groups`
-    /// and `timeline`. Its times count from `now`. It can also have the section `copies`, with new
+    /// Adds a piece of a scenario file with some of the sections `phones`, `contracts`, `profiles`,
+    /// `groups` and `timeline`. Its times count from `now`. It can also have the section `copies`, with new
     /// groups that are like one of the run.
     ///
     /// Everything that is wrong in a file is wrong here too, except that a step can ask for
@@ -182,6 +186,9 @@ impl OpenScenario {
         let new_groups = piece.groups.named.values_mut();
         self.file.unfold_lists(new_groups, &mut problems);
         piece.move_to(now);
+        for group in piece.groups.named.values_mut() {
+            group.added_at = known_lines;
+        }
 
         self.file.check_new_names(&piece, &mut problems);
         let mut file = self.file.clone();
@@ -194,6 +201,12 @@ impl OpenScenario {
         for (name, preset) in piece.presets {
             file.profiles.entry(name).or_insert(preset);
         }
+        extend(
+            |_, _| "a contract",
+            &mut file.contracts,
+            piece.contracts,
+            &mut problems,
+        );
         let mut new = file.clone();
         new.phones = piece.phones.named.clone();
         new.groups = piece.groups.named.clone();

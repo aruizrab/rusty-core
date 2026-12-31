@@ -7,6 +7,7 @@ use std::time::Duration;
 use super::open::PieceFile;
 use super::profiles::{MixFile, ProfileFile, Profiles};
 use super::timeline::{ActionWord, For, StepFile};
+use super::who::Filter;
 use super::{File, GroupFile, gnb_groups, read_folded};
 use crate::{Name, Problem, ProfileName, Size, spanned::Spanned, start::in_order};
 
@@ -21,10 +22,17 @@ pub struct Growth {
     gnb_groups: Arc<BTreeMap<Name, u32>>,
     /// The phones that are in no group.
     listed_phones: u64,
+    /// How many phones share the contracts of a profile: those that came at the same time.
+    sharers: BTreeMap<Sharers, u32>,
+    /// How many pieces were added before.
+    pieces: usize,
     /// Whom each step names, unless it can be any phone.
     members: BTreeMap<Name, Option<Whom>>,
     end: Duration,
 }
+
+/// The piece with which some phones came, and their profile.
+type Sharers = (usize, ProfileName);
 
 /// What steps and copies of a group multiply.
 #[derive(Clone)]
@@ -33,6 +41,10 @@ struct GroupSize {
     all: Crowd,
     /// Which profiles the phones have, for copies.
     mix: Option<Arc<Spanned<MixFile>>>,
+    /// Which contracts they have, if the group says it.
+    contracts: Option<Arc<Spanned<MixFile<Name>>>>,
+    /// The piece with which it came.
+    piece: usize,
     /// Those with each profile, sorted by its name. Only one part, without a name, if they have none.
     parts: Arc<[PartSize]>,
     listed_gnbs: usize,
@@ -54,8 +66,8 @@ struct PartSize {
 #[derive(Clone)]
 struct Whom {
     names: Arc<[Name]>,
-    /// Only phones with one of these profiles. Any if this is `None`.
-    profiles: Option<Vec<ProfileName>>,
+    /// Which of them.
+    filter: Filter,
     crowd: Crowd,
 }
 
@@ -88,6 +100,17 @@ impl Crowd {
         (self.by_habits.iter()).fold(0, |all, count| all.saturating_add(*count))
     }
 
+    /// The most that this many of them do.
+    fn at_most(self, mut limit: u64) -> Self {
+        let mut crowd = Self::default();
+        for (habits, count) in self.by_habits.into_iter().enumerate().rev() {
+            let count = count.min(limit);
+            limit -= count;
+            crowd.add(count, habits);
+        }
+        crowd
+    }
+
     /// The most things that one of these does by itself, if there is somebody.
     fn most_habits(&self) -> Option<usize> {
         self.by_habits.iter().rposition(|count| *count > 0)
@@ -109,16 +132,18 @@ impl Crowd {
 }
 
 impl GroupSize {
-    fn new(parts: Vec<PartSize>, mix: Option<Arc<Spanned<MixFile>>>, listed_gnbs: usize) -> Self {
+    fn new(parts: Vec<PartSize>) -> Self {
         let mut all = Crowd::default();
         for part in &parts {
             all.add(part.count.into(), part.habits);
         }
         Self {
             all,
-            mix,
+            mix: None,
+            contracts: None,
+            piece: 0,
             parts: parts.into(),
-            listed_gnbs,
+            listed_gnbs: 0,
         }
     }
 
@@ -140,24 +165,33 @@ impl GroupSize {
             turns: part.turns,
             streams: part.streams,
         });
-        Self::new(parts.collect(), self.mix.clone(), self.listed_gnbs)
+        Self {
+            mix: self.mix.clone(),
+            contracts: self.contracts.clone(),
+            listed_gnbs: self.listed_gnbs,
+            ..Self::new(parts.collect())
+        }
     }
 
     /// Those with one of these profiles, or all if there are none.
-    fn with(&self, profiles: Option<&[ProfileName]>) -> Crowd {
-        let Some(profiles) = profiles else {
-            return self.all;
-        };
-        let mut crowd = Crowd::default();
-        for profile in profiles {
+    fn parts_with(&self, profiles: &[ProfileName]) -> Vec<&PartSize> {
+        if profiles.is_empty() {
+            return self.parts.iter().collect();
+        }
+        let parts = profiles.iter().filter_map(|profile| {
             let place =
                 (self.parts).binary_search_by_key(&Some(profile), |part| part.name.as_ref());
-            if let Some(part) = place.ok().and_then(|place| self.parts.get(place)) {
-                crowd.add(part.count.into(), part.habits);
-            }
-        }
-        crowd
+            self.parts.get(place.ok()?)
+        });
+        parts.collect()
     }
+}
+
+/// How many of so many phones with this mix have one of these contracts.
+fn having(mix: &Spanned<MixFile<Name>>, all: u32, contracts: &[Name]) -> u64 {
+    let parts = mix.value.parts(mix.referenced, all).into_iter();
+    let parts = parts.filter(|part| contracts.contains(&part.name));
+    parts.map(|part| u64::from(part.count)).sum()
 }
 
 /// How many things a phone with these keys does by itself after it registers.
@@ -181,6 +215,8 @@ impl Growth {
             groups: BTreeMap::new(),
             gnb_groups: Arc::new(gnb_groups.collect()),
             listed_phones: 0,
+            sharers: BTreeMap::new(),
+            pieces: 0,
             members: BTreeMap::new(),
             end: file.stop.at.0,
         };
@@ -218,6 +254,7 @@ impl Growth {
     pub fn with(&self, yaml: &str) -> Result<Self, Vec<Problem>> {
         let piece = PieceFile::read(yaml, &self.profiles)?;
         let mut all = self.clone();
+        all.pieces += 1;
         for (name, copy) in &piece.copies.named {
             // Without an original, adding it fails.
             if let Some(original) = self.groups.get(&copy.of.value) {
@@ -272,12 +309,27 @@ impl Growth {
                 });
                 parts.collect()
             };
-            let size = GroupSize::new(parts, mix, gnbs);
+            let size = GroupSize {
+                mix,
+                contracts: group.own.contract.clone().map(Arc::new),
+                listed_gnbs: gnbs,
+                ..GroupSize::new(parts)
+            };
             self.add_group(name, size);
         }
     }
 
-    fn add_group(&mut self, name: &Name, group: GroupSize) {
+    fn add_group(&mut self, name: &Name, mut group: GroupSize) {
+        group.piece = self.pieces;
+        if group.contracts.is_none() {
+            for part in &*group.parts {
+                if let Some(profile) = &part.name {
+                    let sharers = self.sharers.entry((self.pieces, profile.clone()));
+                    let sharers = sharers.or_default();
+                    *sharers = sharers.saturating_add(part.count);
+                }
+            }
+        }
         let size = &mut self.size;
         size.phones = size.phones.saturating_add(group.all.members());
         size.listed_gnbs = size.listed_gnbs.saturating_add(group.listed_gnbs);
@@ -301,9 +353,19 @@ impl Growth {
         });
         let groups = self.groups.keys().cloned().collect();
         // Steps that name each other in a circle are wrong. What they do does not matter.
+        // Many steps can choose the same ones among all.
+        let mut chosen = BTreeMap::new();
         for number in in_order(&sources.collect::<Vec<_>>()) {
             let (name, step) = all[number];
-            let whom = self.whom(step, &groups);
+            let filter = step.filter();
+            let is_among_all = step.whom().is_none() && step.source().is_none();
+            let whom = if is_among_all && !filter.is_empty() {
+                let whom = chosen.entry(filter);
+                let whom = whom.or_insert_with(|| self.whom(step, &groups));
+                whom.clone()
+            } else {
+                self.whom(step, &groups)
+            };
             self.members.insert(name.clone(), whom);
         }
         for (name, step) in steps {
@@ -320,52 +382,97 @@ impl Growth {
 
     /// Those whom a step may concern, unless it can be any phone. `groups` has all groups.
     fn whom(&self, step: &StepFile, groups: &Arc<[Name]>) -> Option<Whom> {
-        let profiles = step.chosen_profiles();
-        let mut profiles = Some(profiles).filter(|profiles| !profiles.is_empty());
+        let mut filter = step.filter();
         let names = if let Some(names) = step.whom() {
             names.into_iter().cloned().collect()
         } else {
             let source = step.source().and_then(|other| self.members.get(other));
             let source = source.and_then(Option::as_ref);
-            let Some(profiles) = &mut profiles else {
+            if filter.is_empty() {
                 return source.cloned();
-            };
-            if let Some(others) = source.and_then(|source| source.profiles.as_ref()) {
-                profiles.retain(|profile| others.contains(profile));
+            }
+            if let Some(source) = source {
+                let Some(both) = filter.and(&source.filter) else {
+                    return Some(Whom {
+                        names: Arc::default(),
+                        filter,
+                        crowd: Crowd::default(),
+                    });
+                };
+                filter = both;
             }
             Arc::clone(source.map_or(groups, |source| &source.names))
         };
-        let crowd = self.crowd(&names, profiles.as_deref());
+        let crowd = self.crowd(&names, &filter);
         Some(Whom {
             names,
-            profiles,
+            filter,
             crowd,
         })
     }
 
-    /// Those of these with one of these profiles, or all if there are none.
-    fn crowd(&self, names: &[Name], profiles: Option<&[ProfileName]>) -> Crowd {
+    /// The most of these that the filter can choose.
+    fn crowd(&self, names: &[Name], filter: &Filter) -> Crowd {
         let mut crowd = Crowd {
             names: gnb_groups::count(names, &self.gnb_groups) as u64,
             ..Crowd::default()
         };
+        let mut groups = Vec::new();
         for name in names {
             if let Some(group) = self.groups.get(name) {
-                crowd.join(group.with(profiles));
+                groups.push(group);
                 continue;
             }
             let group = name.as_phone_of_group().and_then(|(name, number)| {
                 let group = self.groups.get(&name)?;
                 (u64::from(number) <= group.all.members()).then_some(group)
             });
-            match group.map(|group| group.with(profiles)) {
+            if let Some(group) = group {
                 // It can be any of these.
-                Some(those) => {
-                    if let Some(most) = those.most_habits() {
-                        crowd.add(1, most);
-                    }
+                if let Some(most) = self.chosen(&[group], filter).most_habits() {
+                    crowd.add(1, most);
                 }
-                None => crowd.add(1, 0),
+            } else if filter.contracts.is_empty() {
+                crowd.add(1, 0);
+            }
+        }
+        crowd.join(self.chosen(&groups, filter));
+        crowd
+    }
+
+    /// The most phones of these groups that the filter can choose.
+    fn chosen(&self, groups: &[&GroupSize], filter: &Filter) -> Crowd {
+        let mut crowd = Crowd::default();
+        // Phones of several groups can share the contracts of a profile.
+        let mut sharing = BTreeMap::<(usize, &ProfileName), Crowd>::new();
+        for group in groups {
+            if filter.is_empty() {
+                crowd.join(group.all);
+                continue;
+            }
+            let mut own = Crowd::default();
+            for part in group.parts_with(&filter.profiles) {
+                let those = match &part.name {
+                    Some(profile) if !filter.contracts.is_empty() && group.contracts.is_none() => {
+                        sharing.entry((group.piece, profile)).or_default()
+                    }
+                    _ => &mut own,
+                };
+                those.add(part.count.into(), part.habits);
+            }
+            if !filter.contracts.is_empty() {
+                let all = u32::try_from(group.all.members()).unwrap_or(u32::MAX);
+                let mix = group.contracts.as_ref();
+                own = own.at_most(mix.map_or(0, |mix| having(mix, all, &filter.contracts)));
+            }
+            crowd.join(own);
+        }
+        for ((piece, profile), those) in sharing {
+            let keys = self.profiles.get(profile).map(|keys| &keys.value);
+            if let Some(mix) = keys.and_then(|keys| keys.contract.as_ref()) {
+                let all = self.sharers.get(&(piece, profile.clone()));
+                let all = all.copied().unwrap_or_default();
+                crowd.join(those.at_most(having(mix, all, &filter.contracts)));
             }
         }
         crowd

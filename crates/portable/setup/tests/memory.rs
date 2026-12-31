@@ -173,7 +173,7 @@ fn what_waits_at_a_limit_counts() {
     };
     run.limit(&limits, Duration::from_secs(1));
     run.sim.run_until(Time::from_nanos(5_000_000_000), &mut ());
-    let others = run.sim.inputs().len() as u64;
+    let others = run.sim.inputs().count() as u64;
     let kept = run.sim.waiting() as u64 - others;
     assert!(kept > 20, "{kept}");
     let least = 54 * (PHONE + STREAM) + kept * 2048;
