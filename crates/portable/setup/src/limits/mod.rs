@@ -1,9 +1,9 @@
-//! What can get full between the nodes (ADR 22): the cells, and the links behind them.
+//! What can get full (ADR 22): the cells, the links behind them, and the core functions.
 
 use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
     mem,
-    num::NonZeroU64,
+    num::{NonZeroU32, NonZeroU64},
     time::Duration,
 };
 
@@ -18,6 +18,7 @@ use serde::{Deserialize, Serialize};
 use self::{
     changes::{About, Changes},
     fullness::{Fullness, Where},
+    functions::Functions,
     links::Links,
     load::{Load, cut, packet, sent_over},
 };
@@ -27,8 +28,10 @@ use crate::{Event, Message};
 
 pub(crate) mod changes;
 mod fullness;
+mod functions;
 mod links;
 mod load;
+mod pipe;
 mod scenario;
 
 pub(crate) use scenario::{limits_of, network_limits};
@@ -89,6 +92,33 @@ pub enum LinkKind {
     Sbi,
 }
 
+/// What one core function can do. What is absent has no limit.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FunctionLimits {
+    /// How many messages it handles at the same time.
+    pub at_once: NonZeroU32,
+    /// How long it needs for each message. It handles and answers it when this is over.
+    pub time: Duration,
+    /// The same for those with one of these names in the event tables.
+    pub times: BTreeMap<String, Duration>,
+    /// How many messages can wait while it handles as many as it can.
+    pub queue: Option<u32>,
+    /// What a UPF does with user packets, apart from its other messages.
+    pub user_plane: UserPlaneLimits,
+}
+
+/// What a UPF can do with user packets in both directions together. A packet takes as long as the slower of the two
+/// numbers says.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UserPlaneLimits {
+    /// Packets per second.
+    pub packets: Option<NonZeroU64>,
+    /// Bits per second, with the headers of tunnels.
+    pub rate: Option<NonZeroU64>,
+    /// How many octets can be there that are not handled yet.
+    pub queue: Option<u64>,
+}
+
 /// What a network can carry. What is absent has no limit.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct NetworkLimits {
@@ -99,6 +129,8 @@ pub struct NetworkLimits {
     /// The links of single gNBs, instead of what holds for all of a kind: N2, N3, and what they send on Xn. A kind that
     /// is absent has no limits there.
     pub of_gnbs: BTreeMap<NodeId, BTreeMap<LinkKind, LinkLimits>>,
+    /// The core functions.
+    pub functions: BTreeMap<NodeId, FunctionLimits>,
 }
 
 /// Something that can get full.
@@ -120,9 +152,14 @@ pub enum Limit {
     Xn,
     /// One direction between two core functions. It never gets full.
     Sbi,
+    /// The messages in a core function.
+    Function,
+    /// The user packets in a UPF.
+    UserPlane,
 }
 
-/// What a limit did. The node of the event is where the limit is: the gNB of a cell, or the sender on a link.
+/// What a limit did. The node of the event is where the limit is: the gNB of a cell, the sender on a link, or the
+/// function.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub enum LimitEvent {
     /// A message, or a part of it, found no room.
@@ -133,6 +170,8 @@ pub enum LimitEvent {
         peer: NodeId,
         /// What is lost.
         amount: Amount,
+        /// How many packets of the same burst come before it.
+        before: u64,
         /// What goes on, if the message stands for several packets and some had room. This event
         /// is then the cause of its arrival.
         rest: Option<Amount>,
@@ -225,6 +264,7 @@ pub(crate) struct Limits {
     #[serde(with = "pairs")]
     last_arrivals: BTreeMap<Way, Time>,
     links: Links,
+    functions: Functions,
     /// When which cell has to act next.
     wakes: BTreeSet<(Time, NodeId, Direction)>,
     /// What a fault delays before it leaves, and until when. In the order of the times and causes.
@@ -286,6 +326,7 @@ impl Limits {
             cells: cells.collect(),
             usual_cells: limits.cells.clone(),
             links: Links::new(limits),
+            functions: Functions::new(&limits.functions),
             full_after,
             ..Self::default()
         }
@@ -321,6 +362,11 @@ impl Limits {
             About::Links(links) => {
                 self.changes.turn(step, holds);
                 self.links.change(now, links, &self.changes);
+                None
+            }
+            About::Function(node) => {
+                self.changes.turn(step, holds);
+                self.functions.change(now, node, &self.changes);
                 None
             }
         }
@@ -378,7 +424,11 @@ impl Limits {
     pub(crate) fn keeps(&self) -> usize {
         let sides = self.cells.values().flat_map(|cell| [&cell.up, &cell.down]);
         let in_cells: usize = sides.flatten().map(|side| side.fullness.count()).sum();
-        in_cells + self.links.keeps() + self.delayed.len() + self.left.len()
+        in_cells
+            + self.links.keeps()
+            + self.functions.keeps()
+            + self.delayed.len()
+            + self.left.len()
     }
 
     /// A phone has measured how well it hears its cell.
@@ -469,6 +519,16 @@ impl Limits {
         None
     }
 
+    /// A message has reached a node. The answer is the message if the node handles it at once.
+    pub(crate) fn arrive(
+        &mut self,
+        now: Time,
+        carried: Carried<Message>,
+        reports: &mut Reports<'_, Event>,
+    ) -> Option<Carried<Message>> {
+        (self.functions).arrive(now, self.full_after, carried, reports)
+    }
+
     /// Keeps something until it leaves.
     fn delay(&mut self, until: Time, carried: Carried<Message>) {
         let key = (until, carried.cause);
@@ -483,7 +543,8 @@ impl Limits {
         let link = self.links.next_time();
         let let_go = self.let_go.first().map(|&(since, ..)| since);
         let first = wake.into_iter().chain(delayed).chain(left);
-        first.chain(link).chain(let_go).min()
+        let function = self.functions.next_time();
+        first.chain(link).chain(let_go).chain(function).min()
     }
 
     pub(crate) fn release(
@@ -498,6 +559,9 @@ impl Limits {
         if let Some((_, carried)) = self.delayed.pop_front_if(|(time, _)| *time <= now) {
             let left = self.leave(now, now, carried, reports);
             return left.map(|(at, carried)| Released::Left(at, carried));
+        }
+        if self.functions.next_time().is_some_and(|time| time <= now) {
+            return self.functions.act(now, reports).map(Released::Arrived);
         }
         let wake = self.wakes.first().copied();
         if let Some(time) = self.links.next_time()
@@ -533,14 +597,16 @@ impl Limits {
     }
 
     /// A node that restarts forgets what it had not sent yet: what a gNB had for phones, and what SCTP wanted to send
-    /// or to send again. What waits in a phone stays there, and what is on a link arrives.
+    /// or to send again, or in a function what it had not handled yet. What waits in a phone stays there, and what is on a
+    /// link arrives.
     pub(crate) fn restarted(
         &mut self,
         now: Time,
         node: NodeId,
         reports: &mut Reports<'_, Event>,
     ) -> Vec<Carried<Message>> {
-        let mut lost = self.links.restarted(node, reports);
+        let mut lost = self.functions.restarted(now, node, reports);
+        lost.extend(self.links.restarted(node, reports));
         // Its signaling that a fault delays before a link has not left it either. It could find no room there, and then
         // nobody would send it again.
         for (until, carried) in mem::take(&mut self.delayed) {
@@ -576,7 +642,8 @@ impl Limits {
         ends: [NodeId; 2],
         reports: &mut Reports<'_, Event>,
     ) -> Vec<Carried<Message>> {
-        let mut lost = self.links.give_up(now, ends, reports);
+        let mut lost = self.functions.give_up(now, ends, reports);
+        lost.extend(self.links.give_up(now, ends, reports));
         for (until, carried) in mem::take(&mut self.delayed) {
             if links::is_between(ends, [carried.from, carried.to]) {
                 lost.push(carried);
