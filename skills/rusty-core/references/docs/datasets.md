@@ -139,6 +139,9 @@ missing, so:
     to another over Xn, and the tunnels on N3 of its `data_sessions` at the gNB. A phone that changes its gNB can have two, because the new gNB prepares one before the phone
     arrives, and the old one ends later. In `from_gnb_teid` the new gNB gets what still reaches the old one. A connection also stays
     for a moment after its phone is gone. `phone` is missing if neither the gNB nor the AMF knows who it is.
+  - `second_gnbs` has each `phone` that [uses two gNBs](scenarios.md#two-gnbs-at-once), is about to, or did until just now: its second
+    `gnb`, the `first_gnb`, which has the one in `connections`, the numbers that Xn calls it by, and the tunnels of the `data_sessions` that the second gNB has. In
+    `from_gnb_teid` it gets what still reaches the first one. A key is missing if neither of them knows it, and a phone can have two entries while it changes its second gNB.
   - `passed_on` has the tunnels in which packets still reach the old `gnb` of a `phone` (`gnb_teid`), and where that one sends them:
     `to` the new gNB, or to a UPF that knows the way. `phone` is missing if the old gNB does not know who it is.
   - `network_sessions` has each data session of an `smf`, or of a UPF for this SMF: whose it is (`phone`, `number`), its `address`,
@@ -507,7 +510,8 @@ registers on. `data` has:
 | `position` | Where it is: centimeters to the east (`x`) and north (`y`) |
 | `gnb` | The number of its gNB, as in the `started` row of that node, whether it has a connection or not |
 | `rsrp` | How strong it receives this gNB, in hundredths of dBm (TS 38.215 §5.1.1) |
-| `sinr` | How much stronger that is than the noise and all other gNBs, in hundredths of dB (TS 38.215 §5.1.5) |
+| `sinr` | How much stronger that is than the noise and all other gNBs on its [channel](scenarios.md#two-gnbs-at-once), in hundredths of dB (TS 38.215 §5.1.5) |
+| `second` | `gnb`, `rsrp` and `sinr` of its second gNB. Absent if it uses only one |
 
 If a step tells a phone to [move](scenarios.md#moving-phones-during-a-run), it reports `Moves`, and `data` has the positions
 `from`, where it is, and `to`, where it goes first. In a handover that a step ordered, the cause in the request between the gNBs or to the AMF is
