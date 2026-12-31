@@ -33,7 +33,7 @@ use rusty_core_codec::{
     xnap::{SessionForwarding, UeContextRelease},
 };
 use rusty_core_node::{NodeId, TimerId};
-use rusty_core_types::PduSessionId;
+use rusty_core_types::{Gather as _, PduSessionId};
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -221,9 +221,9 @@ impl Gnb {
     pub(crate) fn forget_refusals(&mut self, id: RanUeNgapId) {
         let places = self.seconds.places(id);
         let places =
-            places.map_or_default(|(_, places)| places.map(|(session, _)| session).collect());
+            places.map_or_default(|(_, places)| places.map(|(session, _)| session).gather());
         if let Some(paths) = self.seconds.paths.get_mut(&id) {
-            paths.refused = paths.refused.intersection(&places).copied().collect();
+            paths.refused = paths.refused.intersection(&places).copied().gather();
         }
     }
 
@@ -277,7 +277,7 @@ impl Gnb {
             return;
         };
         let second = self.seconds.places(id);
-        let second = second.map(|(gnb, places)| (gnb, places.collect::<BTreeMap<_, _>>()));
+        let second = second.map(|(gnb, places)| (gnb, places.gather::<BTreeMap<_, _>>()));
         let wanted = self.sessions.of(id).filter_map(|(session, data)| {
             let own = self.own_end(data);
             let there = second.as_ref().and_then(|(gnb, places)| {
@@ -290,7 +290,7 @@ impl Gnb {
             let is_wrong = there != now || paths.unsure.contains(&session);
             (is_wrong && !paths.is_refused(session)).then_some((session, there))
         });
-        let wanted: BTreeMap<_, _> = wanted.collect();
+        let wanted: BTreeMap<_, _> = wanted.gather();
         if wanted.is_empty() {
             self.let_stopped_go(id, ctx);
             return;
@@ -338,7 +338,7 @@ impl Gnb {
         // The gNB keeps the tunnel to the UPF, which never changes.
         let sessions = |items: &Option<Vec<SessionItem>>| -> BTreeSet<_> {
             let items = items.iter().flatten();
-            items.map(|item| item.session).collect()
+            items.map(|item| item.session).gather()
         };
         let (modified, failed) = (sessions(&answer.modified), sessions(&answer.failed));
         // The AMF reports the result for each session. If one is missing, this answers another request.

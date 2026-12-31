@@ -37,7 +37,7 @@ use crate::{
     n2::WRONG_STATE,
     sessions::{failure, listed},
     user_plane::Link,
-    xn_handover::{FromXn, OnXn},
+    xn_handover::{AskedAgain, FromXn, OnXn},
 };
 
 /// `TNGRELOCprep`: how long the AMF may take to have the other gNB ready. TS 38.413 leaves the
@@ -76,6 +76,9 @@ pub(crate) struct Handovers {
     pub(crate) last_source_id: u32,
     /// The phones that come over Xn, until the AMF has switched the path.
     pub(crate) from_xn: BTreeMap<RanUeNgapId, FromXn>,
+    /// The phones about which the AMF may answer again, because it was asked several times.
+    #[serde(default)]
+    pub(crate) asked_again: BTreeMap<RanUeNgapId, AskedAgain>,
     /// The tries of other gNBs of which this one heard lately, and when, the latest last.
     pub(crate) tries_of_others: BTreeMap<NodeId, VecDeque<(UeXnapId, Time)>>,
     /// What other gNBs have to know about each phone, if there are any on Xn.
@@ -279,6 +282,7 @@ impl Handovers {
         }
         self.stop_expecting(id);
         self.end_switch(id, ctx);
+        self.asked_again.remove(&id);
         self.contexts.remove(&id);
         self.histories.remove(&id);
         self.refusals.remove(&id);
@@ -390,7 +394,10 @@ impl Gnb {
         if !self.config.neighbors.contains_key(&to) {
             return Err(WhyNoHandover::NotNeighbor);
         }
-        if self.handovers.stage(ran_ue_id).is_some() || self.handovers.is_from_xn(ran_ue_id) {
+        if self.handovers.stage(ran_ue_id).is_some()
+            || self.handovers.is_from_xn(ran_ue_id)
+            || self.handovers.can_be_claimed(ran_ue_id, ctx.now())
+        {
             return Err(WhyNoHandover::Busy);
         }
         // The request has to name a session.

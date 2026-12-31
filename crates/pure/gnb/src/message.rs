@@ -930,7 +930,8 @@ pub enum WhyNoHandover {
     NoSession,
     /// The gNB does not know the other one.
     NotNeighbor,
-    /// Another handover of the phone is under way.
+    /// Another handover of the phone is under way, or the AMF may still get a request to switch its
+    /// path to here.
     Busy,
     /// It cannot reach the AMF, or say what it has to.
     NotSent,
