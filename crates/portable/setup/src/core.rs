@@ -206,13 +206,16 @@ impl Core<'_> {
             let pcf = AnyNode::Pcf(Box::new(Pcf::with_flows(flows)));
             nodes.push((PCF, PCF_NAME.to_owned(), pcf));
         }
-        if let Some(prohibited) = prohibited_devices {
-            let eir = Eir::new(eir::Config { prohibited });
-            nodes.push((EIR, EIR_NAME.to_owned(), AnyNode::Eir(Box::new(eir))));
-        }
+        nodes.extend(prohibited_devices.map(eir));
         nodes.extend(nsacf(slice_limits));
         Ok(nodes)
     }
+}
+
+/// The register of these devices, which are not allowed.
+fn eir(prohibited: BTreeSet<Imei>) -> (NodeId, String, AnyNode) {
+    let eir = Eir::new(eir::Config { prohibited });
+    (EIR, EIR_NAME.to_owned(), AnyNode::Eir(Box::new(eir)))
 }
 
 /// The function that counts who uses these slices, if there are any.
