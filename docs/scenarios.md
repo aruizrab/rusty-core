@@ -1751,8 +1751,10 @@ A few things to know:
     learns that it is gone when it wants to use or close it, for example with a `ping`.
     If closing it is the first that the SMF hears after its restart, the phone gets no answer until it asks again 16
     seconds later ([#709](https://github.com/aruizrab/rusty-core/issues/709)).
-    It then gives out other addresses than before, unless its [range](#upfs-and-servers) is too small, so late packets
-    for an old session do not reach another phone.
+    It then mostly gives out other addresses than before, so that late packets for an old session do not reach another
+    phone. It does not know the old ones, but starts further on in its [range](#upfs-and-servers), by 10,000 addresses for
+    each second. Once that has gone round the range, which takes 52 seconds in the largest one, the start can be among
+    the old addresses again. The more of the range is in use, the likelier that is.
   - After a restart of the AMF, it is the next session that the AMF asks an SMF for, and the next phone
     that it registers at the UDM or the PCF. The phones have to register again.
   - After a restart of the UPF, it is the next packet of a phone in an old session, the next session that the

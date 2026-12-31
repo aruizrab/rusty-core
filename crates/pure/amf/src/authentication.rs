@@ -148,7 +148,11 @@ impl Amf {
                     self.reject_authentication(id, None, ctx);
                 }
             }
-            (Method::Eap(asked), AuthenticationResponse::Eap(packet)) if packet.answers(asked) => {
+            (Method::Eap(asked), AuthenticationResponse::Eap(packet))
+                if packet.answers(asked)
+                    && !subject.earlier.contains(&Earlier::Eap(packet.clone())) =>
+            {
+                subject.earlier.push(Earlier::Eap(packet.clone()));
                 let step = Step::Confirmation {
                     request,
                     subject,

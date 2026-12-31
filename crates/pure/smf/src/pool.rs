@@ -129,9 +129,9 @@ impl Pool {
 /// Where an SMF begins in each range that starts so long after everything else.
 ///
 /// It does not know which addresses it gave out before a restart, but began earlier in the range
-/// then. So it gets past them if it opened fewer than 10,000 sessions in a second. Only a range
-/// that is too small for so many comes round to them sooner. For tunnels, TS 23.527 §4.4.1 has
-/// the same rule: "not immediately reused".
+/// then. So it gets past them if it opened fewer than 10,000 sessions in a second, until the start has
+/// gone round the range. After that, it can be among them, with the chance that their part of the range
+/// gives. For tunnels, TS 23.527 §4.4.1 has the rule: "not immediately reused".
 pub(crate) fn first_place(since: Duration) -> u64 {
     let of_last_second = since.subsec_micros() / 100;
     since

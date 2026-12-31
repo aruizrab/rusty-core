@@ -282,7 +282,7 @@ pub(crate) struct Subject {
     pub earlier: Vec<Earlier>,
 }
 
-/// What a phone said to an earlier challenge of 5G-AKA. With EAP, each answer names its request.
+/// What a phone said to an earlier challenge.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) enum Earlier {
     /// The answer has this HXRES*.
@@ -293,6 +293,9 @@ pub(crate) enum Earlier {
     },
     /// The sequence number did not fit. AUTS depends on the challenge.
     NotInStep([u8; 14]),
+    /// With EAP. The answer names its request, but an AUSF that restarted can use the same number
+    /// for another one.
+    Eap(eap::Packet),
 }
 
 impl From<SupiOrSuci> for Subject {
@@ -308,7 +311,7 @@ impl Subject {
         self.earlier.iter().any(|earlier| match earlier {
             // Compares in constant time.
             Earlier::Answer { rand, hxres_star } => HresStar::derive(rand, answer) == *hxres_star,
-            Earlier::NotInStep(_) => false,
+            Earlier::NotInStep(_) | Earlier::Eap(_) => false,
         })
     }
 }
