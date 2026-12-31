@@ -132,6 +132,7 @@ fn boxed(message: &Message) -> usize {
         Message::Nausf(message) => size_of_val(&**message),
         Message::Nnssf(message) => size_of_val(&**message),
         Message::Npcf(message) => size_of_val(&**message),
+        Message::PcfCommand(command) => size_of_val(&**command),
         Message::Nsmf(message) => size_of_val(&**message),
         Message::Nudm(message) => size_of_val(&**message),
         Message::N2(_)
@@ -150,7 +151,6 @@ fn boxed(message: &Message) -> usize {
         | Message::AmfCommand(_)
         | Message::SmfCommand(_)
         | Message::NssfCommand(_)
-        | Message::PcfCommand(_)
         | Message::GnbCommand(_) => return 0,
     };
     itself + CALL

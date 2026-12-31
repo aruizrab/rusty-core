@@ -17,7 +17,7 @@ use rusty_core_codec::{
     rate::{Passed, RateLimit, WINDOW},
     session::{Ambr, SessionType, SscMode},
 };
-use rusty_core_node::TimerId;
+use rusty_core_node::{NodeId, Time, TimerId};
 use rusty_core_types::{Dnn, Gather as _, PduSessionId, Qfi, SmallMap, Snssai};
 use serde::{Deserialize, Serialize};
 
@@ -89,6 +89,9 @@ struct Entry {
     /// Whether an open session can carry packets. It cannot after the connection ended,
     /// until the network brings the user plane back.
     has_user_plane: bool,
+    /// If the network said that it serves the phone, but did not bring the user plane back. Boxed, because
+    /// few phones have it.
+    in_vain: Option<Box<InVain>>,
     /// What it sent so far of what it may send, if the phone keeps to that.
     #[serde(default)]
     sent: Passed,
@@ -129,6 +132,23 @@ enum Procedures {
     /// None that the phone knows.
     Unknown,
 }
+
+/// After requests for a user plane that the network accepted, but that brought none, for example because
+/// the gNB does not reach the UPF. When the phone asks again is up to the phone (TS 24.501 §5.6.1.4.1, NOTE 1).
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct InVain {
+    /// Another gNB may have what this one lacks.
+    gnb: NodeId,
+    tries: u8,
+    /// Until then, the phone does not ask again.
+    until: Time,
+}
+
+/// How long the phone waits after the first such request. Each further wait is twice as long. These
+/// times are our choice.
+const FIRST_WAIT: Duration = Duration::from_secs(10);
+/// How long it waits at most.
+const LONGEST_WAIT: Duration = Duration::from_mins(1);
 
 impl Entry {
     /// The session, if the phone asks for it again.
@@ -226,7 +246,41 @@ impl DataSessions {
     pub(crate) fn activate(&mut self, id: PduSessionId) {
         if let Some(entry) = self.all.get_mut(&id) {
             entry.has_user_plane = true;
+            entry.in_vain = None;
         }
+    }
+
+    /// The network accepted a request for the user planes of these sessions, which the phone sent at this
+    /// gNB. A user plane comes before that.
+    pub(crate) fn were_asked(&mut self, ids: &BTreeSet<PduSessionId>, gnb: NodeId, now: Time) {
+        for id in ids {
+            let entry = self.all.get_mut(id).filter(|entry| !entry.has_user_plane);
+            if let Some(entry) = entry {
+                let earlier = entry.in_vain.as_ref().filter(|it| it.gnb == gnb);
+                let tries = earlier.map_or(0, |it| it.tries);
+                let wait = FIRST_WAIT
+                    .saturating_mul(1 << tries.min(3))
+                    .min(LONGEST_WAIT);
+                entry.in_vain = Some(Box::new(InVain {
+                    gnb,
+                    tries: tries.saturating_add(1),
+                    until: now.after(wait),
+                }));
+            }
+        }
+    }
+
+    /// The phone may ask for every user plane at once.
+    pub(crate) fn forget_waits(&mut self) {
+        for entry in self.all.values_mut() {
+            entry.in_vain = None;
+        }
+    }
+
+    /// Whether it is too early to ask this gNB for the user plane of a session again.
+    pub(crate) fn asked_in_vain(&self, id: PduSessionId, gnb: NodeId, now: Time) -> bool {
+        let in_vain = self.all.get(&id).and_then(|entry| entry.in_vain.as_ref());
+        in_vain.is_some_and(|it| it.gnb == gnb && now < it.until)
     }
 
     /// These sessions stay open, but have no user plane any more.
@@ -549,6 +603,7 @@ impl Phone {
             asks_again,
             state,
             has_user_plane: false,
+            in_vain: None,
             sent: Passed::default(),
         };
         self.request(id, &entry, &mut registered.session, ctx);
@@ -1008,6 +1063,7 @@ impl Phone {
             asks_again,
             state,
             has_user_plane: true,
+            in_vain: None,
             sent: Passed::default(),
         };
         registered.sessions.all.insert(id, entry);

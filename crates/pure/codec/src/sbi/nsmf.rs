@@ -79,6 +79,7 @@ impl HideKeys for Message {
                         gnb: _,
                         user_plane: _,
                         handover: _,
+                        location: _,
                         release: _,
                         after: _,
                     },
@@ -194,6 +195,8 @@ pub struct UpdateSmContext {
     pub user_plane: Option<UserPlaneState>,
     /// How far a handover over N2 is, `hoState`.
     pub handover: Option<HandoverState>,
+    /// Where the phone is now, if that matters to the SMF, `ueLocation`. The gNB is enough here.
+    pub location: Option<GnbId>,
     /// The SMF has to release the session, and why, `release` and `cause`.
     pub release: Option<ReleaseCause>,
     /// The `N1N2MessageTransfer` of the SMF that the phone or the gNB answers with this, or the
