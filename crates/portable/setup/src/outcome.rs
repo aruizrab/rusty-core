@@ -122,6 +122,21 @@ fn is_predictable(simulation: &Simulation, (id, phone): (NodeId, &Phone)) -> boo
     !is_off && (phone.is_in_reach() || never_had_one) && !expected.unpredictable.contains(&id)
 }
 
+/// What is wrong if a phone has more or fewer answers to its pings than it should.
+fn wrong_answers(simulation: &Simulation, (id, phone): (NodeId, &Phone)) -> Option<String> {
+    let expected = simulation.expected();
+    let answers = phone.answered_pings();
+    let wanted = expected.answered_pings.get(&id).copied().unwrap_or(0);
+    let waiting = phone.waiting_pings();
+    let excused = (expected.absences).excused_pings(id, waiting, simulation.sim.now());
+    let is_right = (wanted.saturating_sub(excused)..=wanted).contains(&answers);
+    let is_wrong = !is_right && !expected.uncounted_pings.contains(&id);
+    is_wrong.then(|| {
+        let name = name(&simulation.names, id);
+        format!("{name} has {answers} of {wanted} answers to its pings")
+    })
+}
+
 fn outcome(simulation: &Simulation) -> (Totals, Vec<String>) {
     let Simulation { sim, names, .. } = simulation;
     let expected = simulation.expected();
@@ -185,19 +200,10 @@ fn outcome(simulation: &Simulation) -> (Totals, Vec<String>) {
                         ));
                     }
                 }
-                let answers = phone.answered_pings();
-                totals.answers += answers;
-                let wanted = expected.answered_pings.get(&id).copied().unwrap_or(0);
+                totals.answers += phone.answered_pings();
                 let is_counted = !expected.has_dropped;
-                let excused = expected
-                    .absences
-                    .excused_pings(id, phone.waiting_pings(), sim.now());
-                let is_right = (wanted.saturating_sub(excused)..=wanted).contains(&answers);
-                if is_counted && !is_right && !expected.uncounted_pings.contains(&id) {
-                    let name = name();
-                    failed.push(format!(
-                        "{name} has {answers} of {wanted} answers to its pings"
-                    ));
+                if is_counted && let Some(problem) = wrong_answers(simulation, (id, phone)) {
+                    failed.push(problem);
                 }
                 let traffic = phone.traffic();
                 totals.add_traffic(&traffic);

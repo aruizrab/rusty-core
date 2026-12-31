@@ -126,8 +126,9 @@ impl Hook<AnyNode> for Between {
             self.timeline.observe(event);
         }
         match &event.kind {
-            EventKind::Reported(Event::Phone(ue::Event::Measured { sinr, .. })) => {
-                self.limits.heard(event.node, *sinr);
+            EventKind::Reported(Event::Phone(ue::Event::Measured { sinr, second, .. })) => {
+                let second = second.map(|second| (second.gnb, second.sinr));
+                self.limits.heard(event.node, *sinr, second);
             }
             EventKind::Reported(Event::Phone(ue::Event::RadioLinkFailed { at }))
                 if !self.timeline.is_cut_off(*at) =>

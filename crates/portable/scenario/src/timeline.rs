@@ -58,6 +58,16 @@ pub enum What {
         /// The other gNB: a key of [`Scenario::gnbs`].
         to: Name,
     },
+    /// The gNB of each phone has another one serve it too (TS 37.340 §10.2.2), or in place of the
+    /// second one that it has (§10.5.2).
+    AddSecondGnb {
+        /// Which phones.
+        who: Who,
+        /// The other gNB: a key of [`Scenario::gnbs`].
+        gnb: Name,
+    },
+    /// The second gNB of each phone serves it no longer (TS 37.340 §10.4.2).
+    ReleaseSecondGnb(Who),
     /// Something happens to messages on their way.
     Messages(MessageFault),
     /// Core functions or gNBs lose their state and start again.
@@ -295,6 +305,8 @@ impl Step {
             | What::ChangeLimits(_) => true,
             What::Phones { .. }
             | What::HandOver { .. }
+            | What::AddSecondGnb { .. }
+            | What::ReleaseSecondGnb(_)
             | What::WithdrawSlice(_)
             | What::ChangePolicy(_)
             | What::ChangePhoneRate(_) => false,

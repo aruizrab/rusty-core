@@ -288,8 +288,8 @@ pub(crate) struct Limits {
     let_go: Vec<(Time, NodeId, NodeId)>,
     /// Which message brought each phone to the gNB where it is. An old copy of an earlier one moves nobody.
     arrived_with: BTreeMap<NodeId, EventId>,
-    /// The last signal that each phone measured, in dB.
-    signals: BTreeMap<NodeId, i8>,
+    /// What each phone measured last.
+    signals: BTreeMap<NodeId, Heard>,
     full_after: Duration,
 }
 
@@ -465,10 +465,14 @@ impl Limits {
             + self.left.len()
     }
 
-    /// A phone has measured how well it hears its cell.
-    pub(crate) fn heard(&mut self, phone: NodeId, sinr: Level) {
+    /// A phone has measured how well it hears its cell, and that of its second gNB.
+    pub(crate) fn heard(&mut self, phone: NodeId, sinr: Level, second: Option<(NodeId, Level)>) {
         if self.can_grow || !self.cells.is_empty() || self.changes.has_cells() {
-            self.signals.insert(phone, whole_db(sinr));
+            let heard = Heard {
+                first: whole_db(sinr),
+                second: second.map(|(gnb, sinr)| (gnb, whole_db(sinr))),
+            };
+            self.signals.insert(phone, heard);
         }
     }
 
@@ -539,7 +543,7 @@ impl Limits {
         if let Message::Uplink(Uplink::Connect { .. }) = carried.message {
             self.connecting.insert((gnb, phone));
         }
-        let signal = signal(&self.signals, phone, direction);
+        let signal = signal(&self.signals, phone, (gnb, direction));
         let queue = state.limits.queue;
         let side = state.side(direction)?;
         side.push(
@@ -739,7 +743,7 @@ impl Limits {
             self.connecting.remove(&(gnb, phone));
         }
         let signals = &self.signals;
-        let signal_of = |phone| signal(signals, phone, direction);
+        let signal_of = |phone| signal(signals, phone, (gnb, direction));
         for Removed { before, item } in side.cell.remove(now, phone, signal_of) {
             side.fullness.leaves(item.too_long, item.carried.cause);
             let mut carried = item.carried;
@@ -877,11 +881,11 @@ impl Side {
         &mut self,
         now: Time,
         (gnb, direction): (NodeId, Direction),
-        signals: &BTreeMap<NodeId, i8>,
+        signals: &BTreeMap<NodeId, Heard>,
         reports: &mut Reports<'_, Event>,
     ) -> Option<Carried<Message>> {
         let at = of_cell(gnb, direction);
-        let signal_of = |phone| signal(signals, phone, direction);
+        let signal_of = |phone| signal(signals, phone, (gnb, direction));
         let Some(passed) = self.cell.pop(now, signal_of) else {
             self.fullness.wait_too_long(now, at, reports);
             return None;
@@ -987,11 +991,26 @@ const fn place(carried: &Carried<Message>) -> Option<(NodeId, NodeId, Direction)
     }
 }
 
-/// The signal of a phone. One that does not move measures nothing, and has the best.
-fn signal(signals: &BTreeMap<NodeId, i8>, phone: NodeId, direction: Direction) -> Signal {
+/// How well a phone hears its gNBs, in dB.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+struct Heard {
+    first: i8,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    second: Option<(NodeId, i8)>,
+}
+
+/// The signal of a phone in the cell of a gNB. One that does not move measures nothing, and has the best.
+fn signal(
+    signals: &BTreeMap<NodeId, Heard>,
+    phone: NodeId,
+    (gnb, direction): (NodeId, Direction),
+) -> Signal {
     signals
         .get(&phone)
-        .map_or(Signal::best(direction), |&db| Signal::new(db, direction))
+        .map_or(Signal::best(direction), |heard| {
+            let second = heard.second.filter(|(second, _)| *second == gnb);
+            Signal::new(second.map_or(heard.first, |(_, db)| db), direction)
+        })
 }
 
 fn whole_db(level: Level) -> i8 {
@@ -1320,7 +1339,7 @@ mod tests {
         let [one, _] = PHONES;
         // A little below 0 dB counts as -1 dB, which has 843 of 9967.
         let level = Level::from_hundredths(-1);
-        sim.hook_mut().limits.heard(one, level);
+        sim.hook_mut().limits.heard(one, level, None);
         let log = log(sim, vec![(one, data(1))]);
         assert_eq!(log, said([(800 * 9967 / 843 + 3000, "1 packets")]));
     }
@@ -1450,6 +1469,13 @@ mod tests {
             (arrive_too, 0),
             (Uplink::Release, 0),
             (Uplink::HearsBetter(GNB), 0),
+            (
+                Uplink::HearsSecond {
+                    others: vec![GNB],
+                    is_weak: false,
+                },
+                0,
+            ),
         ] {
             let mut sim = sim();
             let mut seen = Log::default();
@@ -1527,6 +1553,26 @@ mod tests {
             sim.send(GNB, phone, Message::Downlink(Downlink::Release), &mut ());
         }
         assert_eq!(sim.waiting(), 4);
+    }
+
+    /// The one in the cell of its second gNB counts there, better or worse.
+    #[test]
+    fn a_phone_with_two_gnbs_has_a_signal_in_each_cell() {
+        let [one, _] = PHONES;
+        let level = |db: i32| Level::from_hundredths(db * 100);
+        let weak = 800 * 9967 / 843 + 3000;
+        for (first, second, gnb, expected) in [
+            (-1, 40, GNB, 3800),
+            (40, -1, GNB, weak),
+            (40, -1, NodeId::new(100, 1), 3800),
+            (-1, 40, NodeId::new(100, 1), weak),
+        ] {
+            let mut sim = sim();
+            let limits = &mut sim.hook_mut().limits;
+            limits.heard(one, level(first), Some((gnb, level(second))));
+            let log = log(sim, vec![(one, data(1))]);
+            assert_eq!(log, said([(expected, "1 packets")]), "{first} {second}");
+        }
     }
 
     #[test]

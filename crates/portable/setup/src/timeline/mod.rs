@@ -1251,6 +1251,8 @@ impl Timeline {
             }
             Does::Tell(_)
             | Does::HandOver(_)
+            | Does::AddSecond(_)
+            | Does::ReleaseSecond
             | Does::Restart
             | Does::Disconnect
             | Does::Fail
@@ -1412,12 +1414,21 @@ impl Timeline {
             Does::Tell(order) => {
                 self.tell(node, &order.in_round(round), cause, (nodes, expected));
             }
-            Does::HandOver(to) => {
+            Does::HandOver(_) | Does::AddSecond(_) | Does::ReleaseSecond => {
                 if let Some(AnyNode::Phone(phone)) = nodes.node(node) {
-                    let message = gnb::Command::HandOver {
-                        phone: node,
-                        to,
-                        hears: phone.can_hear(to, self.now, self.weaker_by(self.now, to)),
+                    let message = match does {
+                        Does::HandOver(to) => gnb::Command::HandOver {
+                            phone: node,
+                            to,
+                            hears: phone.can_hear(to, self.now, self.weaker_by(self.now, to)),
+                        },
+                        Does::AddSecond(gnb) => gnb::Command::AddSecond {
+                            phone: node,
+                            gnb,
+                            sessions: Vec::new(),
+                            hears: phone.can_hear(gnb, self.now, self.weaker_by(self.now, gnb)),
+                        },
+                        _ => gnb::Command::ReleaseSecond { phone: node },
                     };
                     self.due.push_back(Due::Told {
                         cause,

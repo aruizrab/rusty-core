@@ -67,6 +67,8 @@ impl Observer<AnyNode> for Log {
                 ue::Event::NotResumed => "not resumed",
                 ue::Event::Unexpected { .. } => "unexpected",
                 ue::Event::NotHeard => "not heard",
+                ue::Event::UsesSecondGnb { .. } => "uses two",
+                ue::Event::LostSecondGnb => "lost second",
                 _ => return,
             },
             EventKind::Reported(Event::Gnb(gnb::Event::HandoverNotStarted { why, .. })) => {
@@ -283,6 +285,41 @@ fn being_away_excuses_only_the_pings_of_that_time() {
     // What was under way while it was away is another matter.
     let meanwhile = outcome(&format!("{}{home}{}", away(30), pings(60)));
     assert_eq!(meanwhile, [""; 0]);
+}
+
+/// Its sessions go back to the first one. A step cannot have it use the weak one again.
+#[test]
+fn a_phone_loses_a_second_gnb_that_gets_too_weak() {
+    let yaml = TWO.replacen("GNBS", "[west, east], two_gnbs: 100%", 1);
+    let yaml = yaml.replacen(
+        "urban_macro",
+        "urban_macro, second_gnb: {automatic: false}",
+        1,
+    );
+    let yaml = yaml.replacen(
+        "open_session_after: 1s",
+        &format!("open_session_after: 1s{TRAFFIC}"),
+        1,
+    );
+    let (simulation, log) = run_all(&format!(
+        "{yaml}  more: {{at: 5s, who: one, do: add_second_gnb, to: east}}
+  ice: {{at: 10s, who: east, do: weaken, by: 80}}
+  pings: {{at: 11s, who: one, do: ping, every: 1s, times: 20}}
+  again: {{at: 35s, who: one, do: add_second_gnb, to: east}}\n"
+    ));
+    let said = log.said.iter().filter(|(_, said)| *said != "answered");
+    let said: Vec<_> = said.copied().collect();
+    let expected = [
+        (1000, "registered"),
+        (5000, "uses two"),
+        (10_000, "lost second"),
+    ];
+    assert_eq!(said, expected);
+    let mut phones = simulation.sim.nodes().filter_map(|(_, node)| match node {
+        AnyNode::Phone(phone) => Some(phone),
+        _ => None,
+    });
+    assert_eq!(phones.next().unwrap().second_gnb(), None);
 }
 
 #[test]

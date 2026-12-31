@@ -1145,6 +1145,7 @@ fn uplink_content(uplink: &mut Uplink) -> io::Result<Content> {
             content
         }
         uplink @ (Uplink::HearsBetter(_)
+        | Uplink::HearsSecond { .. }
         | Uplink::Arrive { .. }
         | Uplink::UsesSecond { .. }
         | Uplink::LostSecond { .. }

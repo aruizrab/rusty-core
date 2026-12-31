@@ -4,7 +4,9 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::time::Duration;
 
-use rusty_core_radio::{A3Event, Cell, Environment, InvalidCell, Position, RadioMap, Route};
+use rusty_core_radio::{
+    A3Event, Cell, Environment, InvalidCell, Level, Position, RadioMap, Route, SecondCellEvents,
+};
 use rusty_core_types::{Gather as _, GnbId};
 use serde::{Serialize, Serializer};
 
@@ -22,7 +24,7 @@ const SUBCARRIER_SPACING: u8 = 30;
 pub struct Radio {
     /// The kind of place.
     pub environment: Environment,
-    /// Number of the channel that all cells use (NR-ARFCN).
+    /// Number of the channel that cells use (NR-ARFCN), unless their [`Site`] has another one.
     pub channel: u32,
     /// What each cell sends, in dBm.
     pub power: i8,
@@ -34,6 +36,53 @@ pub struct Radio {
     /// When a phone with a connection moves to another gNB.
     #[serde(serialize_with = "handover")]
     pub handover: A3Event,
+    /// When a phone with a connection gets a second gNB, and when it gets another one or none. `None` if
+    /// only steps of the timeline decide that.
+    #[serde(
+        serialize_with = "second_gnb",
+        skip_serializing_if = "is_usual_second_gnb"
+    )]
+    pub second_gnb: Option<SecondCellEvents>,
+}
+
+/// When phones use a second gNB if the file does not say it. TS 38.331 leaves the values to the network,
+/// so they are our choice. The time and the hysteresis are those of handovers.
+pub(crate) const USUAL_SECOND_GNB: SecondCellEvents = SecondCellEvents {
+    add_above: Level::from_hundredths(-10_000),
+    drop_below: Level::from_hundredths(-11_000),
+    swap_offset: Level::from_hundredths(300),
+    hysteresis: 100,
+    time_to_trigger: Duration::from_millis(320),
+};
+
+#[expect(clippy::ref_option, reason = "serde passes a reference to the field")]
+fn is_usual_second_gnb(events: &Option<SecondCellEvents>) -> bool {
+    *events == Some(USUAL_SECOND_GNB)
+}
+
+#[expect(clippy::ref_option, reason = "serde passes a reference to the field")]
+fn second_gnb<S: Serializer>(
+    events: &Option<SecondCellEvents>,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    #[derive(Serialize)]
+    struct SecondGnb {
+        add_above_hundredths: i32,
+        drop_below_hundredths: i32,
+        offset_hundredths: i32,
+        hysteresis_hundredths: u16,
+        #[serde(serialize_with = "as_nanos")]
+        time_to_trigger: Duration,
+    }
+
+    let events = events.map(|events| SecondGnb {
+        add_above_hundredths: events.add_above.hundredths(),
+        drop_below_hundredths: events.drop_below.hundredths(),
+        offset_hundredths: events.swap_offset.hundredths(),
+        hysteresis_hundredths: events.hysteresis,
+        time_to_trigger: events.time_to_trigger,
+    });
+    events.serialize(serializer)
 }
 
 /// In whole numbers with their units, like everything else that decides the hash.
@@ -62,6 +111,9 @@ pub struct Site {
     pub position: Position,
     /// Its height above the ground, in meters.
     pub height: u8,
+    /// Its channel, if that is not [`Radio::channel`].
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub channel: Option<u32>,
 }
 
 /// How one phone moves, and which gNBs it can use.
@@ -73,16 +125,24 @@ pub struct Movement {
     pub route: Route,
     /// The gNBs that it may use: keys of [`Scenario::gnbs`]. All phones of a group share them.
     pub gnbs: Arc<[Name]>,
+    /// Whether it can use two of them at once.
+    pub can_use_two: bool,
 }
 
 impl Radio {
+    /// The channel of the cell of the gNB at this site.
+    #[must_use]
+    pub fn channel_of(&self, site: Site) -> u32 {
+        site.channel.unwrap_or(self.channel)
+    }
+
     pub(crate) fn cell(&self, id: GnbId, site: Site) -> Cell {
         Cell {
             // IDs of different sizes can have the same value.
             id: u64::from(id.bits()) << 32 | u64::from(id.value()),
             position: site.position,
             height: site.height,
-            arfcn: self.channel,
+            arfcn: self.channel_of(site),
             power: self.power,
             resource_blocks: RESOURCE_BLOCKS,
             subcarrier_spacing: SUBCARRIER_SPACING,
