@@ -13,6 +13,7 @@ fn with(profiles: &str, group: &str) -> String {
     format!(
         "format: 2
 seed: 1
+starts_at: \"00:00\"
 network: {{plmn: 999-70, slices: [\"1\", \"2\"], servers: {{near: {{}}}}}}
 gnbs: {{a: {{id: 000001/24, tracking_area: 000001}}}}
 phones: {{}}
@@ -408,7 +409,7 @@ fn no_preset_relies_on_a_default() {
         "server",
         "based_on",
     ];
-    /// What presets with habits have in place of `traffic`. There are none yet.
+    /// What presets with habits have in place of `traffic`.
     const HABITS: [&str; 3] = ["behaviors", "habits", "early_or_late"];
     let schema: Value = serde_json::from_str(&json_schema()).unwrap();
     let keys = |of: &str| {
@@ -421,12 +422,25 @@ fn no_preset_relies_on_a_default() {
     for preset in Preset::all() {
         let name = preset.name;
         let values: Value = serde_saphyr::from_str(&preset.values).unwrap();
+        let has_habits = values.get("behaviors").is_some();
         for key in keys("ProfileFile").keys() {
             // Whoever has `traffic` can't have the keys of habits.
-            let is_open = LEFT_OPEN.contains(&key.as_str()) || HABITS.contains(&key.as_str());
+            let is_open = LEFT_OPEN.contains(&key.as_str())
+                || HABITS.contains(&key.as_str()) != has_habits && (key == "traffic") == has_habits;
             assert_ne!(values.get(key).is_some(), is_open, "{name}: {key}");
         }
-        for stream in values["traffic"].as_object().unwrap().values() {
+        let traffic = if has_habits {
+            let behaviors = values["behaviors"].as_object().unwrap().values();
+            let all = behaviors.filter_map(|behavior| {
+                assert!(behavior.get("lasts").is_some(), "{name}");
+                behavior.get("traffic")
+            });
+            all.collect()
+        } else {
+            vec![&values["traffic"]]
+        };
+        let streams = traffic.into_iter().map(|it| it.as_object().unwrap());
+        for stream in streams.flat_map(|streams| streams.values()) {
             for (key, value) in keys("Stream") {
                 let has_default = value.get("default").is_some();
                 assert!(!has_default || stream.get(&key).is_some(), "{name}: {key}");
@@ -437,6 +451,35 @@ fn no_preset_relies_on_a_default() {
         let has_pause = mobility.get("pause").is_some();
         assert_eq!(has_pause, mobility["model"] == "random_waypoint", "{name}");
     }
+}
+
+/// A profile can change one stream of one behavior, take one out or add one, and give the time in another way.
+#[test]
+fn a_profile_can_change_the_habits_of_a_preset() {
+    let watch = "rest: {lasts: 2h}, active: {lasts: 30min, traffic: {apps: {every: {each_time: {average: 2min}}, \
+                 first: every, uplink: {size: 500B}, downlink: {size: 2500B}, session: 1}";
+    let keys = "open_session_after: 1s, mobility: {model: random_waypoint, speed: 5km/h, pause: 30min}, \
+                early_or_late: 1h";
+    let night = "night: {from: \"23:00\", spend: {rest: 100%}}";
+    let day = "day: {from: \"07:00\", spend: {rest: 81%, active: 19%}}";
+    same(
+        "{preset: smart_watch/1, behaviors: {active: {traffic: {apps: {uplink: {size: 1kB}}}}}}",
+        &format!(
+            "{{{keys}, habits: {{{night}, {day}}}, behaviors: {{{}}}}}}}}}",
+            watch.replace(" 500B", " 1kB")
+        ),
+    );
+    same(
+        "{preset: smart_watch/1, behaviors: {sport: {lasts: 1h}}, \
+         habits: {day: {spend: {rest: 70%, active: 20%, sport: 10%}}}}",
+        &format!(
+            "{{{keys}, habits: {{{night}, {}}}, behaviors: {{sport: {{lasts: 1h}}, {watch}}}}}}}}}",
+            day.replace(
+                "rest: 81%, active: 19%",
+                "rest: 70%, active: 20%, sport: 10%"
+            )
+        ),
+    );
 }
 
 /// `scripts/document-presets.sh` writes them there.

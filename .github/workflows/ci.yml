@@ -54,6 +54,7 @@ jobs:
       - run: cargo run --locked -- sim scenarios/one-ping.yaml
       - run: cargo run --locked -- sim scenarios/mixed-group.yaml
       - run: cargo run --locked -- sim scenarios/devices.yaml
+      - run: cargo run --locked -- sim scenarios/people.yaml
       - run: cargo run --locked -- sim scenarios/two-groups.yaml
       - run: cargo run --locked -- sim scenarios/crowd.yaml
       - run: cargo run --locked -- sim scenarios/dead-battery.yaml

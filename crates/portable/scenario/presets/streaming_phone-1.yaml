@@ -1,0 +1,41 @@
+kind: profile
+about: Watches videos for about two hours a day
+values:
+  open_session_after: 1s
+  mobility: {model: random_waypoint, speed: 5km/h, pause: 30min}
+  behaviors:
+    sleep:
+      lasts: 1h
+      traffic:
+        apps: {every: {each_time: {average: 11min}}, first: every, uplink: {size: 1kB}, downlink: {size: 2kB}, session: 1}
+        push: {every: {each_time: {average: 11min}}, first: every, downlink: {size: 2kB}, session: 1}
+    idle:
+      lasts: 20min
+      traffic:
+        apps: {every: {each_time: {average: 6min}}, first: every, uplink: {size: 1kB}, downlink: {size: 2kB}, session: 1}
+        push: {every: {each_time: {average: 6min}}, first: every, downlink: {size: 2kB}, session: 1}
+    watch:
+      lasts: 15min
+      traffic:
+        video: {every: 5s, first: 1s, uplink: {size: 10kB}, downlink: {rate: {from: 2Mbps, to: 5Mbps}}, session: 1}
+  habits:
+    night: {from: "00:00", spend: {sleep: "100%"}}
+    day: {from: "07:00", spend: {idle: "94%", watch: "6%"}}
+    evening: {from: "18:00", spend: {idle: "75%", watch: "25%"}}
+  early_or_late: 1h
+sources:
+  open_session_after: {kind: assumption}
+  mobility: {kind: assumption, note: "a walk now and then, whatever the phone does"}
+  behaviors.idle: {kind: assumption, note: "what goes on in the background, half of it begun by a server"}
+  behaviors.idle.traffic.apps.every: {kind: measured, from: "https://arxiv.org/abs/2212.13248 §3.2", note: "chosen so that a phone comes about as often by day as phones did there, 26 times an hour"}
+  behaviors.idle.traffic.push.every: {kind: measured, from: "https://arxiv.org/abs/2212.13248 §3.2", note: "as for apps"}
+  behaviors.sleep: {kind: assumption, note: "as idle"}
+  behaviors.sleep.traffic.apps.every: {kind: measured, from: "https://arxiv.org/abs/2212.13248 §3.2", note: "chosen so that a phone comes about as often by night as phones did there, 12 times an hour"}
+  behaviors.sleep.traffic.push.every: {kind: measured, from: "https://arxiv.org/abs/2212.13248 §3.2", note: "as for apps"}
+  behaviors.watch.lasts: {kind: assumption}
+  behaviors.watch.traffic.video: {kind: assumption}
+  behaviors.watch.traffic.video.every: {kind: measured, from: "What-App?, https://doi.org/10.5281/zenodo.17722145", note: "video apps there loaded about every 4 to 5 seconds. Scripts used them, not people. We count the direction with more data as down, although the data calls it up"}
+  behaviors.watch.traffic.video.uplink: {kind: measured, from: "What-App?, https://doi.org/10.5281/zenodo.17722145", note: "5 to 11 kB went the other way each time"}
+  behaviors.watch.traffic.video.downlink: {kind: specification, from: "TR 26.925 §5.1", note: "720p. Each phone keeps one rate"}
+  habits: {kind: assumption, note: "far more than the average phone"}
+  early_or_late: {kind: assumption}

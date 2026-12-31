@@ -55,12 +55,18 @@ Every value has a source next to it, [below](#the-presets) and in what `rusty-co
 | Presets | For | Where most values come from |
 |---|---|---|
 | `camera_drone`, `factory_sensor`, `smart_meter`, `traffic_camera`, `vehicle_tracker` | Typical devices | Specifications. When they open their session, how their bursts are spread and most of how they move are our own assumptions |
+| `everyday_phone`, `streaming_phone`, `gaming_phone` | People | Measurements of apps, games and 36 people. The hours of `streaming_phone` and `gaming_phone` are our own assumptions |
+| `smart_watch` | A watch with a SIM | Measured, except how often it sends something, for which we found no measurement |
+| `connected_car` | A car that reports by itself | A maker says how much. When it drives and how often it sends are our own assumptions |
 | `simple_camera`, `simple_phone`, `simple_sensor` | Trying things out | Round numbers of our own |
 
 Know this before you use them for a study:
 
-- **None of the values is measured yet**, and we found no public measurement of such devices over a mobile network with
-  which we could compare them.
+- **A preset is typical, and not a real product or person.** What is measured comes from few people or devices, or from
+  scripts that used the apps.
+- **All phones of a preset have the same habits.** Of the 36 people, some used their phone five times as much as others. For
+  such differences, mix several profiles with other `habits`.
+- **We found no public measurement of the devices of the first row** in a mobile network, so we can't say how close they are.
 - **Real devices can be very quiet.** 40% of the meters report once a day, so a run of ten minutes has hardly a report.
   `validate` gives a hint if fewer than 10% of the phones get to begin a stream before the end, counted
   from the moment at which the first of them can have its data session. It does not count steps that end sessions early. Then
@@ -70,9 +76,35 @@ Know this before you use them for a study:
 - They do not [sleep](https://github.com/aruizrab/rusty-core/issues/721) to save power, or [try
   again](https://github.com/aruizrab/rusty-core/issues/720) if nobody answers.
 
-Phones of people, watches and cars change what they do over the day. Their presets [come
-later](https://github.com/aruizrab/rusty-core/issues/722). Try the present ones with
-[`devices.yaml`](../scenarios/devices.yaml).
+Phones of people, watches and cars change what they do over the day, by [habits](scenarios.md#habits). So the scenario needs
+`starts_at`, and the result depends on it: at 03:00, nearly everybody sleeps.
+
+Try [`devices.yaml`](../scenarios/devices.yaml) with things, and [`people.yaml`](../scenarios/people.yaml) with an evening of
+people, watches and cars.
+
+### Compared with real devices
+
+We ran each of these presets for a day, from midnight, and compared it with what others measured. The gNB released a
+connection after 10 seconds without data. How long the real network waited is not known, and a longer wait gives fewer and longer
+connections.
+
+| | Here | Real devices |
+|---|---|---|
+| `everyday_phone`: connections an hour, in the quietest and the busiest hour | 13 and 27 | 12 and 26, [23,388 phones](https://arxiv.org/abs/2212.13248) |
+| `everyday_phone`: share of the time with a connection | 16% | 16%, the same phones |
+| `everyday_phone`: data a month | 43 GB | 25 GB, an [average smartphone](https://www.ericsson.com/en/reports-and-papers/mobility-report) in 2026 |
+| `connected_car`: connections an hour, in the quietest and the busiest hour | 3 and 9 | 2.4 and 8.7, [9,308 cars](https://arxiv.org/abs/2212.13248) |
+| `connected_car`: share of the time with a connection | **2%** | **7%**, the same cars |
+
+- **How often phones and cars connect fits by design.** We chose how often they send something in the background so that it
+  does. That was in a 4G network in the USA in 2022. The share of the time and the amount of data we did not adjust.
+- **The phone uses more data than the average one**, because it does everything over the mobile network. Real people also have Wi-Fi.
+- **The car is connected too briefly.** Real ones keep their connection longer or send more often in small pieces, and we found no
+  source that says which.
+- **For `smart_watch`, there is nothing to compare.** A study gives the size of its transfers and its 3 hours of use on a day, and the
+  preset has these already. It does not say how often a watch sends.
+- **`streaming_phone` and `gaming_phone` are not average people.** They stream 100 GB a month, or play 1.7 hours a day. There is
+  no measurement of such a group to compare them with.
 
 ## To add or improve one
 
@@ -130,6 +162,202 @@ traffic:
     session: 1
 ```
 
+### `connected_car/1`
+
+```yaml
+# connected_car/1: Reports what it does while it drives, about an hour a day, and rarely when parked.
+# Sources:
+#   open_session_after: our own assumption
+#   mobility: our own assumption. Note: it always moves, also while it is parked, because movement does not follow habits
+#   behaviors.parked: our own assumption
+#   behaviors.parked.traffic.state.every: measured, https://arxiv.org/abs/2212.13248 §3.2. Note: chosen so that a car comes about as often by night as cars did there, 2.4 times an hour
+#   behaviors.drive.lasts: from a maker, Cisco, 2018, https://blogs.cisco.com/gcs/ciscoblogs/1/5ca718932290f.pdf, figure 4. Note: about 26 minutes for one way to work
+#   behaviors.drive.traffic.telemetry: our own assumption
+#   behaviors.drive.traffic.telemetry.uplink: from a maker, Cisco, 2018, https://blogs.cisco.com/gcs/ciscoblogs/1/5ca718932290f.pdf, figure 4. Note: 12 MB in 54 minutes
+#   behaviors.drive.traffic.navigation: our own assumption
+#   behaviors.drive.traffic.navigation.downlink: from a maker, Cisco, 2018, https://blogs.cisco.com/gcs/ciscoblogs/1/5ca718932290f.pdf, figure 4. Note: 5 MB in 54 minutes
+#   habits: from a maker, Cisco, 2018, https://blogs.cisco.com/gcs/ciscoblogs/1/5ca718932290f.pdf, figure 4. Note: 54 minutes a day. The hours are our own assumption
+#   early_or_late: our own assumption
+based_on: connected_car/1
+open_session_after: 1s
+mobility:
+  model: random_waypoint
+  speed: 50km/h
+  pause: 0s
+behaviors:
+  parked:
+    lasts: 4h
+    traffic:
+      state:
+        every: {each_time: {average: 25min}}
+        first: every
+        uplink: {size: 1kB}
+        downlink: {size: 1kB}
+        session: 1
+  drive:
+    lasts: 25min
+    traffic:
+      telemetry:
+        every: {each_time: {average: 1min}}
+        first: every
+        uplink: {size: 220kB}
+        session: 1
+      navigation:
+        every: {each_time: {average: 1min}}
+        first: 1s
+        uplink: {size: 1kB}
+        downlink: {size: 90kB}
+        session: 1
+habits:
+  night: {from: "22:00", spend: {parked: "99%", drive: "1%"}}
+  day: {from: "06:00", spend: {parked: "95%", drive: "5%"}}
+early_or_late: 1h
+```
+
+### `everyday_phone/1`
+
+```yaml
+# everyday_phone/1: Chats, reads, watches and plays now and then, and is idle most of the day.
+# Sources:
+#   open_session_after: our own assumption
+#   mobility: our own assumption. Note: a walk now and then, whatever the phone does
+#   behaviors.idle: our own assumption. Note: what goes on in the background, half of it begun by a server
+#   behaviors.idle.traffic.apps.every: measured, https://arxiv.org/abs/2212.13248 §3.2. Note: chosen so that a phone comes about as often by day as phones did there, 26 times an hour
+#   behaviors.idle.traffic.push.every: measured, https://arxiv.org/abs/2212.13248 §3.2. Note: as for apps
+#   behaviors.sleep: our own assumption. Note: as idle
+#   behaviors.sleep.traffic.apps.every: measured, https://arxiv.org/abs/2212.13248 §3.2. Note: chosen so that a phone comes about as often by night as phones did there, 12 times an hour
+#   behaviors.sleep.traffic.push.every: measured, https://arxiv.org/abs/2212.13248 §3.2. Note: as for apps
+#   behaviors.chat.lasts: measured, Mining Mobile Software Use in the Wild, https://doi.org/10.5281/zenodo.24133771. Note: each activity took 122 to 133 seconds on average, with 36 people
+#   behaviors.chat.traffic: measured, What-App?, https://doi.org/10.5281/zenodo.17722145. Note: the averages of 9 chat apps with text. Scripts used them, not people. We count the direction with more data as down, although the data calls it up
+#   behaviors.social.lasts: measured, Mining Mobile Software Use in the Wild, https://doi.org/10.5281/zenodo.24133771. Note: as for chat
+#   behaviors.social.traffic: measured, What-App?, https://doi.org/10.5281/zenodo.17722145. Note: 7 apps with feeds and short videos, used by scripts. That each size in this range is as likely is our own assumption
+#   behaviors.browse.lasts: measured, Mining Mobile Software Use in the Wild, https://doi.org/10.5281/zenodo.24133771. Note: as for chat
+#   behaviors.browse.traffic: from a specification, TR 36.814 §A.2.1.3.1. Note: FTP model 2, without the time that a page takes to load. What the phone sends is our own assumption
+#   behaviors.watch.lasts: measured, Mining Mobile Software Use in the Wild, https://doi.org/10.5281/zenodo.24133771. Note: as for chat
+#   behaviors.watch.traffic.video: our own assumption
+#   behaviors.watch.traffic.video.every: measured, What-App?, https://doi.org/10.5281/zenodo.17722145. Note: video apps there loaded about every 4 to 5 seconds. Scripts used them, not people
+#   behaviors.watch.traffic.video.uplink: measured, What-App?, https://doi.org/10.5281/zenodo.17722145. Note: 5 to 11 kB went the other way each time
+#   behaviors.watch.traffic.video.downlink: from a specification, TR 26.925 §5.1. Note: 720p. Each phone keeps one rate
+#   behaviors.listen.lasts: measured, Mining Mobile Software Use in the Wild, https://doi.org/10.5281/zenodo.24133771. Note: as for chat
+#   behaviors.listen.traffic: measured, What-App?, https://doi.org/10.5281/zenodo.17722145. Note: 7 music apps, used by scripts
+#   behaviors.play.lasts: measured, Mining Mobile Software Use in the Wild, https://doi.org/10.5281/zenodo.24133771. Note: as for chat
+#   behaviors.play.traffic.moves: measured, Mobile Gaming QoE Dataset, https://doi.org/10.5281/zenodo.24051689. Note: the averages of 9 matches of three shooters. Each phone keeps one value
+#   behaviors.play.traffic.world: measured, Mobile Gaming QoE Dataset, https://doi.org/10.5281/zenodo.24051689. Note: as for moves
+#   habits: measured, Mining Mobile Software Use in the Wild, https://doi.org/10.5281/zenodo.24133771. Note: the average of 36 people over 3 days each, in whole percent. All other use counts as idle. Real people differ by a factor of five
+#   early_or_late: our own assumption
+based_on: everyday_phone/1
+open_session_after: 1s
+mobility:
+  model: random_waypoint
+  speed: 5km/h
+  pause: 30min
+behaviors:
+  sleep:
+    lasts: 1h
+    traffic:
+      apps:
+        every: {each_time: {average: 11min}}
+        first: every
+        uplink: {size: 1kB}
+        downlink: {size: 2kB}
+        session: 1
+      push: {every: {each_time: {average: 11min}}, first: every, downlink: {size: 2kB}, session: 1}
+  idle:
+    lasts: 20min
+    traffic:
+      apps:
+        every: {each_time: {average: 6min}}
+        first: every
+        uplink: {size: 1kB}
+        downlink: {size: 2kB}
+        session: 1
+      push: {every: {each_time: {average: 6min}}, first: every, downlink: {size: 2kB}, session: 1}
+  chat:
+    lasts: 2min
+    traffic:
+      messages:
+        every: {each_time: {average: 4s}}
+        first: every
+        uplink: {size: {each_time: {median: 400B, average: 2500B, at_most: 1MB}}}
+        downlink: {size: {each_time: {median: 300B, average: 4300B, at_most: 1MB}}}
+        session: 1
+  social:
+    lasts: 2min
+    traffic:
+      feed:
+        every: {each_time: {average: 4s}}
+        first: 1s
+        uplink: {size: 15kB}
+        downlink: {size: {each_time: {from: 340kB, to: 1200kB}}}
+        session: 1
+  browse:
+    lasts: 2min
+    traffic:
+      pages:
+        every: {each_time: {average: 5s}}
+        first: 1s
+        uplink: {size: 2kB}
+        downlink: {size: 500kB}
+        session: 1
+  watch:
+    lasts: 2min
+    traffic:
+      video:
+        every: 5s
+        first: 1s
+        uplink: {size: 10kB}
+        downlink: {rate: {from: 2Mbps, to: 5Mbps}}
+        session: 1
+  listen:
+    lasts: 2min
+    traffic:
+      music:
+        every: 4s
+        first: 1s
+        uplink: {size: 6kB}
+        downlink: {rate: {from: 110kbps, to: 460kbps}}
+        session: 1
+  play:
+    lasts: 2min
+    traffic:
+      moves:
+        every: {from: 17ms, to: 43ms}
+        first: every
+        uplink: {packets: 1, octets: {from: 53, to: 80}}
+        session: 1
+      world:
+        every: {from: 19ms, to: 50ms}
+        first: every
+        downlink: {packets: 1, octets: {from: 67, to: 196}}
+        session: 1
+habits:
+  night: {from: "02:00", spend: {sleep: "98%", chat: "1%", social: "1%"}}
+  morning:
+    from: "07:00"
+    spend: {idle: "90%", chat: "2%", social: "3%", browse: "2%", watch: "1%", listen: "2%"}
+  day:
+    from: "10:00"
+    spend:
+      idle: "87%"
+      chat: "3%"
+      social: "3%"
+      browse: "3%"
+      watch: "2%"
+      listen: "1%"
+      play: "1%"
+  evening:
+    from: "18:00"
+    spend:
+      idle: "82%"
+      chat: "4%"
+      social: "5%"
+      browse: "3%"
+      watch: "3%"
+      listen: "1%"
+      play: "2%"
+early_or_late: 1h
+```
+
 ### `factory_sensor/1`
 
 ```yaml
@@ -150,6 +378,71 @@ traffic:
     first: random
     uplink: {packets: 1, octets: 48}
     session: 1
+```
+
+### `gaming_phone/1`
+
+```yaml
+# gaming_phone/1: Plays an online game for about two hours a day.
+# Sources:
+#   open_session_after: our own assumption
+#   mobility: our own assumption. Note: a walk now and then, whatever the phone does
+#   behaviors.idle: our own assumption. Note: what goes on in the background, half of it begun by a server
+#   behaviors.idle.traffic.apps.every: measured, https://arxiv.org/abs/2212.13248 §3.2. Note: chosen so that a phone comes about as often by day as phones did there, 26 times an hour
+#   behaviors.idle.traffic.push.every: measured, https://arxiv.org/abs/2212.13248 §3.2. Note: as for apps
+#   behaviors.sleep: our own assumption. Note: as idle
+#   behaviors.sleep.traffic.apps.every: measured, https://arxiv.org/abs/2212.13248 §3.2. Note: chosen so that a phone comes about as often by night as phones did there, 12 times an hour
+#   behaviors.sleep.traffic.push.every: measured, https://arxiv.org/abs/2212.13248 §3.2. Note: as for apps
+#   behaviors.play.lasts: measured, Mobile Gaming QoE Dataset, https://doi.org/10.5281/zenodo.24051689. Note: the average of the same 9 matches
+#   behaviors.play.traffic.moves: measured, Mobile Gaming QoE Dataset, https://doi.org/10.5281/zenodo.24051689. Note: the averages of 9 matches of three shooters. Each phone keeps one value
+#   behaviors.play.traffic.world: measured, Mobile Gaming QoE Dataset, https://doi.org/10.5281/zenodo.24051689. Note: as for moves
+#   habits: our own assumption. Note: far more than the average phone
+#   early_or_late: our own assumption
+based_on: gaming_phone/1
+open_session_after: 1s
+mobility:
+  model: random_waypoint
+  speed: 5km/h
+  pause: 30min
+behaviors:
+  sleep:
+    lasts: 1h
+    traffic:
+      apps:
+        every: {each_time: {average: 11min}}
+        first: every
+        uplink: {size: 1kB}
+        downlink: {size: 2kB}
+        session: 1
+      push: {every: {each_time: {average: 11min}}, first: every, downlink: {size: 2kB}, session: 1}
+  idle:
+    lasts: 20min
+    traffic:
+      apps:
+        every: {each_time: {average: 6min}}
+        first: every
+        uplink: {size: 1kB}
+        downlink: {size: 2kB}
+        session: 1
+      push: {every: {each_time: {average: 6min}}, first: every, downlink: {size: 2kB}, session: 1}
+  play:
+    lasts: 6min
+    traffic:
+      moves:
+        every: {from: 17ms, to: 43ms}
+        first: every
+        uplink: {packets: 1, octets: {from: 53, to: 80}}
+        session: 1
+      world:
+        every: {from: 19ms, to: 50ms}
+        first: every
+        downlink: {packets: 1, octets: {from: 67, to: 196}}
+        session: 1
+habits:
+  night: {from: "00:00", spend: {sleep: "100%"}}
+  day: {from: "07:00", spend: {idle: "94%", play: "6%"}}
+  evening: {from: "18:00", spend: {idle: "75%", play: "25%"}}
+early_or_late: 1h
 ```
 
 ### `simple_camera/1`
@@ -237,6 +530,105 @@ traffic:
     uplink: {packets: 1, octets: {each_time: {from: 65, to: 91}}}
     downlink: {packets: 1, octets: 45}
     session: 1
+```
+
+### `smart_watch/1`
+
+```yaml
+# smart_watch/1: Uses its own connection for about three hours of the day.
+# Sources:
+#   open_session_after: our own assumption
+#   mobility: our own assumption. Note: a walk now and then
+#   behaviors.rest: our own assumption. Note: it sends nothing, because the phone of its owner is near
+#   behaviors.active: our own assumption
+#   behaviors.active.traffic.apps.uplink: measured, IMC 2018, https://conferences.sigcomm.org/imc/2018/papers/imc18-final33.pdf. Note: 3 kB in all, the average there. How much goes which way is our own assumption
+#   behaviors.active.traffic.apps.downlink: measured, IMC 2018, https://conferences.sigcomm.org/imc/2018/papers/imc18-final33.pdf. Note: as for uplink
+#   habits: measured, IMC 2018, https://conferences.sigcomm.org/imc/2018/papers/imc18-final33.pdf. Note: 3 hours a day there, but only on one day of the week, and only 34% of the watches sent anything. This one does so each day. The hours are our own assumption
+#   early_or_late: our own assumption
+based_on: smart_watch/1
+open_session_after: 1s
+mobility:
+  model: random_waypoint
+  speed: 5km/h
+  pause: 30min
+behaviors:
+  rest: {lasts: 2h}
+  active:
+    lasts: 30min
+    traffic:
+      apps:
+        every: {each_time: {average: 2min}}
+        first: every
+        uplink: {size: 500B}
+        downlink: {size: 2500B}
+        session: 1
+habits:
+  night: {from: "23:00", spend: {rest: "100%"}}
+  day: {from: "07:00", spend: {rest: "81%", active: "19%"}}
+early_or_late: 1h
+```
+
+### `streaming_phone/1`
+
+```yaml
+# streaming_phone/1: Watches videos for about two hours a day.
+# Sources:
+#   open_session_after: our own assumption
+#   mobility: our own assumption. Note: a walk now and then, whatever the phone does
+#   behaviors.idle: our own assumption. Note: what goes on in the background, half of it begun by a server
+#   behaviors.idle.traffic.apps.every: measured, https://arxiv.org/abs/2212.13248 §3.2. Note: chosen so that a phone comes about as often by day as phones did there, 26 times an hour
+#   behaviors.idle.traffic.push.every: measured, https://arxiv.org/abs/2212.13248 §3.2. Note: as for apps
+#   behaviors.sleep: our own assumption. Note: as idle
+#   behaviors.sleep.traffic.apps.every: measured, https://arxiv.org/abs/2212.13248 §3.2. Note: chosen so that a phone comes about as often by night as phones did there, 12 times an hour
+#   behaviors.sleep.traffic.push.every: measured, https://arxiv.org/abs/2212.13248 §3.2. Note: as for apps
+#   behaviors.watch.lasts: our own assumption
+#   behaviors.watch.traffic.video: our own assumption
+#   behaviors.watch.traffic.video.every: measured, What-App?, https://doi.org/10.5281/zenodo.17722145. Note: video apps there loaded about every 4 to 5 seconds. Scripts used them, not people. We count the direction with more data as down, although the data calls it up
+#   behaviors.watch.traffic.video.uplink: measured, What-App?, https://doi.org/10.5281/zenodo.17722145. Note: 5 to 11 kB went the other way each time
+#   behaviors.watch.traffic.video.downlink: from a specification, TR 26.925 §5.1. Note: 720p. Each phone keeps one rate
+#   habits: our own assumption. Note: far more than the average phone
+#   early_or_late: our own assumption
+based_on: streaming_phone/1
+open_session_after: 1s
+mobility:
+  model: random_waypoint
+  speed: 5km/h
+  pause: 30min
+behaviors:
+  sleep:
+    lasts: 1h
+    traffic:
+      apps:
+        every: {each_time: {average: 11min}}
+        first: every
+        uplink: {size: 1kB}
+        downlink: {size: 2kB}
+        session: 1
+      push: {every: {each_time: {average: 11min}}, first: every, downlink: {size: 2kB}, session: 1}
+  idle:
+    lasts: 20min
+    traffic:
+      apps:
+        every: {each_time: {average: 6min}}
+        first: every
+        uplink: {size: 1kB}
+        downlink: {size: 2kB}
+        session: 1
+      push: {every: {each_time: {average: 6min}}, first: every, downlink: {size: 2kB}, session: 1}
+  watch:
+    lasts: 15min
+    traffic:
+      video:
+        every: 5s
+        first: 1s
+        uplink: {size: 10kB}
+        downlink: {rate: {from: 2Mbps, to: 5Mbps}}
+        session: 1
+habits:
+  night: {from: "00:00", spend: {sleep: "100%"}}
+  day: {from: "07:00", spend: {idle: "94%", watch: "6%"}}
+  evening: {from: "18:00", spend: {idle: "75%", watch: "25%"}}
+early_or_late: 1h
 ```
 
 ### `traffic_camera/1`
