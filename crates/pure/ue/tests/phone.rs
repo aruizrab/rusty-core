@@ -1296,6 +1296,8 @@ fn a_saved_phone_continues_as_if_nothing_happened() {
                 sim,
                 network,
                 listens: None,
+                rests_at: None,
+                sent: None,
             },
         )
     };

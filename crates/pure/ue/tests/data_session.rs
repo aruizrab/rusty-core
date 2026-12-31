@@ -2496,6 +2496,8 @@ fn a_saved_phone_keeps_its_sessions() {
                 sim,
                 network,
                 listens: None,
+                rests_at: None,
+                sent: None,
             },
         )
     };

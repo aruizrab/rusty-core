@@ -1419,6 +1419,69 @@ fn xnap_about_a_phone() -> Vec<xnap::Message> {
     ]
 }
 
+/// The messages about a phone that rested.
+fn xnap_about_a_rested_phone() -> Vec<xnap::Message> {
+    use xnap::{Cause, CauseRadioNetwork, UeXnapId};
+    let (source_id, target_id) = (UeXnapId(u32::MAX), UeXnapId(1));
+    let identity = rrc::InactiveRnti::new(0xABCDE, 0x12345);
+    let cell = |number| ngap::CellIdentity::new(GnbId::new(7, 24).unwrap(), number).unwrap();
+    vec![
+        xnap::RetrieveUeContextRequest {
+            target_id,
+            phone: xnap::RestedPhone {
+                identity,
+                c_rnti: rrc::c_rnti(1),
+                pci: 1007,
+            },
+            code: xnap::ResumeCode([0x12, 0x34]),
+            cell: xnap::AnyCell(cell(1)),
+        }
+        .into(),
+        xnap::RetrieveUeContextResponse {
+            target_id,
+            source_id,
+            guami: guami(),
+            context: xnap::RestedContext(xnap_handover_request().context),
+            diagnostics: Some(diagnostics()),
+        }
+        .into(),
+        xnap::RetrieveUeContextFailure {
+            target_id,
+            cause: Some(Cause::RadioNetwork(CauseRadioNetwork::UeContextIdNotKnown)),
+            diagnostics: Some(diagnostics()),
+        }
+        .into(),
+        xnap::XnUAddressIndication {
+            target_id,
+            source_id,
+            sessions: vec![
+                xnap::AddressForSession {
+                    session: session(5),
+                    forwarding: Some(xnap::Forwarding {
+                        flows: vec![flow(1), flow(2)],
+                        downlink: Some(setup_request_transfer().uplink),
+                    }),
+                },
+                xnap::AddressForSession {
+                    session: session(15),
+                    forwarding: None,
+                },
+            ],
+        }
+        .into(),
+        xnap::RanPaging {
+            index: assistance().index,
+            phone: Some(xnap::CalledPhone(identity)),
+            drx: Some(ngap::PagingDrx::V128),
+            area: xnap::CalledArea {
+                plmn: "999-70".parse().unwrap(),
+                cells: vec![cell(1), cell(0xFFF)],
+            },
+        }
+        .into(),
+    ]
+}
+
 /// The numbers that the first and the second gNB of a phone give it.
 const SECOND_IDS: (xnap::UeXnapId, xnap::UeXnapId) = (xnap::UeXnapId(1), xnap::UeXnapId(u32::MAX));
 
@@ -1679,6 +1742,7 @@ pub(crate) fn xnap() -> Vec<xnap::Message> {
         .into(),
     ];
     messages.extend(xnap_about_a_phone());
+    messages.extend(xnap_about_a_rested_phone());
     messages.extend(xnap_addition());
     messages.extend(xnap_modification());
     messages.extend(xnap_end_of_second());
