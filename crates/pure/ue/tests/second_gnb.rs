@@ -487,6 +487,16 @@ fn takes_late_packets_of_several_gnbs() {
     hear(&mut bench, None, 500);
     let log = hear(&mut bench, Some((BEFORE, answer(2, fourth))), 0);
     assert!(!is_answered(&log), "{log:?}");
+
+    // It does not keep them for ever.
+    let mut command = Some((WEST, use_second(EAST, 9, 2)));
+    for _ in 0..2 {
+        hear(&mut bench, command.take(), 0);
+        hear(&mut bench, Some((WEST, Downlink::LeaveSecond)), 0);
+    }
+    let saved = serde_json::to_value(bench.phone()).unwrap();
+    let former = &saved["moving"]["former_seconds"];
+    assert_eq!(former.as_array().map(Vec::len), Some(1), "{former}");
 }
 
 /// A phone without a connection has no radio on, so nothing reaches it.
