@@ -4,7 +4,7 @@ use rusty_core_types::Gather as _;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
-use rusty_core_codec::session::BitRate;
+use rusty_core_codec::session::{BitRate, FlowRates};
 use rusty_core_types::Snssai;
 use schemars::JsonSchema;
 use serde::de::{MapAccess, Visitor};
@@ -221,28 +221,79 @@ impl File {
             format!("the rate of slice {slice} is already {place}")
         });
         // A flow that is let in in no slice.
-        let slices = self.network.slices.value.iter();
-        let most: Vec<_> = slices
-            .map(|slice| {
-                let rate = all.iter().find(|(other, _)| other.value == slice.value);
-                rate.map_or((None, None), |(_, rate)| rate.value.clone().into_rates())
-            })
-            .collect();
         for (name, flow) in contract.flows.iter().flat_map(|flows| &flows.value) {
-            let Some(rates) = flow.value.rates() else {
-                continue;
-            };
-            let is_too_much = |(uplink, downlink): &(Option<BitRate>, Option<BitRate>)| {
-                uplink.is_some_and(|most| rates.guaranteed_uplink > most)
-                    || downlink.is_some_and(|most| rates.guaranteed_downlink > most)
-            };
-            if !most.is_empty() && most.iter().all(is_too_much) {
+            let rates = flow.value.rates();
+            if rates.is_some_and(|rates| self.has_no_room(contract, None, &[rates])) {
                 let message = format!(
                     "the flow {name} is guaranteed more than `slice_rate` allows in any slice, so nobody can get it"
                 );
                 problems.add(flow.referenced, message);
             }
         }
+    }
+
+    /// Whether all of these together are guaranteed more than the `slice_rate` of a contract allows, in this slice
+    /// or else in each one.
+    fn has_no_room(
+        &self,
+        contract: &ContractFile,
+        slice: Option<Snssai>,
+        flows: &[FlowRates],
+    ) -> bool {
+        let Some(SliceRateFiles(all)) = contract.slice_rate.as_ref().map(|rates| &rates.value)
+        else {
+            return false;
+        };
+        let sum = |rate: fn(&FlowRates) -> BitRate| {
+            let rates = flows.iter().map(|flow| rate(flow).get());
+            rates.fold(0, u64::saturating_add)
+        };
+        let uplink = sum(|flow| flow.guaranteed_uplink);
+        let downlink = sum(|flow| flow.guaranteed_downlink);
+        let is_too_much = |slice: Snssai| {
+            let rate = all.iter().find(|(other, _)| other.value == slice);
+            let most = rate.map_or((None, None), |(_, rate)| rate.value.clone().into_rates());
+            most.0.is_some_and(|most| uplink > most.get())
+                || most.1.is_some_and(|most| downlink > most.get())
+        };
+        let slices = &self.network.slices.value;
+        slice.map_or_else(
+            || !slices.is_empty() && slices.iter().all(|slice| is_too_much(slice.value)),
+            is_too_much,
+        )
+    }
+
+    /// Says which guaranteed rates the `slice_rate` of a contract has no room for, unless that is wrong anyway.
+    fn slice_rate_hints(&self, name: &Name, contract: &ContractFile, hints: &mut Problems) {
+        let Some(rates) = &contract.slice_rate else {
+            return;
+        };
+        let flows = contract.flows.iter().flat_map(|flows| flows.value.values());
+        let flows: Vec<_> = flows.filter_map(|flow| flow.value.rates()).collect();
+        if self.has_no_room(contract, None, &flows) {
+            let message = "the flows of this contract are guaranteed more together than `slice_rate` allows in any \
+                           slice, so a phone never has all of them in one slice";
+            hints.add(rates.referenced, message.to_owned());
+        }
+        for step in self.timeline.values() {
+            let flows = step.flows().into_iter();
+            let flows = flows.flat_map(|flows| flows.value.values());
+            for (at, rates) in flows.filter_map(|flow| flow.value.guaranteed()) {
+                if self.has_no_room(contract, step.slice(), &[rates]) {
+                    let message = format!(
+                        "the `slice_rate` of the contract {name} never allows that much here, so gNBs refuse this \
+                         flow for phones with it"
+                    );
+                    hints.add(at, message);
+                }
+            }
+        }
+    }
+
+    /// Whether a phone can have a highest rate in a slice.
+    pub(super) fn has_slice_rates(&self) -> bool {
+        let mut contracts = self.contracts.values();
+        contracts.any(|contract| contract.value.slice_rate.is_some())
     }
 
     /// Reports a mix that does not say who gets which contract, or names one that does not exist.
@@ -332,6 +383,7 @@ impl File {
                 let message = format!("nobody has the contract {name}");
                 hints.add(contract.referenced, message);
             }
+            self.slice_rate_hints(name, &contract.value, hints);
             let Some(rates) = &contract.value.phone_rate else {
                 continue;
             };

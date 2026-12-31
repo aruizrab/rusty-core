@@ -659,6 +659,75 @@ fn rejects_rates_of_slices_that_cannot_be() {
     );
 }
 
+#[test]
+fn hints_say_which_guaranteed_rates_a_slice_never_has_room_for() {
+    // Each flow is guaranteed 2 Mbit/s to the phone and 1 Mbit/s from it.
+    let two = CALL.replace("[a, c]", "[a]");
+    let two = format!(
+        "{two}, {}",
+        two.replace("call:", "other:").replace("[a]", "[c]")
+    );
+    let hints = |rates: &str, flows: &str, step: &str| {
+        let yaml = with_flows(STREAMS, flows, step);
+        let yaml = yaml.replace("  caller: {", &format!("  caller: {{slice_rate: {rates}, "));
+        let (_, hints) = Scenario::parse_with_hints(&yaml).unwrap_or_else(|it| panic!("{it:?}"));
+        let about = hints
+            .into_iter()
+            .filter(|hint| hint.message.contains("`slice_rate`"));
+        let kinds = about.map(|hint| hint.message.contains("together"));
+        kinds.collect::<Vec<_>>()
+    };
+    let (most, less) = ("{downlink: 4Mbps, uplink: 2Mbps}", "{downlink: 3Mbps}");
+    let none: [bool; 0] = [];
+    assert_eq!(
+        hints(&format!("{{\"1\": {most}, \"2\": {less}}}"), &two, ""),
+        none
+    );
+    assert_eq!(hints(&format!("{{\"1\": {less}}}"), &two, ""), none);
+    let both = format!("{{\"1\": {less}, \"2\": {less}}}");
+    assert_eq!(hints(&both, &two, ""), [true]);
+
+    let step = |slice: &str, rate: &str| {
+        let flow = CALL.replace("downlink: 2Mbps", rate);
+        format!("s: {{at: 1s, who: pcf, do: change_policy, {slice}flows: {{{flow}}}}}")
+    };
+    let one = format!("{{\"1\": {less}}}");
+    for (rates, slice, rate, expected) in [
+        (&both, "", "downlink: 3Mbps", &[][..]),
+        (&both, "", "downlink: 3001kbps", &[false]),
+        (&one, "", "downlink: 4Mbps", &[]),
+        (&one, "slice: \"1\", ", "downlink: 4Mbps", &[false]),
+        (&one, "slice: \"2\", ", "downlink: 4Mbps", &[]),
+    ] {
+        assert_eq!(
+            hints(rates, GAME, &step(slice, rate)),
+            expected,
+            "{rates} {slice}{rate}"
+        );
+    }
+}
+
+/// Without a cell that gets full, the rate of a slice still decides who gets in.
+#[test]
+fn a_priority_can_matter_because_of_the_rate_of_a_slice() {
+    let call = CALL.replace(
+        "five_qi: 1",
+        "five_qi: 1, admission_priority: 3, serving_priority: 5",
+    );
+    let yaml = with_flows(STREAMS, &call, "");
+    let about = |yaml: &str| {
+        let (_, hints) = Scenario::parse_with_hints(yaml).unwrap_or_else(|it| panic!("{it:?}"));
+        let about = hints
+            .iter()
+            .filter(|hint| hint.message.contains("no cell ever gets full"));
+        about.count()
+    };
+    assert_eq!(about(&yaml), 2);
+    let slice = "  caller: {slice_rate: {\"1\": {downlink: 5Mbps}}, ";
+    // Who goes first is still only about cells.
+    assert_eq!(about(&yaml.replace("  caller: {", slice)), 1);
+}
+
 /// The scenario of [`with`], where the phones of a group send these streams and `caller` has these flows.
 fn with_flows(streams: &str, flows: &str, timeline: &str) -> String {
     let group = group(

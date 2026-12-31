@@ -515,7 +515,8 @@ run](control-api.md#calls), that counts from then on.
 | Of all data sessions of a phone in one slice, if its contract has a `slice_rate` | The gNB in both directions |
 | `highest` of a [flow of its own](#flows-of-their-own) | The gNB and the UPF in both directions |
 
-- **A rate is an average over two seconds.** After a quiet time, a phone can use what two seconds allow at once.
+- **A rate is an average over two seconds.** After a quiet time, a phone can use what two seconds allow at once. So it
+  can too at a gNB that begins to count, which is after each handover and whenever a sleeping phone connects again.
   In two seconds, 1 Mbit/s are 250,000 octets of IP packets.
 - **A higher rate counts from now on.** A phone that has used up a rate has also used it up right after it rises, so a
   burst in the first two seconds can still lose packets. The same goes for the rate of the whole phone when another data
@@ -1179,7 +1180,8 @@ timeline:
 - **`slice_rate` counts everything in the slice**, unlike the other two: also [flows](#flows-of-their-own) with a
   guaranteed rate (TS 23.501 §5.15.13). Such a flow always gets what it is guaranteed, and the rest of the phone's traffic in the
   slice then gets less. So all that a phone is guaranteed in a slice has to fit into this rate. The gNB
-  [refuses](#who-gets-in-when-a-cell-is-full) what is too much, also in an empty cell.
+  [refuses](#who-gets-in-when-a-cell-is-full) what is too much, also in an empty cell. `validate` refuses a contract
+  with a flow that fits in no slice, and prints a hint about flows that only fit alone or that a step asks for.
 
 Included data, prices and more will follow. [ADR 23](adr/0023-contracts.md) has the plan.
 
