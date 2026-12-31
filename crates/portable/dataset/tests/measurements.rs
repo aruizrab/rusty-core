@@ -255,6 +255,114 @@ fn what_is_lost_between_gnbs_and_upfs_is_measured() {
     assert_eq!(sent_up, came_up + lost_up);
 }
 
+/// Two pings at once, over a cell that needs 6.72 ms for each of their packets, and a UPF that needs 10 ms.
+#[test]
+fn waiting_is_measured() {
+    let limits = "gnbs:\n  gnb-1:\n    limits: {cell: {downlink: 100kbps}}";
+    let yaml = changed(PING, "gnbs:\n  gnb-1:", limits);
+    let yaml = changed(&yaml, "at: 4s", "at: 3s");
+    let of_cell = run(&yaml);
+    let functions = "limits: {functions: {upf: {user_plane: {packets: 100}}}}\n\ngnbs:\n";
+    let of_upf = run(&changed(
+        &changed(PING, "gnbs:\n", functions),
+        "at: 4s",
+        "at: 3s",
+    ));
+    for (run, name, limit, value) in [
+        // The first packet is there for 6.72 ms, and the second one for twice as long.
+        (&of_cell, "DRB.AirIfDelayDl", None, 101),
+        (&of_cell, "RRU.PrbTotDl", None, 1),
+        (&of_cell, "Limit.QueueMax", Some("Downlink"), 2 * 84),
+        // 84 octets for 13.44 ms and 84 for 6.72 ms, of one second.
+        (&of_cell, "Limit.QueueMean", Some("Downlink"), 2),
+        (&of_cell, "Limit.WaitMean", Some("Downlink"), 3360),
+        (&of_cell, "Limit.WaitMax", Some("Downlink"), 6720),
+        (&of_cell, "Limit.Dropped", Some("Downlink"), 0),
+        // Two packets in each direction.
+        (&of_upf, "Limit.Use", Some("UserPlane"), 4),
+        (&of_upf, "Limit.WaitMax", Some("UserPlane"), 10_000),
+    ] {
+        let mut rows = run.measured.iter();
+        let row = rows.find(|row| row["name"] == name && row["time_ns"] == 4 * SECOND);
+        let row = row.unwrap_or_else(|| panic!("{name}"));
+        assert_eq!(row["data"]["value"], value, "{name}");
+        assert_eq!(row["data"]["limit"], json!(limit), "{name}");
+        // What is 0 has no cause.
+        assert_eq!(row["cause"].is_null(), value == 0, "{name}");
+    }
+    // What has no limit is not measured.
+    let mut names = of_upf.measured.iter().map(|row| &row["name"]);
+    assert!(names.all(|name| name != "RRU.PrbTotDl"));
+    let line = "\nrusty_core_limit_waitmax{node=\"gnb-1\",limit=\"Downlink\"} 6720 4.000000000\n";
+    assert!(of_cell.metrics.contains(line), "{}", of_cell.metrics);
+}
+
+/// The packets that each limit dropped, by its node, its name and the other end. The measurements and the events have to
+/// agree.
+fn same_drops(run: &Run) -> BTreeMap<[String; 3], u64> {
+    let of = |row: &Value| {
+        let of = [&row["node"], &row["data"]["limit"], &row["peer"]];
+        of.map(|name| name.as_str().unwrap_or_default().to_owned())
+    };
+    let dropped = |rows: &[Value], name: &str, count: &dyn Fn(&Value) -> u64| {
+        let mut dropped = BTreeMap::<_, u64>::new();
+        for row in rows.iter().filter(|row| row["name"] == name) {
+            let mut of = of(row);
+            if row["data"]["limit"] != "N3" {
+                // There, the other end is a phone.
+                of[2].clear();
+            }
+            *dropped.entry(of).or_default() += count(row);
+        }
+        dropped.retain(|_, packets| *packets > 0);
+        dropped
+    };
+    let of_events = dropped(&run.events, "Dropped", &|row| {
+        row["data"]["amount"]["packets"].as_u64().unwrap()
+    });
+    let measured = dropped(&run.measured, "Limit.Dropped", &|row| {
+        row["data"]["value"].as_u64().unwrap()
+    });
+    assert_eq!(measured, of_events);
+    measured
+}
+
+/// A limit that ends with its step, in the middle of an interval, still says what it did in it.
+#[test]
+fn a_limit_that_ends_is_measured() {
+    let limits = "timeline:
+  narrow: {at: 6500ms, for: 1200ms, who: {interface: n3, from: upf}, do: change_limits, rate: 1Mbps, queue: 20kB}
+  again: {at: 7900ms, for: 1s, who: {interface: n3, from: upf}, do: change_limits, rate: 1Mbps, queue: 20kB}
+";
+    let run = run(&changed(TRAFFIC, "timeline:\n", limits));
+    let dropped = same_drops(&run);
+    assert!(dropped.values().sum::<u64>() > 0, "{dropped:?}");
+    let used = run.measured.iter().filter(|row| row["name"] == "Limit.Use");
+    let ends = used.map(|row| row["time_ns"].as_u64().unwrap() / SECOND);
+    assert_eq!(ends.collect::<Vec<_>>(), [7, 8, 9]);
+}
+
+/// Each limit counts what the events say.
+#[test]
+fn what_each_limit_did_is_measured() {
+    let run = run(CROWDED);
+    let dropped = same_drops(&run);
+    assert!(dropped.contains_key(&["upf", "N3", "town"].map(str::to_owned)));
+
+    let most = |node: &str, limit: Option<&str>, name: &str| {
+        let rows = run.measured.iter();
+        let rows = rows.filter(|row| row["node"] == node && row["name"] == name);
+        let rows = rows.filter(|row| limit.is_none_or(|limit| row["data"]["limit"] == limit));
+        rows.map(|row| row["data"]["value"].as_u64().unwrap()).max()
+    };
+    assert_eq!(most("upf", Some("N3"), "Limit.Use"), Some(100));
+    assert_eq!(most("village", None, "RRU.PrbTotDl"), Some(100));
+    assert!(most("town", None, "RRU.PrbTotDl") < Some(50));
+    // A queue is never longer than it may be, apart from what goes through at the moment.
+    let longest = most("upf", Some("N3"), "Limit.QueueMax").unwrap();
+    assert!((1_900_000..2_100_000).contains(&longest), "{longest}");
+}
+
 /// Nobody can use a packet that a fault made unreadable. If another fault drops it then, it is still one packet.
 #[test]
 fn unreadable_packets_are_lost_too() {

@@ -9,7 +9,8 @@ use serde::{Deserialize, Serialize};
 
 use super::{
     fullness::{self, Fullness, Where},
-    load::{Load, cut, sent_over},
+    load::{Load, cut, sent_over, stands_for},
+    usage::{Usage, time_there},
 };
 use crate::{Event, Message};
 
@@ -86,10 +87,15 @@ impl Pipe {
         if !more {
             self.fullness.leaves(too_long, carried.cause);
         }
+        let whole = stands_for(&carried.message);
         if more || sent.before > 0 {
             cut(&mut carried.message, header, sent.before, sent.octets);
         }
         sent_over(&mut carried.message, sent.over);
+        let (packets, took) = time_there(since, now, whole, stands_for(&carried.message));
+        let usage = &mut self.fullness.usage;
+        usage.goes(now, sent.octets);
+        usage.went_on(packets, took, alone, carried.cause);
         let waited = now.since(since).saturating_sub(alone);
         fullness::went_on(at, &carried, waited, (sent.before, more), reports);
         Some(carried)
@@ -133,6 +139,7 @@ impl Pipe {
         let alone = self.link.time_alone(load.of_one());
         let too_long = now.after(alone).after(full_after);
         self.fullness.enters(too_long, carried.cause);
+        self.fullness.usage.comes(now, octets, carried.cause);
         let waiting = Waiting {
             carried,
             since,
@@ -140,12 +147,14 @@ impl Pipe {
             header: load.header,
             too_long,
         };
-        self.link.push(now, load.arrival(), octets, waiting);
+        let before = self.link.push(now, load.arrival(), octets, waiting);
+        self.fullness.usage.was_busy(before);
     }
 
     /// Takes away all that is not through, with the time when it came.
     pub(super) fn take(&mut self, now: Time) -> Vec<(Time, Carried<Message>)> {
         let waiting = self.link.remove_all(now);
+        self.fullness.usage.holds(now, 0);
         let taken = waiting.map(|(before, waiting)| {
             let mut carried = waiting.carried;
             self.fullness.leaves(waiting.too_long, carried.cause);
@@ -153,6 +162,11 @@ impl Pipe {
             (waiting.since, carried)
         });
         taken.collect()
+    }
+
+    /// Ends an interval, and says what happened in it.
+    pub(super) fn measure(&mut self, end: Time) -> Usage {
+        self.fullness.usage.close(end)
     }
 
     pub(super) fn wait_too_long(&mut self, now: Time, at: Where, reports: &mut Reports<'_, Event>) {
