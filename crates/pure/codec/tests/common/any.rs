@@ -1004,13 +1004,14 @@ fn session_message() -> impl Strategy<Value = ngap::Message> {
 }
 
 pub(crate) fn ngap_message() -> impl Strategy<Value = ngap::Message> {
+    // Together, they are too large for the stack of a test.
     prop_oneof![
-        6 => other_ngap_message(),
-        2 => session_message(),
-        2 => handover_message(),
-        2 => handover_step(),
-        1 => path_switch(),
-        1 => reset_message(),
+        6 => other_ngap_message().boxed(),
+        2 => session_message().boxed(),
+        2 => handover_message().boxed(),
+        2 => handover_step().boxed(),
+        1 => path_switch().boxed(),
+        1 => reset_message().boxed(),
     ]
 }
 
