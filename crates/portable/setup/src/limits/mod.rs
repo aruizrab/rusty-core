@@ -21,10 +21,11 @@ use self::{
     fullness::{Fullness, Where},
     functions::Functions,
     links::Links,
-    load::{Load, cut, packet, sent_over},
+    load::{Load, cut, packet, sent_over, stands_for},
     priority::{Guarantees, Priority, SIGNALING, USUAL},
+    usage::{take_ended, time_there},
 };
-pub(crate) use load::encoded_octets;
+pub(crate) use self::{fullness::Where as Place, load::encoded_octets, usage::Usage};
 
 use crate::{AnyNode, Event, Message};
 
@@ -36,6 +37,7 @@ mod load;
 mod pipe;
 mod priority;
 mod scenario;
+mod usage;
 
 pub(crate) use scenario::{limits_of, network_limits};
 
@@ -116,6 +118,14 @@ pub struct FunctionLimits {
     pub queue: Option<u32>,
     /// What a UPF does with user packets, apart from its other messages.
     pub user_plane: UserPlaneLimits,
+}
+
+impl FunctionLimits {
+    /// Whether one message can wait for another.
+    fn makes_messages_wait(&self) -> bool {
+        let mut times = self.times.values().chain([&self.time]);
+        self.at_once != NonZeroU32::MAX && times.any(|time| !time.is_zero())
+    }
 }
 
 /// What a UPF can do with user packets in both directions together. A packet takes as long as the slower of the two
@@ -298,6 +308,8 @@ pub(crate) struct Limits {
     /// What each phone measured last.
     signals: BTreeMap<NodeId, Heard>,
     full_after: Duration,
+    /// What cells did in this interval that have no limit any more.
+    ended: Vec<(Where, Usage)>,
 }
 
 /// Where nothing overtakes: a link or cell, the sender, the receiver, and whether it is signaling. On most links,
@@ -328,6 +340,8 @@ struct Side {
 #[derive(Clone, Serialize, Deserialize)]
 struct Waiting {
     carried: Carried<Message>,
+    /// How many octets came in.
+    octets: u64,
     /// How long it would have taken alone, or a single packet of it.
     alone: Duration,
     too_long: Time,
@@ -471,6 +485,33 @@ impl Limits {
         cell.last_sent.get(&phone).copied()
     }
 
+    /// What each limit did in the interval that ends now, in the order of the nodes.
+    pub(crate) fn measure(&mut self, end: Time) -> Vec<(Where, Usage)> {
+        let mut all = Vec::new();
+        take_ended(&mut self.ended, &mut all);
+        for (&gnb, cell) in &mut self.cells {
+            for direction in [Direction::Down, Direction::Up] {
+                let has_limit = cell.rate(direction).is_some();
+                let usage = (cell.side(direction)).map(|side| side.fullness.usage.close(end));
+                let usage = usage.filter(|usage| has_limit || !usage.is_nothing());
+                all.extend(usage.map(|usage| (of_cell(gnb, direction), usage)));
+            }
+        }
+        self.links.measure(end, &self.changes, &mut all);
+        self.functions.measure(end, &mut all);
+        all.sort_by_key(|&(at, _)| at);
+        // What ended comes before what is there now, and this keeps the first one of the same limit.
+        all.dedup_by(|(at, usage), (at_before, before)| {
+            let is_same = at == at_before;
+            if is_same {
+                usage.add(before);
+                *before = mem::take(usage);
+            }
+            is_same
+        });
+        all
+    }
+
     /// How many messages it holds.
     pub(crate) fn keeps(&self) -> usize {
         let sides = self.cells.values().flat_map(|cell| [&cell.up, &cell.down]);
@@ -535,7 +576,7 @@ impl Limits {
             let Some((place, limits)) = self.links.of(&carried, &self.changes) else {
                 return Some((at, carried));
             };
-            let Some(rate) = self.links.rate_of(place, limits) else {
+            let Some(rate) = self.links.rate_of(now, place, limits) else {
                 return Some((self.arrival(now, at, limits.delay, &carried), carried));
             };
             if at > now {
@@ -550,7 +591,11 @@ impl Limits {
         let Some(state) = self.cells.get_mut(&gnb) else {
             return Some((at, carried));
         };
-        if !state.has_limit(direction) {
+        if let Some(mut side) = state.ended(direction) {
+            let usage = side.fullness.usage.close(now);
+            self.ended.push((of_cell(gnb, direction), usage));
+        }
+        if state.side(direction).is_none() {
             let delay = state.limits.delay;
             return Some((self.arrival(now, at, delay, &carried), carried));
         }
@@ -688,6 +733,7 @@ impl Limits {
             cut(&mut carried.message, 0, before, u64::MAX);
             lost.push(carried);
         }
+        side.fullness.usage.holds(now, 0);
         let at = of_cell(node, Direction::Down);
         side.fullness.free(at, reports);
         self.wake_later(node, Direction::Down);
@@ -769,6 +815,7 @@ impl Limits {
         for Removed { before, item } in side.cell.remove(now, phone, signal_of) {
             side.fullness.leaves(item.too_long, item.carried.cause);
             let mut carried = item.carried;
+            (side.fullness.usage).goes(now, item.octets - before, carried.cause);
             cut(&mut carried.message, 0, before, u64::MAX);
             // Its packets go on together.
             sent_over(&mut carried.message, Duration::ZERO);
@@ -817,17 +864,22 @@ impl CellState {
         }
     }
 
-    /// Whether what goes in this direction has to wait for its turn. If there is no limit any more, that is so until
-    /// nothing is left of what waited.
-    fn has_limit(&mut self, direction: Direction) -> bool {
-        let (rate, side) = match direction {
-            Direction::Down => (self.limits.downlink, &mut self.down),
-            Direction::Up => (self.limits.uplink, &mut self.up),
-        };
-        if rate.is_none() {
-            side.take_if(|side| side.fullness.count() == 0);
+    const fn rate(&self, direction: Direction) -> Option<NonZeroU64> {
+        match direction {
+            Direction::Down => self.limits.downlink,
+            Direction::Up => self.limits.uplink,
         }
-        side.is_some()
+    }
+
+    /// Takes away what is not needed any more: if there is no limit, nothing has to wait for its turn once nothing is
+    /// left of what waited.
+    fn ended(&mut self, direction: Direction) -> Option<Side> {
+        let rate = self.rate(direction);
+        let side = match direction {
+            Direction::Down => &mut self.down,
+            Direction::Up => &mut self.up,
+        };
+        side.take_if(|side| rate.is_none() && side.fullness.count() == 0)
     }
 
     fn change(&mut self, now: Time, limits: CellLimits) {
@@ -892,8 +944,10 @@ impl Side {
                     let amount = Load::of(&carried.message).amount;
                     guarantees.use_up(now, (priority, level), traffic, amount);
                 }
+                fullness.usage.comes(now, octets, carried.cause);
                 let waiting = Waiting {
                     carried,
+                    octets,
                     alone,
                     too_long,
                 };
@@ -930,15 +984,24 @@ impl Side {
             mut carried,
             alone,
             too_long,
+            ..
         } = item;
         let more = after > 0;
         if !more {
             self.fullness.leaves(too_long, carried.cause);
         }
+        let whole = stands_for(&carried.message);
         if more || before > 0 {
             cut(&mut carried.message, 0, before, octets);
         }
         sent_over(&mut carried.message, over);
+        let usage = &mut self.fullness.usage;
+        usage.goes(now, octets, carried.cause);
+        // Signaling goes first and hardly has a size, so it would only hide how long packets wait.
+        if packet(&carried.message).is_some() {
+            let stay = time_there(since, now, whole, stands_for(&carried.message));
+            usage.went_on(stay, alone, carried.cause);
+        }
         let waited = now.since(since).saturating_sub(alone);
         fullness::went_on(at, &carried, waited, (before, more), reports);
         self.fullness.free(at, reports);
