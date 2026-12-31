@@ -609,7 +609,7 @@ checksum = "cf54715a573b99ac80df0bc206da022bcd442c974952c7b9720069370852e21f"
 
 [[package]]
 name = "rusty-core-amf"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "rusty-core-codec",
  "rusty-core-crypto",
@@ -620,7 +620,7 @@ dependencies = [
 
 [[package]]
 name = "rusty-core-ausf"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "rusty-core-codec",
  "rusty-core-crypto",
@@ -631,7 +631,7 @@ dependencies = [
 
 [[package]]
 name = "rusty-core-codec"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "oxirush-aper",
  "oxirush-nas",
@@ -646,7 +646,7 @@ dependencies = [
 
 [[package]]
 name = "rusty-core-crypto"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "aes",
  "cmac",
@@ -663,7 +663,7 @@ dependencies = [
 
 [[package]]
 name = "rusty-core-data-network"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "rusty-core-codec",
  "rusty-core-node",
@@ -672,7 +672,7 @@ dependencies = [
 
 [[package]]
 name = "rusty-core-eir"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "rusty-core-codec",
  "rusty-core-node",
@@ -704,7 +704,7 @@ dependencies = [
 
 [[package]]
 name = "rusty-core-gnb"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "rusty-core-codec",
  "rusty-core-crypto",
@@ -715,7 +715,7 @@ dependencies = [
 
 [[package]]
 name = "rusty-core-limits"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "libm",
  "rusty-core-node",
@@ -725,7 +725,7 @@ dependencies = [
 
 [[package]]
 name = "rusty-core-node"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "rand_core",
  "serde",
@@ -733,7 +733,7 @@ dependencies = [
 
 [[package]]
 name = "rusty-core-nssf"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "rusty-core-codec",
  "rusty-core-node",
@@ -743,7 +743,7 @@ dependencies = [
 
 [[package]]
 name = "rusty-core-pcf"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "rusty-core-codec",
  "rusty-core-node",
@@ -753,7 +753,7 @@ dependencies = [
 
 [[package]]
 name = "rusty-core-radio"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "libm",
  "rusty-core-node",
@@ -763,7 +763,7 @@ dependencies = [
 
 [[package]]
 name = "rusty-core-scenario"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "rusty-core-codec",
  "rusty-core-crypto",
@@ -779,7 +779,7 @@ dependencies = [
 
 [[package]]
 name = "rusty-core-sctp"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "rand_core",
  "rusty-core-crypto",
@@ -789,7 +789,7 @@ dependencies = [
 
 [[package]]
 name = "rusty-core-setup"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "rusty-core-amf",
  "rusty-core-ausf",
@@ -816,7 +816,7 @@ dependencies = [
 
 [[package]]
 name = "rusty-core-sim"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "rand_chacha",
  "rand_core",
@@ -826,7 +826,7 @@ dependencies = [
 
 [[package]]
 name = "rusty-core-smf"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "rusty-core-codec",
  "rusty-core-node",
@@ -836,7 +836,7 @@ dependencies = [
 
 [[package]]
 name = "rusty-core-types"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "libm",
  "serde",
@@ -844,7 +844,7 @@ dependencies = [
 
 [[package]]
 name = "rusty-core-udm"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "rusty-core-codec",
  "rusty-core-crypto",
@@ -855,7 +855,7 @@ dependencies = [
 
 [[package]]
 name = "rusty-core-ue"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "rusty-core-codec",
  "rusty-core-crypto",
@@ -867,7 +867,7 @@ dependencies = [
 
 [[package]]
 name = "rusty-core-upf"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "rusty-core-codec",
  "rusty-core-node",

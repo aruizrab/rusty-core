@@ -8,8 +8,8 @@ use rusty_core_types::{Snssai, Tac};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    Action, LimitChange, Limited, LinkLimits, MessageFault, Name, ProfileName, Scenario, Span,
-    Start, as_nanos, is_off, limits,
+    Action, FunctionLimits, LimitChange, Limited, LinkLimits, MessageFault, Name, ProfileName,
+    Scenario, Span, Start, as_nanos, is_off, limits,
 };
 
 /// Something that happens, under its name in [`Scenario::timeline`].
@@ -264,6 +264,7 @@ impl Scenario {
         let mut limits = own.chain([&self.limits.all]);
         limits.any(Limited::limits_something)
             || self.links_of_upfs().any(LinkLimits::limits_something)
+            || (self.limits.functions.values()).any(FunctionLimits::limits_something)
     }
 
     /// What the links of UPFs with limits of their own can carry.

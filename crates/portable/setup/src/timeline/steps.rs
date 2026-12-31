@@ -122,6 +122,9 @@ impl Planned {
             What::ChangeLimits(LimitChange::Cell { gnb, .. }) => {
                 (Choice::only(directory.node(gnb)?), Does::ChangeLimits)
             }
+            What::ChangeLimits(LimitChange::Function { function, .. }) => {
+                (Choice::only(directory.node(function)?), Does::ChangeLimits)
+            }
             What::WithdrawSlice(Withdrawal {
                 slice,
                 tracking_areas: areas,
@@ -480,6 +483,16 @@ impl Order {
                 });
             }
         }))
+    }
+
+    /// What the phone hears if the network ends its sessions. It may not learn why, and has to know that
+    /// nobody wants them any more.
+    pub(super) const fn for_phone(&self) -> Option<Command> {
+        match self {
+            Self::NetworkDeregister => Some(Command::StopWanting(None)),
+            Self::NetworkCloseSession(session) => Some(Command::StopWanting(Some(*session))),
+            _ => None,
+        }
     }
 
     /// Whether a phone that is registering or registered begins anew or leaves with this.

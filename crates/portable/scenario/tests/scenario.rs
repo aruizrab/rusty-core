@@ -696,10 +696,13 @@ const WORDS: [(&str, &str, &str, &str); 23] = [
 fn rejects_a_map_in_place_of_a_word() {
     let schema = serde_json::from_str(&json_schema()).expect("a schema in JSON");
     let mut tested = BTreeSet::from(WORDS.map(|(place, ..)| place.to_owned()));
-    for kind in ["Rate", "Size", "Delay", "Phones"] {
+    for kind in [
+        "Rate", "Size", "Delay", "Time", "Phones", "Count", "Packets",
+    ] {
         tested.insert(format!("/$defs/{kind}OrNone/anyOf/1"));
         tested.insert(format!("/$defs/Changed{kind}/anyOf/2"));
     }
+    tested.insert("/$defs/ChangedRoom/anyOf/2".to_owned());
     assert_eq!(places_of_words(&schema, ""), tested);
 
     for (_, from, to, word) in WORDS {

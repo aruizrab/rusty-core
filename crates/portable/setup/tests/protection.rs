@@ -184,7 +184,12 @@ fn a_gnb_that_cannot_protect_a_new_session_refuses_it() {
         Did::NotSetUp("west".to_owned(), Cause::RadioNetwork(cause)),
         smf_says(|supi, session| smf::Event::CannotProtect { supi, session }),
     ];
-    assert_eq!(done, expected);
+    // The phone asks again later, with the same result.
+    let (attempts, rest) = done.as_chunks::<2>();
+    assert!(attempts.len() > 1 && rest.is_empty(), "{done:?}");
+    for attempt in attempts {
+        assert_eq!(*attempt, expected);
+    }
 }
 
 #[test]
@@ -283,5 +288,8 @@ fn the_smf_corrects_a_gnb_that_somebody_took_over() {
         smf_says(|supi, session| smf::Event::CannotProtect { supi, session }),
         Did::Closed,
     ];
-    assert_eq!(run(&over_xn, weaken_one), expected);
+    // Later the phone asks for a new one, which that gNB refuses.
+    let done = run(&over_xn, weaken_one);
+    assert_eq!(done[..expected.len()], expected);
+    assert!(!done[expected.len()..].contains(&Did::PingAnswered));
 }
