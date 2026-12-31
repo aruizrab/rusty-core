@@ -253,6 +253,13 @@ impl DataSessions {
         }
     }
 
+    /// The phone may ask for every user plane at once.
+    pub(crate) fn forget_waits(&mut self) {
+        for entry in self.all.values_mut() {
+            entry.in_vain = None;
+        }
+    }
+
     /// Whether it is too early to ask this gNB for the user plane of a session again.
     pub(crate) fn asked_in_vain(&self, id: PduSessionId, gnb: NodeId, now: Time) -> bool {
         let in_vain = self.all.get(&id).and_then(|entry| entry.in_vain);

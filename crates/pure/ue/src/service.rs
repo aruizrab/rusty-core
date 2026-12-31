@@ -52,6 +52,9 @@ struct Asking {
     answer_due: Option<TimerId>,
     /// The sessions whose user plane it asked for.
     uplink_data: BTreeSet<PduSessionId>,
+    /// Whether the phone went to another gNB since. The first one may have refused only for that
+    /// reason, and nobody asked the other one.
+    was_handed_over: bool,
 }
 
 /// Whether the phone may ask for something of its own.
@@ -134,6 +137,16 @@ impl Registered {
         match &self.service {
             Some(service) => service.is_asking(),
             None => false,
+        }
+    }
+
+    /// The phone goes to another gNB with its connection. That one may be able to do what the last one
+    /// could not, and so may the last one if the phone comes back.
+    pub(crate) fn handed_over(&mut self) {
+        self.sessions.forget_waits();
+        let service = self.service.as_deref_mut();
+        if let Some(asking) = service.and_then(|service| service.asking.as_mut()) {
+            asking.was_handed_over = true;
         }
     }
 
@@ -392,6 +405,7 @@ impl Phone {
             Some(Asking {
                 answer_due: Some(ctx.set_timer(ANSWER_TIMEOUT, Timer::Service)),
                 uplink_data: wanted,
+                was_handed_over: false,
             })
         };
         if registered.connected {
@@ -493,7 +507,7 @@ impl Phone {
         let Some(mut service) = registered.service.take() else {
             return;
         };
-        if let Some(asking) = &service.asking {
+        if let Some(asking) = service.asking.as_ref().filter(|it| !it.was_handed_over) {
             let asked = &asking.uplink_data;
             registered.sessions.were_asked(asked, self.gnb, ctx.now());
         }

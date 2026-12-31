@@ -696,6 +696,50 @@ fn asks_for_a_session_that_did_not_move_with_it() {
     }
 }
 
+/// The core accepts a request of the phone, but brings no user plane. That says nothing about a gNB to
+/// which the phone went in the meantime, nor about the first one, because it was leaving.
+#[test]
+fn asks_again_at_once_after_a_handover() {
+    let ping = Command::Ping {
+        session: id(1),
+        to: online::HOST,
+    };
+    let asks = |bench: &mut Bench| {
+        let sent = tell(&mut bench.sim, ping.clone()).sent;
+        assert!(sent.len() < 2, "{sent:?}");
+        matches!(sent[..], [(_, Uplink::Nas(_))])
+    };
+    let accept = |bench: &mut Bench, gnb| {
+        let accept = Nas::from(nas::ServiceAccept {
+            sessions: None,
+            not_reactivated: None,
+        });
+        let octets = bench.network.as_mut().unwrap().protect(&accept).unwrap();
+        bench.send(gnb, Message::Downlink(Downlink::Nas(NasPdu(octets))))
+    };
+    for moves_first in [true, false] {
+        let mut bench = Bench::registered_with(moving_config());
+        bench.open(1, 1, online::accept());
+        bench.radio(Downlink::SessionReleased { session: id(1) });
+        assert!(asks(&mut bench));
+        let gnb = if moves_first {
+            hand_over(&mut bench, [WEST, EAST], 0, false);
+            accept(&mut bench, EAST);
+            EAST
+        } else {
+            accept(&mut bench, WEST);
+            assert!(!asks(&mut bench));
+            hand_over(&mut bench, [WEST, EAST], 0, false);
+            hand_over(&mut bench, [EAST, WEST], 0, false);
+            WEST
+        };
+        assert!(asks(&mut bench), "{moves_first}");
+        // Now the phone stays, so it waits.
+        accept(&mut bench, gnb);
+        assert!(!asks(&mut bench));
+    }
+}
+
 /// The old gNB is gone, so what the radio had not sent there goes to the new one.
 #[test]
 fn takes_along_what_was_not_sent() {
