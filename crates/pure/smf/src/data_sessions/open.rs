@@ -8,7 +8,7 @@ use rusty_core_codec::{
         NasContainer, Side,
         sm::{self, EstablishmentReject, SmCause, Status, Transaction},
     },
-    ngap::{Cause, SetupResponseTransfer},
+    ngap::{Cause, CauseRadioNetwork, SetupResponseTransfer},
     pfcp::{CreatedPdr, Seid, Tunnel},
     sbi::{
         Life, Request, RequestId,
@@ -125,6 +125,8 @@ impl Smf {
             timer: None,
             question: None,
             data_waits: false,
+            in_vain: 0,
+            drops: false,
             call: None,
             user_plane: None,
             for_gnb: None,
@@ -314,7 +316,8 @@ impl Smf {
         let (supi, number) = (session.supi, session.session);
         let (slice, dnn) = (session.slice, session.dnn.clone());
         let policy = session.policy.as_deref();
-        let counted = policy.and_then(|policy| Some((policy.reference, policy.threshold?)));
+        let is_open = !policy.is_some_and(|policy| policy.is_stopped);
+        let counted = policy.and_then(|policy| Some((policy.reference, policy.monitoring?)));
         let no_upf = Refusal::new(
             nsmf::Error::PeerNotResponding,
             SmCause::InsufficientResources,
@@ -356,8 +359,8 @@ impl Smf {
         let session = self.data_sessions.contexts.get_mut(&id);
         let accept = session.and_then(|session| session.message(Some(session.transaction), accept));
         let result = accept.ok_or(failure).and_then(|accept| {
-            let threshold = counted.map(|(_, threshold)| threshold);
-            let rules = rules::user_plane(address, &dnn, &terms, threshold);
+            let monitoring = counted.map(|(_, monitoring)| monitoring);
+            let rules = rules::user_plane(address, &dnn, &terms, is_open, monitoring);
             let seid = self
                 .establish(upf, rules, ctx)
                 .map_err(|error| match error {
@@ -384,8 +387,11 @@ impl Smf {
         self.data_sessions.user_planes.insert(seid, plane);
         if let Some(session) = self.data_sessions.contexts.get_mut(&id) {
             session.user_plane = Some(seid);
-            if let Some((policy, threshold)) = counted {
-                self.start_counting((id, seid), policy, Some(threshold));
+            if let Some(policy) = session.policy.as_deref_mut() {
+                policy.has_open_gates = is_open;
+            }
+            if let Some((policy, monitoring)) = counted {
+                self.start_counting((id, seid), policy, Some(monitoring));
             }
         }
         Ok(Stage::Creating {
@@ -562,6 +568,7 @@ impl Smf {
         self.enter(id, Stage::Offering(offer), Some(GNB_TIMEOUT), ctx);
         let request = |id| namf::Message::N1N2MessageTransfer(Request { id, operation }).into();
         self.ask(id, amf, request, ctx);
+        self.change_gates(id, ctx);
         self.change_counting(id, ctx);
     }
 
@@ -702,8 +709,11 @@ impl Smf {
                 self.release_unprotected(id, update, ctx);
             }
             // TS 29.502 §5.2.2.3.2.2, step 3.
-            Stage::Activating => {
+            Stage::Activating if is_handover(cause) || has_it_already(cause) => {
                 self.give_up_activating(id, Some(update), ctx);
+            }
+            Stage::Activating => {
+                self.drop_for_a_while(id, update, ctx);
             }
             // The tunnel that the SMF knows is gone, see `set_up`.
             Stage::Active | Stage::Connecting { .. } => self.suspend(id, update, ctx),
@@ -837,4 +847,15 @@ fn read_request(
         transaction,
         body,
     }))
+}
+
+/// Whether a gNB refuses a session because it still has it (TS 38.413 §8.2.1.4). The AMF has that one
+/// released before the next try, which then works.
+const fn has_it_already(cause: Option<Cause>) -> bool {
+    matches!(
+        cause,
+        Some(Cause::RadioNetwork(
+            CauseRadioNetwork::MultiplePduSessionIdInstances
+        ))
+    )
 }

@@ -124,7 +124,7 @@ pub enum Message {
     /// What the operator of the NSSF makes it do.
     NssfCommand(nssf::Command),
     /// What the operator of the PCF makes it do.
-    PcfCommand(pcf::Command),
+    PcfCommand(Box<pcf::Command>),
     /// What the operator of a gNB makes it do.
     GnbCommand(gnb::Command),
 }
@@ -153,6 +153,7 @@ impl HideKeys for Message {
             Self::Nausf(message) => Self::Nausf(Box::new(message.without_keys())),
             Self::Nnssf(message) => Self::Nnssf(Box::new(message.without_keys())),
             Self::Npcf(message) => Self::Npcf(Box::new(message.without_keys())),
+            Self::PcfCommand(command) => Self::PcfCommand(Box::new(command.without_keys())),
             Self::Neir(message) => Self::Neir(message.without_keys()),
             Self::Nsmf(message) => Self::Nsmf(Box::new(message.without_keys())),
             Self::Nudm(message) => Self::Nudm(Box::new(message.without_keys())),
@@ -193,28 +194,6 @@ impl HideKeys for Message {
                     areas: _,
                     except: _,
                 },
-            )
-            | Self::PcfCommand(
-                pcf::Command::Change {
-                    slice: _,
-                    change:
-                        pcf::Change {
-                            uplink: _,
-                            downlink: _,
-                            five_qi: _,
-                            priority: _,
-                        },
-                }
-                | pcf::Command::Revert { slice: _ }
-                | pcf::Command::LimitPhones(pcf::Limit {
-                    uplink: _,
-                    downlink: _,
-                })
-                | pcf::Command::EndLimit
-                | pcf::Command::SetFlows(pcf::FlowsOfPhones {
-                    kinds: _,
-                    phones: _,
-                }),
             )
             | Self::GnbCommand(
                 gnb::Command::AddNeighbor {
@@ -273,6 +252,8 @@ pub enum Timer {
     Amf(amf::Timer),
     /// A timer of the AUSF.
     Ausf(ausf::Timer),
+    /// A timer of the PCF.
+    Pcf(pcf::Timer),
     /// A timer of the SMF.
     Smf(smf::Timer),
     /// A timer of the UPF.
@@ -371,7 +352,7 @@ impl Node for AnyNode {
                 }
             }
             Self::Pcf(pcf) => {
-                if let Some(input) = accept(input, to_pcf, |_| None, ctx) {
+                if let Some(input) = accept(input, to_pcf, pcf_timer, ctx) {
                     ctx.delegate(|ctx| pcf.handle(input, ctx));
                 }
             }
@@ -562,7 +543,7 @@ fn to_nssf(message: Message) -> Option<nssf::Message> {
 fn to_pcf(message: Message) -> Option<pcf::Message> {
     match message {
         Message::Npcf(message) => Some(pcf::Message::Npcf(*message)),
-        Message::PcfCommand(command) => Some(pcf::Message::Command(command)),
+        Message::PcfCommand(command) => Some(pcf::Message::Command(*command)),
         Message::N2(_)
         | Message::N2Lost
         | Message::Xn(_)
@@ -807,7 +788,8 @@ fn amf_timer(timer: Timer) -> Option<amf::Timer> {
         | Timer::Upf(_)
         | Timer::Gnb(_)
         | Timer::DataNetwork(_)
-        | Timer::Phone(_) => None,
+        | Timer::Phone(_)
+        | Timer::Pcf(_) => None,
     }
 }
 
@@ -819,7 +801,8 @@ fn ausf_timer(timer: Timer) -> Option<ausf::Timer> {
         | Timer::Upf(_)
         | Timer::Gnb(_)
         | Timer::DataNetwork(_)
-        | Timer::Phone(_) => None,
+        | Timer::Phone(_)
+        | Timer::Pcf(_) => None,
     }
 }
 
@@ -831,7 +814,8 @@ fn smf_timer(timer: Timer) -> Option<smf::Timer> {
         | Timer::Upf(_)
         | Timer::Gnb(_)
         | Timer::DataNetwork(_)
-        | Timer::Phone(_) => None,
+        | Timer::Phone(_)
+        | Timer::Pcf(_) => None,
     }
 }
 
@@ -843,7 +827,8 @@ fn upf_timer(timer: Timer) -> Option<upf::Timer> {
         | Timer::Smf(_)
         | Timer::Gnb(_)
         | Timer::DataNetwork(_)
-        | Timer::Phone(_) => None,
+        | Timer::Phone(_)
+        | Timer::Pcf(_) => None,
     }
 }
 
@@ -855,7 +840,8 @@ fn gnb_timer(timer: Timer) -> Option<gnb::Timer> {
         | Timer::Smf(_)
         | Timer::Upf(_)
         | Timer::DataNetwork(_)
-        | Timer::Phone(_) => None,
+        | Timer::Phone(_)
+        | Timer::Pcf(_) => None,
     }
 }
 
@@ -867,7 +853,8 @@ fn phone_timer(timer: Timer) -> Option<ue::Timer> {
         | Timer::Smf(_)
         | Timer::Upf(_)
         | Timer::DataNetwork(_)
-        | Timer::Gnb(_) => None,
+        | Timer::Gnb(_)
+        | Timer::Pcf(_) => None,
     }
 }
 
@@ -875,6 +862,20 @@ fn data_network_timer(timer: Timer) -> Option<data_network::Timer> {
     match timer {
         Timer::DataNetwork(timer) => Some(timer),
         Timer::Amf(_)
+        | Timer::Ausf(_)
+        | Timer::Smf(_)
+        | Timer::Upf(_)
+        | Timer::Gnb(_)
+        | Timer::Phone(_)
+        | Timer::Pcf(_) => None,
+    }
+}
+
+fn pcf_timer(timer: Timer) -> Option<pcf::Timer> {
+    match timer {
+        Timer::Pcf(timer) => Some(timer),
+        Timer::Amf(_)
+        | Timer::DataNetwork(_)
         | Timer::Ausf(_)
         | Timer::Smf(_)
         | Timer::Upf(_)
@@ -1194,14 +1195,14 @@ impl From<nsacf::Message> for Message {
 
 impl From<pcf::Command> for Message {
     fn from(command: pcf::Command) -> Self {
-        Self::PcfCommand(command)
+        Self::PcfCommand(Box::new(command))
     }
 }
 
 impl From<pcf::Message> for Message {
     fn from(message: pcf::Message) -> Self {
         match message {
-            pcf::Message::Command(command) => Self::PcfCommand(command),
+            pcf::Message::Command(command) => Self::PcfCommand(Box::new(command)),
             pcf::Message::Npcf(message) => Self::Npcf(Box::new(message)),
         }
     }
@@ -1323,7 +1324,7 @@ impl From<nsacf::Timer> for Timer {
 
 impl From<pcf::Timer> for Timer {
     fn from(timer: pcf::Timer) -> Self {
-        match timer {}
+        Self::Pcf(timer)
     }
 }
 

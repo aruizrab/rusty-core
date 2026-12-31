@@ -149,8 +149,13 @@ fn brief_one(did: &Did) -> Option<String> {
             let what = match message {
                 xnap::Message::XnUAddressIndication(it) => indicated(&it.sessions),
                 xnap::Message::SNodeChangeConfirm(it) => {
-                    let moved = it.moved.as_ref().map(|it| addresses(&it.0));
-                    format!("replaced,{}", moved.unwrap_or_default())
+                    let moved = it.moved.iter().flat_map(|it| &it.0);
+                    let moved = moved.map(|it| SessionForwarding {
+                        session: it.session,
+                        forwarding: it.forwarding.clone().unwrap(),
+                    });
+                    let moved = addresses(&moved.collect::<Vec<_>>());
+                    format!("replaced,{moved}")
                 }
                 xnap::Message::SNodeReleaseConfirm(it) => {
                     let released = it.released.as_ref().map(|it| addresses(&it.0));
@@ -1878,7 +1883,7 @@ mod second {
             SNodeChangeConfirm {
                 first_id,
                 second_id,
-                moved: Some(AfterChange(wanted(&[5]))),
+                moved: Some(AfterChange::from(wanted(&[5]))),
                 diagnostics: diagnostics.clone(),
             }
             .into(),

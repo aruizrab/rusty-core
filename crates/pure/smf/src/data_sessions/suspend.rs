@@ -8,7 +8,7 @@ use rusty_core_codec::{
 };
 use rusty_core_node::Ctx;
 
-use super::{Asker, Stage, open::GNB_TIMEOUT, update_error};
+use super::{Asker, Stage, open::GNB_TIMEOUT, update_error, wake::dropping_time};
 use crate::{Smf, rules::PlaneChange};
 
 impl Smf {
@@ -200,7 +200,10 @@ impl Smf {
                 },
                 _,
             )) => {
-                self.enter(id, Stage::Suspended, None, ctx);
+                let session = self.data_sessions.contexts.get(&id);
+                let drops = session.filter(|session| session.drops);
+                let time = drops.map(|session| dropping_time(session.in_vain));
+                self.enter(id, Stage::Suspended, time, ctx);
                 if tells_gnb {
                     self.release_quiet(id, ctx);
                 }

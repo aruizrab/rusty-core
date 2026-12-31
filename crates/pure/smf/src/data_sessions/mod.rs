@@ -99,6 +99,10 @@ struct DataSession {
     question: Option<RequestId>,
     /// Whether packets for the phone wait in the UPF, as far as the SMF knows.
     data_waits: bool,
+    /// How often in a row a gNB could not set the session up again.
+    in_vain: u8,
+    /// Whether the UPF drops packets for the phone, for a while after that.
+    drops: bool,
     /// The last request to call the phone for them that has no answer yet.
     call: Option<RequestId>,
     user_plane: Option<Seid>,
@@ -138,8 +142,9 @@ enum Stage {
         create: Asker,
         /// What it may do without a PCF.
         terms: Terms,
-        /// What the PCF decided since it answered, if that arrived first.
-        newer: Option<Notice>,
+        /// What the PCF decided since it answered, if that arrived first. That is rare and large, and each
+        /// session needs room for its largest stage.
+        newer: Option<Box<Notice>>,
     },
     /// The UPF was asked to create the user plane.
     Creating {
@@ -690,6 +695,10 @@ impl Smf {
         if let Some(session) = self.data_sessions.contexts.get_mut(&id) {
             // The UPF sends to the gNB what waited.
             session.data_waits &= stage != Stage::Active;
+            if stage == Stage::Active {
+                session.in_vain = 0;
+            }
+            session.drops &= matches!(stage, Stage::Suspending { .. } | Stage::Suspended);
             // A late answer to a call must not count for the next time that the phone sleeps.
             if stage != Stage::Suspended
                 && let Some(call) = session.call.take()
@@ -732,6 +741,7 @@ impl Smf {
                 self.offer(id, offer, ctx);
             }
             Stage::Releasing(_) => self.release_is_late(id, ctx),
+            Stage::Suspended if session.drops => self.stop_dropping(id, ctx),
             Stage::Suspended => self.wake_phone(id, ctx),
             // The gNB or the AMF did not answer, or an answer was lost.
             Stage::Activating => self.give_up_activating(id, None, ctx),
@@ -871,7 +881,7 @@ impl Smf {
         }
         let is_counted = self.stop_counting(id, ctx);
         if let Some(policy) = data.policy.as_ref().filter(|_| !is_counted) {
-            self.delete_policy(policy.reference, None, ctx);
+            self.delete_policy(policy.reference, Vec::new(), ctx);
         }
         if data.is_counted
             && let Some(choice) = &self.config.nsacf

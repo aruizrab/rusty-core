@@ -1,14 +1,15 @@
 //! The section `contracts` as written, and who has which contract.
 
-use rusty_core_types::Gather as _;
 use std::collections::{BTreeMap, BTreeSet};
 
-use rusty_core_codec::session::BitRate;
+use rusty_core_codec::session::{BitRate, FlowRates};
+use rusty_core_types::{Gather as _, Snssai};
 use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_saphyr::Location;
 
 use super::by_slice::BySlice;
+use super::data::DataFile;
 use super::flows::{FlowFile, FlowFiles, into_flows};
 use super::profiles::{MixFile, PortionFile};
 use super::timeline::RatesFile;
@@ -54,6 +55,10 @@ pub(super) struct ContractFile {
     #[serde(default, deserialize_with = "present")]
     #[schemars(with = "AdmissionPriority", transform = without_default)]
     admission_priority: Option<Spanned<AdmissionPriority>>,
+    /// How much data it includes, and what comes then. If absent, nothing is counted.
+    #[serde(default, deserialize_with = "present")]
+    #[schemars(with = "DataFile", transform = without_default)]
+    pub(super) data: Option<Spanned<DataFile>>,
     /// Flows of their own for some streams of the phone, by name. If absent, everything is in the
     /// ordinary flow of its data session. Needs `pcf` in `network`.
     #[serde(default, deserialize_with = "present")]
@@ -77,6 +82,7 @@ impl ContractFile {
             five_qi: self.five_qi.map(|number| number.value.0),
             serving_priority: self.serving_priority.map(|it| it.value.0),
             admission_priority: self.admission_priority.map(|it| it.value.0),
+            data: self.data.map(|data| data.value.into_data()),
             flows: self.flows.map_or_default(|flows| into_flows(flows.value)),
         }
     }
@@ -140,8 +146,13 @@ impl File {
             let ContractFile {
                 session_rate,
                 phone_rate,
+                data,
                 ..
             } = &contract.value;
+            self.check_who_counts(&contract.value, problems);
+            if let Some(data) = data {
+                data.value.check(problems);
+            }
             for (key, rate) in [("session_rate", session_rate), ("phone_rate", phone_rate)] {
                 if let Some(rate) = rate
                     && rate.value.is_empty()
@@ -174,28 +185,78 @@ impl File {
             }
         }
         // A flow that is let in in no slice.
-        let slices = self.network.slices.value.iter();
-        let most: Vec<_> = slices
-            .map(|slice| {
-                let rate = all.iter().find(|(other, _)| other.value == slice.value);
-                rate.map_or((None, None), |(_, rate)| rate.value.clone().into_rates())
-            })
-            .collect();
         for (name, flow) in contract.flows.iter().flat_map(|flows| &flows.value) {
-            let Some(rates) = flow.value.rates() else {
-                continue;
-            };
-            let is_too_much = |(uplink, downlink): &(Option<BitRate>, Option<BitRate>)| {
-                uplink.is_some_and(|most| rates.guaranteed_uplink > most)
-                    || downlink.is_some_and(|most| rates.guaranteed_downlink > most)
-            };
-            if !most.is_empty() && most.iter().all(is_too_much) {
+            let rates = flow.value.rates();
+            if rates.is_some_and(|rates| self.has_no_room(contract, None, &[rates])) {
                 let message = format!(
                     "the flow {name} is guaranteed more than `slice_rate` allows in any slice, so nobody can get it"
                 );
                 problems.add(flow.referenced, message);
             }
         }
+    }
+
+    /// Whether all of these together are guaranteed more than the `slice_rate` of a contract allows, in this slice
+    /// or else in each one.
+    fn has_no_room(
+        &self,
+        contract: &ContractFile,
+        slice: Option<Snssai>,
+        flows: &[FlowRates],
+    ) -> bool {
+        let Some(BySlice(all)) = contract.slice_rate.as_ref().map(|rates| &rates.value) else {
+            return false;
+        };
+        let sum = |rate: fn(&FlowRates) -> BitRate| {
+            let rates = flows.iter().map(|flow| rate(flow).get());
+            rates.fold(0, u64::saturating_add)
+        };
+        let uplink = sum(|flow| flow.guaranteed_uplink);
+        let downlink = sum(|flow| flow.guaranteed_downlink);
+        let is_too_much = |slice: Snssai| {
+            let rate = all.iter().find(|(other, _)| other.value == slice);
+            let most = rate.map_or((None, None), |(_, rate)| rate.value.clone().into_rates());
+            most.0.is_some_and(|most| uplink > most.get())
+                || most.1.is_some_and(|most| downlink > most.get())
+        };
+        let slices = &self.network.slices.value;
+        slice.map_or_else(
+            || !slices.is_empty() && slices.iter().all(|slice| is_too_much(slice.value)),
+            is_too_much,
+        )
+    }
+
+    /// Says which guaranteed rates the `slice_rate` of a contract has no room for, unless that is wrong anyway.
+    fn slice_rate_hints(&self, name: &Name, contract: &ContractFile, hints: &mut Problems) {
+        let Some(rates) = &contract.slice_rate else {
+            return;
+        };
+        let flows = contract.flows.iter().flat_map(|flows| flows.value.values());
+        let flows: Vec<_> = flows.filter_map(|flow| flow.value.rates()).collect();
+        if self.has_no_room(contract, None, &flows) {
+            let message = "the flows of this contract are guaranteed more together than `slice_rate` allows in any \
+                           slice, so a phone never has all of them in one slice";
+            hints.add(rates.referenced, message.to_owned());
+        }
+        for step in self.timeline.values() {
+            let flows = step.flows().into_iter();
+            let flows = flows.flat_map(|flows| flows.value.values());
+            for (at, rates) in flows.filter_map(|flow| flow.value.guaranteed()) {
+                if self.has_no_room(contract, step.slice(), &[rates]) {
+                    let message = format!(
+                        "the `slice_rate` of the contract {name} never allows that much here, so gNBs refuse this \
+                         flow for phones with it"
+                    );
+                    hints.add(at, message);
+                }
+            }
+        }
+    }
+
+    /// Whether a phone can have a highest rate in a slice.
+    pub(super) fn has_slice_rates(&self) -> bool {
+        let mut contracts = self.contracts.values();
+        contracts.any(|contract| contract.value.slice_rate.is_some())
     }
 
     /// Reports a mix that does not say who gets which contract, or names one that does not exist.
@@ -285,19 +346,18 @@ impl File {
                 let message = format!("nobody has the contract {name}");
                 hints.add(contract.referenced, message);
             }
-            let Some(rates) = &contract.value.phone_rate else {
+            self.slice_rate_hints(name, &contract.value, hints);
+            let written = &contract.value;
+            let contract = written.clone().into_contract();
+            if let Some(data) = &written.data {
+                data.value.add_hints(&contract, hints);
+            }
+            let Some(rates) = &written.phone_rate else {
                 continue;
             };
-            let Contract {
-                session_rate,
-                phone_rate,
-                ..
-            } = contract.value.clone().into_contract();
-            let usual = Contract::USUAL_SESSION_RATE;
-            let session = [
-                session_rate.uplink.unwrap_or(usual.0),
-                session_rate.downlink.unwrap_or(usual.1),
-            ];
+            let phone_rate = contract.phone_rate;
+            let session = contract.session_rate.or(Contract::USUAL_SESSION_RATE);
+            let session = [session.0, session.1];
             let directions = ["uplink", "downlink"].into_iter().zip(session);
             let phone = [phone_rate.uplink, phone_rate.downlink];
             let too_high = directions
@@ -321,7 +381,17 @@ impl File {
     /// The first place that says who goes first in a full cell.
     pub(super) fn serving_priority(&self) -> Option<Location> {
         let contracts = self.contracts.values();
-        let contracts = contracts.filter_map(|contract| contract.value.serving_priority.as_ref());
+        let contracts = contracts.flat_map(|contract| {
+            let ContractFile {
+                serving_priority,
+                data,
+                ..
+            } = &contract.value;
+            let after_data = data.as_ref().and_then(|data| data.value.serving_priority());
+            [serving_priority.as_ref(), after_data]
+                .into_iter()
+                .flatten()
+        });
         let flows = self.flows().flat_map(|flows| flows.value.values());
         let flows = flows.filter_map(|flow| flow.value.serving_priority.as_ref());
         let steps = self.timeline.values();

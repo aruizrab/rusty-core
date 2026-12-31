@@ -50,6 +50,7 @@ pub enum Message {
 
 impl HideKeys for Message {
     /// These messages carry no keys.
+    #[expect(clippy::too_many_lines, reason = "it only names each field")]
     fn without_keys(&self) -> Self {
         // Without `..`, so that a new field has to be considered here.
         match self {
@@ -75,7 +76,14 @@ impl HideKeys for Message {
                     Ok(SmPolicy {
                         reference: _,
                         decision: _,
-                        threshold: _,
+                        is_stopped: _,
+                        monitoring:
+                            None
+                            | Some(Monitoring {
+                                key: _,
+                                threshold: _,
+                                number: _,
+                            }),
                         flows: _,
                     })
                     | Err(_),
@@ -87,7 +95,8 @@ impl HideKeys for Message {
                         policy: _,
                         context: _,
                         decision: _,
-                        counting: None | Some(Counting { threshold: _ }),
+                        is_stopped: _,
+                        counting: _,
                         flows: _,
                     },
             })
@@ -98,7 +107,7 @@ impl HideKeys for Message {
             })
             | Self::UpdateSmPolicyResponse(Response {
                 id: _,
-                result: Ok(Counting { threshold: _ }) | Err(_),
+                result: Ok(Counting { monitoring: _ }) | Err(_),
             })
             | Self::DeleteSmPolicy(Request {
                 id: _,
@@ -231,26 +240,52 @@ pub struct SmPolicy {
     pub reference: SmPolicyRef,
     /// What the session may do.
     pub decision: SessionRule,
-    /// `volumeThreshold` of a `UsageMonitoringData` for the whole session (§5.6.2.12): the SMF reports
-    /// each time that so many octets were used, in both directions together, and at the end. With 0, only
-    /// at the end. If absent, nobody counts.
+    /// `flowStatus`: whether nothing may pass, in no direction (TS 29.512 §5.6.2.10).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub is_stopped: bool,
+    /// How the usage of the whole session is counted. If absent, nobody counts.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub threshold: Option<u64>,
+    pub monitoring: Option<Monitoring>,
     /// `pccRules`: what gets a flow of its own.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub flows: Vec<FlowRule>,
 }
 
+#[expect(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "serde passes a reference"
+)]
+const fn is_false(it: &bool) -> bool {
+    !*it
+}
+
+/// A `UsageMonitoringData` for a whole session (TS 29.512 §5.6.2.12).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Monitoring {
+    /// `umId`: names what is counted together. With another one, the SMF reports what was used until
+    /// then under the old one, and starts anew.
+    pub key: u32,
+    /// `volumeThreshold`: the SMF reports each time that so many octets were used, in both directions
+    /// together, and at the end. With 0, only at the end.
+    pub threshold: u64,
+    /// A later decision of the PCF about a session has a higher number. A notice and the answer to a report
+    /// can overtake each other, and only this says which of them counts. The specification has nothing for that.
+    pub number: u64,
+}
+
 /// How the usage of a session is counted from now on.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Counting {
-    /// Like [`SmPolicy::threshold`]. What was used since the last report counts for it.
-    pub threshold: Option<u64>,
+    /// Like [`SmPolicy::monitoring`]. What was used under the same key since the last report counts for
+    /// the threshold.
+    pub monitoring: Option<Monitoring>,
 }
 
 /// How many octets a session used since the last report, an `AccuUsageReport` (TS 29.512 §5.6.2.18).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Used {
+    /// `refUmIds`: the [`Monitoring::key`].
+    pub key: u32,
     /// `volUsageUplink`: from the phone.
     pub uplink: u64,
     /// `volUsageDownlink`: to the phone.
@@ -258,13 +293,10 @@ pub struct Used {
 }
 
 impl Used {
-    /// Both together. It stops at the highest number.
+    /// Both directions together. It stops at the highest number.
     #[must_use]
-    pub const fn plus(self, other: Self) -> Self {
-        Self {
-            uplink: self.uplink.saturating_add(other.uplink),
-            downlink: self.downlink.saturating_add(other.downlink),
-        }
+    pub const fn total(self) -> u64 {
+        self.uplink.saturating_add(self.downlink)
     }
 }
 
@@ -281,6 +313,9 @@ pub struct UpdateNotify {
     pub context: SmContextRef,
     /// All of it, not only what changed.
     pub decision: SessionRule,
+    /// Like [`SmPolicy::is_stopped`].
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub is_stopped: bool,
     /// If absent, the usage is counted as before.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub counting: Option<Counting>,
@@ -300,12 +335,12 @@ impl Operation for UpdateNotify {
 /// Says how much a session used: `POST /sm-policies/{smPolicyId}/update` with `accuUsageReports` and
 /// the trigger `US_RE` (TS 29.512 §4.2.4.10). It follows when a threshold is reached, and when the PCF
 /// does not want the usage counted any more, for the rest.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UpdateSmPolicy {
     /// What this is about.
     pub policy: SmPolicyRef,
-    /// `accuUsageReports`: since the last report.
-    pub used: Used,
+    /// `accuUsageReports`: since the last report, one for each key.
+    pub used: Vec<Used>,
 }
 
 impl Operation for UpdateSmPolicy {
@@ -316,14 +351,14 @@ impl Operation for UpdateSmPolicy {
 }
 
 /// Says that a session is gone: `POST /sm-policies/{smPolicyId}/delete` (TS 29.512 §4.2.5.2).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DeleteSmPolicy {
     /// What the PCF can forget.
     pub policy: SmPolicyRef,
     /// `accuUsageReports`: what was used since the last report (TS 29.512 §4.2.5.3), if that was
     /// counted.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub used: Option<Used>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub used: Vec<Used>,
 }
 
 impl Operation for DeleteSmPolicy {

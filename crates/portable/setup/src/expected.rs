@@ -111,6 +111,7 @@ impl Told {
             | Order::Move { .. }
             | Order::NetworkDeregister
             | Order::NetworkCloseSession(_)
+            | Order::ChangeData(_)
             | Order::Misbehave { .. } => Self::Other,
         }
     }
@@ -161,8 +162,8 @@ impl Expected {
         (node, asks_at_once): (NodeId, bool),
         order: &Order,
     ) {
-        if matches!(order, Order::Move { .. }) {
-            // It changes nothing for its registration and sessions.
+        if matches!(order, Order::Move { .. } | Order::ChangeData(_)) {
+            // Neither its registration nor its sessions depend on that.
             return;
         }
         if time != self.now.time {
@@ -228,7 +229,9 @@ impl Expected {
                 self.expect_closed((node, *session));
             }
             Order::Phone(Command::Ping { session, .. }) => self.expect_answer((node, *session)),
-            Order::Phone(Command::Move { .. } | Command::StopWanting(_)) | Order::Move { .. } => {}
+            Order::Phone(Command::Move { .. } | Command::StopWanting(_))
+            | Order::Move { .. }
+            | Order::ChangeData(_) => {}
             Order::Phone(Command::Misbehave { .. }) | Order::Misbehave { .. } => {
                 self.expect_anything(node);
             }

@@ -35,7 +35,7 @@ impl Simulation {
             let name = name(&self.names, id);
             let missed = match explained.missed(id, phone) {
                 0 => String::new(),
-                missed => format!(", and missed {missed} packets of its traffic there"),
+                missed => format!(", and missed {missed} packets of its traffic because of that"),
             };
             Some(format!(
                 "{name} was at a gNB that its UPF does not reach{missed}"
@@ -349,7 +349,7 @@ pub struct Totals {
     /// Packets for phones that slept, when too many waited already.
     no_room: u64,
     /// Phones that were at a gNB that the UPF of their session does not reach, and packets that they
-    /// missed there.
+    /// missed because of that.
     out_of_reach: u32,
     missed: u64,
     bursts_not_sent: u64,
@@ -429,7 +429,7 @@ impl fmt::Display for Totals {
             )?;
         }
         if *missed > 0 {
-            write!(f, " and missed {missed} packets there")?;
+            write!(f, " and missed {missed} packets because of that")?;
         }
         if *bursts_not_sent > 0 {
             write!(f, ", {bursts_not_sent} bursts not sent")?;

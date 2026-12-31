@@ -15,7 +15,7 @@ use rusty_core_eir::{self as eir, Eir};
 use rusty_core_node::NodeId;
 use rusty_core_nsacf::{self as nsacf, Nsacf};
 use rusty_core_nssf::{self as nssf, Nssf};
-use rusty_core_pcf::{FlowsOfPhones, Pcf};
+use rusty_core_pcf::{Allowance, FlowsOfPhones, Pcf};
 use rusty_core_scenario::UserTraffic;
 use rusty_core_smf::{self as smf, UpfChoice};
 use rusty_core_types::{
@@ -86,6 +86,8 @@ pub(crate) struct Core<'a> {
     /// Whether gNBs may let phones rest.
     pub(crate) rest: amf::Rest,
     pub(crate) subscribers: BTreeMap<Supi, Subscriber>,
+    /// How much data the contracts of phones include, for those that include some.
+    pub(crate) allowances: Vec<(Supi, Allowance)>,
     pub(crate) home_network_keys: BTreeMap<NonZeroU8, HomeNetworkKey>,
     /// The gNBs that may attach, or all.
     pub(crate) allowed_gnbs: Option<BTreeSet<GnbId>>,
@@ -125,6 +127,7 @@ impl Core<'_> {
             session_inactivity_timer,
             rest,
             subscribers,
+            allowances,
             home_network_keys,
             allowed_gnbs,
             limits,
@@ -205,13 +208,19 @@ impl Core<'_> {
             nodes.push((NSSF, NSSF_NAME.to_owned(), AnyNode::Nssf(Box::new(nssf))));
         }
         if has_pcf {
-            let pcf = AnyNode::Pcf(Box::new(Pcf::with_flows(flows)));
-            nodes.push((PCF, PCF_NAME.to_owned(), pcf));
+            nodes.push(pcf(allowances, flows));
         }
         nodes.extend(prohibited_devices.map(eir));
         nodes.extend(nsacf(slice_limits));
         Ok(nodes)
     }
+}
+
+/// The function that decides about data sessions, with what it knows about phones.
+fn pcf(allowances: Vec<(Supi, Allowance)>, flows: FlowsOfPhones) -> (NodeId, String, AnyNode) {
+    let mut pcf = Pcf::with_allowances(allowances);
+    pcf.know_flows(flows);
+    (PCF, PCF_NAME.to_owned(), AnyNode::Pcf(Box::new(pcf)))
 }
 
 /// The register of these devices, which are not allowed.
@@ -236,7 +245,7 @@ fn limited(
     is_limited: fn(&nsacf::Limits) -> bool,
 ) -> Option<BTreeSet<Snssai>> {
     let limited = limits.iter().filter(|(_, limits)| is_limited(limits));
-    let limited: BTreeSet<_> = limited.map(|(slice, _)| *slice).collect();
+    let limited: BTreeSet<_> = limited.map(|(slice, _)| *slice).gather();
     (!limited.is_empty()).then_some(limited)
 }
 

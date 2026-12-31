@@ -40,6 +40,7 @@ impl Smf {
             gnb,
             user_plane,
             handover,
+            location,
             release,
             after: _,
         } = request.operation;
@@ -68,7 +69,12 @@ impl Smf {
             return self.hand_over(context, update, state, (nas.as_ref(), gnb.as_ref()), ctx);
         }
         match (nas, gnb) {
-            (None, None) => self.answer_update(update, Ok(Updated::default()), ctx),
+            (None, None) => {
+                if location.is_some() {
+                    self.phone_moved(context, ctx);
+                }
+                self.answer_update(update, Ok(Updated::default()), ctx);
+            }
             (Some(nas), None) => self.phone_said(context, update, &nas, ctx),
             (None, Some(FromGnb::SetUp(transfer))) => {
                 let response = SetupResponseTransfer::decode(&transfer.0).ok();
