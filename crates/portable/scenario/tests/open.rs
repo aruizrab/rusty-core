@@ -2,8 +2,9 @@
 
 use std::time::Duration;
 
+use rusty_core_codec::session::BitRate;
 use rusty_core_scenario::{
-    Action, Anchor, Growth, OpenScenario, Scenario, Span, Spread, Step, What,
+    Action, Anchor, Growth, LimitChange, NewLimit, OpenScenario, Scenario, Span, Spread, Step, What,
 };
 
 const EXAMPLE: &str = include_str!("../../../../scenarios/one-ping.yaml");
@@ -705,4 +706,19 @@ fn a_new_group_can_have_a_profile_of_the_run_with_the_name_of_an_unknown_preset(
         said[0].contains("there is no preset simple_phone/8"),
         "{said:?}"
     );
+}
+
+/// The limits in a new step are written for the real place too.
+#[test]
+fn a_new_step_is_scaled_like_the_run() {
+    let yaml = EXAMPLE.replace("timeline:", "limits: {scale: 10%}\ntimeline:");
+    let open = OpenScenario::parse(&yaml).expect("it is a scenario");
+    let piece = "timeline: {slow: {at: 0s, who: {interface: n3}, do: change_limits, rate: 5Mbps}}";
+    let added = open.add(piece, NOW).expect("it changes a link");
+    let What::ChangeLimits(LimitChange::Links { change, .. }) =
+        &added.new.timeline.values().next().expect("the step").what
+    else {
+        panic!("it changes links");
+    };
+    assert_eq!(change.rate, BitRate::new(500_000).map(NewLimit::Is));
 }

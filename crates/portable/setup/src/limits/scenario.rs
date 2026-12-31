@@ -6,6 +6,7 @@ use std::{
 };
 
 use rusty_core_codec::session::BitRate;
+use rusty_core_limits::Busy;
 use rusty_core_node::NodeId;
 use rusty_core_scenario::{self as scenario, FaultInterface, Limited, Name, Scenario};
 
@@ -39,6 +40,7 @@ pub(crate) fn network_limits(
         links: links(&scenario.limits.all.links),
         of_gnbs: of_gnbs.collect(),
         functions: functions.collect::<Result<_, _>>()?,
+        busy: NonZeroU32::new(scenario.limits.scale.parts()).map_or(Busy::ONCE, Busy::new),
     })
 }
 

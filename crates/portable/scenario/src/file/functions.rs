@@ -8,14 +8,14 @@ use serde::Deserialize;
 use serde_saphyr::Location;
 
 use super::limits::{
-    Changed, ChangedSchema, LimitSchema, MIN_QUEUE, OrNone, Place, Value, new, or_usual, share,
-    short_queue, time_or_usual, useless_queue,
+    Changed, ChangedSchema, LimitSchema, OrNone, Place, Value, new, or_usual, share, short_queue,
+    time_or_usual, useless_queue,
 };
 use super::values::{Rate, Size};
 use super::{File, Problems, Time, place, present, without_default};
 use crate::{
     EXCHANGES, EventInterface, FunctionChange, FunctionLimits, Kind, Name, NewLimit,
-    UserPlaneChange, UserPlaneLimits, faults::UPF, spanned::Spanned,
+    UserPlaneChange, UserPlaneLimits, faults::UPF, limits::MIN_QUEUE, spanned::Spanned,
 };
 
 /// How many messages a function handles at the same time if the file does not say it.

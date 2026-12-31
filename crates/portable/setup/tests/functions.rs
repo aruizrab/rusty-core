@@ -274,3 +274,36 @@ fn a_run_can_be_saved_while_messages_wait() {
     assert_eq!(different, None);
     assert_eq!(seen.events.len(), whole.events.len());
 }
+
+/// A tenth of the phones at a tenth of the AMF waits about as long as all of them at the whole one.
+#[test]
+fn a_part_of_the_phones_waits_as_long_as_all() {
+    let mean = |scale: &str, count: &str| {
+        // All of them come within 2 s, and the AMF needs longer than that for them.
+        let yaml = small("{amf: {at_once: none, time: 0ms}}", "")
+            .replacen("{at_once: none, time: 0ms}", "{at_once: 1, time: 2ms}", 1)
+            .replacen("limits:\n", &format!("limits:\n  scale: {scale}\n"), 1)
+            .replacen("count: 20", count, 1)
+            .replacen("do: register}", "do: register, over: 2s}", 1);
+        let (simulation, seen) = run(&yaml);
+        let took = &seen.took[&node(&simulation, "amf")];
+        // Whatever the scale, a message without others before it takes its usual time.
+        assert_eq!(
+            took.iter().min(),
+            Some(&Duration::from_millis(2)),
+            "{scale}"
+        );
+        let sum: Duration = took.iter().sum();
+        sum.as_secs_f64() / f64::from(u32::try_from(took.len()).unwrap())
+    };
+    let (whole, part, alone) = (
+        mean("100%", "count: 400"),
+        mean("10%", "count: 40"),
+        mean("100%", "count: 40"),
+    );
+    assert!(
+        (0.6..1.6).contains(&(part / whole)),
+        "{part} instead of {whole}"
+    );
+    assert!(alone * 3.0 < whole, "{alone} and {whole}");
+}
