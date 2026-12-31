@@ -108,8 +108,8 @@ stop:
 - Files with `format: 1`, which 0.3.0 and older versions read, are refused. `validate` then says for each place what to write instead.
 - **`validate` checks the file, not whether the core can do it.** For example, `session_type: ipv6` is valid, but the core refuses such
   sessions, and `ipv4v6` gives an IPv4 session with exit code 0.
-- **Phones, gNBs and the UPF keep to limits of rates only if the file has `contracts` or a step that sets `session_rate` or `phone_rate`**,
-  then in the whole run and for all phones. What is more is dropped.
+- **Phones, gNBs and the UPF keep to limits of rates only if the file has `contracts` or a step that sets `session_rate`, `phone_rate` or
+  `flows`**, then in the whole run and for all phones. What is more is dropped.
 - **A guaranteed rate, from `flows` with `guaranteed`, only keeps a flow out of the other rates.** A full cell does not prefer it.
 - Phones of a group do nothing until a step tells them to `register`. Then they open a data session after `open_session_after`. If they lose
   it, for example because the AMF restarts, they open it again by themselves some seconds after they learned that, usually when they

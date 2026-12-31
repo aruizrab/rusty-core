@@ -17,6 +17,7 @@ use rusty_core_scenario::Scenario;
 use rusty_core_setup::{AnyNode, Event, Message, Simulation, Timer, UPF};
 use rusty_core_smf as smf;
 use rusty_core_ue as ue;
+use rusty_core_upf as upf;
 
 const EXAMPLE: &str = include_str!("../../../../scenarios/policy-changes.yaml");
 
@@ -331,4 +332,69 @@ fn a_policy_wins_over_a_contract() {
     assert_eq!(count(&run, (2_000, 5_000)), 5);
     run.until(10);
     assert_eq!(count(&run, (1_000, 5_000)), 5);
+}
+
+/// How many packets no rule of the UPF was about.
+#[derive(Default)]
+struct WithoutRule(u64);
+
+impl Observer<AnyNode> for WithoutRule {
+    fn event(&mut self, event: &RunEvent<'_, Message, Timer, Event>) {
+        if let EventKind::Reported(Event::Upf(upf::Event::Dropped {
+            reason: upf::DropReason::NoMatch,
+            ..
+        })) = &event.kind
+        {
+            self.0 += 1;
+        }
+    }
+}
+
+/// The phone knows a change before the UPF hears that, and sends something every 2 ms.
+#[test]
+fn a_stream_that_changes_its_flow_loses_nothing() {
+    for (contract, step) in [
+        (
+            "m: {streams: [a], five_qi: 80}",
+            "m: {streams: [b], five_qi: 80}",
+        ),
+        (
+            "m: {streams: [a], five_qi: 80}",
+            "m: {streams: [a, b], five_qi: 80}",
+        ),
+        (
+            "m: {streams: [a, b], five_qi: 80}",
+            "n: {streams: [b], five_qi: 80}",
+        ),
+    ] {
+        let yaml = format!(
+            "format: 2
+seed: 1
+network: {{plmn: 999-70, slices: [\"1\"], pcf: {{}}}}
+limits: {{cell: {{delay: 4ms}}, links: {{n2: {{delay: 5ms}}, n4: {{delay: 5ms}}, sbi: {{delay: 1ms}}}}}}
+gnbs: {{gnb-1: {{id: 000001/24, tracking_area: \"000001\"}}}}
+contracts: {{c: {{flows: {{{contract}}}}}}}
+phones: {{}}
+groups:
+  g:
+    count: 1
+    first_supi: imsi-999700000000001
+    gnbs: [gnb-1]
+    contract: c
+    open_session_after: 500ms
+    traffic: {{a: {{every: 2ms, uplink: {{size: 100B}}}}, b: {{every: 2ms, uplink: {{size: 100B}}}}}}
+timeline:
+  start: {{at: 1s, who: g, do: register}}
+  swap: {{at: 5s, for: 3s, who: pcf, do: change_policy, flows: {{{step}}}}}
+capture: {{interfaces: []}}
+stop: {{at: 11s}}
+"
+        );
+        let mut simulation = Simulation::new(&Scenario::parse(&yaml).unwrap()).unwrap();
+        let mut lost = WithoutRule::default();
+        let end = Time::from_nanos(11_000_000_000);
+        simulation.sim.run_until(end, &mut lost);
+        assert_eq!(lost.0, 0, "{contract} and {step}");
+        assert_eq!(simulation.outcome().1, Vec::<String>::new());
+    }
 }

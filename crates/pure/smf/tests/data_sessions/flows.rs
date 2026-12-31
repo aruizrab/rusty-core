@@ -374,7 +374,23 @@ fn no_packet_is_lost_while_flows_come_and_go() {
     assert_eq!(core.directions(), (vec![3, 1], vec![3, 1]));
 
     // Nothing is new.
-    assert_eq!(core.want_flows(context, 100, vec![second]), None);
+    assert_eq!(core.want_flows(context, 100, vec![second.clone()]), None);
+
+    // The same rule for other packets is another flow, or the UPF would not take these yet.
+    let both = FlowRule {
+        packets: vec![packets(600), packets(601)],
+        ..second
+    };
+    let told = core.want_flows(context, 100, vec![both.clone()]);
+    let expected = Told {
+        phone: (
+            vec![3],
+            vec![(2, vec![packets(600).into(), packets(601).into()])],
+        ),
+        gnb: (vec![3], vec![gnb_flow(2, &both)]),
+    };
+    assert_eq!(told, Some(expected));
+    assert_eq!(core.directions(), (vec![2, 3, 1], vec![1]));
 }
 
 /// Whatever flows a session had before, the UPF treats its packets as if it had been set up with
@@ -402,6 +418,21 @@ fn a_change_of_flows_leaves_nothing_behind() {
             let is_told = core.want_flows(context, megabits, after.clone()).is_some();
             assert_eq!(is_told, (before, 100) != (after, megabits));
             if is_told {
+                // Until all know it, the UPF takes the packets of before and those of after.
+                let now = core.treatments().into_iter();
+                let now = now.filter(|(_, it)| it.is_uplink);
+                let now: BTreeSet<_> = now
+                    .flat_map(|(flow, it)| {
+                        it.packets.into_iter().map(move |packets| (flow, packets))
+                    })
+                    .collect();
+                let filters = |rules: &[FlowRule]| -> BTreeSet<String> {
+                    let packets = rules.iter().flat_map(|rule| &rule.packets);
+                    packets.map(PacketsOf::description).collect()
+                };
+                let taken: BTreeSet<_> = now.iter().map(|(_, packets)| packets.clone()).collect();
+                let wanted = &filters(before) | &filters(after);
+                assert_eq!(taken, wanted, "{before:?} to {after:?}");
                 assert_eq!(core.both_change(context), []);
             }
             core.network.run(Duration::ZERO);
