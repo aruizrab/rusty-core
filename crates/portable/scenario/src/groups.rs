@@ -149,7 +149,7 @@ impl Group {
         if self.is_listed {
             name.clone()
         } else {
-            name.of_phone(index)
+            name.of_member(index)
         }
     }
 
@@ -407,8 +407,8 @@ impl Scenario {
 }
 
 impl Name {
-    /// What the phone with this position, from 0, in the group with this name is called.
-    pub(crate) fn of_phone(&self, index: u32) -> Self {
+    /// What the phone or gNB with this position, from 0, in the group with this name is called.
+    pub(crate) fn of_member(&self, index: u32) -> Self {
         Self(format!("{}-{}", self.0, index + 1))
     }
 

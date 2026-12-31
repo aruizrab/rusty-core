@@ -10,7 +10,7 @@ use super::open::PieceFile;
 use super::profiles::{MixFile, ProfileFile, Profiles};
 use super::timeline::{ActionWord, For, StepFile};
 use super::who::Filter;
-use super::{File, GroupFile, read_scenario};
+use super::{File, GroupFile, gnb_groups, read_folded};
 use crate::{Name, Problem, ProfileName, Size, spanned::Spanned, start::in_order};
 
 /// How much there is in a scenario and in what is added to it, known before anybody adds it. That
@@ -20,6 +20,8 @@ pub struct Growth {
     size: Size,
     profiles: Arc<Profiles>,
     groups: BTreeMap<Name, GroupSize>,
+    /// How many gNBs each group of gNBs has.
+    gnb_groups: Arc<BTreeMap<Name, u32>>,
     /// The phones that are in no group.
     listed_phones: u64,
     /// How many phones share the contracts of a profile: those that came at the same time.
@@ -206,11 +208,14 @@ impl Growth {
     ///
     /// Returns the first syntax or type error, or what is different in an older format.
     pub fn start(yaml: &str) -> Result<Self, Vec<Problem>> {
-        let mut file: File = read_scenario(yaml)?;
+        let mut file: File = read_folded(yaml)?;
+        let gnb_groups = file.gnb_groups.iter();
+        let gnb_groups = gnb_groups.map(|(name, group)| (name.clone(), group.count.value));
         let mut all = Self {
             size: Size::default(),
             profiles: Arc::new(std::mem::take(&mut file.profiles)),
             groups: BTreeMap::new(),
+            gnb_groups: Arc::new(gnb_groups.gather()),
             listed_phones: 0,
             sharers: BTreeMap::new(),
             pieces: 0,
@@ -218,9 +223,20 @@ impl Growth {
             end: file.stop.at.0,
         };
         let xn = file.gnbs.values().filter_map(|gnb| gnb.xn.as_ref());
-        all.size.gnbs = file.gnbs.len();
-        let in_gnbs: usize = xn.map(|others| others.value.len()).sum();
-        all.size.listed_gnbs = in_gnbs.saturating_add(file.listed_by_upfs());
+        let in_gnbs =
+            xn.map(|xn| gnb_groups::count(xn.value.iter().map(|it| &it.value), &all.gnb_groups));
+        // Each gNB of a group has its own list.
+        let of_groups = file.gnb_groups.values().filter_map(|group| {
+            let listed = group.xn.as_ref()?.value.iter().map(|it| &it.value);
+            let listed = gnb_groups::count(listed, &all.gnb_groups);
+            Some(listed.saturating_mul(group.count.value as usize))
+        });
+        let in_gnbs = in_gnbs.chain(of_groups).fold(0, usize::saturating_add);
+        let in_groups = gnb_groups::count(all.gnb_groups.keys(), &all.gnb_groups);
+        let gnbs = file.gnbs.len().saturating_add(in_groups);
+        let by_upfs = file.listed_by_upfs(gnbs, &all.gnb_groups);
+        all.size.gnbs = gnbs;
+        all.size.listed_gnbs = in_gnbs.saturating_add(by_upfs);
         all.add_phones(file.phones.len(), &file.groups);
         all.add_steps(&file.timeline);
         Ok(all)
@@ -264,12 +280,11 @@ impl Growth {
         self.listed_phones = self.listed_phones.saturating_add(phones as u64);
         for (name, group) in groups {
             self.size.points = self.size.points.max(group.points());
+            let gnbs = group.gnbs.value.iter().map(|gnb| &gnb.value);
+            let gnbs = gnb_groups::count(gnbs, &self.gnb_groups);
             if group.place().is_some() {
                 let pairs = |gnbs: usize| (gnbs as u64).saturating_mul(gnbs as u64);
-                let neighbors = self
-                    .size
-                    .neighbors
-                    .saturating_add(pairs(group.listed_gnbs()));
+                let neighbors = self.size.neighbors.saturating_add(pairs(gnbs));
                 // Several groups can go to the same gNBs.
                 self.size.neighbors = neighbors.min(pairs(self.size.gnbs));
             }
@@ -299,7 +314,7 @@ impl Growth {
             let size = GroupSize {
                 mix,
                 contracts: group.own.contract.clone().map(Arc::new),
-                listed_gnbs: group.listed_gnbs(),
+                listed_gnbs: gnbs,
                 ..GroupSize::new(parts)
             };
             self.add_group(name, size);
@@ -407,7 +422,7 @@ impl Growth {
     /// The most of these that the filter can choose.
     fn crowd(&self, names: &[Name], filter: &Filter) -> Crowd {
         let mut crowd = Crowd {
-            names: names.len() as u64,
+            names: gnb_groups::count(names, &self.gnb_groups) as u64,
             ..Crowd::default()
         };
         let mut groups = Vec::new();

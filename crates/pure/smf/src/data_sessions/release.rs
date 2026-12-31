@@ -188,7 +188,7 @@ impl Smf {
         }
         // If the release is under way, the AMF asks again after a registration, during which it could
         // tell nobody (TS 29.518 §5.2.2.3.1.2).
-        let messages = session.map_or_else(Updated::default, DataSession::release_messages);
+        let messages = session.map_or_else(Updated::default, |data| data.release_messages());
         self.answer_update(update, Ok(messages), ctx);
         self.end_unless_released(id, SmCause::RequestRejectedUnspecified, ctx);
     }
@@ -253,7 +253,7 @@ impl Smf {
         }
         self.enter(id, Stage::Releasing(release), Some(PHONE_TIMEOUT), ctx);
         let session = self.data_sessions.contexts.get(&id);
-        session.map_or_else(Updated::default, DataSession::release_messages)
+        session.map_or_else(Updated::default, |data| data.release_messages())
     }
 
     /// Has the AMF tell the phone and the gNB. A phone that is not connected does not need
@@ -359,7 +359,7 @@ impl Smf {
         }
         self.enter(id, Stage::Releasing(release), Some(PHONE_TIMEOUT), ctx);
         let session = self.data_sessions.contexts.get(&id);
-        let messages = session.map_or_else(Updated::default, DataSession::release_messages);
+        let messages = session.map_or_else(Updated::default, |data| data.release_messages());
         self.send_release(id, messages, ctx);
     }
 }

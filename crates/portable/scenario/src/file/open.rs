@@ -14,7 +14,7 @@ use super::contracts::ContractFile;
 use super::phones::{PhoneFile, WrittenPhone};
 use super::profiles::{ProfileFile, Profiles, ReadProfiles};
 use super::{
-    File, GroupFile, Problems, StepFile, order, phones, present, read_scenario, read_tree,
+    File, GroupFile, Problems, StepFile, checked, phones, present, read_scenario, read_tree,
     read_type,
 };
 use crate::{Name, Problem, ProfileName, Scenario, spanned::Spanned, yaml::Yaml};
@@ -136,11 +136,8 @@ impl OpenScenario {
     ///
     /// The same.
     pub fn parse(yaml: &str) -> Result<Self, Vec<Problem>> {
-        let mut file = read_scenario(yaml)?;
-        let mut problems = Problems::default();
-        file.check(&mut problems);
-        order::check(&file, &mut problems);
-        problems.into_result()?;
+        let (mut file, problems) = read_scenario(yaml)?;
+        checked(&file, problems)?;
         file.numbers = file.timeline.keys().cloned().zip(0..).gather();
         let lines = lines(yaml);
         Ok(Self { file, lines })
@@ -180,8 +177,14 @@ impl OpenScenario {
         let mut text = "\n".repeat(usize::try_from(known_lines).unwrap_or(usize::MAX));
         text.push_str(yaml);
         let mut piece = PieceFile::read(&text, &self.file.profiles).map_err(shift_all)?;
-        let mut problems = Problems::default();
+        let nothing_wrong = || Problems {
+            known_lines,
+            ..Problems::default()
+        };
+        let mut problems = nothing_wrong();
         self.file.fill_copies(&mut piece, &mut problems);
+        let new_groups = piece.groups.named.values_mut();
+        self.file.unfold_lists(new_groups, &mut problems);
         piece.move_to(now);
         for group in piece.groups.named.values_mut() {
             group.added_at = known_lines;
@@ -228,10 +231,7 @@ impl OpenScenario {
         );
         // With two of one name, other problems would not make sense.
         problems.into_result().map_err(shift_all)?;
-        let mut problems = Problems {
-            known_lines,
-            ..Problems::default()
-        };
+        let mut problems = nothing_wrong();
         if new.phones.is_empty() && new.groups.is_empty() && new_steps == 0 {
             let message = "there is nothing in this, so nothing would happen".to_owned();
             // As for everything outside of this text, `shift` keeps this place.

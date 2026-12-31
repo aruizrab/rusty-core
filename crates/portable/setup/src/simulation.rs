@@ -126,7 +126,10 @@ impl Simulation {
             faults: Faults::new(scenario, 0, |name| directory.node(name))?,
             measurements: Measurements::new(
                 &network.slices,
-                (simulation.names.keys().copied()).filter(|node| node.group() == UPF.group()),
+                (
+                    (simulation.names.keys().copied()).filter(|node| node.group() == UPF.group()),
+                    scenario.gnbs.values().map(|gnb| gnb_node(gnb.id)),
+                ),
                 scenario.capture.measure_every,
                 Some(scenario.stop.at),
             ),
@@ -185,6 +188,7 @@ impl Simulation {
         }
 
         let cells = cells(scenario);
+        let all_neighbors = scenario.neighbors();
         for ((name, gnb), number) in scenario.gnbs.iter().zip(0..) {
             let node = Gnb::new(gnb::Config {
                 amf: AMF,
@@ -202,7 +206,7 @@ impl Simulation {
                 most_phones: limits_of(scenario, gnb).cell.phones,
                 protects: user_plane::protects(gnb),
                 enforces_rates: scenario.enforces_rates(),
-                neighbors: neighbors(scenario, &cells, name).gather(),
+                neighbors: neighbors(&all_neighbors, scenario, &cells, name).collect(),
             })?;
             let id = gnb_node(gnb.id);
             simulation.add(id, name.as_str(), AnyNode::Gnb(Box::new(node)))?;
@@ -379,8 +383,9 @@ impl Simulation {
     /// What gNBs have to learn, because phones that move can now go where nobody went before.
     fn new_neighbors(&self, all: &Scenario) -> Vec<(NodeId, gnb::Command)> {
         let cells = cells(all);
+        let all_neighbors = all.neighbors();
         let gnbs = all.gnbs.iter().flat_map(|(name, gnb)| {
-            neighbors(all, &cells, name)
+            neighbors(&all_neighbors, all, &cells, name)
                 .map(|(other, neighbor)| (gnb_node(gnb.id), other, neighbor))
         });
         let new = gnbs.filter(|(gnb, other, _)| match self.sim.node(*gnb) {
@@ -420,6 +425,11 @@ fn directory(scenario: &Scenario, names: &BTreeMap<NodeId, String>) -> Directory
     let others = others.filter_map(|(id, name)| Some((name.parse().ok()?, Row::one(*id))));
     let mut names: BTreeMap<Name, Row> = others.gather();
     names.extend(phones.iter().map(|(name, row)| ((*name).clone(), *row)));
+    names.extend(scenario.gnb_groups.iter().map(|(name, group)| {
+        let first = gnb_node(group.first_id);
+        let count = group.count;
+        (name.clone(), Row { first, count })
+    }));
     Directory {
         names,
         phones: phones.into_iter().map(|(_, row)| row).collect(),
@@ -881,11 +891,12 @@ fn rest(scenario: &Scenario) -> rusty_core_amf::Rest {
 
 /// The gNBs to which phones can go from this one.
 fn neighbors<'a>(
+    all: &rusty_core_scenario::Neighbors<'a>,
     scenario: &'a Scenario,
     cells: &'a BTreeMap<&Name, gnb::Cell>,
     name: &'a Name,
-) -> impl Iterator<Item = (NodeId, gnb::Neighbor)> + 'a {
-    scenario.neighbors(name).filter_map(|(other, has_xn)| {
+) -> impl Iterator<Item = (NodeId, gnb::Neighbor)> {
+    all.of(name).filter_map(|(other, has_xn)| {
         let gnb = scenario.gnbs.get(other)?;
         let neighbor = gnb::Neighbor {
             plmn: scenario.network.plmn,
