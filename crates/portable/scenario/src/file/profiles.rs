@@ -445,9 +445,11 @@ impl<'a> PortionFile<'a> {
         slice.map(|slice| slice.value)
     }
 
-    /// Whether they ask for slices when they register.
-    pub(super) fn requests_slices(&self) -> bool {
-        self.either(|keys| &keys.requested_slices).is_some()
+    /// What they ask for when they register.
+    pub(super) fn requested_slices(&self) -> impl Iterator<Item = Snssai> + use<'a> {
+        let requested = self.either(|keys| &keys.requested_slices);
+        let slices = requested.into_iter().flat_map(|slices| &slices.value);
+        slices.map(|slice| slice.value)
     }
 
     /// Which contracts they have, if a key says it. That of the group is for all its phones together,

@@ -185,9 +185,10 @@ impl File {
             }
         }
         // A flow that is let in in no slice.
+        let slices = self.slices_of_network();
         for (name, flow) in contract.flows.iter().flat_map(|flows| &flows.value) {
             let rates = flow.value.rates();
-            if rates.is_some_and(|rates| self.has_no_room(contract, None, &[rates])) {
+            if rates.is_some_and(|rates| has_no_room(contract, &slices, &[rates])) {
                 let message = format!(
                     "the flow {name} is guaranteed more than `slice_rate` allows in any slice, so nobody can get it"
                 );
@@ -196,34 +197,31 @@ impl File {
         }
     }
 
-    /// Whether all of these together are guaranteed more than the `slice_rate` of a contract allows, in this slice
-    /// or else in each one.
-    fn has_no_room(
-        &self,
-        contract: &ContractFile,
-        slice: Option<Snssai>,
-        flows: &[FlowRates],
-    ) -> bool {
-        let Some(BySlice(all)) = contract.slice_rate.as_ref().map(|rates| &rates.value) else {
-            return false;
-        };
-        let sum = |rate: fn(&FlowRates) -> BitRate| {
-            let rates = flows.iter().map(|flow| rate(flow).get());
-            rates.fold(0, u64::saturating_add)
-        };
-        let uplink = sum(|flow| flow.guaranteed_uplink);
-        let downlink = sum(|flow| flow.guaranteed_downlink);
-        let is_too_much = |slice: Snssai| {
-            let rate = all.iter().find(|(other, _)| other.value == slice);
-            let most = rate.map_or((None, None), |(_, rate)| rate.value.clone().into_rates());
-            most.0.is_some_and(|most| uplink > most.get())
-                || most.1.is_some_and(|most| downlink > most.get())
-        };
-        let slices = &self.network.slices.value;
-        slice.map_or_else(
-            || !slices.is_empty() && slices.iter().all(|slice| is_too_much(slice.value)),
-            is_too_much,
-        )
+    fn slices_of_network(&self) -> BTreeSet<Snssai> {
+        let slices = self.network.slices.value.iter();
+        slices.map(|slice| slice.value).gather()
+    }
+
+    /// The slices that phones with a contract can get: those that they ask for, and the first one of the network, which
+    /// is their default one. All if nobody has it.
+    fn slices_with(&self, contract: &Name) -> BTreeSet<Snssai> {
+        let mut slices = BTreeSet::new();
+        for group in self.groups.values() {
+            for portion in group.portions(&self.profiles) {
+                let mix = portion.contract();
+                let mut names = mix
+                    .into_iter()
+                    .flat_map(|mix| mix.value.names(mix.referenced));
+                if names.any(|(_, name)| name == contract) {
+                    slices.extend(self.network.slices.value.first().map(|slice| slice.value));
+                    slices.extend(portion.requested_slices());
+                }
+            }
+        }
+        if slices.is_empty() {
+            slices = self.slices_of_network();
+        }
+        slices
     }
 
     /// Says which guaranteed rates the `slice_rate` of a contract has no room for, unless that is wrong anyway.
@@ -231,18 +229,32 @@ impl File {
         let Some(rates) = &contract.slice_rate else {
             return;
         };
+        let slices = self.slices_with(name);
         let flows = contract.flows.iter().flat_map(|flows| flows.value.values());
-        let flows: Vec<_> = flows.filter_map(|flow| flow.value.rates()).collect();
-        if self.has_no_room(contract, None, &flows) {
+        let flows: Vec<_> = flows.filter_map(|flow| flow.value.guaranteed()).collect();
+        let alone = flows
+            .iter()
+            .filter(|(_, rates)| has_no_room(contract, &slices, &[*rates]));
+        let alone: Vec<_> = alone.map(|(at, _)| *at).collect();
+        let all: Vec<_> = flows.iter().map(|(_, rates)| *rates).collect();
+        if alone.is_empty() && has_no_room(contract, &slices, &all) {
             let message = "the flows of this contract are guaranteed more together than `slice_rate` allows in any \
                            slice, so a phone never has all of them in one slice";
             hints.add(rates.referenced, message.to_owned());
         }
+        for at in alone {
+            let message = "`slice_rate` never allows that much in the slices that phones with this contract get, so \
+                           gNBs refuse this flow";
+            hints.add(at, message.to_owned());
+        }
         for step in self.timeline.values() {
+            let slices = step
+                .slice()
+                .map_or_else(|| slices.clone(), |slice| [slice].into());
             let flows = step.flows().into_iter();
             let flows = flows.flat_map(|flows| flows.value.values());
             for (at, rates) in flows.filter_map(|flow| flow.value.guaranteed()) {
-                if self.has_no_room(contract, step.slice(), &[rates]) {
+                if has_no_room(contract, &slices, &[rates]) {
                     let message = format!(
                         "the `slice_rate` of the contract {name} never allows that much here, so gNBs refuse this \
                          flow for phones with it"
@@ -424,6 +436,27 @@ impl File {
 fn both_say_slices() -> String {
     "a phone with a contract cannot have `slice` yet, because contracts will say themselves which slices it may use"
         .to_owned()
+}
+
+/// Whether all of these together are guaranteed more than the `slice_rate` of a contract allows, in each of these
+/// slices.
+fn has_no_room(contract: &ContractFile, slices: &BTreeSet<Snssai>, flows: &[FlowRates]) -> bool {
+    let Some(BySlice(all)) = contract.slice_rate.as_ref().map(|rates| &rates.value) else {
+        return false;
+    };
+    let sum = |rate: fn(&FlowRates) -> BitRate| {
+        let rates = flows.iter().map(|flow| rate(flow).get());
+        rates.fold(0, u64::saturating_add)
+    };
+    let uplink = sum(|flow| flow.guaranteed_uplink);
+    let downlink = sum(|flow| flow.guaranteed_downlink);
+    let is_too_much = |slice: &Snssai| {
+        let rate = all.iter().find(|(other, _)| other.value == *slice);
+        let most = rate.map_or((None, None), |(_, rate)| rate.value.clone().into_rates());
+        most.0.is_some_and(|most| uplink > most.get())
+            || most.1.is_some_and(|most| downlink > most.get())
+    };
+    !slices.is_empty() && slices.iter().all(is_too_much)
 }
 
 /// Reports a group or profile that has both a contract and an only slice.

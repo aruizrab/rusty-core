@@ -78,7 +78,7 @@ impl File {
         let groups = self.groups.values();
         let portions = groups.flat_map(|group| group.portions(&self.profiles));
         let portions = portions
-            .filter(|portion| !portion.requests_slices())
+            .filter(|portion| portion.requested_slices().next().is_none())
             .map(|portion| (portion.at, portion.only_slice().or(first)));
         for (at, slice) in phones.chain(portions) {
             let limits = nsacf.slices.value.0.iter();

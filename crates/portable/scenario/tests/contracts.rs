@@ -669,8 +669,12 @@ fn hints_say_which_guaranteed_rates_a_slice_never_has_room_for() {
         "{two}, {}",
         two.replace("call:", "other:").replace("[a]", "[c]")
     );
-    let hints = |rates: &str, flows: &str, step: &str| {
+    let hints_for = |requested: &str, rates: &str, flows: &str, step: &str| {
         let yaml = with_flows(STREAMS, flows, step);
+        let yaml = yaml.replace(
+            " contract: caller",
+            &format!(" {requested}contract: caller"),
+        );
         let yaml = yaml.replace("  caller: {", &format!("  caller: {{slice_rate: {rates}, "));
         let (_, hints) = Scenario::parse_with_hints(&yaml).unwrap_or_else(|it| panic!("{it:?}"));
         let about = hints
@@ -678,6 +682,9 @@ fn hints_say_which_guaranteed_rates_a_slice_never_has_room_for() {
             .filter(|hint| hint.message.contains("`slice_rate`"));
         let kinds = about.map(|hint| hint.message.contains("together"));
         kinds.collect::<Vec<_>>()
+    };
+    let hints = |rates: &str, flows: &str, step: &str| {
+        hints_for("requested_slices: [\"1\", \"2\"], ", rates, flows, step)
     };
     let (most, less) = ("{downlink: 4Mbps, uplink: 2Mbps}", "{downlink: 3Mbps}");
     let none: [bool; 0] = [];
@@ -707,6 +714,14 @@ fn hints_say_which_guaranteed_rates_a_slice_never_has_room_for() {
             "{rates} {slice}{rate}"
         );
     }
+
+    // Nobody asks for slice 2, so all are in slice 1.
+    let small = "{\"1\": {downlink: 1Mbps}}";
+    assert_eq!(hints(small, CALL, ""), none);
+    assert_eq!(hints_for("", small, CALL, ""), [false]);
+    assert_eq!(hints_for("", &one, &two, ""), [true]);
+    let much = step("", "downlink: 4Mbps");
+    assert_eq!(hints_for("", &one, GAME, &much), [false]);
 }
 
 /// Without a cell that gets full, the rate of a slice still decides who gets in.
