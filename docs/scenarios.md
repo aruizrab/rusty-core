@@ -1594,6 +1594,8 @@ timeline:
   release. The run goes on, and does not fail because of that.
 - **What the phone sends to its second gNB just before it leaves it can be lost**, also if the radio decides. The slower the
   radio, the more ([#1194](https://github.com/aruizrab/rusty-core/issues/1194)).
+- **The `phone_rate` of a [contract](#contracts) only holds at its first gNB** so far, so the sessions at the second one are
+  not counted ([#1051](https://github.com/aruizrab/rusty-core/issues/1051)). `session_rate` holds at both.
 
 A handover ends the use of the second gNB. The phone gets another one as soon as it hears one well enough. The first gNB asks the
 core to send the packets of a session to the second one, and until then passes them on (TS 37.340 §10.2.2). A
