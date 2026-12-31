@@ -1362,7 +1362,9 @@ core functions can expire.
   Messages that are sent close together take about the same time. The further apart they are, the less their times have to
   do with each other, and nothing at all from 20 standard deviations of the delay on. That is 46 ms for
   `{from: 4ms, to: 12ms}`.
-- **At each moment, the delay has the distribution that you write**, however much is sent.
+- **At each moment, the delay has the distribution that you write**, however much is sent. But one run sees only a part of
+  it if the delay changes slowly. The longer the tail, the slower it is: with `{median: 5ms, average: 20ms}`, only
+  messages that are 1.5 seconds apart have nothing to do with each other. `at_most` makes it change faster.
 - **Each direction of each link has delays of its own**, and so does each phone in a cell. What is the same for all of
   them is only how they are distributed.
 - **The seed decides them.** The same seed gives the same delays.
