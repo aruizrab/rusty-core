@@ -344,6 +344,26 @@ fn lost_messages_do_not_change_the_bill() {
     }
 }
 
+/// The UPF says what was used when the SMF hears it again, however long that takes.
+#[test]
+fn a_phone_goes_on_after_a_long_outage() {
+    for contract in [
+        PREPAID.replace("balance: 2", "balance: 100"),
+        PREPAID.replace(", balance: 2", ""),
+    ] {
+        let steps = "outage: {at: 5s, for: 30s, who: {interface: n4}, do: drop}
+  bye: {at: 60s, who: g, do: deregister}";
+        let run = Run::new(&with(&contract, steps, 62)).until(62);
+        // It has used up its portion, and nobody hears of that.
+        assert_eq!(run.received("g-1", 20..34), 0);
+        assert!(run.received("g-1", 40..60) > 150_000);
+        let (used, charge) = run.charged();
+        assert_eq!(used, charge.included + charge.paid);
+        // The bill has everything that passed, up and down.
+        assert!(used > run.received("g-1", 0..62), "{used}");
+    }
+}
+
 /// Phones that come into a live run pay from then on.
 #[test]
 fn phones_can_be_added() {

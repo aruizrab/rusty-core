@@ -956,18 +956,32 @@ fn zero_is_no_threshold() {
     assert_eq!(upf.reports, []);
 }
 
-/// The SMF does not answer a report. The UPF says so, and does not keep it.
+/// The SMF does not answer a report. The UPF repeats it as long as it has the session, because without
+/// an answer nothing more may pass. After that, it tries once more and gives up.
 #[test]
-fn a_lost_report_is_noticed() {
+fn a_report_is_repeated_as_long_as_the_session_lasts() {
     let mut rule = urr(FIRST, VOLUME, ReportingTriggers::VOLTH);
     rule.volume_threshold = Some(total(32));
     let mut upf = Measuring::new(vec![rule]);
     upf.upf.uplink(&from_phone());
-    let mut events = Vec::new();
-    while let Some((id, timer)) = upf.upf.bench.running.pop() {
+    let expire = |upf: &mut Measuring| {
+        let (id, timer) = upf.upf.bench.running.pop().unwrap();
+        let pause = id.at().since(upf.upf.bench.now);
         upf.upf.bench.now = id.at();
-        upf.upf.bench.input(Input::Timer(timer));
-        events.append(&mut upf.upf.bench.events);
+        let sent = upf.upf.bench.input(Input::Timer(timer));
+        (pause, sent)
+    };
+    let first = (0..6).map(|_| expire(&mut upf).1).last().unwrap();
+    for _ in 0..50 {
+        assert_eq!(expire(&mut upf), (Duration::from_secs(3), first.clone()));
     }
-    assert_eq!(events[0], Event::NotReported(upf.upf.id));
+    assert_eq!(upf.upf.bench.events, []);
+    let id = upf.upf.id;
+    upf.upf.bench.ask(SMF, Some(id), SessionDeletionRequest {});
+    upf.upf.bench.events.clear();
+    assert_eq!(expire(&mut upf).1, first);
+    assert_eq!(upf.upf.bench.events, []);
+    assert_eq!(expire(&mut upf).1, []);
+    assert_eq!(upf.upf.bench.events, [Event::NotReported(id)]);
+    assert_eq!(upf.upf.bench.running, []);
 }

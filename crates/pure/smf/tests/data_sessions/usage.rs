@@ -614,6 +614,33 @@ fn a_report_that_comes_twice_counts_once() {
     core.report(used(0, 1100));
 }
 
+/// The UPF repeats a report for as long as nobody answers, also when the SMF has forgotten its answer.
+#[test]
+fn a_report_counts_once_after_a_long_outage() {
+    let (mut core, context) = Core::counted(Some(1000));
+    core.network.fate = common::lose_first(REPORT + 1, 1);
+    core.downlink(1000, None);
+    core.network.run(Duration::from_millis(100));
+    core.answered_report(used(0, 1000));
+    // Then nothing arrives for longer than the SMF keeps the answer.
+    let sessions = [REPORT, REPORT + 1];
+    core.network.fate = Box::new(move |_, octets| {
+        let is_lost = sessions.contains(&octets[1]);
+        vec![Duration::ZERO; usize::from(!is_lost)]
+    });
+    core.uplink(1200);
+    core.network.run(SECONDS * 40);
+    assert_eq!(core.reports().len(), 0);
+    core.network.fate = Box::new(|_, _| vec![Duration::ZERO]);
+    core.network.run(SECONDS * 5);
+    core.answered_report(used(1200, 0));
+    core.network.run(SECONDS * 5);
+    assert_eq!(core.reports().len(), 0);
+    core.release(context);
+    core.network.run(SECONDS);
+    assert_eq!(core.deleted_policy(), [None]);
+}
+
 /// Types of PFCP messages (TS 29.244 §7.3).
 const REPORT: u8 = 56;
 

@@ -9,6 +9,9 @@
 //! way at a time. The SMF repeats it until it is answered, and what is reported meanwhile goes with the
 //! next one, or with the end. The PCF can recognize a copy by its number.
 //!
+//! The UPF repeats a report until the SMF answers, which can be after the SMF has forgotten its first
+//! answer. So it knows by their numbers which ones it has ([`Numbers`]).
+//!
 //! The PCF names what is counted together with a key, and the UPF has a rule for each. If the key
 //! changes, for example because a new month begins, the old rule ends with a last report. So it is
 //! always clear what was used before.
@@ -82,7 +85,73 @@ struct Meter {
     received: Option<u32>,
     /// How many there are, once the UPF has deleted its session.
     total: Option<u32>,
+    /// Which reports have come.
+    rules: Rules,
     end: Option<End>,
+}
+
+/// The numbers of the reports of one rule, which count from 0 (TS 29.244 §5.2.2.3.1).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+struct Numbers {
+    rule: u32,
+    /// The one after the highest that has come.
+    next: u32,
+    /// Lower ones that have not come.
+    missing: Vec<u32>,
+    /// Whether there was a rule with the same name before. Then a number can stand for two reports.
+    is_ambiguous: bool,
+}
+
+/// How far a report of a rule can be behind the newest one. Many more than are on the way at a time.
+const MOST_BEHIND: u32 = 64;
+/// Of how many rules of a session the SMF knows the numbers. A new one begins with each period.
+const MOST_RULES: usize = 4;
+
+impl Numbers {
+    /// Whether this one has not come before.
+    fn is_new(&mut self, number: u32) -> bool {
+        if self.is_ambiguous {
+            return true;
+        }
+        if number < self.next {
+            let known = self.missing.iter().position(|&it| it == number);
+            return known.map(|at| self.missing.swap_remove(at)).is_some();
+        }
+        let oldest = number.saturating_sub(MOST_BEHIND);
+        self.missing.retain(|&it| it >= oldest);
+        self.missing.extend(self.next.max(oldest)..number);
+        self.next = number.saturating_add(1);
+        true
+    }
+}
+
+/// The last rules of a session, from old to new.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+struct Rules(Vec<Numbers>);
+
+impl Rules {
+    /// The UPF gets a new rule with this name.
+    fn begin(&mut self, rule: u32) {
+        if let Some(known) = self.0.iter_mut().find(|known| known.rule == rule) {
+            known.is_ambiguous = true;
+            return;
+        }
+        if self.0.len() == MOST_RULES {
+            self.0.remove(0);
+        }
+        self.0.push(Numbers {
+            rule,
+            next: 0,
+            missing: Vec::new(),
+            is_ambiguous: false,
+        });
+    }
+
+    /// Whether this report of a rule has not come before.
+    fn is_new(&mut self, rule: u32, number: u32) -> bool {
+        let known = self.0.iter_mut().find(|known| known.rule == rule);
+        known.is_none_or(|known| known.is_new(number))
+    }
 }
 
 impl Meter {
@@ -128,7 +197,7 @@ impl Smf {
         listener: Listener,
         count: Option<Count>,
     ) {
-        let meter = Meter {
+        let mut meter = Meter {
             context,
             listener,
             count,
@@ -137,8 +206,12 @@ impl Smf {
             waiting: Vec::new(),
             received: Some(0),
             total: None,
+            rules: Rules::default(),
             end: None,
         };
+        if let Some(count) = count {
+            meter.rules.begin(count.key);
+        }
         let counting = &mut self.data_sessions.counting;
         counting.meters.insert(seid, meter);
         counting.of_context.insert(context, seid);
@@ -245,9 +318,13 @@ impl Smf {
         match self.change_plane(seid, change, ctx) {
             Ok(()) => {
                 if let Some(meter) = self.data_sessions.counting.meters.get_mut(&seid) {
-                    if counted.is_some() && wanted.is_some_and(|wanted| before != Some(wanted.key))
+                    if let Some(wanted) = wanted
+                        && before != Some(wanted.key)
                     {
-                        meter.received = None;
+                        meter.rules.begin(wanted.key);
+                        if counted.is_some() {
+                            meter.received = None;
+                        }
                     }
                     meter.count = wanted;
                 }
@@ -262,14 +339,17 @@ impl Smf {
     pub(crate) fn counted(
         &mut self,
         seid: Seid,
-        reports: impl Iterator<Item = (UrrId, Option<VolumeMeasurement>)>,
+        reports: impl Iterator<Item = (UrrId, u32, Option<VolumeMeasurement>)>,
         ctx: &mut Ctx<'_, Self>,
     ) {
         let Some(meter) = self.data_sessions.counting.meters.get_mut(&seid) else {
             return;
         };
         let (supi, session) = meter.listener.session();
-        for (UrrId(key), volume) in reports {
+        for (UrrId(key), number, volume) in reports {
+            if !meter.rules.is_new(key, number) {
+                continue;
+            }
             meter.received = meter.received.map(|received| received.saturating_add(1));
             // It only leaves out what is not known.
             let octets = volume.unwrap_or_default().octets;
@@ -490,5 +570,56 @@ impl Smf {
     pub(crate) fn has_all_reports(&self, seid: Seid) -> bool {
         let meter = self.data_sessions.counting.meters.get(&seid);
         meter.is_some_and(Meter::has_all)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn numbers() -> Numbers {
+        Numbers {
+            rule: 1,
+            next: 0,
+            missing: Vec::new(),
+            is_ambiguous: false,
+        }
+    }
+
+    #[test]
+    fn each_report_counts_once_in_any_order() {
+        let mut numbers = numbers();
+        let come = [0, 0, 3, 1, 3, 1, 2, 4, 2, 0, 4];
+        let new = come.map(|number| numbers.is_new(number));
+        let expected = [
+            true, false, true, true, false, false, true, true, false, false, false,
+        ];
+        assert_eq!(new, expected);
+        assert_eq!(numbers.missing, [0_u32; 0]);
+    }
+
+    #[test]
+    fn only_the_last_rules_are_known() {
+        let mut rules = Rules::default();
+        for rule in 0..20 {
+            rules.begin(rule);
+            assert!(rules.is_new(rule, 0) && !rules.is_new(rule, 0));
+        }
+        assert_eq!(rules.0.len(), MOST_RULES);
+        assert!(!rules.is_new(17, 0));
+    }
+
+    #[test]
+    fn a_upf_cannot_fill_the_memory_with_numbers() {
+        let mut numbers = numbers();
+        for number in (0..1000)
+            .map(|it| it * 2 + 1)
+            .chain([u32::MAX - 1, u32::MAX])
+        {
+            assert!(numbers.is_new(number));
+            assert!(numbers.missing.len() <= MOST_BEHIND as usize);
+        }
+        assert!(numbers.is_new(u32::MAX - 2));
+        assert!(!numbers.is_new(1998));
     }
 }

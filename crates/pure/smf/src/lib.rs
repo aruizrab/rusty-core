@@ -427,7 +427,7 @@ impl Node for Smf {
             },
             Input::Timer(timer) => match timer {
                 Timer::Unanswered(timer) => {
-                    if let Some((upf, purpose)) = self.delivery.expired(timer, ctx) {
+                    if let Some((upf, purpose)) = self.delivery.expired(timer, |_| false, ctx) {
                         self.answered(upf, purpose, Err(Failure::Silence), ctx);
                     }
                 }

@@ -402,7 +402,11 @@ impl Node for Upf {
             },
             Input::Timer(timer) => match timer {
                 Timer::Unanswered(timer) => {
-                    if let Some((smf, purpose)) = self.delivery.expired(timer, ctx) {
+                    // What a session used is not lost while the session is there. Without an answer, it
+                    // may not get anything more to use.
+                    let sessions = &self.sessions;
+                    let lasts = |purpose: &Purpose| matches!(purpose, Purpose::Usage(id) if sessions.contains_key(id));
+                    if let Some((smf, purpose)) = self.delivery.expired(timer, lasts, ctx) {
                         self.answered(smf, purpose, Err(Failure::Silence), ctx);
                     }
                 }

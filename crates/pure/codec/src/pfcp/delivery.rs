@@ -212,16 +212,21 @@ impl<P> Delivery<P> {
         Ok(())
     }
 
-    /// Sends a request again, or gives it up and returns who did not answer what.
+    /// Sends a request again, or gives it up and returns who did not answer what. One that `lasts` is not
+    /// given up. Once it does not last any more, there is at least one more try.
     pub fn expired<N: Endpoint>(
         &mut self,
         timer: Unanswered,
+        lasts: impl FnOnce(&P) -> bool,
         ctx: &mut Ctx<'_, N>,
     ) -> Option<(NodeId, P)> {
         let Unanswered(sequence) = timer;
         let request = self.requests.get_mut(&sequence)?;
         if request.retries < RETRIES {
             request.retries += 1;
+            if request.retries == RETRIES && lasts(&request.purpose) {
+                request.retries -= 1;
+            }
             // The same octets, as TS 29.244 §6.4 asks for.
             ctx.send(request.to, request.datagram.clone().into());
             let pause = LONGEST_PAUSE.min(ANSWER_TIMEOUT * (1 << request.retries));

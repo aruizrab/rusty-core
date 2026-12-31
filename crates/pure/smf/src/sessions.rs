@@ -328,7 +328,11 @@ impl Smf {
         }
         session.state = State::Ready(remote);
         let usage = response.usage.iter();
-        self.counted(id, usage.map(|usage| (usage.id, usage.volume)), ctx);
+        self.counted(
+            id,
+            usage.map(|usage| (usage.id, usage.sequence, usage.volume)),
+            ctx,
+        );
         if !self.delete_now(id, remote, then_delete, ctx) {
             if response.cause.is_accepted() {
                 ctx.emit(|| Event::SessionModified {
@@ -432,7 +436,13 @@ impl Smf {
         };
         // One that the UPF does not have is gone too.
         if cause.is_accepted() || cause == Cause::SessionContextNotFound {
-            self.counted(id, usage.iter().map(|usage| (usage.id, usage.volume)), ctx);
+            self.counted(
+                id,
+                usage
+                    .iter()
+                    .map(|usage| (usage.id, usage.sequence, usage.volume)),
+                ctx,
+            );
             // There is only one rule.
             let last = usage.last().map(|usage| usage.sequence);
             if flags.contains(DeletionResponseFlags::PURU) && self.has_to_wait_for_reports(id, last)
@@ -574,7 +584,11 @@ impl Smf {
         if cause.is_accepted() {
             let has_data = report.kind.contains(ReportType::DLDR);
             let is_quiet = report.kind.contains(ReportType::UPIR);
-            let usage: Vec<_> = report.usage.iter().map(|it| (it.id, it.volume)).collect();
+            let usage: Vec<_> = report
+                .usage
+                .iter()
+                .map(|it| (it.id, it.sequence, it.volume))
+                .collect();
             ctx.emit(|| Event::SessionReport {
                 session: id,
                 report,
