@@ -93,7 +93,6 @@ impl Amf {
                     slice,
                     state,
                     last_transfer: None,
-                    failed_at: None,
                 };
                 self.sessions.insert(supi, session, route);
             }

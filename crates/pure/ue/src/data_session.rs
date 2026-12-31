@@ -89,8 +89,9 @@ struct Entry {
     /// Whether an open session can carry packets. It cannot after the connection ended,
     /// until the network brings the user plane back.
     has_user_plane: bool,
-    /// If the network said that it serves the phone, but did not bring the user plane back.
-    in_vain: Option<InVain>,
+    /// If the network said that it serves the phone, but did not bring the user plane back. Boxed, because
+    /// few phones have it.
+    in_vain: Option<Box<InVain>>,
     /// What it sent so far of what it may send, if the phone keeps to that.
     #[serde(default)]
     sent: Passed,
@@ -134,7 +135,7 @@ enum Procedures {
 
 /// After requests for a user plane that the network accepted, but that brought none, for example because
 /// the gNB does not reach the UPF. When the phone asks again is up to the phone (TS 24.501 §5.6.1.4.1, NOTE 1).
-#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 struct InVain {
     /// Another gNB may have what this one lacks.
     gnb: NodeId,
@@ -255,16 +256,16 @@ impl DataSessions {
         for id in ids {
             let entry = self.all.get_mut(id).filter(|entry| !entry.has_user_plane);
             if let Some(entry) = entry {
-                let earlier = entry.in_vain.filter(|it| it.gnb == gnb);
+                let earlier = entry.in_vain.as_ref().filter(|it| it.gnb == gnb);
                 let tries = earlier.map_or(0, |it| it.tries);
                 let wait = FIRST_WAIT
                     .saturating_mul(1 << tries.min(3))
                     .min(LONGEST_WAIT);
-                entry.in_vain = Some(InVain {
+                entry.in_vain = Some(Box::new(InVain {
                     gnb,
                     tries: tries.saturating_add(1),
                     until: now.after(wait),
-                });
+                }));
             }
         }
     }
@@ -278,7 +279,7 @@ impl DataSessions {
 
     /// Whether it is too early to ask this gNB for the user plane of a session again.
     pub(crate) fn asked_in_vain(&self, id: PduSessionId, gnb: NodeId, now: Time) -> bool {
-        let in_vain = self.all.get(&id).and_then(|entry| entry.in_vain);
+        let in_vain = self.all.get(&id).and_then(|entry| entry.in_vain.as_ref());
         in_vain.is_some_and(|it| it.gnb == gnb && now < it.until)
     }
 

@@ -28,8 +28,6 @@ pub(crate) struct Route {
     pub state: State,
     /// The latest message that the SMF sent for the session.
     pub last_transfer: Option<RequestId>,
-    /// The gNB that could not set the session up when the SMF or the phone last wanted that.
-    pub failed_at: Option<NodeId>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -80,6 +78,9 @@ pub(crate) enum Topic {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct Sessions {
     routes: BTreeMap<Supi, SmallMap<PduSessionId, Route>>,
+    /// The gNBs that could not set a session up when the SMF or the phone last wanted that. Few sessions
+    /// have one, so it takes no memory for the others.
+    failed_at: BTreeMap<Supi, SmallMap<PduSessionId, NodeId>>,
     questions: BTreeMap<RequestId, Question>,
     /// Contexts that are gone already, although the SMF has not named them yet, by the question that
     /// it may answer with one of them.
@@ -98,10 +99,12 @@ impl Sessions {
 
     /// Replaces the one that the phone had under the same number.
     pub(crate) fn insert(&mut self, supi: Supi, session: PduSessionId, route: Route) {
+        self.was_set_up(supi, session, None);
         self.routes.entry(supi).or_default().insert(session, route);
     }
 
     pub(crate) fn remove(&mut self, supi: Supi, session: PduSessionId) -> Option<Route> {
+        self.was_set_up(supi, session, None);
         let of_phone = self.routes.get_mut(&supi)?;
         let route = of_phone.remove(&session);
         if of_phone.is_empty() {
@@ -160,20 +163,24 @@ impl Sessions {
         session: PduSessionId,
         failed_at: Option<NodeId>,
     ) {
-        let of_phone = self.routes.get_mut(&supi);
-        if let Some(route) = of_phone.and_then(|of_phone| of_phone.get_mut(&session)) {
-            route.failed_at = failed_at;
+        if let Some(gnb) = failed_at.filter(|_| self.route(supi, session).is_some()) {
+            self.failed_at.entry(supi).or_default().insert(session, gnb);
+        } else if let Some(of_phone) = self.failed_at.get_mut(&supi) {
+            of_phone.remove(&session);
+            if of_phone.is_empty() {
+                self.failed_at.remove(&supi);
+            }
         }
     }
 
     /// The sessions that another gNB than this could not set up.
     pub(crate) fn failed_elsewhere(&self, supi: Supi, gnb: NodeId) -> Vec<(PduSessionId, Owner)> {
-        let of_phone = self.routes.get(&supi).into_iter();
+        let of_phone = self.failed_at.get(&supi).into_iter();
         let failed = of_phone
             .flat_map(SmallMap::iter)
-            .filter(|(_, route)| route.failed_at.is_some_and(|failed_at| failed_at != gnb));
+            .filter(|&(_, &failed_at)| failed_at != gnb);
         failed
-            .filter_map(|(session, route)| Some((*session, route.owner()?)))
+            .filter_map(|(&session, _)| Some((session, self.route(supi, session)?.owner()?)))
             .collect()
     }
 
