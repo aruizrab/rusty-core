@@ -124,6 +124,15 @@ fn accepts_events_that_can_happen() {
     ] {
         parse(&[&format!("a: {{when: {{{event}}}, who: amf, do: restart}}")]);
     }
+    // Only a cell with limits gives something back.
+    for event in ["node: west, peer: bus, interface: radio", "node: bus-1"] {
+        parse(&[
+            "a: {at: 2s, who: west, do: change_limits, downlink: 1Mbps}",
+            &format!(
+                "b: {{when: {{kind: received, name: NotSent, {event}}}, who: amf, do: restart}}"
+            ),
+        ]);
+    }
     // Such a phone sends anything without protection.
     parse(&[
         "a: {at: 2s, who: bus-1, do: malformed}",
@@ -180,6 +189,22 @@ fn rejects_events_that_cannot_happen() {
             "Authenticate",
             "nothing here is called Authenticate, expected one of AuthenticateResponse, \
              ConfirmAuth, ConfirmResponse, ContinueEapResponse, GenerateAuthData",
+        ),
+        (
+            // A cell gives it back, so nobody sends it.
+            "kind: sent, node: bus-1, interface: radio, name: NotSent",
+            "NotSent",
+            "nothing here is called NotSent, expected one of Arrive, Data, HearsBetter, Listen, \
+             ListenForCall, LostSecond, Release, Resume, Silence, StopListening, \
+             StopListeningForCall, UsesSecond",
+        ),
+        (
+            // No cell has limits here.
+            "kind: received, node: west, peer: bus, interface: radio, name: NotSent",
+            "NotSent",
+            "nothing here is called NotSent, expected one of Arrive, Data, HearsBetter, Listen, \
+             ListenForCall, LostSecond, Release, Resume, Silence, StopListening, \
+             StopListeningForCall, UsesSecond",
         ),
         (
             "kind: reported, node: internet, name: Registered",

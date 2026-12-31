@@ -14,7 +14,7 @@ use rusty_core_codec::{
         namf::{self, N1N2MessageTransfer, Transferred},
         nsmf::{
             self, CreateSmContext, NotifySmContextStatus, SmContextCreated, ToGnb, UpdateError,
-            UpdateSmContext, Updated,
+            UpdateSmContext, Updated, UserPlaneState,
         },
     },
 };
@@ -23,7 +23,7 @@ use rusty_core_types::{PduSessionId, Supi};
 
 use super::{
     Delivery, GnbPart,
-    contexts::{Owner, Question, State},
+    contexts::{Owner, State, Topic},
     radio::{Client, Task},
 };
 use crate::{Amf, Event, Message, n2::send_ngap, phones::Reach};
@@ -99,11 +99,19 @@ impl Amf {
         ctx: &mut Ctx<'_, Self>,
     ) {
         let Response { id, result } = response;
-        let Some(Question { supi, session, .. }) = self.sessions.answered(smf, id) else {
+        let before = self.sessions.created.receive(smf, id, ctx.now());
+        if let Ok(created) = &result
+            && before == Arrival::New
+        {
+            self.sessions.created.answer(smf, id, created.context);
+        }
+        let Some(Topic::Creation(supi, session)) = self.answered_by_smf(smf, id, ctx) else {
             ctx.emit(|| Event::Ignored);
             // A very late copy of the question can have opened a session. The answer that named a
-            // session of a phone can arrive twice, too.
-            if let Ok(SmContextCreated { context, .. }) = result {
+            // session of a phone can arrive twice, too, and a very late one looks new.
+            if let Ok(SmContextCreated { context, .. }) = result
+                && before != Arrival::Answered(context)
+            {
                 let owner = Owner { smf, context };
                 if !self.sessions.has(owner) {
                     self.release_context(owner, ctx);
@@ -154,24 +162,28 @@ impl Amf {
         response: ResponseTo<UpdateSmContext>,
         ctx: &mut Ctx<'_, Self>,
     ) {
-        let Some(Question {
-            context: Some(context),
-            supi,
-            session,
-            ..
-        }) = self.sessions.answered(smf, response.id)
-        else {
+        let topic = self.answered_by_smf(smf, response.id, ctx);
+        let Some(Topic::Update(supi, session, context)) = topic else {
             return ctx.emit(|| Event::Ignored);
         };
         let owner = Owner { smf, context };
         let mut result = response.result;
         let is_gone = matches!(&result, Err(error) if error.error == nsmf::Error::ContextNotFound);
         let id = self.phones.id_of(supi);
-        if let Some(id) = id.filter(|id| self.phones.is_waiting_to_move(*id, response.id)) {
+        let moves_tunnel = id.is_some_and(|id| {
+            let change = self.phones.tunnel_move(id);
+            change.is_some_and(|change| change.waits_for(response.id))
+        });
+        if let Some(id) =
+            id.filter(|id| moves_tunnel || self.phones.is_waiting_to_move(*id, response.id))
+        {
             if is_gone && self.sessions.is_current(supi, session, owner) {
                 self.session_lost(supi, session, ctx);
             }
             let about = (response.id, session);
+            if moves_tunnel {
+                return self.tunnel_moved(id, supi, about, result, ctx);
+            }
             if self.phones.path_switch(id).is_some() {
                 return self.switch_answered(id, supi, about, result, ctx);
             }
@@ -341,7 +353,12 @@ impl Amf {
             Reach::Accepted(id) if self.phones.is_updating(id) => {
                 return self.hold(id, delivery, ctx);
             }
-            Reach::Registering(_) | Reach::Accepted(_) => Err(namf::Error::RegistrationOngoing),
+            Reach::Registering(_) | Reach::Accepted(_) => {
+                if delivery.asked_by.is_none() {
+                    self.is_not_set_up(&delivery, ctx);
+                }
+                Err(namf::Error::RegistrationOngoing)
+            }
             Reach::Idle => self.deliver_to_idle(&delivery, ctx),
             Reach::Unknown => Err(namf::Error::ContextNotFound),
         };
@@ -378,6 +395,18 @@ impl Amf {
         send_transfer_answer(smf, id, result, ctx);
     }
 
+    /// The phone registers from the start, so its gNB does not get a session that it asked for
+    /// before. The SMF has to take the user plane down again, and nobody else would tell it if the
+    /// connection ended now.
+    fn is_not_set_up(&mut self, delivery: &Delivery, ctx: &mut Ctx<'_, Self>) {
+        if let Some(part) = &delivery.gnb
+            && matches!(part.command, ToGnb::SetUp(_))
+        {
+            let to = UserPlaneState::Deactivated;
+            self.change_user_plane(delivery.supi, delivery.session, to, ctx);
+        }
+    }
+
     /// What becomes of something for a phone that is registered but not connected (TS 29.518
     /// §5.2.2.3.1.2).
     fn deliver_to_idle(
@@ -393,12 +422,14 @@ impl Amf {
             // protocol, so it wins. An SMF that releases a session must expect the error.
             // One that changes a session finds out in the same way.
             Some(ToGnb::Release(_) | ToGnb::Modify(_)) => Err(namf::Error::UeInCmIdle),
-            // Only the answer to a question about a handover can say this.
+            // Only the answer to a question about a handover or a tunnel can say this.
             Some(
                 ToGnb::HandOver(_)
                 | ToGnb::DoNotHandOver(_)
                 | ToGnb::PathSwitched(_)
-                | ToGnb::PathNotSwitched(_),
+                | ToGnb::PathNotSwitched(_)
+                | ToGnb::TunnelMoved(_)
+                | ToGnb::TunnelNotMoved(_),
             ) => Err(namf::Error::SystemFailure),
             None if delivery.skip_if_idle => Ok(Transferred::Skipped),
             // Packets wait for the phone. The SMF is asked again for what the gNB needs, once the
@@ -553,9 +584,9 @@ impl Amf {
             ToGnb::HandOver(_)
             | ToGnb::DoNotHandOver(_)
             | ToGnb::PathSwitched(_)
-            | ToGnb::PathNotSwitched(_) => {
-                return Err(namf::Error::SystemFailure);
-            }
+            | ToGnb::PathNotSwitched(_)
+            | ToGnb::TunnelMoved(_)
+            | ToGnb::TunnelNotMoved(_) => return Err(namf::Error::SystemFailure),
         };
         if !send_ngap(connection.gnb, &message, ctx) {
             return Err(namf::Error::SystemFailure);
@@ -651,13 +682,15 @@ impl Delivery {
     }
 }
 
-/// Whether a gNB needs this only while a phone moves.
+/// Whether a gNB needs this only while a phone or its packets move.
 const fn is_about_move(command: &ToGnb) -> bool {
     match command {
         ToGnb::HandOver(_)
         | ToGnb::DoNotHandOver(_)
         | ToGnb::PathSwitched(_)
-        | ToGnb::PathNotSwitched(_) => true,
+        | ToGnb::PathNotSwitched(_)
+        | ToGnb::TunnelMoved(_)
+        | ToGnb::TunnelNotMoved(_) => true,
         ToGnb::SetUp(_) | ToGnb::Modify(_) | ToGnb::Release(_) => false,
     }
 }

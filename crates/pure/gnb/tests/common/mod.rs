@@ -106,6 +106,8 @@ pub(crate) fn decode(octets: &[u8]) -> ngap::Message {
 
 pub(crate) fn config() -> Config {
     Config {
+        rest_after: None,
+        enforces_rates: false,
         protects: Protected {
             integrity: true,
             ciphering: true,
@@ -135,15 +137,23 @@ pub(crate) struct Bench(pub Sim<Gnb>);
 impl Bench {
     /// A gNB that has not started.
     pub(crate) fn new() -> Self {
+        Self::with(config())
+    }
+
+    pub(crate) fn with(config: Config) -> Self {
         let mut sim = Sim::new(1);
-        let gnb = Gnb::new(config()).expect("a valid configuration");
+        let gnb = Gnb::new(config).expect("a valid configuration");
         sim.insert(GNB, gnb, Time::ZERO).expect("the only node");
         Self(sim)
     }
 
     /// A gNB that the AMF accepted.
     pub(crate) fn ready() -> Self {
-        let mut bench = Self::new();
+        Self::ready_with(config())
+    }
+
+    pub(crate) fn ready_with(config: Config) -> Self {
+        let mut bench = Self::with(config);
         bench.run_until(Time::ZERO);
         bench.amf(setup_response());
         assert!(bench.gnb().is_ready());
@@ -152,7 +162,11 @@ impl Bench {
 
     /// A gNB with a phone that both sides have a number for.
     pub(crate) fn with_phone(amf_id: u64) -> Self {
-        let mut bench = Self::ready();
+        Self::with_phone_and(amf_id, config())
+    }
+
+    pub(crate) fn with_phone_and(amf_id: u64, config: Config) -> Self {
+        let mut bench = Self::ready_with(config);
         bench.phone(PHONE, connect());
         bench.amf(downlink_nas(amf_id, 0));
         bench
@@ -202,6 +216,7 @@ pub(crate) fn connect() -> Uplink {
         cause: RrcEstablishmentCause::MoSignalling,
         s_tmsi: Some("004100000001".parse().expect("a valid identity")),
         nas: nas(0x41),
+        attempt: None,
         can_use_two: true,
     }
 }

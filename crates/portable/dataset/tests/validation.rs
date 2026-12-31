@@ -449,6 +449,52 @@ fn a_step_with_nobody_in_any_stage_makes_a_run_invalid() {
     );
 }
 
+/// Nobody can say what happens in a network with limits, but a step that changes one strikes nothing.
+#[test]
+fn limits_do_not_make_a_run_invalid() {
+    let slow = "who: {interface: n6}, do: change_limits, delay: 30s";
+    for step in [
+        format!("  slow: {{at: 2500ms, {slow}}}"),
+        // It holds after the last message.
+        format!("  slow: {{at: 4900ms, {slow}, fault: true}}"),
+    ] {
+        let (dataset, report) = record(&with_steps(&step), None);
+
+        assert_eq!(dataset.problems, [""; 0], "{report}");
+        assert_eq!(results(&report), ["passed"; 4]);
+    }
+    let yaml = with_steps(&format!("  slow: {{at: 2500ms, {slow}}}"));
+    let (_, report) = record(&yaml, None);
+    assert_eq!(
+        report["checks"]["outcome"]["notes"],
+        json!(["phone-1 has 0 of 2 answers to its pings"]),
+        "{report}"
+    );
+}
+
+/// A limit excuses only what failed after it was there, and one that limits nothing excuses nothing.
+#[test]
+fn what_failed_before_a_limit_makes_a_run_invalid() {
+    let early = "  early: {at: 500ms, who: phone-1, do: ping}";
+    let failed = "phone-1 could not send a ping at 0.500000000 s";
+    let change = "do: change_limits, phones";
+    for step in [
+        format!("  z: {{at: 900ms, who: gnb-1, {change}: 7}}"),
+        format!("  z: {{at: 100ms, who: gnb-1, {change}: none}}"),
+        format!("  z: {{{NEVER}, optional: true, who: gnb-1, {change}: 7}}"),
+        "  z: {at: 100ms, who: gnb-1, do: change_limits, delay: 0s}".to_owned(),
+        "  z: {at: 100ms, who: {interface: n3}, do: change_limits, delay: 0s}".to_owned(),
+    ] {
+        let (problems, _) = steps(&with_steps(&format!("{early}\n{step}")));
+        assert_eq!(problems, json!([failed]), "{step}");
+    }
+    let limited = with_steps(early).replacen("\ngnbs:", "\nlimits: {cell: {phones: 7}}\ngnbs:", 1);
+    let step = format!("{early}\n  a: {{at: 400ms, who: gnb-1, {change}: 7}}");
+    for yaml in [limited, with_steps(&step)] {
+        assert_eq!(steps(&yaml), (json!([]), json!([failed])), "{yaml}");
+    }
+}
+
 /// Phone 1 registers only once, so what waits for a second time never comes.
 const NEVER: &str = "when: {kind: reported, node: phone-1, name: Registered, nth: 2}";
 
@@ -552,4 +598,43 @@ fn an_optional_step_may_have_nobody_to_do_it() {
     );
     let (dataset, _) = record(&steps(", optional: true"), None);
     assert_eq!(dataset.problems, Vec::<String>::new());
+}
+
+/// What a phone missed because its UPF does not reach its gNB is the scenario's doing.
+#[test]
+fn phones_out_of_reach_of_their_upf_are_only_a_note() {
+    let yaml = r#"
+format: 2
+seed: 1
+network:
+  plmn: 999-70
+  slices: ["1"]
+  upfs: {central: {}, edge: {gnbs: [west]}}
+radio: {environment: urban_macro}
+gnbs:
+  west: {id: 000001/24, tracking_area: "000001", position: {x: 0, y: 0}, inactivity_timer: 5s}
+  east: {id: 000002/24, tracking_area: "000001", position: {x: 800, y: 0}, inactivity_timer: 5s}
+phones: {}
+groups:
+  g:
+    count: 1
+    first_supi: imsi-999700000000001
+    gnbs: [west, east]
+    points: [{x: 0, y: 0}, {x: 800, y: 0}]
+    mobility: {model: path, speed: 50km/h}
+    open_session_after: 1s
+    traffic: {push: {every: 15s, downlink: {packets: 1, octets: 300}}}
+timeline: {go: {at: 1s, who: g, do: register}}
+capture: {interfaces: []}
+stop: {at: 2min}
+"#;
+
+    let (_, report) = record(yaml, None);
+
+    assert_eq!(report["valid"], true, "{report}");
+    let notes = report["checks"]["outcome"]["notes"].as_array().unwrap();
+    assert_eq!(notes.len(), 1, "{report}");
+    let note = notes[0].as_str().unwrap();
+    let start = "g-1 was at a gNB that its UPF does not reach, and missed ";
+    assert!(note.starts_with(start), "{note}");
 }

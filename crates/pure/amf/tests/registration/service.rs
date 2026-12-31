@@ -237,6 +237,7 @@ fn a_phone_that_is_not_registered_any_more_has_to_register() {
     let nothing_left = ServiceReject {
         cause,
         sessions: Some(set(&[])),
+        wait: None,
     };
     assert_eq!(answer, nothing_left.into());
     network.assert_released();

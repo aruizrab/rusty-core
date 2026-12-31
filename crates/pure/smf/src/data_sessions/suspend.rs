@@ -1,5 +1,6 @@
-//! Takes the tunnel to the gNB down when a phone loses its connection (TS 23.502 §4.2.6), and
-//! brings it back when the phone asks for that (TS 23.502 §4.2.3.2).
+//! Takes the tunnel to the gNB down when a phone loses its connection (TS 23.502 §4.2.6) or a
+//! session is quiet (TS 23.502 §4.3.7), and brings it back when the phone asks for that (TS 23.502
+//! §4.2.3.2).
 
 use rusty_core_codec::{
     nas::sm::SmCause,
@@ -7,7 +8,7 @@ use rusty_core_codec::{
 };
 use rusty_core_node::Ctx;
 
-use super::{Asker, Stage, handover::not_switched, open::GNB_TIMEOUT, update_error};
+use super::{Asker, Stage, open::GNB_TIMEOUT, update_error, wake::dropping_time};
 use crate::{Smf, rules::PlaneChange};
 
 impl Smf {
@@ -25,8 +26,8 @@ impl Smf {
             } => {
                 let (then_connect, then_activate) = (then_connect.take(), then_activate.take());
                 let earlier = then_suspend.replace(update);
-                if let Some((outdated, ..)) = then_connect.map(|next| *next) {
-                    self.answer_update(outdated, Err(not_switched(Error::SystemFailure)), ctx);
+                if let Some((outdated, _, way)) = then_connect.map(|next| *next) {
+                    self.answer_update(outdated, Err(way.refused(Error::SystemFailure)), ctx);
                 }
                 if let Some(outdated) = then_activate {
                     self.answer_update(outdated, Err(update_error(Error::SystemFailure)), ctx);
@@ -36,7 +37,12 @@ impl Smf {
                 }
             }
             Stage::Active | Stage::Activating => self.drop_tunnel(id, Some(update), None, ctx),
-            Stage::Suspending { then_activate, .. } => {
+            Stage::Suspending {
+                then_activate,
+                tells_gnb,
+                ..
+            } => {
+                *tells_gnb = false;
                 if let Some(outdated) = then_activate.take() {
                     self.answer_update(outdated, Err(update_error(Error::SystemFailure)), ctx);
                 }
@@ -80,12 +86,23 @@ impl Smf {
         change: PlaneChange,
         ctx: &mut Ctx<'_, Self>,
     ) {
-        let session = self.data_sessions.contexts.get(&id);
-        let plane = session.and_then(|session| session.user_plane);
         let stage = Stage::Suspending {
             update,
             then_activate,
+            tells_gnb: false,
         };
+        self.change_and_suspend(id, stage, change, ctx);
+    }
+
+    pub(super) fn change_and_suspend(
+        &mut self,
+        id: SmContextRef,
+        stage: Stage,
+        change: PlaneChange,
+        ctx: &mut Ctx<'_, Self>,
+    ) {
+        let session = self.data_sessions.contexts.get(&id);
+        let plane = session.and_then(|session| session.user_plane);
         self.enter(id, stage, None, ctx);
         if plane.is_none_or(|seid| self.change_plane(seid, change, ctx).is_err()) {
             self.user_plane_failed(id, SmCause::NetworkFailure, ctx);
@@ -118,14 +135,23 @@ impl Smf {
             ) => {
                 let then_connect = then_connect.take();
                 let earlier = then_activate.replace(update);
-                if let Some((outdated, ..)) = then_connect.map(|next| *next) {
-                    self.answer_update(outdated, Err(not_switched(Error::SystemFailure)), ctx);
+                if let Some((outdated, _, way)) = then_connect.map(|next| *next) {
+                    self.answer_update(outdated, Err(way.refused(Error::SystemFailure)), ctx);
                 }
                 if let Some(earlier) = earlier {
                     self.answer_update(earlier, Err(update_error(Error::SystemFailure)), ctx);
                 }
             }
-            (Stage::Suspending { then_activate, .. }, _) => {
+            (
+                Stage::Suspending {
+                    then_activate,
+                    tells_gnb,
+                    ..
+                },
+                _,
+            ) => {
+                // It sets the session up again.
+                *tells_gnb = false;
                 if let Some(earlier) = then_activate.replace(update) {
                     self.answer_update(earlier, Err(update_error(Error::SystemFailure)), ctx);
                 }
@@ -142,7 +168,7 @@ impl Smf {
             Some((
                 &mut Stage::Connecting {
                     update,
-                    switch,
+                    way,
                     then_suspend,
                     then_activate,
                     ref mut then_connect,
@@ -150,7 +176,7 @@ impl Smf {
                 seid,
             )) => {
                 let then_connect = then_connect.take();
-                self.user_plane_connected(id, (update, switch), ctx);
+                self.user_plane_connected(id, (update, way), ctx);
                 if let Some(update) = then_suspend {
                     self.suspend(id, update, ctx);
                 }
@@ -169,10 +195,17 @@ impl Smf {
                 &mut Stage::Suspending {
                     update,
                     then_activate,
+                    tells_gnb,
                 },
                 _,
             )) => {
-                self.enter(id, Stage::Suspended, None, ctx);
+                let session = self.data_sessions.contexts.get(&id);
+                let drops = session.filter(|session| session.drops);
+                let time = drops.map(|session| dropping_time(session.in_vain));
+                self.enter(id, Stage::Suspended, time, ctx);
+                if tells_gnb {
+                    self.release_quiet(id, ctx);
+                }
                 if let Some(update) = update {
                     self.answer_update(update, Ok(Updated::default()), ctx);
                 }

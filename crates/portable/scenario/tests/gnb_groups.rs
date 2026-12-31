@@ -98,6 +98,30 @@ fn a_group_is_as_many_gnbs_in_rows() {
     assert!(!json.contains("gnb_groups"));
 }
 
+#[test]
+fn phones_can_rest_at_each_gnb_of_a_group() {
+    let rests = edited(&[
+        ("count: 5", "count: 5, rest_after: 2s"),
+        ("slices: [\"1\"]", "slices: [\"1\"], report_rests: true"),
+    ]);
+    let scenario = Scenario::parse(&rests).expect("valid");
+    let rest_after = |gnb: &str| scenario.gnbs[gnb].rest_after;
+    assert_eq!(
+        rest_after("masts-5"),
+        Some(std::time::Duration::from_secs(2))
+    );
+    assert_eq!(rest_after("town"), None);
+}
+
+#[test]
+fn a_single_phone_can_use_all_gnbs_of_a_group() {
+    let phone =
+        "phones: {a: {supi: imsi-999700000000100, gnbs: [masts, town], position: {x: 0, y: 0}}}";
+    let scenario = Scenario::parse(&edited(&[("phones: {}", phone)])).expect("valid");
+    let gnbs = |name: &str| scenario.groups[&name.parse::<Name>().unwrap()].gnbs.clone();
+    assert_eq!(gnbs("a"), gnbs("fans"));
+}
+
 fn step_with_sessions(step: &str) -> String {
     with_step(step).replace("fans: {", "fans: {open_session_after: 1s, ")
 }
@@ -194,6 +218,24 @@ const WRONG: &[(&str, &str, u64, &str)] = &[
     ),
     (
         "columns: 3",
+        "columns: 1001",
+        8,
+        "`columns` can be at most 1000",
+    ),
+    (
+        "count: 5, first_id: 0000ff/24, tracking_area: \"000002\", grid: {from: {x: -100, y: 50}, spacing: 200",
+        "count: 1, first_id: 0000ff/24, tracking_area: \"000002\", grid: {from: {x: -100, y: 50}, spacing: 200001",
+        8,
+        "`spacing` can be at most 200000",
+    ),
+    (
+        "timeline:\n",
+        "timeline:\n  c: {at: 1s, who: masts, do: change_limits, phones: 3}\n",
+        13,
+        "masts is a group of gNBs, so write one of them, such as masts-1",
+    ),
+    (
+        "columns: 3",
         "columns: 0",
         8,
         "`columns` has to be more than zero",
@@ -209,6 +251,12 @@ const WRONG: &[(&str, &str, u64, &str)] = &[
         "columns: 3}, inactivity_timer: 1ms",
         8,
         "`inactivity_timer` has to be at least `1s`",
+    ),
+    (
+        "columns: 3}",
+        "columns: 3}, inactivity_timer: 5s, rest_after: 5s",
+        8,
+        "`rest_after` has to be less than the `inactivity_timer`",
     ),
     (
         "  town:",
@@ -237,6 +285,12 @@ const WRONG: &[(&str, &str, u64, &str)] = &[
     (
         "phones: {}",
         "phones: {a: {supi: imsi-999700000000100, gnb: masts}}",
+        9,
+        "masts is a group of gNBs, so write one of them, such as masts-1",
+    ),
+    (
+        "phones: {}",
+        "phones: {a: {supi: imsi-999700000000100, gnb: masts, position: {x: 0, y: 0}}}",
         9,
         "masts is a group of gNBs, so write one of them, such as masts-1",
     ),
@@ -362,6 +416,191 @@ fn a_group_says_to_whom_it_is_connected() {
     Scenario::parse(&many).expect("valid");
 }
 
+/// Phones may use only some gNBs of a group. A name is wrong only if nobody goes anywhere there.
+#[test]
+fn the_name_of_a_group_means_those_that_need_a_connection() {
+    let some = "gnbs: [masts-1, masts-2, town]";
+    let xn = |xn: &str| format!("tracking_area: \"000002\", xn: {xn}");
+    for (wanted, town) in [("[masts]", false), ("[masts, town]", true)] {
+        let edits = [
+            ("gnbs: [masts, town]", some),
+            ("tracking_area: \"000002\"", &xn(wanted)),
+        ];
+        let scenario = Scenario::parse(&edited(&edits)).expect("valid");
+        let neighbors = scenario.neighbors();
+        let of = |name: &str| {
+            let name: Name = name.parse().expect("a name");
+            let of = neighbors.of(&name);
+            of.map(|(other, has_xn)| (other.to_string(), has_xn))
+                .collect::<Vec<_>>()
+        };
+        let named = |name: &str, has_xn| (name.to_owned(), has_xn);
+        assert_eq!(of("masts-1"), [named("masts-2", true), named("town", town)]);
+        assert_eq!(of("masts-3"), []);
+    }
+    let edits = [
+        ("gnbs: [masts, town]", "gnbs: [masts-1, town]"),
+        ("tracking_area: \"000002\"", &xn("[masts, town]")),
+    ];
+    let message =
+        "no group with `area` or `points` has both masts-1 and masts-2, so they need no connection";
+    assert_eq!(problems(&edits), [(8, message.to_owned())]);
+}
+
+/// Whether the other one wants it too only matters for those that need a connection.
+#[test]
+fn both_sides_have_to_name_only_those_that_need_a_connection() {
+    let town = |others: &str| {
+        let xn = format!("position: {{x: 0, y: 0}}, xn: {others}");
+        edited(&[
+            ("gnbs: [masts, town]", "gnbs: [masts-1, masts-2, town]"),
+            (
+                "tracking_area: \"000002\"",
+                "tracking_area: \"000002\", xn: [masts, town]",
+            ),
+            ("position: {x: 0, y: 0}", &xn),
+        ])
+    };
+    for others in ["[masts-1, masts-2]", "[masts]"] {
+        assert_eq!(Scenario::parse(&town(others)).err(), None, "{others}");
+    }
+    let found = Scenario::parse(&town("[masts-1]")).expect_err("one is missing");
+    let found: Vec<_> = found.iter().map(|it| it.message.as_str()).collect();
+    let message = "both gNBs have to want the connection, but town does not name masts-2";
+    assert_eq!(found, [message]);
+}
+
+/// Each of many groups can have all gNBs. This takes about 2 s, and minutes if each gNB goes
+/// through all of them again.
+#[test]
+fn neighbors_of_many_groups_are_found_quickly() {
+    let group = |number| {
+        format!(
+            "  g{number}: {{count: 1, first_supi: imsi-9997000001{number:05}, gnbs: [masts], area: {{from: {{x: 0, y: 0}}, to: {{x: 100, y: 100}}}}}}"
+        )
+    };
+    let groups = (0..300).map(group).collect::<Vec<_>>().join("\n");
+    let yaml = edited(&[
+        ("count: 5", "count: 999"),
+        ("columns: 3", "columns: 30"),
+        (
+            "tracking_area: \"000002\"",
+            "tracking_area: \"000002\", xn: []",
+        ),
+        ("groups:\n  fans", &format!("groups:\n{groups}\n  fans")),
+    ]);
+    let scenario = Scenario::parse(&yaml).expect("valid");
+    let neighbors = scenario.neighbors();
+    let pairs = scenario.gnbs.keys().map(|name| neighbors.of(name).count());
+    assert_eq!(pairs.sum::<usize>(), 1000 * 999);
+}
+
+#[test]
+fn a_long_list_is_refused_before_each_gnb_gets_a_copy() {
+    let list = vec!["integrity"; 1000].join(", ");
+    let group = format!(
+        "first_id: 000101/22, inactivity_timer: 1ms, cannot_protect: [{list}], tracking_area"
+    );
+
+    let found = problems(&[
+        ("count: 5", "count: 900"),
+        ("first_id: 0000ff/24, tracking_area", &group),
+    ]);
+
+    // The timer is too short as well, but only the gNBs themselves are checked for that.
+    assert_eq!(found.len(), 999);
+    let place = "this protection is already on line 8";
+    assert!(
+        found.iter().all(|(_, message)| message.starts_with(place)),
+        "{:?}",
+        found.first()
+    );
+}
+
+#[test]
+fn each_gnb_of_a_group_has_its_limits() {
+    let with = |limits: &str| edited(&[("count: 5", &format!("count: 5, limits: {limits}"))]);
+    let scenario = Scenario::parse(&with("{cell: {phones: 2}}")).expect("valid");
+    let phones = |gnb: &str| scenario.gnbs[gnb].limits.as_ref()?.cell.phones;
+    assert_eq!(phones("masts-1"), Some(2));
+    assert_eq!(phones("masts-5"), Some(2));
+    assert_eq!(phones("town"), None);
+
+    // What is wrong is said once, also if two things are.
+    for (limits, mistakes) in [("{cell: {queue: 1MB}}", 1), ("{cell: {queue: 1kB}}", 2)] {
+        let found = Scenario::parse(&with(limits)).expect_err("wrong");
+        assert_eq!(found.len(), mistakes, "{found:?}");
+    }
+}
+
+/// Phones of ten groups can move between a thousand gNBs, which all twenty UPFs reach. Comparing each pair
+/// of them would take a minute.
+#[test]
+fn whether_phones_leave_their_upf_is_found_out_quickly() {
+    let upfs: Vec<_> = (0..20)
+        .map(|n| format!("u{n}: {{gnbs: [masts, town]}}"))
+        .collect();
+    let groups = (1..=10).map(|n| {
+        format!(
+            "  g{n}: {{count: 1, first_supi: imsi-9997000000001{n:02}, gnbs: [masts], open_session_after: 1s, \
+             mobility: {{model: random_waypoint, speed: 5km/h}}, area: {{from: {{x: 0, y: 0}}, to: {{x: 9, y: 9}}}}}}\n"
+        )
+    });
+    let yaml = edited(&[
+        (
+            "plmn: 999-70",
+            &format!("plmn: 999-70, upfs: {{{}}}", upfs.join(", ")),
+        ),
+        ("count: 5", "xn: [], count: 1000"),
+        ("gnbs: [masts, town]", "gnbs: [masts]"),
+        (
+            "\ngroups:\n",
+            &format!("\ngroups:\n{}", groups.collect::<Vec<_>>().concat()),
+        ),
+    ]);
+    let (_, hints) = Scenario::parse_with_hints(&yaml).expect("valid");
+    assert_eq!(hints.len(), 0);
+}
+
+/// Before each gNB of a group gets a copy of its list.
+#[test]
+fn each_wrong_name_of_a_long_list_is_said_once() {
+    let names: Vec<_> = (0..500)
+        .map(|number| format!("q{}", number % 300))
+        .collect();
+    let group = format!("count: 900, xn: [{}, masts, masts]", names.join(", "));
+    let found = problems(&[("count: 5", &group)]);
+    let count = |part: &str| found.iter().filter(|(_, it)| it.contains(part)).count();
+    assert_eq!(count("there is no gNB named q"), 300);
+    assert_eq!(count(" is already on line 8"), 201);
+    assert_eq!(found.len(), 501, "{found:?}");
+}
+
+/// What is wrong with a group does not hide what else is wrong, but it is not said in two ways.
+#[test]
+fn everything_wrong_is_said_at_once() {
+    let edits = [
+        ("0000ff/24", "000000/24"),
+        (
+            "phones: {}",
+            "phones: {a: {supi: imsi-999700000000100, gnb: nope}}",
+        ),
+        ("[masts, town]", "[town, masts, masts-3]"),
+        ("who: fans", "who: nobody"),
+    ];
+    let expected = [
+        (8, "gNB ID 000001/24 of masts-2 is already used on line 6"),
+        (9, "there is no gNB named nope"),
+        (11, "masts-3 is already on line 11"),
+        (13, "there is no phone or group named nobody"),
+    ];
+    let found = problems(&edits);
+    let found: Vec<_> = (found.iter())
+        .map(|(line, it)| (*line, it.as_str()))
+        .collect();
+    assert_eq!(found, expected);
+}
+
 /// The same word is for phones and for gNBs.
 #[test]
 fn switches_gnbs_on_and_off() {
@@ -400,7 +639,7 @@ fn switches_gnbs_on_and_off() {
         (
             "{at: 1s, for: 1s, who: fans, do: switch_off}",
             "`for` only belongs to `vanish`, `fail`, `disconnect`, `switch_on` and `switch_off` of gNBs, \
-             `drop`, `delay`, `change`, `duplicate`, `withdraw_slice` and `change_policy`",
+             `drop`, `delay`, `change`, `duplicate`, `withdraw_slice`, `change_policy` and `change_limits`",
         ),
     ] {
         let found = Scenario::parse(&with_step(step)).expect_err(step);

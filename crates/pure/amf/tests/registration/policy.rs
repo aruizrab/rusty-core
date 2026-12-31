@@ -3,16 +3,15 @@
 
 use core::time::Duration;
 
-use rusty_core_amf::{Event, Message as Sent, PERIODIC_UPDATE};
+use rusty_core_amf::{Config, Event, Message as Sent, PERIODIC_UPDATE, Rest};
 use rusty_core_codec::{
     nas::{
         RegistrationComplete, RegistrationRequest, SecurityContext, SecurityModeComplete,
         ServiceRequest,
     },
     ngap::{
-        self, AmfUeNgapId, Cause, CauseRadioNetwork, HandoverCancel, HandoverRequestAcknowledge,
-        RanUeNgapId, UeContextModificationFailure, UeContextModificationRequest,
-        UeContextModificationResponse,
+        self, Cause, CauseRadioNetwork, HandoverCancel, HandoverRequestAcknowledge, RanUeNgapId,
+        UeContextModificationFailure, UeContextModificationRequest, UeContextModificationResponse,
     },
     sbi::{
         RecoveryTime, Request, RequestId, Response,
@@ -83,7 +82,11 @@ fn decide(network: &mut Network, asked: &Log, result: Result<Ambr, AmError>) -> 
 
 /// A registered phone with 100 Mbit/s in its subscription, for which the PCF decided on 50.
 fn decided() -> (Network, SecurityContext) {
-    let (mut network, phone, asked) = register(Network::with_pcf(), Some(limit(100)));
+    decided_in(Network::with_pcf())
+}
+
+fn decided_in(network: Network) -> (Network, SecurityContext) {
+    let (mut network, phone, asked) = register(network, Some(limit(100)));
     let log = decide(&mut network, &asked, Ok(limit(50)));
     log.assert_silent();
     assert_eq!(log.reported, []);
@@ -126,6 +129,8 @@ fn change_as(network: &mut Network, id: u64, number: u64, rate: u64) -> Vec<ngap
 /// What the gNB gets if it has another limit.
 fn told(network: &Network, rate: u64) -> [ngap::Message; 1] {
     let request = UeContextModificationRequest {
+        assistance: None,
+        reports: None,
         amf_ue_id: network.id,
         ran_ue_id: network.ran_id(),
         ue_ambr: Some(limit(rate)),
@@ -150,7 +155,11 @@ fn set_up(network: &mut Network, number: u8) -> Option<Ambr> {
 
 /// With a session that the gNB knows.
 fn with_first_session() -> (Network, SecurityContext) {
-    let (mut network, mut phone) = decided();
+    with_first_session_in(Network::with_pcf())
+}
+
+fn with_first_session_in(network: Network) -> (Network, SecurityContext) {
+    let (mut network, mut phone) = decided_in(network);
     open(&mut network, &mut phone, 5, FIRST);
     assert_eq!(set_up(&mut network, 5), Some(limit(50)));
     (network, phone)
@@ -232,6 +241,7 @@ fn a_change_reaches_the_gnb() {
     assert_eq!(sent, told(&network, 20));
     let (amf_ue_id, ran_ue_id) = (network.id, network.ran_id());
     let log = network.n2(UeContextModificationResponse {
+        state: None,
         amf_ue_id,
         ran_ue_id,
         location: None,
@@ -261,23 +271,36 @@ fn a_change_reaches_the_gnb() {
 
 #[test]
 fn answers_about_other_phones_change_nothing() {
-    let (mut network, _) = with_first_session();
-    let amf_ue_id = AmfUeNgapId::try_from(99).unwrap();
-    let ran_ue_id = network.ran_id();
-    let changed = network.n2(UeContextModificationResponse {
-        amf_ue_id,
-        ran_ue_id,
-        location: None,
-        diagnostics: None,
-    });
-    let failed = network.n2(UeContextModificationFailure {
-        amf_ue_id,
-        ran_ue_id,
-        cause: Some(Cause::RadioNetwork(CauseRadioNetwork::Unspecified)),
-        diagnostics: None,
-    });
-    for log in [changed, failed] {
-        assert!(matches!(log.n2[..], [ngap::Message::ErrorIndication(_)]));
+    let answers: [fn(&Network) -> ngap::Message; 2] = [
+        |network| {
+            UeContextModificationResponse {
+                state: None,
+                amf_ue_id: network.id,
+                ran_ue_id: NEW_RAN_ID,
+                location: None,
+                diagnostics: None,
+            }
+            .into()
+        },
+        |network| {
+            UeContextModificationFailure {
+                amf_ue_id: network.id,
+                ran_ue_id: NEW_RAN_ID,
+                cause: Some(Cause::RadioNetwork(CauseRadioNetwork::Unspecified)),
+                diagnostics: None,
+            }
+            .into()
+        },
+    ];
+    for answer in answers {
+        let (mut network, _) = with_first_session();
+        change(&mut network, 20);
+        let answer = answer(&network);
+        let log = network.n2(answer);
+        assert!(matches!(
+            log.n2[..],
+            [ngap::Message::ErrorIndication(_), ..]
+        ));
         assert!(!log.reported.iter().any(|event| matches!(
             event,
             Event::LimitChanged(_) | Event::LimitNotChanged { .. }
@@ -349,6 +372,8 @@ fn a_phone_that_moves_keeps_its_limit() {
     );
     sent.extend(log.n2);
     let expected = UeContextModificationRequest {
+        assistance: None,
+        reports: None,
         amf_ue_id: id,
         ran_ue_id: NEW_RAN_ID,
         ue_ambr: Some(limit(20)),
@@ -364,6 +389,7 @@ type Case<'a> = (&'a dyn Fn(&mut Network), Option<u64>, Option<u64>);
 
 fn confirm(network: &mut Network, gnb: NodeId, ran_ue_id: RanUeNgapId) {
     let answer = UeContextModificationResponse {
+        state: None,
         amf_ue_id: network.id,
         ran_ue_id,
         location: None,
@@ -379,6 +405,8 @@ fn move_over_xn(network: &mut Network, sessions: &[u8], expected: Option<u64>) {
     let asked = network.n2_from(OTHER_GNB, moved);
     let log = answer_all(network, &asked, [done(1)]);
     let expected = expected.map(|rate| UeContextModificationRequest {
+        assistance: None,
+        reports: None,
         amf_ue_id: network.id,
         ran_ue_id: NEW_RAN_ID,
         ue_ambr: Some(limit(rate)),
@@ -392,6 +420,7 @@ fn move_over_xn(network: &mut Network, sessions: &[u8], expected: Option<u64>) {
 fn a_phone_that_moved_over_xn_gets_the_change() {
     let confirmed = |network: &mut Network| {
         network.n2(UeContextModificationResponse {
+            state: None,
             amf_ue_id: network.id,
             ran_ue_id: network.ran_id(),
             location: None,
@@ -426,6 +455,8 @@ fn a_phone_that_moved_over_xn_gets_the_change() {
         }
         let log = answer_all(&mut network, &asked, [done(1)]);
         let expected = expected.map(|rate| UeContextModificationRequest {
+            assistance: None,
+            reports: None,
             amf_ue_id: network.id,
             ran_ue_id: NEW_RAN_ID,
             ue_ambr: Some(limit(rate)),
@@ -449,6 +480,8 @@ fn a_change_follows_a_path_switch_during_an_update() {
     network.n2_from(OTHER_GNB, update);
     let log = answer_all(&mut network, &asked, [done(1)]);
     let expected = UeContextModificationRequest {
+        assistance: None,
+        reports: None,
         amf_ue_id: network.id,
         ran_ue_id: NEW_RAN_ID,
         ue_ambr: Some(limit(20)),
@@ -491,6 +524,120 @@ fn a_limit_follows_a_request_that_ends_a_handover() {
             .filter(|message| matches!(message, ngap::Message::UeContextModificationRequest(_)));
         assert_eq!(limits.collect::<Vec<_>>(), [&expected]);
     }
+}
+
+/// The limits in the requests that tell a gNB something about a phone.
+fn modified(log: &Log) -> Vec<Option<Ambr>> {
+    let request = |message: &ngap::Message| match message {
+        ngap::Message::UeContextModificationRequest(request) => {
+            assert!(request.assistance.is_some());
+            Some(request.ue_ambr)
+        }
+        _ => None,
+    };
+    log.n2.iter().filter_map(request).collect()
+}
+
+/// With a session, in a network in which phones may rest.
+fn restful() -> (Network, SecurityContext) {
+    with_first_session_in(Network::with_config(Config {
+        rest: Rest::Yes,
+        pcf: Some(PCF),
+        ..config()
+    }))
+}
+
+/// After an update, the gNB learns the new identity of the phone. No answer says what it is about, so that
+/// request repeats the limit (TS 38.413 §8.3.4).
+#[test]
+fn a_repeated_limit_is_no_change() {
+    let updated = || {
+        let (mut network, mut phone) = restful();
+        let log = network.uplink(protected(&mut phone, update::changed(&network, None)));
+        assert_eq!(modified(&log), [Some(limit(50))]);
+        network
+    };
+    let answer = |network: &Network| UeContextModificationResponse {
+        amf_ue_id: network.id,
+        ran_ue_id: network.ran_id(),
+        state: None,
+        location: None,
+        diagnostics: None,
+    };
+    let refusal = |network: &Network| UeContextModificationFailure {
+        amf_ue_id: network.id,
+        ran_ue_id: network.ran_id(),
+        cause: Some(Cause::RadioNetwork(CauseRadioNetwork::Unspecified)),
+        diagnostics: None,
+    };
+    let mut network = updated();
+    let log = network.n2(refusal(&network));
+    assert_eq!(log.reported, []);
+    let log = network.n2(answer(&network));
+    assert_eq!(log.reported, []);
+    // From now on, answers are about changes again.
+    assert_eq!(change(&mut network, 20), told(&network, 20));
+    let log = network.n2(answer(&network));
+    assert_eq!(log.reported, [Event::LimitChanged(network.id)]);
+    move_over_xn(&mut network, &[5], None);
+
+    // Two updates, before the gNB has answered.
+    let (mut network, mut phone) = restful();
+    for _ in 0..2 {
+        let log = network.uplink(protected(&mut phone, update::changed(&network, None)));
+        assert_eq!(modified(&log), [Some(limit(50))]);
+        network.uplink(protected(&mut phone, RegistrationComplete));
+    }
+    for _ in 0..2 {
+        let log = network.n2(answer(&network));
+        assert_eq!(log.reported, []);
+    }
+    move_over_xn(&mut network, &[5], None);
+
+    // The limit changes before the gNB has answered, so nobody knows which answer comes first.
+    let mut network = updated();
+    assert_eq!(change(&mut network, 20), told(&network, 20));
+    let log = network.n2(answer(&network));
+    assert_eq!(log.reported, [Event::LimitChanged(network.id)]);
+    move_over_xn(&mut network, &[5], Some(20));
+
+    // Or right before the update.
+    let (mut network, mut phone) = restful();
+    change(&mut network, 20);
+    let log = network.uplink(protected(&mut phone, update::changed(&network, None)));
+    assert_eq!(modified(&log), [Some(limit(20))]);
+    let log = network.n2(answer(&network));
+    assert_eq!(log.reported, [Event::LimitChanged(network.id)]);
+    move_over_xn(&mut network, &[5], Some(20));
+
+    // A gNB without sessions of the phone has no limit yet.
+    let (mut network, mut phone) = decided_in(Network::with_config(Config {
+        rest: Rest::Yes,
+        pcf: Some(PCF),
+        ..config()
+    }));
+    let log = network.uplink(protected(&mut phone, update::changed(&network, None)));
+    assert_eq!(modified(&log), [None]);
+    let log = network.n2(answer(&network));
+    assert_eq!(log.reported, []);
+}
+
+/// The new gNB may not know the limit yet, and learns it with the identity.
+#[test]
+fn a_new_gnb_learns_the_limit_with_the_identity() {
+    let (mut network, mut phone) = restful();
+    change(&mut network, 20);
+    let mut request = moved(&network, &[5], &[]);
+    request.location = Some(location(1));
+    let asked = network.n2_from(OTHER_GNB, request);
+    let mut update = says(&network, &mut phone, update::changed(&network, None));
+    update.location = Some(location(1));
+    let log = network.n2_from(OTHER_GNB, update);
+    let mut limits = modified(&log);
+    let log = answer_all(&mut network, &asked, [done(1)]);
+    limits.extend(modified(&log));
+    assert_eq!(limits, [Some(limit(20))]);
+    confirm(&mut network, OTHER_GNB, NEW_RAN_ID);
 }
 
 /// A session waits for the end of a handover, and its set-up brings a limit that changed meanwhile.
@@ -715,7 +862,10 @@ fn ignores_what_no_pcf_says() {
         session: data_sessions::session(5),
         number: 1,
     };
-    let operation = DeleteSmPolicy { policy };
+    let operation = DeleteSmPolicy {
+        policy,
+        used: vec![],
+    };
     let other = Message::DeleteSmPolicy(Request { id: ID, operation });
     ignored(network.send(PCF, Sent::Npcf(other)));
     let result = Ok(());

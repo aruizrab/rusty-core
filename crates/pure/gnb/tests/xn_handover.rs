@@ -37,7 +37,7 @@ use rusty_core_codec::{
 };
 use rusty_core_crypto::{TargetCell, key};
 use rusty_core_gnb::{
-    Downlink, Event, HandoverCause, HandoverPath, Message, ReleaseReason, Uplink,
+    Downlink, Event, HandoverCause, HandoverPath, Message, ReleaseReason, Uplink, WhyNoHandover,
 };
 use rusty_core_node::NodeId;
 use rusty_core_types::{GnbId, Teid};
@@ -352,6 +352,8 @@ fn a_change_of_the_limit_comes_first() {
     let limit = |rate| {
         let rate = BitRate::new(rate).unwrap();
         ngap::UeContextModificationRequest {
+            assistance: None,
+            reports: None,
             amf_ue_id: amf_id(7),
             ran_ue_id: HERE,
             ue_ambr: Some(Ambr {
@@ -497,6 +499,66 @@ fn the_amf_is_asked_three_times() {
     );
 }
 
+/// The AMF took so long that it gets several requests. One that arrives after the phone has moved on
+/// would bring its path back here (TS 38.413 §8.4.4.2).
+#[test]
+fn a_phone_stays_while_the_amf_has_more_requests_to_answer() {
+    let slow = || {
+        let mut bench = arrived();
+        bench.run_until(after(7));
+        assert_eq!(bench.amf(switched()), is_switched());
+        bench.save_and_load();
+        bench
+    };
+    let better = || Uplink::HearsBetter(THIRD_GNB);
+
+    let mut bench = slow();
+    assert_eq!(bench.phone(PHONE, better()), []);
+    let command = rusty_core_gnb::Command::HandOver {
+        phone: PHONE,
+        to: THIRD_GNB,
+        hears: true,
+    };
+    let refused = Did::Reported(Event::HandoverNotStarted {
+        phone: PHONE,
+        to: THIRD_GNB,
+        why: WhyNoHandover::Busy,
+    });
+    let did = bench.send(NodeId::new(0, 0), Message::Command(command));
+    assert_eq!(did, [refused]);
+    // Two more answers belong to the requests, and a third does not.
+    assert_eq!(bench.amf(switched()), []);
+    assert_eq!(bench.phone(PHONE, better()), []);
+    assert_eq!(bench.amf(switched()), []);
+    assert_eq!(bench.amf(switched()), [unexpected(AMF)]);
+    request(&bench.phone(PHONE, better()), THIRD_GNB);
+
+    // They may be lost, or the AMF gives only one answer.
+    let mut bench = slow();
+    bench.run_until(after(15));
+    assert_eq!(bench.phone(PHONE, better()), []);
+    bench.run_until(after(16));
+    request(&bench.phone(PHONE, better()), THIRD_GNB);
+
+    // The AMF has forgotten the connection after all.
+    let failure = PathSwitchRequestFailure {
+        amf_ue_id: amf_id(7),
+        ran_ue_id: HERE,
+        released: switched().switched,
+        diagnostics: None,
+    };
+    let mut bench = slow();
+    assert_eq!(
+        bench.amf(failure),
+        [
+            released(ReleaseReason::PathNotSwitched),
+            Did::ToPhone(PHONE, Downlink::Release),
+        ]
+    );
+    let left = serde_json::to_value(bench.gnb()).unwrap()["handovers"]["asked_again"].clone();
+    assert_eq!(left, serde_json::json!({}));
+}
+
 /// TS 38.413 §8.4.4.3.
 #[test]
 fn a_phone_that_the_core_does_not_reach_here_is_released() {
@@ -543,7 +605,11 @@ fn a_phone_that_the_core_does_not_reach_here_is_released() {
         phone: PHONE,
         session: session(5),
     };
-    assert_eq!(bench.amf(answer)[0], Did::Reported(gone));
+    let told = Downlink::SessionReleased {
+        session: session(5),
+    };
+    let did = bench.amf(answer);
+    assert_eq!(did[..2], [Did::Reported(gone), Did::ToPhone(PHONE, told)]);
 }
 
 /// The phone is gone before the AMF has answered. The old gNB hears of it at once.
@@ -1199,4 +1265,25 @@ fn an_operator_can_hand_a_phone_over() {
     let done = bench.send(NodeId::new(0, 0), Message::Command(command));
     let request = request(&done, OTHER_GNB);
     assert_eq!(request.cause, Cause::Misc(CauseMisc::OmIntervention));
+}
+
+/// The AMF can ask for something that crosses the path switch, and does not know the old numbers any
+/// more when the answer comes. The old gNB still has packets to send on.
+#[test]
+fn an_error_about_a_phone_that_has_left_ends_nothing() {
+    let mut bench = sent_away();
+    let cause = ngap::Cause::RadioNetwork(ngap::CauseRadioNetwork::UnknownLocalUeNgapId);
+    let error = ngap::ErrorIndication {
+        amf_ue_id: Some(amf_id(7)),
+        ran_ue_id: Some(RanUeNgapId(0)),
+        cause: Some(cause),
+        diagnostics: None,
+        s_tmsi: None,
+    };
+    let reported = Did::Reported(Event::ReportedByAmf(Some(cause)));
+    assert_eq!(bench.amf(error), [reported]);
+    assert_eq!(
+        xn(&mut bench, OTHER_GNB, done_there(1)),
+        [released(ReleaseReason::HandedOver)]
+    );
 }

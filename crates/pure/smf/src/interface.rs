@@ -7,12 +7,12 @@ use rusty_core_codec::{
     nas::sm::SmCause,
     ngap,
     pfcp::{
-        Cause, CreateFar, CreatePdr, CreateQer, CreatedPdr, DecodeError, EncodeError, FailedRuleId,
-        NodeReportRequest, PdnType, Seid, SessionReportRequest,
+        Cause, CreateFar, CreatePdr, CreateQer, CreateUrr, CreatedPdr, DecodeError, EncodeError,
+        FailedRuleId, NodeReportRequest, PdnType, Seid, SessionReportRequest,
         delivery::{Datagram, Failure, Unanswered},
     },
     sbi::{
-        namf, npcf,
+        RequestId, namf, npcf,
         nsmf::{self, SmContextRef},
         nudm,
     },
@@ -134,11 +134,15 @@ pub enum Timer {
     Associate(NodeId),
     /// It is time to ask the UPF again to delete this session.
     DeleteAgain(Seid),
+    /// The UPF has deleted this session, but still sends reports about it.
+    LastReports(Seid),
     /// Something about this data session takes too long, or has to be tried again.
     DataSession(SmContextRef),
     /// A tunnel from the old gNB of this data session to the new one takes too long, or is not needed any
     /// more.
     Relay(SmContextRef),
+    /// Somebody has to answer this request, or gets it again.
+    Repeat(RequestId),
 }
 
 impl From<Unanswered> for Timer {
@@ -158,6 +162,8 @@ pub struct NewSession {
     pub fars: Vec<CreateFar>,
     /// Rules for quality of service.
     pub qers: Vec<CreateQer>,
+    /// Usage reporting rules.
+    pub urrs: Vec<CreateUrr>,
 }
 
 /// Something that a UPF is asked to do with a session.
@@ -253,6 +259,14 @@ pub enum Event {
         /// The session, as the phone numbers it.
         session: PduSessionId,
     },
+    /// Nothing went through a data session for a while, so it does without a tunnel to a gNB until
+    /// there is something to send.
+    DataSessionQuiet {
+        /// The phone.
+        supi: Supi,
+        /// The session, as the phone numbers it.
+        session: PduSessionId,
+    },
     /// The SMF chose a UPF for a data session that is being set up. It only says so if it has more
     /// than one UPF.
     UpfChosen {
@@ -274,6 +288,17 @@ pub enum Event {
         session: PduSessionId,
         /// Why.
         reason: NoUpf,
+    },
+    /// The UPF counted what a data session used, since it did so last. Only if the PCF wants to know.
+    DataUsed {
+        /// The phone.
+        supi: Supi,
+        /// The session, as the phone numbers it.
+        session: PduSessionId,
+        /// Octets from the phone.
+        uplink: u64,
+        /// Octets to the phone.
+        downlink: u64,
     },
     /// A phone does not get a data session.
     DataSessionRefused {

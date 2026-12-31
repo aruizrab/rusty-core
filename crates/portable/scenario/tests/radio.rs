@@ -281,8 +281,9 @@ fn gnbs_that_share_moving_phones_are_neighbors() {
     let neighbors = |yaml: &str, name: &str| {
         let scenario = parse(yaml);
         let name = name.parse().expect("a name");
-        let neighbors = scenario.neighbors(&name);
+        let neighbors = scenario.neighbors();
         neighbors
+            .of(&name)
             .map(|(other, has_xn)| (other.to_string(), has_xn))
             .collect::<Vec<_>>()
     };
@@ -543,7 +544,7 @@ fn only_phones_with_a_place_can_go_somewhere() {
         (
             "alone",
             go,
-            Some("alone is nowhere, because only phones of a group"),
+            Some("alone is nowhere, because it has no `position`, `area` or `points`"),
         ),
         (
             "[bus, far-2]",

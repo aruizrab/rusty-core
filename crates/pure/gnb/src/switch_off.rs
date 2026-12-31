@@ -81,7 +81,7 @@ impl Gnb {
     }
 
     /// The timer expired.
-    pub(crate) fn stop_waiting(&mut self, ctx: &mut Ctx<'_>) {
+    pub(crate) fn patience_ends(&mut self, ctx: &mut Ctx<'_>) {
         match self.goodbye {
             Some(Goodbye::LettingGo(_)) => {
                 self.release_all(ReleaseReason::SwitchedOff, ctx);

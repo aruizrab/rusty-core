@@ -8,7 +8,7 @@ use alloc::{boxed::Box, sync::Arc, vec::Vec};
 use core::net::{Ipv4Addr, SocketAddrV4};
 
 use rusty_core_codec::{
-    load::{self, LoadPacket, port_of, stream_of},
+    load::{self, Burst, LoadPacket, port_of, stream_of},
     stream::{Key, ORDER_PORT, Order, Place, Schedule},
     traffic::{Amount, IpPacket},
 };
@@ -16,9 +16,9 @@ use rusty_core_node::{Time, TimerId};
 use rusty_core_types::{PduSessionId, Qfi, mix};
 use serde::{Deserialize, Serialize};
 
-use crate::arrivals::Arrivals;
+use crate::arrivals::{Arrival, Arrivals};
 use crate::unsent::What;
-use crate::{App, Ctx, Event, Message, Phone, SendFailure, State, Timer, Traffic, Uplink};
+use crate::{App, Ctx, Event, Phone, SendFailure, State, Timer, Traffic};
 
 /// How much traffic a phone had since it was created.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -32,6 +32,8 @@ pub struct TrafficCounts {
     pub received: Amount,
     /// What came again.
     pub repeated: Amount,
+    /// What came so late that it does not know whether it came before.
+    pub too_late: Amount,
     /// How many bursts it could not send.
     pub bursts_not_sent: u64,
 }
@@ -104,10 +106,10 @@ impl OwnTraffic {
         self.counts
     }
 
-    /// How many streams it has, and how many gaps it remembers in all of them.
+    /// How many streams it has, and how much it remembers of what is missing in all of them.
     pub(crate) fn size(&self) -> [usize; 2] {
-        let gaps = self.progress.iter().map(|it| it.arrivals.len());
-        [self.progress.len(), gaps.sum()]
+        let missing = self.progress.iter().map(|it| it.arrivals.len());
+        [self.progress.len(), missing.sum()]
     }
 
     /// The number of the first packet that each stream ever gets. Another phone that had its address
@@ -131,7 +133,7 @@ impl OwnTraffic {
     }
 
     /// Counts what a host sends from this place on, or a part of it, and goes on in time.
-    fn count(&mut self, stream: u8, schedule: Schedule, place: Place, ctx: &mut Ctx<'_>) -> Amount {
+    fn count(&mut self, stream: u8, schedule: Schedule, place: Place, ctx: &mut Ctx<'_>) {
         let (amount, rest) = schedule.count(place);
         self.want(stream, amount);
         let ordered = rest.map(|place| {
@@ -146,7 +148,6 @@ impl OwnTraffic {
         if let Some(progress) = self.progress.get_mut(usize::from(stream)) {
             progress.ordered = ordered;
         }
-        amount
     }
 
     /// Sets the timer for the next burst of a stream, if there is one before the end.
@@ -256,23 +257,15 @@ impl Phone {
         (from, flow): (Ipv4Addr, Qfi),
         ctx: &mut Ctx<'_>,
     ) {
-        let gnb = self.gnb_for(session);
         let Some(own) = &mut self.traffic else { return };
         let Some((app, progress)) = own.app(due.stream) else {
             return;
         };
         let stream = app.stream;
         let (key, name) = (progress.key, Arc::clone(&app.name));
+        let (host, real) = (own.traffic.host, own.traffic.real);
         let source = SocketAddrV4::new(from, port_of(due.stream));
         let mut number = own.first_number().saturating_add(progress.wanted);
-        let send = |packet, ctx: &mut Ctx<'_>| {
-            let uplink = Uplink::Data {
-                session,
-                flow,
-                packet,
-            };
-            ctx.send(gnb, Message::Uplink(uplink));
-        };
         let Some(uplink) = stream.uplink(key, due.burst) else {
             let progress = own.progress.get_mut(usize::from(due.stream));
             if let Some(progress) = progress
@@ -287,46 +280,63 @@ impl Phone {
                 key,
                 start: ctx.now().since(Time::ZERO),
                 until: own.traffic.until.since(Time::ZERO),
-                real: own.traffic.real,
+                real,
                 number,
             };
-            let amount = own.count(due.stream, schedule, schedule.beginning(), ctx);
-            if amount == Amount::default() {
+            if schedule.count(schedule.beginning()).0 == Amount::default() {
                 return;
             }
             let order = Order {
                 source,
-                destination: SocketAddrV4::new(own.traffic.host, ORDER_PORT),
+                destination: SocketAddrV4::new(host, ORDER_PORT),
                 schedule,
             };
-            let packet = order.encode();
-            own.counts.sent = own.counts.sent.plus(packet.amount());
-            send(packet, ctx);
-            return ctx.emit(|| Event::TrafficOrdered {
-                session,
-                stream: name,
-            });
+            let sent = self.send_packet(session, flow, order.encode(), ctx);
+            // If it is more than the session may send, the host never begins.
+            if self.count_sent(due.stream, sent, None)
+                && let Some(own) = &mut self.traffic
+            {
+                own.count(due.stream, schedule, schedule.beginning(), ctx);
+                ctx.emit(|| Event::TrafficOrdered {
+                    session,
+                    stream: name,
+                });
+            }
+            return;
         };
         let downlink = stream.downlink(key, due.burst);
         let first = LoadPacket {
             source,
-            destination: SocketAddrV4::new(own.traffic.host, load::PORT),
+            destination: SocketAddrV4::new(host, load::PORT),
             wanted: downlink,
             number,
         };
-        for packet in uplink.send(first, own.traffic.real) {
-            send(packet, ctx);
+        let packets = uplink.send(first, real);
+        let mut sent = packets.map(|packet| self.send_packet(session, flow, packet, ctx));
+        // Only the first packet asks for something. What is more than the session may send does not count.
+        let first = sent.next().unwrap_or_default();
+        let amount = sent.fold(first, Amount::plus);
+        let wanted = downlink.filter(|_| first.packets > 0);
+        if self.count_sent(due.stream, amount, wanted.map(Burst::amount)) {
+            ctx.emit(|| Event::BurstSent {
+                session,
+                stream: name,
+                amount,
+            });
         }
-        let amount = uplink.amount();
-        own.counts.sent = own.counts.sent.plus(amount);
-        if let Some(downlink) = downlink {
-            own.want(due.stream, downlink.amount());
+    }
+
+    /// Counts what went on of a burst or an order, and what that asked for. Returns whether it was anything.
+    fn count_sent(&mut self, stream: u8, sent: Amount, wanted: Option<Amount>) -> bool {
+        if sent.packets > 0
+            && let Some(own) = &mut self.traffic
+        {
+            own.counts.sent = own.counts.sent.plus(sent);
+            if let Some(wanted) = wanted {
+                own.want(stream, wanted);
+            }
         }
-        ctx.emit(|| Event::BurstSent {
-            session,
-            stream: name,
-            amount,
-        });
+        sent.packets > 0
     }
 
     /// Takes a packet if it is traffic that the phone asked for. If it came before, it only counts
@@ -369,23 +379,33 @@ impl Phone {
             return false;
         };
         let received = counts.received.plus(amount);
-        if progress.arrivals.has_any(packets.clone()) {
-            counts.repeated = counts.repeated.plus(amount);
-            ctx.emit(|| Event::TrafficRepeated {
-                session,
-                stream,
-                amount,
-            });
-        } else if received.octets <= counts.wanted.octets {
-            counts.received = received;
-            progress.arrivals.add(packets);
-            ctx.emit(|| Event::TrafficReceived {
-                session,
-                stream,
-                amount,
-            });
-        } else {
-            return false;
+        match progress.arrivals.look(&packets) {
+            Arrival::Again => {
+                counts.repeated = counts.repeated.plus(amount);
+                ctx.emit(|| Event::TrafficRepeated {
+                    session,
+                    stream,
+                    amount,
+                });
+            }
+            Arrival::TooLate => {
+                counts.too_late = counts.too_late.plus(amount);
+                ctx.emit(|| Event::TrafficTooLate {
+                    session,
+                    stream,
+                    amount,
+                });
+            }
+            Arrival::First if received.octets <= counts.wanted.octets => {
+                counts.received = received;
+                progress.arrivals.add(&packets);
+                ctx.emit(|| Event::TrafficReceived {
+                    session,
+                    stream,
+                    amount,
+                });
+            }
+            Arrival::First => return false,
         }
         true
     }

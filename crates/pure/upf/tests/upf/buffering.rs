@@ -11,6 +11,7 @@ use rusty_core_codec::{
         ReportType, Seid, SessionDeletionRequest, SessionModificationRequest, SessionReportRequest,
         SessionReportResponse, UpdateBar, UpdateFar, UpdateQer, delivery::Datagram,
     },
+    rate::Way,
     traffic::{Amount, Example, IpPacket},
 };
 use rusty_core_node::{Input, NodeId};
@@ -223,6 +224,37 @@ fn a_report_that_is_not_accepted_is_repeated_with_the_next_packet() {
     assert_eq!(upf.change(forward()), []);
 }
 
+/// Issue #424.
+#[test]
+fn an_answer_from_before_a_change_of_the_rule_means_nothing() {
+    let answers = [
+        (Cause::NoResourcesAvailable, ReportResponseFlags::default()),
+        (Cause::RequestAccepted, ReportResponseFlags::DROBU),
+    ];
+    for (cause, flags) in answers {
+        let mut upf = Running::waiting(ApplyAction::BUFF | ApplyAction::NOCP);
+        let old = upf.reports(packet(1));
+        assert_eq!(upf.change(forward()), [at_gnb(&packet(1))]);
+        let again = wait(ApplyAction::BUFF | ApplyAction::NOCP);
+        assert_eq!(upf.change(again), []);
+        let new = upf.reports(packet(2));
+
+        upf.answer(old, cause, flags);
+        assert_eq!(upf.bench.events, []);
+        // The new report is still open, and what waits stays.
+        upf.keeps(packet(3));
+        upf.answer(
+            new,
+            Cause::NoResourcesAvailable,
+            ReportResponseFlags::default(),
+        );
+        assert_eq!(upf.bench.events, [Event::NotReported(upf.id)]);
+        upf.reports(packet(4));
+        let sent = [2, 3, 4].map(|number| at_gnb(&packet(number)));
+        assert_eq!(upf.change(forward()), sent);
+    }
+}
+
 /// After the last repetition, nobody waits for an answer any more.
 #[test]
 fn a_report_without_an_answer_is_repeated_with_the_next_packet() {
@@ -372,6 +404,7 @@ fn what_waits_is_dropped_if_the_smf_says_so() {
         assert_eq!(upf.change(request), []);
         assert_eq!(upf.bench.events, [upf.gave_up(&packet(1), reason)]);
         assert_eq!(upf.traffic().dropped, one(&packet(1)));
+        assert_eq!(upf.traffic().not_wanted, one(&packet(1)));
         assert_eq!(upf.change(forward()), []);
     }
 
@@ -414,7 +447,7 @@ fn a_gate_also_counts_for_packets_that_wait() {
         }];
     });
     assert_eq!(upf.change(close), []);
-    let dropped = [upf.gave_up(&packet(1), DropReason::GateClosed)];
+    let dropped = [upf.stopped(Way::Downlink, one(&packet(1)))];
     assert_eq!(upf.bench.events, dropped);
     assert_eq!(upf.downlink(packet(1)), []);
     assert_eq!(upf.bench.events, dropped);

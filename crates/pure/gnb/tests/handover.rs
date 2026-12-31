@@ -648,6 +648,8 @@ fn request(sessions: Vec<SessionToTakeOver>) -> HandoverRequest {
     };
     let rate = BitRate::new(1_000_000).unwrap();
     HandoverRequest {
+        assistance: None,
+        reports: None,
         amf_ue_id: amf_id(70),
         handover_type: HandoverType::Within5g,
         cause: Some(failed(CauseRadioNetwork::HandoverDesirableForRadioReason)),
@@ -756,6 +758,15 @@ fn a_phone_comes_from_another_gnb() {
     let mut history = vec![visited(cell(2), 100); 16];
     history[0] = visited(cell(1), 60);
     assert_eq!(container.history, history);
+}
+
+/// The core can change something for a phone before that is here.
+#[test]
+fn a_phone_that_has_not_arrived_is_not_quiet() {
+    let mut bench = common::xn::connected_with(Some(Duration::from_secs(1)));
+    expecting(&mut bench);
+    bench.amf(downlink_nas(70, 0));
+    assert_eq!(bench.run_until(after(3)), []);
 }
 
 /// Each gNB tells the next one whether the phone can use two gNBs (TS 38.331 §11.2.2).

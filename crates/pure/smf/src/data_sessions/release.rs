@@ -188,7 +188,7 @@ impl Smf {
         }
         // If the release is under way, the AMF asks again after a registration, during which it could
         // tell nobody (TS 29.518 §5.2.2.3.1.2).
-        let messages = session.map_or_else(Updated::default, DataSession::release_messages);
+        let messages = session.map_or_else(Updated::default, |data| data.release_messages());
         self.answer_update(update, Ok(messages), ctx);
         self.end_unless_released(id, SmCause::RequestRejectedUnspecified, ctx);
     }
@@ -245,17 +245,15 @@ impl Smf {
         self.drop_user_plane(id, ctx);
         let session = self.data_sessions.contexts.get(&id);
         // A phone that moved needs its connection to hear of the release.
-        let updates = session.iter().flat_map(|session| {
-            let updates = session.stage.updates();
-            updates
-                .map(|(update, switch)| (update, switch.and_then(|it| session.path_switched(it))))
-        });
-        for (update, gnb) in updates {
+        let updates = session.map(|session| session.stage.updates());
+        for (update, way) in updates.into_iter().flatten() {
+            let session = self.data_sessions.contexts.get(&id);
+            let gnb = way.and_then(|way| session?.for_asking_gnb(way));
             self.answer_update(update, Ok(Updated { nas: None, gnb }), ctx);
         }
         self.enter(id, Stage::Releasing(release), Some(PHONE_TIMEOUT), ctx);
         let session = self.data_sessions.contexts.get(&id);
-        session.map_or_else(Updated::default, DataSession::release_messages)
+        session.map_or_else(Updated::default, |data| data.release_messages())
     }
 
     /// Has the AMF tell the phone and the gNB. A phone that is not connected does not need
@@ -361,7 +359,7 @@ impl Smf {
         }
         self.enter(id, Stage::Releasing(release), Some(PHONE_TIMEOUT), ctx);
         let session = self.data_sessions.contexts.get(&id);
-        let messages = session.map_or_else(Updated::default, DataSession::release_messages);
+        let messages = session.map_or_else(Updated::default, |data| data.release_messages());
         self.send_release(id, messages, ctx);
     }
 }

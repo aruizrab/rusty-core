@@ -6,10 +6,10 @@ use rusty_core_node::{NodeId, Time};
 use rusty_core_pcf as pcf;
 use rusty_core_radio::Mobility;
 use rusty_core_scenario::{
-    self as scenario, Action, MisbehaviorKind, Name, PhoneRate, PolicyChange, Repeat, Span, Spread,
-    Step, What, Withdrawal, chance,
+    self as scenario, Action, LimitChange, MisbehaviorKind, Name, PhoneRate, PolicyChange, Repeat,
+    Span, Spread, Step, What, Withdrawal, chance,
 };
-use rusty_core_types::PduSessionId;
+use rusty_core_types::{Gather as _, PduSessionId};
 use rusty_core_ue::{self as ue, Command};
 use serde::{Deserialize, Serialize};
 
@@ -77,6 +77,8 @@ pub(super) enum Does {
     Set(Setting),
     /// It strikes messages. That is done elsewhere, see [`crate::Faults`].
     Strike,
+    /// It changes limits, which is done elsewhere too, see [`crate::limits`].
+    ChangeLimits,
 }
 
 /// What a phone is told, or the network about it.
@@ -98,6 +100,16 @@ pub(crate) enum Order {
     },
     NetworkDeregister,
     NetworkCloseSession(PduSessionId),
+    ChangeData(DataChange),
+}
+
+/// What happens to the data that the contract of a phone includes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) enum DataChange {
+    Add(u64),
+    /// All that is left if there is no number.
+    UseUp(Option<u64>),
+    Renew,
 }
 
 impl Planned {
@@ -120,6 +132,15 @@ impl Planned {
             What::SwitchOn(who) => (choice(who)?, Does::SwitchOn),
             What::SwitchOff(who) => (choice(who)?, Does::SwitchOff),
             What::Messages(_) => (Choice::default(), Does::Strike),
+            What::ChangeLimits(LimitChange::Links { .. }) => {
+                (Choice::default(), Does::ChangeLimits)
+            }
+            What::ChangeLimits(LimitChange::Cell { gnb, .. }) => {
+                (Choice::only(directory.node(gnb)?), Does::ChangeLimits)
+            }
+            What::ChangeLimits(LimitChange::Function { function, .. }) => {
+                (Choice::only(directory.node(function)?), Does::ChangeLimits)
+            }
             What::WithdrawSlice(Withdrawal {
                 slice,
                 tracking_areas: areas,
@@ -249,7 +270,7 @@ impl Planned {
         let times = times.into_iter();
         times
             .map(|(at, node)| (node, at.after(rounds).after(lasts)))
-            .collect()
+            .gather()
     }
 
     /// How much later than the first round the last one begins, and its number. `None` if there is
@@ -295,6 +316,11 @@ impl Does {
     /// Whether only one function can do it.
     pub(super) const fn is_of_function(&self) -> bool {
         matches!(self, Self::Set(_))
+    }
+
+    /// Whether it is about links or cells, and not about what nodes do.
+    pub(super) const fn is_between_nodes(&self) -> bool {
+        matches!(self, Self::Strike | Self::ChangeLimits)
     }
 }
 
@@ -362,7 +388,7 @@ impl Members {
             Pace::Over(_) => pace.times(&nodes, Time::ZERO, round, dice),
             Pace::Together | Pace::Gap(_) => Vec::new(),
         };
-        let added: BTreeMap<_, _> = added.into_iter().map(|(time, node)| (node, time)).collect();
+        let added: BTreeMap<_, _> = added.into_iter().map(|(time, node)| (node, time)).gather();
         let time = |(at, node): &(Time, NodeId)| {
             let added = added.get(node).map(|time| time.since(Time::ZERO));
             (at.after(added.unwrap_or_default()), *node)
@@ -464,6 +490,9 @@ impl Order {
             Action::NetworkCloseSession(session) => {
                 return Ok(Self::NetworkCloseSession(*session));
             }
+            Action::AddData(amount) => return Ok(Self::ChangeData(DataChange::Add(*amount))),
+            Action::UseUpData(amount) => return Ok(Self::ChangeData(DataChange::UseUp(*amount))),
+            Action::RenewData => return Ok(Self::ChangeData(DataChange::Renew)),
             Action::Misbehave(misbehavior) => {
                 return Ok(Self::Misbehave {
                     how: match misbehavior.how {
@@ -478,6 +507,16 @@ impl Order {
                 });
             }
         }))
+    }
+
+    /// What the phone hears if the network ends its sessions. It may not learn why, and has to know that
+    /// nobody wants them any more.
+    pub(super) const fn for_phone(&self) -> Option<Command> {
+        match self {
+            Self::NetworkDeregister => Some(Command::StopWanting(None)),
+            Self::NetworkCloseSession(session) => Some(Command::StopWanting(Some(*session))),
+            _ => None,
+        }
     }
 
     /// Whether a phone that is registering or registered begins anew or leaves with this.
@@ -548,6 +587,15 @@ impl Order {
                     cause: RELEASED,
                 };
                 (SMF, command.into())
+            }
+            Self::ChangeData(change) => {
+                let supi = supi(phone);
+                let command = match *change {
+                    DataChange::Add(amount) => pcf::Command::AddData { supi, amount },
+                    DataChange::UseUp(amount) => pcf::Command::UseUpData { supi, amount },
+                    DataChange::Renew => pcf::Command::RenewData { supi },
+                };
+                (PCF, command.into())
             }
         }
     }

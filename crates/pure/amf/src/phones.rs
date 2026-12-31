@@ -18,7 +18,7 @@ use rusty_core_codec::{
     },
     session::Ambr,
 };
-use rusty_core_crypto::key::{KAmf, KGnb, NextHop, exposed};
+use rusty_core_crypto::key::{HresStar, KAmf, KGnb, NextHop, ResStar, exposed};
 use rusty_core_node::{NodeId, Time, TimerId};
 use rusty_core_types::{Guti, Imeisv, PduSessionId, Snssai, Supi, Tai, Tmsi};
 use serde::{Deserialize, Serialize};
@@ -29,6 +29,7 @@ use crate::{
     handover::Handover,
     path_switch::PathSwitch,
     sessions::{Activation, Delivery, radio::RadioSessions},
+    tunnel_move::TunnelMove,
     waiting::PHONE_TIMEOUT,
 };
 
@@ -50,6 +51,19 @@ pub(crate) struct Connection {
     /// The number that the gNB gave the phone.
     pub ran_id: RanUeNgapId,
     pub tracking_area: Tai,
+}
+
+/// A phone at a gNB, as the AMF knows it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct OnN2 {
+    /// Who it is, once it proved that.
+    pub supi: Option<Supi>,
+    /// The gNB.
+    pub gnb: NodeId,
+    /// The number that the gNB gave it. `None` if that was only asked to take it over.
+    pub ran_id: Option<RanUeNgapId>,
+    /// The one that the AMF gave it there.
+    pub amf_id: AmfUeNgapId,
 }
 
 /// A phone that is connected.
@@ -83,6 +97,8 @@ struct Phone {
     handover: Option<Box<Handover>>,
     /// It is at another gNB already, and the SMFs have to know.
     path_switch: Option<Box<PathSwitch>>,
+    /// Its gNB wants its packets in other tunnels, and the SMFs have to know.
+    tunnel_move: Option<Box<TunnelMove>>,
     /// Where the next key for a gNB comes from, once one has a key.
     keys: Option<KeyChain>,
     /// What a phone that is registered needs to come back, unless its step has that.
@@ -257,6 +273,49 @@ impl From<Asked> for Message {
     }
 }
 
+/// Whom the AMF authenticates.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct Subject {
+    pub identity: SupiOrSuci,
+    /// What the phone said to challenges that others replaced. The phone answers each copy of a
+    /// challenge, so this can come again.
+    pub earlier: Vec<Earlier>,
+}
+
+/// What a phone said to an earlier challenge.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) enum Earlier {
+    /// The answer has this HXRES*.
+    Answer {
+        rand: [u8; 16],
+        #[serde(with = "exposed")]
+        hxres_star: HresStar,
+    },
+    /// The sequence number did not fit. AUTS depends on the challenge.
+    NotInStep([u8; 14]),
+    /// With EAP. The answer names its request, but an AUSF that restarted can use the same number
+    /// for another one.
+    Eap(eap::Packet),
+}
+
+impl From<SupiOrSuci> for Subject {
+    fn from(identity: SupiOrSuci) -> Self {
+        let earlier = Vec::new();
+        Self { identity, earlier }
+    }
+}
+
+impl Subject {
+    /// Whether this is the answer to an earlier challenge.
+    pub(crate) fn answered_with(&self, answer: &ResStar) -> bool {
+        self.earlier.iter().any(|earlier| match earlier {
+            // Compares in constant time.
+            Earlier::Answer { rand, hxres_star } => HresStar::derive(rand, answer) == *hxres_star,
+            Earlier::NotInStep(_) | Earlier::Eap(_) => false,
+        })
+    }
+}
+
 /// How far a phone got with its registration (TS 23.502 §4.2.2.2.2), and what is
 /// needed to go on.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -264,20 +323,17 @@ pub(crate) enum Step {
     /// The phone was asked for its SUCI.
     Identity(Request),
     /// The AUSF was asked for a challenge.
-    Challenge {
-        request: Request,
-        identity: SupiOrSuci,
-    },
+    Challenge { request: Request, subject: Subject },
     /// The phone was given the challenge.
     Answer {
         request: Request,
-        identity: SupiOrSuci,
+        subject: Subject,
         authentication: Authentication,
     },
     /// The AUSF was asked whether the answer is right.
     Confirmation {
         request: Request,
-        identity: SupiOrSuci,
+        subject: Subject,
         context: AuthCtxId,
     },
     /// The phone was told to protect its messages with new keys.
@@ -402,6 +458,8 @@ enum Certainty {
     Asked,
     /// Several changes are on their way, and no answer says which of them it is about.
     AskedAgain,
+    /// It has not answered, but was asked only to do what it does already.
+    Repeated,
     /// The phone moved before it was certain, so its gNB has to be told again.
     Lost,
 }
@@ -426,7 +484,9 @@ impl ToldLimit {
             self.now = Some(limit);
             self.certainty = match self.certainty {
                 Certainty::Certain | Certainty::Lost => Certainty::Asked,
-                Certainty::Asked | Certainty::AskedAgain => Certainty::AskedAgain,
+                Certainty::Asked | Certainty::AskedAgain | Certainty::Repeated => {
+                    Certainty::AskedAgain
+                }
             };
         }
         is_needed
@@ -445,10 +505,29 @@ impl ToldLimit {
         is_needed
     }
 
-    pub(crate) fn confirm(&mut self) {
-        if self.certainty == Certainty::Asked {
+    /// The limit for a request about something else, whose answer looks the same.
+    pub(crate) fn repeat(&mut self) -> Option<Ambr> {
+        let limit = self.now?;
+        self.certainty = match self.certainty {
+            Certainty::Certain | Certainty::Repeated => Certainty::Repeated,
+            Certainty::Lost => Certainty::Asked,
+            Certainty::Asked | Certainty::AskedAgain => Certainty::AskedAgain,
+        };
+        Some(limit)
+    }
+
+    /// Whether an answer of the gNB can be about another limit than before.
+    pub(crate) fn is_new(&self) -> bool {
+        !matches!(self.certainty, Certainty::Certain | Certainty::Repeated)
+    }
+
+    /// The gNB did what a request says. Returns whether that can be about another limit than before.
+    pub(crate) fn confirm(&mut self) -> bool {
+        let is_new = self.is_new();
+        if matches!(self.certainty, Certainty::Asked | Certainty::Repeated) {
             self.certainty = Certainty::Certain;
         }
+        is_new
     }
 
     /// The phone moved without the AMF. Its gNB before may have refused a change because of that,
@@ -484,7 +563,7 @@ pub(crate) struct Request {
     pub registered: Option<Registration>,
 }
 
-/// What the AMF does only once in an authentication, so that it ends (TS 24.501
+/// What the AMF does only once in an authentication, so that it ends (such as TS 24.501
 /// §5.4.1.3.7 e and f). One does not count for the other.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct Repaired {
@@ -492,6 +571,8 @@ pub(crate) struct Repaired {
     pub sequence_number: bool,
     /// The number of the keys.
     pub key_set: bool,
+    /// The challenge itself, because the AUSF forgot it.
+    pub challenge: bool,
 }
 
 /// What an authentication gave the phone and the AMF. It outlives the connection, so
@@ -572,7 +653,7 @@ pub(crate) struct Phones {
     /// The number that a phone got last. 0 is none.
     last_id: u64,
     next_question: u64,
-    by_id: BTreeMap<AmfUeNgapId, Phone>,
+    by_id: BTreeMap<AmfUeNgapId, Box<Phone>>,
     by_question: BTreeMap<RequestId, AmfUeNgapId>,
     by_supi: BTreeMap<Supi, AmfUeNgapId>,
     /// How many of them count as new at each gNB. Those with none are not here.
@@ -597,6 +678,32 @@ impl Phones {
     pub(crate) fn connected(&self) -> usize {
         let phones = self.by_id.values();
         phones.filter(|phone| !phone.is_second).count()
+    }
+
+    /// All connections, also second ones, and those that a gNB was asked for.
+    pub(crate) fn connections(&self) -> impl Iterator<Item = OnN2> {
+        let there = self.by_id.iter().map(|(&amf_id, phone)| OnN2 {
+            supi: self.supi(self.moves_to(amf_id).unwrap_or(amf_id)),
+            gnb: phone.connection.gnb,
+            ran_id: Some(phone.connection.ran_id),
+            amf_id,
+        });
+        let asked_for = self.moving.iter().filter_map(|(&amf_id, id)| {
+            let phone = self.by_id.get(id)?;
+            let gnb = phone.handover.as_ref()?.gnb();
+            (!self.by_id.contains_key(&amf_id)).then_some(OnN2 {
+                supi: phone.supi,
+                gnb,
+                ran_id: None,
+                amf_id,
+            })
+        });
+        there.chain(asked_for)
+    }
+
+    /// Who has each temporary number.
+    pub(crate) fn temporary_numbers(&self) -> impl Iterator<Item = (Tmsi, Supi)> {
+        self.by_tmsi.iter().map(|(&tmsi, &supi)| (tmsi, supi))
     }
 
     /// How many are registered.
@@ -652,6 +759,7 @@ impl Phones {
             activation: None,
             handover: None,
             path_switch: None,
+            tunnel_move: None,
             keys: None,
             profile: None,
             entitlement: None,
@@ -660,7 +768,7 @@ impl Phones {
             is_new: true,
             is_second: false,
         };
-        self.by_id.insert(id, phone);
+        self.by_id.insert(id, Box::new(phone));
         let there = self.by_gnb.entry(connection.gnb).or_default();
         there.insert(connection.ran_id, id);
     }
@@ -1004,6 +1112,22 @@ impl Phones {
     pub(crate) fn end_switch(&mut self, id: AmfUeNgapId) -> Option<PathSwitch> {
         let switch = self.by_id.get_mut(&id)?.path_switch.take();
         switch.map(|switch| *switch)
+    }
+
+    /// The other tunnels that the gNB of a phone asked for.
+    pub(crate) fn tunnel_move(&mut self, id: AmfUeNgapId) -> Option<&mut TunnelMove> {
+        self.by_id.get_mut(&id)?.tunnel_move.as_deref_mut()
+    }
+
+    pub(crate) fn begin_tunnel_move(&mut self, id: AmfUeNgapId, change: TunnelMove) {
+        if let Some(phone) = self.by_id.get_mut(&id) {
+            phone.tunnel_move = Some(Box::new(change));
+        }
+    }
+
+    pub(crate) fn end_tunnel_move(&mut self, id: AmfUeNgapId) -> Option<TunnelMove> {
+        let change = self.by_id.get_mut(&id)?.tunnel_move.take();
+        change.map(|change| *change)
     }
 
     /// Whether a handover or a path switch waits for this answer of an SMF.
@@ -1575,6 +1699,13 @@ impl Phones {
         }
     }
 
+    /// Whether the phone was told to leave and has not answered yet.
+    pub(crate) fn is_being_removed(&self, id: AmfUeNgapId) -> bool {
+        let phone = self.by_id.get(&id);
+        phone
+            .is_some_and(|phone| matches!(phone.step, Step::Removal(_)) && phone.released.is_none())
+    }
+
     /// Whether the phone was told to use new keys and has not confirmed them yet.
     pub(crate) fn is_changing_keys(&self, id: AmfUeNgapId) -> bool {
         let phone = self.by_id.get(&id);
@@ -1639,6 +1770,16 @@ impl Phones {
     pub(crate) fn is_served(&self, id: AmfUeNgapId) -> bool {
         let phone = self.by_id.get(&id);
         phone.is_some_and(|phone| phone.step.registration().is_some())
+    }
+
+    /// The identity that the phone got last on this connection or before.
+    pub(crate) fn guti(&self, id: AmfUeNgapId) -> Option<Guti> {
+        let step = &self.by_id.get(&id)?.step;
+        let accepted = match step {
+            Step::Accepted { registration, .. } => Some(registration),
+            other => other.registration(),
+        };
+        accepted.map(|it| it.guti)
     }
 
     /// What the phone got, if it completed its registration.

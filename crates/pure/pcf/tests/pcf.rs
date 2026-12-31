@@ -12,9 +12,9 @@ use rusty_core_codec::{
     sbi::{
         RecoveryTime, Request, RequestId, Response,
         npcf::{
-            self, AmError, AmPolicy, AmPolicyRef, CreateAmPolicy, CreateSmPolicy, DeleteAmPolicy,
-            DeleteSmPolicy, Error, SessionRule, SmPolicy, SmPolicyRef, UpdateAmPolicy,
-            UpdateNotify,
+            self, AmError, AmPolicy, AmPolicyRef, Counting, CreateAmPolicy, CreateSmPolicy,
+            DeleteAmPolicy, DeleteSmPolicy, Error, SessionRule, SmPolicy, SmPolicyRef,
+            UpdateAmPolicy, UpdateNotify, UpdateSmPolicy, Used,
         },
         nsmf::SmContextRef,
         nudm::DefaultQos,
@@ -25,6 +25,11 @@ use rusty_core_node::{EventKind, NodeId, Observer, RunEvent, Time};
 use rusty_core_pcf::{Change, Command, Event, Limit, Message, Pcf, Timer};
 use rusty_core_sim::Sim;
 use rusty_core_types::{PduSessionId, Snssai, Supi};
+
+#[path = "pcf/allowance.rs"]
+mod allowance;
+#[path = "pcf/notices.rs"]
+mod notices;
 
 const PCF: NodeId = NodeId::new(1, 0);
 const SMF: NodeId = NodeId::new(2, 0);
@@ -91,13 +96,42 @@ impl Observer<Pcf> for Log {
     }
 }
 
-struct Network(Sim<Pcf>);
+struct Network(Sim<Pcf>, u64);
 
 impl Network {
     fn new() -> Self {
+        Self::with(Pcf::new())
+    }
+
+    fn with(pcf: Pcf) -> Self {
         let mut sim = Sim::new(1);
-        sim.insert(PCF, Pcf::new(), Time::ZERO).unwrap();
-        Self(sim)
+        sim.insert(PCF, pcf, Time::ZERO).unwrap();
+        Self(sim, 100)
+    }
+
+    /// Time passes.
+    fn wait(&mut self, time: Duration) -> Log {
+        let mut log = Log::default();
+        self.0.run_until(self.0.now().after(time), &mut log);
+        log
+    }
+
+    /// The PCF starts again, and has what is on its disk.
+    fn restarted_after(self, pause: Duration) -> (Self, Log) {
+        let mut pcf = Pcf::new();
+        rusty_core_node::Node::restart_after(&mut pcf, self.0.node(PCF).unwrap());
+        let mut sim = Sim::new(1);
+        let now = self.0.now().after(pause);
+        sim.insert(PCF, pcf, now).unwrap();
+        let mut log = Log::default();
+        sim.run_until(now, &mut log);
+        (Self(sim, self.1), log)
+    }
+
+    /// The number of the next question.
+    fn next(&mut self) -> RequestId {
+        self.1 += 1;
+        RequestId(self.1)
     }
 
     fn send(&mut self, from: NodeId, message: impl Into<Sent>) -> Log {
@@ -134,7 +168,8 @@ impl Network {
         about: (NodeId, u32, u8, u8),
         second: u64,
     ) -> (Result<SmPolicy, Error>, Vec<Event>) {
-        self.ask_with(ID, recovery_time, about, second)
+        let id = self.next();
+        self.ask_with(id, recovery_time, about, second)
     }
 
     /// The same with this number of the request.
@@ -173,7 +208,10 @@ impl Network {
     }
 
     fn delete(&mut self, policy: SmPolicyRef) -> Result<(), Error> {
-        let operation = DeleteSmPolicy { policy };
+        let operation = DeleteSmPolicy {
+            policy,
+            used: vec![],
+        };
         let log = self.send(
             SMF,
             npcf::Message::DeleteSmPolicy(Request { id: ID, operation }),
@@ -197,7 +235,7 @@ impl Network {
             sessions,
         };
         assert_eq!(log.reported, [changed]);
-        notices(log)
+        told(log)
     }
 
     fn revert(&mut self, sst: u8) -> Vec<(NodeId, Request<UpdateNotify>)> {
@@ -206,7 +244,7 @@ impl Network {
         let sessions = u32::try_from(log.sent.len()).unwrap();
         let reverted = Event::PolicyReverted { slice, sessions };
         assert_eq!(log.reported, [reverted]);
-        notices(log)
+        told(log)
     }
 
     fn answer(&mut self, smf: NodeId, id: RequestId, result: Result<(), Error>) -> Vec<Event> {
@@ -239,7 +277,7 @@ fn context(phone: u32, number: u8) -> SmContextRef {
     SmContextRef(u64::from(phone) * 100 + u64::from(number))
 }
 
-fn notices(log: Log) -> Vec<(NodeId, Request<UpdateNotify>)> {
+fn told(log: Log) -> Vec<(NodeId, Request<UpdateNotify>)> {
     let notices = log.sent.into_iter().map(|(to, message)| match message {
         npcf::Message::UpdateNotify(request) => (to, request),
         other => panic!("unexpected {other:?}"),
@@ -307,6 +345,8 @@ fn open_sessions_follow_a_change_of_their_slice() {
         policy: policy.reference,
         context: context(phone, 5),
         decision,
+        is_stopped: false,
+        counting: None,
     };
     let of = |notices: &[(NodeId, Request<UpdateNotify>)]| -> Vec<_> {
         let each = notices.iter();
@@ -357,15 +397,46 @@ fn a_session_that_is_gone_is_forgotten() {
     assert_eq!(network.answer(SMF, notices[0].1.id, Ok(())), []);
 }
 
+/// It did not ask for this, so it wants no more of it.
+#[test]
+fn reports_of_used_data_stop() {
+    let mut network = Network::new();
+    let known = network.create(1, 5, 1).reference;
+    let mut unknown = known;
+    unknown.number += 1;
+    let error = Error::PolicyAssociationNotFound;
+    for (policy, result, reported) in [
+        (known, Ok(Counting { monitoring: None }), vec![]),
+        (unknown, Err(error), vec![Event::Refused(error)]),
+    ] {
+        let used = Used {
+            key: 1,
+            uplink: 1,
+            downlink: 2,
+        };
+        let operation = UpdateSmPolicy {
+            policy,
+            used: vec![used],
+        };
+        let request = npcf::Message::UpdateSmPolicy(Request { id: ID, operation });
+        let log = network.send(SMF, request);
+        let answer = npcf::Message::UpdateSmPolicyResponse(Response { id: ID, result });
+        assert_eq!((log.sent, log.reported), (vec![(SMF, answer)], reported));
+    }
+    assert_eq!(network.sessions(), 1);
+}
+
 /// Nothing stays behind of any of these, so it is as if they had never been.
 #[test]
 fn keeps_nothing_about_sessions_that_are_gone() {
     let state = |network: &Network| {
         let pcf = network.0.node(PCF).unwrap();
         let mut state = serde_json::to_value(pcf).unwrap();
-        // How many there were, and when their SMF started.
+        // How many there were, when their SMF started, and the questions of the last minute.
         let state_of = state.as_object_mut().unwrap();
-        state_of.retain(|key, _| !key.starts_with("next") && key != "peers");
+        let others = ["peers", "questions"];
+        state_of.retain(|key, _| !key.starts_with("next") && !others.contains(&key.as_str()));
+        state["notices"].as_object_mut().unwrap().remove("next");
         state
     };
     let empty = state(&Network::new());
@@ -422,7 +493,13 @@ fn drops_what_only_a_pcf_can_say() {
                 policy: policy.reference,
                 context: context(1, 5),
                 decision: subscribed(),
+                is_stopped: false,
+                counting: None,
             },
+        }),
+        npcf::Message::UpdateSmPolicyResponse(Response {
+            id: ID,
+            result: Ok(Counting::default()),
         }),
         npcf::Message::DeleteSmPolicyResponse(Response {
             id: ID,
@@ -512,11 +589,35 @@ fn requests_of_the_same_moment_keep_their_order() {
     assert_eq!(notices[0].1.operation.policy, other.reference);
 }
 
+/// An SMF repeats its question, and a copy can be slower than what ends the session.
+#[test]
+fn a_late_copy_does_not_bring_a_session_back() {
+    let mut network = Network::new();
+    let first = network.create(1, 1, 1);
+    // The answer says what holds now.
+    network.change(1, SLOW);
+    network.1 -= 1;
+    let again = network.create(1, 1, 1);
+    assert_eq!(again.reference, first.reference);
+    assert_ne!(again.decision, first.decision);
+    assert_eq!(network.delete(first.reference), Ok(()));
+    network.1 -= 1;
+    let error = Error::LateOverlappingRequest;
+    let refused = (Err(error), vec![Event::Refused(error)]);
+    assert_eq!(network.ask(SMF, 1, 1, 1, 0), refused);
+    assert_eq!(network.sessions(), 0);
+    // Another SMF can use the same number.
+    network.1 -= 1;
+    network.create_from(OTHER_SMF, 1, 1, 1);
+    assert_eq!(network.sessions(), 1);
+}
+
 /// The answer may have been lost, or the request arrived twice.
 #[test]
 fn the_same_request_again_gets_the_same_answer() {
     let mut network = Network::new();
     let first = network.create(1, 1, 1);
+    network.1 -= 1;
     assert_eq!(network.create(1, 1, 1), first);
     assert_eq!(network.sessions(), 1);
     let notices = network.change(1, SLOW);
@@ -549,7 +650,11 @@ fn an_smf_that_restarted_loses_its_policies() {
     assert_eq!(network.sessions(), 2);
     // It waits only for the answer of the other one.
     let state = serde_json::to_value(network.0.node(PCF).unwrap()).unwrap();
-    assert_eq!(state["notices"].as_object().unwrap().len(), 1, "{state}");
+    assert_eq!(
+        state["notices"]["waiting"].as_object().unwrap().len(),
+        1,
+        "{state}"
+    );
     let told = network.revert(1);
     let told: Vec<_> = told
         .iter()
@@ -608,11 +713,12 @@ mod phones {
         about: (u32, Option<Ambr>),
         second: u64,
     ) -> (Result<AmPolicy, AmError>, Vec<Event>) {
-        ask_with(network, ID, life, amf, about, second)
+        let id = network.next();
+        ask_with(network, id, life, amf, about, second)
     }
 
     /// The same with this number of the request.
-    fn ask_with(
+    pub(super) fn ask_with(
         network: &mut Network,
         id: RequestId,
         life: u64,
@@ -744,7 +850,7 @@ mod phones {
         assert_eq!(end(&mut network), []);
         let state = serde_json::to_value(network.0.node(PCF).unwrap()).unwrap();
         assert_eq!(state["phones"]["known"], serde_json::json!({}));
-        assert_eq!(state["phones"]["notices"], serde_json::json!({}));
+        assert_eq!(state["notices"]["waiting"], serde_json::json!({}));
     }
 
     /// The answer may have been lost. A phone that is at another AMF has a new policy.
@@ -753,6 +859,7 @@ mod phones {
         let mut network = Network::new();
         let subscribed = Some(ambr(5000, 9000));
         let first = create(&mut network, AMF, 1, subscribed);
+        network.1 -= 1;
         assert_eq!(create(&mut network, AMF, 1, subscribed), first);
         let moved = create(&mut network, OTHER_AMF, 1, subscribed);
         assert_ne!(moved.reference, first.reference);
@@ -787,6 +894,19 @@ mod phones {
             ue_ambr: Some(ambr(5000, 2000)),
         };
         assert_eq!(sent[0].1.operation, expected);
+    }
+
+    /// The same for a phone.
+    #[test]
+    fn a_late_copy_does_not_bring_a_phone_back() {
+        let mut network = Network::new();
+        let first = create(&mut network, AMF, 1, None);
+        assert_eq!(delete(&mut network, first.reference), Ok(()));
+        network.1 -= 1;
+        let error = AmError::LateOverlappingRequest;
+        let refused = (Err(error), vec![Event::AmfRefused(error)]);
+        assert_eq!(ask(&mut network, AMF, 1, None, 0), refused);
+        assert_eq!(count(&network), 0);
     }
 
     /// The phone came back in the moment in which it left.
@@ -826,7 +946,7 @@ mod phones {
         assert_eq!(reported, [Event::PeerRestarted(AMF)]);
         assert_eq!(count(&network), 2);
         let state = serde_json::to_value(network.0.node(PCF).unwrap()).unwrap();
-        let open = state["phones"]["notices"].as_object().unwrap().len();
+        let open = state["notices"]["waiting"].as_object().unwrap().len();
         assert_eq!(open, 1, "{state}");
         let told = end(&mut network);
         let told: Vec<_> = told.iter().map(|(_, it)| it.operation.policy).collect();

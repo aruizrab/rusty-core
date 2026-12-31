@@ -90,6 +90,15 @@ impl Wrong {
     }
 }
 
+/// Without what a run would end as it should, in words.
+pub(crate) fn without(simulation: &Simulation) -> &'static str {
+    if simulation.expected().has_limits {
+        "without limits and faults"
+    } else {
+        "without faults"
+    }
+}
+
 /// The name of a node, or its number if it has none.
 pub(crate) fn name(names: &BTreeMap<NodeId, String>, id: NodeId) -> String {
     names
@@ -293,7 +302,7 @@ mod tests {
                 );
             } else {
                 let expected = [
-                    "the core has given up phone-1",
+                    "phone-1 is not registered in the core any more",
                     "phone-1 does not have data session 1",
                 ];
                 assert_eq!(failed, expected);
@@ -303,6 +312,19 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// The core has lost its state, and the phone has not said anything since.
+    #[test]
+    fn names_a_phone_that_the_core_forgot() {
+        let ping = include_str!("../../../../scenarios/one-ping.yaml");
+        let fault = "timeline:\n  crash: {at: 4500ms, who: amf, do: restart}";
+        let scenario = Scenario::parse(&ping.replacen("timeline:", fault, 1)).unwrap();
+        let mut simulation = Simulation::new(&scenario).unwrap();
+        let end = Time::ZERO.after(scenario.stop.at);
+        let failed = run(&mut simulation, end, Vec::new()).unwrap().nodes;
+        let expected = "phone-1 is not registered in the core any more".to_owned();
+        assert!(failed.contains(&expected), "{failed:?}");
     }
 
     #[test]

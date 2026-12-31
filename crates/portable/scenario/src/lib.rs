@@ -19,11 +19,14 @@ use serde::{Deserialize, Serialize, Serializer};
 use sha2::{Digest, Sha256};
 
 pub mod chance;
+mod contracts;
 mod events;
 mod faults;
 mod file;
 mod groups;
+mod limits;
 mod live;
+mod presets;
 mod profile;
 mod protection;
 mod radio;
@@ -34,28 +37,34 @@ mod timeline;
 mod traffic;
 mod user_plane;
 mod value;
+mod yaml;
 
+pub use contracts::{Contract, ContractMix, Contracts, FirstRenewal, IncludedData, Rates, Then};
 pub use events::{
     EXCHANGES, EventInterface, EventPattern, Exchange, Kind, REPORTS, Reports, SeenKind,
 };
 pub use faults::{FaultInterface, MessageEffect, MessageFault};
 pub use file::{Added, Growth, OpenScenario, duration};
 pub use groups::{Group, Member};
+pub use limits::{
+    CellChange, CellLimits, FunctionChange, FunctionLimits, LimitChange, Limited, LinkChange,
+    LinkLimits, NetworkLimits, NewLimit, Quantity, UserPlaneChange, UserPlaneLimits,
+};
 pub use live::{
     Access, Block, Configuration, HomeNetworkKeySection, InvalidBlock, KeyFile, Limits,
     LiveCapture, N2, N6, SctpChoice, SubscriberSection,
 };
+pub use presets::Preset;
 pub use profile::{Mix, Portion, Profile};
 pub use protection::{Protection, RadioProtection, UserTraffic};
-pub use radio::{Movement, Radio, Site};
-pub use server::{RunLimitsConfiguration, ServerConfiguration, TlsFiles};
+pub use radio::{Movement, Neighbors, Radio, Site};
+pub use server::{RecordingsConfiguration, RunLimitsConfiguration, ServerConfiguration, TlsFiles};
 pub use start::{Anchor, Span, Start, When};
 pub use timeline::{
-    NamedStep, Part, PhoneRate, PolicyChange, Repeat, Spread, Stage, Step, What, Who, Withdrawal,
+    NamedStep, Part, PhoneRate, PolicyChange, RateChange, Repeat, Spread, Stage, Step, What, Who,
+    Withdrawal,
 };
-pub use traffic::{
-    BurstSize, Device, FirstBurst, GroupStream, GroupTraffic, stream_key, traffic_key,
-};
+pub use traffic::{BurstSize, FirstBurst, GroupStream, GroupTraffic, stream_key, traffic_key};
 pub use user_plane::{Upf, UpfChoice};
 pub use value::Value;
 
@@ -78,6 +87,9 @@ pub struct Scenario {
     /// What the radio is like. If absent, every phone hears its gNB.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub radio: Option<Radio>,
+    /// What cells and links can carry.
+    #[serde(skip_serializing_if = "NetworkLimits::is_default")]
+    pub limits: NetworkLimits,
     /// Simulated base stations by name.
     pub gnbs: BTreeMap<Name, Gnb>,
     /// Groups of simulated base stations by name. [`Scenario::gnbs`] has all of theirs too.
@@ -86,6 +98,9 @@ pub struct Scenario {
     /// Simulated phones that the file lists one by one, by name.
     /// [`Scenario::every_phone`] also has those of the groups.
     pub phones: BTreeMap<Name, Phone>,
+    /// What the network lets phones do, by the name of the contract.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub contracts: BTreeMap<Name, Contract>,
     /// Groups of simulated phones by name.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub groups: BTreeMap<Name, Group>,
@@ -112,6 +127,13 @@ pub struct Network {
     /// usual.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub periodic_update: Option<Duration>,
+    /// After how long without a packet a data session gives its radio back, although the phone is
+    /// connected. If absent, never.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub session_inactivity_timer: Option<Duration>,
+    /// Whether gNBs tell the core each time that a phone starts or stops resting.
+    #[serde(skip_serializing_if = "core::ops::Not::not")]
+    pub report_rests: bool,
     /// The function that decides what data sessions may do. If absent, they stay as they were
     /// opened.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -165,6 +187,9 @@ pub struct Gnb {
     /// If absent, never.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub inactivity_timer: Option<Duration>,
+    /// After how long without a message or packet it lets a phone rest. If absent, never.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rest_after: Option<Duration>,
     /// The gNBs to which it is connected over Xn, if both want that. If absent, all that phones
     /// can go to from here. Only possible if [`Scenario::radio`] is present.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -173,6 +198,10 @@ pub struct Gnb {
     /// otherwise.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub site: Option<Site>,
+    /// What its cell carries, its links to the core, and what it sends to other gNBs. If absent, what
+    /// [`Scenario::limits`] says.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub limits: Option<Limited>,
     /// What it cannot do for the packets of phones.
     #[serde(skip_serializing_if = "BTreeSet::is_empty")]
     pub cannot_protect: BTreeSet<RadioProtection>,
@@ -212,8 +241,12 @@ pub struct Phone {
     /// gives it the default one.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub requested_slices: Vec<Snssai>,
-    /// How it moves, if its group says so. This is not a part of the hash, because no listed
-    /// phone has it.
+    /// Its contract, one of [`Scenario::contracts`]. If absent, the usual rates count for it. This is not a
+    /// part of the hash, because no phone in [`Scenario::phones`] has one.
+    #[serde(skip)]
+    pub contract: Option<Name>,
+    /// How it moves, if it is somewhere. This is not a part of the hash, because no phone in
+    /// [`Scenario::phones`] has it.
     #[serde(skip)]
     pub movement: Option<Box<Movement>>,
 }
@@ -372,6 +405,12 @@ pub enum Action {
     Ping(Ping),
     /// The phone moves like this from now on.
     Move(Mobility),
+    /// The phone may use this many more octets before its included data counts as used up.
+    AddData(u64),
+    /// This many octets of its data are gone, or all that is left.
+    UseUpData(Option<u64>),
+    /// A new period of its data begins.
+    RenewData,
     /// The phone does what no honest one does. Until it registers again, nobody can say in
     /// which state it is.
     Misbehave(Misbehavior),
@@ -484,7 +523,7 @@ pub struct Size {
     pub phones: u64,
     /// The gNBs.
     pub gnbs: usize,
-    /// The steps that strike messages, or that restart or disconnect a node.
+    /// The steps that strike messages, or that restart, switch off or disconnect a node.
     pub faults: usize,
     /// What phones are told to do, one by one, and each round of steps for others that repeat.
     pub phone_steps: u64,
@@ -544,11 +583,6 @@ impl Name {
     /// The most characters that a name has.
     const MAX_LENGTH: usize = 63;
 
-    /// One of our own, which has to be valid.
-    pub(crate) fn known(name: &str) -> Self {
-        Self(name.to_owned())
-    }
-
     /// The name as text.
     #[must_use]
     pub fn as_str(&self) -> &str {
@@ -587,6 +621,64 @@ impl Borrow<str> for Name {
 }
 
 impl fmt::Display for Name {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+/// The name of a profile. That of a preset has its version, such as `simple_phone/1`. Any other is
+/// like a [`Name`].
+#[derive(
+    Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, JsonSchema,
+)]
+#[serde(try_from = "String")]
+#[schemars(!try_from)]
+pub struct ProfileName(
+    #[schemars(regex(pattern = r"^([a-z0-9-]{1,63}|[a-z0-9_]{1,63}/[1-9][0-9]{0,3})$"))] String,
+);
+
+impl ProfileName {
+    /// The name as text.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+
+    /// The name of a preset without its version, and the version. `None` if this is no preset.
+    fn preset(&self) -> Option<(&str, &str)> {
+        self.0.split_once('/')
+    }
+}
+
+impl TryFrom<String> for ProfileName {
+    type Error = String;
+
+    fn try_from(text: String) -> Result<Self, String> {
+        let fits = |part: &str, other: u8| {
+            let allowed = |b: u8| b.is_ascii_lowercase() || b.is_ascii_digit() || b == other;
+            (1..=Name::MAX_LENGTH).contains(&part.len()) && part.bytes().all(allowed)
+        };
+        let is_valid = match text.split_once('/') {
+            None => fits(&text, b'-'),
+            Some((name, version)) => {
+                let is_number = version.bytes().all(|b| b.is_ascii_digit());
+                let is_plain = (1..=4).contains(&version.len()) && !version.starts_with('0');
+                fits(name, b'_') && is_number && is_plain
+            }
+        };
+        if is_valid {
+            Ok(Self(text))
+        } else {
+            Err(format!(
+                "invalid name {text:?}, expected 1 to 63 lowercase letters, digits and hyphens, \
+                 or a preset with its version, such as {}",
+                presets::EXAMPLE
+            ))
+        }
+    }
+}
+
+impl fmt::Display for ProfileName {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(&self.0)
     }

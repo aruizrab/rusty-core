@@ -2,6 +2,7 @@
 # Say whether main passes its checks, or since which commit it does not, and fail then. For each workflow
 # its newest finished run counts, since a later commit has the earlier ones in it. A run that is run again
 # still counts as failed. A run for a pull request can come from a branch of a fork that is called main.
+# If main passes, it also shows a stop from the top of issue 938, a part of the text whose heading begins with "# STOP".
 # Usage: scripts/main-state.sh
 set -euo pipefail
 
@@ -18,3 +19,4 @@ jq -rs '
     else (["main is broken, so nothing else lands:",
       ($broken[] | "- \(.name) fails since \(.head_sha[:8]) \(.head_commit.message | split("\n")[0])\n  \(.html_url)")] | join("\n") + "\n" | halt_error(1))
     end' <<<"$runs"
+gh api repos/aruizrab/rusty-core/issues/938 -q .body | tr -d '\r' | awk '/^# / { stop = /^# STOP/ } stop'

@@ -28,5 +28,5 @@ mod state;
 
 pub use budget::{Budget, Meter, advance_within};
 pub use pace::{Pace, Speed};
-pub use playback::{ChangeError, Place, Playback, Progress, Recorded, StartError, Until};
+pub use playback::{ChangeError, Place, Playback, Progress, Recorded, Rest, StartError, Until};
 pub use snapshot::{RestoreError, Restoring, SaveError, Snapshot};

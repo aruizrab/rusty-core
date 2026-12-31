@@ -3,7 +3,7 @@
 use std::{
     collections::BTreeSet,
     net::{Ipv4Addr, Ipv6Addr},
-    num::NonZeroU8,
+    num::{NonZeroU8, NonZeroU16},
 };
 
 use proptest::{
@@ -15,7 +15,7 @@ use proptest::{
 use rusty_core_codec::{
     eap,
     nas::{self, sm},
-    ngap,
+    ngap, rrc,
     sbi::Challenge,
     session::{
         Ambr, Arp, ArpPriority, BitRate, CheckedRate, CheckedRates, FiveQi, FlowRates, Protected,
@@ -267,6 +267,23 @@ fn ue_ids() -> impl Strategy<Value = (ngap::AmfUeNgapId, ngap::RanUeNgapId)> {
     })
 }
 
+fn ngap_capabilities() -> impl Strategy<Value = ngap::UeSecurityCapabilities> {
+    any::<[u16; 4]>().prop_map(|[a, b, c, d]| ngap::UeSecurityCapabilities {
+        nr_encryption: a,
+        nr_integrity: b,
+        eutra_encryption: c,
+        eutra_integrity: d,
+    })
+}
+
+/// From what the next gNB makes its key.
+fn next_key() -> impl Strategy<Value = ngap::SecurityContext> {
+    (0..8_u8, any::<[u8; 32]>()).prop_map(|(count, key)| ngap::SecurityContext {
+        chaining_count: count.try_into().unwrap(),
+        next_hop: ngap::KGnb::from_bytes(key),
+    })
+}
+
 /// Mostly short, sometimes so long that its length takes more octets.
 fn nas_octets() -> impl Strategy<Value = Vec<u8>> {
     prop_oneof![
@@ -377,6 +394,23 @@ pub(crate) fn modify_response_transfer() -> impl Strategy<Value = ngap::ModifyRe
     })
 }
 
+pub(crate) fn modify_indication_transfer() -> impl Strategy<Value = ngap::ModifyIndicationTransfer>
+{
+    (tunnel(), vec(flow(0), 1..=64))
+        .prop_map(|(downlink, flows)| ngap::ModifyIndicationTransfer { downlink, flows })
+}
+
+pub(crate) fn modify_confirm_transfer() -> impl Strategy<Value = ngap::ModifyConfirmTransfer> {
+    let failed = vec((flow(0), cause()), 0..=64);
+    (vec(flow(0), 1..=64), tunnel(), failed).prop_map(|(flows, uplink, failed_flows)| {
+        ngap::ModifyConfirmTransfer {
+            flows,
+            uplink,
+            failed_flows,
+        }
+    })
+}
+
 pub(crate) fn setup_failure_transfer() -> impl Strategy<Value = ngap::SetupFailureTransfer> {
     (cause(), of(diagnostics()))
         .prop_map(|(cause, diagnostics)| ngap::SetupFailureTransfer { cause, diagnostics })
@@ -483,10 +517,6 @@ fn handover_message() -> impl Strategy<Value = ngap::Message> {
             transfer,
         }
     });
-    let security = (0..8_u8, any::<[u8; 32]>()).prop_map(|(count, key)| ngap::SecurityContext {
-        chaining_count: count.try_into().unwrap(),
-        next_hop: ngap::KGnb::from_bytes(key),
-    });
     let nas = of(nas_octets().prop_map(ngap::NasPdu));
     prop_oneof![
         (
@@ -543,33 +573,28 @@ fn handover_message() -> impl Strategy<Value = ngap::Message> {
                 }
             ),
         (
-            (ue_ids(), kind(), cause(), ngap_ambr(), any::<[u16; 4]>()),
-            (security, any::<bool>(), nas),
+            (ue_ids(), kind(), cause(), ngap_ambr(), ngap_capabilities()),
+            (next_key(), any::<bool>(), nas),
             vec(taken, 1..=16),
             slices(8),
             container(),
-            guami()
+            (guami(), resting())
         )
             .prop_map(
                 |(
-                    ((amf_ue_id, _), handover_type, cause, ue_ambr, [a, b, c, d]),
+                    ((amf_ue_id, _), handover_type, cause, ue_ambr, security_capabilities),
                     (security_context, has_new_key, nas),
                     sessions,
                     allowed_slices,
                     container,
-                    guami,
+                    (guami, (assistance, reports)),
                 )| {
                     ngap::HandoverRequest {
                         amf_ue_id,
                         handover_type,
                         cause: Some(cause),
                         ue_ambr,
-                        security_capabilities: ngap::UeSecurityCapabilities {
-                            nr_encryption: a,
-                            nr_integrity: b,
-                            eutra_encryption: c,
-                            eutra_integrity: d,
-                        },
+                        security_capabilities,
                         security_context,
                         has_new_key,
                         nas,
@@ -577,6 +602,8 @@ fn handover_message() -> impl Strategy<Value = ngap::Message> {
                         allowed_slices,
                         container,
                         guami,
+                        assistance,
+                        reports,
                     }
                     .into()
                 }
@@ -601,6 +628,141 @@ fn handover_message() -> impl Strategy<Value = ngap::Message> {
                     .into()
                 }
             ),
+    ]
+}
+
+/// What follows the preparation of a handover, and what refuses it.
+fn handover_step() -> impl Strategy<Value = ngap::Message> {
+    let status = || Just(super::samples::bearer_status());
+    prop_oneof![
+        (ue_ids(), cause(), of(diagnostics())).prop_map(
+            |((amf_ue_id, ran_ue_id), cause, diagnostics)| {
+                ngap::HandoverPreparationFailure {
+                    amf_ue_id,
+                    ran_ue_id,
+                    cause: Some(cause),
+                    diagnostics,
+                }
+                .into()
+            }
+        ),
+        (ue_ids(), cause(), of(diagnostics())).prop_map(|((amf_ue_id, _), cause, diagnostics)| {
+            ngap::HandoverFailure {
+                amf_ue_id,
+                cause: Some(cause),
+                diagnostics,
+            }
+            .into()
+        }),
+        (ue_ids(), location()).prop_map(|((amf_ue_id, ran_ue_id), location)| {
+            ngap::HandoverNotify {
+                amf_ue_id,
+                ran_ue_id,
+                location: Some(location),
+            }
+            .into()
+        }),
+        (ue_ids(), status()).prop_map(|((amf_ue_id, ran_ue_id), status)| {
+            ngap::UplinkRanStatusTransfer {
+                amf_ue_id,
+                ran_ue_id,
+                status,
+            }
+            .into()
+        }),
+        (ue_ids(), status()).prop_map(|((amf_ue_id, ran_ue_id), status)| {
+            ngap::DownlinkRanStatusTransfer {
+                amf_ue_id,
+                ran_ue_id,
+                status,
+            }
+            .into()
+        }),
+        (ue_ids(), cause()).prop_map(|((amf_ue_id, ran_ue_id), cause)| {
+            ngap::HandoverCancel {
+                amf_ue_id,
+                ran_ue_id,
+                cause: Some(cause),
+            }
+            .into()
+        }),
+        (ue_ids(), of(diagnostics())).prop_map(|((amf_ue_id, ran_ue_id), diagnostics)| {
+            ngap::HandoverCancelAcknowledge {
+                amf_ue_id,
+                ran_ue_id,
+                diagnostics,
+            }
+            .into()
+        }),
+    ]
+}
+
+fn path_switch() -> impl Strategy<Value = ngap::Message> {
+    prop_oneof![
+        (
+            ue_ids(),
+            location(),
+            ngap_capabilities(),
+            session_items(),
+            of(session_items())
+        )
+            .prop_map(
+                |((amf_ue_id, ran_ue_id), location, capabilities, sessions, failed)| {
+                    ngap::PathSwitchRequest {
+                        ran_ue_id,
+                        amf_ue_id,
+                        location: Some(location),
+                        security_capabilities: Some(capabilities),
+                        sessions,
+                        failed,
+                    }
+                    .into()
+                }
+            ),
+        (
+            (ue_ids(), of(ngap_capabilities()), next_key(), any::<bool>()),
+            session_items(),
+            of(session_items()),
+            slices(8),
+            of(diagnostics()),
+            resting()
+        )
+            .prop_map(
+                |(
+                    ((amf_ue_id, ran_ue_id), security_capabilities, security_context, has_new_key),
+                    switched,
+                    released,
+                    allowed_slices,
+                    diagnostics,
+                    (assistance, reports),
+                )| {
+                    ngap::PathSwitchRequestAcknowledge {
+                        amf_ue_id,
+                        ran_ue_id,
+                        security_capabilities,
+                        security_context,
+                        has_new_key,
+                        switched: Some(switched),
+                        released,
+                        allowed_slices,
+                        diagnostics,
+                        assistance,
+                        reports,
+                    }
+                    .into()
+                }
+            ),
+        (ue_ids(), session_items(), of(diagnostics())).prop_map(
+            |((amf_ue_id, ran_ue_id), released, diagnostics)| {
+                ngap::PathSwitchRequestFailure {
+                    amf_ue_id,
+                    ran_ue_id,
+                    released: Some(released),
+                    diagnostics,
+                }
+                .into()
+            }
+        ),
     ]
 }
 
@@ -654,24 +816,92 @@ fn session_change() -> impl Strategy<Value = ngap::Message> {
                     .into()
                 }
             ),
+        (ue_ids(), session_items(), of(location())).prop_map(
+            |((amf_ue_id, ran_ue_id), sessions, location)| {
+                ngap::PduSessionResourceModifyIndication {
+                    amf_ue_id,
+                    ran_ue_id,
+                    sessions,
+                    location,
+                }
+                .into()
+            }
+        ),
+        (
+            ue_ids(),
+            of(session_items()),
+            of(session_items()),
+            of(diagnostics())
+        )
+            .prop_map(|((amf_ue_id, ran_ue_id), modified, failed, diagnostics)| {
+                ngap::PduSessionResourceModifyConfirm {
+                    amf_ue_id,
+                    ran_ue_id,
+                    modified,
+                    failed,
+                    diagnostics,
+                }
+                .into()
+            }),
     ]
+}
+
+fn rrc_state() -> impl Strategy<Value = ngap::RrcState> {
+    select(ngap::RrcState::ALL)
+}
+
+/// What the AMF says so that a phone may rest.
+fn resting() -> impl Strategy<
+    Value = (
+        Option<ngap::InactiveAssistance>,
+        Option<ngap::InactiveReports>,
+    ),
+> {
+    let seconds = (select(vec![2, 30, 60, 600, 3600, 36_000]), 0..32_u32);
+    let every = of(seconds.prop_map(|(unit, count)| unit * count));
+    let assistance = (s_tmsi(), of(select(ngap::PagingDrx::ALL)), every, tais()).prop_map(
+        |(s_tmsi, drx, every, areas)| ngap::InactiveAssistance {
+            index: s_tmsi.into(),
+            drx,
+            periodic_update: every
+                .map_or(ngap::PeriodicUpdate::Never, ngap::PeriodicUpdate::Seconds),
+            areas,
+        },
+    );
+    (of(assistance), of(select(ngap::InactiveReports::ALL)))
 }
 
 fn context_changes() -> impl Strategy<Value = ngap::Message> {
     prop_oneof![
-        (ue_ids(), of(ngap_ambr())).prop_map(|((amf_ue_id, ran_ue_id), ue_ambr)| {
-            ngap::UeContextModificationRequest {
-                amf_ue_id,
-                ran_ue_id,
-                ue_ambr,
+        (ue_ids(), of(ngap_ambr()), resting()).prop_map(
+            |((amf_ue_id, ran_ue_id), ue_ambr, (assistance, reports))| {
+                ngap::UeContextModificationRequest {
+                    amf_ue_id,
+                    ran_ue_id,
+                    ue_ambr,
+                    assistance,
+                    reports,
+                }
+                .into()
             }
-            .into()
-        }),
-        (ue_ids(), of(location()), of(diagnostics())).prop_map(
-            |((amf_ue_id, ran_ue_id), location, diagnostics)| {
+        ),
+        (ue_ids(), rrc_state(), location()).prop_map(
+            |((amf_ue_id, ran_ue_id), state, location)| {
+                ngap::RrcInactiveTransitionReport {
+                    amf_ue_id,
+                    ran_ue_id,
+                    state: Some(state),
+                    location: Some(location),
+                }
+                .into()
+            }
+        ),
+        (ue_ids(), of(rrc_state()), of(location()), of(diagnostics())).prop_map(
+            |((amf_ue_id, ran_ue_id), state, location, diagnostics)| {
                 ngap::UeContextModificationResponse {
                     amf_ue_id,
                     ran_ue_id,
+                    state,
                     location,
                     diagnostics,
                 }
@@ -774,11 +1004,14 @@ fn session_message() -> impl Strategy<Value = ngap::Message> {
 }
 
 pub(crate) fn ngap_message() -> impl Strategy<Value = ngap::Message> {
+    // Together, they are too large for the stack of a test.
     prop_oneof![
-        6 => other_ngap_message(),
-        2 => session_message(),
-        2 => handover_message(),
-        1 => reset_message(),
+        6 => other_ngap_message().boxed(),
+        2 => session_message().boxed(),
+        2 => handover_message().boxed(),
+        2 => handover_step().boxed(),
+        1 => path_switch().boxed(),
+        1 => reset_message().boxed(),
     ]
 }
 
@@ -822,12 +1055,7 @@ fn other_ngap_message() -> impl Strategy<Value = ngap::Message> {
     let gnb = (plmn(), gnb_id()).prop_map(|(plmn, gnb)| ngap::GlobalGnbId { plmn, gnb });
     let served = (guami(), weighted(0.2, name()))
         .prop_map(|(guami, backup_amf)| ngap::ServedGuami { guami, backup_amf });
-    let capabilities = any::<[u16; 4]>().prop_map(|[a, b, c, d]| ngap::UeSecurityCapabilities {
-        nr_encryption: a,
-        nr_integrity: b,
-        eutra_encryption: c,
-        eutra_integrity: d,
-    });
+    let capabilities = ngap_capabilities();
     let released = ue_ids().prop_flat_map(|(amf, ran)| {
         prop_oneof![
             Just(ngap::UeNgapIds::Pair { amf, ran }),
@@ -936,10 +1164,19 @@ fn other_ngap_message() -> impl Strategy<Value = ngap::Message> {
             slices(8),
             capabilities,
             any::<[u8; 32]>(),
-            of(nas())
+            of(nas()),
+            resting()
         )
             .prop_map(
-                |((amf_ue_id, ran_ue_id), guami, allowed_slices, capabilities, key, nas)| {
+                |(
+                    (amf_ue_id, ran_ue_id),
+                    guami,
+                    allowed_slices,
+                    capabilities,
+                    key,
+                    nas,
+                    (assistance, reports),
+                )| {
                     ngap::InitialContextSetupRequest {
                         amf_ue_id,
                         ran_ue_id,
@@ -948,6 +1185,8 @@ fn other_ngap_message() -> impl Strategy<Value = ngap::Message> {
                         security_capabilities: capabilities,
                         key: ngap::KGnb::from_bytes(key),
                         nas,
+                        assistance,
+                        reports,
                     }
                     .into()
                 }
@@ -1079,6 +1318,12 @@ fn session_set() -> impl Strategy<Value = BTreeSet<PduSessionId>> {
     vec(session(), 0..=4).prop_map(|sessions| sessions.into_iter().collect())
 }
 
+/// T3346 in seconds, in each of its units (TS 24.008 table 10.5.163).
+fn wait() -> impl Strategy<Value = NonZeroU16> {
+    (1_u16..=31, prop::sample::select(vec![2, 60, 360]))
+        .prop_map(|(value, unit)| NonZeroU16::new(value * unit).unwrap())
+}
+
 #[expect(clippy::too_many_lines, reason = "a table with one entry per message")]
 pub(crate) fn nas_message() -> impl Strategy<Value = nas::Message> {
     use nas::{AccessType, Algorithm, IdentityType, RegistrationKind};
@@ -1185,10 +1430,11 @@ pub(crate) fn nas_message() -> impl Strategy<Value = nas::Message> {
                 }
             ),
         Just(nas::RegistrationComplete.into()),
-        (gmm_cause(), refused_slices()).prop_map(|(cause, refused_slices)| {
+        (gmm_cause(), refused_slices(), of(wait())).prop_map(|(cause, refused_slices, wait)| {
             nas::RegistrationReject {
                 cause,
                 refused_slices,
+                wait,
             }
             .into()
         }),
@@ -1223,14 +1469,17 @@ pub(crate) fn nas_message() -> impl Strategy<Value = nas::Message> {
             }
         ),
         Just(nas::DeregistrationAccept.into()),
-        (any::<bool>(), left, of(gmm_cause())).prop_map(|(register_again, access, cause)| {
-            nas::NetworkDeregistrationRequest {
-                register_again,
-                access,
-                cause,
+        (any::<bool>(), left, of(gmm_cause()), of(wait())).prop_map(
+            |(register_again, access, cause, wait)| {
+                nas::NetworkDeregistrationRequest {
+                    register_again,
+                    access,
+                    cause,
+                    wait,
+                }
+                .into()
             }
-            .into()
-        }),
+        ),
         Just(nas::NetworkDeregistrationAccept.into()),
         (key_set(), abba(), authentication_challenge()).prop_map(|(key_set, abba, challenge)| {
             nas::AuthenticationRequest {
@@ -1300,11 +1549,14 @@ pub(crate) fn nas_message() -> impl Strategy<Value = nas::Message> {
             }
             .into()
         }),
-        (gmm_cause(), of(session_set())).prop_map(|(cause, sessions)| nas::ServiceReject {
-            cause,
-            sessions
-        }
-        .into()),
+        (gmm_cause(), of(session_set()), of(wait())).prop_map(|(cause, sessions, wait)| {
+            nas::ServiceReject {
+                cause,
+                sessions,
+                wait,
+            }
+            .into()
+        }),
         gmm_cause().prop_map(|cause| nas::GmmStatus { cause }.into()),
         (session(), nas_octets(), of(request), of(slice()), of(dnn())).prop_map(
             |(session, payload, request, slice, dnn)| {
@@ -1916,56 +2168,80 @@ fn xnap_modification() -> impl Strategy<Value = xnap::Message> {
     prop_oneof![request, acknowledge]
 }
 
+fn xnap_forwarded() -> impl Strategy<Value = Vec<xnap::SessionForwarding>> {
+    let one = (session(), xnap_forwarding());
+    let one = one.prop_map(|(session, forwarding)| xnap::SessionForwarding {
+        session,
+        forwarding,
+    });
+    vec(one, 1..8)
+}
+
+fn xnap_changed() -> impl Strategy<Value = xnap::AfterChange> {
+    let one = (session(), of(xnap_forwarding()));
+    let one = one.prop_map(|(session, forwarding)| xnap::ChangedSession {
+        session,
+        forwarding,
+    });
+    vec(one, 1..8).prop_map(xnap::AfterChange)
+}
+
 /// What refuses or confirms something about a phone with two gNBs.
 fn xnap_answer_of_two() -> impl Strategy<Value = xnap::Message> {
     let parts = (xnap_id(), xnap_id(), of(xnap_cause()), of(diagnostics()));
-    (parts, 0..3_u8).prop_map(|((first_id, second_id, cause, diagnostics), kind)| {
-        if cause.is_none() {
-            return match kind {
-                0 => xnap::SNodeModificationConfirm {
+    let forwarded = of(xnap_forwarded());
+    (parts, forwarded, of(xnap_changed()), 0..3_u8).prop_map(
+        |((first_id, second_id, cause, diagnostics), forwarded, moved, kind)| {
+            if cause.is_none() {
+                return match kind {
+                    0 => xnap::SNodeModificationConfirm {
+                        first_id,
+                        second_id,
+                        released: forwarded.map(xnap::AfterModification),
+                        diagnostics,
+                    }
+                    .into(),
+                    1 => xnap::SNodeReleaseConfirm {
+                        first_id,
+                        second_id,
+                        released: forwarded.map(xnap::AfterRelease),
+                        diagnostics,
+                    }
+                    .into(),
+                    _ => xnap::SNodeChangeConfirm {
+                        first_id,
+                        second_id,
+                        moved,
+                        diagnostics,
+                    }
+                    .into(),
+                };
+            }
+            match kind {
+                0 => xnap::SNodeModificationRequestReject {
                     first_id,
                     second_id,
+                    cause,
                     diagnostics,
                 }
                 .into(),
-                1 => xnap::SNodeReleaseConfirm {
+                1 => xnap::SNodeModificationRefuse {
                     first_id,
                     second_id,
+                    cause,
                     diagnostics,
                 }
                 .into(),
-                _ => xnap::SNodeChangeConfirm {
+                _ => xnap::SNodeChangeRefuse {
                     first_id,
                     second_id,
+                    cause,
                     diagnostics,
                 }
                 .into(),
-            };
-        }
-        match kind {
-            0 => xnap::SNodeModificationRequestReject {
-                first_id,
-                second_id,
-                cause,
-                diagnostics,
             }
-            .into(),
-            1 => xnap::SNodeModificationRefuse {
-                first_id,
-                second_id,
-                cause,
-                diagnostics,
-            }
-            .into(),
-            _ => xnap::SNodeChangeRefuse {
-                first_id,
-                second_id,
-                cause,
-                diagnostics,
-            }
-            .into(),
-        }
-    })
+        },
+    )
 }
 
 /// What starts something about a phone with two gNBs, and is small.
@@ -2044,8 +2320,79 @@ fn xnap_rest_of_two() -> impl Strategy<Value = xnap::Message> {
     )
 }
 
+fn xnap_rested() -> impl Strategy<Value = xnap::Message> {
+    let identity = || (any::<u32>(), any::<u32>()).prop_map(|(a, b)| rrc::InactiveRnti::new(a, b));
+    let cell = || (0..1_u64 << 36).prop_map(|cell| ngap::CellIdentity::try_from(cell).unwrap());
+    let phone = (identity(), any::<u16>(), 0..=1007_u16);
+    let phone = phone.prop_map(|(identity, c_rnti, pci)| xnap::RestedPhone {
+        identity,
+        c_rnti,
+        pci,
+    });
+    let request =
+        (xnap_id(), phone, any::<[u8; 2]>(), cell()).prop_map(|(target_id, phone, code, cell)| {
+            xnap::RetrieveUeContextRequest {
+                target_id,
+                phone,
+                code: xnap::ResumeCode(code),
+                cell: xnap::AnyCell(cell),
+            }
+            .into()
+        });
+    let ids = || (xnap_id(), xnap_id());
+    let response = (ids(), guami(), xnap_context(), of(diagnostics())).prop_map(
+        |((target_id, source_id), guami, context, diagnostics)| {
+            xnap::RetrieveUeContextResponse {
+                target_id,
+                source_id,
+                guami,
+                context: xnap::RestedContext(context),
+                diagnostics,
+            }
+            .into()
+        },
+    );
+    let failure =
+        (xnap_id(), xnap_cause(), of(diagnostics())).prop_map(|(target_id, cause, diagnostics)| {
+            xnap::RetrieveUeContextFailure {
+                target_id,
+                cause: Some(cause),
+                diagnostics,
+            }
+            .into()
+        });
+    let address = (session(), of(xnap_forwarding()));
+    let address = address.prop_map(|(session, forwarding)| xnap::AddressForSession {
+        session,
+        forwarding,
+    });
+    let addresses =
+        (ids(), vec(address, 1..=256)).prop_map(|((target_id, source_id), sessions)| {
+            xnap::XnUAddressIndication {
+                target_id,
+                source_id,
+                sessions,
+            }
+            .into()
+        });
+    let area = (plmn(), vec(cell(), 1..=32));
+    let page = (s_tmsi(), identity(), select(ngap::PagingDrx::ALL), area).prop_map(
+        |(s_tmsi, identity, drx, (plmn, cells))| {
+            xnap::RanPaging {
+                index: s_tmsi.into(),
+                phone: Some(xnap::CalledPhone(identity)),
+                drx: Some(drx),
+                area: xnap::CalledArea { plmn, cells },
+            }
+            .into()
+        },
+    );
+    prop_oneof![request, response, failure, addresses, page]
+}
+
 pub(crate) fn xnap_message() -> impl Strategy<Value = xnap::Message> {
     prop_oneof![
+        xnap_rested(),
         xnap_handover(),
         xnap_setup(),
         xnap_refusal(),

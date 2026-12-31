@@ -7,7 +7,10 @@ use rusty_core_codec::session::{BitRate, FiveQi};
 use rusty_core_types::{Snssai, Tac};
 use serde::{Deserialize, Serialize};
 
-use crate::{Action, MessageFault, Name, Scenario, Span, Start, as_nanos, is_off};
+use crate::{
+    Action, FunctionLimits, LimitChange, Limited, MessageFault, Name, ProfileName, Scenario, Span,
+    Start, as_nanos, is_off,
+};
 
 /// Something that happens, under its name in [`Scenario::timeline`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -78,6 +81,8 @@ pub enum What {
     /// All phones may use something else in all their data sessions together. No two steps do that
     /// at the same time.
     ChangePhoneRate(PhoneRate),
+    /// A cell or links carry something else. If several steps change the same number, the one that began last counts.
+    ChangeLimits(LimitChange),
 }
 
 /// Who does a step. They are chosen when it begins, and have to fit to everything here.
@@ -89,7 +94,10 @@ pub struct Who {
     pub of: Vec<Name>,
     /// A phone with one of these profiles, sorted. Any if empty.
     #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub profiles: Vec<Name>,
+    pub profiles: Vec<ProfileName>,
+    /// A phone with one of these contracts, sorted. Any if empty.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub contracts: Vec<Name>,
     /// A phone that uses one of these gNBs at that moment. Any if empty.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub at_gnb: Vec<Name>,
@@ -191,6 +199,15 @@ pub struct PhoneRate {
     pub downlink: Option<BitRate>,
 }
 
+/// A rate that a step sets.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RateChange {
+    /// That of each data session of a slice.
+    Sessions(PolicyChange),
+    /// That of all data sessions of a phone together.
+    Phones(PhoneRate),
+}
+
 /// How the recording of a run calls a step.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
@@ -202,17 +219,37 @@ pub struct NamedStep {
     /// Whether what it does says itself that something strikes or misbehaves. Otherwise, the step
     /// is all that says so.
     pub shows_itself: bool,
-    /// As [`Step::interferes`].
+    /// The limit that it changes, if it does that.
+    pub limits: Option<LimitChange>,
+    /// The rate that it sets, if it does that.
+    pub rates: Option<RateChange>,
+    /// As [`Step::interferes`], but not if it changes a limit.
     pub interferes: bool,
 }
 
 impl Step {
+    /// The rate that it sets, if it does that.
+    #[must_use]
+    pub fn sets_rate(&self) -> Option<RateChange> {
+        match &self.what {
+            What::ChangePolicy(change) if change.uplink.is_some() || change.downlink.is_some() => {
+                Some(RateChange::Sessions(change.clone()))
+            }
+            What::ChangePhoneRate(rate) => Some(RateChange::Phones(rate.clone())),
+            _ => None,
+        }
+    }
+
     /// Whether it gets in the way of nodes that do what they should, so that nobody can say what
     /// comes out of it.
     #[must_use]
     pub const fn interferes(&self) -> bool {
         match self.what {
-            What::Messages(_) | What::Restart(_) | What::Disconnect(_) | What::Fail(_) => true,
+            What::Messages(_)
+            | What::Restart(_)
+            | What::Disconnect(_)
+            | What::Fail(_)
+            | What::ChangeLimits(_) => true,
             What::Phones { .. }
             | What::HandOver { .. }
             | What::SwitchOn(_)
@@ -248,6 +285,32 @@ impl Who {
 }
 
 impl Scenario {
+    /// Whether something in the network has a limit or takes time, from the start or because of a step.
+    #[must_use]
+    pub fn has_limits(&self) -> bool {
+        let mut steps = self.timeline.values();
+        self.starts_with_limits()
+            || steps
+                .any(|step| matches!(&step.what, What::ChangeLimits(change) if change.sets_limit()))
+    }
+
+    /// Whether phones, gNBs and UPFs keep to the rates that the core tells them, and drop what is more (ADR 23). In
+    /// a scenario that says nothing about rates, nobody does.
+    #[must_use]
+    pub fn enforces_rates(&self) -> bool {
+        let mut steps = self.timeline.values();
+        !self.contracts.is_empty() || steps.any(|step| step.sets_rate().is_some())
+    }
+
+    /// The same as [`Self::has_limits`], but only from the start.
+    #[must_use]
+    pub fn starts_with_limits(&self) -> bool {
+        let own = self.gnbs.values().filter_map(|gnb| gnb.limits.as_ref());
+        let mut limits = own.chain([&self.limits.all]);
+        limits.any(Limited::limits_something)
+            || (self.limits.functions.values()).any(FunctionLimits::limits_something)
+    }
+
     /// How the recording calls each step, at the place of its number.
     #[must_use]
     pub fn named_steps(&self) -> Vec<NamedStep> {
@@ -255,15 +318,20 @@ impl Scenario {
         let steps = steps.map(|(name, step)| NamedStep {
             name: name.to_string(),
             fault: step.fault,
-            interferes: step.interferes(),
-            shows_itself: step.interferes()
-                || matches!(
-                    step.what,
-                    What::Phones {
-                        action: Action::Misbehave(_),
-                        ..
-                    }
-                ),
+            limits: match &step.what {
+                What::ChangeLimits(change) => Some(change.clone()),
+                _ => None,
+            },
+            rates: step.sets_rate(),
+            interferes: step.interferes() && !matches!(step.what, What::ChangeLimits(_)),
+            shows_itself: match step.what {
+                What::Phones {
+                    action: Action::Misbehave(_),
+                    ..
+                } => true,
+                What::ChangeLimits(_) => false,
+                _ => step.interferes(),
+            },
         });
         steps.collect()
     }

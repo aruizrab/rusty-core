@@ -18,6 +18,7 @@ use rusty_core_codec::{
         UeSecurityCapability,
     },
     ngap::{NasPdu, RrcEstablishmentCause},
+    rrc::InactiveRnti,
     sbi::Challenge,
     traffic::IpPacket,
 };
@@ -28,7 +29,7 @@ use rusty_core_crypto::{
 use rusty_core_node::{EventKind, NodeId, Observer, RunEvent, Time};
 use rusty_core_sim::Sim;
 use rusty_core_types::{Guti, PduSessionId, Qfi, STmsi};
-use rusty_core_ue::{Command, Config, Downlink, Event, Message, Phone, Timer, Uplink};
+use rusty_core_ue::{Command, Config, Downlink, Event, Message, Phone, ResumeCause, Timer, Uplink};
 
 pub(crate) const GNB: NodeId = NodeId::new(1, 0);
 /// Where a phone that moves can go.
@@ -50,6 +51,8 @@ pub(crate) enum Did {
     Repeated(InitialMessage),
     /// It sent a packet in this flow of a data session.
     Packet(PduSessionId, Qfi, IpPacket),
+    /// It rested and asks its gNB to come back.
+    Resumes(InactiveRnti, ResumeCause),
     /// It dropped its connection.
     Left,
     Reported(Event),
@@ -60,6 +63,10 @@ struct Recorder {
     done: Vec<Raw>,
     /// Where the phone listens, which only few tests want to know.
     listening: Vec<Uplink>,
+    /// The same for calls of gNBs while it rests.
+    resting: Vec<Option<(NodeId, InactiveRnti)>>,
+    /// The gNB that has to say that it heard this attempt.
+    unheard: Option<(NodeId, u8)>,
 }
 
 enum Raw {
@@ -77,7 +84,19 @@ impl Observer<Phone> for Recorder {
                 (_, Message::Uplink(uplink @ (Uplink::Listen(_) | Uplink::StopListening(_)))) => {
                     return self.listening.push(uplink.clone());
                 }
-                (GNB | OTHER_GNB, Message::Uplink(uplink)) => Raw::Sent(uplink.clone()),
+                (gnb, Message::Uplink(Uplink::ListenForCall(identity))) => {
+                    self.resting.push(Some((gnb, *identity)));
+                    return;
+                }
+                (_, Message::Uplink(Uplink::StopListeningForCall(_))) => {
+                    return self.resting.push(None);
+                }
+                (GNB | OTHER_GNB, Message::Uplink(uplink)) => {
+                    if let Uplink::Connect { attempt, .. } = uplink {
+                        self.unheard = attempt.map(|attempt| (to, attempt));
+                    }
+                    Raw::Sent(uplink.clone())
+                }
                 (to, message) => panic!("the phone sent {message:?} to {to}"),
             },
             EventKind::Reported(event) => Raw::Reported(event.clone()),
@@ -97,6 +116,7 @@ pub(crate) fn config() -> Config {
         concealment_key: None,
         slices: Vec::new(),
         movement: None,
+        enforces_rates: false,
         traffic: None,
     }
 }
@@ -108,6 +128,10 @@ pub(crate) struct Bench {
     pub network: Option<SecurityContext>,
     /// The identity with which the phone waits to be called.
     pub listens: Option<STmsi>,
+    /// The gNB that calls the phone although another one let it rest, and with which identity.
+    pub rests_at: Option<(NodeId, InactiveRnti)>,
+    /// The last message to a gNB, except those about calls.
+    pub sent: Option<Uplink>,
 }
 
 impl Bench {
@@ -124,6 +148,8 @@ impl Bench {
             sim,
             network: None,
             listens: None,
+            rests_at: None,
+            sent: None,
         }
     }
 
@@ -189,14 +215,28 @@ impl Bench {
         self.wait(Duration::ZERO)
     }
 
+    /// The gNB says at the end that it heard the phone, if the phone waits for that.
     pub(crate) fn wait(&mut self, time: Duration) -> Vec<Did> {
         let mut recorder = Recorder::default();
-        self.sim
-            .run_until(self.sim.now().after(time), &mut recorder);
+        let end = self.sim.now().after(time);
+        self.sim.run_until(end, &mut recorder);
+        if let Some((gnb, attempt)) = recorder.unheard {
+            let heard = Message::Downlink(Downlink::Heard(attempt));
+            self.sim.send(gnb, PHONE, heard, &mut ());
+            self.sim.run_until(end, &mut recorder);
+        }
         for change in recorder.listening {
             match change {
                 Uplink::Listen(identity) => self.listens = Some(identity),
                 _ => self.listens = None,
+            }
+        }
+        if let Some(last) = recorder.resting.pop() {
+            self.rests_at = last;
+        }
+        for did in &recorder.done {
+            if let Raw::Sent(uplink) = did {
+                self.sent = Some(uplink.clone());
             }
         }
         let raw = recorder.done.into_iter();
@@ -217,6 +257,9 @@ impl Bench {
                 Some(network) => Did::Said(network.open(&octets).unwrap()),
                 None => Did::Said(Nas::decode(&octets).unwrap()),
             },
+            Raw::Sent(Uplink::Resume {
+                identity, cause, ..
+            }) => Did::Resumes(identity, cause),
             Raw::Sent(_) => Did::Left,
         })
         .collect()

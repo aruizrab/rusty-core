@@ -9,7 +9,8 @@ use rusty_core_codec::{
     sbi::{
         Request, RequestId,
         nsmf::{
-            self, FromGnb, HandoverState, SmContextRef, UpdateSmContext, Updated, UserPlaneState,
+            self, FromGnb, HandoverState, SmContextRef, ToGnb, UpdateSmContext, Updated,
+            UserPlaneState,
         },
     },
 };
@@ -39,6 +40,7 @@ impl Smf {
             gnb,
             user_plane,
             handover,
+            location,
             release,
             after: _,
         } = request.operation;
@@ -49,7 +51,8 @@ impl Smf {
         if self.is_overtaken(context, request.id, user_plane, handover, gnb.as_ref()) {
             let error = nsmf::Error::TimedOutRequest;
             let refusal = match gnb {
-                Some(FromGnb::PathSwitch(_)) => not_switched(error),
+                Some(FromGnb::PathSwitch(_)) => not_switched(ToGnb::PathNotSwitched, error),
+                Some(FromGnb::MoveTunnel(_)) => not_switched(ToGnb::TunnelNotMoved, error),
                 _ => update_error(error),
             };
             return self.answer_update(update, Err(refusal), ctx);
@@ -66,7 +69,12 @@ impl Smf {
             return self.hand_over(context, update, state, (nas.as_ref(), gnb.as_ref()), ctx);
         }
         match (nas, gnb) {
-            (None, None) => self.answer_update(update, Ok(Updated::default()), ctx),
+            (None, None) => {
+                if location.is_some() {
+                    self.phone_moved(context, ctx);
+                }
+                self.answer_update(update, Ok(Updated::default()), ctx);
+            }
             (Some(nas), None) => self.phone_said(context, update, &nas, ctx),
             (None, Some(FromGnb::SetUp(transfer))) => {
                 let response = SetupResponseTransfer::decode(&transfer.0).ok();
@@ -83,9 +91,12 @@ impl Smf {
                 self.gnb_not_modified(context, update, &transfer, ctx);
             }
             // What this says more than its kind changes nothing.
-            (None, Some(FromGnb::Released(_))) => self.gnb_released(context, update, ctx),
+            (None, Some(FromGnb::Released(_))) => self.gnb_let_go(context, update, ctx),
             (None, Some(FromGnb::PathSwitch(transfer))) => {
                 self.switch_path(context, update, &transfer, ctx);
+            }
+            (None, Some(FromGnb::MoveTunnel(transfer))) => {
+                self.move_tunnel(context, update, &transfer, ctx);
             }
             // TS 29.502 §5.2.2.3.3. The gNB can set it up again when there is something to send.
             // If the gNB let it go because the UPF lost it, the SMF finds that out here.
@@ -134,6 +145,7 @@ impl Smf {
                     FromGnb::SetUp(_)
                         | FromGnb::NotSetUp(_)
                         | FromGnb::PathSwitch(_)
+                        | FromGnb::MoveTunnel(_)
                         | FromGnb::NoPathSwitch(_)
                         | FromGnb::LetGo(_)
                 )
@@ -144,8 +156,8 @@ impl Smf {
         if session.newest > request {
             return true;
         }
-        // A session that is not active is not handed over, so what its gNB says still counts.
-        if handover.is_none() || session.stage == Stage::Active {
+        // Without a session that can move, a handover does nothing, so what the gNB says still counts.
+        if handover.is_none() || session.stage.can_move() {
             session.newest = request;
         }
         false

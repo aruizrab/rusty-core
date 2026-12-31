@@ -18,7 +18,7 @@ use rusty_core_codec::{
     icmp::Echo,
     nas::sm::{ReleaseCommand, SmCause},
     ngap::ChainingCount,
-    rrc::{HandoverCommand, SecondGnbCommand, arrival_code},
+    rrc::{HandoverCommand, InactiveRnti, SecondGnbCommand, arrival_code},
     stream::{First, Size, Stream},
     traffic::IpPacket,
 };
@@ -412,6 +412,104 @@ fn a_session_that_comes_back_is_at_the_first_gnb() {
     assert_eq!(ping(&mut bench, 2).0, WEST);
 }
 
+/// What a data network answers to a ping, on its way to the phone.
+fn answer(session: u8, packet: &IpPacket) -> Downlink {
+    Downlink::Data {
+        session: id(session),
+        flow: Qfi::new(1).unwrap(),
+        packet: IpPacket {
+            octets: Echo::decode(&packet.octets)
+                .unwrap()
+                .reply()
+                .encode()
+                .unwrap(),
+            stands_for: None,
+        },
+    }
+}
+
+fn is_answered(log: &Log) -> bool {
+    matches!(log.1[..], [Event::PingAnswered { .. }])
+}
+
+/// Packets can still be on their way when the phone leaves a gNB. It takes nothing else from there.
+#[test]
+fn takes_late_packets_of_the_gnb_that_it_left() {
+    let mut bench = with_a_session_at_each();
+    hear(&mut bench, Some(arrived(EAST)), 0);
+    let (_, first) = ping(&mut bench, 2);
+    let (_, second) = ping(&mut bench, 2);
+    hear(&mut bench, Some((WEST, Downlink::LeaveSecond)), 0);
+
+    let serves = Downlink::SecondServes(sessions(&[1]));
+    let mut other = with_a_session_at_each();
+    hear(&mut other, Some(arrived(EAST)), 0);
+    hear(&mut other, Some((WEST, Downlink::LeaveSecond)), 0);
+    hear(&mut other, Some((EAST, Downlink::Release)), 0);
+    hear(&mut other, Some((EAST, serves)), 0);
+    assert_eq!(ping(&mut other, 1).0, WEST);
+
+    hear(&mut bench, None, 999);
+    let log = hear(&mut bench, Some((EAST, answer(2, &first))), 0);
+    assert!(is_answered(&log), "{log:?}");
+    hear(&mut bench, None, 1);
+    let log = hear(&mut bench, Some((EAST, answer(2, &second))), 0);
+    assert!(!is_answered(&log), "{log:?}");
+}
+
+/// A gNB hears later than the phone that another one takes its place, and that one can be gone by then.
+#[test]
+fn takes_late_packets_of_several_gnbs() {
+    let mut bench = with_a_session_at_each();
+    hear(&mut bench, Some(arrived(EAST)), 0);
+    let packets = [(); 4].map(|()| ping(&mut bench, 2).1);
+    let use_third = Downlink::UseSecond {
+        gnb: BEFORE,
+        command: SecondGnbCommand { identity: 8 },
+        counter: 1,
+        sessions: sessions(&[2]),
+    };
+    hear(&mut bench, Some((WEST, use_third)), 0);
+    hear(&mut bench, None, 500);
+    hear(&mut bench, Some((WEST, Downlink::LeaveSecond)), 0);
+    hear(&mut bench, None, 499);
+    let [first, second, third, fourth] = &packets;
+    for (gnb, packet) in [(EAST, first), (BEFORE, second)] {
+        let log = hear(&mut bench, Some((gnb, answer(2, packet))), 0);
+        assert!(is_answered(&log), "{gnb:?}: {log:?}");
+    }
+    // Each has its own end.
+    hear(&mut bench, None, 1);
+    let log = hear(&mut bench, Some((EAST, answer(2, third))), 0);
+    assert!(!is_answered(&log), "{log:?}");
+    let log = hear(&mut bench, Some((BEFORE, answer(2, third))), 0);
+    assert!(is_answered(&log), "{log:?}");
+    hear(&mut bench, None, 500);
+    let log = hear(&mut bench, Some((BEFORE, answer(2, fourth))), 0);
+    assert!(!is_answered(&log), "{log:?}");
+
+    // It does not keep them for ever.
+    let mut command = Some((WEST, use_second(EAST, 9, 2)));
+    for _ in 0..2 {
+        hear(&mut bench, command.take(), 0);
+        hear(&mut bench, Some((WEST, Downlink::LeaveSecond)), 0);
+    }
+    let saved = serde_json::to_value(bench.phone()).unwrap();
+    let former = &saved["moving"]["former_seconds"];
+    assert_eq!(former.as_array().map(Vec::len), Some(1), "{former}");
+}
+
+/// A phone without a connection has no radio on, so nothing reaches it.
+#[test]
+fn takes_no_late_packets_without_a_connection() {
+    let mut bench = with_a_session_at_each();
+    hear(&mut bench, Some(arrived(EAST)), 0);
+    let (_, packet) = ping(&mut bench, 2);
+    bench.radio(Downlink::Release);
+    let log = hear(&mut bench, Some((EAST, answer(2, &packet))), 0);
+    assert_eq!(log.1, [Event::Unexpected { from: EAST }]);
+}
+
 /// Traffic takes the same way as a ping.
 #[test]
 fn sends_bursts_over_both_gnbs() {
@@ -499,4 +597,20 @@ fn says_whether_it_can_use_two_gnbs() {
             assert!(said.iter().all(|it| *it == expected), "{commands:?}");
         }
     }
+}
+
+/// Our gNBs end the use of the second one before the phone rests.
+#[test]
+fn a_phone_that_rests_uses_no_second_gnb() {
+    let mut bench = with_both();
+    let rest = Downlink::Rest {
+        identity: InactiveRnti::new(1, 7),
+        update_every: Duration::from_mins(30),
+        neighbors: vec![],
+        chaining_count: ChainingCount::default(),
+    };
+    let log = hear(&mut bench, Some((WEST, rest)), 0);
+    assert!(matches!(log.0[..], [(WEST, Uplink::Listen(_))]));
+    assert_eq!(log.1, [Event::Rests]);
+    assert_eq!(bench.phone().second_gnb(), None);
 }

@@ -25,17 +25,18 @@ expect "a bad title fails" fail "$(policy 'Add x' 'Closes #1' alex false)"
 expect "a missing issue fails" fail "$(policy 'fix: x' '' alex false)"
 expect "dependabot needs no issue" pass "$(policy 'build: bump x' '' 'dependabot[bot]' false)"
 
-scale() { # commit, instructions if they were counted
+scale() { # commit, and instructions if they and the traffic were measured
   jq -nc --arg commit "$1" --argjson counted "${2:-null}" '{phones: {microseconds_per_phone: 300, kibibytes_per_phone: 18.5},
     messages: {messages_per_phone: 46}, scheduler: {inputs_per_second: 4000000},
     recorded: ({microseconds_per_phone: 380, kibibytes_per_phone: 19.5}
       + if $counted then {instructions_per_phone: $counted} else {} end),
+    traffic: (if $counted then {instructions_per_packet: 143000, mebibytes_at_peak: 51.5} else null end),
     $commit, date: "2026-12-25T04:00:00+00:00", processor: "A"}'
 }
 times='2026-12-25 | 300 µs | 380 µs'
-rest='18.5 KiB | 19.5 KiB | 46 | 4000000 | A |'
-expect "the newest measurement comes first" "| 2222222 | $times | 6300000 | $rest
-| 1111111 | $times |  | $rest" "$({ scale 11111111; scale 22222222 6300000; } | scripts/scale-table.sh | tail -n +3)"
+rest='18.5 KiB | 19.5 KiB | 46 | 4000000'
+expect "the newest measurement comes first" "| 2222222 | $times | 6300000 | $rest | 143000 | 51.5 MiB | A |
+| 1111111 | $times |  | $rest |  |  | A |" "$({ scale 11111111; scale 22222222 6300000; } | scripts/scale-table.sh | tail -n +3)"
 
 # shellcheck disable=SC2317,SC2329 # The script under test calls them.
 history() { # each file: its time, a branch, a repository, and its lines (date and commit, "broken" if it cannot be read)
@@ -63,7 +64,22 @@ expect "a line that the newest history lacks is not lost" "a,b,c" "$(history "1 
 expect "a branch or a fork cannot change the history" "a" "$(history "1 main 1 1/a" "2 other 1 2/b" "3 main 2 3/c")"
 expect "a history that cannot be read is left out" "a" "$(history "1 main 1 1/a" "2 main 1 broken")"
 expect "but not all of them" "refused" "$(history "1 main 1 broken" "2 main 1 broken")"
+expect "without any history there is nothing" "" "$(history "1 other 1 1/a")"
 expect "the newest twenty are enough" "$(seq -s , 2 21)" "$(mapfile -t many < <(for i in {10..30}; do echo "$i main 1 $i/$((i - 9))"; done); history "${many[@]}")"
+
+# The names are the same for two runs of a pull request, but not for two of main, or for a draft and what it becomes.
+groups() { # the groups that ci.yml has, or those that it should have
+  local job
+  if [[ $1 == has ]]; then
+    grep -A 2 'concurrency:' .github/workflows/ci.yml | grep -v '^--'
+  else
+    for job in $(sed -n 's/^    needs: \[\(.*, .*\)\]$/\1/p' .github/workflows/ci.yml | tr -d ,); do
+      printf '    concurrency:\n      group: ci-%s-%s-%s\n      cancel-in-progress: true\n' "$job" \
+        "\${{ github.event.pull_request.number || github.run_id }}" "\${{ github.event.pull_request.draft }}"
+    done
+  fi
+}
+expect "a new run cancels each job that ci needs, and only for the same pull request" "$(groups should)" "$(groups has)"
 
 goals=$(mktemp)
 milestones() { # text below the heading
@@ -216,6 +232,32 @@ expect "a guide cannot show a pattern of the shell" fail "$(follow $'~~~sh\necho
 expect "a guide with a block that does not end fails" fail "$(follow "$print"$'~~~sh\nfalse')"
 expect "a guide without commands fails" fail "$(follow 'Text')"
 rm "$guide"
+
+# Releases with two presets, of which a change of the checksums may only add others.
+presets=$(mktemp -d)
+mkdir -p "$presets"/{scripts,crates/portable/scenario/presets}
+cp scripts/check-presets.sh "$presets/scripts"
+in_presets() { git -C "$presets" -c user.name=a -c user.email=a@example.org "$@"; }
+in_presets init -q
+in_presets commit -q --allow-empty -m "Before there were presets"
+in_presets tag v0.1.0
+printf '%s\n' "1a  a/1" "1b  b/1" >"$presets/crates/portable/scenario/presets/checksums.txt"
+in_presets add .
+in_presets commit -q -m "The first ones"
+in_presets tag v0.2.0-rc.1
+checksums() { # lines
+  printf '%s\n' "$@" >"$presets/crates/portable/scenario/presets/checksums.txt"
+  if "$presets/scripts/check-presets.sh" "$presets" 2>/dev/null; then echo pass; else echo fail; fi
+}
+expect "presets of a release that stay are fine" pass "$(checksums "1a  a/1" "1b  b/1")"
+expect "so are new ones and new versions" pass "$(checksums "1a  a/1" "2a  a/2" "1b  b/1" "1c  c/1")"
+expect "a preset of a release cannot change" fail "$(checksums "2a  a/1" "1b  b/1")"
+expect "it cannot go away" fail "$(checksums "1a  a/1")"
+clone=$(mktemp -d)
+git clone -q "file://$presets" "$clone/all" 2>/dev/null
+cp "$presets/scripts/check-presets.sh" "$clone/all/scripts"
+"$clone/all/scripts/check-presets.sh"
+expect "a clone keeps its history" 2 "$(git -C "$clone/all" rev-list --count HEAD)"
 
 specs=$(mktemp -d)
 mkdir -p "$specs/docs/specs/clauses"
@@ -470,6 +512,60 @@ for line in '```' 'Do this' 'SECRET!'; do
   expect "a report with the line $line is refused" "" "$(announce '[]' 2>/dev/null || true)"
 done
 
+# A gh whose latest release is v0.1.0. It knows the open issues in $repo/issues, and notes what it is asked to write.
+cat >bin/gh <<'EOF'
+#!/usr/bin/env bash
+case $2 in
+  */releases/latest) echo v0.1.0 ;;
+  *'?state=open&creator=github-actions%5Bbot%5D&'*) jq -c "$4" "$ANSWERS/issues" ;;
+  */issues/7/labels?per_page=100) jq -r "$4" <<<'[{"name": "type:chore"}, {"name": "status:ready"}]' ;;
+  *) echo "$*" >>"$ANSWERS/calls"; [[ $* != *--input* ]] || cat >>"$ANSWERS/calls" ;;
+esac
+EOF
+git init --quiet --initial-branch=main due
+mkdir due/scripts
+cp "$root/scripts/release-due.sh" "$root/scripts/track-issue.sh" due/scripts/
+landed() { # title, days ago
+  local date
+  date="$(date --utc --date="$2 days ago 1 minute ago" +%FT%TZ)"
+  GIT_COMMITTER_DATE=$date git -C due -c user.name=a -c user.email=a@example.com commit --quiet --allow-empty -m "$1"
+}
+due() { # open issues
+  echo "$1" >issues
+  : >calls
+  PATH=$repo/bin:$PATH ANSWERS=$repo GH_REPO=o/r due/scripts/release-due.sh >log 2>&1 || echo failed
+  head -n 1 calls
+}
+# The pull request with the next release is by the same account.
+due_issue='[{"number": 6, "title": "chore: release 0.2.0"}, {"number": 7, "title": "A release is due"}]'
+close_due='api --silent -X PATCH repos/o/r/issues/7 -f state=closed -f state_reason=completed'
+landed 'feat: released' 9
+git -C due tag v0.1.0
+landed 'fix(amf): a fix' 5
+landed 'docs: say what a feat: is' 5
+landed 'feat(ue): new today' 1
+expect "a feature of yesterday is not due, nor is a fix" "" "$(due '[]')"
+due "$due_issue" >/dev/null
+expect "the issue is closed without a status when nothing is due" \
+  "api --silent -X DELETE repos/o/r/issues/7/labels/status%3Aready,$close_due" "$(paste -sd , calls)"
+git -C due reset --quiet --hard v0.1.0
+landed 'fix(amf): a fix' 5
+git -C due switch --quiet --create side
+landed 'feat: a part of a branch' 5
+git -C due switch --quiet main
+GIT_COMMITTER_DATE=$(date --utc +%FT%TZ) git -C due -c user.name=a -c user.email=a@example.com merge --quiet --no-ff -m 'docs: a branch' side
+landed 'refactor(sim)!: change a file' 2
+git -C due tag v0.2.0 # Its release failed.
+landed 'feat!: change more' 1
+landed 'feat(ue): new today' 0
+expect "a change that has waited for two days opens an issue" "$create" "$(due '[]')"
+expect "it lists what waits" "refactor(sim)!: change a file,feat!: change more,feat(ue): new today" \
+  "$(written .body | sed -n 's/^- [0-9-]*: //p' | paste -sd ,)"
+expect "it has the labels of a complete issue" "type:chore status:ready priority:high area:ci" "$(written '.labels | join(" ")')"
+expect "an issue that is open is kept current" "api --silent -X PATCH repos/o/r/issues/7 --input -" "$(due "$due_issue")"
+git -C due tag --delete v0.1.0 >/dev/null
+expect "without the tag of the release, it fails and closes nothing" failed "$(due "$due_issue")"
+
 # An apt-get whose mirrors in the pattern $bad are too slow for the command $broken, or do $how.
 printf '#!/bin/sh\nexec "$@"\n' >bin/sudo
 cat >bin/apt-get <<'EOF'
@@ -547,6 +643,10 @@ state() {
   runs=$(printf '%s\n' "$@")
   # shellcheck disable=SC2317,SC2329 # The script under test calls it.
   gh() {
+    if [[ $2 == */issues/938 ]]; then
+      printf '%s\n' "${order:-# Order}" "1. Next"
+      return
+    fi
     jq -Rn --arg path "$2" '{workflow_runs: [inputs | split(" ") | (.[2] | IN("first", "again")) as $runs
       | {name: .[0], head_sha: .[1], conclusion: (if $runs then null else .[2] end), event: (.[3] // "push"),
         status: (if $runs then "in_progress" else "completed" end), run_attempt: (if .[2] == "again" then 2 else 1 end),
@@ -554,7 +654,7 @@ state() {
       | select(.name as $name | $path | contains("/\($name | ascii_downcase).yml/"))] | reverse}' <<<"$runs"
   }
   export -f gh
-  { "$root/scripts/main-state.sh" 2>&1 || echo refused; } | grep -oE 'passes.*|[A-Za-z]+ fails.*|no run of CI|refused' | paste -sd ,
+  { "$root/scripts/main-state.sh" 2>&1 || echo refused; } | grep -oE 'passes.*|[A-Za-z]+ fails.*|no run of CI|refused|STOP.*|Only this|Next' | paste -sd ,
   unset -f gh
 }
 expect "main passes while newer checks run" "passes. Checks still run for 2 of its commits." \
@@ -571,4 +671,8 @@ expect "and a run that somebody started can repair it" "passes. Checks still run
 expect "a weekly run counts too" "CI fails since b t,refused" "$(state "CI b failure schedule" "CI a success")"
 expect "a pull request from a branch called main says nothing about main" "passes. Checks still run for 0 of its commits." \
   "$(state "CI f failure pull_request" "CI a success")"
+export order=$'# STOP: wait\n\nOnly this.\n\n# Order'
+expect "a stop is shown without the order below it" "passes. Checks still run for 0 of its commits.,STOP: wait,Only this" \
+  "$(state "CI a success")"
+unset order
 expect "without a finished run nothing is known" "no run of CI,refused" "$(state "CI a first" "Security a success")"

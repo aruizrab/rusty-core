@@ -21,6 +21,7 @@ use rusty_core_setup::{
     AnyNode, Event, Limit, LimitEvent, LinkKind, LinkLimits, Message, NetworkLimits, Simulation,
     Timer,
 };
+use rusty_core_types::Random;
 
 const EXAMPLE: &str = include_str!("../../../../scenarios/traffic.yaml");
 const MOVING: &str = include_str!("../../../../scenarios/moving-phones.yaml");
@@ -55,6 +56,9 @@ struct Wires {
     again: u64,
     gone: BTreeMap<LinkKind, u64>,
     full: BTreeSet<Limit>,
+    /// What a fault delays, and how much of it was lost before it left.
+    delayed: BTreeSet<EventId>,
+    held_back: usize,
 }
 
 /// Every event in words.
@@ -168,7 +172,16 @@ impl Observer<AnyNode> for Wires {
                 if let Some((_, amount)) = on_link(message.with_keys()) {
                     let there = self.take(*request, amount);
                     *self.gone.entry(there.kind).or_default() += 1;
+                    self.held_back += usize::from(self.delayed.contains(request));
                 }
+            }
+            EventKind::Fault {
+                effect: FaultEffect::Delayed { .. },
+                ..
+            } => {
+                let there = self.under_way.remove(&event.cause.unwrap()).unwrap();
+                self.under_way.insert(event.id, there);
+                self.delayed.insert(event.id);
             }
             _ => {}
         }
@@ -199,7 +212,7 @@ fn run(yaml: &str, links: impl IntoIterator<Item = (LinkKind, LinkLimits)>) -> W
 const fn link(kilobits: u64, millis: u64, queue: u64) -> LinkLimits {
     LinkLimits {
         rate: NonZeroU64::new(kilobits * 1000),
-        delay: Duration::from_millis(millis),
+        delay: Random::Fixed(millis * 1_000_000),
         queue: Some(queue),
     }
 }
@@ -215,11 +228,11 @@ fn without_a_number_nothing_changes() {
 #[test]
 fn a_delay_alone_moves_every_message() {
     let delay = |kind| LinkLimits {
-        delay: Duration::from_millis(1 + kind as u64),
+        delay: Random::Fixed((1 + kind as u64) * 1_000_000),
         ..LinkLimits::default()
     };
     let wires = run(MOVING, KINDS.map(|kind| (kind, delay(kind))));
-    let expected = KINDS.map(|kind| (kind, delay(kind).delay));
+    let expected = KINDS.map(|kind| (kind, Duration::from_millis(1 + kind as u64)));
     assert_eq!(wires.longest, expected.into());
     assert!(wires.dropped.is_empty());
 }
@@ -310,6 +323,17 @@ fn what_waits_on_n2_is_lost_with_the_connection() {
     // What SCTP of the AMF still wanted to send again is gone, and what is on the way arrives.
     let restarted = run(&timeline("{at: 6s, do: restart, who: amf}"), slow);
     assert!(restarted.gone.contains_key(&LinkKind::N2));
+}
+
+/// Also what a fault still holds back. [`run`] checks that nothing is missing.
+#[test]
+fn what_a_fault_delays_is_lost_with_the_connection() {
+    let steps = "timeline:
+  slow: {at: 3s, for: 1s, who: {interface: n2}, do: delay, by: 5s}
+  cut: {at: 6s, do: disconnect, who: gnb-1}";
+    let yaml = EXAMPLE.replace("timeline:", steps);
+    let wires = run(&yaml, [(LinkKind::N2, link(24, 5, 1000))]);
+    assert!(wires.held_back > 20, "{}", wires.held_back);
 }
 
 #[test]

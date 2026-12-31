@@ -7,7 +7,9 @@
 
 mod common;
 
-use proptest::prelude::*;
+use std::collections::BTreeSet;
+
+use proptest::{prelude::*, strategy::ValueTree, test_runner::TestRunner};
 use rusty_core_codec::{
     nas::{self, sm},
     ngap,
@@ -52,7 +54,7 @@ fn read_transfer(octets: &[u8]) {
     }
     read_as! {
         SetupRequestTransfer SetupResponseTransfer SetupFailureTransfer
-        ModifyRequestTransfer ModifyResponseTransfer
+        ModifyRequestTransfer ModifyResponseTransfer ModifyIndicationTransfer ModifyConfirmTransfer
         ReleaseCommandTransfer ReleaseResponseTransfer HandoverRequiredTransfer HandoverAcceptedTransfer
         HandoverCommandTransfer HandoverRefusedTransfer SourceContainer TargetContainer
         PathSwitchTransfer PathSwitchedTransfer PathNotSwitchedTransfer
@@ -78,6 +80,8 @@ fn transfers() -> Vec<Vec<u8>> {
         common::samples::path_switch_transfer().encode(),
         common::samples::path_switched_transfer().encode(),
         common::samples::path_not_switched_transfer().encode(),
+        common::samples::modify_indication_transfer().encode(),
+        common::samples::modify_confirm_transfer().encode(),
     ]
     .map(|transfer| transfer.unwrap().0)
     .into()
@@ -179,6 +183,11 @@ fn sample_transfers() {
     );
     survives!(SourceContainer, samples::source_container());
     survives!(TargetContainer, samples::target_container());
+    survives!(
+        ModifyIndicationTransfer,
+        samples::modify_indication_transfer()
+    );
+    survives!(ModifyConfirmTransfer, samples::modify_confirm_transfer());
     survives!(PathSwitchTransfer, samples::path_switch_transfer());
     survives!(PathSwitchedTransfer, samples::path_switched_transfer());
     survives!(PathSwitchedTransfer, ngap::PathSwitchedTransfer::default());
@@ -214,6 +223,25 @@ fn damaged_samples() {
     for octets in transfers() {
         damage(&octets, read_transfer);
     }
+}
+
+/// Otherwise the tests with any message would not try the new one.
+#[test]
+fn any_ngap_message_can_be_each_of_them() {
+    let mut missing: BTreeSet<_> = common::samples::ngap()
+        .iter()
+        .map(ngap::Message::name)
+        .collect();
+    let mut runner = TestRunner::deterministic();
+    let messages = common::any::ngap_message();
+    for _ in 0..5000 {
+        let message = messages.new_tree(&mut runner).unwrap().current();
+        missing.remove(message.name());
+        if missing.is_empty() {
+            return;
+        }
+    }
+    panic!("never made: {missing:?}");
 }
 
 proptest! {
@@ -283,6 +311,18 @@ proptest! {
     fn handover_accepted_transfers(transfer in common::any::handover_accepted_transfer()) {
         let octets = transfer.encode().unwrap().0;
         prop_assert_eq!(ngap::HandoverAcceptedTransfer::decode(&octets), Ok(transfer));
+    }
+
+    #[test]
+    fn modify_indication_transfers(transfer in common::any::modify_indication_transfer()) {
+        let octets = transfer.encode().unwrap().0;
+        prop_assert_eq!(ngap::ModifyIndicationTransfer::decode(&octets), Ok(transfer));
+    }
+
+    #[test]
+    fn modify_confirm_transfers(transfer in common::any::modify_confirm_transfer()) {
+        let octets = transfer.encode().unwrap().0;
+        prop_assert_eq!(ngap::ModifyConfirmTransfer::decode(&octets), Ok(transfer));
     }
 
     #[test]

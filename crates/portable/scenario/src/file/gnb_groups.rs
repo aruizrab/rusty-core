@@ -1,13 +1,14 @@
 //! The section `gnb_groups` as written.
 
-use std::collections::BTreeMap;
 use std::collections::btree_map::Entry;
+use std::collections::{BTreeMap, BTreeSet};
 
-use rusty_core_types::{GnbId, Tac};
+use rusty_core_types::{Gather as _, GnbId, Tac};
 use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_saphyr::Location;
 
+use super::limits::GnbLimitsFile;
 use super::radio::{FURTHEST, PositionFile};
 use super::{File, GnbFile, Problems, Time, Word, no_gnb, present, without_default, yes};
 use crate::{GnbGroup, Name, RadioProtection, spanned::Spanned};
@@ -41,6 +42,10 @@ pub(super) struct GnbGroupFile {
     #[serde(default, deserialize_with = "present")]
     #[schemars(with = "Time", transform = without_default)]
     inactivity_timer: Option<Spanned<Time>>,
+    /// As for a single gNB.
+    #[serde(default, deserialize_with = "present")]
+    #[schemars(with = "Time", transform = without_default)]
+    rest_after: Option<Spanned<Time>>,
     /// As for a single gNB, for each of them. The name of the group itself stands for all others in it.
     #[serde(default, deserialize_with = "present")]
     #[schemars(with = "Vec<Name>", extend("uniqueItems" = true), transform = without_default)]
@@ -53,6 +58,10 @@ pub(super) struct GnbGroupFile {
     #[serde(default, deserialize_with = "present")]
     #[schemars(with = "u8", range(min = 10, max = 150), transform = without_default)]
     height: Option<Spanned<u8>>,
+    /// As for a single gNB, for each of them.
+    #[serde(default, deserialize_with = "present")]
+    #[schemars(with = "GnbLimitsFile", transform = without_default)]
+    limits: Option<GnbLimitsFile>,
     /// As for a single gNB.
     #[serde(default)]
     #[schemars(with = "Vec<RadioProtection>", extend("uniqueItems" = true))]
@@ -114,9 +123,11 @@ impl GnbGroupFile {
             id: Spanned::new(self.id(index)?, self.first_id.referenced),
             tracking_area: self.tracking_area.clone(),
             inactivity_timer: self.inactivity_timer.clone(),
+            rest_after: self.rest_after.clone(),
             xn,
             position,
             height: self.height.clone(),
+            limits: self.limits.clone(),
             cannot_protect: self.cannot_protect.clone(),
             on_at_start: self.on_at_start,
         })
@@ -124,6 +135,8 @@ impl GnbGroupFile {
 
     /// Reports what makes gNBs impossible, whatever else is in the file.
     fn check(&self, name: &Name, has_radio: bool, problems: &mut Problems) {
+        // Every gNB gets a copy of this list, so it has to be short before that.
+        problems.repeated_protection(&self.cannot_protect);
         let count = &self.count;
         let last = match count.value.checked_sub(1) {
             Some(last) if last < MAX_GNBS => last,
@@ -169,9 +182,16 @@ impl GnbGroupFile {
 
 impl GridFile {
     fn check(self, at: Location, last: u32, problems: &mut Problems) {
-        for (key, value) in [("spacing", self.spacing), ("columns", self.columns)] {
+        for (key, value, most) in [
+            ("spacing", self.spacing, 2 * FURTHEST.unsigned_abs()),
+            ("columns", self.columns, MAX_GNBS),
+        ] {
             if value == 0 {
                 problems.add(at, format!("`{key}` has to be more than zero"));
+                return;
+            }
+            if value > most {
+                problems.add(at, format!("`{key}` can be at most {most}"));
                 return;
             }
         }
@@ -188,9 +208,12 @@ impl GridFile {
 impl File {
     /// Puts all gNBs of groups next to the others, and into the lists that name their group. So
     /// nothing after this needs to know about groups, except for whom a step is.
-    pub(super) fn unfold_gnbs(&mut self) -> Result<(), Vec<super::Problem>> {
+    ///
+    /// Returns what is wrong with them. It is an error only if they cannot be, because whatever names their
+    /// gNBs would seem to be wrong too.
+    pub(super) fn unfold_gnbs(&mut self) -> Result<Problems, Vec<super::Problem>> {
         if self.gnb_groups.is_empty() {
-            return Ok(());
+            return Ok(Problems::default());
         }
         let mut problems = Problems::default();
         for (name, group) in &self.gnb_groups {
@@ -207,13 +230,13 @@ impl File {
                 problems.add(count.referenced, message);
             }
         }
-        // Without this, the problems that follow from these would hide them.
         problems.into_result()?;
 
         let mut problems = Problems::default();
         let groups = &self.gnb_groups;
         let mut lists: Vec<_> = groups.values().map(|group| group.xn.clone()).collect();
         for xn in lists.iter_mut().flatten() {
+            self.keep_possible(&mut xn.value, &mut problems);
             unfold(&mut xn.value, groups, &mut problems);
         }
         for gnb in self.gnbs.values_mut() {
@@ -221,7 +244,7 @@ impl File {
                 unfold(&mut xn.value, groups, &mut problems);
             }
         }
-        for group in self.groups.values_mut() {
+        for group in self.groups.values_mut().filter(|it| !it.has_one_gnb) {
             unfold(&mut group.gnbs.value, groups, &mut problems);
         }
         for upf in self
@@ -238,12 +261,32 @@ impl File {
             group.xn = xn;
         }
         self.add_gnbs(&mut problems);
-        problems.into_result()
+        Ok(problems)
+    }
+
+    /// Reports and removes names in this list that are there before or that no gNB has. Every gNB of a group
+    /// gets a copy of the list, so it has to be short before that.
+    fn keep_possible(&self, list: &mut Vec<Spanned<Name>>, problems: &mut Problems) {
+        let names = list.iter().map(|it| (it.referenced, &it.value));
+        problems.repeats(names.collect(), |name, place| {
+            format!("{name} is already {place}")
+        });
+        let mut seen = BTreeSet::new();
+        list.retain(|name| {
+            let is_new = seen.insert(name.value.clone());
+            let is_known = self.gnbs.contains_key(&name.value)
+                || self.gnb_groups.contains_key(&name.value)
+                || self.gnb_group_of(&name.value).is_some();
+            if is_new && !is_known {
+                problems.add(name.referenced, self.no_gnb(&name.value));
+            }
+            is_new && is_known
+        });
     }
 
     fn add_gnbs(&mut self, problems: &mut Problems) {
         let ids = self.gnbs.values();
-        let mut ids: BTreeMap<_, _> = ids.map(|gnb| (gnb.id.value, gnb.id.referenced)).collect();
+        let mut ids: BTreeMap<_, _> = ids.map(|gnb| (gnb.id.value, gnb.id.referenced)).gather();
         for (name, group) in &self.gnb_groups {
             let gnbs = (0..group.count.value).filter_map(|index| {
                 let name = name.of_member(index);
@@ -283,7 +326,7 @@ impl File {
         groups: impl IntoIterator<Item = &'a mut super::GroupFile>,
         problems: &mut Problems,
     ) {
-        for group in groups {
+        for group in groups.into_iter().filter(|it| !it.has_one_gnb) {
             unfold(&mut group.gnbs.value, &self.gnb_groups, problems);
         }
     }

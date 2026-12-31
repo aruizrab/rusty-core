@@ -77,6 +77,7 @@ pub(crate) fn smf_config() -> smf::Config {
         udm: UDM,
         pcf: None,
         networks: BTreeMap::new(),
+        inactivity_timer: None,
         epoch: EPOCH,
     }
 }
@@ -87,8 +88,12 @@ pub(crate) fn upf_config() -> upf::Config {
         n4_address: Ipv4Addr::new(192, 0, 2, 4),
         n3_address: Ipv4Addr::new(192, 0, 2, 5),
         smfs: [SMF].into(),
-        gnbs: Gnbs::Listed(BTreeMap::from([(GNB_ADDRESS, GNB)])),
+        gnbs: Gnbs::Listed(BTreeMap::from([
+            (GNB_ADDRESS, GNB),
+            (Ipv4Addr::new(192, 0, 2, 2), NodeId::new(3, 1)),
+        ])),
         checks_senders: false,
+        enforces_rates: false,
         data_networks: [(
             INTERNET,
             DataNetwork::whole(NetworkInstance(b"internet".into())),
@@ -405,6 +410,7 @@ pub(crate) fn new_session() -> NewSession {
             paging_policy: None,
             averaging_window: None,
         }],
+        urrs: Vec::new(),
     }
 }
 

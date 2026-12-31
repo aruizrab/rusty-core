@@ -10,10 +10,10 @@ use rusty_core_codec::pfcp::{
     Addresses, ApplyAction, BarId, Cause, CreateBar, CreateFar, CreatePdr, CreateQer, CreatedPdr,
     DestinationInterface, Direction, FailedRuleId, Family, FarId, ForwardingParameters,
     LocalTunnel, ModificationFlags, OuterHeaderCreation, OuterHeaderRemoval, Pdi, PdrId,
-    PhoneAddress, PhoneTraffic, QerId, RemoveBar, RemoveFar, RemovePdr, RemoveQer, SourceInterface,
-    Tunnel, UpdateBar, UpdateFar, UpdatePdr, UpdateQer, UrrId,
+    PhoneAddress, PhoneTraffic, QerId, RemoveBar, RemoveFar, RemovePdr, RemoveQer, RemoveUrr,
+    SourceInterface, Tunnel, UpdateBar, UpdateFar, UpdatePdr, UpdateQer, UrrId,
 };
-use rusty_core_types::{SmallMap, Teid};
+use rusty_core_types::{Gather as _, SmallMap, Teid};
 use serde::{Deserialize, Serialize};
 
 use crate::filter::Filter;
@@ -38,13 +38,14 @@ pub struct Rules {
 
 impl Rules {
     /// The tunnels that packets of the session arrive in. Rules can share one.
-    pub(crate) fn tunnels(&self) -> BTreeSet<Teid> {
+    #[must_use]
+    pub fn tunnels(&self) -> BTreeSet<Teid> {
         let tunnels = self.pdrs.values().filter_map(|pdr| pdr.detection.tunnel);
         let teids = tunnels.filter_map(|tunnel| match tunnel {
             LocalTunnel::Given(tunnel) => Some(tunnel.teid),
             LocalTunnel::Choose { .. } => None,
         });
-        teids.collect()
+        teids.gather()
     }
 
     /// Whether the detection rule says nothing but which tunnel it is about, and is the only one
@@ -81,6 +82,17 @@ impl Rules {
         })
     }
 
+    /// The tunnels to gNBs, with the address of each gNB, also those that nothing goes through now.
+    #[must_use]
+    pub fn tunnels_to_gnbs(&self) -> BTreeSet<(Ipv4Addr, Teid)> {
+        let forwarding = self.fars.values().filter_map(|far| far.forwarding.as_ref());
+        let to_gnbs = forwarding.filter(|it| it.destination == DestinationInterface::Access);
+        let headers = to_gnbs.filter_map(|forwarding| forwarding.outer_header);
+        headers
+            .filter_map(|OuterHeaderCreation(tunnel)| Some((tunnel.addresses.v4()?, tunnel.teid)))
+            .gather()
+    }
+
     /// The addresses of the gNBs that get packets from the data network.
     pub(crate) fn gnbs(&self) -> impl Iterator<Item = Ipv4Addr> {
         let pdrs = self.pdrs.values();
@@ -98,7 +110,7 @@ impl Rules {
         phones
             .filter(|phone| phone.direction == Direction::Destination)
             .filter_map(given_address)
-            .collect()
+            .gather()
     }
 
     /// The addresses of all gNBs that a tunnel of the session leads to: those above, also while they
@@ -169,20 +181,15 @@ impl From<Cause> for Refusal {
 }
 
 /// This rule cannot be stored or applied.
-const fn failed(rule: FailedRuleId) -> Refusal {
+pub(crate) const fn failed(rule: FailedRuleId) -> Refusal {
     Refusal {
         cause: Cause::RuleCreationModificationFailure,
         rule: Some(rule),
     }
 }
 
-const fn ensure(condition: bool, rule: FailedRuleId) -> Result<(), Refusal> {
+pub(crate) const fn ensure(condition: bool, rule: FailedRuleId) -> Result<(), Refusal> {
     if condition { Ok(()) } else { Err(failed(rule)) }
-}
-
-/// The UPF does not measure anything yet.
-pub(crate) fn refuse_usage_reports(urr: Option<UrrId>) -> Result<(), Refusal> {
-    urr.map_or(Ok(()), |id| Err(failed(FailedRuleId::Urr(id))))
 }
 
 /// Rules that a request changes. They only count once [`Change::finish`] returns them,
@@ -223,6 +230,7 @@ impl<F: FnMut() -> Teid> Change<F> {
         pdrs: &[RemovePdr],
         fars: &[RemoveFar],
         qers: &[RemoveQer],
+        urrs: &[RemoveUrr],
     ) -> Result<(), Refusal> {
         for RemovePdr { id } in pdrs {
             let old = self.rules.pdrs.remove(id);
@@ -240,6 +248,11 @@ impl<F: FnMut() -> Teid> Change<F> {
             ensure(old.is_some(), FailedRuleId::Qer(*id))?;
             for pdr in self.rules.pdrs.values_mut() {
                 pdr.qers.retain(|qer| qer != id);
+            }
+        }
+        for RemoveUrr { id } in urrs {
+            for pdr in self.rules.pdrs.values_mut() {
+                pdr.urrs.retain(|urr| urr != id);
             }
         }
         Ok(())
@@ -300,7 +313,6 @@ impl<F: FnMut() -> Teid> Change<F> {
         for mut pdr in pdrs {
             let id = pdr.id;
             let rule = FailedRuleId::Pdr(id);
-            ensure(pdr.urrs.is_empty(), rule)?;
             ensure(pdr.predefined_rules.is_empty(), rule)?;
             ensure(can_remove_header(pdr.outer_header_removal), rule)?;
             self.detect(id, &mut pdr.detection)?;
@@ -352,7 +364,6 @@ impl<F: FnMut() -> Teid> Change<F> {
             deactivate,
         } = update;
         let rule = FailedRuleId::Pdr(id);
-        ensure(urrs.is_empty(), rule)?;
         ensure(activate.is_empty() && deactivate.is_empty(), rule)?;
         ensure(can_remove_header(outer_header_removal), rule)?;
         ensure(self.rules.pdrs.contains_key(&id), rule)?;
@@ -374,6 +385,9 @@ impl<F: FnMut() -> Teid> Change<F> {
         }
         if let Some(detection) = detection {
             pdr.detection = detection;
+        }
+        if !urrs.is_empty() {
+            pdr.urrs = urrs;
         }
         if !qers.is_empty() {
             pdr.qers = qers;
@@ -443,7 +457,8 @@ impl<F: FnMut() -> Teid> Change<F> {
 
     /// The changed rules. Fails if one refers to another that does not exist or does not
     /// fit, has a packet filter that the UPF cannot apply, or can never match.
-    pub(crate) fn finish(self) -> Result<Changed, Refusal> {
+    /// `urrs` are the usage reporting rules that there are.
+    pub(crate) fn finish(self, urrs: &BTreeSet<UrrId>) -> Result<Changed, Refusal> {
         // The UPF finds the session by the tunnel or by the address of the phone, so one of
         // the rules has to name that. A packet from the data network is in no flow yet.
         let (has_tunnel, has_phone) = (
@@ -464,7 +479,8 @@ impl<F: FnMut() -> Teid> Change<F> {
             let mut fars = pdr.far.iter();
             let mut qers = pdr.qers.iter();
             let exist = fars.all(|far| self.rules.fars.contains_key(far))
-                && qers.all(|qer| self.rules.qers.contains_key(qer));
+                && qers.all(|qer| self.rules.qers.contains_key(qer))
+                && pdr.urrs.iter().all(|urr| urrs.contains(urr));
             ensure(exist && self.rules.fits(pdr), rule)?;
             ensure(can_match(&pdr.detection), rule)?;
             let filters = pdr.detection.filters.iter().map(Filter::new);

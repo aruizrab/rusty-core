@@ -467,7 +467,8 @@ fn an_emptied_cell_remembers_what_was_free() {
         size: Size::burst(4000, 100),
         over: Duration::from_millis(10),
     };
-    let kept = [false, true].map(|is_emptied| {
+    // Also right after that, when all the free time was before.
+    let kept = [(false, 2), (true, 2), (true, 500)].map(|(is_emptied, later)| {
         let mut cell = Cell::that_remembers(rate, DATA);
         cell.push(micros(0), (1, DATA), 100, BEST, "before");
         rest(&mut cell);
@@ -477,11 +478,12 @@ fn an_emptied_cell_remembers_what_was_free() {
         }
         let mut kept = 0;
         let to = (1, DATA);
-        cell.push_if_fits(micros(1_000_000), to, arrival, BEST, Some(500), |room| {
+        let now = micros(500_000 + later * 1000);
+        cell.push_if_fits(now, to, arrival, BEST, Some(500), |room| {
             kept = room.min(4000);
             Some((kept, "burst"))
         });
         kept
     });
-    assert_eq!(kept, [4000, 4000]);
+    assert_eq!(kept, [4000; 3]);
 }

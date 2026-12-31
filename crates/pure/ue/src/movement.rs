@@ -5,8 +5,8 @@ use core::time::Duration;
 
 use rusty_core_codec::{
     nas::{ConfigurationUpdateCommand, GmmCause, RegistrationAccept, SecurityContext},
-    ngap::ChainingCount,
-    rrc::{HandoverCommand, arrival_code},
+    ngap::{CellIdentity, ChainingCount},
+    rrc::{HandoverCommand, InactiveRnti, arrival_code, resume_code},
 };
 use rusty_core_crypto::{TargetCell, key::KAmf};
 use rusty_core_node::{NodeId, Time, TimerId};
@@ -16,7 +16,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     Ctx, Downlink, Event, Message, Phone, Reach, Registered, State, Timer, Uplink,
-    radio_keys::RadioKeys, refusals::forbids_area, second_gnb::Second,
+    radio_keys::RadioKeys,
+    refusals::forbids_area,
+    second_gnb::{Former, Second},
 };
 
 /// T304: how long a new gNB may take to answer. Our gNB names this value in its command (`t304`).
@@ -38,6 +40,8 @@ pub struct Cells {
     pub areas: Vec<Tai>,
     /// The physical cell identity of each, at most 1007 (TS 38.331 §6.3.2), in the same order.
     pub identities: Vec<u16>,
+    /// The identity in the network that each cell broadcasts, in the same order.
+    pub cell_identities: Vec<CellIdentity>,
 }
 
 impl Cells {
@@ -57,14 +61,17 @@ impl Cells {
         self.gnbs.get(number).copied().flatten()
     }
 
+    fn number(&self, gnb: NodeId) -> Option<usize> {
+        self.gnbs.iter().position(|it| *it == Some(gnb))
+    }
+
     fn area(&self, gnb: NodeId) -> Option<Tai> {
-        let number = self.gnbs.iter().position(|it| *it == Some(gnb))?;
-        self.areas.get(number).copied()
+        self.areas.get(self.number(gnb)?).copied()
     }
 
     /// What the key for a gNB depends on.
     fn target(&self, gnb: NodeId) -> Option<TargetCell> {
-        let number = self.gnbs.iter().position(|it| *it == Some(gnb))?;
+        let number = self.number(gnb)?;
         let cell = self.map.cells().get(number)?;
         TargetCell::new(*self.identities.get(number)?, cell.arfcn).ok()
     }
@@ -135,6 +142,12 @@ pub(crate) struct Moving {
     /// The second gNB that it uses.
     #[serde(default)]
     pub(crate) second: Option<Box<Second>>,
+    #[serde(default)]
+    pub(crate) former_seconds: Vec<Former>,
+    /// The gNB that has to know that the phone rests there, and with which identity, because another one let it
+    /// rest.
+    #[serde(default)]
+    pub(crate) listening_for_call: Option<(NodeId, InactiveRnti)>,
     /// What the keys for its gNBs come from, once it has keys for the core.
     pub(crate) keys: Option<RadioKeys>,
 }
@@ -162,6 +175,8 @@ impl Moving {
             refused_until: Time::ZERO,
             tried_in: None,
             second: None,
+            former_seconds: Vec::new(),
+            listening_for_call: None,
             keys: None,
         }
     }
@@ -197,7 +212,7 @@ impl Moving {
 /// What a phone does with the radio.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Radio {
-    /// It has no connection.
+    /// It has no connection, or rests.
     Free,
     /// It has one and is registered, so that its gNB can hand it over.
     InService,
@@ -296,9 +311,12 @@ impl Phone {
 
     /// It is time for the next measurement.
     pub(crate) fn measure_again(&mut self, ctx: &mut Ctx<'_>) {
+        let rests = self.rests_quietly();
         let radio = match &self.state {
-            State::Registered(registered) if registered.connected => Radio::InService,
-            _ if self.has_radio() => Radio::Busy,
+            State::Registered(registered) if registered.connected && !self.is_resting() => {
+                Radio::InService
+            }
+            _ if self.has_radio() && !rests => Radio::Busy,
             _ => Radio::Free,
         };
         let before = self.gnb;
@@ -310,6 +328,7 @@ impl Phone {
         self.find_cell(ctx);
         if radio == Radio::Free {
             self.check_area(ctx);
+            self.may_have_left(ctx);
         }
     }
 
@@ -374,7 +393,7 @@ impl Phone {
     }
 
     /// Whether the phone has come to another area since the last attempt, and may try there.
-    fn is_elsewhere(&self) -> bool {
+    pub(crate) fn is_elsewhere(&self) -> bool {
         self.moving.as_ref().is_some_and(|moving| {
             let area = moving.usable_area(self.gnb);
             area.is_some() && area != moving.tried_in
@@ -491,6 +510,7 @@ impl Phone {
         moving.arrival = Some(ctx.set_timer(T304, Timer::Arrival));
         if let State::Registered(registered) = &mut self.state {
             registered.sessions.deactivate(without);
+            registered.handed_over();
         }
         let arrive = Uplink::Arrive {
             identity: command.identity,
@@ -514,6 +534,30 @@ impl Phone {
         };
         if to != left && self.has_radio() {
             ctx.send(to, Message::Uplink(uplink));
+        }
+    }
+
+    /// Shows the gNB of the phone that it is the one that `last` let rest with this identity (TS 38.331
+    /// §5.3.13.3). `None` if that is the same gNB.
+    pub(crate) fn proof_of_rest(&self, last: NodeId, identity: InactiveRnti) -> Option<[u8; 2]> {
+        let moving = self.moving.as_ref().filter(|_| self.gnb != last)?;
+        let cells = &moving.movement.cells;
+        let source = *cells.identities.get(cells.number(last)?)?;
+        let target = *cells.cell_identities.get(cells.number(self.gnb)?)?;
+        let key = moving.keys.as_ref()?.present();
+        Some(*resume_code(&key, source, target, identity).as_bytes())
+    }
+
+    /// The phone, which rested, has come back. If `last` let it rest and it is at another gNB, it has a new key
+    /// there (TS 33.501 §6.8.2.1.3).
+    pub(crate) fn take_key_after_rest(&mut self, last: NodeId, count: ChainingCount) {
+        let gnb = self.gnb;
+        if gnb != last
+            && let Some(moving) = &mut self.moving
+            && let Some(cell) = moving.movement.cells.target(gnb)
+            && let Some(keys) = &mut moving.keys
+        {
+            keys.move_to(cell, count, false);
         }
     }
 
