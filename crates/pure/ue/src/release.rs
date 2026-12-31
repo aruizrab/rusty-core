@@ -108,6 +108,7 @@ impl Phone {
 
     fn end_remainder(&mut self, ctx: &mut Ctx<'_>) {
         if let Some(gnb) = self.forget_remainder(ctx) {
+            self.stop_resting(ctx);
             self.attempt.drops(gnb);
             ctx.send(gnb, Message::Uplink(Uplink::Release));
         }

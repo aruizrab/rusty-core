@@ -151,6 +151,7 @@ impl Simulation {
             ciphering: nas_ciphering(scenario),
             periodic_update: network.periodic_update,
             session_inactivity_timer: network.session_inactivity_timer,
+            rest: rest(scenario),
             subscribers: subscribers(scenario)?,
             home_network_keys: home_network_key.into_iter().collect(),
             allowed_gnbs: None,
@@ -181,6 +182,7 @@ impl Simulation {
                 n3_address: gnb_address(number),
                 upfs: reached.remove(&gnb_node(gnb.id)).unwrap_or_default(),
                 inactivity_timer: gnb.inactivity_timer,
+                rest_after: gnb.rest_after,
                 most_phones: limits_of(scenario, gnb).cell.phones,
                 protects: user_plane::protects(gnb),
                 enforces_rates: ENFORCES_RATES,
@@ -292,6 +294,11 @@ impl Simulation {
         let traffic = traffic(new, &directory)?;
 
         let texts = |names: Vec<&Name>| names.into_iter().map(ToString::to_string).collect();
+        let (listed, groups): (Vec<_>, Vec<_>) =
+            (new.groups.iter()).partition(|(_, group)| group.is_listed);
+        let listed = listed.into_iter().map(|(name, _)| name);
+        let mut phones: Vec<_> = new.phones.keys().chain(listed).collect();
+        phones.sort();
         let neighbors = self.new_neighbors(&all);
         self.names.insert(TIMELINE, TIMELINE_NAME.to_owned());
         let names = nodes.iter().map(|(id, name, _)| (*id, name.clone()));
@@ -302,8 +309,8 @@ impl Simulation {
             node: TIMELINE,
             cause: None,
             event: Event::Changed(Change {
-                phones: texts(new.phones.keys().collect()),
-                groups: texts(new.groups.keys().collect()),
+                phones: texts(phones),
+                groups: texts(groups.into_iter().map(|(name, _)| name).collect()),
                 steps: texts(new.timeline.keys().collect()),
             }),
         };
@@ -810,6 +817,17 @@ impl From<InvalidSlices> for SetupError {
 impl From<DuplicateNode> for SetupError {
     fn from(error: DuplicateNode) -> Self {
         Self::Duplicate(error)
+    }
+}
+
+/// What the core lets gNBs do with quiet phones.
+fn rest(scenario: &Scenario) -> rusty_core_amf::Rest {
+    if scenario.network.report_rests {
+        rusty_core_amf::Rest::Reported
+    } else if scenario.gnbs.values().any(|gnb| gnb.rest_after.is_some()) {
+        rusty_core_amf::Rest::Yes
+    } else {
+        rusty_core_amf::Rest::No
     }
 }
 

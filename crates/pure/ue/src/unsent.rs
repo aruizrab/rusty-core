@@ -30,6 +30,12 @@ pub(crate) enum What {
     Traffic(Due),
 }
 
+impl Unsent {
+    pub(crate) const fn session(&self) -> PduSessionId {
+        self.session
+    }
+}
+
 impl Phone {
     /// Sends something, now or as soon as the session has a user plane.
     pub(crate) fn send_in(&mut self, session: PduSessionId, what: What, ctx: &mut Ctx<'_>) {
@@ -49,6 +55,9 @@ impl Phone {
         } else {
             self.send_or_fail(unsent, ctx);
         }
+        if self.resumes_to_send(ctx) {
+            return;
+        }
         self.advance(ctx, |phone, state, ctx| match state {
             State::Registered(mut registered) => {
                 registered.needs_user_plane(session, phone.gnb, ctx.now());
@@ -66,7 +75,7 @@ impl Phone {
         for unsent in core::mem::take(&mut self.unsent) {
             let session = unsent.session;
             let waits = matches!(&self.state, State::Registered(registered)
-                if registered.waits_for_user_plane(session));
+                if self.is_resting() || registered.waits_for_user_plane(session));
             if waits && self.way_out(session) == Err(SendFailure::NoUserPlane) {
                 self.unsent.push(unsent);
             } else {
