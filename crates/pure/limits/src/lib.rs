@@ -6,7 +6,7 @@
 //!
 //! A [`Cell`] is one direction of a radio cell, which its phones share. [`Signal`] says how much more of it
 //! a phone needs that hears the cell badly. A [`Link`] is one direction of a link, which sends one thing after
-//! the other.
+//! the other. A [`Server`] is a function that handles some messages at the same time.
 
 #![no_std]
 
@@ -17,10 +17,12 @@ extern crate std;
 mod cell;
 mod link;
 mod memory;
+mod server;
 mod signal;
 mod size;
 
 pub use cell::{Cell, Passed, ROUND, Removed};
 pub use link::{Arrival, Link, Sent};
+pub use server::{Done, Server};
 pub use signal::{Direction, Signal};
 pub use size::{PART, Size};

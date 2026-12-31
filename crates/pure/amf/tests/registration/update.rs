@@ -43,7 +43,7 @@ pub(crate) fn changed(
 }
 
 /// The accept that a connected phone got.
-fn accept(phone: &mut SecurityContext, log: &Log) -> RegistrationAccept {
+pub(crate) fn accept(phone: &mut SecurityContext, log: &Log) -> RegistrationAccept {
     match answer(phone, log) {
         nas::Message::RegistrationAccept(accept) => accept,
         other => panic!("unexpected {other:?}"),

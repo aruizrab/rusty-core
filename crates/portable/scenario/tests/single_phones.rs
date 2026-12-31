@@ -437,3 +437,24 @@ fn its_preset_is_written_out() {
     assert!(full.contains("based_on: simple_phone/1"), "{full}");
     assert_eq!(parse(&full).hash(), parse(EXAMPLE).hash());
 }
+
+#[test]
+fn hints_speak_of_a_phone() {
+    let hints = |keys: &str| {
+        let (_, hints) = Scenario::parse_with_hints(&phone(keys)).unwrap();
+        let hints = hints.into_iter().map(|hint| hint.message);
+        hints.collect::<Vec<_>>()
+    };
+    let without = "`mobility` has no effect on this phone, because it does not say where it is, with `position`, \
+                   `area` or `points`";
+    let [talker, second, driver] =
+        ["talker", "second", "driver"].map(|name| format!("no phone has the profile {name}"));
+    assert_eq!(hints("gnb: a"), [&*talker, &second, &driver]);
+    let moves = "gnb: a, mobility: {model: still}";
+    assert_eq!(hints(moves), [without, &talker, &second, &driver]);
+    // The profile has it.
+    assert_eq!(
+        hints("gnb: a, profile: driver"),
+        [without, &talker, &second]
+    );
+}

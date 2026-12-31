@@ -52,7 +52,7 @@ pub(super) struct RadioFile {
     /// What each cell sends, in dBm.
     #[serde(default = "default_power")]
     power: i8,
-    /// How often a phone in a group with `area` or `points` measures the cells and reports where it is.
+    /// How often a phone that has a place, or whose group has one, measures the cells and reports where it is.
     /// At least `1ms`.
     #[serde(default, deserialize_with = "present")]
     #[schemars(with = "Time", extend("default" = "200ms"))]

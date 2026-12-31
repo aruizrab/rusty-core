@@ -457,6 +457,8 @@ fn handover(amf_ue_id: ngap::AmfUeNgapId, ran_ue_id: ngap::RanUeNgapId) -> Vec<n
             allowed_slices: slices(),
             container: source_container().encode().unwrap(),
             guami: "999-70-010041".parse().unwrap(),
+            assistance: Some(assistance()),
+            reports: Some(ngap::InactiveReports::OnceConnected),
         }
         .into(),
         ngap::HandoverRequestAcknowledge {
@@ -529,6 +531,8 @@ fn handover(amf_ue_id: ngap::AmfUeNgapId, ran_ue_id: ngap::RanUeNgapId) -> Vec<n
             released: Some(vec![item(15, not_switched())]),
             allowed_slices: slices(),
             diagnostics: Some(diagnostics()),
+            assistance: Some(assistance()),
+            reports: Some(ngap::InactiveReports::Each),
         }
         .into(),
         ngap::PathSwitchRequestFailure {
@@ -639,6 +643,8 @@ pub(crate) fn ngap() -> Vec<ngap::Message> {
             },
             key: ngap::KGnb::from_bytes(KEY),
             nas: Some(nas.clone()),
+            assistance: Some(assistance()),
+            reports: Some(ngap::InactiveReports::Each),
         }
         .into(),
         ngap::InitialContextSetupResponse {
@@ -660,11 +666,14 @@ pub(crate) fn ngap() -> Vec<ngap::Message> {
             amf_ue_id,
             ran_ue_id,
             ue_ambr: Some(ambr()),
+            assistance: Some(assistance()),
+            reports: Some(ngap::InactiveReports::Stop),
         }
         .into(),
         ngap::UeContextModificationResponse {
             amf_ue_id,
             ran_ue_id,
+            state: Some(ngap::RrcState::Connected),
             location: Some(location()),
             diagnostics: Some(diagnostics()),
         }
@@ -676,6 +685,13 @@ pub(crate) fn ngap() -> Vec<ngap::Message> {
                 ngap::CauseRadioNetwork::RadioResourcesNotAvailable,
             )),
             diagnostics: Some(diagnostics()),
+        }
+        .into(),
+        ngap::RrcInactiveTransitionReport {
+            amf_ue_id,
+            ran_ue_id,
+            state: Some(ngap::RrcState::Inactive),
+            location: Some(location()),
         }
         .into(),
         ngap::UeContextReleaseRequest {
@@ -1604,4 +1620,13 @@ pub(crate) fn xnap() -> Vec<xnap::Message> {
     messages.extend(xnap_modification());
     messages.extend(xnap_end_of_second());
     messages
+}
+
+fn assistance() -> ngap::InactiveAssistance {
+    ngap::InactiveAssistance {
+        index: STmsi::new(0x3FF, 1, Tmsi(0x0102_0304)).unwrap().into(),
+        drx: Some(ngap::PagingDrx::V64),
+        periodic_update: ngap::PeriodicUpdate::Seconds(3600),
+        areas: vec![location().tai],
+    }
 }
