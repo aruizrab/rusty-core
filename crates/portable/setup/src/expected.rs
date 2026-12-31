@@ -248,6 +248,14 @@ impl Expected {
                 return;
             }
         }
+        let asks = matches!(
+            order,
+            Order::Phone(Command::OpenSession { .. } | Command::CloseSession(_))
+        );
+        if asks && !self.settling.within().is_zero() && self.settling.asks(node, time) {
+            self.interrupt(node);
+            return;
+        }
         let is_registering = self.now.registering.contains(&node);
         match order {
             Order::Phone(Command::Register) => {
@@ -338,6 +346,9 @@ impl Expected {
         }
         if self.settling.within().is_zero() {
             return false;
+        }
+        if let Some(phone) = self.settling.loses_signaling(event) {
+            self.interrupt(phone);
         }
         if let EventKind::Sent { message, .. } = &event.kind
             && matches!(message.with_keys(), Message::Uplink(Uplink::Connect { .. }))

@@ -197,6 +197,51 @@ stop: {{at: 20s}}
     }
 }
 
+/// The phone goes to another gNB just when it is told to open a session. The old one cannot set it up any more, and the
+/// phone asks again only after 16 s.
+#[test]
+fn a_new_session_can_meet_a_handover() {
+    let yaml = |at: u64| {
+        format!(
+            r#"format: 2
+seed: 1
+network: {{plmn: 999-70, slices: ["1"]}}
+radio: {{environment: urban_macro}}
+gnbs:
+  west: {{id: 000001/24, tracking_area: "000001", position: {{x: 0, y: 0}}}}
+  east: {{id: 000002/24, tracking_area: "000001", position: {{x: 500, y: 0}}}}
+phones: {{}}
+groups:
+  bus:
+    count: 1
+    first_supi: imsi-999700000000001
+    gnbs: [west, east]
+    open_session_after: 1s
+    points: [{{x: 0, y: 30}}, {{x: 500, y: 30}}]
+    mobility: {{model: path, speed: 50km/h}}
+timeline:
+  join: {{at: 1s, who: bus, do: register}}
+  order: {{at: {at}ms, who: bus, do: open_session, session: 2}}
+capture: {{interfaces: []}}
+stop: {{at: {}ms}}
+"#,
+            at + 5000
+        )
+    };
+    for at in (22_500..22_700).step_by(5) {
+        let yaml = yaml(at);
+        assert_eq!(wrong(&yaml), [""; 0], "{at}");
+        let all = "limits: {cell: {delay: 8ms}, links: {n2: {delay: 8ms}, xn: {delay: 8ms}}}\n";
+        assert_eq!(wrong(&format!("{yaml}{all}")), [""; 0], "{at}");
+        // What the old gNB passes on comes after the news that the phone is at the new one, so the AMF drops it.
+        let slow = "{x: 0, y: 0}, limits: {links: {n2: {delay: 60ms}}}}";
+        let slow = yaml.replace("{x: 0, y: 0}}", slow);
+        assert_ne!(slow, yaml);
+        let others = "limits: {cell: {delay: 1ms}, links: {n2: {delay: 1ms}, xn: {delay: 1ms}}}\n";
+        assert_eq!(wrong(&format!("{slow}{others}")), [""; 0], "{at}");
+    }
+}
+
 /// A phone that rested comes back at another gNB, and the second ping, which waited at the first one, is lost on the way.
 #[test]
 fn a_ping_can_be_lost_between_two_gnbs() {

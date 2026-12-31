@@ -510,6 +510,66 @@ fn short_delays_excuse_orders_that_met() {
     assert_eq!(all, (json!([last]), json!([soon, excused])));
 }
 
+/// A ping of a phone whose session has no way to its gNB needs signaling, and closing a session does too. Both can get lost
+/// when the phone goes to another gNB at that moment.
+#[test]
+fn short_delays_excuse_signaling_that_meets_a_handover() {
+    let ping = r#"format: 2
+seed: 3956
+network: {plmn: 999-70, slices: ["1", "2"]}
+radio: {environment: urban_macro}
+gnbs:
+  g0: {id: 000001/24, tracking_area: "000001", position: {x: 0, y: 0}, inactivity_timer: 5s}
+  g1: {id: 000002/24, tracking_area: "000002", position: {x: 400, y: 0}, inactivity_timer: 5s}
+phones: {}
+groups:
+  w: {count: 3, first_supi: imsi-999700000000001, gnbs: [g0,g1], mobility: {model: random_waypoint, speed: 120km/h, pause: 1s}, open_session_after: 1s, area: {from: {x: -100, y: -50}, to: {x: 500, y: 50}}}
+limits: {cell: {delay: 50ms}, links: {n2: {delay: 50ms}, n3: {delay: 50ms}, n4: {delay: 50ms}, n6: {delay: 50ms}, xn: {delay: 50ms}, sbi: {delay: 50ms}}}
+timeline:
+  s0: {at: 2s, who: w, do: register}
+  s2: {at: 27926ms, who: w-2, do: open_session, session: 2}
+  s3: {at: 37040ms, who: w-2, do: ping}
+capture: {interfaces: []}
+stop: {at: 60s}
+"#;
+    let close = r#"format: 2
+seed: 12399
+network: {plmn: 999-70, slices: ["1"]}
+radio: {environment: urban_macro}
+gnbs:
+  g0: {id: 000001/24, tracking_area: "000001", position: {x: 0, y: 0}}
+  g1: {id: 000002/24, tracking_area: "000001", position: {x: 400, y: 0}}
+phones: {}
+groups:
+  w: {count: 1, first_supi: imsi-999700000000001, gnbs: [g0,g1], mobility: {model: random_waypoint, speed: 120km/h, pause: 1s}, open_session_after: 1s, area: {from: {x: -100, y: -50}, to: {x: 500, y: 50}}}
+limits: {cell: {delay: {each_time: {average: 5ms}}}, links: {n2: {delay: {each_time: {average: 5ms}}}, n3: {delay: {each_time: {average: 5ms}}}, n4: {delay: {each_time: {average: 5ms}}}, n6: {delay: {each_time: {average: 5ms}}}, xn: {delay: {each_time: {average: 5ms}}}, sbi: {delay: {each_time: {average: 5ms}}}}}
+timeline:
+  s0: {at: 2s, who: w, do: register}
+  s1: {at: 15071ms, who: w-1, do: deregister}
+  s1b: {at: 24607ms, who: w-1, do: register}
+  s2: {at: 36181ms, who: w-1, do: ping}
+  s3: {at: 48109ms, who: w-1, do: ping}
+  s4: {at: 60051ms, who: w-1, do: register}
+  s5: {at: 69482ms, who: w-1, do: close_session}
+  s5b: {at: 78810ms, who: w-1, do: open_session}
+capture: {interfaces: []}
+stop: {at: 78816ms}
+"#;
+    for (yaml, note) in [
+        (ping, "w-2 could not send a ping at 37.600000000 s"),
+        (close, "w-1 could not open a data session at 78.810000000 s"),
+    ] {
+        let (without, delays) = (without_limits(yaml), steps(yaml));
+        assert_eq!(steps(&without), (json!([]), json!([])));
+        assert_eq!(delays, (json!([]), json!([note])));
+    }
+}
+
+fn without_limits(yaml: &str) -> String {
+    let lines = yaml.lines().filter(|line| !line.starts_with("limits:"));
+    lines.collect::<Vec<_>>().join("\n")
+}
+
 /// A limit that comes later is no reason, but it does not take away the one that was there before.
 #[test]
 fn orders_that_met_have_their_excuse_before_a_limit_comes() {

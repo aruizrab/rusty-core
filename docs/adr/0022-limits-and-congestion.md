@@ -323,8 +323,8 @@ ms. Bursts of 5 packets beside those of 100 lose 22% and not 18%, and 11% and no
     late. What a phone is told within that time of something else, or of the end, is not judged.
   - A packet that comes where the phone no longer is, is a loss that real networks have too. It counts as one only if the phone exchanged signaling within that time. Then the traffic and
     pings of this phone are not judged. Any other loss still is a failure.
-  - Once two orders to a phone met, the core removed it while it signaled, or it came before its gNB or UPF was
-    connected, nobody can say in which state it is. As after misbehavior, nothing about it is judged until it is told to register again.
+  - Once two orders to a phone met, the core removed it while it signaled, it opened or closed a data session while it
+    went to another gNB, or it came before its gNB or UPF was connected, nobody can say in which state it is. As after misbehavior, nothing about it is judged until it is told to register again.
 - Measurements ([#732](https://github.com/aruizrab/rusty-core/issues/732)) are computed from these events, as all
   others ([ADR 14](0014-measurements.md)).
 
