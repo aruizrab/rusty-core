@@ -774,6 +774,43 @@ stop: {at: 200s}
     assert.deepEqual(page.problems, []);
   });
 
+  test("keeps the line ends of a file that somebody writes in", async () => {
+    const page = await build(LAPTOP);
+    await press(page, "gNB");
+    await press(page, "Phone");
+    const own = `\uFEFF${await file(page)}`.replaceAll("\n", "\r\n").replace("at: 1s", "at: 1h");
+    await press(page, "Close");
+    await page.do((own) => {
+      const files = new DataTransfer();
+      files.items.add(new File([own], "windows.yaml"));
+      const input = document.querySelector(".choices input");
+      input.files = files.files;
+      input.dispatchEvent(new Event("change", { bubbles: true }));
+    }, own);
+    await page.until("what is wrong with it", () => document.querySelector(".says button"));
+    await page.do(() => document.querySelector(".says button").click());
+    const chosen = await page.do(() => {
+      const { value, selectionStart, selectionEnd } = document.querySelector("textarea");
+      return value.slice(selectionStart, selectionEnd);
+    });
+    assert.match(chosen, /^ *phone-1-registers: .*}$/, "the whole line and no other");
+    await page.press("End");
+    await page.type(" # late");
+    const saved = await page.do(async () => {
+      const make = URL.createObjectURL;
+      const blobs = [];
+      URL.createObjectURL = (blob) => {
+        blobs.push(blob);
+        return make.call(URL, blob);
+      };
+      [...document.querySelectorAll("button")].find((one) => one.innerText.trim() === "Save the file").click();
+      URL.createObjectURL = make;
+      return [...new Uint8Array(await blobs[0].arrayBuffer())];
+    });
+    assert.equal(Buffer.from(saved).toString(), own.replace("do: register}", "do: register} # late"));
+    assert.deepEqual(page.problems, []);
+  });
+
   test("keeps a mark in sight and lets a UPF crash", async () => {
     const page = await build(LAPTOP);
     await press(page, "gNB");

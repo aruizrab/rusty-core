@@ -33,7 +33,7 @@ their places, or press their buttons. A phone uses the gNB that is next to it. D
 its name, its gNBs or the number of phones, to say what it does and when, to let a gNB or UPF crash, or to remove it. Each UPF reaches all gNBs until you say in its card which ones. With the keys, Enter chooses what has the focus, and Shift with the arrow keys moves it.
 
 The file is next to the drawing and changes with it. You can also write there, and what the drawing has no buttons for, such as lost messages, stays as it is, with your
-comments. Only the lines that a change is about become different, and new ones get the indentation of the file. After each change, the core checks the file and
+comments. Only the lines that a change is about become different, and new ones get the indentation of the file. If that is not possible, such as in a file whose sections have different indentations, the whole file is written anew in one layout, with all its values and comments. A file that mixes line ends gets one kind of them. After each change, the core checks the file and
 says at the line and on the drawing what is wrong. Above 500 phones it does that only when you run it. More than 100 parts, or more than
 100,000 characters, are not drawn, and you can only change them in the file.
 

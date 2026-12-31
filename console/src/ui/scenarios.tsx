@@ -81,7 +81,11 @@ export function Scenarios() {
             if (!file) return;
             if (file.size > LARGEST) {
               problem.value = `${file.name} is too large for a scenario. If it is a recorded run, open it further below.`;
-            } else build(file.name, await file.text());
+            } else {
+              // `file.text()` drops the byte order mark, and then it would also be gone when somebody saves the file.
+              const decoder = new TextDecoder("utf-8", { ignoreBOM: true });
+              build(file.name, decoder.decode(await file.arrayBuffer()));
+            }
           }}
         />
       </div>

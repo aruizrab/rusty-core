@@ -18,7 +18,7 @@ import {
   YAMLSeq,
 } from "yaml";
 
-import { keepLayout, styleOf } from "./layout.ts";
+import { keepLayout, linesGone, styleOf } from "./layout.ts";
 
 /** What people place on the canvas, with the section that it is in. */
 export type Kind = "gnbs" | "phones" | "groups" | "upfs";
@@ -471,14 +471,19 @@ function change<T>(text: string, work: (file: Document) => T): { text: string; n
   const file = open(text);
   keepComments(file, text);
   const style = styleOf(text);
-  const write = () => file.toString(style).replaceAll(MARKED, " #");
   try {
-    const plain = write();
+    const plain = render(file, style);
     const name = work(file);
-    const after = write();
-    const kept = keepLayout(text, plain, after);
+    const after = render(file, style);
     // Indentation that no rule describes can give new lines another meaning. The whole file is better than a wrong one.
-    return { text: kept !== undefined && isAlike(kept, after) ? kept : after, name };
+    let [best, fewest] = [after, linesGone(text, after)];
+    for (const isFine of [false, true]) {
+      if (fewest <= linesGone(plain, after)) break;
+      const kept = keepLayout(text, plain, after, isFine);
+      const gone = kept === undefined ? fewest : linesGone(text, kept);
+      if (kept !== undefined && gone < fewest && isAlike(kept, after, style)) [best, fewest] = [kept, gone];
+    }
+    return { text: best, name };
   } catch (error) {
     if (error instanceof Refusal) throw error;
     // An alias such as `*fast` is left without its `&fast`.
@@ -488,11 +493,15 @@ function change<T>(text: string, work: (file: Document) => T): { text: string; n
   }
 }
 
-/** If two texts say the same, but for their layout. */
-function isAlike(one: string, other: string): boolean {
-  if (one === other) return true;
+/** If the library writes both texts in the same way. Then they say the same, with the same comments. */
+function isAlike(one: string, other: string, style: Style): boolean {
+  const lines = (text: string) => {
+    const file = open(text);
+    keepComments(file, text);
+    return render(file, style).replace(/\n+/g, "\n");
+  };
   try {
-    return JSON.stringify(open(one).toJS()) === JSON.stringify(open(other).toJS());
+    return lines(one) === lines(other);
   } catch {
     return false;
   }
@@ -511,6 +520,11 @@ function keepComments(file: Document, text: string): void {
     },
   });
 }
+
+type Style = ReturnType<typeof styleOf>;
+
+/** The whole file as the library writes it. */
+const render = (file: Document, style: Style) => file.toString(style).replaceAll(MARKED, " #");
 
 const edit = (text: string, work: (file: Document) => void) => change(text, work).text;
 

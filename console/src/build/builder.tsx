@@ -25,6 +25,7 @@ import {
 import type { Draft } from "./drafts.ts";
 import { ElementCard } from "./element-card.tsx";
 import { Field } from "./field.tsx";
+import { dressed } from "./layout.ts";
 import {
   addGnb,
   addGroup,
@@ -80,7 +81,7 @@ const NOTHING: Content = {
 };
 
 /** People place gNBs and phones here. Whatever they do changes the text of the scenario, which is next to it. */
-export function Builder({ name, history }: Draft) {
+export function Builder({ name, history, dress }: Draft) {
   const text = textOf(history);
   /** What went wrong with the last thing that somebody tried. */
   const refusal = useSignal<string | undefined>(undefined);
@@ -365,7 +366,7 @@ export function Builder({ name, history }: Draft) {
         <button
           type="button"
           onClick={() => {
-            saveFile(new Blob([text], { type: "application/yaml" }), fileName(name));
+            saveFile(new Blob([dressed(text, dress)], { type: "application/yaml" }), fileName(name));
             savedDraft();
           }}
         >

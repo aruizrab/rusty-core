@@ -1,10 +1,13 @@
 // The scenarios that people change, while the page is open.
+import { type Dress, undressed } from "./layout.ts";
 import { begin, type History, textOf } from "./scenario.ts";
 
 /** A scenario that people change, with all that it was before. */
 export interface Draft {
   readonly name: string;
   readonly history: History;
+  /** What its file has around the text. */
+  readonly dress: Dress;
   /** The text that was saved last, or else the one that was opened. */
   readonly saved: string;
 }
@@ -19,7 +22,8 @@ const MOST = 5;
  * Puts the one with this text first, which makes it the open one. Those that somebody changed stay behind it, so that a new
  * one never takes the place of work that is not saved.
  */
-export function opened(drafts: readonly Draft[], name: string, text: string): readonly Draft[] {
+export function opened(drafts: readonly Draft[], name: string, file: string): readonly Draft[] {
+  const { text, dress } = undressed(file);
   const same = drafts.find(({ history }) => textOf(history) === text);
   const others = drafts.filter((one) => one !== same && one.history.texts.length > 1).slice(0, MOST);
   if (same) return [same, ...others];
@@ -27,5 +31,5 @@ export function opened(drafts: readonly Draft[], name: string, text: string): re
   for (let number = 2; others.some((one) => one.name === free); number++) {
     free = name.replace(/(\.ya?ml)?$/, ` ${number}$1`);
   }
-  return [{ name: free, history: begin(text), saved: text }, ...others];
+  return [{ name: free, history: begin(text), saved: text, dress }, ...others];
 }
