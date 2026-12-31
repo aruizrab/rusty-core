@@ -110,6 +110,7 @@ impl Gnb {
             octets: in_tunnel.encode().map_err(|_| DropReason::TooLong)?,
             marking: None,
             stands_for: packet.stands_for,
+            departure: packet.departure.clone(),
         };
         Ok((upf.ok_or(DropReason::NoRoute)?, datagram))
     }
@@ -325,6 +326,7 @@ impl Gnb {
         let mut inner = IpPacket {
             octets: Vec::from(octets),
             stands_for: datagram.stands_for,
+            departure: datagram.departure.clone(),
         };
         if self.forwards.is_away(downlink) {
             if !self.forward(downlink, packet, datagram, ctx) {
@@ -453,6 +455,7 @@ impl Gnb {
             octets,
             marking: None,
             stands_for: packet.stands_for,
+            departure: packet.departure.clone(),
         };
         if !self.forward(tunnel, &in_tunnel, &datagram, ctx) {
             self.lose_between_gnbs(Some(phone), packet.amount(), ctx);

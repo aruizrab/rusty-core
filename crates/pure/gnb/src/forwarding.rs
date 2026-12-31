@@ -717,6 +717,7 @@ impl Gnb {
             octets,
             marking: datagram.marking,
             stands_for: datagram.stands_for,
+            departure: datagram.departure.clone(),
         };
         let (link, to) = away.to;
         ctx.send(to, link.message(datagram));

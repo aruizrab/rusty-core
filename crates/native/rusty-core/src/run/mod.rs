@@ -358,6 +358,7 @@ fn serve(
                 let packet = IpPacket {
                     octets,
                     stands_for: None,
+                    departure: None,
                 };
                 sim.send(INTERNET, UPF, Message::N6(packet), observers);
             }

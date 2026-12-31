@@ -2938,6 +2938,7 @@ fn data_arrives(core: &mut Core) -> Vec<upf::Event> {
     let packet = IpPacket {
         octets: echo.encode().unwrap(),
         stands_for: None,
+        departure: None,
     };
     core.network
         .arrive_at_upf(INTERNET, upf::Message::N6(packet));
