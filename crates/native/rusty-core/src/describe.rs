@@ -103,7 +103,7 @@ pub(crate) fn describe(
 
 fn limit_event(event: &LimitEvent, names: &BTreeMap<NodeId, String>) -> Option<String> {
     let direction = |limit| match limit {
-        Limit::Uplink => "from",
+        Limit::Uplink | Limit::Function | Limit::UserPlane => "from",
         // A link has a limit of its own at the end of each sender.
         Limit::Downlink
         | Limit::N2
@@ -120,9 +120,15 @@ fn limit_event(event: &LimitEvent, names: &BTreeMap<NodeId, String>) -> Option<S
             limit,
             peer,
             amount: Amount { packets, .. },
+            before: _,
             rest: _,
         } => {
             let (direction, peer) = (direction(*limit), name(names, *peer));
+            if *limit == Limit::Function {
+                return Some(format!(
+                    "has no room for a message from {peer}, which is lost"
+                ));
+            }
             let (plural, are) = if *packets == 1 {
                 ("", "is")
             } else {
@@ -138,6 +144,22 @@ fn limit_event(event: &LimitEvent, names: &BTreeMap<NodeId, String>) -> Option<S
             let peer = name(names, *peer);
             format!("has no room for a message to {peer} and sends it again at {at}")
         }
+        LimitEvent::Full {
+            limit: Limit::Function,
+            ..
+        } => "is full of messages".to_owned(),
+        LimitEvent::Full {
+            limit: Limit::UserPlane,
+            ..
+        } => "is full of user packets".to_owned(),
+        LimitEvent::Free {
+            limit: Limit::Function,
+            ..
+        } => "has room again for messages".to_owned(),
+        LimitEvent::Free {
+            limit: Limit::UserPlane,
+            ..
+        } => "has room again for user packets".to_owned(),
         LimitEvent::Full { limit, peer } => {
             format!("is full {} {}", direction(*limit), whom(*peer))
         }

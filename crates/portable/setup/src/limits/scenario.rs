@@ -1,19 +1,29 @@
 //! The limits that a scenario has without its steps.
 
-use std::{collections::BTreeMap, num::NonZeroU64};
+use std::{
+    collections::BTreeMap,
+    num::{NonZeroU32, NonZeroU64},
+};
 
 use rusty_core_codec::session::BitRate;
-use rusty_core_scenario::{self as scenario, FaultInterface, Limited, Scenario};
+use rusty_core_node::NodeId;
+use rusty_core_scenario::{self as scenario, FaultInterface, Limited, Name, Scenario};
 
-use super::{CellLimits, LinkKind, LinkLimits, NetworkLimits};
-use crate::simulation::gnb_node;
+use super::{CellLimits, FunctionLimits, LinkKind, LinkLimits, NetworkLimits, UserPlaneLimits};
+use crate::{SetupError, simulation::gnb_node};
 
 /// What holds for a gNB.
 pub(crate) fn limits_of<'a>(scenario: &'a Scenario, gnb: &'a scenario::Gnb) -> &'a Limited {
     gnb.limits.as_ref().unwrap_or(&scenario.limits.all)
 }
 
-pub(crate) fn network_limits(scenario: &Scenario) -> NetworkLimits {
+/// # Errors
+///
+/// If a name belongs to no node.
+pub(crate) fn network_limits(
+    scenario: &Scenario,
+    find: impl Fn(&Name) -> Result<NodeId, SetupError>,
+) -> Result<NetworkLimits, SetupError> {
     let gnbs = scenario.gnbs.values();
     let cells = gnbs.clone().filter_map(|gnb| {
         let cell = limits_of(scenario, gnb).cell;
@@ -21,11 +31,15 @@ pub(crate) fn network_limits(scenario: &Scenario) -> NetworkLimits {
     });
     let of_gnbs =
         gnbs.filter_map(|gnb| Some((gnb_node(gnb.id), links(&gnb.limits.as_ref()?.links))));
-    NetworkLimits {
+    let functions = scenario.limits.functions.iter();
+    let functions =
+        functions.map(|(name, limits)| Ok::<_, SetupError>((find(name)?, limits.into())));
+    Ok(NetworkLimits {
         cells: cells.collect(),
         links: links(&scenario.limits.all.links),
         of_gnbs: of_gnbs.collect(),
-    }
+        functions: functions.collect::<Result<_, _>>()?,
+    })
 }
 
 fn links(links: &BTreeMap<FaultInterface, scenario::LinkLimits>) -> BTreeMap<LinkKind, LinkLimits> {
@@ -53,6 +67,25 @@ impl From<scenario::LinkLimits> for LinkLimits {
             rate: limits.rate.and_then(rate),
             delay: limits.delay.unwrap_or_default(),
             queue: limits.queue,
+        }
+    }
+}
+
+impl From<&scenario::FunctionLimits> for FunctionLimits {
+    fn from(limits: &scenario::FunctionLimits) -> Self {
+        let packets = limits.user_plane;
+        Self {
+            at_once: limits.at_once.map_or(NonZeroU32::MAX, |count| {
+                NonZeroU32::new(count).unwrap_or(NonZeroU32::MIN)
+            }),
+            time: limits.time.unwrap_or_default(),
+            times: limits.times.iter().cloned().collect(),
+            queue: limits.queue,
+            user_plane: UserPlaneLimits {
+                packets: packets.packets.and_then(NonZeroU64::new),
+                rate: packets.rate.and_then(rate),
+                queue: packets.queue,
+            },
         }
     }
 }
