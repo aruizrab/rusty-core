@@ -1,0 +1,47 @@
+kind: limits
+about: Limits of a normal day, and a core on a small computer that has too much to do when many phones come at once
+values:
+  cell: {downlink: 800Mbps, uplink: 100Mbps, delay: 4ms, queue: 2MB, phones: 1800}
+  links:
+    n2: {delay: 5ms}
+    n3: {rate: 10Gbps, delay: 5ms, queue: 5MB}
+    n6: {delay: 5ms}
+  functions:
+    amf: {at_once: 1, time: 700us, queue: 1000}
+    ausf: {at_once: 1, time: 400us, queue: 1000}
+    udm: {at_once: 1, time: 800us, queue: 1000}
+    smf: {at_once: 1, time: 130us, queue: 1000}
+    upf: {user_plane: {packets: 160000, rate: 1800Mbps, queue: 2MB}}
+sources:
+  cell.downlink:
+    kind: measured
+    from: "speed tests of 819 Mbit/s with 80 MHz, arxiv.org/abs/2310.11000, and of 880 with 100 MHz, Xu et al., SIGCOMM 2020"
+    note: "rounded down. They are of one phone with a good signal"
+  cell.uplink:
+    kind: measured
+    from: "arxiv.org/abs/2310.11000"
+    note: "the best operator there reaches little more"
+  cell.delay: {kind: assumption, note: "between the 2.1 and 6.9 ms of arxiv.org/abs/2310.11000, which does not say whether they are for one direction"}
+  cell.queue: {kind: assumption}
+  cell.phones:
+    kind: measured
+    from: "counters of the 293 cells at 3.5 GHz with 100 MHz of an operator in Slovakia, doi.org/10.5281/zenodo.17815388"
+    note: "rounded up from 1,753, the most that were connected at once. The real limit is unknown"
+  links:
+    kind: assumption
+    note: "with the cell, a packet takes 14 ms to the data network, and TS 23.501 table 5.7.4-1 sets 20 ms aside for most traffic"
+  functions: {kind: assumption}
+  functions.amf.time:
+    kind: measured
+    from: "Serverless5GC, arxiv.org/abs/2603.27618, table VI"
+    note: "a research core. Its two steps of a registration take 10.0 ms, which we split evenly over the 14 messages that the AMF gets for one here"
+  functions.ausf.time: {kind: measured, from: "Serverless5GC, arxiv.org/abs/2603.27618, table VI", note: "0.80 ms for the step, split evenly over two messages"}
+  functions.udm.time: {kind: measured, from: "Serverless5GC, arxiv.org/abs/2603.27618, table VI", note: "0.74 to 0.84 ms for a step"}
+  functions.smf.time: {kind: measured, from: "Serverless5GC, arxiv.org/abs/2603.27618, table VI", note: "0.93 ms for the step, split evenly over the messages of a new data session"}
+  functions.upf.user_plane.packets:
+    kind: measured
+    from: "Open5GS and free5GC on a virtual machine with two processors, github.com/s5uishida/simple_measurement_of_upf_performance_8"
+    note: "about 166,000 packets were sent per second"
+  functions.upf.user_plane.rate:
+    kind: measured
+    from: "the same, 1.80 and 1.85 Gbit/s"

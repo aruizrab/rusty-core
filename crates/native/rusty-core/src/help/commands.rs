@@ -238,7 +238,7 @@ const START: Entry = ("rusty-core sim --help", "Has a scenario to start from");
 const SCHEMA: Entry = ("rusty-core schema", "What a scenario file can have");
 const PRESETS: Entry = (
     "rusty-core presets",
-    "Typical phones, which a scenario can name",
+    "Typical phones and limits that a scenario can name",
 );
 
 /// All but `call`, which explains itself with what the definition of the API says.
@@ -553,8 +553,8 @@ pub(super) const COMMANDS: &[Command] = &[
     Command {
         name: "presets",
         takes: "[<name>]",
-        about: "Lists the profiles of typical phones that a scenario can use by their names, such as \
-                `profile: smart_meter/1` for a phone or a group, or prints one of them \
+        about: "Lists the profiles of typical phones and the limits of networks that a scenario can use by their names, such as \
+                `profile: smart_meter/1` for a phone or a group and `limits: {preset: crowded_place/1}`, or prints one of them \
                 with all of its values and where these come from.",
         arguments: &[(
             "<name>",
@@ -567,8 +567,8 @@ pub(super) const COMMANDS: &[Command] = &[
         output: &[
             (
                 "standard output",
-                "A name and a description on each line, or one profile in YAML that a scenario can have under \
-                 `profiles`",
+                "A name and a description on each line, or one preset in YAML that a scenario can have under \
+                 `profiles` or as its `limits`",
             ),
             PROBLEMS,
         ],

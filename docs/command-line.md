@@ -38,8 +38,8 @@ Usage:
   rusty-core call [<option>...] [<call> [<field>=<value>...]]
                                        Make a call of the control API of a live core
   rusty-core validate <file>           Check a scenario without running it
-  rusty-core presets [<name>]          List the profiles of phones that a scenario can
-                                       use by their names, or print one of them
+  rusty-core presets [<name>]          List the profiles of phones and the limits that a
+                                       scenario can use by name, or print one of them
   rusty-core schema                    Print the JSON Schema of scenario files
   rusty-core --version                 Print the version
   rusty-core <command> --help          Explain a command, with its options and their
@@ -58,7 +58,7 @@ Whoever asks for help starts nothing, whatever else is in the command.
 | Command | For | More |
 |---|---|---|
 | `validate` | Finding mistakes in a scenario. Prints its hash, or each problem with its line and column | [Scenarios](scenarios.md) |
-| `presets` | Typical phones that a scenario can name, with all of their values and where these come from | [Presets](presets.md) |
+| `presets` | Typical phones and ready-made limits that a scenario can name, with all of their values and where these come from | [Presets](presets.md) |
 | `schema` | The JSON Schema of scenario files, for editors and programs. It is the same as [`scenario.schema.json`](scenario.schema.json) | [Scenarios](scenarios.md#format) |
 | `sim` | One run, as fast as possible | [Scenarios](scenarios.md#run) |
 | `batch` | Many scenarios, or one with many seeds | [Many at once](scenarios.md#many-at-once) |
@@ -190,8 +190,8 @@ Exit codes:
 More:
   rusty-core validate <file>                    Finds mistakes in a scenario
   rusty-core schema                             What a scenario file can have
-  rusty-core presets                            Typical phones, which a scenario
-                                                can name
+  rusty-core presets                            Typical phones and limits that a
+                                                scenario can name
   rusty-core call stream-labeled-events --help  Explains the columns of
                                                 events.parquet
   https://github.com/aruizrab/rusty-core/blob/main/docs/scenarios.md
@@ -272,7 +272,7 @@ More:
   rusty-core sim --help       Has a scenario to start from
   rusty-core validate <file>  Finds mistakes in a scenario
   rusty-core schema           What a scenario file can have
-  rusty-core presets          Typical phones, which a scenario can name
+  rusty-core presets          Typical phones and limits that a scenario can name
   https://github.com/aruizrab/rusty-core/blob/main/docs/scenarios.md#many-at-once
 ```
 
@@ -776,7 +776,7 @@ Exit codes:
 More:
   rusty-core sim --help  Has a scenario to start from
   rusty-core schema      What a scenario file can have
-  rusty-core presets     Typical phones, which a scenario can name
+  rusty-core presets     Typical phones and limits that a scenario can name
   https://github.com/aruizrab/rusty-core/blob/main/docs/scenarios.md#format
 ```
 
@@ -785,9 +785,10 @@ More:
 ```text
 Usage: rusty-core presets [<name>]
 
-Lists the profiles of typical phones that a scenario can use by their names,
-such as `profile: smart_meter/1` for a phone or a group, or prints one of them
-with all of its values and where these come from.
+Lists the profiles of typical phones and the limits of networks that a scenario
+can use by their names, such as `profile: smart_meter/1` for a phone or a group
+and `limits: {preset: crowded_place/1}`, or prints one of them with all of its
+values and where these come from.
 
 Arguments:
   <name>  The preset to print, with its version. By default, all are listed
@@ -796,8 +797,8 @@ Options:
   --help, -h  Print this
 
 Output:
-  standard output  A name and a description on each line, or one profile in YAML
-                   that a scenario can have under `profiles`
+  standard output  A name and a description on each line, or one preset in YAML
+                   that a scenario can have under `profiles` or as its `limits`
   standard error   What is wrong, and notes
 
 Example:
@@ -839,7 +840,7 @@ Exit codes:
 
 More:
   rusty-core sim --help       Has a scenario to start from
-  rusty-core presets          Typical phones, which a scenario can name
+  rusty-core presets          Typical phones and limits that a scenario can name
   rusty-core validate <file>  Finds mistakes in a scenario
   https://github.com/aruizrab/rusty-core/blob/main/docs/scenarios.md#format
 ```
