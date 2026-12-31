@@ -46,7 +46,9 @@ enum Offers {
 }
 
 const ONE_RUN: &str = "it has one run at a time, and shows where that is after each command";
-const NO_CHANGES: &str = "a dataset cannot say yet what was added to a run while it was running";
+const NO_CHANGES: &str = "to come with #931, because it prints only the names from the start";
+const OWN_DIRECTORY: &str = "its commands `record` and `stop` do the same, but its user chooses the \
+                             directory, which no caller of the API may";
 const ONLY_SHOWS: &str = "the landing page only shows a run that has ended";
 
 /// All ways. What a way leaves out has a reason here.
@@ -95,6 +97,8 @@ const WAYS: &[Way] = &[
             ("ListNodes", ONE_RUN),
             ("StreamEvents", "it prints them while they happen"),
             ("ChangeRun", NO_CHANGES),
+            ("StartRecording", OWN_DIRECTORY),
+            ("StopRecording", OWN_DIRECTORY),
         ]),
     },
     Way {
@@ -108,6 +112,8 @@ const WAYS: &[Way] = &[
             ("ForkRun", "to come with #66"),
             ("SaveRun", "to come with #64"),
             ("RestoreRun", "to come with #64"),
+            ("StartRecording", "its core does not record itself"),
+            ("StopRecording", "its core does not record itself"),
             ("ListNodes", "to come with #67"),
         ]),
     },
@@ -122,6 +128,8 @@ const WAYS: &[Way] = &[
             ("ForkRun", ONLY_SHOWS),
             ("SaveRun", ONLY_SHOWS),
             ("RestoreRun", ONLY_SHOWS),
+            ("StartRecording", ONLY_SHOWS),
+            ("StopRecording", ONLY_SHOWS),
             ("ListNodes", ONLY_SHOWS),
         ]),
     },
@@ -144,6 +152,14 @@ const OTHERS: &[(&str, &str)] = &[
     (
         "crates/native/rusty-core/src/main.rs",
         "it only starts the commands",
+    ),
+    (
+        "crates/native/rusty-core/src/record/mod.rs",
+        "it only writes what happens in a run",
+    ),
+    (
+        "crates/native/rusty-core/src/record/shelf.rs",
+        "it only writes what happens in runs",
     ),
     (
         "site/build/core.mjs",
@@ -464,9 +480,10 @@ fn runs_change_only_through_calls() {
             }
         }
     }
-    // The first two take the name of a call, `next` reads a stream, and the others let time pass for
-    // runs that play.
+    // The first two take the name of a call, `next` reads a stream, `close` completes recordings when the
+    // core ends, and the others let time pass for runs that play.
     let known = [
+        "close",
         "call",
         "call_watched",
         "next",
@@ -672,6 +689,7 @@ async fn the_same_calls_lead_to_the_same_events() {
     let mut client = grpc(&core).await;
     let request = api::CreateRunRequest {
         scenario: scenario.clone(),
+        record: false,
         limits: None,
     };
     ask(&mut client, "CreateRun", &request).await.unwrap();

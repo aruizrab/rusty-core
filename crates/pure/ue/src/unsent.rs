@@ -10,8 +10,8 @@ use serde::{Deserialize, Serialize};
 use crate::traffic::Due;
 use crate::{Ctx, Event, Phone, SendFailure, State};
 
-/// How much can wait at once, and as many ends of streams. Those are apart, because a phone says an end
-/// again if it has to, but not a burst or an order. This is our choice.
+/// How much can wait at once, besides as many bursts of streams that a change hid and as many ends of streams. Those
+/// are apart, so that the orders of new streams always have a place. This is our choice.
 const MAX_WAITING: usize = 32;
 
 /// Something that waits to be sent.
@@ -31,14 +31,28 @@ pub(crate) enum What {
     Traffic(Due),
 }
 
+impl What {
+    /// Of which others it takes the places.
+    const fn kind(&self) -> u8 {
+        match self {
+            Self::Ping(_) | Self::Traffic(Due::Burst { .. }) => 0,
+            Self::Traffic(Due::Left(_)) => 1,
+            Self::Traffic(Due::End(_)) => 2,
+        }
+    }
+}
+
 impl Unsent {
-    /// Whether it is for a stream that is shown, and not the end of one.
-    pub(crate) const fn is_burst(&self) -> bool {
-        matches!(self.what, What::Traffic(Due::Burst { .. }))
+    pub(crate) const fn session(&self) -> PduSessionId {
+        self.session
     }
 
-    const fn is_end(&self) -> bool {
-        matches!(self.what, What::Traffic(Due::End(_)))
+    /// What it is of the streams of the phone.
+    pub(crate) const fn traffic(&mut self) -> Option<&mut Due> {
+        match &mut self.what {
+            What::Traffic(due) => Some(due),
+            What::Ping(_) => None,
+        }
     }
 }
 
@@ -56,11 +70,14 @@ impl Phone {
             return self.send_or_fail(unsent, ctx);
         }
         // The phone asks for the user plane in any case, for what comes later.
-        let like_it = |other: &&Unsent| other.is_end() == unsent.is_end();
+        let like_it = |other: &&Unsent| other.what.kind() == unsent.what.kind();
         if self.unsent.iter().filter(like_it).count() < MAX_WAITING {
             self.unsent.push(unsent);
         } else {
             self.send_or_fail(unsent, ctx);
+        }
+        if self.resumes_to_send(ctx) {
+            return;
         }
         self.advance(ctx, |phone, state, ctx| match state {
             State::Registered(mut registered) => {
@@ -79,7 +96,7 @@ impl Phone {
         for unsent in core::mem::take(&mut self.unsent) {
             let session = unsent.session;
             let waits = matches!(&self.state, State::Registered(registered)
-                if registered.waits_for_user_plane(session));
+                if self.is_resting() || registered.waits_for_user_plane(session));
             if waits && self.way_out(session) == Err(SendFailure::NoUserPlane) {
                 self.unsent.push(unsent);
             } else {

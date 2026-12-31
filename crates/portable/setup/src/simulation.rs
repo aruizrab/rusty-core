@@ -103,7 +103,8 @@ impl Simulation {
             simulation.names.insert(TIMELINE, TIMELINE_NAME.to_owned());
         }
         let refused = refused(scenario, &directory)?;
-        let mut limits = Limits::new(&network_limits(scenario), scenario.limits.full_after);
+        let usual = network_limits(scenario, |name| directory.node(name))?;
+        let mut limits = Limits::new(&usual, scenario.limits.full_after);
         limits.add(Changes::new(scenario, 0, |name| directory.node(name))?);
         *simulation.sim.hook_mut() = Between {
             expected: Expected::new(scenario, refused, traffic(scenario, &directory)?),
@@ -150,6 +151,7 @@ impl Simulation {
             ciphering: nas_ciphering(scenario),
             periodic_update: network.periodic_update,
             session_inactivity_timer: network.session_inactivity_timer,
+            rest: rest(scenario),
             subscribers: subscribers(scenario)?,
             home_network_keys: home_network_key.into_iter().collect(),
             allowed_gnbs: None,
@@ -180,6 +182,7 @@ impl Simulation {
                 n3_address: gnb_address(number),
                 upfs: reached.remove(&gnb_node(gnb.id)).unwrap_or_default(),
                 inactivity_timer: gnb.inactivity_timer,
+                rest_after: gnb.rest_after,
                 most_phones: limits_of(scenario, gnb).cell.phones,
                 protects: user_plane::protects(gnb),
                 enforces_rates: ENFORCES_RATES,
@@ -815,6 +818,17 @@ impl From<InvalidSlices> for SetupError {
 impl From<DuplicateNode> for SetupError {
     fn from(error: DuplicateNode) -> Self {
         Self::Duplicate(error)
+    }
+}
+
+/// What the core lets gNBs do with quiet phones.
+fn rest(scenario: &Scenario) -> rusty_core_amf::Rest {
+    if scenario.network.report_rests {
+        rusty_core_amf::Rest::Reported
+    } else if scenario.gnbs.values().any(|gnb| gnb.rest_after.is_some()) {
+        rusty_core_amf::Rest::Yes
+    } else {
+        rusty_core_amf::Rest::No
     }
 }
 

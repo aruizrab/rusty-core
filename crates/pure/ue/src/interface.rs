@@ -9,7 +9,7 @@ use rusty_core_codec::{
         sm::{self, FlowDescription, PduAddress, SmCause},
     },
     ngap::{ChainingCount, NasPdu, RrcEstablishmentCause},
-    rrc::{HandoverCommand, SecondGnbCommand},
+    rrc::{HandoverCommand, InactiveRnti, SecondGnbCommand},
     session::{Ambr, SessionType},
     stream::Stream,
     traffic::{Amount, IpPacket},
@@ -81,6 +81,7 @@ impl HideKeys for Message {
                 | Uplink::UsesSecond { .. }
                 | Uplink::LostSecond { .. }
                 | Uplink::Listen(_)
+                | Uplink::Resume { .. }
                 | Uplink::StopListening(_)
                 | Uplink::Silence
                 | Uplink::Release,
@@ -98,6 +99,10 @@ impl HideKeys for Message {
                 | Downlink::SecondServes(_)
                 | Downlink::LeaveSecond
                 | Downlink::Page(_)
+                | Downlink::Rest { .. }
+                | Downlink::CallResting(_)
+                | Downlink::Resumed
+                | Downlink::CannotResume
                 | Downlink::Release
                 | Downlink::NoConnection,
             ) => self.clone(),
@@ -318,6 +323,14 @@ pub enum Uplink {
     /// is no such message in RRC: a real gNB sends a page to nobody in particular, and everyone
     /// in the cell hears it (TS 38.331 §5.3.2). Here the gNB has to know who that is.
     Listen(STmsi),
+    /// The phone, which rested, needs its radio again, or only says that it is there. It stands for an
+    /// `RRCResumeRequest` (TS 38.331 §5.3.13).
+    Resume {
+        /// The identity that it got for this.
+        identity: InactiveRnti,
+        /// Why it comes.
+        cause: ResumeCause,
+    },
     /// The phone does not listen there any more with this identity.
     StopListening(STmsi),
     /// The gNB does not hear the phone any more, which has vanished. The phone sends no such
@@ -326,6 +339,19 @@ pub enum Uplink {
     /// The phone drops the connection. There is no such message in RRC. It stands for
     /// what a gNB does to find out that a phone is gone.
     Release,
+}
+
+/// Why a phone that rested comes back (`ResumeCause`, TS 38.331 §6.2.2, as far as it has a reason here).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ResumeCause {
+    /// It was called.
+    Called,
+    /// It has something to say to the core.
+    Signaling,
+    /// It has a packet to send.
+    Data,
+    /// It says that it is there, or that it hears another gNB better.
+    Update,
 }
 
 /// What the gNB tells a phone over the radio. See [`Uplink`].
@@ -405,6 +431,22 @@ pub enum Downlink {
     /// The core looks for the phone with this identity (TS 38.331 §5.3.2). It is for phones
     /// without a connection.
     Page(STmsi),
+    /// The phone lets go of the radio, but keeps its connection with the core and its sessions. It stands for an
+    /// `RRCRelease` that suspends the connection (TS 38.331 §5.3.8.3).
+    Rest {
+        /// With which the phone comes back.
+        identity: InactiveRnti,
+        /// T380: how often it has to say that it is there.
+        update_every: Duration,
+    },
+    /// The gNB looks for the phone that rests with this identity (TS 38.331 §5.3.2).
+    CallResting(InactiveRnti),
+    /// The phone, which rested, has its radio again, as it was. It stands for an `RRCResume` (TS 38.331
+    /// §5.3.13.4).
+    Resumed,
+    /// The gNB does not know the phone, which rested. It stands for an `RRCSetup`, with which the phone
+    /// starts anew (TS 38.331 §5.3.13.7).
+    CannotResume,
     /// The connection ends.
     Release,
     /// There is no connection for what the phone sent. It is no news if a release came before.
@@ -466,6 +508,10 @@ pub enum Timer {
     NoRoom,
     /// T3346: the core may have time for the phone now.
     CoreIsBusy,
+    /// T380: time for a phone that rests to tell its gNB that it is there.
+    RestUpdate,
+    /// T319: the gNB did not answer a phone that rested and wants to come back.
+    Resume,
 }
 
 /// Why a phone refuses a challenge that comes with EAP (TS 24.501 §5.4.1.2.2.4).
@@ -635,6 +681,12 @@ pub enum Event {
         /// How long at most.
         after: Duration,
     },
+    /// The phone lets go of the radio, because its gNB lets it rest. It stays connected with the core.
+    Rests,
+    /// The phone, which rested, has its radio again.
+    Resumed,
+    /// The gNB does not take the phone back, which rested. It goes on like one without a connection.
+    NotResumed,
     /// The core has too much to do, so the phone waits before it asks for anything again.
     CoreIsBusy {
         /// How long at most.

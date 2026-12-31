@@ -459,3 +459,64 @@ fn a_port_is_not_free_while_something_comes() {
     assert!(log.pushed.contains(&34_000));
     assert_eq!(log.unexpected, 0);
 }
+
+/// Bursts that wait for a connection go out after a change, too, and their answers count. The orders of the
+/// new streams still have a place.
+#[test]
+fn a_burst_that_waits_for_a_connection_outlasts_the_change() {
+    let own: Vec<_> = (1..=32)
+        .map(|number| {
+            format!("up{number}: {{every: 20s, uplink: {{packets: 1, octets: 100}}, downlink: {{packets: 1, octets: 200}}}}")
+        })
+        .collect();
+    let new: Vec<_> = (1..=32)
+        .map(|number| format!("new{number}: {{every: 10s, downlink: {{packets: 1, octets: 60}}}}"))
+        .collect();
+    for traffic in ["none".to_owned(), format!("{{{}}}", new.join(", "))] {
+        let (log, wrong) = run_one(
+            &own.join(", "),
+            ", inactivity_timer: 5s",
+            &format!(
+                "  slow: {{at: 20s, for: 10s, who: {{interface: n2}}, do: delay, by: 200ms}}
+  c: {{at: 21200ms, who: g, do: change_traffic, traffic: {traffic}}}
+  d: {{at: 21250ms, who: g, do: change_traffic, traffic: {traffic}}}
+"
+            ),
+        );
+        assert_eq!(wrong, [""; 0]);
+        assert_eq!((log.not_sent, log.unexpected), (0, 0));
+        assert_eq!(log.sent.len(), 32);
+        assert!(log.sent.iter().all(|(at, ..)| *at > 21_250));
+        let orders = if traffic == "none" { 0 } else { 32 };
+        assert_eq!(log.orders, orders);
+    }
+}
+
+/// A burst that never gets a connection is reported, also after a change.
+#[test]
+fn a_burst_that_cannot_go_out_is_reported_after_a_change() {
+    let (log, _) = run_one(
+        "up: {every: 20s, uplink: {packets: 1, octets: 100}}",
+        ", inactivity_timer: 5s",
+        "  cut: {at: 20s, for: 280s, who: {interface: n2}, do: drop}
+  c: {at: 21200ms, who: g, do: change_traffic, traffic: none}
+",
+    );
+    assert_eq!((log.sent.len(), log.not_sent), (0, 1));
+}
+
+/// With another address, the phone does not hear any more that the host still sends.
+#[test]
+fn a_new_session_repeats_an_end_that_got_lost() {
+    let (log, _) = run_one(
+        "push: {every: 5s, downlink: {packets: 1, octets: 200}}",
+        "",
+        "  lost: {at: 8s, for: 100ms, who: {interface: n3, to: upf}, do: drop}
+  c: {at: 8050ms, who: g, do: change_traffic, traffic: none}
+  close: {at: 9s, who: g, do: close_session}
+  open: {at: 10s, who: g, do: open_session}
+",
+    );
+    assert_eq!(log.pushed, [6_100]);
+    assert_eq!(log.ends, [10_000]);
+}

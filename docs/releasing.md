@@ -18,6 +18,9 @@ the release as its documentation says. If only that fails, the release is out bu
 documentation is wrong. Another run of
 [Published release](https://github.com/aruizrab/rusty-core/actions/workflows/check-published.yml) repeats it.
 
+If only the jobs under "Speed" fail, the static program of the release has become much slower or larger than one
+from a plain `cargo build` ([why](performance.md)). The release is out and works. Open an issue for it.
+
 When a new feature has waited on `main` for more than two days, the
 [workflow Release due](https://github.com/aruizrab/rusty-core/actions/workflows/release-due.yml) opens an issue that lists what
 waits, and closes it once an official release has it.
