@@ -27,10 +27,7 @@ A run fails if, at the end:
 
 - a gNB is not connected to the core, or not over [Xn](#movement) to another gNB, although it should be;
 - a phone is not registered, although the timeline makes it register, does not make it
-  leave after that, and its `subscription` is `valid`. So it also fails if a phone never hears a gNB that it may use. Only
-  if a step disturbs the network, or if the phone was registered before it went too far away, nobody can say how it ends. That stays so if it
-  was switched off and on again meanwhile, and also once it is back, if a step told it something, or the network about it, while it was away. The same holds if the network ends something of a phone
-  that was away before and has no active connection then, because the phone may not hear it;
+  leave after that, and its `subscription` is `valid`. So it also fails if a phone never hears a gNB that it may use. But [one that had a network before](#phones-that-go-out-of-range) does not;
 - a phone is registered, although the core should not know it or has a wrong key, or
   although the timeline makes it leave;
 - a phone with a `valid` subscription does not have a data session that the timeline
@@ -44,6 +41,17 @@ A run fails if, at the end:
   vain because it was at a gNB that its [UPF](#upfs-and-servers) does not reach. The last line says how many these were;
 - a step that is not `optional` never began, because what it [waited for](#waiting-for-something-to-happen) did not happen, or
   the run ended before everybody had done it.
+
+#### Phones that go out of range
+
+Nobody can say how it ends for a phone that had a network and then heard no gNB that it may use. So this does not fail the
+run:
+
+- that it is not registered or has no data session at the end, if it is out of range then, or if a step told it something else than a
+  ping while it was. That stays so if it was switched off and on again meanwhile, and until a step makes it `register` again;
+- that it did not hear what the network ended, if it was out of range some time before and had no active connection then;
+- pings without an answer that were under way at that time, so up to 10 seconds before and after it;
+- traffic that it did not get, at any time of the run. The last line does not count that.
 
 [`play`](playing.md) runs a scenario step by step or in real time instead.
 
@@ -1873,8 +1881,8 @@ longer than the link needs to come back:
 - Other steps that need the core, such as `ping`, fail, and the phone does not try them again.
 - A phone that registers tries five times, ten seconds apart, and then waits 12 minutes (TS 24.501 §5.5.1.2.7).
 
-At the end of a run, a gNB that is still off or without its link is not a problem, nor is what became of phones that hear no
-gNB. `sim` counts only gNBs that are on as connected.
+At the end of a run, a gNB that is still off or without its link is not a problem, nor is what became of phones that
+had a network and hear no gNB any more. `sim` counts only gNBs that are on as connected.
 
 ### gNBs that get weaker
 

@@ -117,9 +117,9 @@ fn is_predictable(simulation: &Simulation, (id, phone): (NodeId, &Phone)) -> boo
     // Nobody can say when the core gives up a phone that hears no gNB.
     let mut own = phone.noticed_gnbs();
     let is_off = own.next().is_some_and(|gnb| simulation.sim.is_off(gnb));
-    // But one that never had a network should have had one, unless something went wrong.
-    let never_had_one = || !expected.had_network.contains(&id) && !simulation.has_interference();
-    !is_off && (phone.is_in_reach() || never_had_one()) && !expected.unpredictable.contains(&id)
+    // But one that never had a network should have had one.
+    let never_had_one = !expected.had_network.contains(&id);
+    !is_off && (phone.is_in_reach() || never_had_one) && !expected.unpredictable.contains(&id)
 }
 
 fn outcome(simulation: &Simulation) -> (Totals, Vec<String>) {
@@ -189,7 +189,11 @@ fn outcome(simulation: &Simulation) -> (Totals, Vec<String>) {
                 totals.answers += answers;
                 let wanted = expected.answered_pings.get(&id).copied().unwrap_or(0);
                 let is_counted = !expected.has_dropped;
-                if is_counted && answers != wanted && !expected.uncounted_pings.contains(&id) {
+                let excused = expected
+                    .absences
+                    .excused_pings(id, phone.waiting_pings(), sim.now());
+                let is_right = (wanted.saturating_sub(excused)..=wanted).contains(&answers);
+                if is_counted && !is_right && !expected.uncounted_pings.contains(&id) {
                     let name = name();
                     failed.push(format!(
                         "{name} has {answers} of {wanted} answers to its pings"

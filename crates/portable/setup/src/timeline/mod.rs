@@ -1496,8 +1496,11 @@ impl Timeline {
         step: u32,
         cause: Option<EventId>,
     ) {
+        let before = self.weaker_by(self.now, gnb);
+        let is_change = before != by;
+        let over = if is_change { over } else { Duration::ZERO };
         let changed = Weaker {
-            before: self.weaker_by(self.now, gnb),
+            before,
             then: by,
             since: self.now,
             ramp: over,

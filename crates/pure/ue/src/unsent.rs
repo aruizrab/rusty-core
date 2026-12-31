@@ -34,6 +34,10 @@ impl Unsent {
     pub(crate) const fn session(&self) -> PduSessionId {
         self.session
     }
+
+    pub(crate) const fn is_ping(&self) -> bool {
+        matches!(self.what, What::Ping(_))
+    }
 }
 
 impl Phone {

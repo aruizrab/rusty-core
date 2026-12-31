@@ -10,6 +10,7 @@ use rusty_core_ue::Command;
 use serde::{Deserialize, Serialize};
 
 use crate::{
+    absences::Absences,
     simulation::phone_node,
     timeline::{ByPhone, Order},
     waiting::Missing,
@@ -39,8 +40,7 @@ pub struct Expected {
     /// The phones that have been registered. If one of them hears no gNB later, nobody can say what the core
     /// knows about it.
     pub(crate) had_network: BTreeSet<NodeId>,
-    /// The phones that heard no gNB at some time.
-    were_away: BTreeSet<NodeId>,
+    pub(crate) absences: Absences,
     /// The phones of which nobody can say how many pings are answered, because they sent some
     /// in such a state, because of their slices, while a gNB was off, or at the very moment when they started to misbehave.
     pub uncounted_pings: BTreeSet<NodeId>,
@@ -211,18 +211,18 @@ impl Expected {
                 Order::NetworkDeregister | Order::NetworkCloseSession(_)
             );
         // After it was away, the core may still try to reach it where it was, or believe that it is connected.
-        let may_miss =
-            is_called && self.were_away.contains(&node) && self.had_network.contains(&node);
+        let may_miss = is_called && self.absences.had_one(node) && self.had_network.contains(&node);
         if !contact.hears_gnb || may_miss {
-            if self.had_network.contains(&node) {
+            if matches!(order, Order::Phone(Command::Ping { .. })) {
+                // It sends the ping when it hears a gNB again.
+            } else if self.had_network.contains(&node) {
                 // The core, the phone, or both hear of it only later, and what they had can be over by then.
                 self.expect_anything(node);
                 self.uncounted_pings.insert(node);
                 self.uncounted_traffic.insert(node);
                 return;
-            }
-            // The core does not know it yet.
-            if let Order::NetworkDeregister | Order::NetworkCloseSession(_) = order {
+            } else if let Order::NetworkDeregister | Order::NetworkCloseSession(_) = order {
+                // The core does not know it yet.
                 return;
             }
         }
@@ -274,7 +274,7 @@ impl Expected {
         }
     }
 
-    /// A gNB of the phone goes off or is too weak, or is on again. What the phone sent meanwhile may be lost.
+    /// A gNB of the phone goes off, or is on again. What the phone sent meanwhile may be lost.
     pub(crate) fn loses_signal(&mut self, phone: NodeId) {
         self.uncounted_pings.insert(phone);
         self.uncounted_traffic.insert(phone);
@@ -282,8 +282,14 @@ impl Expected {
 
     /// The phone hears no gNB from now on.
     pub(crate) fn goes_away(&mut self, phone: NodeId) {
-        self.loses_signal(phone);
-        self.were_away.insert(phone);
+        self.uncounted_traffic.insert(phone);
+        self.absences.begin(phone);
+    }
+
+    /// The connection of the phone failed, because its gNB is too far away or too weak.
+    pub(crate) fn loses_link(&mut self, phone: NodeId, now: Time) {
+        self.uncounted_traffic.insert(phone);
+        self.absences.end(phone, now);
     }
 
     /// The phone has registered, so it has a network.

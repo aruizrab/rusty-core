@@ -182,6 +182,7 @@ use deregistration::Leaving;
 use identity::Identity;
 use misbehavior::Misbehaving;
 use movement::Moving;
+pub use ping::PING_TIMEOUT;
 use ping::Pings;
 use refusals::Refusals;
 use registration::Registration;
@@ -531,6 +532,13 @@ impl Phone {
             State::Deregistered(_) | State::Registering(_) | State::Leaving(_) => None,
         };
         sessions.into_iter().flat_map(DataSessions::open)
+    }
+
+    /// How many pings it still has to send, or waits for the answer to.
+    #[must_use]
+    pub fn waiting_pings(&self) -> usize {
+        let unsent = self.unsent.iter().filter(|unsent| unsent.is_ping());
+        unsent.count() + self.pings.waiting()
     }
 
     /// How many of its pings were answered.

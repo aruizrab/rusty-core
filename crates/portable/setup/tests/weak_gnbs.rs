@@ -241,7 +241,48 @@ fn a_phone_that_never_has_a_network_fails_the_run() {
     let why = "is not registered, because it hears no gNB that it may use";
     assert!(failed.iter().any(|it| it.ends_with(why)), "{failed:?}");
     let ice = "  ice: {at: 5s, who: west, do: weaken, by: 1}\n";
-    assert_eq!(wrong(&format!("{far}{ice}")), [""; 0]);
+    // Nobody can blame the run for it then, but its last line says it.
+    assert_eq!(wrong(&format!("{far}{ice}")), failed);
+}
+
+/// The phone rests and goes to a gNB without a link to the one before, which loses some answers. That fails the run, also
+/// if the phone is out of range long after or long before.
+#[test]
+fn being_away_excuses_only_the_pings_of_that_time() {
+    let area = "tracking_area: \"000001\"";
+    let yaml = TWO
+        .replacen("GNBS", "[west, east]", 1)
+        .replacen("60s", "250s", 1);
+    let yaml = yaml.replacen(area, &format!("{area}, xn: []"), 1);
+    let yaml = yaml.replace(area, &format!("{area}, rest_after: 1s"));
+    let yaml = yaml.replacen("x: 400", "x: 800", 1);
+    let walk = "mobility: {model: path, speed: 300km/h}, points: [{x: 300, y: 0}, {x: 500, y: 0}]";
+    let place = "area: {from: {x: 100, y: 0}, to: {x: 100, y: 0}}";
+    let yaml = yaml.replacen(place, walk, 1);
+    let away = |at| {
+        format!(
+            "  away: {{at: {at}s, who: one, do: move, to: {{x: 9000, y: 0}}, speed: 500km/h}}\n"
+        )
+    };
+    let pings = |at| format!("  pings: {{at: {at}s, who: one, do: ping, every: 1s, times: 20}}\n");
+    let home = format!("  home: {{at: 100s, who: one, do: move, {walk}}}\n");
+    let outcome = |steps: &str| {
+        let (mut simulation, mut log) = start(&format!("{yaml}{steps}"));
+        let end = Time::ZERO.after(Duration::from_secs(250));
+        simulation.sim.run_until(end, &mut log);
+        let was_away = log.said.iter().any(|(_, said)| *said == "no cell");
+        assert_eq!(was_away, steps.contains("away"));
+        simulation.outcome().1
+    };
+    let lost = outcome(&pings(4));
+    assert_eq!(lost.len(), 1, "{lost:?}");
+    assert!(lost[0].ends_with("of 20 answers to its pings"), "{lost:?}");
+    assert_eq!(outcome(&format!("{}{}", pings(4), away(40))), lost);
+    let after = outcome(&format!("{}{home}{}", away(30), pings(200)));
+    assert_eq!(after.len(), 1, "{after:?}");
+    // What was under way while it was away is another matter.
+    let meanwhile = outcome(&format!("{}{home}{}", away(30), pings(60)));
+    assert_eq!(meanwhile, [""; 0]);
 }
 
 #[test]
