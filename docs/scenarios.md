@@ -34,7 +34,8 @@ A run fails if, at the end:
   makes it open and does not close, or a phone has any other data session. One that the network ended while the phone
   [slept](#quiet-phones) does not count, although the phone hears of it only when it connects again;
 - a phone with a `valid` subscription did not get an answer to each `ping` in a data
-  session that is open before that moment and that no step ends at that moment, or a phone got any other answer;
+  session that is open before that moment and that no step ends at that moment, or a phone got any other answer. Links or
+  cells with a delay can lose a ping while the gNB [lets the phone go](#quiet-phones), but then this does not fail the run;
 - a phone in a group did not get all the [traffic](#traffic) that it asked for, apart from packets that
   were lost while it went to another gNB, dropped because too many waited while it [slept](#quiet-phones), or waited in
   vain because it was at a gNB that its [UPF](#upfs-and-servers) does not reach. The last line says how many these were;
@@ -68,7 +69,7 @@ it has to `register` again, with one exception below. A phone
 that left by itself then uses the keys that it has. One that was removed forgets them and is
 authenticated again (TS 24.501 §5.5.2.3.2), unless it had no connection when it was removed:
 the core cannot call it yet, so it does not learn of it. That is the exception: when an
-`open_session` or `close_session` makes it ask the core for a connection, or it says that it is
+`open_session`, `close_session` or `ping` makes it ask the core for a connection, or it says that it is
 [still there](#quiet-phones), the core tells it to register from the start, and it does so by
 itself. So with the usual time, a phone that was removed while it slept is registered again
 after an hour at most, and `sim` reports that at the end. A `register` at the same time as a
@@ -703,7 +704,8 @@ example in a [restart](#faults), and after the phone had to register anew becaus
 - **It stops** when a step closes the session (`close_session` or `network_close_session`), or has the phone register,
   leave or vanish, and when the network removes the phone. If a step closes the session while the phone is asking, it
   finishes this attempt of up to 80 seconds, which can succeed, but makes no other, also if it loses that session later. For the two steps of the network, the
-  phone gets the command `StopWanting` too, because without a connection it could not tell them from a failure.
+  phone gets the command `StopWanting` too, because without a connection it could not tell them from a failure. It also
+  gets that after an `open_session` at the moment when a step ends the session that it has.
 - **It does not ask again** if the network says that it may not have the session, for example because its subscription does
   not include the data network. And it waits as long as it may not ask at all, for example after the network refused to
   update its registration.

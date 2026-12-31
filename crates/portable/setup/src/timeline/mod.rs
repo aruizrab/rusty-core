@@ -1272,8 +1272,11 @@ impl Timeline {
             self.opening.insert(phone, (number, self.now));
         }
         let is_reaction = self.reacted == Some(self.now);
-        let asks_at_once =
-            matches!(nodes.node(phone), Some(AnyNode::Phone(it)) if it.asks_at_once());
+        let state = match nodes.node(phone) {
+            Some(AnyNode::Phone(state)) => Some(state),
+            _ => None,
+        };
+        let asks_at_once = state.is_some_and(|state| state.asks_at_once());
         expected.told((self.now, is_reaction), (phone, asks_at_once), order);
         if let Some(command) = order.for_phone() {
             self.due.push_back(Due::Told {
@@ -1286,8 +1289,10 @@ impl Timeline {
         self.due.push_back(Due::Told { cause, to, message });
         if let Order::Phone(Command::OpenSession { session, .. }) = order
             && expected.just_ended((phone, *session))
+            && state.is_some_and(|state| state.data_sessions().any(|(open, _)| open == *session))
         {
-            // It still has the session, so it does not open it. It must not take that as a wish for later.
+            // It still has the session, so it does not open it. It must not take that as a wish for later. A
+            // phone that does not have it, although it should, asks for it now, and again if that fails.
             self.due.push_back(Due::Told {
                 cause,
                 to: phone,

@@ -199,7 +199,7 @@ fn a_connected_phone_asks_too() {
     assert_eq!(bench.ping(1), [later_request(&[1])]);
 }
 
-/// §5.6.1.7 h: a request that the end of the connection crossed did not get through.
+/// The end of the connection aborts the request (§5.6.1.7 l), but the data still wait (§5.6.1.1 d).
 #[test]
 fn asks_again_if_the_connection_ends_first() {
     let asking = || {

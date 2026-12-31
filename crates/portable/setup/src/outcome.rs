@@ -143,10 +143,15 @@ fn outcome(simulation: &Simulation) -> (Totals, Vec<String>) {
                 for (session, _) in open {
                     let is_known = in_core.contains(&(phone.supi(), session));
                     totals.sessions += usize::from(is_known);
-                    if is_predictable && is_known {
+                    if !is_predictable {
+                        continue;
+                    }
+                    let is_expected = expected.sessions.contains(&(id, session));
+                    // Without a connection, a phone cannot hear that the network ended a session.
+                    if is_known || is_expected || phone.asks_at_once() {
                         sessions.insert((id, session));
-                    } else if is_predictable && expected.sessions.contains(&(id, session)) {
-                        sessions.insert((id, session));
+                    }
+                    if !is_known && is_expected {
                         failed.push(format!(
                             "the core does not have data session {session} of {} any more",
                             name()

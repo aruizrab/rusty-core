@@ -999,8 +999,8 @@ impl Phone {
     fn disconnected(&mut self, mut registered: Registered, ctx: &mut Ctx<'_>) -> Registered {
         let was_connected = core::mem::take(&mut registered.connected);
         if was_connected {
-            // The request did not get through, and the phone still wants what it asked for
-            // (§5.6.1.7 h). It asks again on a new connection, and gives up if that ends too.
+            // That aborts the service request (§5.6.1.7 l), but the phone still has something to send, which is
+            // a reason for a new one (§5.6.1.1 d). Giving up if that connection ends too is our choice.
             registered.postpone_service(ctx);
         }
         registered.stop_asking(SessionFailure::ConnectionLost, &mut self.retries, ctx);

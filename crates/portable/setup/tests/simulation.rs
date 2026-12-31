@@ -752,6 +752,44 @@ fn knows_what_steps_at_the_same_time_do_to_a_data_session() {
     assert!(outcomes.iter().all(|count| *count > 10), "{outcomes:?}");
 }
 
+/// The phone still takes the session for open, so it does not ask for it.
+#[test]
+fn a_run_fails_if_only_the_phone_still_has_the_session_that_it_should_open() {
+    let yaml = with_steps(&[
+        "at: 1500ms, do: open_session",
+        "at: 5s, do: network_close_session",
+        "at: 6s, do: open_session",
+    ]);
+    let gnb = "tracking_area: \"000001\"\n";
+    let yaml = yaml.replace(gnb, &format!("{gnb}    inactivity_timer: 1s\n"));
+    let mut simulation = simulation(&yaml.replace("stop:\n  at: 2s", "stop:\n  at: 7s"));
+    simulation
+        .sim
+        .run_until(Time::from_nanos(7_000_000_000), &mut ());
+    let failed = "the core does not have data session 1 of phone-1 any more";
+    assert_eq!(simulation.outcome().1, [failed]);
+}
+
+/// The session should end and does not exist, because the core refused it. The phone asks at once, and again
+/// after that fails too.
+#[test]
+fn asks_again_for_a_session_that_it_lacks_when_it_should_close_and_open_it() {
+    for close in ["close_session", "network_close_session"] {
+        let yaml = with_steps(&[
+            "at: 1500ms, for: 60s, who: {interface: n4}, do: drop",
+            "at: 2s, do: open_session",
+            &format!("at: 40s, do: {close}"),
+            "at: 40s, do: open_session",
+        ]);
+        let yaml = yaml.replace("who: phone-1, at: 1500ms, for", "at: 1500ms, for");
+        let mut simulation = simulation(&yaml.replace("stop:\n  at: 2s", "stop:\n  at: 300s"));
+        simulation
+            .sim
+            .run_until(Time::from_nanos(300_000_000_000), &mut ());
+        assert_eq!(simulation.sessions_in_core().len(), 1, "{close}");
+    }
+}
+
 /// Such a phone registers a moment later than it is told to. The run decides what is right.
 #[test]
 fn knows_what_a_phone_that_misbehaved_at_the_same_time_does_with_a_data_session() {
