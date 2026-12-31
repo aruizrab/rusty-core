@@ -109,9 +109,8 @@ stop:
 - **`validate` checks the file, not whether the core can do it.** For example, `session_type: ipv6` is valid, but the core refuses such
   sessions, and `ipv4v6` gives an IPv4 session with exit code 0. Limits of rates are known to the nodes, but nothing enforces them.
 - Phones of a group do nothing until a step tells them to `register`. Then they open a data session after `open_session_after`. If they lose
-  it, for example because the AMF restarts, they register again when they next send something, but their traffic stops until a step
-  tells them to `open_session` again. Give that step only after they have registered again. Before, they refuse it
-  (`SessionNotOpened`), because they do not know yet that the session is gone.
+  it, for example because the AMF restarts, they open it again by themselves some seconds after they learned that, usually when they
+  next send something. If that fails, they wait longer each time, up to 10 minutes. A session that a step closed stays closed.
 - Leave time between steps that depend on each other, and before `stop`. Then late answers and retries still fit in.
 - Quote identifiers of digits only, such as `"000001"`.
 - Before you promise something, search `references/docs/scenarios.md` for it. If it is not there, this version cannot do it. Say so,

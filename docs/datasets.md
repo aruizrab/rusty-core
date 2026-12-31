@@ -22,7 +22,8 @@ breaks messages.
 |---|---|---|
 | `scenario.yaml` | A copy of the scenario file | By `sim` |
 | `scenario-full.yaml` | The same scenario with the values of its [presets](presets.md) written out | By `sim`, if the scenario uses presets |
-| `snapshot.json` | [What somebody added](#runs-that-somebody-changed) to the run, and where the run was at the end of the recording | If anything was added |
+| `snapshot.json` | [What somebody added](#runs-that-somebody-changed) to the run, and where the run was at the end of the recording | If anything was added, or if this is [a part of a run](#a-part-of-a-run) |
+| `start.json` | [What there was](#a-part-of-a-run) when the recording started | If something had happened before |
 | `configuration.yaml` | A copy of the [configuration](run.md#configuration), and never of the keys | By `run` |
 | `events.parquet` | [Everything that happened](#events), as a table | Always, unless `tables` in `capture` leaves it out |
 | `events.jsonl` | The same table as lines of JSON | If `tables` in `capture` has `jsonl` |
@@ -76,6 +77,8 @@ Parquet files also depend on the program that writes them, so its version is fix
 | `replaced_identities` | `true` if the permanent identities are [not the real ones](run.md#what-a-recording-says-about-people). Otherwise this key is missing |
 | `hidden_user_packets` | `true` if the packets of phones are zeros. Otherwise this key is missing |
 | `parent` | Only of a [fork](playing.md#fork): `snapshot`, the SHA-256 of the snapshot that it comes from, as `save` wrote it, and `until`, up to when both runs are the same: the time (`time_ns`) and the number of the first event that can differ (`next_event`) |
+| `started` | Only if [something had happened before](#a-part-of-a-run) the recording: the time (`time_ns`) and the number of the first event that can be in it (`next_event`) |
+| `ended` | Only if the recording [ended while the run could go on](#a-part-of-a-run): the time, and the number that the next event would have had, as in `started` |
 | `stopped` | Only if somebody [stopped the run](playing.md) before its scenario ended: the time (`time_ns`), and the number that the next event would have had (`next_event`). `sim` runs further, so it gives another dataset |
 | `reached_limit` | Only if the recording ended because of a [limit](#runs-with-limits): which one, and how much it allowed, such as `{"events": 1000}` |
 | `changes` | Only if somebody [added something](#runs-that-somebody-changed) to the run: how often. The `scenario` is then the one from the start, and alone gives another dataset |
@@ -95,7 +98,7 @@ Whoever starts a run can [limit it](scenarios.md#limits). If a run or its record
 | `recording_octets` | The size of the recording. `sim`, `batch`, `play` and [`run`](run.md) look at it from time to time, so files can be larger |
 
 If the run itself could not go on, the manifest has `stopped` too, and the dataset is [not valid](#is-the-dataset-valid), because the
-scenario did not end. In `run`, only the recording ends, and what it has is complete.
+scenario did not end. If only its recording ended, it has `ended` or, from `run`, neither, and what it has is complete.
 
 ### Runs that somebody changed
 
@@ -112,6 +115,46 @@ rusty-core restore runs/changed/snapshot.json runs/again </dev/null
 
 `scenario.yaml` is still the scenario from the start, and `sim` with it gives a run without the changes. The same goes for
 `scenario-full.yaml`: what was added is only in the snapshot, with [presets](presets.md) by their names, whose values never change.
+
+### A part of a run
+
+With [`play`](playing.md), a recording can start and end at any moment while the run goes on. From its start to its end it has
+the same events, labels and messages as a recording of the whole run, also in `n1-decrypted.pcapng`. What happened before is
+missing, so:
+
+- **`start.json` says what there was,** and the numbers that later messages and events call it by. Each node knows only its own part,
+  and one can still have what another has already let go, so there is a list for each kind. TEIDs are hexadecimal text, as in the event table. The file has the place of the start (`time_ns` and
+  `next_event`) and these lists. A key is missing if nobody knows it.
+  - `nodes` has everything but phones, each with its name (`node`) and the `number` that `data` in the event table calls it. A
+    node on N3 or N4 also has its `address`, and a gNB says whether the AMF had accepted it (`ready`) and [where it is](#where-phones-are) (`antenna`).
+  - `phones` has each phone with its `node`, `number` and `supi`, whether it takes itself for `registered`, and its `gnb`, or the
+    last one. `gutis` are the temporary identities that the phone or the AMF uses for it. A phone that has
+    [vanished](scenarios.md#phones-that-vanish) and is still away has `vanished: true`. `data_sessions` has the `number`, `address`,
+    `data_network` and `slice` of each session, as the phone knows it.
+  - `connections` has each `phone` at a `gnb`, as this gNB or the AMF knows it: the numbers that N2 calls it by, those of Xn while it goes from one gNB
+    to another over Xn, and the tunnels on N3 of its `data_sessions` at the gNB. A phone that changes its gNB can have two, because the new gNB prepares one before the phone
+    arrives, and the old one ends later. In `from_gnb_teid` the new gNB gets what still reaches the old one. A connection also stays
+    for a moment after its phone is gone. `phone` is missing if neither the gNB nor the AMF knows who it is.
+  - `passed_on` has the tunnels in which packets still reach the old `gnb` of a `phone` (`gnb_teid`), and where that one sends them:
+    `to` the new gNB, or to a UPF that knows the way.
+  - `network_sessions` has each data session of an `smf`, or of a UPF for this SMF: whose it is (`phone`, `number`), its `address`,
+    `data_network` and `slice`, what the functions of the core call it between them (`context`), and what N4 does (`n4`), with the tunnels in which the UPF gets
+    its packets (`upf_teids`) and sends them `to_gnbs`. It belongs to the entry in `phones` with the same `phone`, `number` and `address`. If there is none, the phone
+    does not know of it yet or any more, or never learned of it. After its end, a session has no `context`, and stays until the UPF has deleted it. If the SMF has
+    restarted and the UPF does not know that yet, only the `address` says whose it was. If only the AMF still thinks that the SMF has a session, there is neither `address` nor `n4`.
+- **What was just under way is not listed.** An answer can have the `id` of a question from before, the AUSF the number of an authentication that had
+  begun, and a phone on its way to another gNB arrives with an `identity` from there.
+- **A PCF can name a session that nobody else has any more,** after restarts of both the SMF and the AMF. Its messages say whose it is (`supi`,
+  `session`), as they do for the number of each policy, which `start.json` does not have.
+- **`cause` and `label` can name events that are not there.** Their numbers are lower than `next_event` in `started`. The same goes for
+  `timer`.
+- **`keys.json` has the authentications that still matter.** These are the ones with whose keys a phone can still protect messages.
+- **The first [measurements](#measurements) can cover time before the start,** because each is about a whole interval. For the same
+  reason there are none of the interval in which the recording ended. Counters in `metrics.txt` begin at 0 with the recording.
+- **Captures begin like those of a new association,** so the numbers of SCTP start at 1.
+
+`snapshot.json` leads to the rest: [`restore`](playing.md#save-and-restore) with it and a new directory records the run from its
+beginning up to where this recording ended.
 
 ## Is the dataset valid
 
@@ -147,6 +190,11 @@ many there are.
 | `steps` | A [step](scenarios.md#steps) of the timeline, or one of its rounds or stages, never began or did not reach everyone whom it was for, except in a later round of a step that repeats [without `times`](scenarios.md#steps-that-repeat), or it had [nobody](scenarios.md#who-does-a-step) to do it, or a phone said that it could not do what it was told, such as sending a ping without a data session |
 | `faults` | A step that goes [wrong](scenarios.md#faults) struck nothing, also with `fault: false`. One that is `optional` may do that. A `disconnect` of a gNB that has not set up its association again strikes nothing |
 | `outcome` | At the end, something is not as it [should be](scenarios.md#run). A stopped run has no such end, so this is `not_checked` |
+
+That a recording is only [a part of a run](#a-part-of-a-run) does not make it invalid. What went wrong before it started is not
+held against it, nor is a step that never began or a fault that struck nothing, if its time was over by then. A fault that struck
+before has struck. If it ended while the run could go on, nobody knows what comes, so
+`faults` and `outcome` are `not_checked`, and `steps` only looks at what phones could not do and at steps that had nobody.
 
 With `optional: true`, a step is fine that never ran, was cut short, or had nobody to do it. The same is true for the steps
 that wait for it.
@@ -324,7 +372,7 @@ the names of the new `phones`, `groups` and `steps`.
 | `Duplicated` | A copy arrives too, `after_ns` later. This row is the cause of the copy only |
 | `Restarted` | The node lost its state and starts again |
 | `Disconnected` | The node and `peer` lost their association. Both get an `N2Lost`, which is no real message, except an AMF that restarts at that moment |
-| `LostUnderWay` | A message to `peer` was lost with the association, or still waited in the cell of a gNB that restarted. `request` in `data` is the row that would have caused its arrival, and `cause` is the `Disconnected` or `Restarted` row |
+| `LostUnderWay` | A message to `peer` was lost with the association, or still waited in the cell of a gNB or in a core function that restarted. `request` in `data` is the row that would have caused its arrival, and `cause` is the `Disconnected` or `Restarted` row |
 
 | `interface` | Between | Content |
 |---|---|---|
@@ -376,17 +424,19 @@ the Parquet file is the version of its columns, always 1 for now.
 
 ### Limits
 
-Cells and links can carry only so much, if a scenario [sets limits](scenarios.md#limits-of-the-network). Then messages wait for each
+Cells, links and core functions can do only so much, if a scenario [sets limits](scenarios.md#limits-of-the-network). Then messages wait for each
 other, and rows of the kind `limit` say what happens because of that. `limit` in `data` says which one it is:
 
 - **In a cell:** `Downlink` to the phones, `Uplink` from them, or `Phones`, the number of phones that can be connected.
   `node` is the gNB.
 - **On a link:** `N2`, `N3`, `N4`, `N6` or `Xn`. Each direction is a limit of its own: `node` is the sender, and `peer`
   the receiver.
+- **In a core function:** `Function` for its messages, or `UserPlane` for the user packets in a UPF. `node` is the
+  function. In a `Dropped` row, `peer` is who sent the message.
 
 | `name` | Means | `cause` |
 |---|---|---|
-| `Dropped` | A message found no room in the queue of its phone or of the link, or only a part of its packets did. `amount` is what is lost, and `rest` what goes on, if any | What happened to the message before, such as its `sent` row |
+| `Dropped` | A message found no room in the queue of its phone, of the link or of the function, or only a part of its packets did. `amount` is what is lost, and `rest` what goes on, if any | What happened to the message before, such as its `sent` row |
 | `SentAgain` | Signaling found no room on N2 or Xn. As SCTP does, the node sends it again at `at_ns`, after 1 s, then 2 s, 4 s and so on, up to 60 s. Later signaling on this link waits for it, and goes on afterwards as soon as there is room | The same |
 | `Returned` | A message was not sent completely when the phone left the cell, and goes back to its sender with `NotSent`. `amount` has its user packets | The same |
 | `Full` | Something was dropped, or has waited for too long, or a phone was turned away | None |
@@ -412,8 +462,8 @@ phone, gNB or UPF that dropped them. At a gNB, `peer` is the phone. In `data`:
 - `amount` is what was lost. What fits of a burst goes on, with a `sent` row of its own.
 - `slice` is that of their data session, and `session` how `node` numbers it, as in its other rows.
 - `flow` is the name of the flow, and `qfi` its number in the data session, for `FlowRate`.
-- `steps` are the steps with [`change_policy`](scenarios.md#policies-that-change) that hold for this rate, slice and
-  direction. If one of them is a fault, the row has its [label](#labels). Without any, it is a usual rate.
+- `steps` has the step with [`change_policy`](scenarios.md#policies-that-change) that sets this rate for the slice and
+  direction now, which is the newest if several do. If it is a fault, the row has its [label](#labels). Without any, it is a usual rate or that of the contract.
 
 A gNB reports `PhoneRejected` for each phone that it turns away. If it has no room, `wait` says how many seconds the
 phone has to wait.
@@ -473,7 +523,7 @@ A step with `fault: false` gets no labels.
 
 Labels come from causes. The only exception are the rows `Dropped`, `SentAgain`, `Full` and `Free` of a
 [limit](#limits) or rate that a step with `fault: true` changes: until it is undone, they lead to the `step`
-row in which it began, or the newest of several. The label of any other row is, in this order:
+row in which it began, or the newest of several. For a rate, only the step that sets it now counts. The label of any other row is, in this order:
 
 1. its `cause`, if that is a `fault` row, or a `step` row of the third kind above
 2. a `Misbehaves` row before it with the same `cause`, because a phone reports this first and then
@@ -605,7 +655,7 @@ prometheus --config.file=runs/prometheus.yml --storage.tsdb.path=runs/prometheus
 
 A name is made of `fivegs`, what is measured, and the name of the measurement in lower case, such as
 `fivegs_amffunction_rm_reginitreq_total`. [Open5GS](https://open5gs.org) does it the same way.
-A counter goes on over the whole run, so ask for the `rate` or `increase` of it. Labels are `node`, and
+A counter goes on over the whole recording, so ask for the `rate` or `increase` of it. Labels are `node`, and
 `snssai` for the slice or `cause`.
 
 A core in real time also [answers Prometheus while it runs](run.md#prometheus).

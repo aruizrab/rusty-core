@@ -30,18 +30,21 @@ gnbs:
 
 phones: {}
 
+profiles:
+  walker:
+    preset: simple_phone/1
+    mobility:
+      model: random_waypoint
+      speed: 15km/h
+      pause: 10s
+
 groups:
   walkers:
     count: 20
     first_supi: imsi-999700000000001
     gnbs: [west, middle, east]
-    open_session_after: 1s
-    device: smartphone
+    profile: walker
     area: {from: {x: -200, y: -200}, to: {x: 1200, y: 200}}
-    mobility:
-      model: random_waypoint
-      speed: 15km/h
-      pause: 10s
 
 timeline:
   walkers-arrive: {at: 1s, who: walkers, do: register, over: 10s}

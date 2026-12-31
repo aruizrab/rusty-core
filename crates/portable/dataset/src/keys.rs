@@ -43,6 +43,7 @@ pub(crate) struct KeyLog<W> {
 }
 
 /// Follows the authentications of a run, which give phones their keys.
+#[derive(Clone)]
 pub(crate) struct Authentications {
     algorithm: NasAlgorithm,
     /// Requests to the UDM that have no answer yet, by who asked.
@@ -71,20 +72,20 @@ struct PhoneKeys {
 }
 
 /// The keys that follow from one challenge, if the phone accepts it.
-#[derive(Serialize)]
+#[derive(Clone, Serialize)]
 pub(crate) struct Authentication {
     /// The event in which the UDM sent the challenge.
-    event: EventId,
-    supi: Supi,
+    pub(crate) event: EventId,
+    pub(crate) supi: Supi,
     /// Finds the Authentication Request in the capture that this belongs to.
     #[serde(serialize_with = "hexadecimal")]
     pub(crate) rand: [u8; 16],
     #[serde(with = "exposed")]
-    k_ausf: KAusf,
+    pub(crate) k_ausf: KAusf,
     #[serde(with = "exposed")]
-    k_seaf: KSeaf,
+    pub(crate) k_seaf: KSeaf,
     #[serde(with = "exposed")]
-    k_amf: KAmf,
+    pub(crate) k_amf: KAmf,
     #[serde(with = "exposed")]
     pub(crate) k_nas_enc: KNasEnc,
     #[serde(with = "exposed")]
