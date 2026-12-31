@@ -1206,7 +1206,8 @@ timeline:
 | `highest` | The most that it may use, in the same way. The same 5QIs need it, and others cannot have it. At least as much as `guaranteed` | It shares the rate of its data session |
 
 - **A flow is in each data session that one of its streams uses**, as long as that is open, also while the streams are
-  quiet. A phone without such a stream does not get it. `validate` prints a hint if nobody does.
+  quiet. A phone without such a stream does not get it. `validate` prints a hint if nobody has one, or if those who do
+  may only use another slice than the step is for.
 - **A flow with a guaranteed rate has a rate of its own**: neither `session_rate` nor `phone_rate` counts it. One without
   shares both with everything else.
 - **With `change_policy`**, the flows come on top of those of the contracts, in the data sessions of `slice`, or in all

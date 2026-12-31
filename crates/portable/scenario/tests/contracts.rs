@@ -776,6 +776,84 @@ fn a_step_with_flows_leaves_the_rest_alone() {
     );
 }
 
+/// Where a phone may use several slices, nobody knows which one it takes.
+#[test]
+fn says_which_flow_of_a_step_nobody_gets() {
+    let step = |keys: &str| format!("s: {{at: 1s, who: pcf, do: change_policy, {keys}}}");
+    let hints = |yaml: &str| {
+        let hints = Scenario::parse_with_hints(yaml).unwrap().1;
+        let hints = hints.into_iter().filter(|it| it.message.contains("flow"));
+        hints.collect::<Vec<_>>()
+    };
+    let game = |slice: &str| step(&format!("{slice}flows: {{{GAME}}}"));
+    assert!(hints(&with_flows(STREAMS, CALL, &game("slice: \"2\", "))).is_empty());
+    let one_slice = |slice: &str| {
+        let own = format!("open_session_after: 1s, traffic: {{{STREAMS}}}, slice: \"1\"");
+        with(&group("g", 1, 2, &own), &game(slice))
+    };
+    assert!(hints(&one_slice("")).is_empty());
+    assert!(hints(&one_slice("slice: \"1\", ")).is_empty());
+    let yaml = one_slice("slice: \"2\", ");
+    let message = "nobody gets the flow game, because no phone in slice 2 has one of its streams";
+    points(&yaml, &hints(&yaml), &[("{streams: [b]", message)]);
+    let unused = with_flows(
+        "a: {every: 1s, uplink: {size: 1kB}}",
+        "x: {streams: [a], five_qi: 80}",
+        &game(""),
+    );
+    let profile =
+        format!("profiles:\n  spare: {{open_session_after: 1s, traffic: {{{STREAMS}}}}}\n");
+    let yaml = unused.replace("profiles:\n", &profile);
+    let message = "nobody gets the flow game, because no phone has one of its streams";
+    points(&yaml, &hints(&yaml), &[("{streams: [b]", message)]);
+}
+
+/// The place is in what is added, because the rest was right without it.
+#[test]
+fn flows_that_a_live_run_cannot_take_are_reported_where_they_are_added() {
+    let streams =
+        |range: std::ops::Range<u32>| range.map(|number| format!("s{number}")).collect::<Vec<_>>();
+    let traffic = streams(0..16).join(": {every: 1s, uplink: {size: 1kB}}, ")
+        + ": {every: 1s, uplink: {size: 1kB}}";
+    let flow = |range| {
+        format!(
+            "f: {{streams: [{}], five_qi: 80}}",
+            streams(range).join(", ")
+        )
+    };
+    let yaml = with_flows(&traffic, &flow(0..10), "");
+    let more = format!(
+        "timeline:\n  s: {{at: 1s, who: pcf, do: change_policy, flows: {{{}}}}}",
+        flow(10..16)
+    );
+    let found = |yaml: &str, piece: &str| {
+        let open = OpenScenario::parse(yaml).unwrap();
+        open.add(piece, Duration::from_secs(1)).err().unwrap()
+    };
+    let message = "at most 15 streams of a data session can be in `flows`, and those of all contracts and steps count together";
+    points(&more, &found(&yaml, &more), &[("{f: {streams", message)]);
+
+    let without_pcf = with(
+        &group(
+            "g",
+            1,
+            2,
+            &format!("open_session_after: 1s, traffic: {{{STREAMS}}}"),
+        ),
+        "",
+    )
+    .replace(", pcf: {}", "");
+    let contract = format!(
+        "contracts: {{new: {{flows: {{{GAME}}}}}}}\nphones: {{n: {{supi: imsi-999700000007777, gnb: a}}}}"
+    );
+    let message = "`flows` need a `pcf`, but the run has none, and that cannot change";
+    points(
+        &contract,
+        &found(&without_pcf, &contract),
+        &[("{game", message)],
+    );
+}
+
 #[test]
 fn says_which_flow_nobody_gets() {
     let yaml = with_flows(STREAMS, CALL, "")

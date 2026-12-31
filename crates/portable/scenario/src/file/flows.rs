@@ -3,6 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use rusty_core_codec::session::{FiveQi, FlowRates};
+use rusty_core_types::Snssai;
 use schemars::JsonSchema;
 use serde::Deserialize;
 
@@ -161,10 +162,17 @@ impl File {
             .flat_map(|(_, streams)| streams.keys())
             .collect();
         let mut used = BTreeSet::new();
+        let mut added = None;
         for flows in all {
+            if problems.has_known() && !problems.is_known(flows.referenced) {
+                added = Some(flows.referenced);
+            }
             if self.network.pcf.is_none() {
-                let message = "`flows` need the function that decides about them, so add `pcf: {}` to \
-                               `network`";
+                let message = if problems.has_known() {
+                    "`flows` need a `pcf`, but the run has none, and that cannot change"
+                } else {
+                    "`flows` need the function that decides about them, so add `pcf: {}` to `network`"
+                };
                 problems.add(flows.referenced, message.to_owned());
             }
             if flows.value.is_empty() {
@@ -197,12 +205,14 @@ impl File {
                     "at most {MOST_STREAMS} streams of a data session can be in `flows`, and those of all \
                      contracts and steps count together"
                 );
-                problems.add(*at, message);
+                // What the run has already is only wrong because of what is added.
+                let added = added.filter(|_| problems.is_known(*at));
+                problems.add(added.unwrap_or(*at), message);
             }
         }
     }
 
-    /// Reports flows of contracts that nobody can get.
+    /// Reports flows of contracts and steps that nobody can get.
     pub(super) fn flow_hints(&self, hints: &mut Problems) {
         let mut found = BTreeSet::new();
         for group in self.groups.values() {
@@ -228,6 +238,50 @@ impl File {
                     let message = format!(
                         "nobody gets the flow {name}, because no phone with the contract {contract} has \
                          one of its streams"
+                    );
+                    hints.add(flow.referenced, message);
+                }
+            }
+        }
+        self.step_flow_hints(hints);
+    }
+
+    /// Reports flows of steps that nobody can get. Nobody knows here which slice a phone chooses that may use
+    /// several.
+    fn step_flow_hints(&self, hints: &mut Problems) {
+        let mut found = BTreeSet::new();
+        let mut steps = self
+            .timeline
+            .values()
+            .filter(|step| step.flows().is_some())
+            .peekable();
+        if steps.peek().is_none() {
+            return;
+        }
+        for group in self.groups.values() {
+            for portion in group.portions(&self.profiles) {
+                let streams = portion.keys.streams().into_iter().flatten();
+                found.extend(streams.map(|(stream, _)| (stream, portion.only_slice())));
+            }
+        }
+        for step in steps {
+            let slice = step.slice();
+            let is_of_slice =
+                |own: Option<Snssai>| own.is_none() || slice.is_none() || own == slice;
+            for (name, flow) in step.flows().into_iter().flat_map(|flows| &flows.value) {
+                let streams: BTreeSet<_> = flow
+                    .value
+                    .streams
+                    .value
+                    .iter()
+                    .map(|it| &it.value)
+                    .collect();
+                let mut chosen = found.iter().filter(|(_, own)| is_of_slice(*own));
+                if !chosen.any(|(stream, _)| streams.contains(stream)) {
+                    let slice = slice.map(|slice| format!(" in slice {slice}"));
+                    let message = format!(
+                        "nobody gets the flow {name}, because no phone{} has one of its streams",
+                        slice.unwrap_or_default()
                     );
                     hints.add(flow.referenced, message);
                 }
