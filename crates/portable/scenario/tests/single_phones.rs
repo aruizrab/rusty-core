@@ -145,7 +145,7 @@ fn all_listed_phones_come_first_by_their_names() {
         .map(|phone| phone.name.to_string())
         .collect();
     assert_eq!(names, ["anna", "bus", "spare"]);
-    let neighbors: Vec<_> = scenario.neighbors(&name("west")).collect();
+    let neighbors: Vec<_> = scenario.neighbors().of(&name("west")).collect();
     assert_eq!(neighbors, [(&name("east"), true)]);
 }
 
