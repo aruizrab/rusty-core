@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     Event, Message, Timer,
-    settling::{self, Missed, Settling},
+    settling::{self, Settling},
     simulation::phone_node,
     timeline::{ByPhone, Order},
     waiting::Missing,
@@ -45,8 +45,8 @@ pub struct Expected {
     /// The phones of which nobody can say how much of their traffic arrives, because they left the
     /// network, lost the data session or misbehaved while they had some, or before it started.
     pub uncounted_traffic: BTreeSet<NodeId>,
-    /// How often each phone could not do what it was told, because messages need time and it was in the middle of a
-    /// change.
+    /// How often each phone could not do what it was told because orders to it met on their way, or because it came
+    /// too early.
     pub cut_off: BTreeMap<NodeId, u64>,
     /// The steps that never began although they are not optional, and why.
     pub missed: BTreeMap<String, Missing>,
@@ -227,8 +227,7 @@ impl Expected {
             }
             if before == Told::OpenSession {
                 // Nor whether its data session was open yet.
-                self.uncounted_pings.insert(node);
-                self.uncounted_traffic.insert(node);
+                self.uncount(node);
             }
         }
         let is_registering = self.now.registering.contains(&node);
@@ -282,7 +281,9 @@ impl Expected {
 
     /// Something happens in the run.
     pub(crate) fn observe(&mut self, event: &RunEvent<'_, Message, Timer, Event>) {
-        let mut missed = self.settling.observe(event);
+        if let Some(phone) = self.settling.observe(event) {
+            self.uncount(phone);
+        }
         if self.settling.within().is_zero() {
             return;
         }
@@ -292,11 +293,9 @@ impl Expected {
                 self.interrupt(phone);
             }
             if settling::is_undone(report) && self.has_met(phone, report, event.time) {
-                missed = Some(Missed::Order(phone));
+                self.uncount(phone);
+                *self.cut_off.entry(phone).or_default() += 1;
             }
-        }
-        if let Some(missed) = missed {
-            self.miss(missed);
         }
     }
 
@@ -318,17 +317,13 @@ impl Expected {
     fn interrupt(&mut self, phone: NodeId) {
         self.expect_anything(phone);
         self.interrupted.insert(phone);
-        self.uncounted_pings.insert(phone);
-        self.uncounted_traffic.insert(phone);
+        self.uncount(phone);
     }
 
-    fn miss(&mut self, missed: Missed) {
-        let (Missed::Packet(phone) | Missed::Order(phone)) = missed;
+    /// Nobody can say how many pings and packets this phone gets.
+    fn uncount(&mut self, phone: NodeId) {
         self.uncounted_pings.insert(phone);
         self.uncounted_traffic.insert(phone);
-        if missed == Missed::Order(phone) {
-            *self.cut_off.entry(phone).or_default() += 1;
-        }
     }
 
     /// Whether the phone may still be in the middle of something, because messages need time, so that nobody can
@@ -524,7 +519,7 @@ mod tests {
         expected.settling.set(Duration::from_secs(within));
         for (millis, order) in orders {
             let time = Time::from_nanos(millis * 1_000_000);
-            expected.told(time, false, PHONE, &Order::Phone(order.clone()));
+            expected.told((time, false), (PHONE, true), &Order::Phone(order.clone()));
         }
         expected
     }
@@ -568,17 +563,6 @@ mod tests {
     fn what_was_told_before_the_last_order_counts_too() {
         let orders = [(0, Command::Deregister), (900, ping()), (1800, ping())];
         assert_eq!(is_open(&after(1, &orders)), [true, true]);
-    }
-
-    /// What a phone could not do counts, but a packet that was dropped does not.
-    #[test]
-    fn what_met_a_change_is_not_counted() {
-        for (missed, cut_off) in [(Missed::Packet(PHONE), 0), (Missed::Order(PHONE), 1)] {
-            let mut expected = Expected::default();
-            expected.miss(missed);
-            assert_eq!(is_open(&expected), [false, true], "{missed:?}");
-            assert_eq!(expected.cut_off.values().sum::<u64>(), cut_off);
-        }
     }
 
     /// What the phone reports after these orders, if it takes one second until everything is done.

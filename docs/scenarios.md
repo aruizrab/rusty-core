@@ -1505,8 +1505,6 @@ as in a real network. So these are not checked:
 - **How many pings and packets a phone got**, once one of them came too late or too early while the phone changed
   something, such as its gNB, or had no room in a queue until the change was over. The same is true if one is still on
   its way when the run ends.
-- **An order that a phone could not do because of such a change**, such as a ping while its gNB releases it. The dataset
-  lists it as a `note`.
 - **What a phone does shortly after it was told something else, or shortly before the end of the run.** If the two can
   disturb each other, such as `close_session` and `ping`, nothing about the phone is checked until it is told to register
   again.

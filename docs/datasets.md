@@ -207,9 +207,8 @@ What a phone could not do is only a `note` if something that had happened by the
 - A fault had struck, anywhere in the network.
 - The network had [limits](scenarios.md#limits-of-the-network), from the start or because of a step that had begun. Only [short
   delays](scenarios.md#runs-with-short-delays) do not count.
-- A short delay is why: the order met a change on the way, such as a release by the gNB. If the phone could not do more
-  orders than met one, all of them are a problem. If orders met each other, or the phone came before the network was
-  ready, all are notes until it is told to register again.
+- With a short delay, two orders to the phone had met on the way, or it had come before the network was ready, since it was
+  last told to register. If it also could not do something before that, all of it is a problem.
 - The phone had [misbehaved](scenarios.md#misbehaving-phones) since it was last told to register, or at that moment. That it had nothing
   to replay still counts.
 - Its slice had [gone away](scenarios.md#slices-that-go-away), in any tracking area.

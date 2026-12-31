@@ -38,15 +38,6 @@ pub(crate) struct Settling {
     carried: Option<NodeId>,
 }
 
-/// What a phone misses because it met a change on the way.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Missed {
-    /// A packet from or for it that came where it no longer is, or not yet.
-    Packet(NodeId),
-    /// It could not do what it was told.
-    Order(NodeId),
-}
-
 impl Settling {
     pub(crate) const fn within(&self) -> Duration {
         self.within
@@ -73,11 +64,11 @@ impl Settling {
         last.is_some_and(|&last| self.may_go_on(last, now))
     }
 
-    /// Something happens, and perhaps a phone misses something.
+    /// Something happens, and perhaps a phone misses a packet because it met a change on the way. Then this is the phone.
     pub(crate) fn observe(
         &mut self,
         event: &RunEvent<'_, Message, Timer, Event>,
-    ) -> Option<Missed> {
+    ) -> Option<NodeId> {
         if self.within.is_zero() && !self.can_start {
             return None;
         }
@@ -104,14 +95,10 @@ impl Settling {
                 self.carried = self.phone_of(*from, message.with_keys(), Some(event.node));
             }
             EventKind::Input(_) => self.carried = None,
-            EventKind::Reported(Event::Phone(report)) if is_cut_off(report) => {
-                let phone = Some(event.node).filter(|&phone| self.is_changing(phone, event.time));
-                return phone.map(Missed::Order);
-            }
             EventKind::Reported(event_of_node) if is_late(event_of_node) => {
                 let phone = self.carried;
                 let phone = phone.filter(|&phone| self.is_changing(phone, event.time));
-                return phone.map(Missed::Packet);
+                return phone;
             }
             _ => {}
         }
@@ -161,25 +148,6 @@ impl Settling {
         let phone = |address| self.addresses.get(address).copied();
         phone(&header.destination).or_else(|| phone(&header.source))
     }
-}
-
-/// Whether a phone could not do something because of a change of which it did not know yet, such as a gNB that
-/// releases it while it sends. That the network refuses something has nothing to do with that.
-const fn is_cut_off(event: &ue::Event) -> bool {
-    use ue::SessionFailure::{ConnectionLost, NotConnected, RegistrationEnded};
-    matches!(
-        event,
-        ue::Event::PingNotSent {
-            reason: ue::SendFailure::NoUserPlane,
-            ..
-        } | ue::Event::SessionNotOpened {
-            reason: ConnectionLost | RegistrationEnded | NotConnected,
-            ..
-        } | ue::Event::SessionNotClosed {
-            reason: ConnectionLost | RegistrationEnded | NotConnected,
-            ..
-        }
-    )
 }
 
 /// Whether a phone says that it could not do what it was told.
@@ -274,7 +242,7 @@ mod tests {
             millis: u64,
             node: NodeId,
             kind: EventKind<'_, Message, Timer, Event>,
-        ) -> Option<Missed> {
+        ) -> Option<NodeId> {
             self.0.observe(&RunEvent {
                 id: EventId::default(),
                 cause: None,
@@ -284,7 +252,7 @@ mod tests {
             })
         }
 
-        fn report(&mut self, millis: u64, node: NodeId, event: &Event) -> Option<Missed> {
+        fn report(&mut self, millis: u64, node: NodeId, event: &Event) -> Option<NodeId> {
             self.observe(millis, node, EventKind::Reported(event))
         }
 
@@ -423,11 +391,7 @@ mod tests {
     #[test]
     fn a_packet_that_meets_a_change_is_late() {
         for (node, from, message, dropped) in dropped_packets() {
-            for (millis, expected) in [
-                (500, Some(Missed::Packet(PHONE))),
-                (1000, Some(Missed::Packet(PHONE))),
-                (1001, None),
-            ] {
+            for (millis, expected) in [(500, Some(PHONE)), (1000, Some(PHONE)), (1001, None)] {
                 let mut network = Network::new();
                 network.get(millis, node, from, &message);
                 let late = network.report(millis, node, &dropped);
@@ -502,32 +466,6 @@ mod tests {
             let on_its_way = Input::Message { from, message };
             let found = network.0.exchanging([&on_its_way].into_iter());
             assert_eq!(found.contains(&PHONE), remembers);
-        }
-    }
-
-    #[test]
-    fn a_phone_that_loses_its_connection_can_do_less() {
-        let (session, reason) = (session(), ue::SessionFailure::ConnectionLost);
-        let not_sent = |reason| ue::Event::PingNotSent { session, reason };
-        for cannot in [
-            not_sent(ue::SendFailure::NoUserPlane),
-            ue::Event::SessionNotOpened { session, reason },
-            ue::Event::SessionNotClosed { session, reason },
-        ] {
-            let cannot = Event::from(cannot);
-            for (millis, expected) in [(500, Some(Missed::Order(PHONE))), (1001, None)] {
-                let late = Network::new().report(millis, PHONE, &cannot);
-                assert_eq!(late, expected, "{cannot:?} after {millis} ms");
-            }
-        }
-        // That the network refuses something, or that the session is not there, has another reason.
-        let reason = ue::SessionFailure::NoAnswer;
-        for refused in [
-            not_sent(ue::SendFailure::NotOpen),
-            ue::Event::SessionNotOpened { session, reason },
-            ue::Event::SessionNotClosed { session, reason },
-        ] {
-            assert_eq!(Network::new().report(500, PHONE, &refused.into()), None);
         }
     }
 

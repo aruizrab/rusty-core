@@ -483,6 +483,12 @@ fn short_delays_excuse_orders_that_met() {
     let after = steps(&delayed(&format!("{met}{again}{}", ping("8s"))));
     assert_eq!(after, (json!([twice]), json!([])));
 
+    // One before that has no excuse, and then nobody can tell which of them has one.
+    let before = "  a: {at: 500ms, who: phone-1, do: ping}";
+    let twice = "phone-1 could not send a ping at 0.500000000 s, 2 times in all";
+    let all = steps(&delayed(&format!("{before}\n{met}")));
+    assert_eq!(all, (json!([twice]), json!([])));
+
     let replay = "  a: {at: 500ms, who: phone-1, do: replay}";
     let (problems, notes) = steps(&delayed(&format!("{replay}\n{met}")));
     assert_eq!(
@@ -490,26 +496,6 @@ fn short_delays_excuse_orders_that_met() {
         json!(["phone-1 had nothing to replay at 0.500000000 s"])
     );
     assert_eq!(notes, json!([soon]));
-}
-
-/// The gNB lets the phone go while it is told to send a ping. That excuses this ping, but no other one.
-#[test]
-fn short_delays_excuse_what_met_a_release() {
-    let run = |steps: &str| {
-        let yaml = long(steps).replacen("\ngnbs:", "\nlimits: {cell: {delay: 8ms}}\ngnbs:", 1);
-        let area = "tracking_area: \"000001\"";
-        yaml.replacen(area, &format!("{area}\n    inactivity_timer: 1s"), 1)
-    };
-    // To open a session, the phone connects without a user plane for the other one.
-    let open = "  y-open: {at: 7s, who: phone-1, do: open_session, session: 2}";
-    let ping = "  z-ping: {at: 8026ms, who: phone-1, do: ping}";
-    let wrong = "  z-wrong: {at: 12s, who: phone-1, do: ping, session: 3}";
-    let met = "phone-1 could not send a ping at 8.032000000 s";
-    let cut_off = format!("{open}\n{ping}");
-    assert_eq!(steps(&run(&cut_off)), (json!([]), json!([met])));
-    let twice = format!("{met}, 2 times in all");
-    let both = steps(&run(&format!("{cut_off}\n{wrong}")));
-    assert_eq!(both, (json!([twice]), json!([])));
 }
 
 /// A limit excuses only what failed after it was there, and one that limits nothing excuses nothing.
