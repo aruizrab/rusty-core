@@ -252,7 +252,7 @@ fn nothing_else_changes_the_turns() {
             turns.cloned().collect::<Vec<_>>()
         };
         let expected = after(&usual.behaves[phone]);
-        assert!(!expected.is_empty());
+        assert!(expected.len() > 1, "{phone}");
         assert_eq!(after(turns), expected);
         assert_eq!(after(&away.behaves[phone]), expected);
     }
