@@ -166,7 +166,7 @@ impl<'de> Deserialize<'de> for Node {
 }
 
 impl Node {
-    const fn new(value: Yaml) -> Self {
+    pub(crate) const fn new(value: Yaml) -> Self {
         Self {
             value,
             referenced: Location::UNKNOWN,

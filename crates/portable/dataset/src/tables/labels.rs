@@ -123,6 +123,7 @@ mod tests {
     use rusty_core_setup::{
         AnyNode, CellLimits, LimitEvent, LinkKind, LinkLimits, NetworkLimits, Simulation,
     };
+    use rusty_core_types::Random;
 
     use super::super::apparent::{Apparent, Appearance};
     use super::*;
@@ -245,14 +246,14 @@ mod tests {
         let limits = CellLimits {
             downlink: NonZeroU64::new(20_000),
             uplink: NonZeroU64::new(20_000),
-            delay: Duration::from_millis(1),
+            delay: Random::Fixed(1_000_000),
             queue: Some(100),
             phones: Some(8),
         };
         let cells = gnbs.map(|(id, _)| (id, limits)).collect();
         let link = |rate, queue| LinkLimits {
             rate: NonZeroU64::new(rate),
-            delay: Duration::from_millis(1),
+            delay: Random::Fixed(1_000_000),
             queue: Some(queue),
         };
         let links = BTreeMap::from([
