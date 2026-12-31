@@ -54,6 +54,13 @@ struct More<K, V> {
 
 type Place = (usize, usize);
 
+/// Gives most of the free room back once much is free. Otherwise a map that was large keeps its memory.
+fn shrink<T>(entries: &mut Vec<T>) {
+    if entries.len() < entries.capacity() / 4 {
+        entries.shrink_to(entries.len() * 2);
+    }
+}
+
 impl<K, V> More<K, V> {
     /// The parts that are still there.
     fn parts(&self) -> &[Vec<(K, V)>] {
@@ -69,7 +76,10 @@ impl<K, V> More<K, V> {
     fn remove(&mut self, part: usize) -> Vec<(K, V)> {
         if part > 0 {
             self.heads.remove(self.gone + part);
-            return self.parts.remove(self.gone + part);
+            let removed = self.parts.remove(self.gone + part);
+            shrink(&mut self.heads);
+            shrink(&mut self.parts);
+            return removed;
         }
         // Otherwise a long queue, from which somebody takes one entry after the other, moves all of its index
         // again and again.
@@ -85,6 +95,8 @@ impl<K, V> More<K, V> {
     fn forget_gone(&mut self) {
         self.heads.drain(..self.gone);
         self.parts.drain(..self.gone);
+        shrink(&mut self.heads);
+        shrink(&mut self.parts);
         self.gone = 0;
     }
 }
@@ -101,6 +113,9 @@ impl<K, V> BTreeMap<K, V> {
             16
         }
     };
+
+    /// Two parts next to each other never both have fewer than this.
+    const FEW: usize = Self::MOST / 4;
 
     /// An empty map.
     #[must_use]
@@ -198,24 +213,32 @@ impl<K, V> BTreeMap<K, V> {
 
     /// Removes the first entry.
     pub fn pop_first(&mut self) -> Option<(K, V)> {
-        (!self.is_empty()).then(|| self.take((0, 0)))
+        (!self.is_empty()).then(|| self.take((0, 0)).0)
     }
 
     /// Keeps the entries for which this returns true.
     pub fn retain(&mut self, mut keep: impl FnMut(&K, &mut V) -> bool) {
         self.first.retain_mut(|(key, value)| keep(key, value));
+        shrink(&mut self.first);
         if let Some(more) = &mut self.more {
-            more.forget_gone();
-            more.len = 0;
-            for part in &mut more.parts {
+            let heads = mem::take(&mut more.heads).into_iter().skip(more.gone);
+            let parts = mem::take(&mut more.parts).into_iter().skip(more.gone);
+            (more.gone, more.len) = (0, 0);
+            for (head, mut part) in heads.zip(parts) {
                 part.retain_mut(|(key, value)| keep(key, value));
                 more.len += part.len();
+                match more.parts.last_mut() {
+                    _ if part.is_empty() => {}
+                    Some(last) if last.len().max(part.len()) < Self::FEW => last.append(&mut part),
+                    _ => {
+                        shrink(&mut part);
+                        more.heads.push(head);
+                        more.parts.push(part);
+                    }
+                }
             }
-            let mut parts = more.parts.iter();
-            more.heads
-                .retain(|_| parts.next().is_some_and(|part| !part.is_empty()));
-            more.parts.retain(|part| !part.is_empty());
             self.fill_first();
+            self.join(0);
         }
     }
 
@@ -254,31 +277,56 @@ impl<K, V> BTreeMap<K, V> {
         }
     }
 
-    /// Takes out an entry that exists.
-    fn take(&mut self, (part, at): Place) -> (K, V) {
-        let (Some(more), Some(later)) = (&mut self.more, part.checked_sub(1)) else {
-            let entry = self.first.remove(at);
-            self.fill_first();
-            // Otherwise a map that was large once keeps its memory.
-            if self.first.len() < self.first.capacity() / 4 {
-                self.first.shrink_to(self.first.len() * 2);
-            }
-            return entry;
-        };
-        more.len -= 1;
-        let entries = &mut more.parts[more.gone + later];
+    /// Takes out an entry that exists. Also returns the place of the next one, which is after the
+    /// end of its part if that has no other.
+    fn take(&mut self, (part, at): Place) -> ((K, V), Place) {
+        let entries = self.part_mut(part);
         let entry = entries.remove(at);
-        if entries.is_empty() {
-            more.remove(later);
-        } else if entries.len() < Self::MOST / 4
-            && let Some(next) = more.parts.get(more.gone + later + 1)
-            && next.len() < Self::MOST / 4
+        let left = entries.len();
+        shrink(entries);
+        if part > 0
+            && let Some(more) = &mut self.more
         {
-            // Otherwise a map that shrinks keeps many parts with few entries.
-            let mut next = more.remove(later + 1);
-            more.parts[more.gone + later].append(&mut next);
+            more.len -= 1;
+            if left == 0 {
+                more.remove(part - 1);
+            }
         }
-        entry
+        self.fill_first();
+        let mut place = (part, at);
+        if left < Self::FEW {
+            self.join(part);
+            if part > 0 {
+                let before = self.part(part - 1).len();
+                if self.join(part - 1) {
+                    place = (part - 1, before + at);
+                }
+            }
+        }
+        (entry, place)
+    }
+
+    /// Joins a part with the next one if both have few entries. Returns whether it did.
+    ///
+    /// Otherwise a map that shrinks keeps many parts with few entries.
+    fn join(&mut self, part: usize) -> bool {
+        let Some(more) = &mut self.more else {
+            return false;
+        };
+        let few = |part: Option<&Vec<_>>| part.is_some_and(|part| part.len() < Self::FEW);
+        let first = part.checked_sub(1);
+        let one = first.map_or(Some(&self.first), |first| more.parts().get(first));
+        if !few(one) || !few(more.parts().get(part)) {
+            return false;
+        }
+        let mut next = more.remove(part);
+        if let Some(first) = first {
+            more.parts_mut()[first].append(&mut next);
+        } else {
+            more.len -= next.len();
+            self.first.append(&mut next);
+        }
+        true
     }
 
     /// Puts an entry where it belongs.
@@ -295,7 +343,7 @@ impl<K, V> BTreeMap<K, V> {
             let mut other = entries.split_off(half);
             let head = other.first().map_or(&entry.0, |(key, _)| key).clone();
             if is_end {
-                // It gets more soon.
+                // It gets more soon. With room for one at a time, a queue of a million entries takes 40% longer.
                 other.reserve_exact(4);
             }
             let moved = other.len();
@@ -431,7 +479,7 @@ impl<K: Ord, V> BTreeMap<K, V> {
         K: Borrow<Q>,
     {
         let place = self.find(key).ok()?;
-        Some(self.take(place))
+        Some(self.take(place).0)
     }
 
     /// The place of a key, to look at it and to change it.
@@ -546,20 +594,8 @@ impl<K: Ord, V> BTreeMap<K, V> {
                 }
                 let (key, value) = &mut self.part_mut(place.0)[place.1];
                 if is_it(key, value) {
-                    // The same place has the next entry then, unless the part is gone or joined.
-                    let entry = self.part_mut(place.0).remove(place.1);
-                    let is_empty = self.part(place.0).is_empty();
-                    if place.0 == 0 {
-                        self.fill_first();
-                    } else if let Some(more) = &mut self.more {
-                        more.len -= 1;
-                        if is_empty {
-                            more.remove(place.0 - 1);
-                        }
-                    }
-                    if is_empty {
-                        place.1 = 0;
-                    }
+                    let entry;
+                    (entry, place) = self.take(place);
                     return Some(entry);
                 }
                 place.1 += 1;
@@ -575,10 +611,12 @@ impl<K: Ord, V> BTreeMap<K, V> {
         K: Borrow<Q>,
     {
         let (part, at) = self.find(key).unwrap_or_else(|place| place);
+        let entries = self.part_mut(part);
         let mut other = Self {
-            first: self.part_mut(part).split_off(at),
+            first: entries.split_off(at),
             more: None,
         };
+        shrink(entries);
         if let Some(more) = &mut self.more {
             more.forget_gone();
             let heads = more.heads.split_off(part);
@@ -597,6 +635,12 @@ impl<K: Ord, V> BTreeMap<K, V> {
                 len,
             }));
             other.fill_first();
+            other.join(0);
+            shrink(&mut more.heads);
+            shrink(&mut more.parts);
+            if let Some(before) = part.checked_sub(1) {
+                self.join(before);
+            }
         }
         other
     }
@@ -715,7 +759,7 @@ impl<'a, K, V> OccupiedEntry<'a, K, V> {
     /// Removes the entry, and returns it.
     #[expect(clippy::must_use_candidate, reason = "often nobody needs the entry")]
     pub fn remove_entry(self) -> (K, V) {
-        self.map.take(self.place)
+        self.map.take(self.place).0
     }
 }
 
@@ -1077,7 +1121,7 @@ impl<'de, K: Deserialize<'de> + Ord + Clone, V: Deserialize<'de>> Deserialize<'d
 
 #[cfg(test)]
 mod tests {
-    use alloc::format;
+    use alloc::{borrow::ToOwned as _, format, string::String};
 
     use proptest::{collection::vec, prelude::*};
 
@@ -1116,6 +1160,105 @@ mod tests {
             before = part;
         }
         assert!(parts().flatten().map(|(key, _)| key).is_sorted());
+        // It keeps no memory for what it does not hold any more.
+        let few = |part: &Vec<_>| part.len() < BTreeMap::<u16, Large>::FEW;
+        assert!(
+            !parts()
+                .zip(map.rest())
+                .any(|(one, two)| few(one) && few(two))
+        );
+        assert!(parts().all(|part| part.capacity() < part.len() * 4 + 4));
+        if let Some(more) = &map.more {
+            assert!(more.heads.capacity() < more.heads.len() * 4 + 4);
+            assert!(more.parts.capacity() < more.parts.len() * 4 + 4);
+        }
+    }
+
+    #[test]
+    fn a_small_map_has_room_only_for_what_it_holds() {
+        let mut map = BTreeMap::new();
+        for count in 1..=4 {
+            map.insert(count, Large::new(count));
+            assert_eq!(map.first.capacity(), usize::from(count));
+        }
+        // But a part at the end has room for some more at once.
+        for count in 5..=17 {
+            map.insert(count, Large::new(count));
+        }
+        assert_eq!(map.rest()[0].capacity(), 4);
+    }
+
+    /// How many entries there is room for.
+    fn room(map: &BTreeMap<u32, u32>) -> usize {
+        let parts =
+            core::iter::once(&map.first).chain(map.more.iter().flat_map(|more| &more.parts));
+        parts.map(Vec::capacity).sum()
+    }
+
+    /// Whichever way they leave, and also when more come all the time.
+    #[test]
+    fn a_map_that_shrinks_gives_its_memory_back() {
+        let stays = |key: &u32| key.is_multiple_of(64);
+        let all: BTreeMap<_, _> = (0..64_000).map(|key| (key, key)).collect();
+        let mut maps = [const { BTreeMap::new() }; 5];
+        maps[0] = all.clone();
+        (0..64_000).filter(|key| !stays(key)).for_each(|key| {
+            maps[0].remove(&key);
+        });
+        maps[1] = all.clone();
+        (0..64_000).rev().filter(|key| !stays(key)).for_each(|key| {
+            maps[1].remove(&key);
+        });
+        maps[2] = all.clone();
+        maps[2].retain(|key, _| stays(key));
+        maps[3] = all;
+        assert_eq!(maps[3].extract_if(.., |key, _| !stays(key)).count(), 63_000);
+        for key in 0..64_000_u32 {
+            maps[4].insert(key, key);
+            if let Some(old) = key.checked_sub(100).filter(|key| !stays(key)) {
+                maps[4].remove(&old);
+            }
+        }
+        maps[4].retain(|key, _| stays(key));
+        for map in &maps {
+            assert_eq!(map.len(), 1000);
+            assert!(room(map) <= 8000, "room for {}", room(map));
+        }
+    }
+
+    /// Also where a part with few entries is next to the one that is split.
+    #[test]
+    fn both_halves_of_a_map_are_stored_well() {
+        for at in 0..=100 {
+            let mut map: BTreeMap<_, _> = (0..100).map(|key| (key, Large::new(key))).collect();
+            for key in 34..47 {
+                map.remove(&key);
+            }
+            let rest = map.split_off(&at);
+            check(&map);
+            check(&rest);
+            let keys = map.keys().chain(rest.keys()).copied();
+            assert!(keys.eq((0..34).chain(47..100)));
+            assert!(map.keys().all(|key| *key < at) && rest.keys().all(|key| *key >= at));
+        }
+    }
+
+    /// What is saved has the form that the map of the standard library gives it.
+    #[test]
+    fn it_is_saved_and_read_as_a_map() {
+        let entries = || [("b", 2), ("a", 1), ("c", 3)].map(|(key, value)| (key.to_owned(), value));
+        let (map, model) = (BTreeMap::from(entries()), Model::from(entries()));
+        let saved = serde_json::to_string(&map).unwrap();
+        assert_eq!(saved, serde_json::to_string(&model).unwrap());
+        assert_eq!(
+            serde_json::from_str::<BTreeMap<String, i32>>(&saved).unwrap(),
+            map
+        );
+        // In another order, and with a key that comes twice.
+        let read: BTreeMap<String, i32> =
+            serde_json::from_str(r#"{"c": 3, "b": 0, "a": 1, "b": 2}"#).unwrap();
+        assert_eq!(read, map);
+        assert!(serde_json::from_str::<BTreeMap<String, i32>>("[1]").is_err());
     }
 
     /// The parts that are gone began with later keys than those that come now.

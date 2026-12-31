@@ -273,3 +273,61 @@ impl<T: Ord + Clone> core::ops::BitOr for &BTreeSet<T> {
         self.union(other).cloned().collect()
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use alloc::{format, vec::Vec};
+    use core::ops::Bound;
+
+    use proptest::{collection::vec, prelude::*};
+
+    use super::*;
+
+    #[expect(clippy::disallowed_types, reason = "ours does the same")]
+    type Model<T> = std::collections::BTreeSet<T>;
+
+    proptest! {
+        #[test]
+        fn behaves_like_a_btree_set(
+            one in vec(0_u16..300, 0..300),
+            two in vec(0_u16..300, 0..300),
+            (from, to) in (0_u16..150, 150_u16..300),
+        ) {
+            let (mut a, b): (BTreeSet<_>, BTreeSet<_>) = (one.iter().copied().collect(), two.iter().copied().collect());
+            let (mut x, y): (Model<_>, Model<_>) = (one.iter().copied().collect(), two.iter().copied().collect());
+            assert!(a.iter().eq(&x));
+            assert_eq!((a.len(), a.is_empty(), a.first(), a.last()), (x.len(), x.is_empty(), x.first(), x.last()));
+            assert!(a.union(&b).eq(x.union(&y)));
+            assert!((&a | &b).iter().eq(&(&x | &y)));
+            assert!(a.difference(&b).eq(x.difference(&y)));
+            assert!(a.intersection(&b).rev().eq(x.intersection(&y).collect::<Vec<_>>().into_iter().rev()));
+            assert_eq!(a.is_subset(&b), x.is_subset(&y));
+            assert!(a.intersection(&b).copied().collect::<BTreeSet<_>>().is_subset(&a));
+            assert_eq!(a.is_disjoint(&b), x.is_disjoint(&y));
+            assert!(a.difference(&b).copied().collect::<BTreeSet<_>>().is_disjoint(&b));
+            assert_eq!((a.cmp(&b), a == b), (x.cmp(&y), x == y));
+            assert!(a.range(from..to).eq(x.range(from..to)));
+            let after = (Bound::Excluded(from), Bound::Unbounded);
+            assert!(a.range(after).rev().eq(x.range(after).rev()));
+            assert_eq!(format!("{a:?}"), format!("{x:?}"));
+
+            let saved = serde_json::to_string(&a).unwrap();
+            assert_eq!(&saved, &serde_json::to_string(&x).unwrap());
+            assert_eq!(&serde_json::from_str::<BTreeSet<u16>>(&saved).unwrap(), &a);
+            assert!(serde_json::from_str::<BTreeSet<u16>>("{}").is_err());
+
+            for member in two {
+                assert_eq!(a.contains(&member), x.contains(&member));
+                assert_eq!(a.insert(member), x.insert(member));
+            }
+            for member in one {
+                assert_eq!(a.remove(&member), x.remove(&member));
+            }
+            a.retain(|member| member % 3 > 0);
+            x.retain(|member| member % 3 > 0);
+            assert_eq!(a.pop_first(), x.pop_first());
+            assert!(a.clone().into_iter().rev().eq(x.clone().into_iter().rev()));
+            assert!(a.into_iter().eq(x));
+        }
+    }
+}

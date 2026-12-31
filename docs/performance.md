@@ -363,6 +363,9 @@ the index is like that. Otherwise each part that goes moves the whole index.
 
 With more entries it falls behind, because an entry in the middle of the index moves half of it.
 
+A map that shrinks gives its memory back: two parts next to each other are joined once both are less than a quarter full, and
+a vector with much more room than entries gets a smaller one.
+
 ## Packets of phones in real networks
 
 With [`run`](run.md#real-networks), one TCP connection of a phone, through the tunnel of the gNB, the core and N6 to a host:
