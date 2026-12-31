@@ -64,8 +64,8 @@ An event of `StreamLabeledEvents` is a row of the [event tables](datasets.md) of
 an event. That is not the `events` of a run, which only counts them, because some numbers belong to nothing that is shown.
 
 **Changing.** A change is a piece of a [scenario](scenarios.md) with at least one of the sections `phones`, `groups` and
-`timeline`, or `copies`, which only a change can have. It can also have `profiles` for its phones and groups, which can use those of
-the run too. All its times count from now. It works while the run plays, too:
+`timeline`, or `copies`, which only a change can have. It can also have `profiles` and `contracts` for its phones and groups,
+which can use those of the run too. All its times count from now. It works while the run plays, too:
 
 ```sh
 cat >change.yaml <<'END'

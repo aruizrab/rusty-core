@@ -347,9 +347,9 @@ message ChangeRunRequest {
   // A piece of a scenario file as in docs/scenarios.md, in YAML or JSON, with at least one of the
   // sections `phones`, `groups`, `timeline` and `copies`. The last one is only for changes:
   // `copies: {new: {of: old, count: 5}}` adds a group like one that the run has. It can also have
-  // `profiles` for its groups, which can use those of the run too. New phones do nothing until a
-  // step tells them to. All times count from now. Steps can be about every phone and group of the
-  // run.
+  // `profiles` and `contracts` for its phones and groups, which can use those of the run too. New
+  // phones do nothing until a step tells them to. All times count from now. Steps can be about
+  // every phone and group of the run.
   string change = 2;
 }
 

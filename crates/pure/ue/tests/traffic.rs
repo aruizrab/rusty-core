@@ -686,8 +686,11 @@ fn keeping_to_rates(stream: Stream, real: bool) -> Bench {
 }
 
 fn above(packets: u64, octets: u64) -> Did {
-    let (session, amount) = (id(1), amount(packets, octets));
-    Did::Reported(Event::AboveRate { session, amount })
+    Did::Reported(Event::AboveRate {
+        session: id(1),
+        slice: None,
+        amount: amount(packets, octets),
+    })
 }
 
 /// The session may send 1 Mbit/s, so 250,000 octets in two seconds (TS 24.501 §6.2.5.1.2).

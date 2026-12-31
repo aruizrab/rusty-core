@@ -97,7 +97,7 @@ fn reads_rates_of_phones() {
 #[test]
 fn rejects_rates_of_phones_that_make_no_sense() {
     let alone = "`phone_rate` is about all data sessions of a phone, so it needs a step without \
-                 `slice`, `uplink`, `downlink` and `five_qi`";
+                 `slice`, `session_rate` and `five_qi`";
     for (steps, word, message) in [
         (
             &["at: 1s, phone_rate: {}"][..],
@@ -110,12 +110,12 @@ fn rejects_rates_of_phones_that_make_no_sense() {
             alone,
         ),
         (
-            &["at: 1s, uplink: 1Mbps, phone_rate: {uplink: 1Mbps}"],
+            &["at: 1s, session_rate: {uplink: 1Mbps}, phone_rate: {uplink: 1Mbps}"],
             "{uplink",
             alone,
         ),
         (
-            &["at: 1s, downlink: 1Mbps, phone_rate: {uplink: 1Mbps}"],
+            &["at: 1s, session_rate: {downlink: 1Mbps}, phone_rate: {uplink: 1Mbps}"],
             "{uplink",
             alone,
         ),
@@ -145,7 +145,9 @@ fn reads_rates() {
         ("3Gbps", 3_000_000_000),
         ("4Tbps", 4_000_000_000_000),
     ] {
-        let yaml = with(&[&format!("slice: 2, at: 1s, uplink: {text}")]);
+        let yaml = with(&[&format!(
+            "slice: 2, at: 1s, session_rate: {{uplink: {text}}}"
+        )]);
         let scenario = Scenario::parse(&yaml).unwrap();
         assert_eq!(change(&scenario, "s1").uplink, BitRate::new(rate), "{text}");
     }
@@ -158,17 +160,23 @@ fn rejects_rates_that_nobody_can_say() {
     for text in [
         "0Mbps", "05Mbps", "Mbps", "5", "5bps", "5mbps", "1.5Mbps", "-1Mbps", "5 Mbps",
     ] {
-        let yaml = with(&[&format!("slice: 2, at: 1s, uplink: '{text}'")]);
+        let yaml = with(&[&format!(
+            "slice: 2, at: 1s, session_rate: {{uplink: '{text}'}}"
+        )]);
         let message = format!("invalid rate {text:?}, {hint}");
         rejects(&yaml, &format!("'{text}"), &message);
     }
     for text in ["65536kbps", "99999999999999999999Mbps"] {
-        let yaml = with(&[&format!("slice: 2, at: 1s, uplink: {text}")]);
+        let yaml = with(&[&format!(
+            "slice: 2, at: 1s, session_rate: {{uplink: {text}}}"
+        )]);
         let message = format!("the number in {text:?} is above 65535, so use a larger unit");
         rejects(&yaml, text, &message);
     }
     for text in ["5Tbps", "65535Tbps"] {
-        let yaml = with(&[&format!("slice: 2, at: 1s, uplink: {text}")]);
+        let yaml = with(&[&format!(
+            "slice: 2, at: 1s, session_rate: {{uplink: {text}}}"
+        )]);
         rejects(&yaml, text, &format!("rate {text:?} is above 4Tbps"));
     }
 }
@@ -178,7 +186,7 @@ fn rejects_changes_that_make_no_sense() {
     let known = "5, 6, 7, 8, 9, 10, 69, 70, 79, 80";
     let guaranteed =
         |number| format!("no 5QI {number} without a guaranteed rate, expected one of {known}");
-    let nothing = "this changes nothing, so add `uplink`, `downlink` or `five_qi`";
+    let nothing = "this changes nothing, so add `session_rate` or `five_qi`";
     for (steps, word, message) in [
         (
             &["slice: 9, at: 1s, five_qi: 5"][..],
@@ -191,6 +199,22 @@ fn rejects_changes_that_make_no_sense() {
             "this step needs the key `slice`, or `phone_rate` for whole phones",
         ),
         (&["slice: 2, at: 1s"], "change_policy", nothing),
+        (
+            &["slice: 2, at: 1s, session_rate: {}"],
+            "{}",
+            "this changes nothing, so add `uplink` or `downlink`",
+        ),
+        // As in files for older versions.
+        (
+            &["slice: 2, at: 1s, uplink: 1Mbps"],
+            "1Mbps",
+            "`change_policy` has this in `session_rate`, such as `session_rate: {uplink: 10Mbps}`",
+        ),
+        (
+            &["slice: 2, at: 1s, downlink: none, five_qi: 5"],
+            "none",
+            "`change_policy` has this in `session_rate`, such as `session_rate: {downlink: 10Mbps}`",
+        ),
         (&["slice: 2, at: 1s, five_qi: 1"], "1}", &guaranteed(1)),
         (&["slice: 2, at: 1s, five_qi: 11"], "11", &guaranteed(11)),
         (
@@ -214,7 +238,7 @@ fn a_policy_can_change_several_times() {
         &[][..],
         &[
             "slice: 2, at: 1s, five_qi: 5",
-            "slice: 2, at: 2s, uplink: 1Mbps",
+            "slice: 2, at: 2s, session_rate: {uplink: 1Mbps}",
         ],
         &[
             "slice: 2, at: 2s, five_qi: 5",
@@ -240,7 +264,7 @@ fn a_policy_can_change_several_times() {
         &[
             "at: 1s, for: 2s, phone_rate: {uplink: 1Mbps}",
             "at: 3s, phone_rate: {uplink: 2Mbps}",
-            "slice: 1, at: 1s, uplink: 1Mbps",
+            "slice: 1, at: 1s, session_rate: {uplink: 1Mbps}",
         ],
     ] {
         assert!(Scenario::parse(&with(steps)).is_ok(), "{steps:?}");
@@ -269,8 +293,8 @@ fn the_hash_covers_the_pcf() {
         with(&[]),
         with(&["slice: 2, at: 1s, five_qi: 5"]),
         with(&["slice: 2, at: 1s, for: 1s, five_qi: 5"]),
-        with(&["slice: 2, at: 1s, uplink: 1Mbps"]),
-        with(&["slice: 2, at: 1s, downlink: 1Mbps"]),
+        with(&["slice: 2, at: 1s, session_rate: {uplink: 1Mbps}"]),
+        with(&["slice: 2, at: 1s, session_rate: {downlink: 1Mbps}"]),
         with(&["at: 1s, phone_rate: {uplink: 1Mbps}"]),
         with(&["at: 1s, phone_rate: {downlink: 1Mbps}"]),
         with(&["at: 1s, for: 1s, phone_rate: {uplink: 1Mbps}"]),
