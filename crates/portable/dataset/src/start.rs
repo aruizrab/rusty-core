@@ -157,11 +157,12 @@ struct OnN3 {
     from_gnb_teid: Option<Teid>,
 }
 
-/// An old gNB passes on what still comes for a phone that has left.
+/// A gNB passes on what still comes for a session that another gNB has now.
 #[derive(Serialize)]
 struct PassedOn {
     gnb: String,
-    phone: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    phone: Option<String>,
     gnb_teid: Teid,
     to: String,
     to_teid: Teid,
@@ -292,7 +293,7 @@ fn passed_on(simulation: &Simulation) -> Vec<PassedOn> {
     for (id, gnb) in gnbs(simulation) {
         all.extend(gnb.passed_on().map(|it| PassedOn {
             gnb: name(simulation, id),
-            phone: name(simulation, it.phone),
+            phone: it.phone.map(|phone| name(simulation, phone)),
             gnb_teid: it.tunnel,
             to: name(simulation, it.to),
             to_teid: it.next,
