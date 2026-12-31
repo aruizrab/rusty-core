@@ -103,6 +103,7 @@ fn with(habits: Habits) -> Bench {
 
 /// What a phone did, and when.
 #[derive(Clone, Debug, PartialEq)]
+#[expect(clippy::large_enum_variant, reason = "a test has few of them")]
 enum Seen {
     Behaves(String, Option<String>),
     Sent(String, Amount),
