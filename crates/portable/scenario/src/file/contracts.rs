@@ -87,7 +87,7 @@ pub(super) fn having(mix: Option<&Spanned<MixFile<Name>>>, contracts: &[Name]) -
 }
 
 impl File {
-    /// Reports what is wrong in the contracts themselves, in profiles and for listed phones. Groups are
+    /// Reports what is wrong in the contracts themselves and in profiles. Groups are
     /// checked on their own.
     pub(super) fn check_contracts(&self, problems: &mut Problems) {
         if self.contracts.len() > Contracts::MOST
@@ -114,13 +114,6 @@ impl File {
             self.check_contract_mix(profile.value.contract.as_ref(), problems);
             check_only_slice(&profile.value, problems);
         }
-        for phone in self.phones.values() {
-            if let Some(contract) = &phone.contract
-                && !self.contracts.contains_key(&contract.value)
-            {
-                problems.add(contract.referenced, no_contract(&contract.value));
-            }
-        }
     }
 
     /// Reports a mix that does not say who gets which contract, or names one that does not exist.
@@ -140,6 +133,14 @@ impl File {
 
     /// Reports phones of a group with a contract from one place and their only slice from another.
     pub(super) fn check_contract_of_group(&self, group: &GroupFile, problems: &mut Problems) {
+        if let Some(mix) = &group.own.contract
+            && group.is_listed
+            && !matches!(mix.value, MixFile::One(_))
+        {
+            let message = "a single phone has one contract, so write only its name";
+            problems.add(mix.referenced, message.to_owned());
+            return;
+        }
         self.check_contract_mix(group.own.contract.as_ref(), problems);
         if group.own.contract.is_some() && group.own.slice.is_some() {
             check_only_slice(&group.own, problems);
@@ -200,10 +201,7 @@ impl File {
         let portions = portions.flat_map(|group| group.portions(&self.profiles));
         let of_groups = portions.filter_map(|portion: PortionFile<'_>| portion.contract());
         let of_groups = of_groups.flat_map(|mix| mix.value.names(mix.referenced));
-        let of_groups = of_groups.map(|(_, name)| name);
-        let of_phones = self.phones.values();
-        let of_phones = of_phones.filter_map(|phone| Some(&phone.contract.as_ref()?.value));
-        let used: BTreeSet<_> = of_groups.chain(of_phones).collect();
+        let used: BTreeSet<_> = of_groups.map(|(_, name)| name).collect();
         for (name, contract) in &self.contracts {
             if !used.contains(name) {
                 let message = format!("nobody has the contract {name}");

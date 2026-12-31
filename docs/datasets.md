@@ -411,7 +411,7 @@ the phones that the scenario lists, then those of each group by their numbers.
 | `group` | Text | Its group, if it is in one |
 | `profile` | Text | Its [profile](scenarios.md#profiles), if it has one |
 | `preset` | Text | The [preset](presets.md) on which its profile builds, such as `simple_phone/1`, if there is one |
-| `values` | JSON | What the seed decided for this phone once and for the whole run, by the key in the scenario. That is whether it sends `real_packets`, if just a share of its group does; the name of its [`contract`](scenarios.md#contracts), if it has one; its `position` if it stays at a random place, in centimeters to the east (`x`) and north (`y`); and the numbers of its [traffic](scenarios.md#traffic) that it drew once, by the way to each, such as `traffic/video/downlink/rate`: times in nanoseconds, sizes in octets, rates in bits per second |
+| `values` | JSON | What the seed decided for this phone once and for the whole run, by the key in the scenario. That is whether it sends `real_packets`, if just a share of its group does; the name of its [`contract`](scenarios.md#contracts), if it has one; its `position` if it stays at one place, in centimeters to the east (`x`) and north (`y`); and the numbers of its [traffic](scenarios.md#traffic) that it drew once, by the way to each, such as `traffic/video/downlink/rate`: times in nanoseconds, sizes in octets, rates in bits per second |
 
 This counts the messages that phones of each profile sent:
 
@@ -492,7 +492,7 @@ reason `Resting` if too many wait already, and with `NotReached` if the phone do
 
 ### Where phones are
 
-A phone of a group that [moves](scenarios.md#movement) reports `Measured` at regular times, from when it
+A phone that has a place or [moves](scenarios.md#movement) reports `Measured` at regular times, from when it
 registers on. `data` has:
 
 | Field | Says |

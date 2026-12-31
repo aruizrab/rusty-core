@@ -31,6 +31,9 @@ pub struct Group {
     /// The gNBs that its phones connect to, in turn: keys of [`Scenario::gnbs`]. Phones that are
     /// somewhere can use each of them instead.
     pub gnbs: Vec<Name>,
+    /// Whether this is one phone that the file lists. It is like a group if it has a place or does
+    /// something by itself, but its name is that of the phone, without a number.
+    pub is_listed: bool,
     /// Its phones by what they are and do, at least one portion. Each has a name if there are
     /// several, and they are in the order of these names.
     pub portions: Vec<Portion>,
@@ -73,6 +76,8 @@ impl Serialize for Group {
             gnbs: &'a [Name],
             #[serde(skip_serializing_if = "Option::is_none")]
             contract: Option<&'a ContractMix>,
+            #[serde(skip_serializing_if = "std::ops::Not::not")]
+            is_listed: bool,
             #[serde(flatten)]
             phones: Phones<'a>,
         }
@@ -89,6 +94,7 @@ impl Serialize for Group {
             first_supi: self.first_supi,
             gnbs: &self.gnbs,
             contract: self.contract.as_ref(),
+            is_listed: self.is_listed,
             phones: match self.portions.as_slice() {
                 [
                     Portion {
@@ -114,6 +120,38 @@ pub(crate) const fn traffic_end(stop: Duration) -> Duration {
 const LAST_ANSWERS: Duration = Duration::from_secs(1);
 
 impl Group {
+    /// Its phones by their numbers, if the group has this name.
+    fn members<'a>(
+        &'a self,
+        name: &'a Name,
+        seed: u64,
+        contracts: &Arc<Contracts>,
+    ) -> impl Iterator<Item = Member<'a>> + use<'a> {
+        let contracts = Arc::clone(contracts);
+        let mix = self.mix(seed);
+        (0..self.count).filter_map(move |index| {
+            let portion = self.portions.get(mix.portion(index))?;
+            Some(Member {
+                name: self.name_of(name, index),
+                supi: self.supi(index),
+                group: (!self.is_listed).then_some(name),
+                profile: portion.name.as_ref(),
+                preset: portion.preset.as_ref(),
+                contract: contracts.of(name, index).cloned(),
+                values: self.drawn(&portion.profile, seed, index),
+            })
+        })
+    }
+
+    /// What the phone with this position, from 0, is called if the group has this name.
+    fn name_of(&self, name: &Name, index: u32) -> Name {
+        if self.is_listed {
+            name.clone()
+        } else {
+            name.of_phone(index)
+        }
+    }
+
     /// The identity of the phone with this position, from 0.
     pub(crate) fn supi(&self, index: u32) -> Supi {
         let supi = self.first_supi.plus(index);
@@ -213,7 +251,7 @@ impl Scenario {
                     contract: contracts.of(group_name, index).cloned(),
                     movement: group.movement(profile, self.seed, index, &all),
                 };
-                Some((group_name.of_phone(index), phone))
+                Some((group.name_of(group_name, index), phone))
             }));
         }
         phones
@@ -226,43 +264,34 @@ impl Scenario {
     ///
     /// Never for a scenario that comes unchanged from [`Scenario::parse`].
     pub fn members(&self) -> impl Iterator<Item = Member<'_>> {
-        let listed = self.phones.iter().map(|(name, phone)| Member {
+        let plain = self.phones.iter().map(|(name, phone)| Member {
             name: name.clone(),
             supi: phone.supi,
             group: None,
             profile: None,
             preset: None,
-            contract: phone.contract.clone(),
+            contract: None,
             values: BTreeMap::new(),
         });
-        let seed = self.seed;
+        let (single, groups): (Vec<_>, Vec<_>) =
+            self.groups.iter().partition(|(_, group)| group.is_listed);
+        let single = single.into_iter();
         let contracts = Arc::new(self.group_contracts());
-        let of_groups = self.groups.iter().flat_map(move |(name, group)| {
-            let mix = group.mix(seed);
-            let contracts = Arc::clone(&contracts);
-            (0..group.count).filter_map(move |index| {
-                let portion = group.portions.get(mix.portion(index))?;
-                let supi = group.supi(index);
-                Some(Member {
-                    name: name.of_phone(index),
-                    supi,
-                    group: Some(name),
-                    profile: portion.name.as_ref(),
-                    preset: portion.preset.as_ref(),
-                    contract: contracts.of(name, index).cloned(),
-                    values: group.drawn(&portion.profile, seed, index),
-                })
-            })
-        });
-        listed.chain(of_groups)
+        let single = single.flat_map(|(name, group)| group.members(name, self.seed, &contracts));
+        let mut listed: Vec<_> = plain.chain(single).collect();
+        listed.sort_by(|one, other| one.name.cmp(&other.name));
+        let groups = groups.into_iter();
+        let in_groups =
+            groups.flat_map(move |(name, group)| group.members(name, self.seed, &contracts));
+        listed.into_iter().chain(in_groups)
     }
 
     /// Those of [`Self::members`] that were not there yet in `before`, from which this scenario
     /// [grew](crate::OpenScenario::add).
     pub fn members_since(&self, before: &Self) -> impl Iterator<Item = Member<'_>> {
-        self.members().filter(|member| match member.group {
-            Some(group) => !before.groups.contains_key(group),
-            None => !before.phones.contains_key(&member.name),
+        self.members().filter(|member| {
+            let name = member.group.unwrap_or(&member.name);
+            !before.phones.contains_key(name) && !before.groups.contains_key(name)
         })
     }
 
@@ -275,17 +304,7 @@ impl Scenario {
             .iter()
             .map(|(name, group)| (name, group.kinds(name, self.seed, &contracts)));
         let of_groups: BTreeMap<_, _> = of_groups.collect();
-        let of_phones = self
-            .phones
-            .values()
-            .map(|phone| (None, phone.contract.as_ref()));
-        let of_phones: BTreeSet<_> = of_phones.collect();
-        let of_all: BTreeSet<_> = of_groups
-            .values()
-            .flatten()
-            .chain(&of_phones)
-            .copied()
-            .collect();
+        let of_all: BTreeSet<_> = of_groups.values().flatten().copied().collect();
         let mut mixes = BTreeMap::new();
         let mut found = Vec::new();
         for (name, step) in &self.timeline {
@@ -302,8 +321,8 @@ impl Scenario {
                 is_in(&who.profiles, profile) && is_in(&who.contracts, contract)
             };
             let mut has_it = |of: &Name| {
-                if let Some(phone) = self.phones.get(of) {
-                    return fits(&(None, phone.contract.as_ref()));
+                if self.phones.contains_key(of) {
+                    return fits(&(None, None));
                 }
                 if let Some(there) = of_groups.get(of) {
                     return there.iter().any(fits);
@@ -358,8 +377,14 @@ impl Scenario {
         if let Some(phone) = self.phones.get(phone) {
             return Some((phone.supi, phone.subscription));
         }
-        let (group, number) = phone.as_phone_of_group()?;
-        let group = self.groups.get(&group)?;
+        let listed = self.groups.get(phone).filter(|group| group.is_listed);
+        let (group, number) = if let Some(group) = listed {
+            (group, 1)
+        } else {
+            let (group, number) = phone.as_phone_of_group()?;
+            let group = self.groups.get(&group).filter(|group| !group.is_listed);
+            (group?, number)
+        };
         let index = number.checked_sub(1).filter(|index| *index < group.count)?;
         let portion = group.portions.get(group.mix(self.seed).portion(index))?;
         Some((group.supi(index), portion.profile.subscription))

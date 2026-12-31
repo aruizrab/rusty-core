@@ -1210,7 +1210,7 @@ impl File {
         if self.gnbs.contains_key(name) {
             return Some(Kind::Gnb);
         }
-        if self.phones.contains_key(name) || self.group_of(name).is_some() {
+        if self.is_listed(name) || self.group_of(name).is_some() {
             return Some(Kind::Phone);
         }
         if self.is_upf(name.as_str()) {
