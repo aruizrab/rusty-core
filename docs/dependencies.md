@@ -35,8 +35,9 @@ the same checks and [review](review.md) as any other, and whoever finds one that
 - **A check failed, or it changes only a part of what belongs together:** do not push to its branch. Make the update in a
   pull request of your own, with an issue, and say in it that it replaces the one of Dependabot. Close that one with a link.
 - **We cannot or do not want to take it:** add it to `ignore` in the settings of Dependabot, with the reason and what
-  would change that. With `versions` it leaves out only those, so that a later one still comes. Then close the pull
-  request. Closing alone is not enough: if it belongs to a group, as nearly all do, the same version comes back.
+  would change that. To leave out one version of a crate and still get later ones, add `versions: ["= 1.2.3"]`. Without
+  the `=`, all that Cargo takes for compatible are left out too. Then close the pull request. Closing alone is not
+  enough: if it belongs to a group, as nearly all do, the same version comes back.
 
 Look at why we pin a version before you raise the pin. The comment next to it in `Cargo.toml` says so.
 
