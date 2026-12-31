@@ -73,5 +73,5 @@ We consider the risk here close to zero:
 - MIT, which we accept, does not mention patents either.
 
 The maintainer allowed it on 2026-12-25 for this crate only, and on 2026-12-27 for every library
-([governance](https://github.com/aruizrab/rusty-core/blob/v0.6.0/GOVERNANCE.md#merging)). As it covers no patents, prefer another library if
+([governance](https://github.com/aruizrab/rusty-core/blob/v0.7.0/GOVERNANCE.md#merging)). As it covers no patents, prefer another library if
 there is one as good.
