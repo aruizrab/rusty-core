@@ -39,7 +39,8 @@ says at the line and on the drawing what is wrong. Above 500 phones it does that
 
 Where phones and most gNBs stand is only for your eyes and is not saved. If the file has the section [`radio`](scenarios.md#movement), the
 drawing is a map: the places of gNBs, phones and groups are real ones in meters, and nobody draws a line from a phone to a gNB, because
-the phones use the one that they hear best, which is not always the nearest. A dotted line shows where the phones of a group are, or where a phone moves. A phone or group for which the file has no place
+the phones use the one that they hear best, which is not always the nearest. A dotted line shows where the phones of a group are, or where a phone moves. If something is drawn beside its place, because a gNB is there already
+or the place is very far, such a line goes from the one to the other. A phone or group for which the file has no place
 always hears the gNBs that the file names, and has lines to them, until you drag it to a place.
 The start page keeps the last five networks that you changed. They are gone when you close the page, so save the file. The browser asks you before that.
 

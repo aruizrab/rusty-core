@@ -303,14 +303,13 @@ export function disconnect(text: string, name: string, gnb: string): string {
 
 /** Puts a gNB, a phone or the middle of a group somewhere, which only a file with the section `radio` knows. */
 export function move(text: string, name: string, position: Position): string {
-  if (!isPlace(position)) throw new Refusal("A place is two numbers in meters, at most 100,000.");
   return edit(text, (file) => {
     const { kind, node } = find(file, name);
     const { ground, position: middle } = pieceOf(kind, name, node);
     if (ground && middle) {
       const by = { x: Math.round(position.x - middle.x), y: Math.round(position.y - middle.y) };
       for (const one of groundIn(node)?.nodes ?? []) {
-        for (const axis of ["x", "y"] as const) setWord(one, axis, String(Number(wordOf(one, axis)) + by[axis]));
+        for (const axis of ["x", "y"] as const) putAt(one, axis, Number(wordOf(one, axis)) + by[axis]);
       }
       return;
     }
@@ -323,7 +322,7 @@ export function move(text: string, name: string, position: Position): string {
       throw new Refusal(`The file does not say where ${name} is.`);
     const before = node.get("position", true);
     if (!isMap(before)) node.set(plain("position"), place(position));
-    else for (const axis of ["x", "y"] as const) setWord(before, axis, String(Math.round(position[axis])));
+    else for (const axis of ["x", "y"] as const) putAt(before, axis, position[axis]);
   });
 }
 
@@ -582,8 +581,20 @@ const positionIn = (node: unknown): Position => ({
   y: Number(wordOf(node, "y") ?? Number.NaN),
 });
 /** The core takes nothing that is further from the origin than this, in meters. */
-const FURTHEST = 100_000;
-const isPlace = ({ x, y }: Position) => Math.abs(x) <= FURTHEST && Math.abs(y) <= FURTHEST;
+export const FURTHEST = 100_000;
+/** What somebody wrote can be further, so that it can be brought back, but not so far that nothing can be drawn. */
+const READABLE = 1e9;
+const isPlace = ({ x, y }: Position) => Math.abs(x) <= READABLE && Math.abs(y) <= READABLE;
+
+function meters(far: number): string {
+  if (!(Math.abs(far) <= FURTHEST)) throw new Refusal("A place is two numbers in meters, at most 100,000 from 0.");
+  return String(Math.round(far));
+}
+
+/** Leaves what stays as it is, or somebody could not bring back what is too far east and north with one field at a time. */
+function putAt(node: YAMLMap, axis: "x" | "y", to: number): void {
+  if (Number(wordOf(node, axis)) !== Math.round(to)) setWord(node, axis, meters(to));
+}
 
 /** What says where phones are, if not at one point. It can have both, and then the area counts here. */
 function groundIn(node: YAMLMap | undefined): { is: "area" | "points"; nodes: YAMLMap[] } | undefined {
@@ -897,7 +908,7 @@ function list(words: readonly string[]): YAMLSeq {
 }
 
 function place({ x, y }: Position): YAMLMap {
-  const made = map({ x: plain(String(Math.round(x))), y: plain(String(Math.round(y))) });
+  const made = map({ x: plain(meters(x)), y: plain(meters(y)) });
   made.flow = true;
   return made;
 }

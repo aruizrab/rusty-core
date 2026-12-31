@@ -313,6 +313,46 @@ describe("a scenario that people build", () => {
     assert.equal(addPlaced(text, ["west"], { x: 0, y: 0 }).name, "phone-2");
   });
 
+  it("lets nothing go further than the core allows, and brings back what is", () => {
+    const moving = example("moving-phones.yaml");
+    const { text, name } = addGroup(moving, ["west"], 4, { x: 0, y: 0 });
+    const single = example("single-phones.yaml");
+    for (const [from, who] of [
+      [text, name],
+      [moving, "walkers"],
+      [moving, "bus"],
+      [single, "bus"],
+      [single, "anna"],
+    ] as const) {
+      if (who !== "anna")
+        assert.throws(() => move(from, who, { x: 99_990, y: 0 }), /at most 100,000/, "its middle is not too far");
+      assert.throws(() => move(from, who, { x: 0, y: -100_001 }), /at most 100,000/);
+      // Somebody wrote places that are too far, and brings them back with one field after the other.
+      const at = (now: string) => read(now).pieces.find((one) => one.name === who)?.position;
+      const own = from.indexOf(`  ${who}:\n`);
+      const far =
+        from.slice(0, own) +
+        from
+          .slice(own)
+          .replace(/^ {4}(area|points|position): .*/m, (line) =>
+            line.replace(/([xy]: )(-?\d+)/g, (_, key, at) => `${key}${Number(at) + 200_000}`),
+          );
+      assert.notDeepEqual(at(far), at(from));
+      const y = at(far)?.y as number;
+      const half = move(far, who, { x: 5, y });
+      assert.deepEqual(at(half), { x: 5, y });
+      assert.deepEqual(at(move(half, who, { x: 5, y: 6 })), { x: 5, y: 6 });
+    }
+    for (const far of [
+      { x: 100_001, y: 0 },
+      { x: 0, y: Number.NaN },
+    ]) {
+      assert.throws(() => addGnb(moving, far), Refusal);
+      assert.throws(() => addPlaced(moving, ["west"], far), Refusal);
+      assert.throws(() => addGroup(moving, ["west"], 2, far), Refusal);
+    }
+  });
+
   it("changes phones that have a place in the file", () => {
     const text = example("single-phones.yaml").replace("gnb: west", "gnb: west # At home.");
     const find = (now: string, who: string) => read(now).pieces.find((one) => one.name === who);

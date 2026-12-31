@@ -112,6 +112,7 @@ describe("the board of a scenario", () => {
     ]) {
       assert.deepEqual(positionAt(scale, placeAt(scale, position)), position);
     }
+    assert.deepEqual(positionAt(scale, [1e7, 1e7]), { x: 100_000, y: -100_000 }, "the core takes nothing further");
     const [, south] = placeAt(scale, { x: 0, y: 0 });
     const [, north] = placeAt(scale, { x: 0, y: 100 });
     assert.ok(north < south);

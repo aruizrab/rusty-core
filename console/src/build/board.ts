@@ -1,6 +1,6 @@
 // Where everything of a scenario stands while people build it, in the units of the canvas.
 import { type Link, linkKey, type Mark, type Place, placesOf } from "../canvas/network.ts";
-import type { Core, Piece, Position } from "./scenario.ts";
+import { type Core, FURTHEST, type Piece, type Position } from "./scenario.ts";
 
 /** How meters become places on the canvas. North is up. */
 export interface Scale {
@@ -23,7 +23,7 @@ export const isClose = (a: Place, b: Place, near = CLOSE) =>
   Math.abs(a[0] - b[0]) < near && Math.abs(a[1] - b[1]) < near;
 /** Marks do not go further than this from the middle of the map, or all others would be too small to see. */
 const FAR = 1000;
-const within = (at: number, middle: number) => Math.min(Math.max(at, middle - FAR), middle + FAR);
+const within = (at: number, middle: number, far = FAR) => Math.min(Math.max(at, middle - far), middle + far);
 /** So much is in sight at least, in meters, because the next gNB will not stand next to the first one. */
 const LEAST = 1000;
 
@@ -49,8 +49,8 @@ export const placeAt = ({ middle, perMeter }: Scale, { x, y }: Position): Place 
 ];
 
 export const positionAt = ({ middle, perMeter }: Scale, [x, y]: Place): Position => ({
-  x: Math.round(middle.x + (x - MIDDLE[0]) / perMeter),
-  y: Math.round(middle.y - (y - MIDDLE[1]) / perMeter),
+  x: within(Math.round(middle.x + (x - MIDDLE[0]) / perMeter), 0, FURTHEST),
+  y: within(Math.round(middle.y - (y - MIDDLE[1]) / perMeter), 0, FURTHEST),
 });
 
 /** How the functions of the core reach each other, as runs show it, but for the UPFs. */
