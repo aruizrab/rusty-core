@@ -525,3 +525,43 @@ stop: {{at: 8s}}
         assert_eq!(without_flow(&yaml), 0, "{links}");
     }
 }
+
+/// The phone comes to another gNB over N2 or after its connection broke, and knows a flow of which this gNB hears later.
+#[test]
+fn a_flow_that_the_next_gnb_does_not_know_loses_nothing() {
+    for steps in [
+        "
+  one: {at: 5060ms, who: g, do: hand_over, to: gnb-1}
+  two: {at: 5060ms, who: g, do: hand_over, to: gnb-2}",
+        "
+  off: {at: 5070ms, for: 100ms, who: gnb-2, do: disconnect}",
+    ] {
+        let yaml = format!(
+            "format: 2
+seed: 1
+network: {{plmn: 999-70, slices: [\"1\"], pcf: {{}}}}
+limits: {{links: {{n2: {{delay: 20ms}}, n4: {{delay: 20ms}}}}}}
+radio: {{environment: urban_macro}}
+gnbs:
+  gnb-1: {{id: 000001/24, tracking_area: \"000001\", position: {{x: 0, y: 0}}, xn: []}}
+  gnb-2: {{id: 000002/24, tracking_area: \"000001\", position: {{x: 300, y: 0}}, xn: []}}
+phones: {{}}
+groups:
+  g:
+    count: 1
+    first_supi: imsi-999700000000001
+    gnbs: [gnb-1, gnb-2]
+    open_session_after: 500ms
+    area: {{from: {{x: 140, y: 20}}, to: {{x: 160, y: 40}}}}
+    mobility: {{model: still}}
+    traffic: {{a: {{every: 5ms, uplink: {{size: 200B}}}}}}
+timeline:
+  start: {{at: 1s, who: g, do: register}}
+  flow: {{at: 5s, for: 3s, who: pcf, do: change_policy, flows: {{x: {{streams: [a], five_qi: 80}}}}}}{steps}
+capture: {{interfaces: []}}
+stop: {{at: 8s}}
+"
+        );
+        assert_eq!(without_flow(&yaml), 0, "{steps}");
+    }
+}
