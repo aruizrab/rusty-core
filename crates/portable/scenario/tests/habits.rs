@@ -129,7 +129,6 @@ fn the_simplest_forms_are_enough() {
 #[test]
 fn habits_that_make_no_sense_are_refused() {
     let habits = |habits: &str| format!("behaviors: {{{TWO}}}, habits: {{{habits}}}");
-    let always = "{spend: {rest: 90%, chat: 10%}}";
     rejects(
         "habits: {a: {spend: {rest: 100%}}}, early_or_late: 1h",
         &[
@@ -185,6 +184,12 @@ fn habits_that_make_no_sense_are_refused() {
             "the behavior rest needs the key `lasts`, because it does not have all of the time here",
         )],
     );
+}
+
+#[test]
+fn times_of_day_that_make_no_sense_are_refused() {
+    let habits = |habits: &str| format!("behaviors: {{{TWO}}}, habits: {{{habits}}}");
+    let always = "{spend: {rest: 90%, chat: 10%}}";
     rejects(
         &habits(&format!(
             "a: {always}, b: {{from: \"08:00\", spend: {{rest: 100%}}}}"
