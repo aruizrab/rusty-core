@@ -9,7 +9,7 @@ use std::{
 
 use rusty_core_codec::traffic::{Amount, Example, IpPacket};
 use rusty_core_gnb::{self as gnb, Downlink, Uplink};
-use rusty_core_limits::{Cell, Direction, Passed, Removed, Signal, delay_at};
+use rusty_core_limits::{Busy, Cell, Direction, Passed, Removed, Signal, delay_at};
 use rusty_core_node::{EventId, NodeId, Time};
 use rusty_core_radio::Level;
 use rusty_core_scenario::EventLimit;
@@ -161,6 +161,8 @@ pub struct NetworkLimits {
     pub of_pairs: BTreeMap<(NodeId, NodeId), LinkLimits>,
     /// The core functions.
     pub functions: BTreeMap<NodeId, FunctionLimits>,
+    /// For how long they are busy with each message, if only some of the phones of a real place are there.
+    pub busy: Busy,
 }
 
 /// Something that can get full.
@@ -395,7 +397,7 @@ impl Limits {
             cells: cells.gather(),
             usual_cells: limits.cells.clone(),
             links: Links::new(limits),
-            functions: Functions::new(&limits.functions),
+            functions: Functions::new(&limits.functions, limits.busy),
             full_after,
             varies,
             seed,

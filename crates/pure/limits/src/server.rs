@@ -14,9 +14,23 @@ use serde::{Deserialize, Serialize};
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Server<T> {
     at_once: NonZeroU32,
+    /// How many times as long as it handles something it is busy with that.
+    busy: Busy,
     /// What it handles, and when it is done with it, in this order.
     handled: VecDeque<(Time, Item<T>)>,
+    /// Until when it is still busy with what it has handled already, in this order.
+    after: VecDeque<Time>,
     waiting: VecDeque<Item<T>>,
+}
+
+/// For how many a [`Server`] is busy with each one, because the others are not there: 20 if a scenario has 5% of the
+/// phones of a real place.
+///
+/// The one that is there goes on as if it had been the first of them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Busy {
+    /// So many of 100,000 are there.
+    parts: NonZeroU32,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -37,13 +51,44 @@ pub struct Done<T> {
     pub item: T,
 }
 
+/// All, in parts of 100,000.
+const WHOLE: NonZeroU32 = NonZeroU32::new(100_000).unwrap();
+
+impl Busy {
+    /// For itself only.
+    pub const ONCE: Self = Self { parts: WHOLE };
+
+    /// If so many of 100,000 are there. More count as all.
+    #[must_use]
+    pub fn new(parts: NonZeroU32) -> Self {
+        Self {
+            parts: parts.min(WHOLE),
+        }
+    }
+
+    /// How long it is busy with something that takes so long.
+    fn time(self, takes: Duration) -> Duration {
+        let nanos =
+            takes.as_nanos().saturating_mul(WHOLE.get().into()) / u128::from(self.parts.get());
+        Duration::from_nanos(u64::try_from(nanos).unwrap_or(u64::MAX))
+    }
+}
+
+impl Default for Busy {
+    fn default() -> Self {
+        Self::ONCE
+    }
+}
+
 impl<T> Server<T> {
     /// One that has nothing to do and handles so many at the same time.
     #[must_use]
-    pub const fn new(at_once: NonZeroU32) -> Self {
+    pub const fn new(at_once: NonZeroU32, busy: Busy) -> Self {
         Self {
             at_once,
+            busy,
             handled: VecDeque::new(),
+            after: VecDeque::new(),
             waiting: VecDeque::new(),
         }
     }
@@ -72,10 +117,26 @@ impl<T> Server<T> {
         self.at_once
     }
 
+    /// Whether it has nothing to do.
+    pub fn is_idle(&mut self, now: Time) -> bool {
+        self.rest(now);
+        self.count() == 0 && self.after.is_empty()
+    }
+
     /// Whether the next one has to wait.
-    #[must_use]
-    pub fn is_busy(&self) -> bool {
-        self.handled.len() >= usize::try_from(self.at_once.get()).unwrap_or(usize::MAX)
+    pub fn is_busy(&mut self, now: Time) -> bool {
+        self.rest(now);
+        self.has_no_room()
+    }
+
+    fn has_no_room(&self) -> bool {
+        let busy = self.handled.len() + self.after.len();
+        busy >= usize::try_from(self.at_once.get()).unwrap_or(usize::MAX)
+    }
+
+    /// Forgets what it is no longer busy with.
+    fn rest(&mut self, now: Time) {
+        while self.after.pop_front_if(|end| *end <= now).is_some() {}
     }
 
     /// Puts something behind all that wait. It takes so long to handle.
@@ -89,15 +150,25 @@ impl<T> Server<T> {
         self.go_on(now);
     }
 
-    /// When it is done with the next one.
+    /// When it is done with the next one, or can begin with one that waits.
     #[must_use]
     pub fn next_time(&self) -> Option<Time> {
-        self.handled.front().map(|&(end, _)| end)
+        let begins = self.after.front().filter(|_| !self.waiting.is_empty());
+        let done = self.handled.front().map(|(end, _)| end);
+        done.into_iter().chain(begins).min().copied()
     }
 
-    /// Takes the next one that is handled by now.
+    /// Takes the next one that is handled by now. If there is none, it can still have begun with others.
     pub fn pop(&mut self, now: Time) -> Option<Done<T>> {
-        let (end, item) = self.handled.pop_front_if(|(end, _)| *end <= now)?;
+        let Some((end, item)) = self.handled.pop_front_if(|(end, _)| *end <= now) else {
+            self.go_on(now);
+            return None;
+        };
+        let busy = item.begin.after(self.busy.time(item.takes));
+        if busy > end {
+            let place = self.after.partition_point(|other| *other <= busy);
+            self.after.insert(place, busy);
+        }
         self.go_on(end);
         Some(Done {
             waited: item.begin.since(item.since),
@@ -138,9 +209,16 @@ impl<T> Server<T> {
         removed.into_iter().map(|item| item.content).collect()
     }
 
+    /// Takes out everything, and is not busy any more.
+    pub fn restart(&mut self, now: Time) -> Vec<T> {
+        self.after.clear();
+        self.remove(now, |_| true)
+    }
+
     /// Begins with the next ones, as many as it can.
     fn go_on(&mut self, now: Time) {
-        while !self.is_busy()
+        self.rest(now);
+        while !self.has_no_room()
             && let Some(mut item) = self.waiting.pop_front()
         {
             item.begin = now;
@@ -153,7 +231,9 @@ impl<T> Server<T> {
 
 #[cfg(test)]
 mod tests {
-    use std::vec::Vec;
+    use std::{iter, vec::Vec};
+
+    use rusty_core_types::collections::BTreeMap;
 
     use super::*;
 
@@ -180,7 +260,7 @@ mod tests {
 
     #[test]
     fn some_are_handled_at_the_same_time_and_the_others_wait() {
-        let mut server = Server::new(TWO);
+        let mut server = Server::new(TWO, Busy::ONCE);
         for (item, takes) in [('a', 5), ('b', 2), ('c', 4), ('d', 0)] {
             server.push(at(1), millis(takes), item);
         }
@@ -196,7 +276,7 @@ mod tests {
 
     #[test]
     fn a_change_is_for_those_that_wait() {
-        let mut server = Server::new(TWO);
+        let mut server = Server::new(TWO, Busy::ONCE);
         for item in ['a', 'b', 'c', 'd', 'e'] {
             server.push(at(0), millis(10), item);
         }
@@ -224,12 +304,56 @@ mod tests {
 
     #[test]
     fn what_is_taken_out_makes_room() {
-        let mut server = Server::new(TWO);
+        let mut server = Server::new(TWO, Busy::ONCE);
         for item in ['a', 'b', 'c', 'd'] {
             server.push(at(0), millis(10), item);
         }
         let removed = server.remove(at(3), |item| ['a', 'd'].contains(item));
         assert_eq!(removed, ['a', 'd']);
         assert_eq!(run(&mut server), [(10, 'b', 0), (13, 'c', 3)]);
+    }
+
+    /// Each stands for ten that come at the same moment. Nine of them are not there.
+    #[test]
+    fn it_is_as_busy_as_if_the_others_were_there() {
+        let part = Busy::new(NonZeroU32::new(10_000).unwrap());
+        for at_once in 1..=8 {
+            let at_once = NonZeroU32::new(at_once).unwrap();
+            let mut servers = [Server::new(at_once, part), Server::new(at_once, Busy::ONCE)];
+            let [few, all] = [1, 10].map(|each| {
+                let server = &mut servers[usize::from(each > 1)];
+                let phones = ('a'..='z').flat_map(|phone| iter::repeat_n(phone, each));
+                phones.for_each(|phone| server.push(at(0), millis(3), phone));
+                let mut first = BTreeMap::new();
+                while let Some(time) = server.next_time() {
+                    if let Some(done) = server.pop(time) {
+                        assert_eq!(time, at(3).after(done.waited));
+                        first.entry(done.item).or_insert(done.waited);
+                    }
+                }
+                first
+            });
+            assert_eq!(few.len(), 26);
+            for (phone, waited) in &few {
+                // When several are handled at a time, one can begin while the others would still wait.
+                let real = all[phone];
+                assert!(*waited <= real && real < *waited + millis(30), "{phone}");
+            }
+            // It stays busy with the last one.
+            assert!(!servers[0].is_idle(at(3).after(few[&'z'])));
+            assert!(servers[0].is_idle(at(30).after(few[&'z'])));
+        }
+    }
+
+    #[test]
+    fn after_a_restart_it_is_not_busy() {
+        let mut server = Server::new(NonZeroU32::MIN, Busy::new(NonZeroU32::MIN));
+        server.push(at(0), millis(1), 'a');
+        server.push(at(0), millis(1), 'b');
+        assert_eq!(server.pop(at(1)).unwrap().item, 'a');
+        assert_eq!(server.next_time(), Some(at(100_000)));
+        assert!(server.is_busy(at(2)));
+        assert_eq!(server.restart(at(2)), ['b']);
+        assert!(server.is_idle(at(2)));
     }
 }

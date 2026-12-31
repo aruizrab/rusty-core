@@ -581,3 +581,71 @@ fn a_share_on_xn_is_of_what_the_sender_has() {
         format!("this link of {other} usually has no `delay`, so there is no share of it")
     );
 }
+
+#[test]
+fn a_part_of_the_phones_gets_a_part_of_each_cell_and_link() {
+    let step =
+        "at: 1s, who: town, do: change_limits, uplink: 10Mbps, phones: 7, delay: 1ms, queue: 3kB";
+    let yaml = steps(&[step]).replacen("limits:\n", "limits:\n  scale: 10%\n", 1);
+    let scenario = parse(&yaml);
+    let cell = scenario.limits.all.cell;
+    assert_eq!((cell.downlink, cell.uplink), (mbps(40), mbps(5)));
+    // One phone has these for itself.
+    assert_eq!((cell.delay, cell.queue), (Some(millis(4)), Some(1_000_000)));
+    let link = scenario.limits.all.links[&FaultInterface::N3];
+    let expected = (mbps(100), Some(millis(5)), Some(200_000));
+    assert_eq!((link.rate, link.delay, link.queue), expected);
+    // Its own limits, and those that it has from all, are each made smaller once.
+    let village = scenario.gnbs["village"].limits.as_ref().expect("its own");
+    let cell = village.cell;
+    assert_eq!(
+        (cell.downlink, cell.uplink, cell.phones),
+        (mbps(8), BitRate::new(500_000), Some(1))
+    );
+    assert_eq!(village.links[&FaultInterface::N3], link);
+    // So are those of each gNB of a group.
+    let group = "gnb_groups:\n  masts: {count: 2, first_id: 000101/24, tracking_area: \"000001\", \
+                 limits: {cell: {downlink: 80Mbps, phones: 20}}}\ntimeline:\n";
+    let masts = parse(&yaml.replacen("timeline:\n", group, 1));
+    let of_mast = masts.gnbs["masts-2"].limits.as_ref().expect("its own");
+    let cell = of_mast.cell;
+    assert_eq!((cell.downlink, cell.phones), (mbps(8), Some(2)));
+    let What::ChangeLimits(LimitChange::Cell { change, .. }) = &scenario.timeline["s1"].what else {
+        panic!("{:?}", scenario.timeline["s1"]);
+    };
+    let is = |number| Some(NewLimit::Is(number));
+    assert_eq!(
+        (change.uplink, change.phones),
+        (mbps(1).map(NewLimit::Is), Some(NewLimit::Is(1)))
+    );
+    assert_eq!(
+        (change.delay, change.queue),
+        (Some(NewLimit::Is(millis(1))), is(3_000))
+    );
+}
+
+#[test]
+fn a_part_of_the_phones_gets_a_part_of_the_links_of_a_upf() {
+    let yaml = include_str!("../../../../scenarios/several-upfs.yaml")
+        .replacen(
+            "\n    edge:\n",
+            "\n    edge:\n      limits: {links: {n3: {rate: 600Mbps}, n6: {rate: 400Mbps, queue: 1MB}}}\n",
+            1,
+        )
+        .replacen(
+            "\n  west:\n",
+            "\n  west:\n    limits: {links: {n3: {queue: 500kB}}}\n",
+            1,
+        );
+    let limits = "limits: {scale: 10%, links: {n3: {rate: 1Gbps, delay: 5ms, queue: 2MB}}}";
+    let scenario = Scenario::parse(&format!("{yaml}\n{limits}\n")).unwrap();
+    let own = scenario.network.upfs["edge"].limits.as_ref().unwrap();
+    let of = |link: &LinkLimits| (link.rate, link.delay, link.queue);
+    let n3 = (mbps(60), Some(millis(5)), Some(200_000));
+    assert_eq!(of(&own.links[&FaultInterface::N3]), n3);
+    let n6 = (mbps(40), None, Some(100_000));
+    assert_eq!(of(&own.links[&FaultInterface::N6]), n6);
+    // What the gNB says counts first.
+    let to_west = (mbps(60), Some(millis(5)), Some(50_000));
+    assert_eq!(of(&own.n3_to["west"]), to_west);
+}
