@@ -44,7 +44,7 @@ groups:
 
 | Place | Keys |
 |---|---|
-| Only the group or phone | How many, which identities, `gnbs`, the place (`area`, `points`), `real_packets` |
+| Only the group or phone | How many and `real_packets` for a group, which identities, `gnbs`, the place (`area`, `points`, or `position` for a phone) |
 | The profile | `open_session_after`, `traffic`, `behaviors`, `habits`, `early_or_late`, `mobility`, `on_failure`, and what later issues add about the device, such as how it [sleeps](https://github.com/aruizrab/rusty-core/issues/721) |
 | Either | What concerns the subscriber: `subscription`, `authentication`, `requested_slices`, and `contract` ([ADR 23](0023-contracts.md)) or `slice`. Also `server`, because a preset can't know the servers of a network |
 
