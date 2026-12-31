@@ -34,7 +34,7 @@ use crate::{
     Setup, Timer,
     connections::Connection,
     context::Context,
-    handover::{Handovers, Stage, Stop},
+    handover::{Handovers, Reason, Stage, Stop},
     sessions::listed,
     user_plane::Link,
     xn::{WRONG_STATE, send_xn},
@@ -101,6 +101,13 @@ impl Handovers {
         Some((id, xn))
     }
 
+    /// What the old and the new gNB call a phone that goes over Xn or has come from there.
+    pub(crate) fn numbers_on_xn(&self, id: RanUeNgapId) -> Option<(UeXnapId, Option<UeXnapId>)> {
+        let going = self.on_xn(id).map(|xn| (xn.source_id, xn.target_id));
+        let from = || self.from_xn.get(&id);
+        going.or_else(|| Some((from()?.source_id, Some(target_id(id)))))
+    }
+
     /// The phone that another gNB sends or has sent with this number. The AMF has not switched its
     /// path yet.
     fn named_by(&self, gnb: NodeId, source_id: UeXnapId) -> Option<RanUeNgapId> {
@@ -162,6 +169,7 @@ impl Gnb {
         &mut self,
         connection: Connection,
         to: NodeId,
+        reason: Reason,
         ctx: &mut Ctx<'_>,
     ) -> bool {
         let neighbor = self.config.neighbors.get(&to);
@@ -182,7 +190,7 @@ impl Gnb {
         let source_id = self.new_xnap_id();
         let request = HandoverRequest {
             source_id,
-            cause: Cause::RadioNetwork(CauseRadioNetwork::HandoverDesirableForRadioReasons),
+            cause: reason.on_xn(),
             target,
             guami,
             context,
@@ -684,6 +692,8 @@ impl Gnb {
                 ctx.send(phone, Message::Downlink(released));
             }
         }
+        self.note_assistance(ran_id, answer.assistance.as_ref(), answer.reports);
+        self.report_arrival(ran_id, ctx);
         self.expect_end(ran_id, HandoverPath::Xn, ctx);
         let release = UeContextRelease {
             source_id: from.source_id,

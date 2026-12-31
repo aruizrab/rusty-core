@@ -21,7 +21,8 @@ use rusty_core_codec::{
     xnap::{self, CauseRadioNetwork},
 };
 use rusty_core_crypto::{TargetCell, key};
-use rusty_core_gnb::{Command, Event, Message};
+use rusty_core_gnb::{Command, Event, Message, WhyNoHandover};
+use rusty_core_node::NodeId;
 use rusty_core_types::{ServiceArea, Tai};
 
 /// The phone may not go to the other gNBs, or everywhere.
@@ -74,6 +75,28 @@ fn a_phone_does_not_go_where_it_is_left_out() {
     assert!(goes(&bench.phone(PHONE, BETTER)));
 }
 
+/// An operator cannot send it there either, and hears why.
+#[test]
+fn nobody_hands_a_phone_over_to_where_it_is_left_out() {
+    for is_left_out in [true, false] {
+        let mut bench = with_session();
+        tell(&mut bench, Some(restrictions(is_left_out)));
+        let command = Command::HandOver {
+            phone: PHONE,
+            to: OTHER_GNB,
+            hears: true,
+        };
+        let done = bench.send(NodeId::new(0, 0), Message::Command(command));
+        let refused = Did::Reported(Event::HandoverNotStarted {
+            phone: PHONE,
+            to: OTHER_GNB,
+            why: WhyNoHandover::NotAllowed,
+        });
+        assert_eq!(done == [refused], is_left_out);
+        assert_eq!(goes(&done), !is_left_out);
+    }
+}
+
 /// A new context without a list lets the phone go everywhere (TS 38.413 §8.3.1.2).
 #[test]
 fn a_new_context_brings_the_rule_or_none() {
@@ -82,6 +105,8 @@ fn a_new_context_brings_the_rule_or_none() {
         bench.phone(PHONE, connect());
         tell(&mut bench, before.then(|| restrictions(true)));
         bench.amf(InitialContextSetupRequest {
+            assistance: None,
+            reports: None,
             amf_ue_id: amf_id(7),
             ran_ue_id: HERE,
             guami: "999-70-010041".parse().unwrap(),

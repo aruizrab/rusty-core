@@ -24,6 +24,10 @@ spec:
         onExitCodes:
           operator: In
           values: [2]
+      - action: FailIndex # Runs of this part failed, and would fail again.
+        onExitCodes:
+          operator: In
+          values: [3]
       - action: Ignore # The cluster took the pod away. That is no failure of the part.
         onPodConditions:
           - type: DisruptionTarget
@@ -39,7 +43,7 @@ spec:
           type: RuntimeDefault
       containers:
         - name: rusty-core
-          image: ghcr.io/aruizrab/rusty-core:v0.3.0
+          image: ghcr.io/aruizrab/rusty-core:v0.5.0
           args: # `$(JOB_COMPLETION_INDEX)` is the number of the pod.
             - batch
             - --part

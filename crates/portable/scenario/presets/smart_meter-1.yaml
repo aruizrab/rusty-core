@@ -1,0 +1,25 @@
+kind: profile
+about: Reports what a home uses, most often only once a day or every two hours
+values:
+  open_session_after: 1s
+  mobility: {model: still}
+  traffic:
+    report:
+      every: {one_of: {24h: "40%", 2h: "40%", 1h: "15%", 30min: "5%"}}
+      first: random
+      uplink: {packets: 1, octets: {each_time: {from: 65, to: 91}}}
+      downlink: {packets: 1, octets: 45}
+      session: 1
+sources:
+  open_session_after: {kind: assumption}
+  mobility: {kind: assumption, note: it is fixed to a wall}
+  traffic.report: {kind: assumption}
+  traffic.report.every: {kind: specification, from: "TR 45.820 table E.2-1"}
+  traffic.report.uplink:
+    kind: specification
+    from: "TR 45.820 tables E.2-1 and E.2-3"
+    note: "the least and the average are as there, but without its few reports of up to 245 octets, and with the headers of IPv4 instead of IPv6"
+  traffic.report.downlink:
+    kind: specification
+    from: "TR 45.820 §E.2.2 and table E.2-3"
+    note: "only the headers. There, half of the reports get an answer, and here all"

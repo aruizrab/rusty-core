@@ -5,14 +5,25 @@ files. The version and the changelog come from the titles of the merged pull req
 
 | | Who decides | How |
 |---|---|---|
-| Official release, such as `v0.3.0` | Only the maintainer | Merges the release pull request |
+| Official release of `0.x`, such as `v0.3.0` | The maintainer, or an agent under [these conditions](../GOVERNANCE.md#merging) | Merges the release pull request |
+| `v1.0.0` and later official ones | Only the maintainer | Merges the release pull request |
 | Release candidate, such as `v0.3.0-rc.1` | The maintainer, or an agent when something is worth testing | Starts a workflow |
+
+Before 1.0, releases are small and frequent, so that people can soon use what is new. A release is due once
+something new is worth using, and at the latest when a new feature has waited two days. It does not wait for other features.
 
 Everything after that runs by itself: tag, build, signatures and publishing. Every step
 works in a browser, also on a phone. At the end, new machines of both architectures download, verify and use
 the release as its documentation says. If only that fails, the release is out but something in it or in its
 documentation is wrong. Another run of
 [Published release](https://github.com/aruizrab/rusty-core/actions/workflows/check-published.yml) repeats it.
+
+If only the jobs under "Speed" fail, the static program of the release has become much slower or larger than one
+from a plain `cargo build` ([why](performance.md)). The release is out and works. Open an issue for it.
+
+When a new feature has waited on `main` for more than two days, the
+[workflow Release due](https://github.com/aruizrab/rusty-core/actions/workflows/release-due.yml) opens an issue that lists what
+waits, and closes it once an official release has it.
 
 The tag alone starts nothing. The workflow that creates it starts
 [`release.yml`](../.github/workflows/release.yml) on `main`, which first checks that the tagged commit
@@ -37,10 +48,15 @@ the program knows its version, and `main` keeps the changelog for the official r
 After each merge, once CI has passed on `main`, the workflow updates the
 [release pull request](https://github.com/aruizrab/rusty-core/pulls?q=is%3Aopen+head%3Aautomation%2Frelease).
 It holds the next version, its changelog and the [skill](ai-agents.md) for it. The readme, the
-quick start, [container.md](container.md) and the landing page get the version too, so that `main` always shows how to try
-the newest release and links to the quick start that fits it.
-From the merge until the release is published, the quick start names a file that is not there yet. The
-[install script](install.md) asks for the newest release, so it goes on installing the one before.
+quick start, [container.md](container.md), the [job for Kubernetes](clusters.md#kubernetes) and the landing page get the
+version too, so that `main` always shows how to try the newest release and links to the quick start that fits it.
+From the merge until the release is published, the quick start, container.md and the job name a version that is not
+there yet, so their commands fail. The command in the readme asks the [install script](install.md) for the newest release, so it goes
+on installing the one before.
+
+Start with a [release candidate](#release-candidate), and use it as its users would. Only the maintainer can leave that out,
+for example to get the fix of a vulnerability out sooner. [GOVERNANCE.md](../GOVERNANCE.md#merging) says what else an
+agent has to do.
 
 1. Open it and tap **Approve workflows to run**. GitHub asks for this because a workflow
    wrote the pull request.
@@ -51,6 +67,12 @@ From the merge until the release is published, the quick start names a file that
    so look first that nothing landed after it was made. Otherwise it usually publishes nothing and has to be
    [taken back](#if-something-goes-wrong). After yours, the checks of a later merge could finish before those of the release
    and fail, because its tag is not there yet.
+
+An agent first writes on [issue #938](https://github.com/aruizrab/rusty-core/issues/938) that it makes a release, so that
+others stop merging, and there again when the tag exists. On the newest `main`, it fetches the pull request, looks
+whether its parent is that commit, and runs `scripts/check-prepared.sh <head commit>`. The script fails if anything in it is not from our scripts, for example in the workflows
+that the approval would start. Then it does the same as above with the API: `POST .../actions/runs/<id>/approve` for each
+waiting run, and a squash merge with that head commit pinned.
 
 CI then runs once more on `main`, and the release is published about a quarter of an hour after
 the merge. The pull request is not reviewed: the check `pr-policy` makes its commit

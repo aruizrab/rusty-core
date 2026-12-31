@@ -309,6 +309,8 @@ fn only_so_many_packets_wait() {
     assert_eq!(upf.downlink(to_phone()), []);
     let full = upf.gave_up(&to_phone(), DropReason::BufferFull);
     assert_eq!(upf.bench.events, [full]);
+    let no_room = one(&to_phone());
+    assert_eq!([upf.traffic().no_room, upf.traffic().dropped], [no_room; 2]);
     assert_eq!(upf.change(forward()).len(), 32);
 }
 
@@ -351,6 +353,8 @@ fn fill(bench: &mut Bench, first: u32) -> (Vec<Seid>, usize) {
             amount,
         };
         assert_eq!(bench.events, [full]);
+        let mut found = bench.upf.sessions().filter(|(it, _)| *it == id);
+        assert_eq!(found.next().unwrap().1.traffic().no_room, amount);
         return (sessions, kept as usize);
     }
 }
@@ -400,6 +404,9 @@ fn what_waits_is_dropped_if_the_smf_says_so() {
         assert_eq!(upf.change(request), []);
         assert_eq!(upf.bench.events, [upf.gave_up(&packet(1), reason)]);
         assert_eq!(upf.traffic().dropped, one(&packet(1)));
+        let is_not_wanted = reason == DropReason::NotWanted;
+        let not_wanted = is_not_wanted.then(|| one(&packet(1)));
+        assert_eq!(upf.traffic().not_wanted, not_wanted.unwrap_or_default());
         assert_eq!(upf.change(forward()), []);
     }
 

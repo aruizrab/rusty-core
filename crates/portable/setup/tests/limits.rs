@@ -330,10 +330,10 @@ fn phones_that_move_take_along_what_waits() {
     // More than a cell can carry when the bus is far away from it.
     let traffic = "speed: 120km/h
     traffic:
-      every: 500ms
-      timing: steady
-      uplink: {packets: 50, octets: 1000}
-      downlink: {packets: 100, octets: 1300}
+      app:
+        every: 500ms
+        uplink: {packets: 50, octets: 1000}
+        downlink: {packets: 100, octets: 1300}
     real_packets: \"40%\"";
     let yaml = MOVING.replace("speed: 50km/h", traffic);
     let mut simulation = of_scenario(
@@ -376,10 +376,10 @@ fn phones_that_move_take_along_what_waits() {
 fn an_old_copy_takes_nothing_back() {
     let traffic = "speed: 120km/h
     traffic:
-      every: 500ms
-      timing: steady
-      uplink: {packets: 50, octets: 1000}
-      downlink: {packets: 100, octets: 1300}
+      app:
+        every: 500ms
+        uplink: {packets: 50, octets: 1000}
+        downlink: {packets: 100, octets: 1300}
     real_packets: \"40%\"";
     let copies = "timeline:\n  twice: {at: 0s, do: duplicate, by: 20s, \
                   who: {interface: radio, to: middle}}";
@@ -442,7 +442,11 @@ fn a_gnb_that_restarts_loses_what_waits_in_its_cell() {
         "timeline:",
         "timeline:\n  crash: {at: 15s, do: restart, who: gnb-1}",
     );
-    assert_ne!(yaml, EXAMPLE);
+    // Five times as much as the cell can carry.
+    let yaml = yaml.replace(
+        "open_session_after: 500ms}",
+        "open_session_after: 500ms, traffic: {app: {every: 4s, uplink: {packets: 1, octets: 100}}}}",
+    );
     let limits = CellLimits {
         downlink: megabits(1),
         delay: Duration::from_millis(4),
@@ -586,7 +590,7 @@ fn nobody_is_let_go_before_everything_is_sent() {
         )
         .replace(
             "{packets: 2, octets: 200}",
-            "{packets: 2, octets: 200}\n      downlink: {packets: 100, octets: 1300}",
+            "{packets: 2, octets: 200}\n        downlink: {packets: 100, octets: 1300}",
         )
         .replace("every: 5s", "every: 20s");
     // Each answer to a meter takes 3.5 seconds, if nobody else wants anything.

@@ -69,6 +69,7 @@ fn removal(register_again: bool, cause: Option<GmmCause>) -> NetworkDeregistrati
         register_again,
         access: AccessType::ThreeGpp,
         cause,
+        wait: None,
     }
 }
 

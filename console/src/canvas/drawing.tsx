@@ -2,7 +2,7 @@ import { type Signal, useSignal } from "@preact/signals";
 import { useLayoutEffect, useMemo, useRef } from "preact/hooks";
 import type { Capture, Messages } from "../run/capture.ts";
 import { kindNumber as kinds, NONE, type Run } from "../run/run.ts";
-import { causesOf, lostBefore } from "../run/view.ts";
+import { answersLostBefore, causesOf, lostBefore } from "../run/view.ts";
 import { duration, nameOf } from "../text.ts";
 import { keyOf, type Open, opened } from "./between.ts";
 import { Card } from "./card.tsx";
@@ -38,6 +38,8 @@ export interface NetworkProps {
   /** On a page with more than this, the wheel and a finger that goes up or down scroll the page. */
   isPart?: boolean;
 }
+
+type Pointed = Pick<MouseEvent, "clientX" | "clientY">;
 
 /** The network of a run: where messages travel, what each node is doing, and where something went wrong. */
 export function NetworkCanvas({
@@ -265,15 +267,33 @@ export function NetworkCanvas({
     }
     windows.value = opened(windows.value, marks[a] as Mark, marks[b] as Mark);
   };
-  /** A click beside the marks. A finger is less exact than the mouse, and many lines meet at a mark. */
+  /** What a click beside the marks means. A finger is less exact than the mouse, and many lines meet at a mark. */
+  const meant = ({ clientX, clientY }: Pointed, sheet: SVGSVGElement) => {
+    const { left, top } = sheet.getBoundingClientRect();
+    const at = { x: (clientX - left - view.x) / view.zoom, y: (clientY - top - view.y) / view.zoom };
+    const reach = isForFingers() ? { mark: 22, line: 22 } : { mark: 0, line: 9 };
+    return nearest(at, marks, lines, { mark: reach.mark / view.zoom, line: reach.line / view.zoom });
+  };
+  /** The line that a click would open where the mouse is. */
+  const under = useSignal<string | undefined>(undefined);
+  /** Where the mouse is on the canvas while no button is down. */
+  const mouse = useRef<Pointed | undefined>(undefined);
+  const lookAgain = ({ clientX, clientY, pointerType, buttons }: PointerEvent) => {
+    mouse.current = pointerType === "mouse" && buttons === 0 ? { clientX, clientY } : undefined;
+    lookUnder();
+  };
+  const lookUnder = () => {
+    const [at, sheet] = [mouse.current, box.current];
+    const isOnLine = at && document.elementFromPoint(at.clientX, at.clientY)?.closest(".grip");
+    under.value = isOnLine && sheet ? meant(at, sheet).link?.key : undefined;
+  };
+  // Not only the mouse moves: the keys and the wheel move the view, and phones move on the map.
+  useLayoutEffect(lookUnder);
   const clickAt = (event: MouseEvent, hit?: Link) => {
     if (hand.current.isMoving || !box.current) return select(undefined);
     // The one of a screen reader is nowhere.
     if (event.detail === 0 && hit) return openLine(hit);
-    const { left, top } = box.current.getBoundingClientRect();
-    const at = { x: (event.clientX - left - view.x) / view.zoom, y: (event.clientY - top - view.y) / view.zoom };
-    const reach = isForFingers() ? { mark: 22, line: 22 } : { mark: 0, line: 9 };
-    const { mark, link } = nearest(at, marks, lines, { mark: reach.mark / view.zoom, line: reach.line / view.zoom });
+    const { mark, link } = meant(event, box.current);
     if (mark) choose(mark.key);
     else if (link) openLine(link);
     else select(undefined);
@@ -310,7 +330,15 @@ export function NetworkCanvas({
         role="group"
         aria-label="The network. Shift and the arrow keys move the view, or the mark that has the focus."
         onPointerDown={onPointerDown}
-        onPointerMove={onPointerMove}
+        onPointerMove={(event) => {
+          onPointerMove(event);
+          lookAgain(event);
+        }}
+        onPointerUp={lookAgain}
+        onPointerLeave={() => {
+          mouse.current = undefined;
+          lookUnder();
+        }}
         onClick={(event) => {
           if (!(event.target as Element).closest("[data-mark], [data-strike]")) clickAt(event);
         }}
@@ -323,6 +351,7 @@ export function NetworkCanvas({
             <Grips
               links={lines}
               marks={marks}
+              under={under.value}
               onOpen={(link, event) => (event ? clickAt(event, link) : openLine(link))}
             />
           )}
@@ -476,7 +505,8 @@ function endsOf(run: Run, { markOf }: Network, row: number): [number, number] | 
 function chainOf(run: Run, net: Network, chosen: number): { marks: Set<number>; links: Set<string> } {
   const marks = new Set<number>();
   const links = new Set<string>();
-  for (const row of [chosen, ...lostBefore(run, chosen), ...causesOf(run, chosen).rows]) {
+  const lost = [...lostBefore(run, chosen), ...answersLostBefore(run, chosen)];
+  for (const row of [chosen, ...lost, ...causesOf(run, chosen).rows]) {
     const ends = endsOf(run, net, row);
     if (!ends) continue;
     for (const end of ends) marks.add(end);

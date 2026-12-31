@@ -17,8 +17,8 @@ use rusty_core_ue as ue;
 use rusty_core_upf as upf;
 
 /// Each burst has 1,000 octets up and 9,000 down, so 10 kB in each second.
-const TRAFFIC: &str = "traffic: {every: 1s, uplink: {packets: 10, octets: 100}, \
-                       downlink: {packets: 90, octets: 100}}";
+const TRAFFIC: &str = "traffic: {data: {every: 1s, uplink: {packets: 10, octets: 100}, \
+                       downlink: {packets: 90, octets: 100}}}";
 
 /// Phones with this contract, which begin to send at 2 s.
 fn with(data: &str, network: &str, timeline: &str, stop: u32) -> String {
@@ -326,8 +326,8 @@ fn phones_can_be_added() {
     run = run.until(20);
     let piece = "contracts: {late: {data: {included: 45kB, renews_every: 10s, then: stop}}}
 groups: {k: {first_supi: imsi-999700000000101, count: 1, gnbs: [a], contract: late, open_session_after: 1s,
-  real_packets: \"0%\", traffic: {every: 1s, uplink: {packets: 10, octets: 100}, downlink: {packets: 90, octets: 100}}}}
-timeline: {come: {at: 1s, who: k, do: register}, bye: {at: 25s, who: k, do: use_up_data}}";
+  real_packets: \"0%\", traffic: {data: {every: 1s, uplink: {packets: 10, octets: 100}, downlink: {packets: 90, octets: 100}}}}}
+timeline: {come: {at: 1s, who: k, do: register}, bye: {at: 22s, who: k, do: use_up_data}}";
     let added = open.add(piece, Duration::from_secs(20)).unwrap();
     run.simulation.change(&added, &mut run.log).unwrap();
     let run = run.until(47);
@@ -344,7 +344,7 @@ timeline: {come: {at: 1s, who: k, do: register}, bye: {at: 25s, who: k, do: use_
         .collect();
     assert_eq!(began, [30, 40]);
     assert!(
-        said.contains(&(45, pcf::Event::DataUsedUp { supi })),
+        said.contains(&(42, pcf::Event::DataUsedUp { supi })),
         "{said:?}"
     );
     assert!(run.received("k-1", 20..45) >= 45_000);
@@ -370,8 +370,8 @@ fn a_sleeping_phone_gets_the_change_when_it_wakes() {
     assert!((21..=31).contains(slower), "{slower}");
     assert!((41..=51).contains(faster), "{faster}");
     assert!(*rate > 8_000);
-    // The first burst wakes the phone and gets there before the new rate. The second is too large for it.
-    assert_eq!(run.received("g-1", 20..40), 9_000);
+    // The first burst wakes the phone and gets there before the new rate, which lets 2 kB of the second pass.
+    assert_eq!(run.received("g-1", 20..40), 11_000);
     // The same the other way round: 2 kB of the first, and all of the second.
     assert_eq!(run.received("g-1", 40..60), 11_000);
     run.succeeds();

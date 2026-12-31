@@ -73,8 +73,7 @@ impl Amf {
         self.phones.set_up_context(id);
         let accept = self.serve_sessions(id, supi, &request, ctx).map(Into::into);
         let is_accepted = accept.is_some();
-        let slices = &registration.allowed_slices;
-        self.send_with_context(id, accept, &capability, slices, &k_gnb, ctx);
+        self.send_with_context(id, accept, &capability, &registration, &k_gnb, ctx);
         if is_accepted {
             ctx.emit(|| Event::ServiceAccepted(id));
         }
@@ -168,7 +167,15 @@ impl Amf {
         sessions: Option<BTreeSet<PduSessionId>>,
         ctx: &mut Ctx<'_, Self>,
     ) {
-        self.send(id, ServiceReject { cause, sessions }, ctx);
+        self.send(
+            id,
+            ServiceReject {
+                cause,
+                sessions,
+                wait: None,
+            },
+            ctx,
+        );
         ctx.emit(|| Event::ServiceRefused { phone: id, cause });
         self.release(id, Cause::Nas(CauseNas::NormalRelease), ctx);
     }

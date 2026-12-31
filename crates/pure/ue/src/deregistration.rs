@@ -1,6 +1,6 @@
 //! How a phone leaves the network, because it wants to or has to (TS 24.501 §5.5.2).
 
-use core::time::Duration;
+use core::{num::NonZeroU16, time::Duration};
 
 use rusty_core_codec::{
     nas::{
@@ -16,9 +16,10 @@ use serde::{Deserialize, Serialize};
 use crate::{
     Ctx, Departure, Deregistered, Event, Failure, Known, Occasion, Phone, Registered, State, Timer,
     Uplink,
+    barring::wait_for_core,
     refusals::forbids_area,
     registration::LONG_PAUSE,
-    session::{Outcome, Session},
+    session::{Outcome, Security, Session},
 };
 
 /// How long T3521 runs (TS 24.501 §10.2).
@@ -42,6 +43,10 @@ pub(crate) struct Leaving {
 }
 
 impl Leaving {
+    pub(crate) const fn guti(&self) -> Option<Guti> {
+        self.guti
+    }
+
     fn stop_waiting(&mut self, ctx: &mut Ctx<'_>) {
         if let Some(timer) = self.answer_due.take() {
             ctx.cancel_timer(timer);
@@ -97,14 +102,14 @@ impl Phone {
             State::Registered(mut registered) => {
                 if registered.connected {
                     let session = core::mem::take(&mut registered.session);
-                    let guti = registered.end(ctx).guti;
+                    let guti = registered.end(&mut self.retries, ctx).guti;
                     return self.ask_to_leave(guti, session, switch_off, ctx);
                 }
                 // The network may not have read the service request.
                 if registered.has_radio() {
                     self.drop_connection(ctx);
                 }
-                registered.end(ctx)
+                registered.end(&mut self.retries, ctx)
             }
             State::Leaving(mut leaving) if switch_off => {
                 leaving.stop_waiting(ctx);
@@ -168,17 +173,38 @@ impl Phone {
     /// Without its keys, the phone could not prove who it is, and the network would have to
     /// authenticate it only to let it go. So this phone just counts itself as gone. It also does if its gNB has
     /// no room for it at the moment (§5.5.2.2.6 b).
-    fn connect_to_leave(&mut self, known: Known, switch_off: bool, ctx: &mut Ctx<'_>) -> State {
+    pub(crate) fn connect_to_leave(
+        &mut self,
+        known: Known,
+        switch_off: bool,
+        ctx: &mut Ctx<'_>,
+    ) -> State {
+        match self.connect_with_request(known, switch_off, ctx) {
+            Ok((guti, security)) => {
+                self.wait_for_accept(guti, Session::new(Some(security)), switch_off, ctx)
+            }
+            Err(known) => gone(known, departure(switch_off), ctx),
+        }
+    }
+
+    /// Returns what the phone is known by on the new connection. If there is none, it returns what is left
+    /// for the next registration.
+    fn connect_with_request(
+        &mut self,
+        known: Known,
+        switch_off: bool,
+        ctx: &mut Ctx<'_>,
+    ) -> Result<(Option<Guti>, Security), Known> {
         let Known {
             guti,
             security: Some(mut security),
         } = known
         else {
-            return gone(known, departure(switch_off), ctx);
+            return Err(known);
         };
         if self.has_to_wait_for_room(ctx) {
             let security = Some(security);
-            return gone(Known { guti, security }, departure(switch_off), ctx);
+            return Err(Known { guti, security });
         }
         let request = self.request_to_leave(guti, Some(security.key_set), switch_off, ctx);
         let octets = match security.context.protect_initial(request) {
@@ -186,7 +212,7 @@ impl Phone {
             Ok(octets) if guti.is_some() => octets,
             _ => {
                 let security = None;
-                return gone(Known { guti, security }, departure(switch_off), ctx);
+                return Err(Known { guti, security });
             }
         };
         let connect = Uplink::Connect {
@@ -197,7 +223,31 @@ impl Phone {
             can_use_two: self.can_use_two(),
         };
         self.send_signaling(connect, ctx);
-        self.wait_for_accept(guti, Session::new(Some(security)), switch_off, ctx)
+        Ok((guti, security))
+    }
+
+    /// A phone that is switched off could not get its request out, because it rested and its gNB does not
+    /// take it back. It has some time left to try again on a new connection.
+    pub(crate) fn say_goodbye_again(
+        &mut self,
+        deregistered: Deregistered,
+        ctx: &mut Ctx<'_>,
+    ) -> State {
+        let known = match self.connect_with_request(deregistered.known, true, ctx) {
+            Ok((guti, security)) => {
+                self.expect_release_within(POWER_OFF, ctx);
+                let security = Some(security);
+                Known { guti, security }
+            }
+            Err(known) => {
+                self.forget_remainder(ctx);
+                known
+            }
+        };
+        State::Deregistered(Deregistered {
+            known,
+            ..deregistered
+        })
     }
 
     /// T3521 expired (§5.5.2.2.6 c).
@@ -255,9 +305,10 @@ impl Phone {
                 if request.register_again {
                     self.waits.registers_again();
                     self.expect_release(ctx);
+                    self.stop_waiting_for_core(ctx);
                     return gone(known, Departure::Wanted, ctx);
                 }
-                return self.removed(known, request.cause, ctx);
+                return self.removed(known, (request.cause, request.wait), ctx);
             }
             Outcome::Other(Nas::AuthenticationReject(_)) => {
                 // The phone wants to leave, so it does not matter when it could register again.
@@ -295,23 +346,38 @@ impl Phone {
         ctx: &mut Ctx<'_>,
     ) -> State {
         self.send(NetworkDeregistrationAccept, &mut registered.session, ctx);
-        let known = registered.end(ctx);
+        let known = registered.end(&mut self.retries, ctx);
         if request.register_again {
             // The cause does not count then.
             self.waits.registers_again();
             ctx.emit(|| Event::Deregistered(Departure::ToRegisterAgain));
             return self.register_on_release(known, ctx);
         }
-        self.removed(known, request.cause, ctx)
+        self.removed(known, (request.cause, request.wait), ctx)
     }
 
     /// Does what the cause asks for, if the phone should not register again at once.
     ///
     /// A real phone also looks for another network. This one only looks for another tracking area,
     /// see [`Phone::check_area`].
-    fn removed(&mut self, known: Known, cause: Option<GmmCause>, ctx: &mut Ctx<'_>) -> State {
+    fn removed(
+        &mut self,
+        known: Known,
+        (cause, wait): (Option<GmmCause>, Option<NonZeroU16>),
+        ctx: &mut Ctx<'_>,
+    ) -> State {
         self.reset_attempts(ctx);
         let departure = Departure::Removed(cause);
+        if let Some(wait) = cause.and_then(|cause| wait_for_core(cause, wait)) {
+            ctx.emit(|| Event::Deregistered(departure));
+            self.start_waiting_for_core(wait, true, ctx);
+            self.expect_release(ctx);
+            return State::Deregistered(Deregistered {
+                known,
+                register_on: Some(Occasion::MayConnect),
+                ..Deregistered::default()
+            });
+        }
         if let Some(cause) = cause {
             self.refused_here(cause, false, ctx.now());
         }

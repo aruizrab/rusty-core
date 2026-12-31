@@ -23,7 +23,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     Ctx, Event, Phone, Registered, SessionEnd, SessionFailure, State as PhoneState, Timer,
-    service::Errand, session::Session,
+    retries::Retries, service::Errand, session::Session,
 };
 
 /// How long T3580 and T3582 run (TS 24.501 §10.3).
@@ -59,6 +59,10 @@ pub(crate) struct Wanted {
     pub(crate) session: PduSessionId,
     pub(crate) session_type: SessionType,
     pub(crate) dnn: Option<Dnn>,
+    /// How often the phone has asked for it again since it last had it.
+    pub(crate) tries: u8,
+    /// Whether the phone asks again if this attempt fails.
+    pub(crate) asks_again: bool,
 }
 
 /// The data sessions of a registered phone. One that is not here is inactive.
@@ -75,6 +79,12 @@ pub(crate) struct DataSessions {
 struct Entry {
     /// The data network that the phone asked for.
     dnn: Option<Dnn>,
+    /// What it asked for. The network may have chosen less.
+    session_type: SessionType,
+    /// As in [`Wanted`].
+    tries: u8,
+    /// Whether the phone asks for it again if it does not get it or loses it.
+    asks_again: bool,
     state: State,
     /// Whether an open session can carry packets. It cannot after the connection ended,
     /// until the network brings the user plane back.
@@ -120,6 +130,19 @@ enum Procedures {
     Unknown,
 }
 
+impl Entry {
+    /// The session, if the phone asks for it again.
+    fn wanted(&self, session: PduSessionId) -> Wanted {
+        Wanted {
+            session,
+            session_type: self.session_type,
+            dnn: self.dnn.clone(),
+            tries: self.tries,
+            asks_again: self.asks_again,
+        }
+    }
+}
+
 impl Procedure {
     /// Goes on in another transaction.
     fn restart(&mut self, transaction: Transaction) {
@@ -159,14 +182,9 @@ impl DataSessions {
         self.all.get(&id).is_some_and(|entry| entry.has_user_plane)
     }
 
-    /// Whether any session can carry packets.
-    pub(crate) fn have_user_plane(&self) -> bool {
-        self.all.values().any(|entry| entry.has_user_plane)
-    }
-
-    /// What an open session may send in this flow and others without a guaranteed rate, what it sent so far in all
-    /// of them, and its slice. `None` if the flow has a guaranteed rate, because this limit is not about it (TS
-    /// 23.501 §5.7.2.6).
+    /// What an open session may send in this flow and others without a guaranteed rate, what it sent so far in
+    /// all of them, and its slice. `None` if the flow has a guaranteed rate, because this limit is not about it
+    /// (TS 23.501 §5.7.2.6).
     pub(crate) fn rate(
         &mut self,
         id: PduSessionId,
@@ -185,6 +203,23 @@ impl DataSessions {
             window: WINDOW,
         };
         Some((limit, &mut entry.sent, session.slice))
+    }
+
+    /// Whether any session can carry packets.
+    pub(crate) fn have_user_plane(&self) -> bool {
+        self.all.values().any(|entry| entry.has_user_plane)
+    }
+
+    /// The sessions that can carry packets.
+    pub(crate) fn with_user_plane(&self) -> impl Iterator<Item = PduSessionId> {
+        let all = self.all.iter();
+        all.filter_map(|(id, entry)| entry.has_user_plane.then_some(*id))
+    }
+
+    /// Whether the phone asked to open or close a session, and has no answer yet.
+    pub(crate) fn wait_for_answer(&self) -> bool {
+        let mut entries = self.all.values();
+        entries.any(|entry| entry.state.procedure().is_some())
     }
 
     /// The network brought the user plane of a session back.
@@ -223,6 +258,25 @@ impl DataSessions {
         }
     }
 
+    /// The phone wants this session again, if it is not done with it yet.
+    pub(crate) fn want_again(&mut self, session: PduSessionId) {
+        if let Some(entry) = self.all.get_mut(&session) {
+            entry.asks_again = true;
+        }
+    }
+
+    /// The phone does not ask by itself again for this session, or for any if absent.
+    pub(crate) fn stop_wanting(&mut self, session: Option<PduSessionId>) {
+        let entries = self.all.iter();
+        let same = entries.filter(|(id, _)| session.is_none_or(|session| session == **id));
+        let ids: Vec<_> = same.map(|(id, _)| *id).collect();
+        for id in ids {
+            if let Some(entry) = self.all.get_mut(&id) {
+                entry.asks_again = false;
+            }
+        }
+    }
+
     /// Whether the phone has this session, in whatever state.
     pub(crate) fn has(&self, id: PduSessionId) -> bool {
         self.all.contains_key(&id)
@@ -230,7 +284,12 @@ impl DataSessions {
 
     /// Drops the sessions that the network does not have, if it said which it has
     /// (TS 24.501 §5.5.1.3.4 and §5.6.1.4.1).
-    pub(crate) fn keep_only(&mut self, known: Option<&BTreeSet<PduSessionId>>, ctx: &mut Ctx<'_>) {
+    pub(crate) fn keep_only(
+        &mut self,
+        known: Option<&BTreeSet<PduSessionId>>,
+        retries: &mut Retries,
+        ctx: &mut Ctx<'_>,
+    ) {
         let Some(known) = known else {
             return;
         };
@@ -238,7 +297,7 @@ impl DataSessions {
         let there = self.all.iter().filter(|(_, entry)| !is_opening(entry));
         let gone: Vec<_> = there.map(|(id, _)| *id).collect();
         for id in gone.into_iter().filter(|id| !known.contains(id)) {
-            self.drop_session(id, SessionFailure::UnknownToNetwork, ctx);
+            self.drop_session(id, SessionFailure::UnknownToNetwork, retries, ctx);
         }
     }
 
@@ -278,10 +337,19 @@ impl DataSessions {
     }
 
     /// Forgets a session without telling the network.
-    fn drop_session(&mut self, id: PduSessionId, reason: SessionFailure, ctx: &mut Ctx<'_>) {
+    fn drop_session(
+        &mut self,
+        id: PduSessionId,
+        reason: SessionFailure,
+        retries: &mut Retries,
+        ctx: &mut Ctx<'_>,
+    ) {
         let Some(entry) = self.take(id, ctx) else {
             return;
         };
+        if !matches!(entry.state, State::Closing(..)) {
+            retries.failed(entry.wanted(id), reason);
+        }
         match entry.state {
             State::Opening(_) => ctx.emit(|| Event::SessionNotOpened {
                 session: id,
@@ -298,10 +366,10 @@ impl DataSessions {
 
     /// The registration ended, and the sessions with it. The specification says so of a
     /// phone that deregisters (TS 24.501 §5.5.2.2.3).
-    pub(crate) fn end(mut self, ctx: &mut Ctx<'_>) {
+    pub(crate) fn end(mut self, retries: &mut Retries, ctx: &mut Ctx<'_>) {
         let ids: Vec<_> = self.all.keys().copied().collect();
         for id in ids {
-            self.drop_session(id, SessionFailure::RegistrationEnded, ctx);
+            self.drop_session(id, SessionFailure::RegistrationEnded, retries, ctx);
         }
     }
 
@@ -319,6 +387,7 @@ impl DataSessions {
         id: PduSessionId,
         procedure: Procedures,
         cause: SmCause,
+        retries: &mut Retries,
         ctx: &mut Ctx<'_>,
     ) {
         ctx.emit(|| Event::ReportedBySmf { session: id, cause });
@@ -350,7 +419,7 @@ impl DataSessions {
             Some(Entry {
                 state: State::Opening(_) | State::Closing(_, None),
                 ..
-            }) => self.drop_session(id, reason, ctx),
+            }) => self.drop_session(id, reason, retries, ctx),
             Some(Entry {
                 state: State::Open(_),
                 ..
@@ -459,14 +528,21 @@ impl Phone {
                 session: id,
                 reason,
             });
+            if reason == SessionFailure::MustWait {
+                self.retries.failed(wanted, reason);
+            }
             return;
         }
         if !registered.may_use_connection() {
-            registered.needs_connection(Errand::Open(wanted), ctx);
+            registered.needs_connection(Errand::Open(wanted), &mut self.retries, ctx);
             return;
         }
         let Wanted {
-            session_type, dnn, ..
+            session_type,
+            dnn,
+            tries,
+            asks_again,
+            ..
         } = wanted;
         let request = EstablishmentRequest {
             session_type: Some(session_type),
@@ -476,6 +552,9 @@ impl Phone {
         let state = State::Opening(procedure);
         let entry = Entry {
             dnn,
+            session_type,
+            tries,
+            asks_again,
             state,
             has_user_plane: false,
             sent: Passed::default(),
@@ -500,6 +579,8 @@ impl Phone {
             });
             return;
         }
+        // Also if the phone cannot close it now, or finds out that it is gone.
+        registered.sessions.stop_wanting(Some(id));
         let entry = registered.sessions.all.remove(&id);
         let reason = match entry {
             Some(entry) => {
@@ -510,7 +591,7 @@ impl Phone {
                 }
                 registered.sessions.all.insert(id, entry);
                 if is_open && !registered.will_close(id) {
-                    registered.needs_connection(Errand::Close(id), ctx);
+                    registered.needs_connection(Errand::Close(id), &mut self.retries, ctx);
                     return;
                 }
                 SessionFailure::NotOpen
@@ -661,7 +742,12 @@ impl Phone {
             if registered.sessions.is_closing(id) {
                 registered.needs_update();
             }
-            (registered.sessions).drop_session(id, SessionFailure::NoAnswer, ctx);
+            (registered.sessions).drop_session(
+                id,
+                SessionFailure::NoAnswer,
+                &mut self.retries,
+                ctx,
+            );
             return;
         }
         procedure.sent += 1;
@@ -671,7 +757,7 @@ impl Phone {
         if registered.may_use_connection() {
             self.send_session_request(registered, id, ctx);
         } else if !registered.will_repeat(id) {
-            registered.needs_connection(Errand::Repeat(id), ctx);
+            registered.needs_connection(Errand::Repeat(id), &mut self.retries, ctx);
         }
     }
 
@@ -758,12 +844,16 @@ impl Phone {
                     (self.waits).rejected(dnn, reject.cause, reject.back_off, ctx.now());
                 }
                 let reason = SessionFailure::Rejected(reject.cause);
-                registered.sessions.drop_session(id, reason, ctx);
+                registered
+                    .sessions
+                    .drop_session(id, reason, &mut self.retries, ctx);
             }
             // The phone closes it anyway (§6.4.3.4).
             (Body::ReleaseReject(reject), Procedures::Closing) => {
                 let reason = SessionFailure::Rejected(reject.cause);
-                registered.sessions.drop_session(id, reason, ctx);
+                registered
+                    .sessions
+                    .drop_session(id, reason, &mut self.retries, ctx);
             }
             (Body::ModificationCommand(command), _) => {
                 self.modify(registered, id, transaction, Ok(command), ctx);
@@ -772,7 +862,7 @@ impl Phone {
                 self.release(registered, id, transaction, Ok(command), ctx);
             }
             (Body::Status(Status { cause }), _) => {
-                registered.sessions.handle_status(id, procedure, cause, ctx);
+                (registered.sessions).handle_status(id, procedure, cause, &mut self.retries, ctx);
             }
             (
                 Body::EstablishmentAccept(_)
@@ -893,7 +983,13 @@ impl Phone {
             self.drop_message(ctx);
             return;
         }
-        let Some(Entry { dnn, .. }) = registered.sessions.take(id, ctx) else {
+        let Some(Entry {
+            dnn,
+            session_type,
+            asks_again,
+            ..
+        }) = registered.sessions.take(id, ctx)
+        else {
             return;
         };
         let session = DataSession {
@@ -915,6 +1011,9 @@ impl Phone {
         let state = State::Open(Box::new(session));
         let entry = Entry {
             dnn,
+            session_type,
+            tries: 0,
+            asks_again,
             state,
             has_user_plane: true,
             sent: Passed::default(),
@@ -1045,6 +1144,12 @@ impl Phone {
         if let Some(transaction) = transaction {
             sessions.closed.insert(id, transaction);
         }
+        if let State::Open(_) = entry.state {
+            let cause = command.as_ref().map(|command| command.cause);
+            // Without a readable cause, nothing speaks against it.
+            let cause = cause.unwrap_or(SmCause::NetworkFailure);
+            self.retries.released(entry.wanted(id), cause);
+        }
         let reason = match command {
             Ok(ReleaseCommand { cause, back_off }) => {
                 (self.waits).released(entry.dnn, cause, back_off, ctx.now());
@@ -1095,7 +1200,8 @@ impl Phone {
             // §5.5.1.3.2 t.
             registered.needs_update();
         }
-        (registered.sessions).drop_session(id, SessionFailure::NotForwarded(cause), ctx);
+        let reason = SessionFailure::NotForwarded(cause);
+        (registered.sessions).drop_session(id, reason, &mut self.retries, ctx);
     }
 
     fn drop_message(&self, ctx: &mut Ctx<'_>) {

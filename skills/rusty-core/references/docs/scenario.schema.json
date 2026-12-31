@@ -1,0 +1,2884 @@
+{
+  "$defs": {
+    "Action": {
+      "description": "What a step does.",
+      "oneOf": [
+        {
+          "const": "register",
+          "description": "The phone starts an initial registration (TS 23.502 §4.2.2.2).",
+          "type": "string"
+        },
+        {
+          "const": "deregister",
+          "description": "The phone deregisters and stays on (TS 24.501 §5.5.2.2).",
+          "type": "string"
+        },
+        {
+          "const": "switch_off",
+          "description": "The phone deregisters because it is being switched off, so it does not\nwait for an answer (TS 24.501 §5.5.2.2).",
+          "type": "string"
+        },
+        {
+          "const": "vanish",
+          "description": "The phone is gone from one moment to the next and tells nobody, as with an empty battery.\nWith `for`, it registers again after that time, if it was registered before or about to be.",
+          "type": "string"
+        },
+        {
+          "const": "network_deregister",
+          "description": "The network deregisters the phone (TS 24.501 §5.5.2.3).",
+          "type": "string"
+        },
+        {
+          "const": "open_session",
+          "description": "The phone asks for a data session (TS 24.501 §6.4.1).",
+          "type": "string"
+        },
+        {
+          "const": "close_session",
+          "description": "The phone asks to release a data session (TS 24.501 §6.4.3).",
+          "type": "string"
+        },
+        {
+          "const": "network_close_session",
+          "description": "The network releases a data session (TS 24.501 §6.3.3).",
+          "type": "string"
+        },
+        {
+          "const": "ping",
+          "description": "The phone sends one ping to a server in the data network of a session.",
+          "type": "string"
+        },
+        {
+          "const": "move",
+          "description": "The phone moves in another way, or to another place. It starts from where it is.",
+          "type": "string"
+        },
+        {
+          "const": "hand_over",
+          "description": "The gNB of the phone hands it over to another one, whatever the phone hears (TS 23.502\n§4.9.1).",
+          "type": "string"
+        },
+        {
+          "const": "replay",
+          "description": "The phone misbehaves: it sends again what it sent before.",
+          "type": "string"
+        },
+        {
+          "const": "flood",
+          "description": "The phone misbehaves: it asks to be registered, each time on a new connection, and never\nanswers.",
+          "type": "string"
+        },
+        {
+          "const": "malformed",
+          "description": "The phone misbehaves: it sends damaged and random messages, also with valid protection.",
+          "type": "string"
+        },
+        {
+          "const": "wrong_keys",
+          "description": "The phone misbehaves: it protects messages with keys that the core does not have.",
+          "type": "string"
+        },
+        {
+          "const": "take_over",
+          "description": "The phone misbehaves: it says that it comes from another gNB, to take over the connection of\na phone that does.",
+          "type": "string"
+        },
+        {
+          "const": "drop",
+          "description": "Messages on the link do not arrive.",
+          "type": "string"
+        },
+        {
+          "const": "delay",
+          "description": "Messages on the link arrive later. Others can overtake them.",
+          "type": "string"
+        },
+        {
+          "const": "change",
+          "description": "A random part of each message on the link is different when it arrives.",
+          "type": "string"
+        },
+        {
+          "const": "duplicate",
+          "description": "Messages on the link arrive twice.",
+          "type": "string"
+        },
+        {
+          "const": "restart",
+          "description": "The core function or gNB loses its state and starts again at once.",
+          "type": "string"
+        },
+        {
+          "const": "disconnect",
+          "description": "The N2 association of the gNB is lost.",
+          "type": "string"
+        },
+        {
+          "const": "withdraw_slice",
+          "description": "The NSSF says that a slice is not there.",
+          "type": "string"
+        },
+        {
+          "const": "change_policy",
+          "description": "The PCF lets the data sessions of a slice do more or less, or treats them in another way.\nNeeds at least one of `uplink`, `downlink` and `five_qi`. Or it lets whole phones do more\nor less, with `phone_rate`.",
+          "type": "string"
+        },
+        {
+          "const": "change_limits",
+          "description": "A cell or link carries more or less. Needs at least one of `downlink`, `uplink`, `delay`, `queue` and `phones` for\na cell, and of `rate`, `delay` and `queue` for links.",
+          "type": "string"
+        }
+      ]
+    },
+    "Area": {
+      "additionalProperties": false,
+      "description": "A rectangle on the ground.",
+      "properties": {
+        "from": {
+          "$ref": "#/$defs/Position",
+          "description": "The corner in the south-west."
+        },
+        "to": {
+          "$ref": "#/$defs/Position",
+          "description": "The corner in the north-east."
+        }
+      },
+      "required": [
+        "from",
+        "to"
+      ],
+      "type": "object"
+    },
+    "Authentication": {
+      "description": "How a phone and the core authenticate each other (TS 33.501 §6.1.3).",
+      "oneOf": [
+        {
+          "const": "5g_aka",
+          "description": "5G-AKA, in which the serving network also checks the answer of the phone.",
+          "type": "string"
+        },
+        {
+          "const": "eap_aka_prime",
+          "description": "EAP-AKA', in which only the home network checks it.",
+          "type": "string"
+        }
+      ]
+    },
+    "Burst": {
+      "additionalProperties": false,
+      "description": "The packets of a burst, which are sent at once: `packets` and `octets`, or `size`, or `rate`. All of\nthem count IP packets with their headers.",
+      "properties": {
+        "octets": {
+          "$ref": "#/$defs/PacketLengthDrawn",
+          "description": "Length of each of these packets."
+        },
+        "packets": {
+          "$ref": "#/$defs/PacketCountDrawn",
+          "description": "How many packets."
+        },
+        "rate": {
+          "$ref": "#/$defs/RateDrawn",
+          "description": "As much as this rate gives until the next burst, such as \"4Mbps\"."
+        },
+        "size": {
+          "$ref": "#/$defs/SizeDrawn",
+          "description": "How much it is in all, such as \"500kB\". It fills as many packets as it needs."
+        }
+      },
+      "type": "object"
+    },
+    "CaptureFile": {
+      "additionalProperties": false,
+      "properties": {
+        "decrypted_n1": {
+          "default": false,
+          "description": "Write a copy of the messages of `n1` that is not encrypted, next to the captures of what\nwas sent. It needs no keys to be read, and has none.",
+          "type": "boolean"
+        },
+        "export_keys": {
+          "default": false,
+          "description": "Write the generated test keys to the dataset, so that encrypted\nsignaling can be read.",
+          "type": "boolean"
+        },
+        "interfaces": {
+          "description": "Interfaces to capture. `n2` has the messages of `n1` inside.",
+          "items": {
+            "$ref": "#/$defs/Interface"
+          },
+          "type": "array",
+          "uniqueItems": true
+        },
+        "measure_every": {
+          "$ref": "#/$defs/Time",
+          "default": "1s",
+          "description": "The length of the intervals for which measurements are computed, such as the number\nof registrations. At least `1ms`."
+        },
+        "tables": {
+          "default": [
+            "parquet"
+          ],
+          "description": "The formats in which the table of events is written: `parquet`, `jsonl` or both. They have\nthe same rows, but `jsonl` takes many times the space of `parquet`.",
+          "items": {
+            "$ref": "#/$defs/TableFormat"
+          },
+          "minItems": 1,
+          "type": "array",
+          "uniqueItems": true
+        }
+      },
+      "required": [
+        "interfaces"
+      ],
+      "type": "object"
+    },
+    "CellLimits": {
+      "additionalProperties": false,
+      "properties": {
+        "delay": {
+          "$ref": "#/$defs/TimeOrNone",
+          "description": "How long everything takes from when it is sent until it arrives."
+        },
+        "downlink": {
+          "$ref": "#/$defs/RateOrNone",
+          "description": "What it carries to phones with the best signal. A weaker signal takes more of it."
+        },
+        "phones": {
+          "$ref": "#/$defs/PhonesOrNone",
+          "description": "The most phones that can be connected. Others have to try again later."
+        },
+        "queue": {
+          "$ref": "#/$defs/SizeOrNone",
+          "description": "How much can wait for a phone, and how much from it. What finds no room is lost. At least 2kB."
+        },
+        "uplink": {
+          "$ref": "#/$defs/RateOrNone",
+          "description": "What it carries from such phones."
+        }
+      },
+      "type": "object"
+    },
+    "ChangedPhones": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Phones"
+        },
+        {
+          "$ref": "#/$defs/ShareText"
+        },
+        {
+          "$ref": "#/$defs/NoLimit"
+        }
+      ]
+    },
+    "ChangedPreset": {
+      "additionalProperties": false,
+      "description": "A preset with changes. Each key replaces the value of the preset, except that streams are changed one by one. `none` takes something out.",
+      "properties": {
+        "authentication": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Authentication"
+            },
+            {
+              "const": "none"
+            }
+          ],
+          "description": "How these phones and the core authenticate each other."
+        },
+        "mobility": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/MobilityFile"
+            },
+            {
+              "const": "none"
+            }
+          ],
+          "description": "How the phones move from when they first register on, if their group says where they are. If\nabsent, each one stays at a random place in the `area` of the group."
+        },
+        "open_session_after": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Time"
+            },
+            {
+              "const": "none"
+            }
+          ],
+          "description": "How long after it starts to register each phone opens an IPv4 data session, such as\n\"1s\", each time that it registers. More than zero. If it is not registered by then, it\nopens the session as soon as it is. If absent, it does not open one."
+        },
+        "preset": {
+          "allOf": [
+            {
+              "$ref": "#/$defs/ProfileName"
+            }
+          ],
+          "description": "The preset and its version, such as `simple_phone/1`. The command `rusty-core presets` lists them."
+        },
+        "requested_slices": {
+          "anyOf": [
+            {
+              "items": {
+                "$ref": "#/$defs/SliceText"
+              },
+              "maxItems": 8,
+              "minItems": 1,
+              "type": "array",
+              "uniqueItems": true
+            },
+            {
+              "const": "none"
+            }
+          ],
+          "description": "The slices that the phones ask for, 1 to 8. They need not be in the subscription or\nin the network, to see how the core refuses them. If absent, the core chooses."
+        },
+        "server": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Name"
+            },
+            {
+              "const": "none"
+            }
+          ],
+          "description": "The server that the phones exchange this traffic with, by its name in `servers`. If absent,\n`internet`."
+        },
+        "slice": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SliceText"
+            },
+            {
+              "const": "none"
+            }
+          ],
+          "description": "The only slice in the subscription of these phones. If absent, they may use every\nslice of the network."
+        },
+        "subscription": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Subscription"
+            },
+            {
+              "const": "none"
+            }
+          ],
+          "description": "What the core knows about these phones."
+        },
+        "traffic": {
+          "anyOf": [
+            {
+              "additionalProperties": false,
+              "maxProperties": 32,
+              "minProperties": 1,
+              "patternProperties": {
+                "^[a-z0-9-]{1,63}$": {
+                  "$ref": "#/$defs/ChangedStream"
+                }
+              },
+              "type": "object"
+            },
+            {
+              "const": "none"
+            }
+          ],
+          "description": "What each phone sends and gets while it has its data sessions, until one second before\nthe end of the run: up to 32 streams by name, such as one for each app. If\nabsent, nothing."
+        }
+      },
+      "required": [
+        "preset"
+      ],
+      "type": "object"
+    },
+    "ChangedRate": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Rate"
+        },
+        {
+          "$ref": "#/$defs/ShareText"
+        },
+        {
+          "$ref": "#/$defs/NoLimit"
+        }
+      ]
+    },
+    "ChangedSize": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Size"
+        },
+        {
+          "$ref": "#/$defs/ShareText"
+        },
+        {
+          "$ref": "#/$defs/NoLimit"
+        }
+      ]
+    },
+    "ChangedStream": {
+      "anyOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "downlink": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Burst"
+                },
+                {
+                  "const": "none"
+                }
+              ],
+              "description": "What the host sends for each burst: an answer to `uplink`, or by itself without it. If\nabsent, nothing."
+            },
+            "every": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/TimeDrawn"
+                },
+                {
+                  "const": "none"
+                }
+              ],
+              "description": "Time from one burst to the next. `{each_time: {average: 5s}}` makes it random."
+            },
+            "first": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/FirstFile"
+                },
+                {
+                  "const": "none"
+                }
+              ],
+              "description": "Time from the start of the stream to its first burst. `every` is as long as from one burst to\nthe next. `random` is a time within that, which each phone draws once."
+            },
+            "session": {
+              "anyOf": [
+                {
+                  "format": "uint8",
+                  "maximum": 15,
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                {
+                  "const": "none"
+                }
+              ],
+              "description": "Number of the data session that the stream uses. It runs while the phone has this one, and\nstarts over with the next."
+            },
+            "uplink": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Burst"
+                },
+                {
+                  "const": "none"
+                }
+              ],
+              "description": "What the phone sends in each burst. If absent, the host begins by itself."
+            }
+          },
+          "type": "object"
+        },
+        {
+          "const": "none"
+        }
+      ],
+      "description": "What is different in this stream of the preset. A stream that the preset does not have needs all of its keys. `none` takes it out."
+    },
+    "ChangedTime": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Time"
+        },
+        {
+          "$ref": "#/$defs/ShareText"
+        },
+        {
+          "$ref": "#/$defs/NoLimit"
+        }
+      ]
+    },
+    "Choice": {
+      "additionalProperties": false,
+      "description": "Some of many. They are chosen when the step begins, and stay the same if it repeats.",
+      "properties": {
+        "at_gnb": {
+          "$ref": "#/$defs/Names",
+          "description": "Only phones that use one of these gNBs when the step begins."
+        },
+        "count": {
+          "description": "Exactly so many of them. The seed and the name of the step decide which ones.",
+          "format": "uint32",
+          "minimum": 1,
+          "type": "integer"
+        },
+        "except": {
+          "$ref": "#/$defs/Name",
+          "description": "Only those who have not begun this other step."
+        },
+        "of": {
+          "$ref": "#/$defs/Names",
+          "description": "Only these: phones, groups of phones, gNBs or core functions by their names."
+        },
+        "profile": {
+          "$ref": "#/$defs/ProfileNames",
+          "description": "Only phones with one of these profiles. That is decided before `share` and `count`."
+        },
+        "share": {
+          "$ref": "#/$defs/Percent",
+          "description": "The chance of each one to be among them, such as \"80%\". More than zero. The seed and the\nname of the step decide it, for each one alone."
+        },
+        "step": {
+          "$ref": "#/$defs/Name",
+          "description": "Only those who have begun this other step."
+        }
+      },
+      "type": "object"
+    },
+    "Ciphering": {
+      "description": "Encryption of NAS signaling (TS 33.501 §5.5).",
+      "oneOf": [
+        {
+          "const": "nea2",
+          "description": "128-NEA2, which is AES in counter mode.",
+          "type": "string"
+        },
+        {
+          "const": "nea0",
+          "description": "No encryption, so that captures are readable without keys.",
+          "type": "string"
+        }
+      ]
+    },
+    "Concealment": {
+      "description": "Protection scheme for the permanent identity (TS 33.501 Annex C).",
+      "oneOf": [
+        {
+          "const": "profile_a",
+          "description": "ECIES profile A.",
+          "type": "string"
+        },
+        {
+          "const": "profile_b",
+          "description": "ECIES profile B.",
+          "type": "string"
+        },
+        {
+          "const": "none",
+          "description": "The null scheme: the identity is sent in the clear.",
+          "type": "string"
+        }
+      ]
+    },
+    "DnnText": {
+      "description": "Labels of letters, digits and hyphens with dots in between. A label has at most 63\ncharacters, and all of them 99.",
+      "maxLength": 99,
+      "pattern": "^[0-9A-Za-z]([0-9A-Za-z-]{0,61}[0-9A-Za-z])?(\\.[0-9A-Za-z]([0-9A-Za-z-]{0,61}[0-9A-Za-z])?)*$",
+      "type": "string"
+    },
+    "Eir": {
+      "additionalProperties": false,
+      "description": "The register of devices that are not allowed.",
+      "properties": {
+        "prohibited": {
+          "description": "The phones and groups whose devices are not allowed, such as stolen ones. The core\nrefuses them when they register.",
+          "items": {
+            "$ref": "#/$defs/Name"
+          },
+          "type": "array",
+          "uniqueItems": true
+        }
+      },
+      "type": "object"
+    },
+    "Environment": {
+      "description": "The kind of place, which decides how signals spread.",
+      "oneOf": [
+        {
+          "const": "rural_macro",
+          "description": "The country, with antennas above everything (`RMa`).",
+          "type": "string"
+        },
+        {
+          "const": "urban_macro",
+          "description": "A city, with antennas above the roofs (`UMa`).",
+          "type": "string"
+        },
+        {
+          "const": "urban_micro",
+          "description": "A city, with antennas below the roofs (`UMi - Street Canyon`).",
+          "type": "string"
+        }
+      ]
+    },
+    "Event": {
+      "additionalProperties": false,
+      "description": "An event, as a row of the event tables shows it. What is absent can be anything.",
+      "properties": {
+        "interface": {
+          "$ref": "#/$defs/EventInterface",
+          "description": "Where the message is."
+        },
+        "kind": {
+          "$ref": "#/$defs/SeenKind",
+          "description": "What happens."
+        },
+        "name": {
+          "description": "What the message or report is called, such as `HandoverRequest` or `Registered`.",
+          "type": "string"
+        },
+        "node": {
+          "$ref": "#/$defs/Name",
+          "description": "The node that it happens to, or a group of phones for any of them."
+        },
+        "nth": {
+          "default": 1,
+          "description": "How often it has to happen before the step begins. Once if absent.",
+          "format": "uint32",
+          "minimum": 1,
+          "type": "integer"
+        },
+        "peer": {
+          "$ref": "#/$defs/Name",
+          "description": "The other node of a message, or a group."
+        }
+      },
+      "required": [
+        "kind"
+      ],
+      "type": "object"
+    },
+    "EventInterface": {
+      "description": "Where a message is, as the event tables call it.",
+      "oneOf": [
+        {
+          "const": "n1",
+          "description": "Between a phone and its gNB, for the AMF.",
+          "type": "string"
+        },
+        {
+          "const": "radio",
+          "description": "Between a phone and its gNB, everything else.",
+          "type": "string"
+        },
+        {
+          "const": "n2",
+          "description": "Between a gNB and the AMF.",
+          "type": "string"
+        },
+        {
+          "const": "n3",
+          "description": "Between a gNB and a UPF.",
+          "type": "string"
+        },
+        {
+          "const": "n4",
+          "description": "Between the SMF and a UPF.",
+          "type": "string"
+        },
+        {
+          "const": "n6",
+          "description": "Between a UPF and a data network.",
+          "type": "string"
+        },
+        {
+          "const": "xn",
+          "description": "Between two gNBs.",
+          "type": "string"
+        },
+        {
+          "const": "namf",
+          "description": "With the service of the AMF.",
+          "type": "string"
+        },
+        {
+          "const": "nausf",
+          "description": "With the service of the AUSF.",
+          "type": "string"
+        },
+        {
+          "const": "neir",
+          "description": "With the service of the equipment identity register.",
+          "type": "string"
+        },
+        {
+          "const": "nnssf",
+          "description": "With the service of the NSSF.",
+          "type": "string"
+        },
+        {
+          "const": "npcf",
+          "description": "With the service of the PCF.",
+          "type": "string"
+        },
+        {
+          "const": "nsmf",
+          "description": "With the service of the SMF.",
+          "type": "string"
+        },
+        {
+          "const": "nudm",
+          "description": "With the service of the UDM.",
+          "type": "string"
+        },
+        {
+          "const": "command",
+          "description": "From the timeline to whoever has to do something.",
+          "type": "string"
+        }
+      ]
+    },
+    "FaultInterface": {
+      "description": "Where a fault strikes messages.",
+      "oneOf": [
+        {
+          "const": "radio",
+          "description": "Between a phone and its gNB: signaling, packets, and the connection itself.",
+          "type": "string"
+        },
+        {
+          "const": "n2",
+          "description": "Between a gNB and the AMF.",
+          "type": "string"
+        },
+        {
+          "const": "n3",
+          "description": "Between a gNB and a UPF.",
+          "type": "string"
+        },
+        {
+          "const": "xn",
+          "description": "Between two gNBs.",
+          "type": "string"
+        },
+        {
+          "const": "n4",
+          "description": "Between the SMF and a UPF.",
+          "type": "string"
+        },
+        {
+          "const": "n6",
+          "description": "Between a UPF and a server in the data network.",
+          "type": "string"
+        },
+        {
+          "const": "sbi",
+          "description": "Between the AMF, AUSF, UDM, SMF, NSSF, PCF and 5G-EIR.",
+          "type": "string"
+        }
+      ]
+    },
+    "FirstFile": {
+      "anyOf": [
+        {
+          "const": "every",
+          "description": "One `every`.",
+          "type": "string"
+        },
+        {
+          "const": "random",
+          "description": "A time within one `every`, drawn once by each phone.",
+          "type": "string"
+        },
+        {
+          "$ref": "#/$defs/TimeDrawn",
+          "description": "So long after the start."
+        }
+      ],
+      "description": "A time from the start of a stream, or one of the words `every` and `random`."
+    },
+    "FiveQiNumber": {
+      "description": "One of the numbers without a guaranteed rate in TS 23.501 table 5.7.4-1.",
+      "enum": [
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        69,
+        70,
+        79,
+        80
+      ],
+      "format": "uint8",
+      "maximum": 255,
+      "minimum": 0,
+      "type": "integer"
+    },
+    "GnbFile": {
+      "additionalProperties": false,
+      "properties": {
+        "cannot_protect": {
+          "description": "What it cannot do for the packets of phones on the radio. It refuses data sessions that\nrequire it.",
+          "items": {
+            "$ref": "#/$defs/RadioProtection"
+          },
+          "type": "array",
+          "uniqueItems": true
+        },
+        "height": {
+          "description": "Height of its antenna above the ground in meters. If absent, what is usual in the\n`environment`: 35, 25 or 10.",
+          "format": "uint8",
+          "maximum": 150,
+          "minimum": 10,
+          "type": "integer"
+        },
+        "id": {
+          "description": "gNB ID, unique in the network: hexadecimal digits, a slash and its size\nfrom 22 to 32 bits, such as \"000001/24\".",
+          "pattern": "^[0-9A-Fa-f]{6,8}/(2[2-9]|3[0-2])$",
+          "type": "string"
+        },
+        "inactivity_timer": {
+          "$ref": "#/$defs/Time",
+          "description": "After how long without a message or packet it ends the connection of a phone, such as\n\"10s\". At least one second. The phone stays registered, and connects again when it has\nsomething to send or the core calls it. If absent, never."
+        },
+        "limits": {
+          "$ref": "#/$defs/GnbLimits",
+          "description": "What its cell and links can carry, where that is not as in the section `limits`."
+        },
+        "position": {
+          "$ref": "#/$defs/Position",
+          "description": "Where its antenna is. Needed with the section `radio`, and only possible then."
+        },
+        "tracking_area": {
+          "description": "Tracking area code of its cell: six hexadecimal digits.",
+          "pattern": "^[0-9A-Fa-f]{6}$",
+          "type": "string"
+        },
+        "xn": {
+          "description": "The gNBs to which it is connected over Xn, so that they can hand phones over to each other\nwithout the AMF. Both have to want that. If absent, all gNBs that share a group of moving\nphones with it. Needs the section `radio`.",
+          "items": {
+            "$ref": "#/$defs/Name"
+          },
+          "type": "array",
+          "uniqueItems": true
+        }
+      },
+      "required": [
+        "id",
+        "tracking_area"
+      ],
+      "type": "object"
+    },
+    "GnbLimits": {
+      "additionalProperties": false,
+      "description": "What the cell and the links of this gNB can carry. What is absent is as in the section `limits`.",
+      "properties": {
+        "cell": {
+          "$ref": "#/$defs/CellLimits",
+          "description": "What its cell can carry."
+        },
+        "links": {
+          "$ref": "#/$defs/GnbLinks",
+          "description": "What its links can carry."
+        }
+      },
+      "type": "object"
+    },
+    "GnbLinks": {
+      "additionalProperties": false,
+      "properties": {
+        "n2": {
+          "$ref": "#/$defs/LinkLimits",
+          "description": "Its link to the AMF."
+        },
+        "n3": {
+          "$ref": "#/$defs/LinkLimits",
+          "description": "Its link to the UPF."
+        },
+        "xn": {
+          "$ref": "#/$defs/LinkLimits",
+          "description": "What it sends to other gNBs."
+        }
+      },
+      "type": "object"
+    },
+    "GroupFile": {
+      "additionalProperties": false,
+      "description": "Phones that belong together. They are called like the group, followed by a\nhyphen and their number from 1.",
+      "properties": {
+        "area": {
+          "$ref": "#/$defs/Area",
+          "description": "Where phones are that stay at a place or move at random. If this and `points` are absent, all\nphones of the group always hear their gNB. Needs the section `radio`."
+        },
+        "authentication": {
+          "$ref": "#/$defs/Authentication",
+          "default": "5g_aka",
+          "description": "How these phones and the core authenticate each other."
+        },
+        "count": {
+          "description": "How many phones the group has. All groups together have at most 500000.",
+          "format": "uint32",
+          "maximum": 500000,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "first_supi": {
+          "description": "Permanent identity of the first phone: \"imsi-\" and up to 15 digits that start with\nthe PLMN of the network. Each other phone is one higher than the one before.",
+          "pattern": "^imsi-[0-9]{5,15}$",
+          "type": "string"
+        },
+        "gnbs": {
+          "description": "Names of the gNBs that the phones connect to. They take turns: the first phone uses\nthe first gNB, the second phone the second one, and so on. With `area` or `points`, each\nphone can use all of these gNBs, and takes the one that it hears best.",
+          "items": {
+            "$ref": "#/$defs/Name"
+          },
+          "minItems": 1,
+          "type": "array",
+          "uniqueItems": true
+        },
+        "mobility": {
+          "$ref": "#/$defs/MobilityFile",
+          "description": "How the phones move from when they first register on, if their group says where they are. If\nabsent, each one stays at a random place in the `area` of the group."
+        },
+        "open_session_after": {
+          "$ref": "#/$defs/Time",
+          "description": "How long after it starts to register each phone opens an IPv4 data session, such as\n\"1s\", each time that it registers. More than zero. If it is not registered by then, it\nopens the session as soon as it is. If absent, it does not open one."
+        },
+        "points": {
+          "description": "The places that phones with the model `path` pass. Needs the section `radio`.",
+          "items": {
+            "$ref": "#/$defs/Position"
+          },
+          "minItems": 2,
+          "type": "array"
+        },
+        "profile": {
+          "$ref": "#/$defs/Mix",
+          "description": "The profiles of the phones, from the section `profiles`. A group without this key can have\nthe keys of a profile itself."
+        },
+        "real_packets": {
+          "$ref": "#/$defs/Percent",
+          "default": "100%",
+          "description": "Which share of the phones sends and gets every packet of its traffic, such as \"10%\".\nFor the others, one message stands for many packets, which is much faster. It is the\nchance of each phone, so the share of a small group can differ. All of them if absent."
+        },
+        "requested_slices": {
+          "description": "The slices that the phones ask for, 1 to 8. They need not be in the subscription or\nin the network, to see how the core refuses them. If absent, the core chooses.",
+          "items": {
+            "$ref": "#/$defs/SliceText"
+          },
+          "maxItems": 8,
+          "minItems": 1,
+          "type": "array",
+          "uniqueItems": true
+        },
+        "server": {
+          "$ref": "#/$defs/Name",
+          "default": "internet",
+          "description": "The server that the phones exchange this traffic with, by its name in `servers`. If absent,\n`internet`."
+        },
+        "slice": {
+          "$ref": "#/$defs/SliceText",
+          "description": "The only slice in the subscription of these phones. If absent, they may use every\nslice of the network."
+        },
+        "subscription": {
+          "$ref": "#/$defs/Subscription",
+          "default": "valid",
+          "description": "What the core knows about these phones."
+        },
+        "traffic": {
+          "additionalProperties": false,
+          "description": "What each phone sends and gets while it has its data sessions, until one second before\nthe end of the run: up to 32 streams by name, such as one for each app. If\nabsent, nothing.",
+          "maxProperties": 32,
+          "minProperties": 1,
+          "patternProperties": {
+            "^[a-z0-9-]{1,63}$": {
+              "$ref": "#/$defs/Stream"
+            }
+          },
+          "type": "object"
+        }
+      },
+      "required": [
+        "count",
+        "first_supi",
+        "gnbs"
+      ],
+      "type": "object"
+    },
+    "Handover": {
+      "additionalProperties": false,
+      "description": "A phone with a connection moves to another gNB once it hears that one better than its own by\nmore than `offset` and `hysteresis` together, for the `time_to_trigger` (event A3 of\nTS 38.331 §5.5.4.4).",
+      "properties": {
+        "hysteresis": {
+          "default": 1,
+          "description": "How much further it has to go beyond that, in dB.",
+          "format": "int32",
+          "maximum": 15,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "offset": {
+          "default": 3,
+          "description": "How much better the other gNB has to be, in dB. With a negative number, phones also move to\none that is worse.",
+          "format": "int32",
+          "maximum": 15,
+          "minimum": -15,
+          "type": "integer"
+        },
+        "time_to_trigger": {
+          "$ref": "#/$defs/Time",
+          "default": "320ms",
+          "description": "How long that has to last. At most `5120ms`."
+        }
+      },
+      "type": "object"
+    },
+    "Interface": {
+      "description": "An interface whose messages can be captured.",
+      "oneOf": [
+        {
+          "const": "n1",
+          "description": "Between phone and AMF.",
+          "type": "string"
+        },
+        {
+          "const": "n2",
+          "description": "Between gNB and AMF.",
+          "type": "string"
+        },
+        {
+          "const": "n3",
+          "description": "Between a gNB and a UPF.",
+          "type": "string"
+        },
+        {
+          "const": "n4",
+          "description": "Between the SMF and a UPF.",
+          "type": "string"
+        },
+        {
+          "const": "xn",
+          "description": "Between two gNBs.",
+          "type": "string"
+        }
+      ]
+    },
+    "Limits": {
+      "additionalProperties": false,
+      "description": "What cells and links can carry. Everything that is absent has no limit, and takes no time.",
+      "properties": {
+        "cell": {
+          "$ref": "#/$defs/CellLimits",
+          "description": "What each cell can carry."
+        },
+        "full_after": {
+          "$ref": "#/$defs/Time",
+          "default": "100ms",
+          "description": "A limit counts as full when it drops something, or when something waits there for longer than this."
+        },
+        "links": {
+          "$ref": "#/$defs/Links",
+          "description": "What the links can carry that the messages between nodes use."
+        }
+      },
+      "type": "object"
+    },
+    "Link": {
+      "additionalProperties": false,
+      "description": "Messages on one interface.",
+      "properties": {
+        "from": {
+          "$ref": "#/$defs/Name",
+          "description": "Only messages that this node sends: a gNB, a phone, a UPF, a server, `amf`, `ausf`, `udm`,\n`smf`, `nssf`, `pcf` or `eir`. Any if absent."
+        },
+        "interface": {
+          "$ref": "#/$defs/FaultInterface",
+          "description": "The interface that they are on."
+        },
+        "to": {
+          "$ref": "#/$defs/Name",
+          "description": "Only messages to this node. Any if absent."
+        }
+      },
+      "required": [
+        "interface"
+      ],
+      "type": "object"
+    },
+    "LinkLimits": {
+      "additionalProperties": false,
+      "description": "What each direction of a link can carry.",
+      "properties": {
+        "delay": {
+          "$ref": "#/$defs/TimeOrNone",
+          "description": "How long everything takes from when it is sent until it arrives."
+        },
+        "queue": {
+          "$ref": "#/$defs/SizeOrNone",
+          "description": "How much can wait. What finds no room is lost, and on `n2` and `xn`, signaling is sent again later. At\nleast 2kB."
+        },
+        "rate": {
+          "$ref": "#/$defs/RateOrNone",
+          "description": "What it carries, with the headers of tunnels."
+        }
+      },
+      "type": "object"
+    },
+    "Links": {
+      "additionalProperties": false,
+      "properties": {
+        "n2": {
+          "$ref": "#/$defs/LinkLimits",
+          "description": "Each link between a gNB and the AMF."
+        },
+        "n3": {
+          "$ref": "#/$defs/LinkLimits",
+          "description": "Each link between a gNB and the UPF."
+        },
+        "n4": {
+          "$ref": "#/$defs/LinkLimits",
+          "description": "The link between the SMF and the UPF."
+        },
+        "n6": {
+          "$ref": "#/$defs/LinkLimits",
+          "description": "The link between the UPF and the data network."
+        },
+        "sbi": {
+          "$ref": "#/$defs/SbiLimits",
+          "description": "Calls between the core functions. They have no size here, so they only take time."
+        },
+        "xn": {
+          "$ref": "#/$defs/LinkLimits",
+          "description": "Each link between two gNBs."
+        }
+      },
+      "type": "object"
+    },
+    "Mix": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ProfileName",
+          "description": "All phones have this one."
+        },
+        {
+          "description": "Each of these has the same number of phones, or one more than others.",
+          "items": {
+            "$ref": "#/$defs/ProfileName"
+          },
+          "maxItems": 100,
+          "minItems": 1,
+          "type": "array",
+          "uniqueItems": true
+        },
+        {
+          "additionalProperties": false,
+          "description": "Each of these has its share of the phones.",
+          "minProperties": 1,
+          "patternProperties": {
+            "^([a-z0-9-]{1,63}|[a-z0-9_]{1,63}/[1-9][0-9]{0,3})$": {
+              "$ref": "#/$defs/Percent"
+            }
+          },
+          "type": "object"
+        }
+      ],
+      "description": "Which profiles the phones of a group have: the name of one, a list of names for equal parts, or names with\nshares that add up to 100%. Which phone has which one is random, but how many is not."
+    },
+    "MobilityFile": {
+      "additionalProperties": false,
+      "description": "How phones move.",
+      "properties": {
+        "model": {
+          "$ref": "#/$defs/MobilityModel",
+          "description": "How they choose where to go."
+        },
+        "pause": {
+          "$ref": "#/$defs/Time",
+          "default": "0s",
+          "description": "How long they wait at each place. Only for `random_waypoint`."
+        },
+        "speed": {
+          "$ref": "#/$defs/Speed",
+          "description": "How fast they are, such as \"5km/h\". Only for `path` and `random_waypoint`, which need it."
+        }
+      },
+      "required": [
+        "model"
+      ],
+      "type": "object"
+    },
+    "MobilityModel": {
+      "description": "How phones move.",
+      "oneOf": [
+        {
+          "const": "still",
+          "description": "Each phone stays at a random place in the `area` of its group.",
+          "type": "string"
+        },
+        {
+          "const": "path",
+          "description": "All go along the straight lines between the `points` of their group, then back, and so on.",
+          "type": "string"
+        },
+        {
+          "const": "random_waypoint",
+          "description": "Each phone goes to a random place in the `area` of its group, waits for the time `pause`, and goes\nto the next one.",
+          "type": "string"
+        }
+      ]
+    },
+    "Name": {
+      "description": "Name of a gNB, a UPF, a server, a phone, a group or a step: 1 to 63 lowercase letters, digits and hyphens.",
+      "pattern": "^[a-z0-9-]{1,63}$",
+      "type": "string"
+    },
+    "Names": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Name",
+          "description": "One phone, group of phones, gNB or core function."
+        },
+        {
+          "description": "All of these. With `gap`, they queue in this order.",
+          "items": {
+            "$ref": "#/$defs/Name"
+          },
+          "minItems": 1,
+          "type": "array",
+          "uniqueItems": true
+        }
+      ],
+      "description": "A name, or several."
+    },
+    "NetworkFile": {
+      "additionalProperties": false,
+      "properties": {
+        "eir": {
+          "$ref": "#/$defs/Eir",
+          "description": "The equipment identity register (5G-EIR), which keeps devices out of the network. If\nabsent, the network has none, and no phone is asked which device it is."
+        },
+        "nssf": {
+          "$ref": "#/$defs/Nssf",
+          "description": "The network slice selection function (NSSF), as `{}`. If absent, the network has none, and\nthe AMF decides by itself which slices a phone gets."
+        },
+        "pcf": {
+          "$ref": "#/$defs/Pcf",
+          "description": "The policy control function (PCF), as `{}`. If absent, the network has none, and data\nsessions stay as they were opened."
+        },
+        "periodic_update": {
+          "$ref": "#/$defs/Time",
+          "description": "How often a phone without a connection says that it is still there, which is every hour\nif absent. If it is silent for longer, the core gives it up."
+        },
+        "plmn": {
+          "description": "Mobile country code and network code, such as \"999-70\".",
+          "pattern": "^[0-9]{3}-[0-9]{2,3}$",
+          "type": "string"
+        },
+        "security": {
+          "$ref": "#/$defs/Security",
+          "default": {
+            "ciphering": "nea2",
+            "concealment": "profile_a"
+          },
+          "description": "How signaling and the packets of phones are protected."
+        },
+        "servers": {
+          "additionalProperties": false,
+          "description": "Servers in the data network by name, such as one near some gNBs. There is always one called\n`internet` in the center. They answer all that phones send them.",
+          "maxProperties": 253,
+          "patternProperties": {
+            "^[a-z0-9-]{1,63}$": {
+              "$ref": "#/$defs/Server"
+            }
+          },
+          "type": "object"
+        },
+        "session_inactivity_timer": {
+          "$ref": "#/$defs/Time",
+          "description": "After how long without a packet a data session gives its radio back, although the phone is\nconnected: whole seconds. If absent, never."
+        },
+        "slices": {
+          "description": "Slices that every gNB supports and every phone may use.",
+          "items": {
+            "$ref": "#/$defs/SliceText"
+          },
+          "maxItems": 16,
+          "minItems": 1,
+          "type": "array",
+          "uniqueItems": true
+        },
+        "upf_choice": {
+          "$ref": "#/$defs/UpfChoice",
+          "default": "nearest",
+          "description": "What decides which UPF a data session gets, among those that work, reach the gNB of the phone\nand serve the slice. Needs the key `upfs`."
+        },
+        "upfs": {
+          "additionalProperties": false,
+          "description": "The user plane functions (UPFs), which forward the packets of phones, by name. If absent, the\nnetwork has one called `upf`, which reaches every gNB and server.",
+          "maxProperties": 256,
+          "minProperties": 1,
+          "patternProperties": {
+            "^[a-z0-9-]{1,63}$": {
+              "$ref": "#/$defs/Upf"
+            }
+          },
+          "type": "object"
+        }
+      },
+      "required": [
+        "plmn",
+        "slices"
+      ],
+      "type": "object"
+    },
+    "NoLimit": {
+      "description": "The word for no limit.",
+      "enum": [
+        "none"
+      ],
+      "type": "string"
+    },
+    "Nssf": {
+      "additionalProperties": false,
+      "description": "The function that tells the core which slices a phone gets.",
+      "type": "object"
+    },
+    "PacketCount": {
+      "description": "How many packets a burst has.",
+      "format": "uint16",
+      "maximum": 10000,
+      "minimum": 1,
+      "type": "integer"
+    },
+    "PacketCountDrawn": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/PacketCount"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Each phone draws one between these two and keeps it.",
+          "properties": {
+            "from": {
+              "$ref": "#/$defs/PacketCount"
+            },
+            "to": {
+              "$ref": "#/$defs/PacketCount"
+            }
+          },
+          "required": [
+            "from",
+            "to"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Each phone draws one of these and keeps it. The shares add up to 100%.",
+          "properties": {
+            "one_of": {
+              "additionalProperties": {
+                "$ref": "#/$defs/Percent"
+              },
+              "minProperties": 1,
+              "type": "object"
+            }
+          },
+          "required": [
+            "one_of"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Drawn anew for each burst.",
+          "properties": {
+            "each_time": {
+              "anyOf": [
+                {
+                  "additionalProperties": false,
+                  "description": "Each value between these two has the same chance.",
+                  "properties": {
+                    "from": {
+                      "$ref": "#/$defs/PacketCount"
+                    },
+                    "to": {
+                      "$ref": "#/$defs/PacketCount"
+                    }
+                  },
+                  "required": [
+                    "from",
+                    "to"
+                  ],
+                  "type": "object"
+                },
+                {
+                  "additionalProperties": false,
+                  "description": "Exponential, like the time between events that do not depend on each other. What is more than `at_most` becomes that.",
+                  "properties": {
+                    "at_most": {
+                      "$ref": "#/$defs/PacketCount"
+                    },
+                    "average": {
+                      "$ref": "#/$defs/PacketCount"
+                    }
+                  },
+                  "required": [
+                    "average"
+                  ],
+                  "type": "object"
+                },
+                {
+                  "additionalProperties": false,
+                  "description": "Log-normal: mostly small, with a few very large ones. What is more than `at_most` becomes that.",
+                  "properties": {
+                    "at_most": {
+                      "$ref": "#/$defs/PacketCount"
+                    },
+                    "average": {
+                      "$ref": "#/$defs/PacketCount"
+                    },
+                    "median": {
+                      "$ref": "#/$defs/PacketCount"
+                    }
+                  },
+                  "required": [
+                    "median",
+                    "average"
+                  ],
+                  "type": "object"
+                }
+              ]
+            }
+          },
+          "required": [
+            "each_time"
+          ],
+          "type": "object"
+        }
+      ],
+      "description": "A value, or how each phone draws one."
+    },
+    "PacketLength": {
+      "description": "Length of each IP packet.",
+      "format": "uint16",
+      "maximum": 1358,
+      "minimum": 40,
+      "type": "integer"
+    },
+    "PacketLengthDrawn": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/PacketLength"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Each phone draws one between these two and keeps it.",
+          "properties": {
+            "from": {
+              "$ref": "#/$defs/PacketLength"
+            },
+            "to": {
+              "$ref": "#/$defs/PacketLength"
+            }
+          },
+          "required": [
+            "from",
+            "to"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Each phone draws one of these and keeps it. The shares add up to 100%.",
+          "properties": {
+            "one_of": {
+              "additionalProperties": {
+                "$ref": "#/$defs/Percent"
+              },
+              "minProperties": 1,
+              "type": "object"
+            }
+          },
+          "required": [
+            "one_of"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Drawn anew for each burst.",
+          "properties": {
+            "each_time": {
+              "anyOf": [
+                {
+                  "additionalProperties": false,
+                  "description": "Each value between these two has the same chance.",
+                  "properties": {
+                    "from": {
+                      "$ref": "#/$defs/PacketLength"
+                    },
+                    "to": {
+                      "$ref": "#/$defs/PacketLength"
+                    }
+                  },
+                  "required": [
+                    "from",
+                    "to"
+                  ],
+                  "type": "object"
+                },
+                {
+                  "additionalProperties": false,
+                  "description": "Exponential, like the time between events that do not depend on each other. What is more than `at_most` becomes that.",
+                  "properties": {
+                    "at_most": {
+                      "$ref": "#/$defs/PacketLength"
+                    },
+                    "average": {
+                      "$ref": "#/$defs/PacketLength"
+                    }
+                  },
+                  "required": [
+                    "average"
+                  ],
+                  "type": "object"
+                },
+                {
+                  "additionalProperties": false,
+                  "description": "Log-normal: mostly small, with a few very large ones. What is more than `at_most` becomes that.",
+                  "properties": {
+                    "at_most": {
+                      "$ref": "#/$defs/PacketLength"
+                    },
+                    "average": {
+                      "$ref": "#/$defs/PacketLength"
+                    },
+                    "median": {
+                      "$ref": "#/$defs/PacketLength"
+                    }
+                  },
+                  "required": [
+                    "median",
+                    "average"
+                  ],
+                  "type": "object"
+                }
+              ]
+            }
+          },
+          "required": [
+            "each_time"
+          ],
+          "type": "object"
+        }
+      ],
+      "description": "A value, or how each phone draws one."
+    },
+    "Pcf": {
+      "additionalProperties": false,
+      "description": "The function that tells the core what data sessions may do.",
+      "type": "object"
+    },
+    "Percent": {
+      "description": "A share: a whole number from 0 to 100 and a percent sign.",
+      "pattern": "^(100|[1-9]?[0-9])%$",
+      "type": "string"
+    },
+    "PhoneFile": {
+      "additionalProperties": false,
+      "properties": {
+        "authentication": {
+          "$ref": "#/$defs/Authentication",
+          "default": "5g_aka",
+          "description": "How this phone and the core authenticate each other."
+        },
+        "gnb": {
+          "$ref": "#/$defs/Name",
+          "description": "Name of the gNB it connects to."
+        },
+        "requested_slices": {
+          "description": "The slices that the phone asks for, 1 to 8. They need not be in the subscription or\nin the network, to see how the core refuses them. If absent, the core chooses.",
+          "items": {
+            "$ref": "#/$defs/SliceText"
+          },
+          "maxItems": 8,
+          "minItems": 1,
+          "type": "array",
+          "uniqueItems": true
+        },
+        "subscription": {
+          "$ref": "#/$defs/Subscription",
+          "default": "valid",
+          "description": "What the core knows about this phone."
+        },
+        "supi": {
+          "description": "Permanent identity: \"imsi-\" and up to 15 digits that start with the\nPLMN of the network.",
+          "pattern": "^imsi-[0-9]{5,15}$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "supi",
+        "gnb"
+      ],
+      "type": "object"
+    },
+    "PhoneRate": {
+      "additionalProperties": false,
+      "description": "What a phone may use in both directions. At least one of them.",
+      "properties": {
+        "downlink": {
+          "$ref": "#/$defs/Rate",
+          "description": "The most that it may receive. As before if absent."
+        },
+        "uplink": {
+          "$ref": "#/$defs/Rate",
+          "description": "The most that it may send. As before if absent."
+        }
+      },
+      "type": "object"
+    },
+    "Phones": {
+      "description": "A number of phones, at least 1.",
+      "format": "uint32",
+      "minimum": 1,
+      "type": "integer"
+    },
+    "PhonesOrNone": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Phones"
+        },
+        {
+          "$ref": "#/$defs/NoLimit"
+        }
+      ]
+    },
+    "Position": {
+      "additionalProperties": false,
+      "description": "A place on the ground, in whole meters from an origin of your choice.",
+      "properties": {
+        "x": {
+          "description": "To the east.",
+          "format": "int32",
+          "maximum": 100000,
+          "minimum": -100000,
+          "type": "integer"
+        },
+        "y": {
+          "description": "To the north.",
+          "format": "int32",
+          "maximum": 100000,
+          "minimum": -100000,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "x",
+        "y"
+      ],
+      "type": "object"
+    },
+    "ProfileFile": {
+      "additionalProperties": false,
+      "description": "What phones are and do by themselves. The phones of a group can have different profiles.",
+      "properties": {
+        "authentication": {
+          "$ref": "#/$defs/Authentication",
+          "default": "5g_aka",
+          "description": "How these phones and the core authenticate each other."
+        },
+        "based_on": {
+          "$ref": "#/$defs/ProfileName",
+          "description": "The preset whose values are written out in this profile. This only informs."
+        },
+        "mobility": {
+          "$ref": "#/$defs/MobilityFile",
+          "description": "How the phones move from when they first register on, if their group says where they are. If\nabsent, each one stays at a random place in the `area` of the group."
+        },
+        "open_session_after": {
+          "$ref": "#/$defs/Time",
+          "description": "How long after it starts to register each phone opens an IPv4 data session, such as\n\"1s\", each time that it registers. More than zero. If it is not registered by then, it\nopens the session as soon as it is. If absent, it does not open one."
+        },
+        "requested_slices": {
+          "description": "The slices that the phones ask for, 1 to 8. They need not be in the subscription or\nin the network, to see how the core refuses them. If absent, the core chooses.",
+          "items": {
+            "$ref": "#/$defs/SliceText"
+          },
+          "maxItems": 8,
+          "minItems": 1,
+          "type": "array",
+          "uniqueItems": true
+        },
+        "server": {
+          "$ref": "#/$defs/Name",
+          "default": "internet",
+          "description": "The server that the phones exchange this traffic with, by its name in `servers`. If absent,\n`internet`."
+        },
+        "slice": {
+          "$ref": "#/$defs/SliceText",
+          "description": "The only slice in the subscription of these phones. If absent, they may use every\nslice of the network."
+        },
+        "subscription": {
+          "$ref": "#/$defs/Subscription",
+          "default": "valid",
+          "description": "What the core knows about these phones."
+        },
+        "traffic": {
+          "additionalProperties": false,
+          "description": "What each phone sends and gets while it has its data sessions, until one second before\nthe end of the run: up to 32 streams by name, such as one for each app. If\nabsent, nothing.",
+          "maxProperties": 32,
+          "minProperties": 1,
+          "patternProperties": {
+            "^[a-z0-9-]{1,63}$": {
+              "$ref": "#/$defs/Stream"
+            }
+          },
+          "type": "object"
+        }
+      },
+      "type": "object"
+    },
+    "ProfileName": {
+      "description": "The name of a profile. That of a preset has its version, such as `simple_phone/1`. Any other is\nlike a [`Name`].",
+      "pattern": "^([a-z0-9-]{1,63}|[a-z0-9_]{1,63}/[1-9][0-9]{0,3})$",
+      "type": "string"
+    },
+    "ProfileNames": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ProfileName",
+          "description": "One phone, group of phones, gNB or core function."
+        },
+        {
+          "description": "All of these. With `gap`, they queue in this order.",
+          "items": {
+            "$ref": "#/$defs/ProfileName"
+          },
+          "minItems": 1,
+          "type": "array",
+          "uniqueItems": true
+        }
+      ],
+      "description": "A name, or several."
+    },
+    "Protection": {
+      "description": "Whether the radio has to do something for the packets of a data session (TS 23.501 §5.10.3).",
+      "oneOf": [
+        {
+          "const": "required",
+          "description": "A gNB that cannot do it refuses the session.",
+          "type": "string"
+        },
+        {
+          "const": "preferred",
+          "description": "A gNB that cannot do it says so, and serves the session without it.",
+          "type": "string"
+        },
+        {
+          "const": "not_needed",
+          "description": "No gNB does it.",
+          "type": "string"
+        }
+      ]
+    },
+    "RadioFile": {
+      "additionalProperties": false,
+      "description": "How well phones hear the gNBs, by the model of TR 38.901.",
+      "properties": {
+        "channel": {
+          "default": 632628,
+          "description": "Number of the channel that all cells use (NR-ARFCN, TS 38.104 §5.4.2.1).",
+          "format": "uint32",
+          "maximum": 875000,
+          "minimum": 100000,
+          "type": "integer"
+        },
+        "environment": {
+          "$ref": "#/$defs/Environment",
+          "description": "The kind of place."
+        },
+        "handover": {
+          "$ref": "#/$defs/Handover",
+          "description": "When a phone with a connection moves to another gNB."
+        },
+        "measure_every": {
+          "$ref": "#/$defs/Time",
+          "default": "200ms",
+          "description": "How often a phone in a group with `area` or `points` measures the cells and reports where it is.\nAt least `1ms`."
+        },
+        "power": {
+          "default": 46,
+          "description": "What each cell sends, in dBm.",
+          "format": "int8",
+          "maximum": 127,
+          "minimum": -128,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "environment"
+      ],
+      "type": "object"
+    },
+    "RadioProtection": {
+      "description": "Something that a gNB can do for the packets of data sessions.",
+      "oneOf": [
+        {
+          "const": "integrity",
+          "description": "Nobody can change them.",
+          "type": "string"
+        },
+        {
+          "const": "ciphering",
+          "description": "Nobody can read them.",
+          "type": "string"
+        }
+      ]
+    },
+    "Rate": {
+      "description": "How much may be sent: a whole number from 1 to 65535 and one of the units kbps, Mbps, Gbps\nand Tbps. At most 4Tbps.\n\nAny such rate fits the message to the phone, but 65537kbps does not (TS 24.501 §9.11.4.14).",
+      "pattern": "^[1-9][0-9]{0,4}(kbps|Mbps|Gbps|Tbps)$",
+      "type": "string"
+    },
+    "RateDrawn": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Rate"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Each phone draws one between these two and keeps it.",
+          "properties": {
+            "from": {
+              "$ref": "#/$defs/Rate"
+            },
+            "to": {
+              "$ref": "#/$defs/Rate"
+            }
+          },
+          "required": [
+            "from",
+            "to"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Each phone draws one of these and keeps it. The shares add up to 100%.",
+          "properties": {
+            "one_of": {
+              "additionalProperties": {
+                "$ref": "#/$defs/Percent"
+              },
+              "minProperties": 1,
+              "type": "object"
+            }
+          },
+          "required": [
+            "one_of"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Drawn anew for each burst.",
+          "properties": {
+            "each_time": {
+              "anyOf": [
+                {
+                  "additionalProperties": false,
+                  "description": "Each value between these two has the same chance.",
+                  "properties": {
+                    "from": {
+                      "$ref": "#/$defs/Rate"
+                    },
+                    "to": {
+                      "$ref": "#/$defs/Rate"
+                    }
+                  },
+                  "required": [
+                    "from",
+                    "to"
+                  ],
+                  "type": "object"
+                },
+                {
+                  "additionalProperties": false,
+                  "description": "Exponential, like the time between events that do not depend on each other. What is more than `at_most` becomes that.",
+                  "properties": {
+                    "at_most": {
+                      "$ref": "#/$defs/Rate"
+                    },
+                    "average": {
+                      "$ref": "#/$defs/Rate"
+                    }
+                  },
+                  "required": [
+                    "average"
+                  ],
+                  "type": "object"
+                },
+                {
+                  "additionalProperties": false,
+                  "description": "Log-normal: mostly small, with a few very large ones. What is more than `at_most` becomes that.",
+                  "properties": {
+                    "at_most": {
+                      "$ref": "#/$defs/Rate"
+                    },
+                    "average": {
+                      "$ref": "#/$defs/Rate"
+                    },
+                    "median": {
+                      "$ref": "#/$defs/Rate"
+                    }
+                  },
+                  "required": [
+                    "median",
+                    "average"
+                  ],
+                  "type": "object"
+                }
+              ]
+            }
+          },
+          "required": [
+            "each_time"
+          ],
+          "type": "object"
+        }
+      ],
+      "description": "A value, or how each phone draws one."
+    },
+    "RateOrNone": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Rate"
+        },
+        {
+          "$ref": "#/$defs/NoLimit"
+        }
+      ]
+    },
+    "SbiLimits": {
+      "additionalProperties": false,
+      "properties": {
+        "delay": {
+          "$ref": "#/$defs/TimeOrNone",
+          "description": "How long each message takes."
+        }
+      },
+      "type": "object"
+    },
+    "Security": {
+      "additionalProperties": false,
+      "description": "How signaling and the packets of phones are protected. The integrity protection of signaling is\nalways 128-NIA2.",
+      "properties": {
+        "ciphering": {
+          "$ref": "#/$defs/Ciphering",
+          "default": "nea2",
+          "description": "Encryption of NAS signaling."
+        },
+        "concealment": {
+          "$ref": "#/$defs/Concealment",
+          "default": "profile_a",
+          "description": "Concealment of the permanent identity when a phone sends it."
+        },
+        "user_traffic": {
+          "$ref": "#/$defs/UserTraffic",
+          "description": "Protection of the packets of phones on the radio."
+        }
+      },
+      "type": "object"
+    },
+    "SeenKind": {
+      "description": "The kinds of events for which a step can wait.",
+      "oneOf": [
+        {
+          "const": "sent",
+          "description": "The node sends a message.",
+          "type": "string"
+        },
+        {
+          "const": "received",
+          "description": "A message arrives at the node.",
+          "type": "string"
+        },
+        {
+          "const": "reported",
+          "description": "The node says that its state changed, or that something went wrong.",
+          "type": "string"
+        }
+      ]
+    },
+    "Server": {
+      "additionalProperties": false,
+      "description": "A server in the data network, besides `internet`. Which UPFs reach it is up to them.",
+      "type": "object"
+    },
+    "SessionType": {
+      "description": "What a data session carries (TS 23.501 §5.6.10).",
+      "oneOf": [
+        {
+          "const": "ipv4",
+          "description": "IPv4 packets.",
+          "type": "string"
+        },
+        {
+          "const": "ipv6",
+          "description": "IPv6 packets.",
+          "type": "string"
+        },
+        {
+          "const": "ipv4v6",
+          "description": "Packets of both.",
+          "type": "string"
+        },
+        {
+          "const": "ethernet",
+          "description": "Ethernet frames.",
+          "type": "string"
+        },
+        {
+          "const": "unstructured",
+          "description": "Data that the network does not look into.",
+          "type": "string"
+        }
+      ]
+    },
+    "ShareText": {
+      "description": "A share of what holds without any step.",
+      "pattern": "^([1-9][0-9]{0,2}|1000)%$",
+      "type": "string"
+    },
+    "Size": {
+      "description": "How many octets: a whole number and one of the units B, kB, MB and GB. A kB has 1000 B.",
+      "pattern": "^[1-9][0-9]*(B|kB|MB|GB)$",
+      "type": "string"
+    },
+    "SizeDrawn": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Size"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Each phone draws one between these two and keeps it.",
+          "properties": {
+            "from": {
+              "$ref": "#/$defs/Size"
+            },
+            "to": {
+              "$ref": "#/$defs/Size"
+            }
+          },
+          "required": [
+            "from",
+            "to"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Each phone draws one of these and keeps it. The shares add up to 100%.",
+          "properties": {
+            "one_of": {
+              "additionalProperties": {
+                "$ref": "#/$defs/Percent"
+              },
+              "minProperties": 1,
+              "type": "object"
+            }
+          },
+          "required": [
+            "one_of"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Drawn anew for each burst.",
+          "properties": {
+            "each_time": {
+              "anyOf": [
+                {
+                  "additionalProperties": false,
+                  "description": "Each value between these two has the same chance.",
+                  "properties": {
+                    "from": {
+                      "$ref": "#/$defs/Size"
+                    },
+                    "to": {
+                      "$ref": "#/$defs/Size"
+                    }
+                  },
+                  "required": [
+                    "from",
+                    "to"
+                  ],
+                  "type": "object"
+                },
+                {
+                  "additionalProperties": false,
+                  "description": "Exponential, like the time between events that do not depend on each other. What is more than `at_most` becomes that.",
+                  "properties": {
+                    "at_most": {
+                      "$ref": "#/$defs/Size"
+                    },
+                    "average": {
+                      "$ref": "#/$defs/Size"
+                    }
+                  },
+                  "required": [
+                    "average"
+                  ],
+                  "type": "object"
+                },
+                {
+                  "additionalProperties": false,
+                  "description": "Log-normal: mostly small, with a few very large ones. What is more than `at_most` becomes that.",
+                  "properties": {
+                    "at_most": {
+                      "$ref": "#/$defs/Size"
+                    },
+                    "average": {
+                      "$ref": "#/$defs/Size"
+                    },
+                    "median": {
+                      "$ref": "#/$defs/Size"
+                    }
+                  },
+                  "required": [
+                    "median",
+                    "average"
+                  ],
+                  "type": "object"
+                }
+              ]
+            }
+          },
+          "required": [
+            "each_time"
+          ],
+          "type": "object"
+        }
+      ],
+      "description": "A value, or how each phone draws one."
+    },
+    "SizeOrNone": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Size"
+        },
+        {
+          "$ref": "#/$defs/NoLimit"
+        }
+      ]
+    },
+    "SliceText": {
+      "description": "A slice: its type (SST) in decimal, optionally followed by a hyphen and a\ndifferentiator (SD) of six hexadecimal digits. Examples: \"1\", \"1-0000FF\".",
+      "pattern": "^[0-9]{1,3}(-[0-9A-Fa-f]{6})?$",
+      "type": "string"
+    },
+    "Speed": {
+      "description": "How fast something is: a whole number and one of the units m/s and km/h. More than zero, and\nat most 500 km/h.",
+      "pattern": "^0*[1-9][0-9]*(m/s|km/h)$",
+      "type": "string"
+    },
+    "Stage": {
+      "additionalProperties": false,
+      "description": "One of the parts in which a step happens. It has either `share` or `count`.",
+      "properties": {
+        "count": {
+          "description": "How many have done the step after this stage. More than after the one before.",
+          "format": "uint32",
+          "minimum": 1,
+          "type": "integer"
+        },
+        "gap": {
+          "$ref": "#/$defs/Time",
+          "description": "Those of this stage do it one after the other, with this time in between."
+        },
+        "over": {
+          "$ref": "#/$defs/Time",
+          "description": "Each one does it at a random time of its own before this much has passed."
+        },
+        "share": {
+          "$ref": "#/$defs/Percent",
+          "description": "The share of all who have done the step after this stage, such as \"10%\". More than after\nthe one before."
+        },
+        "wait": {
+          "$ref": "#/$defs/TimeOrRange",
+          "description": "How long after the stage before it begins, which can be a range. The first one has none."
+        }
+      },
+      "type": "object"
+    },
+    "StepFile": {
+      "additionalProperties": false,
+      "description": "Something that happens.",
+      "properties": {
+        "after": {
+          "$ref": "#/$defs/Name",
+          "description": "It begins when this other step is over: all of the time that the file gives that one has\npassed."
+        },
+        "area": {
+          "$ref": "#/$defs/Area",
+          "description": "Where phones move after `move` with `mobility` at random."
+        },
+        "at": {
+          "$ref": "#/$defs/TimeOrRange",
+          "description": "It begins at this time since the start of the run, such as \"250ms\", or at a random one in a\nrange."
+        },
+        "by": {
+          "$ref": "#/$defs/Time",
+          "description": "How much later the message of `delay` or the copy of `duplicate` arrives. `delay` needs\nit. Without it, the copy arrives right after the original."
+        },
+        "chance": {
+          "$ref": "#/$defs/Percent",
+          "default": "100%",
+          "description": "The chance of each message on the link, such as \"10%\". More than zero."
+        },
+        "count": {
+          "description": "The most messages that are struck. All if absent.",
+          "format": "uint32",
+          "minimum": 1,
+          "type": "integer"
+        },
+        "delay": {
+          "$ref": "#/$defs/ChangedTime",
+          "description": "How long everything takes on the link or in the cell after `change_limits`. As before if absent."
+        },
+        "dnn": {
+          "$ref": "#/$defs/DnnText",
+          "description": "Name of the data network that `open_session` asks for, such as \"internet\". The\ncore chooses if it is absent."
+        },
+        "do": {
+          "$ref": "#/$defs/Action",
+          "description": "What happens."
+        },
+        "downlink": {
+          "$ref": "#/$defs/ChangedRate",
+          "description": "The most that a data session may receive after `change_policy`, or that a cell carries to phones after\n`change_limits`. As before if absent. Only `change_limits` takes a share or `none`."
+        },
+        "each_after": {
+          "$ref": "#/$defs/Name",
+          "description": "Everybody who did this other step does this one too, each when their own part of that is\nover."
+        },
+        "every": {
+          "$ref": "#/$defs/Time",
+          "description": "The whole step repeats, with this time from the beginning of one round to that of the\nnext."
+        },
+        "fault": {
+          "description": "Whether it counts as a fault, so that the recording marks what follows from it. If absent,\nthat depends on what it does.",
+          "type": "boolean"
+        },
+        "five_qi": {
+          "$ref": "#/$defs/FiveQiNumber",
+          "description": "The number that says how `change_policy` lets traffic be treated (5QI). As before if\nabsent."
+        },
+        "for": {
+          "$ref": "#/$defs/TimeOrRange",
+          "description": "After how long it is undone: messages are safe again, a slice comes back, a policy ends, or\neach phone that vanished registers again, counted from its own turn. It can be a\nrange. Until the end of the run if absent."
+        },
+        "gap": {
+          "$ref": "#/$defs/Time",
+          "description": "They do it one after the other, in the order of their numbers, with this time in between."
+        },
+        "keeps_keys": {
+          "default": false,
+          "description": "Whether a phone still has its keys when it comes back after `vanish`. Without it, a phone\nthat was not deregistered before has lost them, as with an empty battery (TS 24.501 §4.4.2.1).",
+          "type": "boolean"
+        },
+        "mobility": {
+          "$ref": "#/$defs/MobilityFile",
+          "description": "How phones move after `move`, if they do not only go somewhere. `still` does not go here."
+        },
+        "optional": {
+          "default": false,
+          "description": "Whether it is fine if it never begins, because what it waits for does not happen.",
+          "type": "boolean"
+        },
+        "over": {
+          "$ref": "#/$defs/Time",
+          "description": "Each one does it at a random time of its own before this much has passed."
+        },
+        "phone_rate": {
+          "$ref": "#/$defs/PhoneRate",
+          "description": "The most that all data sessions of a phone may use together after `change_policy`, for\nall phones. In a step without `slice`."
+        },
+        "phones": {
+          "$ref": "#/$defs/ChangedPhones",
+          "description": "The most phones that can be connected to the gNB after `change_limits`. As before if absent. Nobody has to\nleave."
+        },
+        "points": {
+          "description": "The places that phones pass after `move` with `mobility`, for the model `path`.",
+          "items": {
+            "$ref": "#/$defs/Position"
+          },
+          "minItems": 2,
+          "type": "array"
+        },
+        "queue": {
+          "$ref": "#/$defs/ChangedSize",
+          "description": "How much can wait after `change_limits`, for a link or for each phone of a cell. As before if absent."
+        },
+        "rate": {
+          "$ref": "#/$defs/ChangedRate",
+          "description": "What each link carries in each direction after `change_limits`: a rate, a share of the usual one, such as\n\"50%\", or `none`. As before if absent."
+        },
+        "server": {
+          "$ref": "#/$defs/Name",
+          "default": "internet",
+          "description": "The server that has to answer a `ping`, by its name in `servers`. If absent, `internet`."
+        },
+        "session": {
+          "default": 1,
+          "description": "Number of the data session that `open_session`, `close_session`,\n`network_close_session` or `ping` is about. 1 if absent.",
+          "format": "uint8",
+          "maximum": 15,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "session_type": {
+          "$ref": "#/$defs/SessionType",
+          "default": "ipv4",
+          "description": "What the session of `open_session` should carry. `ipv4` if absent."
+        },
+        "skip": {
+          "description": "How many messages pass that would be struck otherwise, before the first one is. None if\nabsent.",
+          "format": "uint32",
+          "minimum": 1,
+          "type": "integer"
+        },
+        "slice": {
+          "$ref": "#/$defs/SliceText",
+          "description": "The slice of `withdraw_slice` or `change_policy`, one of the network."
+        },
+        "speed": {
+          "$ref": "#/$defs/Speed",
+          "description": "How fast phones go to the place in `to`, such as \"50km/h\"."
+        },
+        "stages": {
+          "description": "They do it in these parts, one after the other. Each one says how many have done it by\nthen.",
+          "items": {
+            "$ref": "#/$defs/Stage"
+          },
+          "minItems": 1,
+          "type": "array"
+        },
+        "times": {
+          "description": "How many rounds there are. Until the end of the run if absent.",
+          "format": "uint32",
+          "minimum": 1,
+          "type": "integer"
+        },
+        "to": {
+          "$ref": "#/$defs/To",
+          "description": "Where `move` sends the phones: a position or an area, in which each goes to a random place.\nThey stay there. Or the gNB to which `hand_over` brings them."
+        },
+        "tracking_areas": {
+          "description": "The tracking areas where `withdraw_slice` takes the slice away. Everywhere if absent.",
+          "items": {
+            "$ref": "#/$defs/TacText"
+          },
+          "minItems": 1,
+          "type": "array",
+          "uniqueItems": true
+        },
+        "uplink": {
+          "$ref": "#/$defs/ChangedRate",
+          "description": "The most that a data session may send after `change_policy`, or that a cell carries from phones after\n`change_limits`. As before if absent. Only `change_limits` takes a share or `none`."
+        },
+        "wait": {
+          "$ref": "#/$defs/TimeOrRange",
+          "description": "It begins this much later than the other keys say, or a random time in a range."
+        },
+        "when": {
+          "$ref": "#/$defs/Event",
+          "description": "It begins when this happens. It looks from the start of the run, or from when `at`, `after`\nor `with` says."
+        },
+        "who": {
+          "$ref": "#/$defs/Who",
+          "description": "Who does it, or to whom it happens: phones, groups of phones, gNBs or core functions by\ntheir names, some of them, or for `drop`, `delay`, `change` and `duplicate` a link. For\n`change_limits` a link, or a gNB for its cell. Only with `each_after`, it can be absent:\nthen it is for all who did that step."
+        },
+        "with": {
+          "$ref": "#/$defs/Name",
+          "description": "It begins when this other step begins."
+        },
+        "within": {
+          "$ref": "#/$defs/Time",
+          "description": "How long it waits for what `when` says. Until the end of the run if absent."
+        }
+      },
+      "required": [
+        "do"
+      ],
+      "type": "object"
+    },
+    "StopFile": {
+      "additionalProperties": false,
+      "properties": {
+        "at": {
+          "$ref": "#/$defs/Time",
+          "description": "Virtual time at which the run ends. Every step happens before it."
+        }
+      },
+      "required": [
+        "at"
+      ],
+      "type": "object"
+    },
+    "Stream": {
+      "additionalProperties": false,
+      "description": "Bursts of packets between a phone and a host in the data network. The phone begins each one with\n`uplink`, and the host answers with `downlink`. Without `uplink`, the host begins by itself.",
+      "properties": {
+        "downlink": {
+          "$ref": "#/$defs/Burst",
+          "description": "What the host sends for each burst: an answer to `uplink`, or by itself without it. If\nabsent, nothing."
+        },
+        "every": {
+          "$ref": "#/$defs/TimeDrawn",
+          "description": "Time from one burst to the next. `{each_time: {average: 5s}}` makes it random."
+        },
+        "first": {
+          "$ref": "#/$defs/FirstFile",
+          "default": "every",
+          "description": "Time from the start of the stream to its first burst. `every` is as long as from one burst to\nthe next. `random` is a time within that, which each phone draws once."
+        },
+        "session": {
+          "default": 1,
+          "description": "Number of the data session that the stream uses. It runs while the phone has this one, and\nstarts over with the next.",
+          "format": "uint8",
+          "maximum": 15,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "uplink": {
+          "$ref": "#/$defs/Burst",
+          "description": "What the phone sends in each burst. If absent, the host begins by itself."
+        }
+      },
+      "required": [
+        "every"
+      ],
+      "type": "object"
+    },
+    "Subscription": {
+      "description": "What the core knows about a phone.",
+      "oneOf": [
+        {
+          "const": "valid",
+          "description": "Phone and core share the same key, derived from the seed.",
+          "type": "string"
+        },
+        {
+          "const": "wrong_key",
+          "description": "The core has a different key for this phone.",
+          "type": "string"
+        },
+        {
+          "const": "unknown",
+          "description": "The core does not know this phone.",
+          "type": "string"
+        }
+      ]
+    },
+    "TableFormat": {
+      "description": "A format of the event table. Each has the same rows.",
+      "oneOf": [
+        {
+          "const": "jsonl",
+          "description": "Lines of JSON.",
+          "type": "string"
+        },
+        {
+          "const": "parquet",
+          "description": "Apache Parquet.",
+          "type": "string"
+        }
+      ]
+    },
+    "TacText": {
+      "description": "Tracking area code: six hexadecimal digits.",
+      "pattern": "^[0-9A-Fa-f]{6}$",
+      "type": "string"
+    },
+    "Time": {
+      "description": "Virtual time: a whole number and one of the units ns, us, ms, s, min and h.",
+      "pattern": "^[0-9]+(ns|us|ms|s|min|h)$",
+      "type": "string"
+    },
+    "TimeDrawn": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Time"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Each phone draws one between these two and keeps it.",
+          "properties": {
+            "from": {
+              "$ref": "#/$defs/Time"
+            },
+            "to": {
+              "$ref": "#/$defs/Time"
+            }
+          },
+          "required": [
+            "from",
+            "to"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Each phone draws one of these and keeps it. The shares add up to 100%.",
+          "properties": {
+            "one_of": {
+              "additionalProperties": {
+                "$ref": "#/$defs/Percent"
+              },
+              "minProperties": 1,
+              "type": "object"
+            }
+          },
+          "required": [
+            "one_of"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Drawn anew for each burst.",
+          "properties": {
+            "each_time": {
+              "anyOf": [
+                {
+                  "additionalProperties": false,
+                  "description": "Each value between these two has the same chance.",
+                  "properties": {
+                    "from": {
+                      "$ref": "#/$defs/Time"
+                    },
+                    "to": {
+                      "$ref": "#/$defs/Time"
+                    }
+                  },
+                  "required": [
+                    "from",
+                    "to"
+                  ],
+                  "type": "object"
+                },
+                {
+                  "additionalProperties": false,
+                  "description": "Exponential, like the time between events that do not depend on each other. What is more than `at_most` becomes that.",
+                  "properties": {
+                    "at_most": {
+                      "$ref": "#/$defs/Time"
+                    },
+                    "average": {
+                      "$ref": "#/$defs/Time"
+                    }
+                  },
+                  "required": [
+                    "average"
+                  ],
+                  "type": "object"
+                },
+                {
+                  "additionalProperties": false,
+                  "description": "Log-normal: mostly small, with a few very large ones. What is more than `at_most` becomes that.",
+                  "properties": {
+                    "at_most": {
+                      "$ref": "#/$defs/Time"
+                    },
+                    "average": {
+                      "$ref": "#/$defs/Time"
+                    },
+                    "median": {
+                      "$ref": "#/$defs/Time"
+                    }
+                  },
+                  "required": [
+                    "median",
+                    "average"
+                  ],
+                  "type": "object"
+                }
+              ]
+            }
+          },
+          "required": [
+            "each_time"
+          ],
+          "type": "object"
+        }
+      ],
+      "description": "A value, or how each phone draws one."
+    },
+    "TimeOrNone": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Time"
+        },
+        {
+          "$ref": "#/$defs/NoLimit"
+        }
+      ]
+    },
+    "TimeOrRange": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Time",
+          "description": "Always the same."
+        },
+        {
+          "$ref": "#/$defs/TimeRange",
+          "description": "Drawn once for the step."
+        }
+      ],
+      "description": "A time, or a range from which the seed draws one, such as `{from: 1min, to: 5min}`."
+    },
+    "TimeRange": {
+      "additionalProperties": false,
+      "description": "Two times, of which the first is shorter.",
+      "properties": {
+        "from": {
+          "$ref": "#/$defs/Time",
+          "description": "The shortest time."
+        },
+        "to": {
+          "$ref": "#/$defs/Time",
+          "description": "What is drawn is shorter than this."
+        }
+      },
+      "required": [
+        "from",
+        "to"
+      ],
+      "type": "object"
+    },
+    "To": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Name",
+          "description": "This gNB."
+        },
+        {
+          "$ref": "#/$defs/Position",
+          "description": "This place."
+        },
+        {
+          "$ref": "#/$defs/Area",
+          "description": "A random place here."
+        }
+      ],
+      "description": "Where a step sends phones."
+    },
+    "Upf": {
+      "additionalProperties": false,
+      "description": "A UPF, and what it reaches.",
+      "properties": {
+        "gnbs": {
+          "description": "The gNBs that it reaches over N3. All if absent, and `[]` for none.",
+          "items": {
+            "$ref": "#/$defs/Name"
+          },
+          "type": "array",
+          "uniqueItems": true
+        },
+        "servers": {
+          "description": "The servers that it reaches over N6, by the names in `servers`, and `internet` for the one that\nis always there. All if absent, and `[]` for none.",
+          "items": {
+            "$ref": "#/$defs/Name"
+          },
+          "type": "array",
+          "uniqueItems": true
+        },
+        "slices": {
+          "description": "The slices whose data sessions it takes. All if absent.",
+          "items": {
+            "$ref": "#/$defs/SliceText"
+          },
+          "minItems": 1,
+          "type": "array",
+          "uniqueItems": true
+        },
+        "upfs": {
+          "description": "Other UPFs to which it is connected over N9. It is enough if one of the two says so. None if\nabsent. The core does not send packets this way yet.",
+          "items": {
+            "$ref": "#/$defs/Name"
+          },
+          "type": "array",
+          "uniqueItems": true
+        },
+        "weight": {
+          "description": "Its share of the data sessions, compared with the UPFs that the core could choose instead. For\nexample, one with 3 gets three times as many as one with 1. One with 0 is a spare, which only\ngets some if no other can. 1 if absent.",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "type": "object"
+    },
+    "UpfChoice": {
+      "description": "What decides which UPF a data session gets, among those that work, reach the gNB of the phone and\nserve the slice.",
+      "oneOf": [
+        {
+          "const": "nearest",
+          "description": "The nearest one, which is the one that reaches the fewest gNBs. Equally near ones share the\ndata sessions by weight.",
+          "type": "string"
+        },
+        {
+          "const": "weighted",
+          "description": "All share the data sessions by weight, however near they are.",
+          "type": "string"
+        }
+      ]
+    },
+    "UserTraffic": {
+      "additionalProperties": false,
+      "description": "How gNBs have to protect the packets of data sessions on the radio (TS 33.501 §6.6.1). The\nsimulated radio only signals it.",
+      "properties": {
+        "ciphering": {
+          "$ref": "#/$defs/Protection",
+          "default": "required",
+          "description": "Whether nobody can read them."
+        },
+        "integrity": {
+          "$ref": "#/$defs/Protection",
+          "default": "required",
+          "description": "Whether nobody can change the packets."
+        }
+      },
+      "type": "object"
+    },
+    "Who": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Names",
+          "description": "These."
+        },
+        {
+          "$ref": "#/$defs/Choice",
+          "description": "Some of them."
+        },
+        {
+          "$ref": "#/$defs/Link",
+          "description": "All messages between some nodes."
+        }
+      ],
+      "description": "Who does a step."
+    },
+    "WrittenProfile": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ProfileFile"
+        },
+        {
+          "$ref": "#/$defs/ChangedPreset"
+        }
+      ],
+      "description": "What phones are and do by themselves, or how that differs from a preset."
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "A Rusty Core scenario: one complete experiment.",
+  "properties": {
+    "capture": {
+      "$ref": "#/$defs/CaptureFile",
+      "description": "What to record."
+    },
+    "format": {
+      "const": 2,
+      "description": "Version of this file format, which is 2.",
+      "format": "uint32",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "gnbs": {
+      "additionalProperties": false,
+      "description": "Simulated base stations by name.",
+      "patternProperties": {
+        "^[a-z0-9-]{1,63}$": {
+          "$ref": "#/$defs/GnbFile"
+        }
+      },
+      "type": "object"
+    },
+    "groups": {
+      "additionalProperties": false,
+      "description": "Groups of simulated phones by name.",
+      "patternProperties": {
+        "^[a-z0-9-]{1,63}$": {
+          "$ref": "#/$defs/GroupFile"
+        }
+      },
+      "type": "object"
+    },
+    "limits": {
+      "$ref": "#/$defs/Limits",
+      "description": "What the network can carry, so that it can get full. If absent, everything arrives at once and nothing gets\nlost."
+    },
+    "network": {
+      "$ref": "#/$defs/NetworkFile",
+      "description": "The core network."
+    },
+    "phones": {
+      "additionalProperties": false,
+      "description": "Simulated phones by name.",
+      "patternProperties": {
+        "^[a-z0-9-]{1,63}$": {
+          "$ref": "#/$defs/PhoneFile"
+        }
+      },
+      "type": "object"
+    },
+    "profiles": {
+      "additionalProperties": false,
+      "description": "What phones of groups are and do by themselves, by the name of the profile.",
+      "patternProperties": {
+        "^([a-z0-9-]{1,63}|[a-z0-9_]{1,63}/[1-9][0-9]{0,3})$": {
+          "$ref": "#/$defs/WrittenProfile"
+        }
+      },
+      "type": "object"
+    },
+    "radio": {
+      "$ref": "#/$defs/RadioFile",
+      "description": "How well phones hear the gNBs. Needed for groups that move."
+    },
+    "seed": {
+      "description": "Start of every random stream. The same scenario, seed and version give\nthe same bytes.",
+      "format": "uint64",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "stop": {
+      "$ref": "#/$defs/StopFile",
+      "description": "When the run ends."
+    },
+    "timeline": {
+      "additionalProperties": false,
+      "description": "Everything that happens, by the name of the step. Steps at the same time happen in the\norder of their names.",
+      "patternProperties": {
+        "^[a-z0-9-]{1,63}$": {
+          "$ref": "#/$defs/StepFile"
+        }
+      },
+      "type": "object"
+    }
+  },
+  "required": [
+    "format",
+    "seed",
+    "network",
+    "gnbs",
+    "phones",
+    "timeline",
+    "capture",
+    "stop"
+  ],
+  "title": "Rusty Core scenario",
+  "type": "object"
+}

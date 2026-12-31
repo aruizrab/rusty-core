@@ -219,6 +219,9 @@ fn refuses_a_session_that_it_cannot_serve() {
             [not_up(5, cause), answer(&[], &[(5, cause)])]
         );
         assert_eq!(sessions(bench.gnb(), PHONE), []);
+        let has_way = !matches!(cause, Cause::Transport(_));
+        let away: Vec<_> = bench.gnb().out_of_reach().collect();
+        assert_eq!(away.is_empty(), has_way, "{away:?}");
     }
 }
 
@@ -711,6 +714,8 @@ mod modification {
 
     fn limit(ue_ambr: Option<Ambr>) -> UeContextModificationRequest {
         UeContextModificationRequest {
+            assistance: None,
+            reports: None,
             amf_ue_id: amf_id(7),
             ran_ue_id: RanUeNgapId(0),
             ue_ambr,
@@ -735,6 +740,7 @@ mod modification {
         assert_eq!(limit_of(&bench), Some(rates(5000)));
 
         let response = UeContextModificationResponse {
+            state: None,
             amf_ue_id: amf_id(7),
             ran_ue_id: RanUeNgapId(0),
             location: None,

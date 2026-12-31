@@ -296,7 +296,7 @@ fn a_refused_session_says_why() {
 #[test]
 fn a_function_that_restarts_has_nothing_left() {
     // No phone has anything to send or to ask again, so none notices.
-    let calm = changed(FAULTS, "every: 5s", "every: 1h\n      timing: steady");
+    let calm = changed(FAULTS, "every: {each_time: {average: 5s}}", "every: 1h");
     let (before, others) = calm.split_once("  lost-setup:").unwrap();
     let (others, after) = others.split_once("\ncapture:").unwrap();
     let crash = others.lines().find(|line| line.starts_with("  crash:"));

@@ -11,7 +11,6 @@ use std::net::Ipv4Addr;
 use std::time::Duration;
 
 use rusty_core_codec::{
-    load::Burst,
     nas::sm::{PduAddress, SmCause},
     ngap::{self, Cause, CauseRadioNetwork},
     pfcp::{self, NetworkInstance, Timestamp},
@@ -29,7 +28,7 @@ use rusty_core_sim::Sim;
 use rusty_core_smf::{self as smf, AddressRange, Smf};
 use rusty_core_types::{Dnn, PduSessionId, Supi};
 use rusty_core_udm::Udm;
-use rusty_core_ue::{self as ue, Command, Timing, Traffic};
+use rusty_core_ue::{self as ue, Command};
 use rusty_core_upf::{self as upf, Gnbs, Upf};
 
 const ONE_REGISTRATION: &str = include_str!("../../../../scenarios/one-registration.yaml");
@@ -130,10 +129,12 @@ impl Network {
 
     /// The same with what goes wrong on purpose, as in a scenario.
     fn with_steps(steps: &str) -> Self {
-        let scenario = ONE_REGISTRATION
-            .replacen("timeline:", &format!("timeline:{steps}"), 1)
-            .replace("at: 2s", "at: 1000s");
-        let scenario = Scenario::parse(&scenario).unwrap();
+        Self::of(&ONE_REGISTRATION.replacen("timeline:", &format!("timeline:{steps}"), 1))
+    }
+
+    /// The network of such a scenario, for as long as a test needs.
+    fn of(yaml: &str) -> Self {
+        let scenario = Scenario::parse(&yaml.replace("at: 2s", "at: 1000s")).unwrap();
         let original = Simulation::new(&scenario).unwrap();
         let node = |name: &str| {
             let mut names = original.names.iter();
@@ -201,6 +202,7 @@ impl Network {
         let company = DataNetwork::new(data_network::Config {
             upfs: [UPF].into(),
             host: HOST_OF_COMPANY,
+            takes_orders: false,
         });
         let company = AnyNode::DataNetwork(Box::new(company));
         sim.insert(COMPANY, company, Time::ZERO).unwrap();
@@ -210,12 +212,7 @@ impl Network {
             udm,
             gnb,
             phone: node("phone-1"),
-            supi: *scenario
-                .phones
-                .values()
-                .map(|phone| &phone.supi)
-                .next()
-                .unwrap(),
+            supi: scenario.every_phone().into_values().next().unwrap().supi,
         };
         let log = network.run(Duration::from_secs(2));
         assert!(
@@ -574,8 +571,14 @@ fn a_session_can_end_at_any_moment() {
         vec![(network.phone, command.into())]
     };
     let none: Excuse = |_| false;
-    let too_early: Excuse =
-        |event| matches!(event, Event::Smf(smf::Event::NothingToRelease { .. }));
+    // Before the session is there, the SMF can only refuse it, and then the phone asks again.
+    let too_early: Excuse = |event| match event {
+        Event::Smf(smf::Event::NothingToRelease { .. }) => true,
+        Event::Phone(ue::Event::SessionNotOpened { reason, .. }) => {
+            *reason == ue::SessionFailure::Rejected(SmCause::RequestRejectedUnspecified)
+        }
+        _ => false,
+    };
     let not_open_yet: Excuse =
         |event| matches!(event, Event::Phone(ue::Event::SessionNotClosed { .. }));
     let opened_again: Excuse =
@@ -632,22 +635,19 @@ fn a_session_can_end_at_any_moment() {
 /// Bursts that fall into the time without a connection are only late.
 #[test]
 fn traffic_goes_on_after_the_connection_ended() {
-    let mut network = Network::new();
+    let (before, after) = ONE_REGISTRATION.split_once("phones:").unwrap();
+    let (_, after) = after.split_once("timeline:").unwrap();
+    let group = "phones: {}
+groups:
+  phone:
+    count: 1
+    first_supi: imsi-999700000000001
+    gnbs: [gnb-1]
+    traffic: {app: {every: 1s, uplink: {packets: 2, octets: 100}, downlink: {packets: 2, octets: 100}}}
+timeline:
+  late: {at: 900s, who: phone-1, do: open_session}";
+    let mut network = Network::of(&format!("{before}{group}{after}"));
     network.open(1, None);
-    let burst = Burst::new(2, 100).unwrap();
-    let until = network.sim.now().after(Duration::from_secs(6));
-    network.command(Command::StartTraffic {
-        session: session(1),
-        to: HOST_ON_INTERNET,
-        traffic: Traffic {
-            every: Duration::from_secs(1),
-            timing: Timing::Steady,
-            uplink: burst,
-            downlink: Some(burst),
-            real: true,
-        },
-        until,
-    });
     network.run(Duration::from_millis(2500));
     network.lose_connection();
     let log = network.run(Duration::from_secs(5));
@@ -657,7 +657,8 @@ fn traffic_goes_on_after_the_connection_ended() {
         panic!("no phone");
     };
     let counts = phone.traffic();
-    assert_eq!((counts.sent.packets, counts.bursts_not_sent), (10, 0));
+    // One burst each second, also in those before.
+    assert_eq!((counts.sent.packets, counts.bursts_not_sent), (18, 0));
     assert_eq!(counts.received, counts.sent);
 }
 

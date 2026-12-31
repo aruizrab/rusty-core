@@ -49,6 +49,8 @@ fn release(ue_ids: UeNgapIds) -> ngap::UeContextReleaseCommand {
 
 fn context_request(amf: u64, ran: u32) -> ngap::InitialContextSetupRequest {
     ngap::InitialContextSetupRequest {
+        assistance: None,
+        reports: None,
         restrictions: None,
         amf_ue_id: amf_id(amf),
         ran_ue_id: ran.into(),

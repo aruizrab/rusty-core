@@ -1,6 +1,6 @@
 //! Phones that move, through the whole core, against `scenarios/moving-phones.yaml`.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::net::Ipv4Addr;
 use std::time::Duration;
 
@@ -290,7 +290,7 @@ fn a_sleeping_phone_is_called(example: &str, updates: u32) {
 #[test]
 fn a_phone_moves_the_same_whatever_happens_around_it() {
     let before = run(EXAMPLE);
-    let traffic = EXAMPLE.replace("device: smartphone", "device: camera");
+    let traffic = EXAMPLE.replace("simple_phone/1", "simple_camera/1");
     let more = traffic.replace(
         "count: 5\n    first_supi: imsi-999700000001001",
         "count: 9\n    first_supi: imsi-999700000001001",
@@ -311,6 +311,8 @@ struct Handovers {
     failed: Vec<gnb::Event>,
     /// Connections that ended for another reason than a handover.
     lost: Vec<gnb::ReleaseReason>,
+    /// Where steps sent phones.
+    goals: Vec<(NodeId, Position)>,
     /// How often a gNB asked for a handover on each path.
     paths: [u32; 2],
     /// How often a gNB heard that nothing more comes in a tunnel. Over Xn, both gNBs do.
@@ -345,6 +347,9 @@ impl Observer<AnyNode> for Handovers {
                 _ => {}
             },
             EventKind::Reported(Event::Phone(ue::Event::PingAnswered { .. })) => self.answers += 1,
+            EventKind::Reported(Event::Phone(ue::Event::Moves { to, .. })) => {
+                self.goals.push((event.node, *to));
+            }
             EventKind::Sent { message, .. } => {
                 let is_forwarded = matches!(message.with_keys(), Message::XnU(_));
                 self.forwarded += u32::from(is_forwarded);
@@ -405,10 +410,13 @@ fn packets_follow_the_phones() {
   far: {at: 0s, do: delay, by: 30ms, who: {interface: n6}}
   slow: {at: 0s, do: delay, by: 20ms, who: {interface: radio}}
   slower: {at: 0s, do: delay, by: 5ms, who: {interface: xn}}";
-    let traffic = "traffic: {every: 40ms, timing: steady, \
-                   uplink: {packets: 1, octets: 60}, downlink: {packets: 3, octets: 200}}";
+    let traffic = "traffic: {app: {every: 40ms, \
+                   uplink: {packets: 1, octets: 60}, downlink: {packets: 3, octets: 200}}}";
     let busy = EXAMPLE.replacen("timeline:", delays, 1);
-    let busy = busy.replace("device: smartphone", traffic);
+    let busy = busy.replace(
+        "    mobility:\n      model: r",
+        &format!("    {traffic}\n    mobility:\n      model: r"),
+    );
     let unconnected = busy.replace("    tracking_area", "    xn: []\n    tracking_area");
     for (yaml, is_connected) in [(busy, true), (unconnected, false)] {
         let scenario = Scenario::parse(&yaml).expect("a valid scenario");
@@ -452,7 +460,7 @@ groups:
     first_supi: imsi-999700000000001
     gnbs: [west, east]
     open_session_after: 1s
-    traffic: {{every: 20ms, timing: steady, uplink: {{packets: 1, octets: 100}}, downlink: {{packets: 5, octets: 200}}}}
+    traffic: {{app: {{every: 20ms, uplink: {{packets: 1, octets: 100}}, downlink: {{packets: 5, octets: 200}}}}}}
     points: [{{x: 100, y: 30}}, {{x: 900, y: 30}}]
     mobility: {{model: path, speed: 300km/h}}
 timeline:
@@ -1085,4 +1093,132 @@ fn a_session_can_open_while_its_phone_goes_to_another_gnb() {
         };
         assert_eq!(phone.data_sessions().count(), 2, "{yaml}");
     }
+}
+
+const ON_THE_MOVE: &str = include_str!("../../../../scenarios/on-the-move.yaml");
+
+/// Runs until the end, and checks that nobody lost a packet or a session.
+fn run_moves(yaml: &str) -> (Simulation, Handovers) {
+    let scenario = Scenario::parse(yaml).unwrap_or_else(|error| panic!("{yaml}{error:?}"));
+    let mut simulation = Simulation::new(&scenario).expect("a scenario that can run");
+    let mut log = Handovers::default();
+    let end = Time::ZERO.after(scenario.stop.at);
+    simulation.sim.run_until(end, &mut log);
+    assert_eq!(simulation.outcome().1, [""; 0]);
+    assert_eq!(simulation.wrong_steps(), [""; 0]);
+    assert_eq!(missed(&simulation), 0);
+    assert_eq!((&log.failed[..], &log.lost[..]), (&[][..], &[][..]));
+    (simulation, log)
+}
+
+/// The radio decides about the bus, and the operator about the camera.
+#[test]
+fn a_step_leads_phones_to_another_gnb_during_heavy_traffic() {
+    let unconnected = ON_THE_MOVE.replace("    tracking_area", "    xn: []\n    tracking_area");
+    for (yaml, over_xn) in [(ON_THE_MOVE, true), (&unconnected, false)] {
+        let (simulation, log) = run_moves(yaml);
+        let east = node(&simulation, "east");
+        for phone in ["bus-1", "bus-2", "bus-3", "bus-4", "bus-5", "camera-1"] {
+            let phone = node(&simulation, phone);
+            assert!(log.done.contains(&(phone, east)), "{phone}");
+        }
+        // Each visitor goes to a place of its own.
+        let visitors = simulation.names.iter();
+        let visitors = visitors.filter(|(_, name)| name.starts_with("visitors-"));
+        let visitors: BTreeSet<_> = visitors.map(|(id, _)| id).collect();
+        let goals = log.goals.iter().filter(|(id, _)| visitors.contains(id));
+        let goals: BTreeSet<_> = goals.map(|(_, to)| (to.x, to.y)).collect();
+        assert_eq!((visitors.len(), goals.len()), (20, 20));
+        assert_eq!(log.paths[usize::from(!over_xn)], 0);
+        assert!(log.paths[usize::from(over_xn)] >= 6);
+    }
+    let stays = ON_THE_MOVE.replace("  camera-changes", "  # camera-changes");
+    let (simulation, log) = run_moves(&stays);
+    let camera = node(&simulation, "camera-1");
+    assert!(log.done.iter().all(|(phone, _)| *phone != camera));
+}
+
+/// Each round leads somewhere else, whatever another step does between two rounds.
+#[test]
+fn commuters_go_to_another_place_each_time() {
+    let goals = |work: &str| {
+        let yaml = format!(
+            "
+format: 2
+seed: 1
+network: {{plmn: 999-70, slices: [\"1\"]}}
+radio: {{environment: urban_macro}}
+gnbs:
+  west: {{id: 000001/24, tracking_area: \"000001\", position: {{x: 0, y: 0}}}}
+phones: {{}}
+groups:
+  g:
+    count: 1
+    first_supi: imsi-999700000000001
+    gnbs: [west]
+    area: {{from: {{x: 0, y: 0}}, to: {{x: 9, y: 9}}}}
+timeline:
+  home:
+    at: 10s
+    who: g
+    do: move
+    to: {{from: {{x: 0, y: 0}}, to: {{x: 200, y: 200}}}}
+    speed: 100m/s
+    every: 20s
+    times: 4
+{work}capture: {{interfaces: []}}
+stop: {{at: 100s}}
+"
+        );
+        let (_, log) = run_moves(&yaml);
+        let goals: Vec<_> = log.goals.iter().map(|(_, to)| (to.x, to.y)).collect();
+        goals
+    };
+    let home = goals("");
+    let work = "  work: {at: 20s, who: g, do: move, every: 20s, times: 3, \
+                mobility: {model: random_waypoint, speed: 9m/s}, \
+                area: {from: {x: 400, y: 0}, to: {x: 600, y: 200}}}\n";
+    let both = goals(work);
+    assert_eq!((home.len(), both.len()), (4, 7));
+    assert_eq!(BTreeSet::from_iter(&both).len(), 7);
+    assert!(both.iter().step_by(2).eq(&home));
+}
+
+/// `at_gnb` finds phones that `validate` would refuse by their names.
+#[test]
+fn phones_that_never_hear_a_gnb_are_not_sent_there() {
+    let yaml = "
+format: 2
+seed: 1
+network: {plmn: 999-70, slices: [\"1\"]}
+radio: {environment: urban_macro}
+gnbs:
+  west: {id: 000001/24, tracking_area: \"000001\", position: {x: 0, y: 0}}
+  east: {id: 000002/24, tracking_area: \"000001\", position: {x: 600, y: 0}}
+phones:
+  solo: {supi: imsi-999700000009001, gnb: west}
+groups:
+  goes:
+    count: 1
+    first_supi: imsi-999700000000001
+    gnbs: [west, east]
+    area: {from: {x: 290, y: 0}, to: {x: 290, y: 0}}
+    open_session_after: 1s
+  stays:
+    count: 1
+    first_supi: imsi-999700000000101
+    gnbs: [west]
+    area: {from: {x: 290, y: 0}, to: {x: 290, y: 0}}
+    open_session_after: 1s
+timeline:
+  join: {at: 1s, who: [goes, stays, solo], do: register}
+  open: {at: 2s, who: solo, do: open_session}
+  order: {at: 5s, who: {at_gnb: west}, do: hand_over, to: east}
+  ping: {at: 6s, who: [solo, stays], do: ping}
+capture: {interfaces: []}
+stop: {at: 30s}
+";
+    let (simulation, log) = run_moves(yaml);
+    let went: BTreeSet<_> = log.done.iter().map(|(phone, _)| *phone).collect();
+    assert_eq!(went, BTreeSet::from([node(&simulation, "goes-1")]));
 }

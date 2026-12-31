@@ -12,10 +12,11 @@ use super::{
     PathSwitchRequestAcknowledge, PathSwitchRequestFailure, PduSessionResourceModifyRequest,
     PduSessionResourceModifyResponse, PduSessionResourceNotify, PduSessionResourceReleaseCommand,
     PduSessionResourceReleaseResponse, PduSessionResourceSetupRequest,
-    PduSessionResourceSetupResponse, SecurityContext, SessionToSetUp, SourceContainer, Transfer,
-    UeContextModificationFailure, UeContextModificationRequest, UeContextModificationResponse,
-    UeContextReleaseCommand, UeContextReleaseComplete, UeContextReleaseRequest, UplinkNasTransport,
-    UplinkRanStatusTransfer, ies::with_value, modification::SessionToModify,
+    PduSessionResourceSetupResponse, RrcInactiveTransitionReport, SecurityContext, SessionToSetUp,
+    SourceContainer, Transfer, UeContextModificationFailure, UeContextModificationRequest,
+    UeContextModificationResponse, UeContextReleaseCommand, UeContextReleaseComplete,
+    UeContextReleaseRequest, UplinkNasTransport, UplinkRanStatusTransfer, ies::with_value,
+    modification::SessionToModify,
 };
 use crate::nas;
 
@@ -35,8 +36,27 @@ const SOURCE_CONTAINER: u16 = 101;
 /// in the copy. If a future one holds a key, it has to be added here.
 #[must_use]
 pub fn without_keys(octets: &[u8]) -> Vec<u8> {
-    let Ok(received) = Message::decode(octets) else {
-        return vec![0; octets.len()];
+    let copy = readable_without_keys(octets);
+    copy.map_or_else(|| vec![0; octets.len()], |(copy, _)| copy)
+}
+
+/// What a message is, for those who do not need what it says.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Kind {
+    /// As [`Message::name`] gives it.
+    pub name: &'static str,
+    /// As [`Message::is_ue_associated`] gives it.
+    pub is_ue_associated: bool,
+}
+
+/// The same copy as [`without_keys`], and what the message is, without decoding it again. `None`
+/// if all octets of that copy are zero, so that nobody can read it.
+#[must_use]
+pub fn readable_without_keys(octets: &[u8]) -> Option<(Vec<u8>, Kind)> {
+    let received = Message::decode(octets).ok()?;
+    let kind = Kind {
+        name: received.message.name(),
+        is_ue_associated: received.message.is_ue_associated(),
     };
     let Parts { key, container, .. } = parts(&received.message);
     let copy = match container {
@@ -46,15 +66,13 @@ pub fn without_keys(octets: &[u8]) -> Vec<u8> {
         }
         None => Some(octets.to_vec()),
     };
-    let Some(mut copy) = copy else {
-        return vec![0; octets.len()];
-    };
+    let mut copy = copy?;
     if let Some(key) = key
         && replace(&copy.clone(), &mut copy, key.as_bytes(), &[0; 32]) == 0
     {
-        return vec![0; octets.len()];
+        return None;
     }
-    copy
+    Some((copy, kind))
 }
 
 /// A copy of an encoded [`SourceContainer`] with zeros in place of the radio message. That can
@@ -140,6 +158,8 @@ fn parts(message: &Message) -> Parts<'_> {
             guami: _,
             allowed_slices: _,
             security_capabilities: _,
+            assistance: _,
+            reports: _,
             key,
             restrictions: _,
             nas,
@@ -165,6 +185,8 @@ fn parts(message: &Message) -> Parts<'_> {
             sessions: _,
             allowed_slices: _,
             container,
+            assistance: _,
+            reports: _,
             guami: _,
             restrictions: _,
         }) => Parts {
@@ -185,6 +207,8 @@ fn parts(message: &Message) -> Parts<'_> {
             switched: _,
             released: _,
             allowed_slices: _,
+            assistance: _,
+            reports: _,
             diagnostics: _,
         }) => Parts {
             key: Some(next_hop),
@@ -315,10 +339,13 @@ fn parts(message: &Message) -> Parts<'_> {
             amf_ue_id: _,
             ran_ue_id: _,
             ue_ambr: _,
+            assistance: _,
+            reports: _,
         })
         | Message::UeContextModificationResponse(UeContextModificationResponse {
             amf_ue_id: _,
             ran_ue_id: _,
+            state: _,
             location: _,
             diagnostics: _,
         })
@@ -327,6 +354,12 @@ fn parts(message: &Message) -> Parts<'_> {
             ran_ue_id: _,
             cause: _,
             diagnostics: _,
+        })
+        | Message::RrcInactiveTransitionReport(RrcInactiveTransitionReport {
+            amf_ue_id: _,
+            ran_ue_id: _,
+            state: _,
+            location: _,
         })
         | Message::UeContextReleaseRequest(UeContextReleaseRequest {
             amf_ue_id: _,

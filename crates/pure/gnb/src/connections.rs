@@ -29,12 +29,12 @@ pub(crate) struct Connection {
     pub(crate) since: Time,
     /// The most that all its data sessions may use together, if the AMF or another gNB said so.
     pub(crate) limit: Option<Ambr>,
-    /// Whether it can use a second gNB.
-    #[serde(default)]
-    pub(crate) can_use_two: bool,
     /// What these sessions used of it so far, if the gNB keeps phones to it.
     #[serde(default)]
     pub(crate) used: BothWays,
+    /// Whether it can use a second gNB.
+    #[serde(default)]
+    pub(crate) can_use_two: bool,
     /// Made of the message that it connected with, to know a copy.
     #[serde(default)]
     first: Option<u64>,
@@ -114,8 +114,8 @@ impl Connections {
             amf_id: None,
             since: now,
             limit: None,
-            can_use_two,
             used: BothWays::default(),
+            can_use_two,
             first: digest(first),
         });
         ran_id
@@ -166,8 +166,8 @@ impl Connections {
             amf_id: Some(amf_id),
             since: now,
             limit: Some(limit),
-            can_use_two,
             used: BothWays::default(),
+            can_use_two,
             first: None,
         });
     }
@@ -213,8 +213,8 @@ impl Connections {
             amf_id,
             since: _,
             limit: _,
-            can_use_two: _,
             used: _,
+            can_use_two: _,
             first: _,
         } = connection;
         self.by_ran_id.insert(ran_id, connection);
@@ -265,6 +265,11 @@ impl Connections {
     pub(crate) fn of_amf_id(&self, amf_id: AmfUeNgapId) -> Option<Connection> {
         let ran_id = self.by_amf_id.get(&amf_id)?;
         self.by_ran_id.get(ran_id).copied()
+    }
+
+    /// All connections, also those whose phone is gone or on its way.
+    pub(crate) fn iter(&self) -> impl Iterator<Item = &Connection> {
+        self.by_ran_id.values()
     }
 
     /// The numbers of all connections, also of those whose phone is gone.

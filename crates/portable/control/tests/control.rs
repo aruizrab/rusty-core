@@ -710,7 +710,7 @@ fn restoring_a_run_with_too_much_under_way_fails() {
 #[test]
 fn a_burst_of_packets_does_not_keep_anybody_waiting() {
     let mut control = Control::default();
-    let traffic = "traffic: {every: 1s, uplink: {packets: 5000, octets: 100}}, real_packets: 100%";
+    let traffic = "traffic: {app: {every: {each_time: {average: 1s}}, uplink: {packets: 5000, octets: 100}}}, real_packets: 100%";
     let groups = format!(
         "groups:\n  a: {{count: 20, first_supi: imsi-999700000000901, gnbs: [gnb-1], \
          open_session_after: 100ms, {traffic}}}\ntimeline:\n  a: {{at: 0s, who: a, do: register}}\n"
@@ -1163,7 +1163,7 @@ fn every_call_of_the_definition_is_answered() {
     let files = prost_types::FileDescriptorSet::decode(DEFINITION).unwrap();
     let services = files.file.iter().flat_map(|file| &file.service);
     let methods: Vec<_> = services.flat_map(|service| &service.method).collect();
-    assert_eq!(methods.len(), 14);
+    assert_eq!(methods.len(), 16);
     let mut control = Control::default();
     for method in methods {
         assert!(!method.client_streaming());

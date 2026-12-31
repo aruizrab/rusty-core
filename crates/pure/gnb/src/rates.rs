@@ -60,7 +60,7 @@ impl Gnb {
         if rest.packets > 0
             && let Some(phone) = connection.phone
         {
-            let slice = self.sessions.get(id, session).map(|session| session.slice);
+            let slice = self.sessions.get(id, session).map(|it| it.slice);
             ctx.emit(|| Event::AboveRate {
                 phone,
                 session,

@@ -4,7 +4,7 @@ The [Dockerfile](../Dockerfile) packs the program into an image of about 25 MB: 
 scenarios and nothing else that runs, not even a shell. It needs no kernel module, no device and no preparation of the
 machine.
 
-Each release after v0.2.0 has an image, for x86-64 and ARM64: `ghcr.io/aruizrab/rusty-core:v0.3.0` for that version, and
+Each release after v0.2.0 has an image, for x86-64 and ARM64: `ghcr.io/aruizrab/rusty-core:v0.5.0` for that version, and
 `latest` for the newest official one. It holds the signed programs of the release, with the licenses of all that is in
 them.
 
@@ -13,13 +13,7 @@ docker pull ghcr.io/aruizrab/rusty-core:latest
 docker tag ghcr.io/aruizrab/rusty-core:latest rusty-core # The name that the rest of this page uses.
 ```
 
-To build it yourself instead, you need Docker and a clone of this repository, and some minutes:
-
-```sh
-docker build --tag rusty-core .
-```
-
-With either, read [who may attach](run.md#who-may-attach) before others can reach the command [`run`](run.md).
+Read [who may attach](run.md#who-may-attach) before others can reach the command [`run`](run.md).
 
 ## Verify
 
@@ -27,7 +21,7 @@ This checks that our release workflow made the image, and prints its version. It
 [GitHub CLI](https://cli.github.com), signed in to any account:
 
 ```sh
-image=ghcr.io/aruizrab/rusty-core:v0.3.0
+image=ghcr.io/aruizrab/rusty-core:v0.5.0
 gh attestation verify "oci://$image" --repo aruizrab/rusty-core \
   --signer-workflow aruizrab/rusty-core/.github/workflows/release.yml \
   --source-ref refs/heads/main
@@ -80,7 +74,19 @@ docker run --rm --user "$(id -u):$(id -g)" --volume "$PWD/runs:/runs" --volume "
 
 ## Connect simulators
 
-[compose.yaml](../compose.yaml) has three profiles, for Docker Compose on Linux. Ctrl+C ends them. After an update of your clone, add `--build` once.
+[compose.yaml](../compose.yaml) has three profiles, for Docker Compose on Linux. This gets the files that they need and the image of the
+same release, under the names that Compose looks for:
+
+```sh
+tag=v0.5.0
+curl -fsSL https://github.com/aruizrab/rusty-core/archive/refs/tags/$tag.tar.gz | tar -xz
+cd rusty-core-${tag#v}
+docker pull ghcr.io/aruizrab/rusty-core:$tag
+docker tag ghcr.io/aruizrab/rusty-core:$tag rusty-core-core
+docker tag ghcr.io/aruizrab/rusty-core:$tag rusty-core-core-for-simulators
+```
+
+Without the last three lines, Compose builds the core from source. In that directory, start one of these. Ctrl+C ends it.
 
 | Command | Starts |
 |---|---|
@@ -141,3 +147,14 @@ docker run --rm --network host --user "$(id -u):$(id -g)" --cap-drop ALL --cap-a
 It runs as a normal user, number 65532 unless you choose another, and works with a file system that it cannot change.
 The only right that it can use is `NET_RAW`, for [its own SCTP](sctp.md). Docker grants it by default. Without it the
 container starts too, simulates, and can still use the SCTP of the kernel for radios.
+
+## Build it yourself
+
+To change Rusty Core, or for what is not in a release yet, build the image in a clone of this repository. It takes some minutes:
+
+```sh
+docker build --tag rusty-core .
+```
+
+Add `--build` once to `docker compose` after an update of your clone, and if you used the image of a release [with
+simulators](#connect-simulators) before. Otherwise it goes on with the image that it has.

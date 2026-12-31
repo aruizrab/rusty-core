@@ -40,7 +40,7 @@ groups:
     first_supi: imsi-999700000001001
     gnbs: [gnb-1]
     open_session_after: 100ms
-    traffic: {every: 1s, uplink: {packets: 1, octets: 100}}
+    traffic: {app: {every: 1s, uplink: {packets: 1, octets: 100}}}
 capture: {interfaces: []}
 stop: {at: 30min}
 timeline:

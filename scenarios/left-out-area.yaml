@@ -60,9 +60,7 @@ groups:
       model: path
       speed: 50km/h
     traffic:
-      every: 1s
-      timing: steady
-      uplink: {packets: 1, octets: 200}
+      app: {every: 1s, uplink: {packets: 1, octets: 200}}
 
 timeline:
   start: {at: 1s, do: register, who: [bus, readers]}

@@ -17,6 +17,10 @@ use wasm_bindgen::prelude::wasm_bindgen;
 /// milliseconds.
 const SLICE: u32 = 1_000;
 
+/// What callers of the API learn who want to record a run.
+const NO_RECORDING: &str = "a core in the browser does not record its runs itself. SaveRun, and give \
+                            that to Core.record, which makes the same dataset";
+
 /// A core with its runs and the streams that the page reads.
 #[wasm_bindgen]
 #[derive(Default)]
@@ -77,7 +81,7 @@ impl Core {
     #[must_use]
     pub fn new() -> Self {
         Self {
-            control: Control::new(Limits::default()),
+            control: Control::new(Limits::default()).without_recordings(NO_RECORDING.to_owned()),
             streams: BTreeMap::new(),
         }
     }

@@ -34,7 +34,8 @@ use rusty_core_types::PduSessionId;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    Command, Ctx, Downlink, Event, Gnb, Message, Timer,
+    Command, Ctx, Downlink, Event, Gnb, Message, Timer, WhyNoHandover,
+    handover::Reason,
     xn::{WRONG_STATE, send_xn},
 };
 
@@ -268,9 +269,20 @@ impl Gnb {
 
     /// Whoever operates the network wants something.
     pub(crate) fn obey(&mut self, command: Command, ctx: &mut Ctx<'_>) {
+        if self.keeps_command(&command, ctx) {
+            return;
+        }
         match command {
             Command::AddNeighbor { gnb, neighbor } => self.add_neighbor(gnb, neighbor, ctx),
             Command::TakePhones(most) => self.set_most_phones(most),
+            Command::HandOver { phone, to, hears } => {
+                let is_possible = hears.then_some(()).ok_or(WhyNoHandover::NotHeard);
+                let started =
+                    is_possible.and_then(|()| self.hand_over(phone, to, Reason::Operator, ctx));
+                if let Err(why) = started {
+                    ctx.emit(|| Event::HandoverNotStarted { phone, to, why });
+                }
+            }
             Command::AddSecond {
                 phone,
                 gnb,
@@ -917,6 +929,9 @@ impl Gnb {
             return;
         };
         second.is_quiet = activity == Activity::Inactive;
+        if second.is_quiet {
+            self.note_use_at_second(id, ctx.now());
+        }
         self.second_has_reported(id, ctx);
     }
 
