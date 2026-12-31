@@ -307,6 +307,11 @@ impl Simulation {
         let traffic = traffic(new, &directory)?;
 
         let texts = |names: Vec<&Name>| names.into_iter().map(ToString::to_string).collect();
+        let (listed, groups): (Vec<_>, Vec<_>) =
+            (new.groups.iter()).partition(|(_, group)| group.is_listed);
+        let listed = listed.into_iter().map(|(name, _)| name);
+        let mut phones: Vec<_> = new.phones.keys().chain(listed).collect();
+        phones.sort();
         let neighbors = self.new_neighbors(&all);
         self.names.insert(TIMELINE, TIMELINE_NAME.to_owned());
         let names = nodes.iter().map(|(id, name, _)| (*id, name.clone()));
@@ -317,8 +322,8 @@ impl Simulation {
             node: TIMELINE,
             cause: None,
             event: Event::Changed(Change {
-                phones: texts(new.phones.keys().collect()),
-                groups: texts(new.groups.keys().collect()),
+                phones: texts(phones),
+                groups: texts(groups.into_iter().map(|(name, _)| name).collect()),
                 steps: texts(new.timeline.keys().collect()),
             }),
         };

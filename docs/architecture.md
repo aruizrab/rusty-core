@@ -61,7 +61,7 @@ replays the run up to there ([ADR 17](adr/0017-snapshots.md)).
 | NSACF | Built. It counts the phones and the data sessions in slices that a scenario gives a limit, and lets nobody in once one is full ([scenarios](scenarios.md#slices-that-are-full)) |
 | PCF | Built. It decides what data sessions may do, and how much all those of a phone may use together, also when that changes while they are open, if the scenario has one. Without it, the subscription does |
 | Limits of cells, links and functions, off by default ([ADR 22](adr/0022-limits-and-congestion.md)) | Built in `crates/pure/limits` and `crates/portable/setup`. A scenario can set and change them |
-| Radio model: path loss, shadows, signal strength and A3 events, in the style of TR 38.901 | Built in `crates/pure/radio`. Phones of a group can move by it and choose their gNB, also with a handover over N2 or Xn |
+| Radio model: path loss, shadows, signal strength and A3 events, in the style of TR 38.901 | Built in `crates/pure/radio`. Phones with a place can move by it and choose their gNB, also with a handover over N2 or Xn |
 | NRF | Milestone "The core runs on a Kubernetes cluster", when functions first need to find each other |
 | NWDAF subset | Milestone "The core analyses its own data", after all others |
 

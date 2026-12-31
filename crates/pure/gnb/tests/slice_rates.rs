@@ -93,6 +93,8 @@ impl Phone {
             },
             key: ngap::KGnb::from_bytes([0xAB; 32]),
             nas: None,
+            assistance: None,
+            reports: None,
             slice_rates: slices,
         });
         Self(bench)

@@ -250,11 +250,12 @@ pub struct Phone {
     /// gives it the default one.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub requested_slices: Vec<Snssai>,
-    /// Its contract, one of [`Scenario::contracts`]. If absent, the usual rates count for it.
-    #[serde(skip_serializing_if = "Option::is_none")]
+    /// Its contract, one of [`Scenario::contracts`]. If absent, the usual rates count for it. This is not a
+    /// part of the hash, because no phone in [`Scenario::phones`] has one.
+    #[serde(skip)]
     pub contract: Option<Name>,
-    /// How it moves, if its group says so. This is not a part of the hash, because no listed
-    /// phone has it.
+    /// How it moves, if it is somewhere. This is not a part of the hash, because no phone in
+    /// [`Scenario::phones`] has it.
     #[serde(skip)]
     pub movement: Option<Box<Movement>>,
 }

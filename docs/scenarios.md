@@ -264,12 +264,12 @@ that support JSON Schema use it for completion when the file starts with:
 | `format` | Version of the file format, always 2. For older files, see [Files in format 1](#files-in-format-1) |
 | `seed` | Start of all random streams |
 | `network` | Identity of the network, its slices, its [UPFs and servers](#upfs-and-servers), how it protects signaling, and its [equipment register](#devices-that-are-not-allowed) |
-| `radio` | How well phones hear the gNBs, for groups that [move](#movement). Can be absent |
+| `radio` | How well phones hear the gNBs, for phones that have a place or [move](#movement). Can be absent |
 | `limits` | What cells and links [can carry](#limits-of-the-network), and how much time core functions need. Can be absent, and then nothing has a limit |
 | `gnbs` | Simulated base stations, by name |
-| `phones` | Simulated phones, by name, and whether the core knows them |
+| `phones` | Simulated phones, by name, and what is [special about each one](#single-phones) |
 | `contracts` | What the network lets phones do, by the name of the [contract](#contracts). Can be absent |
-| `profiles` | What phones of groups are and do by themselves, by the name of the [profile](#profiles). Can be absent |
+| `profiles` | What phones are and do by themselves, by the name of the [profile](#profiles). Can be absent |
 | `groups` | [Groups](#groups) of phones that belong together. Can be absent |
 | `timeline` | What happens and when, as [steps](#steps) with names: what phones do, what goes [wrong](#faults) on purpose, and what the operator of the network changes |
 | `capture` | Interfaces to record, whether to export the test keys, whether to add a [decrypted copy](datasets.md#encrypted-messages) of N1, how often to [measure](datasets.md#measurements), and in which [formats](datasets.md#events) to write the events |
@@ -288,7 +288,7 @@ phone, a group, a UPF and a server cannot share a name. Nor can one be called `a
 be called `upf`.
 
 Subscriber keys are not in the file. They are generated from the seed. Every
-phone may use all slices of the network, at most 16, unless its group or its profile has a `slice`. The
+phone may use all slices of the network, at most 16, unless it, its group or its profile has a `slice`. The
 lowest one is its default, which it gets when it does not ask for a slice.
 
 [Slices](#slices) says how a phone asks for others.
@@ -1124,10 +1124,43 @@ timeline:
   of its values. A group can also name one without a profile: `profile: simple_phone/1`.
 - **Where phones are is up to the group**, and how they move to the profile. So one group can have cameras that stand
   still and people who walk, in the same `area`.
-- **Phones in `phones` have no profile yet** ([#990](https://github.com/aruizrab/rusty-core/issues/990)). For a single phone with one, make a
-  group with `count: 1`.
+- **A [single phone](#single-phones) can have a profile too**, but only one.
 
 The dataset says [which phone has which profile](datasets.md#phones).
+
+### Single phones
+
+A phone in the section `phones` has a name of its own. It can do all that a phone of a group can, so use it if you want to say
+exactly where a phone is. Try [`single-phones.yaml`](../scenarios/single-phones.yaml).
+
+```yaml
+phones:
+  anna:
+    supi: imsi-999700000000001
+    gnbs: [west, east]
+    position: {x: 60, y: 30}
+    profile: simple_phone/1
+  bus:
+    supi: imsi-999700000000002
+    gnbs: [west, east]
+    points: [{x: 0, y: 10}, {x: 500, y: 10}]
+    mobility: {model: path, speed: 50km/h}
+    open_session_after: 1s
+  spare: {supi: imsi-999700000000003, gnb: west}
+```
+
+| Key | Says | If absent |
+|---|---|---|
+| `supi` | Its permanent identity | Required |
+| `gnb` | The gNB that it connects to | `gnbs` is required |
+| `gnbs` | The gNBs that it can use, in place of `gnb`. Several need one of the next three keys | `gnb` is required |
+| `position` | The place where it stays, unless a [step](#moving-phones-during-a-run) sends it somewhere | It has no such place |
+| `area`, `points` | Where it is or moves, as for a [group](#movement). Only one of these and `position` is possible | It has no such place |
+| `profile` | The name of its [profile](#profiles) or [preset](presets.md) | It has the keys of a profile itself |
+
+It can also have all keys of a [group](#groups) that are marked with P. With `profile`, the same rule as for groups says which of them
+it can still have. Without a place, it always hears its gNB. `real_packets` is only for groups, because it is a share of
+their phones: a single phone sends every packet.
 
 ### Contracts
 
@@ -1165,7 +1198,7 @@ timeline:
 - **`contract` is a name, a list for equal parts, or names with shares**, as `profile` is. A group can have it, or a
   profile, but not both for one phone. A phone in `phones` can have the name of one.
 - **How many phones have a contract is exact**, among the phones that this `contract` is for: those of the group, or all
-  phones with the profile in all groups together. Which ones these are is random and has nothing to do with their
+  phones with the profile together. Which ones these are is random and has nothing to do with their
   profiles. `validate` prints a hint if a share is too small for anybody. Phones that are [added to a live run](control-api.md#calls) share a mix only with those that are added at the
   same time, so nobody gets another contract because of them.
 - **With at least one contract, everybody keeps to all rates**, as [Rates that are kept](#rates-that-are-kept) says. For a phone
@@ -1347,7 +1380,8 @@ the handover. The phone then stays at its gNB, and the next measurement can star
 
 #### Moving phones during a run
 
-Steps can send the phones of a group with `area` or `points` somewhere, or only one of them, such as `bus-2`. Try
+Steps can send phones that have a place somewhere: those of a group with `area` or `points`, only one of them, such as `bus-2`, or a
+[single phone](#single-phones). Try
 [`on-the-move.yaml`](../scenarios/on-the-move.yaml), in which phones change their gNB while they get videos.
 
 ```yaml
@@ -1384,7 +1418,7 @@ timeline:
 - **In a step that repeats**, each round of `to` with an area leads each phone to another random place in it.
 - Handovers follow from what the phones hear on their way, as always.
 
-`hand_over` tells the gNB of each phone to hand it over to the gNB in `to`, one of the `gnbs` of its group, over
+`hand_over` tells the gNB of each phone to hand it over to the gNB in `to`, one of its own `gnbs` or those of its group, over
 [Xn](#xn) or through the AMF (TS 23.502 §4.9.1). It does not wait until the phone hears that one better, nor for a pause
 after a failure. What the phone hears then counts as before: if its old gNB is clearly better, it goes back as
 soon as `time_to_trigger` has passed. To keep it there, choose a place where neither is.

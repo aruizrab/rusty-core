@@ -194,12 +194,6 @@ impl Addition {
             let waits = portions.map(|portion| portion.profile.open_session_after);
             habits.insert_mixed(row, mix, waits.collect());
         }
-        for (name, phone) in &scenario.phones {
-            if let Some(contract) = &phone.contract {
-                let row = directory.find(name)?;
-                kinds.contracts.insert(row, contract.clone());
-            }
-        }
         let contracts = scenario.group_contracts();
         for (name, mix) in contracts.mixes() {
             let row = directory.find(name)?;
