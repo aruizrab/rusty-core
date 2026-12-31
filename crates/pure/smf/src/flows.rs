@@ -59,6 +59,11 @@ impl Numbers {
         Self(self.0 & !other.0)
     }
 
+    /// Those that are in both.
+    pub(crate) const fn common(self, other: Self) -> Self {
+        Self(self.0 & other.0)
+    }
+
     /// These without those, one by one.
     fn without(self, other: Self) -> impl Iterator<Item = Qfi> {
         let left = self.except(other);
@@ -114,6 +119,24 @@ impl Flows {
     pub(crate) fn iter(&self) -> impl Iterator<Item = (Qfi, &FlowRule)> {
         let flows = self.0.iter().flat_map(|flows| flows.iter());
         flows.map(|(flow, rule)| (*flow, rule))
+    }
+
+    /// The same, but some keep the quality and the rates that they have in `before`.
+    pub(crate) fn keeping(&self, flows: Numbers, before: &Self) -> Self {
+        let rules = self.iter().map(|(flow, rule)| {
+            let earlier = before.get(flow).filter(|_| flows.has(flow));
+            let rule = earlier.map_or_else(
+                || rule.clone(),
+                |earlier| FlowRule {
+                    qos: earlier.qos,
+                    rates: earlier.rates,
+                    notifies: earlier.notifies,
+                    ..rule.clone()
+                },
+            );
+            (flow, rule)
+        });
+        Self::from(rules.collect())
     }
 
     /// The same without some.

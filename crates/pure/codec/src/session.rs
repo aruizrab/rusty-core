@@ -134,6 +134,15 @@ pub struct FlowRates {
     pub maximum_uplink: BitRate,
 }
 
+impl FlowRates {
+    /// Whether these guarantee at least as much as the others, in both directions.
+    #[must_use]
+    pub fn guarantee(self, others: Self) -> bool {
+        self.guaranteed_downlink >= others.guaranteed_downlink
+            && self.guaranteed_uplink >= others.guaranteed_uplink
+    }
+}
+
 /// Says which packets of a session with IPv4 belong together, for example those of one app: all of
 /// the values that are there have to fit, in both directions. That is what the filters of 3GPP have in
 /// common, which are text for the UPF and octets for the phone.

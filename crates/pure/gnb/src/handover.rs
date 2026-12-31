@@ -169,6 +169,11 @@ impl Handovers {
         self.stage(id) == Some(Stage::Left)
     }
 
+    /// Whether the phone goes to another gNB, or gets ready for that.
+    pub(crate) fn is_under_way(&self, id: RanUeNgapId) -> bool {
+        matches!(self.stage(id), Some(Stage::Preparing(_) | Stage::Left))
+    }
+
     pub(crate) fn stage(&self, id: RanUeNgapId) -> Option<Stage> {
         self.leaving.get(&id).map(|leaving| leaving.stage)
     }
@@ -521,10 +526,10 @@ impl Gnb {
             return;
         };
         let moving = command.moving.as_deref().unwrap_or_default();
+        self.leave_second_behind(ran_ue_id, SecondCause::MnMobility, ctx);
         self.forward_through_upf(phone, ran_ue_id, moving);
         self.deliver_before_leaving(ran_ue_id, ctx);
         self.handovers.enter(ran_ue_id, Stage::Left, ctx);
-        self.end_second(ran_ue_id, SecondCause::MnMobility, ctx);
         let without = self.stay_behind(ran_ue_id, |id| moving.iter().any(|it| it.session == id));
         let downlink = Downlink::HandOver {
             to,
@@ -662,6 +667,7 @@ impl Gnb {
         if let Some(phone) = connection.phone {
             ctx.emit(|| Event::HandoverFailed { phone, cause });
         }
+        self.settle_paths(connection.ran_id, ctx);
     }
 
     /// Another gNB wants to send a phone here (§8.4.2). This one can take it if at least

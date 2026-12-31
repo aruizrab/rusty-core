@@ -47,6 +47,10 @@ pub struct DataSession {
     /// that.
     #[serde(default)]
     pub used: SmallMap<Qfi, BothWays>,
+    /// Flows that it had or was asked for, and does not have. The phone may still use them, because it hears of
+    /// that later, or has packets under way.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub gone: Vec<Qfi>,
 }
 
 /// The data sessions of all phones. No two have the same tunnel.
@@ -170,6 +174,16 @@ impl DataSessions {
         self.has_changed = true;
         self.tunnels.insert(session.downlink, (phone, id));
         self.by_phone.entry(phone).or_default().insert(id, session);
+    }
+
+    /// The UPF should send the packets for the phone in another tunnel of this gNB.
+    pub(crate) fn change_downlink(&mut self, phone: RanUeNgapId, id: PduSessionId, downlink: Teid) {
+        let sessions = self.by_phone.get_mut(&phone);
+        if let Some(session) = sessions.and_then(|sessions| sessions.get_mut(&id)) {
+            self.tunnels.remove(&session.downlink);
+            self.tunnels.insert(downlink, (phone, id));
+            session.downlink = downlink;
+        }
     }
 
     /// The UPF gets the packets of the phone somewhere else now.
@@ -468,7 +482,7 @@ impl Gnb {
             Ok((policy, protected))
         });
         let security = security.transpose()?;
-        let no_room = self.find_room((ran_ue_id, session, slice), &mut flows, ctx);
+        let no_room = self.find_room((ran_ue_id, session, slice), &mut flows, &[], ctx);
         failed_flows.extend(no_room);
         if flows.is_empty() {
             return Err(failure(CauseRadioNetwork::RadioResourcesNotAvailable));
@@ -483,6 +497,7 @@ impl Gnb {
             security,
             flows,
             used: SmallMap::default(),
+            gone: failed_flows.iter().map(|(flow, _)| *flow).collect(),
         };
         let admitted = Admitted {
             downlink: self.tunnel_to(downlink),
@@ -507,7 +522,7 @@ impl Gnb {
             return;
         };
         self.sessions_change(connection, ctx);
-        self.remove_session(connection.ran_id, session, ctx);
+        self.remove_session(connection.ran_id, session, false, ctx);
         ctx.emit(|| Event::SessionReleased { phone, session });
         // A phone that rests finds out when it uses the session.
         if !self.rests.has(connection.ran_id) {
@@ -561,7 +576,7 @@ impl Gnb {
         }
         let mut released = Vec::new();
         for session in sessions {
-            let was_there = self.remove_session(ran_ue_id, session, ctx);
+            let was_there = self.remove_session(ran_ue_id, session, false, ctx);
             if let (true, Some(phone)) = (was_there, connection.phone) {
                 ctx.emit(|| Event::SessionReleased { phone, session });
                 if !is_told {

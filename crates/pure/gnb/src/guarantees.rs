@@ -178,11 +178,13 @@ impl Gnb {
     }
 
     /// Leaves only those flows for a session for which there is room, or for which less important ones of others
-    /// make room now. Returns the rest. The more important ones choose first.
+    /// make room now. Returns the rest, which stay as they were if the session has them already. The more important
+    /// ones choose first. The session gives the `released` ones back.
     pub(crate) fn find_room(
         &mut self,
         (phone, session, slice): (RanUeNgapId, PduSessionId, Snssai),
         flows: &mut Vec<QosFlow>,
+        released: &[Qfi],
         ctx: &mut Ctx<'_>,
     ) -> Vec<(Qfi, Cause)> {
         let capacity = self.config.capacity;
@@ -190,9 +192,10 @@ impl Gnb {
         if capacity == Capacity::default() || !has_rates {
             return Vec::new();
         }
-        let is_new = |id| flows.iter().any(|flow| flow.id == id);
         let mut placed: Vec<_> = self.placed().collect();
-        placed.retain(|it| (it.phone, it.session) != (phone, session) || !is_new(it.flow.id));
+        placed.retain(|it| {
+            (it.phone, it.session) != (phone, session) || !released.contains(&it.flow.id)
+        });
         let mut sum = (placed.iter()).fold(Sum::default(), |sum, it| sum.with(it.rates));
         // The least important ones first, and of those, the ones of the phones that came last.
         placed.sort_by_key(|it| Reverse((it.flow.arp.priority, it.phone, it.session, it.flow.id)));
@@ -204,10 +207,18 @@ impl Gnb {
         wanted.sort_by_key(|(flow, _)| flow.arp.priority);
         let mut refused = Vec::new();
         for (flow, rates) in wanted {
+            let mut own = (placed.iter()).filter(|it| (it.phone, it.session) == (phone, session));
+            let before = own.find(|it| it.flow.id == flow.id).map(|it| it.rates);
+            let others = before.map_or(sum, |before| sum.without(before));
+            if before.is_some_and(|before| before.guarantee(rates)) {
+                // It keeps its place, also in a cell that carries less by now.
+                sum = others.with(rates);
+                continue;
+            }
             let ended = self.places_for(
                 &flow,
                 &placed,
-                (sum.with(rates), capacity),
+                (others.with(rates), capacity),
                 (phone, session),
             );
             let Some(ended) = ended else {
@@ -222,7 +233,7 @@ impl Gnb {
                 });
                 continue;
             };
-            sum = sum.with(rates);
+            sum = others.with(rates);
             for it in ended {
                 sum = sum.without(it.rates);
                 placed.retain(|other| {
@@ -314,8 +325,7 @@ impl Gnb {
         else {
             return;
         };
-        data.flows.retain(|other| other.id != flow.id);
-        data.used.remove(&flow.id);
+        data.end_flow(flow.id);
         let slice = data.slice;
         self.seconds.note_change(id, session);
         ctx.emit(|| Event::FlowEnded {
