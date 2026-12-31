@@ -49,6 +49,18 @@ enum State {
     Deleting(Seid),
 }
 
+impl Session {
+    /// What the UPF calls it.
+    pub(crate) const fn remote(&self) -> Option<Seid> {
+        match self.state {
+            State::Establishing { .. } => None,
+            State::Ready(remote) | State::Modifying { remote, .. } | State::Deleting(remote) => {
+                Some(remote)
+            }
+        }
+    }
+}
+
 impl Smf {
     /// Asks a UPF to create a session, and returns the identifier that events name it
     /// by. [`Event::SessionEstablished`], [`Event::SessionRefused`] or

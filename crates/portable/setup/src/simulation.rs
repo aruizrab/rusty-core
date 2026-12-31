@@ -105,7 +105,8 @@ impl Simulation {
             simulation.names.insert(TIMELINE, TIMELINE_NAME.to_owned());
         }
         let refused = refused(scenario, &directory)?;
-        let mut limits = Limits::new(&network_limits(scenario), scenario.limits.full_after);
+        let usual = network_limits(scenario, |name| directory.node(name))?;
+        let mut limits = Limits::new(&usual, scenario.limits.full_after);
         limits.add(Changes::new(scenario, 0, |name| directory.node(name))?);
         *simulation.sim.hook_mut() = Between {
             expected: Expected::new(scenario, refused, traffic(scenario, &directory)?),
@@ -215,6 +216,17 @@ impl Simulation {
     #[must_use]
     pub fn steps_to_come(&self) -> Vec<(Option<Time>, u32, Option<NodeId>)> {
         self.sim.hook().timeline.to_come()
+    }
+
+    /// The numbers of the steps that do nothing any more, because they have ended or will never begin.
+    #[must_use]
+    pub fn steps_over(&self) -> BTreeSet<u32> {
+        let Between {
+            timeline, faults, ..
+        } = self.sim.hook();
+        let going_on: BTreeSet<_> = timeline.can_begin().chain(faults.that_strike()).collect();
+        let steps = self.steps.iter().zip(0..).map(|(_, step)| step);
+        steps.filter(|step| !going_on.contains(step)).collect()
     }
 
     /// Whether the network has limits, or a step gets in the way of nodes that do what they should, also

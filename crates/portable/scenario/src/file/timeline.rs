@@ -10,14 +10,15 @@ use schemars::JsonSchema;
 use serde::Deserialize;
 
 use super::flows::{FlowFile, FlowFiles, into_flows};
+use super::functions::{Count, FunctionChangeFile, MakesWait, Room, UserPlaneChangeFile};
 use super::limits::{ChangeFile, Changed, ChangedSchema, Phones, Place, Usual};
 use super::moves::{Nowhere, ToFile};
 use super::radio::{AreaFile, MobilityFile, Points, PositionFile, Speed};
 use super::spread::{StageFile, check_more_than_zero};
 use super::start::{SpanFile, WhenFile, Window, Windows};
 use super::user_plane::{Gnbs, chosen_server};
-use super::values::{FiveQiNumber, Rate, Size, TacText};
-use super::who::{Known, Link, Members, Names, WhoFile};
+use super::values::{FiveQiNumber, Rate, TacText};
+use super::who::{Filter, Known, Link, Members, Names, WhoFile};
 use super::{
     DEFAULT_SESSION, DnnText, File, NO_XN, Percent, Problems, SliceText, TIMELINE, Time, Word,
     place, present, without_default,
@@ -219,15 +220,29 @@ pub(super) struct StepFile {
     #[serde(default, deserialize_with = "present")]
     #[schemars(with = "ChangedSchema<Time>", transform = without_default)]
     delay: Option<Spanned<Changed<Time>>>,
-    /// How much can wait after `change_limits`, for a link or for each phone of a cell. As before if absent.
+    /// How much can wait after `change_limits`, for a link or for each phone of a cell, or how many messages for a
+    /// function. As before if absent.
     #[serde(default, deserialize_with = "present")]
-    #[schemars(with = "ChangedSchema<Size>", transform = without_default)]
-    queue: Option<Spanned<Changed<Size>>>,
+    #[schemars(with = "ChangedSchema<Room>", transform = without_default)]
+    queue: Option<Spanned<Changed<Room>>>,
     /// The most phones that can be connected to the gNB after `change_limits`. As before if absent. Nobody has to
     /// leave.
     #[serde(default, deserialize_with = "present")]
     #[schemars(with = "ChangedSchema<Phones>", transform = without_default)]
     phones: Option<Spanned<Changed<Phones>>>,
+    /// How many messages the function handles at the same time after `change_limits`. As before if absent.
+    #[serde(default, deserialize_with = "present")]
+    #[schemars(with = "ChangedSchema<Count>", transform = without_default)]
+    at_once: Option<Spanned<Changed<Count>>>,
+    /// How long the function needs for each message after `change_limits`. A share also counts for the messages in
+    /// `times`, anything else holds for them too. As before if absent.
+    #[serde(default, deserialize_with = "present")]
+    #[schemars(with = "ChangedSchema<Time>", transform = without_default)]
+    time: Option<Spanned<Changed<Time>>>,
+    /// What the UPF can do with user packets after `change_limits`. As before if absent.
+    #[serde(default, deserialize_with = "present")]
+    #[schemars(with = "UserPlaneChangeFile", transform = without_default)]
+    user_plane: Option<Spanned<UserPlaneChangeFile>>,
     /// The number that says how `change_policy` lets traffic be treated (5QI). As before if
     /// absent.
     #[serde(default, deserialize_with = "present")]
@@ -343,8 +358,9 @@ pub(super) enum ActionWord {
     /// Needs `session_rate`, `five_qi` or both. Or it lets whole phones do more
     /// or less, with `phone_rate`, or gives some streams flows of their own, with `flows`.
     ChangePolicy,
-    /// A cell or link carries more or less. Needs at least one of `downlink`, `uplink`, `delay`, `queue` and `phones` for
-    /// a cell, and of `rate`, `delay` and `queue` for links.
+    /// A cell or link carries more or less, or a core function is slower or faster. Needs at least one of `downlink`,
+    /// `uplink`, `delay`, `queue` and `phones` for a cell, of `rate`, `delay` and `queue` for links, and of `at_once`,
+    /// `time`, `queue` and `user_plane` for a function.
     ChangeLimits,
 }
 
@@ -356,7 +372,7 @@ pub(super) enum For {
     Nodes,
     Gnbs,
     Function(&'static str),
-    /// A link, or a gNB for its cell.
+    /// A link, a gNB for its cell, or a core function.
     Limits,
 }
 
@@ -729,15 +745,22 @@ impl StepFile {
             delay: self.delay.as_ref(),
             queue: self.queue.as_ref(),
             phones: self.phones.as_ref(),
+            of_function: FunctionChangeFile {
+                at_once: self.at_once.as_ref(),
+                time: self.time.as_ref(),
+                queue: self.queue.as_ref(),
+                user_plane: self.user_plane.as_ref(),
+            },
         }
     }
 
-    /// The cell or links that it changes, if it does that.
-    fn limited(&self) -> Option<Place<'_>> {
+    /// The cell, links or function that it changes, if it does that.
+    fn limited(&self, is_function: impl Fn(&Name) -> bool) -> Option<Place<'_>> {
         if self.word() != ActionWord::ChangeLimits {
             return None;
         }
         Some(match &self.who.as_ref()?.value {
+            WhoFile::Named(Names::One(name)) if is_function(name) => Place::Function(name),
             WhoFile::Named(Names::One(gnb)) => Place::Cell(gnb),
             WhoFile::Named(Names::Several(_)) | WhoFile::Choice(_) => return None,
             WhoFile::Link(link) => Place::Links {
@@ -753,9 +776,9 @@ impl StepFile {
         self.flows.as_ref()
     }
 
-    fn limit_change(&self) -> Option<LimitChange> {
+    fn limit_change(&self, is_function: impl Fn(&Name) -> bool) -> Option<LimitChange> {
         let limits = self.limits();
-        Some(match self.limited()? {
+        Some(match self.limited(is_function)? {
             Place::Cell(gnb) => LimitChange::Cell {
                 gnb: gnb.clone(),
                 change: limits.of_cell(),
@@ -770,13 +793,21 @@ impl StepFile {
                 to: to.cloned(),
                 change: limits.of_link(),
             },
+            Place::Function(function) => LimitChange::Function {
+                function: function.clone(),
+                change: limits.of_function.change(),
+            },
         })
     }
 
     /// `None` if something is missing or does not fit, which has been reported then.
     ///
-    /// `inherited` are those who do it if it does not say so itself.
-    pub(super) fn into_step(self, inherited: Option<Who>) -> Option<Step> {
+    /// `inherited` are those who do it if it does not say so itself. `functions` are the names of the core functions.
+    pub(super) fn into_step(
+        self,
+        inherited: Option<Who>,
+        functions: &BTreeSet<String>,
+    ) -> Option<Step> {
         let word = self.word();
         let by = time(self.by.as_ref());
         let effect = match word {
@@ -794,7 +825,7 @@ impl StepFile {
         let lasts = self.lasts.as_ref().map(|lasts| lasts.value.span());
         let optional = self.optional;
         let (spread, repeat) = (self.spread(), self.repeat());
-        let limits = self.limit_change();
+        let limits = self.limit_change(|name| functions.contains(name.as_str()));
         let stages = Self::into_stages(self.stages)?;
         let fault = self.fault.unwrap_or_else(|| word.is_fault());
         let slice = self.slice.as_ref().map(|slice| slice.value);
@@ -982,7 +1013,7 @@ impl File {
         let is_sure = members.is_sure;
         let mut why_not = members.of.present().map(|name| {
             let who = self.moving_group_of(name).unwrap_or(name);
-            let slices = self.slices_of(name, &members.of.filter.profiles);
+            let slices = self.slices_of(name, &members.of.filter);
             let mut why_not = slices.into_iter().map(|slice| {
                 let known = known.entry((who, slice, server, is_sure));
                 let why_not = known.or_insert_with(|| {
@@ -1019,10 +1050,9 @@ impl File {
         Some(self.groups.get(&group)?.used_gnbs(Some(number)))
     }
 
-    /// The slices in which phones of this name with one of these profiles, or any if there are none,
-    /// have their data sessions. `None` stands for a slice that is not known.
-    fn slices_of(&self, who: &Name, profiles: &[ProfileName]) -> BTreeSet<Option<Snssai>> {
-        let portions = self.portions_of(who, profiles).into_iter();
+    /// The slices in which the phones of this name that the filter chooses have their data sessions. `None` stands for a slice that is not known.
+    fn slices_of(&self, who: &Name, filter: &Filter) -> BTreeSet<Option<Snssai>> {
+        let portions = self.portions_for(who, filter).into_iter();
         let portions = portions.filter(|portion| portion.count > 0);
         let slices: BTreeSet<_> = portions.map(|portion| portion.only_slice()).collect();
         if slices.is_empty() {
@@ -1054,7 +1084,7 @@ impl File {
             for who in known.present() {
                 let mut profiles = vec![None];
                 if self.groups.contains_key(who) {
-                    let portions = self.portions_of(who, &known.filter.profiles).into_iter();
+                    let portions = self.portions_for(who, &known.filter).into_iter();
                     let portions = portions.filter(|portion| portion.count > 0);
                     profiles = portions.map(|portion| portion.name).collect();
                 }
@@ -1110,7 +1140,7 @@ impl File {
         let mut waits = Waits::new();
         for who in known.present() {
             let group = self.group_of(who);
-            for portion in self.portions_of(who, &known.filter.profiles) {
+            for portion in self.portions_for(who, &known.filter) {
                 let Some(wait) = &portion.keys.open_session_after else {
                     continue;
                 };
@@ -1233,13 +1263,18 @@ impl File {
 
     /// Reports what `change_limits` cannot do.
     fn check_limit_steps(&self, problems: &mut Problems) {
-        let usual = self.usual_limits().all;
+        let crate::NetworkLimits {
+            all: usual,
+            functions,
+            ..
+        } = self.usual_limits();
+        let is_function = |name: &Name| self.function(name).is_some();
         let none = LinkLimits::default();
         let own: BTreeMap<_, _> = (self.gnbs.iter())
             .map(|(name, gnb)| (name, gnb.limits(&usual)))
             .collect();
         for step in self.timeline.values() {
-            let Some(place) = step.limited() else {
+            let Some(place) = step.limited(is_function) else {
                 continue;
             };
             // It is no cell, so nothing more can be said about its keys.
@@ -1247,17 +1282,26 @@ impl File {
                 continue;
             }
             let limits = step.limits();
-            let mut others = self.timeline.values();
-            let may_get_rate = others.any(|other| {
-                let is_like = other.limited().is_some_and(|other| other.is_like(&place));
-                is_like && other.limits().has_rate()
+            let like = self.timeline.values().filter(|other| {
+                let other_place = other.limited(is_function);
+                other_place.is_some_and(|other| other.is_like(&place))
             });
-            limits.check_keys(place, step.action.referenced, problems);
+            let may_get_rate = like.clone().any(|other| other.limits().has_rate());
+            let is_upf = matches!(place, Place::Function(name) if self.is_upf(name.as_str()));
+            limits.check_keys(place, is_upf, step.action.referenced, problems);
             match place {
                 Place::Cell(name) => {
                     if let Some(own) = own.get(name) {
                         let of = format!("the cell of {name}");
                         limits.check_values(&of, Usual::Cell(&own.cell), may_get_rate, problems);
+                    }
+                }
+                Place::Function(name) => {
+                    if let Some(kind) = self.function(name) {
+                        let usual = functions.get(name);
+                        let steps = like.map(|step| step.limits().of_function.makes_wait());
+                        let steps = steps.fold(MakesWait::default(), MakesWait::or);
+                        (limits.of_function).check((name, kind), usual, steps, problems);
                     }
                 }
                 Place::Links {

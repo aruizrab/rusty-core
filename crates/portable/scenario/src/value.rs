@@ -65,6 +65,32 @@ impl Value {
         }
     }
 
+    /// The average of this over the numbers that phones draw, from a sample that is always the same.
+    pub(crate) fn average_of(&self, what: impl Fn(u64) -> u128) -> u128 {
+        const SAMPLE: u32 = 1000;
+        // Spread over all bits. Some distributions take two numbers from them, which is why these
+        // steps are no simple fraction.
+        let bits = (1..=u64::from(SAMPLE)).map(|step| step.wrapping_mul(0x9e37_79b9_7f4a_7c15));
+        let of_random = |random: Random| {
+            let all = bits.map(|bits| what(random.draw(bits)));
+            all.sum::<u128>() / u128::from(SAMPLE)
+        };
+        match self {
+            Self::Fixed(value) => what(*value),
+            Self::Range(from, to) => of_random(Random::Uniform {
+                from: *from,
+                to: *to,
+            }),
+            Self::EachTime(random) => of_random(*random),
+            Self::OneOf(all) => {
+                let shares = all
+                    .iter()
+                    .map(|(value, percent)| what(*value) * u128::from(*percent));
+                shares.sum::<u128>() / 100
+            }
+        }
+    }
+
     /// What the file says as the most of a distribution.
     pub(crate) const fn limit(&self) -> Option<u64> {
         match self {

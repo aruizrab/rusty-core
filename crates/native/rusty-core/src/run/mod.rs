@@ -116,6 +116,7 @@ pub(crate) fn run(
             readers: Readers::OnlyUser,
             limit: Some(parsed.capture.size_limit),
             beside: (record::processors() > 1).then_some(Queue::live(parsed.capture.allow_gaps)),
+            joined: None,
             is_made: false,
         };
         let recording = Recording::start(directory, &options, new);
@@ -799,6 +800,7 @@ mod tests {
             readers: Readers::OnlyUser,
             limit: Some(parsed.capture.size_limit),
             beside,
+            joined: None,
             is_made: false,
         };
         let new =

@@ -103,7 +103,7 @@ pub(crate) fn describe(
 
 fn limit_event(event: &LimitEvent, names: &BTreeMap<NodeId, String>) -> Option<String> {
     let direction = |limit| match limit {
-        Limit::Uplink => "from",
+        Limit::Uplink | Limit::Function | Limit::UserPlane => "from",
         // A link has a limit of its own at the end of each sender.
         Limit::Downlink
         | Limit::N2
@@ -120,9 +120,15 @@ fn limit_event(event: &LimitEvent, names: &BTreeMap<NodeId, String>) -> Option<S
             limit,
             peer,
             amount: Amount { packets, .. },
+            before: _,
             rest: _,
         } => {
             let (direction, peer) = (direction(*limit), name(names, *peer));
+            if *limit == Limit::Function {
+                return Some(format!(
+                    "has no room for a message from {peer}, which is lost"
+                ));
+            }
             let (plural, are) = if *packets == 1 {
                 ("", "is")
             } else {
@@ -138,6 +144,22 @@ fn limit_event(event: &LimitEvent, names: &BTreeMap<NodeId, String>) -> Option<S
             let peer = name(names, *peer);
             format!("has no room for a message to {peer} and sends it again at {at}")
         }
+        LimitEvent::Full {
+            limit: Limit::Function,
+            ..
+        } => "is full of messages".to_owned(),
+        LimitEvent::Full {
+            limit: Limit::UserPlane,
+            ..
+        } => "is full of user packets".to_owned(),
+        LimitEvent::Free {
+            limit: Limit::Function,
+            ..
+        } => "has room again for messages".to_owned(),
+        LimitEvent::Free {
+            limit: Limit::UserPlane,
+            ..
+        } => "has room again for user packets".to_owned(),
         LimitEvent::Full { limit, peer } => {
             format!("is full {} {}", direction(*limit), whom(*peer))
         }
@@ -574,6 +596,12 @@ fn command_name(command: &ue::Command) -> String {
             format!("command to open data session {session}")
         }
         ue::Command::CloseSession(session) => format!("command to close data session {session}"),
+        ue::Command::StopWanting(Some(session)) => {
+            format!("command not to ask for data session {session} again")
+        }
+        ue::Command::StopWanting(None) => {
+            "command not to ask for its data sessions again".to_owned()
+        }
         ue::Command::Ping { session, to } => {
             format!("command to ping {to} in data session {session}")
         }
@@ -1773,6 +1801,9 @@ fn phone_event(event: &ue::Event, names: &BTreeMap<NodeId, String>) -> Option<St
         ue::Event::SlicesChanged(slices) => changed_slices(slices),
         ue::Event::RegistrationFailed(failure) => format!("could not register: {failure}"),
         ue::Event::WillRetry { after } => format!("will try to register again in {after:?}"),
+        ue::Event::WillOpenAgain { session, after } => {
+            format!("will ask for data session {session} again in {after:?}")
+        }
         ue::Event::NoRoom { after } => format!("will ask for a connection again in {after:?}"),
         ue::Event::CoreIsBusy { after } => {
             format!("will ask the core again in {after:?}, because it has too much to do")
@@ -1812,6 +1843,10 @@ fn phone_event(event: &ue::Event, names: &BTreeMap<NodeId, String>) -> Option<St
         ue::Event::SessionNotChanged { session, cause } => {
             format!("did not let the core change data session {session}: {cause:?}")
         }
+        ue::Event::SessionNotOpened {
+            session,
+            reason: ue::SessionFailure::Withdrawn,
+        } => format!("does not want data session {session} any more, and will not ask for it"),
         ue::Event::SessionNotOpened { session, reason } => {
             format!("could not open data session {session}: {reason}")
         }

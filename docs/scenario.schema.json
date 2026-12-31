@@ -125,7 +125,7 @@
         },
         {
           "const": "change_limits",
-          "description": "A cell or link carries more or less. Needs at least one of `downlink`, `uplink`, `delay`, `queue` and `phones` for\na cell, and of `rate`, `delay` and `queue` for links.",
+          "description": "A cell or link carries more or less, or a core function is slower or faster. Needs at least one of `downlink`,\n`uplink`, `delay`, `queue` and `phones` for a cell, of `rate`, `delay` and `queue` for links, and of `at_once`,\n`time`, `queue` and `user_plane` for a function.",
           "type": "string"
         }
       ]
@@ -256,6 +256,32 @@
         }
       },
       "type": "object"
+    },
+    "ChangedCount": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Count"
+        },
+        {
+          "$ref": "#/$defs/ShareText"
+        },
+        {
+          "$ref": "#/$defs/NoLimit"
+        }
+      ]
+    },
+    "ChangedPackets": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Packets"
+        },
+        {
+          "$ref": "#/$defs/ShareText"
+        },
+        {
+          "$ref": "#/$defs/NoLimit"
+        }
+      ]
     },
     "ChangedPhones": {
       "anyOf": [
@@ -405,6 +431,19 @@
       "anyOf": [
         {
           "$ref": "#/$defs/Rate"
+        },
+        {
+          "$ref": "#/$defs/ShareText"
+        },
+        {
+          "$ref": "#/$defs/NoLimit"
+        }
+      ]
+    },
+    "ChangedRoom": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Room"
         },
         {
           "$ref": "#/$defs/ShareText"
@@ -613,6 +652,22 @@
         }
       },
       "type": "object"
+    },
+    "Count": {
+      "description": "A number, at least 1.",
+      "format": "uint32",
+      "minimum": 1,
+      "type": "integer"
+    },
+    "CountOrNone": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Count"
+        },
+        {
+          "$ref": "#/$defs/NoLimit"
+        }
+      ]
     },
     "DnnText": {
       "description": "Labels of letters, digits and hyphens with dots in between. A label has at most 63\ncharacters, and all of them 99.",
@@ -880,6 +935,37 @@
         "streams",
         "five_qi"
       ],
+      "type": "object"
+    },
+    "FunctionLimits": {
+      "additionalProperties": false,
+      "description": "What a core function can do.",
+      "properties": {
+        "at_once": {
+          "$ref": "#/$defs/CountOrNone",
+          "default": 1,
+          "description": "How many messages it handles at the same time. `none` for any number."
+        },
+        "queue": {
+          "$ref": "#/$defs/CountOrNone",
+          "description": "How many messages can wait. One more is lost."
+        },
+        "time": {
+          "$ref": "#/$defs/TimeOrNone",
+          "description": "How long it needs for each message. It answers when this is over."
+        },
+        "times": {
+          "additionalProperties": {
+            "$ref": "#/$defs/TimeOrNone"
+          },
+          "description": "How long it needs for some messages instead, by their names in the event tables.",
+          "type": "object"
+        },
+        "user_plane": {
+          "$ref": "#/$defs/UserPlaneLimits",
+          "description": "What a UPF can do with user packets, in both directions together. They do not count above."
+        }
+      },
       "type": "object"
     },
     "GnbFile": {
@@ -1178,7 +1264,7 @@
     },
     "Limits": {
       "additionalProperties": false,
-      "description": "What cells and links can carry. Everything that is absent has no limit, and takes no time.",
+      "description": "What cells and links can carry, and what core functions can do. Everything that is absent has no limit, and takes no time.",
       "properties": {
         "cell": {
           "$ref": "#/$defs/CellLimits",
@@ -1188,6 +1274,16 @@
           "$ref": "#/$defs/Time",
           "default": "100ms",
           "description": "A limit counts as full when it drops something, or when something waits there for longer than this."
+        },
+        "functions": {
+          "additionalProperties": false,
+          "description": "How much time the core functions need, by their names: `amf`, `ausf`, `udm`, `smf`, `nssf`, `pcf`, `eir`, and\nthe UPFs.",
+          "patternProperties": {
+            "^[a-z0-9-]{1,63}$": {
+              "$ref": "#/$defs/FunctionLimits"
+            }
+          },
+          "type": "object"
         },
         "links": {
           "$ref": "#/$defs/Links",
@@ -1688,6 +1784,22 @@
       ],
       "description": "A value, or how each phone draws one."
     },
+    "Packets": {
+      "description": "Packets per second, at least 1.",
+      "format": "uint64",
+      "minimum": 1,
+      "type": "integer"
+    },
+    "PacketsOrNone": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Packets"
+        },
+        {
+          "$ref": "#/$defs/NoLimit"
+        }
+      ]
+    },
     "Pcf": {
       "additionalProperties": false,
       "description": "The function that tells the core what data sessions may do.",
@@ -2112,6 +2224,17 @@
       },
       "type": "object"
     },
+    "Room": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Size"
+        },
+        {
+          "$ref": "#/$defs/Count"
+        }
+      ],
+      "description": "What fits into a queue: an amount of data for cells and links, a number of messages for a function."
+    },
     "SbiLimits": {
       "additionalProperties": false,
       "properties": {
@@ -2382,6 +2505,10 @@
           "$ref": "#/$defs/TimeOrRange",
           "description": "It begins at this time since the start of the run, such as \"250ms\", or at a random one in a\nrange."
         },
+        "at_once": {
+          "$ref": "#/$defs/ChangedCount",
+          "description": "How many messages the function handles at the same time after `change_limits`. As before if absent."
+        },
         "by": {
           "$ref": "#/$defs/Time",
           "description": "How much later the message of `delay` or the copy of `duplicate` arrives. `delay` needs\nit. Without it, the copy arrives right after the original."
@@ -2483,8 +2610,8 @@
           "type": "array"
         },
         "queue": {
-          "$ref": "#/$defs/ChangedSize",
-          "description": "How much can wait after `change_limits`, for a link or for each phone of a cell. As before if absent."
+          "$ref": "#/$defs/ChangedRoom",
+          "description": "How much can wait after `change_limits`, for a link or for each phone of a cell, or how many messages for a\nfunction. As before if absent."
         },
         "rate": {
           "$ref": "#/$defs/ChangedRate",
@@ -2534,6 +2661,10 @@
           "minItems": 1,
           "type": "array"
         },
+        "time": {
+          "$ref": "#/$defs/ChangedTime",
+          "description": "How long the function needs for each message after `change_limits`. A share also counts for the messages in\n`times`, anything else holds for them too. As before if absent."
+        },
         "times": {
           "description": "How many rounds there are. Until the end of the run if absent.",
           "format": "uint32",
@@ -2556,6 +2687,10 @@
         "uplink": {
           "$ref": "#/$defs/ChangedRate",
           "description": "The most that a cell carries from phones after `change_limits`: a rate, a share of the usual one, such as \"50%\",\nor `none`. As before if absent."
+        },
+        "user_plane": {
+          "$ref": "#/$defs/UserPlaneChange",
+          "description": "What the UPF can do with user packets after `change_limits`. As before if absent."
         },
         "wait": {
           "$ref": "#/$defs/TimeOrRange",
@@ -2905,6 +3040,43 @@
           "type": "string"
         }
       ]
+    },
+    "UserPlaneChange": {
+      "additionalProperties": false,
+      "description": "What a step with `change_limits` makes of `user_plane`. What is absent stays as before.",
+      "properties": {
+        "packets": {
+          "$ref": "#/$defs/ChangedPackets",
+          "description": "Packets in each second."
+        },
+        "queue": {
+          "$ref": "#/$defs/ChangedSize",
+          "description": "How much can wait."
+        },
+        "rate": {
+          "$ref": "#/$defs/ChangedRate",
+          "description": "How much it carries."
+        }
+      },
+      "type": "object"
+    },
+    "UserPlaneLimits": {
+      "additionalProperties": false,
+      "properties": {
+        "packets": {
+          "$ref": "#/$defs/PacketsOrNone",
+          "description": "Packets in each second, whatever their size."
+        },
+        "queue": {
+          "$ref": "#/$defs/SizeOrNone",
+          "description": "How much can wait. What finds no room is lost. At least 2kB."
+        },
+        "rate": {
+          "$ref": "#/$defs/RateOrNone",
+          "description": "How much it carries, with the headers of tunnels."
+        }
+      },
+      "type": "object"
     },
     "UserTraffic": {
       "additionalProperties": false,

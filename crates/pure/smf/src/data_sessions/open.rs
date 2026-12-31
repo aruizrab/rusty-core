@@ -290,6 +290,7 @@ impl Smf {
     ) -> Result<Stage, Refusal> {
         let failure = Refusal::new(nsmf::Error::SystemFailure, SmCause::NetworkFailure);
         let session = self.data_sessions.contexts.get(&id).ok_or(failure)?;
+        let (supi, number) = (session.supi, session.session);
         let (slice, dnn) = (session.slice, session.dnn.clone());
         let policy = session.policy.as_deref();
         let counted = policy.and_then(|policy| Some((policy.reference, policy.threshold?)));
@@ -305,7 +306,7 @@ impl Smf {
         let chosen = network.anchor_for(session.gnb, |upf| self.is_associated(upf), sessions);
         // Otherwise there is nothing to choose.
         if self.config.upfs.len() > 1 {
-            let (supi, session) = (session.supi, session.session);
+            let session = number;
             ctx.emit(|| match chosen {
                 Ok((anchor, reason)) => Event::UpfChosen {
                     supi,
@@ -353,6 +354,8 @@ impl Smf {
         };
         let plane = UserPlane {
             context: Some(id),
+            supi,
+            session: number,
             slice,
             dnn,
             address,
