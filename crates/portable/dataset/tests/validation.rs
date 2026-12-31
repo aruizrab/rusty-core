@@ -195,6 +195,37 @@ fn a_run_that_was_stopped_names_the_rounds_that_never_ran() {
 }
 
 /// A fault excuses only what came after it struck.
+/// An attack by habit costs a phone its data session, which it opens again after it. If it vanishes meanwhile, it
+/// cannot.
+#[test]
+fn what_an_attack_by_habit_may_have_caused_does_not_make_a_run_invalid() {
+    let (start, _) = PING.split_once("phones:").unwrap();
+    let bots = "phones: {}
+groups:
+  bots:
+    count: 20
+    first_supi: imsi-999700000001001
+    gnbs: [gnb-1]
+    open_session_after: 1s
+    behaviors: {rest: {lasts: 1min}, attack: {lasts: 1min, misbehave: {do: flood, every: 1s}}}
+    habits: {always: {spend: {rest: 50%, attack: 50%}}}
+timeline:
+  start: {at: 1s, who: bots, do: register}
+  gone: {at: 5min, who: bots, do: vanish}
+capture: {interfaces: []}
+stop: {at: 6min}
+";
+    let (_, report) = record(&format!("{start}{bots}"), None);
+
+    assert_eq!(report["valid"], true, "{report}");
+    let notes = report["checks"]["steps"]["notes"].as_array().unwrap();
+    let is_about_it = |note: &Value| {
+        let note = note.as_str().unwrap();
+        note.contains("could not open a data session at 300.000000000 s")
+    };
+    assert!(notes.iter().any(is_about_it), "{report}");
+}
+
 #[test]
 fn what_failed_before_a_fault_struck_makes_a_run_invalid() {
     let yaml = with_steps(

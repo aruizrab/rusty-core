@@ -186,6 +186,10 @@ impl Seen {
     }
 
     fn phone(&mut self, phone: NodeId, time: Time, report: &ue::Event) {
+        // It may do that by habit, which nobody tells it.
+        if matches!(report, ue::Event::Misbehaves(_)) {
+            self.misbehaved.insert(phone);
+        }
         if let Some(undone) = Undone::of(report) {
             let excuses = Excuses {
                 struck: self.limited || !self.struck.is_empty(),
