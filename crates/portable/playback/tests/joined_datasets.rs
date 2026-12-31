@@ -17,6 +17,7 @@ use rusty_core_setup::{AnyNode, Event, Message, Timer};
 use serde_json::{Value, json};
 
 const PING: &str = include_str!("../../../../scenarios/one-ping.yaml");
+const POWER_CUT: &str = include_str!("../../../../scenarios/power-cut.yaml");
 const FAULTS: &str = include_str!("../../../../scenarios/faults.yaml");
 const MISBEHAVING: &str = include_str!("../../../../scenarios/misbehaving-phones.yaml");
 const MOVING: &str = include_str!("../../../../scenarios/moving-phones.yaml");
@@ -257,6 +258,17 @@ fn it_is_so_with_moving_phones() {
     check(&less_traffic, &[100, 500, 1500], &[]);
 }
 
+/// While a gNB is off, before the AMF notices, and while others have no link to the core.
+#[test]
+fn it_is_so_with_gnbs_that_fail() {
+    let mut run = Run::new(&everything(POWER_CUT));
+    let places = [25_500, 40_000, 50_000, 85_000].map(|millis| {
+        run.play_to(millis);
+        run.playback.place().steps
+    });
+    check(POWER_CUT, &places, &[]);
+}
+
 #[test]
 fn so_it_is_after_changes() {
     let again = LATE.replace("late", "later").replace("900001", "900002");
@@ -413,6 +425,31 @@ fn it_says_which_phones_are_gone() {
     let gone = |from| json(&part_with(steps, from), "start.json")["phones"][0]["vanished"].clone();
     let found = [2, 3, 4].map(|second| gone(second * 1000));
     assert_eq!(found, [Value::Null, json!(true), Value::Null]);
+}
+
+/// The AMF still has the connections of a gNB that failed until it notices.
+#[test]
+fn it_says_which_gnbs_are_off() {
+    let mut run = Run::new(&everything(POWER_CUT));
+    let found = [24, 26, 50, 60].map(|second| {
+        run.play_to(second * 1000);
+        run.record();
+        let start = json(&run.finish(Rest::Never), "start.json");
+        let nodes = start["nodes"].as_array().unwrap();
+        let middle = nodes.iter().find(|node| node["node"] == "middle").unwrap();
+        let connections = start["connections"].as_array().unwrap();
+        let of_middle = connections.iter().filter(|it| it["gnb"] == "middle");
+        let is_connected = of_middle.clone().count() > 0;
+        let has_tunnels = of_middle
+            .filter_map(|it| it["data_sessions"].as_array())
+            .any(|sessions| !sessions.is_empty());
+        let ready = middle["ready"].as_bool().unwrap();
+        (ready, middle["off"] == true, is_connected, has_tunnels)
+    });
+    assert_eq!(found[0], (true, false, true, true));
+    assert_eq!(found[1], (false, true, true, false));
+    assert_eq!(found[2], (false, true, false, false));
+    assert_eq!((found[3].0, found[3].1), (true, false));
 }
 
 #[test]
@@ -837,7 +874,7 @@ fn it_explains_the_numbers_that_follow() {
     let slow = "  slow-n2: {at: 0s, who: {interface: n2}, do: delay, by: 30ms, fault: false}
   slow-n4: {at: 0s, who: {interface: n4}, do: delay, by: 300ms, fault: false}
   slow-n11: {at: 0s, who: {interface: sbi}, do: delay, by: 70ms, fault: false}";
-    for yaml in [SLICES, STOLEN, UPFS, OUTAGES] {
+    for yaml in [SLICES, STOLEN, UPFS, OUTAGES, POWER_CUT] {
         check_numbers(yaml);
         check_numbers(&with(yaml, slow));
     }

@@ -319,6 +319,14 @@ impl Node for AnyNode {
         }
     }
 
+    fn start_after(&mut self, before: &Self) {
+        match (self, before) {
+            (Self::Gnb(gnb), Self::Gnb(before)) => gnb.start_after(before),
+            // Only gNBs can be off.
+            (node, before) => node.restart_after(before),
+        }
+    }
+
     fn handle(&mut self, input: Input<Message, Timer>, ctx: &mut Ctx<'_, Self>) {
         match self {
             Self::Amf(amf) => {
@@ -870,6 +878,8 @@ fn downlink_to_phone(downlink: Downlink) -> ue::Downlink {
         },
         Downlink::SecondServes(sessions) => ue::Downlink::SecondServes(sessions),
         Downlink::LeaveSecond => ue::Downlink::LeaveSecond,
+        Downlink::Silence => ue::Downlink::Silence,
+        Downlink::Signal => ue::Downlink::Signal,
         Downlink::Page(identity) => ue::Downlink::Page(identity),
         Downlink::Rest {
             identity,
@@ -930,6 +940,8 @@ fn downlink_from_phone(downlink: ue::Downlink) -> Downlink {
         },
         ue::Downlink::SecondServes(sessions) => Downlink::SecondServes(sessions),
         ue::Downlink::LeaveSecond => Downlink::LeaveSecond,
+        ue::Downlink::Silence => Downlink::Silence,
+        ue::Downlink::Signal => Downlink::Signal,
         ue::Downlink::Page(identity) => Downlink::Page(identity),
         ue::Downlink::Rest {
             identity,

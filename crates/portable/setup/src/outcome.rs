@@ -102,12 +102,20 @@ impl fmt::Display for Missing {
     }
 }
 
+/// The names of the gNBs that are on, as this one is, and to which it should have a connection over Xn.
+fn missing_neighbors(simulation: &Simulation, id: NodeId, gnb: &Gnb) -> Option<String> {
+    let Simulation { sim, names, .. } = simulation;
+    let missing = gnb.missing_xn();
+    let missing = missing.filter(|&other| !sim.is_off(id) && !sim.is_off(other));
+    let missing: Vec<_> = missing.map(|other| name(names, other)).collect();
+    (!missing.is_empty()).then(|| missing.join(", "))
+}
+
 fn outcome(simulation: &Simulation) -> (Totals, Vec<String>) {
     let Simulation { sim, names, .. } = simulation;
     let expected = simulation.expected();
     let now = sim.now();
     let exchanging = expected.settling.exchanging(sim.inputs());
-    let has_delays = !expected.settling.within().is_zero();
     let mut totals = Totals::default();
     let in_core = simulation.sessions_in_core();
     let mut sessions = BTreeSet::new();
@@ -118,9 +126,9 @@ fn outcome(simulation: &Simulation) -> (Totals, Vec<String>) {
         match node {
             AnyNode::Gnb(gnb) => {
                 totals.gnbs += 1;
-                totals.connected += u32::from(gnb.is_ready());
+                totals.connected += u32::from(gnb.is_ready() && !sim.is_off(id));
                 if !expected.settling.is_connecting(now) {
-                    failed.extend(missing_links(gnb, &name(), names));
+                    failed.extend(missing_links(simulation, id, gnb));
                 }
             }
             AnyNode::Phone(phone) => {
@@ -129,7 +137,11 @@ fn outcome(simulation: &Simulation) -> (Totals, Vec<String>) {
                 totals.registered += u32::from(is_registered);
                 let is_settled = !expected.is_unsettled(id, now);
                 let is_counted = is_settled && !exchanging.contains(&id) && !expected.has_dropped;
-                let is_predictable = is_settled && !expected.unpredictable.contains(&id);
+                // Nobody can say when the core gives up a phone that hears no gNB.
+                let own_gnb = phone.noticed_gnbs().next();
+                let has_cell = !own_gnb.is_some_and(|gnb| sim.is_off(gnb));
+                let is_predictable =
+                    has_cell && is_settled && !expected.unpredictable.contains(&id);
                 match (is_registered, expected.registered.contains(&id)) {
                     _ if !is_predictable => {}
                     (false, true) if phone.is_registered() => {
@@ -140,6 +152,9 @@ fn outcome(simulation: &Simulation) -> (Totals, Vec<String>) {
                     (true, true) | (false, false) => {}
                 }
                 let open = phone.data_sessions().filter(|_| is_registered);
+                if !is_predictable {
+                    sessions.extend(expected.sessions_of(id));
+                }
                 for (session, _) in open {
                     let is_known = in_core.contains(&(phone.supi(), session));
                     totals.sessions += usize::from(is_known);
@@ -161,8 +176,7 @@ fn outcome(simulation: &Simulation) -> (Totals, Vec<String>) {
                 let answers = phone.answered_pings();
                 totals.answers += answers;
                 let wanted = expected.answered_pings.get(&id).copied().unwrap_or(0);
-                // Without delays, no ping is on its way while a phone moves.
-                let may_lack_one = has_delays && explained.between_gnbs.contains(&id);
+                let may_lack_one = explained.between_gnbs.contains(&id);
                 let is_uncertain = may_lack_one || expected.uncounted_pings.contains(&id);
                 if is_counted && answers != wanted && !is_uncertain {
                     let name = name();
@@ -198,23 +212,18 @@ fn outcome(simulation: &Simulation) -> (Totals, Vec<String>) {
             | AnyNode::DataNetwork(_) => {}
         }
     }
-    let is_settled = |phone| !expected.is_unsettled(phone, now);
-    let wrong = wrong_sessions(&expected.sessions, &sessions, is_settled, names);
-    failed.extend(wrong);
+    failed.extend(wrong_sessions(&expected.sessions, &sessions, names));
     (totals, failed)
 }
 
-/// The core and the other gNBs that a gNB is not connected to although it should be.
-fn missing_links(
-    gnb: &Gnb,
-    name: &str,
-    names: &BTreeMap<NodeId, String>,
-) -> impl Iterator<Item = String> {
-    let core = (!gnb.is_ready()).then(|| format!("{name} is not connected to the core"));
-    let others = gnb.missing_xn().map(|other| self::name(names, other));
-    let others = others.collect::<Vec<_>>().join(", ");
-    let over_xn = !others.is_empty();
-    let over_xn = over_xn.then(|| format!("{name} is not connected over Xn to {others}"));
+/// That a gNB is not connected to the core, or not to other gNBs, although it should be.
+fn missing_links(simulation: &Simulation, id: NodeId, gnb: &Gnb) -> impl Iterator<Item = String> {
+    let name = name(&simulation.names, id);
+    // A scenario that ends before the gNB is back wants it so.
+    let is_missing = !gnb.is_ready() && !simulation.sim.hook().timeline.is_cut_off(id);
+    let core = is_missing.then(|| format!("{name} is not connected to the core"));
+    let others = missing_neighbors(simulation, id, gnb);
+    let over_xn = others.map(|others| format!("{name} is not connected over Xn to {others}"));
     core.into_iter().chain(over_xn)
 }
 
@@ -223,7 +232,8 @@ fn missing_links(
 struct Explained {
     /// For phones that had just left for another gNB, or rested.
     left: BTreeMap<NodeId, Amount>,
-    /// The phones that missed packets because they had just left for another gNB.
+    /// The phones that missed packets because they had just left for another gNB. These can be pings, but only with
+    /// delays: without, none is on its way while a phone moves.
     between_gnbs: BTreeSet<NodeId>,
     /// For phones that slept, by their address.
     no_room: BTreeMap<Ipv4Addr, Amount>,
@@ -245,10 +255,13 @@ impl Explained {
             out_of_reach: gnbs.flat_map(|gnb| gnb.out_of_reach()).gather(),
             ..Self::default()
         };
+        let has_delays = !simulation.expected().settling.within().is_zero();
         for node in nodes() {
             if let AnyNode::Gnb(gnb) = node {
                 for (phone, amount) in gnb.lost_between_gnbs() {
-                    found.between_gnbs.insert(phone);
+                    if has_delays {
+                        found.between_gnbs.insert(phone);
+                    }
                     let of_phone = found.left.entry(phone).or_default();
                     *of_phone = of_phone.plus(amount);
                     totals.lost += amount.packets;
@@ -456,16 +469,13 @@ fn name(names: &BTreeMap<NodeId, String>, id: NodeId) -> String {
         .unwrap_or_else(|| id.to_string())
 }
 
-/// The data sessions that are missing and those that should not be there. Only those of settled phones are open here.
+/// The data sessions that are missing and those that should not be there.
 fn wrong_sessions(
     expected: &BTreeSet<(NodeId, PduSessionId)>,
     open: &BTreeSet<(NodeId, PduSessionId)>,
-    is_settled: impl Fn(NodeId) -> bool,
     names: &BTreeMap<NodeId, String>,
 ) -> Vec<String> {
-    let missing = expected.difference(open);
-    let missing = missing.filter(|(phone, _)| is_settled(*phone));
-    let missing = missing.map(|(phone, session)| {
+    let missing = expected.difference(open).map(|(phone, session)| {
         let name = name(names, *phone);
         format!("{name} does not have data session {session}")
     });
@@ -488,13 +498,13 @@ mod tests {
             let id = |number| PduSessionId::new(number).unwrap();
             numbers.map(|number| (phone, id(number))).into()
         };
-        let wrong = |is_settled| {
-            let (expected, open) = (sessions([1, 2]), sessions([2, 3]));
-            wrong_sessions(&expected, &open, |_| is_settled, &names)
-        };
-        let extra = "phone-1 has data session 3";
-        assert_eq!(wrong(true), ["phone-1 does not have data session 1", extra]);
-        assert_eq!(wrong(false), [extra]);
+        assert_eq!(
+            wrong_sessions(&sessions([1, 2]), &sessions([2, 3]), &names),
+            [
+                "phone-1 does not have data session 1",
+                "phone-1 has data session 3"
+            ]
+        );
     }
 
     #[test]

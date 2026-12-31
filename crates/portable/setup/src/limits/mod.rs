@@ -398,6 +398,12 @@ impl Limits {
         }
     }
 
+    /// What to tell a gNB about how many phones it takes now, if steps can change that.
+    pub(crate) fn phones_of(&self, gnb: NodeId) -> Option<Message> {
+        let limits = self.cells.get(&gnb).filter(|_| self.changes.has_cells())?;
+        Some(gnb::Command::TakePhones(limits.limits.phones).into())
+    }
+
     /// The seed of the delays that vary.
     pub(crate) const fn seed(&self) -> u64 {
         self.seed
@@ -630,7 +636,8 @@ impl Limits {
     }
 
     /// A node that restarts forgets what it had not sent yet: what a gNB had for phones, and what SCTP wanted to send
-    /// again, or in a function what it had not handled yet. What waits in a phone stays there, and what is on a link arrives.
+    /// or to send again, or in a function what it had not handled yet. What waits in a phone stays there, and what is on a
+    /// link arrives.
     pub(crate) fn restarted(
         &mut self,
         now: Time,
@@ -639,6 +646,15 @@ impl Limits {
     ) -> Vec<Carried<Message>> {
         let mut lost = self.functions.restarted(now, node, reports);
         lost.extend(self.links.restarted(node, reports));
+        // Its signaling that a fault delays before a link has not left it either. It could find no room there, and then
+        // nobody would send it again.
+        for (until, carried) in mem::take(&mut self.delayed) {
+            if carried.from == node && links::is_signaling(&carried.message) {
+                lost.push(carried);
+            } else {
+                self.delayed.push_back((until, carried));
+            }
+        }
         let Some(state) = self.cells.get_mut(&node) else {
             return lost;
         };
@@ -968,7 +984,8 @@ const fn place(carried: &Carried<Message>) -> Option<(NodeId, NodeId, Direction)
             | Uplink::StopListeningForCall(_)
             | Uplink::Silence
             | Uplink::Release,
-        ) => None,
+        )
+        | Message::Downlink(Downlink::Silence | Downlink::Signal) => None,
         Message::Uplink(_) => Some((carried.to, carried.from, Direction::Up)),
         Message::Downlink(_) => Some((carried.from, carried.to, Direction::Down)),
         _ => None,

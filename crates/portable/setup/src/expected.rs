@@ -40,10 +40,10 @@ pub struct Expected {
     /// misbehaved after they last registered, or because all of their slices go away at times.
     pub unpredictable: BTreeSet<NodeId>,
     /// The phones of which nobody can say how many pings are answered, because they sent some
-    /// in such a state, because of their slices, or at the very moment when they started to misbehave.
+    /// in such a state, because of their slices, while a gNB was off, or at the very moment when they started to misbehave.
     pub uncounted_pings: BTreeSet<NodeId>,
     /// The phones of which nobody can say how much of their traffic arrives, because they left the
-    /// network, lost the data session or misbehaved while they had some, or before it started.
+    /// network, lost the data session or their gNB, or misbehaved while they had some, or before it started.
     pub uncounted_traffic: BTreeSet<NodeId>,
     /// The steps that never began although they are not optional, and why.
     pub missed: BTreeMap<String, Missing>,
@@ -376,8 +376,8 @@ impl Expected {
         self.uncount(phone);
     }
 
-    /// Nobody can say how many pings and packets this phone gets.
-    fn uncount(&mut self, phone: NodeId) {
+    /// Nobody can say how many pings and packets this phone gets, also because a gNB of it goes off, or is on again.
+    pub(crate) fn uncount(&mut self, phone: NodeId) {
         self.uncounted_pings.insert(phone);
         self.uncounted_traffic.insert(phone);
     }
@@ -388,6 +388,14 @@ impl Expected {
         let told = self.told_lately.get(&phone);
         told.is_some_and(|told| self.settling.may_go_on(told.time, now))
             || self.settling.is_changing(phone, now)
+    }
+
+    pub(crate) fn sessions_of(
+        &self,
+        phone: NodeId,
+    ) -> impl Iterator<Item = (NodeId, PduSessionId)> {
+        let from = self.sessions.range((phone, FIRST_SESSION)..);
+        from.take_while(move |(other, _)| *other == phone).copied()
     }
 
     /// Whether the core refuses this phone, because its subscription is not valid or its device

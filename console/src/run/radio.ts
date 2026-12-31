@@ -167,13 +167,14 @@ function handoversOf(
 ): Handover[] {
   if (asked.size === 0) return [];
   const { kind, name, names, node, phone, cause } = run;
-  const [done, absent, failed, released, better, restarted] = [
+  const [done, absent, failed, released, better, restarted, off] = [
     "HandedOver",
     "NotArrived",
     "HandoverFailed",
     "PhoneReleased",
     "HearsBetter",
     "Restarted",
+    "Failed",
   ].map((text) => names.indexOf(text));
   const handovers: Handover[] = [];
   const open = new Map<number, Handover>();
@@ -187,7 +188,7 @@ function handoversOf(
   };
   for (let row = 0; row < run.count; row++) {
     const of = phone[row] as number;
-    if (kind[row] === kinds.fault && name[row] === restarted) {
+    if (kind[row] === kinds.fault && (name[row] === restarted || (off !== NONE && name[row] === off))) {
       for (const [other, { from }] of open) if (from === node[row]) end(other, row, false);
     }
     if (kind[row] !== kinds.reported || of < 0 || name[row] === NONE) continue;
