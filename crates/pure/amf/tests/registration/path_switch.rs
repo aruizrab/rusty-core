@@ -11,8 +11,8 @@ use rusty_core_codec::{
     },
     ngap::{
         self, Cause, CauseRadioNetwork, HandoverRequest, NasPdu, PathNotSwitchedTransfer,
-        PathSwitchRequest, PathSwitchRequestAcknowledge, SessionItem, Transfer,
-        UeSecurityCapabilities, UplinkNasTransport,
+        PathSwitchRequest, PathSwitchRequestAcknowledge, PduSessionResourceNotify, SessionItem,
+        Transfer, UeSecurityCapabilities, UplinkNasTransport,
     },
     sbi::{
         RecoveryTime, Request,
@@ -33,8 +33,8 @@ use crate::{
         FIRST, SECOND, answer_update, items, later, open, session, transfer, transferred, update,
     },
     handover::{
-        NEW_RAN_ID, answer_all, for_gnb, not_delivered, prepare, repeated, required, updates,
-        with_sessions,
+        NEW_RAN_ID, answer_all, for_gnb, not_delivered, prepare, repeated, required, target,
+        updates, with_sessions,
     },
     network::*,
     recovery::{age, offer_new_keys, protected},
@@ -687,4 +687,79 @@ fn another_request_replaces_a_path_switch() {
         network.wait(Duration::from_secs(2)).assert_silent();
         assert_eq!(network.amf().connected_phones(), 1);
     }
+}
+
+/// The gNB asks again if the answer takes too long. What has changed since the first time holds.
+#[test]
+fn a_repeated_request_only_confirms() {
+    let there = || {
+        let (mut network, phone) = with_sessions();
+        let log = network.n2_from(OTHER_GNB, moved(&network, &[5, 6], &[]));
+        let log = answer_all(&mut network, &log, [done(1), done(2)]);
+        acknowledged(&log);
+        (network, phone)
+    };
+    let ignored = |log: &Log| {
+        assert_eq!((&log.n2[..], &log.smf[..]), (&[][..], &[][..]));
+        assert_eq!(log.reported, [Event::Ignored]);
+    };
+
+    // It does not name a session that the phone opened since, or says that it does not work.
+    let (mut network, _) = there();
+    let again = network.n2_from(OTHER_GNB, moved(&network, &[5], &[6]));
+    assert_eq!(asked(&again), [(FIRST, Some(switch(5)), None)]);
+    let log = answer_all(&mut network, &again, [done(1)]);
+    assert_eq!(acknowledged(&log).switched.as_ref().map(Vec::len), Some(1));
+    assert_eq!(acknowledged(&log).released, None);
+    let notice = PduSessionResourceNotify {
+        amf_ue_id: network.id,
+        ran_ue_id: NEW_RAN_ID,
+        released: items(&[6]),
+        location: None,
+    };
+    // The AMF knows that the gNB has it.
+    let log = network.n2_from(OTHER_GNB, notice.clone());
+    assert_eq!(update(&log.smf).operation.context, SECOND);
+
+    // Now it is gone, and the request still names it.
+    let again = network.n2_from(OTHER_GNB, moved(&network, &[5, 6], &[]));
+    assert_eq!(asked(&again), [(FIRST, Some(switch(5)), None)]);
+    let log = answer_all(&mut network, &again, [done(1)]);
+    assert_eq!(
+        acknowledged(&log).released,
+        Some(vec![released(6, UNSPECIFIED)])
+    );
+    // There is nothing to confirm, which is no reason to lose the phone.
+    let log = network.n2_from(OTHER_GNB, moved(&network, &[6], &[]));
+    ignored(&log);
+
+    // The phone is about to go on.
+    let (mut network, _) = there();
+    let mut onward = required(&network);
+    onward.ran_ue_id = NEW_RAN_ID;
+    onward.target = target(1, 1);
+    let log = network.n2_from(OTHER_GNB, onward);
+    assert_eq!(updates(&log.smf).len(), 2);
+    let log = network.n2_from(OTHER_GNB, moved(&network, &[5, 6], &[]));
+    ignored(&log);
+
+    // It has to leave.
+    let (mut network, _) = there();
+    network.n2_from(
+        OTHER_GNB,
+        ngap::UeContextReleaseRequest {
+            amf_ue_id: network.id,
+            ran_ue_id: NEW_RAN_ID,
+            sessions: None,
+            cause: Some(UNSPECIFIED),
+        },
+    );
+    let log = network.n2_from(OTHER_GNB, moved(&network, &[5, 6], &[]));
+    ignored(&log);
+
+    // TS 38.413 §8.4.4.4 holds for each request.
+    let (mut network, _) = there();
+    let log = network.n2_from(OTHER_GNB, moved(&network, &[5, 5], &[]));
+    let cause = Cause::RadioNetwork(CauseRadioNetwork::MultiplePduSessionIdInstances);
+    assert_refused(&log, &network, &[released(5, cause), released(5, cause)]);
 }

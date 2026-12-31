@@ -79,7 +79,15 @@ impl Amf {
         let is_repeated =
             |(place, session): (usize, &PduSessionId)| sessions[..place].contains(session);
         let supi = self.phones.supi(id).filter(|_| self.phones.can_switch(id));
-        let cause = if sessions.iter().enumerate().any(is_repeated) {
+        let is_doubled = sessions.iter().enumerate().any(is_repeated);
+        if (old.gnb, old.ran_id) == (gnb, ran_id)
+            && !is_doubled
+            && (supi.is_none() || !self.can_confirm(id, &sessions))
+        {
+            // The path is there already. If the gNB still waits for an answer, it asks again.
+            return ctx.emit(|| Event::Ignored);
+        }
+        let cause = if is_doubled {
             // TS 38.413 §8.4.4.4.
             CauseRadioNetwork::MultiplePduSessionIdInstances
         } else if let Some(supi) = supi {
@@ -104,12 +112,20 @@ impl Amf {
         }
     }
 
+    /// Whether the AMF can answer a gNB again that has the phone already: it still has one of these
+    /// sessions, and does not send the phone on.
+    fn can_confirm(&mut self, id: AmfUeNgapId, sessions: &[PduSessionId]) -> bool {
+        let radio = self.phones.radio(id);
+        let has_one = radio.is_some_and(|radio| sessions.iter().any(|it| radio.is_set_up(*it)));
+        has_one && self.phones.handover(id).is_none()
+    }
+
     fn switch_path(
         &mut self,
         id: AmfUeNgapId,
         supi: Supi,
         connection: Connection,
-        request: PathSwitchRequest,
+        mut request: PathSwitchRequest,
         ignored: Option<CriticalityDiagnostics>,
         ctx: &mut Ctx<'_, Self>,
     ) {
@@ -125,22 +141,26 @@ impl Amf {
         if has_wrong_capabilities {
             ctx.emit(|| Event::WrongCapabilities(id));
         }
-        let sessions: Vec<_> = request.sessions.iter().map(|item| item.session).collect();
-        let mut left = self.phones.change_gnb(id, connection, &sessions, ctx.now());
-        for SessionItem { session, transfer } in request.failed.into_iter().flatten() {
-            if !sessions.contains(&session) {
-                left.retain(|other| *other != session);
-                self.report_from_gnb(supi, session, FromGnb::NoPathSwitch(transfer), ctx);
-            }
-        }
-        for session in left {
-            self.change_user_plane(supi, session, UserPlaneState::Deactivated, ctx);
+        let old = self.phones.connection(id);
+        let mut released = Vec::new();
+        if old.is_some_and(|old| (old.gnb, old.ran_id) == (connection.gnb, connection.ran_id)) {
+            // The gNB asks again. What has changed since the first time holds.
+            let there = self.phones.radio(id).map(|radio| radio.set_up());
+            let there = there.unwrap_or_default();
+            let all = core::mem::take(&mut request.sessions).into_iter();
+            let (known, gone) = all.partition(|item| there.contains(&item.session));
+            request.sessions = known;
+            let gone: Vec<SessionItem> = gone;
+            let gone = gone.into_iter().map(|item| item.session);
+            released.extend(gone.filter_map(|session| not_switched(session, UNSPECIFIED)));
+        } else {
+            self.move_connection((id, supi), connection, &mut request, ctx);
         }
         let mut switch = PathSwitch {
             timer: ctx.set_timer(SMF_TIMEOUT, Timer::Handover(id)),
             questions: Vec::new(),
             switched: Vec::new(),
-            released: Vec::new(),
+            released,
             has_wrong_capabilities,
             ignored,
         };
@@ -152,13 +172,34 @@ impl Amf {
             }
         }
         self.phones.begin_switch(id, switch);
-        if let Some(told) = self.phones.told_limit(id) {
-            told.moved();
-        }
         for session in unknown {
             self.not_switched(id, supi, session, None, ctx);
         }
         self.finish_switch(id, ctx);
+    }
+
+    /// The connection belongs to the new gNB, which does not have all sessions of the old one.
+    fn move_connection(
+        &mut self,
+        (id, supi): (AmfUeNgapId, Supi),
+        connection: Connection,
+        request: &mut PathSwitchRequest,
+        ctx: &mut Ctx<'_, Self>,
+    ) {
+        let sessions: Vec<_> = request.sessions.iter().map(|item| item.session).collect();
+        let mut left = self.phones.change_gnb(id, connection, &sessions, ctx.now());
+        for SessionItem { session, transfer } in request.failed.take().into_iter().flatten() {
+            if !sessions.contains(&session) {
+                left.retain(|other| *other != session);
+                self.report_from_gnb(supi, session, FromGnb::NoPathSwitch(transfer), ctx);
+            }
+        }
+        for session in left {
+            self.change_user_plane(supi, session, UserPlaneState::Deactivated, ctx);
+        }
+        if let Some(told) = self.phones.told_limit(id) {
+            told.moved();
+        }
     }
 
     /// Step 6: an SMF has answered.

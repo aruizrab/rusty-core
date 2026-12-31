@@ -248,12 +248,13 @@ impl RadioSessions {
     }
 
     /// Records an answer of the gNB. Returns who wants to know it, and which message of the SMF it
-    /// answers, or `None` if the gNB was not told to do this.
+    /// answers, or `None` if the gNB was not told to do this. `is_there` counts for a setup: the gNB
+    /// did it, or refused because it has the session already.
     pub(crate) fn answered(
         &mut self,
         session: PduSessionId,
         task: Task,
-        succeeded: bool,
+        is_there: bool,
     ) -> Option<(Client, Option<RequestId>)> {
         let radio = self.sessions.get_mut(&session)?;
         let position = radio.pending.iter().position(|told| told.task == task)?;
@@ -262,8 +263,9 @@ impl RadioSessions {
         let was_let_go = self.let_go.contains(&session);
         self.let_go.retain(|other| *other != session);
         match task {
-            // A gNB that refuses a session can have it already (TS 38.413 §8.2.1.4).
-            Task::SetUp => radio.is_there |= succeeded || was_let_go,
+            // A gNB that refuses a session can have it already (TS 38.413 §8.2.1.4). Then the AMF
+            // has it released before the next try.
+            Task::SetUp => radio.is_there |= is_there || was_let_go,
             Task::Modify => {}
             Task::Release => radio.is_there = false,
         }

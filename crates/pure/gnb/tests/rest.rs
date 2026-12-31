@@ -743,6 +743,15 @@ fn a_phone_on_its_way_does_not_rest() {
     assert_eq!(did, expected);
     let mut arriving_later = arriving;
     assert!(is_told_to_rest(&mut arriving_later, 2..=4));
+
+    // A second request for the path is on its way, and the phone could wake up somewhere else.
+    let mut asked_twice = arrived_at(connected_as(self::restful()));
+    asked_twice.run_until(at(4));
+    let mut answer = common::xn::switched();
+    answer.assistance = Some(assistance(&[HERE]));
+    asked_twice.amf(answer);
+    assert!(!is_told_to_rest(&mut asked_twice, 5..=12));
+    assert!(is_told_to_rest(&mut asked_twice, 12..=15));
 }
 
 fn request_with_assistance() -> ngap::HandoverRequest {
