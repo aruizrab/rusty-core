@@ -39,7 +39,8 @@ of data. One entry describes [many gNBs](docs/scenarios.md#groups-of-gnbs), and 
   gNBs and UPFs. Runs that change policies also have timers with which the PCF repeats its notices, and rows of the
   kind `limit` for what is dropped.
 - **Control API:** `StreamEvents` no longer has what the scenario does, such as steps, faults and what phones are told to do, nor labels.
-  It [leaves out](docs/control-api.md#hiding-the-truth-from-an-agent) some of what follows from that too. The new call `StreamLabeledEvents` has everything.
+  It [leaves out](docs/control-api.md#hiding-the-truth-from-an-agent) some of what follows from that too. An event
+  whose `cause` is left out has an earlier one instead, or none. The new call `StreamLabeledEvents` has everything.
 
 Everything that is new or different:
 - A phone that moves on quickly keeps its traffic if the link between a gNB and the AMF is slow. A repeated request of
