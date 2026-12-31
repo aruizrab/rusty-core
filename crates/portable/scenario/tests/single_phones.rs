@@ -458,3 +458,49 @@ fn hints_speak_of_a_phone() {
         [without, &talker, &second]
     );
 }
+
+/// TS 37.340 §4.1.3.3. One phone has no share.
+#[test]
+fn a_single_phone_can_use_two_gnbs() {
+    let connected = |phone: &str, timeline: &str| {
+        let yaml = with(
+            &format!("p: {{supi: imsi-999700000000001, {phone}}}"),
+            "",
+            timeline,
+        );
+        yaml.replacen("  b: {", "  b: {xn: [a], ", 1)
+    };
+    let place = "gnbs: [a, b], position: {x: 250, y: 0}, open_session_after: 1s";
+    let step = "r: {at: 1s, who: p, do: register}, s: {at: 9s, who: p, do: add_second_gnb, to: b}";
+    let name: Name = "p".parse().unwrap();
+    for (key, can) in [
+        (", two_gnbs: true", true),
+        (", two_gnbs: false", false),
+        ("", false),
+    ] {
+        let scenario = Scenario::parse(&connected(&format!("{place}{key}"), "")).unwrap();
+        let phones = scenario.every_phone();
+        let movement = &phones.get(&name).unwrap().movement;
+        assert_eq!(movement.as_ref().unwrap().can_use_two, can, "{key}");
+        let with_step = Scenario::parse(&connected(&format!("{place}{key}"), step));
+        if can {
+            with_step.unwrap();
+        } else {
+            let problems = with_step.unwrap_err();
+            let reason = "p cannot use two gNBs, because it does not have `two_gnbs: true`";
+            assert!(problems[0].to_string().contains(reason), "{problems:?}");
+        }
+    }
+    // Then it needs no other gNB, and no place.
+    for phone in ["gnb: a", "gnbs: [a], position: {x: 250, y: 0}"] {
+        let yaml = connected(&format!("{phone}, two_gnbs: false"), "");
+        Scenario::parse(&yaml.replacen("xn: [a], ", "", 1)).unwrap();
+    }
+    let nowhere = connected("gnb: a, two_gnbs: true", "");
+    let problems = Scenario::parse(&nowhere).unwrap_err();
+    let mut texts = problems.iter().map(Problem::to_string);
+    assert!(
+        texts.any(|it| it.contains("only phones with `position`")),
+        "{problems:?}"
+    );
+}
