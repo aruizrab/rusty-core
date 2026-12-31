@@ -348,6 +348,7 @@ fn a_full_cell_takes_no_guests() {
     let gnb = OTHER_GNB;
     let expected = [
         Did::Reported(Event::Full),
+        Did::Reported(Event::Refused),
         to_first(refusal),
         Did::Reported(Event::GuestNotTaken { gnb, cause }),
     ];

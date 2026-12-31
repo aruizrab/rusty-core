@@ -2,6 +2,7 @@
 
 use std::collections::BTreeSet;
 
+use rusty_core_gnb as gnb;
 use rusty_core_node::{EventId, EventKind, RunEvent};
 use rusty_core_scenario::NamedStep;
 use rusty_core_setup::{Event, Message, StepEvent, Timer};
@@ -82,6 +83,10 @@ impl Labels {
             }
             EventKind::Reported(Event::Limit(said)) => {
                 self.pending.limited((id, label), cause, said);
+            }
+            // What the gNB does then is because of the limit too.
+            EventKind::Reported(Event::Gnb(gnb::Event::Refused)) if from_limit.is_some() => {
+                self.current = cause.map(|cause| (cause, from_limit));
             }
             EventKind::Reported(Event::Step(said)) => self.said(id, said),
             EventKind::Reported(_) => {}

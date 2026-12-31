@@ -1,6 +1,10 @@
 //! What the event tables say about cells that get full.
 
-use std::{collections::BTreeMap, num::NonZeroU64, time::Duration};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    num::NonZeroU64,
+    time::Duration,
+};
 
 use rusty_core_dataset::{History, Rows};
 use rusty_core_node::{NodeId, Observer, RunEvent, Time};
@@ -295,7 +299,23 @@ fn the_tables_name_the_steps_that_change_a_limit() {
 
     let turned_away = limit("Full", "Phones").next().unwrap();
     assert_eq!(turned_away.data["steps"], json!(["fewer"]));
-    assert_eq!(turned_away.label, Some(step("Began", "fewer").id));
+    let fewer = step("Began", "fewer").id;
+    assert_eq!(turned_away.label, Some(fewer));
+    // Each refusal says so too, and what the gNB does then has the label of the step.
+    let refused: BTreeSet<_> = limit("Refused", "Phones").map(|row| row.cause).collect();
+    let rows = || watch.said.iter();
+    let rejected = rows().filter(|row| row.name.as_deref() == Some("PhoneRejected"));
+    assert_eq!(
+        rejected.map(|row| row.cause).collect::<BTreeSet<_>>(),
+        refused
+    );
+    assert!(refused.len() > 1 && !refused.contains(&None));
+    for row in rows().filter(|row| row.node == "village" && refused.contains(&row.cause)) {
+        assert_eq!(row.label, Some(fewer), "{}", row.id);
+        if row.kind == "limit" {
+            assert_eq!(row.data, json!({"limit": "Phones", "steps": ["fewer"]}));
+        }
+    }
 
     // The cell of the village gets full by itself.
     let full = limit("Full", "Downlink").next().unwrap();

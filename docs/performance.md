@@ -129,6 +129,44 @@ target/release/examples/measure moving 100000            # Nothing recorded
 target/release/examples/measure moving 100000 runs/moving # Everything recorded
 ```
 
+## With limits
+
+[Limits](scenarios.md#limits-of-the-network) make each message ask when it may go on. The scenario with 100,000 phones, everything
+recorded, on 31 December 2026, on a shared cloud machine, two runs of each kind:
+
+| | Time | Memory | Files |
+|---|---|---|---|
+| No limits | 43 and 49 s | 1.01 GiB | 3.6 GB |
+| Limits for all cells, links and functions, but nothing gets full | 57 and 60 s | 1.03 GiB | 3.7 GB |
+| The same, but each cell takes only 1,200 of its 2,000 phones | 36 and 40 s | 0.78 GiB | 2.5 GB |
+
+So limits take about a quarter more time, which is just within the target of 60 s here, and may not be on a slower machine. In the last
+line, there is less to do, because 40,000 phones do not get in, although they are turned away 90,000 times. The memory is that of
+`rusty-core batch`, which needs a little more than the program [from above](#repeat-it), and goes beyond the target of 1 GiB. CI does not
+measure this. To repeat it, let that program write its scenario, add this to a copy of it, and run the copy:
+
+```yaml
+limits:
+  cell: {downlink: 400Mbps, uplink: 50Mbps, delay: 4ms, queue: 1MB, phones: 10000} # Or 1200
+  links:
+    n2: {rate: 1Gbps, delay: 5ms}
+    n3: {rate: 1Gbps, delay: 5ms, queue: 2MB}
+    n4: {rate: 1Gbps, delay: 1ms}
+    sbi: {delay: 1ms}
+  functions:
+    amf: {at_once: 8, time: 100us}
+    smf: {at_once: 8, time: 100us}
+    ausf: {at_once: 8, time: 100us}
+    udm: {at_once: 8, time: 100us}
+    upf: {at_once: 8, time: 100us}
+```
+
+```sh
+target/release/examples/measure phones 100000 runs/scale
+cp runs/scale/scenario.yaml limited.yaml                  # And add the limits
+target/release/rusty-core batch --record runs/limited limited.yaml
+```
+
 ## A run with everything
 
 The numbers above are for phones that send no traffic. In

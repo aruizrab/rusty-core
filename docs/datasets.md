@@ -450,11 +450,12 @@ other, and rows of the kind `limit` say what happens because of that. `limit` in
 | `Dropped` | A message found no room in the queue of its phone, of the link or of the function, or only a part of its packets did. `amount` is what is lost, and `rest` what goes on, if any | What happened to the message before, such as its `sent` row |
 | `SentAgain` | Signaling found no room on N2 or Xn. As SCTP does, the node sends it again at `at_ns`, after 1 s, then 2 s, 4 s and so on, up to 60 s. Later signaling on this link waits for it, and goes on afterwards as soon as there is room | The same |
 | `Returned` | A message was not sent completely when the phone left the cell, and goes back to its sender with `NotSent`. `amount` has its user packets | The same |
+| `Refused` | A gNB had no room for a phone that wanted to connect or to come from another gNB, or that should use this gNB as its second one. What the gNB answers comes right after this row | The message that asked for it |
 | `Full` | Something was dropped, or has waited for too long, or a phone was turned away | None |
 | `Free` | That is over: nothing waits any more, or a phone can connect again | None |
 
 While steps with [`change_limits`](scenarios.md#limits-that-change) hold for the limit, `steps` in `data` has their
-names. If one of them is a fault, the rows `Dropped`, `SentAgain`, `Full` and `Free` have its [label](#labels).
+names. If one of them is a fault, the rows `Dropped`, `SentAgain`, `Refused`, `Full` and `Free` have its [label](#labels).
 
 [Measurements](#measurements) say how busy each limit was and how long its queue.
 
@@ -554,13 +555,14 @@ them. It leads to a row of one of these kinds:
 
 A step with `fault: false` gets no labels.
 
-Labels come from causes. The only exception are the rows `Dropped`, `SentAgain`, `Full` and `Free` of a
+Labels come from causes. The only exception are the rows `Dropped`, `SentAgain`, `Refused`, `Full` and `Free` of a
 [limit](#limits) or rate that a step with `fault: true` changes: until it is undone, they lead to the `step`
 row in which it began, or the newest of several. For a rate, only the step that sets it now counts. The label of any other row is, in this order:
 
 1. its `cause`, if that is a `fault` row, or a `step` row of the third kind above
 2. a `Misbehaves` row before it with the same `cause`, because a phone reports this first and then
-   does it, all while it handles one input
+   does it, all while it handles one input. A `Refused` row before it that has the label of a step counts the same way:
+   then this row has the same label
 3. the label of its `cause`
 
 So everything that follows from a fault or a misbehavior has its label, until another one comes

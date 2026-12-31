@@ -20,6 +20,7 @@ impl Bench {
 #[track_caller]
 fn turned_away(did: &[Did], phone: NodeId) -> u8 {
     let [
+        Did::Reported(Event::Refused),
         Did::ToPhone(to, Downlink::Reject { wait: Some(wait) }),
         report,
     ] = did
