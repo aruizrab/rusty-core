@@ -14,7 +14,7 @@ use rusty_core_node::{EventId, NodeId, Observer, RunEvent, Time};
 use rusty_core_playback::{
     ChangeError, Playback, Progress, RestoreError, Restoring, Snapshot, Until,
 };
-use rusty_core_setup::{AnyNode, Event, Message, TIMELINE, TIMELINE_NAME, Timer, antennas};
+use rusty_core_setup::{AnyNode, Event, Message, TIMELINE, TIMELINE_NAME, Timer, places};
 use serde_json::{Value, json};
 
 const REGISTRATION: &str = include_str!("../../../../scenarios/one-registration.yaml");
@@ -52,7 +52,7 @@ impl Lines {
         let mut names = simulation.names.clone();
         names.insert(TIMELINE, TIMELINE_NAME.to_owned());
         Self {
-            rows: Rows::new(simulation.steps.clone(), antennas(playback.scenario())),
+            rows: Rows::new(simulation.steps.clone(), places(playback.scenario())),
             names,
             steps: simulation.steps.len(),
             text: Vec::new(),
@@ -182,7 +182,7 @@ groups:
     first_supi: imsi-999700000000910
     gnbs: [gnb-1]
     open_session_after: 100ms
-    traffic: {every: 200ms, uplink: {packets: 2, octets: 100}}
+    traffic: {app: {every: {each_time: {average: 200ms}}, uplink: {packets: 2, octets: 100}}}
 timeline:
   crowd-arrives: {at: 10ms, who: crowd, do: register, over: 100ms}
 ";
@@ -509,7 +509,7 @@ fn slices_and_policies_change_live_too() {
         ),
         (
             POLICIES,
-            "timeline: {odd: {at: 1ms, for: 200ms, who: pcf, do: change_policy, slice: \"2\", uplink: 3Mbps}}",
+            "timeline: {odd: {at: 1ms, for: 200ms, who: pcf, do: change_policy, slice: \"2\", session_rate: {uplink: 3Mbps}}}",
             "pcf",
             "PolicyChanged",
         ),
@@ -702,6 +702,20 @@ fn each_group_that_moves_does_the_same_when_it_is_added_later() {
 }
 
 #[test]
+fn each_move_does_the_same_when_it_is_added_later() {
+    let moves = "timeline:
+  b-go: {at: 12s, who: walkers, do: move, to: {from: {x: 900, y: 0}, to: {x: 990, y: 9}}, speed: 90km/h, over: 5s}
+  c-line: {at: 13s, who: bus, do: move, mobility: {model: path, speed: 9m/s}, points: [{x: 1, y: 1}, {x: 9, y: 9}]}
+  d-hand: {at: 14s, who: {of: sensors, count: 3}, do: hand_over, to: middle, every: 3s, times: 2}
+";
+    let yaml = MOVING.replacen("timeline:\n", moves, 1);
+    let yaml = yaml.replace("{at: 1s, who", "{at: 0s, who");
+    let yaml = yaml.replace("model: still", "model: still\n    open_session_after: 1s");
+    let yaml = yaml.replace("{at: 5s, who: sensors", "{at: 0s, who: sensors");
+    assert_eq!(each_step_later(&yaml), 3);
+}
+
+#[test]
 fn each_group_that_vanishes_does_the_same_when_it_is_added_later() {
     let vanishing = "timeline:
   b-gone: {at: 12s, for: 3s, who: walkers, do: vanish, over: 5s}
@@ -718,16 +732,33 @@ fn each_group_that_vanishes_does_the_same_when_it_is_added_later() {
 #[test]
 fn each_change_of_policy_does_the_same_when_it_is_added_later() {
     let changes = "timeline:
-  b-first: {at: 5s, for: 1s, who: pcf, do: change_policy, slice: \"1\", uplink: 1Mbps}
-  c-next: {at: 6s, for: 1s, who: pcf, do: change_policy, slice: \"1\", uplink: 2Mbps}
+  b-first: {at: 5s, for: 1s, who: pcf, do: change_policy, slice: \"1\", session_rate: {uplink: 1Mbps}}
+  c-next: {at: 6s, for: 1s, who: pcf, do: change_policy, slice: \"1\", session_rate: {uplink: 2Mbps}}
   d-first: {at: 5s, for: 1s, who: pcf, do: change_policy, phone_rate: {uplink: 1Mbps}}
   e-next: {at: 6s, for: 1s, who: pcf, do: change_policy, phone_rate: {uplink: 2Mbps}}
-  f-first: {at: 8s, for: 1s, who: pcf, do: change_policy, slice: \"2\", uplink: 9Mbps}
-  g-other: {at: 9s, for: 1s, who: pcf, do: change_policy, slice: \"1\", uplink: 8Mbps}
+  f-first: {at: 8s, for: 1s, who: pcf, do: change_policy, slice: \"2\", session_rate: {uplink: 9Mbps}}
+  g-other: {at: 9s, for: 1s, who: pcf, do: change_policy, slice: \"1\", session_rate: {uplink: 8Mbps}}
 ";
     assert_eq!(
         each_step_later(&POLICIES.replacen("timeline:\n", changes, 1)),
         9
+    );
+}
+
+/// Delays that get shorter, phones that leave again and links that are only slow for a moment.
+#[test]
+fn each_change_of_limits_does_the_same_when_it_is_added_later() {
+    let limits = "limits: {cell: {downlink: 2Mbps, delay: 40ms}, links: {n2: {delay: 30ms}, n6: {delay: 20ms}}}
+timeline:
+  b-cell: {at: 5s, for: 2s, who: west, do: change_limits, delay: 1ms, uplink: 1Mbps}
+  c-links: {at: 5s, for: 2s, who: {interface: n2}, do: change_limits, delay: 0ms}
+  d-phones: {at: 6s, for: 3s, who: middle, do: change_limits, phones: 1}
+  e-next: {at: 7s, for: 2s, who: west, do: change_limits, downlink: 10%}
+  f-servers: {at: 5500ms, for: 1s, who: {interface: n6}, do: change_limits, delay: 1ms, rate: 20kbps, fault: true}
+";
+    assert_eq!(
+        each_step_later(&MOVING.replacen("timeline:\n", limits, 1)),
+        8
     );
 }
 
@@ -1358,4 +1389,84 @@ fn rounds_of_new_steps_begin_when_they_are_added() {
     });
     let times: Vec<_> = told.map(|row| row["time_ns"].as_u64().unwrap()).collect();
     assert_eq!(times, [3_500_000_000; 20]);
+}
+
+/// Two phones that send and get more than what is usual.
+const FAST: &str = r#"
+format: 2
+seed: 1
+network: {plmn: 999-70, slices: ["1"], pcf: {}}
+gnbs:
+  gnb-1: {id: 000001/24, tracking_area: "000001"}
+phones: {}
+groups:
+  old:
+    count: 1
+    first_supi: imsi-999700000000001
+    gnbs: [gnb-1]
+    open_session_after: 100ms
+    traffic: {app: {every: 1s, uplink: {packets: 9000, octets: 1358}}}
+    real_packets: "0%"
+  viewer:
+    count: 1
+    first_supi: imsi-999700000000201
+    gnbs: [gnb-1]
+    open_session_after: 100ms
+    traffic: {app: {every: 1s, uplink: {packets: 1, octets: 60}, downlink: {packets: 9900, octets: 1358}}}
+    real_packets: "0%"
+timeline:
+  start: {at: 1s, who: [old, viewer], do: register}
+  gone: {at: 20s, who: [gnb-1, upf], do: restart}
+  again: {at: 25s, who: [old, viewer], do: register}
+capture: {interfaces: []}
+stop: {at: 60s}
+"#;
+
+/// A rate that comes later counts for everybody from then on, also after a restart, and for the phones that come with it.
+#[test]
+fn a_rate_that_is_added_counts_for_all() {
+    let mut playback = start(FAST);
+    let mut lines = Lines::new(&playback);
+    let by = |lines: &Lines, from: u64| -> BTreeSet<String> {
+        let rows = lines.json().filter(|row| row["kind"] == "limit");
+        let rows = rows.filter(|row| row["time_ns"].as_u64().unwrap() >= from * 1_000_000_000);
+        rows.map(|row| row["node"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    play_to(&mut playback, 10_000, &mut lines);
+    assert_eq!(by(&lines, 0), BTreeSet::new());
+    let rate = "timeline: {tight: {at: 0s, who: pcf, do: change_policy, phone_rate: {downlink: 1Mbps}}, \
+                slow: {at: 0s, who: pcf, do: change_policy, slice: \"1\", session_rate: {downlink: 10Mbps}}}";
+    change(&mut playback, rate, &mut lines);
+    let added = "groups: {new: {count: 1, first_supi: imsi-999700000000101, gnbs: [gnb-1], \
+                 open_session_after: 100ms, traffic: {app: {every: 1s, \
+                 uplink: {packets: 9000, octets: 1358}}}, real_packets: \"0%\"}}\n\
+                 timeline: {join: {at: 0s, who: new, do: register}, \
+                 return: {at: 25s, who: new, do: register}}";
+    change(&mut playback, added, &mut lines);
+    let all = ["gnb-1", "new-1", "old-1", "upf"].map(str::to_owned);
+    play_to(&mut playback, 19_000, &mut lines);
+    assert_eq!(by(&lines, 10), BTreeSet::from(all.clone()));
+    play_to(&mut playback, 60_000, &mut lines);
+    assert_eq!(by(&lines, 40), BTreeSet::from(all));
+}
+
+/// Also a contract that says nothing.
+#[test]
+fn a_contract_that_is_added_makes_all_rates_count() {
+    let mut playback = start(FAST);
+    let mut lines = Lines::new(&playback);
+    play_to(&mut playback, 5_000, &mut lines);
+    let is_limit = |row: &Value| row["kind"] == "limit";
+    assert!(!lines.json().any(|row| is_limit(&row)));
+    let added = "contracts: {usual: {}}\n\
+                 phones: {new: {supi: imsi-999700000000101, gnb: gnb-1, contract: usual}}";
+    change(&mut playback, added, &mut lines);
+    play_to(&mut playback, 19_500, &mut lines);
+    let rows = lines.json().filter(is_limit);
+    let nodes: BTreeSet<_> = rows.map(|row| row["node"].to_string()).collect();
+    assert_eq!(
+        nodes,
+        BTreeSet::from(["\"old-1\"", "\"upf\""].map(str::to_owned))
+    );
 }

@@ -11,7 +11,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use rusty_core_dataset::Rows;
 use rusty_core_node::{EventKind, NodeId, Observer, RunEvent, Time};
 use rusty_core_scenario::{EXCHANGES, Kind, REPORTS, Scenario};
-use rusty_core_setup::{AnyNode, Event, Message, Simulation, Timer};
+use rusty_core_setup::{AnyNode, Event, Message, Places, Simulation, Timer};
 
 struct Compare {
     rows: Rows,
@@ -85,7 +85,7 @@ fn compare(yaml: &str) -> BTreeSet<&'static str> {
     };
     let kinds = names.iter().map(|(id, name)| (*id, kind(name))).collect();
     let mut compare = Compare {
-        rows: Rows::new(scenario.named_steps(), BTreeMap::new()),
+        rows: Rows::new(scenario.named_steps(), Places::default()),
         names,
         kinds,
         seen: BTreeSet::new(),
@@ -103,6 +103,7 @@ fn steps_wait_for_what_the_tables_show() {
         include_str!("../../../../scenarios/faults.yaml"),
         include_str!("../../../../scenarios/misbehaving-phones.yaml"),
         include_str!("../../../../scenarios/moving-phones.yaml"),
+        include_str!("../../../../scenarios/on-the-move.yaml"),
         include_str!("../../../../scenarios/one-phone.yaml"),
         include_str!("../../../../scenarios/policy-changes.yaml"),
         include_str!("../../../../scenarios/slice-outages.yaml"),
@@ -118,6 +119,8 @@ fn steps_wait_for_what_the_tables_show() {
         "UpdateNotify",
         "Withdraw",
         "HandedOver",
+        "HandOver",
+        "Moves",
         "PathMeasured",
         "SliceWithdrawn",
     ] {

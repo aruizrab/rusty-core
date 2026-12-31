@@ -8,10 +8,11 @@ use alloc::{
 use rusty_core_codec::{
     nas::Pdu,
     ngap::{AmfUeNgapId, CauseRadioNetwork, NasPdu, RanUeNgapId},
+    rate::BothWays,
     session::Ambr,
 };
 use rusty_core_node::{NodeId, Time, TimerId};
-use rusty_core_types::{PduSessionId, mix};
+use rusty_core_types::{Gather as _, PduSessionId, mix};
 use serde::{Deserialize, Serialize};
 
 /// A connection of a phone. If the phone is gone, it only exists on N2, until the AMF
@@ -28,6 +29,12 @@ pub(crate) struct Connection {
     pub(crate) since: Time,
     /// The most that all its data sessions may use together, if the AMF or another gNB said so.
     pub(crate) limit: Option<Ambr>,
+    /// What these sessions used of it so far, if the gNB keeps phones to it.
+    #[serde(default)]
+    pub(crate) used: BothWays,
+    /// Whether it can use a second gNB.
+    #[serde(default)]
+    pub(crate) can_use_two: bool,
     /// Made of the message that it connected with, to know a copy.
     #[serde(default)]
     first: Option<u64>,
@@ -93,7 +100,13 @@ impl Connections {
     ///
     /// Numbers count up, so that one is not used again soon after it became free
     /// (TS 38.413 §10.6).
-    pub(crate) fn add(&mut self, phone: NodeId, first: &NasPdu, now: Time) -> RanUeNgapId {
+    pub(crate) fn add(
+        &mut self,
+        phone: NodeId,
+        first: &NasPdu,
+        can_use_two: bool,
+        now: Time,
+    ) -> RanUeNgapId {
         let ran_id = self.reserve();
         self.insert(Connection {
             phone: Some(phone),
@@ -101,6 +114,8 @@ impl Connections {
             amf_id: None,
             since: now,
             limit: None,
+            used: BothWays::default(),
+            can_use_two,
             first: digest(first),
         });
         ran_id
@@ -136,12 +151,13 @@ impl Connections {
     /// Adds a phone that is still at another gNB, with a number from [`Self::reserve`]. The AMF has
     /// one for it already, which no other phone here may have.
     ///
-    /// Call [`Self::wait_for`] or [`Self::remove`] next.
+    /// Call [`Self::wait_for`], [`Self::is_here`] or [`Self::remove`] next.
     pub(crate) fn expect(
         &mut self,
         ran_id: RanUeNgapId,
         amf_id: AmfUeNgapId,
         limit: Ambr,
+        can_use_two: bool,
         now: Time,
     ) {
         self.insert(Connection {
@@ -150,6 +166,8 @@ impl Connections {
             amf_id: Some(amf_id),
             since: now,
             limit: Some(limit),
+            used: BothWays::default(),
+            can_use_two,
             first: None,
         });
     }
@@ -159,6 +177,11 @@ impl Connections {
         if let Some(connection) = self.by_ran_id.get_mut(&ran_id) {
             connection.limit = Some(limit);
         }
+    }
+
+    /// What a phone used so far of what its sessions may use together.
+    pub(crate) fn used(&mut self, ran_id: RanUeNgapId) -> Option<&mut BothWays> {
+        Some(&mut self.by_ran_id.get_mut(&ran_id)?.used)
     }
 
     /// Waits for a phone that is still at another gNB, like for the end of one that is gone.
@@ -183,6 +206,14 @@ impl Connections {
         Some((amf_id, ran_id, lost))
     }
 
+    /// A phone that [`Self::expect`] added is here already.
+    pub(crate) fn is_here(&mut self, ran_id: RanUeNgapId, phone: NodeId) {
+        if let Some(connection) = self.by_ran_id.get_mut(&ran_id) {
+            connection.phone = Some(phone);
+            self.by_phone.insert(phone, ran_id);
+        }
+    }
+
     fn insert(&mut self, connection: Connection) {
         let Connection {
             phone,
@@ -190,6 +221,8 @@ impl Connections {
             amf_id,
             since: _,
             limit: _,
+            used: _,
+            can_use_two: _,
             first: _,
         } = connection;
         self.by_ran_id.insert(ran_id, connection);
@@ -242,6 +275,11 @@ impl Connections {
         self.by_ran_id.get(ran_id).copied()
     }
 
+    /// All connections, also those whose phone is gone or on its way.
+    pub(crate) fn iter(&self) -> impl Iterator<Item = &Connection> {
+        self.by_ran_id.values()
+    }
+
     /// The numbers of all connections, also of those whose phone is gone.
     pub(crate) fn all(&self) -> Vec<RanUeNgapId> {
         self.by_ran_id.keys().copied().collect()
@@ -255,6 +293,11 @@ impl Connections {
     /// When a phone that is there last sent or got something.
     pub(crate) fn last_used(&self, ran_id: RanUeNgapId) -> Option<Time> {
         self.last_used.get(&ran_id).copied()
+    }
+
+    /// Forgets that until the phone sends or gets something again.
+    pub(crate) fn note_quiet(&mut self, ran_id: RanUeNgapId) {
+        self.last_used.remove(&ran_id);
     }
 
     /// Marks that a phone is gone. Its numbers stay in use.
@@ -316,8 +359,8 @@ impl From<Saved> for Connections {
         let mut all = Self {
             next_id: saved.next_id,
             held: saved.held,
-            lost: saved.lost.into_iter().collect(),
-            last_used: saved.last_used.into_iter().collect(),
+            lost: saved.lost.into_iter().gather(),
+            last_used: saved.last_used.into_iter().gather(),
             ..Self::default()
         };
         for connection in saved.connections {
@@ -335,16 +378,16 @@ mod tests {
     fn numbers_wrap_around_and_skip_those_in_use() {
         let mut connections = Connections::default();
         assert_eq!(
-            connections.add(NodeId::new(1, 0), &NasPdu(Vec::new()), Time::ZERO),
+            connections.add(NodeId::new(1, 0), &NasPdu(Vec::new()), false, Time::ZERO),
             RanUeNgapId(0)
         );
         connections.next_id = u32::MAX;
         assert_eq!(
-            connections.add(NodeId::new(1, 1), &NasPdu(Vec::new()), Time::ZERO),
+            connections.add(NodeId::new(1, 1), &NasPdu(Vec::new()), false, Time::ZERO),
             RanUeNgapId(u32::MAX)
         );
         assert_eq!(
-            connections.add(NodeId::new(1, 2), &NasPdu(Vec::new()), Time::ZERO),
+            connections.add(NodeId::new(1, 2), &NasPdu(Vec::new()), false, Time::ZERO),
             RanUeNgapId(1)
         );
     }
@@ -352,10 +395,10 @@ mod tests {
     #[test]
     fn a_number_is_not_reused_at_once() {
         let mut connections = Connections::default();
-        let first = connections.add(NodeId::new(1, 0), &NasPdu(Vec::new()), Time::ZERO);
+        let first = connections.add(NodeId::new(1, 0), &NasPdu(Vec::new()), false, Time::ZERO);
         connections.remove(first);
         assert_ne!(
-            connections.add(NodeId::new(1, 0), &NasPdu(Vec::new()), Time::ZERO),
+            connections.add(NodeId::new(1, 0), &NasPdu(Vec::new()), false, Time::ZERO),
             first
         );
     }

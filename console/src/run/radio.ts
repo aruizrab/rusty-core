@@ -1,7 +1,7 @@
 // Where gNBs and phones are, what phones receive there, and how they were handed over. The columns do not say
 // it, only `data` does, see docs/datasets.md.
 import { copied, members, parsed } from "./json.ts";
-import { canStrike, kindNumber as kinds, NONE, type Run } from "./run.ts";
+import { isUnderWay, kindNumber as kinds, NONE, type Run } from "./run.ts";
 import type { Source } from "./source.ts";
 
 /** Centimeters to the east and to the north. */
@@ -187,7 +187,7 @@ function handoversOf(
   };
   for (let row = 0; row < run.count; row++) {
     const of = phone[row] as number;
-    if (canStrike(kind[row]) && name[row] === restarted) {
+    if (isUnderWay(kind[row]) && name[row] === restarted) {
       for (const [other, { from }] of open) if (from === node[row]) end(other, row, false);
     }
     if (kind[row] !== kinds.reported || of < 0 || name[row] === NONE) continue;

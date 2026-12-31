@@ -8,7 +8,7 @@ use rusty_core_codec::{
     sbi::{RequestId, nsmf::UserPlaneState},
 };
 use rusty_core_node::{Ctx, Time};
-use rusty_core_types::{PduSessionId, Snssai, Supi};
+use rusty_core_types::{Gather as _, PduSessionId, Snssai, Supi};
 use serde::{Deserialize, Serialize};
 
 use crate::{Amf, Event};
@@ -26,7 +26,7 @@ pub(crate) struct Wish {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct Activation {
     /// What the phone asked for. `None` if it did not ask, but only answered a call with an
-    /// update of its registration. Then it gets no answer.
+    /// update of its registration, or began one since. Then it gets no answer.
     wish: Option<Wish>,
     /// The questions that no SMF has answered yet.
     questions: Vec<Asked>,
@@ -106,6 +106,14 @@ impl Amf {
             *activation = Some(Box::new(Activation { wish, questions }));
         }
         None
+    }
+
+    /// The phone updates its registration, so it does not wait for the answer to its service request
+    /// any more (TS 24.501 §5.6.1.7, case d). Its user planes still come back.
+    pub(crate) fn service_request_ended(&mut self, id: AmfUeNgapId) {
+        if let Some(Some(activation)) = self.phones.activation(id) {
+            activation.wish = None;
+        }
     }
 
     /// Whether the gNB still needs to set a session up because of this question.
@@ -197,10 +205,10 @@ impl Amf {
         let sessions = says_sessions.then(|| self.sessions.of(supi));
         let not_reactivated = wish.uplink_data.as_ref().map(|wanted| {
             let wanted = wanted.iter().copied();
-            wanted.filter(|it| self.is_missing(id, *it)).collect()
+            wanted.filter(|it| self.is_missing(id, *it)).gather()
         });
         ServiceAccept {
-            sessions: sessions.map(|sessions| sessions.into_iter().collect()),
+            sessions: sessions.map(|sessions| sessions.into_iter().gather()),
             not_reactivated,
         }
     }

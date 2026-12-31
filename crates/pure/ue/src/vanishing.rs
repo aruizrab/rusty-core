@@ -3,6 +3,7 @@
 use serde::{Deserialize, Serialize};
 
 use rusty_core_node::NodeId;
+use rusty_core_types::Guti;
 
 use crate::{Command, Ctx, Deregistered, Downlink, Event, Known, Message, Phone, State, Uplink};
 
@@ -14,8 +15,20 @@ pub(crate) struct Vanished {
 }
 
 impl Phone {
+    /// The temporary identity that it has from the network, whatever it is doing.
+    #[must_use]
+    pub const fn temporary_identity(&self) -> Option<Guti> {
+        match &self.state {
+            State::Registering(registration) => registration.guti(),
+            State::Leaving(leaving) => leaving.guti(),
+            State::Registered(registered) => registered.guti,
+            State::Deregistered(deregistered) => deregistered.known.guti,
+        }
+    }
+
     /// Whether it is away since it vanished. It hears nothing then, and does nothing by itself.
-    pub(crate) const fn has_vanished(&self) -> bool {
+    #[must_use]
+    pub const fn has_vanished(&self) -> bool {
         self.vanished().is_some()
     }
 
@@ -46,19 +59,16 @@ impl Phone {
         ctx.emit(|| Event::Vanished);
         // Its state does not say whether it has a connection then. A gNB without one ignores it.
         let may_have_connection = self.has_misbehaved();
-        // Reads what the next line forgets.
-        let is_coming_back = self.is_coming_back();
+        // Reads what the next lines forget.
+        let was_registered = self.is_registered() || self.will_register(&self.state);
         self.behave(ctx);
-        self.traffic.stop(ctx);
         self.unsent.clear();
         self.pings.forget(ctx);
         self.stop_measuring(ctx);
+        self.stop_resting(ctx);
         self.forget_wanted(ctx);
         self.forget_until_switched_on(ctx);
         self.advance(ctx, |phone, state, ctx| {
-            let was_registered = is_coming_back
-                || phone.will_register(&state)
-                || matches!(state, State::Registered(_));
             // One that left before stored its keys then. All others would store them only when they
             // leave (TS 24.501 §4.4.2.1), but not the temporary identity (§C.1).
             let has_stored_keys = matches!(state, State::Deregistered(_));
@@ -76,20 +86,30 @@ impl Phone {
     }
 
     /// Ends whatever goes on. If there is a connection, its gNB hears nothing from now on.
-    fn stop_silently(&self, state: State, may_have_connection: bool, ctx: &mut Ctx<'_>) -> Known {
+    fn stop_silently(
+        &mut self,
+        state: State,
+        may_have_connection: bool,
+        ctx: &mut Ctx<'_>,
+    ) -> Known {
         let (has_connection, known) = match state {
             State::Deregistered(mut deregistered) => {
-                let has_connection = deregistered.waits_for_release();
                 deregistered.stop_waiting(ctx);
-                deregistered.disconnected(ctx);
-                (has_connection, deregistered.known)
+                (false, deregistered.known)
             }
             State::Registering(registration) => (true, registration.end(ctx)),
-            State::Registered(registered) => (registered.has_radio(), registered.end(ctx)),
+            State::Registered(registered) => (
+                registered.has_radio(),
+                registered.end(&mut self.retries, ctx),
+            ),
             State::Leaving(leaving) => (true, leaving.end(ctx)),
         };
-        if has_connection || may_have_connection {
-            ctx.send(self.gnb, Message::Uplink(Uplink::Silence));
+        // One that is only left over can be with another gNB.
+        let left_over = self.forget_remainder(ctx);
+        let used = (has_connection || may_have_connection).then_some(self.gnb);
+        if let Some(gnb) = left_over.or(used) {
+            self.attempt.drops(gnb);
+            ctx.send(gnb, Message::Uplink(Uplink::Silence));
         }
         known
     }

@@ -22,6 +22,8 @@ export interface Mark {
   /** The nodes that it stands for. */
   nodes: number[];
   isGroup: boolean;
+  /** How many there are, if that is not how many nodes it stands for. */
+  amount?: number;
   /** If the run says where it is, so that nobody can move it. */
   isPlaced: boolean;
   /** Where it really is, if others are too close to draw it there. */
@@ -83,8 +85,10 @@ export function plan(run: Run): Plan {
     ...all(of("function"), MOST_FUNCTIONS, "core"),
   ];
   const pairs = pairsOf(run);
-  const places = untangled(run, bundles, placesOf(run, bundles, plot), pairs);
-  return { plot, where: new Where(run), bundles, places, pairs };
+  const places = placesOf(bundles, plot, ({ name, nodes }) =>
+    nodes.length === 1 ? (run.parts[nodes[0] as number] as string) : name,
+  );
+  return { plot, where: new Where(run), bundles, places: untangled(run, bundles, places, pairs), pairs };
 }
 
 /** The table does not name the groups of a scenario, but their phones have the name of the group and a number. */
@@ -227,7 +231,12 @@ const HOME_BY_MAP = new Map<string, Place>([
   ["internet", [670, 340]],
 ]);
 
-function placesOf({ parts }: Run, bundles: Bundle[], plot: Plot | undefined): Place[] {
+/** `partOf` says which function one of the core is, because UPFs can have any name. */
+export function placesOf<One extends Pick<Bundle, "role" | "name" | "nodes">>(
+  bundles: One[],
+  plot: Plot | undefined,
+  partOf: (one: One) => string,
+): Place[] {
   const gnbs = bundles.filter(({ role }) => role === "gnb");
   const phones = bundles.filter(({ role }) => role === "phone");
   const ofGnbs = columns(gnbs.length, GNBS, 110);
@@ -238,12 +247,13 @@ function placesOf({ parts }: Run, bundles: Bundle[], plot: Plot | undefined): Pl
   const ofPhones = columns(phones.length, left, 150);
   const taken = new Map<string, number>();
   let extra = 0;
-  return bundles.map(({ role, name, nodes }) => {
+  return bundles.map((one) => {
+    const { role, nodes } = one;
     const site = role === "gnb" ? sites?.get(nodes[0] as number) : undefined;
     if (site) return site;
     if (role === "gnb") return ofGnbs.shift() as Place;
     if (role === "phone") return ofPhones.shift() as Place;
-    const part = nodes.length === 1 ? (parts[nodes[0] as number] as string) : name;
+    const part = partOf(one);
     const home = (plot ? HOME_BY_MAP : HOME).get(part);
     const others = taken.get(part) ?? 0;
     // Nothing is below UPFs and servers, so there is room for more of them.

@@ -14,7 +14,7 @@ use rusty_core_codec::{
         self, Cause, CauseNas, CauseRadioNetwork, NasPdu, PduSessionResourceModifyResponse,
         PduSessionResourceNotify, PduSessionResourceReleaseCommand,
         PduSessionResourceReleaseResponse, PduSessionResourceSetupResponse, ReleaseCommandTransfer,
-        SessionItem, Transfer, UeContextReleaseRequest,
+        SessionItem, SetupFailureTransfer, Transfer, UeContextReleaseRequest,
     },
     sbi::{
         RecoveryTime, Request, RequestId, Response,
@@ -34,6 +34,7 @@ use crate::{
     network::*,
     recovery::{age, offer_new_keys, protected},
     service,
+    update::changed,
 };
 
 pub(crate) const FIRST: SmContextRef = SmContextRef(1);
@@ -1041,6 +1042,13 @@ fn a_context_that_comes_too_late_is_released() {
     assert_eq!(notify(&mut network, SMF, 5, FIRST), gone);
     let log = transfer(&mut network, OTHER_SMF, 5, set_up());
     assert_eq!(log.other_smf, transferred(Ok(Transferred::Initiated)));
+
+    // A copy of an answer that was used opened no other session, also once that one ended.
+    assert_eq!(notify(&mut network, OTHER_SMF, 5, FIRST), Ok(()));
+    let request = creation(&second.other_smf);
+    let log = answer_creation(&mut network, OTHER_SMF, request, Ok(FIRST));
+    log.assert_silent();
+    assert_eq!(log.reported, [Event::Ignored]);
 }
 
 #[test]
@@ -1349,7 +1357,7 @@ pub(crate) fn activations(sent: &[Sent]) -> Vec<Request<UpdateSmContext>> {
 
 /// The phone wants to send something in the first two of its sessions, and in one that nobody
 /// knows.
-fn wants_to_send(network: &Network) -> nas::ServiceRequest {
+pub(crate) fn wants_to_send(network: &Network) -> nas::ServiceRequest {
     let sessions = [5, 6, 9].map(session);
     nas::ServiceRequest {
         kind: nas::ServiceType::Data,
@@ -1508,12 +1516,80 @@ fn a_connection_can_end_while_a_phone_with_old_keys_registers_anew() {
     let request = wants_to_send(&network);
     network.disconnect();
     let log = network.connect_in(1, phone.protect_initial(request).unwrap());
-    assert_eq!(activations(&log.smf).len(), 2);
+    let asked = activations(&log.smf);
+    assert_eq!(asked.len(), 2);
     let request = returning(&network);
     let log = network.uplink(protected(&mut phone, request));
     assert_eq!(log.ausf.len(), 1);
+    // The gNB does not get this one any more, so its SMF hears of it at once (issue #414).
+    let log = answer_update(&mut network, &asked[0], Ok(activated(5)));
+    assert_eq!((log.n2, suspended(&log.smf)), (vec![], vec![FIRST]));
     let log = network.disconnect();
-    assert_eq!(suspended(&log.smf), [FIRST, SECOND]);
+    assert_eq!(suspended(&log.smf), [SECOND]);
+}
+
+/// Issue #414.
+#[test]
+fn a_refused_user_plane_is_not_taken_down_while_a_phone_registers_anew() {
+    let (mut network, mut phone) = with_sessions();
+    age(&mut network, &mut phone, (1 << 24) - 1000);
+    let request = wants_to_send(&network);
+    network.disconnect();
+    let log = network.connect_in(1, phone.protect_initial(request).unwrap());
+    let asked = activations(&log.smf);
+    let request = returning(&network);
+    network.uplink(protected(&mut phone, request));
+    answer_update(&mut network, &asked[0], REFUSED).assert_silent();
+}
+
+/// Issue #414. Only an answer that sets a session up needs that, and an SMF that asked itself hears
+/// that its request failed.
+#[test]
+fn other_messages_of_smfs_take_no_user_plane_down_while_a_phone_registers_anew() {
+    let (mut network, mut phone) = with_sessions();
+    age(&mut network, &mut phone, (1 << 24) - 1000);
+    let request = wants_to_send(&network);
+    network.disconnect();
+    network.connect_in(1, phone.protect_initial(request).unwrap());
+    let asked = say(&mut network, &mut phone, later(5, 0xD1));
+    let request = returning(&network);
+    network.uplink(protected(&mut phone, request));
+    let release = Updated {
+        nas: Some(NasContainer(vec![0x2E, 0xD3])),
+        gnb: Some(ToGnb::Release(Transfer(vec![2]))),
+    };
+    let log = answer_update(&mut network, update(&asked.smf), Ok(release));
+    assert_eq!((log.n2, log.smf), (vec![], vec![]));
+
+    // It waits for the new keys of the phone, which then registers anew instead.
+    let (mut network, mut phone) = with_sessions();
+    age(&mut network, &mut phone, (1 << 24) - 1000);
+    let asked = network.uplink(protected(&mut phone, RegistrationComplete));
+    offer_new_keys(&mut network, &mut phone, &asked);
+    transfer(&mut network, SMF, 5, ToGnb::SetUp(Transfer(vec![1]))).assert_silent();
+    let request = returning(&network);
+    let log = network.uplink(protected(&mut phone, request));
+    assert_eq!(log.smf, transferred(Err(namf::Error::RegistrationOngoing)));
+}
+
+/// The phone gave its service request up for the update, so it gets no answer to that (TS 24.501
+/// §5.6.1.7, case d). Its sessions stay, so the gNB still gets them.
+#[test]
+fn user_planes_come_back_after_an_update_of_the_registration() {
+    let (mut network, mut phone, asked) = waiting();
+    let request = changed(&network, None);
+    network.uplink(protected(&mut phone, request));
+    for (asked, number) in asked.iter().zip([5, 6]) {
+        let log = answer_update(&mut network, asked, Ok(activated(number)));
+        assert_eq!((log.n2, log.smf), (vec![], vec![]));
+    }
+    let log = network.uplink(protected(&mut phone, RegistrationComplete));
+    let [first, second] = &log.n2[..] else {
+        panic!("unexpected {:?}", log.n2);
+    };
+    assert_set_up_again(first, 5);
+    assert_set_up_again(second, 6);
+    assert_eq!(log.smf, []);
 }
 
 /// The SMF takes the tunnel down that it answers with, so the new gNB must not get it.
@@ -1764,4 +1840,39 @@ fn a_gnb_that_still_has_a_session_that_it_let_go_gets_it_anew() {
         log.n2[..],
         [ngap::Message::PduSessionResourceSetupRequest(_)]
     ));
+}
+
+/// TS 38.413 §8.2.1.4: the gNB has a session of which the AMF does not know.
+#[test]
+fn a_session_that_a_gnb_refuses_because_it_has_it_is_released_there() {
+    for (cause, has_it) in [
+        (CauseRadioNetwork::MultiplePduSessionIdInstances, true),
+        (CauseRadioNetwork::Unspecified, false),
+    ] {
+        let (mut network, mut phone) = registered();
+        open(&mut network, &mut phone, 5, FIRST);
+        offer(&mut network, 5);
+        let refusal = SetupFailureTransfer {
+            cause: Cause::RadioNetwork(cause),
+            diagnostics: None,
+        };
+        let transfer_of_gnb = refusal.encode().unwrap();
+        let item = SessionItem {
+            session: session(5),
+            transfer: transfer_of_gnb.clone(),
+        };
+        let log = network.n2(PduSessionResourceSetupResponse {
+            amf_ue_id: network.id,
+            ran_ue_id: network.ran_id(),
+            set_up: None,
+            failed: Some(vec![item]),
+            diagnostics: None,
+        });
+        // The SMF hears of it as of any other refusal.
+        let said = update(&log.smf).operation.gnb.clone();
+        assert_eq!(said, Some(FromGnb::NotSetUp(transfer_of_gnb)));
+        let log = transfer(&mut network, SMF, 5, ToGnb::SetUp(Transfer(vec![5])));
+        let is_released = log.n2 == [own_release(&network, 5)];
+        assert_eq!(is_released, has_it);
+    }
 }

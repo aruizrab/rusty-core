@@ -120,6 +120,18 @@
   stroke: none;
 }
 
+.ground {
+  fill: none;
+  stroke: var(--ink-soft);
+  stroke-width: 1;
+  stroke-dasharray: 2 5;
+}
+
+.ground.on {
+  stroke: var(--ink);
+  stroke-width: 2;
+}
+
 .wire line {
   stroke: var(--group);
   stroke-width: 1.75;
@@ -190,7 +202,7 @@
 }
 
 /* While the causes of an event are lit, the rest steps back. */
-.lit .wire:not(.on) {
+.lit .wire:not(.on) line {
   opacity: 0.38;
 }
 
@@ -199,8 +211,8 @@
   stroke: var(--line);
 }
 
-.lit .node:not(.on) text {
-  opacity: 0.5;
+.lit .node:not(.on) .name {
+  fill: var(--ink-soft);
 }
 
 .lit .wire.on line {
@@ -549,10 +561,8 @@
   }
 }
 
-@media (hover: hover) {
-  .grip:hover {
-    stroke: color-mix(in srgb, var(--ink), transparent 88%);
-  }
+.grip.under {
+  stroke: color-mix(in srgb, var(--ink), transparent 88%);
 }
 
 .grip:focus-visible {
@@ -768,7 +778,7 @@
 
 .track {
   position: relative;
-  flex: 1 1 160px;
+  flex: 1 1 130px;
   min-width: 120px;
 }
 
@@ -804,7 +814,7 @@
 }
 
 @media (prefers-reduced-motion: no-preference) {
-  .sheet .wire {
+  .sheet .wire line {
     transition: opacity 0.15s;
   }
 }
@@ -851,10 +861,11 @@
     position: fixed;
     top: 0;
     left: 0;
-    width: 100%;
-    max-width: none;
-    height: 50dvh;
-    max-height: none;
+    /* Also if somebody gave it another size when the page was wider. */
+    min-width: 100%;
+    max-width: 100%;
+    min-height: 50dvh;
+    max-height: 50dvh;
     resize: none;
   }
 
@@ -871,13 +882,15 @@
     position: fixed;
     top: 0;
     left: 0;
-    width: 50%;
-    height: 100dvh;
-    max-height: none;
+    min-width: 50%;
+    max-width: 50%;
+    min-height: 100dvh;
+    max-height: 100dvh;
     resize: none;
   }
 
   .run:has(> .detail:not(.empty)) .window {
-    height: 65dvh;
+    min-height: 65dvh;
+    max-height: 65dvh;
   }
 }

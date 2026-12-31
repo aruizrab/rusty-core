@@ -8,8 +8,10 @@ use rusty_core_ue as ue;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    AnyNode, Event, Expected, Faults, Message, Timer, limits::Limits, measurements::Measurements,
-    timeline::Timeline,
+    AnyNode, Event, Expected, Faults, Message, Timer,
+    limits::Limits,
+    measurements::Measurements,
+    timeline::{Links, Timeline},
 };
 
 /// Makes the steps of a scenario happen, lets messages wait where the network is full, and measures the nodes. It is
@@ -38,8 +40,11 @@ impl Hook<AnyNode> for Between {
     }
 
     fn act(&mut self, now: Time, nodes: &dyn Nodes<AnyNode>) -> Option<Action<AnyNode>> {
-        self.timeline
-            .act(now, nodes, &mut self.faults, &mut self.expected)
+        let links = &mut Links {
+            faults: &mut self.faults,
+            limits: &mut self.limits,
+        };
+        self.timeline.act(now, nodes, links, &mut self.expected)
     }
 
     fn leave(
@@ -50,6 +55,15 @@ impl Hook<AnyNode> for Between {
         reports: &mut Reports<'_, Event>,
     ) -> Option<(Time, Carried<Message>)> {
         self.limits.leave(now, at, carried, reports)
+    }
+
+    fn arrive(
+        &mut self,
+        now: Time,
+        carried: Carried<Message>,
+        reports: &mut Reports<'_, Event>,
+    ) -> Option<Carried<Message>> {
+        self.limits.arrive(now, carried, reports)
     }
 
     fn next_release(&self) -> Option<Time> {
@@ -99,6 +113,9 @@ impl Hook<AnyNode> for Between {
         match &event.kind {
             EventKind::Reported(Event::Phone(ue::Event::Measured { sinr, .. })) => {
                 self.limits.heard(event.node, *sinr);
+            }
+            EventKind::Reported(report) if report.is_above_rate() => {
+                self.expected.has_dropped = true;
             }
             EventKind::Input(Input::Message { from, message }) => {
                 let message = message.with_keys();

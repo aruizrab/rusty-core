@@ -182,7 +182,7 @@ A scenario can say what must be true, for example that a phone is still register
 - gNBs, single or in groups, switch off and on, fail and restart, lose range and recover, or lose their link to the core: [#669](https://github.com/aruizrab/rusty-core/issues/669), [#670](https://github.com/aruizrab/rusty-core/issues/670), [#671](https://github.com/aruizrab/rusty-core/issues/671)
 - Phones and gNBs that come and go by an average, which can change during the run: [#668](https://github.com/aruizrab/rusty-core/issues/668), [#669](https://github.com/aruizrab/rusty-core/issues/669)
 - Conditions in a scenario that must be true: [#694](https://github.com/aruizrab/rusty-core/issues/694)
-- A validation report in every dataset, also after a run with faults: [#695](https://github.com/aruizrab/rusty-core/issues/695)
+- A validation report in every dataset, also after a run with faults: [#695](https://github.com/aruizrab/rusty-core/issues/695), [#1092](https://github.com/aruizrab/rusty-core/issues/1092)
 
 ### One file makes many varied datasets
 
@@ -223,7 +223,7 @@ A phone can have several habits, such as mostly idle, some browsing and a little
 - Presets with versions: [#717](https://github.com/aruizrab/rusty-core/issues/717)
 - Traffic that varies like that of real apps: [#718](https://github.com/aruizrab/rusty-core/issues/718), [#416](https://github.com/aruizrab/rusty-core/issues/416)
 - Habits: [#719](https://github.com/aruizrab/rusty-core/issues/719)
-- Reactions to failures: [#720](https://github.com/aruizrab/rusty-core/issues/720), [#376](https://github.com/aruizrab/rusty-core/issues/376)
+- Reactions to failures: [#720](https://github.com/aruizrab/rusty-core/issues/720), [#376](https://github.com/aruizrab/rusty-core/issues/376), [#1071](https://github.com/aruizrab/rusty-core/issues/1071), [#1091](https://github.com/aruizrab/rusty-core/issues/1091)
 - The first ten presets: [#722](https://github.com/aruizrab/rusty-core/issues/722)
 - Sleep modes: [#721](https://github.com/aruizrab/rusty-core/issues/721)
 - Simple 5G devices: [#723](https://github.com/aruizrab/rusty-core/issues/723)
@@ -242,6 +242,8 @@ Antennas and frequency bands are not part of a profile, because they would chang
 
 Cells, links and core functions can get a limit. When too much arrives, it waits, is slowed down, dropped or refused, as the scenario says. Without limits, nothing changes: a scenario that does not ask for congestion has none, and its dataset stays the same.
 
+Messages can also need time on their way through a network that is not full: always the same, or a time that varies, as in a real network, in a range or usually short and sometimes much longer. That can be set for cells and each kind of link, also between core functions, and for single gNBs and UPFs. Messages stay in order where the real link keeps them in order, and the same seed gives the same times. Delays that stay far below the timers of the network do not switch off the check of how a run ends.
+
 Ready-made settings mimic real life, such as a normal day, a crowded place and a core that is too small. Each names the measurements that it comes from. Every number in them can be changed. They are a model, not a measurement of a certain network.
 
 Phones and their apps react: they send less, try again, or give up. The core defends itself as 3GPP describes: it tells gNBs and phones to stay away for a while.
@@ -250,6 +252,7 @@ Phones and their apps react: they send less, try again, or give up. The core def
 - Cells: [#727](https://github.com/aruizrab/rusty-core/issues/727), [#850](https://github.com/aruizrab/rusty-core/issues/850)
 - Set in a scenario: [#849](https://github.com/aruizrab/rusty-core/issues/849)
 - Links: [#728](https://github.com/aruizrab/rusty-core/issues/728)
+- Delays that vary: [#1093](https://github.com/aruizrab/rusty-core/issues/1093)
 - Core functions: [#729](https://github.com/aruizrab/rusty-core/issues/729)
 - The core defends itself: [#730](https://github.com/aruizrab/rusty-core/issues/730)
 - Phones and apps react: [#731](https://github.com/aruizrab/rusty-core/issues/731)
@@ -277,22 +280,6 @@ A charging function (CHF) grants data in portions, knows prices and balances, an
 - Areas where a phone may not be served: [#776](https://github.com/aruizrab/rusty-core/issues/776)
 - The dataset shows it: [#777](https://github.com/aruizrab/rusty-core/issues/777)
 
-### Traffic takes paths through several UPFs
-
-**Achieved when:** A phone moves away from its first UPF and keeps its data session, because a second UPF joins the way. One session sends its traffic to a nearby server through a short way and the rest to a central UPF, and the phone does not notice. Then one UPF fails, and the sessions on the others go on.
-
-A scenario can have as many UPFs as it wants, and says which gNBs and data networks each one reaches. The SMF chooses one for each data session, by the place of the phone, the slice or a rule of the scenario. UPFs can be chained: they pass packets to each other over N9, with a capture of its own.
-
-With an uplink classifier (ULCL), a UPF splits the traffic of one session by where it goes, and joins what comes back. The core adds and removes it during the session: when a step says so, or when the phone gets to a place or leaves it. The dataset shows the way of every packet.
-
-- UPFs, and what they reach, in a scenario: [#734](https://github.com/aruizrab/rusty-core/issues/734)
-- The SMF chooses a UPF for each session: [#735](https://github.com/aruizrab/rusty-core/issues/735)
-- UPFs pass packets on over N9, with a capture: [#736](https://github.com/aruizrab/rusty-core/issues/736)
-- A session keeps its anchor when the phone moves away: [#737](https://github.com/aruizrab/rusty-core/issues/737)
-- ULCL, added and removed during a session: [#738](https://github.com/aruizrab/rusty-core/issues/738)
-- One UPF fails, and the others go on: [#739](https://github.com/aruizrab/rusty-core/issues/739)
-- A session gets a new address on a nearer UPF: [#767](https://github.com/aruizrab/rusty-core/issues/767)
-
 ### Phones use two gNBs at once
 
 **Achieved when:** A phone with a data session adds a second gNB, and its traffic moves there or is split between both. Then it loses the second gNB in the middle of the traffic, and the session goes on through the first. The dataset shows each step, and labels a loss that the scenario asked for.
@@ -310,6 +297,22 @@ A scenario says which share of a group can do it. The radio model decides when a
 - The dataset shows it: [#746](https://github.com/aruizrab/rusty-core/issues/746)
 
 4G together with 5G (EN-DC) comes after "Phones move between 5G and 4G".
+
+### Traffic takes paths through several UPFs
+
+**Achieved when:** A phone moves away from its first UPF and keeps its data session, because a second UPF joins the way. One session sends its traffic to a nearby server through a short way and the rest to a central UPF, and the phone does not notice. Then one UPF fails, and the sessions on the others go on.
+
+A scenario can have as many UPFs as it wants, and says which gNBs and data networks each one reaches. The SMF chooses one for each data session, by the place of the phone, the slice or a rule of the scenario. UPFs can be chained: they pass packets to each other over N9, with a capture of its own.
+
+With an uplink classifier (ULCL), a UPF splits the traffic of one session by where it goes, and joins what comes back. The core adds and removes it during the session: when a step says so, or when the phone gets to a place or leaves it. The dataset shows the way of every packet.
+
+- UPFs, and what they reach, in a scenario: [#734](https://github.com/aruizrab/rusty-core/issues/734)
+- The SMF chooses a UPF for each session: [#735](https://github.com/aruizrab/rusty-core/issues/735)
+- UPFs pass packets on over N9, with a capture: [#736](https://github.com/aruizrab/rusty-core/issues/736)
+- A session keeps its anchor when the phone moves away: [#737](https://github.com/aruizrab/rusty-core/issues/737)
+- ULCL, added and removed during a session: [#738](https://github.com/aruizrab/rusty-core/issues/738)
+- One UPF fails, and the others go on: [#739](https://github.com/aruizrab/rusty-core/issues/739)
+- A session gets a new address on a nearer UPF: [#767](https://github.com/aruizrab/rusty-core/issues/767)
 
 ### Any agent can use Rusty Core through a skill
 
@@ -446,7 +449,7 @@ It has limits: messages must be readable, so not encrypted, and it knows only th
 - Registration and connections: [#756](https://github.com/aruizrab/rusty-core/issues/756)
 - Data sessions: [#757](https://github.com/aruizrab/rusty-core/issues/757)
 - Handovers: [#758](https://github.com/aruizrab/rusty-core/issues/758)
-- Tried on other cores, and on itself: [#759](https://github.com/aruizrab/rusty-core/issues/759)
+- Tried on other cores, and on itself: [#759](https://github.com/aruizrab/rusty-core/issues/759), [#1097](https://github.com/aruizrab/rusty-core/issues/1097)
 
 ### Phones roam into other networks
 
@@ -529,8 +532,8 @@ In a container, the core is independent of the kernel that runs it. It never nee
 
 The plan does not deliver every goal as written. These are all the differences known today. The maintainer went
 through them one by one and accepted them on 2026-12-25, and on 2026-12-28 those on roles, the Gym-style wrapper, the
-exporter of training text and gaps that no goal needs. A new one is only a proposal until the maintainer accepts
-it.
+exporter of training text and gaps that no goal needs, and on 2026-12-30 the one on DTLS. A new one is only a proposal
+until the maintainer accepts it.
 
 ### Narrower than the goal
 
@@ -548,6 +551,7 @@ it.
 | Hardening | A scenario can export keys into the dataset, but only keys that the simulation generated itself, never configured ones | Encrypted signaling cannot be read without them. [#290](https://github.com/aruizrab/rusty-core/issues/290) adds a decrypted copy that needs no keys |
 | Core functions | Not every procedure and option of the 3GPP specifications will be there. Every gap gets an issue when it is found, and one that no goal needs [stays outside the milestones](tracking.md#what-belongs-to-a-goal) | The specifications are too large for this project |
 | Hardening, Real bytes | Security algorithms based on SNOW 3G and ZUC are missing, and the documentation says so | Both need a signed undertaking and a fee, and ZUC a patent license too. [#41](https://github.com/aruizrab/rusty-core/issues/41) stays open for when that changes |
+| Hardening, Outside simulators | DTLS on N2 is missing, which TS 33.501 §9.2 wants in addition to IPsec. [IPsec](run.md#links-to-other-machines) outside of the program protects N2 and N3 ([ADR 25](adr/0025-protected-links.md)) | The DTLS that 3GPP names today limits the size of messages, its successor is still a draft at the IETF, and none of the outside radios that we plan for has it on N2 (OCUDU has it on other links). [#1034](https://github.com/aruizrab/rusty-core/issues/1034) stays open for when the successor is final, or somebody's radio needs DTLS |
 | Scale | With everything recorded and `profile_b` concealment, which is not the default, a run misses the target for time | It takes about twice as long as a recorded run with the default. The target stays, and [#313](https://github.com/aruizrab/rusty-core/issues/313) plans it. [performance.md](performance.md) has the numbers for the other cases |
 
 `unsafe` is not a deviation: it is forbidden in every crate, and only the maintainer can grant an exception.

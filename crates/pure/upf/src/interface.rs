@@ -1,13 +1,17 @@
 //! What goes into and comes out of the state machine.
 
-use core::{net::IpAddr, time::Duration};
+use core::{
+    net::{IpAddr, Ipv4Addr},
+    time::Duration,
+};
 
 use rusty_core_codec::{
     gtpu,
     pfcp::{
-        Cause, DecodeError, EncodeError, FailedRuleId, Seid,
+        Cause, DecodeError, EncodeError, FailedRuleId, Seid, UrrId,
         delivery::{Datagram, Failure, Unanswered},
     },
+    rate::Way,
     traffic::{Amount, IpPacket, TunnelDatagram},
 };
 use rusty_core_node::{HideKeys, NodeId};
@@ -58,6 +62,12 @@ pub enum Timer {
     Heartbeat(NodeId),
     /// Packets of this session came from a gNB that the SMF still has not named.
     Early(Seid),
+    /// A regular report of this usage reporting rule is due.
+    Period(Seid, UrrId),
+    /// A usage reporting rule has measured for as long as it may.
+    UsageTime(Seid, UrrId),
+    /// This session may have been without packets for too long.
+    Silence(Seid),
     /// It is time to measure the path to this UPF again.
     Path(NodeId),
 }
@@ -105,6 +115,8 @@ pub enum DropReason {
     Rule,
     /// A rule for quality of service lets nothing pass in this direction.
     GateClosed,
+    /// The SMF allowed only so much traffic or time, and that is used up.
+    QuotaUsedUp,
     /// They are not IPv4 packets.
     NotIpv4,
     /// The rules send them to a gNB, a UPF or a data network that the UPF does not know.
@@ -158,6 +170,30 @@ pub enum Event {
         /// How many.
         amount: Amount,
     },
+    /// User packets of a session were dropped, because they are more than the maximum rate of a rule for quality of
+    /// service.
+    AboveRate {
+        /// The session.
+        session: Seid,
+        /// The address of the phone.
+        phone: Option<Ipv4Addr>,
+        /// Their direction.
+        way: Way,
+        /// How many.
+        amount: Amount,
+    },
+    /// User packets of a session were dropped, because a rule for quality of service lets nothing pass in this
+    /// direction now.
+    Stopped {
+        /// The session.
+        session: Seid,
+        /// The address of the phone.
+        phone: Option<Ipv4Addr>,
+        /// Their direction.
+        way: Way,
+        /// How many.
+        amount: Amount,
+    },
     /// User packets wait until the SMF says where to send them, or that they come from where the
     /// phone is.
     Buffered {
@@ -166,6 +202,8 @@ pub enum Event {
         /// How many.
         amount: Amount,
     },
+    /// No packet of this session came for as long as the SMF wants to hear of it.
+    SessionInactive(Seid),
     /// The SMF did not accept a report about this session, or did not answer it.
     NotReported(Seid),
     /// A packet from a gNB or another UPF cannot be read. It was answered if the specification asks for

@@ -195,6 +195,8 @@ fn derives_the_same_keys_as_other_cores() {
             concealment_key: None,
             slices: Vec::new(),
             movement: None,
+            enforces_rates: false,
+            traffic: None,
         });
         bench.register();
 
@@ -916,6 +918,7 @@ fn tries_again_after_a_reject_that_anyone_can_send() {
         let did = bench.plain(RegistrationReject::new(cause));
         let after = doubts(&did, Failure::Rejected(cause));
         assert!(after >= FOREVER / 2, "{cause:?}: {after:?}");
+        bench.radio(Downlink::Release);
         assert_eq!(bench.wait(after.saturating_sub(MOMENT)), []);
         assert_eq!(request_in(&bench.wait(MOMENT)), first_request());
         assert_eq!(bench.wait(ALMOST), [], "only once");
@@ -947,6 +950,7 @@ fn t3247_does_not_shorten_other_pauses() {
     while passed < FOREVER * 3 / 2 {
         let did = bench.plain(RegistrationReject::new(cause));
         let after = doubts(&did, Failure::Rejected(cause));
+        bench.radio(Downlink::Release);
         assert_eq!(bench.wait(after.saturating_sub(MOMENT)), []);
         assert_eq!(request_in(&bench.wait(MOMENT)), first_request());
         passed += after;
@@ -987,6 +991,7 @@ fn t3247_is_different_each_time() {
 fn refusals_until_it_stops(bench: &mut Bench, cause: GmmCause) -> u32 {
     for number in 1..=20 {
         let did = bench.plain(RegistrationReject::new(cause));
+        bench.radio(Downlink::Release);
         if did == [failed(Failure::Rejected(cause))] {
             assert_eq!(bench.wait(FOREVER * 2), []);
             return number;
@@ -1050,10 +1055,12 @@ fn believes_a_protected_refusal() {
         let mut bench = Bench::secured();
         let expected = [failed(Failure::Rejected(cause))];
         assert_eq!(bench.protected(refusal.clone()), expected);
+        bench.radio(Downlink::Release);
         assert_eq!(bench.wait(FOREVER), []);
         bench.network = None;
         bench.register();
         assert_eq!(bench.plain(refusal), expected);
+        bench.radio(Downlink::Release);
         assert_eq!(bench.wait(FOREVER), []);
     }
 }
@@ -1066,6 +1073,7 @@ fn an_authentication_reject_is_about_the_sim() {
         // The phone only expects a reject after a challenge.
         bench.plain(challenge(number).0);
         let did = bench.plain(AuthenticationReject::default());
+        bench.radio(Downlink::Release);
         let after = doubts(&did, Failure::AuthenticationRejected);
         assert_eq!(request_in(&bench.wait(after)), first_request());
     }
@@ -1110,6 +1118,7 @@ fn a_removed_phone_doubts_as_before() {
         register_again: false,
         access: AccessType::ThreeGpp,
         cause: Some(cause),
+        wait: None,
     });
     bench.network = None;
     bench.radio(Downlink::Release);
@@ -1125,11 +1134,13 @@ fn t3247_stops_when_the_phone_is_switched_off() {
     let failure = Failure::Rejected(refusal.cause);
     let mut bench = Bench::registering();
     let after = doubts(&bench.plain(refusal.clone()), failure);
+    bench.radio(Downlink::Release);
     bench.wait(after.saturating_sub(MOMENT));
     bench.send(USER, Message::Command(Command::SwitchOff));
     bench.register();
     // It starts anew.
     assert!(doubts(&bench.plain(refusal), failure) >= FOREVER / 2);
+    bench.radio(Downlink::Release);
     // The old one does not end the new one.
     assert_eq!(bench.wait((FOREVER / 2).saturating_sub(MOMENT)), []);
 }
@@ -1140,6 +1151,7 @@ fn does_not_try_again_when_it_should_not() {
         let mut bench = Bench::registering();
         let cause = GmmCause::IllegalUe;
         bench.plain(RegistrationReject::new(cause));
+        bench.radio(Downlink::Release);
         bench
     };
     // Because it is told to leave.
@@ -1264,6 +1276,7 @@ fn a_registered_phone_does_not_trust_every_challenge() {
     let rejected = Event::Deregistered(Departure::AuthenticationRejected);
     let did = bench.protected(AuthenticationReject::default());
     assert_eq!(did, [Did::Reported(rejected)]);
+    bench.radio(Downlink::Release);
     assert_eq!(bench.wait(FOREVER), []);
     assert_eq!(request_in(&bench.register()), first_request());
 }
@@ -1280,6 +1293,8 @@ fn a_saved_phone_continues_as_if_nothing_happened() {
                 sim,
                 network,
                 listens: None,
+                rests_at: None,
+                sent: None,
             },
         )
     };
@@ -1315,4 +1330,26 @@ fn belongs_to_its_network() {
         ..config()
     };
     assert_eq!(Phone::new(config).err(), Some(WrongNetwork));
+}
+
+/// It may still hear what the gNB sent before (TS 38.300 §9.2.6).
+#[test]
+fn ignores_what_belongs_to_a_connection_that_it_dropped() {
+    let mut bench = Bench::registering();
+    bench
+        .sim
+        .send(USER, PHONE, Message::Command(Command::Register), &mut ());
+    bench.sim.run_until(bench.sim.now(), &mut ());
+    let nothing: [Did; 0] = [];
+    assert_eq!(bench.plain(challenge(1).0), nothing);
+    assert_eq!(bench.radio(Downlink::Release), nothing);
+    assert_eq!(bench.radio(Downlink::Reject { wait: None }), nothing);
+    // Another attempt was the first one.
+    assert_eq!(bench.radio(Downlink::Heard(0)), nothing);
+    assert_eq!(bench.plain(challenge(1).0), nothing);
+
+    assert_eq!(bench.radio(Downlink::Heard(1)), nothing);
+    let (challenge, expected) = challenge(2);
+    let response = AuthenticationResponse::ResStar(expected.res_star);
+    assert_eq!(bench.plain(challenge)[0], Did::Said(response.into()));
 }

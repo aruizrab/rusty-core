@@ -11,6 +11,7 @@ use core::time::Duration;
 use rusty_core_codec::{
     gtpu::{PduSessionContainer, Uplink},
     pfcp::Seid,
+    rate::Way,
     traffic::{Example, IpPacket},
 };
 use rusty_core_node::{Ctx, NodeId, TimerId};
@@ -19,7 +20,6 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     DropReason, Event, Timer, Upf,
-    filter::Way,
     forwarding::{Origin, UserPacket},
 };
 

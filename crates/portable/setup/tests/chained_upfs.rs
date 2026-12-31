@@ -21,7 +21,7 @@ fn edited(changes: &[(&str, &str)]) -> String {
         let depth = line.len() - line.trim_start().len();
         is_left_out = is_left_out && depth > 2;
         let names = ["  sensors", "  cut-off:"];
-        is_left_out |= names.iter().any(|name| line.starts_with(name));
+        is_left_out |= names.iter().any(|name| line.starts_with(name)) || line == "profiles:";
         if !is_left_out {
             yaml += line;
             yaml += "\n";
@@ -52,6 +52,10 @@ struct Run {
     addresses: Vec<(Ipv4Addr, u64)>,
     /// The UPFs in which the SMF changed a session, with the second.
     changed: BTreeSet<(String, u64)>,
+    /// The UPFs that told the SMF something about a session, with the second.
+    reported: BTreeSet<(String, u64)>,
+    /// The UPFs that dropped packets of a session in which nothing may pass.
+    stopped: BTreeSet<String>,
     /// How long the way to another UPF and back took, in milliseconds.
     round_trips: Vec<u128>,
     /// How many sessions each UPF has in the end.
@@ -74,9 +78,17 @@ impl Observer<AnyNode> for Watch<'_> {
                     Message::N3(_) => run.n3.insert(between),
                     Message::N9(_) => run.n9.insert(between),
                     Message::N6(_) => run.n6.insert(between),
-                    Message::N4(datagram) if is_change(&datagram.0) => {
+                    Message::N4(datagram) => {
                         let second = event.time.as_nanos() / 1_000_000_000;
-                        run.changed.insert((between.1, second))
+                        match body(&datagram.0) {
+                            Body::SessionModificationRequest(_) => {
+                                run.changed.insert((between.1, second))
+                            }
+                            Body::SessionReportRequest(_) => {
+                                run.reported.insert((between.0, second))
+                            }
+                            _ => false,
+                        }
                     }
                     _ => false,
                 };
@@ -97,6 +109,9 @@ impl Observer<AnyNode> for Watch<'_> {
                 run.addresses
                     .push((*address, event.time.as_nanos() / 1_000_000));
             }
+            EventKind::Reported(Event::Upf(upf::Event::Stopped { .. })) => {
+                run.stopped.insert(node);
+            }
             EventKind::Reported(Event::Upf(upf::Event::PathMeasured { round_trip, .. })) => {
                 run.round_trips.push(round_trip.as_millis());
             }
@@ -109,9 +124,9 @@ impl Observer<AnyNode> for Watch<'_> {
     }
 }
 
-fn is_change(octets: &[u8]) -> bool {
+fn body(octets: &[u8]) -> Body {
     let decoded = pfcp::Message::decode(octets).expect("PFCP");
-    matches!(decoded.message.body, Body::SessionModificationRequest(_))
+    decoded.message.body
 }
 
 fn run(yaml: &str) -> Run {
@@ -255,7 +270,7 @@ fn the_phone_waits_until_the_way_is_complete() {
 /// Only the anchor gets the limits of a session. That is our choice (TS 23.501 §5.7.1.8).
 #[test]
 fn only_the_anchor_hears_of_a_new_policy() {
-    let step = "  slower: {at: 9s, who: pcf, do: change_policy, slice: \"1\", uplink: 1Mbps, downlink: 5Mbps}
+    let step = "  slower: {at: 9s, who: pcf, do: change_policy, slice: \"1\", session_rate: {uplink: 1Mbps, downlink: 5Mbps}}
   during:";
     let run = run(&edited(&[
         ("  slices: [\"1\"]", "  slices: [\"1\"]\n  pcf: {}"),
@@ -265,6 +280,65 @@ fn only_the_anchor_hears_of_a_new_policy() {
     let later: Vec<_> = later.collect();
     assert_eq!(later, [&("central".to_owned(), 9)]);
     assert_eq!(run.answers.len(), 6);
+}
+
+/// The one at the data network has all packets. It counts them, and lets none pass when the data is used up.
+#[test]
+fn only_the_anchor_counts() {
+    let run = run(&edited(&[
+        ("  slices: [\"1\"]", "  slices: [\"1\"]\n  pcf: {}"),
+        (
+            "phones: {}",
+            "phones: {}\ncontracts: {small: {data: {included: 10kB, then: stop}}}",
+        ),
+        (
+            "    open_session_after: 500ms",
+            "    contract: small\n    open_session_after: 500ms
+    traffic: {data: {every: 1s, uplink: {packets: 1, octets: 1000}, downlink: {packets: 1, octets: 1000}}}",
+        ),
+    ]));
+    let reporters: BTreeSet<_> = run.reported.iter().map(|(upf, _)| upf.as_str()).collect();
+    assert_eq!(reporters, ["central"].into());
+    assert_eq!(run.stopped, ["central".to_owned()].into());
+    // By then it is used up.
+    assert_eq!(run.answers.iter().filter(|(_, at)| *at == 6).count(), 2);
+    assert_eq!(run.answers.iter().filter(|(_, at)| *at >= 12).count(), 0);
+}
+
+/// The one at the gNB says that nothing comes any more. If another one did too, it could be about the time before
+/// the phone came back.
+#[test]
+fn only_the_upf_at_the_gnb_watches_for_silence() {
+    let run = run(&edited(&[(
+        "  slices: [\"1\"]",
+        "  slices: [\"1\"]\n  session_inactivity_timer: 3s",
+    )]));
+    let reporters: BTreeSet<_> = run.reported.iter().map(|(upf, _)| upf.as_str()).collect();
+    assert_eq!(reporters, ["near-east", "near-west"].into());
+    assert_eq!(run.answers.len(), 6, "the session comes back for each ping");
+}
+
+#[test]
+fn links_between_upfs_have_limits() {
+    let steps = |yaml: &str| {
+        let yaml = yaml.replace("  distance-there:", "  # distance-there:");
+        yaml.replace("  distance-back:", "  # distance-back:")
+    };
+    let limits = |limits: &str| {
+        let limits = format!("limits: {limits}\ntimeline:");
+        run(&steps(&edited(&[("timeline:", &limits)]))).round_trips
+    };
+    let slow = limits("{links: {n9: {delay: 7ms}}}");
+    assert!(
+        !slow.is_empty() && slow.iter().all(|time| *time == 14),
+        "{slow:?}"
+    );
+    // They are user packets, which do not count as messages of a UPF.
+    let usual = limits("{functions: {central: {time: 100ms}}}");
+    assert!(
+        !usual.is_empty() && usual.iter().all(|time| *time == 0),
+        "{usual:?}"
+    );
 }
 
 /// The SMF asks the UPF at the data network first, which has it already when another one refuses to

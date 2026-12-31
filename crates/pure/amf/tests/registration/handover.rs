@@ -49,7 +49,11 @@ const BETTER_CELL: Cause = Cause::RadioNetwork(CauseRadioNetwork::HandoverDesira
 
 /// A phone whose gNB has the sessions 5 and 6.
 pub(crate) fn with_sessions() -> (Network, SecurityContext) {
-    let (mut network, mut phone) = Network::registered();
+    with_sessions_in(Network::new())
+}
+
+pub(crate) fn with_sessions_in(network: Network) -> (Network, SecurityContext) {
+    let (mut network, mut phone) = network.register();
     for (number, context) in [(5, FIRST), (6, SECOND)] {
         open(&mut network, &mut phone, number, context);
         offer(&mut network, number);
@@ -59,7 +63,7 @@ pub(crate) fn with_sessions() -> (Network, SecurityContext) {
     (network, phone)
 }
 
-fn target(number: u32, area: u32) -> HandoverTarget {
+pub(crate) fn target(number: u32, area: u32) -> HandoverTarget {
     HandoverTarget {
         gnb: GlobalGnbId {
             plmn: "999-70".parse().unwrap(),

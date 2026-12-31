@@ -1,5 +1,5 @@
 //! `XnAP`, the protocol between two gNBs (TS 38.423, Release 17), as far as a phone needs it that moves
-//! from one to the other, or that uses both.
+//! or comes back from one to the other, or that uses both.
 //!
 //! ```
 //! use rusty_core_codec::xnap::{Message, UeContextRelease, UeXnapId};
@@ -27,6 +27,7 @@ mod elements;
 mod error;
 mod hide;
 mod messages;
+mod resume;
 mod second;
 
 pub use cause::{Cause, CauseMisc, CauseRadioNetwork};
@@ -37,18 +38,22 @@ pub use elements::{
 pub use error::DecodeError;
 pub use hide::without_keys;
 pub use messages::{
-    ErrorIndication, HandoverCancel, HandoverPreparationFailure, HandoverRequest,
-    HandoverRequestAcknowledge, Message, Received, SNodeAdditionRequest,
-    SNodeAdditionRequestAcknowledge, SNodeAdditionRequestReject, SNodeChangeConfirm,
-    SNodeChangeRefuse, SNodeChangeRequired, SNodeModificationConfirm, SNodeModificationRefuse,
-    SNodeModificationRequest, SNodeModificationRequestAcknowledge, SNodeModificationRequestReject,
-    SNodeModificationRequired, SNodeReconfigurationComplete, SNodeReleaseConfirm,
-    SNodeReleaseRequest, SNodeReleaseRequestAcknowledge, SNodeReleaseRequired, UeContextRelease,
-    XnSetupFailure, XnSetupRequest, XnSetupResponse,
+    ActivityNotification, ErrorIndication, HandoverCancel, HandoverPreparationFailure,
+    HandoverRequest, HandoverRequestAcknowledge, Message, RanPaging, Received,
+    RetrieveUeContextFailure, RetrieveUeContextRequest, RetrieveUeContextResponse,
+    SNodeAdditionRequest, SNodeAdditionRequestAcknowledge, SNodeAdditionRequestReject,
+    SNodeChangeConfirm, SNodeChangeRefuse, SNodeChangeRequired, SNodeModificationConfirm,
+    SNodeModificationRefuse, SNodeModificationRequest, SNodeModificationRequestAcknowledge,
+    SNodeModificationRequestReject, SNodeModificationRequired, SNodeReconfigurationComplete,
+    SNodeReleaseConfirm, SNodeReleaseRequest, SNodeReleaseRequestAcknowledge, SNodeReleaseRequired,
+    UeContextRelease, XnSetupFailure, XnSetupRequest, XnSetupResponse, XnUAddressIndication,
+};
+pub use resume::{
+    AddressForSession, AnyCell, CalledArea, CalledPhone, RestedContext, RestedPhone, ResumeCode,
 };
 pub use second::{
-    AddedSession, Bearers, Changed, NotAdded, NotChanged, Outcome, PhoneChange, ReleasedSessions,
-    SessionToAdd, SessionToChange,
+    Activity, AddedSession, Bearers, Changed, NotAdded, NotChanged, Outcome, PhoneChange,
+    ReleasedSessions, SessionToAdd, SessionToChange,
 };
 
 pub use crate::ngap::{

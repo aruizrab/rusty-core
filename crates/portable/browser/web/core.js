@@ -1,12 +1,15 @@
 // A core in a Web Worker, for a page. docs/browser.md describes how to use it.
 //
-// Each message to the worker has an `action`. Its answers have the `id` of the message:
+// Each message to worker.js has an `action`. Its answers have the `id` of the message:
 //
 //   { action: "call", id, method, request }       { id, answer }
 //   { action: "subscribe", id, method, request }  { id }
 //   { action: "read", id }                        { id, answer, done }, once there is something
 //   { action: "cancel", id }                      no answer
-//   { action: "record", id, scenario | snapshot } { id, answer: { checksum, file } }
+//
+// recorder.js gets one message:
+//
+//   { id, scenario | snapshot }                   { id, answer: { checksum, file } }
 //
 // `read` and `cancel` have the `id` of the stream. If something fails, the answer is
 // { id, error: { code, message } }, or { stopped: { code, message } } if the worker cannot go on.
@@ -33,9 +36,9 @@ function checkCall(method, request) {
   if (!(request instanceof Uint8Array)) throw wrong("the request has to be a Uint8Array");
 }
 
-/** A live core in a worker of its own, so the page stays responsive, whatever the core does. */
-export class Core {
-  #worker = new Worker(new URL("./worker.js", import.meta.url), { type: "module" });
+/** A worker with one of the two programs, and what waits for its answers. */
+class Program {
+  #worker;
   #lastId = 0;
   /** What waits for an answer: `{ resolve, reject }` by id. */
   #pending = new Map();
@@ -44,7 +47,8 @@ export class Core {
   /** Why nothing works any more. */
   #stopped;
 
-  constructor() {
+  constructor(worker) {
+    this.#worker = worker;
     this.#worker.onmessage = ({ data }) => {
       if (data.stopped) return this.#stop(data.stopped);
       this.#isRunning = true;
@@ -61,75 +65,16 @@ export class Core {
     };
   }
 
-  /**
-   * Records a whole run of a scenario, or a run up to the place of a snapshot. It runs in another
-   * worker, so a live core goes on meanwhile.
-   *
-   * @param {{ scenario: string } | { snapshot: string }} source The text of the file.
-   * @param {{ signal?: AbortSignal }} [options]
-   * @returns {Promise<{ checksum: string, file: Blob }>} The dataset as a tar archive.
-   */
-  static async record(source, { signal } = {}) {
-    const [[kind, text] = [], ...others] = Object.entries(source ?? {});
-    if (!["scenario", "snapshot"].includes(kind) || typeof text !== "string" || others.length > 0) {
-      throw wrong("record needs either { scenario } or { snapshot }, with the text of the file");
-    }
-    const core = new Core();
-    try {
-      const { answer } = await core.#ask({ action: "record", id: core.#nextId(), [kind]: text }, signal);
-      return answer;
-    } finally {
-      core.close();
-    }
-  }
-
-  /**
-   * Calls a method that has one answer, such as "Hello".
-   *
-   * @param {string} method
-   * @param {Uint8Array} [request] A message of control.proto.
-   * @returns {Promise<Uint8Array>} The octets of the answer.
-   */
-  async call(method, request = new Uint8Array()) {
-    checkCall(method, request);
-    const { answer } = await this.#ask({ action: "call", id: this.#nextId(), method, request });
-    return answer;
-  }
-
-  /**
-   * Calls a method that has a stream of answers, such as "StreamEvents". The core makes each answer
-   * when the page asks for it, so a slow page costs nothing.
-   *
-   * @param {string} method
-   * @param {Uint8Array} [request] A message of control.proto.
-   * @param {{ signal?: AbortSignal }} [options] Ends the stream, also while it waits for something new.
-   * @returns {AsyncGenerator<Uint8Array>} The octets of each answer.
-   */
-  async *stream(method, request = new Uint8Array(), { signal } = {}) {
-    checkCall(method, request);
-    const id = this.#nextId();
-    try {
-      await this.#ask({ action: "subscribe", id, method, request }, signal);
-      while (true) {
-        const { answer, done } = await this.#ask({ action: "read", id }, signal);
-        if (done) return;
-        yield answer;
-      }
-    } finally {
-      this.#worker.postMessage({ action: "cancel", id });
-    }
-  }
-
-  /** Ends the core with all its runs. */
-  close() {
-    this.#stop({ code: 1, message: "the core was closed" });
-  }
-
-  #nextId() {
+  nextId() {
     return ++this.#lastId;
   }
 
-  async #ask(message, signal) {
+  /** Sends a message that gets no answer. */
+  tell(message) {
+    this.#worker.postMessage(message);
+  }
+
+  async ask(message, signal) {
     signal?.throwIfAborted();
     if (this.#stopped) throw new CoreError(this.#stopped);
     let abort;
@@ -146,10 +91,84 @@ export class Core {
     }
   }
 
+  close() {
+    this.#stop({ code: 1, message: "the core was closed" });
+  }
+
   #stop(reason) {
     this.#stopped ??= reason;
     this.#worker.terminate();
     for (const { reject } of this.#pending.values()) reject(new CoreError(this.#stopped));
     this.#pending.clear();
+  }
+}
+
+/** A live core in a worker of its own, so the page stays responsive, whatever the core does. */
+export class Core {
+  #program = new Program(new Worker(new URL("./worker.js", import.meta.url), { type: "module" }));
+
+  /**
+   * Records a whole run of a scenario, or a run up to the place of a snapshot. It runs in another
+   * worker, so a live core goes on meanwhile. The browser loads the program for that with the first
+   * recording.
+   *
+   * @param {{ scenario: string } | { snapshot: string }} source The text of the file.
+   * @param {{ signal?: AbortSignal }} [options]
+   * @returns {Promise<{ checksum: string, file: Blob }>} The dataset as a tar archive.
+   */
+  static async record(source, { signal } = {}) {
+    const [[kind, text] = [], ...others] = Object.entries(source ?? {});
+    if (!["scenario", "snapshot"].includes(kind) || typeof text !== "string" || others.length > 0) {
+      throw wrong("record needs either { scenario } or { snapshot }, with the text of the file");
+    }
+    const recorder = new Program(new Worker(new URL("./recorder.js", import.meta.url), { type: "module" }));
+    try {
+      const { answer } = await recorder.ask({ id: recorder.nextId(), [kind]: text }, signal);
+      return answer;
+    } finally {
+      recorder.close();
+    }
+  }
+
+  /**
+   * Calls a method that has one answer, such as "Hello".
+   *
+   * @param {string} method
+   * @param {Uint8Array} [request] A message of control.proto.
+   * @returns {Promise<Uint8Array>} The octets of the answer.
+   */
+  async call(method, request = new Uint8Array()) {
+    checkCall(method, request);
+    const { answer } = await this.#program.ask({ action: "call", id: this.#program.nextId(), method, request });
+    return answer;
+  }
+
+  /**
+   * Calls a method that has a stream of answers, such as "StreamEvents". The core makes each answer
+   * when the page asks for it, so a slow page costs nothing.
+   *
+   * @param {string} method
+   * @param {Uint8Array} [request] A message of control.proto.
+   * @param {{ signal?: AbortSignal }} [options] Ends the stream, also while it waits for something new.
+   * @returns {AsyncGenerator<Uint8Array>} The octets of each answer.
+   */
+  async *stream(method, request = new Uint8Array(), { signal } = {}) {
+    checkCall(method, request);
+    const id = this.#program.nextId();
+    try {
+      await this.#program.ask({ action: "subscribe", id, method, request }, signal);
+      while (true) {
+        const { answer, done } = await this.#program.ask({ action: "read", id }, signal);
+        if (done) return;
+        yield answer;
+      }
+    } finally {
+      this.#program.tell({ action: "cancel", id });
+    }
+  }
+
+  /** Ends the core with all its runs. */
+  close() {
+    this.#program.close();
   }
 }

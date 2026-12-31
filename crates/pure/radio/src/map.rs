@@ -2,6 +2,7 @@ use alloc::{collections::BTreeSet, sync::Arc, vec::Vec};
 use core::fmt;
 
 use libm::{exp10, log10, sqrt};
+use rusty_core_types::Gather as _;
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -39,6 +40,14 @@ impl Position {
 
     fn meters(self) -> (f64, f64) {
         (f64::from(self.x) / 100.0, f64::from(self.y) / 100.0)
+    }
+}
+
+/// In whole meters.
+impl fmt::Display for Position {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let [x, y] = [self.x, self.y].map(|centimeters| centimeters / 100);
+        write!(f, "({x}, {y})")
     }
 }
 
@@ -228,7 +237,7 @@ impl RadioMap {
         for cell in &cells {
             cell.check(environment)?;
         }
-        let ids: BTreeSet<u64> = cells.iter().map(|cell| cell.id).collect();
+        let ids: BTreeSet<u64> = cells.iter().map(|cell| cell.id).gather();
         if ids.len() < cells.len() {
             return Err(InvalidCell::Id);
         }

@@ -1,6 +1,6 @@
 // What phones and gNBs are doing at any place of a run, and which faults struck until then.
 import type { Handover } from "../run/radio.ts";
-import { canStrike, kindNumber as kinds, NONE, OUTSIDE, type Run } from "../run/run.ts";
+import { isUnderWay, kindNumber as kinds, NONE, OUTSIDE, type Run } from "../run/run.ts";
 import { linkKey, type Mark, type Network } from "./network.ts";
 import type { Where } from "./where.ts";
 
@@ -85,7 +85,7 @@ export function changesOf(run: Run): Changes {
     const own = node[row] as number;
     const called = name[row] as number;
     if (kind[row] === kinds.fault) changes.faults.push(row);
-    if (roles[own] === "gnb" && (kind[row] === kinds.reported || canStrike(kind[row]))) {
+    if (roles[own] === "gnb" && (kind[row] === kinds.reported || isUnderWay(kind[row]))) {
       const change = ofGnb[called];
       if (change) add(row, own, ...change);
     }

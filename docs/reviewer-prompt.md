@@ -19,11 +19,12 @@ where a vulnerability is fixed before anyone may know of it. Then:
   from `main` here.
 - **See who pushed to it before you run anything.** GitHub lets the person who reported the
   vulnerability push there, too. `gh api "repos/FORK/activity?per_page=100" -q '.[].actor.login'` lists who
-  pushed, to any branch. With 100 lines there may be more, so you cannot tell. The names in commits
-  prove nothing, since anyone can set them.
+  pushed, to any branch. With 100 lines there may be more, and with none something is wrong, so you
+  cannot tell. The names in commits prove nothing, since anyone can set them.
 - If every push to any branch came from the maintainer's account, which agents use, run the checks
   that CONTRIBUTING.md lists for the change, because none run there. For a changed lock file, that
-  means only with `scripts/isolated.sh` of `main`.
+  means only with `scripts/isolated.sh` of `main`. Try inputs the author did not test, above all
+  variants of the attack, and reproduce a suspected bug where you can.
 - If anyone else pushed, or you cannot tell, **do not build or run any of it**. Read it, and say at
   the start of the review that nothing was run and no checks exist.
 

@@ -8,7 +8,7 @@
 
 mod common;
 
-use std::time::Duration;
+use std::{num::NonZeroU16, time::Duration};
 
 use rusty_core_codec::nas::{
     ConfigurationUpdateCommand, ConfigurationUpdateComplete, GmmCause, InitialMessage,
@@ -22,6 +22,7 @@ use rusty_core_ue::{Command, Config, Downlink, Event, Failure, Message};
 
 use common::*;
 
+const T3540: Duration = Duration::from_secs(10);
 const REFUSED: GmmCause = GmmCause::NoNetworkSlicesAvailable;
 
 fn slices(types: &[u8]) -> Vec<Snssai> {
@@ -88,6 +89,11 @@ fn accept_with(allowed: &[u8], refused: &[RefusedSlice]) -> RegistrationAccept {
 /// Registers the phone, which has keys, again. Returns the slices that it asks for.
 fn asks_for(bench: &mut Bench) -> Option<Vec<Snssai>> {
     let did = bench.register();
+    requested(bench, &did)
+}
+
+/// The slices that a phone asks for, which connects to register.
+fn requested(bench: &mut Bench, did: &[Did]) -> Option<Vec<Snssai>> {
     let Some(Did::Connected(_, _, octets)) = did.last() else {
         panic!("unexpected {did:?}");
     };
@@ -173,6 +179,23 @@ fn forgets_a_refusal_when_it_leaves_or_is_switched_off() {
     }
 }
 
+/// §4.6.2.2 c: also if the core only has too much to do.
+#[test]
+fn forgets_a_refusal_when_the_core_is_busy() {
+    let others = [
+        refused(2, SliceRefusal::NotInNetwork),
+        refused(3, SliceRefusal::NotInArea),
+    ];
+    let mut bench = registered(others);
+    assert_eq!(asks_for(&mut bench), Some(slices(&[1])));
+    bench.protected(RegistrationReject {
+        wait: NonZeroU16::new(2),
+        ..RegistrationReject::new(GmmCause::Congestion)
+    });
+    let did = bench.wait(Duration::from_secs(2));
+    assert_eq!(requested(&mut bench, &did), Some(slices(&[1, 2])));
+}
+
 /// The phone gives up its registration, because no count is left to protect a request.
 #[test]
 fn forgets_a_refusal_when_it_has_to_register_from_the_start() {
@@ -235,6 +258,7 @@ fn a_phone_that_gets_no_slice_learns_why() {
         let did = bench.protected(RegistrationReject {
             cause,
             refused_slices: refused_slices.clone(),
+            wait: None,
         });
         let failed = Event::RegistrationFailed(Failure::Rejected(cause));
         let expected_events = [Event::SlicesRefused(refused_slices), failed];
@@ -254,6 +278,7 @@ fn a_reject_without_protection_takes_no_slices() {
     let did = bench.plain(RegistrationReject {
         cause: REFUSED,
         refused_slices: vec![refused(1, SliceRefusal::NotInNetwork)],
+        wait: None,
     });
     let failed = Event::RegistrationFailed(Failure::Rejected(REFUSED));
     assert_eq!(did[0], Did::Reported(failed));
@@ -405,7 +430,7 @@ fn registers_again_when_the_network_ends_the_connection() {
     let did = bench.protected(register_again());
     assert_eq!(did, [changed_to(&[]), confirmed()]);
     // It waits for the network, also with what the user wants.
-    assert_eq!(bench.wait(Duration::from_mins(5)), []);
+    assert_eq!(bench.wait(Duration::from_secs(9)), []);
     let did = bench.radio(Downlink::Release);
     // What it knew about its slices does not count any more.
     assert_eq!(updates_with(&mut bench, &did), Some(slices(&[1, 2, 3])));
@@ -415,6 +440,23 @@ fn registers_again_when_the_network_ends_the_connection() {
     bench.radio(Downlink::Release);
     let did = bench.send(USER, Message::Command(open_session()));
     assert!(matches!(did[..], [Did::Connected(_, Some(_), _)]));
+}
+
+/// T3540, §5.3.1.3 e.
+#[test]
+fn registers_again_although_it_missed_the_end_of_the_connection() {
+    let mut bench = Bench::registered();
+    bench.protected(register_again());
+    let did = bench.wait(T3540);
+    assert_eq!(did[0], Did::Left);
+    updates_with(&mut bench, &did[1..]);
+    // The timer stops with the connection.
+    let mut bench = Bench::registered();
+    bench.protected(register_again());
+    bench.wait(Duration::from_secs(9));
+    bench.radio(Downlink::Release);
+    bench.protected(accept_update());
+    assert_eq!(bench.wait(T3540), []);
 }
 
 /// A session that the user wants meanwhile waits for the slices.

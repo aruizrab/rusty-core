@@ -25,7 +25,7 @@ use super::{
     answer_unreadable, encode, modification::is_handover, protection::is_unprotected, update_error,
 };
 use crate::{
-    DataNetwork, Event, NoUpf, NotSent, Smf, Timer, UpfReason,
+    DataNetwork, Event, NewSession, NoUpf, NotSent, Smf, Timer, UpfReason,
     policy::{self, Anchor, Refusal, Terms, Wish},
     pool::Pool,
     rules::{self, PlaneChange},
@@ -134,7 +134,7 @@ impl Smf {
             user_plane: None,
             chain: None,
             for_gnb: None,
-            is_registered: false,
+            registration: None,
             policy: None,
             handover: None,
             relay: None,
@@ -299,7 +299,11 @@ impl Smf {
     ) -> Result<Stage, Refusal> {
         let failure = Refusal::new(nsmf::Error::SystemFailure, SmCause::NetworkFailure);
         let session = self.data_sessions.contexts.get(&id).ok_or(failure)?;
+        let (supi, number) = (session.supi, session.session);
         let (slice, dnn) = (session.slice, session.dnn.clone());
+        let policy = session.policy.as_deref();
+        let is_open = !policy.is_some_and(|policy| policy.is_stopped);
+        let counted = policy.and_then(|policy| Some((policy.reference, policy.monitoring?)));
         let no_upf = Refusal::new(
             nsmf::Error::PeerNotResponding,
             SmCause::InsufficientResources,
@@ -311,7 +315,7 @@ impl Smf {
         let chosen = self.choose_upf(session).ok_or(failure)?;
         // Otherwise there is nothing to choose.
         if self.config.upfs.len() > 1 {
-            let (supi, session) = (session.supi, session.session);
+            let session = number;
             ctx.emit(|| match &chosen {
                 Ok(chosen) => Event::UpfChosen {
                     supi,
@@ -344,7 +348,11 @@ impl Smf {
         let session = self.data_sessions.contexts.get_mut(&id);
         let accept = session.and_then(|session| session.message(Some(session.transaction), accept));
         let result = accept.ok_or(failure).and_then(|accept| {
-            let rules = rules::user_plane(address, &dnn, terms.ambr);
+            let monitoring = counted.map(|(_, monitoring)| monitoring);
+            let rules = NewSession {
+                is_watched: between.is_empty(),
+                ..rules::user_plane(address, &dnn, terms.ambr, is_open, monitoring)
+            };
             let seid = self
                 .establish(upf, rules, ctx)
                 .map_err(|error| match error {
@@ -362,6 +370,8 @@ impl Smf {
         };
         let plane = UserPlane {
             context: Some(id),
+            supi,
+            session: number,
             slice,
             dnn,
             address: Some(address),
@@ -370,6 +380,12 @@ impl Smf {
         if let Some(session) = self.data_sessions.contexts.get_mut(&id) {
             session.user_plane = Some(seid);
             session.chain = (!between.is_empty()).then(|| Box::new(Chain::new(between)));
+            if let Some(policy) = session.policy.as_deref_mut() {
+                policy.has_open_gates = is_open;
+            }
+            if let Some((policy, monitoring)) = counted {
+                self.start_counting((id, seid), policy, Some(monitoring));
+            }
         }
         Ok(Stage::Creating {
             terms,
@@ -389,6 +405,7 @@ impl Smf {
         };
         let is_possible = ctx.now() < until;
         if is_possible {
+            self.forget_counting(id);
             // The other UPFs on the way may have it already, and the gNB must not get the old tunnel.
             self.drop_user_plane(id, ctx);
             if let Some(session) = self.data_sessions.contexts.get_mut(&id) {
@@ -583,6 +600,8 @@ impl Smf {
         self.enter(id, Stage::Offering(offer), Some(GNB_TIMEOUT), ctx);
         let request = |id| namf::Message::N1N2MessageTransfer(Request { id, operation }).into();
         self.ask(id, amf, request, ctx);
+        self.change_gates(id, ctx);
+        self.change_counting(id, ctx);
     }
 
     /// What the AMF did with a message for the phone or the gNB.
@@ -755,11 +774,10 @@ impl Smf {
             return;
         };
         let gnb = switch.and_then(|switch| session.path_switched(switch));
-        if session.is_registered {
+        if session.registration.is_some() {
             self.enter(id, Stage::Active, None, ctx);
             return self.answer_update(update, Ok(Updated { nas: None, gnb }), ctx);
         }
-        session.is_registered = true;
         let operation = RegisterSmf {
             supi: session.supi,
             session: session.session,
@@ -772,7 +790,12 @@ impl Smf {
         let anchor = session.anchor();
         self.enter(id, Stage::Active, None, ctx);
         let request = |id| nudm::Message::RegisterSmf(Request { id, operation }).into();
-        self.ask(id, self.config.udm, request, ctx);
+        let udm = self.config.udm;
+        let registration = self.tell_until_answered(udm, request, ctx);
+        if let Some(session) = self.data_sessions.contexts.get_mut(&id) {
+            session.registration = Some(registration);
+        }
+        self.wait_for(id, udm, registration);
         self.answer_update(update, Ok(Updated { nas: None, gnb }), ctx);
         let plane = anchor.and_then(|seid| self.data_sessions.user_planes.get(&seid));
         if let Some(address) = plane.and_then(|plane| plane.address) {
@@ -798,7 +821,7 @@ impl Smf {
         let Some(session) = self.data_sessions.contexts.get_mut(&id) else {
             return;
         };
-        session.is_registered = false;
+        session.registration = None;
         // It could be on its way out already.
         if !session.stage.is_offered() {
             return;

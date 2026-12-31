@@ -114,6 +114,7 @@ fn every_connection_starts_the_time_anew() {
     let did = bench.wait(Duration::from_secs(1));
     assert_eq!(did, NOTHING);
     bench.radio(Downlink::Reject { wait: None });
+    bench.send(USER, Message::Command(Command::CloseSession(session)));
     let is_update = |did: &Did| matches!(did, Did::Connected(..));
     assert!(!bench.wait(MINUTE * 53).iter().any(is_update));
     let did = bench.wait(MINUTE);
@@ -140,7 +141,11 @@ fn an_update_that_the_network_wants_replaces_the_periodic_one() {
         ..ConfigurationUpdateCommand::default()
     });
     let did = bench.radio(Downlink::Release);
-    let Some(Did::Connected(_, None, octets)) = did.last() else {
+    let octets = did.iter().find_map(|did| match did {
+        Did::Connected(_, None, octets) => Some(octets),
+        _ => None,
+    });
+    let Some(octets) = octets else {
         panic!("unexpected {did:?}");
     };
     let network = bench.network.as_mut().unwrap();

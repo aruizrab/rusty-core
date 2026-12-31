@@ -1,5 +1,7 @@
 //! One message of every kind with every field set, and some with few.
 
+use core::num::NonZeroU16;
+
 use rusty_core_codec::{
     eap,
     nas::{self, sm},
@@ -307,7 +309,7 @@ pub(crate) fn source_container() -> ngap::SourceContainer {
         cell: here.cell,
     };
     ngap::SourceContainer {
-        rrc: ngap::NasPdu(rrc::HANDOVER_PREPARATION.to_vec()),
+        rrc: ngap::NasPdu(rrc::handover_preparation(false).to_vec()),
         sessions: vec![
             ngap::SessionToMove {
                 session: session(5),
@@ -455,6 +457,8 @@ fn handover(amf_ue_id: ngap::AmfUeNgapId, ran_ue_id: ngap::RanUeNgapId) -> Vec<n
             allowed_slices: slices(),
             container: source_container().encode().unwrap(),
             guami: "999-70-010041".parse().unwrap(),
+            assistance: Some(assistance()),
+            reports: Some(ngap::InactiveReports::OnceConnected),
         }
         .into(),
         ngap::HandoverRequestAcknowledge {
@@ -527,6 +531,8 @@ fn handover(amf_ue_id: ngap::AmfUeNgapId, ran_ue_id: ngap::RanUeNgapId) -> Vec<n
             released: Some(vec![item(15, not_switched())]),
             allowed_slices: slices(),
             diagnostics: Some(diagnostics()),
+            assistance: Some(assistance()),
+            reports: Some(ngap::InactiveReports::Each),
         }
         .into(),
         ngap::PathSwitchRequestFailure {
@@ -637,6 +643,8 @@ pub(crate) fn ngap() -> Vec<ngap::Message> {
             },
             key: ngap::KGnb::from_bytes(KEY),
             nas: Some(nas.clone()),
+            assistance: Some(assistance()),
+            reports: Some(ngap::InactiveReports::Each),
         }
         .into(),
         ngap::InitialContextSetupResponse {
@@ -658,11 +666,14 @@ pub(crate) fn ngap() -> Vec<ngap::Message> {
             amf_ue_id,
             ran_ue_id,
             ue_ambr: Some(ambr()),
+            assistance: Some(assistance()),
+            reports: Some(ngap::InactiveReports::Stop),
         }
         .into(),
         ngap::UeContextModificationResponse {
             amf_ue_id,
             ran_ue_id,
+            state: Some(ngap::RrcState::Connected),
             location: Some(location()),
             diagnostics: Some(diagnostics()),
         }
@@ -674,6 +685,13 @@ pub(crate) fn ngap() -> Vec<ngap::Message> {
                 ngap::CauseRadioNetwork::RadioResourcesNotAvailable,
             )),
             diagnostics: Some(diagnostics()),
+        }
+        .into(),
+        ngap::RrcInactiveTransitionReport {
+            amf_ue_id,
+            ran_ue_id,
+            state: Some(ngap::RrcState::Inactive),
+            location: Some(location()),
         }
         .into(),
         ngap::UeContextReleaseRequest {
@@ -1039,6 +1057,12 @@ pub(crate) fn nas() -> Vec<nas::Message> {
         nas::RegistrationReject {
             cause: nas::GmmCause::NoNetworkSlicesAvailable,
             refused_slices: refused_slices(),
+            wait: None,
+        }
+        .into(),
+        nas::RegistrationReject {
+            wait: NonZeroU16::new(20),
+            ..nas::RegistrationReject::new(nas::GmmCause::Congestion)
         }
         .into(),
         nas::ConfigurationUpdateCommand {
@@ -1075,12 +1099,21 @@ pub(crate) fn nas() -> Vec<nas::Message> {
             register_again: true,
             access: nas::AccessType::ThreeGpp,
             cause: None,
+            wait: None,
         }
         .into(),
         nas::NetworkDeregistrationRequest {
             register_again: false,
             access: nas::AccessType::NonThreeGpp,
             cause: Some(nas::GmmCause::ServicesNotAllowed),
+            wait: None,
+        }
+        .into(),
+        nas::NetworkDeregistrationRequest {
+            register_again: false,
+            access: nas::AccessType::ThreeGpp,
+            cause: Some(nas::GmmCause::Congestion),
+            wait: NonZeroU16::new(15 * 60),
         }
         .into(),
         nas::NetworkDeregistrationAccept.into(),
@@ -1168,6 +1201,13 @@ pub(crate) fn nas() -> Vec<nas::Message> {
         nas::ServiceReject {
             cause: nas::GmmCause::ImplicitlyDeregistered,
             sessions: Some([].into()),
+            wait: None,
+        }
+        .into(),
+        nas::ServiceReject {
+            cause: nas::GmmCause::Congestion,
+            sessions: None,
+            wait: NonZeroU16::new(186 * 60),
         }
         .into(),
         nas::GmmStatus {
@@ -1311,6 +1351,69 @@ fn xnap_about_a_phone() -> Vec<xnap::Message> {
             target_id: Some(target_id),
             cause: Some(Cause::RadioNetwork(CauseRadioNetwork::UnknownLocalUeId)),
             diagnostics: Some(diagnostics()),
+        }
+        .into(),
+    ]
+}
+
+/// The messages about a phone that rested.
+fn xnap_about_a_rested_phone() -> Vec<xnap::Message> {
+    use xnap::{Cause, CauseRadioNetwork, UeXnapId};
+    let (source_id, target_id) = (UeXnapId(u32::MAX), UeXnapId(1));
+    let identity = rrc::InactiveRnti::new(0xABCDE, 0x12345);
+    let cell = |number| ngap::CellIdentity::new(GnbId::new(7, 24).unwrap(), number).unwrap();
+    vec![
+        xnap::RetrieveUeContextRequest {
+            target_id,
+            phone: xnap::RestedPhone {
+                identity,
+                c_rnti: rrc::c_rnti(1),
+                pci: 1007,
+            },
+            code: xnap::ResumeCode([0x12, 0x34]),
+            cell: xnap::AnyCell(cell(1)),
+        }
+        .into(),
+        xnap::RetrieveUeContextResponse {
+            target_id,
+            source_id,
+            guami: guami(),
+            context: xnap::RestedContext(xnap_handover_request().context),
+            diagnostics: Some(diagnostics()),
+        }
+        .into(),
+        xnap::RetrieveUeContextFailure {
+            target_id,
+            cause: Some(Cause::RadioNetwork(CauseRadioNetwork::UeContextIdNotKnown)),
+            diagnostics: Some(diagnostics()),
+        }
+        .into(),
+        xnap::XnUAddressIndication {
+            target_id,
+            source_id,
+            sessions: vec![
+                xnap::AddressForSession {
+                    session: session(5),
+                    forwarding: Some(xnap::Forwarding {
+                        flows: vec![flow(1), flow(2)],
+                        downlink: Some(setup_request_transfer().uplink),
+                    }),
+                },
+                xnap::AddressForSession {
+                    session: session(15),
+                    forwarding: None,
+                },
+            ],
+        }
+        .into(),
+        xnap::RanPaging {
+            index: assistance().index,
+            phone: Some(xnap::CalledPhone(identity)),
+            drx: Some(ngap::PagingDrx::V128),
+            area: xnap::CalledArea {
+                plmn: "999-70".parse().unwrap(),
+                cells: vec![cell(1), cell(0xFFF)],
+            },
         }
         .into(),
     ]
@@ -1525,6 +1628,12 @@ fn xnap_end_of_second() -> Vec<xnap::Message> {
             diagnostics: Some(diagnostics()),
         }
         .into(),
+        xnap::ActivityNotification {
+            first_id,
+            second_id,
+            activity: Some(xnap::Activity::Reactivated),
+        }
+        .into(),
     ]
 }
 
@@ -1570,8 +1679,18 @@ pub(crate) fn xnap() -> Vec<xnap::Message> {
         .into(),
     ];
     messages.extend(xnap_about_a_phone());
+    messages.extend(xnap_about_a_rested_phone());
     messages.extend(xnap_addition());
     messages.extend(xnap_modification());
     messages.extend(xnap_end_of_second());
     messages
+}
+
+fn assistance() -> ngap::InactiveAssistance {
+    ngap::InactiveAssistance {
+        index: STmsi::new(0x3FF, 1, Tmsi(0x0102_0304)).unwrap().into(),
+        drx: Some(ngap::PagingDrx::V64),
+        periodic_update: ngap::PeriodicUpdate::Seconds(3600),
+        areas: vec![location().tai],
+    }
 }

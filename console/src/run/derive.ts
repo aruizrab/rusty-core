@@ -1,7 +1,7 @@
 // What follows from the table without being in it: which node is a phone, which phone an event of
 // the core is about, which procedure it belongs to, and what became of each message.
 import {
-  canStrike,
+  isUnderWay,
   kindNumber as kinds,
   NONE,
   NodeNames,
@@ -50,7 +50,6 @@ const BEGINS: Record<string, Procedure> = {
   "n2 PathSwitchRequest": "Handover",
   "n2 UeContextReleaseRequest": "Connection release",
   "command Ping": "Traffic",
-  "command StartTraffic": "Traffic",
   "radio Data": "Traffic",
   "n3 Data": "Traffic",
   "n9 Data": "Traffic",
@@ -273,15 +272,23 @@ function messagesOf({ count, kind, cause, name, names }: Table, goesOn: boolean)
   const message = new Int32Array(count).fill(NONE);
   const isGone = new Uint8Array(count);
   const dropped = names.indexOf("Dropped");
+  const returned = names.indexOf("Returned");
   for (let row = 0; row < count; row++) {
-    if (kind[row] !== kinds.received && kind[row] !== kinds.lost && !canStrike(kind[row])) continue;
+    if (kind[row] !== kinds.received && kind[row] !== kinds.lost && !isUnderWay(kind[row])) continue;
     const from = cause[row] as number;
+    // What strikes a node has no cause.
+    if (from === OUTSIDE && isUnderWay(kind[row])) message[row] = OUTSIDE;
     if (from < 0) continue;
-    // Several faults can strike one message, one after the other.
-    const sent = kind[from] === kinds.sent ? from : canStrike(kind[from]) ? (message[from] as number) : NONE;
+    const sent = kind[from] === kinds.sent ? from : isUnderWay(kind[from]) ? (message[from] as number) : NONE;
+    // What a limit gives back does not arrive. What comes next is another message, to the one that sent it.
+    if (sent !== NONE && kind[row] === kinds.limit && name[row] === returned) {
+      isGone[sent] = 1;
+      continue;
+    }
     message[row] = sent;
     if (sent !== NONE && kind[row] === kinds.received && message[sent] === NONE) message[sent] = row;
-    const ends = kind[row] === kinds.lost || (canStrike(kind[row]) && name[row] === dropped);
+    // A limit can drop a part of a message.
+    const ends = kind[row] === kinds.lost || (kind[row] !== kinds.limit && name[row] === dropped);
     if (sent !== NONE && ends) isGone[sent] = 1;
   }
   for (let row = 0; goesOn && row < count; row++) {
@@ -293,11 +300,11 @@ function messagesOf({ count, kind, cause, name, names }: Table, goesOn: boolean)
 /** Where the content of each event is. For an arrival whose message was sent before the first row, nobody knows. */
 function contentOf({ count, kind, cause, name, names, place }: Table): Float64Array {
   const content = place.slice();
-  const changed = names.indexOf("Changed");
+  const own = [names.indexOf("Changed"), names.indexOf("Returned")];
   for (let row = 0; row < count; row++) {
     if (kind[row] !== kinds.received && kind[row] !== kinds.lost) continue;
     let from = cause[row] as number;
-    while (from >= 0 && canStrike(kind[from]) && name[from] !== changed) from = cause[from] as number;
+    while (from >= 0 && isUnderWay(kind[from]) && !own.includes(name[from] as number)) from = cause[from] as number;
     if (from !== NONE) content[row] = from >= 0 ? (place[from] as number) : OUTSIDE;
   }
   return content;

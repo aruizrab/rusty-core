@@ -30,6 +30,8 @@ pub(crate) fn radio(
     radio.open_group(AMF.group());
     radio.open_group(UPF.group());
     let gnb = Gnb::new(gnb::Config {
+        rest_after: None,
+        enforces_rates: false,
         protects: Protected {
             integrity: true,
             ciphering: true,
@@ -86,6 +88,8 @@ pub(crate) fn add_phone(
         concealment_key,
         slices: vec![],
         movement: None,
+        enforces_rates: false,
+        traffic: None,
     });
     let phone = AnyNode::Phone(Box::new(phone.unwrap()));
     radio.insert(id, phone, Time::ZERO).unwrap();

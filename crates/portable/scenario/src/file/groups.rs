@@ -1,25 +1,29 @@
 //! The section `groups` as written.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::time::Duration;
 
-use rusty_core_codec::load::{Burst, InvalidBurst};
+use rusty_core_codec::stream::MAX_STREAMS;
 use rusty_core_types::{Snssai, Supi};
 use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_saphyr::Location;
 
-use super::profiles::{MixFile, Part, ProfileFile, Profiles, with_profile_keys, without_traffic};
+use super::contracts::into_mix;
+use super::profiles::{
+    MixFile, Part, PortionFile, ProfileFile, Profiles, with_profile_keys, without_traffic,
+};
 use super::radio::{AreaFile, MobilityFile, Place, Points, PositionFile};
+use super::timeline::ActionWord;
+use super::traffic::{StreamFile, TrafficFile};
 use super::user_plane::Gnbs;
 use super::{
-    File, MAX_REQUESTED_SLICES, Percent, Problems, SliceText, Time, Word, present, without_default,
-    word,
+    DEFAULT_SESSION, File, MAX_REQUESTED_SLICES, Percent, Problems, SliceText, Time, Word, present,
+    without_default,
 };
 use crate::{
-    Authentication, Device, Group, GroupTraffic, Name, Subscription, Timing, faults::DATA_NETWORK,
-    spanned::Spanned,
+    Authentication, Group, Name, ProfileName, Subscription, faults::DATA_NETWORK, spanned::Spanned,
 };
 
 /// The most phones that all groups can have together. This is our choice: so many can have
@@ -73,7 +77,7 @@ with_profile_keys! {
 #[serde(from = "WrittenGroup")]
 pub(super) struct GroupFile {
     pub(super) count: Spanned<u32>,
-    first_supi: Spanned<Supi>,
+    pub(super) first_supi: Spanned<Supi>,
     pub(super) gnbs: Spanned<Vec<Spanned<Name>>>,
     area: Option<Spanned<AreaFile>>,
     /// A long path is there only once, however often the group is copied.
@@ -83,6 +87,23 @@ pub(super) struct GroupFile {
     /// How many phones get each profile of this mix. Many steps need it.
     pub(super) parts: Vec<Part>,
     /// The keys of a profile that it has itself.
+    pub(super) own: ProfileFile,
+    /// Which text brought it into the run: 0 for the scenario itself.
+    pub(super) added_at: u64,
+    /// Whether this is no group, but one phone of the section `phones`.
+    pub(super) is_listed: bool,
+    /// Whether `area` is the `position` of this phone.
+    pub(super) has_position: bool,
+}
+
+/// A phone of the section `phones`, as far as it is like a group.
+pub(super) struct Listed {
+    pub(super) supi: Spanned<Supi>,
+    pub(super) gnbs: Spanned<Vec<Spanned<Name>>>,
+    pub(super) area: Option<Spanned<AreaFile>>,
+    pub(super) has_position: bool,
+    pub(super) points: Option<Points>,
+    pub(super) profile: Option<Spanned<ProfileName>>,
     pub(super) own: ProfileFile,
 }
 
@@ -108,119 +129,45 @@ impl From<WrittenGroup> for GroupFile {
                 slice: group.slice,
                 requested_slices: group.requested_slices,
                 open_session_after: group.open_session_after,
-                device: group.device,
                 traffic: group.traffic,
                 server: group.server,
+                contract: group.contract,
                 mobility: group.mobility,
+                ..ProfileFile::default()
             },
-        }
-    }
-}
-
-/// Bursts of packets that a phone sends to a host in the data network, and what it gets
-/// back.
-#[derive(Clone, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub(super) struct TrafficFile {
-    /// Time from one burst of a phone to its next, and before its first. An average if
-    /// `timing` is `random`.
-    #[schemars(with = "Time")]
-    every: Spanned<Time>,
-    /// How regular the bursts are.
-    #[serde(default, deserialize_with = "word")]
-    timing: Timing,
-    /// What the phone sends in each burst.
-    #[schemars(with = "BurstFile")]
-    uplink: Spanned<BurstFile>,
-    /// What the host sends back for each burst. If absent, nothing.
-    #[serde(default, deserialize_with = "present")]
-    #[schemars(with = "BurstFile", transform = without_default)]
-    downlink: Option<Spanned<BurstFile>>,
-}
-
-/// Packets that are sent at once.
-#[derive(Clone, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-struct BurstFile {
-    /// How many packets.
-    #[schemars(range(min = 1, max = Burst::MAX_PACKETS))]
-    packets: u16,
-    /// Length of each IP packet.
-    #[schemars(range(min = Burst::MIN_OCTETS, max = Burst::MAX_OCTETS))]
-    octets: u16,
-}
-
-impl BurstFile {
-    fn burst(&self) -> Result<Burst, InvalidBurst> {
-        Burst::new(self.packets, self.octets)
-    }
-}
-
-impl ProfileFile {
-    /// Whether such phones send traffic.
-    pub(super) const fn sends(&self) -> bool {
-        self.device.is_some() || self.traffic.is_some()
-    }
-
-    /// What the phones send. Nothing if the file says something impossible.
-    pub(super) fn traffic(&self) -> Option<GroupTraffic> {
-        let Some(Spanned { value: written, .. }) = &self.traffic else {
-            return self.device.as_ref().map(|device| device.value.0.traffic());
-        };
-        Some(GroupTraffic {
-            every: written.every.value.0,
-            timing: written.timing,
-            uplink: written.uplink.value.burst().ok()?,
-            downlink: match &written.downlink {
-                Some(downlink) => Some(downlink.value.burst().ok()?),
-                None => None,
-            },
-            real_percent: 100,
-            server: None,
-        })
-    }
-
-    /// Reports what cannot be about data sessions and traffic.
-    pub(super) fn check_traffic(&self, problems: &mut Problems) {
-        match &self.open_session_after {
-            Some(wait) if wait.value.0.is_zero() => {
-                let message = "a phone is not registered yet at the moment that it starts to \
-                               register, so this has to be more than zero"
-                    .to_owned();
-                problems.add(wait.referenced, message);
-            }
-            Some(_) => {}
-            None => {
-                let device = self.device.as_ref().map(|device| device.referenced);
-                let traffic = self.traffic.as_ref().map(|traffic| traffic.referenced);
-                for (key, at) in [("device", device), ("traffic", traffic)] {
-                    if let Some(at) = at {
-                        let message = format!("`{key}` needs the key `open_session_after`");
-                        problems.add(at, message);
-                    }
-                }
-            }
-        }
-        let Some(traffic) = &self.traffic else { return };
-        let TrafficFile {
-            every,
-            uplink,
-            downlink,
-            ..
-        } = &traffic.value;
-        if every.value.0.is_zero() {
-            let message = "the time between bursts has to be more than zero".to_owned();
-            problems.add(every.referenced, message);
-        }
-        for burst in std::iter::once(uplink).chain(downlink) {
-            if let Err(error) = burst.value.burst() {
-                problems.add(burst.referenced, error.to_string());
-            }
+            added_at: 0,
+            is_listed: false,
+            has_position: false,
         }
     }
 }
 
 impl GroupFile {
+    pub(super) fn listed(phone: Listed) -> Self {
+        let count = Spanned::new(1, phone.supi.referenced);
+        let profile = phone.profile;
+        let profile = profile.map(|name| Spanned::new(MixFile::One(name.value), name.referenced));
+        Self {
+            parts: parts(profile.as_ref(), count.value),
+            count,
+            first_supi: phone.supi,
+            gnbs: phone.gnbs,
+            area: phone.area,
+            points: phone.points.map(Arc::new),
+            real_packets: None,
+            profile,
+            own: phone.own,
+            added_at: 0,
+            is_listed: true,
+            has_position: phone.has_position,
+        }
+    }
+
+    /// What to call this in a message.
+    pub(super) const fn kind(&self) -> &'static str {
+        if self.is_listed { "phone" } else { "group" }
+    }
+
     /// Other phones like these.
     pub(super) fn copy(&self, count: Spanned<u32>, first_supi: Spanned<Supi>) -> Self {
         let mut copy = self.clone();
@@ -237,11 +184,21 @@ impl GroupFile {
 
     pub(super) fn into_group(self, profiles: &Profiles) -> Group {
         let gnbs = self.gnbs.value.iter();
+        let gnbs = gnbs.map(|gnb| gnb.value.clone()).collect();
+        let (count, first_supi) = (self.count.value, self.first_supi.value);
+        let contract = into_mix(self.own.contract.as_ref());
+        let (added_at, is_listed) = (self.added_at, self.is_listed);
+        let portions = self.into_portions(profiles);
+        let mut own = portions.iter().map(|portion| &portion.profile);
+        let shares = own.any(|profile| profile.contract.is_some());
         Group {
-            count: self.count.value,
-            first_supi: self.first_supi.value,
-            gnbs: gnbs.map(|gnb| gnb.value.clone()).collect(),
-            portions: self.into_portions(profiles),
+            count,
+            first_supi,
+            gnbs,
+            contract,
+            added_at: if shares { added_at } else { 0 },
+            is_listed,
+            portions,
         }
     }
 
@@ -254,6 +211,11 @@ impl GroupFile {
     /// How many gNBs its phones can use, with those that are there twice by mistake.
     pub(super) const fn listed_gnbs(&self) -> usize {
         self.gnbs.value.len()
+    }
+
+    /// Whether its phones may use this gNB.
+    pub(super) fn uses(&self, name: &Name) -> bool {
+        self.gnbs.value.iter().any(|gnb| gnb.value == *name)
     }
 
     /// The gNBs that its phones use, or the one with this number.
@@ -291,10 +253,9 @@ impl GroupFile {
 impl File {
     /// Whether phones can go from one gNB to the other.
     pub(super) fn share_moving_phones(&self, one: &Name, other: &Name) -> bool {
-        self.groups.values().any(|group| {
-            let has = |name: &Name| group.gnbs.value.iter().any(|gnb| gnb.value == *name);
-            group.place().is_some() && has(one) && has(other)
-        })
+        self.groups
+            .values()
+            .any(|group| group.place().is_some() && group.uses(one) && group.uses(other))
     }
 
     pub(super) fn check_groups(&self, problems: &mut Problems) {
@@ -312,10 +273,12 @@ impl File {
                 problems.add(count.referenced, message);
             }
         }
-        for (name, phone) in &self.phones {
+        let phones = self.phones.iter().map(|(name, phone)| (name, &phone.supi));
+        let others = self.groups.iter().filter(|(_, group)| group.is_listed);
+        for (name, supi) in phones.chain(others.map(|(name, phone)| (name, &phone.first_supi))) {
             if let Some(group) = self.group_of(name) {
                 problems.add(
-                    phone.supi.referenced,
+                    supi.referenced,
                     format!("a phone in the group {group} is called {name} too"),
                 );
             }
@@ -323,11 +286,22 @@ impl File {
         self.check_identities(problems);
     }
 
+    /// Whether the section `phones` has a phone with this name.
+    pub(super) fn is_listed(&self, name: &Name) -> bool {
+        let is_listed = |group: &GroupFile| group.is_listed;
+        self.phones.contains_key(name) || self.groups.get(name).is_some_and(is_listed)
+    }
+
+    /// Whether there is a group with this name, and not only a phone.
+    pub(super) fn is_group(&self, name: &Name) -> bool {
+        self.groups.get(name).is_some_and(|group| !group.is_listed)
+    }
+
     /// The name of the group that has a phone with this name.
     pub(super) fn group_of(&self, phone: &Name) -> Option<Name> {
         let (name, number) = phone.as_phone_of_group()?;
         let group = self.groups.get(&name)?;
-        (number <= group.count.value).then_some(name)
+        (!group.is_listed && number <= group.count.value).then_some(name)
     }
 
     fn check_group(&self, name: &Name, group: &GroupFile, problems: &mut Problems) {
@@ -338,7 +312,7 @@ impl File {
         }
         // A hyphen and the number are added to the name of the group.
         let longest = name.as_str().len() + 1 + count.value.to_string().len();
-        if longest > Name::MAX_LENGTH {
+        if !group.is_listed && longest > Name::MAX_LENGTH {
             problems.add(
                 count.referenced,
                 format!(
@@ -361,8 +335,13 @@ impl File {
         }
 
         if group.gnbs.value.is_empty() {
-            let message = "a group needs at least one gNB".to_owned();
+            let message = format!("a {} needs at least one gNB", group.kind());
             problems.add(group.gnbs.referenced, message);
+        }
+        if group.is_listed && group.gnbs.value.len() > 1 && group.place().is_none() {
+            let message = "a phone can use several gNBs only if it has a place, so add `position`, \
+                           `area` or `points`";
+            problems.add(group.gnbs.referenced, message.to_owned());
         }
         for gnb in &group.gnbs.value {
             if !self.gnbs.contains_key(&gnb.value) {
@@ -381,6 +360,7 @@ impl File {
             group.own.check_behavior(problems);
         }
         group.check_mix(&self.profiles, problems);
+        self.check_contract_of_group(group, problems);
         self.check_place(group, problems);
         self.check_server(group, problems);
     }
@@ -398,16 +378,15 @@ impl File {
             let server = group.own.server.as_ref().map(|server| server.referenced);
             for (key, at) in [("real_packets", share), ("server", server)] {
                 let Some(at) = at else { continue };
-                problems.add(at, without_traffic(key, group.profile.is_some()));
+                let whose = group.profile.as_ref().map(|_| group.kind());
+                problems.add(at, without_traffic(key, whose));
             }
         }
+        self.check_sessions(&portions, problems);
         let gnbs = group.used_gnbs(None);
         for portion in sending.filter(|portion| portion.count > 0) {
             let server = portion.server();
-            let traffic = portion.keys.traffic.as_ref();
-            let traffic = traffic.map(|traffic| traffic.referenced);
-            let device = portion.keys.device.as_ref();
-            let sends = traffic.or(device.map(|device| device.referenced));
+            let sends = portion.keys.traffic_place();
             let at = match (portion.name, &group.own.server) {
                 (_, Some(server)) => server.referenced,
                 // Other groups with this profile may have a way.
@@ -421,6 +400,38 @@ impl File {
             }
             if let Some(message) = self.why_no_server(server, &gnbs, portion.only_slice()) {
                 problems.add(at, message);
+            }
+        }
+    }
+
+    /// Reports phones whose traffic uses a data session that nobody opens.
+    fn check_sessions(&self, portions: &[PortionFile<'_>], problems: &mut Problems) {
+        for portion in portions.iter().filter(|portion| portion.count > 0) {
+            let mut reported = BTreeSet::new();
+            for (stream, session) in portion.keys.used_sessions() {
+                let is_first = session == DEFAULT_SESSION;
+                let opens_first = is_first && portion.keys.open_session_after.is_some();
+                let is_opened = opens_first
+                    || (self.timeline.values()).any(|step| {
+                        step.word() == ActionWord::OpenSession && step.session() == session
+                    });
+                // For a profile, all of its streams have the same place here.
+                if is_opened || portion.name.is_some() && !reported.insert(session) {
+                    continue;
+                }
+                let whose = portion
+                    .name
+                    .map_or_default(|name| format!(" of the profile {name}"));
+                let first = if is_first {
+                    "the key `open_session_after`, or "
+                } else {
+                    ""
+                };
+                let message = format!(
+                    "`traffic`{whose} needs {first}a step with `do: open_session` for data session \
+                     {session}"
+                );
+                problems.add(portion.name.map_or(stream, |_| portion.at), message);
             }
         }
     }
@@ -450,7 +461,7 @@ impl File {
                 first: group.first_supi.value,
                 last: group.last_supi()?,
                 at: group.first_supi.referenced,
-                is_group: true,
+                is_group: !group.is_listed,
             })
         });
         let mut ranges: Vec<_> = phones.chain(groups).collect();

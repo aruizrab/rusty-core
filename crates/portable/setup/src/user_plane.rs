@@ -10,14 +10,14 @@ use rusty_core_codec::{
     pfcp::{self, NetworkInstance, Timestamp},
     sbi::nudm::{Allowed, DefaultQos, SessionData},
     session::{
-        Ambr, Arp, ArpPriority, BitRate, FiveQi, Protected, Protection, SessionType, SscMode,
+        Ambr, Arp, ArpPriority, FiveQi, Protected, Protection, SessionType, SscMode,
         TrafficProtection,
     },
 };
 use rusty_core_node::NodeId;
-use rusty_core_scenario::{self as scenario, Name, UserTraffic};
+use rusty_core_scenario::{self as scenario, Contract, Name, UserTraffic};
 use rusty_core_smf::{self as smf, AddressRange, Anchor, DataNetwork, Smf, UpfChoice, Waypoint};
-use rusty_core_types::{Dnn, GnbId, SmallMap, Snssai};
+use rusty_core_types::{Dnn, Gather as _, GnbId, SmallMap, Snssai};
 use rusty_core_upf::{self as upf, Gnbs};
 
 use crate::core::{INTERNET as INTERNET_NODE, UDM, UPF, UPF_NAME};
@@ -129,7 +129,7 @@ pub(crate) fn upfs(
             at.insert(address, node);
         }
         return vec![UpfPlace {
-            servers: servers.iter().map(|server| server.node).collect(),
+            servers: servers.iter().map(|server| server.node).gather(),
             ..UpfPlace::only(Gnbs::Listed(at), UPF_ADDRESS)
         }];
     }
@@ -155,7 +155,7 @@ pub(crate) fn upfs(
             address: after(UPF_ADDRESS, number),
             gnbs: Gnbs::Listed(at),
             gnb_ids: Some(ids),
-            servers: servers.map(|server| server.node).collect(),
+            servers: servers.map(|server| server.node).gather(),
             upfs: connected,
             slices: upf.slices.clone(),
             weight: upf.weight,
@@ -196,6 +196,12 @@ fn internet() -> Dnn {
     INTERNET.parse().expect("a valid name")
 }
 
+/// The most that a data session may use if no contract says it.
+pub(crate) const SESSION_LIMIT: Ambr = {
+    let (uplink, downlink) = Contract::USUAL_SESSION_RATE;
+    Ambr { downlink, uplink }
+};
+
 /// Every slice has the same SMF.
 pub(crate) fn smf_choices(
     slices: &[Snssai],
@@ -210,12 +216,15 @@ pub(crate) fn smf_choices(
         };
         (*slice, choice)
     };
-    slices.iter().map(choice).collect()
+    slices.iter().map(choice).gather()
 }
 
 /// What a subscriber may do in every slice: open IPv4 sessions with the data network, on
-/// the terms of the operator.
-pub(crate) fn data_networks(slices: &[Snssai]) -> SmallMap<Snssai, SmallMap<Dnn, SessionData>> {
+/// the terms of the operator. `ambr` is the most of each session, if the operator does not decide that.
+pub(crate) fn data_networks(
+    slices: &[Snssai],
+    ambr: Option<Ambr>,
+) -> SmallMap<Snssai, SmallMap<Dnn, SessionData>> {
     let data = SessionData {
         types: Allowed {
             default: SessionType::Ipv4,
@@ -226,7 +235,7 @@ pub(crate) fn data_networks(slices: &[Snssai]) -> SmallMap<Snssai, SmallMap<Dnn,
             other: Vec::new(),
         },
         default_qos: None,
-        ambr: None,
+        ambr,
     };
     let networks = SmallMap::from([(internet(), data)]);
     let slices = slices.iter().copied();
@@ -264,21 +273,11 @@ pub(crate) fn smf(
     upfs: &[UpfPlace],
     choice: UpfChoice,
     pcf: Option<NodeId>,
-    protection: TrafficProtection,
+    (protection, inactivity_timer): (TrafficProtection, Option<Duration>),
     epoch: Timestamp,
 ) -> Smf {
-    // A session cannot end at a UPF that reaches no server itself.
-    let anchors: Vec<_> = (upfs.iter().filter(|upf| !upf.servers.is_empty())).collect();
-    let of_slice = |slice: &Snssai| -> Vec<&UpfPlace> {
-        let anchors = anchors.iter().copied();
-        let serves = |upf: &UpfPlace| upf.slices.as_ref().is_none_or(|all| all.contains(slice));
-        anchors.filter(|upf| serves(upf)).collect()
-    };
-    let ranges = slices.iter().map(|slice| of_slice(slice).len()).sum();
-    let mut addresses = (0..).map(|number| phone_addresses(number, ranges));
-    let networks = slices.iter().map(|slice| {
-        let anchors = of_slice(slice).into_iter().zip(&mut addresses);
-        let anchors = anchors.map(|(upf, addresses)| Anchor {
+    let networks = anchors(slices, upfs).into_iter().map(|(slice, anchors)| {
+        let anchors = anchors.into_iter().map(|(upf, addresses)| Anchor {
             upf: upf.node,
             gnbs: upf.gnb_ids.clone(),
             weight: upf.weight,
@@ -296,32 +295,63 @@ pub(crate) fn smf(
                     preemptable: true,
                 },
             },
-            ambr: Ambr {
-                downlink: BitRate::new(100_000_000).expect("a valid rate"),
-                uplink: BitRate::new(50_000_000).expect("a valid rate"),
-            },
+            ambr: SESSION_LIMIT,
             protection,
         };
-        (*slice, BTreeMap::from([(internet(), network)]))
+        (slice, [(internet(), network)].into_iter().gather())
     });
     let connected = upfs.iter().filter(|upf| !upf.upfs.is_empty());
     let waypoints = connected.map(|upf| Waypoint {
         upf: upf.node,
         gnbs: upf.gnb_ids.clone(),
-        slices: (upf.slices.as_ref()).map(|slices| slices.iter().copied().collect()),
-        upfs: upf.upfs.values().copied().collect(),
+        slices: (upf.slices.as_ref()).map(|slices| slices.iter().copied().gather()),
+        upfs: upf.upfs.values().copied().gather(),
     });
     Smf::new(smf::Config {
         name: pfcp::NodeId::Ipv4(address),
         address,
-        upfs: upfs.iter().map(|upf| upf.node).collect(),
+        upfs: upfs.iter().map(|upf| upf.node).gather(),
         waypoints: waypoints.collect(),
         udm: UDM,
         pcf,
-        networks: networks.collect(),
+        networks: networks.gather(),
+        inactivity_timer,
         epoch,
     })
     .expect("each slice and UPF has addresses of its own")
+}
+
+/// For each slice, the UPFs where its data sessions can end, with the addresses that phones get there.
+fn anchors<'a>(
+    slices: &[Snssai],
+    upfs: &'a [UpfPlace],
+) -> Vec<(Snssai, Vec<(&'a UpfPlace, AddressRange)>)> {
+    // A session cannot end at a UPF that reaches no server itself.
+    let anchors: Vec<_> = (upfs.iter().filter(|upf| !upf.servers.is_empty())).collect();
+    let of_slice = |slice: &Snssai| -> Vec<&UpfPlace> {
+        let anchors = anchors.iter().copied();
+        let serves = |upf: &UpfPlace| upf.slices.as_ref().is_none_or(|all| all.contains(slice));
+        anchors.filter(|upf| serves(upf)).collect()
+    };
+    let ranges = slices.iter().map(|slice| of_slice(slice).len()).sum();
+    let mut addresses = (0..).map(|number| phone_addresses(number, ranges));
+    let with_addresses = slices.iter().map(|slice| {
+        let anchors = of_slice(slice).into_iter().zip(&mut addresses);
+        (*slice, anchors.collect())
+    });
+    with_addresses.collect()
+}
+
+/// The slice of a data session follows from the address of the phone.
+pub(crate) fn slices_by_address(network: &scenario::Network) -> Vec<(AddressRange, Snssai)> {
+    // Which gNBs a UPF reaches does not matter here.
+    let upfs = upfs(network, &servers(network), &BTreeMap::new());
+    let of_slices = anchors(&network.slices, &upfs).into_iter();
+    let ranges = of_slices.flat_map(|(slice, anchors)| {
+        let ranges = anchors.into_iter().map(|(_, addresses)| addresses);
+        ranges.map(move |addresses| (addresses, slice))
+    });
+    ranges.collect()
 }
 
 /// One of so many ranges of addresses for phones, all different. They are in 10.0.0.0/9, without
@@ -341,7 +371,7 @@ fn phone_addresses(number: u32, ranges: usize) -> AddressRange {
 pub(crate) fn upf(
     place: UpfPlace,
     servers: &[Server],
-    checks_senders: bool,
+    (checks_senders, enforces_rates): (bool, bool),
     smf: NodeId,
     epoch: Timestamp,
 ) -> upf::Config {
@@ -360,10 +390,11 @@ pub(crate) fn upf(
         n4_address: place.address,
         n3_address: place.address,
         smfs: [smf].into(),
-        data_networks: parts.collect(),
+        data_networks: parts.gather(),
         gnbs: place.gnbs,
         upfs: place.upfs,
         checks_senders,
+        enforces_rates,
         // Neither restarts during a run.
         silence_after_start: Duration::ZERO,
         epoch,

@@ -6,7 +6,8 @@
 rusty-core play scenarios/one-ping.yaml runs/played
 ```
 
-Without a directory, nothing is recorded. Enter commands, one on each line:
+[Limits](scenarios.md#limits), such as `--max-events 1000000`, end a run that goes beyond them.
+Without a directory, nothing is recorded until you [say so](#record-a-part). Enter commands, one on each line:
 
 | Command | Does |
 |---|---|
@@ -16,6 +17,8 @@ Without a directory, nothing is recorded. Enter commands, one on each line:
 | `to 1.5` | Goes on until everything up to 1.5 s of virtual time has happened. `1.5s` and `1500ms` are the same |
 | `play 2` | Plays twice as fast as real time. Speeds go from 0.001 to 1000, and without a number it is real time. The next line that you enter pauses it, and is then carried out |
 | `end` | Goes on until the scenario ends |
+| `record runs/one` | Records what happens from here on, in a new directory. See [Record a part](#record-a-part) |
+| `stop` | Ends the recording. The run stays where it is and can go on |
 | `save run.json` | Writes a [snapshot](#save-and-restore) in a new file |
 | `where` | Says where the run is |
 | `help` | Lists the commands |
@@ -26,15 +29,34 @@ scenario, or when standard input does, unless it is playing: then it plays to th
 a second one ends it at once, without completing the recording. While a program that reads the output does not go on
 reading, such as a pager, the first one has to wait for it.
 
-Each command is an action of the [control API](control-api.md), and the same code carries it out. So a run goes on, is saved
-and is forked in the same way here, over gRPC and REST, and with [`call`](control-api.md#command-line).
+Each command is an action of the [control API](control-api.md), and the same code carries it out. So a run goes on, is saved,
+recorded and forked in the same way here, over gRPC and REST, and with [`call`](control-api.md#command-line). Only here can you choose
+where a recording goes.
 
-Messages take no time in a simulation, unless a fault delays them. So a phone registers in a single moment, also in real
+Messages take no time in a simulation, unless a [limit](scenarios.md#limits-of-the-network) or a fault delays them. So a phone registers in a single moment, also in real
 time. Use `message` to watch how.
 
 Standard output has the same lines as with `sim`, and answers to commands go to standard error. Pausing and the speed
 change nothing: a run that gets to its end gives the same bytes as with `sim`. If you stop
 earlier, the dataset is complete up to there, and its [manifest](datasets.md#repeat-a-run) says so with `stopped`.
+
+## Record a part
+
+A recording can start and end at any moment, for example around a fault:
+
+```sh
+printf 'to 2\nrecord runs/part\nto 3.5\nstop\nend\n' | rusty-core play scenarios/one-ping.yaml
+```
+
+Such a dataset has everything from there on, and [says what there was](datasets.md#a-part-of-a-run) when it started. One recording
+goes on at a time, and any number can follow each other. A directory after the scenario records from the start, and `stop`
+ends that recording too. One that goes on when the program ends is completed then.
+
+If a recording cannot be written, for example because the disk is full, the run goes on without it, and the program says so and
+fails at its end, with [exit code 1](command-line.md#what-they-have-in-common) unless the run itself failed. If the list of what there is alone is larger than `--max-recording-mib`, `record` does not start. It has about
+400 octets for each phone, and 750 more for each data session.
+
+Names of files are taken as they are, also `~` and quotes, because no shell reads these lines.
 
 ## Save and restore
 

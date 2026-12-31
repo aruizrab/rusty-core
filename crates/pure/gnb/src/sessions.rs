@@ -19,7 +19,7 @@ use rusty_core_codec::{
     xnap,
 };
 use rusty_core_node::NodeId;
-use rusty_core_types::{PduSessionId, Qfi, SmallMap, Snssai, Teid};
+use rusty_core_types::{Gather as _, PduSessionId, Qfi, SmallMap, Snssai, Teid};
 use serde::{Deserialize, Serialize};
 
 use crate::{Ctx, Downlink, Event, Gnb, Message, connections::Connection, forwarding::Forwards};
@@ -249,7 +249,7 @@ fn check(request: SetupRequestTransfer) -> Result<Accepted, SetupFailureTransfer
         // This gNB only has an IPv4 address.
         return Err(no_way());
     }
-    let ids: BTreeSet<_> = request.flows.iter().map(|flow| flow.id).collect();
+    let ids: BTreeSet<_> = request.flows.iter().map(|flow| flow.id).gather();
     if ids.len() < request.flows.len() {
         // Our choice. The specification does not say what happens then.
         return Err(failure(CauseRadioNetwork::MultipleQosFlowIdInstances));
@@ -331,6 +331,9 @@ impl Gnb {
                 Err(refusal) => {
                     if let Some(phone) = connection.phone {
                         let cause = refusal.cause;
+                        if cause == NO_WAY {
+                            self.out_of_reach.insert(phone);
+                        }
                         ctx.emit(|| Event::SessionNotSetUp {
                             phone,
                             session,
@@ -467,8 +470,11 @@ impl Gnb {
         self.sessions_change(connection, ctx);
         self.remove_session(connection.ran_id, session, ctx);
         ctx.emit(|| Event::SessionReleased { phone, session });
-        let released = Downlink::SessionReleased { session };
-        ctx.send(phone, Message::Downlink(released));
+        // A phone that rests finds out when it uses the session.
+        if !self.rests.has(connection.ran_id) {
+            let released = Downlink::SessionReleased { session };
+            ctx.send(phone, Message::Downlink(released));
+        }
         match (ReleaseCommandTransfer { cause }).encode() {
             Ok(transfer) => {
                 let notify = PduSessionResourceNotify {
@@ -509,7 +515,7 @@ impl Gnb {
             }
         }
         // One that is named twice is released and confirmed once (§8.2.2.4).
-        let sessions: BTreeSet<_> = command.sessions.iter().map(|item| item.session).collect();
+        let sessions: BTreeSet<_> = command.sessions.iter().map(|item| item.session).gather();
         if let Some((_, lost)) = self.connections.lost(ran_ue_id) {
             lost.sessions.retain(|session| !sessions.contains(session));
         }

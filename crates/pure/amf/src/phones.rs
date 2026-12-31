@@ -52,6 +52,19 @@ pub(crate) struct Connection {
     pub tracking_area: Tai,
 }
 
+/// A phone at a gNB, as the AMF knows it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct OnN2 {
+    /// Who it is, once it proved that.
+    pub supi: Option<Supi>,
+    /// The gNB.
+    pub gnb: NodeId,
+    /// The number that the gNB gave it. `None` if that was only asked to take it over.
+    pub ran_id: Option<RanUeNgapId>,
+    /// The one that the AMF gave it there.
+    pub amf_id: AmfUeNgapId,
+}
+
 /// A phone that is connected.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 struct Phone {
@@ -402,6 +415,8 @@ enum Certainty {
     Asked,
     /// Several changes are on their way, and no answer says which of them it is about.
     AskedAgain,
+    /// It has not answered, but was asked only to do what it does already.
+    Repeated,
     /// The phone moved before it was certain, so its gNB has to be told again.
     Lost,
 }
@@ -426,7 +441,9 @@ impl ToldLimit {
             self.now = Some(limit);
             self.certainty = match self.certainty {
                 Certainty::Certain | Certainty::Lost => Certainty::Asked,
-                Certainty::Asked | Certainty::AskedAgain => Certainty::AskedAgain,
+                Certainty::Asked | Certainty::AskedAgain | Certainty::Repeated => {
+                    Certainty::AskedAgain
+                }
             };
         }
         is_needed
@@ -445,10 +462,29 @@ impl ToldLimit {
         is_needed
     }
 
-    pub(crate) fn confirm(&mut self) {
-        if self.certainty == Certainty::Asked {
+    /// The limit for a request about something else, whose answer looks the same.
+    pub(crate) fn repeat(&mut self) -> Option<Ambr> {
+        let limit = self.now?;
+        self.certainty = match self.certainty {
+            Certainty::Certain | Certainty::Repeated => Certainty::Repeated,
+            Certainty::Lost => Certainty::Asked,
+            Certainty::Asked | Certainty::AskedAgain => Certainty::AskedAgain,
+        };
+        Some(limit)
+    }
+
+    /// Whether an answer of the gNB can be about another limit than before.
+    pub(crate) fn is_new(&self) -> bool {
+        !matches!(self.certainty, Certainty::Certain | Certainty::Repeated)
+    }
+
+    /// The gNB did what a request says. Returns whether that can be about another limit than before.
+    pub(crate) fn confirm(&mut self) -> bool {
+        let is_new = self.is_new();
+        if matches!(self.certainty, Certainty::Asked | Certainty::Repeated) {
             self.certainty = Certainty::Certain;
         }
+        is_new
     }
 
     /// The phone moved without the AMF. Its gNB before may have refused a change because of that,
@@ -597,6 +633,32 @@ impl Phones {
     pub(crate) fn connected(&self) -> usize {
         let phones = self.by_id.values();
         phones.filter(|phone| !phone.is_second).count()
+    }
+
+    /// All connections, also second ones, and those that a gNB was asked for.
+    pub(crate) fn connections(&self) -> impl Iterator<Item = OnN2> {
+        let there = self.by_id.iter().map(|(&amf_id, phone)| OnN2 {
+            supi: self.supi(self.moves_to(amf_id).unwrap_or(amf_id)),
+            gnb: phone.connection.gnb,
+            ran_id: Some(phone.connection.ran_id),
+            amf_id,
+        });
+        let asked_for = self.moving.iter().filter_map(|(&amf_id, id)| {
+            let phone = self.by_id.get(id)?;
+            let gnb = phone.handover.as_ref()?.gnb();
+            (!self.by_id.contains_key(&amf_id)).then_some(OnN2 {
+                supi: phone.supi,
+                gnb,
+                ran_id: None,
+                amf_id,
+            })
+        });
+        there.chain(asked_for)
+    }
+
+    /// Who has each temporary number.
+    pub(crate) fn temporary_numbers(&self) -> impl Iterator<Item = (Tmsi, Supi)> {
+        self.by_tmsi.iter().map(|(&tmsi, &supi)| (tmsi, supi))
     }
 
     /// How many are registered.
@@ -1575,6 +1637,13 @@ impl Phones {
         }
     }
 
+    /// Whether the phone was told to leave and has not answered yet.
+    pub(crate) fn is_being_removed(&self, id: AmfUeNgapId) -> bool {
+        let phone = self.by_id.get(&id);
+        phone
+            .is_some_and(|phone| matches!(phone.step, Step::Removal(_)) && phone.released.is_none())
+    }
+
     /// Whether the phone was told to use new keys and has not confirmed them yet.
     pub(crate) fn is_changing_keys(&self, id: AmfUeNgapId) -> bool {
         let phone = self.by_id.get(&id);
@@ -1639,6 +1708,16 @@ impl Phones {
     pub(crate) fn is_served(&self, id: AmfUeNgapId) -> bool {
         let phone = self.by_id.get(&id);
         phone.is_some_and(|phone| phone.step.registration().is_some())
+    }
+
+    /// The identity that the phone got last on this connection or before.
+    pub(crate) fn guti(&self, id: AmfUeNgapId) -> Option<Guti> {
+        let step = &self.by_id.get(&id)?.step;
+        let accepted = match step {
+            Step::Accepted { registration, .. } => Some(registration),
+            other => other.registration(),
+        };
+        accepted.map(|it| it.guti)
     }
 
     /// What the phone got, if it completed its registration.

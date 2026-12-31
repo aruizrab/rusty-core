@@ -357,8 +357,8 @@ fn the_newest_change_counts() {
     assert_eq!(undone.count(), 1);
 
     let log = run(r#"
-  long: {at: 1s, for: 5s, who: pcf, do: change_policy, slice: "1", uplink: 1Mbps}
-  short: {at: 2s, for: 1s, who: pcf, do: change_policy, slice: "1", uplink: 2Mbps}
+  long: {at: 1s, for: 5s, who: pcf, do: change_policy, slice: "1", session_rate: {uplink: 1Mbps}}
+  short: {at: 2s, for: 1s, who: pcf, do: change_policy, slice: "1", session_rate: {uplink: 2Mbps}}
 "#);
     let expected = [
         (1.0, "PolicyChanged"),
@@ -500,7 +500,7 @@ fn a_restart_is_one_piece_however_it_begins() {
     let network = NETWORK.replace(
         "gnbs: [gnb-1]}",
         "gnbs: [gnb-1], open_session_after: 1s, \
-         traffic: {every: 1s, timing: steady, uplink: {packets: 1, octets: 100}}}",
+         traffic: {app: {every: 1s, uplink: {packets: 1, octets: 100}}}}",
     );
     let run = |steps: &str| {
         let join = "  all: {at: 1s, who: trio, do: register}\n";

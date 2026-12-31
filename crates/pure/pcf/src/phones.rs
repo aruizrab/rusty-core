@@ -6,10 +6,8 @@ use core::time::Duration;
 
 use rusty_core_codec::{
     sbi::{
-        Life, Request, RequestId, ResponseTo,
-        npcf::{
-            self, AmError, AmPolicy, AmPolicyRef, CreateAmPolicy, DeleteAmPolicy, UpdateAmPolicy,
-        },
+        Arrival, Life, Request, RequestId, ResponseTo,
+        npcf::{AmError, AmPolicy, AmPolicyRef, CreateAmPolicy, DeleteAmPolicy, UpdateAmPolicy},
     },
     session::{Ambr, BitRate},
 };
@@ -17,7 +15,7 @@ use rusty_core_node::{Ctx, NodeId};
 use rusty_core_types::Supi;
 use serde::{Deserialize, Serialize};
 
-use crate::{Event, Notices, Pcf, is_older};
+use crate::{Event, Pcf, count, is_older, notices::Notices};
 
 /// How much all data sessions of a phone may use together, as far as it is different from the
 /// subscription.
@@ -30,7 +28,7 @@ pub struct Limit {
 }
 
 impl Limit {
-    fn apply(self, subscribed: Ambr) -> Ambr {
+    pub(crate) fn apply(self, subscribed: Ambr) -> Ambr {
         Ambr {
             downlink: self.downlink.unwrap_or(subscribed.downlink),
             uplink: self.uplink.unwrap_or(subscribed.uplink),
@@ -44,21 +42,19 @@ pub(crate) struct Phones {
     /// What the operator changed.
     limit: Limit,
     known: BTreeMap<Supi, Phone>,
-    /// Which phone each notice was about that has no answer yet.
-    notices: BTreeMap<u64, Supi>,
 }
 
 /// What the PCF knows about a phone (TS 29.507 §4.2.2.1).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-struct Phone {
-    number: u64,
-    amf: NodeId,
+pub(crate) struct Phone {
+    pub(crate) number: u64,
+    pub(crate) amf: NodeId,
     /// What its subscription allows, if that has a limit. Otherwise the PCF decides nothing.
-    subscribed: Option<Ambr>,
+    pub(crate) subscribed: Option<Ambr>,
     /// When the AMF asked, and the number of its request.
     asked: (Duration, RequestId),
     /// The last notice about it, if that has no answer yet.
-    notice: Option<u64>,
+    pub(crate) notice: Option<u64>,
 }
 
 impl Phones {
@@ -66,20 +62,22 @@ impl Phones {
         self.known.len()
     }
 
-    fn forget(&mut self, supi: Supi) {
-        let known = self.known.remove(&supi);
-        if let Some(notice) = known.and_then(|known| known.notice) {
-            self.notices.remove(&notice);
-        }
+    pub(crate) fn get_mut(&mut self, supi: Supi) -> Option<&mut Phone> {
+        self.known.get_mut(&supi)
+    }
+
+    /// Whether the PCF decides something about a phone.
+    pub(crate) fn has_limit(&self, supi: Supi) -> bool {
+        let known = self.known.get(&supi);
+        known.is_some_and(|known| known.subscribed.is_some())
     }
 
     /// An AMF restarted, so its phones of before are gone (TS 23.527 §6.4.2).
-    fn forget_all_of(&mut self, amf: NodeId) {
-        let notices = &mut self.notices;
+    fn forget_all_of(&mut self, amf: NodeId, notices: &mut Notices, ctx: &mut Ctx<'_, Pcf>) {
         self.known.retain(|_, known| {
             let stays = known.amf != amf;
-            if let (false, Some(notice)) = (stays, known.notice) {
-                notices.remove(&notice);
+            if !stays {
+                notices.remove(known.notice, ctx);
             }
             stays
         });
@@ -106,11 +104,16 @@ impl Pcf {
             Life::Current => {}
             Life::New => {
                 ctx.emit(|| Event::PeerRestarted(from));
-                self.phones.forget_all_of(from);
+                self.phones.forget_all_of(from, &mut self.notices, ctx);
             }
             Life::Former => return Err(AmError::LateOverlappingRequest),
         }
+        let is_copy = self.questions.receive(from, request.id, ctx.now()) != Arrival::New;
         let known = self.phones.known.get(&supi);
+        let is_known = known.is_some_and(|known| (known.amf, known.asked) == (from, asked));
+        if is_copy && !is_known {
+            return Err(AmError::LateOverlappingRequest);
+        }
         if known.is_some_and(|known| is_older(asked, from, known.asked, known.amf)) {
             return Err(AmError::LateOverlappingRequest);
         }
@@ -121,7 +124,7 @@ impl Pcf {
         if repeated.is_none() {
             self.next_association += 1;
         }
-        self.phones.forget(supi);
+        self.forget_phone(supi, ctx);
         let phone = Phone {
             number,
             amf: from,
@@ -132,56 +135,58 @@ impl Pcf {
         self.phones.known.insert(supi, phone);
         Ok(AmPolicy {
             reference: AmPolicyRef { supi, number },
-            ue_ambr: request
-                .operation
-                .ue_ambr
-                .map(|it| self.phones.limit.apply(it)),
+            ue_ambr: (request.operation.ue_ambr).map(|it| self.decide_for_phone(supi, it)),
         })
     }
 
+    /// How much all sessions of a phone may use together now.
+    pub(crate) fn decide_for_phone(&self, supi: Supi, subscribed: Ambr) -> Ambr {
+        let limit = self.phones.limit;
+        limit.apply(self.accounts.of_phone(supi, subscribed))
+    }
+
+    fn forget_phone(&mut self, supi: Supi, ctx: &mut Ctx<'_, Self>) {
+        let known = self.phones.known.remove(&supi);
+        self.notices
+            .remove(known.and_then(|known| known.notice), ctx);
+    }
+
     /// Forgets a phone (TS 29.507 §4.2.5).
-    pub(crate) fn delete_phone(&mut self, request: DeleteAmPolicy) -> Result<(), AmError> {
+    pub(crate) fn delete_phone(
+        &mut self,
+        request: DeleteAmPolicy,
+        ctx: &mut Ctx<'_, Self>,
+    ) -> Result<(), AmError> {
         let AmPolicyRef { supi, number } = request.policy;
         let known = self.phones.known.get(&supi);
         known
             .filter(|known| known.number == number)
             .ok_or(AmError::PolicyAssociationNotFound)?;
-        self.phones.forget(supi);
+        self.forget_phone(supi, ctx);
         Ok(())
     }
 
-    /// Limits all phones, and returns what the AMFs have to know: what each may do now, if that is
+    /// Limits all phones, or not any more. The AMFs have to know what each may do now, if that is
     /// something else (TS 29.507 §4.2.4.2).
-    pub(crate) fn limit_phones(&mut self, limit: Limit) -> Notices {
-        let before = core::mem::replace(&mut self.phones.limit, limit);
-        let mut notices = Vec::new();
-        for (&supi, phone) in &mut self.phones.known {
-            let Some(subscribed) = phone.subscribed else {
-                continue;
-            };
-            let ambr = limit.apply(subscribed);
-            if ambr == before.apply(subscribed) {
-                continue;
-            }
-            let id = self.next_request;
-            self.next_request += 1;
-            if let Some(old) = phone.notice.replace(id) {
-                self.phones.notices.remove(&old);
-            }
-            self.phones.notices.insert(id, supi);
-            let policy = AmPolicyRef {
-                supi,
-                number: phone.number,
-            };
-            let operation = UpdateAmPolicy {
-                policy,
-                ue_ambr: Some(ambr),
-            };
-            let id = RequestId(id);
-            let notice = npcf::Message::UpdateAmPolicy(Request { id, operation });
-            notices.push((phone.amf, notice));
+    pub(crate) fn limit_phones(&mut self, limit: Option<Limit>, ctx: &mut Ctx<'_, Self>) {
+        let after = limit.unwrap_or_default();
+        let before = core::mem::replace(&mut self.phones.limit, after);
+        let known = self.phones.known.iter();
+        let concerned = known.filter(|&(&supi, phone)| {
+            phone.subscribed.is_some_and(|subscribed| {
+                let ambr = self.accounts.of_phone(supi, subscribed);
+                before.apply(ambr) != after.apply(ambr)
+            })
+        });
+        let concerned: Vec<_> = concerned.map(|(&supi, _)| supi).collect();
+        let phones = count(&concerned);
+        ctx.emit(|| match limit {
+            Some(limit) => Event::PhonesLimited { limit, phones },
+            None => Event::LimitEnded { phones },
+        });
+        for supi in concerned {
+            self.tell_about_phone(supi, ctx);
         }
-        notices
     }
 
     /// An AMF says whether it does what the PCF decided.
@@ -191,23 +196,22 @@ impl Pcf {
         response: &ResponseTo<UpdateAmPolicy>,
         ctx: &mut Ctx<'_, Self>,
     ) {
-        let RequestId(id) = response.id;
         // The answers to earlier notices do not count any more.
-        let Some(&supi) = self.phones.notices.get(&id) else {
+        let Some(supi) = self.notices.phone(response.id) else {
             return;
         };
         let known = self.phones.known.get_mut(&supi);
         let Some(known) = known.filter(|known| known.amf == from) else {
             return ctx.emit(|| Event::Ignored);
         };
-        known.notice = None;
-        self.phones.notices.remove(&id);
+        let notice = known.notice.take();
+        self.notices.remove(notice, ctx);
         let Err(error) = response.result else {
             return;
         };
         if error == AmError::ResourceContextNotFound {
             // The AMF has lost it, for example because it started again.
-            self.phones.forget(supi);
+            self.forget_phone(supi, ctx);
         }
         ctx.emit(|| Event::LimitRefused { supi, error });
     }

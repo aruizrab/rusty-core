@@ -126,14 +126,14 @@ network: {plmn: 999-70, slices: ["1"]}
 gnbs:
   gnb-1: {id: 000001/24, tracking_area: "000001"}
 phones: {}
+profiles: {person: {preset: simple_phone/1, open_session_after: 500ms}}
 groups:
   people:
     count: ${count}
     first_supi: imsi-999700000000001
     gnbs: [gnb-1]
     slice: "1"
-    open_session_after: 500ms
-    device: smartphone
+    profile: person
 capture: {interfaces: [n1, n2, n3, n4], tables: [parquet, jsonl]}
 timeline:
   arrive: {at: 1s, who: people, do: register, over: 30s}
@@ -147,9 +147,21 @@ const tests = {
     const core = new Core();
     const hello = fields(await core.call("Hello"));
     measurements.start_ms = performance.now() - started;
+    await fetch("/loaded/download_octets", { method: "POST" });
     check(string(hello[1]).startsWith("0."), "it says its version");
     core.close();
     await fails(core.call("Hello"), 1, "the core was closed");
+  },
+
+  // Before anything else records, because run.mjs counts what this loads.
+  async "only the first recording loads the recorder"() {
+    const core = new Core();
+    await playToTheEnd(core, await create(core, await load("/scenario.yaml")));
+    await wait(2000);
+    core.close();
+    await fetch("/loaded/later_octets", { method: "POST" });
+    await Core.record({ scenario: await load("/scenario.yaml") });
+    await fetch("/loaded/recorder_octets", { method: "POST" });
   },
 
   async "a missing or damaged file is an error at the start"() {
@@ -158,6 +170,20 @@ const tests = {
       const error = await new Core().call("Hello").catch((error) => error);
       check(error.code === 14 && error.message.startsWith("the core cannot start: "), `${path}: ${error}`);
     }
+  },
+
+  // They are not loaded until then, so the live core does not need them.
+  async "a missing or damaged file of the recorder is an error of the recording"() {
+    const scenario = await load("/scenario.yaml");
+    for (const path of ["without-wasm", "damaged-wasm", "without-recorder"]) {
+      const { Core } = await import(`/${path}/core.js`);
+      const error = await Core.record({ scenario }).catch((error) => error);
+      check(error.code === 14 && error.message.startsWith("the core cannot start: "), `${path}: ${error}`);
+    }
+    const { Core: WithoutRecorder } = await import("/without-recorder/core.js");
+    const core = new WithoutRecorder();
+    await core.call("Hello");
+    core.close();
   },
 
   async "an error in the worker after the start stops the core"() {

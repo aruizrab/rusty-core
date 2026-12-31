@@ -46,7 +46,9 @@ enum Offers {
 }
 
 const ONE_RUN: &str = "it has one run at a time, and shows where that is after each command";
-const NO_CHANGES: &str = "a dataset cannot say yet what was added to a run while it was running";
+const NO_CHANGES: &str = "to come with #931, because it prints only the names from the start";
+const OWN_DIRECTORY: &str = "its commands `record` and `stop` do the same, but its user chooses the \
+                             directory, which no caller of the API may";
 const ONLY_SHOWS: &str = "the landing page only shows a run that has ended";
 
 /// All ways. What a way leaves out has a reason here.
@@ -74,10 +76,13 @@ const WAYS: &[Way] = &[
     Way {
         name: "a core in the browser",
         files: &[
-            "crates/portable/browser/src/archive.rs",
             "crates/portable/browser/src/lib.rs",
             // This runs a scenario or snapshot to its end for its dataset, and changes no live run.
-            "crates/portable/browser/src/recording.rs",
+            "crates/portable/browser-recorder/src/archive.rs",
+            "crates/portable/browser-recorder/src/lib.rs",
+            "crates/portable/browser-recorder/src/recording.rs",
+            "crates/portable/browser/web/recorder.js",
+            "crates/portable/browser/web/answers.js",
             "crates/portable/browser/web/core.js",
             "crates/portable/browser/web/worker.js",
         ],
@@ -92,19 +97,26 @@ const WAYS: &[Way] = &[
             ("ListNodes", ONE_RUN),
             ("StreamEvents", "it prints them while they happen"),
             ("ChangeRun", NO_CHANGES),
+            ("StartRecording", OWN_DIRECTORY),
+            ("StopRecording", OWN_DIRECTORY),
         ]),
     },
     Way {
         name: "the console",
-        files: &["console/src/core/live.ts", "console/src/run/live.ts"],
+        files: &[
+            "console/src/core/check.ts",
+            "console/src/core/live.ts",
+            "console/src/run/live.ts",
+        ],
         offers: Offers::AllBut(&[
             ("ListRuns", "its core has one run until #61"),
-            ("DeleteRun", "its core has one run until #61"),
             ("Step", "to come with #64"),
             ("ChangeRun", "to come with #65"),
             ("ForkRun", "to come with #66"),
             ("SaveRun", "to come with #64"),
             ("RestoreRun", "to come with #64"),
+            ("StartRecording", "its core does not record itself"),
+            ("StopRecording", "its core does not record itself"),
             ("ListNodes", "to come with #67"),
         ]),
     },
@@ -119,6 +131,8 @@ const WAYS: &[Way] = &[
             ("ForkRun", ONLY_SHOWS),
             ("SaveRun", ONLY_SHOWS),
             ("RestoreRun", ONLY_SHOWS),
+            ("StartRecording", ONLY_SHOWS),
+            ("StopRecording", ONLY_SHOWS),
             ("ListNodes", ONLY_SHOWS),
         ]),
     },
@@ -135,8 +149,20 @@ const OTHERS: &[(&str, &str)] = &[
         "it only prints events",
     ),
     (
+        "crates/native/rusty-core/src/limits.rs",
+        "it only says what a run may use",
+    ),
+    (
         "crates/native/rusty-core/src/main.rs",
         "it only starts the commands",
+    ),
+    (
+        "crates/native/rusty-core/src/record/mod.rs",
+        "it only writes what happens in a run",
+    ),
+    (
+        "crates/native/rusty-core/src/record/shelf.rs",
+        "it only writes what happens in runs",
     ),
     (
         "site/build/core.mjs",
@@ -370,9 +396,13 @@ fn whoever_reaches_a_core_is_in_the_list() {
             // Elsewhere, and in pages, words such as `Play` can mean anything.
             let is_program = file.starts_with("crates/native/rusty-core/");
             let can_call = is_program
-                || ["crates/native/server/", "crates/portable/browser/"]
-                    .iter()
-                    .any(|it| file.starts_with(it));
+                || [
+                    "crates/native/server/",
+                    "crates/portable/browser/",
+                    "crates/portable/browser-recorder/",
+                ]
+                .iter()
+                .any(|it| file.starts_with(it));
             can_call && !named_in(&text, &calls).is_empty() || is_program && uses_a_command(&text)
         } else {
             !page_calls(&text).is_empty()
@@ -453,9 +483,10 @@ fn runs_change_only_through_calls() {
             }
         }
     }
-    // The first two take the name of a call, `next` reads a stream, and the others let time pass for
-    // runs that play.
+    // The first two take the name of a call, `next` reads a stream, `close` completes recordings when the
+    // core ends, and the others let time pass for runs that play.
     let known = [
+        "close",
         "call",
         "call_watched",
         "next",
@@ -661,6 +692,8 @@ async fn the_same_calls_lead_to_the_same_events() {
     let mut client = grpc(&core).await;
     let request = api::CreateRunRequest {
         scenario: scenario.clone(),
+        record: false,
+        limits: None,
     };
     ask(&mut client, "CreateRun", &request).await.unwrap();
     let request = api::StepRequest {
