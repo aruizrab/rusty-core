@@ -212,6 +212,7 @@ mod tests {
             let comes = [
                 Event::PhoneResumed {
                     phone,
+                    from: None,
                     cause: ResumeCause::Called,
                 },
                 Event::PhoneArrived { phone, ran_ue_id },
