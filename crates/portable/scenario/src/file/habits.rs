@@ -272,7 +272,7 @@ impl HabitsFile {
             shares.push((name.referenced, behavior, percent.0));
         }
         let sum: u32 = shares.iter().map(|(.., share)| u32::from(*share)).sum();
-        if sum != 100 {
+        if !shares.is_empty() && sum != 100 {
             let message = format!("these shares have to add up to 100%, but give {sum}%");
             self.wrong.push((spend.referenced, message));
         }

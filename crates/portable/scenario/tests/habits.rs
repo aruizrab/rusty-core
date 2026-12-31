@@ -160,6 +160,10 @@ fn habits_that_make_no_sense_are_refused() {
         &[("{}", "`habits` holds 1 to 48 parts of the day")],
     );
     rejects(
+        &habits("a: {spend: {}}"),
+        &[("{}", "`spend` needs at least one behavior")],
+    );
+    rejects(
         &habits("a: {spend: {rest: 90%, chat: 11%}}"),
         &[(
             "{rest",
