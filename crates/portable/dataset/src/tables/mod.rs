@@ -32,7 +32,7 @@ use rusty_core_setup::{Antenna, Change, Event, Limit, LimitEvent, Measured, Mess
 use serde::Serialize;
 use serde_json::{Map, Value, json};
 
-pub use self::apparent::{Apparent, Appearance};
+pub use self::apparent::{Apparent, Appearance, apparent_data};
 use self::{
     held::{Held, Place},
     jsonl::Lines,

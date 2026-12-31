@@ -1,8 +1,10 @@
 //! What of a run can be told without telling what its scenario does.
 
+use rusty_core_gnb as gnb;
 use rusty_core_node::{EventId, EventKind, FaultEffect, Input, Observed, RunEvent};
 use rusty_core_setup::{Event, Message, TIMELINE, Timer};
 use rusty_core_ue as ue;
+use serde_json::{Map, Value};
 
 use super::open::Open;
 
@@ -68,12 +70,18 @@ impl Apparent {
                 self.hidden.forget(Some(set));
             }
             EventKind::Reported(report) => match report {
+                // A phone that is gone tells nobody, so only the scenario knows.
                 Event::Step(_)
-                | Event::Phone(ue::Event::Misbehaves(_) | ue::Event::NothingToReplay) => {
-                    is_hidden = true;
-                }
+                | Event::Phone(
+                    ue::Event::Misbehaves(_)
+                    | ue::Event::NothingToReplay
+                    | ue::Event::Vanished
+                    | ue::Event::CameBack
+                    | ue::Event::NotHeard,
+                ) => is_hidden = true,
                 // Whatever changed the value last can be long ago, and nobody remembers how it looked.
-                Event::Measured(_) => seen = None,
+                // A gNB is full because of all its phones, so its row has no cause at all.
+                Event::Measured(_) | Event::Gnb(gnb::Event::Full | gnb::Event::Free) => seen = None,
                 // Anybody can see what a limit does, so it can be shown as a cause.
                 Event::Limit(limited) => self.hidden.limited((id, None), cause, limited),
                 _ => {}
@@ -95,6 +103,20 @@ impl Apparent {
             Appearance::Visible { cause: seen }
         }
     }
+}
+
+/// What somebody who does not know the scenario sees of the `data` in the row of an event. The names of the steps
+/// that hold for a limit are left out.
+#[must_use]
+pub fn apparent_data(kind: &str, data: &str) -> Option<String> {
+    let can_have_steps = ["limit", "received", "lost"].contains(&kind);
+    if !can_have_steps || !data.contains("\"steps\"") {
+        return Some(data.to_owned());
+    }
+    // It is an object that this program wrote. If not, better nothing than the truth.
+    let mut fields: Map<String, Value> = serde_json::from_str(data).ok()?;
+    fields.remove("steps");
+    (!fields.is_empty()).then(|| Value::Object(fields).to_string())
 }
 
 fn is_from_scenario(input: &Input<Observed<'_, Message>, &Timer>) -> bool {

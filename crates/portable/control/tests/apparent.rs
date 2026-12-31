@@ -17,10 +17,12 @@ use rusty_core_control::v1alpha1::{
     StreamEventsResponse, step_request::To,
 };
 use rusty_core_control::{Code, Control, DEFINITION, Error, Limits, Next};
+use serde_json::{Value, json};
 
 const PING: &str = include_str!("../../../../scenarios/one-ping.yaml");
 /// Whatever a scenario can do is in one of them.
-const SCENARIOS: [&str; 7] = [
+const SCENARIOS: [&str; 8] = [
+    include_str!("../../../../scenarios/dead-battery.yaml"),
     include_str!("../../../../scenarios/faults.yaml"),
     include_str!("../../../../scenarios/misbehaving-phones.yaml"),
     include_str!("../../../../scenarios/moving-phones.yaml"),
@@ -84,21 +86,73 @@ fn events(control: &Control, method: &str) -> Vec<Event> {
     read(control, method, EventFilter::default()).unwrap()
 }
 
+/// What only the scenario knows of a phone.
+const OF_PHONES: [&str; 6] = [
+    "CameBack",
+    "Misbehave",
+    "Misbehaves",
+    "NotHeard",
+    "NothingToReplay",
+    "Vanished",
+];
+
 /// Whether an event shows what the scenario does, as `docs/control-api.md` says.
 fn is_hidden(event: &Event, misbehaviors: &BTreeSet<u64>) -> bool {
     let is_from = |name: &str| event.node == name || event.peer.as_deref() == Some(name);
     let name = event.name.as_deref().unwrap_or_default();
     ["fault", "step"].contains(&&*event.kind)
         || is_from("timeline")
-        || ["Misbehaves", "Misbehave", "NothingToReplay"].contains(&name)
+        || OF_PHONES.contains(&name)
         // It has no name of its own.
         || event.timer.is_some_and(|timer| misbehaviors.contains(&timer))
 }
 
+/// A small cell that gets full, and steps that change the limits of a link, a cell and a function.
+fn crowded() -> String {
+    let scenario = include_str!("../../../../scenarios/crowded-cell.yaml");
+    let changes = "
+timeline:
+  small-cell: {at: 2s, for: 1s, who: village, do: change_limits, downlink: '20%'}
+  slow-upf: {at: 2s, for: 1s, who: upf, do: change_limits, user_plane: {packets: '20%'}}
+";
+    let functions = "
+limits:
+  functions: {upf: {user_plane: {packets: 20000, queue: 2MB}}}
+";
+    [
+        ("\ntimeline:\n", changes),
+        ("\nlimits:\n", functions),
+        ("    at: 10s\n    for: 5s\n", "    at: 3s\n    for: 1s\n"),
+        ("  at: 20s\n", "  at: 4500ms\n"),
+    ]
+    .iter()
+    .fold(scenario.to_owned(), |scenario, (old, new)| {
+        assert!(scenario.contains(old), "{old}");
+        scenario.replacen(old, new, 1)
+    })
+}
+
+/// The data without the names of steps, and whether it had some.
+fn without_steps(event: &Event) -> (Option<String>, bool) {
+    let data = event.data.clone();
+    if !["limit", "received", "lost"].contains(&&*event.kind) {
+        return (data, false);
+    }
+    let Some(mut fields) = data.and_then(|data| serde_json::from_str::<Value>(&data).ok()) else {
+        return (None, false);
+    };
+    let fields = fields.as_object_mut().unwrap();
+    let had_some = fields.remove("steps").is_some();
+    let is_empty = fields.is_empty();
+    ((!is_empty).then(|| json!(fields).to_string()), had_some)
+}
+
 #[test]
 fn what_the_scenario_does_is_left_out_and_nothing_else() {
-    for scenario in SCENARIOS {
-        let control = ended(scenario);
+    let mut kinds_with_steps = BTreeSet::new();
+    let scenarios = SCENARIOS.map(ToOwned::to_owned);
+    for scenario in scenarios.into_iter().chain([crowded()]) {
+        let control = ended(&scenario);
         let all = events(&control, "StreamLabeledEvents");
         let timers = all.iter().filter(|event| {
             event.name.as_deref() == Some("Misbehave") && event.kind == "timer_set"
@@ -117,9 +171,14 @@ fn what_the_scenario_does_is_left_out_and_nothing_else() {
                     cause = causes[&id];
                 }
                 let has_none = ["started", "measured"].contains(&&*event.kind);
+                let (data, had_steps) = without_steps(&event);
+                if had_steps {
+                    kinds_with_steps.insert(event.kind.clone());
+                }
                 Event {
                     cause: cause.filter(|_| !has_none),
                     label: None,
+                    data,
                     ..event
                 }
             })
@@ -131,6 +190,7 @@ fn what_the_scenario_does_is_left_out_and_nothing_else() {
             assert_eq!(found, expected);
         }
     }
+    assert!(kinds_with_steps.contains("limit") && kinds_with_steps.contains("received"));
 }
 
 /// In the name of each fault, and nowhere else.
@@ -147,9 +207,17 @@ timeline:
   zebra-crash: {at: 2s, do: restart, who: amf}
   zebra-cut: {at: 3s, do: disconnect, who: gnb-1}
   zebra-liar: {at: 4s, who: phone-1, do: malformed, times: 20, every: 1ms}
+  zebra-narrow: {at: 0s, who: {interface: n3}, do: change_limits, rate: '1%', fault: true}
+  zebra-busy: {at: 0s, who: amf, do: change_limits, time: 5ms, fault: true}
+  zebra-gone: {at: 4500ms, who: phone-1, do: vanish, fault: true}
   zebra-never: {at: 4990ms, do: drop, who: {interface: n4}, count: 1}
 ";
-    let scenario = PING.replace("\ntimeline:\n", secrets);
+    let limits = "
+limits: {links: {n3: {rate: 1Mbps}}, functions: {amf: {at_once: 1, time: 1ms}}}
+timeline:
+";
+    let secrets = secrets.replace("\ntimeline:\n", limits);
+    let scenario = PING.replace("\ntimeline:\n", &secrets);
     assert_ne!(scenario, PING);
     scenario
 }
@@ -286,7 +354,7 @@ fn only_two_calls_name_a_fault() {
         .filter_map(|event| event.data.as_ref())
         .filter_map(|data| data.split('"').find(|part| part.starts_with(SECRET)))
         .collect();
-    assert_eq!(named.len(), 9, "{named:?}");
+    assert_eq!(named.len(), 12, "{named:?}");
 
     let labels: BTreeSet<_> = labeled.iter().filter_map(|event| event.label).collect();
     assert!(labels.len() > 10, "{labels:?}");

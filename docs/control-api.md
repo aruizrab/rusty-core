@@ -191,8 +191,8 @@ token can make every call. So the program that runs the agent makes the calls, a
 `StreamEvents` leaves out, compared to `StreamLabeledEvents`:
 
 - events of the kinds `fault` and `step`, and all to and from `timeline`, so also what a phone is told to do by a harmless step
-- the reports `Misbehaves` and `NothingToReplay` of a phone, and its timers named `Misbehave`
-- every `label`
+- the reports `Misbehaves`, `NothingToReplay`, `Vanished`, `CameBack` and `NotHeard` of a phone, and its timers named `Misbehave`
+- every `label`, and the `steps` in the `data` of `limit`, `received` and `lost`, which are the names of the steps that hold for a limit
 - a `cause` that is left out itself. Instead, it has the last one before that which is not, if there is any. A node that starts and
   a [measurement](datasets.md#measurements) have none
 
@@ -205,6 +205,8 @@ starts again, a phone that sends nonsense. These also tell something:
   the phone does something, and a phone that misbehaves leaves out two before each message. So an agent that looks at the numbers
   can guess most faults, and which phones misbehave. If your agent should not be able to, let the program between it and the core
   give the events numbers without gaps, also in `cause`, `timer` and `cursor`, and leave out `events` and `steps` of a run.
+- **`Step`.** It also stops at events that are left out, and the `time_ns` of the run says when they happen. So `Step` with `steps: 1`
+  shows when each fault begins and ends. If your agent should not see that, let it move time only with `until_ns`.
 - **The hash and the seed** in the state of a run. They say nothing by themselves, but whoever has the file of the scenario can tell that
   it is that one.
 - **`invalid` of a recording** says that something is wrong with the steps or faults of the scenario if one did not happen, but not

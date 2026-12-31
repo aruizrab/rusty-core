@@ -51,7 +51,7 @@ use private::Privacy;
 use sctp::Protocol;
 use start::Start;
 pub use tables::Needed;
-pub use tables::{Apparent, Appearance};
+pub use tables::{Apparent, Appearance, apparent_data};
 pub use tables::{Content, INTERFACES, KINDS, Row, Rows};
 use tables::{PhoneTable, Sent, Tables};
 use validation::{Captured, Lost, Seen};

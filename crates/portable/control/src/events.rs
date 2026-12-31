@@ -6,7 +6,8 @@ use std::io;
 
 use prost::Message as _;
 use rusty_core_dataset::{
-    Apparent, Appearance, History, INTERFACES, KINDS, Known, News, Row, with_timeline,
+    Apparent, Appearance, History, INTERFACES, KINDS, Known, News, Row, apparent_data,
+    with_timeline,
 };
 use rusty_core_node::{NodeId, Observer, RunEvent};
 use rusty_core_playback::Playback;
@@ -245,9 +246,11 @@ impl Filter {
             (Shows::Apparent, Appearance::Hidden) => return None,
             (Shows::Apparent, Appearance::Visible { cause }) => cause,
         };
+        let data = event.data.as_deref();
         self.fits(event).then(|| api::Event {
             cause,
             label: None,
+            data: data.and_then(|data| apparent_data(&event.kind, data)),
             ..event.clone()
         })
     }
