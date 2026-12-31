@@ -91,6 +91,7 @@ fn hidden(events: &[Event]) -> BTreeSet<u64> {
     let mut timers = BTreeSet::new();
     let mut away = BTreeSet::new();
     let mut hidden = BTreeSet::new();
+    let mut vanishes = None;
     for event in events {
         let is_from = |name: &str| event.node == name || event.peer.as_deref() == Some(name);
         let name = event.name.as_deref().unwrap_or_default();
@@ -103,7 +104,20 @@ fn hidden(events: &[Event]) -> BTreeSet<u64> {
         if name == "Vanished" {
             away.insert(&event.node);
         }
+        // A phone that vanishes leaves what waited in its cell, and its gNB learns it at once.
+        if ["received", "timer_expired", "started", "lost"].contains(&&*event.kind) {
+            vanishes = None;
+        }
+        let is_taken_back = name == "Returned"
+            && event.data.as_deref().unwrap_or_default().contains("Uplink")
+            && event.peer.as_ref().is_some_and(|peer| away.contains(peer));
+        if is_taken_back || is_silence && ["sent", "received"].contains(&&*event.kind) {
+            vanishes = Some(event.time_ns);
+        }
+        let is_of_vanishing =
+            ["limit", "timer_cancelled"].contains(&&*event.kind) && vanishes == Some(event.time_ns);
         if ["fault", "step"].contains(&&*event.kind)
+            || is_of_vanishing
             || is_from("timeline")
             || away.contains(&event.node)
             || is_silence
@@ -225,6 +239,42 @@ timeline:
     let released = released.unwrap();
     assert_eq!(released.time_ns, 8_500_000_000);
     assert!(released.data.as_ref().unwrap().contains("PhoneSilent"));
+}
+
+#[test]
+fn a_cell_does_not_tell_at_which_moment_a_phone_vanishes() {
+    // Its uplink is so slow that almost every phone has something waiting there.
+    let scenario = include_str!("../../../../scenarios/crowded-cell.yaml")
+        .replace("uplink: 5Mbps", "uplink: 200kbps")
+        .replace(
+            "\ntimeline:\n",
+            "\ntimeline:\n  gone: {at: 5s, who: villagers, do: vanish, over: 3s}\n  \
+             late: {at: 6s, for: 1s, who: {interface: radio}, do: delay, by: 7ms}\n",
+        )
+        .replace("    at: 10s\n", "    at: 8s\n")
+        .replace("    for: 5s\n", "    for: 100ms\n")
+        .replace("  at: 20s\n", "  at: 9s\n");
+    let control = ended(&scenario);
+    let all = events(&control, "StreamLabeledEvents");
+    let gone = all
+        .iter()
+        .filter(|it| it.name.as_deref() == Some("Vanished"));
+    let gone: BTreeMap<_, _> = gone.map(|it| (it.time_ns, it.node.clone())).collect();
+    assert_eq!(gone.len(), 20);
+    let at_the_moment = |events: &[Event]| {
+        let of_phone = events.iter().filter(|event| {
+            let phone = gone.get(&event.time_ns);
+            phone.is_some_and(|it| event.node == *it || event.peer.as_ref() == Some(it))
+        });
+        of_phone.count()
+    };
+    let returned = |events: &[Event]| {
+        let names = events.iter().filter_map(|event| event.name.as_deref());
+        names.filter(|name| *name == "Returned").count()
+    };
+    assert!(at_the_moment(&all) > 100 && returned(&all) > 20);
+    let apparent = events(&control, "StreamEvents");
+    assert_eq!((at_the_moment(&apparent), returned(&apparent)), (0, 0));
 }
 
 /// In the name of each fault, and nowhere else.

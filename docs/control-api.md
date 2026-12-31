@@ -193,7 +193,9 @@ token can make every call. So the program that runs the agent makes the calls, a
 - events of the kinds `fault` and `step`, and all to and from `timeline`, so also what a phone is told to do by a harmless step
 - the reports `Misbehaves` and `NothingToReplay` of a phone, and its timers named `Misbehave`
 - everything that a phone reports, gets, sends or sets from when it [vanished](scenarios.md#phones-that-vanish) until it is back, and what
-  only the simulation knows then: the message `Silence` on the radio, and the timer of the gNB with that name
+  only the simulation knows then: the message `Silence` on the radio, the timer of the gNB with that name, and at the same moment what
+  the cell and the gNB do because of it, such as `Returned` and `Free` for messages that still waited. So a cell can be `Full` twice
+  in a row
 - every `label`, and the `steps` in the `data` of `limit`, `received` and `lost`, which are the names of the steps that hold for a limit
 - a `cause` that is left out itself. Instead, it has the last one before that which is not, if there is any. A node that starts and
   a [measurement](datasets.md#measurements) have none
