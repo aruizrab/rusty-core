@@ -526,10 +526,8 @@ fn every_function_can_ask_others_to_hold_back() {
         assert!(refused > 100, "{name}: {refused}");
         let (by, refused) = run(name, ", tell_others: none");
         assert_eq!(by, []);
-        // Those for which the function took too long. A UPF then loses all its sessions, because the SMF takes it for
-        // dead (issue #1104).
-        let most = if name == "upf" { 400 } else { 10 };
-        assert!(refused < most, "{name}: {refused}");
+        // Those for which the function took too long.
+        assert!(refused < 10, "{name}: {refused}");
     }
 }
 

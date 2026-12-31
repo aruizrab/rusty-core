@@ -20,6 +20,9 @@ fn registered() -> (Network, SecurityContext) {
     (network, phone)
 }
 
+/// After so many seconds, the AMF takes an SMF for silent.
+pub(crate) const GIVES_UP: u64 = 75;
+
 /// Lets time pass, and returns the seconds in which the SMF gets the question, and what else
 /// happens in the last one.
 #[track_caller]
@@ -78,7 +81,7 @@ fn a_repeated_question_needs_only_one_answer() {
 fn a_session_does_not_open_without_an_answer() {
     let (mut network, mut phone) = registered();
     let asked = say(&mut network, &mut phone, wish(5));
-    let (times, last) = asked_again(&mut network, &asked.smf[0], 24);
+    let (times, last) = asked_again(&mut network, &asked.smf[0], GIVES_UP);
     assert_eq!(times, [2, 6, 14]);
     assert_eq!(last.reported[0], silent(5));
     assert_returned(&mut phone, &last, &wish(5));
@@ -96,7 +99,7 @@ fn nobody_hears_of_a_session_that_is_not_wanted_any_more() {
     let first = say(&mut network, &mut phone, wish(5));
     let second = say(&mut network, &mut phone, wish(5));
     answer_creation(&mut network, SMF, creation(&second.smf), Ok(SECOND));
-    let (times, last) = asked_again(&mut network, &first.smf[0], 24);
+    let (times, last) = asked_again(&mut network, &first.smf[0], GIVES_UP);
     assert_eq!(times, [2, 6, 14]);
     last.assert_silent();
     assert_eq!(last.reported, []);
@@ -110,7 +113,7 @@ fn a_session_ends_if_its_smf_does_not_answer() {
     open(&mut network, &mut phone, 5, FIRST);
     offer(&mut network, 5);
     let asked = gnb_set_up(&mut network, &[5], &[]);
-    let (times, last) = asked_again(&mut network, &asked.smf[0], 24);
+    let (times, last) = asked_again(&mut network, &asked.smf[0], GIVES_UP);
     assert_eq!(times, [2, 6, 14]);
     assert_eq!(releases(&last.smf), (vec![FIRST], &[][..]));
     assert_eq!(last.n2, [own_release(&network, 5)]);
@@ -123,6 +126,35 @@ fn a_session_ends_if_its_smf_does_not_answer() {
     assert_eq!(log.reported, [Event::Ignored]);
 }
 
+/// The SMF has the session, although it never got one of the questions.
+#[test]
+fn a_session_stays_if_its_smf_answers_a_later_question() {
+    let (mut network, mut phone) = registered();
+    open(&mut network, &mut phone, 5, FIRST);
+    let lost = say(&mut network, &mut phone, later(5, 0xD1));
+    network.wait(Duration::from_secs(20));
+    let answered = say(&mut network, &mut phone, later(5, 0xC1));
+    let done = answer_update(&mut network, update(&answered.smf), Ok(Updated::default()));
+    done.assert_silent();
+    let log = network.wait(Duration::from_secs(GIVES_UP));
+    log.assert_silent();
+    assert_eq!(log.reported, []);
+    assert!(is_known(&network));
+    // Its late answer is not needed any more.
+    let log = answer_update(&mut network, update(&lost.smf), Ok(Updated::default()));
+    assert_eq!(log.reported, [Event::Ignored]);
+
+    // An answer to an earlier question says nothing about a later one.
+    let earlier = say(&mut network, &mut phone, later(5, 0xD1));
+    network.wait(Duration::from_secs(5));
+    say(&mut network, &mut phone, later(5, 0xC1));
+    network.wait(Duration::from_secs(5));
+    answer_update(&mut network, update(&earlier.smf), Ok(Updated::default()));
+    let log = network.wait(Duration::from_secs(GIVES_UP));
+    assert_eq!(log.reported[0], silent(5));
+    assert!(!is_known(&network));
+}
+
 /// Such as the wish to release it. The phone forgets the session then (TS 24.501 §6.4.3.5).
 #[test]
 fn a_phone_gets_its_message_back() {
@@ -130,7 +162,7 @@ fn a_phone_gets_its_message_back() {
     open(&mut network, &mut phone, 5, FIRST);
     let message = later(5, 0xD1);
     say(&mut network, &mut phone, message.clone());
-    let last = network.wait(Duration::from_secs(24));
+    let last = network.wait(Duration::from_secs(GIVES_UP));
     assert_returned(&mut phone, &last, &message);
     assert!(!is_known(&network));
 }
@@ -168,7 +200,7 @@ fn nothing_adds_up_if_an_smf_never_answers() {
         assert_eq!(of["questions"].as_object().unwrap().len(), 2);
         assert_eq!(of["gone"].as_object().unwrap().len(), 1);
         // The end of the second session is repeated once the AMF has given it up.
-        network.wait(Duration::from_secs(24 + 510));
+        network.wait(Duration::from_secs(GIVES_UP + 510));
         let of = sessions(&network);
         assert_eq!(of["questions"], serde_json::json!({}));
         assert_eq!(of["gone"], serde_json::json!({}));
@@ -192,7 +224,7 @@ fn a_phone_that_wants_its_session_hears_that_it_is_gone() {
     };
     network.disconnect();
     network.connect_in(1, phone.protect_initial(request).unwrap());
-    let log = network.wait(Duration::from_secs(24));
+    let log = network.wait(Duration::from_secs(GIVES_UP));
     let nas::Message::ServiceAccept(accept) = answer(&mut phone, &log) else {
         panic!("not accepted");
     };
