@@ -12,6 +12,7 @@ use std::{
 use rusty_core_codec::{
     gtpu,
     nas::sm::{PduAddress, SmCause},
+    ngap::{Cause, CauseRadioNetwork},
     pfcp::Seid,
     traffic::Ipv4Header,
 };
@@ -37,6 +38,10 @@ pub(crate) struct Settling {
     addresses: BTreeMap<Ipv4Addr, NodeId>,
     /// The phone whose user packet a node has just got.
     carried: Option<NodeId>,
+    /// When each phone was last sent to another gNB.
+    sent_away: BTreeMap<NodeId, Time>,
+    /// When each phone was last told to open or close a session.
+    asked: BTreeMap<NodeId, Time>,
     /// The phones of the sessions for which a UPF ever kept packets. It drops them later, because of a message that is not
     /// about a user packet.
     #[serde(with = "crate::pairs")]
@@ -77,6 +82,37 @@ impl Settling {
     pub(crate) fn is_changing(&self, phone: NodeId, now: Time) -> bool {
         let last = self.signaled.get(&phone);
         last.is_some_and(|&last| self.may_go_on(last, now))
+    }
+
+    /// The phone is told to open or close a session. The answer is whether that meets a handover. Then the message can
+    /// still reach the old gNB or go through it, which lets nobody know, and the phone tries again only after 16 s
+    /// (T3580 and T3582, TS 24.501 §10.3).
+    pub(crate) fn asks(&mut self, phone: NodeId, now: Time) -> bool {
+        self.asked.insert(phone, now);
+        let since = self.sent_away.get(&phone);
+        since.is_some_and(|&since| self.may_go_on(since, now))
+    }
+
+    /// Something happens, and perhaps signaling of a phone gets lost because the phone goes to another gNB. Then this is
+    /// the phone.
+    pub(crate) fn loses_signaling(
+        &mut self,
+        event: &RunEvent<'_, Message, Timer, Event>,
+    ) -> Option<NodeId> {
+        let EventKind::Reported(Event::Gnb(report)) = &event.kind else {
+            return None;
+        };
+        match report {
+            gnb::Event::PhoneSentAway { phone, .. }
+            | gnb::Event::RestingPhoneGone { phone, .. } => {
+                self.sent_away.insert(*phone, event.time);
+                let asked = self.asked.get(phone);
+                let meets = asked.is_some_and(|&asked| self.may_go_on(asked, event.time));
+                meets.then_some(*phone)
+            }
+            gnb::Event::SessionNotSetUp { phone, cause, .. } if is_handover(*cause) => Some(*phone),
+            _ => None,
+        }
     }
 
     /// Something happens, and perhaps a phone misses a packet because it met a change on the way. Then this is the phone.
@@ -192,6 +228,17 @@ pub(crate) const fn is_too_early(event: &ue::Event) -> bool {
                 reason: ue::SessionFailure::Rejected(SmCause::InsufficientResources),
                 ..
             }
+    )
+}
+
+/// Whether a gNB says that the phone goes to another one.
+const fn is_handover(cause: Cause) -> bool {
+    matches!(
+        cause,
+        Cause::RadioNetwork(
+            CauseRadioNetwork::NgIntraSystemHandoverTriggered
+                | CauseRadioNetwork::XnHandoverTriggered
+        )
     )
 }
 
@@ -437,6 +484,56 @@ mod tests {
         network.0.connect(at(5000));
         assert!(network.0.is_connecting(at(6000)));
         assert!(!network.0.is_connecting(at(6001)));
+    }
+
+    /// Whichever comes first, the order or the handover. A phone that rests goes by itself.
+    #[test]
+    fn a_session_that_a_phone_asks_for_can_meet_a_handover() {
+        let at = |millis: u64| Time::from_nanos(millis * 1_000_000);
+        let goes = |network: &mut Network, millis, event: gnb::Event| {
+            let time = at(millis);
+            let event = event.into();
+            network.0.loses_signaling(&RunEvent {
+                id: EventId::default(),
+                cause: None,
+                time,
+                node: GNB,
+                kind: EventKind::Reported(&event),
+                is_excused: false,
+            })
+        };
+        let (phone, to) = (PHONE, OTHER);
+        for left in [
+            gnb::Event::PhoneSentAway { phone, to },
+            gnb::Event::RestingPhoneGone { phone, to },
+        ] {
+            for (millis, meets) in [(3000, true), (3001, false)] {
+                let mut network = Network::new();
+                assert!(!network.0.asks(PHONE, at(2000)));
+                let found = goes(&mut network, millis, left.clone());
+                assert_eq!(found, meets.then_some(PHONE), "{left:?} at {millis}");
+
+                let mut network = Network::new();
+                assert_eq!(goes(&mut network, 2000, left.clone()), None);
+                assert!(!network.0.asks(OTHER, at(millis)));
+                assert_eq!(network.0.asks(PHONE, at(millis)), meets, "{left:?}");
+            }
+        }
+        for (cause, expected) in [
+            (CauseRadioNetwork::XnHandoverTriggered, Some(PHONE)),
+            (
+                CauseRadioNetwork::NgIntraSystemHandoverTriggered,
+                Some(PHONE),
+            ),
+            (CauseRadioNetwork::RadioConnectionWithUeLost, None),
+        ] {
+            let refused = gnb::Event::SessionNotSetUp {
+                phone,
+                session: session(),
+                cause: Cause::RadioNetwork(cause),
+            };
+            assert_eq!(goes(&mut Network::new(), 1, refused), expected, "{cause:?}");
+        }
     }
 
     /// The UPF gives up what waited when the SMF tells it to, so long after the packet came.
