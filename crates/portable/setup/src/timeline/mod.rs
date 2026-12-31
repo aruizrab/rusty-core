@@ -30,6 +30,7 @@ use crate::{
     AnyNode, Between, Event, Expected, Faults, Message, SetupError, Timer,
     changes::{Changes, Setting},
     core::AMF,
+    expected::Contact,
     limits::Limits,
     simulation::gnb_node,
     waiting::{self, Missing, Never, Next, Waiters, Waiting},
@@ -1722,8 +1723,12 @@ impl Timeline {
             Some(AnyNode::Phone(state)) => Some(state),
             _ => None,
         };
-        let asks_at_once = state.is_some_and(|state| state.asks_at_once());
-        expected.told((self.now, is_reaction), (phone, asks_at_once), order);
+        let contact = Contact {
+            asks_at_once: state.is_some_and(|state| state.asks_at_once()),
+            has_to_be_called: state.is_none_or(|state| state.is_resting() || !state.asks_at_once()),
+            hears_gnb: state.is_none_or(|state| state.is_in_reach()),
+        };
+        expected.told((self.now, is_reaction), (phone, contact), order);
         if let Some(command) = order.for_phone() {
             self.due.push_back(Due::Told {
                 cause,

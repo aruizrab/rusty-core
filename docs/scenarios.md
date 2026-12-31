@@ -28,7 +28,8 @@ A run fails if, at the end:
 - a gNB is not connected to the core, or not over [Xn](#movement) to another gNB, although it should be;
 - a phone is not registered, although the timeline makes it register, does not make it
   leave after that, and its `subscription` is `valid`. So it also fails if a phone never hears a gNB that it may use. Only
-  if a step disturbs the network, or if the phone was registered and then went too far away, nobody can say how it ends;
+  if a step disturbs the network, or if the phone was registered before it went too far away, nobody can say how it ends. That stays so if it
+  was switched off and on again meanwhile, and also once it is back, if a step told it something, or the network about it, while it was away;
 - a phone is registered, although the core should not know it or has a wrong key, or
   although the timeline makes it leave;
 - a phone with a `valid` subscription does not have a data session that the timeline
@@ -1327,7 +1328,7 @@ antenna in meters, from 10 to 150, is optional.
 | `environment` | The kind of place: `rural_macro`, `urban_macro`, or `urban_micro` for antennas below the roofs | Required |
 | `channel` | Number of the channel that all cells use (NR-ARFCN). From 100000 to 875000, which is 0.5 to 7.125 GHz | 632628, which is 3.49 GHz |
 | `power` | What each cell sends, in dBm | 46 |
-| `lowest_level` | The lowest level at which a phone can use a cell, in dBm. From -140 to -44 | -126 |
+| `lowest_level` | The level above which a phone can use a cell, in dBm (`Qrxlevmin`). From -140 to -44 | -126 |
 | `measure_every` | How often a phone measures the cells and reports where it is. At least `1ms` | `200ms` |
 | `handover` | When a phone with a connection goes to another gNB, see below | See below |
 
@@ -1355,7 +1356,7 @@ A phone uses the gNB of its group that it hears best when it connects. While it 
 also looks for a better one at each measurement. The other gNBs of the
 scenario still disturb it.
 
-If no gNB of its group reaches the `lowest_level`, the phone has no network and waits, as it does when its
+If no gNB of its group is above the `lowest_level`, the phone has no network and waits, as it does when its
 [gNB fails](#gnbs-that-fail). With a connection, it gives that up after a second below that level. Until then, no message is lost
 because the signal is weak. The gNB notices five seconds later that it does not hear the phone any more. The level is
 `Qrxlevmin` in TS 38.304 §5.2.3.2, and the one that counts if absent is our choice: 6 dB below the noise in the phone.
@@ -1454,7 +1455,7 @@ timeline:
 after a failure. What the phone hears then counts as before: if its old gNB is clearly better, it goes back as
 soon as `time_to_trigger` has passed. To keep it there, choose a place where neither is.
 
-A phone can only be handed over if it has a connection and a data session, and if it hears the other gNB with at least `lowest_level`. `at_gnb`
+A phone can only be handed over if it has a connection and a data session, and if it hears the other gNB above the `lowest_level`. `at_gnb`
 can also find phones without a place, or of a group that does not use that gNB. If it can't, its gNB reports
 `HandoverNotStarted` and why. The run goes on, and does not fail because of that.
 

@@ -66,12 +66,17 @@ impl Observer<AnyNode> for Log {
                 ue::Event::Resumed => "resumed",
                 ue::Event::NotResumed => "not resumed",
                 ue::Event::Unexpected { .. } => "unexpected",
+                ue::Event::NotHeard => "not heard",
                 _ => return,
             },
             EventKind::Reported(Event::Gnb(gnb::Event::HandoverNotStarted { why, .. })) => {
                 assert_eq!(*why, gnb::WhyNoHandover::NotHeard);
                 "not started"
             }
+            EventKind::Reported(Event::Gnb(gnb::Event::PhoneReleased {
+                reason: gnb::ReleaseReason::PhoneSilent,
+                ..
+            })) => "let go",
             _ => return,
         };
         self.said.push((at, said));
@@ -106,7 +111,7 @@ fn start(yaml: &str) -> (Simulation, Log) {
 
 fn run_all(yaml: &str) -> (Simulation, Log) {
     let (mut simulation, mut log) = start(yaml);
-    let end = Time::ZERO.after(Duration::from_secs(60));
+    let end = Time::ZERO.after(Duration::from_secs(100));
     simulation.sim.run_until(end, &mut log);
     assert_eq!(simulation.outcome().1, [""; 0], "{yaml}");
     assert_eq!(simulation.wrong_steps(), [""; 0], "{yaml}");
@@ -149,6 +154,7 @@ fn a_phone_without_another_gnb_waits() {
         (1000, "registered"),
         (11_000, "link failed"),
         (11_000, "no cell"),
+        (16_000, "let go"),
         (30_000, "cell found"),
         (30_000, "answered"),
     ];
@@ -324,4 +330,190 @@ fn a_phone_that_is_too_far_away_has_no_network() {
     let yaml = yaml.replacen("3000", "1000", 2);
     let (_, log) = run_all(&yaml);
     assert_eq!(log.said, [(1000, "registered")]);
+}
+
+/// `one` leaves the only gNB at ten seconds and hears nothing any more a few seconds later. It is back at 45
+/// seconds, if at all. No step disturbs the network, so whatever `outcome` says about it would be wrong.
+fn walk(group: &str, steps: &[&str], comes_back: bool) -> Log {
+    let yaml = TWO.replacen("GNBS", "[west]", 1).replacen(
+        "{environment: urban_macro}",
+        "{environment: urban_macro, lowest_level: -90}",
+        1,
+    );
+    let (rests, more) = group.split_at(if group.starts_with(RESTS) {
+        RESTS.len()
+    } else {
+        0
+    });
+    let area = "tracking_area: \"000001\"";
+    let yaml = yaml.replacen(area, &format!("{area}{rests}"), 1);
+    let open = "open_session_after: 1s";
+    let yaml = yaml.replacen(open, &format!("{open}{more}"), 1);
+    let mut steps = steps.to_vec();
+    steps.push("away: {at: 10s, who: one, do: move, to: {x: 1800, y: 0}, speed: 500km/h}");
+    if comes_back {
+        steps.push("home: {at: 35s, who: one, do: move, to: {x: 100, y: 0}, speed: 500km/h}");
+    }
+    run_all(&format!("{yaml}  {}\n", steps.join("\n  "))).1
+}
+
+/// The gNB finds out for itself, five seconds after the phone gave up. Until then, it sends what comes from the core.
+#[test]
+fn a_gnb_does_not_know_at_once_that_a_phone_is_away() {
+    let steps = [
+        "ice: {at: 10s, who: west, do: weaken, by: 80}",
+        "gone: {at: 13s, who: one, do: network_deregister}",
+    ];
+    let (_, log) = run("[west]", &steps);
+    let expected = [
+        (1000, "registered"),
+        (11_000, "link failed"),
+        (11_000, "no cell"),
+        (13_000, "not heard"),
+    ];
+    assert_eq!(log.said[..4], expected, "{:?}", log.said);
+    assert_eq!(log.said.last(), Some(&(16_000, "let go")));
+}
+
+/// What it wanted meanwhile gets lost, and nobody expects anything else.
+#[test]
+fn a_phone_that_was_away_goes_on() {
+    let seldom = format!("{RESTS}{}", TRAFFIC.replace("1s", "5s"));
+    for group in ["", RESTS, TRAFFIC, &seldom] {
+        for comes_back in [false, true] {
+            let log = walk(
+                group,
+                &["pings: {at: 8s, who: one, do: ping, every: 700ms, times: 60}"],
+                comes_back,
+            );
+            let has = |what: &str| log.said.iter().any(|(_, said)| *said == what);
+            assert!(has("no cell"), "{group}");
+            assert_eq!(has("cell found"), comes_back, "{group}");
+        }
+    }
+}
+
+/// The core may still look for the phone where it was, or take it for connected. So the phone does not hear at once what
+/// the network ends, although it hears its gNB.
+#[test]
+fn nobody_blames_a_phone_for_what_it_misses_after_it_was_away() {
+    let seldom = "traffic: {news: {every: 9s, downlink: {packets: 1, octets: 500}}}";
+    let start = TWO.replacen("GNBS", "[west]", 1).replacen("60s", "100s", 1);
+    let start = start.replacen(
+        "open_session_after: 1s",
+        &format!("open_session_after: 1s, {seldom}"),
+        1,
+    );
+    let area = "tracking_area: \"000001\"";
+    let resting = start.replace(area, &format!("{area}, rest_after: 1s"));
+    let cases = [
+        (
+            &start,
+            1500,
+            36,
+            "gone: {at: 42s, who: one, do: network_deregister}",
+        ),
+        (
+            &resting,
+            3000,
+            31,
+            "gone: {at: 51s, who: one, do: network_close_session}",
+        ),
+        // It rests all the time, so only its traffic shows that it was away.
+        (&resting, 1500, 99, ""),
+    ];
+    for (yaml, to, back, gone) in cases {
+        run_all(&format!(
+            "{yaml}  away: {{at: 10s, who: one, do: move, to: {{x: {to}, y: 0}}, speed: 350km/h}}
+  home: {{at: {back}s, who: one, do: move, to: {{x: 100, y: 0}}, speed: 350km/h}}\n  {gone}\n"
+        ));
+    }
+}
+
+/// It lost its connection to the one in the west, so some of its traffic can be lost.
+#[test]
+fn nobody_counts_the_traffic_of_a_phone_that_lost_its_link() {
+    let yaml = TWO.replacen("GNBS", "[west, east]", 1);
+    let yaml = yaml.replacen(
+        "open_session_after: 1s",
+        &format!("open_session_after: 1s{TRAFFIC}"),
+        1,
+    );
+    let ice = "  ice: {at: 10s, who: west, do: weaken, by: 100}\n";
+    for (steps, is_counted) in [("", true), (ice, false)] {
+        // Without handovers, it goes there only once the link failed.
+        let yaml = yaml.replacen(
+            "{environment: urban_macro}",
+            "{environment: urban_macro, handover: {time_to_trigger: 5s}}",
+            1,
+        );
+        let (simulation, log) = run_all(&format!("{yaml}{steps}"));
+        let said: Vec<_> = log.said.iter().map(|(_, said)| *said).collect();
+        assert_eq!(said.contains(&"link failed"), !is_counted, "{said:?}");
+        assert!(!said.contains(&"no cell"), "{said:?}");
+        assert_eq!(
+            simulation.expected().uncounted_traffic.is_empty(),
+            is_counted
+        );
+    }
+}
+
+/// The core gives it up after about an hour without a sign of it, and nobody blames the phone.
+#[test]
+fn a_phone_can_be_away_for_hours() {
+    let yaml = TWO.replacen("GNBS", "[west]", 1).replacen("60s", "3h", 1);
+    let away = "  away: {at: 10s, who: one, do: move, to: {x: 9000, y: 0}, speed: 500km/h}\n";
+    let (mut simulation, mut log) = start(&format!("{yaml}{away}"));
+    let end = Time::ZERO.after(Duration::from_hours(3));
+    simulation.sim.run_until(end, &mut log);
+    let (totals, failed) = simulation.outcome();
+    assert_eq!(failed, [""; 0]);
+    let totals = totals.to_string();
+    assert!(totals.contains("0 of 1 phones registered"), "{totals}");
+}
+
+/// The network cannot end what it does not know yet.
+#[test]
+fn a_phone_that_had_no_network_yet_still_registers() {
+    let far = "{x: 3000, y: 0}, to: {x: 3000, y: 0}";
+    let yaml =
+        (TWO.replacen("GNBS", "[west]", 1)).replacen("{x: 100, y: 0}, to: {x: 100, y: 0}", far, 1);
+    for order in ["network_deregister", "network_close_session"] {
+        let steps = format!(
+            "  no: {{at: 10s, who: one, do: {order}}}\n  home: {{at: 20s, who: one, do: move, to: {{x: 100, y: 0}}, speed: 500km/h}}\n"
+        );
+        let (_, log) = run_all(&format!("{yaml}{steps}"));
+        assert_eq!(log.said.last().unwrap().1, "registered");
+    }
+}
+
+const RESTS: &str = r#", rest_after: 2s"#;
+/// Packets that come without being asked for, so that some do when the phone is away already.
+const TRAFFIC: &str = ", traffic: {news: {every: 1s, downlink: {packets: 5, octets: 500}}}";
+
+#[test]
+fn nobody_blames_a_phone_for_what_happens_while_it_is_away() {
+    let again = "again: {at: 28s, who: one, do: register}";
+    for group in ["", RESTS, TRAFFIC] {
+        for order in [
+            "do: register",
+            "do: deregister",
+            "do: switch_off",
+            "do: network_deregister",
+            "do: open_session, session: 2",
+            "do: close_session, session: 1",
+            "do: network_close_session, session: 1",
+            "do: ping",
+            "do: vanish",
+        ] {
+            for comes_back in [false, true] {
+                for at in ["9900ms", "13s", "17s", "25s"] {
+                    let order = format!("order: {{at: {at}, who: one, {order}}}");
+                    println!("{group} {order} {comes_back}");
+                    walk(group, &[&order], comes_back);
+                    walk(group, &[&order, again], comes_back);
+                }
+            }
+        }
+    }
 }

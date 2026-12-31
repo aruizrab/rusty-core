@@ -58,7 +58,7 @@ pub(super) struct RadioFile {
     /// What each cell sends, in dBm.
     #[serde(default = "default_power")]
     power: i8,
-    /// The lowest level at which a phone can use a cell, in dBm (`Qrxlevmin`, TS 38.304 §5.2.3.2).
+    /// The level above which a phone can use a cell, in dBm (`Qrxlevmin`, TS 38.304 §5.2.3.2).
     #[serde(default, deserialize_with = "present")]
     #[schemars(with = "i16", range(min = LOWEST_LEVEL, max = HIGHEST_LEVEL), extend("default" = DEFAULT_LEVEL))]
     lowest_level: Option<Spanned<i16>>,

@@ -36,7 +36,7 @@ pub struct Cells {
     /// phone hears the others also while they are off.
     #[serde(default)]
     pub senders: Vec<NodeId>,
-    /// The lowest level at which a phone can use a cell (`Qrxlevmin`, TS 38.304 §5.2.3.2). A weaker one
+    /// The level above which a phone can use a cell (`Qrxlevmin`, TS 38.304 §5.2.3.2). Any other one
     /// still disturbs the others.
     pub lowest: Level,
     /// The tracking area that each cell broadcasts, in the same order.
@@ -66,7 +66,7 @@ impl Cells {
     /// is no matter of its level.
     fn is_too_weak(&self, gnb: NodeId, heard: &[(usize, Level)]) -> bool {
         let own = (heard.iter()).find(|(number, _)| self.gnb(*number) == Some(gnb));
-        own.is_some_and(|(_, level)| *level < self.lowest)
+        own.is_some_and(|(_, level)| *level <= self.lowest)
     }
 
     fn gnb(&self, number: usize) -> Option<NodeId> {
@@ -92,7 +92,7 @@ impl Cells {
     /// says which areas do not count.
     fn best(&self, heard: &[(usize, Level)], refused: &[RefusedArea]) -> Option<NodeId> {
         let usable = heard.iter().rev().filter(|(number, level)| {
-            if *level < self.lowest {
+            if *level <= self.lowest {
                 return false;
             }
             let area = self.areas.get(*number);
@@ -262,7 +262,7 @@ impl Phone {
             let cells = &moving.movement.cells;
             let mut levels = cells.map.all_rsrp(position).enumerate();
             let level = levels.find(|(number, _)| cells.gnb(*number) == Some(gnb));
-            level.is_some_and(|(_, level)| level.lowered(weaker_by) >= cells.lowest)
+            level.is_some_and(|(_, level)| level.lowered(weaker_by) > cells.lowest)
         })
     }
 

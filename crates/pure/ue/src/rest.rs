@@ -13,8 +13,8 @@ use rusty_core_node::{NodeId, TimerId};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    Ctx, Downlink, Event, Failure, Message, Phone, Reach, Registered, ResumeCause, State, Timer,
-    Uplink, unsent::Unsent,
+    Ctx, Downlink, Event, Failure, Message, Phone, Registered, ResumeCause, State, Timer, Uplink,
+    unsent::Unsent,
 };
 
 /// T319: how long a gNB may take to answer (TS 38.331 §7.1.1). Our gNB would say so in what it broadcasts,
@@ -58,7 +58,8 @@ enum Lost {
 
 impl Phone {
     /// Whether the phone rests, also if it has asked to come back.
-    pub(crate) const fn is_resting(&self) -> bool {
+    #[must_use]
+    pub const fn is_resting(&self) -> bool {
         self.resting.is_some()
     }
 
@@ -195,8 +196,6 @@ impl Phone {
             }
             // It may just have come back by itself, or is coming anyway.
             (Downlink::CallResting(_), None) | (Downlink::Page(_), Some((_, true))) => {}
-            // Its gNB is too weak for the phone to hear the call.
-            (Downlink::CallResting(_), Some((_, false))) if self.reach == Reach::None => {}
             (Downlink::CallResting(called), Some((identity, _))) if called == identity => {
                 self.resume(ResumeCause::Called, ctx);
             }

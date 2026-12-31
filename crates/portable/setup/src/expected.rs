@@ -36,6 +36,11 @@ pub struct Expected {
     /// The phones of which nobody can say in which state they are, because they
     /// misbehaved after they last registered, or because all of their slices go away at times.
     pub unpredictable: BTreeSet<NodeId>,
+    /// The phones that have been registered. If one of them hears no gNB later, nobody can say what the core
+    /// knows about it.
+    pub(crate) had_network: BTreeSet<NodeId>,
+    /// The phones that heard no gNB at some time.
+    were_away: BTreeSet<NodeId>,
     /// The phones of which nobody can say how many pings are answered, because they sent some
     /// in such a state, because of their slices, while a gNB was off, or at the very moment when they started to misbehave.
     pub uncounted_pings: BTreeSet<NodeId>,
@@ -89,6 +94,16 @@ enum Told {
     UseSession,
     /// Something that ends what the phone has.
     Other,
+}
+
+/// How a phone stands to the network when it is told something.
+#[derive(Clone, Copy)]
+pub(crate) struct Contact {
+    /// Whether it can ask for data sessions now, or has to connect or register first.
+    pub(crate) asks_at_once: bool,
+    /// Whether the network has to call it first, because it has no connection or rests.
+    pub(crate) has_to_be_called: bool,
+    pub(crate) hears_gnb: bool,
 }
 
 impl Told {
@@ -151,12 +166,11 @@ impl Expected {
     }
 
     /// A phone, or the network about it, is told this. `is_reaction` says whether that is because
-    /// of something that happened at this very moment, and `asks_at_once` whether the phone can ask
-    /// for data sessions now, or has to connect or register first.
+    /// of something that happened at this very moment.
     pub(crate) fn told(
         &mut self,
         (time, is_reaction): (Time, bool),
-        (node, asks_at_once): (NodeId, bool),
+        (node, contact): (NodeId, Contact),
         order: &Order,
     ) {
         if matches!(order, Order::Move { .. } | Order::ChangeData(_)) {
@@ -191,6 +205,26 @@ impl Expected {
                 self.uncounted_traffic.insert(node);
             }
         }
+        let is_called = contact.has_to_be_called
+            && matches!(
+                order,
+                Order::NetworkDeregister | Order::NetworkCloseSession(_)
+            );
+        // After it was away, the core may still try to reach it where it was, or believe that it is connected.
+        let may_miss =
+            is_called && self.were_away.contains(&node) && self.had_network.contains(&node);
+        if !contact.hears_gnb {
+            if self.had_network.contains(&node) {
+                // The core, the phone, or both hear of it only later, and what they had can be over by then.
+                self.expect_anything(node);
+                self.uncounted_pings.insert(node);
+                return;
+            }
+            // The core does not know it yet.
+            if let Order::NetworkDeregister | Order::NetworkCloseSession(_) = order {
+                return;
+            }
+        }
         let is_registering = self.now.registering.contains(&node);
         match order {
             Order::Phone(Command::Register) => {
@@ -215,7 +249,7 @@ impl Expected {
             // The phone has not asked for it yet, and does not any more.
             Order::Phone(Command::CloseSession(session))
                 if is_registering
-                    || !asks_at_once && self.now.opened.contains(&(node, *session)) =>
+                    || !contact.asks_at_once && self.now.opened.contains(&(node, *session)) =>
             {
                 self.sessions.remove(&(node, *session));
                 self.now.opened.remove(&(node, *session));
@@ -239,16 +273,21 @@ impl Expected {
         }
     }
 
-    /// A gNB of the phone goes off, or is on again. What the phone sent meanwhile may be lost.
+    /// A gNB of the phone goes off or is too weak, or is on again. What the phone sent meanwhile may be lost.
     pub(crate) fn loses_signal(&mut self, phone: NodeId) {
         self.uncounted_pings.insert(phone);
         self.uncounted_traffic.insert(phone);
     }
 
-    /// The phone gave up its connection because its gNB got too weak, and with it what it had just asked for.
-    pub(crate) fn loses_link(&mut self, phone: NodeId) {
+    /// The phone hears no gNB from now on.
+    pub(crate) fn goes_away(&mut self, phone: NodeId) {
         self.loses_signal(phone);
-        self.unpredictable.insert(phone);
+        self.were_away.insert(phone);
+    }
+
+    /// The phone has registered, so it has a network.
+    pub(crate) fn registered(&mut self, phone: NodeId) {
+        self.had_network.insert(phone);
     }
 
     pub(crate) fn sessions_of(

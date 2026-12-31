@@ -113,13 +113,13 @@ fn missing_neighbors(simulation: &Simulation, id: NodeId, gnb: &Gnb) -> Option<S
 
 /// Whether it is clear if this phone should be registered.
 fn is_predictable(simulation: &Simulation, (id, phone): (NodeId, &Phone)) -> bool {
+    let expected = simulation.expected();
     // Nobody can say when the core gives up a phone that hears no gNB.
     let mut own = phone.noticed_gnbs();
     let is_off = own.next().is_some_and(|gnb| simulation.sim.is_off(gnb));
-    // It is no surprise either while something goes wrong, or if the phone left the last cell.
-    let is_calm = !simulation.has_interference();
-    let has_cell = !is_off && (phone.is_in_reach() || is_calm && !phone.is_registered());
-    has_cell && !simulation.expected().unpredictable.contains(&id)
+    // But one that never had a network should have had one, unless something went wrong.
+    let never_had_one = || !expected.had_network.contains(&id) && !simulation.has_interference();
+    !is_off && (phone.is_in_reach() || never_had_one()) && !expected.unpredictable.contains(&id)
 }
 
 fn outcome(simulation: &Simulation) -> (Totals, Vec<String>) {
