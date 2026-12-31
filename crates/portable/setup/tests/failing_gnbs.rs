@@ -72,7 +72,9 @@ impl Observer<AnyNode> for Log {
                 _ => None,
             },
             EventKind::Reported(Event::Gnb(gnb::Event::SetupComplete { .. })) => Some("ready"),
-            EventKind::Reported(Event::Gnb(gnb::Event::PhonePaged { .. })) => Some("called"),
+            EventKind::Reported(Event::Gnb(
+                gnb::Event::PhonePaged { .. } | gnb::Event::RestingPhoneCalled { .. },
+            )) => Some("called"),
             EventKind::Reported(Event::Step(StepEvent::Undone(_))) => Some("undone"),
             EventKind::Reported(Event::Limit(LimitEvent::SentAgain { .. })) => Some("sent again"),
             _ => None,
@@ -599,6 +601,49 @@ fn a_phone_that_rests_waits_until_the_core_has_accepted_the_gnb() {
     assert_eq!(log.times("phone-1", "cell found"), [45_000]);
     assert_eq!(log.times("phone-1", "answered"), [45_000]);
     assert_eq!(log.times("phone-1", "unexpected"), [0; 0]);
+}
+
+/// A phone rests on at a neighbor of the gNB that let it rest.
+#[test]
+fn phones_that_rest_at_another_gnb_survive_failures() {
+    let scenario = r#"
+format: 2
+seed: 1
+network: {plmn: 999-70, slices: ["1"]}
+radio: {environment: urban_macro}
+gnbs:
+  west: {id: 000001/24, tracking_area: "000001", position: {x: 0, y: 0}, rest_after: 2s}
+  east: {id: 000002/24, tracking_area: "000001", position: {x: 1000, y: 0}, rest_after: 2s}
+phones: {}
+groups:
+  walker:
+    count: 1
+    first_supi: imsi-999700000000001
+    gnbs: [west, east]
+    open_session_after: 1s
+    points: [{x: 50, y: 30}, {x: 950, y: 30}]
+    mobility: {model: path, speed: 50km/h}
+    traffic: {news: {every: 124s, downlink: {packets: 1, octets: 200}}}
+capture: {interfaces: []}
+stop: {at: 140s}
+timeline:
+  go: {at: 1s, who: walker, do: register}
+"#;
+    // It is in the east from 42 s to 96 s, and otherwise in the west.
+    let east = "gone: {at: 60s, for: 60s, who: east, do: fail}";
+    let (_, log) = run_in(scenario, &[east]);
+    assert_eq!(log.times("walker-1", "not resumed"), [0; 0]);
+    assert_eq!(log.times("west", "called"), [126_000]);
+    // It has forgotten that the phone was there.
+    assert_eq!(log.times("east", "called"), [0; 0]);
+
+    // The gNB that knows the phone fails, so the other one cannot ask it.
+    let west = "gone: {at: 40s, for: 60s, who: west, do: fail}";
+    let ping = "ping: {at: 50s, who: walker, do: ping}";
+    let (_, log) = run_in(scenario, &[west, ping]);
+    assert_eq!(log.times("walker-1", "not resumed").len(), 1);
+    assert_eq!(log.times("walker-1", "answered").len(), 1);
+    assert_eq!(log.times("walker-1", "unexpected"), [0; 0]);
 }
 
 /// A phone that wants to join while there is no gNB does so once it is back.

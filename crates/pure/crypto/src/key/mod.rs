@@ -133,6 +133,8 @@ secrets! {
     /// MAC-I, which authenticates a message of that signaling. It is sent in clear too, and must
     /// not leak before.
     MacI: 4;
+    /// `resumeMAC-I`, the last half of a [`MacI`], with which a phone that rested asks to come back.
+    ResumeMacI: 2;
     /// `K_UPenc`, which encrypts user traffic between phone and gNB.
     KUpEnc: 16;
     /// `K_UPint`, which protects the integrity of that traffic.

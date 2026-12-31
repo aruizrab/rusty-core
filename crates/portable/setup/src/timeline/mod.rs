@@ -55,7 +55,7 @@ pub enum StepEvent {
         members: Option<usize>,
         /// The step that it comes after or with, if it names one.
         #[serde(skip_serializing_if = "Option::is_none")]
-        follows: Option<Name>,
+        follows: Option<Box<Name>>,
         /// The event for which it waited, if it did.
         #[serde(skip_serializing_if = "Option::is_none")]
         event: Option<EventId>,
@@ -103,7 +103,7 @@ pub enum StepEvent {
         /// Whether that is fine, because it is optional, or what it waited for is.
         optional: bool,
         /// Why not.
-        missing: Missing,
+        missing: Box<Missing>,
     },
     /// It began, but the run ends before everybody has done it.
     CutShort {
@@ -895,7 +895,7 @@ impl Timeline {
                 let event = StepEvent::NeverBegan {
                     step: self.step(step)?.name.clone(),
                     optional,
-                    missing,
+                    missing: Box::new(missing),
                 };
                 self.say(step, TIMELINE, event)
             }
@@ -1097,7 +1097,7 @@ impl Timeline {
                 StepEvent::Began {
                     step: name,
                     members,
-                    follows: self.waiting.follows(number),
+                    follows: self.waiting.follows(number).map(Box::new),
                     event: self.waiting.event(number),
                     wait_ns: self.waiting.drawn_wait(number).map(nanoseconds),
                     for_ns,
@@ -1150,7 +1150,7 @@ impl Timeline {
                 StepEvent::Began {
                     step: name,
                     members: Some(members),
-                    follows: self.waiting.follows(number),
+                    follows: self.waiting.follows(number).map(Box::new),
                     event: self.waiting.event(number),
                     wait_ns: self.waiting.drawn_wait(number).map(nanoseconds),
                     for_ns,

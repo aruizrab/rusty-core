@@ -113,9 +113,13 @@ impl RadioKeys {
 
     /// The key for a second gNB, which comes from that of the first one (TS 33.501 §6.10.3.1).
     pub(crate) fn for_second_gnb(&self, counter: u16) -> KGnb {
-        let first = self.chain.as_ref().map(|chain| chain.key.clone());
-        let first = first.unwrap_or_else(|| self.latest.key());
-        first.for_second_gnb(counter)
+        self.present().for_second_gnb(counter)
+    }
+
+    /// The key that the phone and its gNB have now.
+    pub(crate) fn present(&self) -> KGnb {
+        let chain = self.chain.as_ref();
+        chain.map_or_else(|| self.latest.key(), |chain| chain.key.clone())
     }
 
     /// The key for the gNB of a cell, to which the phone goes. A gNB can also say it for its own

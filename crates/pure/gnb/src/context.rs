@@ -4,10 +4,13 @@
 //! The radio is not encrypted. The gNB uses the keys only for that, and to recognize the phones that
 //! arrive from other gNBs.
 
-use rusty_core_codec::ngap::{self, ChainingCount, SecurityContext, UeSecurityCapabilities};
+use rusty_core_codec::{
+    ngap::{self, CellIdentity, ChainingCount, SecurityContext, UeSecurityCapabilities},
+    rrc::{self, InactiveRnti},
+};
 use rusty_core_crypto::{
     TargetCell,
-    key::{KGnb, NextHop, exposed},
+    key::{KGnb, NextHop, ResumeMacI, exposed},
 };
 use rusty_core_types::Guami;
 use serde::{Deserialize, Serialize};
@@ -79,6 +82,23 @@ impl Context {
             chaining_count: next.chaining_count,
             hop: NextHop::from_bytes(*next.next_hop.as_bytes()),
         });
+    }
+
+    /// Which key of the AMF [`Self::key_for`] uses.
+    pub(crate) fn next_count(&self) -> ChainingCount {
+        (self.next.as_ref()).map_or(self.chaining_count, |next| next.chaining_count)
+    }
+
+    /// Whether a phone that rested in the cell with the physical identity `source` has the key of this one. It
+    /// shows a code for the cell where it wants to come back (TS 38.331 §5.3.13.3).
+    pub(crate) fn proves(
+        &self,
+        source: u16,
+        target: CellIdentity,
+        identity: InactiveRnti,
+        code: [u8; 2],
+    ) -> bool {
+        rrc::resume_code(&self.key, source, target, identity) == ResumeMacI::from_bytes(code)
     }
 
     /// The key for another gNB. It comes from the key of the AMF for that, or from the present one

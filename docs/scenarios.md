@@ -898,8 +898,12 @@ that it is back at once and the core has nothing to do. If something comes for i
 [`resting-phones.yaml`](../scenarios/resting-phones.yaml) shows both.
 
 - Up to 32 packets wait at the gNB for each phone. The last line of a run says how many it dropped.
-- A phone that moves to another gNB connects anew there, and what waited for it at the old one is lost. Real gNBs can
-  fetch what the old one knows ([#763](https://github.com/aruizrab/rusty-core/issues/763)).
+- A phone that moves can rest on at the gNBs that are connected to its own over [Xn](#movement) and belong to the area
+  where it is registered. It goes there without a word, and all of them call it. When it has something to send or hears
+  a call, the gNB where it is gets what the last one knows of it, also the packets that wait. The core only learns where
+  the phone is now, as after a handover (TS 23.502 §4.8.2.2).
+- If it comes to a gNB in another area, it says so and rests on. At one that is not connected to its last gNB, it
+  connects anew, and what waited for it is lost.
 - A phone that does not answer three calls, or does not say now and then that it is still there, loses its connection.
 - A phone that rests still counts in the [limit](#limits-of-the-network) `phones` of its cell.
 - A phone without a data session, or whose sessions gave their radio back, does not rest (TS 38.331 §5.3.8.2).
@@ -1639,7 +1643,8 @@ reaches it.
   Phones hear it once the core has accepted it. If it is back before anybody noticed, phones only learn that it lost its state when they use
   their connection.
 - **Other gNBs are not told.** One that wants to hand a phone over to it gets no answer. A phone measures only gNBs that are on,
-  so this happens only at the moment of the failure.
+  so this happens only at the moment of the failure. If a phone [rests](#quiet-phones) at another gNB than the one that
+  failed, it connects anew when it has something to say, because the other one cannot ask about it.
 - **If another step says something else meanwhile**, the newest `fail` says when the gNB is back, also if that is sooner, and the
   newest `disconnect` with `for` says when it has its link again. `restart` does nothing to a gNB that is off. If a
   `disconnect` with `for` begins while the gNB is off, what the gNB sent before it failed still arrives. Such a

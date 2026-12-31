@@ -104,7 +104,6 @@ impl Phone {
 
     /// The gNB of a phone that only listens is off.
     fn look_for_cell(&mut self, ctx: &mut Ctx<'_>) {
-        let before = self.gnb;
         self.choose_gnb(ctx);
         if ctx.is_off(self.gnb) {
             self.lose_cell(ctx);
@@ -114,7 +113,7 @@ impl Phone {
             self.try_again(ctx);
         }
         self.check_area(ctx);
-        self.may_have_left(before, ctx);
+        self.may_have_left(ctx);
     }
 
     /// There is no gNB that the phone can use.
