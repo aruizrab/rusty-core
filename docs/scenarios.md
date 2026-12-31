@@ -1924,7 +1924,7 @@ reaches it.
 - **Without another gNB, a phone waits.** It reports `NoCell`, stays registered (TS 24.501 §5.2.3.2.6), and goes on when a gNB is
   back or it comes to another one. In a scenario without `radio`, a phone knows no gNB but its own.
 - **What a phone wants to send then waits for 1.5 seconds at most.** After that it drops the ping or the burst, with
-  `PingNotSent` or `BurstNotSent`, and the last line of the run counts the bursts. So only the newest ones go out when a gNB is
+  `PingNotSent` or `BurstNotSent`, and the last line of the run counts them. At most 32 wait at a time, and a newer one takes the place of the oldest. So only the newest ones go out when a gNB is
   back. The specifications do not say what a phone without a gNB does with them, and we found no public measurements of real
   phones. So this is our choice: the longest time that a network can name for a phone to drop a packet that it cannot send,
   without the extensions and `infinity` (`discardTimer`, TS 38.331 §6.3.2, TS 38.323 §5.3). An app that sends again what got lost is not simulated.

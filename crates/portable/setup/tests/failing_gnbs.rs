@@ -189,7 +189,7 @@ impl Observer<AnyNode> for Bursts {
 /// Without any gNB, a phone keeps only what it wanted to send in the last 1.5 seconds.
 #[test]
 fn traffic_does_not_pile_up_while_all_gnbs_are_off() {
-    let run = |off: &str| {
+    let run = |every: &str, off: &str| {
         let yaml = format!(
             r#"
 format: 2
@@ -200,22 +200,26 @@ gnbs:
   gnb-2: {{id: 000002/24, tracking_area: "000001"}}
 phones: {{}}
 groups:
-  one: {{count: 1, first_supi: imsi-999700000000001, gnbs: [gnb-1], open_session_after: 1s, traffic: {{app: {{every: 1s, uplink: {{packets: 1, octets: 100}}}}}}}}
+  one: {{count: 1, first_supi: imsi-999700000000001, gnbs: [gnb-1], open_session_after: 1s, traffic: {{app: {{every: {every}, uplink: {{packets: 1, octets: 100}}}}}}}}
 capture: {{interfaces: []}}
 stop: {{at: 60s}}
 timeline:
   join: {{at: 1500ms, who: one, do: register}}
   gone: {{at: 10s, for: {off}, who: [gnb-1, gnb-2], do: fail}}
+  ping: {{at: 20s, who: one, do: ping}}
 "#
         );
         let mut simulation = ready(&yaml);
         let mut bursts = Bursts::default();
         let end = Time::ZERO.after(Duration::from_secs(60));
         simulation.sim.run_until(end, &mut bursts);
-        assert_eq!(simulation.outcome().1, [""; 0]);
+        let (totals, failed) = simulation.outcome();
+        assert_eq!(failed, [""; 0]);
+        let is_long = off == "30s";
+        assert_eq!(totals.to_string().contains(", 1 pings not sent"), is_long);
         bursts
     };
-    let bursts = run("30s");
+    let bursts = run("1s", "30s");
     // The link fails at 11 s.
     let while_off = bursts
         .sent
@@ -231,7 +235,16 @@ timeline:
     assert!(dropped.iter().all(|[one, next]| next - one == 1000));
 
     // Nothing gets lost if a gNB is soon back.
-    assert_eq!(run("2s").dropped, [0; 0]);
+    assert_eq!(run("1s", "2s").dropped, [0; 0]);
+
+    // Only 32 can wait. The newest ones do.
+    let bursts = run("10ms", "30s");
+    let first = bursts.sent.iter().find(|at| **at >= 40_000).unwrap();
+    let last = bursts.dropped.last().unwrap();
+    let at_once = bursts.sent.iter().filter(|at| *at == first).count();
+    assert!((32..=33).contains(&at_once), "{at_once}");
+    // One is dropped whenever a new one comes, until a gNB is back.
+    assert!((39_900..=40_000).contains(last), "{last}");
 }
 
 const FAIL: &str = "gone: {at: 10s, for: 30s, who: gnb-1, do: fail}";

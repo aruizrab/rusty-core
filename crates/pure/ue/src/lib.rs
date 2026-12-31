@@ -545,6 +545,12 @@ impl Phone {
         unsent.count() + self.pings.waiting()
     }
 
+    /// How many pings it was told to send, and could not.
+    #[must_use]
+    pub const fn pings_not_sent(&self) -> u64 {
+        self.pings.not_sent()
+    }
+
     /// How many of its pings were answered.
     #[must_use]
     pub const fn answered_pings(&self) -> u64 {

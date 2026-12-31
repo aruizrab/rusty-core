@@ -873,7 +873,7 @@ pub enum SendFailure {
     /// The session has no user plane, and the phone does not ask for one, because T3525 runs: the
     /// network did not answer its last service requests (TS 24.501 §5.6.1.7 a).
     Pausing,
-    /// The phone heard no gNB for too long.
+    /// The phone heard no gNB for too long, or too much waited for one.
     NoCell,
     /// The phone has no IPv4 address in the session.
     NoIpv4Address,

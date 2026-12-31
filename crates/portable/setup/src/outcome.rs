@@ -201,6 +201,7 @@ fn outcome(simulation: &Simulation) -> (Totals, Vec<String>) {
                     }
                 }
                 totals.answers += phone.answered_pings();
+                totals.pings_not_sent += phone.pings_not_sent();
                 let is_counted = !expected.has_dropped;
                 if is_counted && let Some(problem) = wrong_answers(simulation, (id, phone)) {
                     failed.push(problem);
@@ -378,6 +379,7 @@ pub struct Totals {
     out_of_reach: u32,
     missed: u64,
     bursts_not_sent: u64,
+    pings_not_sent: u64,
 }
 
 impl Totals {
@@ -409,6 +411,7 @@ impl fmt::Display for Totals {
             out_of_reach,
             missed,
             bursts_not_sent,
+            pings_not_sent,
         } = self;
         write!(f, "{connected} of {gnbs} gNBs connected")?;
         if *phones > 0 {
@@ -458,6 +461,9 @@ impl fmt::Display for Totals {
         }
         if *bursts_not_sent > 0 {
             write!(f, ", {bursts_not_sent} bursts not sent")?;
+        }
+        if *pings_not_sent > 0 {
+            write!(f, ", {pings_not_sent} pings not sent")?;
         }
         Ok(())
     }

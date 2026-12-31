@@ -62,6 +62,11 @@ impl Phone {
         // The phone asks for the user plane in any case, for what comes later.
         if self.unsent.len() < MAX_WAITING {
             self.unsent.push(unsent);
+        } else if self.reach == Reach::None {
+            // Nobody knows for how long, so the newest ones count.
+            let oldest = self.unsent.remove(0);
+            self.unsent.push(unsent);
+            self.not_sent(&oldest, SendFailure::NoCell, ctx);
         } else {
             self.send_or_fail(unsent, ctx);
         }
@@ -127,7 +132,10 @@ impl Phone {
     fn not_sent(&mut self, unsent: &Unsent, reason: SendFailure, ctx: &mut Ctx<'_>) {
         let session = unsent.session;
         match unsent.what {
-            What::Ping(_) => ctx.emit(|| Event::PingNotSent { session, reason }),
+            What::Ping(_) => {
+                self.pings.count_not_sent();
+                ctx.emit(|| Event::PingNotSent { session, reason });
+            }
             What::Traffic(due) => self.burst_not_sent(due, reason, ctx),
         }
     }
