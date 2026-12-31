@@ -152,6 +152,8 @@ struct Ending {
     /// All lines that the stream had since the phone last knew by which order the host goes, the newest one last,
     /// with the numbers of its packets there. The host can go by an old order if everything after that was lost.
     places: Vec<(u8, Range<u64>)>,
+    /// Whether there were more lines than it remembers. A packet that belongs to no stream can then be of this one.
+    has_more: bool,
 }
 
 /// Whether a phone told a host that a stream has ended.
@@ -185,8 +187,8 @@ const NOTHING_CAME: Duration = Duration::from_secs(10);
 const LEFT_OUT: u64 = 1 << 32;
 
 /// How many lines of a stream a phone remembers, and of each line, how many orders that it took back. If there are
-/// more while nothing gets through, it leaves out the oldest ones after the first, by which the host most likely
-/// still goes. This is our choice.
+/// more while nothing gets through, it leaves out the oldest ones after the first. For lines, it notes that it did.
+/// This is our choice.
 const MOST_PLACES: usize = 32;
 
 /// How long a phone keeps a port for what still comes after a stream was hidden, if it does not know that all
@@ -541,6 +543,7 @@ impl Ending {
             schedule,
             told,
             places: Vec::from([place]),
+            has_more: false,
         }
     }
 
@@ -552,11 +555,13 @@ impl Ending {
         if let Some(old) = old.map(|old| all.swap_remove(old))
             && !is_known
         {
+            self.has_more |= old.has_more;
             let mut places = old.places;
             for (line, packets) in self.places {
                 places.retain(|(its, own)| (*its, own.start) != (line, packets.start));
                 if places.len() >= MOST_PLACES {
                     places.remove(1);
+                    self.has_more = true;
                 }
                 places.push((line, packets));
             }
@@ -1141,25 +1146,36 @@ impl Phone {
         ) else {
             return;
         };
-        let ending = own.ending.iter_mut().find(|ending| {
-            ending.session == session
-                && ending.host == *load.source.ip()
-                && ending.has_place(line, number)
-        });
-        let Some(ending) = ending else { return };
+        let of_host =
+            |ending: &&mut Ending| ending.session == session && ending.host == *load.source.ip();
+        let mut found: Vec<_> = own.ending.iter_mut().filter(of_host).collect();
+        if let Some(place) = found.iter().position(|it| it.has_place(line, number)) {
+            found = Vec::from([found.swap_remove(place)]);
+        } else {
+            // It can be any of those whose line was left out, so the host has to know the end of each.
+            found.retain(|ending| ending.has_more);
+        }
+        if found.is_empty() {
+            return;
+        }
         // As long as something comes, its port is not free for another stream.
         if let Some(line) = own.lines.get_mut(usize::from(line)) {
             line.hidden_at = ctx.now();
         }
-        let is_time = match ending.told {
-            Told::Failed => true,
-            Told::At(told) => ctx.now().since(told) >= STILL_COMES,
-            Told::Unneeded | Told::NotYet | Told::Due => false,
-        };
-        if is_time {
-            ending.told = Told::Due;
-            let due = Due::End(ending.schedule.key.stream);
-            self.send_in(session, What::Traffic(due), ctx);
+        let mut again = Vec::new();
+        for ending in found {
+            let is_time = match ending.told {
+                Told::Failed => true,
+                Told::At(told) => ctx.now().since(told) >= STILL_COMES,
+                Told::Unneeded | Told::NotYet | Told::Due => false,
+            };
+            if is_time {
+                ending.told = Told::Due;
+                again.push(ending.schedule.key.stream);
+            }
+        }
+        for stream in again {
+            self.send_in(session, What::Traffic(Due::End(stream)), ctx);
         }
     }
 

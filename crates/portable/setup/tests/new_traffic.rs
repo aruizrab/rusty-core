@@ -729,6 +729,28 @@ fn a_host_stops_after_several_changes_that_it_never_heard_of() {
     }
 }
 
+/// Its phone forgets some of so many orders, among them the one by which the host goes. It heard nothing of any.
+#[test]
+fn a_host_stops_after_more_changes_than_a_phone_remembers() {
+    let traffic = "news: {every: 20s, downlink: {packets: 1, octets: 1000}}, \
+                   more: {every: 20s, downlink: {packets: 1, octets: 500}}";
+    for times in [30, 32, 33, 40, 70] {
+        // The first round ends before the outage, so the host goes by the second order.
+        let steps = format!(
+            "  a: {{at: 5s, every: 1s, for: 500ms, times: {times}, who: g, do: change_traffic, traffic: none}}
+  lost: {{at: 5800ms, for: 80s, who: {{interface: n3}}, do: drop}}
+  b: {{at: 80s, who: g, do: change_traffic, traffic: none}}
+"
+        );
+        let (log, _) = run_one(traffic, "", &steps);
+        let late = |from: u128| log.pushed.iter().filter(|at| **at > from).count();
+        // After the first round and after the outage, one for each stream.
+        assert_eq!(log.ends.len(), 4, "{times}");
+        assert_eq!(late(110_000), 0, "{times}");
+        assert!(log.unexpected <= 2, "{times}: {}", log.unexpected);
+    }
+}
+
 /// It goes on by an old order for a stream that the phone wants, until the phone orders that again.
 #[test]
 fn a_stream_comes_back_after_several_changes_that_were_lost() {
