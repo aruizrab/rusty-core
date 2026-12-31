@@ -113,6 +113,14 @@ pub struct FunctionLimits {
     pub user_plane: UserPlaneLimits,
 }
 
+impl FunctionLimits {
+    /// Whether one message can wait for another.
+    fn makes_messages_wait(&self) -> bool {
+        let mut times = self.times.values().chain([&self.time]);
+        self.at_once != NonZeroU32::MAX && times.any(|time| !time.is_zero())
+    }
+}
+
 /// What a UPF can do with user packets in both directions together. A packet takes as long as the slower of the two
 /// numbers says.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -459,13 +467,13 @@ impl Limits {
         let mut all = mem::take(&mut self.ended);
         for (&gnb, cell) in &mut self.cells {
             for direction in [Direction::Down, Direction::Up] {
-                let side = cell.side(direction);
-                all.extend(
-                    side.map(|side| (of_cell(gnb, direction), side.fullness.usage.close(end))),
-                );
+                let has_limit = cell.rate(direction).is_some();
+                let usage = (cell.side(direction)).map(|side| side.fullness.usage.close(end));
+                let usage = usage.filter(|usage| has_limit || !usage.is_nothing());
+                all.extend(usage.map(|usage| (of_cell(gnb, direction), usage)));
             }
         }
-        self.links.measure(end, &mut all);
+        self.links.measure(end, &self.changes, &mut all);
         self.functions.measure(end, &mut all);
         all.sort_by_key(|&(at, _)| at);
         all.dedup_by(|(at, usage), (before, sum)| {
@@ -811,12 +819,20 @@ impl CellState {
         }
     }
 
+    const fn rate(&self, direction: Direction) -> Option<NonZeroU64> {
+        match direction {
+            Direction::Down => self.limits.downlink,
+            Direction::Up => self.limits.uplink,
+        }
+    }
+
     /// Takes away what is not needed any more: if there is no limit, nothing has to wait for its turn once nothing is
     /// left of what waited.
     fn ended(&mut self, direction: Direction) -> Option<Side> {
-        let (rate, side) = match direction {
-            Direction::Down => (self.limits.downlink, &mut self.down),
-            Direction::Up => (self.limits.uplink, &mut self.up),
+        let rate = self.rate(direction);
+        let side = match direction {
+            Direction::Down => &mut self.down,
+            Direction::Up => &mut self.up,
         };
         side.take_if(|side| rate.is_none() && side.fullness.count() == 0)
     }
@@ -933,8 +949,8 @@ impl Side {
         usage.goes(now, octets);
         // Signaling goes first and hardly has a size, so it would only hide how long packets wait.
         if packet(&carried.message).is_some() {
-            let (packets, took) = time_there(since, now, whole, stands_for(&carried.message));
-            usage.went_on(packets, took, alone, carried.cause);
+            let stay = time_there(since, now, whole, stands_for(&carried.message));
+            usage.went_on(stay, alone, carried.cause);
         }
         let waited = now.since(since).saturating_sub(alone);
         fullness::went_on(at, &carried, waited, (before, more), reports);

@@ -625,15 +625,16 @@ FROM 'runs/first/events.parquet' WHERE name = 'RM.RegisteredSubNbrMean' ORDER BY
 | `MM.HoExeInterReq.TimeMean`, `MM.HoExeInterReq.TimeMax` | §5.1.1.6.1.10, §5.1.1.6.1.11 | Milliseconds from telling the phone to go until this gNB may forget it. After a handover through the AMF, that is a second after the phone arrived, so that no packet gets lost |
 
 TS 28.552 has nothing for queues, so these names are our own. Every cell, link and function has them that has a
-[limit](scenarios.md#limits-of-the-network), but not for a `delay` alone. `limit` in `data` says which one it is, with the
-names of [these rows](#limits), and on a link, `peer` is the receiver:
+[limit](scenarios.md#limits-of-the-network) for which something can wait, so not for a `delay` alone, a `time` with
+`at_once: none`, or the number of `phones` in a cell, which `RRC.ConnMax` and `NetworkReject` are about. `limit` in
+`data` says which one it is, with the names of [these rows](#limits), and on a link, `peer` is the receiver:
 
 | `name` | Counts |
 |---|---|
 | `Limit.Use` | How much of what the link or function can do it did, in percent. For a function, that is how many messages it handled at once. A cell has `RRU.PrbTotDl` and `RRU.PrbTotUl` instead |
 | `Limit.QueueMean`, `Limit.QueueMax` | Octets that were there and not completely through, with those that were being sent. In a function, messages that waited |
 | `Limit.WaitMean`, `Limit.WaitMax` | Microseconds that a packet or message lost to others, without what it takes alone. In a cell, only user packets count |
-| `Limit.Dropped` | Packets or messages that found no room |
+| `Limit.Dropped` | Packets or messages that found no room and were lost. Signaling on N2 and Xn never is, it has rows [`SentAgain`](#limits) |
 
 What happens at the end of an interval still belongs to it, and not to the next one. What happens at
 the start of the run belongs to the first. The last interval ends with the run and can be shorter.
@@ -641,7 +642,7 @@ the start of the run belongs to the first. The last interval ends with the run a
 A time has no row if nothing was timed in the interval, and a failure has none before the first with
 its cause. The rows about handovers of a gNB begin with its first one, and so do those about phones that it turned away
 and about packets that it lost. Those about the limit of a link or function begin with its first message, and those
-about any limit end with it. Everything else has a row for each interval, also if it is 0.
+about any limit end with it, or when nothing is left that waited. Everything else has a row for each interval, also if it is 0.
 
 What differs from TS 28.552, or is easy to misread:
 

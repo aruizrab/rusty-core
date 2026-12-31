@@ -342,6 +342,108 @@ fn a_limit_that_ends_is_measured() {
     assert_eq!(ends.collect::<Vec<_>>(), [7, 8, 9]);
 }
 
+const BURST: &str = r#"
+format: 2
+seed: 1
+network: {plmn: 999-70, slices: ["1"]}
+limits: LIMITS
+gnbs: {gnb-1: {id: 000001/24, tracking_area: "000001"}}
+phones: {}
+groups:
+  one:
+    count: 1
+    first_supi: imsi-999700000000001
+    gnbs: [gnb-1]
+    real_packets: "REAL"
+    traffic: {app: {every: 10s, uplink: {packets: UP, octets: 1000}, downlink: {packets: 10, octets: 1000}}}
+timeline:
+  start: {at: 1s, who: one, do: register}
+  open: {at: 2s, who: one, do: open_session}
+  END
+capture:
+  interfaces: []
+stop: {at: 16s}
+"#;
+
+/// The rows of a run with the traffic of `BURST`: node, name, second and value.
+fn rows_about_limits(limits: &str, real: &str, end: &str) -> Vec<(String, String, u64, u64)> {
+    let yaml = changed(&changed(BURST, "LIMITS", limits), "REAL", real);
+    let yaml = changed(
+        &yaml,
+        "UP",
+        if limits.contains("uplink") { "10" } else { "1" },
+    );
+    let run = run(&changed(&yaml, "END", end));
+    let rows = run.measured.iter();
+    let rows = rows.filter(|row| row["data"]["limit"].is_string());
+    rows.map(|row| {
+        let text = |key: &str| row[key].as_str().unwrap().to_owned();
+        let second = row["time_ns"].as_u64().unwrap() / SECOND;
+        let value = row["data"]["value"].as_u64().unwrap();
+        (text("node"), text("name"), second, value)
+    })
+    .collect()
+}
+
+/// It makes no difference for the times whether something stands for ten packets, or each of them is there.
+#[test]
+fn the_packets_of_a_burst_wait_as_long_as_real_ones() {
+    for limits in [
+        "{cell: {downlink: 8Mbps}}",
+        "{cell: {uplink: 8Mbps}}",
+        "{functions: {upf: {user_plane: {packets: 1000}}}}",
+    ] {
+        let [real, burst] = ["100%", "0%"].map(|real| {
+            let rows = rows_about_limits(limits, real, "");
+            ["Limit.WaitMean", "Limit.WaitMax"].map(|wanted| {
+                let rows = rows.iter().filter(|(_, name, ..)| name == wanted);
+                let values = rows.map(|(.., value)| *value).filter(|value| *value > 1000);
+                values.collect::<Vec<_>>()
+            })
+        });
+        assert_eq!(real, burst, "{limits}");
+        // The last one waits for nine others, for a millisecond each.
+        assert_eq!(burst[1], [9000], "{limits}");
+    }
+}
+
+/// Also if nothing is sent any more that could notice it.
+#[test]
+fn a_limit_has_no_rows_after_its_end() {
+    let change = |who, limits| format!("off: {{at: 14500ms, {who}, do: change_limits, {limits}}}");
+    let to_gnb = "who: {interface: n3, from: upf}";
+    for (limits, end) in [
+        (
+            "{cell: {downlink: 8Mbps}}",
+            change("who: gnb-1", "downlink: none"),
+        ),
+        ("{links: {n3: {rate: 8Mbps}}}", change(to_gnb, "rate: none")),
+        (
+            "{functions: {amf: {at_once: 1, time: 1ms}}}",
+            change("who: amf", "time: 0ms"),
+        ),
+        (
+            "{functions: {upf: {user_plane: {packets: 1000}}}}",
+            change("who: upf", "user_plane: {packets: none}"),
+        ),
+    ] {
+        let last = |end: &str| {
+            let rows = rows_about_limits(limits, "0%", end);
+            // On N3, the other direction goes on.
+            let rows = rows
+                .iter()
+                .filter(|(node, ..)| !limits.contains("n3") || node == "upf");
+            rows.map(|(_, _, second, _)| *second).max()
+        };
+        assert_eq!(last(""), Some(16), "{limits}");
+        let ended = last(&end).unwrap();
+        assert!(ended <= 15, "{limits}: {ended}");
+    }
+    // Nothing ever waits there.
+    let rows = rows_about_limits("{functions: {amf: {at_once: none, time: 1ms}}}", "0%", "");
+    assert_eq!(rows, []);
+}
+
 /// Each limit counts what the events say.
 #[test]
 fn what_each_limit_did_is_measured() {

@@ -67,14 +67,25 @@ impl Usage {
         self.busy_for += time.as_nanos() * u128::from(ALL);
     }
 
-    /// So many packets or messages went on, each after such a time, of which it would have needed `alone` in any case.
-    pub(super) fn went_on(&mut self, count: u64, took: Duration, alone: Duration, cause: EventId) {
-        let waited = took.saturating_sub(alone).as_nanos();
+    /// Something went on, whose packets would have needed `alone` in any case, each of them.
+    pub(super) fn went_on(&mut self, stay: Stay, alone: Duration, cause: EventId) {
+        let Stay {
+            packets,
+            mean,
+            longest,
+        } = stay;
+        let count = u128::from(packets);
         self.last = Some(cause);
-        self.through += count;
-        self.took += took.as_nanos() * u128::from(count);
-        self.waited += waited * u128::from(count);
+        self.through += packets;
+        self.took += mean.as_nanos() * count;
+        self.waited += mean.saturating_sub(alone).as_nanos() * count;
+        let waited = longest.saturating_sub(alone).as_nanos();
         self.longest = self.longest.max(u64::try_from(waited).unwrap_or(u64::MAX));
+    }
+
+    /// Whether nothing was there that had to wait, or that something else could have waited for.
+    pub(super) const fn is_nothing(&self) -> bool {
+        self.there_for == 0 && self.busy_for == 0 && self.waited == 0 && self.dropped == 0
     }
 
     pub(super) fn dropped(&mut self, count: u64, cause: EventId) {
@@ -126,29 +137,57 @@ impl Usage {
     }
 }
 
-/// How many packets a message or a part of it is, and how long each was there on average. The last one came `since`,
-/// and the last one of the part is through `now`. The packets `before` came one after the other, and so they are
+/// How long the packets of a message were at a limit, or of a part of it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Stay {
+    pub(super) packets: u64,
+    pub(super) mean: Duration,
+    pub(super) longest: Duration,
+}
+
+impl Stay {
+    /// Of a single one.
+    pub(super) const fn of_one(took: Duration) -> Self {
+        Self {
+            packets: 1,
+            mean: took,
+            longest: took,
+        }
+    }
+}
+
+/// How many packets a message or a part of it is, and how long they were there. The last one came `since`, and the last one of the part is through `now`. The packets `before` came one after the other, and so they are
 /// through in the part that is `now` sent.
 pub(super) fn time_there(
     since: Time,
     now: Time,
     before: Option<Example>,
     sent: Option<Example>,
-) -> (u64, Duration) {
+) -> Stay {
     let there = now.since(since);
     let (Some(before), Some(sent)) = (before, sent) else {
-        return (1, there);
+        return Stay::of_one(there);
     };
     let packets = |example: Example| u128::from(example.amount.packets.max(1));
     let (all, part) = (packets(before), packets(sent));
     let earlier = u128::from(sent.before.saturating_sub(before.before));
-    // Twice the mean number of packets of the burst that came after one of this part.
-    let after = (2 * all).saturating_sub(2 * earlier + part + 1);
-    let came = u128::from(before.over_ns).min(PART.as_nanos()) * after / (2 * all);
-    let went = u128::from(sent.over_ns) * (part - 1) / (2 * part);
-    let nanos = (there.as_nanos() + came).saturating_sub(went);
-    let nanos = u64::try_from(nanos).unwrap_or(u64::MAX);
-    (sent.amount.packets, Duration::from_nanos(nanos))
+    let came_over = u128::from(before.over_ns).min(PART.as_nanos());
+    // Of one packet, or the mean of some: twice how many of the burst came after it, and twice how many of this part
+    // went after it.
+    let time = |came_after: u128, went_after: u128| {
+        let came = came_over * came_after / (2 * all);
+        let went = u128::from(sent.over_ns) * went_after / (2 * part);
+        let nanos = (there.as_nanos() + came).saturating_sub(went);
+        Duration::from_nanos(u64::try_from(nanos).unwrap_or(u64::MAX))
+    };
+    let after_first = (2 * all).saturating_sub(2 * earlier + 2);
+    let after_last = (2 * all).saturating_sub(2 * earlier + 2 * part);
+    Stay {
+        packets: sent.amount.packets,
+        mean: time(u128::midpoint(after_first, after_last), part - 1),
+        // They come and go evenly, so it is the first or the last one.
+        longest: time(after_first, 2 * (part - 1)).max(time(after_last, 0)),
+    }
 }
 
 #[cfg(test)]
@@ -201,25 +240,23 @@ mod tests {
 
     #[test]
     fn a_limit_that_comes_back_goes_on_counting() {
+        let stay = |packets, mean, longest| Stay {
+            packets,
+            mean: Duration::from_nanos(mean),
+            longest: Duration::from_nanos(longest),
+        };
+        let alone = Duration::from_nanos(10);
         let mut before = Usage::default();
-        before.went_on(
-            2,
-            Duration::from_nanos(50),
-            Duration::from_nanos(10),
-            cause(4),
-        );
+        assert!(before.is_nothing());
+        before.went_on(stay(2, 50, 70), alone, cause(4));
         before.dropped(3, cause(5));
+        assert!(!before.is_nothing());
         let mut usage = Usage::default();
-        usage.went_on(
-            1,
-            Duration::from_nanos(5),
-            Duration::from_nanos(10),
-            cause(6),
-        );
+        usage.went_on(stay(1, 5, 5), alone, cause(6));
         usage.dropped(1, cause(7));
         usage.add(&before);
         assert_eq!((usage.through, usage.took), (3, 105));
-        assert_eq!((usage.waited, usage.longest), (80, 40));
+        assert_eq!((usage.waited, usage.longest), (80, 60));
         assert_eq!((usage.dropped, usage.last), (4, Some(cause(7))));
     }
 
@@ -235,21 +272,26 @@ mod tests {
                 over_ns: over * MILLISECOND,
             })
         };
+        let time = |now, before, sent| {
+            let stay = time_there(at(10), at(now), before, sent);
+            let millis = |time: Duration| time.as_secs_f64() * 1e3;
+            (stay.packets, millis(stay.mean), millis(stay.longest))
+        };
         // Ten packets came in 10 ms, the last one at 10 ms. As they came, they went on.
         let ten = example(10, 0, 10);
-        let (packets, time) = time_there(at(10), at(10), ten, ten);
-        assert_eq!((packets, time), (10, Duration::ZERO));
+        assert_eq!(time(10, ten, ten), (10, 0.0, 0.0));
         // All at once, and one is through every millisecond: the first needs 1 ms, and the last one 10 ms.
-        let time = |now, before, sent| time_there(at(10), at(now), before, sent);
         let half = |first| example(5, first, 5);
         let burst = example(10, 0, 0);
-        assert_eq!(time(15, burst, half(0)), (5, Duration::from_millis(3)));
-        assert_eq!(time(20, burst, half(5)), (5, Duration::from_millis(8)));
+        assert_eq!(time(15, burst, half(0)), (5, 3.0, 5.0));
+        assert_eq!(time(20, burst, half(5)), (5, 8.0, 10.0));
         // The same for the later part of something that was cut before.
         let cut = example(10, 40, 0);
-        assert_eq!(time(20, cut, half(45)), (5, Duration::from_millis(8)));
+        assert_eq!(time(20, cut, half(45)), (5, 8.0, 10.0));
         // The second half of what came in 10 ms goes on alone: its first packet came at 6 ms.
-        assert_eq!(time(15, ten, half(5)), (5, Duration::from_millis(5)));
-        assert_eq!(time(12, None, None), (1, Duration::from_millis(2)));
+        assert_eq!(time(15, ten, half(5)), (5, 5.0, 5.0));
+        // They came slowly and all go at once, so the first one of them waits longest.
+        assert_eq!(time(10, ten, example(10, 0, 0)), (10, 4.5, 9.0));
+        assert_eq!(time(12, None, None), (1, 2.0, 2.0));
     }
 }

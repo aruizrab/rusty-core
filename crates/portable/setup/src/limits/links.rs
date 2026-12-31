@@ -148,10 +148,17 @@ impl Links {
     }
 
     /// What each did in the interval that ends now.
-    pub(super) fn measure(&mut self, end: Time, all: &mut Vec<(Where, Usage)>) {
+    pub(super) fn measure(&mut self, end: Time, changes: &Changes, all: &mut Vec<(Where, Usage)>) {
         all.append(&mut self.ended);
         let wires = self.used.iter_mut();
-        all.extend(wires.map(|(&place, wire)| (place.into(), wire.pipe.measure(end))));
+        let usages = wires.map(|(&place, wire)| (place, wire.pipe.measure(end)));
+        let usages: Vec<_> = usages.collect();
+        for (place, usage) in usages {
+            // It is still there if nothing was sent since its limit ended.
+            if !usage.is_nothing() || changes.link(place, self.usual(place)).rate.is_some() {
+                all.push((place.into(), usage));
+            }
+        }
     }
 
     pub(super) fn next_time(&self) -> Option<Time> {

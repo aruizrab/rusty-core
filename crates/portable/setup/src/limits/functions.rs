@@ -19,7 +19,7 @@ use super::{
     links,
     load::Load,
     pipe::Pipe,
-    usage::{ALL, Usage},
+    usage::{ALL, Stay, Usage},
 };
 use crate::{Event, Message};
 
@@ -166,12 +166,17 @@ impl Functions {
     pub(super) fn measure(&mut self, end: Time, all: &mut Vec<(Where, Usage)>) {
         all.append(&mut self.ended);
         for (&node, function) in &mut self.used {
-            if let Some(messages) = &mut function.messages {
-                all.push((of_messages(node), messages.fullness.usage.close(end)));
-            }
-            if let Some(pipe) = &mut function.user_plane {
-                all.push((of_user_plane(node), pipe.measure(end)));
-            }
+            let limits = self.now.get(&node);
+            let has_limit = limits.is_some_and(FunctionLimits::makes_messages_wait);
+            let messages = function.messages.as_mut();
+            let messages = messages.map(|messages| messages.fullness.usage.close(end));
+            let messages = messages.filter(|usage| has_limit || !usage.is_nothing());
+            all.extend(messages.map(|usage| (of_messages(node), usage)));
+            let has_limit = limits.is_some_and(|limits| limits.user_plane.is_limited());
+            let packets = function.user_plane.as_mut();
+            let packets = packets.map(|pipe| pipe.measure(end));
+            let packets = packets.filter(|usage| has_limit || !usage.is_nothing());
+            all.extend(packets.map(|usage| (of_user_plane(node), usage)));
         }
     }
 
@@ -345,8 +350,8 @@ impl Messages {
         };
         self.count(now);
         let carried = done.item;
-        let (waited, alone) = (done.waited, Duration::ZERO);
-        (self.fullness.usage).went_on(1, waited, alone, carried.cause);
+        let stay = Stay::of_one(done.waited);
+        (self.fullness.usage).went_on(stay, Duration::ZERO, carried.cause);
         fullness::went_on(at, &carried, done.waited, (0, false), reports);
         self.free(at, reports);
         Some(carried)
