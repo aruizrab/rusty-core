@@ -481,7 +481,6 @@ mod modification {
         session::{Ambr, BitRate},
         traffic::IpPacket,
     };
-    use rusty_core_gnb::DropReason;
 
     use super::*;
 
@@ -706,9 +705,10 @@ mod modification {
         }
     }
 
-    /// The phone hears later that a flow is gone or never came, and has packets under way then.
+    /// The phone hears later that a flow is gone or never came, and has packets under way then. After a handover, it
+    /// can know one of which this gNB has not heard.
     #[test]
-    fn packets_of_a_flow_that_is_gone_go_on_in_another() {
+    fn packets_of_an_unknown_flow_go_on_in_another() {
         let mut bench = with_sessions(&[5]);
         let passed_in = |bench: &mut Bench, in_flow: u8| {
             let packet = Uplink::Data {
@@ -721,28 +721,21 @@ mod modification {
             };
             let did = bench.phone(PHONE, packet);
             let [Did::ToUpf(datagram)] = &did[..] else {
-                assert_eq!(
-                    did,
-                    [Did::Reported(Event::PacketDropped(DropReason::UnknownFlow))]
-                );
-                return None;
+                panic!("{did:?}");
             };
             match Packet::decode(&datagram.octets).unwrap().container {
-                Some(PduSessionContainer::Uplink(about)) => Some(about.qfi.get()),
+                Some(PduSessionContainer::Uplink(about)) => about.qfi.get(),
                 other => panic!("{other:?}"),
             }
         };
-        assert_eq!(passed_in(&mut bench, 2), None);
+        assert_eq!(passed_in(&mut bench, 2), 1);
         // Flow 3 needs a rate, which is not there.
         let request = change(5, None, &[guaranteed(2, 1), flow(3, 1)]);
         bench.amf(modify(vec![request]));
-        assert_eq!(
-            [2, 3].map(|flow| passed_in(&mut bench, flow)),
-            [2, 1].map(Some)
-        );
+        assert_eq!([2, 3].map(|flow| passed_in(&mut bench, flow)), [2, 1]);
         // One that cannot change stays.
         bench.amf(modify(vec![change(5, Some(rates(5000)), &[flow(2, 1)])]));
-        assert_eq!(passed_in(&mut bench, 2), Some(2));
+        assert_eq!(passed_in(&mut bench, 2), 2);
 
         let mut less = change(5, None, &[]);
         let released = vec![(Qfi::new(2).unwrap(), REPEATED)];
@@ -753,13 +746,10 @@ mod modification {
         };
         less.transfer = transfer.encode().unwrap();
         bench.amf(modify(vec![less]));
-        assert_eq!(
-            [2, 4].map(|flow| passed_in(&mut bench, flow)),
-            [Some(1), None]
-        );
+        assert_eq!([2, 4].map(|flow| passed_in(&mut bench, flow)), [1, 1]);
         // It can come again.
         bench.amf(modify(vec![change(5, None, &[guaranteed(2, 1)])]));
-        assert_eq!(passed_in(&mut bench, 2), Some(2));
+        assert_eq!(passed_in(&mut bench, 2), 2);
     }
 
     /// Nobody said how much the ordinary flow may use.

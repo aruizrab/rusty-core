@@ -66,12 +66,8 @@ fn change(
     }
     let released = request.released.iter().map(|(flow, _)| *flow);
     let released: BTreeSet<_> = released.gather();
-    // One that it has already stays as it was.
-    let has = |flow: &Qfi| session.flows.iter().any(|it| it.id == *flow);
-    let refused = failed_flows.iter().map(|(flow, _)| *flow);
-    let refused: Vec<_> = refused.filter(|flow| !has(flow)).collect();
     session.ambr = request.ambr.or(session.ambr);
-    for flow in released.into_iter().chain(refused) {
+    for flow in released {
         session.end_flow(flow);
     }
     for new in &flows {
@@ -79,9 +75,6 @@ fn change(
         match earlier {
             Some(flow) => *flow = *new,
             None => session.flows.push(*new),
-        }
-        if let Some(more) = &mut session.more {
-            more.gone.retain(|flow| *flow != new.id);
         }
     }
     Ok(ModifyResponseTransfer {
