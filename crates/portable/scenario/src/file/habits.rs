@@ -352,6 +352,10 @@ fn misbehavior(from: &Node) -> Result<Misbehavior, WrongAt> {
     let (Some(word), Some(every)) = (word, every) else {
         return from.wrong("`misbehave` needs the keys `do` and `every`");
     };
+    if matches!(word.value, Yaml::Map(_) | Yaml::List(_)) {
+        // As the YAML library says it about other words.
+        return word.wrong("expected string scalar");
+    }
     let how = match &*text(word) {
         "replay" => MisbehaviorKind::Replay,
         "flood" => MisbehaviorKind::Flood,
