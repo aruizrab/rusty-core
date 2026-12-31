@@ -786,13 +786,16 @@ fn says_which_flow_of_a_step_nobody_gets() {
         hints.collect::<Vec<_>>()
     };
     let game = |slice: &str| step(&format!("{slice}flows: {{{GAME}}}"));
-    assert!(hints(&with_flows(STREAMS, CALL, &game("slice: \"2\", "))).is_empty());
+    assert_eq!(
+        hints(&with_flows(STREAMS, CALL, &game("slice: \"2\", "))),
+        []
+    );
     let one_slice = |slice: &str| {
         let own = format!("open_session_after: 1s, traffic: {{{STREAMS}}}, slice: \"1\"");
         with(&group("g", 1, 2, &own), &game(slice))
     };
-    assert!(hints(&one_slice("")).is_empty());
-    assert!(hints(&one_slice("slice: \"1\", ")).is_empty());
+    assert_eq!(hints(&one_slice("")), []);
+    assert_eq!(hints(&one_slice("slice: \"1\", ")), []);
     let yaml = one_slice("slice: \"2\", ");
     let message = "nobody gets the flow game, because no phone in slice 2 has one of its streams";
     points(&yaml, &hints(&yaml), &[("{streams: [b]", message)]);
