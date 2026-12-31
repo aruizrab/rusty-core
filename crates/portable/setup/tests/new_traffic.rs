@@ -698,5 +698,45 @@ fn a_slow_way_does_not_repeat_a_stream_for_ever() {
         );
         let (log, _) = run_one(NOT_YET, "", &steps);
         assert_eq!(log.orders, orders, "{delay}");
+        // What comes by an earlier order counts too.
+        assert_eq!(log.unexpected, 0, "{delay}");
     }
+}
+
+/// Nothing gets through for a while, in which a stream goes and comes back. The host still goes by the first order, for
+/// a port that the phone gives to other streams meanwhile. It has to stop when the phone hears it again.
+#[test]
+fn a_host_stops_after_several_changes_that_it_never_heard_of() {
+    let news = "news: {every: 1s, downlink: {packets: 1, octets: 1000}}";
+    let lost = "  lost: {at: 20s, for: 40s, who: {interface: n3}, do: drop}\n";
+    for (pause, times) in [("every: 6s, for: 3s", 1), ("every: 1s, for: 500ms", 28)] {
+        for new in [
+            "none",
+            "{other: {every: 100s, uplink: {packets: 1, octets: 100}}}",
+        ] {
+            let steps = format!(
+                "{lost}  a: {{at: 22s, {pause}, times: {times}, who: g, do: change_traffic, traffic: {new}}}
+  b: {{at: 55s, who: g, do: change_traffic, traffic: {new}}}
+"
+            );
+            let (log, _) = run_one(news, "", &steps);
+            let late = log.pushed.iter().filter(|at| **at > 62_000).count();
+            assert_eq!(late, 0, "{times} {new}");
+            assert_eq!(log.ends.len(), 1, "{times} {new}");
+            // The one that made the phone say it again, and what came until the host knew.
+            assert!(log.unexpected <= 1, "{times} {new}: {}", log.unexpected);
+        }
+    }
+}
+
+/// It goes on by an old order for a stream that the phone wants, until the phone orders that again.
+#[test]
+fn a_stream_comes_back_after_several_changes_that_were_lost() {
+    let news = "news: {every: 1s, downlink: {packets: 1, octets: 1000}}";
+    let steps = "  lost: {at: 20s, for: 40s, who: {interface: n3}, do: drop}
+  a: {at: 22s, every: 6s, for: 3s, times: 5, who: g, do: change_traffic, traffic: none}
+";
+    let (log, _) = run_one(news, "", steps);
+    let late = |from: u128| log.got.iter().filter(|at| **at > from).count();
+    assert!((228..=230).contains(&late(70_000)), "{}", late(70_000));
 }

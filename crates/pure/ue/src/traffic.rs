@@ -105,9 +105,9 @@ struct Line {
     /// How many packets it asked for, together with those before the first one. Each line numbers its
     /// own, or those of a stream that a host begins would leave gaps between those of the others.
     wanted: u64,
-    /// Packets that a host sent before it knew that the stream had ended. They were asked for too, but
-    /// nobody knows how many these are until they come.
-    late: Range<u64>,
+    /// Packets that a host sent before it knew that the stream had ended, or that it was ordered anew. They were
+    /// asked for too, but nobody knows how many these are until they come.
+    late: Vec<Range<u64>>,
     arrivals: Arrivals,
     /// When its stream was hidden. It says nothing as long as that is shown.
     hidden_at: Time,
@@ -140,24 +140,25 @@ struct Left {
     first: u64,
 }
 
-/// The end of a stream that a host begins, which that has to know.
+/// The end of a stream that a host begins, which that has to know. The phone keeps it also when it wants the
+/// stream again, because it never knows at once whether a new order arrives.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 struct Ending {
     session: PduSessionId,
     host: Ipv4Addr,
-    line: u8,
-    /// Without anything to send.
+    /// Without anything to send. No order before it is newer.
     schedule: Schedule,
     told: Told,
-    /// The numbers of the packets of the stream, as those of its line.
-    packets: Range<u64>,
+    /// All lines that the stream had since the phone last knew by which order the host goes, the newest one last,
+    /// with the numbers of its packets there. The host can go by an old order if everything after that was lost.
+    places: Vec<(u8, Range<u64>)>,
 }
 
 /// Whether a phone told a host that a stream has ended.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 enum Told {
-    /// It need not know, because the phone wants the stream and is about to order it anew. If a change comes
-    /// before that, it has to.
+    /// It need not know, because the phone wants the stream, and has ordered it anew or is about to. If a change
+    /// comes, it has to.
     Unneeded,
     /// It does when the data session is open.
     NotYet,
@@ -182,6 +183,11 @@ const NOTHING_CAME: Duration = Duration::from_secs(10);
 /// How many numbers a phone leaves out if it orders a stream anew before it has counted all of the old
 /// one, which the host goes on with until it knows. This is our choice, more than can come until then.
 const LEFT_OUT: u64 = 1 << 32;
+
+/// How many lines of a stream a phone remembers, and of each line, how many orders that it took back. If there are
+/// more while nothing gets through, it leaves out the oldest ones after the first, by which the host most likely
+/// still goes. This is our choice.
+const MOST_PLACES: usize = 32;
 
 /// How long a phone keeps a port for what still comes after a stream was hidden, if it does not know that all
 /// of it came. This is our choice.
@@ -384,7 +390,7 @@ impl Line {
             host,
             first: 0,
             wanted: 0,
-            late: 0..0,
+            late: Vec::new(),
             arrivals: Arrivals::default(),
             hidden_at: Time::ZERO,
         }
@@ -454,13 +460,15 @@ impl OwnTraffic {
                 continue;
             }
             let line = self.lines.get_mut(usize::from(progress.line));
+            let is_known = line.as_ref().is_some_and(|line| line.arrivals.end() > 0);
             let packets = ordered.take_back(line, &mut self.counts, ctx.now());
-            let whose = (app.session, layer.traffic.host, progress.line);
-            let ending = Ending::new(whose, ordered.schedule, (Told::NotYet, packets), now);
+            let whose = (app.session, layer.traffic.host);
+            let place = (progress.line, packets);
+            let ending = Ending::new(whose, ordered.schedule, (Told::NotYet, place), now);
             if progress.runs {
                 progress.revision = ending.schedule.revision.saturating_add(1);
             }
-            ending.replace_in(&mut self.ending);
+            ending.replace_in(&mut self.ending, is_known);
         }
         before
     }
@@ -515,9 +523,9 @@ impl OwnTraffic {
 impl Ending {
     /// The end of what was ordered like this.
     fn new(
-        (session, host, line): (PduSessionId, Ipv4Addr, u8),
+        (session, host): (PduSessionId, Ipv4Addr),
         ordered: Schedule,
-        (told, packets): (Told, Range<u64>),
+        (told, place): (Told, (u8, Range<u64>)),
         now: Duration,
     ) -> Self {
         let schedule = Schedule {
@@ -530,18 +538,37 @@ impl Ending {
         Self {
             session,
             host,
-            line,
             schedule,
             told,
-            packets,
+            places: Vec::from([place]),
         }
     }
 
-    /// Takes the place of an earlier end of the same stream.
-    fn replace_in(self, all: &mut Vec<Self>) {
+    /// Takes the place of an earlier end of the same stream. It keeps the lines of that, unless something came for
+    /// the newest one, so that the host goes by no order for another one any more.
+    fn replace_in(mut self, all: &mut Vec<Self>, is_known: bool) {
         let stream = self.schedule.key.stream;
-        all.retain(|ending| ending.schedule.key.stream != stream);
+        let old = all.iter().position(|it| it.schedule.key.stream == stream);
+        if let Some(old) = old.map(|old| all.swap_remove(old))
+            && !is_known
+        {
+            let mut places = old.places;
+            for (line, packets) in self.places {
+                places.retain(|(its, own)| (*its, own.start) != (line, packets.start));
+                if places.len() >= MOST_PLACES {
+                    places.remove(1);
+                }
+                places.push((line, packets));
+            }
+            self.places = places;
+        }
         all.push(self);
+    }
+
+    /// Whether the host sent a packet with this number to this line by an order for the stream.
+    fn has_place(&self, line: u8, number: u64) -> bool {
+        let mut places = self.places.iter();
+        places.any(|(its, packets)| *its == line && packets.contains(&number))
     }
 }
 
@@ -560,7 +587,10 @@ impl Ordered {
         let Some(line) = line else { return 0..0 };
         let end = line.wanted.saturating_sub(too_much.packets);
         line.wanted = end.saturating_add(LEFT_OUT);
-        line.late = end..line.wanted;
+        if line.late.len() >= MOST_PLACES {
+            line.late.remove(1);
+        }
+        line.late.push(end..line.wanted);
         line.first..line.wanted
     }
 
@@ -816,12 +846,12 @@ impl Phone {
             }
             let packets = ordered.take_back(line, &mut own.counts, ctx.now());
             // The host may know the old order, and must hear of its end if a change comes before the new one.
-            let whose = (app.session, layer.traffic.host, progress.line);
-            let told = (Told::Unneeded, packets);
+            let whose = (app.session, layer.traffic.host);
+            let told = (Told::Unneeded, (progress.line, packets));
             let now = ctx.now().since(Time::ZERO);
             let ending = Ending::new(whose, ordered.schedule, told, now);
             progress.revision = ending.schedule.revision.saturating_add(1);
-            ending.replace_in(&mut own.ending);
+            ending.replace_in(&mut own.ending, end > 0);
         }
         // An order that still waits for a connection would come too late.
         self.unsent.retain_mut(|unsent| {
@@ -1033,9 +1063,12 @@ impl Phone {
         if self.count_sent(number, sent, None)
             && let Some(own) = &mut self.traffic
         {
-            // The end of what it had ordered before is not worth a word any more.
-            own.ending
-                .retain(|ending| ending.schedule.key.stream != schedule.key.stream);
+            // The end of what it had ordered before is not worth a word any more, unless this gets lost.
+            for ending in &mut own.ending {
+                if ending.schedule.key.stream == schedule.key.stream {
+                    ending.told = Told::Unneeded;
+                }
+            }
             own.count(stream, (schedule, ctx.now()), schedule.beginning(), ctx);
             ctx.emit(|| Event::TrafficOrdered {
                 session,
@@ -1057,7 +1090,7 @@ impl Phone {
         let ending =
             ending.find(|ending| ending.told == Told::Due && ending.schedule.key.stream == stream);
         let Some(ending) = ending else { return };
-        let line = ending.line;
+        let line = ending.places.last().map_or(0, |(line, _)| *line);
         let order = Order {
             source: SocketAddrV4::new(from, port_of(line)),
             destination: SocketAddrV4::new(ending.host, ORDER_PORT),
@@ -1110,9 +1143,8 @@ impl Phone {
         };
         let ending = own.ending.iter_mut().find(|ending| {
             ending.session == session
-                && ending.line == line
                 && ending.host == *load.source.ip()
-                && ending.packets.contains(&number)
+                && ending.has_place(line, number)
         });
         let Some(ending) = ending else { return };
         // As long as something comes, its port is not free for another stream.
@@ -1173,8 +1205,7 @@ impl Phone {
             packets.start.saturating_sub(line.first)..packets.end.saturating_sub(line.first);
         let arrival = line.arrivals.look(&of_line);
         if arrival == Arrival::First
-            && line.late.start <= packets.start
-            && packets.end <= line.late.end
+            && (line.late.iter()).any(|late| late.start <= packets.start && packets.end <= late.end)
         {
             counts.wanted = counts.wanted.plus(amount);
         }
