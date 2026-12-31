@@ -331,8 +331,7 @@ pub enum Event {
         /// Why.
         reason: NoUpf,
     },
-    /// The UPF counted what a data session used, since it did so last. Only if the PCF wants to know,
-    /// and ours does not yet.
+    /// The UPF counted what a data session used, since it did so last. Only if the PCF wants to know.
     DataUsed {
         /// The phone.
         supi: Supi,

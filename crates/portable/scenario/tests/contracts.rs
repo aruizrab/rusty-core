@@ -5,11 +5,13 @@
     reason = "clippy.toml allows it in tests, but not in what tests call"
 )]
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
 use rusty_core_codec::session::{ArpPriority, PriorityLevel};
-use rusty_core_scenario::{Growth, Name, OpenScenario, Problem, Scenario, What};
+use rusty_core_scenario::{
+    Action, FirstRenewal, Growth, Name, OpenScenario, Problem, Scenario, Then, What,
+};
 
 /// A scenario with two contracts and these groups and steps.
 fn with(groups: &str, timeline: &str) -> String {
@@ -1004,5 +1006,393 @@ fn contracts_and_flows_say_who_gets_in_first() {
     ] {
         let problems = Scenario::parse(&with_flows(STREAMS, &flows, "")).unwrap_err();
         assert!(problems[0].message.contains(message), "{problems:?}");
+    }
+}
+
+/// A scenario in which the contract `basic` includes data.
+fn with_data(data: &str, groups: &str, timeline: &str) -> String {
+    let basic = "basic: {session_rate: {uplink: 2Mbps, downlink: 10Mbps}";
+    with(groups, timeline).replace(basic, &format!("{basic}, data: {{{data}}}"))
+}
+
+#[test]
+fn a_contract_includes_data() {
+    let data = |data: &str| parse(&with_data(data, "", "")).contracts["basic"].data;
+    let stop = data("included: 2MB, then: stop").unwrap();
+    assert_eq!((stop.included, stop.used_before), (2_000_000, 0));
+    assert_eq!((stop.renews_every, stop.first_renewal), (None, None));
+    assert_eq!(stop.then, Then::Stop);
+    let slow = data(
+        "included: 1GB, used_before: 1GB, renews_every: 720h, first_renewal: 5min, \
+         then: {slow_down: {session_rate: {uplink: 1Mbps}, phone_rate: {downlink: 3Mbps}}}",
+    )
+    .unwrap();
+    assert_eq!(
+        (slow.included, slow.used_before),
+        (1_000_000_000, 1_000_000_000)
+    );
+    assert_eq!(slow.renews_every, Some(Duration::from_hours(720)));
+    let first = Duration::from_mins(5);
+    assert_eq!(slow.first_renewal, Some(FirstRenewal::At(first)));
+    let Then::SlowDown {
+        session_rate,
+        phone_rate,
+        five_qi: None,
+        serving_priority: None,
+    } = slow.then
+    else {
+        panic!("{:?}", slow.then);
+    };
+    assert_eq!(session_rate.uplink.unwrap().get(), 1_000_000);
+    assert_eq!(session_rate.downlink, None);
+    assert_eq!(phone_rate.uplink, None);
+    assert_eq!(phone_rate.downlink.unwrap().get(), 3_000_000);
+    assert_eq!(parse(&with("", "")).contracts["basic"].data, None);
+}
+
+/// Without data, the hash of a scenario stays as it was, and with data, every key counts.
+#[test]
+fn data_is_part_of_the_scenario() {
+    let json = |data: &str| {
+        let scenario = parse(&with_data(data, "", ""));
+        serde_json::to_string(&scenario.contracts["basic"]).unwrap()
+    };
+    assert!(
+        !serde_json::to_string(&parse(&with("", "")))
+            .unwrap()
+            .contains("data")
+    );
+    let all: BTreeSet<_> = [
+        "included: 2MB, then: stop",
+        "included: 3MB, then: stop",
+        "included: 2MB, used_before: 1MB, then: stop",
+        "included: 2MB, renews_every: 1min, then: stop",
+        "included: 2MB, renews_every: 1min, first_renewal: 2s, then: stop",
+        "included: 2MB, renews_every: 1min, first_renewal: random, then: stop",
+        "included: 2MB, then: {slow_down: {session_rate: {uplink: 1Mbps}}}",
+        "included: 2MB, then: {slow_down: {phone_rate: {uplink: 1Mbps}}}",
+    ]
+    .map(json)
+    .into();
+    assert_eq!(all.len(), 8, "{all:?}");
+}
+
+#[test]
+fn each_phone_draws_its_own_first_renewal() {
+    let first = |text: &str, phone: u32, seed| {
+        let data = format!("included: 2MB, renews_every: 1min, {text}then: stop");
+        let data = parse(&with_data(&data, "", "")).contracts["basic"]
+            .data
+            .unwrap();
+        let supi = format!("imsi-99970{phone:010}").parse().unwrap();
+        let name = |name: &str| Name::try_from(name.to_owned()).unwrap();
+        let of = |contract| data.first_renewal_of(seed, supi, &name(contract)).unwrap();
+        assert_eq!(
+            of("basic") == of("other"),
+            text != "first_renewal: random, "
+        );
+        of("basic")
+    };
+    assert_eq!(first("", 1, 1), Duration::from_mins(1));
+    assert_eq!(first("first_renewal: 2min, ", 1, 1), Duration::from_mins(2));
+    let random = "first_renewal: random, ";
+    let drawn: BTreeSet<_> = (1..=50).map(|phone| first(random, phone, 1)).collect();
+    assert_eq!(drawn.len(), 50);
+    assert!(drawn.iter().all(|time| *time < Duration::from_mins(1)));
+    assert_ne!(first(random, 1, 1), first(random, 1, 2));
+    let never = parse(&with_data("included: 2MB, then: stop", "", ""));
+    let never = never.contracts["basic"].data.unwrap();
+    let supi = "imsi-999700000000001".parse().unwrap();
+    let name = Name::try_from("basic".to_owned()).unwrap();
+    assert_eq!(never.first_renewal_of(1, supi, &name), None);
+}
+
+#[test]
+fn wrong_data_is_reported() {
+    for (data, at, message) in [
+        (
+            "included: 1MB, used_before: 1001kB, then: stop",
+            "1001kB",
+            "`used_before` is more than `included`",
+        ),
+        (
+            "included: 1MB, renews_every: 999ms, then: stop",
+            "999ms",
+            "`renews_every` has to be at least `1s`",
+        ),
+        (
+            "included: 1MB, first_renewal: 1s, then: stop",
+            "1s",
+            "`first_renewal` needs `renews_every`",
+        ),
+        (
+            "included: 1MB, renews_every: 1s, first_renewal: 0s, then: stop",
+            "0s",
+            "`first_renewal` has to be more than zero, because a period begins with the run anyway",
+        ),
+        (
+            "included: 1MB, then: {slow_down: {}}",
+            "{slow_down",
+            "`slow_down` needs at least one of `session_rate`, `phone_rate`, `five_qi` and `serving_priority`",
+        ),
+        (
+            "included: 1MB, then: {slow_down: {session_rate: {}}}",
+            "{}",
+            "`session_rate` needs `uplink`, `downlink` or both",
+        ),
+        (
+            "included: 1MB, then: {slow_down: {phone_rate: {}, session_rate: {uplink: 1Mbps}}}",
+            "{}",
+            "`phone_rate` needs `uplink`, `downlink` or both",
+        ),
+    ] {
+        rejects(&with_data(data, "", ""), &[(at, message)]);
+    }
+    let edge = "included: 1MB, used_before: 1MB, renews_every: 1s, first_renewal: 1ns, then: stop";
+    parse(&with_data(edge, "", ""));
+}
+
+#[test]
+fn unreadable_data_says_what_is_expected() {
+    for (data, expected) in [
+        ("included: 1MB", "missing field `then`"),
+        ("then: stop", "missing field `included`"),
+        (
+            "included: 1MB, then: halt",
+            "`stop`, or what is different then, such as",
+        ),
+        (
+            "included: 1MB, then: 5",
+            "`stop`, or what is different then, such as",
+        ),
+        ("included: 1MB, then: {pay: {}}", "unknown field `pay`"),
+        ("included: 1MB, then: {stop: }", "unknown field `stop`"),
+        ("included: 0B, then: stop", "invalid size \"0B\""),
+        (
+            "included: 1MB, renews_every: 1min, first_renewal: soon, then: stop",
+            "`random`",
+        ),
+        (
+            "included: 1MB, renews_every: , then: stop",
+            "null is not allowed",
+        ),
+    ] {
+        let problems = Scenario::parse(&with_data(data, "", "")).expect_err(data);
+        assert!(
+            problems[0].message.contains(expected),
+            "{data}: {problems:?}"
+        );
+    }
+}
+
+#[test]
+fn data_needs_somebody_who_counts() {
+    let yaml = with_data("included: 1MB, then: stop", "", "").replace(", pcf: {}", "");
+    let message = "a contract with `data` needs `pcf: {}` in `network`, which decides what \
+                   happens when the data is used up";
+    rejects(&yaml, &[("{included", message)]);
+}
+
+#[test]
+fn steps_change_the_data() {
+    let yaml = with_data(
+        "included: 1MB, then: stop",
+        &group("g", 1, 4, "contract: basic"),
+        "a: {at: 1s, who: g, do: add_data, amount: 5kB}, \
+         b: {at: 2s, who: g-1, do: use_up_data}, \
+         c: {at: 3s, who: g, over: 1s, do: use_up_data, amount: 1B}, \
+         d: {at: 4s, who: {contract: basic}, do: renew_data}",
+    );
+    let scenario = parse(&yaml);
+    let actions = scenario.timeline.values().map(|step| {
+        assert!(!step.fault);
+        match &step.what {
+            What::Phones { action, .. } => action.clone(),
+            what => panic!("{what:?}"),
+        }
+    });
+    let expected = [
+        Action::AddData(5_000),
+        Action::UseUpData(None),
+        Action::UseUpData(Some(1)),
+        Action::RenewData,
+    ];
+    assert_eq!(actions.collect::<Vec<_>>(), expected);
+}
+
+#[test]
+fn steps_about_data_have_their_keys() {
+    let step = |step: &str| {
+        let timeline = format!("a: {{at: 1s, who: g, {step}}}");
+        let group = group("g", 1, 4, "contract: basic");
+        with_data("included: 1MB, then: stop", &group, &timeline)
+    };
+    let missing = [("add_data", "this step needs the key `amount`")];
+    rejects(&step("do: add_data"), &missing);
+    let only = "`amount` only belongs to `add_data` and `use_up_data`";
+    for word in ["renew_data", "register"] {
+        rejects(&step(&format!("do: {word}, amount: 5kB")), &[("5kB", only)]);
+    }
+}
+
+/// A step is right if one of its phones can have such a contract.
+#[test]
+fn steps_about_data_are_for_somebody_with_data() {
+    let groups = [
+        group("none", 1, 3, ""),
+        group("other", 11, 3, "contract: fast"),
+        group("basic", 21, 3, "contract: basic"),
+        group("both", 31, 3, "contract: [basic, fast]"),
+        group("tiny", 41, 1, "contract: {basic: 1%, fast: 99%}"),
+        group("by-profile", 51, 8, "profile: [plain, mixed]"),
+    ];
+    let message = "none of these phones has a contract with `data`";
+    let check = |who: &str, is_right: bool| {
+        for step in [
+            "do: renew_data",
+            "do: use_up_data",
+            "do: add_data, amount: 1B",
+        ] {
+            let timeline = format!("a: {{at: 1s, who: {who}, {step}}}");
+            let yaml = with_data("included: 1MB, then: stop", &groups.join(", "), &timeline);
+            if is_right {
+                parse(&yaml);
+            } else {
+                rejects(&yaml, &[(&step[4..], message)]);
+            }
+        }
+    };
+    for who in [
+        "basic",
+        "basic-2",
+        "both",
+        "both-3",
+        "by-profile",
+        "[none, basic]",
+        "{contract: basic}",
+        "{at_gnb: a}",
+        "{of: by-profile, profile: mixed}",
+        "{of: both, contract: [basic, fast]}",
+    ] {
+        check(who, true);
+    }
+    for who in [
+        "none",
+        "none-1",
+        "one",
+        "two",
+        "other",
+        "tiny",
+        "[none, other]",
+        "{contract: fast}",
+        "{of: both, contract: fast}",
+        "{of: by-profile, profile: plain}",
+    ] {
+        check(who, false);
+    }
+    // One problem says enough.
+    for (who, at, message) in [
+        (
+            "nobody",
+            "nobody",
+            "there is no phone or group named nobody",
+        ),
+        ("a", "a", "a is no phone or group of phones"),
+        (
+            "{of: none, contract: basic}",
+            "basic",
+            "nobody who could do this step has such a contract",
+        ),
+    ] {
+        let timeline = format!("a: {{at: 1s, who: {who}, do: renew_data}}");
+        let yaml = with_data("included: 1MB, then: stop", &groups.join(", "), &timeline);
+        rejects(&yaml, &[(at, message)]);
+    }
+    // Nobody at all has data here.
+    let timeline = "a: {at: 1s, who: {at_gnb: a}, do: renew_data}";
+    rejects(&with("", timeline), &[("renew_data", message)]);
+}
+
+#[test]
+fn what_does_not_slow_down_gets_a_hint() {
+    let hints = |then: &str| {
+        let data = format!("included: 1MB, then: {{slow_down: {{{then}}}}}");
+        let yaml = with_data(&data, "", "").replace("  mixed: {contract", "  used: {contract");
+        let (_, hints) = Scenario::parse_with_hints(&yaml).unwrap();
+        let hints = hints.into_iter().map(|hint| hint.message);
+        hints
+            .filter(|hint| hint.contains("slow_down"))
+            .collect::<Vec<_>>()
+    };
+    let hint = |direction: &str, key: &str| {
+        format!(
+            "`{direction}` in the `{key}` of `slow_down` is not less than before, so nothing gets slower"
+        )
+    };
+    let nothing: [String; 0] = [];
+    assert_eq!(
+        hints("session_rate: {uplink: 1Mbps, downlink: 9Mbps}"),
+        nothing
+    );
+    assert_eq!(
+        hints("session_rate: {uplink: 2Mbps}"),
+        [hint("uplink", "session_rate")]
+    );
+    assert_eq!(
+        hints("session_rate: {downlink: 11Mbps}"),
+        [hint("downlink", "session_rate")]
+    );
+    assert_eq!(hints("phone_rate: {uplink: 999Mbps}"), nothing);
+    assert_eq!(
+        hints("phone_rate: {uplink: 1Gbps}"),
+        [hint("uplink", "phone_rate")]
+    );
+}
+
+#[test]
+fn after_the_data_a_phone_can_be_less_important() {
+    let hints = |contract: &str, then: &str| {
+        let data = format!("included: 1MB, then: {{slow_down: {{{then}}}}}");
+        let yaml = with_data(&data, "", "").replace("  mixed: {contract", "  used: {contract");
+        let yaml = yaml.replace(
+            "data: {included: 1MB",
+            &format!("{contract}data: {{included: 1MB"),
+        );
+        let (_, hints) = Scenario::parse_with_hints(&yaml).unwrap();
+        let hints = hints.into_iter().map(|hint| hint.message);
+        let hints: Vec<_> = hints.collect();
+        let about_cells = hints
+            .iter()
+            .any(|hint| hint.contains("no cell ever gets full"));
+        assert_eq!(
+            about_cells,
+            format!("{contract}{then}").contains("serving_priority")
+        );
+        hints
+            .into_iter()
+            .find(|hint| hint.contains("no later than before"))
+    };
+    let hint = |before: u8, after: u8| {
+        Some(format!(
+            "with this in `slow_down`, its traffic goes no later than before in a full cell, because its \
+             `serving_priority` was {before} and is {after} then"
+        ))
+    };
+    for (contract, then, expected) in [
+        ("", "serving_priority: 100", None),
+        ("", "serving_priority: 90", hint(90, 90)),
+        ("", "serving_priority: 80", hint(90, 80)),
+        ("", "five_qi: 8", hint(90, 80)),
+        ("five_qi: 8, ", "five_qi: 9", None),
+        ("five_qi: 8, ", "serving_priority: 85", None),
+        // A priority of its own also counts for another 5QI.
+        ("serving_priority: 50, ", "five_qi: 9", hint(50, 50)),
+        (
+            "serving_priority: 50, ",
+            "five_qi: 9, serving_priority: 60",
+            None,
+        ),
+    ] {
+        assert_eq!(hints(contract, then), expected, "{contract}{then}");
     }
 }

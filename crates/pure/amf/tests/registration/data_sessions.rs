@@ -248,6 +248,7 @@ fn from_gnb(context: SmContextRef, gnb: FromGnb, after: u64) -> UpdateSmContext 
         gnb: Some(gnb),
         user_plane: None,
         handover: None,
+        location: None,
         release: None,
         after: (after > 0).then_some(RequestId(after)),
     }
@@ -334,6 +335,7 @@ fn passes_messages_between_phone_gnb_and_smf() {
         gnb: None,
         user_plane: None,
         handover: None,
+        location: None,
         release: None,
         after: Some(RequestId(1)),
     };
@@ -1249,6 +1251,7 @@ fn suspended(sent: &[Sent]) -> Vec<SmContextRef> {
                 gnb: None,
                 user_plane: Some(UserPlaneState::Deactivated),
                 handover: None,
+                location: None,
                 release: None,
                 after: None,
             };
@@ -1344,6 +1347,7 @@ pub(crate) fn activations(sent: &[Sent]) -> Vec<Request<UpdateSmContext>> {
                 gnb: None,
                 user_plane: Some(UserPlaneState::Activating),
                 handover: None,
+                location: None,
                 release: None,
                 after: None,
             };

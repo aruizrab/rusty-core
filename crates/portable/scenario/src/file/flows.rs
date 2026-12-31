@@ -169,13 +169,13 @@ pub(super) fn into_flows(flows: FlowFiles) -> BTreeMap<Name, Flow> {
 }
 
 impl File {
-    /// All flows, by where they are written together.
     /// All guaranteed rates.
     pub(super) fn guaranteed(&self) -> impl Iterator<Item = (Location, FlowRates)> {
         let flows = self.flows().flat_map(|flows| flows.value.values());
         flows.filter_map(|flow| flow.value.guaranteed())
     }
 
+    /// All flows, by where they are written together.
     pub(super) fn flows(&self) -> impl Iterator<Item = &Spanned<FlowFiles>> {
         let contracts = self.contracts.values();
         let contracts = contracts.filter_map(|contract| contract.value.flows.as_ref());

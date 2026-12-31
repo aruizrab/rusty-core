@@ -3,8 +3,9 @@ use std::slice;
 
 use rusty_core_codec::{
     sbi::nudm::DefaultQos,
-    session::{Ambr, Arp, BitRate},
+    session::{Ambr, Arp},
 };
+use rusty_core_pcf::{Allowance, Change, Limit, Then};
 use rusty_core_scenario::{self as scenario, Contract, Phone, Rates, Scenario, Subscription};
 use rusty_core_types::Supi;
 use rusty_core_udm::{
@@ -19,11 +20,8 @@ use crate::{
 /// The most that all sessions of a phone may use together, after its subscription: 1 Gbit/s each way.
 /// Our choice, more than what its session may use.
 pub(crate) const PHONE_LIMIT: Ambr = {
-    let rate = BitRate::new(1_000_000_000).expect("a valid rate");
-    Ambr {
-        downlink: rate,
-        uplink: rate,
-    }
+    let (uplink, downlink) = Contract::USUAL_PHONE_RATE;
+    Ambr { downlink, uplink }
 };
 
 /// The subscribers that the core of this scenario knows.
@@ -78,6 +76,46 @@ fn qos(contract: &Contract) -> Option<DefaultQos> {
     })
 }
 
+/// How much data the contracts of the phones include, for those with such a contract.
+pub(crate) fn allowances(scenario: &Scenario) -> Vec<(Supi, Allowance)> {
+    let contracts = scenario.contracts.values();
+    if contracts.filter(|contract| contract.data.is_some()).count() == 0 {
+        return Vec::new();
+    }
+    let phones = scenario.members().filter_map(|phone| {
+        let name = phone.contract?;
+        let data = scenario.contracts.get(&name)?.data?;
+        let allowance = Allowance {
+            included: data.included,
+            used_before: data.used_before,
+            renews_every: data.renews_every,
+            first_renewal: data.first_renewal_of(scenario.seed, phone.supi, &name),
+            then: match data.then {
+                scenario::Then::Stop => Then::Stop,
+                scenario::Then::SlowDown {
+                    session_rate,
+                    phone_rate,
+                    five_qi,
+                    serving_priority,
+                } => Then::SlowDown {
+                    session: Change {
+                        uplink: session_rate.uplink,
+                        downlink: session_rate.downlink,
+                        five_qi,
+                        priority: serving_priority,
+                    },
+                    phone: Limit {
+                        uplink: phone_rate.uplink,
+                        downlink: phone_rate.downlink,
+                    },
+                },
+            },
+        };
+        Some((phone.supi, allowance))
+    });
+    phones.collect()
+}
+
 /// What the contract says, and what is usual for the rest.
 fn limit(rates: Rates, usual: Ambr) -> Ambr {
     Ambr {
@@ -107,5 +145,56 @@ pub(crate) const fn method(authentication: scenario::Authentication) -> Method {
     match authentication {
         scenario::Authentication::FiveGAka => Method::FiveGAka,
         scenario::Authentication::EapAkaPrime => Method::EapAkaPrime,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use rusty_core_codec::session::{BitRate, FiveQi, PriorityLevel};
+
+    use super::*;
+
+    #[test]
+    fn a_contract_says_which_rates_come_after_the_data() {
+        let yaml = "format: 2
+seed: 1
+network: {plmn: 999-70, slices: [\"1\"], pcf: {}}
+gnbs: {a: {id: 000001/24, tracking_area: \"000001\"}}
+contracts:
+  c:
+    data:
+      included: 9kB
+      used_before: 1kB
+      then: {slow_down: {session_rate: {uplink: 1kbps, downlink: 2kbps}, phone_rate: {uplink: 3kbps, downlink: 4kbps}, five_qi: 8, serving_priority: 100}}
+  other: {}
+phones: {}
+groups:
+  g: {first_supi: imsi-999700000000001, count: 1, gnbs: [a], contract: c}
+  h: {first_supi: imsi-999700000000002, count: 1, gnbs: [a], contract: other}
+capture: {interfaces: []}
+stop: {at: 1s}
+timeline: {}
+";
+        let scenario = Scenario::parse(yaml).unwrap();
+        let expected = Allowance {
+            included: 9_000,
+            used_before: 1_000,
+            renews_every: None,
+            first_renewal: None,
+            then: Then::SlowDown {
+                session: Change {
+                    uplink: BitRate::new(1_000),
+                    downlink: BitRate::new(2_000),
+                    five_qi: FiveQi::new(8),
+                    priority: PriorityLevel::new(100),
+                },
+                phone: Limit {
+                    uplink: BitRate::new(3_000),
+                    downlink: BitRate::new(4_000),
+                },
+            },
+        };
+        let supi = "imsi-999700000000001".parse().unwrap();
+        assert_eq!(allowances(&scenario), [(supi, expected)]);
     }
 }
