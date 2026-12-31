@@ -26,7 +26,7 @@ use serde::{
 /// `alloc` took a quarter of the core that everybody downloads who opens it in a browser. This is a third as long. It
 /// also needs less memory: a small map has room for what it holds, and one whose keys come in order gets full parts.
 ///
-/// To add or remove an entry takes time for the length of the index too, one step for each 16 to 64 entries. That
+/// To add an entry may move the index too, which has a step for each 16 to 64 entries. That
 /// is little up to some million entries, because the computer moves them all at once.
 #[derive(Clone)]
 pub struct BTreeMap<K, V> {
@@ -43,8 +43,10 @@ struct More<K, V> {
     /// For each part a key that is not larger than its keys, but larger than all before. Next to
     /// each other they are found much faster than in their parts, which are all over the memory.
     heads: Vec<K>,
-    /// Sorted, none empty, and each with at most [`BTreeMap::MOST`] entries.
+    /// Sorted, none empty but for those that are gone, and each with at most [`BTreeMap::MOST`] entries.
     parts: Vec<Vec<(K, V)>>,
+    /// How many of the first parts are empty, because somebody took all that was in them.
+    gone: usize,
     /// How many entries they have.
     len: usize,
 }
@@ -52,10 +54,37 @@ struct More<K, V> {
 type Place = (usize, usize);
 
 impl<K, V> More<K, V> {
+    /// The parts that are still there.
+    fn parts(&self) -> &[Vec<(K, V)>] {
+        &self.parts[self.gone..]
+    }
+
+    /// The parts that are still there, to change them.
+    fn parts_mut(&mut self) -> &mut [Vec<(K, V)>] {
+        &mut self.parts[self.gone..]
+    }
+
     /// Takes out a part.
     fn remove(&mut self, part: usize) -> Vec<(K, V)> {
-        self.heads.remove(part);
-        self.parts.remove(part)
+        if part > 0 {
+            self.heads.remove(self.gone + part);
+            return self.parts.remove(self.gone + part);
+        }
+        // Otherwise a long queue, from which somebody takes one entry after the other, moves all of its index
+        // again and again.
+        let first = mem::take(&mut self.parts[self.gone]);
+        self.gone += 1;
+        if self.gone > self.parts.len() / 2 {
+            self.forget_gone();
+        }
+        first
+    }
+
+    /// Makes the index as short as it can be.
+    fn forget_gone(&mut self) {
+        self.heads.drain(..self.gone);
+        self.parts.drain(..self.gone);
+        self.gone = 0;
     }
 }
 
@@ -118,7 +147,7 @@ impl<K, V> BTreeMap<K, V> {
         let rest = self
             .more
             .as_mut()
-            .map_or(&mut [][..], |more| &mut more.parts);
+            .map_or(&mut [][..], |more| more.parts_mut());
         IterMut(Walk {
             front: self.first.iter_mut(),
             rest: rest.iter_mut(),
@@ -175,6 +204,7 @@ impl<K, V> BTreeMap<K, V> {
     pub fn retain(&mut self, mut keep: impl FnMut(&K, &mut V) -> bool) {
         self.first.retain_mut(|(key, value)| keep(key, value));
         if let Some(more) = &mut self.more {
+            more.forget_gone();
             more.len = 0;
             for part in &mut more.parts {
                 part.retain_mut(|(key, value)| keep(key, value));
@@ -191,15 +221,15 @@ impl<K, V> BTreeMap<K, V> {
     /// The parts after the first.
     #[inline]
     fn rest(&self) -> &[Vec<(K, V)>] {
-        self.more.as_ref().map_or(&[], |more| &more.parts)
+        self.more.as_ref().map_or(&[], |more| more.parts())
     }
 
     /// One of the parts. 0 is the first.
     #[inline]
     fn part(&self, part: usize) -> &Vec<(K, V)> {
-        match part.checked_sub(1) {
-            None => &self.first,
-            Some(part) => &self.rest()[part],
+        match (part.checked_sub(1), &self.more) {
+            (Some(part), Some(more)) => &more.parts[more.gone + part],
+            _ => &self.first,
         }
     }
 
@@ -207,7 +237,7 @@ impl<K, V> BTreeMap<K, V> {
     #[inline]
     fn part_mut(&mut self, part: usize) -> &mut Vec<(K, V)> {
         match (part.checked_sub(1), &mut self.more) {
-            (Some(part), Some(more)) => &mut more.parts[part],
+            (Some(part), Some(more)) => &mut more.parts[more.gone + part],
             _ => &mut self.first,
         }
     }
@@ -216,7 +246,7 @@ impl<K, V> BTreeMap<K, V> {
     fn fill_first(&mut self) {
         if let Some(more) = &mut self.more
             && self.first.is_empty()
-            && !more.parts.is_empty()
+            && !more.parts().is_empty()
         {
             self.first = more.remove(0);
             more.len -= self.first.len();
@@ -235,17 +265,17 @@ impl<K, V> BTreeMap<K, V> {
             return entry;
         };
         more.len -= 1;
-        let entries = &mut more.parts[later];
+        let entries = &mut more.parts[more.gone + later];
         let entry = entries.remove(at);
         if entries.is_empty() {
             more.remove(later);
         } else if entries.len() < Self::MOST / 4
-            && let Some(next) = more.parts.get(later + 1)
+            && let Some(next) = more.parts.get(more.gone + later + 1)
             && next.len() < Self::MOST / 4
         {
             // Otherwise a map that shrinks keeps many parts with few entries.
             let mut next = more.remove(later + 1);
-            more.parts[later].append(&mut next);
+            more.parts[more.gone + later].append(&mut next);
         }
         entry
     }
@@ -272,11 +302,12 @@ impl<K, V> BTreeMap<K, V> {
                 Box::new(More {
                     heads: Vec::new(),
                     parts: Vec::new(),
+                    gone: 0,
                     len: 0,
                 })
             });
-            more.heads.insert(part, head);
-            more.parts.insert(part, other);
+            more.heads.insert(more.gone + part, head);
+            more.parts.insert(more.gone + part, other);
             if part == 0 {
                 more.len += moved;
             }
@@ -300,19 +331,32 @@ impl<K, V> BTreeMap<K, V> {
 }
 
 impl<K: Ord, V> BTreeMap<K, V> {
+    /// The part to which a key belongs, its number, and where in it the key is or belongs.
+    #[inline]
+    fn search<Q: Ord + ?Sized>(&self, key: &Q) -> (&[(K, V)], usize, Result<usize, usize>)
+    where
+        K: Borrow<Q>,
+    {
+        let (mut part, mut entries) = (0, &self.first);
+        if let Some(more) = &self.more {
+            // Parts that are gone still have their place in the index, before all others.
+            let found = more.heads.partition_point(|head| head.borrow() <= key);
+            if found > more.gone {
+                (part, entries) = (found - more.gone, &more.parts[found - 1]);
+            }
+        }
+        let at = entries.binary_search_by(|(other, _)| other.borrow().cmp(key));
+        (entries, part, at)
+    }
+
     /// Where a key is, or where it belongs.
     fn find<Q: Ord + ?Sized>(&self, key: &Q) -> Result<Place, Place>
     where
         K: Borrow<Q>,
     {
-        let mut part = 0;
-        if let Some(more) = &self.more {
-            part = more.heads.partition_point(|head| head.borrow() <= key);
-        }
-        let entries = self.part(part);
-        match entries.binary_search_by(|(other, _)| other.borrow().cmp(key)) {
-            Ok(at) => Ok((part, at)),
-            Err(at) => Err((part, at)),
+        match self.search(key) {
+            (_, part, Ok(at)) => Ok((part, at)),
+            (_, part, Err(at)) => Err((part, at)),
         }
     }
 
@@ -331,12 +375,12 @@ impl<K: Ord, V> BTreeMap<K, V> {
     where
         K: Borrow<Q>,
     {
-        let (part, at) = self.find(key).ok()?;
-        let (key, value) = &self.part(part)[at];
-        Some((key, value))
+        let (entries, _, at) = self.search(key);
+        entries.get(at.ok()?).map(|(key, value)| (key, value))
     }
 
     /// The value of a key, to change it.
+    #[inline]
     #[must_use]
     pub fn get_mut<Q: Ord + ?Sized>(&mut self, key: &Q) -> Option<&mut V>
     where
@@ -347,12 +391,13 @@ impl<K: Ord, V> BTreeMap<K, V> {
     }
 
     /// Whether it has this key.
+    #[inline]
     #[must_use]
     pub fn contains_key<Q: Ord + ?Sized>(&self, key: &Q) -> bool
     where
         K: Borrow<Q>,
     {
-        self.find(key).is_ok()
+        self.get_key_value(key).is_some()
     }
 
     /// Adds an entry, and returns the value that the key had before.
@@ -469,7 +514,7 @@ impl<K: Ord, V> BTreeMap<K, V> {
         let rest = self
             .more
             .as_mut()
-            .map_or(&mut [][..], |more| &mut more.parts);
+            .map_or(&mut [][..], |more| more.parts_mut());
         let parts = core::iter::once(&mut self.first).chain(rest);
         let parts = parts.enumerate().take(end.0 + 1).skip(start.0);
         parts.flat_map(move |(part, entries)| {
@@ -532,6 +577,7 @@ impl<K: Ord, V> BTreeMap<K, V> {
             more: None,
         };
         if let Some(more) = &mut self.more {
+            more.forget_gone();
             let heads = more.heads.split_off(part);
             let parts = more.parts.split_off(part);
             if at == 0 && part > 0 {
@@ -541,7 +587,12 @@ impl<K: Ord, V> BTreeMap<K, V> {
             let count = |parts: &[Vec<_>]| parts.iter().map(Vec::len).sum();
             more.len = count(&more.parts);
             let len = count(&parts);
-            other.more = Some(Box::new(More { heads, parts, len }));
+            other.more = Some(Box::new(More {
+                heads,
+                parts,
+                gone: 0,
+                len,
+            }));
             other.fill_first();
         }
         other
@@ -1075,7 +1126,10 @@ mod tests {
         let parts = || core::iter::once(&map.first).chain(map.rest());
         assert!(parts().all(|part| part.len() <= most));
         assert_eq!(parts().map(Vec::len).sum::<usize>(), map.len());
-        let heads = map.more.as_ref().map_or(&[][..], |more| &more.heads);
+        let heads = map
+            .more
+            .as_ref()
+            .map_or(&[][..], |more| &more.heads[more.gone..]);
         assert_eq!(heads.len(), map.rest().len());
         let mut before = &map.first;
         for (head, part) in heads.iter().zip(map.rest()) {
@@ -1107,7 +1161,10 @@ mod tests {
                         model.entry(key).or_insert(value).0 += 1;
                     }
                     10 => {
-                        assert_eq!(map.pop_first(), model.pop_first());
+                        for _ in 0..other / 4 {
+                            assert_eq!(map.pop_first(), model.pop_first());
+                            check(&map);
+                        }
                     }
                     11 if other < 100 => {
                         map.retain(|key, _| !is_it(*key));

@@ -349,14 +349,19 @@ those of the standard library, in the same code:
 |---|---|---|
 | Download of the core for browsers, compressed | 1,626,044 octets | 1,477,396 octets |
 | Memory for each of 100,000 phones | 8.80 KiB | 8.16 KiB |
-| Time for each of 100,000 phones, median of 8 runs | 216 µs | 202 µs |
-| Instructions for each recorded phone, which CI limits | 5.045 million | 5.065 million |
-| Scheduler with 100,000 nodes | 5.6 million inputs per second | 5.2 million |
+| Time for each of 100,000 phones, median of 4 runs | 206 µs | 194 µs |
+| Instructions for each recorded phone, which CI limits | 5.045 million | 5.058 million |
+| Scheduler with 100,000 nodes | 5.5 million inputs per second | 5.3 million |
+| Scheduler with a million nodes | 5.2 million inputs per second | 4.7 to 5.0 million |
+| Scheduler with three million nodes | 4.9 million inputs per second | 3.2 million |
 | 1,500 recorded phones in Node.js, median of 5 runs | 7.88 s | 7.87 s |
 
-Two things helped the speed. The first part is in the map itself, so a small map needs one allocation. And the index has copies of
+Three things helped the speed. The first part is in the map itself, so a small map needs one allocation. And the index has copies of
 the keys next to each other. Without them each step of a search read another place of the memory, and a run with 100,000
-phones took 12% longer.
+phones took 12% longer. When a part becomes empty at the front, as in a queue, its place in the index stays until half of
+the index is like that. Otherwise each part that goes moves the whole index.
+
+With more entries it falls behind, because an entry in the middle of the index moves half of it.
 
 ## Packets of phones in real networks
 
