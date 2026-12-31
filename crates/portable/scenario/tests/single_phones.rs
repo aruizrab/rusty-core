@@ -437,3 +437,26 @@ fn its_preset_is_written_out() {
     assert!(full.contains("based_on: simple_phone/1"), "{full}");
     assert_eq!(parse(&full).hash(), parse(EXAMPLE).hash());
 }
+
+#[test]
+fn hints_speak_of_a_phone() {
+    let hints = |keys: &str| {
+        let (_, hints) = Scenario::parse_with_hints(&phone(keys)).unwrap();
+        let hints = hints.into_iter().map(|hint| hint.message);
+        hints.collect::<Vec<_>>()
+    };
+    let unused =
+        ["driver", "second", "talker"].map(|name| format!("no phone has the profile {name}"));
+    assert_eq!(hints("gnb: a"), unused);
+    let mut expected = vec![
+        "`mobility` has no effect on this phone, because it does not say where it is, with `position`, \
+         `area` or `points`"
+            .to_owned(),
+    ];
+    expected.extend(unused);
+    assert_eq!(hints("gnb: a, mobility: {model: still}"), expected);
+    // The profile has it.
+    let of_profile = hints("gnb: a, profile: driver");
+    assert_eq!(of_profile.first(), expected.first());
+    assert!(!of_profile.contains(&"no phone has the profile driver".to_owned()));
+}

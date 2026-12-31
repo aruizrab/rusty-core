@@ -372,7 +372,7 @@ the names of the new `phones`, `groups` and `steps`.
 | `Duplicated` | A copy arrives too, `after_ns` later. This row is the cause of the copy only |
 | `Restarted` | The node lost its state and starts again |
 | `Disconnected` | The node and `peer` lost their association. Both get an `N2Lost`, which is no real message, except an AMF that restarts at that moment |
-| `LostUnderWay` | A message to `peer` was lost with the association, or still waited in the cell of a gNB that restarted. `request` in `data` is the row that would have caused its arrival, and `cause` is the `Disconnected` or `Restarted` row |
+| `LostUnderWay` | A message to `peer` was lost with the association, or still waited in the cell of a gNB or in a core function that restarted. `request` in `data` is the row that would have caused its arrival, and `cause` is the `Disconnected` or `Restarted` row |
 
 | `interface` | Between | Content |
 |---|---|---|
@@ -408,7 +408,7 @@ the phones that the scenario lists, then those of each group by their numbers.
 | `group` | Text | Its group, if it is in one |
 | `profile` | Text | Its [profile](scenarios.md#profiles), if it has one |
 | `preset` | Text | The [preset](presets.md) on which its profile builds, such as `simple_phone/1`, if there is one |
-| `values` | JSON | What the seed decided for this phone once and for the whole run, by the key in the scenario. That is whether it sends `real_packets`, if just a share of its group does; its `position` if it stays at a random place, in centimeters to the east (`x`) and north (`y`); and the numbers of its [traffic](scenarios.md#traffic) that it drew once, by the way to each, such as `traffic/video/downlink/rate`: times in nanoseconds, sizes in octets, rates in bits per second |
+| `values` | JSON | What the seed decided for this phone once and for the whole run, by the key in the scenario. That is whether it sends `real_packets`, if just a share of its group does; its `position` if it stays at one place, in centimeters to the east (`x`) and north (`y`); and the numbers of its [traffic](scenarios.md#traffic) that it drew once, by the way to each, such as `traffic/video/downlink/rate`: times in nanoseconds, sizes in octets, rates in bits per second |
 
 This counts the messages that phones of each profile sent:
 
@@ -424,17 +424,19 @@ the Parquet file is the version of its columns, always 1 for now.
 
 ### Limits
 
-Cells and links can carry only so much, if a scenario [sets limits](scenarios.md#limits-of-the-network). Then messages wait for each
+Cells, links and core functions can do only so much, if a scenario [sets limits](scenarios.md#limits-of-the-network). Then messages wait for each
 other, and rows of the kind `limit` say what happens because of that. `limit` in `data` says which one it is:
 
 - **In a cell:** `Downlink` to the phones, `Uplink` from them, or `Phones`, the number of phones that can be connected.
   `node` is the gNB.
 - **On a link:** `N2`, `N3`, `N4`, `N6` or `Xn`. Each direction is a limit of its own: `node` is the sender, and `peer`
   the receiver.
+- **In a core function:** `Function` for its messages, or `UserPlane` for the user packets in a UPF. `node` is the
+  function. In a `Dropped` row, `peer` is who sent the message.
 
 | `name` | Means | `cause` |
 |---|---|---|
-| `Dropped` | A message found no room in the queue of its phone or of the link, or only a part of its packets did. `amount` is what is lost, and `rest` what goes on, if any | What happened to the message before, such as its `sent` row |
+| `Dropped` | A message found no room in the queue of its phone, of the link or of the function, or only a part of its packets did. `amount` is what is lost, and `rest` what goes on, if any | What happened to the message before, such as its `sent` row |
 | `SentAgain` | Signaling found no room on N2 or Xn. As SCTP does, the node sends it again at `at_ns`, after 1 s, then 2 s, 4 s and so on, up to 60 s. Later signaling on this link waits for it, and goes on afterwards as soon as there is room | The same |
 | `Returned` | A message was not sent completely when the phone left the cell, and goes back to its sender with `NotSent`. `amount` has its user packets | The same |
 | `Full` | Something was dropped, or has waited for too long, or a phone was turned away | None |
@@ -460,7 +462,7 @@ way. So the first message of the new one has a number, `attempt` in `data`, and 
 
 ### Where phones are
 
-A phone of a group that [moves](scenarios.md#movement) reports `Measured` at regular times, from when it
+A phone that has a place or [moves](scenarios.md#movement) reports `Measured` at regular times, from when it
 registers on. `data` has:
 
 | Field | Says |

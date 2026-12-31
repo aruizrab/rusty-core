@@ -99,8 +99,8 @@ macro_rules! with_profile_keys {
             #[serde(default, deserialize_with = "present")]
             #[schemars(with = "Name", extend("default" = DATA_NETWORK))]
             pub(super) server: Option<Spanned<Name>>,
-            /// How the phones move from when they first register on, if their group says where they are. If
-            /// absent, each one stays at a random place in the `area` of the group.
+            /// How the phones move from when they first register on, if they or their group say where they are. If
+            /// absent, each one stays at its `position` or at a random place in the `area`.
             #[serde(default, deserialize_with = "present")]
             #[schemars(with = "MobilityFile", transform = without_default)]
             pub(super) mobility: Option<Spanned<MobilityFile>>,
@@ -860,7 +860,7 @@ impl File {
                 }
             }
             if !used.contains(name) {
-                let message = format!("no group has the profile {name}");
+                let message = format!("no phone has the profile {name}");
                 hints.add(profile.referenced, message);
             }
         }
