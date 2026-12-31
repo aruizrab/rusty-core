@@ -240,8 +240,12 @@ pub fn limit_rows() -> impl Iterator<Item = LimitRows> {
             way.into_iter().chain(inside.into_iter().flatten())
         })
         .chain(
-            [EventLimit::Downlink, EventLimit::Uplink, EventLimit::Phones]
-                .map(|limit| rows(limit, Kind::Gnb, None, CHANGES)),
+            [
+                (EventLimit::Downlink, CHANGES),
+                (EventLimit::Uplink, CHANGES),
+                (EventLimit::Phones, &["Refused", "Full", "Free"]),
+            ]
+            .map(|(limit, names)| rows(limit, Kind::Gnb, None, names)),
         )
         .chain(RATES)
 }
@@ -1038,7 +1042,6 @@ pub const REPORTS: &[Reports] = &[
             "PhoneSentAway",
             "PhoneStillRests",
             "ProtectionChanged",
-            "Refused",
             "ReleaseNotAnswered",
             "ReportedByAmf",
             "ReportedByGnb",

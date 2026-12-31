@@ -321,7 +321,7 @@ mod tests {
             // These are rows of the kind `limit`.
             events.retain(|name| {
                 !matches!(&**name, "AboveRate" | "Stopped")
-                    && (kind != Kind::Gnb || !matches!(&**name, "Free" | "Full"))
+                    && (kind != Kind::Gnb || !matches!(&**name, "Free" | "Full" | "Refused"))
             });
             assert_eq!(reports.unwrap().names, events, "{kind:?}");
         }

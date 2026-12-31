@@ -661,7 +661,7 @@ timeline:
   [rate](#rates-that-are-kept), and `included_data` for a phone that is stopped because its [data](#included-data) is used
   up. `{kind: limit, node: town, limit: downlink, name: Full}`
   waits until the cell of `town` is full. [Datasets](datasets.md#limits) lists the names. The rows `Full` and `Free` of a
-  cell or function have no `peer`. A message that only waits has no row, so no step can wait for it.
+  cell or function and `Refused` of a cell have no `peer`. A message that only waits has no row, so no step can wait for it.
   `validate` also refuses a limit that nothing in the file sets. Each direction of a link counts for itself: `node`
   is who sends, `peer` who gets it.
 - **Only the simulation counts**, never a real clock. The same file and seed always give the same run.

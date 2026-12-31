@@ -156,6 +156,7 @@ fn steps_wait_for_what_the_tables_show() {
         "Dropped",
         "Full",
         "Free",
+        "Refused",
     ] {
         assert!(seen.contains(name), "{name} is missing in {seen:?}");
     }
