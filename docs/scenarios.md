@@ -1206,23 +1206,25 @@ timeline:
 |---|---|---|
 | `streams` | The names of the streams in [`traffic`](#traffic) that it carries | Required |
 | `five_qi` | How it is treated, as a 5QI from TS 23.501 table 5.7.4-1. For example, 1 is for calls, 2 for video calls, and 80 for games and other things that need quick answers | Required |
-| `guaranteed` | What it gets also when there is not enough for everybody, as `uplink` and `downlink`. A 5QI with a guaranteed rate needs it, and others cannot have it | No guarantee |
-| `highest` | The most that it may use, in the same way and for the same 5QIs. At least as much as `guaranteed` | It shares the rate of its data session |
+| `guaranteed` | What it gets also when there is not enough for everybody, as `uplink` and `downlink`. A 5QI with a guaranteed rate needs it, and others cannot have it | Nothing is guaranteed |
+| `highest` | The most that it may use, in the same way. The same 5QIs need it, and others cannot have it. At least as much as `guaranteed` | It shares the rate of its data session |
 | `serving_priority` | What goes first in a [full cell](#who-goes-first-in-a-full-cell), 1 to 127. Lower goes first | That of its 5QI |
 | `admission_priority` | Whether it [gets in first](#who-gets-in-when-a-cell-is-full), 1 to 15. Lower gets in first. Only for a 5QI with a guaranteed rate | That of the contract |
 
 - **A flow is in each data session that one of its streams uses**, as long as that is open, also while the streams are
-  quiet. A phone without such a stream does not get it. `validate` prints a hint if nobody does.
+  quiet. A phone without such a stream does not get it. `validate` prints a hint if nobody has one, or if those who do
+  may only use another slice than the step is for.
 - **A flow with a guaranteed rate has a rate of its own**: neither `session_rate` nor `phone_rate` counts it. One without
   shares both with everything else.
 - **With `change_policy`**, the flows come on top of those of the contracts, in the data sessions of `slice`, or in all
   without it. One with the same name replaces the other as a whole. A stream is in one flow only, so of several, the
   newest gets it. Such a step has no `session_rate`, `five_qi`, `serving_priority` or `phone_rate`.
 - **Open data sessions change too**, and lose no packets because of that. The UPF then counts the rate of the
-  data session anew, so for up to two seconds more can pass there than usual. The gNB still counts everything, and drops
+  data session anew, so up to two seconds' worth of it can pass there once more. The gNB still counts everything, and drops
   what is too much for a phone with one data session.
 - At most 15 streams of a data session can be in such flows, because phones have room for 16 packet filters
-  (TS 24.501 §6.4.1.3).
+  (TS 24.501 §6.4.1.3). A stream counts if any contract or step of the file has it in a flow, also if these are never
+  there at the same time.
 - **A [full cell](#who-goes-first-in-a-full-cell) sends what is guaranteed first**, and
   [refuses](#who-gets-in-when-a-cell-is-full) flows for whose guaranteed rate it has no room.
 
@@ -1389,6 +1391,11 @@ soon as `time_to_trigger` has passed. To keep it there, choose a place where nei
 A phone can only be handed over if it has a connection and a data session, and if it can hear the other gNB: `at_gnb`
 can also find phones without a place, or of a group that does not use that gNB. If it can't, its gNB reports
 `HandoverNotStarted` and why. The run goes on, and does not fail because of that.
+
+With a slow link to the core, a phone that has just moved over Xn stays for a while. If the AMF takes more than 3 seconds to
+confirm the move, the gNB has asked it again, and lets the phone go on once each request has its answer, or after 9 seconds
+without one. Until then `hand_over` is refused with `Busy`, and what the phone measures starts no handover. So fast phones
+can be in a bad cell for longer.
 
 The [event tables](datasets.md#where-phones-are) say where each phone was and what it heard. That is a row
 for each phone and measurement, so choose a longer `measure_every` for many phones.

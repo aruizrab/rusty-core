@@ -791,6 +791,11 @@ impl StepFile {
     }
 
     /// The flows that `change_policy` gives.
+    /// The slice that it is about.
+    pub(super) fn slice(&self) -> Option<Snssai> {
+        self.slice.as_ref().map(|slice| slice.value)
+    }
+
     pub(super) const fn flows(&self) -> Option<&Spanned<FlowFiles>> {
         self.flows.as_ref()
     }

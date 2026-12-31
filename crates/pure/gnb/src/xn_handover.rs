@@ -104,6 +104,16 @@ pub(crate) struct Switch {
     tries: u8,
 }
 
+/// The AMF has answered, but was asked more than once. A request that reaches it only after the phone
+/// has moved on would bring the path back here, because it looks like that of a phone that returns.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+pub(crate) struct AskedAgain {
+    /// How many requests have no answer yet.
+    unanswered: u8,
+    /// When no answer comes any more.
+    until: Time,
+}
+
 impl Handovers {
     /// The phone that another gNB names with the number of a try, if that gNB was asked.
     pub(crate) fn asked_for(
@@ -160,6 +170,36 @@ impl Handovers {
             ctx.cancel_timer(timer);
         }
         Some(from)
+    }
+
+    /// The AMF has answered one of the requests to switch a path.
+    fn first_answer(&mut self, id: RanUeNgapId, tries: u8, now: Time) {
+        if tries > 1 {
+            let asked = AskedAgain {
+                unanswered: tries - 1,
+                // The answer to the first request took no longer, so the others do not either.
+                until: now.after(SWITCH_TIMEOUT * u32::from(SWITCH_TRIES)),
+            };
+            self.asked_again.insert(id, asked);
+        }
+    }
+
+    /// Whether this answer belongs to another request to switch the same path.
+    fn is_another_answer(&mut self, id: RanUeNgapId) -> bool {
+        let Some(asked) = self.asked_again.get_mut(&id) else {
+            return false;
+        };
+        asked.unanswered -= 1;
+        if asked.unanswered == 0 {
+            self.asked_again.remove(&id);
+        }
+        true
+    }
+
+    /// Whether a request to switch the path of this phone to here may still be on its way.
+    pub(crate) fn can_be_claimed(&self, id: RanUeNgapId, now: Time) -> bool {
+        let asked = self.asked_again.get(&id);
+        asked.is_some_and(|asked| now < asked.until)
     }
 }
 
@@ -669,9 +709,13 @@ impl Gnb {
             return;
         };
         let Some(from) = self.handovers.end_switch(ran_id, ctx) else {
-            self.unexpected(ctx);
+            if !self.handovers.is_another_answer(ran_id) {
+                self.unexpected(ctx);
+            }
             return;
         };
+        let tries = from.switch.map_or(0, |switch| switch.tries);
+        self.handovers.first_answer(ran_id, tries, ctx.now());
         let here = self.config.cell.as_target();
         if let (Some(context), Some(here)) = (self.handovers.contexts.get_mut(&ran_id), here) {
             context.capabilities = answer.security_capabilities.unwrap_or(context.capabilities);
@@ -761,7 +805,9 @@ impl Gnb {
             return;
         };
         let from = self.handovers.from_xn.get(&ran_id);
-        if from.is_some_and(|from| from.switch.is_some()) {
+        if from.is_some_and(|from| from.switch.is_some())
+            || self.handovers.is_another_answer(ran_id)
+        {
             self.release(ran_id, ReleaseReason::PathNotSwitched, ctx);
         } else {
             self.unexpected(ctx);
