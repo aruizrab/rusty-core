@@ -3,12 +3,15 @@
 use std::time::Duration;
 
 use rusty_core_codec::session::{BitRate, FiveQi};
-use rusty_core_types::{Snssai, Tac, collections::BTreeSet};
+use rusty_core_types::{
+    Snssai, Tac,
+    collections::{BTreeMap, BTreeSet},
+};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    Action, FunctionLimits, LimitChange, Limited, MessageFault, Name, ProfileName, Scenario, Span,
-    Start, as_nanos, is_off,
+    Action, Flow, FunctionLimits, LimitChange, Limited, MessageFault, Name, ProfileName, Scenario,
+    Span, Start, as_nanos, is_off,
 };
 
 /// Something that happens, under its name in [`Scenario::timeline`].
@@ -90,6 +93,8 @@ pub enum What {
     /// All phones may use something else in all their data sessions together. No two steps do that
     /// at the same time.
     ChangePhoneRate(PhoneRate),
+    /// Some streams of phones get flows of their own.
+    ChangeFlows(FlowChange),
     /// A cell or links carry something else. If several steps change the same number, the one that began last counts.
     ChangeLimits(LimitChange),
 }
@@ -208,6 +213,19 @@ pub struct PhoneRate {
     pub downlink: Option<BitRate>,
 }
 
+/// Which streams have flows of their own instead.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[non_exhaustive]
+pub struct FlowChange {
+    /// Only in data sessions of this slice, one of [`Network::slices`](crate::Network::slices). In all if
+    /// absent.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub slice: Option<Snssai>,
+    /// These are added, or replace those with the same name. A stream in one of them is in no other
+    /// flow any more.
+    pub flows: BTreeMap<Name, Flow>,
+}
+
 /// A rate that a step sets.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RateChange {
@@ -215,6 +233,8 @@ pub enum RateChange {
     Sessions(PolicyChange),
     /// That of all data sessions of a phone together.
     Phones(PhoneRate),
+    /// Those of flows of their own.
+    Flows(FlowChange),
 }
 
 /// How the recording of a run calls a step.
@@ -245,6 +265,7 @@ impl Step {
                 Some(RateChange::Sessions(change.clone()))
             }
             What::ChangePhoneRate(rate) => Some(RateChange::Phones(rate.clone())),
+            What::ChangeFlows(change) => Some(RateChange::Flows(change.clone())),
             _ => None,
         }
     }
@@ -267,7 +288,8 @@ impl Step {
             | What::ReleaseSecondGnb(_)
             | What::WithdrawSlice(_)
             | What::ChangePolicy(_)
-            | What::ChangePhoneRate(_) => false,
+            | What::ChangePhoneRate(_)
+            | What::ChangeFlows(_) => false,
         }
     }
 }

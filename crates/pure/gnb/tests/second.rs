@@ -910,6 +910,7 @@ fn modify(number: u8) -> ngap::PduSessionResourceModifyRequest {
     let transfer = ModifyRequestTransfer {
         ambr: None,
         flows: vec![common::flow(1, 8)],
+        released: vec![],
     };
     ngap::PduSessionResourceModifyRequest {
         amf_ue_id: amf_id(7),

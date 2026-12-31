@@ -9,7 +9,10 @@ use rusty_core_setup::{
     AnyNode, CellLimits, Event, LinkKind, LinkLimits, Message, NetworkLimits, Places, Simulation,
     Timer, places,
 };
-use rusty_core_types::{Random, collections::BTreeMap};
+use rusty_core_types::{
+    Random,
+    collections::{BTreeMap, BTreeSet},
+};
 use serde_json::{Value, json};
 
 /// A row, as far as it matters here.
@@ -458,6 +461,88 @@ fn the_tables_say_what_was_more_than_a_rate() {
     assert_eq!(packets % (10_000 - 9_204), 0);
 }
 
+/// The call of the first phone is more than its flow may carry. The operator gives such a flow to the other
+/// one too for a while, and by mistake one that is even smaller.
+const FLOWS: &str = "format: 2
+seed: 1
+network: {plmn: 999-70, slices: [\"1\"], pcf: {}}
+gnbs: {gnb-1: {id: 000001/24, tracking_area: \"000001\"}}
+contracts:
+  plain: {}
+  caller: {flows: {call: {streams: [talk], five_qi: 1, guaranteed: {uplink: 1Mbps, downlink: 1Mbps},
+    highest: {uplink: 1Mbps, downlink: 1Mbps}}}}
+phones: {}
+profiles:
+  person:
+    open_session_after: 100ms
+    traffic:
+      mail: {every: 1s, uplink: {packets: 10, octets: 1000}, downlink: {packets: 10, octets: 1000}}
+      talk: {every: 1s, uplink: {packets: 200, octets: 1000}, downlink: {packets: 200, octets: 1000}}
+groups:
+  first: {count: 1, first_supi: imsi-999700000000001, gnbs: [gnb-1], profile: person, contract: caller}
+  other: {count: 1, first_supi: imsi-999700000000002, gnbs: [gnb-1], profile: person, contract: plain}
+timeline:
+  start: {at: 0s, who: [first, other], do: register}
+  small: {at: 10s, for: 10s, who: pcf, do: change_policy, fault: true, flows: {tiny: {streams: [talk], five_qi: 1,
+    guaranteed: {uplink: 100kbps, downlink: 100kbps}, highest: {uplink: 100kbps, downlink: 100kbps}}}}
+capture: {interfaces: []}
+stop: {at: 30s}
+";
+
+#[test]
+fn the_tables_name_the_flow_that_was_full() {
+    let scenario = Scenario::parse(FLOWS).unwrap();
+    let mut simulation = Simulation::new(&scenario).unwrap();
+    let mut watch = Watch {
+        rows: Rows::new(simulation.steps.clone(), places(&scenario)),
+        names: simulation.names.clone(),
+        said: Vec::new(),
+    };
+    simulation
+        .sim
+        .run_until(Time::from_nanos(30_000_000_000), &mut watch);
+    assert_eq!(simulation.outcome().1, Vec::<String>::new());
+
+    let mut steps = watch.said.iter().filter(|row| row.kind == "step");
+    let small = steps.find(|row| row.data["step"] == "small").unwrap().id;
+    let mut kinds = BTreeMap::<_, (u64, u64)>::new();
+    for row in watch.said.iter().filter(|row| row.kind == "limit") {
+        assert_eq!(row.data["limit"], "FlowRate", "{}", row.data);
+        assert!(row.data["qfi"].as_u64() > Some(1), "{}", row.data);
+        let text = |key: &str| row.data[key].to_string();
+        let what = [&row.node, &text("way"), &text("flow"), &text("steps")].map(Clone::clone);
+        let what = (what, row.peer.clone(), row.label);
+        let (first, last) = kinds.entry(what).or_insert((row.time_ns, 0));
+        *first = row.time_ns.min(*first);
+        *last = row.time_ns;
+    }
+    let kind = |node: &str, way: &str, flow: &str, peer: Option<&str>| {
+        let is_small = flow == "tiny";
+        let steps = if is_small { "[\"small\"]" } else { "null" };
+        let what = [
+            node.to_owned(),
+            format!("\"{way}\""),
+            format!("\"{flow}\""),
+            steps.to_owned(),
+        ];
+        (what, peer.map(ToOwned::to_owned), is_small.then_some(small))
+    };
+    let expected = [
+        kind("gnb-1", "Uplink", "call", Some("first-1")),
+        kind("gnb-1", "Uplink", "tiny", Some("first-1")),
+        kind("gnb-1", "Uplink", "tiny", Some("other-1")),
+        kind("upf", "Downlink", "call", None),
+        kind("upf", "Downlink", "tiny", None),
+    ];
+    assert_eq!(kinds.keys().cloned().collect::<Vec<_>>(), expected);
+    for ((what, ..), (first, last)) in &kinds {
+        if what[2].contains("tiny") {
+            let seconds = [first, last].map(|time| time / 1_000_000_000);
+            assert!(seconds[0] >= 10 && seconds[1] <= 20, "{what:?} {seconds:?}");
+        }
+    }
+}
+
 /// Only the newest step has an effect on a rate, so a row does not have the label of an older fault then.
 #[test]
 fn a_row_names_the_step_that_sets_the_rate() {
@@ -564,4 +649,56 @@ fn rows_say_what_waited_before_somebody_read_them() {
         let rest: Vec<_> = all.iter().filter(|(id, _)| id >= from).cloned().collect();
         assert_eq!(read(*from), rest);
     }
+}
+
+const TWO_FLOWS: &str = "format: 2
+seed: 1
+network: {plmn: 999-70, slices: [\"1\"], pcf: {}}
+gnbs: {gnb-1: {id: 000001/24, tracking_area: \"000001\"}}
+limits: {links: {n2: {delay: 500ms}}}
+contracts:
+  plain: {}
+phones: {}
+profiles:
+  person:
+    open_session_after: 100ms
+    traffic:
+      mail: {every: 1s, uplink: {packets: 200, octets: 1000}, downlink: {packets: 10, octets: 1000}}
+      talk: {every: 1s, uplink: {packets: 200, octets: 1000}, downlink: {packets: 200, octets: 1000}}
+groups:
+  first: {count: 1, first_supi: imsi-999700000000001, gnbs: [gnb-1], profile: person, contract: plain}
+timeline:
+  start: {at: 0s, who: first, do: register}
+  one: {at: 10s, for: 6s, who: pcf, do: change_policy, flows: {early: {streams: [talk], five_qi: 1, guaranteed: &r {uplink: 100kbps, downlink: 100kbps}, highest: *r}}}
+  two: {at: 22s, for: 6s, who: pcf, do: change_policy, flows: {late: {streams: [mail], five_qi: 1, guaranteed: *r, highest: *r}}}
+capture: {interfaces: []}
+stop: {at: 32s}
+";
+
+/// The next flow gets the number of the one before. While the gNB knows it already and the SMF does not know that,
+/// nobody can say its name, and that of the other one would be wrong.
+#[test]
+fn a_flow_never_has_the_name_of_an_earlier_one() {
+    let scenario = Scenario::parse(TWO_FLOWS).unwrap();
+    let mut simulation = Simulation::new(&scenario).unwrap();
+    let mut watch = Watch {
+        rows: Rows::new(simulation.steps.clone(), places(&scenario)),
+        names: simulation.names.clone(),
+        said: Vec::new(),
+    };
+    let end = Time::from_nanos(32_000_000_000);
+    simulation.sim.run_until(end, &mut watch);
+    let rows = watch.said.iter().filter(|row| row.kind == "limit");
+    let mut names = BTreeMap::<_, BTreeSet<_>>::new();
+    for row in rows {
+        let is_second = row.time_ns > 20_000_000_000;
+        let name = row.data["flow"].as_str().map(ToOwned::to_owned);
+        names.entry(is_second).or_default().insert(name);
+    }
+    let some = |name: &str| Some(name.to_owned());
+    let expected = [
+        (false, BTreeSet::from([some("early")])),
+        (true, BTreeSet::from([None, some("late")])),
+    ];
+    assert_eq!(names, BTreeMap::from(expected));
 }

@@ -15,15 +15,17 @@ use std::time::Duration;
 use common::{Bench, Did, config};
 use online::{HOST, PHONE_ADDRESS, accept, id};
 use rusty_core_codec::{
-    load::{Burst, LoadPacket, PORT, port_of},
-    nas::sm::{EstablishmentAccept, PduAddress, ReleaseCommand, SmCause},
+    load::{Burst, LoadPacket, PORT, packets_of, port_of},
+    nas::sm::{
+        Direction, EstablishmentAccept, PacketFilter, PduAddress, QosRule, ReleaseCommand, SmCause,
+    },
     session::{BitRate, FiveQi, FlowRates, SessionType},
     stream::{First, Key, ORDER_PORT, Order, Schedule, Size, Stream},
-    traffic::{Amount, Example, IpPacket},
+    traffic::{Amount, Example, IpPacket, Ipv4Header},
 };
 use rusty_core_node::Time;
 use rusty_core_sim::Sim;
-use rusty_core_types::Random;
+use rusty_core_types::{Qfi, Random};
 use rusty_core_ue::{App, Command, Config, Event, Phone, Traffic, TrafficCounts};
 
 const NOTHING: [Did; 0] = [];
@@ -795,4 +797,61 @@ fn sends_everything_if_it_does_not_enforce_rates() {
     let did = bench.wait(SECOND);
     let (packets, all) = sent(&did);
     assert_eq!(packets[0].amount(), all);
+}
+
+/// TS 24.501 §6.2.5.1.3. The second stream has a flow of its own, and the ping goes with the rest.
+#[test]
+fn a_stream_leaves_in_the_flow_of_its_rule() {
+    let begun_by_host = Stream {
+        uplink: None,
+        ..stream()
+    };
+    let mut bench = Bench::registered_with(Config {
+        traffic: Some(Traffic {
+            until: Time::ZERO.after(10 * SECOND),
+            ..traffic(&[(1, stream()), (1, stream()), (1, begun_by_host)])
+        }),
+        ..config()
+    });
+    let mut accepted = accept();
+    for (id, stream) in [(2, 1), (3, 2)] {
+        let filter = PacketFilter {
+            id: 0,
+            direction: Direction::Both,
+            matches: packets_of(stream).into(),
+        };
+        accepted.qos_rules.push(QosRule {
+            id,
+            default: false,
+            filters: vec![filter],
+            precedence: id,
+            flow: Qfi::new(5 + stream).unwrap(),
+        });
+    }
+    bench.tell(Command::OpenSession {
+        session: id(1),
+        session_type: accepted.session_type,
+        dnn: None,
+    });
+    let mut did = bench.smf_says(1, 1, accepted);
+    did.extend(bench.wait(SECOND));
+    let to = HOST;
+    did.extend(bench.tell(Command::Ping { session: id(1), to }));
+    let sent = did.iter().filter_map(|did| match did {
+        Did::Packet(_, flow, packet) => {
+            let header = Ipv4Header::decode(&packet.octets).unwrap();
+            Some((header.ports.map(|(from, _)| from), flow.get()))
+        }
+        _ => None,
+    });
+    let port = |stream| Some(port_of(stream));
+    let expected = [
+        (port(2), 7),
+        (port(0), 5),
+        (port(0), 5),
+        (port(1), 6),
+        (port(1), 6),
+        (None, 5),
+    ];
+    assert_eq!(sent.collect::<Vec<_>>(), expected);
 }

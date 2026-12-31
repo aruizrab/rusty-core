@@ -8,7 +8,7 @@ use rusty_core_types::PduSessionId;
 use serde::{Deserialize, Serialize};
 
 use crate::traffic::Due;
-use crate::{Ctx, Event, Phone, SendFailure, State};
+use crate::{Ctx, Event, Phone, SendFailure, State, ping};
 
 /// How much can wait at once, besides as many bursts of streams that a change hid and as many ends of streams. Those
 /// are apart, so that the orders of new streams always have a place. This is our choice.
@@ -111,14 +111,20 @@ impl Phone {
             what,
             since,
         } = unsent;
-        let way = self.way_out(session).map_err(|reason| match &self.state {
-            State::Registered(registered)
-                if reason == SendFailure::NoUserPlane && registered.asks_for_nothing() =>
-            {
-                SendFailure::Pausing
-            }
-            _ => reason,
-        });
+        let packet = match what {
+            What::Ping(to) => ping::header(to),
+            What::Traffic(due) => self.header_of(due),
+        };
+        let way = self
+            .way_of(session, packet)
+            .map_err(|reason| match &self.state {
+                State::Registered(registered)
+                    if reason == SendFailure::NoUserPlane && registered.asks_for_nothing() =>
+                {
+                    SendFailure::Pausing
+                }
+                _ => reason,
+            });
         match (what, way) {
             (What::Ping(to), Ok(way)) => self.ping((session, to), since, way, ctx),
             (What::Traffic(due), Ok(way)) => self.send_burst((session, due), way, ctx),

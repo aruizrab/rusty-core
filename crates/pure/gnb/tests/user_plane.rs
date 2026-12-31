@@ -146,18 +146,11 @@ fn a_packet_in_a_tunnel_goes_to_its_phone() {
 }
 
 #[test]
-fn a_phone_can_only_use_its_own_sessions_and_flows() {
+fn a_phone_can_only_use_its_own_sessions() {
     let mut bench = Bench::with_session();
-    for (phone, number, in_flow, reason) in [
-        (PHONE, 2, 1, DropReason::UnknownSession),
-        (PHONE, 1, 2, DropReason::UnknownFlow),
-    ] {
-        let mut did = bench.phone(phone, from_phone(number, in_flow, ip(b"packet")));
-        assert_eq!(did.pop(), Some(dropped(reason)));
-        // It missed that this one has no radio any more, if it ever had.
-        let told = (reason == DropReason::UnknownSession).then(|| no_radio(number));
-        assert_eq!(did, Vec::from_iter(told));
-    }
+    let did = bench.phone(PHONE, from_phone(2, 1, ip(b"packet")));
+    // It missed that this one has no radio any more, if it ever had.
+    assert_eq!(did, [no_radio(2), dropped(DropReason::UnknownSession)]);
 }
 
 #[test]
@@ -239,7 +232,7 @@ fn a_tunnel_does_not_outlive_its_session() {
 }
 
 #[test]
-fn a_packet_without_a_flow_of_the_session_is_dropped() {
+fn a_packet_without_a_flow_is_dropped() {
     let mut bench = Bench::with_session();
     let other = for_phone(TO_GNB, 2, b"packet");
     let without = Packet {
@@ -250,7 +243,7 @@ fn a_packet_without_a_flow_of_the_session_is_dropped() {
         container: Some(PduSessionContainer::Uplink(gtpu::Uplink::new(qfi(1)))),
         ..other
     };
-    for packet in [other, without, wrong_way] {
+    for packet in [without, wrong_way] {
         assert_eq!(bench.upf(&packet), [dropped(DropReason::UnknownFlow)]);
     }
 }

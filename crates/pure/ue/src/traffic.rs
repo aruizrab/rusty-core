@@ -12,7 +12,8 @@ use core::time::Duration;
 use rusty_core_codec::{
     load::{self, Burst, LoadPacket, port_of, stream_of},
     stream::{Key, ORDER_PORT, Order, Place, Schedule},
-    traffic::{Amount, IpPacket},
+    traffic::{Amount, IpPacket, Ipv4Header},
+    udp::UDP,
 };
 use rusty_core_node::{Time, TimerId};
 use rusty_core_types::{PduSessionId, Qfi, mix};
@@ -52,7 +53,7 @@ pub(crate) struct OwnTraffic {
     shown: u64,
     /// How many changes there were, so that the same one is not the same again.
     begun: u64,
-    /// What arrives at each port, also for streams that ended.
+    /// What arrives at each port, also for streams that ended. The first ones are for its own streams.
     lines: Vec<Line>,
     /// Streams of hosts that ended, as long as they do not begin again.
     ending: Vec<Ending>,
@@ -298,6 +299,30 @@ impl OwnTraffic {
         last.map_or(&mut self.own, |(_, layer)| layer)
     }
 
+    /// To which host something goes, from which line, and whether it is an order.
+    fn way_of(&self, due: Due) -> Option<(Ipv4Addr, u8, bool)> {
+        match due {
+            Due::Burst { stream, .. } => {
+                let layer = self.layer();
+                let (app, progress) = layer.get(stream)?;
+                Some((
+                    layer.traffic.host,
+                    progress.line,
+                    app.stream.uplink.is_none(),
+                ))
+            }
+            Due::Left(number) => {
+                let left = self.left.iter().find(|left| left.number == number)?;
+                Some((left.host, left.line, false))
+            }
+            Due::End(stream) => {
+                let mut ending = self.ending.iter();
+                let ending = ending.find(|ending| ending.schedule.key.stream == stream)?;
+                Some((ending.host, ending.line(), true))
+            }
+        }
+    }
+
     fn progress(&mut self, stream: u8) -> Option<&mut Progress> {
         self.layer_mut().progress.get_mut(usize::from(stream))
     }
@@ -340,15 +365,21 @@ impl OwnTraffic {
 
     /// Gives each stream that is shown from now on a line that neither these nor the ones before use, and
     /// for which nothing is still on its way, or that would count for the new one.
+    ///
+    /// The phone's own streams keep theirs, which no other one gets: the core knows them by these ports if they
+    /// have a flow of their own. What still comes by an earlier order is theirs too, and has other numbers.
     fn give_lines(&mut self, before: &[u8], now: Time) {
         for line in before {
             if let Some(line) = self.lines.get_mut(usize::from(*line)) {
                 line.hidden_at = now;
             }
         }
-        let layer = self.changes.last().map_or(&self.own, |(_, layer)| layer);
+        let Some((_, layer)) = self.changes.last() else {
+            return;
+        };
         let others = (0..=u8::MAX).zip(&self.lines);
         let mut others: Vec<_> = others
+            .skip(self.own.progress.len())
             .filter(|(number, _)| !before.contains(number))
             .map(|(number, line)| {
                 let is_free = line.is_free(now) && self.left.iter().all(|left| left.line != number);
@@ -463,6 +494,7 @@ impl OwnTraffic {
                 continue;
             }
             let line = self.lines.get_mut(usize::from(progress.line));
+            // Of its own streams, all orders were for the same line anyway.
             let is_known = line.as_ref().is_some_and(|line| line.arrivals.end() > 0);
             let packets = ordered.take_back(line, &mut self.counts, ctx.now());
             let whose = (app.session, layer.traffic.host);
@@ -569,6 +601,11 @@ impl Ending {
             self.places = places;
         }
         all.push(self);
+    }
+
+    /// The newest line of the stream.
+    fn line(&self) -> u8 {
+        self.places.last().map_or(0, |(line, _)| *line)
     }
 
     /// Whether the host sent a packet with this number to this line by an order for the stream.
@@ -935,6 +972,21 @@ impl Phone {
         }
     }
 
+    /// What a flow is chosen by for a burst, an order or the end of a stream.
+    pub(crate) fn header_of(&self, due: Due) -> Ipv4Header {
+        let way = self.traffic.as_ref().and_then(|own| own.way_of(due));
+        // What is gone by now is not sent.
+        let (host, line, is_order) = way.unwrap_or((Ipv4Addr::UNSPECIFIED, 0, false));
+        let port = if is_order { ORDER_PORT } else { load::PORT };
+        Ipv4Header {
+            traffic_class: 0,
+            protocol: UDP,
+            source: Ipv4Addr::UNSPECIFIED,
+            destination: host,
+            ports: Some((port_of(line), port)),
+        }
+    }
+
     fn report_not_sent(
         &mut self,
         (session, stream): (PduSessionId, Arc<str>),
@@ -1096,7 +1148,7 @@ impl Phone {
         let ending =
             ending.find(|ending| ending.told == Told::Due && ending.schedule.key.stream == stream);
         let Some(ending) = ending else { return };
-        let line = ending.places.last().map_or(0, |(line, _)| *line);
+        let line = ending.line();
         let order = Order {
             source: SocketAddrV4::new(from, port_of(line)),
             destination: SocketAddrV4::new(ending.host, ORDER_PORT),
@@ -1193,8 +1245,7 @@ impl Phone {
         packet: &IpPacket,
         ctx: &mut Ctx<'_>,
     ) -> bool {
-        let (Ok((address, _)), Some(load)) =
-            (self.way_out(session), LoadPacket::decode(&packet.octets))
+        let (Ok(address), Some(load)) = (self.way_out(session), LoadPacket::decode(&packet.octets))
         else {
             return false;
         };

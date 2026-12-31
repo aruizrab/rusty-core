@@ -667,6 +667,7 @@ version = "0.7.0"
 dependencies = [
  "rusty-core-codec",
  "rusty-core-node",
+ "rusty-core-types",
  "serde",
 ]
 
@@ -784,6 +785,7 @@ dependencies = [
  "rand_core",
  "rusty-core-crypto",
  "rusty-core-node",
+ "rusty-core-types",
  "serde",
 ]
 
@@ -821,6 +823,7 @@ dependencies = [
  "rand_chacha",
  "rand_core",
  "rusty-core-node",
+ "rusty-core-types",
  "serde",
 ]
 

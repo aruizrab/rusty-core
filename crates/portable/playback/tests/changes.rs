@@ -738,6 +738,25 @@ fn each_step_with_several_upfs_does_the_same_when_it_is_added_later() {
     assert_eq!(each_step_later(yaml), 6);
 }
 
+/// The PCF learns of phones and their streams when a step can be about them for the first time.
+#[test]
+fn each_step_with_flows_does_the_same_when_it_is_added_later() {
+    let flows = "flows: {small: {streams: [call], five_qi: 2, guaranteed: {uplink: 500kbps, \
+                 downlink: 500kbps}, highest: {uplink: 500kbps, downlink: 500kbps}}}";
+    let step = format!("  help: {{at: 10s, for: 4s, who: pcf, do: change_policy, {flows}}}\n");
+    let yaml = include_str!("../../../../scenarios/calls.yaml");
+    let help = yaml.find("  help:\n").unwrap();
+    let end = yaml.find("capture:\n").unwrap();
+    let yaml = format!("{}{step}\n{}", &yaml[..help], &yaml[end..]);
+    let yaml = yaml.replace("at: 40s", "at: 16s");
+    assert_eq!(each_step_later(&yaml), 2);
+    // Without a contract that has flows, the PCF knows nothing of them before.
+    let flows = yaml.find("    flows:\n").unwrap();
+    let end = yaml.find("phones: {}").unwrap();
+    let without = format!("{}{}", &yaml[..flows], &yaml[end..]);
+    assert_eq!(each_step_later(&without), 2);
+}
+
 #[test]
 fn each_outage_does_the_same_when_it_is_added_later() {
     assert_eq!(each_step_later(SLICES), 3);
@@ -1544,4 +1563,43 @@ fn a_contract_that_is_added_makes_all_rates_count() {
         nodes,
         BTreeSet::from(["\"old-1\"", "\"upf\""].map(str::to_owned))
     );
+}
+
+/// The PCF knows the streams of new phones too, whatever holds at that time.
+#[test]
+fn new_phones_have_the_flows_of_their_contract_and_of_steps() {
+    let yaml = include_str!("../../../../scenarios/calls.yaml");
+    let mut playback = start(yaml);
+    let mut lines = Lines::new(&playback);
+    play_to(&mut playback, 15_000, &mut lines);
+    let group = |name: &str, first: u32, contract: &str| {
+        format!(
+            "  {name}: {{count: 1, first_supi: imsi-999700000000{first}, gnbs: [gnb-1], profile: person, \
+             contract: {contract}, real_packets: \"0%\"}}\n"
+        )
+    };
+    let added = format!(
+        "groups:\n{}{}timeline: {{join: {{at: 0s, who: [rich, poor], do: register}}}}",
+        group("rich", 101, "caller"),
+        group("poor", 102, "plain"),
+    );
+    change(&mut playback, &added, &mut lines);
+    to_the_end(&mut playback, &mut lines);
+    let flows = |phone: u32| -> Vec<(u64, u64)> {
+        let rows = lines.json().filter(|row| {
+            let name = row["name"].as_str().unwrap_or_default();
+            let is_said = ["DataSessionOpened", "DataSessionChanged"].contains(&name);
+            is_said && row["data"]["supi"] == format!("imsi-999700000000{phone}")
+        });
+        let of = |row: Value| {
+            let flows = row["data"]["flows"].as_array().map_or(0, Vec::len);
+            (
+                row["time_ns"].as_u64().unwrap() / 1_000_000_000,
+                flows as u64,
+            )
+        };
+        rows.map(of).collect()
+    };
+    assert_eq!(flows(101), [(15, 1)]);
+    assert_eq!(flows(102), [(15, 0), (20, 1), (30, 0)]);
 }
