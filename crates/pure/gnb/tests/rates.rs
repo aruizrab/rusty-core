@@ -117,10 +117,12 @@ fn passed(did: &[Did], number: u8, direction: Way) -> Passed {
             Did::Reported(Event::AboveRate {
                 phone,
                 session: of,
+                slice,
                 way,
                 rate,
                 amount,
             }) => {
+                assert_eq!(*slice, Some("1".parse().unwrap()));
                 assert_eq!((*phone, *of, *way), (PHONE, session(number), direction));
                 assert_eq!(amount.octets, amount.packets * 1000);
                 assert_eq!(dropped.replace((amount.packets, *rate)), None);
@@ -210,6 +212,7 @@ fn single_packets_count_as_their_size() {
     let dropped = Event::AboveRate {
         phone: PHONE,
         session: session(1),
+        slice: Some("1".parse().unwrap()),
         way: Way::Uplink,
         rate: Rate::Phone,
         amount: Amount {

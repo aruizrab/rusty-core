@@ -291,7 +291,7 @@ numbers have no sign. They can need all 64 bits, also in `data`, so do not read 
 | `reported` | The node says that its state changed, or that something went wrong | What the node was handling |
 | `fault` | A [fault](scenarios.md#faults) of the scenario struck a message of the node, or the node itself | The `sent` row of the message, or the `fault` that struck it before. None if it struck a node |
 | `step` | A [step](scenarios.md#steps) of the scenario, or a part of one, begins, is undone or never begins, or one with `fault: false` struck a message or node | None if it struck nothing, or the `Changed` row that added it later. Otherwise as for `fault` |
-| `limit` | Something in the network [got full](#limits), or dropped or gave back a message because of that | Depends on `name` |
+| `limit` | Something in the network [got full](#limits), or dropped or gave back a message because of that, or packets were more than a rate | Depends on `name` |
 | `measured` | An interval is over, and this is a [measurement](#measurements) of the node | The last event that changed the value. None if there was none |
 
 Apart from what a node says when it starts, `octets` and `data` are only where a message is
@@ -426,7 +426,7 @@ the phones that the scenario lists, then those of each group by their numbers.
 | `group` | Text | Its group, if it is in one |
 | `profile` | Text | Its [profile](scenarios.md#profiles), if it has one |
 | `preset` | Text | The [preset](presets.md) on which its profile builds, such as `simple_phone/1`, if there is one |
-| `values` | JSON | What the seed decided for this phone once and for the whole run, by the key in the scenario. That is whether it sends `real_packets`, if just a share of its group does; its `position` if it stays at one place, in centimeters to the east (`x`) and north (`y`); and the numbers of its [traffic](scenarios.md#traffic) that it drew once, by the way to each, such as `traffic/video/downlink/rate`: times in nanoseconds, sizes in octets, rates in bits per second |
+| `values` | JSON | What the seed decided for this phone once and for the whole run, by the key in the scenario. That is whether it sends `real_packets`, if just a share of its group does; the name of its [`contract`](scenarios.md#contracts), if it has one; its `position` if it stays at one place, in centimeters to the east (`x`) and north (`y`); and the numbers of its [traffic](scenarios.md#traffic) that it drew once, by the way to each, such as `traffic/video/downlink/rate`: times in nanoseconds, sizes in octets, rates in bits per second |
 
 This counts the messages that phones of each profile sent:
 
@@ -471,6 +471,16 @@ A burst that stands for many packets can arrive in parts. Each has a `received` 
 and says in `stands_for` how many packets it is and how many of the burst came `before`. `over_ns` is how long it took
 at its last limit, because its packets went one after the other. The part arrives with the last of them.
 
+Rows with `SessionRate` or `PhoneRate` as `limit` say that packets were more than a [rate](scenarios.md#rates-that-are-kept)
+of a data session, or of all those of a phone together. They are always `Dropped`, and nothing waits. `node` is the
+phone, gNB or UPF that dropped them. At a gNB, `peer` is the phone. In `data`:
+
+- `way` is `Uplink` if they came from the phone, and `Downlink` if they were for it.
+- `amount` is what was lost. What fits of a burst goes on, with a `sent` row of its own.
+- `slice` is that of their data session, and `session` how `node` numbers it, as in its other rows.
+- `steps` has the step with [`change_policy`](scenarios.md#policies-that-change) that sets this rate for the slice and
+  direction now, which is the newest if several do. If it is a fault, the row has its [label](#labels). Without any, it is a usual rate or that of the contract.
+
 A gNB reports `PhoneRejected` for each phone that it turns away. If it has no room, `wait` says how many seconds the
 phone has to wait.
 
@@ -486,9 +496,10 @@ A phone can [rest](scenarios.md#quiet-phones) while the core takes it for connec
 |---|---|---|
 | It is quiet, and rests | `Rests` | `PhoneRests` |
 | Something comes for it | | `RestingPhoneCalled`, for each call |
-| It comes back. `cause` says why: `Called`, `Signaling` or `Data`, or `Update` if it wanted to say that it is still there but cannot go on resting | `Resumed` | `PhoneResumed` |
+| It comes back. `cause` says why: `Called`, `Signaling` or `Data`, or `Update` if it wanted to say that it is still there but cannot go on resting. `from` has the gNB where it rested if that is another one | `Resumed` | `PhoneResumed` |
+| It comes to another gNB, which asks the last one about it | | `RestingPhoneWanted`, and the last gNB `RestingPhoneGone` if it gives the phone away. The path of its packets is switched as in a [handover](#where-phones-are) |
 | It says that it is still there | | `PhoneStillRests` |
-| It is at another gNB, or its gNB forgot it. Then it connects anew | `NotResumed` | `PhoneNotResumed` |
+| The gNB cannot take it back: it cannot ask the last one, has no room, or somebody forgot the phone. Then it connects anew | `NotResumed` | `PhoneNotResumed` |
 | It does not come | | `PhoneReleased` with the reason `NotReached` |
 | It sends something without asking, more than 60 ms after its gNB let it rest. It has not heard that, because a message got lost or the cell has a long delay | | `PhoneReleased` with the reason `MissedRest` |
 
@@ -539,14 +550,14 @@ them. It leads to a row of one of these kinds:
 
 - a `fault` row, with the name of the step in `data`
 - the row in which a phone reports that it `Misbehaves`, with how it does in `data`
-- a `step` row, with the name of the step in `data`, if another step is a fault, such as a `withdraw_slice` or
-  `change_limits` with `fault: true`, or if a fault is undone
+- a `step` row, with the name of the step in `data`, if another step is a fault, such as a `withdraw_slice`,
+  `change_policy` or `change_limits` with `fault: true`, or if a fault is undone
 
 A step with `fault: false` gets no labels.
 
 Labels come from causes. The only exception are the rows `Dropped`, `SentAgain`, `Full` and `Free` of a
-[limit](#limits) that a step with `change_limits` and `fault: true` changes: until it is undone, they lead to the `step`
-row in which it began, or the newest of several. The label of any other row is, in this order:
+[limit](#limits) or rate that a step with `fault: true` changes: until it is undone, they lead to the `step`
+row in which it began, or the newest of several. For a rate, only the step that sets it now counts. The label of any other row is, in this order:
 
 1. its `cause`, if that is a `fault` row, or a `step` row of the third kind above
 2. a `Misbehaves` row before it with the same `cause`, because a phone reports this first and then

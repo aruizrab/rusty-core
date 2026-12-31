@@ -130,7 +130,7 @@
         },
         {
           "const": "change_policy",
-          "description": "The PCF lets the data sessions of a slice do more or less, or treats them in another way.\nNeeds at least one of `uplink`, `downlink` and `five_qi`. Or it lets whole phones do more\nor less, with `phone_rate`.",
+          "description": "The PCF lets the data sessions of a slice do more or less, or treats them in another way.\nNeeds `session_rate`, `five_qi` or both. Or it lets whole phones do more\nor less, with `phone_rate`.",
           "type": "string"
         },
         {
@@ -245,7 +245,7 @@
       "additionalProperties": false,
       "properties": {
         "delay": {
-          "$ref": "#/$defs/TimeOrNone",
+          "$ref": "#/$defs/DelayOrNone",
           "description": "How long everything takes from when it is sent until it arrives."
         },
         "downlink": {
@@ -271,6 +271,19 @@
       "anyOf": [
         {
           "$ref": "#/$defs/Count"
+        },
+        {
+          "$ref": "#/$defs/ShareText"
+        },
+        {
+          "$ref": "#/$defs/NoLimit"
+        }
+      ]
+    },
+    "ChangedDelay": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Delay"
         },
         {
           "$ref": "#/$defs/ShareText"
@@ -320,6 +333,17 @@
             }
           ],
           "description": "How these phones and the core authenticate each other."
+        },
+        "contract": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/NameMix"
+            },
+            {
+              "const": "none"
+            }
+          ],
+          "description": "The contracts of these phones, from the section `contracts`, which say what the network\nlets them do. Does not go with `slice`. If absent, they have the usual rates."
         },
         "mobility": {
           "anyOf": [
@@ -558,6 +582,10 @@
           "$ref": "#/$defs/Names",
           "description": "Only phones that use one of these gNBs when the step begins."
         },
+        "contract": {
+          "$ref": "#/$defs/Names",
+          "description": "Only phones with one of these contracts. That is decided before `share` and `count`."
+        },
         "count": {
           "description": "Exactly so many of them. The seed and the name of the step decide which ones.",
           "format": "uint32",
@@ -622,6 +650,21 @@
         }
       ]
     },
+    "Contract": {
+      "additionalProperties": false,
+      "description": "What the network lets a phone do. As soon as a file has contracts, phones, gNBs and UPFs keep to\nall rates, also to the usual ones of phones without a contract.",
+      "properties": {
+        "phone_rate": {
+          "$ref": "#/$defs/Rates",
+          "description": "The most that all data sessions of a phone may use together. If absent, 1 Gbit/s in each\ndirection."
+        },
+        "session_rate": {
+          "$ref": "#/$defs/Rates",
+          "description": "The most that each data session may use. If absent, 50 Mbit/s up and 100 Mbit/s down."
+        }
+      },
+      "type": "object"
+    },
     "Count": {
       "description": "A number, at least 1.",
       "format": "uint32",
@@ -632,6 +675,27 @@
       "anyOf": [
         {
           "$ref": "#/$defs/Count"
+        },
+        {
+          "$ref": "#/$defs/NoLimit"
+        }
+      ]
+    },
+    "Delay": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Time"
+        },
+        {
+          "$ref": "#/$defs/TimeEachTime"
+        }
+      ],
+      "description": "A time that is always the same, or how it varies."
+    },
+    "DelayOrNone": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Delay"
         },
         {
           "$ref": "#/$defs/NoLimit"
@@ -1010,6 +1074,10 @@
           "default": "5g_aka",
           "description": "How these phones and the core authenticate each other."
         },
+        "contract": {
+          "$ref": "#/$defs/NameMix",
+          "description": "The contracts of these phones, from the section `contracts`, which say what the network\nlets them do. Does not go with `slice`. If absent, they have the usual rates."
+        },
         "count": {
           "description": "How many phones the group has. All groups together have at most 500000.",
           "format": "uint32",
@@ -1048,7 +1116,7 @@
           "type": "array"
         },
         "profile": {
-          "$ref": "#/$defs/Mix",
+          "$ref": "#/$defs/ProfileNameMix",
           "description": "The profiles of the phones, from the section `profiles`. A group without this key can have\nthe keys of a profile itself."
         },
         "real_packets": {
@@ -1215,7 +1283,7 @@
       "description": "What each direction of a link can carry.",
       "properties": {
         "delay": {
-          "$ref": "#/$defs/TimeOrNone",
+          "$ref": "#/$defs/DelayOrNone",
           "description": "How long everything takes from when it is sent until it arrives."
         },
         "queue": {
@@ -1258,36 +1326,6 @@
         }
       },
       "type": "object"
-    },
-    "Mix": {
-      "anyOf": [
-        {
-          "$ref": "#/$defs/ProfileName",
-          "description": "All phones have this one."
-        },
-        {
-          "description": "Each of these has the same number of phones, or one more than others.",
-          "items": {
-            "$ref": "#/$defs/ProfileName"
-          },
-          "maxItems": 100,
-          "minItems": 1,
-          "type": "array",
-          "uniqueItems": true
-        },
-        {
-          "additionalProperties": false,
-          "description": "Each of these has its share of the phones.",
-          "minProperties": 1,
-          "patternProperties": {
-            "^([a-z0-9-]{1,63}|[a-z0-9_]{1,63}/[1-9][0-9]{0,3})$": {
-              "$ref": "#/$defs/Percent"
-            }
-          },
-          "type": "object"
-        }
-      ],
-      "description": "Which profiles the phones of a group have: the name of one, a list of names for equal parts, or names with\nshares that add up to 100%. Which phone has which one is random, but how many is not."
     },
     "MobilityFile": {
       "additionalProperties": false,
@@ -1336,6 +1374,36 @@
       "description": "Name of a gNB, a UPF, a server, a phone, a group or a step: 1 to 63 lowercase letters, digits and hyphens.",
       "pattern": "^[a-z0-9-]{1,63}$",
       "type": "string"
+    },
+    "NameMix": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Name",
+          "description": "All phones have this one."
+        },
+        {
+          "description": "Each of these has the same number of phones, or one more than others.",
+          "items": {
+            "$ref": "#/$defs/Name"
+          },
+          "maxItems": 100,
+          "minItems": 1,
+          "type": "array",
+          "uniqueItems": true
+        },
+        {
+          "additionalProperties": false,
+          "description": "Each of these has its share of the phones.",
+          "minProperties": 1,
+          "patternProperties": {
+            "^[a-z0-9-]{1,63}$": {
+              "$ref": "#/$defs/Percent"
+            }
+          },
+          "type": "object"
+        }
+      ],
+      "description": "Which profiles or contracts phones have: the name of one, a list of names for equal parts, or names with\nshares that add up to 100%. Which phone has which one is random, but how many is not."
     },
     "Names": {
       "anyOf": [
@@ -1745,6 +1813,10 @@
           "default": "5g_aka",
           "description": "How these phones and the core authenticate each other."
         },
+        "contract": {
+          "$ref": "#/$defs/Name",
+          "description": "The contract of the phone, from the section `contracts`, which says what the network lets it do. Does not go with `slice`. If absent, it has the usual rates."
+        },
         "gnb": {
           "$ref": "#/$defs/Name",
           "description": "Name of the gNB it connects to. Either this or `gnbs` is needed."
@@ -1829,21 +1901,6 @@
       ],
       "type": "object"
     },
-    "PhoneRate": {
-      "additionalProperties": false,
-      "description": "What a phone may use in both directions. At least one of them.",
-      "properties": {
-        "downlink": {
-          "$ref": "#/$defs/Rate",
-          "description": "The most that it may receive. As before if absent."
-        },
-        "uplink": {
-          "$ref": "#/$defs/Rate",
-          "description": "The most that it may send. As before if absent."
-        }
-      },
-      "type": "object"
-    },
     "Phones": {
       "description": "A number of phones, at least 1.",
       "format": "uint32",
@@ -1898,6 +1955,10 @@
           "$ref": "#/$defs/ProfileName",
           "description": "The preset whose values are written out in this profile. This only informs."
         },
+        "contract": {
+          "$ref": "#/$defs/NameMix",
+          "description": "The contracts of these phones, from the section `contracts`, which say what the network\nlets them do. Does not go with `slice`. If absent, they have the usual rates."
+        },
         "mobility": {
           "$ref": "#/$defs/MobilityFile",
           "description": "How the phones move from when they first register on, if they or their group say where they are. If\nabsent, each one stays at its `position` or at a random place in the `area`."
@@ -1949,6 +2010,36 @@
       "description": "The name of a profile. That of a preset has its version, such as `simple_phone/1`. Any other is\nlike a [`Name`].",
       "pattern": "^([a-z0-9-]{1,63}|[a-z0-9_]{1,63}/[1-9][0-9]{0,3})$",
       "type": "string"
+    },
+    "ProfileNameMix": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ProfileName",
+          "description": "All phones have this one."
+        },
+        {
+          "description": "Each of these has the same number of phones, or one more than others.",
+          "items": {
+            "$ref": "#/$defs/ProfileName"
+          },
+          "maxItems": 100,
+          "minItems": 1,
+          "type": "array",
+          "uniqueItems": true
+        },
+        {
+          "additionalProperties": false,
+          "description": "Each of these has its share of the phones.",
+          "minProperties": 1,
+          "patternProperties": {
+            "^([a-z0-9-]{1,63}|[a-z0-9_]{1,63}/[1-9][0-9]{0,3})$": {
+              "$ref": "#/$defs/Percent"
+            }
+          },
+          "type": "object"
+        }
+      ],
+      "description": "Which profiles or contracts phones have: the name of one, a list of names for equal parts, or names with\nshares that add up to 100%. Which phone has which one is random, but how many is not."
     },
     "ProfileNames": {
       "anyOf": [
@@ -2166,6 +2257,21 @@
         }
       ]
     },
+    "Rates": {
+      "additionalProperties": false,
+      "description": "What a phone or a data session may use in both directions. At least one of them.",
+      "properties": {
+        "downlink": {
+          "$ref": "#/$defs/Rate",
+          "description": "The most that it may receive. If absent, this says nothing about it."
+        },
+        "uplink": {
+          "$ref": "#/$defs/Rate",
+          "description": "The most that it may send. If absent, this says nothing about it."
+        }
+      },
+      "type": "object"
+    },
     "Room": {
       "anyOf": [
         {
@@ -2181,7 +2287,7 @@
       "additionalProperties": false,
       "properties": {
         "delay": {
-          "$ref": "#/$defs/TimeOrNone",
+          "$ref": "#/$defs/DelayOrNone",
           "description": "How long each message takes."
         }
       },
@@ -2467,7 +2573,7 @@
           "type": "integer"
         },
         "delay": {
-          "$ref": "#/$defs/ChangedTime",
+          "$ref": "#/$defs/ChangedDelay",
           "description": "How long everything takes on the link or in the cell after `change_limits`. As before if absent."
         },
         "dnn": {
@@ -2480,7 +2586,7 @@
         },
         "downlink": {
           "$ref": "#/$defs/ChangedRate",
-          "description": "The most that a data session may receive after `change_policy`, or that a cell carries to phones after\n`change_limits`. As before if absent. Only `change_limits` takes a share or `none`."
+          "description": "The same for what a cell carries to phones."
         },
         "each_after": {
           "$ref": "#/$defs/Name",
@@ -2525,7 +2631,7 @@
           "description": "Each one does it at a random time of its own before this much has passed."
         },
         "phone_rate": {
-          "$ref": "#/$defs/PhoneRate",
+          "$ref": "#/$defs/Rates",
           "description": "The most that all data sessions of a phone may use together after `change_policy`, for\nall phones. In a step without `slice`."
         },
         "phones": {
@@ -2560,6 +2666,10 @@
           "maximum": 15,
           "minimum": 1,
           "type": "integer"
+        },
+        "session_rate": {
+          "$ref": "#/$defs/Rates",
+          "description": "The most that each data session of the slice may use after `change_policy`."
         },
         "session_type": {
           "$ref": "#/$defs/SessionType",
@@ -2617,7 +2727,7 @@
         },
         "uplink": {
           "$ref": "#/$defs/ChangedRate",
-          "description": "The most that a data session may send after `change_policy`, or that a cell carries from phones after\n`change_limits`. As before if absent. Only `change_limits` takes a share or `none`."
+          "description": "The most that a cell carries from phones after `change_limits`: a rate, a share of the usual one, such as \"50%\",\nor `none`. As before if absent."
         },
         "user_plane": {
           "$ref": "#/$defs/UserPlaneChange",
@@ -2851,6 +2961,73 @@
       ],
       "description": "A value, or how each phone draws one."
     },
+    "TimeEachTime": {
+      "additionalProperties": false,
+      "description": "It varies all the time.",
+      "properties": {
+        "each_time": {
+          "anyOf": [
+            {
+              "additionalProperties": false,
+              "description": "Each value between these two has the same chance.",
+              "properties": {
+                "from": {
+                  "$ref": "#/$defs/Time"
+                },
+                "to": {
+                  "$ref": "#/$defs/Time"
+                }
+              },
+              "required": [
+                "from",
+                "to"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "description": "Exponential, like the time between events that do not depend on each other. What is more than `at_most` becomes that.",
+              "properties": {
+                "at_most": {
+                  "$ref": "#/$defs/Time"
+                },
+                "average": {
+                  "$ref": "#/$defs/Time"
+                }
+              },
+              "required": [
+                "average"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "description": "Log-normal: mostly small, with a few very large ones. What is more than `at_most` becomes that.",
+              "properties": {
+                "at_most": {
+                  "$ref": "#/$defs/Time"
+                },
+                "average": {
+                  "$ref": "#/$defs/Time"
+                },
+                "median": {
+                  "$ref": "#/$defs/Time"
+                }
+              },
+              "required": [
+                "median",
+                "average"
+              ],
+              "type": "object"
+            }
+          ]
+        }
+      },
+      "required": [
+        "each_time"
+      ],
+      "type": "object"
+    },
     "TimeOrNone": {
       "anyOf": [
         {
@@ -3062,6 +3239,16 @@
     "capture": {
       "$ref": "#/$defs/CaptureFile",
       "description": "What to record."
+    },
+    "contracts": {
+      "additionalProperties": false,
+      "description": "What the network lets phones do, by the name of the contract. As soon as a file has this, phones, gNBs\nand UPFs drop what is more than a rate.",
+      "patternProperties": {
+        "^[a-z0-9-]{1,63}$": {
+          "$ref": "#/$defs/Contract"
+        }
+      },
+      "type": "object"
     },
     "format": {
       "const": 2,

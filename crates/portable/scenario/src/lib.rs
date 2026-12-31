@@ -19,6 +19,7 @@ use serde::{Deserialize, Serialize, Serializer};
 use sha2::{Digest, Sha256};
 
 pub mod chance;
+mod contracts;
 mod events;
 mod faults;
 mod file;
@@ -38,6 +39,7 @@ mod user_plane;
 mod value;
 mod yaml;
 
+pub use contracts::{Contract, ContractMix, Contracts, Rates};
 pub use events::{
     EXCHANGES, EventInterface, EventPattern, Exchange, Kind, REPORTS, Reports, SeenKind,
 };
@@ -59,7 +61,8 @@ pub use radio::{Movement, Radio, Site};
 pub use server::{RecordingsConfiguration, RunLimitsConfiguration, ServerConfiguration, TlsFiles};
 pub use start::{Anchor, Span, Start, When};
 pub use timeline::{
-    NamedStep, Part, PhoneRate, PolicyChange, Repeat, Spread, Stage, Step, What, Who, Withdrawal,
+    NamedStep, Part, PhoneRate, PolicyChange, RateChange, Repeat, Spread, Stage, Step, What, Who,
+    Withdrawal,
 };
 pub use traffic::{BurstSize, FirstBurst, GroupStream, GroupTraffic, stream_key, traffic_key};
 pub use user_plane::{Upf, UpfChoice};
@@ -92,6 +95,9 @@ pub struct Scenario {
     /// Simulated phones that the file lists one by one, by name.
     /// [`Scenario::every_phone`] also has those of the groups.
     pub phones: BTreeMap<Name, Phone>,
+    /// What the network lets phones do, by the name of the contract.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub contracts: BTreeMap<Name, Contract>,
     /// Groups of simulated phones by name.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub groups: BTreeMap<Name, Group>,
@@ -219,6 +225,10 @@ pub struct Phone {
     /// gives it the default one.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub requested_slices: Vec<Snssai>,
+    /// Its contract, one of [`Scenario::contracts`]. If absent, the usual rates count for it. This is not a
+    /// part of the hash, because no phone in [`Scenario::phones`] has one.
+    #[serde(skip)]
+    pub contract: Option<Name>,
     /// How it moves, if it is somewhere. This is not a part of the hash, because no phone in
     /// [`Scenario::phones`] has it.
     #[serde(skip)]

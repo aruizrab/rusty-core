@@ -59,7 +59,12 @@
 //!
 //! Its gNB can let it [rest](Event::Rests) (`RRC_INACTIVE`, TS 38.331 §5.3.8). It keeps its keys and
 //! sessions, and for the core it is connected. When it has something to send, or its gNB calls it, it asks
-//! that gNB to go on. It also says now and then that it is there. At any other gNB, it connects anew.
+//! that gNB to go on. It also says now and then that it is there.
+//!
+//! Its gNB names others where it can rest too, and it goes there without a word. If it leaves them, it says
+//! that it is somewhere else. Wherever it comes back, it shows with its key that it is the one that rested, and
+//! has a new key if that is another gNB (TS 33.501 §6.8.2.1.3). If the gNB there cannot find out about it, it
+//! connects anew.
 //!
 //! # When it misbehaves
 //!
@@ -88,8 +93,8 @@
 //! - It believes a Registration Reject without protection that has cause 81 or 82,
 //!   against TS 24.501 §4.4.4.2, because the codec reads both as an unspecified
 //!   error.
-//! - It does not prove who it is when it stops resting, because the simulated radio does not let anyone
-//!   send in the name of another phone (`resumeMAC-I`, TS 38.331 §5.3.13.3).
+//! - If it stops resting at the gNB that let it rest, it does not prove who it is, because the simulated radio
+//!   does not let anyone send in the name of another phone (`resumeMAC-I`, TS 38.331 §5.3.13.3).
 //! - It does not send its 5GMM capability. So the network does not know which features it has.
 //! - It never names a slice for a data session, and the network chooses one of those that the
 //!   phone may use. After a refusal it does not ask for other slices by itself (TS 24.501
@@ -491,6 +496,12 @@ impl Phone {
     #[must_use]
     pub const fn is_registered(&self) -> bool {
         matches!(self.state, State::Registered(_))
+    }
+
+    /// Whether the phone can ask for data sessions right now, without a new connection or registration.
+    #[must_use]
+    pub fn asks_at_once(&self) -> bool {
+        matches!(&self.state, State::Registered(registered) if registered.may_use_connection())
     }
 
     /// The gNB that it is connected to, or that it used last.
@@ -1020,6 +1031,11 @@ impl Phone {
     /// Ends all that belongs to the connection. The keys stay.
     fn disconnected(&mut self, mut registered: Registered, ctx: &mut Ctx<'_>) -> Registered {
         let was_connected = core::mem::take(&mut registered.connected);
+        if was_connected {
+            // That aborts the service request (§5.6.1.7 l), but the phone still has something to send, which is
+            // a reason for a new one (§5.6.1.1 d). Giving up if that connection ends too is our choice.
+            registered.postpone_service(ctx);
+        }
         registered.stop_asking(SessionFailure::ConnectionLost, &mut self.retries, ctx);
         self.update_failed(&mut registered, Failure::ConnectionLost, ctx);
         registered.sessions.disconnect();
@@ -1059,16 +1075,16 @@ impl Phone {
             }
             _ => None,
         };
-        if wanted == self.listening {
-            return;
+        if wanted != self.listening {
+            if let Some((gnb, identity)) = self.listening {
+                ctx.send(gnb, Message::Uplink(Uplink::StopListening(identity)));
+            }
+            if let Some((gnb, identity)) = wanted {
+                ctx.send(gnb, Message::Uplink(Uplink::Listen(identity)));
+            }
+            self.listening = wanted;
         }
-        if let Some((gnb, identity)) = self.listening {
-            ctx.send(gnb, Message::Uplink(Uplink::StopListening(identity)));
-        }
-        if let Some((gnb, identity)) = wanted {
-            ctx.send(gnb, Message::Uplink(Uplink::Listen(identity)));
-        }
-        self.listening = wanted;
+        self.listen_for_call(ctx);
     }
 
     fn drop_connection(&mut self, ctx: &mut Ctx<'_>) {
@@ -1157,6 +1173,8 @@ impl Node for Phone {
                 Message::Downlink(downlink) if from == self.gnb => {
                     self.handle_downlink(downlink, ctx);
                 }
+                // The gNB that let it rest calls it in its own cell too, where it is not any more.
+                Message::Downlink(Downlink::CallResting(_)) => {}
                 Message::Downlink(downlink) if self.is_second_gnb(from) => {
                     self.hear_second(downlink, ctx);
                 }

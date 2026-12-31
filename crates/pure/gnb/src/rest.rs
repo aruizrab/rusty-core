@@ -6,13 +6,17 @@
 //! it. If it does not come, or does not say now and then that it is there, the gNB asks the AMF to end
 //! the connection (TS 23.501 §5.3.3.2.5).
 //!
-//! A phone has to come back at the gNB that let it rest. Anywhere else, it connects anew.
+//! How a phone comes back at another gNB is in [`relocation`](crate::relocation).
 
-use alloc::{boxed::Box, collections::BTreeMap, vec::Vec};
+use alloc::{
+    boxed::Box,
+    collections::{BTreeMap, BTreeSet},
+    vec,
+    vec::Vec,
+};
 use core::time::Duration;
 
 use rusty_core_codec::{
-    gtpu::Packet,
     ngap::{
         AmfUeNgapId, InactiveAssistance, InactiveReports, Message as Ngap, PeriodicUpdate,
         RanUeNgapId, RrcInactiveTransitionReport, RrcState,
@@ -27,7 +31,10 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     Command, Ctx, Downlink, DropReason, Event, Gnb, Message, ReleaseReason, ResumeCause, Timer,
-    connections::Connection, forwarding::amount_in,
+    connections::Connection,
+    context::Context,
+    forwarding::amount_in,
+    relocation::{Fetch, Waiting, cannot_resume},
 };
 
 /// How long a phone may take to answer a call. It is longer than the 2.56 s after which every phone has
@@ -39,7 +46,7 @@ const LAST_MOMENT: Duration = Duration::from_millis(60);
 /// How often a phone is called in a row. Our choice, the same as in our AMF.
 const MAX_CALLS: u8 = 3;
 /// How many packets wait for one phone. Our choice, the same as in our UPF.
-const MAX_PACKETS: usize = 32;
+pub(crate) const MAX_PACKETS: usize = 32;
 /// The values of T380 in minutes (`PeriodicRNAU-TimerValue`, TS 38.331 §6.3.2).
 const UPDATES: [u32; 8] = [5, 10, 20, 30, 60, 120, 360, 720];
 /// How much longer than T380 the gNB waits. Our choice: TS 23.501 §5.3.3.2.5 only says that it does.
@@ -51,6 +58,15 @@ pub(crate) struct Rests {
     /// What the AMF says about each phone, if the gNB lets phones rest at all.
     known: BTreeMap<RanUeNgapId, Known>,
     now: BTreeMap<RanUeNgapId, Resting>,
+    /// The phones that rested somewhere else and want to come back here, by the numbers that they get.
+    #[serde(default)]
+    pub(crate) fetches: BTreeMap<RanUeNgapId, Fetch>,
+    /// What waits for phones that came back at another gNB, until that one says where it wants it.
+    #[serde(default)]
+    pub(crate) leaving: BTreeMap<RanUeNgapId, Vec<Waiting>>,
+    /// The phones of other gNBs that rest in this cell.
+    #[serde(default)]
+    pub(crate) visitors: BTreeSet<(InactiveRnti, NodeId)>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -68,6 +84,9 @@ struct Resting {
     held: Vec<Held>,
     /// While the gNB calls the phone, when it does so again, and how often it has.
     call: Option<(TimerId, u8)>,
+    /// Whether [`Timer::Rest`] runs, because the phone did not wait for it.
+    #[serde(default)]
+    has_timer: bool,
 }
 
 /// What waits until a phone has come back.
@@ -88,16 +107,35 @@ impl Rests {
         self.now.contains_key(&id)
     }
 
-    /// The phone is gone, or comes back. Returns what waited for it.
-    fn end(&mut self, id: RanUeNgapId, ctx: &mut Ctx<'_>) -> Option<Vec<Held>> {
-        let Resting {
-            guard, held, call, ..
-        } = self.now.remove(&id)?;
-        ctx.cancel_timer(guard);
-        if let Some((timer, _)) = call {
+    /// The phone is gone, or comes back.
+    fn end(&mut self, id: RanUeNgapId, ctx: &mut Ctx<'_>) -> Option<Resting> {
+        let resting = self.now.remove(&id)?;
+        ctx.cancel_timer(resting.guard);
+        if let Some((timer, _)) = resting.call {
             ctx.cancel_timer(timer);
         }
-        Some(held)
+        Some(resting)
+    }
+
+    /// A phone of another gNB, which rests, is in this cell now.
+    pub(crate) fn has_come(&mut self, identity: InactiveRnti, phone: NodeId) {
+        self.visitors.insert((identity, phone));
+    }
+
+    pub(crate) fn has_gone(&mut self, identity: InactiveRnti, phone: NodeId) {
+        self.visitors.remove(&(identity, phone));
+    }
+
+    /// What the AMF said about a phone that may rest.
+    pub(crate) fn assistance(&self, id: RanUeNgapId) -> Option<&InactiveAssistance> {
+        self.known.get(&id)?.assistance.as_deref()
+    }
+
+    /// The phones that rest and whose numbers have these last 20 bits.
+    pub(crate) fn with_last_bits(&self, bits: u32) -> impl Iterator<Item = RanUeNgapId> {
+        let last = self.now.last_key_value().map_or(0, |(id, _)| id.0);
+        let all = (bits..=last).step_by(1 << 20).map(RanUeNgapId);
+        all.filter(|id| self.has(*id))
     }
 
     /// Forgets what the AMF said about a phone that is not here.
@@ -165,22 +203,29 @@ impl Gnb {
         let Some(limit) = self.config.rest_after else {
             return;
         };
+        if let Some(resting) = self.rests.now.get_mut(&id) {
+            resting.has_timer = false;
+            return;
+        }
         let Some(last_used) = self.last_used(id, ctx) else {
             return;
         };
         let left = last_used.after(limit).since(ctx.now());
         if !left.is_zero() {
             ctx.set_timer(left, Timer::Rest(id));
-        } else if !self.let_rest(id, ctx) {
+        } else if !self.let_rest(id, false, ctx) {
             ctx.set_timer(limit, Timer::Rest(id));
         }
     }
 
     /// Lets a quiet phone rest, if the AMF gave what that needs, nothing is under way and the phone has a
-    /// radio bearer for data (TS 38.331 §5.3.8.2). Returns whether it does.
-    fn let_rest(&mut self, id: RanUeNgapId, ctx: &mut Ctx<'_>) -> bool {
+    /// radio bearer for data (TS 38.331 §5.3.8.2). `has_timer` says whether [`Timer::Rest`] runs. Returns whether
+    /// it does.
+    pub(crate) fn let_rest(&mut self, id: RanUeNgapId, has_timer: bool, ctx: &mut Ctx<'_>) -> bool {
         // A phone that came over Xn waits by itself: until its path is switched, the AMF has said nothing.
-        let is_busy = self.handovers.stage(id).is_some() || self.seconds.is_used(id);
+        let is_busy = self.handovers.stage(id).is_some()
+            || self.handovers.can_be_claimed(id, ctx.now())
+            || self.seconds.is_used(id);
         let has_session = self.sessions.of(id).next().is_some();
         let phone = self.connections.of_ran_id(id).and_then(|it| it.phone);
         let Some((phone, every)) = phone
@@ -197,6 +242,7 @@ impl Gnb {
             guard: ctx.set_timer(every + LONGER, Timer::RestGuard(id)),
             held: Vec::new(),
             call: None,
+            has_timer,
         };
         self.rests.now.insert(id, resting);
         ctx.emit(|| Event::PhoneRests { phone });
@@ -207,7 +253,7 @@ impl Gnb {
     /// How often a phone has to say that it is there while it rests, or `None` if it may not rest. Without
     /// its area here, the phone is about to tell the core that it has moved.
     fn may_rest(&self, id: RanUeNgapId) -> Option<Duration> {
-        let known = self.rests.known.get(&id)?.assistance.as_ref()?;
+        let known = self.rests.assistance(id)?;
         let is_registered_here = known.areas.contains(&self.config.location().tai);
         is_registered_here.then(|| update_every(known.periodic_update))
     }
@@ -217,9 +263,12 @@ impl Gnb {
     }
 
     fn send_to_rest(&self, phone: NodeId, id: RanUeNgapId, every: Duration, ctx: &mut Ctx<'_>) {
+        let context = self.handovers.contexts.get(&id);
         let rest = Downlink::Rest {
             identity: self.identity_of(id),
             update_every: every,
+            neighbors: self.rest_area(id),
+            chaining_count: context.map_or_default(Context::next_count),
         };
         ctx.send(phone, Message::Downlink(rest));
     }
@@ -236,6 +285,10 @@ impl Gnb {
             }
             _ => return,
         }
+        self.send_state(id, state, ctx);
+    }
+
+    fn send_state(&self, id: RanUeNgapId, state: RrcState, ctx: &mut Ctx<'_>) {
         let connection = self.connections.of_ran_id(id);
         if let Some(amf_ue_id) = connection.and_then(|it| it.amf_id) {
             let report = RrcInactiveTransitionReport {
@@ -249,9 +302,24 @@ impl Gnb {
     }
 
     /// The AMF wants reports about a phone that has just come from another gNB, and the first one at once
-    /// (TS 38.413 §8.4.4.2).
-    pub(crate) fn report_arrival(&mut self, id: RanUeNgapId, ctx: &mut Ctx<'_>) {
-        self.report_state(id, RrcState::Connected, ctx);
+    /// (TS 38.413 §8.4.4.2), also if phones never rest here.
+    pub(crate) fn report_arrival(
+        &mut self,
+        id: RanUeNgapId,
+        reports: Option<InactiveReports>,
+        ctx: &mut Ctx<'_>,
+    ) {
+        if matches!(
+            reports,
+            Some(InactiveReports::Each | InactiveReports::OnceConnected)
+        ) {
+            self.send_state(id, RrcState::Connected, ctx);
+        }
+        if let Some(known) = self.rests.known.get_mut(&id)
+            && known.reports == Some(InactiveReports::OnceConnected)
+        {
+            known.reports = None;
+        }
     }
 
     /// Keeps a message of the AMF if the phone that it is for has to come back first. Returns whether it
@@ -324,8 +392,7 @@ impl Gnb {
         true
     }
 
-    /// Calls a phone that rests (TS 38.300 §9.2.5). Only its own cell does, because it connects anew
-    /// anywhere else.
+    /// Calls a phone that rests, in all cells where it may be (TS 38.300 §9.2.5).
     fn call_resting(&mut self, id: RanUeNgapId, round: u8, ctx: &mut Ctx<'_>) {
         let phone = self.connections.of_ran_id(id).and_then(|it| it.phone);
         let identity = self.identity_of(id);
@@ -334,6 +401,7 @@ impl Gnb {
             resting.call = Some((timer, round));
             ctx.send(phone, Message::Downlink(Downlink::CallResting(identity)));
             ctx.emit(|| Event::RestingPhoneCalled { phone });
+            self.call_in_area(id, identity, ctx);
         }
     }
 
@@ -377,10 +445,11 @@ impl Gnb {
         ctx: &mut Ctx<'_>,
     ) -> Vec<Command> {
         let id = connection.ran_id;
-        let held = self.rests.end(id, ctx).into_iter().flatten();
+        let resting = self.rests.end(id, ctx);
         self.rests.forget(id);
+        self.lose_leaving(connection, ctx);
         let mut commands = Vec::new();
-        for held in held {
+        for held in resting.into_iter().flat_map(|it| it.held) {
             match held {
                 Held::N2(octets) => {
                     // It was read before.
@@ -420,14 +489,15 @@ impl Gnb {
         &mut self,
         phone: NodeId,
         identity: InactiveRnti,
-        cause: ResumeCause,
+        (cause, code): (ResumeCause, Option<[u8; 2]>),
         ctx: &mut Ctx<'_>,
     ) {
         let connection = self.connections.of_phone(phone);
         let known = connection.filter(|it| self.identity_of(it.ran_id) == identity);
         let Some(Connection { ran_id: id, .. }) = known else {
-            ctx.send(phone, Message::Downlink(Downlink::CannotResume));
-            ctx.emit(|| Event::PhoneNotResumed { phone });
+            if !self.fetch(phone, identity, (cause, code), ctx) {
+                cannot_resume(phone, ctx);
+            }
             return;
         };
         if cause == ResumeCause::Update && self.goes_on_resting(phone, id, ctx) {
@@ -435,14 +505,21 @@ impl Gnb {
         }
         ctx.send(phone, Message::Downlink(Downlink::Resumed));
         // If the phone does not rest, it has not heard that it is back.
-        let Some(held) = self.rests.end(id, ctx) else {
+        let Some(Resting {
+            held, has_timer, ..
+        }) = self.rests.end(id, ctx)
+        else {
             return;
         };
         self.use_connection(id, ctx);
-        if let Some(limit) = self.config.rest_after {
+        if let Some(limit) = self.config.rest_after.filter(|_| !has_timer) {
             ctx.set_timer(limit, Timer::Rest(id));
         }
-        ctx.emit(|| Event::PhoneResumed { phone, cause });
+        ctx.emit(|| Event::PhoneResumed {
+            phone,
+            cause,
+            from: None,
+        });
         self.report_state(id, RrcState::Connected, ctx);
         // Unless the phone or somebody else has something to send now.
         let is_quiet = !matches!(cause, ResumeCause::Data | ResumeCause::Signaling);
@@ -450,16 +527,29 @@ impl Gnb {
         for held in held {
             match held {
                 Held::N2(octets) => self.handle_n2(&octets, ctx),
-                Held::N3(tunnel, datagram) => {
-                    if let Ok(packet) = Packet::decode(&datagram.octets) {
-                        self.receive_for_phone(tunnel, &packet, &datagram, ctx);
-                    }
-                }
+                Held::N3(tunnel, datagram) => self.pass_on(vec![(tunnel, datagram)], ctx),
                 Held::Command(command) => self.obey(command, ctx),
                 Held::LetGo if still_goes => self.let_quiet_phone_go(id, ctx),
                 Held::LetGo => {}
             }
         }
+    }
+
+    /// A phone that rested has come back at another gNB, so nothing waits for it here any more. The core and the
+    /// operator learn that it is gone. Returns the packets, which can follow it.
+    pub(crate) fn stop_waiting(&mut self, id: RanUeNgapId, ctx: &mut Ctx<'_>) -> Vec<Waiting> {
+        let resting = self.rests.end(id, ctx);
+        let mut packets = Vec::new();
+        for held in resting.into_iter().flat_map(|it| it.held) {
+            match held {
+                Held::N2(octets) => self.handle_n2(&octets, ctx),
+                Held::N3(tunnel, datagram) => packets.push((tunnel, datagram)),
+                Held::Command(command) => self.obey(command, ctx),
+                // The new gNB counts for itself how long the phone is quiet.
+                Held::LetGo => {}
+            }
+        }
+        packets
     }
 
     /// A phone says that it is there. If nothing waits for it, it goes on resting. Returns whether it does.

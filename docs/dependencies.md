@@ -26,6 +26,21 @@ An editor counts too: rust-analyzer runs build scripts and macros as soon as it 
 For pull requests from forks and from Dependabot, the stricter rule in [Trying a change](trying.md#what-has-to-be-tried)
 applies: agents do not run them at all.
 
+## Updates from Dependabot
+
+[Dependabot](../.github/dependabot.yml) opens a pull request each week for what is outdated. It needs no issue, but
+the same checks and [review](review.md) as any other, and whoever finds one that waits takes it to its end:
+
+- **Its checks passed:** get the review and merge it. Do not build or run it yourself.
+- **A check failed, or it changes only a part of what belongs together:** do not push to its branch. Make the update in a
+  pull request of your own, with an issue, and say in it that it replaces the one of Dependabot. Close that one with a link.
+- **We cannot or do not want to take it:** add it to `ignore` in the settings of Dependabot, with the reason and what
+  would change that. To leave out one version of a crate and still get later ones, add `versions: ["= 1.2.3"]`. Without
+  the `=`, all that Cargo takes for compatible are left out too. Then close the pull request. Closing alone is not
+  enough: if it belongs to a group, as nearly all do, the same version comes back.
+
+Look at why we pin a version before you raise the pin. The comment next to it in `Cargo.toml` says so.
+
 ## What the code can reach
 
 On a cloud machine of Claude Code, where most agents work, code that runs without the script has the rights of the

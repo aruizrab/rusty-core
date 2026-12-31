@@ -2107,6 +2107,7 @@ dependencies = [
  "rusty-core-smf",
  "rusty-core-types",
  "rusty-core-ue",
+ "rusty-core-upf",
  "serde",
  "serde_json",
  "sha2",
@@ -2141,7 +2142,9 @@ dependencies = [
 name = "rusty-core-limits"
 version = "0.5.0"
 dependencies = [
+ "libm",
  "rusty-core-node",
+ "rusty-core-types",
  "serde",
  "serde_json",
 ]

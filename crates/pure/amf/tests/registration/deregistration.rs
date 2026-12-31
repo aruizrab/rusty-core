@@ -10,7 +10,10 @@ use rusty_core_codec::{
         NetworkDeregistrationRequest, RegistrationComplete, RegistrationReject, SecurityContext,
         SecurityModeComplete, Side,
     },
-    ngap::{self, Cause, CauseNas, CauseRadioNetwork, NasPdu, UeContextReleaseRequest},
+    ngap::{
+        self, Cause, CauseNas, CauseRadioNetwork, NasNonDeliveryIndication, NasPdu,
+        UeContextReleaseRequest,
+    },
     sbi::{
         RecoveryTime, Response, nausf,
         nudm::{self, DeregisterAmf},
@@ -22,7 +25,9 @@ use rusty_core_sim::Sim;
 
 use crate::{
     data_sessions::{FIRST, SECOND, given_up, open, releases},
+    handover::{NEW_RAN_ID, with_sessions},
     network::*,
+    path_switch::{moved, says},
     recovery::{age, offer_new_keys, protected},
 };
 
@@ -603,4 +608,49 @@ fn phones_that_come_and_go_do_not_add_up() {
     }
     states.dedup();
     assert_eq!(states.len(), 1);
+}
+
+/// The request misses a phone that goes to another gNB over Xn at that moment. It hears of it there,
+/// at once if the old gNB says that it missed the phone, and otherwise when T3522 runs out.
+#[test]
+fn a_phone_that_moves_meanwhile_is_told_to_leave_at_its_new_gnb() {
+    for is_reported in [true, false] {
+        let (mut network, mut phone) = with_sessions();
+        let log = remove(&mut network);
+        let lost = log.n2.iter().find_map(|message| match message {
+            ngap::Message::DownlinkNasTransport(message) => Some(message.nas.clone()),
+            _ => None,
+        });
+        if is_reported {
+            let cause = CauseRadioNetwork::NgIntraSystemHandoverTriggered;
+            let told = NasNonDeliveryIndication {
+                amf_ue_id: network.id,
+                ran_ue_id: network.ran_id(),
+                nas: lost,
+                cause: Some(Cause::RadioNetwork(cause)),
+            };
+            network.n2(told).assert_silent();
+        }
+        let request = moved(&network, &[5, 6], &[]);
+        let mut log = network.n2_from(OTHER_GNB, request.clone());
+        if !is_reported {
+            assert_eq!(log.n2, []);
+            log = network.wait(TIMER);
+        }
+        let [ngap::Message::DownlinkNasTransport(told)] = &log.n2[..] else {
+            panic!("unexpected {:?}", log.n2);
+        };
+        assert_eq!(told.ran_ue_id, NEW_RAN_ID);
+        assert_eq!(answers(&log, &mut phone), [demand()]);
+
+        let accept = says(&network, &mut phone, NetworkDeregistrationAccept);
+        let log = network.n2_from(OTHER_GNB, accept);
+        assert_eq!(log.release_cause(), LEFT);
+        // From then on, the gNB only has to let it go, and knows that.
+        let log = network.n2_from(OTHER_GNB, request);
+        assert_eq!(
+            (&log.n2[..], &log.reported[..]),
+            (&[][..], &[Event::Ignored][..])
+        );
+    }
 }
