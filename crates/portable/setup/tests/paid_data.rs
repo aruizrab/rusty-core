@@ -204,6 +204,14 @@ fn a_phone_that_pays_later_or_not_at_all_goes_on() {
     assert_eq!((charge.included, charge.paid), (45_000, 20_000));
     assert_eq!(charge.unpaid, used - 65_000);
     run.succeeds();
+
+    // Another session of the phone changes nothing.
+    let two = "second: {at: 3s, who: g, do: open_session, session: 2}
+  pings: {at: 4s, who: g, do: ping, session: 2, every: 3s, times: 5}
+  bye: {at: 20s, who: g, do: deregister}";
+    let run = Run::new(&with(&free, two, 22)).until(22);
+    assert_eq!(run.received("g-1", 0..22), all);
+    run.succeeds();
 }
 
 #[test]
@@ -254,15 +262,14 @@ fn steps_reach_phones_that_are_off() {
     assert_eq!(said, expected);
 }
 
-/// All sessions of a phone use the same data and money, and one that opens after its end gets nothing. The second one
-/// still has a portion then.
+/// When the money is gone, it is gone for all of them, also for one that had something set aside.
 #[test]
 fn every_session_pays_from_the_same_balance() {
     let steps = "second: {at: 3s, who: g, do: open_session, session: 2}
   pings: {at: 4s, who: g, do: ping, session: 2}
   third: {at: 12s, who: g, do: open_session, session: 3}
-  still-heard: {at: 13s, who: g, do: ping, session: 2}
-  silent: {at: 13500ms, who: g, do: ping, session: 3}
+  silent: {at: 13s, who: g, do: ping, session: 2}
+  silent-too: {at: 13500ms, who: g, do: ping, session: 3}
   more: {at: 15s, who: g, do: add_money, amount: 100}
   heard: {at: 16s, who: g, do: ping, session: 2}
   heard-too: {at: 17s, who: g, do: ping, session: 3}
@@ -271,7 +278,9 @@ fn every_session_pays_from_the_same_balance() {
     let (totals, wrong) = run.simulation.outcome();
     assert_eq!(wrong, [""; 0]);
     let totals = totals.to_string();
-    assert!(totals.contains(" 4 pings answered"), "{totals}");
+    assert!(totals.contains(" 3 pings answered"), "{totals}");
+    let over = run.seconds(is_over);
+    assert!(matches!(over[..], [8..14]), "{over:?}");
     let (used, charge) = run.charged();
     assert_eq!((charge.included, charge.unpaid), (45_000, 0));
     assert_eq!(charge.paid, used - 45_000);

@@ -30,8 +30,6 @@ const MOST_REPLACED: usize = 16;
 const IDLE_AFTER: Duration = Duration::from_secs(10);
 /// One of so many parts of a portion is small. Our choice.
 const SMALL: u64 = 100;
-/// Below about one packet, sessions no longer share what is left. Our choice.
-const A_PACKET: u64 = 1500;
 
 pub(crate) type Notices = BTreeMap<RequestId, ChargingRef>;
 
@@ -171,11 +169,10 @@ impl Phone {
             let has_one_to_stop = busy.iter().any(|it| it.offered == Some(0));
             return if has_one_to_stop { 0 } else { small };
         }
-        // Without this, they would share the last octets again and again.
-        let least = portion.div_ceil(SMALL).min(A_PACKET);
         let for_idle = small.saturating_mul(count(&idle));
+        // Even one octet lets a packet pass, so the last ones are gone soon.
         let equal = affordable.saturating_sub(for_idle) / count(&busy);
-        equal.max(least).min(portion)
+        equal.max(1).min(portion)
     }
 
     /// Whether a session got less than its part.
@@ -199,20 +196,24 @@ impl Phone {
             && self.sessions.available(number, &self.account) > 0
     }
 
-    /// Whether a session that has to stop could go on when others have become idle. Nobody hears if it
-    /// would use something.
+    /// Whether a session that has to stop could go on later: when an SMF has said what a replaced one used,
+    /// or when the one with the last octet has become idle.
     fn may_go_on_later(&self) -> bool {
         let sessions = &self.sessions.0;
-        // One octet can't be shared.
-        sessions.values().any(Session::has_to_stop) && sessions.values().any(|it| it.reserved > 1)
+        let least = sessions.values().filter(|it| it.has_to_stop());
+        // Nobody knows whether one that never used anything needs that octet.
+        let least = least.map(|it| if it.is_out { 1 } else { 2 }).min();
+        least.is_some_and(|least| sessions.values().any(|it| it.reserved >= least))
     }
 
     /// Sets something aside for a session.
     fn grant(&mut self, number: u64, portion: u64, now: Time) -> Granted {
+        if self.account.when_empty() == WhenEmpty::LetPass {
+            return self.let_pass(number, portion);
+        }
         let available = self.sessions.available(number, &self.account);
         let octets = self.part(number, portion, now).min(available);
         let is_all = octets == available;
-        let has_no_end = self.account.when_empty() == WhenEmpty::LetPass;
         // Others may give something back, so the SMF should ask in time.
         let can_be_more = available < self.account.affordable();
         let Some(session) = self.sessions.0.get_mut(&number) else {
@@ -230,16 +231,26 @@ impl Phone {
                 // Time enough to ask while the rest is used. Our choice.
                 threshold: octets / 5,
             }
-        } else if has_no_end {
-            // What it uses does not have to end with what there is, so nothing needs to be set aside.
-            session.reserved = 0;
-            Granted::Suspended {
-                report_every: if octets == 0 { portion } else { octets },
-            }
         } else {
             Granted::Last { octets }
         };
         session.granted
+    }
+
+    /// What a session uses never has to end, so nothing is set aside for it. It only says what it used,
+    /// and in time when that is the last that the phone can pay for.
+    fn let_pass(&mut self, number: u64, portion: u64) -> Granted {
+        let affordable = self.account.affordable();
+        let report_every = if affordable == 0 {
+            portion
+        } else {
+            affordable.min(portion)
+        };
+        let granted = Granted::Suspended { report_every };
+        if let Some(session) = self.sessions.0.get_mut(&number) {
+            session.granted = granted;
+        }
+        granted
     }
 
     /// Forgets a session, and says what it cost.

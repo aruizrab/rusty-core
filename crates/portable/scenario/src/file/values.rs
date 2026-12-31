@@ -157,7 +157,14 @@ impl<'de> Deserialize<'de> for Amount {
 
             fn visit_str<E: Error>(self, text: &str) -> Result<Amount, E> {
                 let size = Size::try_from(text.to_owned());
-                size.map(Amount::Data).map_err(E::custom)
+                let is_number = text.parse::<f64>().is_ok();
+                let hint = if is_number {
+                    ", or money without quotes, such as 5"
+                } else {
+                    ""
+                };
+                size.map(Amount::Data)
+                    .map_err(|it| E::custom(format_args!("{it}{hint}")))
             }
 
             fn visit_f64<E: Error>(self, number: f64) -> Result<Amount, E> {

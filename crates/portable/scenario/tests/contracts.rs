@@ -1002,7 +1002,8 @@ fn steps_add_money() {
         )],
     );
     for (amount, expected) in [
-        ("much", "invalid size \"much\""),
+        ("much", "such as 2MB"),
+        ("\"5\"", "such as 2MB, or money without quotes, such as 5"),
         ("-1", "expected a number from 0"),
         ("true", "expected a size such as 2MB, or a number from 0"),
     ] {

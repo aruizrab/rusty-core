@@ -1163,13 +1163,14 @@ timeline:
   just passing. `portion` in `chf` says how large they are, at least `1kB`. Without it, they have `10MB`. The SMF asks
   for the next one when a fifth is left. If more than that comes at once, the UPF drops the rest until the answer is
   there. So `portion` should be at least five times what a phone sends and gets in one burst.
+  With a small one, most of a burst is lost.
 - **With faults, a phone can still get more than it can pay for**: if messages between the SMF and the UPF are late, or
   if the CHF restarts, because then it no longer knows what it has granted. That is at most what was granted before, and
   it counts as `unpaid`, as the last packet does.
 - **Each data session has a portion of its own.** If there is not enough for all, each gets an equal part, and the CHF
   asks those that hold more to give it back. A session that has used nothing for 10 seconds gets only a hundredth.
-  When less than about a packet of 1,500 octets is left, one session gets all of it. Then another one can be stopped
-  for up to 20 seconds, until the first one has used the rest, or has used nothing for a while.
+  So near the end of the money, the portions get smaller and smaller, and more of a burst is dropped while a session
+  waits for the next one. With `let_pass`, nothing is set aside and nothing dropped, however many sessions there are.
 - **The CHF learns only from the SMF what was used**, so `DataUsedUp` and `MoneyUsedUp` can come up to a portion late.
 - **`stop` drops all traffic at the UPF**, as for included data. A step `add_money`, more data or a new period lets it
   go on at once, also in open data sessions.

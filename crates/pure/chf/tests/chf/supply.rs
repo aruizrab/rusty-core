@@ -95,9 +95,9 @@ const FREE: Terms = Terms {
 fn everything_passes_for_free_if_the_contract_says_so() {
     let mut network = Network::new(FREE, 1000);
     let (session, granted) = network.open(1);
-    assert_eq!(granted, portion(1000));
-    // The end comes within the next portion, so it needs no quota.
+    // Nothing ever has to end, so it needs no quota.
     let suspended = |report_every| Granted::Suspended { report_every };
+    assert_eq!(granted, suspended(1000));
     assert_eq!(network.uses(session, 1000).0, suspended(400));
     assert_eq!(network.uses(session, 450).0, suspended(1000));
     // What passed before the money came stays free.
@@ -117,9 +117,37 @@ fn everything_passes_for_free_if_the_contract_says_so() {
 #[test]
 fn free_sessions_need_nothing_set_aside() {
     let mut network = Network::new(FREE, 5000);
-    let granted = network.open(1).1;
-    assert_eq!(granted, Granted::Suspended { report_every: ALL });
-    assert_eq!(network.open(2).1, portion(ALL / 2));
+    let all = Granted::Suspended { report_every: ALL };
+    let (one, granted) = network.open(1);
+    assert_eq!(granted, all);
+    let request = network.asks(2);
+    let (created, log) = network.create(request);
+    let Created {
+        reference: two,
+        granted,
+    } = created.unwrap();
+    assert_eq!((granted, log.notified()), (all, vec![]));
+    // The other one hears nothing of the end, and goes on.
+    let (_, log) = network.uses(one, ALL);
+    assert_eq!(log.notified(), []);
+    // But it has to say what it used, so that only that is free.
+    let log = network.command(add_money(2));
+    assert_eq!(log.notified(), [one, two]);
+    // Now it has some, so more of it changes nothing for what they used.
+    network.answer(&log, one);
+    network.uses(one, 0);
+    let more = network.command(add_money(2));
+    assert_eq!(more.notified(), []);
+    network.answer(&log, two);
+    network.uses(two, 50);
+    let log = network.release(two, 30).1;
+    let expected = Charge {
+        paid: 30,
+        unpaid: 50,
+        cost: Money(2),
+        ..Charge::default()
+    };
+    assert_eq!(session_charge(&log), expected);
 }
 
 #[test]

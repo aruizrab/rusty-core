@@ -365,10 +365,15 @@ impl Chf {
             }
             Command::AddPhone { .. } | Command::RenewData { .. } => {}
         }
+        let has_no_end = account.when_empty() == WhenEmpty::LetPass;
         if had_nothing {
             sessions.settle(Before::Supply);
         }
         phone.report(supi, ctx);
+        if had_nothing && has_no_end {
+            // What passes from now on is not free any more.
+            self.ask_all(supi, ctx);
+        }
         self.offer_more(supi, ctx);
     }
 
