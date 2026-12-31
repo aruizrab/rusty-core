@@ -543,7 +543,7 @@ fn only_phones_with_a_place_can_go_somewhere() {
         (
             "alone",
             go,
-            Some("alone is nowhere, because only phones of a group"),
+            Some("alone is nowhere, because it has no `position`, `area` or `points`"),
         ),
         (
             "[bus, far-2]",

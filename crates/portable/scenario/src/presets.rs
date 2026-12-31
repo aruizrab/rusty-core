@@ -397,10 +397,11 @@ fn written_out(yaml: &str) -> Option<String> {
     let mut file = read_tree(yaml).ok()?;
     let mut presets = Presets::default();
     let mut problems = Problems::default();
-    let groups = file.value.get("groups").map_or(&[][..], entries);
-    let mixes = groups
-        .iter()
-        .filter_map(|(_, group)| group.value.get("profile"));
+    let sections = ["phones", "groups"].into_iter();
+    let phones = sections
+        .filter_map(|section| file.value.get(section))
+        .flat_map(entries);
+    let mixes = phones.filter_map(|(_, phones)| phones.value.get("profile"));
     let mut used: Vec<_> = mixes.flat_map(names_in).collect();
     used.sort();
     used.dedup();
@@ -443,7 +444,7 @@ fn written_out(yaml: &str) -> Option<String> {
     if let Some(place) = place("profiles") {
         sections.get_mut(place)?.1 = profiles;
     } else {
-        let place = place("groups")?;
+        let place = place("phones").into_iter().chain(place("groups")).min()?;
         sections.insert(place, (Node::plain("profiles"), profiles));
     }
     let mut out =
