@@ -100,6 +100,8 @@ impl HideKeys for Message {
                 | Downlink::UseSecond { .. }
                 | Downlink::SecondServes(_)
                 | Downlink::LeaveSecond
+                | Downlink::Silence
+                | Downlink::Signal
                 | Downlink::Page(_)
                 | Downlink::Rest { .. }
                 | Downlink::CallResting(_)
@@ -470,6 +472,10 @@ pub enum Downlink {
     Release,
     /// There is no connection for what the phone sent. It is no news if a release came before.
     NoConnection,
+    /// Not sent by the gNB: it went off, and the phone hears nothing of it from now on.
+    Silence,
+    /// Not sent by the gNB: it is on again, and the phone hears it.
+    Signal,
 }
 
 /// What a timer of a phone is for.
@@ -528,6 +534,8 @@ pub enum Timer {
     ReleaseForUpdate,
     /// T302: the gNB may have room for the phone now.
     NoRoom,
+    /// T310: the phone has heard nothing from its gNB for too long.
+    Silence,
     /// T3346: the core may have time for the phone now.
     CoreIsBusy,
     /// T380: time for a phone that rests to tell its gNB that it is there.
@@ -550,6 +558,19 @@ pub enum EapRefusal {
 /// What a phone reports about itself.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub enum Event {
+    /// The phone heard nothing from its gNB for a second, so its connection has failed (TS 38.331
+    /// §5.3.10.3).
+    RadioLinkFailed {
+        /// The gNB.
+        at: NodeId,
+    },
+    /// All gNBs that the phone may use are off, or too far away to hear. It waits for one.
+    NoCell,
+    /// The phone hears a gNB again, after [`Event::NoCell`].
+    CellFound {
+        /// The gNB.
+        at: NodeId,
+    },
     /// The network called the phone, which has no connection, because something waits for it.
     Paged,
     /// The network proved that it is genuine, and the phone answered its challenge.

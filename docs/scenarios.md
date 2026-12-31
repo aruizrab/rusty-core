@@ -584,7 +584,7 @@ What `do` can say depends on `who`:
 |---|---|
 | A phone, such as `phone-1`, a group, or a phone of a group, such as `sensors-7` | [What phones do](#what-phones-do) |
 | A link, such as `{interface: n2, from: amf}` | `drop`, `delay`, `change`, `duplicate`, see [Faults](#faults) |
-| A core function, such as a UPF, or a gNB | `restart`, and for a gNB `disconnect`, see [Faults](#faults) |
+| A core function, such as a UPF, or a gNB | `restart`, and for a gNB `fail` and `disconnect`, see [Faults](#faults) |
 | A gNB, a core function, or a link | `change_limits`, see [Limits](#limits-that-change) |
 | `nssf` | `withdraw_slice`, see [Slices that go away](#slices-that-go-away) |
 | `pcf` | `change_policy`, see [Policies that change](#policies-that-change) |
@@ -1774,14 +1774,16 @@ The output shows the name of the step with everything that it does. This can go 
 | `do` | What happens |
 |---|---|
 | `drop` | Messages do not arrive |
-| `delay` | Messages arrive later. Those sent after them can overtake them |
+| `delay` | Messages arrive later. Those sent after them can overtake them. With a [rate](#limits-of-the-network) on `n2` or `xn`, they wait before the link, and are lost if their sender restarts or fails |
 | `change` | One random part of each message is different: a bit, an octet, a few octets more, or an earlier end |
 | `duplicate` | Messages arrive twice |
 | `restart` | A core function or gNB loses its state and starts again at once. Phones without a connection still hear a gNB that calls them |
-| `disconnect` | The N2 association of a gNB is lost with the messages under way, and both ends learn of it |
+| `fail` | A gNB is off from one moment to the next, and tells nobody. See [gNBs that fail](#gnbs-that-fail) |
+| `disconnect` | The N2 association of a gNB is lost with the messages under way, and both ends learn of it. With `for`, everything between the gNB and the AMF is lost for so long. Without it, the gNB connects again at once |
 
-For `restart`, `who` is `amf`, `ausf`, `udm`, `smf`, `nssf`, `pcf`, `eir`, a UPF or a gNB, and for `disconnect` a gNB. If the
-AMF restarts, all its N2 associations are lost too, which only the gNBs learn. For the other four, `who` is a link:
+For `restart`, `who` is `amf`, `ausf`, `udm`, `smf`, `nssf`, `pcf`, `eir`, a UPF or a gNB, and for `fail` and `disconnect` one gNB
+or a list of them. If the AMF restarts, all its N2 associations are lost too, which only the gNBs learn. For the other
+four, `who` is a link:
 
 | Key of `who` | Says | If absent |
 |---|---|---|
@@ -1867,6 +1869,56 @@ A few things to know:
 - A step with `fault: false` does the same, but the event tables take it for a part of the plan: nothing gets its label. So
   a link that is always slow, or a restart for maintenance, does not look like something to find. A `withdraw_slice` or
   `change_policy` with `fault: true` gets a label, for example if the operator makes a mistake.
+
+### gNBs that fail
+
+Try [`power-cut.yaml`](../scenarios/power-cut.yaml), in which a gNB fails while phones move around it, and another one loses its
+link to the core.
+
+```yaml
+timeline:
+  power-cut: {at: 20s, for: 40s, who: middle, do: fail}
+  dug-up-cable: {at: 90s, for: 20s, who: [west, east], do: disconnect, gap: 30s}
+```
+
+A gNB that fails is off until it starts again after `for`, or until the end of the run. Its state is lost, and nothing
+reaches it.
+
+- **Phones notice after a second.** That is the time of T310 in this simulation, after which a phone declares that its radio
+  link failed (TS 38.331 §5.3.10.3). It reports `RadioLinkFailed`, and its connection is over. If it [moves](#movement), it
+  goes to the gNB that it then hears best, and connects there when it has something to send. A phone without a connection goes
+  there at once, and so does one that [rests](#quiet-phones).
+- **Without another gNB, a phone waits.** It reports `NoCell`, stays registered (TS 24.501 §5.2.3.2.6), and goes on when a gNB is
+  back or it comes to another one. In a scenario without `radio`, a phone knows no gNB but its own.
+- **A phone does not try to go on with its connection elsewhere**, as with an RRC re-establishment (TS 38.331 §5.3.7). It makes a
+  new one, and what was on its way is lost.
+- **The AMF notices after 20 seconds**, because the gNB does not answer any more. That is our choice: with the settings of
+  `run`, SCTP takes 15 to 20 seconds while a message waits for its confirmation, and [up to two minutes](run.md) otherwise. It
+  also does so if the gNB is on again by then but has no link to the core, or if messages from before the failure are still
+  arriving. Until then, the AMF and the UPF count on the gNB, and what they send there is lost. Then the AMF ends the connections of its phones, and calls them through other gNBs if it has something for them.
+- **A gNB that starts again** has the configuration that it started with, and connects to the core and to its neighbors.
+  Phones hear it once the core has accepted it. If it is back before anybody noticed, phones only learn that it lost its state when they use
+  their connection.
+- **Other gNBs are not told.** One that wants to hand a phone over to it gets no answer. A phone measures only gNBs that are on,
+  so this happens only at the moment of the failure. If a phone [rests](#quiet-phones) at another gNB than the one that
+  failed, it connects anew when it has something to say, because the other one cannot ask about it.
+- **If another step says something else meanwhile**, the newest `fail` says when the gNB is back, also if that is sooner, and the
+  newest `disconnect` with `for` says when it has its link again. `restart` does nothing to a gNB that is off. If a
+  `disconnect` with `for` begins while the gNB is off, what the gNB sent before it failed still arrives. Such a
+  step can change when the gNB is back without striking anything, which the dataset reports as a fault without effect. Give
+  it `optional: true` if that is what you want.
+
+While a gNB has no link to the core, phones still hear it, but it turns away those that want to connect. It asks the AMF
+every five seconds to accept it, so it can take so long until it is ready after `for`. What phones want meanwhile can take
+longer than the link needs to come back:
+
+- A phone that a step tells to open a data session cannot do so without a connection. It
+  [asks again by itself](#sessions-that-a-phone-asks-for-again), each time after a longer wait.
+- Other steps that need the core, such as `ping`, fail, and the phone does not try them again.
+- A phone that registers tries five times, ten seconds apart, and then waits 12 minutes (TS 24.501 §5.5.1.2.7).
+
+At the end of a run, a gNB that is still off or without its link is not a problem, nor is what became of phones that hear no
+gNB. `sim` counts only gNBs that are on as connected.
 
 ## Files in format 1
 
