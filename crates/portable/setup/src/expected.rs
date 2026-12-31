@@ -64,6 +64,9 @@ pub struct Expected {
     /// Whether the network has limits, from the start or because of a step, so that nobody can say what happens. Short
     /// delays are none.
     pub has_limits: bool,
+    /// Whether packets of phones were dropped because of a rate, so that nobody can say how much of what they send and
+    /// ask for arrives.
+    pub(crate) has_dropped: bool,
     now: Now,
     pub(crate) settling: Settling,
     /// The phones of which nobody can say what they are able to do, because orders to them met on the way, or they

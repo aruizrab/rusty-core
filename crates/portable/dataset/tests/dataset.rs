@@ -1571,3 +1571,27 @@ fn both_tables_of_phones_get_those_that_were_added() {
     assert_eq!(phones[1]["preset"], "simple_phone/1");
     assert_eq!(phones, parquet_rows(&dataset, "phones.parquet"));
 }
+
+/// Whoever has a slow contract, and nobody else, gets less than what was sent to it.
+#[test]
+fn the_table_of_phones_says_who_has_which_contract() {
+    let yaml = include_str!("../../../../scenarios/contracts.yaml");
+    // Without the policy, the contract alone decides.
+    let steps = yaml.lines().filter(|line| !line.starts_with("  slow: "));
+    let yaml: String = steps.flat_map(|line| [line, "\n"]).collect();
+    let dataset = record(&yaml, ());
+    let phones = parquet_rows(&dataset, "phones.parquet");
+    let events = rows(&dataset);
+    let limited = events.iter().filter(|row| row["kind"] == "limit");
+    assert!(limited.count() > 0);
+    for phone in &phones {
+        let name = "TrafficReceived";
+        let own = events
+            .iter()
+            .filter(|row| row["node"] == phone["phone"] && row["name"] == name);
+        let mut packets = own.map(|row| row["data"]["amount"]["packets"].as_u64());
+        let gets_all = packets.all(|packets| packets == Some(1000));
+        assert_eq!(phone["values"]["contract"] == "fast", gets_all, "{phone}");
+    }
+    assert_eq!(phones.len(), 10);
+}

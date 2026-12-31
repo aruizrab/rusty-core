@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 use std::slice;
 
 use rusty_core_codec::session::{Ambr, BitRate};
-use rusty_core_scenario::{self as scenario, Phone, Scenario, Subscription};
+use rusty_core_scenario::{self as scenario, Phone, Rates, Scenario, Subscription};
 use rusty_core_types::Supi;
 use rusty_core_udm::{
     Authentication, InvalidSlices, Method, SequenceNumber, SubscribedSlices, Subscriber,
@@ -10,7 +10,7 @@ use rusty_core_udm::{
 
 use crate::{
     keys::{SimKeys, wrong_k},
-    user_plane::data_networks,
+    user_plane::{SESSION_LIMIT, data_networks},
 };
 
 /// The most that all sessions of a phone may use together, after its subscription: 1 Gbit/s each way.
@@ -42,15 +42,29 @@ pub fn subscribers(scenario: &Scenario) -> Result<BTreeMap<Supi, Subscriber>, In
         let only = phone.slice.as_ref().map(slice::from_ref);
         let slices = only.unwrap_or(&scenario.network.slices);
         let (default, other) = slices.split_at(slices.len().min(1));
+        // What the subscription leaves out is up to the SMF.
+        let contract = phone.contract.as_ref();
+        let contract = contract.and_then(|name| scenario.contracts.get(name));
+        let contract = contract.copied().unwrap_or_default();
+        let session_limit = Some(contract.session_rate).filter(|rate| *rate != Rates::default());
+        let session_limit = session_limit.map(|rate| limit(rate, SESSION_LIMIT));
         let subscriber = Subscriber {
             authentication,
             slices: SubscribedSlices::new(default, other)?,
-            ue_ambr: Some(PHONE_LIMIT),
-            data_networks: data_networks(slices),
+            ue_ambr: Some(limit(contract.phone_rate, PHONE_LIMIT)),
+            data_networks: data_networks(slices, session_limit),
         };
         known.insert(phone.supi, subscriber);
     }
     Ok(known)
+}
+
+/// What the contract says, and what is usual for the rest.
+fn limit(rates: Rates, usual: Ambr) -> Ambr {
+    Ambr {
+        downlink: rates.downlink.unwrap_or(usual.downlink),
+        uplink: rates.uplink.unwrap_or(usual.uplink),
+    }
 }
 
 /// What the core has to authenticate the phone, or `None` if it does not know it.

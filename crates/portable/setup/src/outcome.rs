@@ -127,7 +127,7 @@ fn outcome(simulation: &Simulation) -> (Totals, Vec<String>) {
                 let is_registered = simulation.is_registered(phone);
                 totals.registered += u32::from(is_registered);
                 let is_settled = !expected.is_unsettled(id, now);
-                let has_all_packets = is_settled && !exchanging.contains(&id);
+                let is_counted = is_settled && !exchanging.contains(&id) && !expected.has_dropped;
                 let is_predictable = is_settled && !expected.unpredictable.contains(&id);
                 match (is_registered, expected.registered.contains(&id)) {
                     _ if !is_predictable => {}
@@ -160,7 +160,7 @@ fn outcome(simulation: &Simulation) -> (Totals, Vec<String>) {
                 let answers = phone.answered_pings();
                 totals.answers += answers;
                 let wanted = expected.answered_pings.get(&id).copied().unwrap_or(0);
-                if answers != wanted && has_all_packets && !expected.uncounted_pings.contains(&id) {
+                if is_counted && answers != wanted && !expected.uncounted_pings.contains(&id) {
                     let name = name();
                     failed.push(format!(
                         "{name} has {answers} of {wanted} answers to its pings"
@@ -172,7 +172,7 @@ fn outcome(simulation: &Simulation) -> (Totals, Vec<String>) {
                     totals.out_of_reach += 1;
                     totals.missed += explained.missed(id, phone);
                 }
-                if has_all_packets
+                if is_counted
                     && !explained.arrived(id, phone)
                     && !expected.uncounted_traffic.contains(&id)
                 {

@@ -408,7 +408,7 @@ mod tests {
     /// For these, a phone has not to be in the middle of something.
     #[test]
     fn what_a_rule_of_the_network_drops_is_not_late() {
-        for reason in [upf::DropReason::GateClosed, upf::DropReason::AboveRate] {
+        for reason in [upf::DropReason::GateClosed, upf::DropReason::QuotaUsedUp] {
             let mut network = Network::new();
             network.get(1, UPF, SERVER_NODE, &Message::N6(packet(SERVER, ADDRESS)));
             let (session, amount) = (None, Amount::default());
