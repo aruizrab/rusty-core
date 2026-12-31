@@ -898,6 +898,49 @@ fn a_phone_registers_although_the_ausf_restarts() {
     }
 }
 
+/// The AMF repeats a challenge after 6 seconds, so a slow phone answers it twice. The second answer comes when
+/// there is another challenge already, because the AUSF or the UDM forgot what it knew.
+#[test]
+fn a_late_answer_to_an_old_challenge_does_not_keep_a_phone_away() {
+    let first = [(1000, "register")];
+    let again = [
+        (1000, "register"),
+        (3000, "deregister"),
+        (10_000, "register"),
+    ];
+    // The requests that pass first are the ones to register and, for a phone that the AMF does not know, for
+    // its identity.
+    for (phone, crash, slow_from, skip) in [
+        (
+            &first[..],
+            "  crash: {at: 5s, who: ausf, do: restart}\n",
+            1000,
+            1,
+        ),
+        (
+            &again[..],
+            "  udm: {at: 5s, who: udm, do: restart}\n  amf: {at: 5s, who: amf, do: restart}\n",
+            10_000,
+            2,
+        ),
+    ] {
+        for by in [6000, 6500, 8000] {
+            let who = "{interface: radio, from: p1}";
+            let slow = format!(
+                "  slow: {{at: {slow_from}ms, for: 10s, who: {who}, do: delay, by: {by}ms, skip: {skip}}}\n"
+            );
+            let mut run = Run::new(
+                &["p1"],
+                &in_order(steps("p1", phone)),
+                &format!("{crash}{slow}"),
+                60,
+            );
+            run.until(50_000);
+            assert!(run.phone("p1").is_registered(), "{crash}{by}");
+        }
+    }
+}
+
 /// The answer to a ping is on its way to a phone whose session ended with the SMF.
 #[test]
 fn a_phone_does_not_get_the_address_from_before_a_restart_of_the_smf() {
