@@ -235,7 +235,7 @@
       "additionalProperties": false,
       "properties": {
         "delay": {
-          "$ref": "#/$defs/TimeOrNone",
+          "$ref": "#/$defs/DelayOrNone",
           "description": "How long everything takes from when it is sent until it arrives."
         },
         "downlink": {
@@ -261,6 +261,19 @@
       "anyOf": [
         {
           "$ref": "#/$defs/Count"
+        },
+        {
+          "$ref": "#/$defs/ShareText"
+        },
+        {
+          "$ref": "#/$defs/NoLimit"
+        }
+      ]
+    },
+    "ChangedDelay": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Delay"
         },
         {
           "$ref": "#/$defs/ShareText"
@@ -663,6 +676,27 @@
       "anyOf": [
         {
           "$ref": "#/$defs/Count"
+        },
+        {
+          "$ref": "#/$defs/NoLimit"
+        }
+      ]
+    },
+    "Delay": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Time"
+        },
+        {
+          "$ref": "#/$defs/TimeEachTime"
+        }
+      ],
+      "description": "A time that is always the same, or how it varies."
+    },
+    "DelayOrNone": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Delay"
         },
         {
           "$ref": "#/$defs/NoLimit"
@@ -1323,7 +1357,7 @@
       "description": "What each direction of a link can carry.",
       "properties": {
         "delay": {
-          "$ref": "#/$defs/TimeOrNone",
+          "$ref": "#/$defs/DelayOrNone",
           "description": "How long everything takes from when it is sent until it arrives."
         },
         "queue": {
@@ -1832,8 +1866,8 @@
           "description": "How these phones and the core authenticate each other."
         },
         "contract": {
-          "$ref": "#/$defs/NameMix",
-          "description": "The contracts of these phones, from the section `contracts`, which say what the network\nlets them do. Does not go with `slice`. If absent, they have the usual rates."
+          "$ref": "#/$defs/Name",
+          "description": "The contract of the phone, from the section `contracts`, which says what the network lets it do. Does not go with `slice`. If absent, it has the usual rates."
         },
         "gnb": {
           "$ref": "#/$defs/Name",
@@ -2305,7 +2339,7 @@
       "additionalProperties": false,
       "properties": {
         "delay": {
-          "$ref": "#/$defs/TimeOrNone",
+          "$ref": "#/$defs/DelayOrNone",
           "description": "How long each message takes."
         }
       },
@@ -2591,7 +2625,7 @@
           "type": "integer"
         },
         "delay": {
-          "$ref": "#/$defs/ChangedTime",
+          "$ref": "#/$defs/ChangedDelay",
           "description": "How long everything takes on the link or in the cell after `change_limits`. As before if absent."
         },
         "dnn": {
@@ -2985,6 +3019,73 @@
         }
       ],
       "description": "A value, or how each phone draws one."
+    },
+    "TimeEachTime": {
+      "additionalProperties": false,
+      "description": "It varies all the time.",
+      "properties": {
+        "each_time": {
+          "anyOf": [
+            {
+              "additionalProperties": false,
+              "description": "Each value between these two has the same chance.",
+              "properties": {
+                "from": {
+                  "$ref": "#/$defs/Time"
+                },
+                "to": {
+                  "$ref": "#/$defs/Time"
+                }
+              },
+              "required": [
+                "from",
+                "to"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "description": "Exponential, like the time between events that do not depend on each other. What is more than `at_most` becomes that.",
+              "properties": {
+                "at_most": {
+                  "$ref": "#/$defs/Time"
+                },
+                "average": {
+                  "$ref": "#/$defs/Time"
+                }
+              },
+              "required": [
+                "average"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "description": "Log-normal: mostly small, with a few very large ones. What is more than `at_most` becomes that.",
+              "properties": {
+                "at_most": {
+                  "$ref": "#/$defs/Time"
+                },
+                "average": {
+                  "$ref": "#/$defs/Time"
+                },
+                "median": {
+                  "$ref": "#/$defs/Time"
+                }
+              },
+              "required": [
+                "median",
+                "average"
+              ],
+              "type": "object"
+            }
+          ]
+        }
+      },
+      "required": [
+        "each_time"
+      ],
+      "type": "object"
     },
     "TimeOrNone": {
       "anyOf": [
