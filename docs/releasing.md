@@ -20,6 +20,8 @@ documentation is wrong. Another run of
 
 If only the jobs under "Speed" fail, the static program of the release has become much slower or larger than one
 from a plain `cargo build` ([why](performance.md)). The release is out and works. Open an issue for it.
+A candidate that fails there cannot become a release by an agent, because it has not
+[passed all jobs](../GOVERNANCE.md#merging).
 
 When a new feature has waited on `main` for more than two days, the
 [workflow Release due](https://github.com/aruizrab/rusty-core/actions/workflows/release-due.yml) opens an issue that lists what
