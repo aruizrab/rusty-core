@@ -506,7 +506,7 @@ fn a_full_better_gnb_does_not_keep_a_weak_second_one() {
         "format: 2
 seed: 1
 network: {plmn: 999-70, slices: [\"1\"]}
-radio: {environment: urban_macro}
+radio: {environment: urban_macro, lowest_level: -140}
 gnbs:
   west: {id: 000001/24, tracking_area: \"000001\", position: {x: 0, y: 0}}
   east: {id: 000002/24, tracking_area: \"000001\", position: {x: 600, y: 0}, limits: {cell: {phones: 1}}}
@@ -591,7 +591,7 @@ fn the_signal_of_each_gnb_counts_in_its_own_cell() {
             "format: 2
 seed: 1
 network: {{plmn: 999-70, slices: [\"1\"]}}
-radio: {{environment: urban_macro, second_gnb: {{automatic: false}}, handover: {{offset: 15, hysteresis: 15}}}}
+radio: {{environment: urban_macro, lowest_level: -140, second_gnb: {{automatic: false}}, handover: {{offset: 15, hysteresis: 15}}}}
 gnbs:
   west: {{id: 000001/24, tracking_area: \"000001\", position: {{x: 0, y: 0}}}}
   east: {{id: 000002/24, tracking_area: \"000001\", position: {{x: 3000, y: 0}}, channel: 650000, limits: {{cell: {{downlink: 20Mbps}}}}}}
