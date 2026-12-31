@@ -24,7 +24,9 @@ use serde::{
 /// It does what that does, with the same names, and is a B-tree of only two levels: an index, and parts with the
 /// entries. The compiler writes the code of a map once for each pair of types, and there are about 150. The code of
 /// `alloc` took a quarter of the core that everybody downloads who opens it in a browser. This is a third as long. It
-/// also needs less memory: a small map has room for what it holds, and one whose keys come in order gets full parts.
+/// also needs less memory: a map with up to four entries has room only for them, and one whose keys come in order gets
+/// full parts. When entries leave, at least a quarter of the room stays in use. Only up to three free places may stay,
+/// also in an empty map.
 ///
 /// To add an entry may move the index too, which has a step for each 16 to 64 entries. That
 /// is little up to some million entries, because the computer moves them all at once.
@@ -1186,6 +1188,10 @@ mod tests {
             map.insert(count, Large::new(count));
         }
         assert_eq!(map.rest()[0].capacity(), 4);
+        while map.pop_first().is_some() {
+            check(&map);
+        }
+        assert!(map.first.capacity() < 4);
     }
 
     /// How many entries there is room for.
