@@ -63,7 +63,7 @@ pub(crate) fn with_sessions_in(network: Network) -> (Network, SecurityContext) {
     (network, phone)
 }
 
-fn target(number: u32, area: u32) -> HandoverTarget {
+pub(crate) fn target(number: u32, area: u32) -> HandoverTarget {
     HandoverTarget {
         gnb: GlobalGnbId {
             plmn: "999-70".parse().unwrap(),

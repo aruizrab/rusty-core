@@ -3178,23 +3178,27 @@ fn packets_can_come_again_as_soon_as_the_phone_is_elsewhere() {
     assert_eq!(core.rules().fars[&FarId(2)].action, ApplyAction::FORW);
 }
 
-/// The phone was going to another gNB, which can take the session at once.
+/// The phone was going to another gNB, which can take the session at once. Or the gNB still had the
+/// session, and the AMF has it let go of that one before the next try.
 #[test]
-fn packets_can_come_again_at_once_if_the_phone_was_on_its_way() {
-    let (mut core, context, _) = suspended();
-    core.activate(context);
-    core.updated().0.unwrap();
-    let cause = Cause::RadioNetwork(CauseRadioNetwork::XnHandoverTriggered);
-    let moving = SetupFailureTransfer {
-        cause,
-        diagnostics: None,
+fn packets_can_come_again_at_once_if_the_next_try_can_work() {
+    for cause in [
+        CauseRadioNetwork::XnHandoverTriggered,
+        CauseRadioNetwork::MultiplePduSessionIdInstances,
+    ] {
+        let (mut core, context, _) = suspended();
+        core.activate(context);
+        core.updated().0.unwrap();
+        let failure = SetupFailureTransfer {
+            cause: Cause::RadioNetwork(cause),
+            diagnostics: None,
+        };
+        let failure = FromGnb::NotSetUp(failure.encode().unwrap());
+        core.gnb_says(context, failure).0.unwrap();
+        assert_suspended(&core);
+        data_arrives(&mut core);
+        assert_eq!(core.transfer().operation.notify, Some(context));
     }
-    .encode()
-    .unwrap();
-    core.gnb_says(context, FromGnb::NotSetUp(moving)).0.unwrap();
-    assert_suspended(&core);
-    data_arrives(&mut core);
-    assert_eq!(core.transfer().operation.notify, Some(context));
 }
 
 /// The phone itself may ask while the UPF drops packets for it. The end of that time then changes nothing.

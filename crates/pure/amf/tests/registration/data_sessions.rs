@@ -14,7 +14,7 @@ use rusty_core_codec::{
         self, Cause, CauseNas, CauseRadioNetwork, NasPdu, PduSessionResourceModifyResponse,
         PduSessionResourceNotify, PduSessionResourceReleaseCommand,
         PduSessionResourceReleaseResponse, PduSessionResourceSetupResponse, ReleaseCommandTransfer,
-        SessionItem, Transfer, UeContextReleaseRequest,
+        SessionItem, SetupFailureTransfer, Transfer, UeContextReleaseRequest,
     },
     sbi::{
         RecoveryTime, Request, RequestId, Response,
@@ -1844,4 +1844,39 @@ fn a_gnb_that_still_has_a_session_that_it_let_go_gets_it_anew() {
         log.n2[..],
         [ngap::Message::PduSessionResourceSetupRequest(_)]
     ));
+}
+
+/// TS 38.413 §8.2.1.4: the gNB has a session of which the AMF does not know.
+#[test]
+fn a_session_that_a_gnb_refuses_because_it_has_it_is_released_there() {
+    for (cause, has_it) in [
+        (CauseRadioNetwork::MultiplePduSessionIdInstances, true),
+        (CauseRadioNetwork::Unspecified, false),
+    ] {
+        let (mut network, mut phone) = registered();
+        open(&mut network, &mut phone, 5, FIRST);
+        offer(&mut network, 5);
+        let refusal = SetupFailureTransfer {
+            cause: Cause::RadioNetwork(cause),
+            diagnostics: None,
+        };
+        let transfer_of_gnb = refusal.encode().unwrap();
+        let item = SessionItem {
+            session: session(5),
+            transfer: transfer_of_gnb.clone(),
+        };
+        let log = network.n2(PduSessionResourceSetupResponse {
+            amf_ue_id: network.id,
+            ran_ue_id: network.ran_id(),
+            set_up: None,
+            failed: Some(vec![item]),
+            diagnostics: None,
+        });
+        // The SMF hears of it as of any other refusal.
+        let said = update(&log.smf).operation.gnb.clone();
+        assert_eq!(said, Some(FromGnb::NotSetUp(transfer_of_gnb)));
+        let log = transfer(&mut network, SMF, 5, ToGnb::SetUp(Transfer(vec![5])));
+        let is_released = log.n2 == [own_release(&network, 5)];
+        assert_eq!(is_released, has_it);
+    }
 }

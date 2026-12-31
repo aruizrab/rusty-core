@@ -8,7 +8,7 @@ use rusty_core_codec::{
         NasContainer, Side,
         sm::{self, EstablishmentReject, SmCause, Status, Transaction},
     },
-    ngap::{Cause, SetupResponseTransfer},
+    ngap::{Cause, CauseRadioNetwork, SetupResponseTransfer},
     pfcp::{CreatedPdr, Seid, Tunnel},
     sbi::{
         Life, Request, RequestId,
@@ -676,7 +676,7 @@ impl Smf {
                 self.release_unprotected(id, update, ctx);
             }
             // TS 29.502 §5.2.2.3.2.2, step 3.
-            Stage::Activating if is_handover(cause) => {
+            Stage::Activating if is_handover(cause) || has_it_already(cause) => {
                 self.give_up_activating(id, Some(update), ctx);
             }
             Stage::Activating => {
@@ -809,4 +809,15 @@ fn read_request(
         transaction,
         body,
     }))
+}
+
+/// Whether a gNB refuses a session because it still has it (TS 38.413 §8.2.1.4). The AMF has that one
+/// released before the next try, which then works.
+const fn has_it_already(cause: Option<Cause>) -> bool {
+    matches!(
+        cause,
+        Some(Cause::RadioNetwork(
+            CauseRadioNetwork::MultiplePduSessionIdInstances
+        ))
+    )
 }
