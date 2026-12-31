@@ -12,7 +12,7 @@ use serde_saphyr::Location;
 
 use super::profiles::{ProfileFile, Profiles, ReadProfiles};
 use super::{
-    File, GroupFile, PhoneFile, Problems, StepFile, order, present, read_scenario, read_tree,
+    File, GroupFile, PhoneFile, Problems, StepFile, checked, present, read_scenario, read_tree,
     read_type,
 };
 use crate::{Name, Problem, ProfileName, Scenario, spanned::Spanned, yaml::Yaml};
@@ -128,11 +128,8 @@ impl OpenScenario {
     ///
     /// The same.
     pub fn parse(yaml: &str) -> Result<Self, Vec<Problem>> {
-        let mut file = read_scenario(yaml)?;
-        let mut problems = Problems::default();
-        file.check(&mut problems);
-        order::check(&file, &mut problems);
-        problems.into_result()?;
+        let (mut file, problems) = read_scenario(yaml)?;
+        checked(&file, problems)?;
         file.numbers = file.timeline.keys().cloned().zip(0..).collect();
         let lines = lines(yaml);
         Ok(Self { file, lines })

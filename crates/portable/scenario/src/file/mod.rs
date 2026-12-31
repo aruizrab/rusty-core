@@ -496,11 +496,11 @@ pub(crate) fn table_formats(tables: Option<TablesFile>) -> Vec<TableFormat> {
 }
 
 /// Reads a scenario, or says what has to change in one of an older format, also if only its
-/// `format` is new.
-fn read_scenario(yaml: &str) -> Result<File, Vec<Problem>> {
+/// `format` is new. Also returns what is wrong with groups of gNBs, for [`checked`] to say with the rest.
+fn read_scenario(yaml: &str) -> Result<(File, Problems), Vec<Problem>> {
     let mut file = read_folded(yaml)?;
-    file.unfold_gnbs()?;
-    Ok(file)
+    let problems = file.unfold_gnbs()?;
+    Ok((file, problems))
 }
 
 /// Does not list the gNBs of groups one by one, which can take a lot of memory.
@@ -525,17 +525,20 @@ fn read_file(tree: &Node) -> Result<File, Vec<Problem>> {
 }
 
 pub(crate) fn parse(yaml: &str) -> Result<Scenario, Vec<Problem>> {
-    checked(read_scenario(yaml)?)
+    let (file, problems) = read_scenario(yaml)?;
+    checked(&file, problems)?;
+    Ok(file.into_scenario())
 }
 
 /// Also says what is not wrong, but probably not what somebody wants, in the order of the file.
 pub(crate) fn parse_with_hints(yaml: &str) -> Result<(Scenario, Vec<Problem>), Vec<Problem>> {
-    let file = read_scenario(yaml)?;
+    let (file, problems) = read_scenario(yaml)?;
+    checked(&file, problems)?;
     let mut hints = Problems::default();
     file.profile_hints(&mut hints);
     file.reach_hints(&mut hints);
     let chosen = file.chosen_profiles();
-    let scenario = checked(file)?;
+    let scenario = file.into_scenario();
     for step in scenario.for_nobody() {
         if let Some(at) = chosen.get(step) {
             let message = "nobody who could do this step gets such a profile".to_owned();
@@ -546,12 +549,11 @@ pub(crate) fn parse_with_hints(yaml: &str) -> Result<(Scenario, Vec<Problem>), V
     Ok((scenario, hints))
 }
 
-fn checked(file: File) -> Result<Scenario, Vec<Problem>> {
-    let mut problems = Problems::default();
+/// Says everything that is wrong, together with these problems.
+fn checked(file: &File, mut problems: Problems) -> Result<(), Vec<Problem>> {
     file.check(&mut problems);
-    order::check(&file, &mut problems);
-    problems.into_result()?;
-    Ok(file.into_scenario())
+    order::check(file, &mut problems);
+    problems.into_result()
 }
 
 /// Reads a scenario with another seed. The text is the same file with this seed in it.
@@ -911,9 +913,13 @@ impl File {
         check_slices(&self.network.slices, problems);
         check_periodic_update(self.network.periodic_update.as_ref(), problems);
         check_session_inactivity(self.network.session_inactivity_timer.as_ref(), problems);
-        let gnbs = self.gnbs.values();
+        // Those of groups were compared when they came to the others.
+        let listed = self.gnbs.iter();
+        let listed = listed.filter(|(name, _)| self.gnb_group_of(name).is_none());
         problems.repeats(
-            gnbs.map(|gnb| (gnb.id.referenced, gnb.id.value)).collect(),
+            listed
+                .map(|(_, gnb)| (gnb.id.referenced, gnb.id.value))
+                .collect(),
             |id, place| format!("gNB ID {id} is already used {place}"),
         );
         for gnb in self.gnbs.values() {

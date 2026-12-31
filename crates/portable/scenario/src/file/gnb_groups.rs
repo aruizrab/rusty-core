@@ -1,7 +1,7 @@
 //! The section `gnb_groups` as written.
 
-use std::collections::BTreeMap;
 use std::collections::btree_map::Entry;
+use std::collections::{BTreeMap, BTreeSet};
 
 use rusty_core_types::{GnbId, Tac};
 use schemars::JsonSchema;
@@ -199,9 +199,12 @@ impl GridFile {
 impl File {
     /// Puts all gNBs of groups next to the others, and into the lists that name their group. So
     /// nothing after this needs to know about groups, except for whom a step is.
-    pub(super) fn unfold_gnbs(&mut self) -> Result<(), Vec<super::Problem>> {
+    ///
+    /// Returns what is wrong with them. It is an error only if they cannot be, because whatever names their
+    /// gNBs would seem to be wrong too.
+    pub(super) fn unfold_gnbs(&mut self) -> Result<Problems, Vec<super::Problem>> {
         if self.gnb_groups.is_empty() {
-            return Ok(());
+            return Ok(Problems::default());
         }
         let mut problems = Problems::default();
         for (name, group) in &self.gnb_groups {
@@ -218,13 +221,13 @@ impl File {
                 problems.add(count.referenced, message);
             }
         }
-        // Without this, the problems that follow from these would hide them.
         problems.into_result()?;
 
         let mut problems = Problems::default();
         let groups = &self.gnb_groups;
         let mut lists: Vec<_> = groups.values().map(|group| group.xn.clone()).collect();
         for xn in lists.iter_mut().flatten() {
+            self.keep_possible(&mut xn.value, &mut problems);
             unfold(&mut xn.value, groups, &mut problems);
         }
         for gnb in self.gnbs.values_mut() {
@@ -249,7 +252,27 @@ impl File {
             group.xn = xn;
         }
         self.add_gnbs(&mut problems);
-        problems.into_result()
+        Ok(problems)
+    }
+
+    /// Reports and removes names in this list that are there before or that no gNB has. Every gNB of a group
+    /// gets a copy of the list, so it has to be short before that.
+    fn keep_possible(&self, list: &mut Vec<Spanned<Name>>, problems: &mut Problems) {
+        let names = list.iter().map(|it| (it.referenced, &it.value));
+        problems.repeats(names.collect(), |name, place| {
+            format!("{name} is already {place}")
+        });
+        let mut seen = BTreeSet::new();
+        list.retain(|name| {
+            let is_new = seen.insert(name.value.clone());
+            let is_known = self.gnbs.contains_key(&name.value)
+                || self.gnb_groups.contains_key(&name.value)
+                || self.gnb_group_of(&name.value).is_some();
+            if is_new && !is_known {
+                problems.add(name.referenced, self.no_gnb(&name.value));
+            }
+            is_new && is_known
+        });
     }
 
     fn add_gnbs(&mut self, problems: &mut Problems) {

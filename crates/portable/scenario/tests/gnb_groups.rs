@@ -446,3 +446,42 @@ fn whether_phones_leave_their_upf_is_found_out_quickly() {
     let (_, hints) = Scenario::parse_with_hints(&yaml).expect("valid");
     assert_eq!(hints.len(), 0);
 }
+
+/// Before each gNB of a group gets a copy of its list.
+#[test]
+fn each_wrong_name_of_a_long_list_is_said_once() {
+    let names: Vec<_> = (0..500)
+        .map(|number| format!("q{}", number % 300))
+        .collect();
+    let group = format!("count: 900, xn: [{}, masts, masts]", names.join(", "));
+    let found = problems(&[("count: 5", &group)]);
+    let count = |part: &str| found.iter().filter(|(_, it)| it.contains(part)).count();
+    assert_eq!(count("there is no gNB named q"), 300);
+    assert_eq!(count(" is already on line 8"), 201);
+    assert_eq!(found.len(), 501, "{found:?}");
+}
+
+/// What is wrong with a group does not hide what else is wrong, but it is not said in two ways.
+#[test]
+fn everything_wrong_is_said_at_once() {
+    let edits = [
+        ("0000ff/24", "000000/24"),
+        (
+            "phones: {}",
+            "phones: {a: {supi: imsi-999700000000100, gnb: nope}}",
+        ),
+        ("[masts, town]", "[town, masts, masts-3]"),
+        ("who: fans", "who: nobody"),
+    ];
+    let expected = [
+        (8, "gNB ID 000001/24 of masts-2 is already used on line 6"),
+        (9, "there is no gNB named nope"),
+        (11, "masts-3 is already on line 11"),
+        (13, "there is no phone or group named nobody"),
+    ];
+    let found = problems(&edits);
+    let found: Vec<_> = (found.iter())
+        .map(|(line, it)| (*line, it.as_str()))
+        .collect();
+    assert_eq!(found, expected);
+}
