@@ -169,7 +169,7 @@ stop: {at: 2h}
     let half = HOUR / 2;
     assert!(begins.iter().all(|at| (half..=HOUR + half).contains(at)));
     // Spread over all of that.
-    let early = begins.iter().filter(|at| **at < HOUR.checked_sub(half / 2).unwrap()).count();
+    let early = begins.iter().filter(|at| **at < half * 3 / 2).count();
     let late = begins.iter().filter(|at| **at > HOUR + half / 2).count();
     assert!(early > 10 && late > 10, "{early} {late}");
 }
@@ -244,10 +244,7 @@ fn nothing_else_changes_the_turns() {
         "{PEOPLE}{start}  gone: {{at: 5min, who: people, do: vanish, for: 10min}}\n"
     ));
     let late = "timeline:\n  start: {at: 10min, who: people, do: register, over: 1s}\n";
-    let late = run(&format!(
-        "{}{late}",
-        PEOPLE.replace("count: 6", "count: 4")
-    ));
+    let late = run(&format!("{}{late}", PEOPLE.replace("count: 6", "count: 4")));
     let since = Duration::from_mins(16);
     for (phone, turns) in &late.behaves {
         let after = |turns: &[(Duration, String, Option<String>)]| {
@@ -255,7 +252,7 @@ fn nothing_else_changes_the_turns() {
             turns.cloned().collect::<Vec<_>>()
         };
         let expected = after(&usual.behaves[phone]);
-        assert_ne!(expected, [] as [(std::time::Duration, std::string::String, std::option::Option<std::string::String>); 0]);
+        assert!(!expected.is_empty());
         assert_eq!(after(turns), expected);
         assert_eq!(after(&away.behaves[phone]), expected);
     }
