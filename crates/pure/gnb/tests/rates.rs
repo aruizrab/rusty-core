@@ -162,6 +162,8 @@ fn a_phone_gets_no_more_than_the_amf_says() {
 
     // It counts as if it had taken as long at the new rate.
     let request = UeContextModificationRequest {
+        assistance: None,
+        reports: None,
         amf_ue_id: amf_id(7),
         ran_ue_id: RanUeNgapId(0),
         ue_ambr: Some(both(1_000_000)),

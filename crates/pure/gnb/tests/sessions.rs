@@ -714,6 +714,8 @@ mod modification {
 
     fn limit(ue_ambr: Option<Ambr>) -> UeContextModificationRequest {
         UeContextModificationRequest {
+            assistance: None,
+            reports: None,
             amf_ue_id: amf_id(7),
             ran_ue_id: RanUeNgapId(0),
             ue_ambr,
@@ -738,6 +740,7 @@ mod modification {
         assert_eq!(limit_of(&bench), Some(rates(5000)));
 
         let response = UeContextModificationResponse {
+            state: None,
             amf_ue_id: amf_id(7),
             ran_ue_id: RanUeNgapId(0),
             location: None,

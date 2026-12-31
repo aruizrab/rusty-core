@@ -356,6 +356,10 @@ impl Gnb {
             ctx.emit(|| Event::Unexpected { from: phone });
             return;
         };
+        // A phone that rests goes by itself. It said this before it knew.
+        if self.rests.has(connection.ran_id) {
+            return;
+        }
         if !self.handovers.has_to_wait(connection.ran_id, to, ctx.now()) {
             // If it cannot go, it stays, and says it again.
             self.hand_over(phone, to, Reason::Radio, ctx)
@@ -714,6 +718,7 @@ impl Gnb {
             self.refuse_phone(amf_ue_id, FAILED, ignored, ctx);
             return;
         };
+        self.note_assistance(ran_ue_id, request.assistance.as_ref(), request.reports);
         self.keep_context(ran_ue_id, request, key);
         if let Some(source) = source {
             self.handovers.histories.insert(ran_ue_id, source.history);

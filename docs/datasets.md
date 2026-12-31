@@ -375,7 +375,7 @@ the names of the new `phones`, `groups` and `steps`.
 | `Duplicated` | A copy arrives too, `after_ns` later. This row is the cause of the copy only |
 | `Restarted` | The node lost its state and starts again |
 | `Disconnected` | The node and `peer` lost their association. Both get an `N2Lost`, which is no real message, except an AMF that restarts at that moment |
-| `LostUnderWay` | A message to `peer` was lost with the association, or still waited in the cell of a gNB that restarted. `request` in `data` is the row that would have caused its arrival, and `cause` is the `Disconnected` or `Restarted` row |
+| `LostUnderWay` | A message to `peer` was lost with the association, or still waited in the cell of a gNB or in a core function that restarted. `request` in `data` is the row that would have caused its arrival, and `cause` is the `Disconnected` or `Restarted` row |
 
 | `interface` | Between | Content |
 |---|---|---|
@@ -427,17 +427,19 @@ the Parquet file is the version of its columns, always 1 for now.
 
 ### Limits
 
-Cells and links can carry only so much, if a scenario [sets limits](scenarios.md#limits-of-the-network). Then messages wait for each
+Cells, links and core functions can do only so much, if a scenario [sets limits](scenarios.md#limits-of-the-network). Then messages wait for each
 other, and rows of the kind `limit` say what happens because of that. `limit` in `data` says which one it is:
 
 - **In a cell:** `Downlink` to the phones, `Uplink` from them, or `Phones`, the number of phones that can be connected.
   `node` is the gNB.
 - **On a link:** `N2`, `N3`, `N4`, `N6` or `Xn`. Each direction is a limit of its own: `node` is the sender, and `peer`
   the receiver.
+- **In a core function:** `Function` for its messages, or `UserPlane` for the user packets in a UPF. `node` is the
+  function. In a `Dropped` row, `peer` is who sent the message.
 
 | `name` | Means | `cause` |
 |---|---|---|
-| `Dropped` | A message found no room in the queue of its phone or of the link, or only a part of its packets did. `amount` is what is lost, and `rest` what goes on, if any | What happened to the message before, such as its `sent` row |
+| `Dropped` | A message found no room in the queue of its phone, of the link or of the function, or only a part of its packets did. `amount` is what is lost, and `rest` what goes on, if any | What happened to the message before, such as its `sent` row |
 | `SentAgain` | Signaling found no room on N2 or Xn. As SCTP does, the node sends it again at `at_ns`, after 1 s, then 2 s, 4 s and so on, up to 60 s. Later signaling on this link waits for it, and goes on afterwards as soon as there is room | The same |
 | `Returned` | A message was not sent completely when the phone left the cell, and goes back to its sender with `NotSent`. `amount` has its user packets | The same |
 | `Full` | Something was dropped, or has waited for too long, or a phone was turned away | None |
@@ -460,6 +462,23 @@ phone has to wait.
 A phone can drop a connection and connect to the same gNB again while something from the old connection is still on its
 way. So the first message of the new one has a number, `attempt` in `data`, and the gNB first answers `Heard` with it on
 `radio`. The phone ignores whatever arrives before that.
+
+### Phones that rest
+
+A phone can [rest](scenarios.md#quiet-phones) while the core takes it for connected:
+
+| What happens | The phone reports | The gNB reports |
+|---|---|---|
+| It is quiet, and rests | `Rests` | `PhoneRests` |
+| Something comes for it | | `RestingPhoneCalled`, for each call |
+| It comes back. `cause` says why: `Called`, `Signaling` or `Data`, or `Update` if it wanted to say that it is still there but cannot go on resting | `Resumed` | `PhoneResumed` |
+| It says that it is still there | | `PhoneStillRests` |
+| It is at another gNB, or its gNB forgot it. Then it connects anew | `NotResumed` | `PhoneNotResumed` |
+| It does not come | | `PhoneReleased` with the reason `NotReached` |
+| It sends something without asking, more than 60 ms after its gNB let it rest. It has not heard that, because a message got lost or the cell has a long delay | | `PhoneReleased` with the reason `MissedRest` |
+
+With `report_rests`, the AMF also reports `Rests` and `RestsNoMore`. A packet for a phone that rests is dropped with the
+reason `Resting` if too many wait already, and with `NotReached` if the phone does not come.
 
 ### Where phones are
 
