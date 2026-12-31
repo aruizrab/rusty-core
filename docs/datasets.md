@@ -211,7 +211,8 @@ What a phone could not do is only a `note` if something that had happened by the
 - Its slice had [gone away](scenarios.md#slices-that-go-away), in any tracking area.
 
 A phone that wanted to use its data session at a gNB that its [UPF](scenarios.md#upfs-and-servers) does not reach
-is always a `note` too, with the packets that it missed there, unless the data session has ended since. That is why it has less traffic than others.
+is always a `note` too, with the packets that it missed because of that, unless the data session has ended since. That is why it has less
+traffic than others. If the core [does not know](scenarios.md#upfs-and-servers) at once that it is back, some of them are from the time after that.
 
 A burst of [traffic](scenarios.md#traffic) that a phone could not send is always a `note`. Nobody tells a phone to
 send one.
@@ -411,7 +412,7 @@ the phones that the scenario lists, then those of each group by their numbers.
 | `group` | Text | Its group, if it is in one |
 | `profile` | Text | Its [profile](scenarios.md#profiles), if it has one |
 | `preset` | Text | The [preset](presets.md) on which its profile builds, such as `simple_phone/1`, if there is one |
-| `values` | JSON | What the seed decided for this phone once and for the whole run, by the key in the scenario. That is whether it sends `real_packets`, if just a share of its group does; the name of its [`contract`](scenarios.md#contracts), if it has one; its `position` if it stays at one place, in centimeters to the east (`x`) and north (`y`); and the numbers of its [traffic](scenarios.md#traffic) that it drew once, by the way to each, such as `traffic/video/downlink/rate`: times in nanoseconds, sizes in octets, rates in bits per second |
+| `values` | JSON | What the seed decided for this phone once and for the whole run, by the key in the scenario. That is whether it sends `real_packets`, if just a share of its group does; the name of its [`contract`](scenarios.md#contracts), if it has one; its `first_renewal` in nanoseconds since the start, if the contract says `random`; its `position` if it stays at one place, in centimeters to the east (`x`) and north (`y`); and the numbers of its [traffic](scenarios.md#traffic) that it drew once, by the way to each, such as `traffic/video/downlink/rate`: times in nanoseconds, sizes in octets, rates in bits per second |
 
 This counts the messages that phones of each profile sent:
 
@@ -458,7 +459,8 @@ at its last limit, because its packets went one after the other. The part arrive
 
 Rows with `SessionRate`, `PhoneRate`, `SliceRate` or `FlowRate` as `limit` say that packets were more than a
 [rate](scenarios.md#rates-that-are-kept) of a data session, of all those of a phone together, of those in one slice, or
-of a [flow of its own](scenarios.md#flows-of-their-own). They are always `Dropped`, and nothing waits. `node` is the
+of a [flow of its own](scenarios.md#flows-of-their-own). Those with `IncludedData` say that the phone has used up the
+[data](scenarios.md#included-data) of its contract, which stops it then. They are always `Dropped`, and nothing waits. `node` is the
 phone, gNB or UPF that dropped them. At a gNB, `peer` is the phone. In `data`:
 
 - `way` is `Uplink` if they came from the phone, and `Downlink` if they were for it.
@@ -466,7 +468,7 @@ phone, gNB or UPF that dropped them. At a gNB, `peer` is the phone. In `data`:
 - `slice` is that of their data session, and `session` how `node` numbers it, as in its other rows.
 - `flow` is the name of the flow, and `qfi` its number in the data session, for `FlowRate`.
 - `steps` has the step with [`change_policy`](scenarios.md#policies-that-change) that sets this rate for the slice and
-  direction now, which is the newest if several do. If it is a fault, the row has its [label](#labels). Without any, it is a usual rate or that of the contract.
+  direction now, which is the newest if several do. If it is a fault, the row has its [label](#labels). Without any, it is a usual rate, that of the contract, or `IncludedData`.
 
 A gNB reports `PhoneRejected` for each phone that it turns away. If it has no room, `wait` says how many seconds the
 phone has to wait.

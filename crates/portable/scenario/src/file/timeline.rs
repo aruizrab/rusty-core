@@ -8,6 +8,7 @@ use rusty_core_codec::session::BitRate;
 use rusty_core_types::{Dnn, Gather as _, PduSessionId, Snssai, Tac};
 use schemars::JsonSchema;
 use serde::Deserialize;
+use serde_saphyr::Location;
 
 use super::flows::{FlowFile, FlowFiles, into_flows};
 use super::functions::{Count, FunctionChangeFile, MakesWait, Room, UserPlaneChangeFile};
@@ -17,7 +18,7 @@ use super::radio::{AreaFile, MobilityFile, Points, PositionFile, Speed};
 use super::spread::{StageFile, check_more_than_zero};
 use super::start::{SpanFile, WhenFile, Window, Windows};
 use super::user_plane::{Gnbs, chosen_server};
-use super::values::{FiveQiNumber, Rate, ServingPriority, TacText};
+use super::values::{FiveQiNumber, Rate, ServingPriority, Size, TacText};
 use super::who::{Filter, Known, Link, Members, Names, WhoFile};
 use super::{
     DEFAULT_SESSION, DnnText, File, NO_XN, Percent, Problems, SliceText, TIMELINE, Time, Word,
@@ -268,6 +269,10 @@ pub(super) struct StepFile {
     #[serde(default, deserialize_with = "present")]
     #[schemars(with = "BTreeMap<Name, FlowFile>", extend("minProperties" = 1), transform = without_default)]
     flows: Option<Spanned<FlowFiles>>,
+    /// How much data `add_data` adds, which needs it, or `use_up_data` takes away, which takes all if it is absent.
+    #[serde(default, deserialize_with = "present")]
+    #[schemars(with = "Size", transform = without_default)]
+    pub(super) amount: Option<Spanned<Size>>,
 }
 
 /// What a phone or a data session may use in both directions. At least one of them.
@@ -333,6 +338,13 @@ pub(super) enum ActionWord {
     /// The gNB of the phone hands it over to another one, whatever the phone hears (TS 23.502
     /// §4.9.1).
     HandOver,
+    /// The phone may use `amount` more than its contract includes, until the period ends. Like the next two, this works
+    /// for phones that are off too.
+    AddData,
+    /// `amount` of the data that the contract includes is gone, or all that is left.
+    UseUpData,
+    /// A new period begins for the data that the contract includes. Later ones keep their times.
+    RenewData,
     /// The phone misbehaves: it sends again what it sent before.
     Replay,
     /// The phone misbehaves: it asks to be registered, each time on a new connection, and never
@@ -395,6 +407,9 @@ impl ActionWord {
             | Self::Ping
             | Self::Move
             | Self::HandOver
+            | Self::AddData
+            | Self::UseUpData
+            | Self::RenewData
             | Self::Replay
             | Self::Flood
             | Self::Malformed
@@ -514,8 +529,7 @@ impl StepFile {
         let of_links = "`drop`, `delay`, `change` and `duplicate`";
         let of_sessions = "`open_session`, `close_session`, `network_close_session` and `ping`";
         let slices = "`withdraw_slice` and `change_policy`";
-        let policy = "`change_policy`";
-        for (key, found, allowed, only) in [
+        let keys = [
             ("for", place(self.lasts.as_ref()), word.can_end(), ENDING),
             ("gap", place(self.gap.as_ref()), many, of_many),
             ("over", place(self.over.as_ref()), many, of_many),
@@ -567,31 +581,15 @@ impl StepFile {
                 "`withdraw_slice`",
             ),
             (
-                "session_rate",
-                place(self.session_rate.as_ref()),
-                changes,
-                policy,
+                "amount",
+                place(self.amount.as_ref()),
+                matches!(word, ActionWord::AddData | ActionWord::UseUpData),
+                "`add_data` and `use_up_data`",
             ),
-            ("five_qi", place(self.five_qi.as_ref()), changes, policy),
-            (
-                "serving_priority",
-                place(self.serving_priority.as_ref()),
-                changes,
-                "`change_policy`, to contracts and to `flows`",
-            ),
-            (
-                "phone_rate",
-                place(self.phone_rate.as_ref()),
-                changes,
-                policy,
-            ),
-            (
-                "flows",
-                place(self.flows.as_ref()),
-                changes,
-                "`change_policy` and to contracts",
-            ),
-        ] {
+        ];
+        let of_policy = self.policy_keys();
+        let of_policy = of_policy.map(|(key, found, only)| (key, found, changes, only));
+        for (key, found, allowed, only) in keys.into_iter().chain(of_policy) {
             if let Some(at) = found
                 && !allowed
             {
@@ -599,6 +597,25 @@ impl StepFile {
             }
         }
         self.check_combinations(problems);
+        self.check_amount(problems);
+    }
+
+    /// The keys that only `change_policy` has, where they are, and what they belong to.
+    fn policy_keys(&self) -> [(&'static str, Option<Location>, &'static str); 5] {
+        let policy = "`change_policy`";
+        let of_priorities = "`change_policy`, to contracts and to `flows`";
+        let of_flows = "`change_policy` and to contracts";
+        [
+            ("session_rate", place(self.session_rate.as_ref()), policy),
+            ("five_qi", place(self.five_qi.as_ref()), policy),
+            (
+                "serving_priority",
+                place(self.serving_priority.as_ref()),
+                of_priorities,
+            ),
+            ("phone_rate", place(self.phone_rate.as_ref()), policy),
+            ("flows", place(self.flows.as_ref()), of_flows),
+        ]
     }
 
     /// Reports keys that only a changed limit has.
@@ -747,8 +764,15 @@ impl StepFile {
                 session: self.session(),
                 server: chosen_server(self.server.clone()),
             }),
+            ActionWord::AddData => Action::AddData(self.amount().unwrap_or_default()),
+            ActionWord::UseUpData => Action::UseUpData(self.amount()),
+            ActionWord::RenewData => Action::RenewData,
             word => word.misbehavior().map_or(Action::Register, misbehave),
         })
+    }
+
+    fn amount(&self) -> Option<u64> {
+        self.amount.as_ref().map(|amount| amount.value.0)
     }
 
     fn limits(&self) -> ChangeFile<'_> {
@@ -995,6 +1019,7 @@ impl File {
             }
         }
         self.check_limit_steps(problems);
+        self.check_data_steps(problems);
     }
 
     /// Reports a ping to a server to which there is no way. If the step is for some of many, that

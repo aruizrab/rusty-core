@@ -25,6 +25,18 @@
 //! operator says that for each phone, because no subscription in the UDM does. A change of a slice is
 //! only about the ordinary flow.
 //!
+//! # Included data
+//!
+//! A contract can include an amount of data. The SMF then reports what the sessions of the phone use, and
+//! when it is used up, they get slower or stop, until a new period begins or data is added (TS 23.503
+//! §6.2.1.7). What the operator changed for a slice or for all phones counts before a slower rate, but
+//! cannot undo a stop. See [`Allowance`].
+//!
+//! # When a message is lost
+//!
+//! The PCF tells an SMF or an AMF of a change again until it answers, each time with what counts by
+//! then. If nobody answers for more than eight minutes, it gives up and reports that.
+//!
 //! # When an SMF or an AMF restarts
 //!
 //! It has lost its sessions or phones then. The PCF notices it when it asks for the next policy,
@@ -37,14 +49,14 @@
 //! - It tells an AMF only how much all sessions of a phone may use together, and no other policy
 //!   for phones (TS 29.507 §4.2.2.3).
 //! - An SMF that refuses a change is not asked again. The session stays as it is.
-//! - It never asks an SMF how much a session uses, and wants no more reports if one comes (#772).
-//! - It tells the SMF of a change once, and does not notice if that is lost (#625).
 
 #![no_std]
 
 extern crate alloc;
 
+mod allowance;
 mod flows;
+mod notices;
 mod phones;
 
 use alloc::{collections::BTreeMap, vec::Vec};
@@ -54,8 +66,7 @@ use rusty_core_codec::{
     sbi::{
         AnsweredRequests, Arrival, Life, Peers, Request, RequestId, ResponseTo,
         npcf::{
-            self, AmError, Counting, CreateSmPolicy, DeleteSmPolicy, Error, SessionRule, SmPolicy,
-            SmPolicyRef, UpdateNotify,
+            self, AmError, CreateSmPolicy, Error, SessionRule, SmPolicy, SmPolicyRef, UpdateNotify,
         },
         nsmf::SmContextRef,
         nudm::DefaultQos,
@@ -66,7 +77,10 @@ use rusty_core_node::{Ctx, HideKeys, Input, Node, NodeId};
 use rusty_core_types::{PduSessionId, SmallMap, Snssai, Supi};
 use serde::{Deserialize, Serialize};
 
+use allowance::Accounts;
+pub use allowance::{Allowance, Then};
 pub use flows::{FlowsOfKind, FlowsOfPhones, FlowsOfSessions};
+use notices::Notices;
 pub use phones::Limit;
 use phones::Phones;
 
@@ -123,6 +137,34 @@ pub enum Command {
     EndLimit,
     /// Give data sessions other flows of their own.
     SetFlows(FlowsOfPhones),
+    /// The subscription of a new phone includes an amount of data, from now on. This does nothing for a phone that
+    /// has one already.
+    AddAllowance {
+        /// The phone.
+        supi: Supi,
+        /// How much, and what comes then.
+        allowance: Allowance,
+    },
+    /// Somebody bought more data for a phone. It lasts until the period ends. This and the next two do
+    /// nothing for a phone whose contract includes no amount.
+    AddData {
+        /// The phone.
+        supi: Supi,
+        /// How many octets.
+        amount: u64,
+    },
+    /// Take data from a phone, although it did not use it.
+    UseUpData {
+        /// The phone.
+        supi: Supi,
+        /// How many octets. If absent, all that is left.
+        amount: Option<u64>,
+    },
+    /// Begin a new period for a phone now. Later ones keep their times.
+    RenewData {
+        /// The phone.
+        supi: Supi,
+    },
 }
 
 /// What the PCF and its peers send each other.
@@ -135,32 +177,57 @@ pub enum Message {
 }
 
 impl HideKeys for Message {
+    fn without_keys(&self) -> Self {
+        match self {
+            Self::Command(command) => Self::Command(command.without_keys()),
+            Self::Npcf(message) => Self::Npcf(message.without_keys()),
+        }
+    }
+}
+
+impl HideKeys for Command {
     /// None of them carries a key.
     fn without_keys(&self) -> Self {
         match self {
-            Self::Command(
-                Command::Change {
-                    slice: _,
-                    change:
-                        Change {
-                            uplink: _,
-                            downlink: _,
-                            five_qi: _,
-                            priority: _,
-                        },
-                }
-                | Command::Revert { slice: _ }
-                | Command::LimitPhones(Limit {
-                    uplink: _,
-                    downlink: _,
-                })
-                | Command::EndLimit
-                | Command::SetFlows(FlowsOfPhones {
-                    kinds: _,
-                    phones: _,
-                }),
-            ) => self.clone(),
-            Self::Npcf(message) => Self::Npcf(message.without_keys()),
+            Self::Change {
+                slice: _,
+                change:
+                    Change {
+                        uplink: _,
+                        downlink: _,
+                        five_qi: _,
+                        priority: _,
+                    },
+            }
+            | Self::Revert { slice: _ }
+            | Self::LimitPhones(Limit {
+                uplink: _,
+                downlink: _,
+            })
+            | Self::EndLimit
+            | Self::AddAllowance {
+                supi: _,
+                allowance:
+                    Allowance {
+                        included: _,
+                        used_before: _,
+                        renews_every: _,
+                        first_renewal: _,
+                        then:
+                            Then::Stop
+                            | Then::SlowDown {
+                                session: _,
+                                phone: _,
+                            },
+                    },
+            }
+            | Self::AddData { supi: _, amount: _ }
+            | Self::UseUpData { supi: _, amount: _ }
+            | Self::RenewData { supi: _ }
+            | Self::SetFlows(FlowsOfPhones {
+                kinds: _,
+                phones: _,
+            }) => self.clone(),
         }
     }
 }
@@ -174,9 +241,14 @@ impl fmt::Debug for Message {
     }
 }
 
-/// The PCF sets no timers.
+/// The timers of the PCF.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum Timer {}
+pub enum Timer {
+    /// A new period begins for a phone.
+    Renew(Supi),
+    /// The notice with this number has no answer yet.
+    Repeat(u64),
+}
 
 /// What the PCF reports about itself.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -233,6 +305,48 @@ pub enum Event {
         /// Why.
         error: AmError,
     },
+    /// An SMF never answered a change, so the session may still go by what counted before.
+    ChangeUnanswered {
+        /// The phone.
+        supi: Supi,
+        /// Its session.
+        session: PduSessionId,
+    },
+    /// The same for an AMF and a phone.
+    LimitUnanswered {
+        /// The phone.
+        supi: Supi,
+    },
+    /// A phone has used up its data. Now it is slower or stopped.
+    DataUsedUp {
+        /// The phone.
+        supi: Supi,
+    },
+    /// Somebody bought more data for a phone.
+    DataAdded {
+        /// The phone.
+        supi: Supi,
+        /// How many octets.
+        amount: u64,
+        /// How many it has now.
+        left: u64,
+    },
+    /// Data of a phone was taken away.
+    DataTaken {
+        /// The phone.
+        supi: Supi,
+        /// How many octets.
+        amount: u64,
+        /// How many it has now.
+        left: u64,
+    },
+    /// A new period began for a phone, with the full amount.
+    PeriodBegan {
+        /// The phone.
+        supi: Supi,
+        /// How many octets it has now.
+        included: u64,
+    },
     /// It refused a request of an SMF.
     Refused(Error),
     /// It refused a request of an AMF.
@@ -240,9 +354,6 @@ pub enum Event {
     /// It dropped a message that a PCF does not expect.
     Ignored,
 }
-
-/// Messages, and whom they are for.
-type Notices = Vec<(NodeId, npcf::Message)>;
 
 /// The state of a PCF.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -253,9 +364,9 @@ pub struct Pcf {
     flows: FlowsOfPhones,
     /// The sessions that it knows.
     associations: BTreeMap<Supi, SmallMap<PduSessionId, Association>>,
-    /// Which session each notice was about that has no answer yet.
-    notices: BTreeMap<u64, SmPolicyRef>,
     phones: Phones,
+    accounts: Accounts,
+    notices: Notices,
     /// When the SMFs and AMFs started that ask for policies.
     peers: Peers,
     /// The questions of late, so that a copy does not bring back what was deleted since. An answer is
@@ -263,8 +374,10 @@ pub struct Pcf {
     questions: AnsweredRequests<()>,
     /// The number of the next session or phone.
     next_association: u64,
-    /// The number of the next request to an SMF or an AMF.
-    next_request: u64,
+}
+
+fn count<T>(concerned: &[T]) -> u32 {
+    u32::try_from(concerned.len()).unwrap_or(u32::MAX)
 }
 
 /// Whether a request is from before another one. A sender can ask twice at the same time, and then its
@@ -318,6 +431,15 @@ impl Pcf {
         self.flows.set(flows);
     }
 
+    /// The same, with phones whose contract includes an amount of data.
+    #[must_use]
+    pub fn with_allowances(phones: impl IntoIterator<Item = (Supi, Allowance)>) -> Self {
+        Self {
+            accounts: Accounts::new(phones),
+            ..Self::default()
+        }
+    }
+
     /// The number of sessions that it knows.
     #[must_use]
     pub fn sessions(&self) -> usize {
@@ -330,9 +452,29 @@ impl Pcf {
         self.phones.len()
     }
 
-    fn decide(&self, slice: Snssai, subscribed: SessionRule) -> SessionRule {
+    /// What a session may do now.
+    fn decide(&self, supi: Supi, slice: Snssai, subscribed: SessionRule) -> SessionRule {
         let change = self.changes.get(&slice).copied().unwrap_or_default();
-        change.apply(subscribed)
+        change.apply(self.accounts.of_session(supi, subscribed))
+    }
+
+    /// An open session.
+    fn association(&mut self, policy: SmPolicyRef) -> Option<&mut Association> {
+        let sessions = self.associations.get_mut(&policy.supi)?;
+        let known = sessions.get_mut(&policy.session)?;
+        (known.number == policy.number).then_some(known)
+    }
+
+    /// The open sessions of a phone.
+    fn sessions_of(&self, supi: Supi) -> Vec<SmPolicyRef> {
+        let sessions = self.associations.get(&supi);
+        let sessions = sessions.into_iter().flat_map(SmallMap::iter);
+        let policy = |(&session, known): (_, &Association)| SmPolicyRef {
+            supi,
+            session,
+            number: known.number,
+        };
+        sessions.map(policy).collect()
     }
 
     /// Decides what a new session may do (TS 29.512 §4.2.2.2). It refuses a request that is older
@@ -375,6 +517,8 @@ impl Pcf {
         if repeated.is_none() {
             self.next_association += 1;
         }
+        // The SMF may have gone on with the first answer, and then only the notice tells it more.
+        let unanswered = repeated.and_then(|known| known.notice);
         let association = Association {
             number,
             smf: from,
@@ -382,22 +526,25 @@ impl Pcf {
             slice,
             subscribed,
             asked,
-            notice: None,
+            notice: unanswered,
         };
         // A phone has only one session with this number, so an old one is gone.
         let sessions = self.associations.entry(supi).or_default();
         let old = sessions.insert(session, association);
-        if let Some(notice) = old.and_then(|old| old.notice) {
-            self.notices.remove(&notice);
+        if unanswered.is_none() {
+            self.notices.remove(old.and_then(|old| old.notice), ctx);
         }
+        let reference = SmPolicyRef {
+            supi,
+            session,
+            number,
+        };
+        self.count_session(reference, from, ctx);
         Ok(SmPolicy {
-            reference: SmPolicyRef {
-                supi,
-                session,
-                number,
-            },
-            decision: self.decide(slice, subscribed),
-            threshold: None,
+            reference,
+            decision: self.decide(supi, slice, subscribed),
+            is_stopped: self.is_stopped(supi),
+            monitoring: self.monitoring(supi),
             flows: self.flows.of(supi, session, slice).to_vec(),
         })
     }
@@ -409,144 +556,105 @@ impl Pcf {
         self.associations.retain(|_, sessions| {
             sessions.retain(|_, known| {
                 let stays = known.smf != smf;
-                if let (false, Some(notice)) = (stays, known.notice) {
-                    notices.remove(&notice);
+                if !stays {
+                    notices.remove(known.notice, ctx);
                 }
                 stays
             });
             !sessions.is_empty()
         });
+        self.accounts.forget_all_of(smf);
     }
 
-    /// An SMF tells it about a session, which must still be there.
-    fn check(&self, policy: SmPolicyRef) -> Result<(), Error> {
-        let sessions = self.associations.get(&policy.supi);
-        let known = sessions.and_then(|sessions| sessions.get(&policy.session));
-        let known = known.filter(|known| known.number == policy.number);
-        known.map(|_| ()).ok_or(Error::PolicyAssociationNotFound)
-    }
-
-    /// Takes a report of what a session used (TS 29.512 §4.2.4.10). It never asks an SMF to count, so
-    /// it does not want to hear more.
-    fn used(&self, policy: SmPolicyRef) -> Result<Counting, Error> {
-        self.check(policy)?;
-        Ok(Counting::default())
-    }
-
-    /// Forgets a session (TS 29.512 §4.2.5.2).
-    fn delete(&mut self, policy: SmPolicyRef) -> Result<(), Error> {
-        self.check(policy)?;
-        self.forget(policy);
-        Ok(())
-    }
-
-    fn forget(&mut self, policy: SmPolicyRef) {
+    /// Returns whether it knew the session.
+    fn forget(&mut self, policy: SmPolicyRef, ctx: &mut Ctx<'_, Self>) -> bool {
+        if self.association(policy).is_none() {
+            return false;
+        }
         let Some(sessions) = self.associations.get_mut(&policy.supi) else {
-            return;
+            return false;
         };
         let known = sessions.remove(&policy.session);
-        if let Some(notice) = known.and_then(|known| known.notice) {
-            self.notices.remove(&notice);
-        }
         if sessions.is_empty() {
             self.associations.remove(&policy.supi);
         }
+        self.notices
+            .remove(known.and_then(|known| known.notice), ctx);
+        true
     }
 
     /// Does what the operator says.
     fn obey(&mut self, command: Command, ctx: &mut Ctx<'_, Self>) {
-        let count = |notices: &Notices| u32::try_from(notices.len()).unwrap_or(u32::MAX);
-        let (notices, event) = match command {
+        match command {
             Command::Change { slice, change } => {
                 let before = self.changes.insert(slice, change).unwrap_or_default();
-                let notices = self.change(slice, before, change);
-                let event = Event::PolicyChanged {
+                let concerned = self.concerned(slice, before, change);
+                let sessions = count(&concerned);
+                ctx.emit(|| Event::PolicyChanged {
                     slice,
                     change,
-                    sessions: count(&notices),
-                };
-                (notices, event)
+                    sessions,
+                });
+                self.tell_about_sessions(concerned, ctx);
             }
             Command::Revert { slice } => {
                 let before = self.changes.remove(&slice).unwrap_or_default();
-                let notices = self.change(slice, before, Change::default());
-                let sessions = count(&notices);
-                (notices, Event::PolicyReverted { slice, sessions })
+                let concerned = self.concerned(slice, before, Change::default());
+                let sessions = count(&concerned);
+                ctx.emit(|| Event::PolicyReverted { slice, sessions });
+                self.tell_about_sessions(concerned, ctx);
             }
-            Command::LimitPhones(limit) => {
-                let notices = self.limit_phones(limit);
-                let phones = count(&notices);
-                (notices, Event::PhonesLimited { limit, phones })
-            }
-            Command::EndLimit => {
-                let notices = self.limit_phones(Limit::default());
-                let phones = count(&notices);
-                (notices, Event::LimitEnded { phones })
-            }
-            Command::SetFlows(flows) => {
-                let before = self.flows.set(flows);
-                let notices = self.notify(|flows, supi, session, known| {
-                    before.differs(flows, supi, session, known.slice)
-                });
-                let sessions = count(&notices);
-                (notices, Event::FlowsChanged { sessions })
-            }
-        };
-        ctx.emit(|| event);
-        for (to, notice) in notices {
-            ctx.send(to, Message::Npcf(notice));
+            Command::LimitPhones(limit) => self.limit_phones(Some(limit), ctx),
+            Command::EndLimit => self.limit_phones(None, ctx),
+            Command::SetFlows(flows) => self.set_flows(flows, ctx),
+            Command::AddAllowance { supi, allowance } => self.add_allowance(supi, allowance, ctx),
+            Command::AddData { supi, amount } => self.add_data(supi, amount, ctx),
+            Command::UseUpData { supi, amount } => self.use_up_data(supi, amount, ctx),
+            Command::RenewData { supi } => self.renew_data(supi, ctx),
         }
     }
 
-    /// What the SMFs have to know: what each open session of the slice may do now, if that is
-    /// something else (TS 29.512 §4.2.3.2).
-    fn change(&mut self, slice: Snssai, before: Change, after: Change) -> Notices {
-        self.notify(|_, _, _, known| {
-            let subscribed = known.subscribed;
-            known.slice == slice && before.apply(subscribed) != after.apply(subscribed)
-        })
-    }
-
-    /// Notices for the open sessions that a change concerns, with everything that they may do now.
-    fn notify(
-        &mut self,
-        is_concerned: impl Fn(&FlowsOfPhones, Supi, PduSessionId, &Association) -> bool,
-    ) -> Notices {
-        let mut notices = Vec::new();
-        for (&supi, sessions) in &mut self.associations {
-            let numbers: Vec<_> = sessions.keys().copied().collect();
-            for session in numbers {
-                let Some(known) = sessions.get_mut(&session) else {
-                    continue;
-                };
-                if !is_concerned(&self.flows, supi, session, known) {
-                    continue;
+    fn set_flows(&mut self, flows: FlowsOfPhones, ctx: &mut Ctx<'_, Self>) {
+        let before = self.flows.set(flows);
+        let mut concerned = Vec::new();
+        for (&supi, sessions) in &self.associations {
+            for (&session, known) in sessions.iter() {
+                if before.differs(&self.flows, supi, session, known.slice) {
+                    concerned.push(SmPolicyRef {
+                        supi,
+                        session,
+                        number: known.number,
+                    });
                 }
-                let policy = SmPolicyRef {
-                    supi,
-                    session,
-                    number: known.number,
-                };
-                let id = self.next_request;
-                self.next_request += 1;
-                if let Some(old) = known.notice.replace(id) {
-                    self.notices.remove(&old);
-                }
-                self.notices.insert(id, policy);
-                let change = self.changes.get(&known.slice).copied().unwrap_or_default();
-                let operation = UpdateNotify {
-                    policy,
-                    context: known.context,
-                    decision: change.apply(known.subscribed),
-                    flows: self.flows.of(supi, session, known.slice).to_vec(),
-                    counting: None,
-                };
-                let id = RequestId(id);
-                let notice = npcf::Message::UpdateNotify(Request { id, operation });
-                notices.push((known.smf, notice));
             }
         }
-        notices
+        let sessions = count(&concerned);
+        ctx.emit(|| Event::FlowsChanged { sessions });
+        self.tell_about_sessions(concerned, ctx);
+    }
+
+    /// The open sessions of a slice that may do something else after a change (TS 29.512 §4.2.3.2).
+    fn concerned(&self, slice: Snssai, before: Change, after: Change) -> Vec<SmPolicyRef> {
+        let mut concerned = Vec::new();
+        for (&supi, sessions) in &self.associations {
+            for (&session, known) in sessions.iter().filter(|(_, known)| known.slice == slice) {
+                let rule = self.accounts.of_session(supi, known.subscribed);
+                if before.apply(rule) != after.apply(rule) {
+                    concerned.push(SmPolicyRef {
+                        supi,
+                        session,
+                        number: known.number,
+                    });
+                }
+            }
+        }
+        concerned
+    }
+
+    fn tell_about_sessions(&mut self, sessions: Vec<SmPolicyRef>, ctx: &mut Ctx<'_, Self>) {
+        for policy in sessions {
+            self.tell_about_session(policy, ctx);
+        }
     }
 
     /// An SMF says whether it does what the PCF decided.
@@ -556,24 +664,22 @@ impl Pcf {
         response: &ResponseTo<UpdateNotify>,
         ctx: &mut Ctx<'_, Self>,
     ) {
-        let RequestId(id) = response.id;
         // The answers to earlier notices do not count any more.
-        let Some(policy) = self.notices.get(&id).copied() else {
+        let Some(policy) = self.notices.session(response.id) else {
             return;
         };
-        let sessions = self.associations.get_mut(&policy.supi);
-        let known = sessions.and_then(|sessions| sessions.get_mut(&policy.session));
+        let known = self.association(policy);
         let Some(known) = known.filter(|known| known.smf == from) else {
             return ctx.emit(|| Event::Ignored);
         };
-        known.notice = None;
-        self.notices.remove(&id);
+        let notice = known.notice.take();
+        self.notices.remove(notice, ctx);
         let Err(error) = response.result else {
             return;
         };
         if error == Error::ResourceContextNotFound {
             // The SMF has lost it, for example because it started again.
-            self.forget(policy);
+            self.forget(policy, ctx);
         }
         let SmPolicyRef { supi, session, .. } = policy;
         ctx.emit(|| Event::ChangeRefused {
@@ -593,15 +699,14 @@ impl Pcf {
                 npcf::Message::CreateSmPolicyResponse(request.respond(result))
             }
             npcf::Message::UpdateSmPolicy(request) => {
-                let result = self.used(request.operation.policy);
+                let result = self.used(&request, ctx);
                 if let Err(error) = result {
                     ctx.emit(|| Event::Refused(error));
                 }
                 npcf::Message::UpdateSmPolicyResponse(request.respond(result))
             }
             npcf::Message::DeleteSmPolicy(request) => {
-                let DeleteSmPolicy { policy, used: _ } = request.operation;
-                let result = self.delete(policy);
+                let result = self.delete(&request, ctx);
                 if let Err(error) = result {
                     ctx.emit(|| Event::Refused(error));
                 }
@@ -618,7 +723,7 @@ impl Pcf {
                 npcf::Message::CreateAmPolicyResponse(request.respond(result))
             }
             npcf::Message::DeleteAmPolicy(request) => {
-                let result = self.delete_phone(request.operation);
+                let result = self.delete_phone(request.operation, ctx);
                 if let Err(error) = result {
                     ctx.emit(|| Event::AmfRefused(error));
                 }
@@ -651,12 +756,16 @@ impl Node for Pcf {
 
     fn handle(&mut self, input: Input<Message, Timer>, ctx: &mut Ctx<'_, Self>) {
         match input {
-            Input::Start => {}
+            Input::Start => {
+                self.tell_all_again(ctx);
+                self.start_accounts(ctx);
+            }
             Input::Message { from, message } => match message {
                 Message::Command(command) => self.obey(command, ctx),
                 Message::Npcf(message) => self.receive(from, message, ctx),
             },
-            Input::Timer(timer) => match timer {},
+            Input::Timer(Timer::Renew(supi)) => self.renewal_is_due(supi, ctx),
+            Input::Timer(Timer::Repeat(id)) => self.repeat(id, ctx),
         }
     }
 }

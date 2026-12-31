@@ -14,11 +14,11 @@ use rusty_core_codec::{
     ngap::{IeDiagnostics, IeError, KGnb, Tunnel, TunnelAddress},
     rrc::InactiveRnti,
     xnap::{
-        AddressForSession, AdmittedSession, Cause, CauseProtocol, Criticality,
-        CriticalityDiagnostics, DecodeError, EncodeError, ErrorIndication, Fault, Forwarding,
-        HandoverRequest, HandoverRequestAcknowledge, Message, Outcome, ResumeCode,
-        SNodeModificationRefuse, SNodeModificationRequestReject, UeXnapId, XnSetupRequest,
-        XnUAddressIndication, without_keys,
+        AddressForSession, AdmittedSession, AfterChange, Cause, CauseProtocol, ChangedSession,
+        Criticality, CriticalityDiagnostics, DecodeError, EncodeError, ErrorIndication, Fault,
+        Forwarding, HandoverRequest, HandoverRequestAcknowledge, Message, Outcome, ResumeCode,
+        SNodeChangeConfirm, SNodeModificationRefuse, SNodeModificationRequestReject, UeXnapId,
+        XnSetupRequest, XnUAddressIndication, without_keys,
     },
 };
 use rusty_core_types::{PduSessionId, Qfi, Teid};
@@ -492,6 +492,26 @@ fn an_address_for_forwarding_octet_by_octet() {
         target_id: UeXnapId(1),
         source_id: UeXnapId(2),
         sessions: addresses,
+    });
+    let complete = octets(digits);
+    assert_eq!(message.encode().unwrap(), complete);
+    assert_eq!(Message::decode(&complete).unwrap().message, message);
+}
+
+/// By hand from the ASN.1 of §9.3.4 and §9.3.5: the procedure 14, the numbers 23 and 71, and the
+/// element 45 with a session whose packets nobody passes on. Fuzzing found that it could not be
+/// written again.
+#[test]
+fn a_session_without_forwarding_octet_by_octet() {
+    let digits = "200E0017 000003 0017400200 01 0047400200 02 002D4004 00 40 06 00";
+    let message = Message::from(SNodeChangeConfirm {
+        first_id: UeXnapId(1),
+        second_id: UeXnapId(2),
+        moved: Some(AfterChange(vec![ChangedSession {
+            session: PduSessionId::new(6).unwrap(),
+            forwarding: None,
+        }])),
+        diagnostics: None,
     });
     let complete = octets(digits);
     assert_eq!(message.encode().unwrap(), complete);

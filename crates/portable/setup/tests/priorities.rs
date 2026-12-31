@@ -97,6 +97,26 @@ fn a_5qi_brings_a_priority() {
     assert!(staff[1] > 280 && staff[0] < 180, "{staff:?}");
 }
 
+/// Its rates stay as they are, so only the full cell makes it slower.
+#[test]
+fn a_phone_goes_last_once_it_has_used_up_its_data() {
+    let yaml = EXAMPLE
+        .replace(
+            "serving_priority: 20",
+            "serving_priority: 20\n    data: {included: 1GB, then: {slow_down: {serving_priority: 100}}}",
+        )
+        .replace(
+            "timeline:\n",
+            "timeline:\n  gone: {at: 20s, who: {contract: premium}, do: use_up_data}\n  \
+             anew: {at: 30s, who: {contract: premium}, do: renew_data}\n",
+        );
+    let log = run(&yaml);
+    let premium = log.each_second("fans premium pages", 4);
+    assert!(premium[0] > 250 && premium[2] > 250, "{premium:?}");
+    let basic = log.each_second("fans basic pages", 12);
+    assert!(premium[1] < basic[1] / 2, "{premium:?} {basic:?}");
+}
+
 /// A call sends 80 kbit/s with its headers.
 #[test]
 fn only_the_guaranteed_rate_goes_first() {

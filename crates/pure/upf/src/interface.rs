@@ -162,6 +162,18 @@ pub enum Event {
         /// How many.
         amount: Amount,
     },
+    /// User packets of a session were dropped, because a rule for quality of service lets nothing pass in this
+    /// direction now.
+    Stopped {
+        /// The session.
+        session: Seid,
+        /// The address of the phone.
+        phone: Option<Ipv4Addr>,
+        /// Their direction.
+        way: Way,
+        /// How many.
+        amount: Amount,
+    },
     /// User packets wait until the SMF says where to send them, or that they come from where the
     /// phone is.
     Buffered {

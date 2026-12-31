@@ -59,6 +59,21 @@
           "type": "string"
         },
         {
+          "const": "add_data",
+          "description": "The phone may use `amount` more than its contract includes, until the period ends. Like the next two, this works\nfor phones that are off too.",
+          "type": "string"
+        },
+        {
+          "const": "use_up_data",
+          "description": "`amount` of the data that the contract includes is gone, or all that is left.",
+          "type": "string"
+        },
+        {
+          "const": "renew_data",
+          "description": "A new period begins for the data that the contract includes. Later ones keep their times.",
+          "type": "string"
+        },
+        {
           "const": "replay",
           "description": "The phone misbehaves: it sends again what it sent before.",
           "type": "string"
@@ -655,6 +670,10 @@
           "$ref": "#/$defs/AdmissionPriority",
           "description": "Whose flows with a guaranteed rate get in first when a cell has no room for all of them. The lowest\nnumber gets in first, also in the place of others. If absent, 8. A flow can have its own."
         },
+        "data": {
+          "$ref": "#/$defs/IncludedData",
+          "description": "How much data it includes, and what comes then. If absent, nothing is counted."
+        },
         "five_qi": {
           "$ref": "#/$defs/FiveQiNumber",
           "description": "The number that says how the ordinary flow of each data session is treated (5QI, TS 23.501 table\n5.7.4-1). If absent, 9, for traffic without special needs."
@@ -949,6 +968,19 @@
         }
       ],
       "description": "A time from the start of a stream, or one of the words `every` and `random`."
+    },
+    "FirstRenewal": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Time",
+          "description": "At the same time for all."
+        },
+        {
+          "$ref": "#/$defs/RandomWord",
+          "description": "At a time within one `renews_every`, drawn once by each phone."
+        }
+      ],
+      "description": "When the first new period begins."
     },
     "FiveQiNumber": {
       "description": "One of the numbers without a guaranteed rate in TS 23.501 table 5.7.4-1.",
@@ -1265,6 +1297,37 @@
           "description": "How long that has to last. At most `5120ms`."
         }
       },
+      "type": "object"
+    },
+    "IncludedData": {
+      "additionalProperties": false,
+      "description": "How much data a phone may use, all its data sessions together, and what comes then. Needs `pcf` in `network`.",
+      "properties": {
+        "first_renewal": {
+          "$ref": "#/$defs/FirstRenewal",
+          "description": "When that happens first, since the start of the run. With `random`, each phone has a time of its own within one\n`renews_every`. If absent, after one `renews_every`."
+        },
+        "included": {
+          "$ref": "#/$defs/Size",
+          "description": "How much it may use before `then`, in both directions together, as the UPF counts it."
+        },
+        "renews_every": {
+          "$ref": "#/$defs/Time",
+          "description": "After this time, a new period begins with the full amount. At least 1s. Never if absent."
+        },
+        "then": {
+          "$ref": "#/$defs/Then",
+          "description": "What happens when all of it is used up."
+        },
+        "used_before": {
+          "$ref": "#/$defs/Size",
+          "description": "How much of that is gone when the run starts. At most `included`. Nothing if absent."
+        }
+      },
+      "required": [
+        "included",
+        "then"
+      ],
       "type": "object"
     },
     "Interface": {
@@ -2223,6 +2286,13 @@
         }
       ]
     },
+    "RandomWord": {
+      "description": "The word for a time that each phone draws.",
+      "enum": [
+        "random"
+      ],
+      "type": "string"
+    },
     "Rate": {
       "description": "How much may be sent: a whole number from 1 to 65535 and one of the units kbps, Mbps, Gbps\nand Tbps. At most 4Tbps.\n\nAny such rate fits the message to the phone, but 65537kbps does not (TS 24.501 §9.11.4.14).",
       "pattern": "^[1-9][0-9]{0,4}(kbps|Mbps|Gbps|Tbps)$",
@@ -2600,6 +2670,29 @@
       "pattern": "^[0-9]{1,3}(-[0-9A-Fa-f]{6})?$",
       "type": "string"
     },
+    "SlowDown": {
+      "additionalProperties": false,
+      "description": "What is different for a phone that has used up its data. At least one of these. What is absent stays as before.",
+      "properties": {
+        "five_qi": {
+          "$ref": "#/$defs/FiveQiNumber",
+          "description": "How the ordinary flow of each data session is treated then (5QI)."
+        },
+        "phone_rate": {
+          "$ref": "#/$defs/Rates",
+          "description": "The most that all data sessions of the phone may use together then."
+        },
+        "serving_priority": {
+          "$ref": "#/$defs/ServingPriority",
+          "description": "When it is the turn of that flow in a full cell then. The lowest number goes first."
+        },
+        "session_rate": {
+          "$ref": "#/$defs/Rates",
+          "description": "The most that each data session may use then."
+        }
+      },
+      "type": "object"
+    },
     "Speed": {
       "description": "How fast something is: a whole number and one of the units m/s and km/h. More than zero, and\nat most 500 km/h.",
       "pattern": "^0*[1-9][0-9]*(m/s|km/h)$",
@@ -2641,6 +2734,10 @@
         "after": {
           "$ref": "#/$defs/Name",
           "description": "It begins when this other step is over: all of the time that the file gives that one has\npassed."
+        },
+        "amount": {
+          "$ref": "#/$defs/Size",
+          "description": "How much data `add_data` adds, which needs it, or `use_up_data` takes away, which takes all if it is absent."
         },
         "area": {
           "$ref": "#/$defs/Area",
@@ -2880,6 +2977,13 @@
       ],
       "type": "object"
     },
+    "StopWord": {
+      "description": "The word for data after which nothing passes any more.",
+      "enum": [
+        "stop"
+      ],
+      "type": "string"
+    },
     "Stream": {
       "additionalProperties": false,
       "description": "Bursts of packets between a phone and a host in the data network. The phone begins each one with\n`uplink`, and the host answers with `downlink`. Without `uplink`, the host begins by itself.",
@@ -2954,6 +3058,33 @@
       "description": "Tracking area code: six hexadecimal digits.",
       "pattern": "^[0-9A-Fa-f]{6}$",
       "type": "string"
+    },
+    "Then": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/StopWord",
+          "description": "All its traffic is dropped. It stays registered and keeps its data sessions."
+        },
+        {
+          "$ref": "#/$defs/ThenElse",
+          "description": "It goes on in another way."
+        }
+      ],
+      "description": "What happens to a phone that has used up its data."
+    },
+    "ThenElse": {
+      "additionalProperties": false,
+      "description": "How a phone goes on that has used up its data.",
+      "properties": {
+        "slow_down": {
+          "$ref": "#/$defs/SlowDown",
+          "description": "Slower or less important, until a new period begins or data is added."
+        }
+      },
+      "required": [
+        "slow_down"
+      ],
+      "type": "object"
     },
     "Time": {
       "description": "Virtual time: a whole number and one of the units ns, us, ms, s, min and h.",

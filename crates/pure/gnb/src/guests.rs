@@ -733,8 +733,9 @@ impl Gnb {
         ctx: &mut Ctx<'_>,
     ) {
         let (first_id, second_id) = (answer.first_id, answer.second_id);
-        let moved = answer.moved.as_ref().map(|it| &it.0);
-        self.note_where(gnb, (first_id, second_id), of_sessions(moved), ctx);
+        let moved = answer.moved.iter().flat_map(|it| &it.0);
+        let moved = moved.filter_map(|it| Some((it.session, it.forwarding.as_ref()?)));
+        self.note_where(gnb, (first_id, second_id), moved, ctx);
         let named = self.guests.find(gnb, first_id, Some(second_id));
         if let Some((id, _)) = named.filter(|(_, guest)| guest.is_served()) {
             self.stop_serving(id, ctx);

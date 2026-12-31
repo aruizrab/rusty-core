@@ -129,6 +129,7 @@ fn a_handover_goes_first() {
             gnb,
             user_plane: None,
             handover: Some(to),
+            location: None,
             release: None,
             after: None,
         };
