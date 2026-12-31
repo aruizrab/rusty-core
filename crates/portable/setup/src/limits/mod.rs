@@ -9,10 +9,11 @@ use std::{
 
 use rusty_core_codec::traffic::{Amount, Example, IpPacket};
 use rusty_core_gnb::{self as gnb, Downlink, Uplink};
-use rusty_core_limits::{Cell, Direction, Passed, Removed, Signal};
+use rusty_core_limits::{Cell, Direction, Passed, Removed, Signal, delay_at};
 use rusty_core_node::{EventId, NodeId, Time};
 use rusty_core_radio::Level;
 use rusty_core_sim::{Carried, Released, Report, Reports, pairs};
+use rusty_core_types::{Random, mix};
 use serde::{Deserialize, Serialize};
 
 use self::{
@@ -36,6 +37,9 @@ mod scenario;
 
 pub(crate) use scenario::{limits_of, network_limits};
 
+/// With so many arrivals or fewer, nobody looks for those that have passed.
+const LEAST_ARRIVALS: usize = 1024;
+
 /// Signaling goes before everything else, and is never dropped.
 const SIGNALING: u8 = 0;
 /// All user packets, until the message for a phone says to which flow a packet belongs.
@@ -52,8 +56,8 @@ pub struct CellLimits {
     pub downlink: Option<NonZeroU64>,
     /// Bits per second from such phones.
     pub uplink: Option<NonZeroU64>,
-    /// How long everything takes from when it is sent until it arrives.
-    pub delay: Duration,
+    /// How long everything takes from when it is sent until it arrives, in nanoseconds.
+    pub delay: Random,
     /// How many octets of a phone can be there in each direction that are not sent yet.
     pub queue: Option<u64>,
     /// The most phones that can be connected. Those that the network calls, emergency calls and priority
@@ -67,8 +71,8 @@ pub struct LinkLimits {
     /// Bits per second. They count the IP packets on N3 and N6 and in the tunnels between gNBs, with the
     /// headers of tunnels, and the messages themselves on N2, N4 and Xn.
     pub rate: Option<NonZeroU64>,
-    /// How long everything takes from when it is sent until it arrives.
-    pub delay: Duration,
+    /// How long everything takes from when it is sent until it arrives, in nanoseconds.
+    pub delay: Random,
     /// How many octets can be there that are not sent yet, if there is a rate. It should have room for the
     /// longest message on N2 and Xn, or that one goes only once nothing else is there.
     pub queue: Option<u64>,
@@ -263,6 +267,12 @@ pub(crate) struct Limits {
     /// When the last message arrives on each way, if a delay can change.
     #[serde(with = "pairs")]
     last_arrivals: BTreeMap<Way, Time>,
+    /// With how many of them to look for those that have passed.
+    most_arrivals: usize,
+    /// Whether a delay varies without any step.
+    varies: bool,
+    /// Of the delays that vary.
+    seed: u64,
     links: Links,
     functions: Functions,
     /// When which cell has to act next.
@@ -315,8 +325,17 @@ struct Waiting {
     too_long: Time,
 }
 
+const fn varies(delay: Random) -> bool {
+    !matches!(delay, Random::Fixed(_))
+}
+
 impl Limits {
-    pub(crate) fn new(limits: &NetworkLimits, full_after: Duration) -> Self {
+    pub(crate) fn new(limits: &NetworkLimits, full_after: Duration, seed: u64) -> Self {
+        let of_gnbs = limits.of_gnbs.values();
+        let mut links = of_gnbs.chain([&limits.links]).flat_map(BTreeMap::values);
+        let mut of_cells = limits.cells.values();
+        let varies =
+            links.any(|link| varies(link.delay)) || of_cells.any(|cell| varies(cell.delay));
         let cells = limits.cells.iter().map(|(&gnb, &limits)| {
             let mut state = CellState::default();
             state.change(Time::ZERO, limits);
@@ -328,6 +347,8 @@ impl Limits {
             links: Links::new(limits),
             functions: Functions::new(&limits.functions),
             full_after,
+            varies,
+            seed,
             ..Self::default()
         }
     }
@@ -378,12 +399,19 @@ impl Limits {
         Some(gnb::Command::TakePhones(limits.limits.phones).into())
     }
 
-    /// When something arrives that is done now and takes so long. Nothing overtakes what was sent before it, also if that
-    /// took longer (ADR 22).
-    fn arrival(&mut self, now: Time, delay: Duration, carried: &Carried<Message>) -> Time {
-        let at = now.after(delay);
-        if !(self.can_grow || self.changes.has_delays()) {
-            return at;
+    /// The seed of the delays that vary.
+    pub(crate) const fn seed(&self) -> u64 {
+        self.seed
+    }
+
+    /// When something arrives that goes on its way now or at a later time, and then takes so long. Nothing overtakes
+    /// what was sent before it, also if that took longer (ADR 22), but for what a fault makes later.
+    fn arrival(&mut self, now: Time, at: Time, delay: Random, carried: &Carried<Message>) -> Time {
+        let keeps_order = at <= now && (self.varies || self.can_grow || self.changes.has_delays());
+        if let Random::Fixed(nanos) = delay
+            && !keeps_order
+        {
+            return at.after(Duration::from_nanos(nanos));
         }
         let limit = match place(carried) {
             Some((_, _, direction)) => direction.into(),
@@ -392,21 +420,27 @@ impl Limits {
                 None => return at,
             },
         };
+        let arrival = at.after(delay_at(delay, self.seed_of(limit, carried), at));
+        if !keeps_order {
+            return arrival;
+        }
+        if self.last_arrivals.len() >= self.most_arrivals {
+            self.last_arrivals.retain(|_, last| *last > now);
+            // So that this takes little time for each message.
+            self.most_arrivals = (self.last_arrivals.len() * 2).max(LEAST_ARRIVALS);
+        }
         let is_signaling = matches!(carried.message, Message::Xn(_));
         let way = (limit, carried.from, carried.to, is_signaling);
         let last = self.last_arrivals.entry(way).or_default();
-        *last = at.max(*last);
+        *last = arrival.max(*last);
         *last
     }
 
-    /// When something arrives that leaves at some time, now or later, and has no limit but a delay. What a fault makes
-    /// later may come in another order.
-    fn leaves(&mut self, now: Time, at: Time, delay: Duration, carried: &Carried<Message>) -> Time {
-        if at > now {
-            at.after(delay)
-        } else {
-            self.arrival(now, delay, carried)
-        }
+    /// Each direction of a link, and each phone in a cell, has delays of its own.
+    fn seed_of(&self, limit: Limit, carried: &Carried<Message>) -> u64 {
+        let way = [limit as u64, carried.from.as_u64(), carried.to.as_u64()];
+        way.into_iter()
+            .fold(mix(self.seed), |seed, part| mix(seed ^ part))
     }
 
     /// When a cell sent the last message to a phone completely, or now if something for or from it still
@@ -480,7 +514,7 @@ impl Limits {
                 return Some((at, carried));
             };
             let Some(rate) = self.links.rate_of(place, limits) else {
-                return Some((self.leaves(now, at, limits.delay, &carried), carried));
+                return Some((self.arrival(now, at, limits.delay, &carried), carried));
             };
             if at > now {
                 self.delay(at, carried);
@@ -496,7 +530,7 @@ impl Limits {
         };
         if !state.has_limit(direction) {
             let delay = state.limits.delay;
-            return Some((self.leaves(now, at, delay, &carried), carried));
+            return Some((self.arrival(now, at, delay, &carried), carried));
         }
         if at > now {
             self.delay(at, carried);
@@ -568,7 +602,7 @@ impl Limits {
             && wake.is_none_or(|(of_cell, ..)| time < of_cell)
         {
             let (delay, carried) = self.links.act(now, self.full_after, reports)?;
-            let at = self.arrival(now, delay, &carried);
+            let at = self.arrival(now, now, delay, &carried);
             return Some(Released::Left(at, carried));
         }
         let (_, gnb, direction) = wake?;
@@ -592,7 +626,7 @@ impl Limits {
         if let Message::Downlink(Downlink::HandOver { .. } | Downlink::Release) = carried.message {
             self.take_back(now, (gnb, carried.to, Direction::Down), reports);
         }
-        let at = self.arrival(now, delay, &carried);
+        let at = self.arrival(now, now, delay, &carried);
         Some(Released::Left(at, carried))
     }
 
@@ -960,7 +994,10 @@ fn whole_db(level: Level) -> i8 {
 
 #[cfg(test)]
 mod tests {
-    use rusty_core_codec::ngap::{NasPdu, RrcEstablishmentCause};
+    use rusty_core_codec::{
+        ngap::{NasPdu, RrcEstablishmentCause},
+        traffic::TunnelDatagram,
+    };
     use rusty_core_node::{EventKind, Input, Observer, RunEvent};
     use rusty_core_scenario::Scenario;
     use rusty_core_sim::Sim;
@@ -976,7 +1013,7 @@ mod tests {
     const LIMITS: CellLimits = CellLimits {
         downlink: NonZeroU64::new(1_000_000),
         uplink: None,
-        delay: Duration::from_millis(3),
+        delay: Random::Fixed(3_000_000),
         queue: Some(1000),
         phones: None,
     };
@@ -1038,7 +1075,7 @@ mod tests {
             cells,
             ..NetworkLimits::default()
         };
-        let limits = Limits::new(&limits, Duration::from_millis(5));
+        let limits = Limits::new(&limits, Duration::from_millis(5), 1);
         let between = Between {
             limits,
             ..Between::default()
@@ -1094,6 +1131,82 @@ mod tests {
             (2400 + 3000, "2 packets"),
         ];
         assert_eq!(log, said(expected));
+    }
+
+    const VARIES: Random = Random::Uniform {
+        from: 0,
+        to: 1_000_000_000,
+    };
+
+    fn carried(from: NodeId, to: NodeId, message: Message) -> Carried<Message> {
+        Carried {
+            cause: EventId::default(),
+            from,
+            to,
+            message,
+        }
+    }
+
+    /// Two phones of a cell, two gNBs, both directions, and two kinds of links between the same nodes.
+    #[test]
+    fn each_way_has_delays_of_its_own() {
+        let [one, other] = PHONES;
+        let (elsewhere, core) = (NodeId::new(100, 1), NodeId::new(1, 0));
+        let nas = |octets| Message::Uplink(Uplink::Nas(NasPdu(vec![0; octets])));
+        let n2 = || Message::N2(vec![0; 10]);
+        let ways = [
+            (GNB, one, data(1)),
+            (GNB, other, data(1)),
+            (one, GNB, nas(10)),
+            (elsewhere, one, data(1)),
+            (GNB, core, n2()),
+            (elsewhere, core, n2()),
+            (core, GNB, n2()),
+            (GNB, core, Message::N3(TunnelDatagram::new(vec![0; 10]))),
+        ];
+        let mut limits = Limits::new(&NetworkLimits::default(), Duration::ZERO, 1);
+        let mut arrival = |(from, to, message)| {
+            let carried = carried(from, to, message);
+            limits.arrival(Time::ZERO, Time::ZERO, VARIES, &carried)
+        };
+        let count = ways.len();
+        let arrivals: BTreeSet<_> = ways.clone().map(&mut arrival).into();
+        assert_eq!(arrivals.len(), count, "{arrivals:?}");
+        // The same way at the same time has the same.
+        assert!(ways.map(arrival).iter().all(|it| arrivals.contains(it)));
+    }
+
+    /// More ways than it remembers, and only what is on its way for long has to stay.
+    #[test]
+    fn only_what_is_under_way_is_remembered() {
+        let mut limits = Limits::new(&NetworkLimits::default(), Duration::ZERO, 1);
+        limits.remember();
+        let millis = |millis: u64| Random::Fixed(millis * 1_000_000);
+        let mut send = |micros: u64, phone: NodeId, delay| {
+            let now = Time::from_nanos(micros * 1000);
+            let arrival = limits.arrival(now, now, delay, &carried(GNB, phone, data(1)));
+            assert!(limits.last_arrivals.len() <= LEAST_ARRIVALS);
+            arrival
+        };
+        let slow = send(0, PHONES[0], millis(10_000));
+        for number in 0..5000 {
+            send(u64::from(number) * 100, NodeId::new(300, number), millis(1));
+        }
+        assert_eq!(slow, Time::from_nanos(10_000_000_000));
+        assert_eq!(send(500_000, PHONES[0], millis(1)), slow);
+    }
+
+    #[test]
+    fn what_a_fault_makes_later_also_takes_time_that_varies() {
+        let mut limits = Limits::new(&NetworkLimits::default(), Duration::ZERO, 1);
+        let taken: BTreeSet<_> = (1..=5)
+            .map(|seconds| {
+                let at = Time::from_nanos(seconds * 100_000_000_000);
+                let carried = carried(GNB, PHONES[0], data(1));
+                limits.arrival(Time::ZERO, at, VARIES, &carried).since(at)
+            })
+            .collect();
+        assert_eq!(taken.len(), 5, "{taken:?}");
     }
 
     #[test]
@@ -1273,7 +1386,7 @@ mod tests {
             cells,
             ..NetworkLimits::default()
         };
-        sim.hook_mut().limits = Limits::new(&limits, Duration::from_millis(5));
+        sim.hook_mut().limits = Limits::new(&limits, Duration::from_millis(5), 1);
         let mut seen = Log::default();
         // Ten milliseconds are enough for 12 packets.
         sim.send(GNB, one, data(30), &mut seen);

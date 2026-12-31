@@ -106,6 +106,7 @@ fn outcome(simulation: &Simulation) -> (Totals, Vec<String>) {
     let expected = simulation.expected();
     let timeline = &sim.hook().timeline;
     let mut totals = Totals::default();
+    let in_core = simulation.sessions_in_core();
     let mut sessions = BTreeSet::new();
     let mut failed = Vec::new();
     let explained = Explained::new(simulation, &mut totals);
@@ -134,10 +135,8 @@ fn outcome(simulation: &Simulation) -> (Totals, Vec<String>) {
                 let is_registered = simulation.is_registered(phone);
                 totals.registered += u32::from(is_registered);
                 // Nobody can say when the core gives up a phone that hears no gNB.
-                let has_cell = !phone
-                    .noticed_gnbs()
-                    .next()
-                    .is_some_and(|gnb| sim.is_off(gnb));
+                let own_gnb = phone.noticed_gnbs().next();
+                let has_cell = !own_gnb.is_some_and(|gnb| sim.is_off(gnb));
                 let is_predictable = has_cell && !expected.unpredictable.contains(&id);
                 match (is_registered, expected.registered.contains(&id)) {
                     _ if !is_predictable => {}
@@ -149,13 +148,26 @@ fn outcome(simulation: &Simulation) -> (Totals, Vec<String>) {
                     (true, true) | (false, false) => {}
                 }
                 let open = phone.data_sessions().filter(|_| is_registered);
-                let open = open.map(|(session, _)| (id, session));
-                let open: Vec<_> = open.collect();
-                totals.sessions += open.len();
-                if is_predictable {
-                    sessions.extend(open);
-                } else {
+                if !is_predictable {
                     sessions.extend(expected.sessions_of(id));
+                }
+                for (session, _) in open {
+                    let is_known = in_core.contains(&(phone.supi(), session));
+                    totals.sessions += usize::from(is_known);
+                    if !is_predictable {
+                        continue;
+                    }
+                    let is_expected = expected.sessions.contains(&(id, session));
+                    // Without a connection, a phone cannot hear that the network ended a session.
+                    if is_known || is_expected || phone.asks_at_once() {
+                        sessions.insert((id, session));
+                    }
+                    if !is_known && is_expected {
+                        failed.push(format!(
+                            "the core does not have data session {session} of {} any more",
+                            name()
+                        ));
+                    }
                 }
                 let answers = phone.answered_pings();
                 totals.answers += answers;

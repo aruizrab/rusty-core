@@ -72,6 +72,7 @@ impl Observer<AnyNode> for Log {
                 _ => None,
             },
             EventKind::Reported(Event::Gnb(gnb::Event::SetupComplete { .. })) => Some("ready"),
+            EventKind::Reported(Event::Gnb(gnb::Event::PhonePaged { .. })) => Some("called"),
             EventKind::Reported(Event::Step(StepEvent::Undone(_))) => Some("undone"),
             EventKind::Reported(Event::Limit(LimitEvent::SentAgain { .. })) => Some("sent again"),
             _ => None,
@@ -504,6 +505,100 @@ fn a_phone_that_rests_hears_no_gnb() {
     assert_eq!(log.times("phone-1", "unexpected"), [0; 0]);
     // It tells the core that it is there again (TS 24.501 §5.5.1.3.2 f).
     assert_eq!(log.times("phone-1", "registered"), [1000, 40_000]);
+
+    // Also if it wants to say something at the very moment when the gNB fails.
+    let at_once = "at-once: {at: 10s, who: phone-1, do: ping}";
+    let (_, log) = run_in(&resting, &[FAIL, at_once, after]);
+    assert_eq!(log.times("phone-1", "no cell"), [10_000]);
+    assert_eq!(log.times("phone-1", "link failed"), [0; 0]);
+    assert_eq!(log.times("phone-1", "not resumed"), [12_000]);
+    assert_eq!(log.times("phone-1", "cell found"), [40_000]);
+}
+
+/// The gNB that starts again has forgotten who listened, so it does not call a phone that has gone elsewhere.
+#[test]
+fn a_gnb_that_starts_again_calls_no_phone_that_has_left() {
+    let scenario = r#"
+format: 2
+seed: 1
+network: {plmn: 999-70, slices: ["1"]}
+radio: {environment: urban_macro}
+gnbs:
+  west: {id: 000001/24, tracking_area: "000001", position: {x: 0, y: 0}, inactivity_timer: 3s}
+  east: {id: 000002/24, tracking_area: "000001", position: {x: 1000, y: 0}, inactivity_timer: 3s}
+phones: {}
+groups:
+  walker:
+    count: 1
+    first_supi: imsi-999700000000001
+    gnbs: [west, east]
+    open_session_after: 1s
+    points: [{x: 50, y: 30}, {x: 950, y: 30}]
+    mobility: {model: path, speed: 50km/h}
+    traffic: {news: {every: 74s, downlink: {packets: 1, octets: 200}}}
+capture: {interfaces: []}
+stop: {at: 85s}
+timeline:
+  go: {at: 1s, who: walker, do: register}
+"#;
+    let gone = "gone: {at: 12s, for: 50s, who: west, do: fail}";
+    let (_, log) = run_in(scenario, &[gone]);
+    assert_eq!(log.times("east", "called"), [76_000]);
+    assert_eq!(log.times("west", "called"), [0; 0]);
+    assert_eq!(log.times("walker-1", "unexpected"), [0; 0]);
+}
+
+/// A phone that stayed tells the gNB again that it listens, so the core reaches it.
+#[test]
+fn a_phone_that_waited_for_its_gnb_can_be_called() {
+    let scenario = r#"
+format: 2
+seed: 1
+network: {plmn: 999-70, slices: ["1"]}
+gnbs:
+  town: {id: 000001/24, tracking_area: "000001", inactivity_timer: 3s}
+phones: {}
+groups:
+  one:
+    count: 1
+    first_supi: imsi-999700000000001
+    gnbs: [town]
+    open_session_after: 1s
+    traffic: {news: {every: 74s, downlink: {packets: 1, octets: 200}}}
+capture: {interfaces: []}
+stop: {at: 85s}
+timeline:
+  go: {at: 1s, who: one, do: register}
+"#;
+    let cut = "cut: {at: 20s, for: 25s, who: town, do: disconnect}";
+    let gone = "gone: {at: 12s, for: 10s, who: town, do: fail}";
+    for steps in [&[gone][..], &[gone, cut]] {
+        let (_, log) = run_in(scenario, steps);
+        assert_eq!(log.times("one-1", "no cell"), [12_000], "{steps:?}");
+        assert_eq!(log.times("town", "called"), [76_000], "{steps:?}");
+        assert_eq!(log.times("one-1", "unexpected"), [0; 0], "{steps:?}");
+    }
+}
+
+/// A phone that rests does not ask a gNB that is on again before the core has accepted that.
+#[test]
+fn a_phone_that_rests_waits_until_the_core_has_accepted_the_gnb() {
+    let resting = TWO.replace(
+        r#"tracking_area: "000001"}"#,
+        r#"tracking_area: "000001", rest_after: 1s}"#,
+    );
+    let steps = [
+        "gone: {at: 20s, for: 10s, who: gnb-1, do: fail}",
+        "cut: {at: 25s, for: 20s, who: gnb-1, do: disconnect}",
+        "ping: {at: 35s, who: phone-1, do: ping}",
+    ];
+    let (_, log) = run_in(&resting, &steps);
+    assert_eq!(log.times("phone-1", "no cell"), [20_000]);
+    // Nobody answers, so T319 expires.
+    assert_eq!(log.times("phone-1", "not resumed"), [37_000]);
+    assert_eq!(log.times("phone-1", "cell found"), [45_000]);
+    assert_eq!(log.times("phone-1", "answered"), [45_000]);
+    assert_eq!(log.times("phone-1", "unexpected"), [0; 0]);
 }
 
 /// A phone that wants to join while there is no gNB does so once it is back.

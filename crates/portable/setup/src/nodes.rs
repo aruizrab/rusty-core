@@ -327,6 +327,14 @@ impl Node for AnyNode {
         }
     }
 
+    fn start_after(&mut self, before: &Self) {
+        match (self, before) {
+            (Self::Gnb(gnb), Self::Gnb(before)) => gnb.start_after(before),
+            // Only gNBs can be off.
+            (node, before) => node.restart_after(before),
+        }
+    }
+
     fn handle(&mut self, input: Input<Message, Timer>, ctx: &mut Ctx<'_, Self>) {
         match self {
             Self::Amf(amf) => {

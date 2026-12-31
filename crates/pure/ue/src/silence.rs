@@ -55,7 +55,7 @@ impl Phone {
             self.lose_second(ctx);
         } else if self.is_quiet() {
             self.look_for_cell(ctx);
-        } else if !matches!(self.reach, Reach::Silent(_)) {
+        } else if !matches!(self.reach, Reach::Silent(_) | Reach::None) {
             self.stop_waiting_for_room(ctx);
             self.reach = Reach::Silent(ctx.set_timer(T310, Timer::Silence));
         }
