@@ -226,7 +226,9 @@ fn session_operations_are_saved_and_have_no_keys() {
         nsmf::Message::UpdateSmContext(update(Some(FromGnb::PathSwitch(transfer())))),
         nsmf::Message::UpdateSmContext(update(Some(FromGnb::NoPathSwitch(transfer())))),
         nsmf::Message::UpdateSmContext(update(Some(FromGnb::LetGo(transfer())))),
+        nsmf::Message::UpdateSmContext(update(Some(FromGnb::MoveTunnel(transfer())))),
         nsmf::Message::UpdateSmContextResponse(updated(None)),
+        nsmf::Message::UpdateSmContextResponse(updated(Some(ToGnb::TunnelMoved(transfer())))),
         nsmf::Message::UpdateSmContextResponse(updated(Some(ToGnb::HandOver(transfer())))),
         nsmf::Message::UpdateSmContextResponse(updated(Some(ToGnb::SetUp(transfer())))),
         nsmf::Message::UpdateSmContextResponse(failed(
