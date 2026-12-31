@@ -347,14 +347,14 @@ those of the standard library, in the same code:
 
 | | Standard library | Ours |
 |---|---|---|
-| Download of the core for browsers, compressed | 1,626,044 octets | 1,477,396 octets |
+| Download of the core for browsers, compressed | 1,640,012 octets | 1,502,236 octets |
 | Memory for each of 100,000 phones | 8.80 KiB | 8.16 KiB |
 | Time for each of 100,000 phones, median of 4 runs | 206 µs | 194 µs |
-| Instructions for each recorded phone, which CI limits | 5.045 million | 5.058 million |
+| Instructions for each recorded phone, which CI limits | 5.046 million | 5.059 million |
 | Scheduler with 100,000 nodes | 5.5 million inputs per second | 5.3 million |
 | Scheduler with a million nodes | 5.2 million inputs per second | 4.7 to 5.0 million |
 | Scheduler with three million nodes | 4.9 million inputs per second | 3.2 million |
-| 1,500 recorded phones in Node.js, median of 5 runs | 7.88 s | 7.87 s |
+| 1,500 recorded phones in Node.js, median of 5 runs | 7.72 s | 7.78 s |
 
 Three things helped the speed. The first part is in the map itself, so a small map needs one allocation. And the index has copies of
 the keys next to each other. Without them each step of a search read another place of the memory, and a run with 100,000

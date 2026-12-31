@@ -17,7 +17,7 @@ the rules. Add to this page what cost you time and will cost the next one time t
 | A message between nodes | A run moves each one many times. `Message` in `crates/portable/setup/src/nodes.rs` may have 80 octets at most, so box what is larger |
 | State for each phone | Run `cargo run --release --example measure phones 100000`. CI allows [10.48 KiB for a phone](../scripts/measure-scale.sh), and little of that is free. A `Vec` that grew by `push` takes room for at least four entries, so shrink what stays. A map moves up to 64 entries to add one between them, so let it hold a `Box` of anything larger than about 100 octets. If a phone then takes more than `PHONE` in `crates/portable/setup/src/memory.rs`, raise that too, or the limit of the memory of a run is wrong |
 | A check of a scenario | Its time must not grow with the square of the number of steps or phones, because `serve` answers nobody while it checks a file. Try it with a file of several thousand steps |
-| A `BTreeMap` or `BTreeSet` | Import it from `rusty_core_types::collections`. Clippy refuses those of the standard library, which made the download for browsers [10% larger](performance.md#a-map-of-our-own) |
+| A `BTreeMap` or `BTreeSet` | Import it from `rusty_core_types::collections`. Clippy refuses those of the standard library, which made the download for browsers [9% larger](performance.md#a-map-of-our-own) |
 
 A higher limit in one of these checks is a weaker check, so it [waits for the maintainer](../GOVERNANCE.md#merging).
 
