@@ -41,7 +41,9 @@ export function keepLayout(before: string, plain: string, after: string, isFine:
   if (before === plain) return after;
   const [own, old, now] = [before, plain, after].map(marksOf) as [number[], number[], number[]];
   // The library also leaves out marks that nobody needs, such as a comma at the end of a list.
-  const places = matched(own, old, (a, b) => before[a] === plain[b]);
+  const isSpare = (at: number) =>
+    before[own[at] as number] === "," && "}]".includes(before[own[at + 1] as number] ?? "-");
+  const places = matched(own, old, (a, b) => before[a] === plain[b], isSpare);
   const rough = hunksOf(linesOf(plain), linesOf(after));
   if (!places || !rough) return undefined;
   const hunks = rough.flatMap((hunk) => {
@@ -86,11 +88,15 @@ export function keepLayout(before: string, plain: string, after: string, isFine:
 const FAR = 40;
 const SURE = 8;
 
-/** For each one of `old`, which one of `own` it is, if there is one. Undefined if the two are too different. */
+/**
+ * For each one of `old`, which one of `own` it is, if there is one. Undefined if the two are too different. Several that
+ * are spare can stand too close to each other for the search, so they are left out one by one.
+ */
 function matched(
   own: readonly number[],
   old: readonly number[],
   isSame: (own: number, old: number) => boolean,
+  isSpare: (at: number) => boolean,
 ): (number | undefined)[] | undefined {
   const found: (number | undefined)[] = [];
   const goesOn = (a: number, b: number) => {
@@ -104,6 +110,10 @@ function matched(
   for (let b = 0; b < old.length || a < own.length; ) {
     if (a < own.length && b < old.length && isSame(own[a] as number, old[b] as number)) {
       found[b++] = a++;
+      continue;
+    }
+    if (a < own.length && isSpare(a)) {
+      a++;
       continue;
     }
     const skip = Array.from({ length: FAR }, (_, more) => more + 1).flatMap((more) =>
