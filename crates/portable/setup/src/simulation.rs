@@ -75,6 +75,16 @@ impl Simulation {
             && matches!(amf, Some(AnyNode::Amf(amf)) if amf.is_registered(phone.supi()))
     }
 
+    /// The data sessions that the core has. A phone that sleeps does not hear that the network released one
+    /// until it connects again.
+    #[must_use]
+    pub fn sessions_in_core(&self) -> BTreeSet<(Supi, PduSessionId)> {
+        match self.sim.node(AMF) {
+            Some(AnyNode::Amf(amf)) => amf.data_sessions().collect(),
+            _ => BTreeSet::new(),
+        }
+    }
+
     /// Creates every node of the scenario. All start at time zero, the core functions
     /// first.
     ///
@@ -104,7 +114,7 @@ impl Simulation {
         }
         let refused = refused(scenario, &directory)?;
         let usual = network_limits(scenario, |name| directory.node(name))?;
-        let mut limits = Limits::new(&usual, scenario.limits.full_after);
+        let mut limits = Limits::new(&usual, scenario.limits.full_after, scenario.seed);
         limits.add(Changes::new(scenario, 0, |name| directory.node(name))?);
         *simulation.sim.hook_mut() = Between {
             expected: Expected::new(scenario, refused, traffic(scenario, &directory)?),
@@ -199,7 +209,8 @@ impl Simulation {
     /// scenario says, also in its steps. A cell or link is full when it drops something, or when something waits there for
     /// longer than `full_after`.
     pub fn limit(&mut self, limits: &NetworkLimits, full_after: Duration) {
-        self.sim.hook_mut().limits = Limits::new(limits, full_after);
+        let hook = self.sim.hook_mut();
+        hook.limits = Limits::new(limits, full_after, hook.limits.seed());
         for (&id, limits) in &limits.cells {
             if let Some(AnyNode::Gnb(gnb)) = self.sim.node_mut(id) {
                 gnb.set_most_phones(limits.phones);

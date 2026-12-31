@@ -4,9 +4,10 @@ use std::{collections::BTreeMap, time::Duration};
 
 use rusty_core_codec::session::BitRate;
 use rusty_core_scenario::{
-    CellLimits, FaultInterface, LimitChange, LinkLimits, Name, NewLimit, Problem, Scenario, Span,
-    What,
+    CellLimits, FaultInterface, LimitChange, LinkLimits, Name, NewLimit, Problem, Quantity,
+    Scenario, Span, What,
 };
+use rusty_core_types::Random;
 
 const EXAMPLE: &str = include_str!("../../../../scenarios/crowded-cell.yaml");
 /// A scenario without limits.
@@ -62,15 +63,16 @@ const fn mbps(number: u64) -> Option<BitRate> {
     BitRate::new(number * 1_000_000)
 }
 
-const fn millis(number: u64) -> Duration {
-    Duration::from_millis(number)
+/// A delay that is always the same.
+const fn millis(number: u64) -> Random {
+    Random::Fixed(number * 1_000_000)
 }
 
 /// The numbers of a cell, in the order of [`CellLimits`].
 type Numbers = (
     Option<BitRate>,
     Option<BitRate>,
-    Option<Duration>,
+    Option<Random>,
     Option<u64>,
     Option<u32>,
 );
@@ -86,12 +88,7 @@ const fn numbers(cell: &CellLimits) -> Numbers {
 }
 
 /// An interface, and the numbers of its links in the order of [`LinkLimits`].
-type OfLinks = (
-    FaultInterface,
-    Option<BitRate>,
-    Option<Duration>,
-    Option<u64>,
-);
+type OfLinks = (FaultInterface, Option<BitRate>, Option<Random>, Option<u64>);
 
 fn link_numbers(links: &BTreeMap<FaultInterface, LinkLimits>) -> Vec<OfLinks> {
     let links = links.iter();
@@ -188,6 +185,111 @@ fn reads_changes() {
         panic!("no link")
     };
     assert_eq!((*interface, from), (FaultInterface::Sbi, &None));
+}
+
+#[test]
+fn a_delay_can_vary() {
+    let yaml = with(
+        "n2: {delay: 5ms}",
+        "n2: {delay: {each_time: {from: 4ms, to: 9ms}}}",
+    );
+    let yaml = yaml.replacen("delay: 4ms", "delay: {each_time: {average: 3ms}}", 1);
+    let step = "timeline:\n  s: {at: 1s, who: {interface: sbi}, do: change_limits, \
+         delay: {each_time: {median: 1ms, average: 2ms, at_most: 40ms}}}\n";
+    let scenario = parse(&yaml.replacen("timeline:\n", step, 1));
+    let range = Random::Uniform {
+        from: 4_000_000,
+        to: 9_000_000,
+    };
+    let limits = &scenario.limits.all;
+    assert_eq!(limits.links[&FaultInterface::N2].delay, Some(range));
+    let exponential = Random::Exponential {
+        average: 3_000_000,
+        at_most: None,
+    };
+    assert_eq!(limits.cell.delay, Some(exponential));
+    let own = scenario.gnbs["village"].limits.as_ref().unwrap();
+    assert_eq!(own.cell.delay, Some(exponential));
+    let What::ChangeLimits(LimitChange::Links { change, .. }) = &scenario.timeline["s"].what else {
+        panic!("no link")
+    };
+    let expected = Random::LogNormal {
+        median: 1_000_000,
+        average: 2_000_000,
+        at_most: Some(40_000_000),
+    };
+    assert_eq!(change.delay, Some(NewLimit::Is(expected)));
+    assert!(
+        LimitChange::Links {
+            interface: FaultInterface::Sbi,
+            from: None,
+            to: None,
+            change: *change,
+        }
+        .sets_limit()
+    );
+    assert_ne!(scenario.hash(), parse(EXAMPLE).hash());
+}
+
+#[test]
+fn a_share_of_a_delay_that_varies_keeps_its_form() {
+    let delay = Random::LogNormal {
+        median: 10,
+        average: 20,
+        at_most: Some(100),
+    };
+    let half = Random::LogNormal {
+        median: 5,
+        average: 10,
+        at_most: Some(50),
+    };
+    assert_eq!(delay.share(50), half);
+    let range = Random::Uniform { from: 3, to: 8 };
+    assert_eq!(range.share(200), Random::Uniform { from: 6, to: 16 });
+}
+
+#[test]
+fn rejects_delays_that_make_no_sense() {
+    let one_way = "a delay that varies does so all the time, so write it as {each_time: {from: 4ms, to: 9ms}}";
+    for (delay, message) in [
+        ("{from: 4ms, to: 9ms}", one_way),
+        ("{one_of: {4ms: 50%, 9ms: 50%}}", one_way),
+        (
+            "{each_time: {from: 9ms, to: 4ms}}",
+            "`from` has to be less than `to`",
+        ),
+        (
+            "{each_time: {average: 5ms, at_most: 5ms}}",
+            "`at_most` has to be more than `average`",
+        ),
+        (
+            "{each_time: {average: 0s}}",
+            "`average` has to be more than zero",
+        ),
+    ] {
+        let yaml = with("n2: {delay: 5ms}", &format!("n2: {{delay: {delay}}}"));
+        rejects(&yaml, "{", message);
+    }
+    let yaml = with(
+        "n3: {rate: 1Gbps",
+        "n3: {rate: {each_time: {average: 1Gbps}}",
+    );
+    rejects(&yaml, "{", "invalid type: map, expected a limit or `none`");
+}
+
+/// Files with delays that are always the same had these hashes before others were possible.
+#[test]
+fn a_fixed_delay_keeps_its_hash() {
+    let step = "at: 1s, who: {interface: n2}, do: change_limits, delay: 9ms";
+    let hash = |yaml: &str| parse(yaml).hash();
+    assert_eq!(
+        hash(EXAMPLE),
+        "485f323791060af17b486842af9fe96365f5b24da6b920f69c2b1528f40db5fe"
+    );
+    assert_eq!(
+        hash(&steps(&[step])),
+        "6f18aedce0d3521c7f9e836fec2cb7e2e1e8f16f6703d6ba13e2397f7b3b3d5a"
+    );
 }
 
 #[test]
