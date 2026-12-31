@@ -247,3 +247,13 @@ jobs:
     uses: $/.github/workflows/check-published.yml
     with:
       tag: ${{ inputs.tag }}
+
+  # Nothing waits for it, because a slow release is still a good one.
+  speed:
+    name: Speed
+    needs: check
+    permissions:
+      contents: read
+    uses: $/.github/workflows/release-speed.yml
+    with:
+      commit: ${{ needs.check.outputs.commit }}

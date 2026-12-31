@@ -356,6 +356,10 @@ impl Gnb {
             ctx.emit(|| Event::Unexpected { from: phone });
             return;
         };
+        // A phone that rests goes by itself. It said this before it knew.
+        if self.rests.has(connection.ran_id) {
+            return;
+        }
         if !self.handovers.has_to_wait(connection.ran_id, to, ctx.now()) {
             // If it cannot go, it stays, and says it again.
             self.hand_over(phone, to, Reason::Radio, ctx)
@@ -714,6 +718,7 @@ impl Gnb {
             self.refuse_phone(amf_ue_id, FAILED, ignored, ctx);
             return;
         };
+        self.note_assistance(ran_ue_id, request.assistance.as_ref(), request.reports);
         self.keep_context(ran_ue_id, request, key);
         if let Some(source) = source {
             self.handovers.histories.insert(ran_ue_id, source.history);
@@ -846,7 +851,7 @@ impl Gnb {
         &mut self,
         phone: NodeId,
         identity: u16,
-        code: [u8; 4],
+        (code, stays): ([u8; 4], bool),
         ctx: &mut Ctx<'_>,
     ) {
         let is_here = self.connections.of_phone(phone).is_some() || self.guests.is_here(phone);
@@ -856,7 +861,9 @@ impl Gnb {
         } else {
             Event::Unexpected { from: phone }
         };
-        if is_here && !is_expected {
+        // One that keeps its first gNB can have been told since then to come here for good. A release would end
+        // that, so it only gets no answer (T304, TS 38.331 §5.3.5.8.3).
+        if (is_here || stays) && !is_expected {
             ctx.emit(|| refused);
             return;
         }

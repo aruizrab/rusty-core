@@ -222,7 +222,6 @@ fn it_is_so_with_a_mixed_group() {
     check(MIXED, &[100, 1000], &[]);
 }
 
-/// The limits that a step has set hold for what follows, and so do its labels.
 /// Data sessions give their radio back after a second without a packet.
 fn with_quiet_sessions(yaml: &str) -> String {
     let quiet = "network:\n  session_inactivity_timer: 1s\n";
@@ -236,6 +235,7 @@ fn it_is_so_with_quiet_sessions() {
     check(&with_quiet_sessions(FAULTS), &[2_000, 5_000], &[]);
 }
 
+/// The limits that a step has set hold for what follows, and so do its labels.
 #[test]
 fn it_is_so_with_limits_of_the_network() {
     let mut run = Run::new(&everything(CROWDED));

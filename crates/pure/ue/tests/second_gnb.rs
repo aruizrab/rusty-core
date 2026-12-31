@@ -18,7 +18,7 @@ use rusty_core_codec::{
     icmp::Echo,
     nas::sm::{ReleaseCommand, SmCause},
     ngap::ChainingCount,
-    rrc::{HandoverCommand, SecondGnbCommand, arrival_code},
+    rrc::{HandoverCommand, InactiveRnti, SecondGnbCommand, arrival_code},
     stream::{First, Size, Stream},
     traffic::IpPacket,
 };
@@ -499,4 +499,18 @@ fn says_whether_it_can_use_two_gnbs() {
             assert!(said.iter().all(|it| *it == expected), "{commands:?}");
         }
     }
+}
+
+/// Our gNBs end the use of the second one before the phone rests.
+#[test]
+fn a_phone_that_rests_uses_no_second_gnb() {
+    let mut bench = with_both();
+    let rest = Downlink::Rest {
+        identity: InactiveRnti::new(1, 7),
+        update_every: Duration::from_mins(30),
+    };
+    let log = hear(&mut bench, Some((WEST, rest)), 0);
+    assert!(matches!(log.0[..], [(WEST, Uplink::Listen(_))]));
+    assert_eq!(log.1, [Event::Rests]);
+    assert_eq!(bench.phone().second_gnb(), None);
 }

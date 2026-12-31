@@ -9,7 +9,8 @@ use std::collections::BTreeMap;
 use std::num::NonZeroU64;
 use std::time::Duration;
 
-use rusty_core_node::{EventId, Input, Time};
+use rusty_core_codec::sbi::nausf;
+use rusty_core_node::{EventId, Input, NodeId, Time};
 use rusty_core_scenario::{Growth, Scenario, Size};
 use rusty_core_setup::{
     AnyNode, CellLimits, Message, NetworkLimits, Simulation, Timer, describe_size, memory,
@@ -20,9 +21,10 @@ const PING: &str = include_str!("../../../../scenarios/one-ping.yaml");
 const TRAFFIC: &str = include_str!("../../../../scenarios/traffic.yaml");
 const PHONE: u64 = 11 << 10;
 const STREAM: u64 = 1200;
-/// Whatever waits does so with its time and two numbers, in a queue that is half full.
-const ENTRY: u64 = 2
-    * (size_of::<(Time, EventId)>() + size_of::<u64>() + size_of::<Input<Message, Timer>>()) as u64;
+/// Whatever waits has memory of its own, with its receiver, and a place in a queue that is half full.
+const ENTRY: u64 = (2 * (size_of::<(Time, EventId)>() + size_of::<u64>())
+    + size_of::<NodeId>()
+    + size_of::<Input<Message, Timer>>()) as u64;
 
 fn start(yaml: &str) -> Simulation {
     Simulation::new(&Scenario::parse(yaml).unwrap()).unwrap()
@@ -35,11 +37,8 @@ fn each_phone_counts() {
         memory(&start(&TRAFFIC.replace("count: 20", &count)).sim)
     };
     let each = (of(120) - of(20)) / 100;
-    // It has to start, too, which waits with its time and two numbers. The queue is half full.
-    let waits =
-        size_of::<(Time, EventId)>() + size_of::<u64>() + size_of::<Input<Message, Timer>>();
-    // Its traffic is one stream.
-    assert_eq!(each, PHONE + STREAM + 2 * waits as u64);
+    // It has to start, too, and its traffic is one stream.
+    assert_eq!(each, PHONE + STREAM + ENTRY);
 }
 
 /// The memory at the end of a run in which a phone gets its packets in this way.
@@ -138,6 +137,22 @@ fn what_is_on_its_way_counts_with_its_octets() {
     assert_eq!(radio, n6);
     // In a tunnel, it has a header of 16 octets more.
     assert_eq!(n3 - n6, 16 * 1000);
+}
+
+/// Messages between core functions have memory of their own, which counts too.
+#[test]
+fn what_core_functions_wait_for_counts() {
+    let hold = "timeline:\n  hold: {at: 0s, do: delay, by: 1h, who: {interface: sbi}}";
+    let mut run = start(&TRAFFIC.replace("timeline:", hold));
+    let before = memory(&run.sim) - run.sim.inputs().count() as u64 * ENTRY;
+    run.sim.run_until(Time::from_nanos(5_000_000_000), &mut ());
+    let is_call = |input: &&Input<Message, Timer>| matches!(input, Input::Message { message, .. } if matches!(message, Message::Nausf(_)));
+    let calls = run.sim.inputs().filter(is_call).count() as u64;
+    assert!(calls >= 20, "{calls}");
+    let others = run.sim.inputs().count() as u64 - calls;
+    let call = ENTRY + 64 + size_of::<nausf::Message>() as u64 + 128;
+    let found = memory(&run.sim) - before;
+    assert_eq!(found, calls * call + others * ENTRY);
 }
 
 #[test]

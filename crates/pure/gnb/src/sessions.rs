@@ -470,8 +470,11 @@ impl Gnb {
         self.sessions_change(connection, ctx);
         self.remove_session(connection.ran_id, session, ctx);
         ctx.emit(|| Event::SessionReleased { phone, session });
-        let released = Downlink::SessionReleased { session };
-        ctx.send(phone, Message::Downlink(released));
+        // A phone that rests finds out when it uses the session.
+        if !self.rests.has(connection.ran_id) {
+            let released = Downlink::SessionReleased { session };
+            ctx.send(phone, Message::Downlink(released));
+        }
         match (ReleaseCommandTransfer { cause }).encode() {
             Ok(transfer) => {
                 let notify = PduSessionResourceNotify {
