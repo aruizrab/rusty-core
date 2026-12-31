@@ -6,7 +6,7 @@ use std::net::Ipv4Addr;
 use rusty_core_amf::OnN2;
 use rusty_core_codec::nas::sm::PduAddress;
 use rusty_core_codec::pfcp::Seid;
-use rusty_core_gnb::Tunnels;
+use rusty_core_gnb::{Gnb, Tunnels};
 use rusty_core_node::NodeId;
 use rusty_core_scenario::Scenario;
 use rusty_core_setup::{Antenna, AnyNode, Simulation, antennas};
@@ -51,6 +51,9 @@ struct OtherNode {
     /// Whether the AMF accepted it. Only of a gNB.
     #[serde(skip_serializing_if = "Option::is_none")]
     ready: Option<bool>,
+    /// Whether it failed and has not started again, so that it has nothing.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    off: bool,
 }
 
 #[derive(Serialize)]
@@ -190,9 +193,10 @@ impl Start {
                 address: simulation.addresses.get(&id).copied(),
                 antenna: antennas.remove(&id),
                 ready: match node {
-                    AnyNode::Gnb(gnb) => Some(gnb.is_ready()),
+                    AnyNode::Gnb(gnb) => Some(gnb.is_ready() && !simulation.sim.is_off(id)),
                     _ => None,
                 },
+                off: simulation.sim.is_off(id),
             });
         }
         let by_supi: BTreeMap<_, _> = (simulation.sim.nodes())
@@ -229,10 +233,7 @@ fn connections(simulation: &Simulation, by_supi: &BTreeMap<Supi, NodeId>) -> Vec
     let name = |id| name(simulation, id);
     let mut at_gnbs = BTreeSet::new();
     let mut connections = Vec::new();
-    for (id, node) in simulation.sim.nodes() {
-        let AnyNode::Gnb(gnb) = node else {
-            continue;
-        };
+    for (id, gnb) in gnbs(simulation) {
         for it in gnb.connections() {
             // The gNB does not know at first what the AMF calls it.
             let amf_id = it.amf_id.or_else(|| {
@@ -268,6 +269,15 @@ fn connections(simulation: &Simulation, by_supi: &BTreeMap<Supi, NodeId>) -> Vec
     connections
 }
 
+/// Those that are on. The others have nothing any more.
+fn gnbs(simulation: &Simulation) -> impl Iterator<Item = (NodeId, &Gnb)> {
+    let nodes = simulation.sim.nodes();
+    nodes.filter_map(|(id, node)| match node {
+        AnyNode::Gnb(gnb) if !simulation.sim.is_off(id) => Some((id, &**gnb)),
+        _ => None,
+    })
+}
+
 fn on_n3(tunnels: Tunnels) -> OnN3 {
     OnN3 {
         number: tunnels.session,
@@ -279,16 +289,14 @@ fn on_n3(tunnels: Tunnels) -> OnN3 {
 
 fn passed_on(simulation: &Simulation) -> Vec<PassedOn> {
     let mut all = Vec::new();
-    for (id, node) in simulation.sim.nodes() {
-        if let AnyNode::Gnb(gnb) = node {
-            all.extend(gnb.passed_on().map(|it| PassedOn {
-                gnb: name(simulation, id),
-                phone: name(simulation, it.phone),
-                gnb_teid: it.tunnel,
-                to: name(simulation, it.to),
-                to_teid: it.next,
-            }));
-        }
+    for (id, gnb) in gnbs(simulation) {
+        all.extend(gnb.passed_on().map(|it| PassedOn {
+            gnb: name(simulation, id),
+            phone: name(simulation, it.phone),
+            gnb_teid: it.tunnel,
+            to: name(simulation, it.to),
+            to_teid: it.next,
+        }));
     }
     all
 }
