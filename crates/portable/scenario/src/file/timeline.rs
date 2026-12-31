@@ -8,7 +8,7 @@ use rusty_core_types::{Dnn, PduSessionId, Snssai, Tac};
 use schemars::JsonSchema;
 use serde::Deserialize;
 
-use super::functions::{Count, FunctionChangeFile, MakesWait, Room, UserPlaneChangeFile};
+use super::functions::{Count, FunctionChangeFile, Room, UserPlaneChangeFile};
 use super::limits::{ChangeFile, Changed, ChangedSchema, Phones, Place, Usual};
 use super::moves::{Nowhere, ToFile};
 use super::radio::{AreaFile, MobilityFile, Points, PositionFile, Speed};
@@ -687,7 +687,7 @@ impl StepFile {
         })
     }
 
-    fn limits(&self) -> ChangeFile<'_> {
+    pub(super) fn limits(&self) -> ChangeFile<'_> {
         ChangeFile {
             downlink: self.downlink.as_ref(),
             uplink: self.uplink.as_ref(),
@@ -705,7 +705,7 @@ impl StepFile {
     }
 
     /// The cell, links or function that it changes, if it does that.
-    fn limited(&self, is_function: impl Fn(&Name) -> bool) -> Option<Place<'_>> {
+    pub(super) fn limited(&self, is_function: impl Fn(&Name) -> bool) -> Option<Place<'_>> {
         if self.word() != ActionWord::ChangeLimits {
             return None;
         }
@@ -721,7 +721,8 @@ impl StepFile {
         })
     }
 
-    fn limit_change(&self, is_function: impl Fn(&Name) -> bool) -> Option<LimitChange> {
+    /// What it changes, if it does that. `None` too if something is missing.
+    pub(super) fn limit_change(&self, is_function: impl Fn(&Name) -> bool) -> Option<LimitChange> {
         let limits = self.limits();
         Some(match self.limited(is_function)? {
             Place::Cell(gnb) => LimitChange::Cell {
@@ -1220,11 +1221,11 @@ impl File {
                 continue;
             }
             let limits = step.limits();
-            let like = self.timeline.values().filter(|other| {
+            let mut like = self.timeline.values().filter(|other| {
                 let other_place = other.limited(is_function);
                 other_place.is_some_and(|other| other.is_like(&place))
             });
-            let may_get_rate = like.clone().any(|other| other.limits().has_rate());
+            let may_get_rate = like.any(|other| other.limits().has_rate());
             let is_upf = matches!(place, Place::Function(name) if self.is_upf(name.as_str()));
             limits.check_keys(place, is_upf, step.action.referenced, problems);
             match place {
@@ -1237,9 +1238,8 @@ impl File {
                 Place::Function(name) => {
                     if let Some(kind) = self.function(name) {
                         let usual = functions.get(name);
-                        let steps = like.map(|step| step.limits().of_function.makes_wait());
-                        let steps = steps.fold(MakesWait::default(), MakesWait::or);
-                        (limits.of_function).check((name, kind), usual, steps, problems);
+                        let waits = self.makes_wait(name, usual);
+                        (limits.of_function).check((name, kind), usual, waits, problems);
                     }
                 }
                 Place::Links {
