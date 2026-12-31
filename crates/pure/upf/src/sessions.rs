@@ -5,9 +5,10 @@ use core::net::Ipv4Addr;
 
 use rusty_core_codec::{
     pfcp::{
-        Addresses, Cause, CreatedPdr, FSeid, FailedRuleId, Ignored, ModificationFlags, PdnType,
-        Seid, SessionDeletionResponse, SessionEstablishmentRequest, SessionEstablishmentResponse,
-        SessionModificationRequest, SessionModificationResponse, Tunnel, delivery::ReplyTo,
+        Addresses, Cause, CreatedPdr, DeletionResponseFlags, FSeid, FailedRuleId, Ignored,
+        ModificationFlags, PdnType, Seid, SessionDeletionResponse, SessionEstablishmentRequest,
+        SessionEstablishmentResponse, SessionModificationRequest, SessionModificationResponse,
+        Tunnel, delivery::ReplyTo,
     },
     traffic::Amount,
 };
@@ -54,6 +55,9 @@ pub struct Traffic {
     pub dropped: Amount,
     /// The part of `dropped` that did not fit while the packets for the phone had to wait.
     pub no_room: Amount,
+    /// The part of `dropped` that waited until the SMF gave it up.
+    #[serde(default)]
+    pub not_wanted: Amount,
 }
 
 impl Session {
@@ -347,11 +351,18 @@ impl Upf {
                 (refusal.cause, Seid::default())
             }
         };
+        // Reports that the SMF has not answered are sent again, also after the session.
+        let has_more = (self.delivery).is_waiting(|purpose| purpose.session() == Some(id));
         let response = SessionDeletionResponse {
             cause,
             offending_element: None,
             usage,
             more_reports: None,
+            flags: if has_more {
+                DeletionResponseFlags::PURU
+            } else {
+                DeletionResponseFlags::default()
+            },
         };
         self.answer(reply, Some(remote), response, ctx);
     }

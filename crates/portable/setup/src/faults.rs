@@ -100,6 +100,12 @@ impl Faults {
         }
     }
 
+    /// The numbers of the steps that strike messages now.
+    pub(crate) fn that_strike(&self) -> impl Iterator<Item = u32> {
+        let faults = self.0.iter().filter(|fault| fault.is_on);
+        faults.map(|fault| fault.number)
+    }
+
     fn of_step(&mut self, number: u32) -> Option<&mut OnMessages> {
         let mut faults = self.0.iter_mut();
         faults.find(|fault| fault.number == number)

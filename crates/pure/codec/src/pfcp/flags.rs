@@ -326,6 +326,12 @@ flags! {
         DROBU = 1/1,
     }
 
+    /// Flags of a response to a deletion (TS 29.244 §8.2.215).
+    DeletionResponseFlags 1 [1] {
+        /// Reports are still under way that nobody has answered.
+        PURU = 1/1,
+    }
+
     /// How usage is measured (TS 29.244 §8.2.40).
     MeasurementMethod 1 [1] if any {
         /// By time.

@@ -304,7 +304,9 @@ impl Phone {
         self.area_accepted(accept);
         self.update_every.accepted(accept);
         self.take_identity(registered, accept.guti, ctx);
-        registered.sessions.keep_only(accept.sessions.as_ref(), ctx);
+        registered
+            .sessions
+            .keep_only(accept.sessions.as_ref(), &mut self.retries, ctx);
         // A refusal of an earlier service counts no more, nor do failed attempts (§5.6.1.1).
         if let Some(mut service) = registered.service.take() {
             service.stop(ctx);
@@ -440,10 +442,16 @@ impl Phone {
     }
 
     /// The session or the errands of the phone cannot go on without a new registration.
-    pub(crate) fn fail_waiting(registered: &mut Registered, cause: GmmCause, ctx: &mut Ctx<'_>) {
+    pub(crate) fn fail_waiting(
+        &mut self,
+        registered: &mut Registered,
+        cause: GmmCause,
+        ctx: &mut Ctx<'_>,
+    ) {
         if let Some(mut service) = registered.service.take() {
             service.stop(ctx);
-            service.fail_errands(SessionFailure::ServiceRejected(cause), ctx);
+            let reason = SessionFailure::ServiceRejected(cause);
+            service.fail_errands(reason, &mut self.retries, ctx);
         }
     }
 }
