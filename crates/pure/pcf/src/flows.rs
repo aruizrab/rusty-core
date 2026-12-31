@@ -1,10 +1,10 @@
 //! Which packets of which data sessions have flows of their own (PCC rules, TS 29.512 §4.2.6).
 
-use alloc::{collections::BTreeMap, vec::Vec};
+use alloc::vec::Vec;
 use core::mem;
 
 use rusty_core_codec::sbi::npcf::FlowRule;
-use rusty_core_types::{PduSessionId, SmallMap, Snssai, Supi};
+use rusty_core_types::{PduSessionId, SmallMap, Snssai, Supi, collections::BTreeMap};
 use serde::{Deserialize, Serialize};
 
 /// The rules of each session of a phone that has any.

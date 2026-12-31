@@ -5,13 +5,13 @@
     reason = "clippy.toml allows it in tests, but not in what tests call"
 )]
 
-use std::collections::BTreeMap;
 use std::time::Duration;
 
 use rusty_core_data_network as data_network;
 use rusty_core_node::{EventKind, NodeId, Observer, RunEvent, Time};
 use rusty_core_scenario::Scenario;
 use rusty_core_setup::{AnyNode, Event, Message, Simulation, StepEvent, Timer};
+use rusty_core_types::collections::BTreeMap;
 use rusty_core_ue as ue;
 
 const NETWORK: &str = r#"

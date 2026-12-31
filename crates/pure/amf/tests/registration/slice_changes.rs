@@ -1,8 +1,6 @@
 //! Registered phones get other slices when the NSSF takes some away or brings them back
 //! (TS 24.501 §5.4.4, TS 23.501 §5.15.5.2.2).
 
-use std::collections::BTreeSet;
-
 use rusty_core_amf::{Event, Message as Sent};
 use rusty_core_codec::{
     nas::{
@@ -14,6 +12,7 @@ use rusty_core_codec::{
     sbi::nsmf::{ReleaseCause, SmContextRef},
 };
 use rusty_core_crypto::NasAlgorithm;
+use rusty_core_types::collections::BTreeSet;
 
 use crate::{
     data_sessions::{

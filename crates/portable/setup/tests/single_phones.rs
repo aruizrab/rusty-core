@@ -1,11 +1,11 @@
 //! Phones with names of their own and a place, through the whole core.
 
-use std::collections::BTreeMap;
 use std::time::Duration;
 
 use rusty_core_node::{EventKind, NodeId, Observer, RunEvent, Time};
 use rusty_core_scenario::OpenScenario;
 use rusty_core_setup::{AnyNode, Change, Event, Message, Simulation, Timer};
+use rusty_core_types::collections::BTreeMap;
 use rusty_core_ue as ue;
 
 const EXAMPLE: &str = include_str!("../../../../scenarios/single-phones.yaml");

@@ -9,7 +9,7 @@ mod steps;
 #[cfg(test)]
 mod tests;
 
-use std::collections::{BTreeMap, BTreeSet, VecDeque, btree_map::Entry};
+use std::collections::VecDeque;
 use std::time::Duration;
 
 use rusty_core_amf as amf;
@@ -18,7 +18,10 @@ use rusty_core_node::{EventId, EventKind, FaultEffect, NodeId, RunEvent, Time};
 use rusty_core_pcf::FlowsOfKind;
 use rusty_core_scenario::{Name, Scenario};
 use rusty_core_sim::{Action, Incident, Nodes, Report, Sim};
-use rusty_core_types::{Gather as _, Snssai, Supi};
+use rusty_core_types::{
+    Gather as _, Snssai, Supi,
+    collections::{BTreeMap, BTreeSet, btree_map::Entry},
+};
 use rusty_core_udm::Subscriber;
 use rusty_core_ue::Command;
 use serde::{Deserialize, Serialize};

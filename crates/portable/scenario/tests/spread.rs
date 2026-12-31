@@ -787,7 +787,7 @@ fn the_hash_covers_who_does_a_step_and_how() {
         "who: people, every: 1s",
         "who: people, every: 1s, times: 2",
     ];
-    let hashes: std::collections::BTreeSet<_> = keys.map(hash).into();
+    let hashes: rusty_core_types::collections::BTreeSet<_> = keys.map(hash).into();
     assert_eq!(hashes.len(), keys.len());
     // Another way to write the same.
     assert_eq!(hash("who: [people]"), hash("who: {of: people}"));

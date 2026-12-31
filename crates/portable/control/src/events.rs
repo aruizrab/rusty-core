@@ -1,7 +1,7 @@
 //! The events of a run, for whoever reads them later.
 
 use std::borrow::Cow;
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::VecDeque;
 use std::io;
 
 use prost::Message as _;
@@ -12,6 +12,7 @@ use rusty_core_dataset::{
 use rusty_core_node::{NodeId, Observer, RunEvent};
 use rusty_core_playback::Playback;
 use rusty_core_setup::{AnyNode, Event, Message, Simulation, Timer};
+use rusty_core_types::collections::BTreeMap;
 
 use crate::words::Words;
 use crate::{Code, Error, v1alpha1 as api};

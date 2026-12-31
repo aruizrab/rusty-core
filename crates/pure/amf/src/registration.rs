@@ -3,7 +3,7 @@
 //! Each answer that arrives takes the [`Step`] of its phone, which holds what is
 //! needed to go on, and puts the next one in its place.
 
-use alloc::{collections::BTreeSet, vec, vec::Vec};
+use alloc::{vec, vec::Vec};
 
 use rusty_core_codec::{
     nas::{
@@ -20,7 +20,7 @@ use rusty_core_codec::{
 };
 use rusty_core_crypto::key::KGnb;
 use rusty_core_node::{Ctx, NodeId};
-use rusty_core_types::{Gather as _, Guti, Snssai, Supi, Tmsi};
+use rusty_core_types::{Gather as _, Guti, Snssai, Supi, Tmsi, collections::BTreeSet};
 
 use crate::{
     Amf, Event, Failure, Timer,

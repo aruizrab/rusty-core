@@ -5,8 +5,6 @@
     reason = "clippy.toml allows it in tests, but not in what tests call"
 )]
 
-use std::collections::BTreeSet;
-
 use rusty_core_codec::sbi::{
     Request, RequestId, Response,
     neir::{self, CheckEquipmentIdentity, EquipmentStatus},
@@ -14,7 +12,7 @@ use rusty_core_codec::sbi::{
 use rusty_core_eir::{Config, Eir, Event, Message, Timer};
 use rusty_core_node::{EventKind, NodeId, Observer, RunEvent, Time};
 use rusty_core_sim::Sim;
-use rusty_core_types::Supi;
+use rusty_core_types::{Supi, collections::BTreeSet};
 
 const EIR: NodeId = NodeId::new(9, 0);
 const AMF: NodeId = NodeId::new(1, 0);

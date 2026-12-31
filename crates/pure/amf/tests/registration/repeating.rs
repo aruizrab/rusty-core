@@ -1,6 +1,6 @@
 //! An SMF does not answer, or its answer is lost.
 
-use std::{collections::BTreeSet, time::Duration};
+use std::time::Duration;
 
 use rusty_core_amf::{Event, Message as Sent};
 use rusty_core_codec::{
@@ -8,6 +8,7 @@ use rusty_core_codec::{
     ngap::NasPdu,
     sbi::nsmf::{self, Updated},
 };
+use rusty_core_types::collections::BTreeSet;
 
 use crate::{data_sessions::*, network::*, service};
 

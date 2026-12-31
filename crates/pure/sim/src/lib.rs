@@ -64,17 +64,14 @@ mod hook;
 mod queue;
 mod random;
 
-use alloc::{
-    boxed::Box,
-    collections::{BTreeMap, BTreeSet},
-    vec::Vec,
-};
+use alloc::{boxed::Box, vec::Vec};
 use core::{fmt, marker::PhantomData, mem, time::Duration};
 
 use rusty_core_node::{
     Ctx, Effect, EventId, EventKind, FaultEffect, HideKeys, Input, Node, NodeId, Observed,
     Observer, RunEvent, Time, Underway,
 };
+use rusty_core_types::collections::{BTreeMap, BTreeSet};
 use serde::{Deserialize, Serialize};
 
 pub use hook::{
@@ -992,8 +989,9 @@ fn publish<N: Node>(
 /// Saves a map as a list of pairs. Formats such as JSON only allow text as keys,
 /// and serde cannot always turn that back into a number.
 pub mod pairs {
-    use alloc::{collections::BTreeMap, vec::Vec};
+    use alloc::vec::Vec;
 
+    use rusty_core_types::collections::BTreeMap;
     use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
     /// Saves the pairs.
