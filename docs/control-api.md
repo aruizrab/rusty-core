@@ -191,7 +191,9 @@ token can make every call. So the program that runs the agent makes the calls, a
 `StreamEvents` leaves out, compared to `StreamLabeledEvents`:
 
 - events of the kinds `fault` and `step`, and all to and from `timeline`, so also what a phone is told to do by a harmless step
-- the reports `Misbehaves`, `NothingToReplay`, `Vanished`, `CameBack` and `NotHeard` of a phone, and its timers named `Misbehave`
+- the reports `Misbehaves` and `NothingToReplay` of a phone, and its timers named `Misbehave`
+- everything that a phone reports, gets, sends or sets from when it [vanished](scenarios.md#phones-that-vanish) until it is back, and what
+  only the simulation knows then: the message `Silence` on the radio, and the timer of the gNB with that name
 - every `label`, and the `steps` in the `data` of `limit`, `received` and `lost`, which are the names of the steps that hold for a limit
 - a `cause` that is left out itself. Instead, it has the last one before that which is not, if there is any. A node that starts and
   a [measurement](datasets.md#measurements) have none
@@ -204,7 +206,13 @@ starts again, a phone that sends nonsense. These also tell something:
   happened. A fault that strikes a message leaves out one event right after it was sent, a step for a phone leaves out three before
   the phone does something, and a phone that misbehaves leaves out two before each message. So an agent that looks at the numbers
   can guess most faults, and which phones misbehave. If your agent should not be able to, let the program between it and the core
-  give the events numbers without gaps, also in `cause`, `timer` and `cursor`, and leave out `events` and `steps` of a run.
+  give the events numbers without gaps, also in `timer` and `cursor`, and leave out `events` and `steps` of a run.
+- **A missing `cause`.** What a phone does because the scenario tells it to has no `cause` here, also if nobody hides the gaps. An honest
+  phone has a few such messages, and one that misbehaves up to thousands. So the same program has to leave out every `cause`, too. What
+  a phone sends, and how often, stays visible.
+- **The state of phones.** `ListNodes` shows what each phone knows about itself, and a run counts `registered_phones` and `data_sessions` in
+  the same way. So a phone that vanished is missing there at once, while the network still counts it. Leave both out for an agent
+  that should only see what the network sees.
 - **`Step`.** It also stops at events that are left out, and the `time_ns` of the run says when they happen. So `Step` with `steps: 1`
   shows when each fault begins and ends. If your agent should not see that, let it move time only with `until_ns`.
 - **The hash and the seed** in the state of a run. They say nothing by themselves, but whoever has the file of the scenario can tell that

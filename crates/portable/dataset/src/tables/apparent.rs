@@ -1,7 +1,9 @@
 //! What of a run can be told without telling what its scenario does.
 
+use std::collections::BTreeSet;
+
 use rusty_core_gnb as gnb;
-use rusty_core_node::{EventId, EventKind, FaultEffect, Input, Observed, RunEvent};
+use rusty_core_node::{EventId, EventKind, FaultEffect, Input, NodeId, Observed, RunEvent};
 use rusty_core_setup::{Event, Message, TIMELINE, Timer};
 use rusty_core_ue as ue;
 use serde_json::{Map, Value};
@@ -17,6 +19,8 @@ pub struct Apparent {
     current: Option<(u64, Option<u64>)>,
     /// The same for hidden events that can still cause others. Those that can be shown are left out.
     pub(super) hidden: Open<Option<u64>>,
+    /// The phones that vanished and are still away. Nobody can see what goes on in them.
+    away: BTreeSet<NodeId>,
 }
 
 /// How an event looks to somebody who does not know the scenario.
@@ -40,7 +44,11 @@ impl Apparent {
             Some((input, seen)) if Some(input) == cause => seen,
             _ => cause.and_then(|cause| self.hidden.get(cause).unwrap_or(Some(cause))),
         };
-        let mut is_hidden = event.node == TIMELINE;
+        // Nothing that can be seen leads to what the scenario does.
+        if event.node == TIMELINE {
+            seen = None;
+        }
+        let mut is_hidden = event.node == TIMELINE || self.away.contains(&event.node);
         match &event.kind {
             EventKind::Input(input) => {
                 // A node starts because the run does, or because the scenario says so.
@@ -49,20 +57,20 @@ impl Apparent {
                 }
                 is_hidden |= is_from_scenario(input);
                 self.hidden.arrived(cause);
-                self.current = Some((id, if is_hidden { None } else { Some(id) }));
+                self.current = Some((id, if is_hidden { seen } else { Some(id) }));
             }
             EventKind::Lost(input) => {
                 is_hidden |= is_from_scenario(input);
                 self.hidden.ended(cause);
             }
-            EventKind::Sent { to, .. } => {
-                is_hidden |= *to == TIMELINE;
-                self.hidden.sent(id, is_hidden.then_some(None));
+            EventKind::Sent { to, message } => {
+                is_hidden |= *to == TIMELINE || is_silence(*message);
+                self.hidden.sent(id, is_hidden.then_some(seen));
             }
             EventKind::TimerSet { timer, .. } => {
-                is_hidden |= is_misbehavior(timer);
+                is_hidden |= is_of_scenario(timer);
                 self.hidden
-                    .timer_set(id, is_hidden.then_some(None), event.node);
+                    .timer_set(id, is_hidden.then_some(seen), event.node);
             }
             EventKind::TimerCancelled { set } => {
                 let set = set.as_u64();
@@ -70,15 +78,16 @@ impl Apparent {
                 self.hidden.forget(Some(set));
             }
             EventKind::Reported(report) => match report {
-                // A phone that is gone tells nobody, so only the scenario knows.
                 Event::Step(_)
-                | Event::Phone(
-                    ue::Event::Misbehaves(_)
-                    | ue::Event::NothingToReplay
-                    | ue::Event::Vanished
-                    | ue::Event::CameBack
-                    | ue::Event::NotHeard,
-                ) => is_hidden = true,
+                | Event::Phone(ue::Event::Misbehaves(_) | ue::Event::NothingToReplay) => {
+                    is_hidden = true;
+                }
+                Event::Phone(ue::Event::Vanished) => {
+                    is_hidden = true;
+                    self.away.insert(event.node);
+                }
+                // This is the last that is hidden.
+                Event::Phone(ue::Event::CameBack) => _ = self.away.remove(&event.node),
                 // Whatever changed the value last can be long ago, and nobody remembers how it looked.
                 // A gNB is full because of all its phones, so its row has no cause at all.
                 Event::Measured(_) | Event::Gnb(gnb::Event::Full | gnb::Event::Free) => seen = None,
@@ -122,11 +131,21 @@ pub fn apparent_data(kind: &str, data: &str) -> Option<String> {
 fn is_from_scenario(input: &Input<Observed<'_, Message>, &Timer>) -> bool {
     match input {
         Input::Start => false,
-        Input::Message { from, .. } => *from == TIMELINE,
-        Input::Timer(timer) => is_misbehavior(timer),
+        Input::Message { from, message } => *from == TIMELINE || is_silence(*message),
+        Input::Timer(timer) => is_of_scenario(timer),
     }
 }
 
-const fn is_misbehavior(timer: &Timer) -> bool {
-    matches!(timer, Timer::Phone(ue::Timer::Misbehave))
+/// Whether it stands for the end of a phone's signal, which only a phone that vanishes has. No real gNB gets such a
+/// message, but has to notice by itself that it hears nothing.
+fn is_silence(message: Observed<'_, Message>) -> bool {
+    matches!(message.with_keys(), Message::Uplink(gnb::Uplink::Silence))
+}
+
+/// Whether the timer runs because a phone misbehaves, or since it vanished.
+const fn is_of_scenario(timer: &Timer) -> bool {
+    matches!(
+        timer,
+        Timer::Phone(ue::Timer::Misbehave) | Timer::Gnb(gnb::Timer::Silence(_))
+    )
 }

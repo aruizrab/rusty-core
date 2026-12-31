@@ -86,25 +86,38 @@ fn events(control: &Control, method: &str) -> Vec<Event> {
     read(control, method, EventFilter::default()).unwrap()
 }
 
-/// What only the scenario knows of a phone.
-const OF_PHONES: [&str; 6] = [
-    "CameBack",
-    "Misbehave",
-    "Misbehaves",
-    "NotHeard",
-    "NothingToReplay",
-    "Vanished",
-];
-
-/// Whether an event shows what the scenario does, as `docs/control-api.md` says.
-fn is_hidden(event: &Event, misbehaviors: &BTreeSet<u64>) -> bool {
-    let is_from = |name: &str| event.node == name || event.peer.as_deref() == Some(name);
-    let name = event.name.as_deref().unwrap_or_default();
-    ["fault", "step"].contains(&&*event.kind)
-        || is_from("timeline")
-        || OF_PHONES.contains(&name)
-        // It has no name of its own.
-        || event.timer.is_some_and(|timer| misbehaviors.contains(&timer))
+/// The numbers of the events that show what the scenario does, as `docs/control-api.md` says.
+fn hidden(events: &[Event]) -> BTreeSet<u64> {
+    let mut timers = BTreeSet::new();
+    let mut away = BTreeSet::new();
+    let mut hidden = BTreeSet::new();
+    for event in events {
+        let is_from = |name: &str| event.node == name || event.peer.as_deref() == Some(name);
+        let name = event.name.as_deref().unwrap_or_default();
+        // The timer of a UPF has this name too.
+        let is_silence = name == "Silence" && !event.node.starts_with("upf");
+        let is_timer = event.kind == "timer_set" && (is_silence || name == "Misbehave");
+        if is_timer {
+            timers.insert(event.id);
+        }
+        if name == "Vanished" {
+            away.insert(&event.node);
+        }
+        if ["fault", "step"].contains(&&*event.kind)
+            || is_from("timeline")
+            || away.contains(&event.node)
+            || is_silence
+            || ["Misbehaves", "Misbehave", "NothingToReplay"].contains(&name)
+            // It has no name of its own.
+            || event.timer.is_some_and(|timer| timers.contains(&timer))
+        {
+            hidden.insert(event.id);
+        }
+        if name == "CameBack" {
+            away.remove(&event.node);
+        }
+    }
+    hidden
 }
 
 /// A small cell that gets full, and steps that change the limits of a link, a cell and a function.
@@ -154,12 +167,7 @@ fn what_the_scenario_does_is_left_out_and_nothing_else() {
     for scenario in scenarios.into_iter().chain([crowded()]) {
         let control = ended(&scenario);
         let all = events(&control, "StreamLabeledEvents");
-        let timers = all.iter().filter(|event| {
-            event.name.as_deref() == Some("Misbehave") && event.kind == "timer_set"
-        });
-        let timers: BTreeSet<_> = timers.map(|event| event.id).collect();
-        let hidden = all.iter().filter(|event| is_hidden(event, &timers));
-        let hidden: BTreeSet<_> = hidden.map(|event| event.id).collect();
+        let hidden = hidden(&all);
         assert!(hidden.len() > 1);
         let causes: BTreeMap<_, _> = all.iter().map(|event| (event.id, event.cause)).collect();
 
@@ -191,6 +199,32 @@ fn what_the_scenario_does_is_left_out_and_nothing_else() {
         }
     }
     assert!(kinds_with_steps.contains("limit") && kinds_with_steps.contains("received"));
+}
+
+#[test]
+fn nothing_happens_at_the_moment_a_phone_vanishes() {
+    let vanishes = "
+timeline:
+  gone: {at: 3500ms, who: phone-1, do: vanish}
+";
+    let scenario = PING.replace("\ntimeline:\n", vanishes);
+    let control = ended(&scenario.replace("  at: 5s", "  at: 10s"));
+    let at_the_moment = |method| {
+        let events = events(&control, method).into_iter();
+        let then = events.filter(|event| event.time_ns == 3_500_000_000);
+        then.collect::<Vec<_>>()
+    };
+    assert!(at_the_moment("StreamLabeledEvents").len() > 5);
+    assert_eq!(at_the_moment("StreamEvents"), []);
+
+    // The network notices some time later that the phone is gone, and does not know why.
+    let events = events(&control, "StreamEvents");
+    let released = events
+        .iter()
+        .find(|event| event.name.as_deref() == Some("PhoneReleased"));
+    let released = released.unwrap();
+    assert_eq!(released.time_ns, 8_500_000_000);
+    assert!(released.data.as_ref().unwrap().contains("PhoneSilent"));
 }
 
 /// In the name of each fault, and nowhere else.
