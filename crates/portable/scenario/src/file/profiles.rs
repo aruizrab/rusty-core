@@ -597,7 +597,7 @@ impl ProfileFile {
             problems.add(wait.referenced, message.to_owned());
         }
         if let Some(traffic) = &self.traffic {
-            traffic::check(traffic, problems);
+            traffic::check((traffic.referenced, &traffic.value), problems);
         }
     }
 

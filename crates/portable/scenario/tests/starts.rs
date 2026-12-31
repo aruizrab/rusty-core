@@ -210,7 +210,7 @@ fn rejects_events_that_cannot_happen() {
             "kind: reported, node: internet, name: Registered",
             "Registered",
             "nothing here is called Registered, expected one of Dropped, PingAnswered, \
-             TrafficOrdered, TrafficReceived, TrafficSent, Unexpected",
+             TrafficEnded, TrafficOrdered, TrafficReceived, TrafficSent, Unexpected",
         ),
         (
             "kind: received, name: RegistrationAccept",
