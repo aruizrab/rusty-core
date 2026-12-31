@@ -25,7 +25,7 @@ soon as it can and does not wait for the 60 seconds of virtual time.
 
 ## Repeat it
 
-These measurements have a program of their own, which is not in the releases, so this needs [a clone](https://github.com/aruizrab/rusty-core/blob/v0.6.0/CONTRIBUTING.md#build-and-run):
+These measurements have a program of their own, which is not in the releases, so this needs [a clone](https://github.com/aruizrab/rusty-core/blob/v0.7.0/CONTRIBUTING.md#build-and-run):
 
 ```sh
 cargo build --release --example measure
@@ -239,7 +239,7 @@ weekly trial, with faults and a restart of the AMF, took 4 to 5% less.
 
 Measured on 31 December 2026 with the downloaded v0.5.0 for x86-64, on a shared cloud machine with 4 processors, an Intel Xeon. For
 v0.4.0, phones, packets and movement cost the same within 10%. To measure another version or machine, in
-[a clone](https://github.com/aruizrab/rusty-core/blob/v0.6.0/CONTRIBUTING.md#build-and-run):
+[a clone](https://github.com/aruizrab/rusty-core/blob/v0.7.0/CONTRIBUTING.md#build-and-run):
 
 ```sh
 scripts/measure-runs.py path/to/rusty-core --only batch,batch-events
@@ -364,7 +364,7 @@ allow more:
 sudo sysctl net.core.rmem_max=4194304
 ```
 
-This is one of our tests, so it needs [a clone](https://github.com/aruizrab/rusty-core/blob/v0.6.0/CONTRIBUTING.md#build-and-run). To repeat it on a machine whose kernel has no SCTP loaded:
+This is one of our tests, so it needs [a clone](https://github.com/aruizrab/rusty-core/blob/v0.7.0/CONTRIBUTING.md#build-and-run). To repeat it on a machine whose kernel has no SCTP loaded:
 
 ```sh
 cargo test --release -p rusty-core --test speed --no-run     # Prints the name of the program.
