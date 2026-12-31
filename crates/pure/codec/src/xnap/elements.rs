@@ -351,7 +351,7 @@ pub struct SessionToSetUp {
 const RATE_DOWNLINK: u16 = 114;
 
 /// `id-UESliceMaximumBitRateList`.
-const SLICE_RATES: u16 = 358;
+pub(super) const SLICE_RATES: u16 = 358;
 
 /// `SecurityIndication` (TS 38.423 §9.2.3.52), in which the rates are a SEQUENCE of their own.
 pub(super) struct Policy(pub(super) SecurityPolicy);
