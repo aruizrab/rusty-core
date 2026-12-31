@@ -105,6 +105,7 @@ fn outcome(simulation: &Simulation) -> (Totals, Vec<String>) {
     let Simulation { sim, names, .. } = simulation;
     let expected = simulation.expected();
     let now = sim.now();
+    let exchanging = expected.settling.exchanging(sim.inputs());
     let mut totals = Totals::default();
     let mut sessions = BTreeSet::new();
     let mut failed = Vec::new();
@@ -130,6 +131,7 @@ fn outcome(simulation: &Simulation) -> (Totals, Vec<String>) {
                 let is_registered = simulation.is_registered(phone);
                 totals.registered += u32::from(is_registered);
                 let is_settled = !expected.is_unsettled(id, now);
+                let has_all_packets = is_settled && !exchanging.contains(&id);
                 let is_predictable = is_settled && !expected.unpredictable.contains(&id);
                 match (is_registered, expected.registered.contains(&id)) {
                     _ if !is_predictable => {}
@@ -150,7 +152,7 @@ fn outcome(simulation: &Simulation) -> (Totals, Vec<String>) {
                 let answers = phone.answered_pings();
                 totals.answers += answers;
                 let wanted = expected.answered_pings.get(&id).copied().unwrap_or(0);
-                if answers != wanted && is_settled && !expected.uncounted_pings.contains(&id) {
+                if answers != wanted && has_all_packets && !expected.uncounted_pings.contains(&id) {
                     let name = name();
                     failed.push(format!(
                         "{name} has {answers} of {wanted} answers to its pings"
@@ -162,7 +164,7 @@ fn outcome(simulation: &Simulation) -> (Totals, Vec<String>) {
                     totals.out_of_reach += 1;
                     totals.missed += explained.missed(id, phone);
                 }
-                if is_settled
+                if has_all_packets
                     && !explained.arrived(id, phone)
                     && !expected.uncounted_traffic.contains(&id)
                 {

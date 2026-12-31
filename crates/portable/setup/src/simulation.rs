@@ -244,7 +244,9 @@ impl Simulation {
     /// Remembers what a change can ask for later: what every phone sent last, so that it can
     /// replay that, who has begun each step, and what links and cells need if a step changes their limits.
     pub fn remember(&mut self) {
-        self.sim.hook_mut().limits.remember();
+        let hook = self.sim.hook_mut();
+        hook.limits.remember();
+        hook.expected.settling.remember();
         let ids: Vec<_> = self.sim.nodes().map(|(id, _)| id).collect();
         for id in ids {
             if let Some(AnyNode::Phone(phone)) = self.sim.node_mut(id) {

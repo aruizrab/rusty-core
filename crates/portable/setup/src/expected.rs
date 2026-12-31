@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     Event, Message, Timer,
-    settling::Settling,
+    settling::{Missed, Settling},
     simulation::phone_node,
     timeline::{ByPhone, Order},
     waiting::Missing,
@@ -45,9 +45,9 @@ pub struct Expected {
     /// The phones of which nobody can say how much of their traffic arrives, because they left the
     /// network, lost the data session or misbehaved while they had some, or before it started.
     pub uncounted_traffic: BTreeSet<NodeId>,
-    /// The phones that missed something because messages need time, such as a packet that came where the phone
-    /// no longer was. Their pings and traffic are not counted either.
-    pub disturbed: BTreeSet<NodeId>,
+    /// How often each phone could not do what it was told, because messages need time and it was in the middle of a
+    /// change.
+    pub cut_off: BTreeMap<NodeId, u64>,
     /// The steps that never began although they are not optional, and why.
     pub missed: BTreeMap<String, Missing>,
     /// The steps that the end of the run cut short although they are not optional, and how many
@@ -142,11 +142,18 @@ impl Expected {
 
     /// Only what is judged needs time to settle. With limits, everything that differs is worth a note.
     fn settle(&mut self, scenario: &Scenario) {
+        let before = self.settling.within();
         self.settling.set(if self.has_limits {
             Duration::ZERO
         } else {
             scenario.settles_within()
         });
+        if before.is_zero() && !self.settling.within().is_zero() {
+            let told = self.now.told.iter();
+            self.told_lately = told
+                .map(|(&node, &told)| (node, (self.now.time, told)))
+                .collect();
+        }
     }
 
     /// Something is added to the run now. `all` has everything, and the others are about the new
@@ -259,10 +266,17 @@ impl Expected {
 
     /// Something happens in the run.
     pub(crate) fn observe(&mut self, event: &RunEvent<'_, Message, Timer, Event>) {
-        if let Some(phone) = self.settling.observe(event) {
-            self.uncounted_pings.insert(phone);
-            self.uncounted_traffic.insert(phone);
-            self.disturbed.insert(phone);
+        if let Some(missed) = self.settling.observe(event) {
+            self.miss(missed);
+        }
+    }
+
+    fn miss(&mut self, missed: Missed) {
+        let (Missed::Packet(phone) | Missed::Order(phone)) = missed;
+        self.uncounted_pings.insert(phone);
+        self.uncounted_traffic.insert(phone);
+        if missed == Missed::Order(phone) {
+            *self.cut_off.entry(phone).or_default() += 1;
         }
     }
 
@@ -413,5 +427,131 @@ impl Expected {
             self.sessions.remove(&session);
             self.expect_lost_traffic(session);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::net::Ipv4Addr;
+
+    use rusty_core_codec::{ngap::NasPdu, session::SessionType};
+    use rusty_core_gnb::Uplink;
+    use rusty_core_node::{EventId, EventKind, Observed};
+
+    use super::*;
+
+    const PHONE: NodeId = NodeId::new(200, 1);
+
+    fn session() -> PduSessionId {
+        PduSessionId::new(1).unwrap()
+    }
+
+    fn open() -> Command {
+        Command::OpenSession {
+            session: session(),
+            session_type: SessionType::Ipv4,
+            dnn: None,
+        }
+    }
+
+    fn ping() -> Command {
+        Command::Ping {
+            session: session(),
+            to: Ipv4Addr::new(198, 51, 100, 1),
+        }
+    }
+
+    /// What to expect after these orders, each with its time in milliseconds, if it takes so many seconds until
+    /// everything is done.
+    fn after(within: u64, orders: &[(u64, Command)]) -> Expected {
+        let mut expected = Expected::default();
+        expected.settling.set(Duration::from_secs(within));
+        for (millis, order) in orders {
+            let time = Time::from_nanos(millis * 1_000_000);
+            expected.told(time, false, PHONE, &Order::Phone(order.clone()));
+        }
+        expected
+    }
+
+    /// Whether nobody can say how the phone is in the end, and how many answers it gets.
+    fn is_open(expected: &Expected) -> [bool; 2] {
+        let of = |phones: &BTreeSet<NodeId>| phones.contains(&PHONE);
+        assert_eq!(
+            of(&expected.uncounted_pings),
+            of(&expected.uncounted_traffic)
+        );
+        [of(&expected.unpredictable), of(&expected.uncounted_pings)]
+    }
+
+    #[test]
+    fn orders_meet_on_their_way_if_messages_need_time() {
+        let (register, leave) = (|| Command::Register, || Command::Deregister);
+        for (first, second, met) in [
+            (register(), open(), [false, false]),
+            (register(), ping(), [false, false]),
+            (open(), ping(), [false, true]),
+            (ping(), ping(), [false, false]),
+            (ping(), open(), [false, false]),
+            (open(), register(), [true, true]),
+            (ping(), register(), [true, true]),
+            (ping(), leave(), [true, true]),
+            (leave(), ping(), [true, true]),
+            (leave(), register(), [true, true]),
+        ] {
+            let orders = |millis: u64| [(5000, first.clone()), (5000 + millis, second.clone())];
+            let what = format!("{first:?}, {second:?}");
+            assert_eq!(is_open(&after(1, &orders(1000))), met, "{what}");
+            // This is what holds without delays.
+            let apart = is_open(&after(0, &orders(1000)));
+            assert_eq!(is_open(&after(1, &orders(1001))), apart, "{what}");
+        }
+    }
+
+    /// The most that it was told still counts, although something else came between.
+    #[test]
+    fn what_was_told_before_the_last_order_counts_too() {
+        let orders = [(0, Command::Deregister), (900, ping()), (1800, ping())];
+        assert_eq!(is_open(&after(1, &orders)), [true, true]);
+    }
+
+    /// What a phone could not do counts, but a packet that was dropped does not.
+    #[test]
+    fn what_met_a_change_is_not_counted() {
+        for (missed, cut_off) in [(Missed::Packet(PHONE), 0), (Missed::Order(PHONE), 1)] {
+            let mut expected = Expected::default();
+            expected.miss(missed);
+            assert_eq!(is_open(&expected), [false, true], "{missed:?}");
+            assert_eq!(expected.cut_off.values().sum::<u64>(), cut_off);
+        }
+    }
+
+    #[test]
+    fn a_phone_is_unsettled_for_a_while() {
+        let expected = after(1, &[(5000, Command::Register)]);
+        let at = |millis: u64| Time::from_nanos(millis * 1_000_000);
+        assert!(expected.is_unsettled(PHONE, at(6000)));
+        assert!(!expected.is_unsettled(PHONE, at(6001)));
+        let expected = after(0, &[(5000, Command::Register)]);
+        assert!(!expected.is_unsettled(PHONE, at(5000)));
+    }
+
+    /// Phones also signal without an order, for example when they move to another gNB.
+    #[test]
+    fn a_phone_that_signals_is_unsettled() {
+        let mut expected = after(1, &[]);
+        let time = |millis: u64| Time::from_nanos(millis * 1_000_000);
+        let message = Message::Uplink(Uplink::Nas(NasPdu(vec![])));
+        expected.settling.observe(&RunEvent {
+            id: EventId::default(),
+            cause: None,
+            time: time(5000),
+            node: PHONE,
+            kind: EventKind::Sent {
+                to: NodeId::new(100, 0),
+                message: Observed::new(&message),
+            },
+        });
+        assert!(expected.is_unsettled(PHONE, time(6000)));
+        assert!(!expected.is_unsettled(PHONE, time(6001)));
     }
 }

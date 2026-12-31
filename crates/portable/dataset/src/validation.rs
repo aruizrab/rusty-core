@@ -331,6 +331,17 @@ impl Seen {
             }
         }
         let expected = end.expected();
+        // With short delays, some of it met a change on the way. If there is more than that, all of it is a problem.
+        let mut orders: BTreeMap<NodeId, u64> = BTreeMap::new();
+        for (&(node, undone, _), &(_, times)) in &self.undone {
+            if !matches!(undone, Undone::Burst | Undone::Replay) {
+                *orders.entry(node).or_default() += times;
+            }
+        }
+        let is_cut_off = |node| {
+            let cut_off = expected.cut_off.get(&node).copied().unwrap_or_default();
+            cut_off > 0 && orders.get(&node).is_none_or(|&all| all <= cut_off)
+        };
         for (&(node, undone, excuses), &(first, times)) in &self.undone {
             // The core is not to serve these, so they cannot do most of what they are told.
             if expected.is_refused(node) {
@@ -344,7 +355,7 @@ impl Seen {
             let is_open = undone == Undone::Burst
                 || excuses.struck
                 || (excuses.misbehaved && undone != Undone::Replay)
-                || (expected.disturbed.contains(&node) && undone != Undone::Replay)
+                || (is_cut_off(node) && undone != Undone::Replay)
                 || slice.is_some_and(|slice| gone.contains(&slice));
             let found = if is_open { &mut notes } else { &mut problems };
             found.add(|| {

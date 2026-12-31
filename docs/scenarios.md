@@ -1497,7 +1497,10 @@ With delays, things meet on the way that never meet without them. A packet can a
 as in a real network. So these are not checked:
 
 - **How many pings and packets a phone got**, once one of them came too late or too early while the phone changed
-  something, such as its gNB.
+  something, such as its gNB, or had no room in a queue until the change was over. The same is true if one is still on
+  its way when the run ends.
+- **An order that a phone could not do because of such a change**, such as a ping while its gNB releases it. The dataset
+  lists it as a `note`. If the network refuses the order, that is still wrong.
 - **What a phone does shortly after it was told something else, or shortly before the end of the run.** Shortly is 64 times the average delay
   plus 16 times the longest one, on the slowest interface: 640 ms if all messages need 8 ms. To have everything
   checked, leave that much time between the steps of a phone, and at the end.

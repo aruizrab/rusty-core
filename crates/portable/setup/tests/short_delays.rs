@@ -5,6 +5,8 @@
     reason = "clippy.toml allows it in tests, but not in what tests call"
 )]
 
+use std::time::Duration;
+
 use rusty_core_node::{NodeId, Time};
 use rusty_core_scenario::Scenario;
 use rusty_core_setup::{Message, Simulation};
@@ -99,13 +101,18 @@ fn what_goes_wrong_is_found_with_short_delays_too() {
     }
 }
 
-/// What has just begun is not over at the end.
+/// What has just begun is not over at the end. If the phone lost its connection before, its ping waits for a new one.
 #[test]
 fn what_the_end_cuts_off_is_not_wrong() {
-    let step = "  last: {at: 4990ms, who: phone-1, do: ping}\n";
-    let yaml = format!("{ONE_PING}{step}");
-    for delay in SHORT {
-        assert_eq!(wrong(&with_delay(&yaml, delay)), [""; 0], "{delay}");
+    let step = "  last: {at: 7990ms, who: phone-1, do: ping}\n";
+    let connected = format!("{ONE_PING}{step}").replace("at: 5s", "at: 8s");
+    let rests = "tracking_area: \"000001\"\n    inactivity_timer: 1s";
+    let resting = connected.replacen("tracking_area: \"000001\"", rests, 1);
+    assert_ne!(resting, connected);
+    for yaml in [connected, resting] {
+        for delay in SHORT {
+            assert_eq!(wrong(&with_delay(&yaml, delay)), [""; 0], "{delay}");
+        }
     }
 }
 
@@ -119,6 +126,23 @@ fn orders_can_follow_each_other_closely() {
         for delay in SHORT {
             let delayed = with_delay(&yaml, delay);
             assert_eq!(wrong(&delayed), [""; 0], "{order} {delay}");
+        }
+    }
+}
+
+/// Wherever a run ends, what is still on its way is not wrong, such as the first messages of the gNBs, or a phone that
+/// moves to another gNB, of which no step says anything.
+#[test]
+fn a_run_can_end_at_any_moment() {
+    for yaml in [MOVING, TRAFFIC] {
+        for delay in SHORT {
+            let (mut simulation, end) = simulation(&with_delay(yaml, delay));
+            let mut now = Time::ZERO;
+            while now < end {
+                now = now.after(Duration::from_millis(7));
+                simulation.sim.run_until(now, &mut ());
+                assert_eq!(simulation.outcome().1, [""; 0], "{delay}, {now:?}");
+            }
         }
     }
 }

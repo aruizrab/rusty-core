@@ -517,3 +517,28 @@ fn a_change_of_policy_needs_a_rate() {
         assert_eq!(problems.len(), 1, "{problems:?}");
     }
 }
+
+/// From 64 times the average and 16 times the longest, so 80 times a delay that is always the same.
+#[test]
+fn the_longest_delay_says_how_long_everything_takes() {
+    let within = |yaml: &str| parse(yaml).settles_within();
+    assert_eq!(within(TRAFFIC), Duration::ZERO);
+    let with_limits =
+        |limits: &str| TRAFFIC.replacen("\ngnbs:", &format!("\nlimits: {limits}\ngnbs:"), 1);
+    let millis = |millis: u64| Duration::from_millis(80 * millis);
+    assert_eq!(within(&with_limits("{cell: {delay: 3ms}}")), millis(3));
+    let links = with_limits("{cell: {delay: 3ms}, links: {n2: {delay: 4ms}, sbi: {delay: 2ms}}}");
+    assert_eq!(within(&links), millis(4));
+    let own = "    limits: {links: {n3: {delay: 5ms}}}\n";
+    let area = "    tracking_area: \"000001\"\n";
+    assert!(links.contains(area));
+    let own = links.replacen(area, &format!("{area}{own}"), 1);
+    assert_eq!(within(&own), millis(5));
+    let step = "  slow: {at: 1s, who: {interface: n4}, do: change_limits, delay: 6ms}\n";
+    let step = own.replacen("timeline:\n", &format!("timeline:\n{step}"), 1);
+    assert_eq!(within(&step), millis(6));
+    // At most 9 ms, and 5 ms on average.
+    let range = with_limits("{links: {n2: {delay: {each_time: {from: 1ms, to: 9ms}}}}}");
+    let range = within(&range).as_micros();
+    assert!((463_999..=464_000).contains(&range), "{range}");
+}
