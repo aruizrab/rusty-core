@@ -1,0 +1,21 @@
+kind: profile
+about: Films a street and sends the video all day
+values:
+  open_session_after: 1s
+  mobility: {model: still}
+  traffic:
+    video:
+      every: 40ms
+      first: random
+      uplink: {rate: {from: 2Mbps, to: 4Mbps}}
+      downlink: {packets: 6, octets: 52}
+      session: 1
+sources:
+  open_session_after: {kind: assumption}
+  mobility: {kind: assumption, note: it is fixed to a pole}
+  traffic.video: {kind: assumption, note: "25 pictures a second, all of the same size"}
+  traffic.video.uplink: {kind: specification, from: "TR 38.875 §4, video surveillance", note: each camera keeps one rate}
+  traffic.video.downlink:
+    kind: specification
+    from: "RFC 9293 §3.8.6.3 and RFC 7323 §3.2"
+    note: "TCP confirms every second packet, here with the 12 of an average picture"

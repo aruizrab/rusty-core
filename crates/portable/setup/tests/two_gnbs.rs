@@ -313,7 +313,8 @@ fn all_agree_after_faults() {
     assert!(pairs > 10, "{pairs}");
 }
 
-/// A UPF that restarts knows no session any more, so the gNBs let them go.
+/// A UPF that restarts knows no session any more, so the gNBs let them go, and the phones open new
+/// ones.
 #[test]
 fn all_agree_after_a_restart_of_the_upf() {
     let restart = "timeline:
@@ -323,10 +324,8 @@ fn all_agree_after_a_restart_of_the_upf() {
     let yaml = EXAMPLE.replace("timeline:\n", restart);
     assert_ne!(yaml, EXAMPLE);
     let mut found = Seen::default();
-    // No phone keeps a second gNB, because no session is left that could use it.
-    for seed in 0..6 {
-        assert_eq!(run(&yaml, seed, &mut found), 0, "seed {seed}");
-    }
+    let pairs: usize = (0..6).map(|seed| run(&yaml, seed, &mut found)).sum();
+    assert!(pairs > 10, "{pairs}");
     for name in ["SecondGnbAdded", "TunnelLost"] {
         assert!(found.0.contains(name), "{name}");
     }
