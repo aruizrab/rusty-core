@@ -161,7 +161,11 @@ flows:
 - **A run with such a rate, or with data that can run out, succeeds as one with limits**: `expect` says what must be
   true.
 - Nothing waits at a rate. Rates of sessions and phones are measured over two seconds (TS 24.501 §6.2.5.1.2, TS 23.501
-  §5.7.2.6). [#168](https://github.com/aruizrab/rusty-core/issues/168) decides how, and documents it.
+  §5.7.2.6). So after a quiet time, as much as the rate allows in two seconds passes at once, and then only as much as
+  the rate allows, however long it lasts. When a rate changes, what passed in the two seconds before counts as if it had
+  taken as much time at the new one. 3GPP leaves open how to measure, and
+  [#168](https://github.com/aruizrab/rusty-core/issues/168) chose this, because a strict sum over the last two seconds
+  would stop a busy phone again and again for up to two seconds.
 
 ### Included data
 
@@ -293,9 +297,9 @@ These files are for after the milestone. Their numbers are our own assumptions.
 
 | File | Shows |
 |---|---|
-| [`after-the-data.yaml`](https://github.com/aruizrab/rusty-core/blob/v0.4.0/docs/adr/0023-examples/after-the-data.yaml) | Four phones watch the same video. After 1 GB, one gets slower, one less important, one pays, and one is stopped until it buys more |
-| [`month-end.yaml`](https://github.com/aruizrab/rusty-core/blob/v0.4.0/docs/adr/0023-examples/month-end.yaml) | The last hour of a month in a full cell: many use up their data, and get slower or go last, and the new period begins for everybody at once |
-| [`company.yaml`](https://github.com/aruizrab/rusty-core/blob/v0.4.0/docs/adr/0023-examples/company.yaml) | Contracts in profiles and in a mix, a flow for calls, a policy for a share of a group, and a charging function that fails |
+| [`after-the-data.yaml`](https://github.com/aruizrab/rusty-core/blob/v0.5.0/docs/adr/0023-examples/after-the-data.yaml) | Four phones watch the same video. After 1 GB, one gets slower, one less important, one pays, and one is stopped until it buys more |
+| [`month-end.yaml`](https://github.com/aruizrab/rusty-core/blob/v0.5.0/docs/adr/0023-examples/month-end.yaml) | The last hour of a month in a full cell: many use up their data, and get slower or go last, and the new period begins for everybody at once |
+| [`company.yaml`](https://github.com/aruizrab/rusty-core/blob/v0.5.0/docs/adr/0023-examples/company.yaml) | Contracts in profiles and in a mix, a flow for calls, a policy for a share of a group, and a charging function that fails |
 
 ## Changes to ADR 20, 21 and 22
 
