@@ -29,7 +29,7 @@ If something else uses the port, set another with `listen` in a configuration.
 
 ## 2. Look at it from another side
 
-- A run over the API has the same events as `sim` records of the same scenario.
+- `StreamLabeledEvents` has the same events as `sim` records of the same scenario. No other call names a fault, except `SaveRun`.
 - The same call over gRPC, REST and [`rusty-core call`](../../../docs/control-api.md#command-line) says the same.
   `pip install grpcio-tools` is enough for a client of gRPC.
 

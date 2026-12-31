@@ -207,6 +207,8 @@ pub(crate) struct Completed {
     pub(crate) checksum: String,
     /// Why the dataset is not valid. Empty if it is.
     pub(crate) problems: Vec<String>,
+    /// The same without what the scenario does.
+    pub(crate) apparent_problems: Vec<String>,
 }
 
 /// Records a simulation in a directory while `run` runs it, and returns what that returned and what
@@ -563,6 +565,7 @@ impl Keeper {
         Ok(Completed {
             checksum: dataset.checksum,
             problems: dataset.problems,
+            apparent_problems: dataset.apparent_problems,
         })
     }
 }
