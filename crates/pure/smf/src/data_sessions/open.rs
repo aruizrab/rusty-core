@@ -21,8 +21,8 @@ use rusty_core_node::{Ctx, NodeId, Time};
 use rusty_core_types::{Dnn, PduSessionId, Supi};
 
 use super::{
-    Asker, DataSession, End, Offer, Stage, Switched, UserPlane, Way, answer_other_session,
-    answer_unreadable, encode, modification::is_handover, protection::is_unprotected, update_error,
+    Asker, DataSession, End, Offer, Stage, UserPlane, Way, answer_other_session, answer_unreadable,
+    encode, modification::is_handover, protection::is_unprotected, update_error,
 };
 use crate::{
     DataNetwork, Event, NoUpf, NotSent, Smf, Timer,
@@ -628,7 +628,7 @@ impl Smf {
     ) {
         let stage = Stage::Connecting {
             update,
-            switch: way.switch(),
+            way,
             then_suspend: None,
             then_activate: None,
             then_connect: None,
@@ -699,18 +699,18 @@ impl Smf {
         self.take_down(id, (update, None), PlaneChange::GiveUpWaiting, ctx);
     }
 
-    /// Steps 16b to 17: packets can go both ways, for the first time or again. If the phone moved
-    /// without the AMF (`switch`), its new gNB learns that.
+    /// Steps 16b to 17: packets can go both ways, for the first time or again. If the gNB
+    /// asked for that itself, it learns so.
     pub(super) fn user_plane_connected(
         &mut self,
         id: SmContextRef,
-        (update, switch): (Asker, Option<Switched>),
+        (update, way): (Asker, Way),
         ctx: &mut Ctx<'_, Self>,
     ) {
         let Some(session) = self.data_sessions.contexts.get_mut(&id) else {
             return;
         };
-        let gnb = switch.and_then(|switch| session.path_switched(switch));
+        let gnb = session.for_asking_gnb(way);
         if session.registration.is_some() {
             self.enter(id, Stage::Active, None, ctx);
             return self.answer_update(update, Ok(Updated { nas: None, gnb }), ctx);
