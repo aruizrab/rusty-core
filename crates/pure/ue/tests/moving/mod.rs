@@ -45,6 +45,7 @@ pub(crate) fn moving_config() -> Config {
         cells: Arc::new(Cells {
             map: RadioMap::new(1, Environment::UrbanMacro, cells).unwrap(),
             gnbs: vec![Some(WEST), None, Some(EAST)],
+            senders: Vec::new(),
             areas: vec![area(1); 3],
             identities: vec![1, 2, 3],
             cell_identities: vec![EAST_CELL - 2, EAST_CELL - 1, EAST_CELL]

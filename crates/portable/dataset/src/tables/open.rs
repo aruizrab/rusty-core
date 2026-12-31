@@ -10,6 +10,9 @@ use rusty_core_setup::{LimitEvent, Message};
 #[derive(Clone)]
 pub(super) struct Open<T> {
     known: BTreeMap<u64, Known<T>>,
+    /// The failures and starts of nodes. As long as a node is off, what is lost on the way to it goes back
+    /// to its failure, so they are never forgotten.
+    failures: BTreeMap<u64, T>,
     /// Events that cause no more once the next input is handled. A copy of a message can still
     /// name them until then, although a later fault struck the original.
     ending: Vec<u64>,
@@ -28,6 +31,7 @@ impl<T> Default for Open<T> {
     fn default() -> Self {
         Self {
             known: BTreeMap::new(),
+            failures: BTreeMap::new(),
             ending: Vec::new(),
         }
     }
@@ -35,7 +39,8 @@ impl<T> Default for Open<T> {
 
 impl<T: Copy> Open<T> {
     pub(super) fn get(&self, id: u64) -> Option<T> {
-        self.known.get(&id).map(|known| known.value)
+        let known = self.known.get(&id).map(|known| known.value);
+        known.or_else(|| self.failures.get(&id).copied())
     }
 
     /// A message was sent. Events about which there is nothing to know are left out.
@@ -123,6 +128,10 @@ impl<T: Copy> Open<T> {
                 // Its timers are gone without a word, and a start that is still to come.
                 self.known.retain(|_, known| known.only_for != Some(node));
                 self.remember(id, value, Some(node));
+            }
+            FaultEffect::Failed | FaultEffect::Started => {
+                self.known.retain(|_, known| known.only_for != Some(node));
+                self.failures.extend(value.map(|value| (id, value)));
             }
         }
     }

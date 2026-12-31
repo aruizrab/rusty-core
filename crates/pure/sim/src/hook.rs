@@ -1,7 +1,7 @@
 //! What can interfere between nodes: faults on purpose, and later whatever else a message
 //! meets on its way.
 
-use alloc::vec::Vec;
+use alloc::{boxed::Box, vec::Vec};
 use core::time::Duration;
 
 use rusty_core_node::{EventId, Node, NodeId, RunEvent, Time};
@@ -104,6 +104,12 @@ pub trait Hook<N: Node>: Clone + Serialize + DeserializeOwned {
         None
     }
 
+    /// Whether this node is on, but nobody hears it yet. It counts as off when another node asks
+    /// [`Ctx::is_off`](rusty_core_node::Ctx::is_off). Messages still reach it.
+    fn is_silent(&self, _node: NodeId) -> bool {
+        false
+    }
+
     /// How many messages it keeps.
     fn keeps(&self) -> usize {
         0
@@ -142,6 +148,9 @@ pub trait Hook<N: Node>: Clone + Serialize + DeserializeOwned {
 pub trait Nodes<N> {
     /// The state of a node, if there is one with this number.
     fn node(&self, id: NodeId) -> Option<&N>;
+
+    /// All of them, in the order of their numbers.
+    fn all(&self) -> Box<dyn Iterator<Item = (NodeId, &N)> + '_>;
 }
 
 /// What a hook says about a node.
@@ -268,8 +277,14 @@ pub enum Incident<N: Node> {
     /// that are on their way to it still arrive, and what the hook keeps can be lost with
     /// [`Hook::restarted`]. Its random numbers go on. See [`Node::restart_after`] for what it keeps.
     Restart(N),
+    /// It is off from now on: it loses its state and its timers, and whatever reaches it is lost. Others
+    /// can find out with [`Ctx::is_off`](rusty_core_node::Ctx::is_off). Nothing happens if it is off already.
+    Fail,
+    /// It was off, and starts from the state given here, as after [`Incident::Restart`]. Nothing happens
+    /// if it is on.
+    Start(N),
     /// Its connection to another node is lost, and with it all messages between the two that
-    /// are under way. The node gets a message that says so, in the name of the other.
+    /// are under way. The node gets a message that says so, in the name of the other, unless it is off.
     Disconnect {
         /// The other node.
         from: NodeId,

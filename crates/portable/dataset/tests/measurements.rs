@@ -379,6 +379,24 @@ fn a_restart_loses_nothing_between_gnbs_and_upfs() {
     assert_eq!(run.sum("upf", "GTP.InDataPktPacketLossN3UPF"), 0);
 }
 
+/// What was under way to it, and waited at the link or not.
+#[test]
+fn packets_to_a_gnb_that_is_off_are_lost() {
+    let off = "off: {at: 4550ms, for: 2s, who: gnb-1, do: fail}";
+    for link in ["rate: 1Mbps, queue: 20kB", "delay: 60ms"] {
+        let yaml = changed(NARROW, "FAULT", off);
+        let run = run(&changed(&yaml, "rate: 1Mbps, queue: 20kB", link));
+        let on_n3 = |row: &Value, kind: &str| row["interface"] == "n3" && row["kind"] == kind;
+        let sent = run.packets(|row| on_n3(row, "sent") && row["node"] == "upf");
+        let came = run.packets(|row| on_n3(row, "received") && row["node"] == "gnb-1");
+        let lost = run.sum("gnb-1", "GTP.InDataPktPacketLossN3gNB");
+        assert_eq!(sent, came + lost, "{link}");
+        assert_eq!(lost, run.sum("upf", "GTP.OutDataPktPacketLossN3UPF"));
+        let is_lost = |row: &Value| row["name"] == "LostUnderWay" && row["node"] == "upf";
+        assert!(run.events.iter().any(is_lost), "{link}");
+    }
+}
+
 /// Each phone counts where it uses the radio, and whoever is turned away counts there too.
 #[test]
 fn the_connections_of_each_gnb_are_measured() {
