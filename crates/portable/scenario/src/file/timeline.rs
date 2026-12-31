@@ -19,7 +19,7 @@ use super::radio::{AreaFile, MobilityFile, Points, PositionFile, Speed};
 use super::spread::{StageFile, check_more_than_zero};
 use super::start::{SpanFile, WhenFile, Window, Windows};
 use super::user_plane::{Gnbs, chosen_server};
-use super::values::{FiveQiNumber, Rate, TacText};
+use super::values::{FiveQiNumber, Rate, Size, TacText};
 use super::who::{Filter, Known, Link, Members, Names, WhoFile};
 use super::{
     DEFAULT_SESSION, DnnText, File, NO_XN, Percent, Problems, SliceText, TIMELINE, Time, Word,
@@ -79,9 +79,9 @@ pub(super) struct StepFile {
     /// Whether it is fine if it never begins, because what it waits for does not happen.
     #[serde(default)]
     pub(super) optional: bool,
-    /// Who does it, or to whom it happens: phones, groups of phones, gNBs or core functions by
+    /// Who does it, or to whom it happens: phones, gNBs, groups of either, or core functions by
     /// their names, some of them, or for `drop`, `delay`, `change` and `duplicate` a link. For
-    /// `change_limits` a link, or a gNB for its cell. Only with `each_after`, it can be absent:
+    /// `change_limits` a link, or one gNB for its cell. Only with `each_after`, it can be absent:
     /// then it is for all who did that step.
     #[serde(default, deserialize_with = "present")]
     #[schemars(with = "WhoFile", transform = without_default)]
@@ -265,6 +265,10 @@ pub(super) struct StepFile {
     #[serde(default, deserialize_with = "present")]
     #[schemars(with = "RatesFile", transform = without_default)]
     phone_rate: Option<Spanned<RatesFile>>,
+    /// How much data `add_data` adds, which needs it, or `use_up_data` takes away, which takes all if it is absent.
+    #[serde(default, deserialize_with = "present")]
+    #[schemars(with = "Size", transform = without_default)]
+    pub(super) amount: Option<Spanned<Size>>,
 }
 
 /// The most by which a gNB can get weaker, in dB.
@@ -405,6 +409,13 @@ pub(super) enum ActionWord {
     /// The gNB of the phone hands it over to another one, whatever the phone hears (TS 23.502
     /// §4.9.1).
     HandOver,
+    /// The phone may use `amount` more than its contract includes, until the period ends. Like the next two, this works
+    /// for phones that are off too.
+    AddData,
+    /// `amount` of the data that the contract includes is gone, or all that is left.
+    UseUpData,
+    /// A new period begins for the data that the contract includes. Later ones keep their times.
+    RenewData,
     /// The phone misbehaves: it sends again what it sent before.
     Replay,
     /// The phone misbehaves: it asks to be registered, each time on a new connection, and never
@@ -474,6 +485,9 @@ impl ActionWord {
             | Self::Ping
             | Self::Move
             | Self::HandOver
+            | Self::AddData
+            | Self::UseUpData
+            | Self::RenewData
             | Self::Replay
             | Self::Flood
             | Self::Malformed
@@ -592,6 +606,7 @@ impl StepFile {
         let links = word.is_for() == For::Links;
         let withdraws = word == ActionWord::WithdrawSlice;
         let changes = word == ActionWord::ChangePolicy;
+        let weakens = word == ActionWord::Weaken;
         let of_many = "what phones do, and to `restart`, `disconnect`, `fail` and `weaken`";
         let of_links = "`drop`, `delay`, `change` and `duplicate`";
         let of_sessions = "`open_session`, `close_session`, `network_close_session` and `ping`";
@@ -633,18 +648,10 @@ impl StepFile {
             (
                 "by",
                 place(self.by.as_ref()),
-                matches!(
-                    word,
-                    ActionWord::Delay | ActionWord::Duplicate | ActionWord::Weaken
-                ),
+                weakens || matches!(word, ActionWord::Delay | ActionWord::Duplicate),
                 "`delay`, `duplicate` and `weaken`",
             ),
-            (
-                "ramp",
-                place(self.ramp.as_ref()),
-                word == ActionWord::Weaken,
-                "`weaken`",
-            ),
+            ("ramp", place(self.ramp.as_ref()), weakens, "`weaken`"),
             (
                 "slice",
                 place(self.slice.as_ref()),
@@ -670,6 +677,12 @@ impl StepFile {
                 changes,
                 policy,
             ),
+            (
+                "amount",
+                place(self.amount.as_ref()),
+                matches!(word, ActionWord::AddData | ActionWord::UseUpData),
+                "`add_data` and `use_up_data`",
+            ),
         ] {
             if let Some(at) = found
                 && !allowed
@@ -678,6 +691,7 @@ impl StepFile {
             }
         }
         self.check_combinations(problems);
+        self.check_amount(problems);
     }
 
     /// Reports keys that only a changed limit has.
@@ -843,8 +857,15 @@ impl StepFile {
                 session: self.session(),
                 server: chosen_server(self.server.clone()),
             }),
+            ActionWord::AddData => Action::AddData(self.amount().unwrap_or_default()),
+            ActionWord::UseUpData => Action::UseUpData(self.amount()),
+            ActionWord::RenewData => Action::RenewData,
             word => word.misbehavior().map_or(Action::Register, misbehave),
         })
+    }
+
+    fn amount(&self) -> Option<u64> {
+        self.amount.as_ref().map(|amount| amount.value.0)
     }
 
     fn limits(&self) -> ChangeFile<'_> {
@@ -1082,6 +1103,7 @@ impl File {
             }
         }
         self.check_limit_steps(problems);
+        self.check_data_steps(problems);
     }
 
     /// Reports a ping to a server to which there is no way. If the step is for some of many, that
@@ -1097,7 +1119,7 @@ impl File {
         let at = server.map_or(step.action.referenced, |server| server.referenced);
         let server = server.map_or(DATA_NETWORK, |server| server.value.as_str());
         // Whoever is there when the step begins uses one of these.
-        let there = Gnbs::Any(step.chosen_gnbs());
+        let there = Gnbs::Any(self.with_gnbs_of_groups(&step.chosen_gnbs()));
         if let Some(message) = self.why_no_server(server, &there, None) {
             problems.add(at, message);
             return;
@@ -1299,7 +1321,11 @@ impl File {
         let mut found = Vec::new();
         for name in link.from.iter().chain(&link.to) {
             let Some(kind) = self.kind_of(&name.value) else {
-                let message = format!("there is no node named {}", name.value);
+                let message = if self.gnb_groups.contains_key(&name.value) {
+                    self.no_gnb(&name.value)
+                } else {
+                    format!("there is no node named {}", name.value)
+                };
                 problems.add(name.referenced, message);
                 continue;
             };
@@ -1350,6 +1376,7 @@ impl File {
     pub(super) fn has_node(&self, name: &Name) -> bool {
         let mut parts = self.functions().chain([DATA_NETWORK, TIMELINE, UPF]);
         self.gnbs.contains_key(name)
+            || self.gnb_groups.contains_key(name)
             || self.is_upf(name.as_str())
             || self.network.servers.contains_key(name)
             || parts.any(|part| part == name.as_str())

@@ -12,8 +12,8 @@ use serde::{Serialize, Serializer};
 use serde_json::{Value, json};
 
 use crate::{
-    ContractMix, Contracts, Movement, Name, Phone, Portion, Profile, ProfileName, Scenario,
-    Subscription, What, chance,
+    ContractMix, Contracts, FirstRenewal, Movement, Name, Phone, Portion, Profile, ProfileName,
+    Scenario, Subscription, What, chance,
 };
 
 /// Phones that belong together.
@@ -148,7 +148,7 @@ impl Group {
         if self.is_listed {
             name.clone()
         } else {
-            name.of_phone(index)
+            name.of_member(index)
         }
     }
 
@@ -283,7 +283,21 @@ impl Scenario {
         let groups = groups.into_iter();
         let in_groups =
             groups.flat_map(move |(name, group)| group.members(name, self.seed, &contracts));
-        listed.into_iter().chain(in_groups)
+        let all = listed.into_iter().chain(in_groups);
+        all.map(|phone| self.with_first_renewal(phone))
+    }
+
+    /// Adds when its data begins anew for the first time, if the seed decided that.
+    fn with_first_renewal<'a>(&self, mut phone: Member<'a>) -> Member<'a> {
+        if let Some(contract) = &phone.contract
+            && let Some(data) = self.contracts.get(contract).and_then(|it| it.data)
+            && data.first_renewal == Some(FirstRenewal::Random)
+            && let Some(time) = data.first_renewal_of(self.seed, phone.supi, contract)
+        {
+            let nanos = u64::try_from(time.as_nanos()).unwrap_or(u64::MAX);
+            phone.values.insert("first_renewal".into(), nanos.into());
+        }
+        phone
     }
 
     /// Those of [`Self::members`] that were not there yet in `before`, from which this scenario
@@ -392,8 +406,8 @@ impl Scenario {
 }
 
 impl Name {
-    /// What the phone with this position, from 0, in the group with this name is called.
-    pub(crate) fn of_phone(&self, index: u32) -> Self {
+    /// What the phone or gNB with this position, from 0, in the group with this name is called.
+    pub(crate) fn of_member(&self, index: u32) -> Self {
         Self(format!("{}-{}", self.0, index + 1))
     }
 

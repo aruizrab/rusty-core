@@ -13,7 +13,7 @@ use rusty_core_codec::{
 use rusty_core_node::{Ctx, NodeId};
 
 use super::{
-    Stage,
+    Asker, Stage,
     open::{GNB_TIMEOUT, RETRY_AFTER},
 };
 use crate::{Smf, rules::PlaneChange};
@@ -21,6 +21,12 @@ use crate::{Smf, rules::PlaneChange};
 /// After how long without a word of the AMF, or of the phone, the SMF asks again. Our choice. By
 /// then the AMF has given up, and a message was lost.
 const CALL_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// For how long the UPF drops packets after a gNB could not set the session up for the first time. Each
+/// further time is twice as long. These times are our choice.
+const FIRST_WAIT: Duration = Duration::from_secs(10);
+/// For how long at most.
+const LONGEST_WAIT: Duration = Duration::from_mins(1);
 
 impl Smf {
     /// Step 2a: the UPF has the first packets for a phone that has no user plane. It does not
@@ -123,4 +129,48 @@ impl Smf {
             self.take_down(id, (None, None), PlaneChange::GiveUpWaiting, ctx);
         }
     }
+
+    /// The gNB could not bring the session back, for example because it does not reach the UPF. The next
+    /// packet would most likely end the same. So the UPF drops all and says nothing for a while, as
+    /// TS 23.502 §4.2.3.3, step 3c, allows for a phone that the AMF does not reach.
+    pub(super) fn drop_for_a_while(
+        &mut self,
+        id: SmContextRef,
+        update: Asker,
+        ctx: &mut Ctx<'_, Self>,
+    ) {
+        if let Some(session) = self.data_sessions.contexts.get_mut(&id) {
+            session.data_waits = false;
+            session.in_vain = session.in_vain.saturating_add(1);
+            session.drops = true;
+        }
+        self.take_down(id, (Some(update), None), PlaneChange::Drop, ctx);
+    }
+
+    /// The phone is at another gNB than the one that could not bring the session back.
+    pub(super) fn phone_moved(&mut self, id: SmContextRef, ctx: &mut Ctx<'_, Self>) {
+        let Some(session) = self.data_sessions.contexts.get_mut(&id) else {
+            return;
+        };
+        // If the UPF has not said yet that it drops packets, that then ends at once.
+        session.in_vain = 0;
+        if session.drops && session.stage == Stage::Suspended {
+            self.stop_dropping(id, ctx);
+        }
+    }
+
+    /// The next packet makes the AMF call the phone again.
+    pub(super) fn stop_dropping(&mut self, id: SmContextRef, ctx: &mut Ctx<'_, Self>) {
+        if let Some(session) = self.data_sessions.contexts.get_mut(&id) {
+            session.drops = false;
+            session.data_waits = false;
+        }
+        self.drop_tunnel(id, None, None, ctx);
+    }
+}
+
+/// For how long the UPF drops packets, after so many times in a row.
+pub(super) fn dropping_time(in_vain: u8) -> Duration {
+    let factor = (1 << in_vain.min(4)) / 2;
+    FIRST_WAIT.saturating_mul(factor).min(LONGEST_WAIT)
 }

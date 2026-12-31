@@ -2177,12 +2177,21 @@ fn xnap_forwarded() -> impl Strategy<Value = Vec<xnap::SessionForwarding>> {
     vec(one, 1..8)
 }
 
+fn xnap_changed() -> impl Strategy<Value = xnap::AfterChange> {
+    let one = (session(), of(xnap_forwarding()));
+    let one = one.prop_map(|(session, forwarding)| xnap::ChangedSession {
+        session,
+        forwarding,
+    });
+    vec(one, 1..8).prop_map(xnap::AfterChange)
+}
+
 /// What refuses or confirms something about a phone with two gNBs.
 fn xnap_answer_of_two() -> impl Strategy<Value = xnap::Message> {
     let parts = (xnap_id(), xnap_id(), of(xnap_cause()), of(diagnostics()));
     let forwarded = of(xnap_forwarded());
-    (parts, forwarded, 0..3_u8).prop_map(
-        |((first_id, second_id, cause, diagnostics), forwarded, kind)| {
+    (parts, forwarded, of(xnap_changed()), 0..3_u8).prop_map(
+        |((first_id, second_id, cause, diagnostics), forwarded, moved, kind)| {
             if cause.is_none() {
                 return match kind {
                     0 => xnap::SNodeModificationConfirm {
@@ -2202,7 +2211,7 @@ fn xnap_answer_of_two() -> impl Strategy<Value = xnap::Message> {
                     _ => xnap::SNodeChangeConfirm {
                         first_id,
                         second_id,
-                        moved: forwarded.map(xnap::AfterChange),
+                        moved,
                         diagnostics,
                     }
                     .into(),

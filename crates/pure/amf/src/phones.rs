@@ -611,7 +611,7 @@ pub(crate) struct Phones {
     /// The number that a phone got last. 0 is none.
     last_id: u64,
     next_question: u64,
-    by_id: BTreeMap<AmfUeNgapId, Phone>,
+    by_id: BTreeMap<AmfUeNgapId, Box<Phone>>,
     by_question: BTreeMap<RequestId, AmfUeNgapId>,
     by_supi: BTreeMap<Supi, AmfUeNgapId>,
     /// How many of them count as new at each gNB. Those with none are not here.
@@ -726,7 +726,7 @@ impl Phones {
             is_new: true,
             is_second: false,
         };
-        self.by_id.insert(id, phone);
+        self.by_id.insert(id, Box::new(phone));
         let there = self.by_gnb.entry(connection.gnb).or_default();
         there.insert(connection.ran_id, id);
     }

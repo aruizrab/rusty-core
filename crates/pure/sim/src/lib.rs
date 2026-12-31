@@ -116,7 +116,7 @@ pub struct Sim<N: Node, H: Hook<N> = (), R: Randomness = Seed> {
     now: Time,
     next_id: EventId,
     #[serde(with = "pairs")]
-    nodes: BTreeMap<NodeId, Slot<N, R>>,
+    nodes: BTreeMap<NodeId, Box<Slot<N, R>>>,
     #[serde(with = "pairs", default)]
     off: Off,
     /// By time of delivery, then by the event that requested the input.
@@ -149,7 +149,7 @@ struct Pending<M, T> {
     input: Input<M, T>,
 }
 
-impl<N: Node, R: Randomness> Nodes<N> for BTreeMap<NodeId, Slot<N, R>> {
+impl<N: Node, R: Randomness> Nodes<N> for BTreeMap<NodeId, Box<Slot<N, R>>> {
     fn node(&self, id: NodeId) -> Option<&N> {
         self.get(&id).map(|slot| &slot.node)
     }
@@ -323,11 +323,11 @@ impl<N: Node, H: Hook<N>, R: Randomness> Sim<N, H, R> {
         }
         self.nodes.insert(
             id,
-            Slot {
+            Box::new(Slot {
                 node,
                 random: self.randomness.stream(id),
                 start_cause,
-            },
+            }),
         );
         let key = (start.max(self.now), self.next_id.take_next());
         let pending = Pending {
@@ -536,7 +536,7 @@ impl<N: Node, H: Hook<N>, R: Randomness> Sim<N, H, R> {
         self.effects = effects;
     }
 
-    /// Asks the hook something, and publishes what it reports about it.
+    /// Asks the hook something, and publishes what it reports about it, also to the hook itself.
     fn with_reports<A>(
         &mut self,
         observer: &mut (impl Observer<N> + ?Sized),
@@ -551,7 +551,7 @@ impl<N: Node, H: Hook<N>, R: Randomness> Sim<N, H, R> {
             },
         );
         for (id, report) in reports {
-            publish_report(id, self.now, &report, observer);
+            publish(&mut self.hook, observer, &reported(id, self.now, &report));
         }
         answer
     }
@@ -940,26 +940,26 @@ impl<N: Node, H: Hook<N>, R: Randomness> Sim<N, H, R> {
         for report in self.hook.report() {
             // It takes a number even if nobody watches.
             let id = self.next_id.take_next();
-            publish_report(id, self.now, &report, observer);
+            // The hook itself is not told.
+            if observer.wants_events() {
+                observer.event(&reported(id, self.now, &report));
+            }
         }
     }
 }
 
-/// Tells whoever watches what the hook reports. The hook itself is not told.
-fn publish_report<N: Node>(
+/// The event of something that the hook reports.
+const fn reported<M: HideKeys, T, E>(
     id: EventId,
     time: Time,
-    Report { node, cause, event }: &Report<N::Event>,
-    observer: &mut (impl Observer<N> + ?Sized),
-) {
-    if observer.wants_events() {
-        observer.event(&RunEvent {
-            id,
-            cause: *cause,
-            time,
-            node: *node,
-            kind: EventKind::Reported(event),
-        });
+    Report { node, cause, event }: &Report<E>,
+) -> RunEvent<'_, M, T, E> {
+    RunEvent {
+        id,
+        cause: *cause,
+        time,
+        node: *node,
+        kind: EventKind::Reported(event),
     }
 }
 

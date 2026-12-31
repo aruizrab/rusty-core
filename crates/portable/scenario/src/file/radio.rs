@@ -39,7 +39,7 @@ const MAX_OFFSET: i32 = 15;
 const MAX_TIME_TO_TRIGGER: Duration = Duration::from_millis(5120);
 /// The furthest that something can be from the origin in each direction, in meters. This is
 /// our choice.
-const FURTHEST: i32 = 100_000;
+pub(super) const FURTHEST: i32 = 100_000;
 /// The fastest that a phone can be in mm/s, which is 500 km/h: the highest speed that the radio model
 /// covers (TR 38.901 §6.4).
 const FASTEST: u64 = 138_888;
@@ -130,6 +130,15 @@ impl PositionFile {
     pub(super) fn position(self) -> Position {
         let [x, y] = [self.x, self.y].map(|meters| meters.clamp(-FURTHEST, FURTHEST) * 100);
         Position { x, y }
+    }
+
+    /// The place so many meters to the east and north. `None` if it is too far away.
+    pub(super) fn plus(self, east: i32, north: i32) -> Option<Self> {
+        let place = Self {
+            x: self.x.checked_add(east)?,
+            y: self.y.checked_add(north)?,
+        };
+        (!place.is_too_far()).then_some(place)
     }
 
     const fn is_too_far(self) -> bool {

@@ -234,7 +234,7 @@ impl Phone {
             State::Registered(mut registered) => {
                 for session in waiting {
                     if registered.sessions.lacks_user_plane(session) {
-                        registered.needs_user_plane(session);
+                        phone.wants_to_send(&mut registered, session, ctx);
                     }
                 }
                 phone.stay(registered, ctx)
@@ -272,7 +272,7 @@ impl Phone {
                 let has_more = had_something_to_say || was_asking || !wants_to_send.is_empty();
                 let needed = if has_more { had_user_plane } else { Vec::new() };
                 for session in needed.into_iter().chain(wants_to_send) {
-                    registered.needs_user_plane(session);
+                    phone.wants_to_send(&mut registered, session, ctx);
                 }
                 if !registered.wants_service() {
                     // Case o.
@@ -316,7 +316,8 @@ impl Phone {
         }
     }
 
-    /// Has the gNB know that the phone rests there if another one let it rest. That one knows it anyway.
+    /// Has the gNB know that the phone rests there if another one let it rest. That one knows it anyway, and one
+    /// that is off hears nothing.
     pub(crate) fn listen_for_call(&mut self, ctx: &mut Ctx<'_>) {
         let resting = self.resting.as_ref().filter(|it| !it.is_resuming);
         let elsewhere = resting.filter(|it| it.last != self.gnb && !ctx.is_off(self.gnb));

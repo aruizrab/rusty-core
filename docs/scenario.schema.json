@@ -59,6 +59,21 @@
           "type": "string"
         },
         {
+          "const": "add_data",
+          "description": "The phone may use `amount` more than its contract includes, until the period ends. Like the next two, this works\nfor phones that are off too.",
+          "type": "string"
+        },
+        {
+          "const": "use_up_data",
+          "description": "`amount` of the data that the contract includes is gone, or all that is left.",
+          "type": "string"
+        },
+        {
+          "const": "renew_data",
+          "description": "A new period begins for the data that the contract includes. Later ones keep their times.",
+          "type": "string"
+        },
+        {
           "const": "replay",
           "description": "The phone misbehaves: it sends again what it sent before.",
           "type": "string"
@@ -600,7 +615,7 @@
       "properties": {
         "at_gnb": {
           "$ref": "#/$defs/Names",
-          "description": "Only phones that use one of these gNBs when the step begins."
+          "description": "Only phones that use one of these gNBs, or one of a group of gNBs, when the step begins."
         },
         "contract": {
           "$ref": "#/$defs/Names",
@@ -618,7 +633,7 @@
         },
         "of": {
           "$ref": "#/$defs/Names",
-          "description": "Only these: phones, groups of phones, gNBs or core functions by their names."
+          "description": "Only these: phones, gNBs, groups of either, or core functions by their names."
         },
         "profile": {
           "$ref": "#/$defs/ProfileNames",
@@ -674,6 +689,10 @@
       "additionalProperties": false,
       "description": "What the network lets a phone do. As soon as a file has contracts, phones, gNBs and UPFs keep to\nall rates, also to the usual ones of phones without a contract.",
       "properties": {
+        "data": {
+          "$ref": "#/$defs/IncludedData",
+          "description": "How much data it includes, and what comes then. If absent, nothing is counted."
+        },
         "phone_rate": {
           "$ref": "#/$defs/Rates",
           "description": "The most that all data sessions of a phone may use together. If absent, 1 Gbit/s in each\ndirection."
@@ -806,7 +825,7 @@
         },
         "node": {
           "$ref": "#/$defs/Name",
-          "description": "The node that it happens to, or a group of phones for any of them."
+          "description": "The node that it happens to, or a group of phones or gNBs for any of them."
         },
         "nth": {
           "default": 1,
@@ -964,6 +983,19 @@
       ],
       "description": "A time from the start of a stream, or one of the words `every` and `random`."
     },
+    "FirstRenewal": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Time",
+          "description": "At the same time for all."
+        },
+        {
+          "$ref": "#/$defs/RandomWord",
+          "description": "At a time within one `renews_every`, drawn once by each phone."
+        }
+      ],
+      "description": "When the first new period begins."
+    },
     "FiveQiNumber": {
       "description": "One of the numbers without a guaranteed rate in TS 23.501 table 5.7.4-1.",
       "enum": [
@@ -1073,6 +1105,74 @@
       ],
       "type": "object"
     },
+    "GnbGroup": {
+      "additionalProperties": false,
+      "description": "gNBs that are alike. They are called like the group, followed by a hyphen and their number from\n1. Wherever `gnbs` lists names, that of a group stands for all of its gNBs.",
+      "properties": {
+        "cannot_protect": {
+          "description": "As for a single gNB.",
+          "items": {
+            "$ref": "#/$defs/RadioProtection"
+          },
+          "type": "array",
+          "uniqueItems": true
+        },
+        "count": {
+          "description": "How many gNBs the group has. All groups together have at most 1000.",
+          "format": "uint32",
+          "maximum": 1000,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "first_id": {
+          "description": "gNB ID of the first one, such as \"000101/24\". Each other one is one higher than the one\nbefore.",
+          "pattern": "^[0-9A-Fa-f]{6,8}/(2[2-9]|3[0-2])$",
+          "type": "string"
+        },
+        "grid": {
+          "$ref": "#/$defs/Grid",
+          "description": "Where their antennas are. Needed with the section `radio`, and only possible then."
+        },
+        "height": {
+          "description": "As for a single gNB.",
+          "format": "uint8",
+          "maximum": 150,
+          "minimum": 10,
+          "type": "integer"
+        },
+        "inactivity_timer": {
+          "$ref": "#/$defs/Time",
+          "description": "As for a single gNB."
+        },
+        "limits": {
+          "$ref": "#/$defs/GnbLimits",
+          "description": "As for a single gNB, for each of them."
+        },
+        "rest_after": {
+          "$ref": "#/$defs/Time",
+          "description": "As for a single gNB."
+        },
+        "tracking_area": {
+          "description": "Tracking area code of all their cells: six hexadecimal digits.",
+          "pattern": "^[0-9A-Fa-f]{6}$",
+          "type": "string"
+        },
+        "xn": {
+          "description": "As for a single gNB, for each of them. The name of the group itself stands for all others in it.",
+          "items": {
+            "$ref": "#/$defs/Name"
+          },
+          "type": "array",
+          "uniqueItems": true
+        }
+      },
+      "required": [
+        "count",
+        "first_id",
+        "tracking_area"
+      ],
+      "type": "object"
+    },
     "GnbLimits": {
       "additionalProperties": false,
       "description": "What the cell and the links of this gNB can carry. What is absent is as in the section `limits`.",
@@ -1104,6 +1204,36 @@
           "description": "What it sends to other gNBs."
         }
       },
+      "type": "object"
+    },
+    "Grid": {
+      "additionalProperties": false,
+      "description": "Places in rows. The first row goes from the first gNB to the east, and each other one is north of\nthe one before.",
+      "properties": {
+        "columns": {
+          "description": "How many are in each row.",
+          "format": "uint32",
+          "maximum": 1000,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "from": {
+          "$ref": "#/$defs/Position",
+          "description": "Where the first gNB is."
+        },
+        "spacing": {
+          "description": "How far each one is from the next, to the east and to the north, in whole meters.",
+          "format": "uint32",
+          "maximum": 200000,
+          "minimum": 1,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "from",
+        "spacing",
+        "columns"
+      ],
       "type": "object"
     },
     "GroupFile": {
@@ -1239,6 +1369,37 @@
           "description": "How long that has to last. At most `5120ms`."
         }
       },
+      "type": "object"
+    },
+    "IncludedData": {
+      "additionalProperties": false,
+      "description": "How much data a phone may use, all its data sessions together, and what comes then. Needs `pcf` in `network`.",
+      "properties": {
+        "first_renewal": {
+          "$ref": "#/$defs/FirstRenewal",
+          "description": "When that happens first, since the start of the run. With `random`, each phone has a time of its own within one\n`renews_every`. If absent, after one `renews_every`."
+        },
+        "included": {
+          "$ref": "#/$defs/Size",
+          "description": "How much it may use before `then`, in both directions together, as the UPF counts it."
+        },
+        "renews_every": {
+          "$ref": "#/$defs/Time",
+          "description": "After this time, a new period begins with the full amount. At least 1s. Never if absent."
+        },
+        "then": {
+          "$ref": "#/$defs/Then",
+          "description": "What happens when all of it is used up."
+        },
+        "used_before": {
+          "$ref": "#/$defs/Size",
+          "description": "How much of that is gone when the run starts. At most `included`. Nothing if absent."
+        }
+      },
+      "required": [
+        "included",
+        "then"
+      ],
       "type": "object"
     },
     "Interface": {
@@ -1454,7 +1615,7 @@
       "anyOf": [
         {
           "$ref": "#/$defs/Name",
-          "description": "One phone, group of phones, gNB or core function."
+          "description": "One phone, gNB, group of either, or core function."
         },
         {
           "description": "All of these. With `gap`, they queue in this order.",
@@ -2068,7 +2229,7 @@
       "anyOf": [
         {
           "$ref": "#/$defs/ProfileName",
-          "description": "One phone, group of phones, gNB or core function."
+          "description": "One phone, gNB, group of either, or core function."
         },
         {
           "description": "All of these. With `gap`, they queue in this order.",
@@ -2163,6 +2324,13 @@
           "type": "string"
         }
       ]
+    },
+    "RandomWord": {
+      "description": "The word for a time that each phone draws.",
+      "enum": [
+        "random"
+      ],
+      "type": "string"
     },
     "Rate": {
       "description": "How much may be sent: a whole number from 1 to 65535 and one of the units kbps, Mbps, Gbps\nand Tbps. At most 4Tbps.\n\nAny such rate fits the message to the phone, but 65537kbps does not (TS 24.501 §9.11.4.14).",
@@ -2534,6 +2702,21 @@
       "pattern": "^[0-9]{1,3}(-[0-9A-Fa-f]{6})?$",
       "type": "string"
     },
+    "SlowDown": {
+      "additionalProperties": false,
+      "description": "The rates of a phone that has used up its data. At least one of them. What is absent stays as before.",
+      "properties": {
+        "phone_rate": {
+          "$ref": "#/$defs/Rates",
+          "description": "The most that all data sessions of the phone may use together then."
+        },
+        "session_rate": {
+          "$ref": "#/$defs/Rates",
+          "description": "The most that each data session may use then."
+        }
+      },
+      "type": "object"
+    },
     "Speed": {
       "description": "How fast something is: a whole number and one of the units m/s and km/h. More than zero, and\nat most 500 km/h.",
       "pattern": "^0*[1-9][0-9]*(m/s|km/h)$",
@@ -2575,6 +2758,10 @@
         "after": {
           "$ref": "#/$defs/Name",
           "description": "It begins when this other step is over: all of the time that the file gives that one has\npassed."
+        },
+        "amount": {
+          "$ref": "#/$defs/Size",
+          "description": "How much data `add_data` adds, which needs it, or `use_up_data` takes away, which takes all if it is absent."
         },
         "area": {
           "$ref": "#/$defs/Area",
@@ -2774,7 +2961,7 @@
         },
         "who": {
           "$ref": "#/$defs/Who",
-          "description": "Who does it, or to whom it happens: phones, groups of phones, gNBs or core functions by\ntheir names, some of them, or for `drop`, `delay`, `change` and `duplicate` a link. For\n`change_limits` a link, or a gNB for its cell. Only with `each_after`, it can be absent:\nthen it is for all who did that step."
+          "description": "Who does it, or to whom it happens: phones, gNBs, groups of either, or core functions by\ntheir names, some of them, or for `drop`, `delay`, `change` and `duplicate` a link. For\n`change_limits` a link, or one gNB for its cell. Only with `each_after`, it can be absent:\nthen it is for all who did that step."
         },
         "with": {
           "$ref": "#/$defs/Name",
@@ -2802,6 +2989,13 @@
         "at"
       ],
       "type": "object"
+    },
+    "StopWord": {
+      "description": "The word for data after which nothing passes any more.",
+      "enum": [
+        "stop"
+      ],
+      "type": "string"
     },
     "Stream": {
       "additionalProperties": false,
@@ -2877,6 +3071,33 @@
       "description": "Tracking area code: six hexadecimal digits.",
       "pattern": "^[0-9A-Fa-f]{6}$",
       "type": "string"
+    },
+    "Then": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/StopWord",
+          "description": "All its traffic is dropped. It stays registered and keeps its data sessions."
+        },
+        {
+          "$ref": "#/$defs/ThenElse",
+          "description": "It goes on in another way."
+        }
+      ],
+      "description": "What happens to a phone that has used up its data."
+    },
+    "ThenElse": {
+      "additionalProperties": false,
+      "description": "How a phone goes on that has used up its data.",
+      "properties": {
+        "slow_down": {
+          "$ref": "#/$defs/SlowDown",
+          "description": "Slower, until a new period begins or data is added."
+        }
+      },
+      "required": [
+        "slow_down"
+      ],
+      "type": "object"
     },
     "Time": {
       "description": "Virtual time: a whole number and one of the units ns, us, ms, s, min and h.",
@@ -3287,6 +3508,16 @@
       "format": "uint32",
       "minimum": 0,
       "type": "integer"
+    },
+    "gnb_groups": {
+      "additionalProperties": false,
+      "description": "Groups of simulated base stations by name.",
+      "patternProperties": {
+        "^[a-z0-9-]{1,63}$": {
+          "$ref": "#/$defs/GnbGroup"
+        }
+      },
+      "type": "object"
     },
     "gnbs": {
       "additionalProperties": false,

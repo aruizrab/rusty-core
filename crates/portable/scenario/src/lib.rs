@@ -39,7 +39,7 @@ mod user_plane;
 mod value;
 mod yaml;
 
-pub use contracts::{Contract, ContractMix, Contracts, Rates};
+pub use contracts::{Contract, ContractMix, Contracts, FirstRenewal, IncludedData, Rates, Then};
 pub use events::{
     EXCHANGES, EventInterface, EventPattern, Exchange, Kind, REPORTS, Reports, SeenKind,
 };
@@ -57,7 +57,7 @@ pub use live::{
 pub use presets::Preset;
 pub use profile::{Mix, Portion, Profile};
 pub use protection::{Protection, RadioProtection, UserTraffic};
-pub use radio::{Movement, Radio, Site};
+pub use radio::{Movement, Neighbors, Radio, Site};
 pub use server::{RecordingsConfiguration, RunLimitsConfiguration, ServerConfiguration, TlsFiles};
 pub use start::{Anchor, Span, Start, When};
 pub use timeline::{
@@ -92,6 +92,9 @@ pub struct Scenario {
     pub limits: NetworkLimits,
     /// Simulated base stations by name.
     pub gnbs: BTreeMap<Name, Gnb>,
+    /// Groups of simulated base stations by name. [`Scenario::gnbs`] has all of theirs too.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub gnb_groups: BTreeMap<Name, GnbGroup>,
     /// Simulated phones that the file lists one by one, by name.
     /// [`Scenario::every_phone`] also has those of the groups.
     pub phones: BTreeMap<Name, Phone>,
@@ -202,6 +205,16 @@ pub struct Gnb {
     /// What it cannot do for the packets of phones.
     #[serde(skip_serializing_if = "BTreeSet::is_empty")]
     pub cannot_protect: BTreeSet<RadioProtection>,
+}
+
+/// Simulated base stations whose names and IDs follow each other.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[non_exhaustive]
+pub struct GnbGroup {
+    /// The ID of the first one. Each other one is one higher than the one before.
+    pub first_id: GnbId,
+    /// How many these are.
+    pub count: u32,
 }
 
 /// A simulated phone.
@@ -389,6 +402,12 @@ pub enum Action {
     Ping(Ping),
     /// The phone moves like this from now on.
     Move(Mobility),
+    /// The phone may use this many more octets before its included data counts as used up.
+    AddData(u64),
+    /// This many octets of its data are gone, or all that is left.
+    UseUpData(Option<u64>),
+    /// A new period of its data begins.
+    RenewData,
     /// The phone does what no honest one does. Until it registers again, nobody can say in
     /// which state it is.
     Misbehave(Misbehavior),

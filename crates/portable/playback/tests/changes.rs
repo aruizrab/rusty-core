@@ -312,6 +312,28 @@ fn new_phones_can_go_from_one_gnb_to_another() {
     check_repeats(&yaml, [&group, restart, LEAVE, &more]);
 }
 
+/// Whichever of the two is off when they become neighbors, both know it once it is back.
+#[test]
+fn a_gnb_that_is_off_learns_of_new_neighbors() {
+    let (start_of_file, _) = MOVING.split_once("groups:").unwrap();
+    let group = moving(GROUP);
+    for who in ["west", "east", "west, east"] {
+        let fail = format!("timeline: {{gone: {{at: 500ms, for: 2s, do: fail, who: [{who}]}}}}");
+        let yaml =
+            format!("{start_of_file}{fail}\ncapture: {{interfaces: []}}\nstop: {{at: 20s}}\n");
+        let mut playback = start(&yaml);
+        let mut lines = Lines::new(&playback);
+        play_to(&mut playback, 1000, &mut lines);
+        change(&mut playback, &group, &mut lines);
+        to_the_end(&mut playback, &mut lines);
+        assert!(lines.has("west", "XnSetUp"), "{who}");
+        assert!(lines.has("east", "XnSetUp"), "{who}");
+        for gnb in ["west", "east"] {
+            assert!(lines.has(gnb, "PathSwitched"), "{who}: from {gnb}");
+        }
+    }
+}
+
 /// Somebody can add it between two messages of the same moment.
 #[test]
 fn a_fault_begins_before_it_strikes() {
