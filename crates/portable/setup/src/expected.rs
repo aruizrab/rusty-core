@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use rusty_core_node::{EventKind, NodeId, RunEvent, Time};
 use rusty_core_scenario::{Phone, Scenario, What};
-use rusty_core_types::{PduSessionId, Snssai};
+use rusty_core_types::{Gather as _, PduSessionId, Snssai};
 use rusty_core_ue::{self as ue, Command};
 use serde::{Deserialize, Serialize};
 
@@ -378,7 +378,7 @@ impl Expected {
             What::WithdrawSlice(withdrawal) => Some(withdrawal.slice),
             _ => None,
         });
-        let affected: BTreeSet<_> = affected.collect();
+        let affected: BTreeSet<_> = affected.gather();
         if affected.is_empty() {
             return;
         }

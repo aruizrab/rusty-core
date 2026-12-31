@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, btree_map::Entry};
 
 use rusty_core_codec::session::BitRate;
-use rusty_core_types::Supi;
+use rusty_core_types::{Gather as _, Supi};
 use serde::Serialize;
 
 use crate::{Mix, Name, ProfileName, Scenario, chance, profile::rounded};
@@ -136,7 +136,7 @@ impl Scenario {
             }
         }
 
-        let places: BTreeMap<_, u8> = self.contracts.keys().zip(1..).collect();
+        let places: BTreeMap<_, u8> = self.contracts.keys().zip(1..).gather();
         let mut found: BTreeMap<&Name, Vec<u8>> = BTreeMap::new();
         for (ContractMix(mix), mut phones) in sharers.into_values() {
             phones.sort_unstable();
@@ -172,7 +172,7 @@ impl Scenario {
                 .collect(),
             by_group: found
                 .map(|(name, places)| (name.clone(), Mix(places)))
-                .collect(),
+                .gather(),
         }
     }
 }

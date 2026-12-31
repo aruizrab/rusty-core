@@ -138,7 +138,7 @@ export class Live {
   async #follow(): Promise<void> {
     const { signal } = this.#ended;
     try {
-      const answers = this.#client.stream(method.streamEvents, { run: this.#run.run }, signal);
+      const answers = this.#client.stream(method.streamLabeledEvents, { run: this.#run.run }, signal);
       for await (const answer of answers) {
         const { cursor, dropped } = await this.#append(answer);
         this.#got = cursor;

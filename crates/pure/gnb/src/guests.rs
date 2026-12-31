@@ -27,7 +27,7 @@ use rusty_core_codec::{
 };
 use rusty_core_crypto::key::KGnb;
 use rusty_core_node::{NodeId, TimerId};
-use rusty_core_types::PduSessionId;
+use rusty_core_types::{Gather as _, PduSessionId};
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -540,7 +540,7 @@ impl Gnb {
         let Some((id, guest)) = self.guests.served(phone) else {
             return false;
         };
-        let sessions: BTreeSet<_> = sessions.iter().copied().collect();
+        let sessions: BTreeSet<_> = sessions.iter().copied().gather();
         let mut wanted = sessions.iter();
         let has_all = wanted.all(|session| self.sessions.get(id, *session).is_some());
         if sessions.is_empty() || !has_all {
