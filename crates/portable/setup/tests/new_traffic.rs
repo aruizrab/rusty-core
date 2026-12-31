@@ -794,3 +794,77 @@ fn a_stream_comes_back_after_several_changes_that_were_lost() {
     let late = |from: u128| log.got.iter().filter(|at| **at > from).count();
     assert!((228..=230).contains(&late(70_000)), "{}", late(70_000));
 }
+
+/// The core knows the streams of a flow by the ports of the phone. So nothing of the call is lost before a change
+/// and after it, and what another change gives has no part in the flow.
+#[test]
+fn a_call_keeps_its_flow_through_a_change() {
+    let yaml = r#"
+format: 2
+seed: 1
+network: {plmn: 999-70, slices: ["1"], pcf: {}}
+gnbs: {g1: {id: 000001/24, tracking_area: "000001"}}
+contracts:
+  caller:
+    session_rate: {uplink: 5Mbps, downlink: 5Mbps}
+    flows:
+      call:
+        streams: [call]
+        five_qi: 2
+        guaranteed: {uplink: 1Mbps, downlink: 1Mbps}
+        highest: {uplink: 2Mbps, downlink: 2Mbps}
+phones: {}
+groups:
+  g:
+    count: 1
+    first_supi: imsi-999700000001001
+    gnbs: [g1]
+    open_session_after: 100ms
+    contract: caller
+    traffic:
+      call: {every: 100ms, uplink: {packets: 12, octets: 1000}, downlink: {packets: 12, octets: 1000}}
+      update: {every: 10ms, downlink: {packets: 10, octets: 1000}}
+capture: {interfaces: []}
+stop: {at: 60s}
+timeline:
+  join: {at: 1s, who: g, do: register}
+  film: {at: 10s, every: 6s, for: 3s, times: 5, who: g, do: change_traffic, traffic: {film: {every: 10ms, downlink: {packets: 10, octets: 1000}}}}
+"#;
+    let scenario = Scenario::parse(yaml).unwrap_or_else(|error| panic!("{error:?}"));
+    let mut simulation = Simulation::new(&scenario).unwrap();
+    let mut got = Got::default();
+    let end = Time::ZERO.after(scenario.stop.at);
+    simulation.sim.run_until(end, &mut got);
+    let in_second = |stream: &str, second: u64| -> u64 {
+        let of = got.0.get(&(stream.to_owned(), second));
+        of.copied().unwrap_or_default()
+    };
+    for second in [5, 8, 14, 20, 26, 32, 38, 45, 55] {
+        assert_eq!(in_second("call", second), 120, "{second}");
+    }
+    // Everything together has 5 Mbit/s, which are about 610 packets.
+    for second in [11, 17, 23, 29, 35] {
+        assert_eq!(in_second("call", second), 0, "{second}");
+        let film = in_second("film", second);
+        assert!((590..640).contains(&film), "{second}: {film}");
+    }
+}
+
+/// How many packets of each stream came in each second.
+#[derive(Default)]
+struct Got(BTreeMap<(String, u64), u64>);
+
+impl Observer<AnyNode> for Got {
+    fn event(&mut self, event: &RunEvent<'_, Message, Timer, Event>) {
+        if let EventKind::Reported(Event::Phone(ue::Event::TrafficReceived {
+            stream,
+            amount,
+            ..
+        })) = event.kind
+        {
+            let second = event.time.since(Time::ZERO).as_secs();
+            let got = self.0.entry((stream.to_string(), second)).or_default();
+            *got += amount.packets;
+        }
+    }
+}

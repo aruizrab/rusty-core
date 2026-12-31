@@ -552,7 +552,6 @@ impl StepFile {
         let of_links = "`drop`, `delay`, `change` and `duplicate`";
         let of_sessions = "`open_session`, `close_session`, `network_close_session` and `ping`";
         let slices = "`withdraw_slice` and `change_policy`";
-        let policy = "`change_policy`";
         for (key, found, allowed, only) in [
             ("for", place(self.lasts.as_ref()), word.can_end(), ENDING),
             ("gap", place(self.gap.as_ref()), many, of_many),
@@ -611,25 +610,6 @@ impl StepFile {
                 "`withdraw_slice`",
             ),
             (
-                "session_rate",
-                place(self.session_rate.as_ref()),
-                changes,
-                policy,
-            ),
-            ("five_qi", place(self.five_qi.as_ref()), changes, policy),
-            (
-                "phone_rate",
-                place(self.phone_rate.as_ref()),
-                changes,
-                policy,
-            ),
-            (
-                "flows",
-                place(self.flows.as_ref()),
-                changes,
-                "`change_policy` and to contracts",
-            ),
-            (
                 "amount",
                 place(self.amount.as_ref()),
                 matches!(word, ActionWord::AddData | ActionWord::UseUpData),
@@ -642,8 +622,31 @@ impl StepFile {
                 problems.add(at, format!("`{key}` only belongs to {only}"));
             }
         }
+        self.check_policy_keys(problems);
         self.check_combinations(problems);
         self.check_amount(problems);
+    }
+
+    /// Reports keys that only a changed policy has.
+    fn check_policy_keys(&self, problems: &mut Problems) {
+        if self.word() == ActionWord::ChangePolicy {
+            return;
+        }
+        let policy = "`change_policy`";
+        for (key, found, only) in [
+            ("session_rate", place(self.session_rate.as_ref()), policy),
+            ("five_qi", place(self.five_qi.as_ref()), policy),
+            ("phone_rate", place(self.phone_rate.as_ref()), policy),
+            (
+                "flows",
+                place(self.flows.as_ref()),
+                "`change_policy` and to contracts",
+            ),
+        ] {
+            if let Some(at) = found {
+                problems.add(at, format!("`{key}` only belongs to {only}"));
+            }
+        }
     }
 
     /// Reports keys that only a changed limit has.

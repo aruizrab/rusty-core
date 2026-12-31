@@ -25,7 +25,7 @@ use rusty_core_codec::{
 };
 use rusty_core_node::Time;
 use rusty_core_sim::Sim;
-use rusty_core_types::Random;
+use rusty_core_types::{Qfi, Random};
 use rusty_core_ue::{App, Command, Config, Event, Phone, Traffic, TrafficCounts};
 
 const NOTHING: [Did; 0] = [];

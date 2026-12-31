@@ -772,6 +772,9 @@ timeline:
   again. That can be because the order got lost, the phone could not send it, or its [included data](#included-data) had
   run out. What was due until then is lost. If the way there and back takes longer than that, it orders a few times
   too often, and some bursts come twice.
+- **A stream that a step gives has no [flow of its own](#flows-of-their-own) yet**, also if it has the name of one that has.
+  It shares the rest of the session ([#1183](https://github.com/aruizrab/rusty-core/issues/1183)). The phone's own streams
+  are in their flows again afterwards.
 - **At the very moment of a change**, what is due then in the traffic of before may still be sent. What a host is late
   with then, because the phone had no connection to order it, is not. What the phone was about to send while it had no
   connection goes out as soon as it has one, but no more than 32 bursts. It reports the others as not sent. If a change
