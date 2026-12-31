@@ -6,6 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use schemars::JsonSchema;
 use serde::Deserialize;
 
+use super::data::DataFile;
 use super::profiles::{MixFile, PortionFile};
 use super::timeline::RatesFile;
 use super::{File, GroupFile, Problems, present, without_default};
@@ -29,6 +30,10 @@ pub(super) struct ContractFile {
     #[serde(default, deserialize_with = "present")]
     #[schemars(with = "RatesFile", transform = without_default)]
     phone_rate: Option<Spanned<RatesFile>>,
+    /// How much data it includes, and what comes then. If absent, nothing is counted.
+    #[serde(default, deserialize_with = "present")]
+    #[schemars(with = "DataFile", transform = without_default)]
+    pub(super) data: Option<Spanned<DataFile>>,
 }
 
 impl ContractFile {
@@ -39,6 +44,7 @@ impl ContractFile {
         Contract {
             session_rate: rates(self.session_rate),
             phone_rate: rates(self.phone_rate),
+            data: self.data.map(|data| data.value.into_data()),
         }
     }
 }
@@ -101,7 +107,12 @@ impl File {
             let ContractFile {
                 session_rate,
                 phone_rate,
+                data,
             } = &contract.value;
+            self.check_who_counts(&contract.value, problems);
+            if let Some(data) = data {
+                data.value.check(problems);
+            }
             for (key, rate) in [("session_rate", session_rate), ("phone_rate", phone_rate)] {
                 if let Some(rate) = rate
                     && rate.value.is_empty()
@@ -208,18 +219,17 @@ impl File {
                 let message = format!("nobody has the contract {name}");
                 hints.add(contract.referenced, message);
             }
-            let Some(rates) = &contract.value.phone_rate else {
+            let written = &contract.value;
+            let contract = written.clone().into_contract();
+            if let Some(data) = &written.data {
+                data.value.add_hints(&contract, hints);
+            }
+            let Some(rates) = &written.phone_rate else {
                 continue;
             };
-            let Contract {
-                session_rate,
-                phone_rate,
-            } = contract.value.clone().into_contract();
-            let usual = Contract::USUAL_SESSION_RATE;
-            let session = [
-                session_rate.uplink.unwrap_or(usual.0),
-                session_rate.downlink.unwrap_or(usual.1),
-            ];
+            let phone_rate = contract.phone_rate;
+            let session = contract.session_rate.or(Contract::USUAL_SESSION_RATE);
+            let session = [session.0, session.1];
             let directions = ["uplink", "downlink"].into_iter().zip(session);
             let phone = [phone_rate.uplink, phone_rate.downlink];
             let too_high = directions

@@ -132,9 +132,20 @@ impl<W: Write + Send> ParquetTable<W> {
                 .set_column_encoding(ColumnPath::from(name), Encoding::DELTA_BINARY_PACKED);
         }
         for name in ["octets", "data"] {
-            // Nobody asks for the smallest and the largest of these.
+            properties = properties.set_column_dictionary_enabled(ColumnPath::from(name), false);
+        }
+        // Nobody asks for the smallest and the largest of a text, and nearly every group has all kinds of
+        // them, so a reader could not skip any.
+        for name in [
+            "node",
+            "kind",
+            "peer",
+            "interface",
+            "name",
+            "octets",
+            "data",
+        ] {
             properties = properties
-                .set_column_dictionary_enabled(ColumnPath::from(name), false)
                 .set_column_statistics_enabled(ColumnPath::from(name), EnabledStatistics::None);
         }
         let columns = Arc::new(SchemaDescriptor::new(Arc::clone(&schema)));

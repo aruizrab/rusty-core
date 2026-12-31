@@ -212,7 +212,8 @@ What a phone could not do is only a `note` if something that had happened by the
 - Its slice had [gone away](scenarios.md#slices-that-go-away), in any tracking area.
 
 A phone that wanted to use its data session at a gNB that its [UPF](scenarios.md#upfs-and-servers) does not reach
-is always a `note` too, with the packets that it missed there, unless the data session has ended since. That is why it has less traffic than others.
+is always a `note` too, with the packets that it missed because of that, unless the data session has ended since. That is why it has less
+traffic than others. If the core [does not know](scenarios.md#upfs-and-servers) at once that it is back, some of them are from the time after that.
 
 A burst of [traffic](scenarios.md#traffic) that a phone could not send is always a `note`. Nobody tells a phone to
 send one.
@@ -415,7 +416,7 @@ the phones that the scenario lists, then those of each group by their numbers.
 | `group` | Text | Its group, if it is in one |
 | `profile` | Text | Its [profile](scenarios.md#profiles), if it has one |
 | `preset` | Text | The [preset](presets.md) on which its profile builds, such as `simple_phone/1`, if there is one |
-| `values` | JSON | What the seed decided for this phone once and for the whole run, by the key in the scenario. That is whether it sends `real_packets`, if just a share of its group does; the name of its [`contract`](scenarios.md#contracts), if it has one; its `position` if it stays at one place, in centimeters to the east (`x`) and north (`y`); and the numbers of its [traffic](scenarios.md#traffic) that it drew once, by the way to each, such as `traffic/video/downlink/rate`: times in nanoseconds, sizes in octets, rates in bits per second |
+| `values` | JSON | What the seed decided for this phone once and for the whole run, by the key in the scenario. That is whether it sends `real_packets`, if just a share of its group does; the name of its [`contract`](scenarios.md#contracts), if it has one; its `first_renewal` in nanoseconds since the start, if the contract says `random`; its `position` if it stays at one place, in centimeters to the east (`x`) and north (`y`); and the numbers of its [traffic](scenarios.md#traffic) that it drew once, by the way to each, such as `traffic/video/downlink/rate`: times in nanoseconds, sizes in octets, rates in bits per second |
 
 This counts the messages that phones of each profile sent:
 
@@ -461,14 +462,15 @@ and says in `stands_for` how many packets it is and how many of the burst came `
 at its last limit, because its packets went one after the other. The part arrives with the last of them.
 
 Rows with `SessionRate` or `PhoneRate` as `limit` say that packets were more than a [rate](scenarios.md#rates-that-are-kept)
-of a data session, or of all those of a phone together. They are always `Dropped`, and nothing waits. `node` is the
+of a data session, or of all those of a phone together. Those with `IncludedData` say that the phone has used up the
+[data](scenarios.md#included-data) of its contract, which stops it then. They are always `Dropped`, and nothing waits. `node` is the
 phone, gNB or UPF that dropped them. At a gNB, `peer` is the phone. In `data`:
 
 - `way` is `Uplink` if they came from the phone, and `Downlink` if they were for it.
 - `amount` is what was lost. What fits of a burst goes on, with a `sent` row of its own.
 - `slice` is that of their data session, and `session` how `node` numbers it, as in its other rows.
 - `steps` has the step with [`change_policy`](scenarios.md#policies-that-change) that sets this rate for the slice and
-  direction now, which is the newest if several do. If it is a fault, the row has its [label](#labels). Without any, it is a usual rate or that of the contract.
+  direction now, which is the newest if several do. If it is a fault, the row has its [label](#labels). Without any, it is a usual rate, that of the contract, or `IncludedData`.
 
 A gNB reports `PhoneRejected` for each phone that it turns away. If it has no room, `wait` says how many seconds the
 phone has to wait.
@@ -605,6 +607,12 @@ FROM 'runs/first/events.parquet' WHERE name = 'RM.RegisteredSubNbrMean' ORDER BY
 | `SM.PduSessionTimeMean`, `SM.PduSessionTimeMax` | §5.3.1.11, §5.3.1.12 | Milliseconds from the request of the AMF until the SMF hears that the gNB is ready, by `slice` |
 | `GTP.InDataPktN3UPF`, `GTP.InDataOctN3UPF` | §5.4.1.1, §5.4.1.3 | User packets that each UPF got from gNBs, and their octets with the GTP-U header |
 | `GTP.OutDataPktN3UPF`, `GTP.OutDataOctN3UPF` | §5.4.1.2, §5.4.1.4 | The same from each UPF to gNBs |
+| `GTP.InDataPktPacketLossN3UPF` | §5.4.1.7 | User packets that gNBs sent to each UPF and that were lost on N3 |
+| `GTP.OutDataPktPacketLossN3UPF` | §5.4.1.8 | The same from each UPF to gNBs. `GTP.OutDataPktN3UPF` has them too |
+| `GTP.InDataPktPacketLossN3gNB` | §5.1.1.34 | User packets that UPFs sent to this gNB and that were lost on N3 |
+| `RRC.ConnMean`, `RRC.ConnMax` | §5.1.1.4.1, §5.1.1.4.2 | Phones that are connected to this gNB. Those that [rest](#phones-that-rest) are not |
+| `RRC.ConnEstabFailCause.NetworkReject` | §5.1.1.15.3 | Phones that this gNB turned away, for example because it [has no room](#limits) |
+| `SM.PDUSessionSetupFail` | §5.1.1.5.3 | Data sessions that this gNB could not serve, by `cause` |
 | `MM.HoPrepInterReq` | §5.1.1.6.1.1 | [Handovers](scenarios.md#movement) that this gNB asked for, over Xn or N2 |
 | `MM.HoPrepInterSucc` | §5.1.1.6.1.2 | Those that the other gNB agreed to |
 | `MM.HoPrepInterFail` | §5.1.1.6.1.3 | Those that were refused or given up before the phone left, by `cause` |
@@ -620,8 +628,8 @@ What happens at the end of an interval still belongs to it, and not to the next 
 the start of the run belongs to the first. The last interval ends with the run and can be shorter.
 
 A time has no row if nothing was timed in the interval, and a failure has none before the first with
-its cause. The rows of a gNB begin with its first handover. Everything else has a row for each interval,
-also if it is 0.
+its cause. The rows about handovers of a gNB begin with its first one, and so do those about phones that it turned away
+and about packets that it lost. Everything else has a row for each interval, also if it is 0.
 
 What differs from TS 28.552, or is easy to misread:
 
@@ -645,6 +653,15 @@ What differs from TS 28.552, or is easy to misread:
   it counts once. A request that comes after its own cancellation is dropped there too, and does not
   count at the new gNB. A copy of a request for a data session counts as a request, but the SMF
   answers only the first one.
+- **Lost packets are counted where they get lost**, by a full link or a [fault](scenarios.md#faults), or because
+  their gNB is [off](scenarios.md#gnbs-that-fail). A packet that a fault made unreadable is lost too. The document counts missing numbers in the headers, which our packets
+  don't have. Each packet that was sent counts once at most. If a fault makes a copy of it, what happens to the copy does
+  not count. What comes to a UPF that has no room for it, or that restarts before it is its turn, is not lost on N3.
+- **A data session for a phone that is already gone** fails without a `SM.PDUSessionSetupFail`, though the document counts
+  it.
+- **A phone that a gNB sends to another one** is no longer connected to it from that moment on.
+- **Only refusals of new connections count** as `NetworkReject`. The other two causes of the document never happen here:
+  phones always answer, and nothing else fails.
 - **All user packets on N3 count**, also those that the UPF then drops. One that
   [stands for many](scenarios.md#traffic) counts as all of them.
 - **A function that restarts** has nothing registered or open any more. What it counted in the

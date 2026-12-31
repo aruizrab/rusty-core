@@ -151,7 +151,18 @@ pub(crate) struct Sent {
     says: Option<ngap::Kind>,
 }
 
-/// Packets that were dropped because of a rate.
+/// What a phone may use, if more than that is dropped.
+#[derive(Clone, Copy, Debug, Serialize)]
+enum Allowed {
+    /// The rate of one of its data sessions.
+    SessionRate,
+    /// The rate of all of them together.
+    PhoneRate,
+    /// The data that its contract includes.
+    IncludedData,
+}
+
+/// Packets that were dropped because a phone may not use more.
 struct AboveRate {
     way: Way,
     /// The slice of their data session.
@@ -161,8 +172,7 @@ struct AboveRate {
     /// The phone, if the node knows which one it is.
     phone: Option<NodeId>,
     amount: Amount,
-    /// Whether this is the rate of the phone, and not of its data sessions.
-    is_of_phone: bool,
+    limit: Allowed,
 }
 
 impl AboveRate {
@@ -179,7 +189,20 @@ impl AboveRate {
                 session: session.0,
                 phone: None,
                 amount,
-                is_of_phone: false,
+                limit: Allowed::SessionRate,
+            },
+            Event::Upf(upf::Event::Stopped {
+                session,
+                phone,
+                way,
+                amount,
+            }) => Self {
+                way,
+                slice: phone.and_then(|phone| places.slice_of(phone)),
+                session: session.0,
+                phone: None,
+                amount,
+                limit: Allowed::IncludedData,
             },
             Event::Gnb(gnb::Event::AboveRate {
                 phone,
@@ -194,7 +217,10 @@ impl AboveRate {
                 session: session.get().into(),
                 phone: Some(phone),
                 amount,
-                is_of_phone: rate == gnb::Rate::Phone,
+                limit: match rate {
+                    gnb::Rate::Phone => Allowed::PhoneRate,
+                    gnb::Rate::Sessions => Allowed::SessionRate,
+                },
             },
             Event::Phone(ue::Event::AboveRate {
                 session,
@@ -206,17 +232,18 @@ impl AboveRate {
                 session: session.get().into(),
                 phone: None,
                 amount,
-                is_of_phone: false,
+                limit: Allowed::SessionRate,
             },
             _ => return None,
         })
     }
 
-    const fn place(&self) -> Place {
-        if self.is_of_phone {
-            Place::PhoneRate(self.way)
-        } else {
-            Place::SessionRate(self.way, self.slice)
+    /// The rate, if it is one.
+    const fn place(&self) -> Option<Place> {
+        match self.limit {
+            Allowed::SessionRate => Some(Place::SessionRate(self.way, self.slice)),
+            Allowed::PhoneRate => Some(Place::PhoneRate(self.way)),
+            Allowed::IncludedData => None,
         }
     }
 }
@@ -231,7 +258,7 @@ fn place_of(event: &RunEvent<'_, Message, Timer, Event>, places: &Places) -> Opt
             Some(Place::Phones(event.node))
         }
         EventKind::Reported(report) => {
-            AboveRate::new(report, places).map(|dropped| dropped.place())
+            AboveRate::new(report, places).and_then(|dropped| dropped.place())
         }
         _ => None,
     }
@@ -1130,15 +1157,22 @@ fn nanoseconds(duration: Duration) -> Value {
 }
 
 /// The fields that have a value, or nothing if none has.
-fn present<const N: usize>(fields: [(&str, Value); N]) -> io::Result<Option<String>> {
-    let fields = fields.into_iter().filter(|(_, value)| !value.is_null());
-    let fields: Map<_, _> = fields
-        .map(|(name, value)| (name.to_owned(), value))
-        .collect();
-    if fields.is_empty() {
+fn present<const N: usize>(mut fields: [(&str, Value); N]) -> io::Result<Option<String>> {
+    fields.sort_unstable_by_key(|&(name, _)| name);
+    let mut text = Vec::new();
+    for (name, value) in fields.iter().filter(|(_, value)| !value.is_null()) {
+        let before = if text.is_empty() { b'{' } else { b',' };
+        text.extend([before, b'"']);
+        // Our names have nothing to escape.
+        text.extend(name.as_bytes());
+        text.extend(b"\":");
+        serde_json::to_writer(&mut text, value)?;
+    }
+    if text.is_empty() {
         return Ok(None);
     }
-    Ok(Some(serde_json::to_string(&fields)?))
+    text.push(b'}');
+    String::from_utf8(text).map(Some).map_err(io::Error::other)
 }
 
 /// What is new in the run, by name.
@@ -1202,6 +1236,7 @@ fn timer_content(timer: &Timer) -> io::Result<Content> {
     match timer {
         Timer::Amf(timer) => tagged(timer),
         Timer::Ausf(timer) => tagged(timer),
+        Timer::Pcf(timer) => tagged(timer),
         Timer::Smf(timer) => tagged(timer),
         Timer::Upf(timer) => tagged(timer),
         Timer::DataNetwork(timer) => tagged(timer),
@@ -1274,15 +1309,10 @@ fn limit_content(event: &LimitEvent, steps: &Value) -> io::Result<Content> {
 }
 
 fn dropped_content(dropped: &AboveRate, steps: &Value) -> io::Result<Content> {
-    let limit = if dropped.is_of_phone {
-        "PhoneRate"
-    } else {
-        "SessionRate"
-    };
     Ok(Content {
         name: Some("Dropped".into()),
         data: present([
-            ("limit", json!(limit)),
+            ("limit", json!(dropped.limit)),
             ("steps", steps.clone()),
             ("way", json!(dropped.way)),
             ("slice", json!(dropped.slice)),
@@ -1309,6 +1339,7 @@ fn measured_content(
         Part::Slice(only) => slice = json!(only),
         Part::Cause(only) => cause = json!(only),
         Part::NotPrepared(only) => cause = json!(only),
+        Part::NotSetUp(only) => cause = json!(only),
         Part::Ended(only) => cause = json!(only),
     }
     Ok(Content {

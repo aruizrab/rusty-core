@@ -216,7 +216,8 @@ starts again, a phone that sends nonsense. These also tell something:
   a phone sends, and how often, stays visible.
 - **The state of phones.** `ListNodes` shows what each phone knows about itself, and a run counts `registered_phones` and `data_sessions` in
   the same way. So a phone that vanished is missing there at once, while the network still counts it. Leave both out for an agent
-  that should only see what the network sees.
+  that should only see what the network sees. In the same way, `ListNodes` shows at once that a gNB failed, as not `ready` and without
+  phones, and `ready_gnbs` leaves it out, while the AMF notices it only after 20 seconds.
 - **`Step`.** It also stops at events that are left out, and the `time_ns` of the run says when they happen. So `Step` with `steps: 1`
   shows when each fault begins and ends. If your agent should not see that, let it move time only with `until_ns`.
 - **The hash and the seed** in the state of a run. They say nothing by themselves, but whoever has the file of the scenario can tell that

@@ -1595,3 +1595,51 @@ fn the_table_of_phones_says_who_has_which_contract() {
     }
     assert_eq!(phones.len(), 10);
 }
+
+/// Whoever has used up the data of the contract loses all traffic at the UPF, or what is more than the lower rate.
+#[test]
+fn the_dataset_says_whose_data_is_used_up() {
+    let yaml = include_str!("../../../../scenarios/included-data.yaml");
+    let fixed = record(yaml, ());
+    let mut phones = parquet_rows(&fixed, "phones.parquet").into_iter();
+    // Nothing is drawn, and the scenario says the time.
+    assert!(phones.all(|phone| phone["values"]["first_renewal"].is_null()));
+    let yaml = yaml.replace("first_renewal: 45s", "first_renewal: random");
+    let dataset = record(&yaml, ());
+    let mut monthly = 0;
+    for phone in parquet_rows(&dataset, "phones.parquet") {
+        let values = &phone["values"];
+        let drawn = values["first_renewal"].as_u64();
+        assert_eq!(drawn.is_some(), values["contract"] == "monthly", "{phone}");
+        // 720 hours.
+        assert!(drawn.is_none_or(|nanos| nanos < 2_592_000_000_000_000));
+        monthly += usize::from(drawn.is_some());
+    }
+    assert_eq!(monthly, 2);
+    let events = rows(&dataset);
+    let limits = events.iter().filter(|row| row["kind"] == "limit");
+    let mut found = BTreeSet::new();
+    for row in limits {
+        assert_eq!(
+            (&row["name"], &row["node"]),
+            (&json!("Dropped"), &json!("upf"))
+        );
+        let data = &row["data"];
+        assert_eq!(data["slice"], "1");
+        assert!(data["steps"].is_null());
+        assert!(data["session"].as_u64().is_some());
+        assert!(data["amount"]["packets"].as_u64() > Some(0));
+        let text = |key: &str| data[key].as_str().unwrap().to_owned();
+        found.insert((text("limit"), text("way")));
+    }
+    let expected = [
+        ("IncludedData", "Downlink"),
+        ("IncludedData", "Uplink"),
+        ("SessionRate", "Downlink"),
+    ];
+    // What a stopped phone asks for never reaches the server, so hardly anything comes back.
+    let expected = expected.map(|(limit, way)| (limit.to_owned(), way.to_owned()));
+    assert!(found.is_subset(&expected.into()), "{found:?}");
+    assert!(found.contains(&("IncludedData".to_owned(), "Uplink".to_owned())));
+    assert!(found.contains(&("SessionRate".to_owned(), "Downlink".to_owned())));
+}
