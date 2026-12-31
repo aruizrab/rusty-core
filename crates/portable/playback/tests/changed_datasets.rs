@@ -200,9 +200,13 @@ fn a_fault_that_was_added_and_struck_nothing_makes_it_invalid() {
     run.play_to(4900);
     run.change("timeline: {idle: {at: 50ms, do: drop, who: {interface: n2}, for: 1ms}}");
     run.play_to(5000);
-    let report = file(&run.finish(), "validation.json");
+    let dataset = run.finish();
+    let report = file(&dataset, "validation.json");
     assert_eq!(report["valid"], false);
     assert!(report.to_string().contains("fault `idle` struck nothing"));
+    assert_eq!(dataset.problems, ["faults: fault `idle` struck nothing"]);
+    let hint = "scenario: validation.json says what did not go as it should";
+    assert_eq!(dataset.apparent_problems, [hint]);
 }
 
 /// Nobody can say what comes out of a run once its network has limits, whoever set them. The phone cannot leave twice.
