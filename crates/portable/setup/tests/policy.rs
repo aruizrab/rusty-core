@@ -334,7 +334,7 @@ fn a_policy_wins_over_a_contract() {
     assert_eq!(count(&run, (1_000, 5_000)), 5);
 }
 
-/// How many packets were in no flow that the UPF or the gNB knew.
+/// How many packets were in no flow that the UPF or the gNB knew, or did not get from one gNB to the other.
 #[derive(Default)]
 struct WithoutFlow(u64);
 
@@ -345,7 +345,9 @@ impl Observer<AnyNode> for WithoutFlow {
                 reason: upf::DropReason::NoMatch,
                 ..
             })
-            | Event::Gnb(gnb::Event::PacketDropped(gnb::DropReason::UnknownFlow)),
+            | Event::Gnb(gnb::Event::PacketDropped(
+                gnb::DropReason::UnknownFlow | gnb::DropReason::BetweenGnbs,
+            )),
         ) = &event.kind
         {
             self.0 += 1;
@@ -564,4 +566,36 @@ stop: {{at: 8s}}
         );
         assert_eq!(without_flow(&yaml), 0, "{steps}");
     }
+}
+
+/// The old gNB passes on what the UPF had sent in the flow.
+#[test]
+fn a_flow_that_ends_before_a_handover_loses_nothing() {
+    let yaml = "format: 2
+seed: 1
+network: {plmn: 999-70, slices: [\"1\"], pcf: {}}
+limits: {links: {n3: {delay: 20ms}}}
+radio: {environment: urban_macro}
+gnbs:
+  gnb-1: {id: 000001/24, tracking_area: \"000001\", position: {x: 0, y: 0}}
+  gnb-2: {id: 000002/24, tracking_area: \"000001\", position: {x: 300, y: 0}}
+phones: {}
+groups:
+  g:
+    count: 1
+    first_supi: imsi-999700000000001
+    gnbs: [gnb-1, gnb-2]
+    open_session_after: 500ms
+    area: {from: {x: 140, y: 20}, to: {x: 160, y: 40}}
+    mobility: {model: still}
+    traffic: {a: {every: 5ms, downlink: {size: 200B}}}
+timeline:
+  start: {at: 1s, who: g, do: register}
+  flow: {at: 4s, for: 1s, who: pcf, do: change_policy, flows: {x: {streams: [a], five_qi: 80}}}
+  one: {at: 5005ms, who: g, do: hand_over, to: gnb-1}
+  two: {at: 5005ms, who: g, do: hand_over, to: gnb-2}
+capture: {interfaces: []}
+stop: {at: 6s}
+";
+    assert_eq!(without_flow(yaml), 0);
 }
