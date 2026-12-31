@@ -1,9 +1,7 @@
 //! The section `phones` as written.
 
-use std::collections::BTreeMap;
-
 use rusty_core_codec::stream::MAX_STREAMS;
-use rusty_core_types::{Snssai, Supi};
+use rusty_core_types::{Snssai, Supi, collections::BTreeMap};
 use schemars::{JsonSchema, Schema};
 use serde::Deserialize;
 use serde_json::json;

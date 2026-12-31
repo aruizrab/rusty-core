@@ -6,7 +6,7 @@
 //! Each try has a number of its own, so an answer that comes late is never taken for that to
 //! another one.
 
-use alloc::{collections::BTreeSet, vec::Vec};
+use alloc::vec::Vec;
 use core::time::Duration;
 
 use rusty_core_codec::{
@@ -26,7 +26,7 @@ use rusty_core_codec::{
 };
 use rusty_core_crypto::key::KGnb;
 use rusty_core_node::{NodeId, Time, TimerId};
-use rusty_core_types::PduSessionId;
+use rusty_core_types::{PduSessionId, collections::BTreeSet};
 use serde::{Deserialize, Serialize};
 
 use crate::{

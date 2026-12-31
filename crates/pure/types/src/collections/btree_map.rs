@@ -1,0 +1,1159 @@
+//! See [`BTreeMap`]. Has the same names as `alloc::collections::btree_map`.
+
+use alloc::{
+    boxed::Box,
+    vec::{self, Vec},
+};
+use core::{
+    borrow::Borrow,
+    fmt,
+    hash::{Hash, Hasher},
+    marker::PhantomData,
+    mem,
+    ops::{Bound, Index, RangeBounds},
+    slice,
+};
+
+use serde::{
+    Deserialize, Deserializer, Serialize, Serializer,
+    de::{MapAccess, Visitor},
+};
+
+/// An ordered map, for the whole project instead of the one in `alloc`.
+///
+/// It does what that does, with the same names, and is a B-tree of only two levels: an index, and parts with the
+/// entries. The compiler writes the code of a map once for each pair of types, and there are about 150. The code of
+/// `alloc` took a quarter of the core that everybody downloads who opens it in a browser. This is a third as long. It
+/// also needs less memory: a small map has room for what it holds, and one whose keys come in order gets full parts.
+///
+/// To add or remove an entry takes time for the length of the index too, one step for each 16 to 64 entries. That
+/// is little up to some million entries, because the computer moves them all at once.
+#[derive(Clone)]
+pub struct BTreeMap<K, V> {
+    /// The first entries, sorted, and at most [`Self::MOST`]. Only an empty map has none here, so
+    /// that a small one needs a single piece of memory.
+    first: Vec<(K, V)>,
+    /// What comes after them. In a box, because many small maps are moved around.
+    more: Option<Box<More<K, V>>>,
+}
+
+/// The entries of a [`BTreeMap`] after the first ones.
+#[derive(Clone)]
+struct More<K, V> {
+    /// For each part a key that is not larger than its keys, but larger than all before. Next to
+    /// each other they are found much faster than in their parts, which are all over the memory.
+    heads: Vec<K>,
+    /// Sorted, none empty, and each with at most [`BTreeMap::MOST`] entries.
+    parts: Vec<Vec<(K, V)>>,
+    /// How many entries they have.
+    len: usize,
+}
+
+type Place = (usize, usize);
+
+impl<K, V> More<K, V> {
+    /// Takes out a part.
+    fn remove(&mut self, part: usize) -> Vec<(K, V)> {
+        self.heads.remove(part);
+        self.parts.remove(part)
+    }
+}
+
+impl<K, V> BTreeMap<K, V> {
+    /// How many entries a part has at most.
+    const MOST: usize = {
+        let size = mem::size_of::<(K, V)>();
+        if size <= 32 {
+            64
+        } else if size <= 128 {
+            32
+        } else {
+            16
+        }
+    };
+
+    /// An empty map.
+    #[must_use]
+    pub const fn new() -> Self {
+        Self {
+            first: Vec::new(),
+            more: None,
+        }
+    }
+
+    /// The number of entries.
+    #[must_use]
+    pub const fn len(&self) -> usize {
+        match &self.more {
+            None => self.first.len(),
+            Some(more) => self.first.len() + more.len,
+        }
+    }
+
+    /// Whether it has no entry.
+    #[must_use]
+    pub const fn is_empty(&self) -> bool {
+        self.first.is_empty()
+    }
+
+    /// Removes everything.
+    pub fn clear(&mut self) {
+        *self = Self::new();
+    }
+
+    /// All entries, in order.
+    #[must_use]
+    pub fn iter(&self) -> Iter<'_, K, V> {
+        Iter(Walk {
+            front: self.first.iter(),
+            rest: self.rest().iter(),
+            back: [].iter(),
+            len: self.len(),
+        })
+    }
+
+    /// All entries, in order, to change the values.
+    pub fn iter_mut(&mut self) -> IterMut<'_, K, V> {
+        let len = self.len();
+        let rest = self
+            .more
+            .as_mut()
+            .map_or(&mut [][..], |more| &mut more.parts);
+        IterMut(Walk {
+            front: self.first.iter_mut(),
+            rest: rest.iter_mut(),
+            back: [].iter_mut(),
+            len,
+        })
+    }
+
+    /// All keys, in order.
+    #[must_use]
+    pub fn keys(&self) -> Keys<'_, K, V> {
+        Keys(self.iter())
+    }
+
+    /// All values, in the order of their keys.
+    #[must_use]
+    pub fn values(&self) -> Values<'_, K, V> {
+        Values(self.iter())
+    }
+
+    /// All values, in the order of their keys, to change them.
+    pub fn values_mut(&mut self) -> ValuesMut<'_, K, V> {
+        ValuesMut(self.iter_mut())
+    }
+
+    /// All keys, in order.
+    pub fn into_keys(self) -> impl DoubleEndedIterator<Item = K> + ExactSizeIterator {
+        self.into_iter().map(|(key, _)| key)
+    }
+
+    /// All values, in the order of their keys.
+    pub fn into_values(self) -> impl DoubleEndedIterator<Item = V> + ExactSizeIterator {
+        self.into_iter().map(|(_, value)| value)
+    }
+
+    /// The first entry.
+    #[must_use]
+    pub fn first_key_value(&self) -> Option<(&K, &V)> {
+        self.iter().next()
+    }
+
+    /// The last entry.
+    #[must_use]
+    pub fn last_key_value(&self) -> Option<(&K, &V)> {
+        self.iter().next_back()
+    }
+
+    /// Removes the first entry.
+    pub fn pop_first(&mut self) -> Option<(K, V)> {
+        (!self.is_empty()).then(|| self.take((0, 0)))
+    }
+
+    /// Keeps the entries for which this returns true.
+    pub fn retain(&mut self, mut keep: impl FnMut(&K, &mut V) -> bool) {
+        self.first.retain_mut(|(key, value)| keep(key, value));
+        if let Some(more) = &mut self.more {
+            more.len = 0;
+            for part in &mut more.parts {
+                part.retain_mut(|(key, value)| keep(key, value));
+                more.len += part.len();
+            }
+            let mut parts = more.parts.iter();
+            more.heads
+                .retain(|_| parts.next().is_some_and(|part| !part.is_empty()));
+            more.parts.retain(|part| !part.is_empty());
+            self.fill_first();
+        }
+    }
+
+    /// The parts after the first.
+    #[inline]
+    fn rest(&self) -> &[Vec<(K, V)>] {
+        self.more.as_ref().map_or(&[], |more| &more.parts)
+    }
+
+    /// One of the parts. 0 is the first.
+    #[inline]
+    fn part(&self, part: usize) -> &Vec<(K, V)> {
+        match part.checked_sub(1) {
+            None => &self.first,
+            Some(part) => &self.rest()[part],
+        }
+    }
+
+    /// One of the parts, to change it.
+    #[inline]
+    fn part_mut(&mut self, part: usize) -> &mut Vec<(K, V)> {
+        match (part.checked_sub(1), &mut self.more) {
+            (Some(part), Some(more)) => &mut more.parts[part],
+            _ => &mut self.first,
+        }
+    }
+
+    /// The next part becomes the first if that is empty.
+    fn fill_first(&mut self) {
+        if let Some(more) = &mut self.more
+            && self.first.is_empty()
+            && !more.parts.is_empty()
+        {
+            self.first = more.remove(0);
+            more.len -= self.first.len();
+        }
+    }
+
+    /// Takes out an entry that exists.
+    fn take(&mut self, (part, at): Place) -> (K, V) {
+        let (Some(more), Some(later)) = (&mut self.more, part.checked_sub(1)) else {
+            let entry = self.first.remove(at);
+            self.fill_first();
+            // Otherwise a map that was large once keeps its memory.
+            if self.first.len() < self.first.capacity() / 4 {
+                self.first.shrink_to(self.first.len() * 2);
+            }
+            return entry;
+        };
+        more.len -= 1;
+        let entries = &mut more.parts[later];
+        let entry = entries.remove(at);
+        if entries.is_empty() {
+            more.remove(later);
+        } else if entries.len() < Self::MOST / 4
+            && let Some(next) = more.parts.get(later + 1)
+            && next.len() < Self::MOST / 4
+        {
+            // Otherwise a map that shrinks keeps many parts with few entries.
+            let mut next = more.remove(later + 1);
+            more.parts[later].append(&mut next);
+        }
+        entry
+    }
+
+    /// Puts an entry where it belongs.
+    fn put(&mut self, (mut part, mut at): Place, entry: (K, V)) -> Place
+    where
+        K: Clone,
+    {
+        let is_last = part == self.rest().len();
+        let mut entries = self.part_mut(part);
+        if entries.len() >= Self::MOST {
+            // Whoever adds one key after the other gets full parts.
+            let is_end = is_last && at == entries.len();
+            let half = if is_end { at } else { entries.len() / 2 };
+            let mut other = entries.split_off(half);
+            let head = other.first().map_or(&entry.0, |(key, _)| key).clone();
+            if is_end {
+                // It gets more soon.
+                other.reserve_exact(4);
+            }
+            let moved = other.len();
+            let more = self.more.get_or_insert_with(|| {
+                Box::new(More {
+                    heads: Vec::new(),
+                    parts: Vec::new(),
+                    len: 0,
+                })
+            });
+            more.heads.insert(part, head);
+            more.parts.insert(part, other);
+            if part == 0 {
+                more.len += moved;
+            }
+            if at > half || is_end {
+                (part, at) = (part + 1, at - half);
+            }
+        }
+        if part > 0
+            && let Some(more) = &mut self.more
+        {
+            more.len += 1;
+        }
+        entries = self.part_mut(part);
+        if entries.len() < 4 {
+            // Otherwise a vector reserves room for four at once.
+            entries.reserve_exact(1);
+        }
+        entries.insert(at, entry);
+        (part, at)
+    }
+}
+
+impl<K: Ord, V> BTreeMap<K, V> {
+    /// Where a key is, or where it belongs.
+    fn find<Q: Ord + ?Sized>(&self, key: &Q) -> Result<Place, Place>
+    where
+        K: Borrow<Q>,
+    {
+        let mut part = 0;
+        if let Some(more) = &self.more {
+            part = more.heads.partition_point(|head| head.borrow() <= key);
+        }
+        let entries = self.part(part);
+        match entries.binary_search_by(|(other, _)| other.borrow().cmp(key)) {
+            Ok(at) => Ok((part, at)),
+            Err(at) => Err((part, at)),
+        }
+    }
+
+    /// The value of a key.
+    #[must_use]
+    pub fn get<Q: Ord + ?Sized>(&self, key: &Q) -> Option<&V>
+    where
+        K: Borrow<Q>,
+    {
+        self.get_key_value(key).map(|(_, value)| value)
+    }
+
+    /// The entry of a key.
+    #[must_use]
+    pub fn get_key_value<Q: Ord + ?Sized>(&self, key: &Q) -> Option<(&K, &V)>
+    where
+        K: Borrow<Q>,
+    {
+        let (part, at) = self.find(key).ok()?;
+        let (key, value) = &self.part(part)[at];
+        Some((key, value))
+    }
+
+    /// The value of a key, to change it.
+    #[must_use]
+    pub fn get_mut<Q: Ord + ?Sized>(&mut self, key: &Q) -> Option<&mut V>
+    where
+        K: Borrow<Q>,
+    {
+        let (part, at) = self.find(key).ok()?;
+        Some(&mut self.part_mut(part)[at].1)
+    }
+
+    /// Whether it has this key.
+    #[must_use]
+    pub fn contains_key<Q: Ord + ?Sized>(&self, key: &Q) -> bool
+    where
+        K: Borrow<Q>,
+    {
+        self.find(key).is_ok()
+    }
+
+    /// Adds an entry, and returns the value that the key had before.
+    pub fn insert(&mut self, key: K, value: V) -> Option<V>
+    where
+        K: Clone,
+    {
+        match self.find(&key) {
+            Ok((part, at)) => Some(mem::replace(&mut self.part_mut(part)[at].1, value)),
+            Err(place) => {
+                self.put(place, (key, value));
+                None
+            }
+        }
+    }
+
+    /// Removes an entry, and returns its value.
+    pub fn remove<Q: Ord + ?Sized>(&mut self, key: &Q) -> Option<V>
+    where
+        K: Borrow<Q>,
+    {
+        self.remove_entry(key).map(|(_, value)| value)
+    }
+
+    /// Removes an entry, and returns it.
+    pub fn remove_entry<Q: Ord + ?Sized>(&mut self, key: &Q) -> Option<(K, V)>
+    where
+        K: Borrow<Q>,
+    {
+        let place = self.find(key).ok()?;
+        Some(self.take(place))
+    }
+
+    /// The place of a key, to look at it and to change it.
+    pub fn entry(&mut self, key: K) -> Entry<'_, K, V> {
+        match self.find(&key) {
+            Ok(place) => Entry::Occupied(OccupiedEntry { map: self, place }),
+            Err(place) => Entry::Vacant(VacantEntry {
+                map: self,
+                place,
+                key,
+            }),
+        }
+    }
+
+    /// The first entry, to look at it and to change it.
+    pub fn first_entry(&mut self) -> Option<OccupiedEntry<'_, K, V>> {
+        (!self.is_empty()).then_some(OccupiedEntry {
+            map: self,
+            place: (0, 0),
+        })
+    }
+
+    /// Where a range begins and ends.
+    fn bounds<Q: Ord + ?Sized>(&self, range: &impl RangeBounds<Q>) -> (Place, Place)
+    where
+        K: Borrow<Q>,
+    {
+        let before = |key: &Q| self.find(key).unwrap_or_else(|place| place);
+        let after = |key: &Q| match self.find(key) {
+            Ok((part, at)) => (part, at + 1),
+            Err(place) => place,
+        };
+        let start = match range.start_bound() {
+            Bound::Included(key) => before(key),
+            Bound::Excluded(key) => after(key),
+            Bound::Unbounded => (0, 0),
+        };
+        let end = match range.end_bound() {
+            Bound::Included(key) => after(key),
+            Bound::Excluded(key) => before(key),
+            Bound::Unbounded => (self.rest().len(), usize::MAX),
+        };
+        (start, end.max(start))
+    }
+
+    /// The entries of a range of keys, in order.
+    pub fn range<Q: Ord + ?Sized>(&self, range: impl RangeBounds<Q>) -> Range<'_, K, V>
+    where
+        K: Borrow<Q>,
+    {
+        let (start, end) = self.bounds(&range);
+        let slice = |part: usize, from: usize, to: usize| {
+            let part = self.part(part);
+            part[from..to.min(part.len())].iter()
+        };
+        let (front, rest, back) = if start.0 == end.0 {
+            (slice(start.0, start.1, end.1), &[][..], [].iter())
+        } else {
+            let rest = &self.rest()[start.0..end.0 - 1];
+            (
+                slice(start.0, start.1, usize::MAX),
+                rest,
+                slice(end.0, 0, end.1),
+            )
+        };
+        Range(Iter(Walk {
+            front,
+            rest: rest.iter(),
+            back,
+            len: usize::MAX,
+        }))
+    }
+
+    /// The entries of a range of keys, in order, to change the values.
+    pub fn range_mut<Q: Ord + ?Sized>(
+        &mut self,
+        range: impl RangeBounds<Q>,
+    ) -> impl Iterator<Item = (&K, &mut V)>
+    where
+        K: Borrow<Q>,
+    {
+        let (start, end) = self.bounds(&range);
+        let rest = self
+            .more
+            .as_mut()
+            .map_or(&mut [][..], |more| &mut more.parts);
+        let parts = core::iter::once(&mut self.first).chain(rest);
+        let parts = parts.enumerate().take(end.0 + 1).skip(start.0);
+        parts.flat_map(move |(part, entries)| {
+            let from = if part == start.0 { start.1 } else { 0 };
+            let to = if part == end.0 { end.1 } else { usize::MAX };
+            let to = to.min(entries.len());
+            entries[from..to]
+                .iter_mut()
+                .map(|(key, value)| (&*key, value))
+        })
+    }
+
+    /// Takes out the entries of a range for which this returns true.
+    pub fn extract_if<'a>(
+        &'a mut self,
+        range: impl RangeBounds<K>,
+        mut is_it: impl FnMut(&K, &mut V) -> bool + 'a,
+    ) -> impl Iterator<Item = (K, V)> + 'a {
+        let (mut place, _) = self.bounds(&range);
+        let mut left = self.range(range).count();
+        core::iter::from_fn(move || {
+            while left > 0 {
+                left -= 1;
+                while place.1 >= self.part(place.0).len() {
+                    place = (place.0 + 1, 0);
+                }
+                let (key, value) = &mut self.part_mut(place.0)[place.1];
+                if is_it(key, value) {
+                    // The same place has the next entry then, unless the part is gone or joined.
+                    let entry = self.part_mut(place.0).remove(place.1);
+                    let is_empty = self.part(place.0).is_empty();
+                    if place.0 == 0 {
+                        self.fill_first();
+                    } else if let Some(more) = &mut self.more {
+                        more.len -= 1;
+                        if is_empty {
+                            more.remove(place.0 - 1);
+                        }
+                    }
+                    if is_empty {
+                        place.1 = 0;
+                    }
+                    return Some(entry);
+                }
+                place.1 += 1;
+            }
+            None
+        })
+    }
+
+    /// Takes out all entries from this key on.
+    #[must_use]
+    pub fn split_off<Q: Ord + ?Sized>(&mut self, key: &Q) -> Self
+    where
+        K: Borrow<Q>,
+    {
+        let (part, at) = self.find(key).unwrap_or_else(|place| place);
+        let mut other = Self {
+            first: self.part_mut(part).split_off(at),
+            more: None,
+        };
+        if let Some(more) = &mut self.more {
+            let heads = more.heads.split_off(part);
+            let parts = more.parts.split_off(part);
+            if at == 0 && part > 0 {
+                more.heads.pop();
+                more.parts.pop();
+            }
+            let count = |parts: &[Vec<_>]| parts.iter().map(Vec::len).sum();
+            more.len = count(&more.parts);
+            let len = count(&parts);
+            other.more = Some(Box::new(More { heads, parts, len }));
+            other.fill_first();
+        }
+        other
+    }
+}
+
+/// The place of a key in a [`BTreeMap`].
+pub enum Entry<'a, K, V> {
+    /// It has the key.
+    Occupied(OccupiedEntry<'a, K, V>),
+    /// It does not.
+    Vacant(VacantEntry<'a, K, V>),
+}
+
+/// The place of a key that the [`BTreeMap`] has.
+pub struct OccupiedEntry<'a, K, V> {
+    map: &'a mut BTreeMap<K, V>,
+    place: Place,
+}
+
+/// The place of a key that the [`BTreeMap`] does not have.
+pub struct VacantEntry<'a, K, V> {
+    map: &'a mut BTreeMap<K, V>,
+    place: Place,
+    key: K,
+}
+
+impl<'a, K: Clone, V> Entry<'a, K, V> {
+    /// The value, or this one if there is none.
+    pub fn or_insert(self, value: V) -> &'a mut V {
+        self.or_insert_with(|| value)
+    }
+
+    /// The value, or what this returns if there is none.
+    pub fn or_insert_with(self, value: impl FnOnce() -> V) -> &'a mut V {
+        match self {
+            Self::Occupied(entry) => entry.into_mut(),
+            Self::Vacant(entry) => entry.insert(value()),
+        }
+    }
+
+    /// The value, or what this returns for the key if there is none.
+    pub fn or_insert_with_key(self, value: impl FnOnce(&K) -> V) -> &'a mut V {
+        match self {
+            Self::Occupied(entry) => entry.into_mut(),
+            Self::Vacant(entry) => {
+                let value = value(&entry.key);
+                entry.insert(value)
+            }
+        }
+    }
+
+    /// The value, or the default one if there is none.
+    pub fn or_default(self) -> &'a mut V
+    where
+        V: Default,
+    {
+        self.or_insert_with(V::default)
+    }
+
+    /// Sets the value, and returns its place.
+    pub fn insert_entry(self, value: V) -> OccupiedEntry<'a, K, V> {
+        match self {
+            Self::Occupied(mut entry) => {
+                entry.insert(value);
+                entry
+            }
+            Self::Vacant(entry) => entry.insert_entry(value),
+        }
+    }
+
+    /// The key.
+    #[must_use]
+    pub fn key(&self) -> &K {
+        match self {
+            Self::Occupied(entry) => entry.key(),
+            Self::Vacant(entry) => &entry.key,
+        }
+    }
+}
+
+impl<'a, K, V> OccupiedEntry<'a, K, V> {
+    /// The key.
+    #[must_use]
+    pub fn key(&self) -> &K {
+        &self.map.part(self.place.0)[self.place.1].0
+    }
+
+    /// The value.
+    #[must_use]
+    pub fn get(&self) -> &V {
+        &self.map.part(self.place.0)[self.place.1].1
+    }
+
+    /// The value, to change it.
+    pub fn get_mut(&mut self) -> &mut V {
+        &mut self.map.part_mut(self.place.0)[self.place.1].1
+    }
+
+    /// The value, to change it.
+    #[must_use]
+    pub fn into_mut(self) -> &'a mut V {
+        &mut self.map.part_mut(self.place.0)[self.place.1].1
+    }
+
+    /// Replaces the value, and returns the old one.
+    pub fn insert(&mut self, value: V) -> V {
+        mem::replace(self.get_mut(), value)
+    }
+
+    /// Removes the entry, and returns its value.
+    #[expect(clippy::must_use_candidate, reason = "often nobody needs the value")]
+    pub fn remove(self) -> V {
+        self.remove_entry().1
+    }
+
+    /// Removes the entry, and returns it.
+    #[expect(clippy::must_use_candidate, reason = "often nobody needs the entry")]
+    pub fn remove_entry(self) -> (K, V) {
+        self.map.take(self.place)
+    }
+}
+
+impl<'a, K: Clone, V> VacantEntry<'a, K, V> {
+    /// The key.
+    #[must_use]
+    pub const fn key(&self) -> &K {
+        &self.key
+    }
+
+    /// Adds the entry.
+    pub fn insert(self, value: V) -> &'a mut V {
+        self.insert_entry(value).into_mut()
+    }
+
+    /// Adds the entry, and returns its place.
+    pub fn insert_entry(self, value: V) -> OccupiedEntry<'a, K, V> {
+        let place = self.map.put(self.place, (self.key, value));
+        OccupiedEntry {
+            map: self.map,
+            place,
+        }
+    }
+}
+
+/// Goes through parts of a map from both ends.
+#[derive(Clone)]
+struct Walk<P, I> {
+    front: I,
+    rest: P,
+    back: I,
+    len: usize,
+}
+
+impl<P, I> Iterator for Walk<P, I>
+where
+    P: Iterator<Item: IntoIterator<IntoIter = I, Item = I::Item>>,
+    I: Iterator,
+{
+    type Item = I::Item;
+
+    #[inline]
+    fn next(&mut self) -> Option<I::Item> {
+        loop {
+            if let Some(entry) = self.front.next() {
+                self.len -= 1;
+                return Some(entry);
+            }
+            let Some(part) = self.rest.next() else {
+                self.len = self.len.saturating_sub(1);
+                return self.back.next();
+            };
+            self.front = part.into_iter();
+        }
+    }
+
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        (self.len, Some(self.len))
+    }
+}
+
+impl<P, I> DoubleEndedIterator for Walk<P, I>
+where
+    P: DoubleEndedIterator<Item: IntoIterator<IntoIter = I, Item = I::Item>>,
+    I: DoubleEndedIterator,
+{
+    #[inline]
+    fn next_back(&mut self) -> Option<I::Item> {
+        loop {
+            if let Some(entry) = self.back.next_back() {
+                self.len -= 1;
+                return Some(entry);
+            }
+            let Some(part) = self.rest.next_back() else {
+                self.len = self.len.saturating_sub(1);
+                return self.front.next_back();
+            };
+            self.back = part.into_iter();
+        }
+    }
+}
+
+macro_rules! iterator {
+    ($(#[$doc:meta])* $name:ident<$($life:lifetime)?>($inner:ty), $item:ty, $entry:pat => $out:expr $(, $more:item)*) => {
+        $(#[$doc])*
+        pub struct $name<$($life,)? K, V>($inner);
+
+        impl<$($life,)? K, V> Iterator for $name<$($life,)? K, V> {
+            type Item = $item;
+
+            #[inline]
+            fn next(&mut self) -> Option<$item> {
+                self.0.next().map(|$entry| $out)
+            }
+
+            fn size_hint(&self) -> (usize, Option<usize>) {
+                self.0.size_hint()
+            }
+
+            fn last(mut self) -> Option<$item> {
+                self.next_back()
+            }
+            $($more)*
+        }
+
+        impl<$($life,)? K, V> DoubleEndedIterator for $name<$($life,)? K, V> {
+            #[inline]
+            fn next_back(&mut self) -> Option<$item> {
+                self.0.next_back().map(|$entry| $out)
+            }
+        }
+    };
+}
+
+type Part<K, V> = Vec<(K, V)>;
+
+iterator!(
+    /// The entries of a [`BTreeMap`].
+    Iter<'a>(Walk<slice::Iter<'a, Part<K, V>>, slice::Iter<'a, (K, V)>>),
+    (&'a K, &'a V), (key, value) => (key, value)
+);
+iterator!(
+    /// The entries of a [`BTreeMap`], to change the values.
+    IterMut<'a>(Walk<slice::IterMut<'a, Part<K, V>>, slice::IterMut<'a, (K, V)>>),
+    (&'a K, &'a mut V), (key, value) => (&*key, value)
+);
+iterator!(
+    /// The entries of a [`BTreeMap`] that is taken apart.
+    IntoIter<>(Walk<vec::IntoIter<Part<K, V>>, vec::IntoIter<(K, V)>>),
+    (K, V), entry => entry
+);
+iterator!(
+    /// The keys of a [`BTreeMap`].
+    Keys<'a>(Iter<'a, K, V>), &'a K, (key, _) => key,
+    fn min(mut self) -> Option<&'a K>
+    where
+        &'a K: Ord,
+    {
+        self.next()
+    },
+    fn max(mut self) -> Option<&'a K>
+    where
+        &'a K: Ord,
+    {
+        self.next_back()
+    }
+);
+iterator!(
+    /// The values of a [`BTreeMap`].
+    Values<'a>(Iter<'a, K, V>), &'a V, (_, value) => value
+);
+iterator!(
+    /// The values of a [`BTreeMap`], to change them.
+    ValuesMut<'a>(IterMut<'a, K, V>), &'a mut V, (_, value) => value
+);
+
+/// The entries of a range of keys of a [`BTreeMap`].
+pub struct Range<'a, K, V>(Iter<'a, K, V>);
+
+impl<'a, K, V> Iterator for Range<'a, K, V> {
+    type Item = (&'a K, &'a V);
+
+    #[inline]
+    fn next(&mut self) -> Option<Self::Item> {
+        self.0.next()
+    }
+}
+
+impl<K, V> DoubleEndedIterator for Range<'_, K, V> {
+    #[inline]
+    fn next_back(&mut self) -> Option<Self::Item> {
+        self.0.next_back()
+    }
+}
+
+impl<K, V> ExactSizeIterator for Iter<'_, K, V> {}
+impl<K, V> ExactSizeIterator for IterMut<'_, K, V> {}
+impl<K, V> ExactSizeIterator for IntoIter<K, V> {}
+impl<K, V> ExactSizeIterator for Keys<'_, K, V> {}
+impl<K, V> ExactSizeIterator for Values<'_, K, V> {}
+impl<K, V> ExactSizeIterator for ValuesMut<'_, K, V> {}
+
+impl<K, V> Clone for Iter<'_, K, V> {
+    fn clone(&self) -> Self {
+        Self(self.0.clone())
+    }
+}
+
+impl<K, V> Clone for Range<'_, K, V> {
+    fn clone(&self) -> Self {
+        Self(self.0.clone())
+    }
+}
+
+impl<K, V> Clone for Keys<'_, K, V> {
+    fn clone(&self) -> Self {
+        Self(self.0.clone())
+    }
+}
+
+impl<K: fmt::Debug, V> fmt::Debug for Keys<'_, K, V> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_list().entries(self.clone()).finish()
+    }
+}
+
+impl<K, V> Clone for Values<'_, K, V> {
+    fn clone(&self) -> Self {
+        Self(self.0.clone())
+    }
+}
+
+impl<K, V> IntoIterator for BTreeMap<K, V> {
+    type Item = (K, V);
+    type IntoIter = IntoIter<K, V>;
+
+    fn into_iter(self) -> IntoIter<K, V> {
+        let len = self.len();
+        IntoIter(Walk {
+            front: self.first.into_iter(),
+            rest: self.more.map_or(Vec::new(), |more| more.parts).into_iter(),
+            back: Vec::new().into_iter(),
+            len,
+        })
+    }
+}
+
+impl<'a, K, V> IntoIterator for &'a BTreeMap<K, V> {
+    type Item = (&'a K, &'a V);
+    type IntoIter = Iter<'a, K, V>;
+
+    fn into_iter(self) -> Iter<'a, K, V> {
+        self.iter()
+    }
+}
+
+impl<'a, K, V> IntoIterator for &'a mut BTreeMap<K, V> {
+    type Item = (&'a K, &'a mut V);
+    type IntoIter = IterMut<'a, K, V>;
+
+    fn into_iter(self) -> IterMut<'a, K, V> {
+        self.iter_mut()
+    }
+}
+
+impl<K: Ord + Clone, V> Extend<(K, V)> for BTreeMap<K, V> {
+    fn extend<I: IntoIterator<Item = (K, V)>>(&mut self, entries: I) {
+        for (key, value) in entries {
+            self.insert(key, value);
+        }
+    }
+}
+
+impl<'a, K: Ord + Copy, V: Copy> Extend<(&'a K, &'a V)> for BTreeMap<K, V> {
+    fn extend<I: IntoIterator<Item = (&'a K, &'a V)>>(&mut self, entries: I) {
+        for (key, value) in entries {
+            self.insert(*key, *value);
+        }
+    }
+}
+
+/// If a key comes twice, the last value counts. Of keys that are equal but not the same, such as a
+/// [`Dnn`](crate::Dnn) in capitals, this keeps the first, and the map of `alloc` the last.
+impl<K: Ord + Clone, V> FromIterator<(K, V)> for BTreeMap<K, V> {
+    fn from_iter<I: IntoIterator<Item = (K, V)>>(entries: I) -> Self {
+        let mut map = Self::new();
+        map.extend(entries);
+        map
+    }
+}
+
+impl<K: Ord + Clone, V, const N: usize> From<[(K, V); N]> for BTreeMap<K, V> {
+    fn from(entries: [(K, V); N]) -> Self {
+        entries.into_iter().collect()
+    }
+}
+
+impl<K, V> Default for BTreeMap<K, V> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl<K: PartialEq, V: PartialEq> PartialEq for BTreeMap<K, V> {
+    fn eq(&self, other: &Self) -> bool {
+        self.len() == other.len() && self.iter().zip(other).all(|(one, two)| one == two)
+    }
+}
+
+impl<K: Eq, V: Eq> Eq for BTreeMap<K, V> {}
+
+impl<K: PartialOrd, V: PartialOrd> PartialOrd for BTreeMap<K, V> {
+    fn partial_cmp(&self, other: &Self) -> Option<core::cmp::Ordering> {
+        self.iter().partial_cmp(other.iter())
+    }
+}
+
+impl<K: Ord, V: Ord> Ord for BTreeMap<K, V> {
+    fn cmp(&self, other: &Self) -> core::cmp::Ordering {
+        self.iter().cmp(other.iter())
+    }
+}
+
+impl<K: Hash, V: Hash> Hash for BTreeMap<K, V> {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        state.write_usize(self.len());
+        for entry in self {
+            entry.hash(state);
+        }
+    }
+}
+
+impl<K: fmt::Debug, V: fmt::Debug> fmt::Debug for BTreeMap<K, V> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_map().entries(self.iter()).finish()
+    }
+}
+
+/// Panics if the map does not have the key.
+impl<K: Borrow<Q> + Ord, Q: Ord + ?Sized, V> Index<&Q> for BTreeMap<K, V> {
+    type Output = V;
+
+    fn index(&self, key: &Q) -> &V {
+        self.get(key).expect("no entry found for key")
+    }
+}
+
+impl<K: Serialize, V: Serialize> Serialize for BTreeMap<K, V> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_map(self)
+    }
+}
+
+impl<'de, K: Deserialize<'de> + Ord + Clone, V: Deserialize<'de>> Deserialize<'de>
+    for BTreeMap<K, V>
+{
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct Entries<K, V>(PhantomData<(K, V)>);
+
+        impl<'de, K: Deserialize<'de> + Ord + Clone, V: Deserialize<'de>> Visitor<'de> for Entries<K, V> {
+            type Value = BTreeMap<K, V>;
+
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("a map")
+            }
+
+            fn visit_map<A: MapAccess<'de>>(self, mut entries: A) -> Result<Self::Value, A::Error> {
+                let mut map = BTreeMap::new();
+                while let Some((key, value)) = entries.next_entry()? {
+                    map.insert(key, value);
+                }
+                Ok(map)
+            }
+        }
+
+        deserializer.deserialize_map(Entries(PhantomData))
+    }
+}
+
+/// Like the one for the map in `alloc`. Keys are strings, with or without a pattern.
+#[cfg(feature = "schemars")]
+impl<K: schemars::JsonSchema, V: schemars::JsonSchema> schemars::JsonSchema for BTreeMap<K, V> {
+    fn inline_schema() -> bool {
+        true
+    }
+
+    fn schema_name() -> alloc::borrow::Cow<'static, str> {
+        alloc::format!("Map_from_{}_to_{}", K::schema_name(), V::schema_name()).into()
+    }
+
+    fn json_schema(generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
+        let key = K::json_schema(generator);
+        let value = generator.subschema_for::<V>();
+        match key.get("pattern").and_then(|pattern| pattern.as_str()) {
+            None => schemars::json_schema!({"type": "object", "additionalProperties": value}),
+            Some(pattern) => schemars::json_schema!({
+                "type": "object",
+                "additionalProperties": false,
+                "patternProperties": {pattern: value},
+            }),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use alloc::format;
+
+    use proptest::{collection::vec, prelude::*};
+
+    use super::*;
+
+    #[expect(clippy::disallowed_types, reason = "ours does the same")]
+    type Model<K, V> = std::collections::BTreeMap<K, V>;
+
+    /// So large that a part has few entries.
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    struct Large(u16, [u64; 16]);
+
+    impl Large {
+        const fn new(value: u16) -> Self {
+            Self(value, [0; 16])
+        }
+    }
+
+    /// Whether the map is stored as its comments say.
+    fn check(map: &BTreeMap<u16, Large>) {
+        let most = BTreeMap::<u16, Large>::MOST;
+        assert!(!map.first.is_empty() || map.rest().is_empty());
+        assert!(map.rest().iter().all(|part| !part.is_empty()));
+        let parts = || core::iter::once(&map.first).chain(map.rest());
+        assert!(parts().all(|part| part.len() <= most));
+        assert_eq!(parts().map(Vec::len).sum::<usize>(), map.len());
+        let heads = map.more.as_ref().map_or(&[][..], |more| &more.heads);
+        assert_eq!(heads.len(), map.rest().len());
+        let mut before = &map.first;
+        for (head, part) in heads.iter().zip(map.rest()) {
+            assert!(*head <= part[0].0 && before.iter().all(|(key, _)| key < head));
+            before = part;
+        }
+        assert!(parts().flatten().map(|(key, _)| key).is_sorted());
+    }
+
+    proptest! {
+        #[test]
+        fn behaves_like_a_btree_map(
+            steps in vec((0_u8..16, 0_u16..400, 0_u16..400), 0..900),
+            more in 0_u16..400,
+        ) {
+            // It begins with some entries, so that it has several parts.
+            let mut map: BTreeMap<_, _> = (0..more).map(|key| (key * 3 % 401, Large::new(key))).collect();
+            let mut model: Model<_, _> =
+                (0..more).map(|key| (key * 3 % 401, Large::new(key))).collect();
+            for (step, key, other) in steps {
+                let value = Large::new(other);
+                let (from, to) = (key.min(other), key.max(other));
+                let is_it = |key: u16| (key ^ other) % 7 < 3;
+                match step {
+                    0..=4 => assert_eq!(map.insert(key, value), model.insert(key, value)),
+                    5..=8 => assert_eq!(map.remove(&key), model.remove(&key)),
+                    9 => {
+                        map.entry(key).or_insert(value).0 += 1;
+                        model.entry(key).or_insert(value).0 += 1;
+                    }
+                    10 => {
+                        assert_eq!(map.pop_first(), model.pop_first());
+                    }
+                    11 if other < 100 => {
+                        map.retain(|key, _| !is_it(*key));
+                        model.retain(|key, _| !is_it(*key));
+                    }
+                    12 if other < 100 => {
+                        let taken: Vec<_> = map.extract_if(from..to, |key, _| is_it(*key)).collect();
+                        assert_eq!(
+                            taken,
+                            model.extract_if(from..to, |key, _| is_it(*key)).collect::<Vec<_>>()
+                        );
+                    }
+                    13 if other < 100 => {
+                        let (rest, mut its) = (map.split_off(&key), model.split_off(&key));
+                        check(&rest);
+                        assert!(rest.iter().eq(&its));
+                        map.extend(rest);
+                        model.append(&mut its);
+                    }
+                    14 => {
+                        map.range_mut(from..=to).for_each(|(_, value)| value.0 += 1);
+                        model.range_mut(from..=to).for_each(|(_, value)| value.0 += 1);
+                        for (one, two) in map.values_mut().zip(model.values_mut()) {
+                            (one.0, two.0) = (one.0 + 1, two.0 + 1);
+                        }
+                    }
+                    _ => {
+                        assert!(map.range(from..to).eq(model.range(from..to)));
+                        assert!(map.range(..=to).rev().eq(model.range(..=to).rev()));
+                        let after = (Bound::Excluded(from), Bound::Unbounded);
+                        assert!(map.range(after).eq(model.range(after)));
+                        assert_eq!(map.get(&key), model.get(&key));
+                        assert_eq!(map.first_key_value(), model.first_key_value());
+                        assert_eq!(map.last_key_value(), model.last_key_value());
+                        assert_eq!(map.iter().last(), model.last_key_value());
+                        assert_eq!((map.keys().min(), map.keys().max()), (model.keys().next(), model.keys().next_back()));
+                    }
+                }
+                check(&map);
+                assert_eq!(map.len(), model.len());
+            }
+            assert!(map.iter().eq(&model));
+            assert!(map.iter().rev().eq(model.iter().rev()));
+            assert!(map.clone().into_iter().eq(model.clone()));
+            assert!(map.clone().into_iter().rev().eq(model.clone().into_iter().rev()));
+            assert_eq!(format!("{map:?}"), format!("{model:?}"));
+        }
+    }
+}

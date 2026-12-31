@@ -14,6 +14,7 @@ oxirush-utils
 p256
 rand_chacha
 rand_core
+schemars
 serde
 sha2
 subtle

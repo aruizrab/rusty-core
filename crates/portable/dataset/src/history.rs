@@ -1,6 +1,5 @@
 //! What a recording that starts in the middle of a run has to know of what happened before.
 
-use std::collections::BTreeMap;
 use std::io;
 
 use rusty_core_crypto::Direction;
@@ -8,6 +7,7 @@ use rusty_core_gnb::{Downlink, Uplink};
 use rusty_core_node::{EventId, EventKind, NodeId, RunEvent};
 use rusty_core_scenario::Scenario;
 use rusty_core_setup::{Event, Message, Simulation, Timer, nas_ciphering, places};
+use rusty_core_types::collections::BTreeMap;
 
 use crate::decrypt::Decrypter;
 use crate::keys::Authentications;

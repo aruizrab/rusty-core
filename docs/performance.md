@@ -331,12 +331,32 @@ One day later, less copying took another tenth off a recorded run, again for the
 captured packets is used again, hexadecimal digits are written many at a time, and a message
 on N2 is read once for the capture and the tables.
 
-A `BTreeMap` reserves room for eleven entries as soon as it has one. For the few things that
-each phone has, use `SmallMap` from the crate `types` instead. That took a run from 1.78 GiB
-to 0.92 GiB.
+The `BTreeMap` of the standard library reserves room for eleven entries as soon as it has one. A map with
+room for what it holds, for the few things that each phone has, took a run from 1.78 GiB to 0.92 GiB.
 
 An enum is as large as its largest variant. The one for all kinds of nodes was as large as the AMF,
 for each phone too. Now the large ones have memory of their own, which saves 0.9 KiB per phone.
+
+## A map of our own
+
+The compiler writes the code of a `BTreeMap` again for each pair of types, and the core has about 150. This was 27% of
+the code that everybody downloads who opens the core in a browser. So all code uses the `BTreeMap` and `BTreeSet` in
+[`collections`](../crates/pure/types/src/collections/mod.rs) of the crate `types`. They do the same with a third of the code:
+a vector of parts with up to 64 entries, and an index of where each part begins. On 31 December 2026 we compared them with
+those of the standard library, in the same code:
+
+| | Standard library | Ours |
+|---|---|---|
+| Download of the core for browsers, compressed | 1,626,044 octets | 1,477,396 octets |
+| Memory for each of 100,000 phones | 8.80 KiB | 8.16 KiB |
+| Time for each of 100,000 phones, median of 8 runs | 216 µs | 202 µs |
+| Instructions for each recorded phone, which CI limits | 5.045 million | 5.065 million |
+| Scheduler with 100,000 nodes | 5.6 million inputs per second | 5.2 million |
+| 1,500 recorded phones in Node.js, median of 5 runs | 7.88 s | 7.87 s |
+
+Two things helped the speed. The first part is in the map itself, so a small map needs one allocation. And the index has copies of
+the keys next to each other. Without them each step of a search read another place of the memory, and a run with 100,000
+phones took 12% longer.
 
 ## Packets of phones in real networks
 

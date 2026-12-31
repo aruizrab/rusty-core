@@ -8,10 +8,7 @@
 //! something in it, and the UPF too. The first gNB says where it wants the latter (see
 //! [`paths`](crate::paths)).
 
-use alloc::{
-    collections::{BTreeMap, BTreeSet},
-    vec::Vec,
-};
+use alloc::vec::Vec;
 use core::time::Duration;
 
 use rusty_core_codec::{
@@ -32,7 +29,10 @@ use rusty_core_codec::{
 };
 use rusty_core_crypto::key::KGnb;
 use rusty_core_node::{NodeId, TimerId};
-use rusty_core_types::{Gather as _, PduSessionId};
+use rusty_core_types::{
+    Gather as _, PduSessionId,
+    collections::{BTreeMap, BTreeSet},
+};
 use serde::{Deserialize, Serialize};
 
 use crate::{

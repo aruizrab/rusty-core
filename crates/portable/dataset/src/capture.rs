@@ -1,6 +1,5 @@
 //! The captures, one for each interface.
 
-use std::collections::{BTreeMap, BTreeSet};
 use std::io::{self, Write};
 use std::net::Ipv4Addr;
 
@@ -10,6 +9,7 @@ use rusty_core_codec::{
 };
 use rusty_core_node::{EventId, NodeId, Time};
 use rusty_core_setup::{outside_address, signaling_address as address};
+use rusty_core_types::collections::{BTreeMap, BTreeSet};
 
 use crate::pcapng::{LinkType, PcapngWriter};
 use crate::sctp::{Associations, Protocol, Stream};

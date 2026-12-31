@@ -1,9 +1,9 @@
 //! Steps that send phones somewhere, or to another gNB.
 
-use std::collections::BTreeMap;
 use std::fmt;
 
 use rusty_core_radio::{Area, Mobility};
+use rusty_core_types::collections::BTreeMap;
 use schemars::JsonSchema;
 use serde::de::value::MapAccessDeserializer;
 use serde::de::{Deserialize, Deserializer, Error, MapAccess, Visitor};

@@ -1,6 +1,6 @@
 //! What the event tables say about cells that get full.
 
-use std::{collections::BTreeMap, num::NonZeroU64, time::Duration};
+use std::{num::NonZeroU64, time::Duration};
 
 use rusty_core_dataset::{History, Rows};
 use rusty_core_node::{NodeId, Observer, RunEvent, Time};
@@ -9,7 +9,7 @@ use rusty_core_setup::{
     AnyNode, CellLimits, Event, LinkKind, LinkLimits, Message, NetworkLimits, Places, Simulation,
     Timer, places,
 };
-use rusty_core_types::Random;
+use rusty_core_types::{Random, collections::BTreeMap};
 use serde_json::{Value, json};
 
 /// A row, as far as it matters here.

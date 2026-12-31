@@ -1,7 +1,5 @@
 //! A registered phone updates its registration (TS 24.501 §5.5.1.3).
 
-use std::collections::BTreeSet;
-
 use rusty_core_codec::{
     nas::{
         self, GmmCause, NasContainer, RefusedSlice, RegistrationAccept, RegistrationComplete,
@@ -14,7 +12,7 @@ use rusty_core_codec::{
         nsmf::{ToGnb, Updated},
     },
 };
-use rusty_core_types::PduSessionId;
+use rusty_core_types::{PduSessionId, collections::BTreeSet};
 
 use crate::{
     data_sessions::{

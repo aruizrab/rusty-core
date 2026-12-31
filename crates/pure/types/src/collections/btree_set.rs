@@ -1,0 +1,275 @@
+//! See [`BTreeSet`].
+
+use core::{borrow::Borrow, fmt, marker::PhantomData, ops::RangeBounds};
+
+use serde::{
+    Deserialize, Deserializer, Serialize, Serializer,
+    de::{SeqAccess, Visitor},
+};
+
+use super::btree_map::{self, BTreeMap};
+
+/// An ordered set.
+///
+/// It does what a [`BTreeSet`](alloc::collections::BTreeSet) does, with much less code.
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct BTreeSet<T>(BTreeMap<T, ()>);
+
+/// The members of a [`BTreeSet`].
+pub type Iter<'a, T> = btree_map::Keys<'a, T, ()>;
+
+impl<T> BTreeSet<T> {
+    /// An empty set.
+    #[must_use]
+    pub const fn new() -> Self {
+        Self(BTreeMap::new())
+    }
+
+    /// The number of members.
+    #[must_use]
+    pub const fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    /// Whether it has no member.
+    #[must_use]
+    pub const fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    /// Removes everything.
+    pub fn clear(&mut self) {
+        self.0.clear();
+    }
+
+    /// All members, in order.
+    #[must_use]
+    pub fn iter(&self) -> Iter<'_, T> {
+        self.0.keys()
+    }
+
+    /// The first member.
+    #[must_use]
+    pub fn first(&self) -> Option<&T> {
+        self.iter().next()
+    }
+
+    /// The last member.
+    #[must_use]
+    pub fn last(&self) -> Option<&T> {
+        self.iter().next_back()
+    }
+
+    /// Removes the first member.
+    pub fn pop_first(&mut self) -> Option<T> {
+        self.0.pop_first().map(|(member, ())| member)
+    }
+
+    /// Keeps the members for which this returns true.
+    pub fn retain(&mut self, mut keep: impl FnMut(&T) -> bool) {
+        self.0.retain(|member, ()| keep(member));
+    }
+}
+
+impl<T: Ord> BTreeSet<T> {
+    /// Whether it has this member.
+    #[must_use]
+    pub fn contains<Q: Ord + ?Sized>(&self, member: &Q) -> bool
+    where
+        T: Borrow<Q>,
+    {
+        self.0.contains_key(member)
+    }
+
+    /// Adds a member. Returns whether it is new.
+    pub fn insert(&mut self, member: T) -> bool
+    where
+        T: Clone,
+    {
+        self.0.insert(member, ()).is_none()
+    }
+
+    /// Removes a member. Returns whether it was there.
+    pub fn remove<Q: Ord + ?Sized>(&mut self, member: &Q) -> bool
+    where
+        T: Borrow<Q>,
+    {
+        self.0.remove(member).is_some()
+    }
+
+    /// The members of a range, in order.
+    pub fn range<Q: Ord + ?Sized>(
+        &self,
+        range: impl RangeBounds<Q>,
+    ) -> impl DoubleEndedIterator<Item = &T> + Clone
+    where
+        T: Borrow<Q>,
+    {
+        self.0.range(range).map(|(member, ())| member)
+    }
+
+    /// The members that the other set does not have, in order.
+    pub fn difference<'a>(
+        &'a self,
+        other: &'a Self,
+    ) -> impl DoubleEndedIterator<Item = &'a T> + Clone {
+        self.iter().filter(|member| !other.contains(*member))
+    }
+
+    /// The members that the other set has too, in order.
+    pub fn intersection<'a>(
+        &'a self,
+        other: &'a Self,
+    ) -> impl DoubleEndedIterator<Item = &'a T> + Clone {
+        self.iter().filter(|member| other.contains(*member))
+    }
+
+    /// The members of both, in order.
+    pub fn union<'a>(&'a self, other: &'a Self) -> impl Iterator<Item = &'a T> {
+        let (mut one, mut two) = (self.iter().peekable(), other.iter().peekable());
+        core::iter::from_fn(move || match (one.peek(), two.peek()) {
+            (Some(first), Some(second)) if first == second => {
+                two.next();
+                one.next()
+            }
+            (Some(first), Some(second)) if first > second => two.next(),
+            (None, _) => two.next(),
+            _ => one.next(),
+        })
+    }
+
+    /// Whether the other set has all members of this one.
+    #[must_use]
+    pub fn is_subset(&self, other: &Self) -> bool {
+        self.len() <= other.len() && self.iter().all(|member| other.contains(member))
+    }
+
+    /// Whether they have no member in common.
+    #[must_use]
+    pub fn is_disjoint(&self, other: &Self) -> bool {
+        self.intersection(other).next().is_none()
+    }
+}
+
+impl<T> IntoIterator for BTreeSet<T> {
+    type Item = T;
+    type IntoIter = IntoIter<T>;
+
+    fn into_iter(self) -> IntoIter<T> {
+        IntoIter(self.0.into_iter())
+    }
+}
+
+/// The members of a [`BTreeSet`] that is taken apart.
+pub struct IntoIter<T>(btree_map::IntoIter<T, ()>);
+
+impl<T> Iterator for IntoIter<T> {
+    type Item = T;
+
+    #[inline]
+    fn next(&mut self) -> Option<T> {
+        self.0.next().map(|(member, ())| member)
+    }
+
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        self.0.size_hint()
+    }
+}
+
+impl<T> DoubleEndedIterator for IntoIter<T> {
+    #[inline]
+    fn next_back(&mut self) -> Option<T> {
+        self.0.next_back().map(|(member, ())| member)
+    }
+}
+
+impl<T> ExactSizeIterator for IntoIter<T> {}
+
+impl<'a, T> IntoIterator for &'a BTreeSet<T> {
+    type Item = &'a T;
+    type IntoIter = Iter<'a, T>;
+
+    fn into_iter(self) -> Iter<'a, T> {
+        self.iter()
+    }
+}
+
+impl<T: Ord + Clone> Extend<T> for BTreeSet<T> {
+    fn extend<I: IntoIterator<Item = T>>(&mut self, members: I) {
+        for member in members {
+            self.insert(member);
+        }
+    }
+}
+
+impl<'a, T: Ord + Copy + 'a> Extend<&'a T> for BTreeSet<T> {
+    fn extend<I: IntoIterator<Item = &'a T>>(&mut self, members: I) {
+        for member in members {
+            self.insert(*member);
+        }
+    }
+}
+
+impl<T: Ord + Clone> FromIterator<T> for BTreeSet<T> {
+    fn from_iter<I: IntoIterator<Item = T>>(members: I) -> Self {
+        let mut set = Self::new();
+        set.extend(members);
+        set
+    }
+}
+
+impl<T: Ord + Clone, const N: usize> From<[T; N]> for BTreeSet<T> {
+    fn from(members: [T; N]) -> Self {
+        members.into_iter().collect()
+    }
+}
+
+impl<T> Default for BTreeSet<T> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl<T: fmt::Debug> fmt::Debug for BTreeSet<T> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_set().entries(self.iter()).finish()
+    }
+}
+
+impl<T: Serialize> Serialize for BTreeSet<T> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_seq(self)
+    }
+}
+
+impl<'de, T: Deserialize<'de> + Ord + Clone> Deserialize<'de> for BTreeSet<T> {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct Members<T>(PhantomData<T>);
+
+        impl<'de, T: Deserialize<'de> + Ord + Clone> Visitor<'de> for Members<T> {
+            type Value = BTreeSet<T>;
+
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("a sequence")
+            }
+
+            fn visit_seq<A: SeqAccess<'de>>(self, mut members: A) -> Result<Self::Value, A::Error> {
+                let mut set = BTreeSet::new();
+                while let Some(member) = members.next_element()? {
+                    set.insert(member);
+                }
+                Ok(set)
+            }
+        }
+
+        deserializer.deserialize_seq(Members(PhantomData))
+    }
+}
+
+impl<T: Ord + Clone> core::ops::BitOr for &BTreeSet<T> {
+    type Output = BTreeSet<T>;
+
+    fn bitor(self, other: Self) -> BTreeSet<T> {
+        self.union(other).cloned().collect()
+    }
+}

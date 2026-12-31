@@ -1,7 +1,6 @@
 //! What the PCF tells an SMF or an AMF that decided nothing itself. It repeats that until it is
 //! answered. Otherwise a lost message would leave a session or phone with what counted before.
 
-use alloc::collections::BTreeMap;
 use core::time::Duration;
 
 use rusty_core_codec::sbi::{
@@ -9,7 +8,7 @@ use rusty_core_codec::sbi::{
     npcf::{self, AmPolicyRef, Counting, SmPolicyRef, UpdateAmPolicy, UpdateNotify},
 };
 use rusty_core_node::{Ctx, NodeId, TimerId};
-use rusty_core_types::Supi;
+use rusty_core_types::{Supi, collections::BTreeMap};
 use serde::{Deserialize, Serialize};
 
 use crate::{Event, Message, Pcf, Timer};

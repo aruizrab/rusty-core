@@ -1261,7 +1261,7 @@ fn nothing_of_an_unreadable_message_is_left() {
         assert_eq!(without_keys(&octets), vec![0; octets.len()]);
         assert_eq!(readable_without_keys(&octets), None);
     }
-    assert_eq!(without_keys(&[]), []);
+    assert_eq!(without_keys(&[]), Vec::<u8>::new());
 }
 
 /// The length of a message is limited, so that not every list that TS 38.413 allows fits.

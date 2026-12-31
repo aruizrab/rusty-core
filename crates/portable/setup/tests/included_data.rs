@@ -5,14 +5,13 @@
     reason = "clippy.toml allows it in tests, but not in what tests call"
 )]
 
-use std::collections::BTreeMap;
 use std::time::Duration;
 
 use rusty_core_node::{EventKind, NodeId, Observer, RunEvent, Time};
 use rusty_core_pcf as pcf;
 use rusty_core_scenario::{OpenScenario, Scenario};
 use rusty_core_setup::{AnyNode, Event, Message, Simulation, Timer};
-use rusty_core_types::Supi;
+use rusty_core_types::{Supi, collections::BTreeMap};
 use rusty_core_ue as ue;
 use rusty_core_upf as upf;
 
