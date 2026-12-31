@@ -122,6 +122,9 @@ impl Hook<AnyNode> for Between {
             EventKind::Reported(Event::Phone(ue::Event::Measured { sinr, .. })) => {
                 self.limits.heard(event.node, *sinr);
             }
+            EventKind::Reported(report) if report.is_above_rate() => {
+                self.expected.has_dropped = true;
+            }
             EventKind::Input(Input::Message { from, message }) => {
                 let message = message.with_keys();
                 (self.limits).received(event.time, *from, event.node, message);

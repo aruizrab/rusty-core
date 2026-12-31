@@ -47,7 +47,7 @@ risks we accept for that reason.
 | Another user or program on the same machine | Sends to the ports of `run`, also when only this machine reaches them. Reads recordings of simulations, if the user's system lets others read new files | No. Only the user can open a recording of `run`, and `run` warns if others can read the file with keys. It does not warn that they can attach as a gNB by default, because nobody opened that |
 | Another network (planned): another operator, 4G or voice | Serves our phones, or sends us theirs | No. It may act only for itself, after it proved who it is |
 | Core function | Serves the other functions | Yes in one process. Between processes only after it proved who it is (planned) |
-| Person or AI agent on the control API | Reads state, plays, changes, saves, forks and records runs | With the token, completely. A program that runs an agent can block tools |
+| Person or AI agent on the control API | Reads state, plays, changes, saves, forks and records runs | With the token, completely. A program that runs an agent can block tools, and [hide faults](control-api.md#hiding-the-truth-from-an-agent) from it that way |
 | Provider of a language model (planned) | Answers the agent in the console, and gets everything that the agent reads | Only as far as the user who chose it trusts it. Its answers can be wrong or deceived |
 | Other websites in the user's browser | Try to reach a core on the same computer | No |
 | Maintainer | Directs, decides about 1.0 and what comes after | Yes |

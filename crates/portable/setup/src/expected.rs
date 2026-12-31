@@ -5,7 +5,7 @@ use std::slice;
 
 use rusty_core_node::{NodeId, Time};
 use rusty_core_scenario::{Phone, Scenario, What};
-use rusty_core_types::{PduSessionId, Snssai};
+use rusty_core_types::{Gather as _, PduSessionId, Snssai};
 use rusty_core_ue::Command;
 use serde::{Deserialize, Serialize};
 
@@ -57,6 +57,9 @@ pub struct Expected {
     without_slices: BTreeMap<NodeId, Snssai>,
     /// Whether the network has limits, from the start or because of a step, so that nobody can say what happens.
     pub has_limits: bool,
+    /// Whether packets of phones were dropped because of a rate, so that nobody can say how much of what they send and
+    /// ask for arrives.
+    pub(crate) has_dropped: bool,
     now: Now,
 }
 
@@ -289,7 +292,7 @@ impl Expected {
             What::WithdrawSlice(withdrawal) => Some(withdrawal.slice),
             _ => None,
         });
-        let affected: BTreeSet<_> = affected.collect();
+        let affected: BTreeSet<_> = affected.gather();
         if affected.is_empty() {
             return;
         }

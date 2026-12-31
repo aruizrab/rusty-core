@@ -16,7 +16,7 @@ use rusty_core_codec::{
     xnap,
 };
 use rusty_core_node::{HideKeys, NodeId};
-use rusty_core_types::{PduSessionId, Qfi, STmsi, Teid};
+use rusty_core_types::{PduSessionId, Qfi, STmsi, Snssai, Teid};
 use serde::{Deserialize, Serialize};
 
 use crate::Neighbor;
@@ -873,6 +873,8 @@ pub enum Event {
         phone: NodeId,
         /// The session that they are in.
         session: PduSessionId,
+        /// The slice of the session.
+        slice: Option<Snssai>,
         /// Whether they are from or for the phone.
         way: Way,
         /// Which limit they are above.
@@ -913,7 +915,8 @@ pub enum WhyNoHandover {
     NoSession,
     /// The gNB does not know the other one.
     NotNeighbor,
-    /// Another handover of the phone is under way.
+    /// Another handover of the phone is under way, or the AMF may still get a request to switch its
+    /// path to here.
     Busy,
     /// It cannot reach the AMF, or say what it has to.
     NotSent,

@@ -1,6 +1,7 @@
 use alloc::{collections::BTreeMap, vec::Vec};
 use core::{fmt, ops::Index};
 
+use crate::Gather as _;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 /// An ordered map for the few things that each of very many phones has, such as its data
@@ -107,7 +108,7 @@ impl<K: Ord, V> SmallMap<K, V> {
                 Some(core::mem::replace(old, value))
             }
             Err(_) if self.few.len() == FEW => {
-                self.many = core::mem::take(&mut self.few).into_iter().collect();
+                self.many = core::mem::take(&mut self.few).into_iter().gather();
                 self.many.insert(key, value)
             }
             Err(position) => {

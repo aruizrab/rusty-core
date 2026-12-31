@@ -17,7 +17,9 @@ use rusty_core_scenario::{
     Radio, Scenario, Subscription, What, chance, stream_key, traffic_key,
 };
 use rusty_core_sim::{DuplicateNode, Report, Sim};
-use rusty_core_types::{GnbId, Imei, Imeisv, InvalidIdentifier, PduSessionId, Plmn, Supi, Tai};
+use rusty_core_types::{
+    Gather as _, GnbId, Imei, Imeisv, InvalidIdentifier, PduSessionId, Plmn, Supi, Tai,
+};
 use rusty_core_udm::{HomeNetworkKey, InvalidSlices};
 use rusty_core_ue::{self as ue, ConcealmentKey, Phone, WrongNetwork};
 
@@ -29,7 +31,7 @@ use crate::{
     measurements::Measurements,
     nas_ciphering, subscribers,
     timeline::{Addition, ByPhone, Change, Directory, Row, TIMELINE, TIMELINE_NAME, Timeline},
-    user_plane::{self, ENFORCES_RATES, EPOCH, N4_ADDRESS_OF_SMF},
+    user_plane::{self, EPOCH, N4_ADDRESS_OF_SMF},
 };
 
 /// Why the network removes a phone. The phone then stays away until it is told to register
@@ -98,7 +100,7 @@ impl Simulation {
         let mut simulation = Self::without_phones(scenario)?;
         let directory = directory(scenario, &simulation.names);
         let steps = scenario.timeline.keys();
-        let numbers: BTreeMap<_, _> = steps.zip(0..).collect();
+        let numbers: BTreeMap<_, _> = steps.zip(0..).gather();
         let number = |name: &Name| numbers.get(name).copied();
         let steps = Addition::new(scenario, &directory, number, &simulation.sim)?;
         let timeline = Timeline::new(scenario, &simulation.sim, steps);
@@ -138,7 +140,7 @@ impl Simulation {
             sim: Sim::with_hook(scenario.seed, Between::default()),
             names: BTreeMap::new(),
             added: Vec::new(),
-            addresses: BTreeMap::from([(SMF, N4_ADDRESS_OF_SMF)]),
+            addresses: [(SMF, N4_ADDRESS_OF_SMF)].into_iter().gather(),
             steps: scenario.named_steps(),
         };
 
@@ -148,7 +150,7 @@ impl Simulation {
             (name, place)
         });
         let servers = user_plane::servers(network);
-        let upfs = user_plane::upfs(network, &servers, &gnbs.collect());
+        let upfs = user_plane::upfs(network, &servers, &gnbs.gather());
         let addresses = upfs.iter().map(|upf| (upf.node, upf.address));
         simulation.addresses.extend(addresses);
         let mut reached = user_plane::reached_by_gnbs(&upfs);
@@ -163,10 +165,11 @@ impl Simulation {
             session_inactivity_timer: network.session_inactivity_timer,
             rest: rest(scenario),
             subscribers: subscribers(scenario)?,
-            home_network_keys: home_network_key.into_iter().collect(),
+            home_network_keys: home_network_key.into_iter().gather(),
             allowed_gnbs: None,
             limits: None,
             checks_senders: false,
+            enforces_rates: scenario.enforces_rates(),
             upfs,
             upf_choice: user_plane::upf_choice(network),
             user_traffic: network.security.user_traffic,
@@ -195,8 +198,8 @@ impl Simulation {
                 rest_after: gnb.rest_after,
                 most_phones: limits_of(scenario, gnb).cell.phones,
                 protects: user_plane::protects(gnb),
-                enforces_rates: ENFORCES_RATES,
-                neighbors: neighbors(scenario, &cells, name).collect(),
+                enforces_rates: scenario.enforces_rates(),
+                neighbors: neighbors(scenario, &cells, name).gather(),
             })?;
             let id = gnb_node(gnb.id);
             simulation.add(id, name.as_str(), AnyNode::Gnb(Box::new(node)))?;
@@ -233,9 +236,9 @@ impl Simulation {
         let Between {
             timeline, faults, ..
         } = self.sim.hook();
-        let going_on: BTreeSet<_> = timeline.can_begin().chain(faults.that_strike()).collect();
+        let going_on: BTreeSet<_> = timeline.can_begin().chain(faults.that_strike()).gather();
         let steps = self.steps.iter().zip(0..).map(|(_, step)| step);
-        steps.filter(|step| !going_on.contains(step)).collect()
+        steps.filter(|step| !going_on.contains(step)).gather()
     }
 
     /// Whether the network has limits, or a step gets in the way of nodes that do what they should, also
@@ -288,6 +291,9 @@ impl Simulation {
                 return Err(DuplicateNode(id).into());
             }
             node.remember();
+            if all.enforces_rates() {
+                node.enforce_rates();
+            }
             nodes.push((id, name.to_string(), AnyNode::Phone(Box::new(node))));
         }
         let subscribers = subscribers(new)?;
@@ -336,6 +342,9 @@ impl Simulation {
         if let Some(AnyNode::Udm(udm)) = self.sim.node_mut(UDM) {
             udm.add_subscribers(subscribers.clone());
         }
+        if new.enforces_rates() {
+            self.enforce_rates();
+        }
         let now = self.sim.now();
         let between = self.sim.hook_mut();
         between.faults.add(faults);
@@ -345,6 +354,19 @@ impl Simulation {
         between.timeline.add_subscribers(&subscribers);
         between.expected.change(&all, refused, traffic, now);
         Ok(event)
+    }
+
+    /// From now on, everybody keeps to the rates that the core says.
+    fn enforce_rates(&mut self) {
+        let ids: Vec<_> = self.sim.nodes().map(|(id, _)| id).collect();
+        for id in ids {
+            match self.sim.node_mut(id) {
+                Some(AnyNode::Phone(phone)) => phone.enforce_rates(),
+                Some(AnyNode::Gnb(gnb)) => gnb.enforce_rates(),
+                Some(AnyNode::Upf(upf)) => upf.enforce_rates(),
+                _ => {}
+            }
+        }
     }
 
     /// What gNBs have to learn, because phones that move can now go where nobody went before.
@@ -389,12 +411,12 @@ fn directory(scenario: &Scenario, names: &BTreeMap<NodeId, String>) -> Directory
     let phones: Vec<_> = phones.chain(groups).collect();
     let others = names.iter();
     let others = others.filter_map(|(id, name)| Some((name.parse().ok()?, Row::one(*id))));
-    let mut names: BTreeMap<Name, Row> = others.collect();
+    let mut names: BTreeMap<Name, Row> = others.gather();
     names.extend(phones.iter().map(|(name, row)| ((*name).clone(), *row)));
     Directory {
         names,
         phones: phones.into_iter().map(|(_, row)| row).collect(),
-        hosts: servers.map(|it| (it.name, it.address)).collect(),
+        hosts: servers.map(|it| (it.name, it.address)).gather(),
     }
 }
 
@@ -443,7 +465,7 @@ fn traffic(
     for (name, group) in &scenario.groups {
         let sessions = group.portions.iter().map(|portion| {
             let traffic = portion.profile.traffic.as_ref()?;
-            Some(traffic.streams.values().map(|it| it.session).collect())
+            Some(traffic.streams.values().map(|it| it.session).gather())
         });
         let mix = group.mix(scenario.seed);
         found.insert_mixed(directory.find(name)?, mix, sessions.collect());
@@ -473,7 +495,7 @@ fn cells(scenario: &Scenario) -> BTreeMap<&Name, gnb::Cell> {
     let arfcn = scenario.radio.as_ref().map_or(0, |radio| radio.channel);
     let identities = physical_identities(&scenario.gnbs);
     let cells = identities.map(|pci| gnb::Cell { pci, arfcn });
-    scenario.gnbs.keys().zip(cells).collect()
+    scenario.gnbs.keys().zip(cells).gather()
 }
 
 /// The address on N3 of the gNB with this position. It is private, and nothing else in a
@@ -555,7 +577,7 @@ fn create_phone(
         concealment_key,
         slices: phone.requested_slices.clone(),
         movement,
-        enforces_rates: ENFORCES_RATES,
+        enforces_rates: scenario.enforces_rates(),
         traffic,
     })?)
 }

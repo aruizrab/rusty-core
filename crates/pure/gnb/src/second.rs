@@ -30,7 +30,7 @@ use rusty_core_codec::{
     },
 };
 use rusty_core_node::{NodeId, TimerId};
-use rusty_core_types::PduSessionId;
+use rusty_core_types::{Gather as _, PduSessionId};
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -145,10 +145,10 @@ impl Change {
     /// not say to which request they belong.
     fn is_answered_by(&self, answer: &SNodeModificationRequestAcknowledge) -> bool {
         let released = answer.changed.iter().flat_map(|it| &it.released);
-        let released: Sessions = released.copied().collect();
+        let released: Sessions = released.copied().gather();
         let mut added = added_by(answer);
         let refused = answer.not_changed.iter().flat_map(|it| &it.0);
-        let known: Sessions = added_by(answer).chain(refused.copied()).collect();
+        let known: Sessions = added_by(answer).chain(refused.copied()).gather();
         released == self.to_release
             && added.all(|session| self.to_add.contains(&session))
             && self.to_add.is_subset(&known)
@@ -288,7 +288,7 @@ impl Gnb {
                 gnb,
                 sessions,
             } => {
-                let sessions = (!sessions.is_empty()).then(|| sessions.into_iter().collect());
+                let sessions = (!sessions.is_empty()).then(|| sessions.into_iter().gather());
                 let own = self.connections.of_phone(phone);
                 let asked = own.ok_or(WRONG_STATE);
                 let asked = asked.and_then(|it| self.ask_second(it.ran_id, gnb, sessions, ctx));
@@ -353,7 +353,7 @@ impl Gnb {
             return Err(WRONG_STATE);
         }
         let sessions = sessions.or_else(|| now.map(|second| second.sessions.clone()));
-        let own: Sessions = self.sessions.of(id).map(|(session, _)| session).collect();
+        let own: Sessions = self.sessions.of(id).map(|(session, _)| session).gather();
         let sessions = sessions.unwrap_or_else(|| own.clone());
         if sessions.is_empty() || !sessions.is_subset(&own) {
             let cause = CauseRadioNetwork::UnknownPduSessionId;
@@ -427,7 +427,7 @@ impl Gnb {
         };
         let command = SecondGnbCommand::decode(&answer.container.0);
         let added = answer.added.as_deref().unwrap_or_default();
-        let sessions: Sessions = added.iter().map(|added| added.session).collect();
+        let sessions: Sessions = added.iter().map(|added| added.session).gather();
         // One that it takes twice or does not take either is not clear. Only its setup would have
         // failed (§8.3.1.4). Our choice is to do without this gNB, because the two would not agree.
         // The same goes for one without some of its flows.
@@ -610,8 +610,8 @@ impl Gnb {
         let Some(second) = pair.now.as_ref().filter(|_| !pair.is_busy()) else {
             return false;
         };
-        let to_add: Sessions = to_second.iter().copied().collect();
-        let to_release: Sessions = to_first.iter().copied().collect();
+        let to_add: Sessions = to_second.iter().copied().gather();
+        let to_release: Sessions = to_first.iter().copied().gather();
         let is_possible = to_release.is_subset(&second.sessions)
             && to_add.is_disjoint(&second.sessions)
             && to_add.iter().all(|it| self.sessions.get(id, *it).is_some());
@@ -695,7 +695,7 @@ impl Gnb {
             self.seconds.phones.remove(&id);
             return;
         };
-        let gone: Sessions = second.sessions.intersection(&pair.ended).copied().collect();
+        let gone: Sessions = second.sessions.intersection(&pair.ended).copied().gather();
         if gone == second.sessions {
             self.end_second(id, CauseRadioNetwork::NormalRelease, ctx);
         } else if !gone.is_empty() || !pair.changed.is_disjoint(&second.sessions) {
@@ -814,7 +814,7 @@ impl Gnb {
         let id = named.map(|(id, _)| id);
         let is_busy = named.is_none_or(|(id, pair)| pair.is_busy() || self.is_moving(id));
         let released = request.released.iter().flat_map(|released| &released.0);
-        let released: Sessions = released.copied().collect();
+        let released: Sessions = released.copied().gather();
         let second = id.and_then(|id| self.seconds.phones.get_mut(&id)?.now.as_mut());
         let has_all = (second.as_ref()).is_some_and(|it| released.is_subset(&it.sessions));
         let unknown = CauseRadioNetwork::UnknownPduSessionId;

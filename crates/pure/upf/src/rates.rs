@@ -12,7 +12,7 @@ use rusty_core_types::SmallMap;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    DropReason, Rules, Session, Upf,
+    DropReason, Event, Rules, Session, Upf,
     forwarding::{Orders, UserPacket},
 };
 
@@ -67,6 +67,11 @@ impl Session {
 }
 
 impl Upf {
+    /// From now on, it drops what is above the maximum rates.
+    pub const fn enforce_rates(&mut self) {
+        self.config.enforces_rates = true;
+    }
+
     /// Sends as much of a packet as the rates allow. Returns how much that is. [`Upf::sent`] has to
     /// be told afterwards.
     pub(crate) fn send_in_rate(
@@ -81,10 +86,9 @@ impl Upf {
         } else {
             packet.amount()
         };
-        if amount.packets == 0 {
-            return Err(DropReason::AboveRate);
+        if amount.packets > 0 {
+            self.send(orders, &packet.first(amount), ctx)?;
         }
-        self.send(orders, &packet.first(amount), ctx)?;
         Ok(amount)
     }
 
@@ -111,9 +115,18 @@ impl Upf {
             }
             session.rates = rates;
         }
-        let all = packet.amount();
-        if amount.packets < all.packets {
-            self.drop(Some(id), DropReason::AboveRate, all.minus(amount), ctx);
+        let amount = packet.amount().minus(amount);
+        if amount.packets == 0 {
+            return;
+        }
+        if let Some(session) = self.sessions.get_mut(&id) {
+            session.count(|traffic| traffic.dropped = traffic.dropped.plus(amount));
+            ctx.emit(|| Event::AboveRate {
+                session: id,
+                phone: session.rules().phones().first().copied(),
+                way,
+                amount,
+            });
         }
     }
 }
