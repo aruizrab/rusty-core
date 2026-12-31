@@ -115,6 +115,7 @@ fn add(bench: &mut Bench, gnb: NodeId, sessions: &[u8]) -> Vec<Did> {
         phone: PHONE,
         gnb,
         sessions: some(sessions),
+        hears: true,
     };
     operator(bench, command)
 }
@@ -401,6 +402,7 @@ fn a_command_that_makes_no_sense_changes_nothing() {
         phone: OTHER_PHONE,
         gnb: OTHER_GNB,
         sessions: vec![],
+        hears: true,
     };
     let refusal = Event::SecondGnbNotAdded {
         phone: OTHER_PHONE,
@@ -463,6 +465,129 @@ fn a_gnb_that_cannot_serve_a_phone_too_says_so() {
     assert_eq!(done, [unexpected(OTHER_GNB)]);
     let done = xn(&mut bench, THIRD_GNB, accept(2, &[5]));
     assert_eq!(done, [use_second(THIRD_GNB, 1, &[5])]);
+}
+
+/// What the phone says about gNBs that it could use too.
+fn hears(others: &[NodeId], is_weak: bool) -> Uplink {
+    let others = others.to_vec();
+    Uplink::HearsSecond { others, is_weak }
+}
+
+/// The best gNB that can do it gets all sessions (TS 37.340 §10.2.2).
+#[test]
+fn a_phone_gets_the_second_gnb_that_it_hears_well() {
+    let mut bench = with_sessions();
+    let done = says(&mut bench, hears(&[THIRD_GNB, OTHER_GNB], false));
+    let expected = to_gnb(THIRD_GNB, request(1, 0, &[5, 6]));
+    assert_eq!(done, [expected, requested(THIRD_GNB)]);
+    // It says so again before there is an answer.
+    let again = hears(&[THIRD_GNB, OTHER_GNB], false);
+    assert_eq!(says(&mut bench, again.clone()), []);
+    // The best one refuses, so it is the turn of the next one.
+    xn(&mut bench, THIRD_GNB, refuse(1));
+    let done = says(&mut bench, again);
+    let expected = to_gnb(OTHER_GNB, request(2, 1, &[5, 6]));
+    assert_eq!(done, [expected, requested(OTHER_GNB)]);
+}
+
+/// The first gNB waits longer each time.
+#[test]
+fn a_gnb_that_refuses_a_phone_is_not_asked_again_at_once() {
+    let mut bench = with_sessions();
+    let mut number = 0;
+    let mut asks = |bench: &mut Bench| {
+        let is_asked = !says(bench, hears(&[OTHER_GNB], false)).is_empty();
+        if is_asked {
+            number += 1;
+            xn(bench, OTHER_GNB, refuse(number));
+        }
+        is_asked
+    };
+    let seconds = 0..=20;
+    let asked = seconds.filter(|second| {
+        run_until(&mut bench, after(*second));
+        bench.save_and_load();
+        asks(&mut bench)
+    });
+    assert_eq!(asked.collect::<Vec<_>>(), [0, 1, 3, 7, 15]);
+}
+
+#[test]
+fn a_gnb_that_does_not_answer_or_loses_the_phone_is_not_asked_at_once() {
+    let mut bench = with_sessions();
+    says(&mut bench, hears(&[OTHER_GNB], false));
+    xn(&mut bench, OTHER_GNB, accept(1, &[5, 6]));
+    // The phone does not reach it.
+    says(&mut bench, LOST);
+    assert_eq!(says(&mut bench, hears(&[OTHER_GNB], false)), []);
+
+    let mut bench = shared(&[5, 6]);
+    xn(&mut bench, OTHER_GNB, stops());
+    assert_eq!(says(&mut bench, hears(&[OTHER_GNB], false)), []);
+
+    // It works, so what was before does not count any more.
+    let mut bench = with_sessions();
+    add(&mut bench, OTHER_GNB, &[]);
+    xn(&mut bench, OTHER_GNB, refuse(1));
+    add(&mut bench, OTHER_GNB, &[]);
+    xn(&mut bench, OTHER_GNB, accept(2, &[5, 6]));
+    says(&mut bench, USES);
+    leave_second(&mut bench);
+    xn(&mut bench, OTHER_GNB, is_released(2, Some(THERE)));
+    assert_ne!(says(&mut bench, hears(&[OTHER_GNB], false)), []);
+}
+
+/// TS 37.340 §10.4.2 and §10.5.2.
+#[test]
+fn a_phone_does_not_keep_a_second_gnb_that_it_hears_badly() {
+    let mut bench = shared(&[5, 6]);
+    assert_eq!(says(&mut bench, hears(&[], false)), []);
+    let done = says(&mut bench, hears(&[], true));
+    let cause = CauseRadioNetwork::HandoverDesirableForRadioReasons;
+    assert_eq!(done, ends(cause));
+
+    // Another one is better, and gets what the present one has.
+    for is_weak in [false, true] {
+        let mut bench = shared(&[5]);
+        let done = says(&mut bench, hears(&[THIRD_GNB], is_weak));
+        let expected = to_gnb(THIRD_GNB, request(2, 1, &[5]));
+        assert_eq!(done, [expected, requested(THIRD_GNB)]);
+        assert_eq!(second(&bench).map(|(gnb, _)| gnb), Some(OTHER_GNB));
+        // It does not take the phone, so the present one has to go only if it is weak.
+        xn(&mut bench, THIRD_GNB, refuse(2));
+        let done = says(&mut bench, hears(&[THIRD_GNB], is_weak));
+        assert_eq!(
+            done,
+            if is_weak {
+                Vec::from(ends(cause))
+            } else {
+                vec![]
+            }
+        );
+    }
+}
+
+#[test]
+fn a_phone_that_nobody_knows_has_no_connection() {
+    let mut bench = connected();
+    let done = says(&mut bench, hears(&[OTHER_GNB], true));
+    let expected = [to_phone(Downlink::NoConnection), unexpected(PHONE)];
+    assert_eq!(done, expected);
+}
+
+/// The phone would never reach it.
+#[test]
+fn a_gnb_that_the_phone_cannot_hear_is_not_asked() {
+    let mut bench = with_sessions();
+    let command = Command::AddSecond {
+        phone: PHONE,
+        gnb: OTHER_GNB,
+        sessions: vec![],
+        hears: false,
+    };
+    let cause = Some(radio(CauseRadioNetwork::TargetNotAllowed));
+    let done = operator(&mut bench, command);
+    assert_eq!(done, [not_added(OTHER_GNB, cause)]);
 }
 
 /// TS 38.423 §8.3.1.4 names some of these.
@@ -1405,7 +1530,9 @@ fn a_phone_that_goes_to_another_gnb_leaves_the_second_one() {
     let mut bench = shared(&[5]);
     let done = says(&mut bench, Uplink::HearsBetter(THIRD_GNB));
     assert_eq!(on_xn(done).len(), 1);
-    // Now nothing about the second gNB can start.
+    // Now nothing about the second gNB can start, or end because of the radio.
+    assert_eq!(says(&mut bench, hears(&[], true)), []);
+    assert_eq!(second(&bench), Some((OTHER_GNB, some(&[5]))));
     assert_eq!(move_sessions(&mut bench, &[6], &[]), [ignored()]);
     let done = add(&mut bench, OTHER_GNB, &[]);
     assert_eq!(done.len(), 1);
@@ -1613,6 +1740,21 @@ fn a_phone_that_rests_leaves_its_second_gnb() {
         "{done:?}"
     );
     assert_eq!(second(&bench), None);
+}
+
+/// What the phone heard before it knew that it should rest comes late.
+#[test]
+fn a_phone_that_rests_gets_no_second_gnb() {
+    let bench = connected_as(Config {
+        rest_after: Some(Duration::from_secs(2)),
+        ..config()
+    });
+    let mut bench = common::xn::with_session_on(bench);
+    bench.amf(may_rest());
+    let done = bench.run_until(after(4));
+    let rests = |did: &Did| matches!(did, Did::ToPhone(_, Downlink::Rest { .. }));
+    assert!(done.iter().any(rests), "{done:?}");
+    assert_eq!(bench.phone(PHONE, hears(&[OTHER_GNB], false)), []);
 }
 
 /// The second gNB says that a phone is quiet when the phone could rest there. For the end of its connection,

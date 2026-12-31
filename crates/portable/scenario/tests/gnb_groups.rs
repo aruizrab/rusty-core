@@ -36,6 +36,29 @@ fn problems(edits: &[(&str, &str)]) -> Vec<(u64, String)> {
         .collect()
 }
 
+/// Phones can use two gNBs of a group, which have a channel together.
+#[test]
+fn phones_can_use_two_gnbs_of_a_group() {
+    let channel = ("count: 5", "count: 5, channel: 650000");
+    let both = ("gnbs: [masts, town]", "gnbs: [masts], two_gnbs: 100%");
+    let scenario = Scenario::parse(&edited(&[channel, both])).expect("valid");
+    let channels = scenario
+        .gnbs
+        .values()
+        .map(|gnb| gnb.site.expect("a place").channel);
+    assert_eq!(
+        channels.collect::<Vec<_>>(),
+        [vec![Some(650_000); 5], vec![None]].concat()
+    );
+    // The name of the group says all that is wrong, once.
+    let alone = ("columns: 3}", "columns: 3}, xn: []");
+    let message = "these phones can use only one gNB, because `xn` of the others does not connect any two of them";
+    assert_eq!(problems(&[both, alone]), [(11, message.to_owned())]);
+    let outside = ("count: 5", "count: 5, channel: 99999");
+    let message = "the channel must be 100000 to 875000";
+    assert_eq!(problems(&[outside]), [(8, message.to_owned())]);
+}
+
 fn with_step(step: &str) -> String {
     let steps = format!("timeline:\n  extra: {step}\n");
     edited(&[("timeline:\n", &steps)])
