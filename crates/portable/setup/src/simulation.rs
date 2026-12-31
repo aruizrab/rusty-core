@@ -11,7 +11,7 @@ use rusty_core_codec::{
 };
 use rusty_core_gnb::{self as gnb, Gnb};
 use rusty_core_node::{EventId, NodeId, Observer, Time};
-use rusty_core_pcf::FlowsOfPhones;
+use rusty_core_pcf::{self as pcf, FlowsOfPhones};
 use rusty_core_radio::{Area, RadioMap};
 use rusty_core_scenario::{
     Action, Added, Gnb as GnbSection, Group, GroupTraffic, Name, NamedStep, Phone as PhoneSection,
@@ -32,6 +32,7 @@ use crate::{
     limits::{Limits, NetworkLimits, changes::Changes, limits_of, network_limits},
     measurements::Measurements,
     nas_ciphering, subscribers,
+    subscribers::allowances,
     timeline::{Addition, ByPhone, Change, Directory, Row, TIMELINE, TIMELINE_NAME, Timeline},
     user_plane::{self, EPOCH, N4_ADDRESS_OF_SMF},
 };
@@ -168,6 +169,7 @@ impl Simulation {
             session_inactivity_timer: network.session_inactivity_timer,
             rest: rest(scenario),
             subscribers: subscribers(scenario)?,
+            allowances: allowances(scenario),
             home_network_keys: home_network_key.into_iter().gather(),
             allowed_gnbs: None,
             limits: None,
@@ -344,6 +346,10 @@ impl Simulation {
         }
         if let Some(AnyNode::Udm(udm)) = self.sim.node_mut(UDM) {
             udm.add_subscribers(subscribers.clone());
+        }
+        for (supi, allowance) in allowances(new) {
+            let command = pcf::Command::AddAllowance { supi, allowance }.into();
+            (self.sim).send_because(Some(event), [TIMELINE, PCF], command, observer);
         }
         if new.enforces_rates() {
             self.enforce_rates();

@@ -14,8 +14,8 @@ use rusty_core_codec::{
         Request, RequestId,
         namf::{self, N1N2MessageTransfer},
         npcf::{
-            self, Counting, CreateSmPolicy, DeleteSmPolicy, SessionRule, SmPolicy, SmPolicyRef,
-            UpdateNotify, Used,
+            self, Counting, CreateSmPolicy, DeleteSmPolicy, Monitoring, SessionRule, SmPolicy,
+            SmPolicyRef, UpdateNotify, Used,
         },
         nsmf::{SmContextRef, ToGnb, Updated},
     },
@@ -48,8 +48,12 @@ pub(super) struct Policy {
     terms: Terms,
     /// What they should go by.
     wanted: Terms,
-    /// After how many octets the PCF wants to hear of them, if at all.
-    pub(super) threshold: Option<u64>,
+    /// Whether the PCF wants nothing to pass.
+    pub(super) is_stopped: bool,
+    /// Whether the UPF lets packets pass, or will.
+    pub(super) has_open_gates: bool,
+    /// How the PCF wants the usage counted, if at all.
+    pub(super) monitoring: Option<Monitoring>,
     /// Whether the phone or the gNB may know something else than `terms`, because a change was
     /// not finished.
     is_unsure: bool,
@@ -68,6 +72,7 @@ pub(super) struct Notice {
     id: RequestId,
     policy: SmPolicyRef,
     decision: Decision,
+    is_stopped: bool,
     counting: Option<Counting>,
 }
 
@@ -94,7 +99,9 @@ impl Policy {
             at_upf: AtUpf::both(&terms.flows),
             wanted: terms.clone(),
             terms,
-            threshold: None,
+            is_stopped: false,
+            has_open_gates: true,
+            monitoring: None,
             is_unsure: false,
             last_notice: None,
             modification: None,
@@ -170,7 +177,7 @@ impl Smf {
                     // Nobody waits for it any more, so nobody would ever delete it. But the
                     // answer that a session goes by can arrive twice.
                     (None, Ok(policy)) if !self.goes_by(policy.reference) => {
-                        self.delete_policy(policy.reference, None, ctx);
+                        self.delete_policy(policy.reference, Vec::new(), ctx);
                     }
                     (None, _) => {}
                 }
@@ -225,30 +232,38 @@ impl Smf {
             create,
             terms,
             newer,
-        } = session.stage.clone()
+        } = &mut session.stage
         else {
             return;
         };
+        let (create, terms, newer) = (*create, terms.clone(), newer.take());
         let terms = match result {
             Ok(SmPolicy {
                 reference,
                 decision,
-                threshold: first_threshold,
+                is_stopped,
+                monitoring: first,
                 flows,
             }) => {
                 let newer = newer.filter(|notice| notice.policy == reference);
                 let last_notice = newer.as_ref().map(|notice| notice.id);
                 let counting = newer.as_ref().and_then(|notice| notice.counting);
-                let first = Decision {
+                let decision = Decision {
                     session: decision,
                     flows,
                 };
-                let decision = newer.map_or(first, |notice| notice.decision);
+                let (decision, is_stopped) = newer.map_or((decision, is_stopped), |notice| {
+                    (notice.decision, notice.is_stopped)
+                });
                 let decided = terms.with(decision, &terms, Numbers::default());
                 // Also if the SMF cannot do that, because then the PCF has to forget it.
                 let mut policy = Policy::new(reference, decided.clone().unwrap_or(terms));
                 policy.last_notice = last_notice;
-                policy.threshold = counting.map_or(first_threshold, |it| it.threshold);
+                policy.monitoring = counting.map_or(first, |counting| {
+                    let latest = first.into_iter().chain(counting.monitoring);
+                    latest.max_by_key(|monitoring| monitoring.number)
+                });
+                policy.is_stopped = is_stopped;
                 session.policy = Some(Box::new(policy));
                 decided.ok_or_else(Refusal::unusable_policy)
             }
@@ -282,12 +297,13 @@ impl Smf {
             decided.ok_or(npcf::Error::RulePermanentError)?;
             // It may say nothing about counting, although an earlier one did.
             let earlier = newer.as_ref().and_then(|newer| newer.counting);
-            *newer = Some(Notice {
+            *newer = Some(Box::new(Notice {
                 id,
                 policy: update.policy,
                 decision,
+                is_stopped: update.is_stopped,
                 counting: update.counting.or(earlier),
-            });
+            }));
             return Ok(());
         }
         let policy = session.policy.as_deref_mut();
@@ -299,8 +315,10 @@ impl Smf {
         policy.last_notice = Some(id);
         let wanted = policy.wanted.with(decision, &policy.terms, policy.told);
         policy.wanted = wanted.ok_or(npcf::Error::RulePermanentError)?;
-        if let Some(Counting { threshold }) = update.counting {
-            self.count_as_noticed(update.context, threshold, ctx);
+        policy.is_stopped = update.is_stopped;
+        self.change_gates(update.context, ctx);
+        if let Some(Counting { monitoring }) = update.counting {
+            self.count_until(update.context, monitoring, ctx);
         }
         Ok(())
     }
@@ -310,7 +328,7 @@ impl Smf {
     pub(super) fn delete_policy(
         &mut self,
         policy: SmPolicyRef,
-        used: Option<Used>,
+        used: Vec<Used>,
         ctx: &mut Ctx<'_, Self>,
     ) {
         let Some(pcf) = self.config.pcf else {
@@ -367,7 +385,7 @@ impl Smf {
         let plane = self.data_sessions.user_planes.get(&seid);
         let plane = plane.ok_or(NotSent::UnknownSession)?;
         let tunnel = session.for_gnb.as_ref().and_then(rules::tunnel_of);
-        let counts = self.data_sessions.counting.is_counted(seid);
+        let monitoring = self.data_sessions.counting.monitoring(seid);
         let change = OtherFlows {
             before: mem::replace(&mut policy.at_upf, flows.clone()),
             after: flows,
@@ -375,7 +393,8 @@ impl Smf {
             dnn: plane.dnn.clone(),
             tunnel: tunnel.ok_or(NotSent::UnknownSession)?,
             ambr: policy.terms.ambr,
-            counts,
+            monitoring,
+            is_open: policy.has_open_gates,
         };
         self.change_plane(seid, PlaneChange::Flows(Box::new(change)), ctx)
     }

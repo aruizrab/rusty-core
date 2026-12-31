@@ -97,6 +97,16 @@ pub(crate) enum Order {
     },
     NetworkDeregister,
     NetworkCloseSession(PduSessionId),
+    ChangeData(DataChange),
+}
+
+/// What happens to the data that the contract of a phone includes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) enum DataChange {
+    Add(u64),
+    /// All that is left if there is no number.
+    UseUp(Option<u64>),
+    Renew,
 }
 
 impl Planned {
@@ -473,6 +483,9 @@ impl Order {
             Action::NetworkCloseSession(session) => {
                 return Ok(Self::NetworkCloseSession(*session));
             }
+            Action::AddData(amount) => return Ok(Self::ChangeData(DataChange::Add(*amount))),
+            Action::UseUpData(amount) => return Ok(Self::ChangeData(DataChange::UseUp(*amount))),
+            Action::RenewData => return Ok(Self::ChangeData(DataChange::Renew)),
             Action::Misbehave(misbehavior) => {
                 return Ok(Self::Misbehave {
                     how: match misbehavior.how {
@@ -567,6 +580,15 @@ impl Order {
                     cause: RELEASED,
                 };
                 (SMF, command.into())
+            }
+            Self::ChangeData(change) => {
+                let supi = supi(phone);
+                let command = match *change {
+                    DataChange::Add(amount) => pcf::Command::AddData { supi, amount },
+                    DataChange::UseUp(amount) => pcf::Command::UseUpData { supi, amount },
+                    DataChange::Renew => pcf::Command::RenewData { supi },
+                };
+                (PCF, command.into())
             }
         }
     }

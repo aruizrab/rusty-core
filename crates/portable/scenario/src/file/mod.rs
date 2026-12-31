@@ -26,6 +26,7 @@ use crate::{
 
 mod changes;
 mod contracts;
+mod data;
 mod drawn;
 mod flows;
 mod functions;

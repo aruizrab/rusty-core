@@ -1671,7 +1671,16 @@ fn xnap_end_of_second() -> Vec<xnap::Message> {
         xnap::SNodeChangeConfirm {
             first_id,
             second_id,
-            moved: Some(xnap::AfterChange(forwarded())),
+            moved: Some(xnap::AfterChange(vec![
+                xnap::ChangedSession {
+                    session: session(5),
+                    forwarding: added_session().forwarding,
+                },
+                xnap::ChangedSession {
+                    session: session(6),
+                    forwarding: None,
+                },
+            ])),
             diagnostics: Some(diagnostics()),
         }
         .into(),

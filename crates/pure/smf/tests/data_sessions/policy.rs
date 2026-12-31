@@ -164,7 +164,8 @@ impl Core {
         let result = result.map(|decision| SmPolicy {
             reference: reference(),
             decision,
-            threshold: None,
+            is_stopped: false,
+            monitoring: None,
             flows: vec![],
         });
         let answer = npcf::Message::CreateSmPolicyResponse(request.respond(result));
@@ -232,6 +233,7 @@ impl Core {
             policy,
             context,
             decision,
+            is_stopped: false,
             counting: None,
             flows: vec![],
         });
@@ -269,7 +271,7 @@ impl Core {
 fn deletes(message: &Message) -> bool {
     let policy = reference();
     matches!(message, Message::Npcf(npcf::Message::DeleteSmPolicy(request))
-        if request.operation == DeleteSmPolicy { policy, used: None })
+        if request.operation == DeleteSmPolicy { policy, used: vec![] })
 }
 
 /// TS 23.502 §4.3.2.2.1, step 7b.
@@ -414,6 +416,7 @@ fn a_change_can_overtake_the_answer() {
         policy: reference(),
         context,
         decision: rule(20, 1),
+        is_stopped: false,
         counting: None,
         flows: vec![],
     };
@@ -436,6 +439,7 @@ fn a_change_of_another_policy_does_not_overtake_the_answer() {
         },
         context: request.operation.notify,
         decision: rule(20, 8),
+        is_stopped: false,
         counting: None,
         flows: vec![],
     };
@@ -456,6 +460,7 @@ fn a_late_notice_does_not_bring_an_old_policy_back() {
         policy: reference(),
         context,
         decision: rule(megabits, 9),
+        is_stopped: false,
         counting: None,
         flows: vec![],
     };
@@ -830,6 +835,7 @@ fn a_change_waits_for_the_end_of_a_handover() {
             gnb: None,
             user_plane: None,
             handover: Some(to),
+            location: None,
             release: None,
             after: None,
         };
@@ -872,6 +878,7 @@ fn a_change_starts_when_a_handover_fails() {
                 gnb: Some(answer.clone()),
                 user_plane: None,
                 handover: Some(HandoverState::Prepared),
+                location: None,
                 release: None,
                 after: None,
             },
@@ -906,6 +913,7 @@ fn the_smf_says_what_it_cannot_do() {
         policy: reference(),
         context,
         decision: rule(20, 9),
+        is_stopped: false,
         counting: None,
         flows: vec![],
     };

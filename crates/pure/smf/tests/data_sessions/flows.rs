@@ -1,6 +1,6 @@
 //! Flows for some packets of a session, which the PCF asks for.
 
-use std::collections::BTreeSet;
+use std::{collections::BTreeSet, slice::from_ref};
 
 use rusty_core_codec::{
     nas::sm::{
@@ -9,7 +9,7 @@ use rusty_core_codec::{
     },
     ngap::{CauseNas, ModifyRequestTransfer, QosFlow, SetupRequestTransfer},
     pfcp::{CreatePdr, SourceInterface, UrrId},
-    sbi::npcf::{self, Counting, CreateSmPolicy, FlowRule, SmPolicy, UpdateNotify},
+    sbi::npcf::{self, Counting, CreateSmPolicy, FlowRule, Monitoring, SmPolicy, UpdateNotify},
     session::{BitRate, FlowRates, PacketsOf},
 };
 
@@ -51,6 +51,15 @@ fn call(port: u16, kbps: u64) -> FlowRule {
             maximum_uplink: rate(kbps * 2),
         }),
         ..game(port)
+    }
+}
+
+/// The PCF counts under this key, and decides this for the so-manieth time.
+fn until(number: u64, key: u32, threshold: u64) -> Monitoring {
+    Monitoring {
+        key,
+        threshold,
+        number,
     }
 }
 
@@ -116,19 +125,21 @@ impl Core {
     }
 
     fn decide_flows(&mut self, request: &Request<CreateSmPolicy>, flows: Vec<FlowRule>) {
-        self.decide_flows_and_count(request, flows, None);
+        self.decide_all(request, flows, None, false);
     }
 
-    fn decide_flows_and_count(
+    fn decide_all(
         &mut self,
         request: &Request<CreateSmPolicy>,
         flows: Vec<FlowRule>,
-        threshold: Option<u64>,
+        monitoring: Option<Monitoring>,
+        is_stopped: bool,
     ) {
         let answer = npcf::Message::CreateSmPolicyResponse(request.respond(Ok(SmPolicy {
             reference: reference(),
             decision: rule(100, 9),
-            threshold,
+            is_stopped,
+            monitoring,
             flows,
         })));
         self.network.arrive_at_smf(PCF, answer);
@@ -136,16 +147,17 @@ impl Core {
 
     /// A session that works. Returns what the phone and the gNB were told too.
     fn opened_with(flows: Vec<FlowRule>) -> (Self, SmContextRef, Request<N1N2MessageTransfer>) {
-        Self::opened_and_counted(flows, None)
+        Self::opened_as(flows, None, false)
     }
 
-    fn opened_and_counted(
+    fn opened_as(
         flows: Vec<FlowRule>,
-        threshold: Option<u64>,
+        monitoring: Option<Monitoring>,
+        is_stopped: bool,
     ) -> (Self, SmContextRef, Request<N1N2MessageTransfer>) {
         let mut core = with_pcf();
         let request = core.asked();
-        core.decide_flows_and_count(&request, flows, threshold);
+        core.decide_all(&request, flows, monitoring, is_stopped);
         let [created, transfer] = <[_; 2]>::try_from(core.sent()).unwrap();
         let Message::Nsmf(nsmf::Message::CreateSmContextResponse(created)) = created.1 else {
             panic!("{created:?}");
@@ -170,6 +182,7 @@ impl Core {
             policy: reference(),
             context,
             decision: rule(megabits, 9),
+            is_stopped: false,
             counting: None,
             flows,
         });
@@ -491,6 +504,7 @@ fn rules_that_the_smf_cannot_follow_are_refused() {
             policy: reference(),
             context,
             decision: rule(20, 9),
+            is_stopped: false,
             counting: None,
             flows: flows.clone(),
         };
@@ -512,17 +526,19 @@ fn rules_that_the_smf_cannot_follow_are_refused() {
 /// What the phone uses in any flow counts, whatever comes first.
 #[test]
 fn all_flows_are_counted() {
-    let counted = |core: &Core| {
+    let counted_under = |core: &Core, key| {
         let pdrs: Vec<_> = core.rules().pdrs.values().collect();
-        let counted = pdrs.iter().filter(|pdr| pdr.urrs == [UrrId(1)]);
+        let counted = pdrs.iter().filter(|pdr| pdr.urrs == [UrrId(key)]);
         (counted.count(), pdrs.len())
     };
-    let count = |core: &mut Core, context, threshold| {
+    let counted = |core: &Core| counted_under(core, 1);
+    let count = |core: &mut Core, context, monitoring| {
         let update = UpdateNotify {
             policy: reference(),
             context,
             decision: rule(100, 9),
-            counting: Some(Counting { threshold }),
+            is_stopped: false,
+            counting: Some(Counting { monitoring }),
             flows: vec![game(500), call(600, 64)],
         };
         assert_eq!(core.notify(update).0, Ok(()));
@@ -530,7 +546,7 @@ fn all_flows_are_counted() {
     };
 
     // From the start, and then with one flow more.
-    let (mut core, context, _) = Core::opened_and_counted(vec![game(500)], Some(1000));
+    let (mut core, context, _) = Core::opened_as(vec![game(500)], Some(until(1, 1, 1000)), false);
     assert_eq!(counted(&core), (4, 4));
     core.want_flows(context, 100, vec![game(500), call(600, 64)]);
     // Nobody sends in the new flow to the phone until it knows it.
@@ -541,8 +557,74 @@ fn all_flows_are_counted() {
     // Only later.
     let (mut core, context, _) = Core::opened_with(vec![game(500), call(600, 64)]);
     assert_eq!(counted(&core), (0, 6));
-    count(&mut core, context, Some(1000));
+    count(&mut core, context, Some(until(1, 1, 1000)));
     assert_eq!(counted(&core), (6, 6));
-    count(&mut core, context, Some(2000));
+    count(&mut core, context, Some(until(2, 1, 2000)));
     assert_eq!(counted(&core), (6, 6));
+    // A new period.
+    count(&mut core, context, Some(until(3, 2, 2000)));
+    assert_eq!(counted_under(&core, 2), (6, 6));
+    core.want_flows(context, 100, vec![game(500), call(600, 64), game(700)]);
+    assert_eq!(counted_under(&core, 2), (7, 7));
+}
+
+/// Included data that is used up stops all flows, also those with a guaranteed rate, for which the rule with
+/// the rate of the session does not count.
+#[test]
+fn nothing_passes_in_any_flow_once_the_pcf_stops_it() {
+    /// For how many of the detection rules packets pass, and how many there are.
+    fn open(core: &Core) -> (usize, usize) {
+        let rules = core.rules();
+        let passes = |pdr: &&CreatePdr| {
+            let mut gates = pdr.qers.iter().map(|id| rules.qers[id].gate);
+            gates.all(|gate| {
+                assert_eq!(gate.uplink_open, gate.downlink_open);
+                gate.uplink_open
+            })
+        };
+        let all = rules.pdrs.len();
+        (rules.pdrs.values().filter(passes).count(), all)
+    }
+    let change = |core: &mut Core, context, is_stopped, flows: &[FlowRule]| {
+        let update = UpdateNotify {
+            policy: reference(),
+            context,
+            decision: rule(100, 9),
+            is_stopped,
+            counting: None,
+            flows: flows.to_vec(),
+        };
+        let (answer, sent) = core.notify(update);
+        assert_eq!(answer, Ok(()));
+        core.network.run(Duration::ZERO);
+        sent.len()
+    };
+    let flows = [game(500), call(600, 64)];
+
+    let (mut core, context, _) = Core::opened_with(flows.to_vec());
+    assert_eq!(open(&core), (6, 6));
+    // Neither the phone nor the gNB hears of it.
+    assert_eq!(change(&mut core, context, true, &flows), 0);
+    assert_eq!(open(&core), (0, 6));
+    assert_eq!(change(&mut core, context, false, &flows), 0);
+    assert_eq!(open(&core), (6, 6));
+
+    // Flows come while nothing passes, and with the end of that.
+    for flow in [game(500), call(600, 64)] {
+        for from_the_start in [true, false] {
+            let (mut core, context, _) = Core::opened_as(vec![], None, from_the_start);
+            assert_eq!(open(&core), if from_the_start { (0, 2) } else { (2, 2) });
+            assert_eq!(change(&mut core, context, true, from_ref(&flow)), 1);
+            assert_eq!(open(&core), (0, 3), "{flow:?}");
+            change(&mut core, context, false, from_ref(&flow));
+            assert_eq!(open(&core), (3, 3), "{flow:?}");
+        }
+        // They go meanwhile.
+        let (mut core, context, _) = Core::opened_as(vec![flow], None, true);
+        assert_eq!(open(&core), (0, 4));
+        change(&mut core, context, true, &[]);
+        assert_eq!(open(&core), (0, 3));
+        change(&mut core, context, false, &[]);
+        assert_eq!(open(&core), (3, 3));
+    }
 }

@@ -14,7 +14,7 @@ use rusty_core_data_network::{self as data_network, DataNetwork};
 use rusty_core_eir::{self as eir, Eir};
 use rusty_core_node::NodeId;
 use rusty_core_nssf::{self as nssf, Nssf};
-use rusty_core_pcf::{FlowsOfPhones, Pcf};
+use rusty_core_pcf::{Allowance, FlowsOfPhones, Pcf};
 use rusty_core_scenario::UserTraffic;
 use rusty_core_smf::UpfChoice;
 use rusty_core_types::{
@@ -80,6 +80,8 @@ pub(crate) struct Core<'a> {
     /// Whether gNBs may let phones rest.
     pub(crate) rest: amf::Rest,
     pub(crate) subscribers: BTreeMap<Supi, Subscriber>,
+    /// How much data the contracts of phones include, for those that include some.
+    pub(crate) allowances: Vec<(Supi, Allowance)>,
     pub(crate) home_network_keys: BTreeMap<NonZeroU8, HomeNetworkKey>,
     /// The gNBs that may attach, or all.
     pub(crate) allowed_gnbs: Option<BTreeSet<GnbId>>,
@@ -118,6 +120,7 @@ impl Core<'_> {
             session_inactivity_timer,
             rest,
             subscribers,
+            allowances,
             home_network_keys,
             allowed_gnbs,
             limits,
@@ -166,18 +169,8 @@ impl Core<'_> {
             ),
             epoch,
         );
-        let hosts = servers.iter().map(|server| {
-            let host = DataNetwork::new(data_network::Config {
-                // Each UPF knows itself which servers it reaches.
-                upfs: upfs.iter().map(|upf| upf.node).gather(),
-                host: server.address,
-                // Only simulated phones send any. Strangers could ask for more than there is time for.
-                takes_orders: !checks_senders,
-            });
-            let host = AnyNode::DataNetwork(Box::new(host));
-            (server.node, server.name.clone(), host)
-        });
-        let hosts: Vec<_> = hosts.collect();
+        // Only simulated phones say what to send. Strangers could ask for more than there is time for.
+        let hosts = hosts(&servers, &upfs, !checks_senders);
         let upfs = upfs.into_iter().map(|place| {
             let (node, name) = (place.node, place.name.clone());
             let does = (checks_senders, enforces_rates);
@@ -200,7 +193,9 @@ impl Core<'_> {
             nodes.push((NSSF, NSSF_NAME.to_owned(), AnyNode::Nssf(Box::new(nssf))));
         }
         if has_pcf {
-            let pcf = AnyNode::Pcf(Box::new(Pcf::with_flows(flows)));
+            let mut pcf = Pcf::with_allowances(allowances);
+            pcf.know_flows(flows);
+            let pcf = AnyNode::Pcf(Box::new(pcf));
             nodes.push((PCF, PCF_NAME.to_owned(), pcf));
         }
         if let Some(prohibited) = prohibited_devices {
@@ -209,4 +204,23 @@ impl Core<'_> {
         }
         Ok(nodes)
     }
+}
+
+/// The servers in the data network. `takes_orders` says whether phones can tell them what to send.
+fn hosts(
+    servers: &[Server],
+    upfs: &[UpfPlace],
+    takes_orders: bool,
+) -> Vec<(NodeId, String, AnyNode)> {
+    let hosts = servers.iter().map(|server| {
+        let host = DataNetwork::new(data_network::Config {
+            // Each UPF knows itself which servers it reaches.
+            upfs: upfs.iter().map(|upf| upf.node).gather(),
+            host: server.address,
+            takes_orders,
+        });
+        let host = AnyNode::DataNetwork(Box::new(host));
+        (server.node, server.name.clone(), host)
+    });
+    hosts.collect()
 }

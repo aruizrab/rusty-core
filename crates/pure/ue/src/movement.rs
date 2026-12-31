@@ -498,6 +498,7 @@ impl Phone {
         moving.arrival = Some(ctx.set_timer(T304, Timer::Arrival));
         if let State::Registered(registered) = &mut self.state {
             registered.sessions.deactivate(without);
+            registered.handed_over();
         }
         let arrive = Uplink::Arrive {
             identity: command.identity,

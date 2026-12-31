@@ -6,6 +6,7 @@
     reason = "clippy.toml allows it in tests, but not in what tests call"
 )]
 
+use core::slice::from_ref;
 use core::time::Duration;
 use std::collections::BTreeMap;
 
@@ -24,10 +25,16 @@ use rusty_core_codec::{
 };
 use rusty_core_node::{EventKind, NodeId, Observer, RunEvent, Time};
 use rusty_core_pcf::{
-    Change, Command, Event, FlowsOfKind, FlowsOfPhones, FlowsOfSessions, Limit, Message, Pcf, Timer,
+    Allowance, Change, Command, Event, FlowsOfKind, FlowsOfPhones, FlowsOfSessions, Limit, Message,
+    Pcf, Then, Timer,
 };
 use rusty_core_sim::Sim;
 use rusty_core_types::{PduSessionId, SmallMap, Snssai, Supi};
+
+#[path = "pcf/allowance.rs"]
+mod allowance;
+#[path = "pcf/notices.rs"]
+mod notices;
 
 const PCF: NodeId = NodeId::new(1, 0);
 const SMF: NodeId = NodeId::new(2, 0);
@@ -105,6 +112,25 @@ impl Network {
         let mut sim = Sim::new(1);
         sim.insert(PCF, pcf, Time::ZERO).unwrap();
         Self(sim, 100)
+    }
+
+    /// Time passes.
+    fn wait(&mut self, time: Duration) -> Log {
+        let mut log = Log::default();
+        self.0.run_until(self.0.now().after(time), &mut log);
+        log
+    }
+
+    /// The PCF starts again, and has what is on its disk.
+    fn restarted_after(self, pause: Duration) -> (Self, Log) {
+        let mut pcf = Pcf::new();
+        rusty_core_node::Node::restart_after(&mut pcf, self.0.node(PCF).unwrap());
+        let mut sim = Sim::new(1);
+        let now = self.0.now().after(pause);
+        sim.insert(PCF, pcf, now).unwrap();
+        let mut log = Log::default();
+        sim.run_until(now, &mut log);
+        (Self(sim, self.1), log)
     }
 
     /// The number of the next question.
@@ -187,7 +213,10 @@ impl Network {
     }
 
     fn delete(&mut self, policy: SmPolicyRef) -> Result<(), Error> {
-        let operation = DeleteSmPolicy { policy, used: None };
+        let operation = DeleteSmPolicy {
+            policy,
+            used: vec![],
+        };
         let log = self.send(
             SMF,
             npcf::Message::DeleteSmPolicy(Request { id: ID, operation }),
@@ -211,7 +240,7 @@ impl Network {
             sessions,
         };
         assert_eq!(log.reported, [changed]);
-        notices(log)
+        told(log)
     }
 
     fn revert(&mut self, sst: u8) -> Vec<(NodeId, Request<UpdateNotify>)> {
@@ -220,7 +249,7 @@ impl Network {
         let sessions = u32::try_from(log.sent.len()).unwrap();
         let reverted = Event::PolicyReverted { slice, sessions };
         assert_eq!(log.reported, [reverted]);
-        notices(log)
+        told(log)
     }
 
     fn answer(&mut self, smf: NodeId, id: RequestId, result: Result<(), Error>) -> Vec<Event> {
@@ -253,7 +282,7 @@ fn context(phone: u32, number: u8) -> SmContextRef {
     SmContextRef(u64::from(phone) * 100 + u64::from(number))
 }
 
-fn notices(log: Log) -> Vec<(NodeId, Request<UpdateNotify>)> {
+fn told(log: Log) -> Vec<(NodeId, Request<UpdateNotify>)> {
     let notices = log.sent.into_iter().map(|(to, message)| match message {
         npcf::Message::UpdateNotify(request) => (to, request),
         other => panic!("unexpected {other:?}"),
@@ -321,6 +350,7 @@ fn open_sessions_follow_a_change_of_their_slice() {
         policy: policy.reference,
         context: context(phone, 5),
         decision,
+        is_stopped: false,
         counting: None,
         flows: vec![],
     };
@@ -419,7 +449,7 @@ fn sessions_of_chosen_phones_have_flows_of_their_own() {
         let log = network.send(OPERATOR, Command::SetFlows(flows));
         let sessions = u32::try_from(log.sent.len()).unwrap();
         assert_eq!(log.reported, [Event::FlowsChanged { sessions }]);
-        of(notices(log))
+        of(told(log))
     };
     // One loses its flow, one gets some, and phone 4 has no session yet.
     let expected = [
@@ -436,7 +466,29 @@ fn sessions_of_chosen_phones_have_flows_of_their_own() {
     of_kind.in_slices.insert(slice(2), in_session(&[&better]));
     let expected = [(supi(2), session(5), subscribed(), vec![better])];
     assert_eq!(set(third), expected);
-    assert_eq!(network.create(4, 5, 2).flows, [call]);
+    assert_eq!(network.create(4, 5, 2).flows, from_ref(&call));
+
+    // Its data is used up. The flows stay, so that they are there again when it gets more.
+    let allowance = Allowance {
+        included: 1000,
+        used_before: 0,
+        renews_every: None,
+        first_renewal: None,
+        then: Then::Stop,
+    };
+    let supi = supi(4);
+    network.send(OPERATOR, Command::AddAllowance { supi, allowance });
+    for (command, is_stopped) in [
+        (Command::UseUpData { supi, amount: None }, true),
+        (Command::AddData { supi, amount: 500 }, false),
+    ] {
+        let told = told(network.send(OPERATOR, command));
+        let [(_, notice)] = &told[..] else {
+            panic!("{told:?}");
+        };
+        assert_eq!(notice.operation.is_stopped, is_stopped);
+        assert_eq!(notice.operation.flows, from_ref(&call));
+    }
 }
 
 #[test]
@@ -472,14 +524,18 @@ fn reports_of_used_data_stop() {
     unknown.number += 1;
     let error = Error::PolicyAssociationNotFound;
     for (policy, result, reported) in [
-        (known, Ok(Counting { threshold: None }), vec![]),
+        (known, Ok(Counting { monitoring: None }), vec![]),
         (unknown, Err(error), vec![Event::Refused(error)]),
     ] {
         let used = Used {
+            key: 1,
             uplink: 1,
             downlink: 2,
         };
-        let operation = UpdateSmPolicy { policy, used };
+        let operation = UpdateSmPolicy {
+            policy,
+            used: vec![used],
+        };
         let request = npcf::Message::UpdateSmPolicy(Request { id: ID, operation });
         let log = network.send(SMF, request);
         let answer = npcf::Message::UpdateSmPolicyResponse(Response { id: ID, result });
@@ -498,6 +554,7 @@ fn keeps_nothing_about_sessions_that_are_gone() {
         let state_of = state.as_object_mut().unwrap();
         let others = ["peers", "questions"];
         state_of.retain(|key, _| !key.starts_with("next") && !others.contains(&key.as_str()));
+        state["notices"].as_object_mut().unwrap().remove("next");
         state
     };
     let empty = state(&Network::new());
@@ -554,6 +611,7 @@ fn drops_what_only_a_pcf_can_say() {
                 policy: policy.reference,
                 context: context(1, 5),
                 decision: subscribed(),
+                is_stopped: false,
                 counting: None,
                 flows: vec![],
             },
@@ -711,7 +769,11 @@ fn an_smf_that_restarted_loses_its_policies() {
     assert_eq!(network.sessions(), 2);
     // It waits only for the answer of the other one.
     let state = serde_json::to_value(network.0.node(PCF).unwrap()).unwrap();
-    assert_eq!(state["notices"].as_object().unwrap().len(), 1, "{state}");
+    assert_eq!(
+        state["notices"]["waiting"].as_object().unwrap().len(),
+        1,
+        "{state}"
+    );
     let told = network.revert(1);
     let told: Vec<_> = told
         .iter()
@@ -775,7 +837,7 @@ mod phones {
     }
 
     /// The same with this number of the request.
-    fn ask_with(
+    pub(super) fn ask_with(
         network: &mut Network,
         id: RequestId,
         life: u64,
@@ -907,7 +969,7 @@ mod phones {
         assert_eq!(end(&mut network), []);
         let state = serde_json::to_value(network.0.node(PCF).unwrap()).unwrap();
         assert_eq!(state["phones"]["known"], serde_json::json!({}));
-        assert_eq!(state["phones"]["notices"], serde_json::json!({}));
+        assert_eq!(state["notices"]["waiting"], serde_json::json!({}));
     }
 
     /// The answer may have been lost. A phone that is at another AMF has a new policy.
@@ -1003,7 +1065,7 @@ mod phones {
         assert_eq!(reported, [Event::PeerRestarted(AMF)]);
         assert_eq!(count(&network), 2);
         let state = serde_json::to_value(network.0.node(PCF).unwrap()).unwrap();
-        let open = state["phones"]["notices"].as_object().unwrap().len();
+        let open = state["notices"]["waiting"].as_object().unwrap().len();
         assert_eq!(open, 1, "{state}");
         let told = end(&mut network);
         let told: Vec<_> = told.iter().map(|(_, it)| it.operation.policy).collect();

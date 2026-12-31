@@ -6,7 +6,7 @@
 //! of each rule can be told apart everywhere.
 
 use alloc::{boxed::Box, vec::Vec};
-use core::net::Ipv4Addr;
+use core::{iter, net::Ipv4Addr};
 
 use rusty_core_codec::{
     nas::sm::{self as nas, FlowChange, FlowDescription, PacketFilter, QosRule, RuleChange},
@@ -15,7 +15,7 @@ use rusty_core_codec::{
         CreatePdr, CreateQer, LocalTunnel, PdrId, QerId, RemovePdr, RemoveQer, SdfFilter,
         SessionModificationRequest, Tunnel, UpdatePdr, UpdateQer,
     },
-    sbi::npcf::FlowRule,
+    sbi::npcf::{FlowRule, Monitoring},
     session::{Ambr, FlowRates, PacketsOf},
 };
 use rusty_core_types::{Dnn, Qfi, SmallMap};
@@ -23,7 +23,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     OwnFlow,
-    rules::{self, FLOW, MARK, MEASURE, SESSION},
+    rules::{self, FLOW, MARK, SESSION},
 };
 
 /// The most packet filters that all these flows of a session can have. The phone has room for 16 if it
@@ -246,6 +246,15 @@ impl AtUpf {
         uplink.chain(downlink).collect()
     }
 
+    /// Its rules with a gate, so that each packet has to pass one of them. Flows with a guaranteed rate do
+    /// not have that of the session.
+    pub(crate) fn gates(&self) -> Vec<QerId> {
+        let of_flows = self.uplink.iter().map(|(flow, _)| qer_of(flow));
+        iter::once(rules::limit_of(self.has_any()))
+            .chain(of_flows)
+            .collect()
+    }
+
     pub(crate) const fn has_any(&self) -> bool {
         !self.uplink.is_empty()
     }
@@ -257,8 +266,10 @@ pub(crate) struct Place<'a> {
     pub(crate) address: Ipv4Addr,
     pub(crate) dnn: &'a Dnn,
     pub(crate) tunnel: LocalTunnel,
-    /// Whether the UPF counts what the session uses.
-    pub(crate) counts: bool,
+    /// How the UPF counts what the session uses, if at all.
+    pub(crate) monitoring: Option<Monitoring>,
+    /// Whether it lets packets pass.
+    pub(crate) is_open: bool,
 }
 
 /// The rules of the UPF for packets of a flow, from the phone and to it.
@@ -293,7 +304,7 @@ impl Place<'_> {
         let mut pdr = CreatePdr {
             precedence: flow.get().into(),
             qers: [qer_of(flow)].into_iter().chain(session).collect(),
-            urrs: self.counts.then_some(MEASURE).into_iter().collect(),
+            urrs: self.monitoring.map(rules::urr).into_iter().collect(),
             ..pdr
         };
         pdr.detection.filters = filters;
@@ -305,7 +316,10 @@ impl Place<'_> {
         let pdrs = flows
             .iter()
             .flat_map(|flow| [true, false].map(|is_uplink| self.pdr_for(flow, is_uplink)));
-        (pdrs.collect(), flows.iter().map(limits).collect())
+        (
+            pdrs.collect(),
+            flows.iter().map(|flow| self.limits(flow)).collect(),
+        )
     }
 
     /// How the UPF comes to use other flows. `ambr` is the rate of the session now.
@@ -315,10 +329,12 @@ impl Place<'_> {
         if had != has {
             // One rule both limits a session without other flows and marks its packets. With other
             // flows, the limit is for all of them, but not the mark.
-            for qer in rules::limits(ambr, had) {
+            for qer in rules::limits(ambr, had, self.is_open) {
                 request.remove_qers.push(RemoveQer { id: qer.id });
             }
-            request.create_qers = rules::limits(ambr, has);
+            let limits = rules::limits(ambr, has, self.is_open);
+            let qers: Vec<_> = limits.iter().map(|qer| qer.id).collect();
+            request.create_qers = limits;
             request.update_pdrs = rules::ordinary_pdrs()
                 .map(|id| UpdatePdr {
                     id,
@@ -327,7 +343,7 @@ impl Place<'_> {
                     detection: None,
                     far: None,
                     urrs: Vec::new(),
-                    qers: rules::limits(ambr, has).iter().map(|it| it.id).collect(),
+                    qers: qers.clone(),
                     activate: Vec::new(),
                     deactivate: Vec::new(),
                 })
@@ -339,7 +355,7 @@ impl Place<'_> {
             if is_new {
                 let old = old.map(|_| RemoveQer { id: qer_of(flow) });
                 request.remove_qers.extend(old);
-                let new = new.map(|rule| limits((flow, rule)));
+                let new = new.map(|rule| self.limits((flow, rule)));
                 request.create_qers.extend(new);
             } else if let (Some(old), Some(new)) = (old, new)
                 && old.rates != new.rates
@@ -349,17 +365,11 @@ impl Place<'_> {
                     maximum,
                     guaranteed,
                     ..
-                } = limits((flow, new));
+                } = self.limits((flow, new));
                 request.update_qers.push(UpdateQer {
-                    id,
-                    correlation: None,
-                    gate: None,
                     maximum,
                     guaranteed,
-                    qfi: None,
-                    reflective: None,
-                    paging_policy: None,
-                    averaging_window: None,
+                    ..rules::same(id)
                 });
             }
             let (uplink, downlink) = pdrs_of(flow);
@@ -379,6 +389,17 @@ impl Place<'_> {
         }
         request
     }
+
+    /// Marks the packets of a flow, and limits them if it has rates of its own.
+    fn limits(self, (flow, rule): (Qfi, &FlowRule)) -> CreateQer {
+        let rates = rule.rates;
+        let both = |uplink, downlink| rules::bit_rates(Ambr { uplink, downlink });
+        CreateQer {
+            maximum: rates.map(|rates| both(rates.maximum_uplink, rates.maximum_downlink)),
+            guaranteed: rates.map(|rates| both(rates.guaranteed_uplink, rates.guaranteed_downlink)),
+            ..rules::mark(qer_of(flow), flow, self.is_open)
+        }
+    }
 }
 
 /// What the UPF has to know to use other flows for a session.
@@ -392,8 +413,10 @@ pub(crate) struct OtherFlows {
     pub(crate) tunnel: Tunnel,
     /// The rate of the session.
     pub(crate) ambr: Ambr,
-    /// Whether the UPF counts what the session uses.
-    pub(crate) counts: bool,
+    /// How the UPF counts what the session uses, if at all.
+    pub(crate) monitoring: Option<Monitoring>,
+    /// Whether it lets packets pass.
+    pub(crate) is_open: bool,
 }
 
 impl From<OtherFlows> for SessionModificationRequest {
@@ -402,7 +425,8 @@ impl From<OtherFlows> for SessionModificationRequest {
             address: change.address,
             dnn: &change.dnn,
             tunnel: LocalTunnel::Given(change.tunnel),
-            counts: change.counts,
+            monitoring: change.monitoring,
+            is_open: change.is_open,
         };
         place.change(&change.before, &change.after, change.ambr)
     }
@@ -411,17 +435,6 @@ impl From<OtherFlows> for SessionModificationRequest {
 /// Whether the UPF needs no other rules for one than for the other, but at most other rates.
 fn is_alike(one: &FlowRule, other: &FlowRule) -> bool {
     one.packets == other.packets && one.rates.is_some() == other.rates.is_some()
-}
-
-/// Marks the packets of a flow, and limits them if it has rates of its own.
-fn limits((flow, rule): (Qfi, &FlowRule)) -> CreateQer {
-    let rates = rule.rates;
-    let both = |uplink, downlink| rules::bit_rates(Ambr { uplink, downlink });
-    CreateQer {
-        maximum: rates.map(|rates| both(rates.maximum_uplink, rates.maximum_downlink)),
-        guaranteed: rates.map(|rates| both(rates.guaranteed_uplink, rates.guaranteed_downlink)),
-        ..rules::mark(qer_of(flow), flow)
-    }
 }
 
 const _: () = assert!(FLOW.get() == 1 && MARK.0 > 63 && SESSION.0 > 63);

@@ -153,7 +153,7 @@ pub(crate) struct Sent {
     says: Option<ngap::Kind>,
 }
 
-/// Packets that were dropped because of a rate.
+/// Packets that were dropped because a phone may not use more.
 struct AboveRate<'a> {
     way: Way,
     /// The slice of their data session.
@@ -166,13 +166,17 @@ struct AboveRate<'a> {
     rate: DroppedBy<'a>,
 }
 
-/// The rate that packets were above.
+/// What a phone may use, if more than that is dropped.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum DroppedBy<'a> {
+    /// The rate of all its data sessions together.
     Phone,
+    /// The rate of one of them.
     Session,
-    /// Their flow alone, which has this number in the data session, and this name if somebody said it.
+    /// The rate of their flow alone, which has this number in the data session, and this name if somebody said it.
     Flow(Qfi, Option<&'a str>),
+    /// The data that its contract includes.
+    IncludedData,
 }
 
 impl<'a> AboveRate<'a> {
@@ -194,6 +198,19 @@ impl<'a> AboveRate<'a> {
                     let name = phone.and_then(|phone| names.at(phone, flow));
                     DroppedBy::Flow(flow, name)
                 }),
+            },
+            Event::Upf(upf::Event::Stopped {
+                session,
+                phone,
+                way,
+                amount,
+            }) => Self {
+                way,
+                slice: phone.and_then(|phone| places.slice_of(phone)),
+                session: session.0,
+                phone: None,
+                amount,
+                rate: DroppedBy::IncludedData,
             },
             Event::Gnb(gnb::Event::AboveRate {
                 phone,
@@ -230,12 +247,14 @@ impl<'a> AboveRate<'a> {
         })
     }
 
-    const fn place(&self) -> Place<'a> {
-        match self.rate {
+    /// The rate, if it is one.
+    const fn place(&self) -> Option<Place<'a>> {
+        Some(match self.rate {
             DroppedBy::Phone => Place::PhoneRate(self.way),
             DroppedBy::Session => Place::SessionRate(self.way, self.slice),
             DroppedBy::Flow(_, name) => Place::FlowRate(name, self.slice),
-        }
+            DroppedBy::IncludedData => return None,
+        })
     }
 }
 
@@ -253,7 +272,7 @@ fn place_of<'a>(
             Some(Place::Phones(event.node))
         }
         EventKind::Reported(report) => {
-            AboveRate::new(report, places, flows).map(|dropped| dropped.place())
+            AboveRate::new(report, places, flows).and_then(|dropped| dropped.place())
         }
         _ => None,
     }
@@ -1224,6 +1243,7 @@ fn timer_content(timer: &Timer) -> io::Result<Content> {
     match timer {
         Timer::Amf(timer) => tagged(timer),
         Timer::Ausf(timer) => tagged(timer),
+        Timer::Pcf(timer) => tagged(timer),
         Timer::Smf(timer) => tagged(timer),
         Timer::Upf(timer) => tagged(timer),
         Timer::DataNetwork(timer) => tagged(timer),
@@ -1300,6 +1320,7 @@ fn dropped_content(dropped: &AboveRate, steps: &Value) -> io::Result<Content> {
         DroppedBy::Phone => ("PhoneRate", None),
         DroppedBy::Session => ("SessionRate", None),
         DroppedBy::Flow(flow, name) => ("FlowRate", Some((flow, name))),
+        DroppedBy::IncludedData => ("IncludedData", None),
     };
     Ok(Content {
         name: Some("Dropped".into()),
