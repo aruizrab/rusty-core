@@ -6,7 +6,7 @@ curl -fsSL https://raw.githubusercontent.com/aruizrab/rusty-core/main/install.sh
 
 This installs the newest official [release](https://github.com/aruizrab/rusty-core/releases) for the user who runs it,
 without root and without questions. It needs Linux on x86-64 or ARM64, curl or wget, `tar` and `gzip`. With wget, begin with
-`wget -qO-` instead of `curl -fsSL`. The wget of plain BusyBox does not check who it talks to, so use curl there. You can [read the script](https://github.com/aruizrab/rusty-core/blob/v0.5.0/install.sh) first.
+`wget -qO-` instead of `curl -fsSL`. The wget of plain BusyBox does not check who it talks to, so use curl there. You can [read the script](https://github.com/aruizrab/rusty-core/blob/v0.6.0-rc.1/install.sh) first.
 
 Run it again to update. Add `| sh -s -- --uninstall` instead of `| sh` to remove it.
 
@@ -73,6 +73,6 @@ The script says at the end which of these it did. If `gh` is there but refuses t
 
 - **macOS and Windows:** there are [no programs yet](https://github.com/aruizrab/rusty-core/issues/242). On Windows, the script should work in a Linux
   distribution in WSL. The [container image](container.md) should run on both with Docker. We have tried neither.
-- **Other processors**, such as 32-bit ARM and RISC-V: [build it from source](https://github.com/aruizrab/rusty-core/blob/v0.5.0/CONTRIBUTING.md#build-and-run). We have not tried that either.
+- **Other processors**, such as 32-bit ARM and RISC-V: [build it from source](https://github.com/aruizrab/rusty-core/blob/v0.6.0-rc.1/CONTRIBUTING.md#build-and-run). We have not tried that either.
 - **ARM64 in the emulator QEMU:** set `QEMU_CPU=neoverse-n1`. With its default processor, QEMU (seen with 8.2.2 to 11.0.3) can crash
   when a recording ends, by [a fault of its own](https://github.com/aruizrab/rusty-core/issues/1080). Real ARM64 machines are not affected.

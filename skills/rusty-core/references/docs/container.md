@@ -1,10 +1,10 @@
 # In a container
 
-The [Dockerfile](https://github.com/aruizrab/rusty-core/blob/v0.5.0/Dockerfile) packs the program into an image of about 25 MB: one static binary, the example
+The [Dockerfile](https://github.com/aruizrab/rusty-core/blob/v0.6.0-rc.1/Dockerfile) packs the program into an image of about 25 MB: one static binary, the example
 scenarios and nothing else that runs, not even a shell. It needs no kernel module, no device and no preparation of the
 machine.
 
-Each release after v0.2.0 has an image, for x86-64 and ARM64: `ghcr.io/aruizrab/rusty-core:v0.5.0` for that version, and
+Each release after v0.2.0 has an image, for x86-64 and ARM64: `ghcr.io/aruizrab/rusty-core:v0.6.0-rc.1` for that version, and
 `latest` for the newest official one. It holds the signed programs of the release, with the licenses of all that is in
 them.
 
@@ -21,7 +21,7 @@ This checks that our release workflow made the image, and prints its version. It
 [GitHub CLI](https://cli.github.com), signed in to any account:
 
 ```sh
-image=ghcr.io/aruizrab/rusty-core:v0.5.0
+image=ghcr.io/aruizrab/rusty-core:v0.6.0-rc.1
 gh attestation verify "oci://$image" --repo aruizrab/rusty-core \
   --signer-workflow aruizrab/rusty-core/.github/workflows/release.yml \
   --source-ref refs/heads/main
@@ -74,11 +74,11 @@ docker run --rm --user "$(id -u):$(id -g)" --volume "$PWD/runs:/runs" --volume "
 
 ## Connect simulators
 
-[compose.yaml](https://github.com/aruizrab/rusty-core/blob/v0.5.0/compose.yaml) has three profiles, for Docker Compose on Linux. This gets the files that they need and the image of the
+[compose.yaml](https://github.com/aruizrab/rusty-core/blob/v0.6.0-rc.1/compose.yaml) has three profiles, for Docker Compose on Linux. This gets the files that they need and the image of the
 same release, under the names that Compose looks for:
 
 ```sh
-tag=v0.5.0
+tag=v0.6.0-rc.1
 curl -fsSL https://github.com/aruizrab/rusty-core/archive/refs/tags/$tag.tar.gz | tar -xz
 cd rusty-core-${tag#v}
 docker pull ghcr.io/aruizrab/rusty-core:$tag
@@ -123,7 +123,7 @@ docker compose --profile packetrusher exec packetrusher packetrusher control --s
 - If you restart the core, restart the simulated phones too, with `restart phones` or `restart packetrusher` in place of
   `up`. Those of UERANSIM come back by themselves, but keep a data session that the core no longer knows. Those of
   PacketRusher stay stopped.
-- The configurations are in [deploy](https://github.com/aruizrab/rusty-core/tree/v0.5.0/deploy), and [run.md](run.md#configuration) describes that of the core. The keys
+- The configurations are in [deploy](https://github.com/aruizrab/rusty-core/tree/v0.6.0-rc.1/deploy), and [run.md](run.md#configuration) describes that of the core. The keys
   there are known to everybody, so use them only on your own machine. Ignore the advice of the core to run `chmod 600`,
   because its user in the container could not read them any more.
 - The addresses are in the network `10.200.53.0/24`. If you use that already, change it in all of these files.

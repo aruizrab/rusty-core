@@ -44,7 +44,7 @@ groups:
 
 | Place | Keys |
 |---|---|
-| Only the group or phone | How many, which identities, `gnbs`, the place (`area`, `points`), `real_packets` |
+| Only the group or phone | How many and `real_packets` for a group, which identities, `gnbs`, the place (`area`, `points`, or `position` for a phone) |
 | The profile | `open_session_after`, `traffic`, `behaviors`, `habits`, `early_or_late`, `mobility`, `on_failure`, and what later issues add about the device, such as how it [sleeps](https://github.com/aruizrab/rusty-core/issues/721) |
 | Either | What concerns the subscriber: `subscription`, `authentication`, `requested_slices`, and `contract` ([ADR 23](0023-contracts.md)) or `slice`. Also `server`, because a preset can't know the servers of a network |
 
@@ -300,10 +300,10 @@ These files are for after the milestone. Their numbers are our own assumptions i
 
 | File | Shows |
 |---|---|
-| [`city.yaml`](https://github.com/aruizrab/rusty-core/blob/v0.5.0/docs/adr/0021-examples/city.yaml) | A mixed group with a preset as it is, one with changed values and own profiles. A step makes the residents stream, then the server fails |
-| [`day.yaml`](https://github.com/aruizrab/rusty-core/blob/v0.5.0/docs/adr/0021-examples/day.yaml) | A day with habits by the time of day, a fixed schedule and early birds |
-| [`drone.yaml`](https://github.com/aruizrab/rusty-core/blob/v0.5.0/docs/adr/0021-examples/drone.yaml) | One phone without the section `profiles`, with several streams, and an infected camera |
-| [`traffic_camera.yaml`](https://github.com/aruizrab/rusty-core/blob/v0.5.0/docs/adr/0021-examples/traffic_camera.yaml) | How the file of a preset looks inside, with its sources |
+| [`city.yaml`](https://github.com/aruizrab/rusty-core/blob/v0.6.0-rc.1/docs/adr/0021-examples/city.yaml) | A mixed group with a preset as it is, one with changed values and own profiles. A step makes the residents stream, then the server fails |
+| [`day.yaml`](https://github.com/aruizrab/rusty-core/blob/v0.6.0-rc.1/docs/adr/0021-examples/day.yaml) | A day with habits by the time of day, a fixed schedule and early birds |
+| [`drone.yaml`](https://github.com/aruizrab/rusty-core/blob/v0.6.0-rc.1/docs/adr/0021-examples/drone.yaml) | One phone without the section `profiles`, with several streams, and an infected camera |
+| [`traffic_camera.yaml`](https://github.com/aruizrab/rusty-core/blob/v0.6.0-rc.1/docs/adr/0021-examples/traffic_camera.yaml) | How the file of a preset looks inside, with its sources |
 
 ## Changes to ADR 20
 

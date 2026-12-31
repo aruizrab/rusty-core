@@ -53,10 +53,10 @@ for await (const answer of core.stream(streamEvents.name, encode(streamEvents, {
 ```
 
 - **It is the [control API](../crates/portable/control/proto/rusty_core/control/v1alpha1/control.proto)**, the same as
-  for a core on one's own machine. `call` is for methods with one answer, and `stream` for `StreamEvents`. Both take
+  for a core on one's own machine. `call` is for methods with one answer, and `stream` for `StreamEvents` and `StreamLabeledEvents`. Both take
   and give octets of protobuf. The page brings the code for the messages, which every generator for JavaScript can
   make from the definition. Here it is that of [Protobuf-ES](https://github.com/bufbuild/protobuf-es), as in the
-  [console](https://github.com/aruizrab/rusty-core/tree/v0.5.0/console/src/core).
+  [console](https://github.com/aruizrab/rusty-core/tree/v0.6.0-rc.1/console/src/core).
 - **Errors** are a `CoreError`, whose `code` is the number of a
   [gRPC status](https://grpc.io/docs/guides/status-codes/). The core goes on afterwards. If it cannot, because its
   memory is full or it has a bug, every call fails from then on, with a message that says how much memory it used.
@@ -71,7 +71,8 @@ for await (const answer of core.stream(streamEvents.name, encode(streamEvents, {
 ### Record a dataset
 
 A dataset is recorded separately, by running the scenario again in another worker. It has the same bytes, because runs
-are [reproducible](architecture.md), so a live core does not have to record anything in advance:
+are [reproducible](architecture.md), so a live core does not have to record anything in advance. Its call `StartRecording` says
+so too:
 
 ```js
 const { checksum, file } = await Core.record({ scenario }, { signal }); // Or { snapshot }, up to its place.
@@ -94,13 +95,13 @@ WebAssembly or the storage of the browser is full, so be careful with scenarios 
 
 ## How large a run can be
 
-Measured on 28 December 2026, the downloads on the 30th and the recording without JSONL on the 27th, in headless Chromium, in a virtual machine with 4 cores, with phones that all open a data session
+Measured on 28 December 2026, the downloads on the 31st and the recording without JSONL on the 27th, in headless Chromium, in a virtual machine with 4 cores, with phones that all open a data session
 and use it like smartphones for up to a minute:
 
 | What | Measured | Limit in CI |
 | --- | --- | --- |
-| Download until the core answers, compressed with Brotli | 1.49 MB | 1.7 MB |
-| Download for the first recording, in addition | 1.65 MB | 1.9 MB |
+| Download until the core answers, compressed with Brotli | 1.62 MB | 1.7 MB |
+| Download for the first recording, in addition | 1.76 MB | 1.9 MB |
 | From `new Core()` to its first answer, files from the same machine | 0.07 s | 1 s |
 | 60 seconds of 2,000 phones, as fast as possible | 8 s | 30 s |
 | Slowest answer to another call meanwhile | 0.1 s | 0.3 s |
