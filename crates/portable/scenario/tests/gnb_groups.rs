@@ -447,6 +447,29 @@ fn the_name_of_a_group_means_those_that_need_a_connection() {
     assert_eq!(problems(&edits), [(8, message.to_owned())]);
 }
 
+/// Whether the other one wants it too only matters for those that need a connection.
+#[test]
+fn both_sides_have_to_name_only_those_that_need_a_connection() {
+    let town = |others: &str| {
+        let xn = format!("position: {{x: 0, y: 0}}, xn: {others}");
+        edited(&[
+            ("gnbs: [masts, town]", "gnbs: [masts-1, masts-2, town]"),
+            (
+                "tracking_area: \"000002\"",
+                "tracking_area: \"000002\", xn: [masts, town]",
+            ),
+            ("position: {x: 0, y: 0}", &xn),
+        ])
+    };
+    for others in ["[masts-1, masts-2]", "[masts]"] {
+        assert_eq!(Scenario::parse(&town(others)).err(), None, "{others}");
+    }
+    let found = Scenario::parse(&town("[masts-1]")).expect_err("one is missing");
+    let found: Vec<_> = found.iter().map(|it| it.message.as_str()).collect();
+    let message = "both gNBs have to want the connection, but town does not name masts-2";
+    assert_eq!(found, [message]);
+}
+
 /// Each of many groups can have all gNBs. This takes about 2 s, and minutes if each gNB goes
 /// through all of them again.
 #[test]

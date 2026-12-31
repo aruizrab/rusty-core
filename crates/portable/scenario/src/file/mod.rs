@@ -907,19 +907,27 @@ impl File {
                 let message = if other.value == *name {
                     "a gNB has no connection to itself".to_owned()
                 } else if self.gnbs.contains_key(&other.value) {
+                    let is_needed = self.radio.is_none() || have_both(&moving, name, &other.value);
                     let wanted = wanted.get(&other.value);
-                    if wanted.is_some_and(|wanted| !wanted.contains(name)) {
+                    let message = if wanted.is_some_and(|wanted| !wanted.contains(name)) {
                         format!(
                             "both gNBs have to want the connection, but {} does not name {name}",
                             other.value
                         )
-                    } else if self.radio.is_none() || have_both(&moving, name, &other.value) {
+                    } else if is_needed {
                         needed.insert(place);
                         continue;
                     } else {
-                        not_needed.push((place, name, other));
+                        format!(
+                            "no group with `area` or `points` has both {name} and {}, so they need no connection",
+                            other.value
+                        )
+                    };
+                    if !is_needed {
+                        not_needed.push((place, other.referenced, message));
                         continue;
                     }
+                    message
                 } else {
                     self.no_gnb(&other.value)
                 };
@@ -928,13 +936,9 @@ impl File {
                 }
             }
         }
-        for (place, name, other) in not_needed {
+        for (place, at, message) in not_needed {
             if !needed.contains(&place) && reported.insert(place) {
-                let message = format!(
-                    "no group with `area` or `points` has both {name} and {}, so they need no connection",
-                    other.value
-                );
-                problems.add(other.referenced, message);
+                problems.add(at, message);
             }
         }
     }
