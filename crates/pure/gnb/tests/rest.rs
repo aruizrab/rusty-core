@@ -69,6 +69,7 @@ fn context(areas: &[&str], reports: Option<InactiveReports>) -> InitialContextSe
         security_capabilities: CAPABILITIES,
         key: KGnb::from_bytes([1; 32]),
         nas: None,
+        slice_rates: None,
         assistance: Some(assistance(areas)),
         reports,
     }
