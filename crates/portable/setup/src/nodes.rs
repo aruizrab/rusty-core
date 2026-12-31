@@ -1044,6 +1044,7 @@ fn uplink_from_phone(uplink: ue::Uplink) -> Uplink {
             packet,
         },
         ue::Uplink::HearsBetter(gnb) => Uplink::HearsBetter(gnb),
+        ue::Uplink::HearsSecond { others, is_weak } => Uplink::HearsSecond { others, is_weak },
         ue::Uplink::Arrive {
             identity,
             code,
@@ -1104,6 +1105,7 @@ fn uplink_to_phone(uplink: Uplink) -> ue::Uplink {
             packet,
         },
         Uplink::HearsBetter(gnb) => ue::Uplink::HearsBetter(gnb),
+        Uplink::HearsSecond { others, is_weak } => ue::Uplink::HearsSecond { others, is_weak },
         Uplink::Arrive {
             identity,
             code,

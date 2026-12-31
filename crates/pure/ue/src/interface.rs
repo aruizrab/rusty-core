@@ -72,6 +72,7 @@ impl HideKeys for Message {
                 }
                 | Uplink::Nas(NasPdu(_))
                 | Uplink::HearsBetter(_)
+                | Uplink::HearsSecond { .. }
                 | Uplink::Arrive { .. }
                 | Uplink::UsesSecond { .. }
                 | Uplink::LostSecond { .. }
@@ -278,6 +279,17 @@ pub enum Uplink {
     /// The phone hears another gNB clearly better than this one. It stands for a measurement
     /// report (TS 38.331 §5.5.5) about event A3, and comes again as long as that is so.
     HearsBetter(NodeId),
+    /// The phone could use a second gNB, or another one than its present one, or none any more. It
+    /// stands for measurement reports about the events A4, A3 and A2, and comes again as long as that is
+    /// so (TS 38.331 §5.5.4, TS 37.340 §7.2).
+    HearsSecond {
+        /// The gNBs that it hears well enough, the best one first. If it has a second gNB, they are
+        /// clearly better than that.
+        others: Vec<NodeId>,
+        /// Whether it hears its second gNB too badly.
+        #[serde(default, skip_serializing_if = "Not::not")]
+        is_weak: bool,
+    },
     /// The phone comes from another gNB. It stands for the `RRCReconfigurationComplete` that ends a
     /// reconfiguration with sync (TS 38.331 §5.3.5.3).
     Arrive {
@@ -532,6 +544,17 @@ pub enum EapRefusal {
     Unusable,
 }
 
+/// How a phone hears its second gNB.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+pub struct MeasuredSecond {
+    /// The second gNB.
+    pub gnb: NodeId,
+    /// How strong the phone receives it in dBm (TS 38.215 §5.1.1).
+    pub rsrp: Level,
+    /// How much stronger that is than everything else on its channel in dB (TS 38.215 §5.1.5).
+    pub sinr: Level,
+}
+
 /// What a phone reports about itself.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub enum Event {
@@ -777,6 +800,9 @@ pub enum Event {
         rsrp: Level,
         /// How much stronger that is than everything else in dB (TS 38.215 §5.1.5).
         sinr: Level,
+        /// The same for its second gNB, if it has one or has just been told to use one.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        second: Option<MeasuredSecond>,
     },
     /// The phone was told to move in another way, and leaves for this place.
     Moves {

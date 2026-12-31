@@ -74,6 +74,16 @@
           "type": "string"
         },
         {
+          "const": "add_second_gnb",
+          "description": "A phone that can use two gNBs also uses this one from now on, with all its data sessions, whatever\nit hears (TS 37.340 §10.2.2). If it has a second gNB, this one takes its place (§10.5.2).",
+          "type": "string"
+        },
+        {
+          "const": "release_second_gnb",
+          "description": "The phone only uses its first gNB from now on (TS 37.340 §10.4.2).",
+          "type": "string"
+        },
+        {
           "const": "replay",
           "description": "The phone misbehaves: it sends again what it sent before.",
           "type": "string"
@@ -1093,6 +1103,13 @@
           "type": "array",
           "uniqueItems": true
         },
+        "channel": {
+          "description": "Number of the channel of its cell, if that is not the one in `radio` (NR-ARFCN, TS 38.104 §5.4.2.1).\nNeeds the section `radio`.",
+          "format": "uint32",
+          "maximum": 875000,
+          "minimum": 100000,
+          "type": "integer"
+        },
         "height": {
           "description": "Height of its antenna above the ground in meters. If absent, what is usual in the\n`environment`: 35, 25 or 10.",
           "format": "uint8",
@@ -1152,6 +1169,13 @@
           },
           "type": "array",
           "uniqueItems": true
+        },
+        "channel": {
+          "description": "As for a single gNB.",
+          "format": "uint32",
+          "maximum": 875000,
+          "minimum": 100000,
+          "type": "integer"
         },
         "count": {
           "description": "How many gNBs the group has. All groups together have at most 1000.",
@@ -1370,6 +1394,11 @@
             }
           },
           "type": "object"
+        },
+        "two_gnbs": {
+          "$ref": "#/$defs/Percent",
+          "default": "0%",
+          "description": "Which share of the phones can use two gNBs at once (TS 37.340 §4.1.3.3), such as \"30%\". It is the\nchance of each phone, so the share of a small group can differ. None if absent. Only\nfor phones with `area` or `points` that can use at least two gNBs. `radio.second_gnb` says when\nthey do it."
         }
       },
       "required": [
@@ -2180,6 +2209,11 @@
             }
           },
           "type": "object"
+        },
+        "two_gnbs": {
+          "default": false,
+          "description": "Whether it can use two gNBs at once (TS 37.340 §4.1.3.3). It needs `position`, `area` or `points` and at\nleast two gNBs. `radio.second_gnb` says when it does.",
+          "type": "boolean"
         }
       },
       "required": [
@@ -2371,7 +2405,7 @@
       "properties": {
         "channel": {
           "default": 632628,
-          "description": "Number of the channel that all cells use (NR-ARFCN, TS 38.104 §5.4.2.1).",
+          "description": "Number of the channel that cells use (NR-ARFCN, TS 38.104 §5.4.2.1), unless a gNB has a `channel`\nof its own. Cells on the same channel disturb each other.",
           "format": "uint32",
           "maximum": 875000,
           "minimum": 100000,
@@ -2397,6 +2431,10 @@
           "maximum": 127,
           "minimum": -128,
           "type": "integer"
+        },
+        "second_gnb": {
+          "$ref": "#/$defs/SecondGnb",
+          "description": "When a phone that can use two gNBs, by the key `two_gnbs` of its group, does so."
         }
       },
       "required": [
@@ -2582,6 +2620,55 @@
         "delay": {
           "$ref": "#/$defs/DelayOrNone",
           "description": "How long each message takes."
+        }
+      },
+      "type": "object"
+    },
+    "SecondGnb": {
+      "additionalProperties": false,
+      "description": "A phone with a connection and a data session gets a second gNB once it hears another one than its\nown better than `add_above`, and loses it once it hears it worse than `drop_below`. It gets another\none that it hears better than the second one by more than `offset`. In each case, the `hysteresis`\ncomes on top, and it has to last for the `time_to_trigger` (events A4, A2 and A3 of TS 38.331\n§5.5.4). Only gNBs that are connected over Xn can do it.",
+      "properties": {
+        "add_above": {
+          "default": -100,
+          "description": "How well a phone has to hear a gNB that becomes its second one, in dBm.",
+          "format": "int32",
+          "maximum": -30,
+          "minimum": -156,
+          "type": "integer"
+        },
+        "automatic": {
+          "default": true,
+          "description": "Whether the radio decides about the second gNB. If not, only the steps `add_second_gnb` and\n`release_second_gnb` do, and the other keys mean nothing.",
+          "type": "boolean"
+        },
+        "drop_below": {
+          "default": -110,
+          "description": "How badly it hears its second gNB when it loses that, in dBm. Not more than `add_above`.",
+          "format": "int32",
+          "maximum": -30,
+          "minimum": -156,
+          "type": "integer"
+        },
+        "hysteresis": {
+          "default": 1,
+          "description": "How much further it has to go in each case, in dB.",
+          "format": "int32",
+          "maximum": 15,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "offset": {
+          "default": 3,
+          "description": "How much better another gNB has to be than the second one to take its place, in dB.",
+          "format": "int32",
+          "maximum": 15,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "time_to_trigger": {
+          "$ref": "#/$defs/Time",
+          "default": "320ms",
+          "description": "How long that has to last. At most `5120ms`."
         }
       },
       "type": "object"
