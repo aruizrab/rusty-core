@@ -430,6 +430,22 @@ fn nobody_blames_a_phone_for_what_it_misses_after_it_was_away() {
     }
 }
 
+/// It opens a data session while it hears nothing for a moment, and has it until it leaves. The host sends on.
+#[test]
+fn nobody_counts_the_traffic_that_a_phone_asked_for_while_it_heard_nothing() {
+    let yaml = TWO.replacen("GNBS", "[west]", 1);
+    let yaml = yaml.replacen(
+        "open_session_after: 1s",
+        &format!("open_session_after: 9200ms{TRAFFIC}"),
+        1,
+    );
+    let (_, log) = run_all(&format!(
+        "{yaml}  ice: {{at: 10s, for: 500ms, who: west, do: weaken, by: 80}}
+  leave: {{at: 20s, who: one, do: deregister}}\n"
+    ));
+    assert!(!log.said.iter().any(|(_, said)| *said == "link failed"));
+}
+
 /// It lost its connection to the one in the west, so some of its traffic can be lost.
 #[test]
 fn nobody_counts_the_traffic_of_a_phone_that_lost_its_link() {

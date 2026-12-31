@@ -218,6 +218,7 @@ impl Expected {
                 // The core, the phone, or both hear of it only later, and what they had can be over by then.
                 self.expect_anything(node);
                 self.uncounted_pings.insert(node);
+                self.uncounted_traffic.insert(node);
                 return;
             }
             // The core does not know it yet.
