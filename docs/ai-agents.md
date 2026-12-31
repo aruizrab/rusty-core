@@ -1,7 +1,7 @@
 # The skill for AI agents
 
 A skill teaches an AI agent how to use Rusty Core from the [command line](command-line.md): to install it, write a scenario, run
-it, and answer questions about the recording. It works in every agent that knows the open
+it, control a [live core](control-api.md) while it runs, and answer questions about the recording. It works in every agent that knows the open
 [Agent Skills](https://agentskills.io/specification) format, and needs no server, also where MCP isn't available or allowed.
 
 It is a folder of text files: a short `SKILL.md`, which the agent reads first, and all of this documentation with the

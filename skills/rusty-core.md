@@ -2,8 +2,8 @@
 name: rusty-core
 description: >-
   Use Rusty Core, a simulated 3GPP 5G core with its own phones and gNBs, from the command line: install it, write and
-  check YAML scenarios, run them, inject faults, record labeled datasets (Parquet, pcapng), and answer questions about
-  a recorded run. Has the complete documentation to search offline. Use it whenever somebody mentions Rusty Core or
+  check YAML scenarios, run them, control a live core while it runs, inject faults, record labeled datasets (Parquet,
+  pcapng), and answer questions about a recorded run. Has the complete documentation to search offline. Use it whenever somebody mentions Rusty Core or
   rusty-core, wants to simulate a 5G network, core or RAN, or needs 5G signaling data, captures (NAS, NGAP, PFCP, GTP-U)
   or fault data for research, tests or machine learning, even if they do not name the tool. Also use it for a
   directory with events.parquet and manifest.json.
@@ -135,11 +135,101 @@ rusty-core batch --seeds 1-20 --record runs/many my.yaml
 - A run never overwrites a recording. Choose a new name, and do not delete an old recording without asking.
 - For more than about 10,000 phones or much traffic, look at `references/docs/performance.md` first.
 - To go through a run step by step from a script: `printf 'to 1.5\nmessage 3\nend\n' | rusty-core play my.yaml`.
-- To change a run while it plays, such as to add phones or a fault, or to use a core that somebody else has started: the
-  command `serve` offers one, and `call` makes calls to it. `rusty-core call --help` lists them. How to start `serve`, give the
-  token and create a run is in `references/docs/control-api.md`.
+- To change a run while it plays, or to look at it and then decide what comes next, use a live core: section 4.
 
-## 4. Answer questions about a run
+All commands and their options, with the whole text in `references/docs/command-line.md`:
+
+| Command | Options | For |
+|---|---|---|
+| `sim` | `--seed` | Run a scenario as fast as possible |
+| `batch` | `--seeds`, `--jobs`, `--part`, `--record`, `--then`, `--then-delete` | Run many scenarios, each with many seeds |
+| `play` | | Go through one run by hand, with commands from standard input |
+| `restore`, `fork` | | Go on with a run that was saved |
+| with each of these five | `--max-phones`, `--max-events`, `--max-time`, `--max-memory-mib`, `--max-recording-mib` | End a run that goes beyond, such as one from a file of somebody else |
+| `serve`, `call` | see section 4 | Control a live core |
+| `run` | | A core in real time, for radios outside |
+| `validate` | | Check a scenario |
+| `presets` | | Typical phones, which a scenario can name |
+| `schema` | | The JSON Schema of scenarios |
+| none | `--version`, `--help` | |
+
+## 4. Control a live core
+
+`serve` keeps runs in memory, and `call` makes one call to it. A run stands still unless you let it play, so you have all the time you want to
+look at it, think, and change it. If somebody else has started the core, ask for its address and the file with its token, and skip the first step.
+
+```sh
+# Start it, once. It goes on until you end it, so start it in the background.
+(umask 077 && head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n' >token)
+printf 'format: 1\ntoken_file: token\nrecordings: {directory: live}\n' >server.yaml
+rusty-core serve server.yaml >serve.log 2>&1 &
+export RUSTY_CORE_TOKEN_FILE=$PWD/token    # Again in each new shell. RUSTY_CORE_ADDRESS is for another address or port.
+until rusty-core call hello >hello.txt; do sleep 1; done
+
+rusty-core call create-run scenario=@my.yaml record=true    # The answer names it: run-1. It is paused at 0.
+rusty-core call play run=run-1 until_ns=3000000000          # Answers at once, and pauses 3 s after the start.
+until rusty-core call get-run run=run-1 | grep -E '^state: RUN_STATE_(PAUSED|ENDED|FAILED)'; do sleep 1; done
+rusty-core call list-nodes run=run-1 kinds=NODE_KIND_PHONE names=phone-1
+
+# Change it. A change is a piece of a scenario, and its times count from now.
+cat >change.yaml <<'YAML'
+phones:
+  visitor: {supi: imsi-999700000000099, gnb: gnb-1}
+timeline:
+  slow-n2: {at: 0s, for: 2s, do: delay, who: {interface: n2}, by: 20ms}
+  visitor-comes: {at: 100ms, do: register, who: visitor}
+YAML
+rusty-core call change-run run=run-1 change=@change.yaml
+rusty-core call step run=run-1 messages=5
+rusty-core call save-run run=run-1 --to saved.json          # A new file. With restore-run, a run goes on from it.
+rusty-core call fork-run run=run-1                          # run-2 is in the same place. Try something there, and compare.
+rusty-core call play run=run-1 until_ns=8000000000
+until rusty-core call get-run run=run-1 | grep -E '^state: RUN_STATE_(PAUSED|ENDED|FAILED)'; do sleep 1; done
+rusty-core call stream-events run=run-1 stop_at_newest=true filter.nodes=visitor filter.kinds=reported
+rusty-core call stop-recording run=run-1                    # Now live/recording-1 is a dataset, see section 5.
+rusty-core call delete-run run=run-1
+```
+
+- **Wait for the state, not for a time.** `play` answers before the run is there. `RUN_STATE_FAILED` comes with a `problem`.
+- `until_ns` is a time of the run, in nanoseconds, and not a duration. Without it, a run plays to its end, and an ended one cannot go on or be changed.
+  So choose a late `stop` in the scenario if you do not know how long you need. `time_ns` in each answer says where it is.
+- Without `speed`, a run plays as fast as it can. With `speed=1`, a second takes a second.
+- **Always give `stop_at_newest=true`** when you read events, or the call waits for more. Its last line has the `cursor`. Give it as `after=` the next
+  time, and you get only what is new. `dropped` above 0 means that old events were no longer in memory: record instead.
+- Events are the rows of `events.parquet`, with the same names, so ask a filter for `kind`, node, interface or `name`. Without one, there can be
+  hundreds of thousands. For anything that needs counting, record the run and query the dataset.
+- **If the user wants to know whether you find a fault by yourself**, use `stream-events`, and not `stream-labeled-events`, which tells the truth.
+- Names of new phones and steps have to be new in the run. A change with a mistake changes nothing, and the error names its line.
+- Recordings stay on the machine of the core, in the directory of its configuration. A recording that starts later lacks what was before.
+- Runs are gone when `serve` ends, so save what you need. End only a `serve` that you started, with `kill` and its process number.
+- With `--json`, an answer is JSON on one line, and each event too, for `jq` or Python. Numbers of 64 bits are text there.
+- Exit code 1 is a call that failed, with the reason on standard error, and 2 one that does not exist or has a wrong field.
+
+All calls. For what a field takes, ask for the help of its call, such as `rusty-core call step --help`, and for the rest `references/docs/control-api.md`:
+
+| Call | Fields | Does |
+|---|---|---|
+| `hello` | | Says the version, what this core can do and its limits |
+| `create-run` | `scenario`, `record`, `limits.phones`, `limits.events`, `limits.seconds`, `limits.memory_octets`, `limits.recording_octets` | Makes a paused run |
+| `list-runs` | | All runs |
+| `get-run` | `run` | Where a run is, and how many phones are registered |
+| `delete-run` | `run` | Forgets a run, and completes its recording. A core has at most 8 runs |
+| `play` | `run`, `until_ns`, `speed` | Lets it go on |
+| `pause` | `run` | Stops it where it is |
+| `step` | `run`, and one of `steps`, `messages`, `next_message`, `event` | Goes on by a little |
+| `change-run` | `run`, `change` | Adds phones, groups and steps, such as faults |
+| `fork-run` | `run` | Makes a copy that goes its own way |
+| `save-run` | `run` | Its snapshot, for `--to` |
+| `restore-run` | `snapshot`, `record`, `limits.phones`, `limits.events`, `limits.seconds`, `limits.memory_octets`, `limits.recording_octets` | Makes a run from `snapshot=@saved.json`, only with the same version |
+| `start-recording` | `run` | Records from now on |
+| `stop-recording` | `run` | Completes the recording |
+| `list-nodes` | `run`, `kinds`, `names`, `page_size`, `page_token` | State of phones, gNBs and functions, 100 at a time |
+| `stream-events` | `run`, `after`, `stop_at_newest`, `filter.kinds`, `filter.nodes`, `filter.interfaces`, `filter.names` | What happens in the network, without what the scenario does |
+| `stream-labeled-events` | `run`, `after`, `stop_at_newest`, `filter.kinds`, `filter.nodes`, `filter.interfaces`, `filter.names` | The same with steps, faults and labels |
+
+Options of `call`: `--core`, `--token`, `--certificates`, `--json`, `--to`, `--help`.
+
+## 5. Answer questions about a run
 
 Everything that happened is in `events.parquet`, one row for each event. Query it, and do not guess from the scenario: it says
 what was asked for, not what happened. With `duckdb`, its command line client (`duckdb -c "SELECT …"`) or its Python package:
@@ -202,7 +292,7 @@ In the documents, `scenarios/` is `references/scenarios/`.
 | Files, columns, labels and measurements of a recording | `docs/datasets.md` |
 | Pause, step, save, fork | `docs/playing.md` |
 | How many phones, how fast, how much memory | `docs/performance.md` |
-| Control a live core: from the command line with `call`, or from a program over REST or gRPC | `docs/control-api.md` |
+| Control a live core from a program over REST or gRPC, on another machine, with limits, or without telling an agent the truth | `docs/control-api.md` |
 | UERANSIM, PacketRusher or other radios outside | `docs/run.md`, `docs/container.md`, `docs/sctp.md` |
 | Run a network or see a recording in a browser | `docs/console.md` |
 | What works, what is planned, what changed | `README.md`, `CHANGELOG.md` |
