@@ -2,7 +2,7 @@
 #
 # A show with 40 guests. They chat until the band comes on stage. At that moment, most of them start to
 # stream it, and two minutes later, they go on with their chats, where these would be by then. The box
-# office sells nothing meanwhile. The format is described in docs/scenarios.md.
+# office sells nothing meanwhile, and goes on afterwards. The format is described in docs/scenarios.md.
 format: 2
 seed: 1
 
@@ -19,6 +19,9 @@ phones:
   box-office:
     supi: imsi-999700000000001
     gnb: hall
+    open_session_after: 1s
+    traffic:
+      payments: {every: 5s, uplink: {packets: 2, octets: 500}, downlink: {packets: 1, octets: 200}}
 
 groups:
   guests:
@@ -38,14 +41,6 @@ groups:
 
 timeline:
   doors: {at: 1s, who: [guests, box-office], do: register, over: 30s}
-  till: {after: doors, wait: 1s, who: box-office, do: open_session}
-  # A single phone has no traffic of its own, but a step can give it some.
-  sales:
-    after: till
-    who: box-office
-    do: change_traffic
-    traffic:
-      payments: {every: 5s, uplink: {packets: 2, octets: 500}, downlink: {packets: 1, octets: 200}}
   show:
     at: 1min
     who: {of: guests, share: "80%"}
@@ -58,6 +53,7 @@ timeline:
         uplink: {rate: {from: 2Mbps, to: 6Mbps}}
         downlink: {packets: 2, octets: 60}
   quiet: {with: show, who: box-office, do: change_traffic, traffic: none}
+  # Ends whatever changed its traffic, so it sells again.
   break: {at: 3min, who: box-office, do: resume_habits}
 
 capture:
