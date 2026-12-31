@@ -213,6 +213,14 @@ impl Simulation {
         self.sim.hook().timeline.to_come()
     }
 
+    /// How much weaker than usual this gNB sends in hundredths of a dB, what that goes to, and how much longer it takes to
+    /// get there. Nothing if it sends as usual.
+    #[must_use]
+    pub fn weakness(&self, gnb: NodeId) -> Option<(u16, u16, Duration)> {
+        let timeline = &self.sim.hook().timeline;
+        timeline.weakness(self.sim.now(), gnb)
+    }
+
     /// The numbers of the steps that do nothing any more, because they have ended or will never begin.
     #[must_use]
     pub fn steps_over(&self) -> BTreeSet<u32> {

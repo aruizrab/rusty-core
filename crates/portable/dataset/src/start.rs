@@ -54,6 +54,17 @@ struct OtherNode {
     /// Whether it failed and has not started again, so that it has nothing.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     off: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    weakened: Option<Weakened>,
+}
+
+/// A gNB whose signal is weaker than usual, in hundredths of a dB.
+#[derive(Serialize)]
+struct Weakened {
+    now: u16,
+    /// What it goes to, and how much longer that takes.
+    by: u16,
+    over_ns: u128,
 }
 
 #[derive(Serialize)]
@@ -197,6 +208,11 @@ impl Start {
                     _ => None,
                 },
                 off: simulation.sim.is_off(id),
+                weakened: simulation.weakness(id).map(|(now, by, over)| Weakened {
+                    now,
+                    by,
+                    over_ns: over.as_nanos(),
+                }),
             });
         }
         let by_supi: BTreeMap<_, _> = (simulation.sim.nodes())

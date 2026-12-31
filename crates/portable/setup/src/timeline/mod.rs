@@ -1507,6 +1507,14 @@ impl Timeline {
         self.weaker.get(&gnb).map_or(0, |weaker| weaker.at(now))
     }
 
+    /// The same now, then what it goes to, and how much longer it takes to get there. Nothing if it is as usual.
+    pub(crate) fn weakness(&self, now: Time, gnb: NodeId) -> Option<(u16, u16, Duration)> {
+        let weaker = self.weaker.get(&gnb)?;
+        let left = weaker.ramp.saturating_sub(now.since(weaker.since));
+        let all = (weaker.at(now), weaker.then, left);
+        ((all.0, all.1) != (0, 0)).then_some(all)
+    }
+
     /// The step that lets no message pass between these two.
     pub(crate) fn cut_by(&self, from: NodeId, to: NodeId) -> Option<u32> {
         if self.cut.is_empty() {
