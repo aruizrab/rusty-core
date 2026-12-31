@@ -851,6 +851,16 @@ fn downlink_to_phone(downlink: Downlink) -> ue::Downlink {
         Downlink::SecondServes(sessions) => ue::Downlink::SecondServes(sessions),
         Downlink::LeaveSecond => ue::Downlink::LeaveSecond,
         Downlink::Page(identity) => ue::Downlink::Page(identity),
+        Downlink::Rest {
+            identity,
+            update_every,
+        } => ue::Downlink::Rest {
+            identity,
+            update_every,
+        },
+        Downlink::CallResting(identity) => ue::Downlink::CallResting(identity),
+        Downlink::Resumed => ue::Downlink::Resumed,
+        Downlink::CannotResume => ue::Downlink::CannotResume,
         Downlink::Release => ue::Downlink::Release,
         Downlink::NoConnection => ue::Downlink::NoConnection,
     }
@@ -897,6 +907,16 @@ fn downlink_from_phone(downlink: ue::Downlink) -> Downlink {
         ue::Downlink::SecondServes(sessions) => Downlink::SecondServes(sessions),
         ue::Downlink::LeaveSecond => Downlink::LeaveSecond,
         ue::Downlink::Page(identity) => Downlink::Page(identity),
+        ue::Downlink::Rest {
+            identity,
+            update_every,
+        } => Downlink::Rest {
+            identity,
+            update_every,
+        },
+        ue::Downlink::CallResting(identity) => Downlink::CallResting(identity),
+        ue::Downlink::Resumed => Downlink::Resumed,
+        ue::Downlink::CannotResume => Downlink::CannotResume,
         ue::Downlink::Release => Downlink::Release,
         ue::Downlink::NoConnection => Downlink::NoConnection,
     }
@@ -940,6 +960,15 @@ fn uplink_from_phone(uplink: ue::Uplink) -> Uplink {
         ue::Uplink::UsesSecond { identity } => Uplink::UsesSecond { identity },
         ue::Uplink::LostSecond { identity } => Uplink::LostSecond { identity },
         ue::Uplink::Listen(identity) => Uplink::Listen(identity),
+        ue::Uplink::Resume { identity, cause } => Uplink::Resume {
+            identity,
+            cause: match cause {
+                ue::ResumeCause::Called => gnb::ResumeCause::Called,
+                ue::ResumeCause::Signaling => gnb::ResumeCause::Signaling,
+                ue::ResumeCause::Data => gnb::ResumeCause::Data,
+                ue::ResumeCause::Update => gnb::ResumeCause::Update,
+            },
+        },
         ue::Uplink::StopListening(identity) => Uplink::StopListening(identity),
         ue::Uplink::Silence => Uplink::Silence,
         ue::Uplink::Release => Uplink::Release,
@@ -984,6 +1013,15 @@ fn uplink_to_phone(uplink: Uplink) -> ue::Uplink {
         Uplink::UsesSecond { identity } => ue::Uplink::UsesSecond { identity },
         Uplink::LostSecond { identity } => ue::Uplink::LostSecond { identity },
         Uplink::Listen(identity) => ue::Uplink::Listen(identity),
+        Uplink::Resume { identity, cause } => ue::Uplink::Resume {
+            identity,
+            cause: match cause {
+                gnb::ResumeCause::Called => ue::ResumeCause::Called,
+                gnb::ResumeCause::Signaling => ue::ResumeCause::Signaling,
+                gnb::ResumeCause::Data => ue::ResumeCause::Data,
+                gnb::ResumeCause::Update => ue::ResumeCause::Update,
+            },
+        },
         Uplink::StopListening(identity) => ue::Uplink::StopListening(identity),
         Uplink::Silence => ue::Uplink::Silence,
         Uplink::Release => ue::Uplink::Release,

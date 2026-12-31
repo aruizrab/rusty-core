@@ -151,6 +151,7 @@ fn a_gnb_of_another_network_is_refused_and_stays_down() {
     let original = simulation(ONE_GNB);
     let (amf_node, gnb_node) = (node(&original, "amf"), node(&original, "gnb-1"));
     let amf = Amf::new(amf::Config {
+        rest: rusty_core_amf::Rest::No,
         name: "amf".try_into().unwrap(),
         guami: "001-01-010041".parse().unwrap(),
         slices: vec!["1".parse().unwrap()],
@@ -346,6 +347,8 @@ fn the_key_of_a_phone_stays_out_of_what_is_shown_or_stored() {
     let sim = &mut simulation.sim;
     run(sim);
     let request = InitialContextSetupRequest {
+        assistance: None,
+        reports: None,
         amf_ue_id: 1.try_into().unwrap(),
         ran_ue_id: 0.into(),
         guami: "999-70-010041".parse().unwrap(),

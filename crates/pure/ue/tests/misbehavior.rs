@@ -52,6 +52,7 @@ impl Log {
             | Uplink::UsesSecond { .. }
             | Uplink::LostSecond { .. }
             | Uplink::Listen(_)
+            | Uplink::Resume { .. }
             | Uplink::StopListening(_)
             | Uplink::Silence
             | Uplink::Release
