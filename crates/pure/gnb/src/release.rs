@@ -47,6 +47,7 @@ impl Gnb {
             on_xn.cancel(cause, ctx);
         }
         self.tell_old_gnb(ran_ue_id, reason, ctx);
+        self.forget_paths(ran_ue_id, false, ctx);
         self.end_second(ran_ue_id, OnXnCause::RadioConnectionWithUeLost, ctx);
         self.handovers.forget(ran_ue_id, ctx);
         let sessions = self.remove_sessions(ran_ue_id, false, ctx);
@@ -153,6 +154,9 @@ impl Gnb {
     /// Notes that a phone sends or gets something, if the gNB lets quiet phones go.
     pub(crate) fn use_connection(&mut self, id: RanUeNgapId, ctx: &mut Ctx<'_>) {
         if self.config.inactivity_timer.is_none() && self.config.rest_after.is_none() {
+            return;
+        }
+        if self.guests.is_over(id) {
             return;
         }
         if self.connections.last_used(id).is_none() {
@@ -277,6 +281,7 @@ impl Gnb {
         let commands = connection.map(|connection| self.end_rest(connection, false, ctx));
         let has_moved = reason == ReleaseReason::HandedOver
             || (self.handovers.has_left(id) && reason == ReleaseReason::Command(Some(success)));
+        self.forget_paths(id, has_moved, ctx);
         self.end_second(id, OnXnCause::NormalRelease, ctx);
         let is_expected = self.handovers.stop_expecting(id);
         self.tell_old_gnb(id, reason, ctx);
