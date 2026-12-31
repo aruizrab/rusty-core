@@ -391,45 +391,43 @@ impl Measurements {
                     upf.received.add(&datagram, now);
                 }
             }
+            (EventKind::Fault { effect, .. }, node) => self.struck(node, effect, now),
+            _ => {}
+        }
+    }
+
+    /// Takes note of what a fault did at this node, or to what it sent.
+    fn struck(&mut self, node: NodeId, effect: &FaultEffect<'_, Message>, now: Now) {
+        match effect {
             // What the node counted goes on in the measurements, but what it had is gone.
-            (
-                EventKind::Fault {
-                    effect: FaultEffect::Restarted,
-                    ..
-                },
-                node,
-            ) => match node {
+            FaultEffect::Restarted => match node {
                 AMF => self.amf.restarted(now),
                 SMF => self.smf.restarted(now),
-                // Whatever else it is, a node that is no gNB has no handovers to forget.
+                // Whatever else it is, a node that is no gNB has nothing to forget.
                 node => {
                     self.cells.restarted(node, now);
                     self.handovers.restarted(node);
                 }
             },
-            (
-                EventKind::Fault {
-                    effect: FaultEffect::Dropped,
-                    ..
-                },
-                from,
-            ) => {
-                if let Some((to, packets)) = self.last_sent.packets() {
-                    self.lost(from, to, packets, now);
-                }
+            FaultEffect::Dropped => self.last_is_lost(node, now),
+            // Whoever gets it cannot tell whose packet it is.
+            FaultEffect::Changed(message) if matches!(message.with_keys(), Message::N3(datagram) if packets_in(datagram) == 0) =>
+            {
+                self.last_is_lost(node, now);
             }
-            (
-                EventKind::Fault {
-                    effect: FaultEffect::LostUnderWay { to, message, .. },
-                    ..
-                },
-                from,
-            ) => {
+            FaultEffect::LostUnderWay { to, message, .. } => {
                 if let Message::N3(datagram) = message.with_keys() {
-                    self.lost(from, *to, packets_in(datagram), now);
+                    self.lost(node, *to, packets_in(datagram), now);
                 }
             }
             _ => {}
+        }
+    }
+
+    /// The last message that was sent does not arrive, or is of no use there.
+    fn last_is_lost(&mut self, from: NodeId, now: Now) {
+        if let Some((to, packets)) = self.last_sent.take() {
+            self.lost(from, to, packets, now);
         }
     }
 
@@ -440,9 +438,11 @@ impl Measurements {
         }
         if let Some(upf) = self.upfs.get_mut(&from) {
             upf.sent.lost.add(packets, now);
-            self.cells.lost(to, packets, now);
-        } else if let Some(upf) = self.upfs.get_mut(&to) {
+        }
+        if let Some(upf) = self.upfs.get_mut(&to) {
             upf.received.lost.add(packets, now);
+        } else {
+            self.cells.lost(to, packets, now);
         }
     }
 }

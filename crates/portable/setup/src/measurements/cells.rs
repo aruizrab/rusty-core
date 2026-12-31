@@ -128,9 +128,9 @@ impl LastSent {
         self.0 = datagram.map(|datagram| (event, to, packets_in(datagram)));
     }
 
-    /// To whom it went, and how many packets it stands for.
-    pub(super) fn packets(self) -> Option<(NodeId, u64)> {
-        self.0.map(|(_, to, packets)| (to, packets))
+    /// To whom it went, and how many packets it stands for. It is lost only once.
+    pub(super) fn take(&mut self) -> Option<(NodeId, u64)> {
+        self.0.take().map(|(_, to, packets)| (to, packets))
     }
 
     /// Whether this event sent signaling of a tunnel.

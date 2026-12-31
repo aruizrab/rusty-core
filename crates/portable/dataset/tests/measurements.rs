@@ -255,6 +255,36 @@ fn what_is_lost_between_gnbs_and_upfs_is_measured() {
     assert_eq!(sent_up, came_up + lost_up);
 }
 
+/// Nobody can use a packet that a fault made unreadable. If another fault drops it then, it is still one packet.
+#[test]
+fn unreadable_packets_are_lost_too() {
+    for (from, name) in [
+        ("gnb-1", "GTP.InDataPktPacketLossN3UPF"),
+        ("upf", "GTP.OutDataPktPacketLossN3UPF"),
+    ] {
+        for is_dropped in [false, true] {
+            let who = format!("{{interface: n3, from: {from}}}");
+            let fault = |what| format!("  {what}: {{at: 6s, for: 2s, who: {who}, do: {what}}}\n");
+            let drop = is_dropped.then(|| fault("drop")).unwrap_or_default();
+            let timeline = format!("timeline:\n{}{drop}", fault("change"));
+            let run = run(&changed(TRAFFIC, "timeline:\n", &timeline));
+            let struck = run.packets(|row| {
+                let time = row["time_ns"].as_u64().unwrap();
+                let is_sent = row["kind"] == "sent" && row["interface"] == "n3";
+                is_sent && row["node"] == from && (6 * SECOND..8 * SECOND).contains(&time)
+            });
+            assert!(struck > 0);
+            let lost = run.sum("upf", name);
+            if is_dropped {
+                assert_eq!(lost, struck, "{name}");
+            } else {
+                // Some changes leave a packet that can be read.
+                assert!((1..=struck).contains(&lost), "{name}: {lost} of {struck}");
+            }
+        }
+    }
+}
+
 /// Each phone counts where it uses the radio, and whoever is turned away counts there too.
 #[test]
 fn the_connections_of_each_gnb_are_measured() {
