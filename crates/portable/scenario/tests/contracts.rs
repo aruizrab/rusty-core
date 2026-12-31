@@ -743,7 +743,7 @@ fn rejects_flows_that_cannot_be() {
         with_flows(&streams.join(", "), &flow, "")
     };
     parse(&many(15));
-    let message = "at most 15 streams of a data session can be in `flows`";
+    let message = "at most 15 streams of a data session can be in `flows`, and those of all contracts and steps count together";
     rejects(&many(16), &[("{s0", message)]);
 }
 

@@ -1058,7 +1058,11 @@ fn udm_event(event: &udm::Event, names: &BTreeMap<NodeId, String>) -> String {
 
 /// What to add to the text about a data session with flows of their own.
 fn own_flows(flows: &[smf::OwnFlow]) -> String {
-    let names: Vec<_> = flows.iter().map(|flow| &*flow.name).collect();
+    // Others say only the number.
+    let names = flows
+        .iter()
+        .map(|flow| format!("{} (flow {})", flow.name, flow.flow));
+    let names: Vec<_> = names.collect();
     match &names[..] {
         [] => String::new(),
         [name] => format!(", and a flow of its own for {name}"),
@@ -2360,10 +2364,10 @@ timeline:
         }
     }
 
-    fn own_flow(name: &str) -> smf::OwnFlow {
+    fn own_flow((name, flow): (&str, u8)) -> smf::OwnFlow {
         smf::OwnFlow {
             name: name.into(),
-            flow: Qfi::new(2).unwrap(),
+            flow: Qfi::new(flow).unwrap(),
             five_qi: FiveQi::new(80).unwrap(),
             rates: None,
         }
@@ -2391,9 +2395,9 @@ timeline:
                     supi,
                     session,
                     address,
-                    flows: ["call", "game"].map(own_flow).to_vec(),
+                    flows: [("call", 2), ("game", 3)].map(own_flow).to_vec(),
                 },
-                "opened session 1 of a phone with address 10.45.0.2, and flows of their own for call and game",
+                "opened session 1 of a phone with address 10.45.0.2, and flows of their own for call (flow 2) and game (flow 3)",
             ),
             (
                 smf::Event::DataSessionRefused {

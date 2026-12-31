@@ -193,8 +193,10 @@ impl File {
                 *by_session.entry(stream.session).or_default() += 1;
             }
             if by_session.values().any(|count| *count > MOST_STREAMS) {
-                let message =
-                    format!("at most {MOST_STREAMS} streams of a data session can be in `flows`");
+                let message = format!(
+                    "at most {MOST_STREAMS} streams of a data session can be in `flows`, and those of all \
+                     contracts and steps count together"
+                );
                 problems.add(*at, message);
             }
         }
