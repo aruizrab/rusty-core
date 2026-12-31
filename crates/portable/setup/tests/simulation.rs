@@ -702,12 +702,13 @@ fn after_steps_at_once(before: Before, order: &[&str]) -> Option<Simulation> {
         let gnb = "tracking_area: \"000001\"\n";
         assert!(yaml.contains(gnb));
         yaml = yaml.replace(gnb, &format!("{gnb}    inactivity_timer: 1s\n"));
-        yaml = yaml.replace("stop:\n  at: 2s", "stop:\n  at: 6s");
+        yaml = yaml.replace("stop:\n  at: 2s", "stop:\n  at: 17s");
     }
     Scenario::parse(&yaml).ok()?;
     let mut simulation = simulation(&yaml);
-    // Before the phone sleeps again.
-    let end = Time::from_nanos((at + 400) * 1_000_000);
+    // A phone that slept has the time to ask again for a session that it should not have.
+    let after = if before.sleeps { 11_000 } else { 400 };
+    let end = Time::from_nanos((at + after) * 1_000_000);
     simulation.sim.run_until(end, &mut ());
     Some(simulation)
 }
@@ -716,11 +717,12 @@ fn after_steps_at_once(before: Before, order: &[&str]) -> Option<Simulation> {
 /// before them, awake and asleep. The run decides what is right.
 #[test]
 fn knows_what_steps_at_the_same_time_do_to_a_data_session() {
-    const STEPS: [&str; 4] = [
+    const STEPS: [&str; 5] = [
         "register",
         "open_session",
         "close_session",
         "network_close_session",
+        "ping",
     ];
     let orders = orders(&STEPS, 4);
     let mut outcomes = [0; 2];

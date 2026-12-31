@@ -1284,6 +1284,16 @@ impl Timeline {
         }
         let (to, message) = order.message(phone, self.now, self.stop);
         self.due.push_back(Due::Told { cause, to, message });
+        if let Order::Phone(Command::OpenSession { session, .. }) = order
+            && expected.just_ended((phone, *session))
+        {
+            // It still has the session, so it does not open it. It must not take that as a wish for later.
+            self.due.push_back(Due::Told {
+                cause,
+                to: phone,
+                message: Command::StopWanting(Some(*session)).into(),
+            });
+        }
     }
 
     /// What else is in the queue for this moment.

@@ -247,6 +247,11 @@ impl Expected {
         self.without_slices.get(&phone).copied()
     }
 
+    /// Whether this data session ends at this moment, of a phone that does not start anew at the same time.
+    pub(crate) fn just_ended(&self, session: (NodeId, PduSessionId)) -> bool {
+        self.now.closed.contains(&session) && !self.now.registering.contains(&session.0)
+    }
+
     fn expect_open(&mut self, session: (NodeId, PduSessionId)) {
         if self.has_traffic(session) && self.unpredictable.contains(&session.0) {
             self.uncounted_traffic.insert(session.0);
@@ -254,7 +259,7 @@ impl Expected {
         // A phone does not open a session again that it has, also if it loses it at the same
         // time. If it only just started to register, it has none.
         if self.registered.contains(&session.0)
-            && (self.now.registering.contains(&session.0) || !self.now.closed.contains(&session))
+            && !self.just_ended(session)
             && self.sessions.insert(session)
         {
             self.now.opened.insert(session);
