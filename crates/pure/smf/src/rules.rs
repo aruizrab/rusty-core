@@ -201,6 +201,8 @@ pub(crate) enum PlaneChange {
     TowardsNobody,
     /// The same, but without the packets that wait already (TS 29.244 §8.2.31).
     GiveUpWaiting,
+    /// Drop what comes for the phone, and what waits already.
+    Drop,
     /// Keep to these limits (TS 23.502 §4.3.3.2, step 12a).
     Limits(Ambr),
     /// Report each time that so many octets were used, or count no more. `is_new` says that nothing is
@@ -251,6 +253,11 @@ impl From<PlaneChange> for SessionModificationRequest {
             PlaneChange::GiveUpWaiting => Self {
                 flags: ModificationFlags::DROBU,
                 update_fars: keep(),
+                ..Self::default()
+            },
+            PlaneChange::Drop => Self {
+                flags: ModificationFlags::DROBU,
+                update_fars: far(ApplyAction::DROP, None),
                 ..Self::default()
             },
             PlaneChange::Limits(ambr) => Self {

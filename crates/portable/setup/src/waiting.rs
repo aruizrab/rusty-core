@@ -576,6 +576,17 @@ impl<'a> Seen<'a> {
                     Event::Gnb(gnb::Event::Full | gnb::Event::Free) => {
                         (SeenKind::Limit, None, Some(EventLimit::Phones))
                     }
+                    // Only a gNB says whose packets they are.
+                    Event::Gnb(gnb::Event::AboveRate { phone, rate, .. }) => {
+                        let limit = match rate {
+                            gnb::Rate::Phone => EventLimit::PhoneRate,
+                            gnb::Rate::Sessions => EventLimit::SessionRate,
+                        };
+                        (SeenKind::Limit, Some(*phone), Some(limit))
+                    }
+                    _ if report.is_above_rate() => {
+                        (SeenKind::Limit, None, Some(EventLimit::SessionRate))
+                    }
                     _ => (SeenKind::Reported, None, None),
                 };
                 return Some(Self {

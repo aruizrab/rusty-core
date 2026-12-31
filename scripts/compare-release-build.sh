@@ -64,12 +64,12 @@ jq --raw-input --slurp --compact-output '
   | {build: .[0].build, runs: .[0].runs, seconds: (map(.seconds) | min), mebibytes: (map(.mebibytes) | max)}
 ' "$work/times" | tee "$work/results"
 
-# When this was written, the release took 0.95 times the time on ARM64 and up to 1.15 times on x86-64. Before
-# issue 1089, it was 1.37 times and nearly twice.
+# When this was written, the release took 0.92 to 0.95 times the time, and 1.10 to 1.18 times the memory. Before
+# issue 1089, it was up to 1.37 times and nearly twice.
 jq --raw-output --slurp '
   group_by(.runs)[] | (.[] | select(.build == "source")) as $source | .[] | select(.build == "release") |
-  (select(.seconds > 1.2 * $source.seconds) |
-    "\(.runs) at once take \(.seconds) s, more than 1.2 times the \($source.seconds) s of a build from source"),
+  (select(.seconds > 1.1 * $source.seconds) |
+    "\(.runs) at once take \(.seconds) s, more than 1.1 times the \($source.seconds) s of a build from source"),
   (select(.mebibytes > 1.3 * $source.mebibytes) |
     "\(.runs) at once need \(.mebibytes) MiB, more than 1.3 times the \($source.mebibytes) MiB of a build from source")
 ' "$work/results" | sed 's/^/error: /' >"$work/errors"

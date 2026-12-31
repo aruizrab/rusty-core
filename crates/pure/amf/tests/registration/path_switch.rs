@@ -11,14 +11,14 @@ use rusty_core_codec::{
     },
     ngap::{
         self, Cause, CauseRadioNetwork, HandoverRequest, NasPdu, PathNotSwitchedTransfer,
-        PathSwitchRequest, PathSwitchRequestAcknowledge, SessionItem, Transfer,
-        UeSecurityCapabilities, UplinkNasTransport,
+        PathSwitchRequest, PathSwitchRequestAcknowledge, PduSessionResourceNotify, SessionItem,
+        Transfer, UeSecurityCapabilities, UplinkNasTransport,
     },
     sbi::{
         RecoveryTime, Request,
         namf::Transferred,
         nsmf::{
-            Error, FromGnb, SmContextRef, ToGnb, UpdateError, UpdateSmContext, Updated,
+            self, Error, FromGnb, SmContextRef, ToGnb, UpdateError, UpdateSmContext, Updated,
             UserPlaneState,
         },
     },
@@ -27,14 +27,16 @@ use rusty_core_crypto::{
     NasAlgorithm,
     key::{KGnb, NextHop},
 };
+use rusty_core_types::GnbId;
 
 use crate::{
     data_sessions::{
-        FIRST, SECOND, answer_update, items, later, open, session, transfer, transferred, update,
+        self, FIRST, SECOND, answer_update, gnb_set_up, items, later, offer, open, session,
+        transfer, transferred, update,
     },
     handover::{
-        NEW_RAN_ID, answer_all, for_gnb, not_delivered, prepare, repeated, required, updates,
-        with_sessions,
+        NEW_RAN_ID, answer_all, arrived, commanded_with, for_gnb, not_delivered, prepare, repeated,
+        required, target, updates, with_sessions,
     },
     network::*,
     recovery::{age, offer_new_keys, protected},
@@ -70,10 +72,12 @@ fn asked(log: &Log) -> Vec<(SmContextRef, Option<FromGnb>, Option<UserPlaneState
             gnb,
             user_plane,
             handover,
+            location,
             release,
             after: _,
         } = request.operation;
         assert_eq!((nas, handover, release), (None, None, None));
+        assert_eq!(location, None);
         (context, gnb, user_plane)
     };
     updates(&log.smf).into_iter().map(about).collect()
@@ -228,6 +232,56 @@ fn a_phone_moves_without_some_sessions() {
     };
     let expected = vec![released(7, UNSPECIFIED), refused];
     assert_eq!(acknowledged(&log).released, Some(expected));
+}
+
+/// Its SMF can try again there, and is told so once. It is the same for each way to get there.
+#[test]
+fn an_smf_hears_that_the_phone_left_the_gnb_that_failed() {
+    type Way = fn(&mut Network, &mut SecurityContext) -> Log;
+    let over_xn: Way = |network, _| {
+        let log = network.n2_from(OTHER_GNB, moved(network, &[5], &[]));
+        answer_update(network, &updates(&log.smf)[0], done(1))
+    };
+    let over_n2: Way = |network, _| {
+        let id = commanded_with(network, &[5]);
+        network.n2_from(OTHER_GNB, arrived(id))
+    };
+    let without_a_connection: Way = |network, phone| {
+        let request = service::wish(network, Some(&[5, 6]));
+        network.disconnect();
+        let nas = phone.protect_initial(request).unwrap();
+        network.n2_from(OTHER_GNB, first_message(1, nas))
+    };
+    let where_it_was: Way = |network, phone| {
+        let request = service::wish(network, Some(&[5, 6]));
+        network.disconnect();
+        network.connect_in(1, phone.protect_initial(request).unwrap())
+    };
+    let elsewhere = GnbId::new(2, 24).ok();
+    for (way, expected) in [
+        (over_xn, vec![(SECOND, elsewhere)]),
+        (over_n2, vec![(SECOND, elsewhere)]),
+        (without_a_connection, vec![(SECOND, elsewhere)]),
+        (where_it_was, vec![]),
+    ] {
+        // The gNB has the fifth, and has not answered about the sixth.
+        let (mut network, mut phone) = data_sessions::with_sessions();
+        gnb_set_up(&mut network, &[], &[6]);
+        let log = way(&mut network, &mut phone);
+        let told: Vec<_> = log.smf.iter().filter_map(place).collect();
+        assert_eq!(told, expected);
+    }
+}
+
+/// Which session the SMF is told a new place of, and which.
+fn place(sent: &Sent) -> Option<(SmContextRef, Option<GnbId>)> {
+    let Sent::Nsmf(nsmf::Message::UpdateSmContext(request)) = sent else {
+        return None;
+    };
+    let UpdateSmContext {
+        context, location, ..
+    } = request.operation;
+    location.map(|gnb| (context, Some(gnb)))
 }
 
 /// An SMF that does not answer does not hold the others up.
@@ -687,4 +741,88 @@ fn another_request_replaces_a_path_switch() {
         network.wait(Duration::from_secs(2)).assert_silent();
         assert_eq!(network.amf().connected_phones(), 1);
     }
+}
+
+/// The gNB asks again if the answer takes too long. What has changed since the first time holds.
+#[test]
+fn a_repeated_request_only_confirms() {
+    let there = || {
+        let (mut network, phone) = with_sessions();
+        let log = network.n2_from(OTHER_GNB, moved(&network, &[5, 6], &[]));
+        let log = answer_all(&mut network, &log, [done(1), done(2)]);
+        acknowledged(&log);
+        (network, phone)
+    };
+    let ignored = |log: &Log| {
+        assert_eq!((&log.n2[..], &log.smf[..]), (&[][..], &[][..]));
+        assert_eq!(log.reported, [Event::Ignored]);
+    };
+
+    // It does not name a session that the phone opened since, or says that it does not work.
+    let (mut network, _) = there();
+    let again = network.n2_from(OTHER_GNB, moved(&network, &[5], &[6]));
+    assert_eq!(asked(&again), [(FIRST, Some(switch(5)), None)]);
+    let log = answer_all(&mut network, &again, [done(1)]);
+    assert_eq!(acknowledged(&log).switched.as_ref().map(Vec::len), Some(1));
+    assert_eq!(acknowledged(&log).released, None);
+    let notice = PduSessionResourceNotify {
+        amf_ue_id: network.id,
+        ran_ue_id: NEW_RAN_ID,
+        released: items(&[6]),
+        location: None,
+    };
+    // The AMF knows that the gNB has it.
+    let log = network.n2_from(OTHER_GNB, notice.clone());
+    assert_eq!(update(&log.smf).operation.context, SECOND);
+
+    // Now it is gone, and the request still names it.
+    let again = network.n2_from(OTHER_GNB, moved(&network, &[5, 6], &[]));
+    assert_eq!(asked(&again), [(FIRST, Some(switch(5)), None)]);
+    let log = answer_all(&mut network, &again, [done(1)]);
+    assert_eq!(
+        acknowledged(&log).released,
+        Some(vec![released(6, UNSPECIFIED)])
+    );
+    // There is nothing to confirm, which is no reason to lose the phone.
+    let log = network.n2_from(OTHER_GNB, moved(&network, &[6], &[]));
+    ignored(&log);
+    // A new session has the number, with another tunnel than the request says. It stays as it is.
+    offer(&mut network, 6);
+    let again = network.n2_from(OTHER_GNB, moved(&network, &[5, 6], &[]));
+    assert_eq!(asked(&again), [(FIRST, Some(switch(5)), None)]);
+    let log = answer_all(&mut network, &again, [done(1)]);
+    assert_eq!(acknowledged(&log).switched.as_ref().map(Vec::len), Some(1));
+    assert_eq!(acknowledged(&log).released, None);
+    let log = network.n2_from(OTHER_GNB, moved(&network, &[6], &[]));
+    ignored(&log);
+
+    // The phone is about to go on.
+    let (mut network, _) = there();
+    let mut onward = required(&network);
+    onward.ran_ue_id = NEW_RAN_ID;
+    onward.target = target(1, 1);
+    let log = network.n2_from(OTHER_GNB, onward);
+    assert_eq!(updates(&log.smf).len(), 2);
+    let log = network.n2_from(OTHER_GNB, moved(&network, &[5, 6], &[]));
+    ignored(&log);
+
+    // It has to leave.
+    let (mut network, _) = there();
+    network.n2_from(
+        OTHER_GNB,
+        ngap::UeContextReleaseRequest {
+            amf_ue_id: network.id,
+            ran_ue_id: NEW_RAN_ID,
+            sessions: None,
+            cause: Some(UNSPECIFIED),
+        },
+    );
+    let log = network.n2_from(OTHER_GNB, moved(&network, &[5, 6], &[]));
+    ignored(&log);
+
+    // TS 38.413 §8.4.4.4 holds for each request.
+    let (mut network, _) = there();
+    let log = network.n2_from(OTHER_GNB, moved(&network, &[5, 5], &[]));
+    let cause = Cause::RadioNetwork(CauseRadioNetwork::MultiplePduSessionIdInstances);
+    assert_refused(&log, &network, &[released(5, cause), released(5, cause)]);
 }

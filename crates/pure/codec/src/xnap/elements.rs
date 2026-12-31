@@ -250,6 +250,23 @@ impl Aper for Algorithms {
     }
 }
 
+/// Reads `AS-SecurityInformation` (TS 38.423 §9.2.3.50).
+pub(super) fn read_radio_key(from: &mut Decoder<'_>) -> Read<(KGnb, ChainingCount)> {
+    from.sequence(|from, []| {
+        let key = Aper::read(from)?;
+        let count = u8::try_from(from.reader.unsigned(0, 7, false)?).ok();
+        let count = count.and_then(|count| ChainingCount::try_from(count).ok());
+        Ok((key, count.ok_or(Unreadable::Malformed)?))
+    })
+}
+
+/// Writes what [`read_radio_key`] reads.
+pub(super) fn write_radio_key(key: &KGnb, count: ChainingCount, to: &mut Writer<'_>) -> Write {
+    begin_sequence(to, []);
+    key.write(to)?;
+    Ok(to.unsigned(count.get().into(), 0, 7, false)?)
+}
+
 impl Aper for UeContext {
     fn read(from: &mut Decoder<'_>) -> Read<Self> {
         from.sequence(|from, [has_frequency, has_reports, has_restrictions]| {
@@ -257,12 +274,7 @@ impl Aper for UeContext {
             from.choice(1)?;
             let amf_address = Aper::read(from)?;
             let security_capabilities = Algorithms::read(from)?.0;
-            let (key, chaining_count) = from.sequence(|from, []| {
-                let key = Aper::read(from)?;
-                let count = u8::try_from(from.reader.unsigned(0, 7, false)?).ok();
-                let count = count.and_then(|count| ChainingCount::try_from(count).ok());
-                Ok((key, count.ok_or(Unreadable::Malformed)?))
-            })?;
+            let (key, chaining_count) = read_radio_key(from)?;
             if has_frequency {
                 from.reader.unsigned(1, 256, false)?;
             }
@@ -289,9 +301,7 @@ impl Aper for UeContext {
         to.index(0, 2, false);
         self.amf_address.write(to)?;
         Algorithms(self.security_capabilities).write(to)?;
-        begin_sequence(to, []);
-        self.key.write(to)?;
-        to.unsigned(self.chaining_count.get().into(), 0, 7, false)?;
+        write_radio_key(&self.key, self.chaining_count, to)?;
         self.ambr.write(to)?;
         write_list(&self.sessions, MAX_SESSIONS, to)?;
         self.rrc.write(to)

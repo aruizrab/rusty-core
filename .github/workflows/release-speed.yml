@@ -3,7 +3,8 @@ name: Speed of the release build
 # Compares the static program of a release with one from a plain `cargo build`, on Intel or AMD and on ARM.
 # Each release and each candidate does, and a pull request that changes how the program is built. An
 # update of a dependency waits for the next candidate, because there are many. If it
-# fails for a release, that is published all the same, and needs an issue.
+# fails for a release, that is published all the same, and needs an issue. A candidate that fails cannot become a
+# release by an agent (GOVERNANCE.md).
 on:
   workflow_call:
     inputs:

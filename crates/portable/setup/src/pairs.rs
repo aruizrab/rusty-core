@@ -2,6 +2,7 @@
 
 use std::collections::BTreeMap;
 
+use rusty_core_types::Gather as _;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 pub(crate) fn serialize<K: Serialize, V: Serialize, S: Serializer>(
@@ -18,5 +19,5 @@ where
     D: Deserializer<'de>,
 {
     let pairs = Vec::deserialize(deserializer)?;
-    Ok(pairs.into_iter().collect())
+    Ok(pairs.into_iter().gather())
 }

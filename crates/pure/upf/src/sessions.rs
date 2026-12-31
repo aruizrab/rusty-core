@@ -55,7 +55,8 @@ pub struct Traffic {
     pub dropped: Amount,
     /// The part of `dropped` that did not fit while the packets for the phone had to wait.
     pub no_room: Amount,
-    /// The part of `dropped` that waited until the SMF gave it up.
+    /// The part of `dropped` that waited until the SMF gave it up, or that a rule drops because the SMF
+    /// cannot reach the phone.
     #[serde(default)]
     pub not_wanted: Amount,
 }

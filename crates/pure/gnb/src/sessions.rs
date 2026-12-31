@@ -19,7 +19,7 @@ use rusty_core_codec::{
     xnap,
 };
 use rusty_core_node::NodeId;
-use rusty_core_types::{PduSessionId, Qfi, SmallMap, Snssai, Teid};
+use rusty_core_types::{Gather as _, PduSessionId, Qfi, SmallMap, Snssai, Teid};
 use serde::{Deserialize, Serialize};
 
 use crate::{Ctx, Downlink, Event, Gnb, Message, connections::Connection, forwarding::Forwards};
@@ -249,7 +249,7 @@ fn check(request: SetupRequestTransfer) -> Result<Accepted, SetupFailureTransfer
         // This gNB only has an IPv4 address.
         return Err(no_way());
     }
-    let ids: BTreeSet<_> = request.flows.iter().map(|flow| flow.id).collect();
+    let ids: BTreeSet<_> = request.flows.iter().map(|flow| flow.id).gather();
     if ids.len() < request.flows.len() {
         // Our choice. The specification does not say what happens then.
         return Err(failure(CauseRadioNetwork::MultipleQosFlowIdInstances));
@@ -515,7 +515,7 @@ impl Gnb {
             }
         }
         // One that is named twice is released and confirmed once (§8.2.2.4).
-        let sessions: BTreeSet<_> = command.sessions.iter().map(|item| item.session).collect();
+        let sessions: BTreeSet<_> = command.sessions.iter().map(|item| item.session).gather();
         if let Some((_, lost)) = self.connections.lost(ran_ue_id) {
             lost.sessions.retain(|session| !sessions.contains(session));
         }

@@ -14,7 +14,7 @@ use rusty_core_node::{EventId, NodeId, Time};
 use rusty_core_radio::Level;
 use rusty_core_scenario::EventLimit;
 use rusty_core_sim::{Carried, Released, Report, Reports, pairs};
-use rusty_core_types::{Random, mix};
+use rusty_core_types::{Gather as _, Random, mix};
 use serde::{Deserialize, Serialize};
 
 use self::{
@@ -361,7 +361,7 @@ impl Limits {
             (gnb, state)
         });
         Self {
-            cells: cells.collect(),
+            cells: cells.gather(),
             usual_cells: limits.cells.clone(),
             links: Links::new(limits),
             functions: Functions::new(&limits.functions),
@@ -962,7 +962,9 @@ fn returned(
 /// receiver.
 const fn cells_left(carried: &Carried<Message>) -> Option<fn(NodeId, NodeId) -> bool> {
     match carried.message {
-        Message::Uplink(Uplink::Arrive { stays: false, .. }) => Some(|gnb, to| gnb != to),
+        Message::Uplink(Uplink::Arrive { stays: false, .. } | Uplink::Resume { .. }) => {
+            Some(|gnb, to| gnb != to)
+        }
         Message::Uplink(Uplink::Release | Uplink::Silence) => Some(|gnb, to| gnb == to),
         // It drops what it had.
         Message::Uplink(Uplink::Connect { .. }) => Some(|_, _| true),
@@ -974,7 +976,12 @@ const fn cells_left(carried: &Carried<Message>) -> Option<fn(NodeId, NodeId) -> 
 const fn place(carried: &Carried<Message>) -> Option<(NodeId, NodeId, Direction)> {
     match carried.message {
         Message::Uplink(
-            Uplink::Listen(_) | Uplink::StopListening(_) | Uplink::Silence | Uplink::Release,
+            Uplink::Listen(_)
+            | Uplink::StopListening(_)
+            | Uplink::ListenForCall(_)
+            | Uplink::StopListeningForCall(_)
+            | Uplink::Silence
+            | Uplink::Release,
         ) => None,
         Message::Uplink(_) => Some((carried.to, carried.from, Direction::Up)),
         Message::Downlink(_) => Some((carried.from, carried.to, Direction::Down)),

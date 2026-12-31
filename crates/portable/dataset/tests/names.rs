@@ -9,9 +9,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use rusty_core_dataset::Rows;
+use rusty_core_gnb as gnb;
 use rusty_core_node::{EventKind, NodeId, Observer, RunEvent, Time};
 use rusty_core_scenario::{EXCHANGES, Kind, REPORTS, Scenario, limit_rows};
-use rusty_core_setup::{AnyNode, Event, Message, Simulation, Timer};
+use rusty_core_setup::{AnyNode, Event, LimitEvent, Message, Places, Simulation, Timer};
 
 struct Compare {
     rows: Rows,
@@ -23,7 +24,14 @@ struct Compare {
 
 impl Observer<AnyNode> for Compare {
     fn event(&mut self, event: &RunEvent<'_, Message, Timer, Event>) {
-        let row = self.rows.next(event, &self.names).unwrap().unwrap();
+        let Some(row) = self.rows.next(event, &self.names).unwrap() else {
+            // The row of the arrival says it.
+            assert!(matches!(
+                event.kind,
+                EventKind::Reported(Event::Limit(LimitEvent::Waited { .. }))
+            ));
+            return;
+        };
         match &event.kind {
             EventKind::Sent { to, message } => {
                 let message = message.without_keys();
@@ -47,10 +55,12 @@ impl Observer<AnyNode> for Compare {
             EventKind::Reported(report) if row.kind == "limit" => {
                 let name = report.name().unwrap();
                 assert_eq!(row.content.name.as_deref(), Some(name), "{report:?}");
-                let content = serde_json::to_value(&row.content.data).unwrap();
+                let content = row.content.data.as_deref().unwrap();
+                let content: serde_json::Value = serde_json::from_str(content).unwrap();
                 let node = self.kinds[&event.node];
                 let peer = match report {
                     Event::Limit(limit) => limit.peer().map(|peer| self.kinds[&peer]),
+                    Event::Gnb(gnb::Event::AboveRate { .. }) => Some(Kind::Phone),
                     _ => None,
                 };
                 let is_known = limit_rows().any(|rows| {
@@ -103,7 +113,7 @@ fn compare(yaml: &str) -> BTreeSet<&'static str> {
     };
     let kinds = names.iter().map(|(id, name)| (*id, kind(name))).collect();
     let mut compare = Compare {
-        rows: Rows::new(scenario.named_steps(), BTreeMap::new()),
+        rows: Rows::new(scenario.named_steps(), Places::default()),
         names,
         kinds,
         seen: BTreeSet::new(),
@@ -125,6 +135,8 @@ fn steps_wait_for_what_the_tables_show() {
         include_str!("../../../../scenarios/policy-changes.yaml"),
         include_str!("../../../../scenarios/slice-outages.yaml"),
         include_str!("../../../../scenarios/two-groups.yaml"),
+        include_str!("rates.yaml"),
+        include_str!("../../../../scenarios/crowded-cell.yaml"),
     ] {
         seen.extend(compare(yaml));
     }
@@ -139,6 +151,9 @@ fn steps_wait_for_what_the_tables_show() {
         "HandOver",
         "Moves",
         "SliceWithdrawn",
+        "Dropped",
+        "Full",
+        "Free",
     ] {
         assert!(seen.contains(name), "{name} is missing in {seen:?}");
     }

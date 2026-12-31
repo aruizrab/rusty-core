@@ -137,7 +137,8 @@ impl Amf {
         self.activate_sessions(id, supi, Some(wish), &called, ctx)
     }
 
-    /// Ends the sessions that the phone does not have any more, if it says which it has.
+    /// Ends the sessions that the phone does not have any more, if it says which it has. The SMFs of the
+    /// others may have to know where it is now.
     pub(crate) fn keep_sessions(
         &mut self,
         id: AmfUeNgapId,
@@ -145,6 +146,7 @@ impl Amf {
         of_phone: Option<&BTreeSet<PduSessionId>>,
         ctx: &mut Ctx<'_, Self>,
     ) {
+        self.report_new_place(id, supi, ctx);
         let Some(of_phone) = of_phone else {
             return;
         };

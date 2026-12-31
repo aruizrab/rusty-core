@@ -6,11 +6,12 @@ use rusty_core_scenario::{Anchor, EventInterface, Name, Problem, Scenario, SeenK
 
 const EXAMPLE: &str = include_str!("../../../../scenarios/moving-phones.yaml");
 
-/// The example with these steps, one on each line, before its own.
+/// The example with a PCF and with these steps, one on each line, before its own.
 fn written(steps: &[&str]) -> String {
     let steps = steps.iter().map(|step| format!("\n  {step}"));
     let steps = format!("\ntimeline:{}\n", steps.collect::<String>());
-    EXAMPLE.replacen("\ntimeline:\n", &steps, 1)
+    let example = EXAMPLE.replacen("\nnetwork:\n", "\nnetwork:\n  pcf: {}\n", 1);
+    example.replacen("\ntimeline:\n", &steps, 1)
 }
 
 fn parse(steps: &[&str]) -> Scenario {
@@ -227,14 +228,16 @@ fn rejects_events_that_cannot_happen() {
             "kind: sent, node: bus-1, interface: radio, name: NotSent",
             "NotSent",
             "nothing here is called NotSent, expected one of Arrive, Data, HearsBetter, Listen, \
-             LostSecond, Release, Resume, Silence, StopListening, UsesSecond",
+             ListenForCall, LostSecond, Release, Resume, Silence, StopListening, \
+             StopListeningForCall, UsesSecond",
         ),
         (
             // No cell has limits here.
             "kind: received, node: west, peer: bus, interface: radio, name: NotSent",
             "NotSent",
             "nothing here is called NotSent, expected one of Arrive, Data, HearsBetter, Listen, \
-             LostSecond, Release, Resume, Silence, StopListening, UsesSecond",
+             ListenForCall, LostSecond, Release, Resume, Silence, StopListening, \
+             StopListeningForCall, UsesSecond",
         ),
         (
             "kind: reported, node: internet, name: Registered",
@@ -263,10 +266,24 @@ fn rejects_events_that_cannot_happen() {
 fn rejects_limits_that_cannot_get_full() {
     let impossible = "no such event can happen between these nodes in this scenario";
     let unset = "nothing sets this limit, neither `limits` nor a step";
+    let no_rates = "nobody keeps to rates here, because there is neither a contract nor a step \
+                    that sets a rate";
     let change = "a: {at: 2s, who: west, do: change_limits, downlink: 1Mbps}";
     let step = |event: &str| format!("b: {{when: {{{event}}}, who: amf, do: restart}}");
     for (event, word, message) in [
-        ("kind: limit, node: walkers", "limit", impossible),
+        ("kind: limit, node: walkers", "limit", unset),
+        ("kind: limit, limit: n2, node: walkers", "limit", impossible),
+        (
+            "kind: limit, limit: phone_rate, node: upf",
+            "limit",
+            impossible,
+        ),
+        (
+            "kind: limit, limit: session_rate, node: upf",
+            "limit",
+            no_rates,
+        ),
+        ("kind: limit, limit: phone_rate", "limit", no_rates),
         ("kind: limit, limit: phones, peer: bus", "limit", impossible),
         (
             "kind: limit, limit: user_plane, node: amf",
@@ -343,6 +360,42 @@ fn rejects_limits_that_cannot_get_full() {
     ] {
         let found = result(&format!("kind: limit, limit: {event}"));
         assert_eq!(found.expect_err(event), unset, "{event}");
+    }
+}
+
+#[test]
+fn a_rate_is_a_limit_too() {
+    let step = |event: &str| format!("b: {{when: {{{event}}}, who: amf, do: restart}}");
+    let events = [
+        "kind: limit, limit: session_rate, name: Dropped",
+        "kind: limit, limit: session_rate, node: upf",
+        "kind: limit, limit: session_rate, node: walkers",
+        "kind: limit, limit: phone_rate, node: west, peer: walkers",
+        "kind: limit",
+    ];
+    for rate in [
+        "slice: \"1\", session_rate: {uplink: 1Mbps}",
+        "phone_rate: {uplink: 1Mbps}",
+    ] {
+        let change = format!("a: {{at: 2s, who: pcf, do: change_policy, {rate}}}");
+        for event in events {
+            parse(&[&change, &step(event)]);
+        }
+        rejects(
+            &[&change, &step("kind: limit, limit: phone_rate, name: Full")],
+            "Full",
+            "nothing here is called Full, expected one of Dropped",
+        );
+        rejects(
+            &[&change, &step("kind: reported, node: west, name: Dropped")],
+            "Dropped",
+            "Dropped is about a limit, so wait for it with `kind: limit`",
+        );
+    }
+    let contracts = "\ncontracts: {basic: {phone_rate: {downlink: 1Mbps}}}\nradio:\n";
+    for event in events {
+        let yaml = written(&[&step(event)]).replacen("\nradio:\n", contracts, 1);
+        Scenario::parse(&yaml).unwrap_or_else(|problems| panic!("{event}: {problems:?}"));
     }
 }
 

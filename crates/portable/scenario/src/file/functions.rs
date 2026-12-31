@@ -1,5 +1,6 @@
 //! What core functions can do: `functions` in the section `limits`, and the step `change_limits` for one of them.
 
+use rusty_core_types::Gather as _;
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
@@ -303,7 +304,7 @@ fn messages_to(function: Kind) -> BTreeSet<&'static str> {
     });
     let names = exchanges.flat_map(|exchange| exchange.names);
     // This one takes no time, because it is no message of the network.
-    names.copied().filter(|name| *name != "N2Lost").collect()
+    names.copied().filter(|name| *name != "N2Lost").gather()
 }
 
 impl File {
@@ -312,7 +313,7 @@ impl File {
         let functions = self.limits.iter().flat_map(|limits| &limits.functions);
         let functions = functions.map(|(name, written)| (name.clone(), written.value.limits()));
         let usual = FunctionFile::default().limits();
-        functions.filter(|(_, limits)| *limits != usual).collect()
+        functions.filter(|(_, limits)| *limits != usual).gather()
     }
 
     pub(super) fn check_function_limits(&self, problems: &mut Problems) {

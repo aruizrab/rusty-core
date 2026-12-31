@@ -5,9 +5,10 @@ use alloc::vec::Vec;
 use rusty_core_codec::{
     nas::{GmmCause, NasContainer, RequestType, UlNasTransport},
     ngap::{
-        AmfUeNgapId, Cause, CauseNas, PduSessionResourceModifyResponse,
+        AmfUeNgapId, Cause, CauseNas, CauseRadioNetwork, PduSessionResourceModifyResponse,
         PduSessionResourceReleaseCommand, PduSessionResourceReleaseResponse,
-        PduSessionResourceSetupResponse, ReleaseCommandTransfer, SessionItem,
+        PduSessionResourceSetupResponse, ReleaseCommandTransfer, SessionItem, SetupFailureTransfer,
+        Transfer,
     },
     sbi::{
         Request, RequestId,
@@ -92,6 +93,7 @@ impl Amf {
                     slice,
                     state,
                     last_transfer: None,
+                    failed_at: None,
                 };
                 self.sessions.insert(supi, session, route);
             }
@@ -213,9 +215,9 @@ impl Amf {
         answer: FromGnb,
         ctx: &mut Ctx<'_, Self>,
     ) {
-        let (task, succeeded) = match answer {
+        let (task, is_there) = match &answer {
             FromGnb::SetUp(_) => (Task::SetUp, true),
-            FromGnb::NotSetUp(_) => (Task::SetUp, false),
+            FromGnb::NotSetUp(transfer) => (Task::SetUp, has_it_already(transfer)),
             FromGnb::Modified(_) | FromGnb::NotModified(_) => (Task::Modify, true),
             FromGnb::Released(_) => (Task::Release, true),
             // They do not answer a task.
@@ -227,7 +229,7 @@ impl Amf {
             | FromGnb::LetGo(_) => return,
         };
         let radio = self.phones.radio(id);
-        let client = radio.and_then(|radio| radio.answered(session, task, succeeded));
+        let client = radio.and_then(|radio| radio.answered(session, task, is_there));
         if task == Task::Release && client.is_some() {
             let next = self.phones.radio(id);
             if let Some(next) = next.and_then(|radio| radio.take_next(session)) {
@@ -239,6 +241,9 @@ impl Amf {
                 if self.sessions.is_current(supi, session, owner) {
                     if task == Task::SetUp {
                         self.set_up_settled(id, session);
+                        let connection = self.phones.connection(id);
+                        let gnb = connection.map(|it| it.gnb).filter(|_| !is_there);
+                        self.sessions.was_set_up(supi, session, gnb);
                     }
                     self.gnb_said(owner, (supi, session), answer, after, ctx);
                 }
@@ -265,6 +270,7 @@ impl Amf {
             gnb: None,
             user_plane: None,
             handover: None,
+            location: None,
             release: None,
             after: radio.and_then(|radio| radio.last_for_phone(session, owner.smf)),
         };
@@ -286,6 +292,7 @@ impl Amf {
             gnb: Some(gnb),
             user_plane: None,
             handover: None,
+            location: None,
             release: None,
             after,
         };
@@ -349,10 +356,39 @@ impl Amf {
             gnb: None,
             user_plane: Some(to),
             handover: None,
+            location: None,
             release: None,
             after: None,
         };
         Some(self.send_update(smf, supi, session, operation, ctx))
+    }
+
+    /// Tells the SMFs where the phone is now, if its last gNB could not set up their sessions. They need
+    /// not wait any longer before they try again (TS 29.502 §6.1.6.2.4, `ueLocation`).
+    pub(crate) fn report_new_place(
+        &mut self,
+        id: AmfUeNgapId,
+        supi: Supi,
+        ctx: &mut Ctx<'_, Self>,
+    ) {
+        let (Some(connection), Some(location)) = (self.phones.connection(id), self.gnb_of(id))
+        else {
+            return;
+        };
+        for (session, owner) in self.sessions.failed_elsewhere(supi, connection.gnb) {
+            self.sessions.was_set_up(supi, session, None);
+            let operation = UpdateSmContext {
+                context: owner.context,
+                nas: None,
+                gnb: None,
+                user_plane: None,
+                handover: None,
+                location: Some(location),
+                release: None,
+                after: None,
+            };
+            self.send_update(owner.smf, supi, session, operation, ctx);
+        }
     }
 
     /// Asks the SMF of a session to release it, which tells the phone and the gNB.
@@ -370,6 +406,7 @@ impl Amf {
             gnb: None,
             user_plane: None,
             handover: None,
+            location: None,
             release: Some(cause),
             after: None,
         };
@@ -394,6 +431,7 @@ impl Amf {
             gnb,
             user_plane: None,
             handover: Some(state),
+            location: None,
             release: None,
             after: None,
         };
@@ -500,4 +538,11 @@ impl Amf {
         };
         send_ngap(connection.gnb, &command.into(), ctx);
     }
+}
+
+/// Whether a gNB refuses to set a session up because it has it (TS 38.413 §8.2.1.4). This is meant
+/// for the SMF, but only the AMF can have the old one released before the next try.
+fn has_it_already(refusal: &Transfer) -> bool {
+    let cause = Cause::RadioNetwork(CauseRadioNetwork::MultiplePduSessionIdInstances);
+    SetupFailureTransfer::decode(&refusal.0).is_ok_and(|refusal| refusal.cause == cause)
 }

@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::time::Duration;
 
+use rusty_core_types::Gather as _;
 use schemars::JsonSchema;
 use serde::de::value::MapAccessDeserializer;
 use serde::de::{MapAccess, Visitor};
@@ -429,7 +430,7 @@ impl File {
 
     /// The number of the step that each step names.
     fn named_steps(&self) -> Vec<Option<usize>> {
-        let numbers: BTreeMap<_, _> = self.timeline.keys().zip(0..).collect();
+        let numbers: BTreeMap<_, _> = self.timeline.keys().zip(0..).gather();
         let named = self.timeline.values().map(|step| {
             let named = step.named()?;
             numbers.get(&named.value).copied()
@@ -609,7 +610,13 @@ impl File {
         let ends = [&when.node, &when.peer].map(|end| end.as_ref().map(|end| &end.value));
         rows.retain(|rows| can_fill.has(rows, ends));
         if is_possible && rows.is_empty() {
-            let message = "nothing sets this limit, neither `limits` nor a step";
+            let message = if matches!(limit, Some(EventLimit::SessionRate | EventLimit::PhoneRate))
+            {
+                "nobody keeps to rates here, because there is neither a contract nor a step that \
+                 sets a rate"
+            } else {
+                "nothing sets this limit, neither `limits` nor a step"
+            };
             problems.add(when.kind.referenced, message.to_owned());
             return None;
         }

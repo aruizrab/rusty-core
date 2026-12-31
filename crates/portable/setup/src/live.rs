@@ -7,7 +7,7 @@ use rusty_core_node::{NodeId, Time};
 use rusty_core_scenario::{Access, Configuration, KeyFile};
 use rusty_core_sim::{Randomness, Sim};
 use rusty_core_smf::UpfChoice;
-use rusty_core_types::Supi;
+use rusty_core_types::{Gather as _, Supi};
 use rusty_core_udm::{
     Authentication, HomeNetworkKey, InvalidSlices, SequenceNumber, SubscribedSlices, Subscriber,
 };
@@ -74,7 +74,7 @@ impl<R: Randomness> LiveCore<R> {
                 IpAddr::V4(address) => Some((*address, Self::n3_peer(*address))),
                 IpAddr::V6(_) => None,
             });
-            Gnbs::Listed(addresses.collect())
+            Gnbs::Listed(addresses.gather())
         });
         let core = Core {
             plmn: configuration.plmn,
@@ -87,14 +87,15 @@ impl<R: Randomness> LiveCore<R> {
             session_inactivity_timer: None,
             rest: amf::Rest::No,
             subscribers: subscribers(keys)?,
-            home_network_keys: home_network_keys.collect(),
-            allowed_gnbs: allowed.map(|gnbs| gnbs.keys().copied().collect()),
+            home_network_keys: home_network_keys.gather(),
+            allowed_gnbs: allowed.map(|gnbs| gnbs.keys().copied().gather()),
             limits: Some(amf::Limits {
                 gnbs: limits.gnbs,
                 new_phones: limits.new_phones,
                 new_phones_at_gnb: limits.new_phones_at_gnb,
             }),
             checks_senders: true,
+            enforces_rates: false,
             upfs: vec![UpfPlace::only(gnbs, configuration.n3_address)],
             upf_choice: UpfChoice::default(),
             user_traffic: configuration.user_traffic,
@@ -188,7 +189,7 @@ fn subscribers(keys: &KeyFile) -> Result<BTreeMap<Supi, Subscriber>, InvalidSlic
             slices: SubscribedSlices::new(default, other)?,
             // An outside gNB should get one (TS 38.413 §8.2.1.2).
             ue_ambr: Some(PHONE_LIMIT),
-            data_networks: data_networks(slices),
+            data_networks: data_networks(slices, None),
         };
         Ok((supi, subscriber))
     });
