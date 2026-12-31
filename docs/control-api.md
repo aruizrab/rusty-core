@@ -212,8 +212,8 @@ starts again, a phone that sends nonsense. These also tell something:
 - **A missing `cause`.** What a phone does because the scenario tells it to has no `cause` here, also if nobody hides the gaps. An honest
   phone has a few such messages, and one that misbehaves up to thousands. So the same program has to leave out every `cause`, too. What
   a phone sends, and how often, stays visible.
-- **The state of phones.** `ListNodes` shows what each phone knows about itself, and a run counts `registered_phones` and `data_sessions` in
-  the same way. So a phone that vanished is missing there at once, while the network still counts it. Leave both out for an agent
+- **The state of phones.** `ListNodes` shows what each phone knows about itself, and a run counts in `registered_phones` and
+  `data_sessions` only phones of which both the phone and the core say that they are registered. So a phone that vanished is missing there at once, while the network still counts it. Leave both out for an agent
   that should only see what the network sees.
 - **`Step`.** It also stops at events that are left out, and the `time_ns` of the run says when they happen. So `Step` with `steps: 1`
   shows when each fault begins and ends. If your agent should not see that, let it move time only with `until_ns`.

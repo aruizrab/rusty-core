@@ -118,6 +118,7 @@ stop:
 - **Cut a gNB off for a while:** `disconnect` alone lasts only about a second, then the gNB connects again. Add steps with `do: drop` and the
   same `at`, `for: 10s` and `who: {interface: n2, from: gnb-1}`, and three more: `to: gnb-1`, and both with `n3`. The gNB asks for its connection every
   5 s, so it can be back up to that much later than the end of the cut. More on faults: `grep -n -A 60 '^## Faults' references/docs/scenarios.md`.
+- To crash a function, use `do: restart` with `who: amf` or another one. `references/docs/scenarios.md` says who can restart, and what phones do then.
 - A fault can strike nothing, for example because no message came by. Section 5 has a query for what each one struck.
 - Before you promise something, search `references/docs/scenarios.md` for it. If it is not there, this version cannot do it. Say so,
   and do not replace it with something similar without telling the user.
@@ -179,18 +180,19 @@ until rusty-core call get-run run=run-1 | grep -E '^state: RUN_STATE_(PAUSED|END
 rusty-core call list-nodes run=run-1 kinds=NODE_KIND_PHONE names=phone-1
 
 # Change it. A change is a piece of a scenario, and its times count from now.
+# New phones do nothing until a step tells them to register.
 cat >change.yaml <<'YAML'
 phones:
   visitor: {supi: imsi-999700000000099, gnb: gnb-1}
-groups:
-  more: {count: 5, first_supi: imsi-999700000002001, gnbs: [gnb-1], open_session_after: 1s}
+copies:
+  more: {of: meters, count: 5}        # Phones like those of a group. Without one, write `groups` as in a scenario.
 timeline:
   slow-n2: {at: 0s, for: 2s, do: delay, who: {interface: n2}, by: 20ms}
   visitor-comes: {at: 100ms, do: register, who: visitor}
   more-come: {at: 200ms, do: register, who: more}
 YAML
 rusty-core call change-run run=run-1 change=@change.yaml
-rusty-core call step run=run-1 messages=5
+rusty-core call step run=run-1 messages=5                   # Pauses after 5 more messages have arrived at some node.
 rusty-core call save-run run=run-1 --to saved.json          # A new file. With restore-run, a run goes on from it.
 rusty-core call fork-run run=run-1                          # run-2 is in the same place, but not recorded.
 rusty-core call play run=run-1 until_ns=8000000000
@@ -203,9 +205,12 @@ rusty-core call delete-run run=run-1
 - **Wait for the state, not for a time.** `play` answers before the run is there. `RUN_STATE_FAILED` comes with a `problem`.
 - `until_ns` is a time of the run, in nanoseconds, and not a duration. Without it, a run plays to its end, and an ended one cannot go on or be changed.
   So choose a late `stop` in the scenario if you do not know how long you need. `time_ns` in each answer says where it is.
+- **How many phones are registered?** `registered_phones` of `get-run` has those of which both the phone and the core say so. In `list-nodes`, `registered` is
+  what each phone thinks, which differs after a restart of the AMF. To count by gNB, ask for `kinds=NODE_KIND_PHONE page_size=1000` with `--json`, go on with
+  `page_token=` until `next_page_token` in the answer is empty, and group by `phone.gnb`. The `phones` of a gNB are its connections.
 - Without `speed`, a run plays as fast as it can. With `speed=1`, a second takes a second.
 - **Always give `stop_at_newest=true`** when you read events, or the call waits for more. Its last line has the `cursor`. Give it as `after=` the next
-  time, and you get only what is new. `dropped` above 0 means that old events were no longer in memory: record instead.
+  time, and you get only what is new. It also counts what is left out, so it is no count of events. `dropped` above 0 means that old events were no longer in memory: record instead.
 - Events are the rows of `events.parquet`, with the same names, so ask a filter for `kind`, node, interface or `name`. Without one, there can be
   hundreds of thousands. For anything that needs counting, record the run and query the dataset.
 - **If the user wants to know whether you find a fault by yourself**, use `stream-events`, and not `stream-labeled-events`, which tells the truth.
@@ -215,7 +220,8 @@ rusty-core call delete-run run=run-1
 - What the network noticed: the `reported` rows of `amf`, `smf`, `upf` and the gNBs after the change, compared with those of the run without it.
 - Names of new phones and steps have to be new in the run. A change with a mistake changes nothing, and the error names its line.
 - Recordings stay on the machine of the core, in the directory of its configuration. A recording that starts later lacks what was before.
-- Runs are gone when `serve` ends, so save what you need. End only a `serve` that you started. If it should stay for the user, say how to
+- Runs are gone when `serve` ends, so save what you need. `--to` never overwrites a file. A new `serve` counts from `run-1` again, so
+  take the name of a run from the answer of `create-run`, `restore-run` or `fork-run`. End only a `serve` that you started. If it should stay for the user, say how to
   reach it and how to end it, and let the run play with `speed=1` and a late `stop`.
 - With `--json`, an answer is JSON on one line, and each event too, for `jq` or Python. Numbers of 64 bits are text there.
 - Exit code 1 is a call that failed, with the reason on standard error, and 2 one that does not exist or has a wrong field.
