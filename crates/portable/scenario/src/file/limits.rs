@@ -712,26 +712,28 @@ impl File {
         })
     }
 
-    /// What a link between a gNB or the SMF and a UPF, or between a UPF and a server, carries without any step.
+    /// What a link on this interface has without any step, which goes to this UPF.
     pub(super) fn usual_link(
-        &self,
+        usual: &Limited,
         interface: FaultInterface,
-        gnb: Option<&GnbFile>,
         upf: Option<&UpfFile>,
     ) -> LinkLimits {
-        let usual = self.usual_limits().all;
-        let of_upf = upf.and_then(|upf| upf.limits.as_ref());
-        let links = of_upf.map_or(usual.links.clone(), |own| own.links(&usual));
-        let link = links.get(&interface).copied().unwrap_or_default();
-        let written = gnb.and_then(|gnb| gnb.limits.as_ref());
-        match (interface, written) {
-            (FaultInterface::N3, Some(written)) => written.links.n3.limits(link),
-            _ => link,
-        }
+        let usual = usual.links.get(&interface).copied().unwrap_or_default();
+        let own = upf.and_then(|upf| upf.limits.as_ref()).and_then(|own| {
+            let mut links = own.links.each().into_iter();
+            links.find_map(|(on, link)| (on == interface).then_some(link))
+        });
+        own.map_or(usual, |own| own.limits(usual))
     }
 }
 
 impl GnbFile {
+    /// What its N3 has to a UPF whose links have this.
+    pub(super) fn n3_limits(&self, usual: LinkLimits) -> LinkLimits {
+        let own = self.limits.as_ref();
+        own.map_or(usual, |own| own.links.n3.limits(usual))
+    }
+
     /// What its cell and its links can carry.
     pub(super) fn limits(&self, usual: &Limited) -> Limited {
         let own = self.limits.as_ref();
@@ -860,8 +862,15 @@ impl ChangeFile<'_> {
                 "a link only has `rate`, `delay` and `queue`",
             ),
         };
-        for (_, at) in self.keys().filter(|(key, _)| !known.contains(key)) {
-            problems.add(at, message.to_owned());
+        for (key, at) in self.keys().filter(|(key, _)| !known.contains(key)) {
+            let message = match of {
+                Place::Function(name) if is_upf && ["rate", "delay"].contains(&key) => format!(
+                    "a UPF itself has no `{key}`, but its links have, such as \
+                     `who: {{interface: n3, from: {name}}}`"
+                ),
+                _ => message.to_owned(),
+            };
+            problems.add(at, message);
         }
         if self.keys().next().is_none() {
             let known: Vec<_> = known.iter().map(|key| format!("`{key}`")).collect();
@@ -881,7 +890,7 @@ impl ChangeFile<'_> {
     /// step may give it a rate.
     pub(super) fn check_values(
         &self,
-        of: &str,
+        of: &dyn fmt::Display,
         usual: Usual<'_>,
         may_get_rate: bool,
         problems: &mut Problems,

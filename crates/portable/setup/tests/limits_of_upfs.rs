@@ -165,16 +165,22 @@ fn a_step_changes_a_share_of_what_a_upf_has() {
     let central = [("central", all), ("edge", "weight: 1")];
     for (who, problem_of) in [
         ("interface: n4, from: smf, to: central", None),
-        ("interface: n4, from: smf, to: edge", lacks("this link")),
-        ("interface: n4", lacks("this link")),
+        (
+            "interface: n4, from: smf, to: edge",
+            lacks("this link of edge"),
+        ),
+        ("interface: n4", lacks("this link of edge")),
         ("interface: n6, from: central", None),
-        ("interface: n6, from: edge", lacks("this link")),
+        ("interface: n6, from: edge", lacks("this link of edge")),
         ("interface: n3, from: central, to: east", None),
         (
             "interface: n3, from: edge, to: west",
-            lacks("this link of west"),
+            lacks("the link between west and edge"),
         ),
-        ("interface: n3, to: west", lacks("this link of west")),
+        (
+            "interface: n3, to: west",
+            lacks("the link between west and edge"),
+        ),
     ] {
         assert_eq!(problem(central, who, share), problem_of, "{who}");
     }
@@ -185,10 +191,9 @@ fn a_step_changes_a_share_of_what_a_upf_has() {
         ("edge", "weight: 1"),
     ];
     assert_eq!(problem(west, "interface: n3, from: west", share), None);
-    let east = lacks("this link of east");
+    let east = lacks("the link between east and central");
     assert_eq!(problem(west, "interface: n3, from: east", share), east);
 
-    // Its name says which UPF it is about, if that has limits of its own.
     let only_n3 = [
         ("central", "limits: {links: {n3: {delay: 1ms}}}"),
         ("edge", "weight: 1"),
@@ -198,6 +203,24 @@ fn a_step_changes_a_share_of_what_a_upf_has() {
         problem(only_n3, "interface: n4, to: central", share),
         of_central
     );
+}
+
+/// Nothing is on a link between a gNB and a UPF that does not reach it, so what it lacks does not count.
+#[test]
+fn a_share_only_needs_a_delay_on_links_that_there_are() {
+    let share = "delay: \"200%\"";
+    let n3 = "limits: {links: {n3: {delay: 10ms}}}";
+    // Only edge reaches west, and only central reaches east.
+    let edge = [("central", "gnbs: [east]"), ("edge", n3)];
+    assert_eq!(problem(edge, "interface: n3, from: west", share), None);
+    assert_eq!(problem(edge, "interface: n3, from: edge", share), None);
+    assert!(problem(edge, "interface: n3, from: east", share).is_some());
+    assert!(problem(edge, "interface: n3", share).is_some());
+
+    // The same if the gNB says it.
+    let west = [("central", "gnbs: [east]"), ("west", n3)];
+    assert_eq!(problem(west, "interface: n3, from: edge", share), None);
+    assert!(problem(west, "interface: n3, from: central", share).is_some());
 }
 
 /// The keys mean the same as for all links, so what is wrong there is wrong here.

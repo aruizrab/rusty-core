@@ -1,6 +1,7 @@
 //! The section `timeline` as written.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
 use std::ptr;
 use std::time::Duration;
 
@@ -24,9 +25,9 @@ use super::{
     place, present, without_default,
 };
 use crate::{
-    Action, FaultInterface, FlowChange, LimitChange, LinkLimits, MessageEffect, MessageFault,
-    Misbehavior, MisbehaviorKind, Name, OpenSession, PhoneRate, Ping, PolicyChange, ProfileName,
-    SessionType, Spread, Step, What, Who, Withdrawal,
+    Action, FaultInterface, FlowChange, LimitChange, Limited, LinkLimits, MessageEffect,
+    MessageFault, Misbehavior, MisbehaviorKind, Name, OpenSession, PhoneRate, Ping, PolicyChange,
+    ProfileName, SessionType, Spread, Step, What, Who, Withdrawal,
     events::Kind,
     faults::{DATA_NETWORK, EIR, FUNCTIONS, NSSF, PCF, UPF},
     spanned::Spanned,
@@ -1371,7 +1372,7 @@ impl File {
                 } => {
                     let ends = [from, to];
                     let mut found = Problems::default();
-                    let mut check = |of: &str, usual: &LinkLimits| {
+                    let mut check = |of: &dyn fmt::Display, usual: &LinkLimits| {
                         limits.check_values(of, Usual::Link(usual), may_get_rate, &mut found);
                         // What is wrong for one is wrong for the step.
                         found.is_empty()
@@ -1392,15 +1393,11 @@ impl File {
                         }
                         FaultInterface::N3 | FaultInterface::N4 | FaultInterface::N6 => {
                             // One that is wrong is enough.
-                            let _ = self.user_plane_links(interface, &ends).iter().all(
-                                |(name, usual)| match name {
-                                    Some(name) => check(&format!("this link of {name}"), usual),
-                                    None => check("this link", usual),
-                                },
-                            );
+                            let links = self.user_plane_links(&usual, interface, &ends);
+                            let _ = links.iter().all(|(ends, usual)| check(ends, usual));
                         }
                         _ => {
-                            check("this link", usual.links.get(&interface).unwrap_or(&none));
+                            check(&"this link", usual.links.get(&interface).unwrap_or(&none));
                         }
                     }
                     problems.append(found);
@@ -1409,33 +1406,56 @@ impl File {
         }
     }
 
-    /// The links on this interface of UPFs that a step changes, with what they usually have. With names, those of a gNB
-    /// or of a UPF with limits of its own.
-    fn user_plane_links(
-        &self,
+    /// The links on this interface of UPFs that a step changes, with what they usually have, and between whom they are
+    /// if the file says which UPFs there are. Of several that have the same for the same
+    /// reason, only the first.
+    fn user_plane_links<'a>(
+        &'a self,
+        usual: &Limited,
         interface: FaultInterface,
         ends: &[Option<&Name>],
-    ) -> Vec<(Option<&Name>, LinkLimits)> {
-        let upfs = self.upfs().into_iter().flatten();
-        let upfs: BTreeMap<_, _> = upfs.map(|(name, upf)| (name, &upf.value)).collect();
-        let changed = at_ends(upfs.keys().copied(), ends).into_iter();
-        let mut upfs: Vec<_> = changed
-            .map(|name| (Some(name), upfs.get(name).copied()))
+    ) -> Vec<(LinkEnds<'a>, LinkLimits)> {
+        let all: Vec<_> = self.upfs().into_iter().flatten().collect();
+        let changed = at_ends(all.iter().map(|(name, _)| *name), ends);
+        let of_upfs = all.into_iter().filter(|(name, _)| changed.contains(name));
+        let mut upfs: Vec<_> = of_upfs
+            .map(|(name, upf)| {
+                (
+                    Some(name),
+                    Self::usual_link(usual, interface, Some(&upf.value)),
+                )
+            })
             .collect();
         if upfs.is_empty() {
-            upfs.push((None, None));
+            upfs.push((None, Self::usual_link(usual, interface, None)));
         }
-        let gnbs = if interface == FaultInterface::N3 {
-            let gnbs = at_ends(self.gnbs.keys(), ends).into_iter();
-            gnbs.map(|name| (Some(name), self.gnbs.get(name))).collect()
-        } else {
-            vec![(None, None)]
-        };
+        if interface != FaultInterface::N3 {
+            let links = upfs.into_iter();
+            return links
+                .map(|(upf, link)| (LinkEnds { gnb: None, upf }, link))
+                .collect();
+        }
+        let mut gnbs = at_ends(self.gnbs.keys(), ends);
+        // There can be very many. Those that say nothing themselves and are at the same UPFs have the same.
+        let mut known = BTreeSet::new();
+        gnbs.retain(|name| {
+            let has_own = self.gnbs.get(*name).is_some_and(|gnb| gnb.limits.is_some());
+            has_own || known.insert(self.upfs_of(name))
+        });
         let mut links = Vec::new();
-        for (upf_name, upf) in upfs {
-            let own_name = upf_name.filter(|_| upf.is_some_and(|upf| upf.limits.is_some()));
-            links.extend(gnbs.iter().map(|&(gnb_name, gnb)| {
-                (gnb_name.or(own_name), self.usual_link(interface, gnb, upf))
+        for (upf, of_upf) in upfs {
+            let reached = gnbs.iter().copied();
+            let reached = reached.filter(|gnb| upf.is_none_or(|upf| self.is_connected(upf, gnb)));
+            links.extend(reached.map(|name| {
+                let gnb = self.gnbs.get(name);
+                let link = gnb.map_or(of_upf, |gnb| gnb.n3_limits(of_upf));
+                (
+                    LinkEnds {
+                        gnb: Some(name),
+                        upf,
+                    },
+                    link,
+                )
             }));
         }
         links
@@ -1470,6 +1490,22 @@ impl File {
             each.map(|area| (area.referenced, area.value)).collect(),
             |area, place| format!("tracking area {area} is already {place}"),
         );
+    }
+}
+
+/// Between whom a link of the user plane is, as far as the file says so.
+struct LinkEnds<'a> {
+    gnb: Option<&'a Name>,
+    upf: Option<&'a Name>,
+}
+
+impl fmt::Display for LinkEnds<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match (self.gnb, self.upf) {
+            (Some(gnb), Some(upf)) => write!(f, "the link between {gnb} and {upf}"),
+            (Some(name), None) | (None, Some(name)) => write!(f, "this link of {name}"),
+            (None, None) => f.write_str("this link"),
+        }
     }
 }
 
