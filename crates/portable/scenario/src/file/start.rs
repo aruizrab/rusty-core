@@ -92,7 +92,7 @@ pub(super) struct WhenFile {
     #[serde(default, deserialize_with = "present")]
     #[schemars(with = "String", transform = without_default)]
     name: Option<Spanned<String>>,
-    /// The node that it happens to, or a group of phones for any of them.
+    /// The node that it happens to, or a group of phones or gNBs for any of them.
     #[serde(default, deserialize_with = "present")]
     #[schemars(with = "Name", transform = without_default)]
     node: Option<Spanned<Name>>,
@@ -528,6 +528,9 @@ impl File {
         if self.groups.contains_key(name) {
             return Some(Kind::Phone);
         }
+        if self.gnb_groups.contains_key(name) {
+            return Some(Kind::Gnb);
+        }
         if name.as_str() == TIMELINE {
             return Some(Kind::Other(TIMELINE));
         }
@@ -600,7 +603,11 @@ impl File {
                 .collect()
         };
         let is_alone = match (&when.node, &when.peer) {
-            (Some(node), Some(peer)) => node.value == peer.value && !self.is_group(&node.value),
+            (Some(node), Some(peer)) => {
+                node.value == peer.value
+                    && !self.is_group(&node.value)
+                    && !self.gnb_groups.contains_key(&node.value)
+            }
             _ => false,
         };
         if known.is_empty() || is_alone {

@@ -9,7 +9,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
-use rusty_core_node::{EventKind, NodeId, Observer, RunEvent, Time};
+use rusty_core_node::{EventKind, FaultEffect, NodeId, Observer, RunEvent, Time};
 use rusty_core_scenario::Scenario;
 use rusty_core_setup::{AnyNode, Event, Message, Simulation, StepEvent, Timer};
 use rusty_core_ue as ue;
@@ -171,4 +171,80 @@ fn whoever_is_chosen_at_a_gnb_has_something_to_replay() {
             assert!(log.sent[&phone] >= begins, "seed {seed}: {phone:?}");
         }
     }
+}
+
+const MASTS: &str = r#"format: 2
+seed: 3
+network: {plmn: 999-70, slices: ["1"]}
+radio: {environment: urban_macro}
+gnbs:
+  town: {id: 000001/24, tracking_area: "000001", position: {x: -900, y: 0}}
+gnb_groups:
+  masts:
+    count: 12
+    first_id: 0000fe/24
+    tracking_area: "000002"
+    grid: {from: {x: 0, y: 0}, spacing: 300, columns: 4}
+phones: {}
+groups:
+  fans:
+    count: 60
+    first_supi: imsi-999700000000001
+    gnbs: [masts, town]
+    open_session_after: 1s
+    area: {from: {x: -900, y: 0}, to: {x: 900, y: 600}}
+timeline:
+  arrive: {at: 0s, who: fans, do: register, over: 2s}
+  pings: {at: 5s, who: {at_gnb: masts}, do: ping}
+  crash: {at: 10s, who: {of: masts, count: 3}, do: restart, gap: 1s}
+  first: {at: 15s, who: masts-1, do: restart}
+capture: {interfaces: []}
+stop: {at: 20s}
+"#;
+
+#[test]
+fn a_group_of_gnbs_does_steps_like_one_of_phones() {
+    #[derive(Default)]
+    struct Restarts(Vec<(NodeId, u64)>);
+
+    impl Observer<AnyNode> for Restarts {
+        fn event(&mut self, event: &RunEvent<'_, Message, Timer, Event>) {
+            if matches!(
+                event.kind,
+                EventKind::Fault {
+                    effect: FaultEffect::Restarted,
+                    ..
+                }
+            ) {
+                let second = event.time.as_nanos() / 1_000_000_000;
+                self.0.push((event.node, second));
+            }
+        }
+    }
+
+    let end = Time::ZERO.after(Duration::from_secs(20));
+    let mut simulation = ready(MASTS);
+    let mut log = Log::default();
+    simulation.sim.run_until(end, &mut log);
+    let in_town = at(&simulation, "town");
+    let at_masts = log.who("pings");
+    assert_eq!(
+        (in_town.len() + at_masts.len(), in_town.is_empty()),
+        (60, false)
+    );
+    assert!(in_town.is_disjoint(&at_masts));
+    assert_eq!(log.answers.len(), at_masts.len());
+
+    let mut simulation = ready(MASTS);
+    let mut found = Restarts::default();
+    simulation.sim.run_until(end, &mut found);
+    let seconds: Vec<_> = found.0.iter().map(|(_, second)| *second).collect();
+    assert_eq!(seconds, [10, 11, 12, 15]);
+    let gnbs = found.0.iter().map(|(gnb, _)| *gnb);
+    // They queue by their numbers, and not by their names, in which 10 comes before 2.
+    assert!(gnbs.clone().take(3).is_sorted());
+    let names = gnbs.map(|gnb| simulation.names[&gnb].as_str());
+    let names: Vec<_> = names.collect();
+    assert!(names.iter().all(|name| name.starts_with("masts-")));
+    assert_eq!(names[3], "masts-1");
 }

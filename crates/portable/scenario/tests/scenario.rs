@@ -543,7 +543,7 @@ fn places_of_words(schema: &Value, at: &str) -> BTreeSet<String> {
 }
 
 /// Where the schema expects a word, how to get a word there in the example, and one of them.
-const WORDS: [(&str, &str, &str, &str); 24] = [
+const WORDS: [(&str, &str, &str, &str); 25] = [
     (
         "/$defs/FirstRenewal/anyOf/1",
         "gnbs:\n",
@@ -603,6 +603,13 @@ const WORDS: [(&str, &str, &str, &str); 24] = [
         "/$defs/GnbFile/properties/cannot_protect/items",
         "gnb-1:\n",
         "gnb-1:\n    cannot_protect: [WORD]\n",
+        "integrity",
+    ),
+    (
+        "/$defs/GnbGroup/properties/cannot_protect/items",
+        "timeline:",
+        "gnb_groups:\n  masts: {count: 2, first_id: 000101/24, tracking_area: \"000001\", \
+             cannot_protect: [WORD]}\ntimeline:",
         "integrity",
     ),
     (
