@@ -25,7 +25,7 @@ impl DataSession {
         self.flows.iter().any(|it| it.id == flow)
     }
 
-    /// Takes a flow away. Packets that the phone still sends in it go on in another one.
+    /// Takes a flow away. Packets that still come in it go on in another one.
     pub(crate) fn end_flow(&mut self, flow: Qfi) {
         self.flows.retain(|it| it.id != flow);
         let more = self.more.get_or_insert_default();
@@ -35,8 +35,8 @@ impl DataSession {
         }
     }
 
-    /// The flow in which a packet of the phone goes on. Our choice: packets of a flow that is gone go in one without
-    /// a guaranteed rate, because the phone cannot know yet.
+    /// The flow in which a packet goes on. Our choice: packets of a flow that is gone go in one without a guaranteed
+    /// rate, because the phone cannot know yet, and those of the UPF can still be on their way.
     fn flow_for(&self, flow: Qfi) -> Qfi {
         let is_gone = (self.more.as_ref()).is_some_and(|more| more.gone.contains(&flow));
         let mut others = self.flows.iter().filter(|it| it.rates.is_none());
@@ -348,28 +348,27 @@ impl Gnb {
         };
         // Without its flow, the gNB cannot know how to treat it on the radio.
         let data = self.sessions.get(ran_id, session);
-        let is_known = matches!(
-            (packet.container, data),
-            (Some(PduSessionContainer::Downlink(about)), Some(data)) if data.has_flow(about.qfi)
-        );
-        if !is_known {
+        let flow = match (packet.container, data) {
+            (Some(PduSessionContainer::Downlink(about)), Some(data)) => {
+                Some(data.flow_for(about.qfi)).filter(|flow| data.has_flow(*flow))
+            }
+            _ => None,
+        };
+        let Some(flow) = flow else {
             ctx.emit(|| Event::PacketDropped(DropReason::UnknownFlow));
-            return;
-        }
-        let Some(PduSessionContainer::Downlink(about)) = packet.container else {
             return;
         };
         if self.keeps_packet(ran_id, session, datagram, ctx) {
             return;
         }
-        let place = (ran_id, session, about.qfi);
+        let place = (ran_id, session, flow);
         let Some(amount) = self.keep_to_rate(place, Way::Downlink, inner.traffic(), ctx) else {
             return;
         };
         inner.stands_for = inner.stands_for.map(|all| all.first(amount));
         let downlink = Downlink::Data {
             session,
-            flow: about.qfi,
+            flow,
             packet: inner,
         };
         ctx.send(phone, Message::Downlink(downlink));

@@ -1335,8 +1335,10 @@ timeline:
 - **With `change_policy`**, the flows come on top of those of the contracts, in the data sessions of `slice`, or in all
   without it. One with the same name replaces the other as a whole. A stream is in one flow only, so of several, the
   newest gets it. Such a step has no `session_rate`, `five_qi` or `phone_rate`.
-- **Open data sessions change too**, and lose no packets because of that. The UPF then counts the rate of the
-  data session anew, so up to two seconds' worth of it can pass there once more. The gNB still counts everything, and drops
+- **Open data sessions change too**, and lose no packets because of that, with one exception: if
+  [N3 is slower](#limits-of-the-network) than N2 and N4, the UPF gives an old flow up before the last packets of the
+  phone in it arrive, and drops these with `no rule is about it`. The UPF counts the rate of the data session anew after a
+  change, so up to two seconds' worth of it can pass there once more. The gNB still counts everything, and drops
   what is too much for a phone with one data session.
 - At most 15 streams of a data session can be in such flows, because phones have room for 16 packet filters
   (TS 24.501 §6.4.1.3). A stream counts if any contract or step of the file has it in a flow, also if these are never

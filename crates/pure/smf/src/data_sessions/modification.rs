@@ -79,6 +79,8 @@ pub(super) struct Notice {
 /// A change that is under way.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 struct Modification {
+    /// Whether the UPF has to answer first. Until then, neither the phone nor the gNB knows of it.
+    waits_for_upf: bool,
     /// The first request to the AMF about it. What answers an earlier one says nothing about it, also
     /// if the AMF got that one late and passed it on only now.
     first: RequestId,
@@ -349,7 +351,10 @@ impl Smf {
         if is_done || policy.modification.is_some() || session.handover.is_some() {
             return;
         }
-        let modification = Modification {
+        let has_other_flows = policy.wanted.flows != policy.terms.flows;
+        let plane = session.user_plane;
+        let mut modification = Modification {
+            waits_for_upf: false,
             first: self.data_sessions.next_request(),
             terms: policy.wanted.clone(),
             phone: true,
@@ -360,12 +365,32 @@ impl Smf {
         if self.use_flows(id, flows, ctx).is_err() {
             return self.user_plane_failed(id, SmCause::NetworkFailure, ctx);
         }
+        if has_other_flows && plane.is_some_and(|seid| self.is_changing_plane(seid)) {
+            modification.waits_for_upf = true;
+            let session = self.data_sessions.contexts.get_mut(&id);
+            if let Some(policy) = session.and_then(|session| session.policy.as_deref_mut()) {
+                policy.modification = Some(modification);
+            }
+            return;
+        }
         self.send_change(id, modification, ctx);
     }
 
-    /// Has the UPF use these flows, unless it does already (TS 23.502 §4.3.3.2, steps 2a and 12a). The
-    /// phone and the gNB hear of a change without waiting for its answer, because packets take the same
-    /// way or a longer one.
+    /// The UPF has done all that it was asked, so the phone and the gNB can hear of a change that waited for that.
+    pub(super) fn upf_is_ready(&mut self, id: SmContextRef, ctx: &mut Ctx<'_, Self>) {
+        let waiting = self.modification(id).filter(|it| it.waits_for_upf);
+        if let Some(modification) = waiting.cloned() {
+            let first = self.data_sessions.next_request();
+            let modification = Modification {
+                waits_for_upf: false,
+                first,
+                ..modification
+            };
+            self.send_change(id, modification, ctx);
+        }
+    }
+
+    /// Has the UPF use these flows, unless it does already (TS 23.502 §4.3.3.2, steps 2a and 12a).
     fn use_flows(
         &mut self,
         id: SmContextRef,
@@ -408,7 +433,7 @@ impl Smf {
     /// Whether this is about the change that is under way, and not about one that ended.
     fn is_about_change(&self, id: SmContextRef, update: Asker) -> bool {
         let modification = self.modification(id);
-        modification.is_some_and(|it| update.after >= Some(it.first))
+        modification.is_some_and(|it| !it.waits_for_upf && update.after >= Some(it.first))
     }
 
     /// The change that is under way.

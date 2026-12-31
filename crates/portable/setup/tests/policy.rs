@@ -334,16 +334,19 @@ fn a_policy_wins_over_a_contract() {
     assert_eq!(count(&run, (1_000, 5_000)), 5);
 }
 
-/// How many packets no rule of the UPF was about.
+/// How many packets were in no flow that the UPF or the gNB knew.
 #[derive(Default)]
-struct WithoutRule(u64);
+struct WithoutFlow(u64);
 
-impl Observer<AnyNode> for WithoutRule {
+impl Observer<AnyNode> for WithoutFlow {
     fn event(&mut self, event: &RunEvent<'_, Message, Timer, Event>) {
-        if let EventKind::Reported(Event::Upf(upf::Event::Dropped {
-            reason: upf::DropReason::NoMatch,
-            ..
-        })) = &event.kind
+        if let EventKind::Reported(
+            Event::Upf(upf::Event::Dropped {
+                reason: upf::DropReason::NoMatch,
+                ..
+            })
+            | Event::Gnb(gnb::Event::PacketDropped(gnb::DropReason::UnknownFlow)),
+        ) = &event.kind
         {
             self.0 += 1;
         }
@@ -391,10 +394,72 @@ stop: {{at: 11s}}
 "
         );
         let mut simulation = Simulation::new(&Scenario::parse(&yaml).unwrap()).unwrap();
-        let mut lost = WithoutRule::default();
+        let mut lost = WithoutFlow::default();
         let end = Time::from_nanos(11_000_000_000);
         simulation.sim.run_until(end, &mut lost);
         assert_eq!(lost.0, 0, "{contract} and {step}");
         assert_eq!(simulation.outcome().1, Vec::<String>::new());
+    }
+}
+
+/// A flow that begins and ends while its packets are on their way, or while the UPF is busy with something else.
+#[test]
+fn a_flow_that_begins_and_ends_loses_nothing() {
+    let slow = |links: &str| format!("limits: {{links: {{{links}}}}}");
+    for (data, limits) in [
+        (true, String::new()),
+        (false, slow("n3: {delay: 10ms}")),
+        (false, slow("n4: {delay: 10ms}")),
+        (false, slow("n4: {delay: 200ms}")),
+        (
+            false,
+            slow("n2: {delay: 5ms}, n3: {delay: 10ms}, n4: {delay: 5ms}"),
+        ),
+    ] {
+        // Both change what the UPF does at the moment of a packet.
+        let (contract, buy) = if data {
+            (
+                "{data: {included: 5MB, then: stop}, flows: {y: {streams: [game], five_qi: 80}}}",
+                "buy: {at: 3s, who: g, do: add_data, amount: 1MB}",
+            )
+        } else {
+            ("{}", "")
+        };
+        // If only N3 is slow, the UPF gives the flow up before the last packets from the phone arrive.
+        let is_only_n3 = limits.contains("n3") && !limits.contains("n4");
+        let uplink = if is_only_n3 {
+            ""
+        } else {
+            "uplink: {packets: 1, octets: 200}, "
+        };
+        let yaml = format!(
+            "format: 2
+seed: 1
+network: {{plmn: 999-70, slices: [\"1\"], pcf: {{}}}}
+{limits}
+gnbs: {{gnb-1: {{id: 000001/24, tracking_area: \"000001\"}}}}
+contracts: {{c: {contract}}}
+phones: {{}}
+groups:
+  g:
+    count: 1
+    first_supi: imsi-999700000000001
+    gnbs: [gnb-1]
+    contract: c
+    open_session_after: 500ms
+    traffic: {{game: {{every: 5ms, {uplink}downlink: {{packets: 1, octets: 200}}}}}}
+timeline:
+  start: {{at: 1s, who: g, do: register}}
+  {buy}
+  play: {{at: 4s, for: 1s, who: pcf, do: change_policy, flows: {{z: {{streams: [game], five_qi: 80}}}}}}
+capture: {{interfaces: []}}
+stop: {{at: 8s}}
+"
+        );
+        let mut simulation = Simulation::new(&Scenario::parse(&yaml).unwrap()).unwrap();
+        let mut lost = WithoutFlow::default();
+        let end = Time::from_nanos(8_000_000_000);
+        simulation.sim.run_until(end, &mut lost);
+        assert_eq!(lost.0, 0, "{limits} {data}");
     }
 }
