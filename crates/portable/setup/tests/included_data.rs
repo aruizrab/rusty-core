@@ -317,6 +317,33 @@ fn every_session_follows() {
     assert!(totals.contains(" 3 pings answered"), "{totals}");
 }
 
+/// A notice crosses a report of what was used, and the two say different things about how much is left. The phone gets
+/// no more than otherwise. It sends 10 kB in each second, and has 110 kB.
+#[test]
+fn messages_that_cross_give_no_more_data() {
+    let more = "more: {at: 4s, who: g, do: add_data, amount: 10kB}";
+    let change = "do: change_policy, slice: \"1\", session_rate: {downlink: 90Mbps}";
+    let lost = "lost: {at: 11s, for: 3s, who: {interface: sbi, from: smf, to: pcf}, do: drop}";
+    let copied = "copied: {at: 3s, for: 900ms, who: {interface: sbi, from: pcf, to: smf}, \
+                  do: duplicate, by: 10s}";
+    let steps = [
+        String::new(),
+        format!("policy: {{at: 14100ms, who: pcf, {change}}}\n  {lost}"),
+        format!("second: {{at: 14100ms, who: g, do: open_session, session: 2}}\n  {lost}"),
+        format!("policy: {{at: 3s, who: pcf, {change}}}\n  {copied}"),
+    ];
+    for steps in steps {
+        let timeline = format!("{more}\n  {steps}");
+        let run = Run::new(&with("included: 100kB, then: stop", "", &timeline, 40)).until(40);
+        let over = run
+            .said()
+            .into_iter()
+            .find_map(|(at, said)| matches!(said, pcf::Event::DataUsedUp { .. }).then_some(at));
+        // Without the lost report, 13 s.
+        assert!((13..=16).contains(&over.unwrap()), "{over:?} with {steps}");
+    }
+}
+
 /// Phones that come into a live run have their data from then on, and those with a time of their own draw it.
 #[test]
 fn phones_can_be_added() {

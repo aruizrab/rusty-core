@@ -239,7 +239,10 @@ impl Smf {
                 let mut policy = Policy::new(reference, decided.unwrap_or(terms));
                 policy.last_notice = newer.as_ref().map(|notice| notice.id);
                 let counting = newer.as_ref().and_then(|notice| notice.counting);
-                policy.monitoring = counting.map_or(first, |counting| counting.monitoring);
+                policy.monitoring = counting.map_or(first, |counting| {
+                    let latest = first.into_iter().chain(counting.monitoring);
+                    latest.max_by_key(|monitoring| monitoring.number)
+                });
                 policy.is_stopped = newer.map_or(is_stopped, |notice| notice.is_stopped);
                 session.policy = Some(Box::new(policy));
                 decided.ok_or_else(Refusal::unusable_policy)
@@ -291,7 +294,7 @@ impl Smf {
         policy.is_stopped = update.is_stopped;
         self.change_gates(update.context, ctx);
         if let Some(Counting { monitoring }) = update.counting {
-            self.count_as_noticed(update.context, monitoring, ctx);
+            self.count_until(update.context, monitoring, ctx);
         }
         Ok(())
     }
