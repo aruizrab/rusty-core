@@ -217,8 +217,29 @@ fn a_cell_guarantees_no_more_than_it_carries() {
     // The earlier rate of a flow does not count when it gets another one.
     let more = [flow(1, 9), call(2, 8, 5)];
     assert_eq!(bench.change(2, 5, &more, &[]), refused(&[(2, 2)]));
+    // It keeps what it had, and nobody else gets that.
+    assert_eq!(bench.flows(2, session(5)), [1, 2, 3]);
+    assert_eq!(bench.open(1, 6, &[call(2, 8, 1)]), refused(&[(1, 2)]));
     let less = [flow(1, 9), call(2, 8, 3)];
     assert_eq!(bench.change(2, 5, &less, &[]), Outcome::default());
+    assert_eq!(bench.open(1, 7, &[call(2, 8, 1)]), Outcome::default());
+}
+
+/// The SMF names all flows each time that something changes.
+#[test]
+fn a_flow_that_is_in_stays_in_a_smaller_cell_when_the_session_changes() {
+    let mut bench = with_phones(1, megabits(10));
+    assert_eq!(bench.open(0, 5, &[call(2, 8, 6)]), Outcome::default());
+    bench.send(OPERATOR, Message::Command(Command::Carry(megabits(5))));
+    let same = [flow(1, 7), call(2, 8, 6)];
+    assert_eq!(bench.change(0, 5, &same, &[]), Outcome::default());
+    let more = [flow(1, 7), call(2, 8, 7)];
+    assert_eq!(bench.change(0, 5, &more, &[]), refused(&[(0, 2)]));
+    assert_eq!(bench.flows(0, session(5)), [1, 2]);
+    // What the session gives back makes room at once.
+    let other = [flow(1, 7), call(3, 8, 5)];
+    assert_eq!(bench.change(0, 5, &other, &[2]), Outcome::default());
+    assert_eq!(bench.flows(0, session(5)), [1, 3]);
 }
 
 #[test]

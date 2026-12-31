@@ -117,9 +117,9 @@ impl Policy {
         self.modification.is_some()
     }
 
-    /// What the SMF reports about the flows besides the ordinary one.
+    /// What the SMF reports about the flows besides the ordinary one, without those that the gNB refused.
     pub(super) fn own_flows(&self) -> Vec<OwnFlow> {
-        self.terms.flows.report()
+        self.terms.flows.except(self.refused).report()
     }
 
     /// The flows of the session that are not among these.

@@ -6,6 +6,7 @@ use rusty_core_codec::session::{FiveQi, FlowRates};
 use rusty_core_types::{Gather as _, Snssai};
 use schemars::JsonSchema;
 use serde::Deserialize;
+use serde_saphyr::Location;
 
 use super::timeline::RatesFile;
 use super::values::{AdmissionPriority, ServingPriority};
@@ -99,6 +100,11 @@ impl FlowFile {
         self.guaranteed.is_some()
     }
 
+    /// Its rates, and where the guaranteed ones are.
+    fn guaranteed(&self) -> Option<(Location, FlowRates)> {
+        Some((self.guaranteed.as_ref()?.referenced, self.rates()?))
+    }
+
     pub(super) fn into_flow(self) -> Flow {
         Flow {
             five_qi: self.five_qi.value.0,
@@ -164,6 +170,12 @@ pub(super) fn into_flows(flows: FlowFiles) -> BTreeMap<Name, Flow> {
 
 impl File {
     /// All flows, by where they are written together.
+    /// All guaranteed rates.
+    pub(super) fn guaranteed(&self) -> impl Iterator<Item = (Location, FlowRates)> {
+        let flows = self.flows().flat_map(|flows| flows.value.values());
+        flows.filter_map(|flow| flow.value.guaranteed())
+    }
+
     pub(super) fn flows(&self) -> impl Iterator<Item = &Spanned<FlowFiles>> {
         let contracts = self.contracts.values();
         let contracts = contracts.filter_map(|contract| contract.value.flows.as_ref());

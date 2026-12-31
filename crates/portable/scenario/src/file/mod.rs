@@ -528,7 +528,17 @@ pub(crate) fn parse_with_hints(yaml: &str) -> Result<(Scenario, Vec<Problem>), V
     file.flow_hints(&mut hints);
     let chosen = file.chosen_kinds();
     let (serving, admission) = (file.serving_priority(), file.admission_priority());
+    let guaranteed: Vec<_> = file.guaranteed().collect();
     let scenario = checked(file)?;
+    let largest = scenario.largest_cell();
+    for (at, rates) in guaranteed {
+        let rates = [rates.guaranteed_uplink, rates.guaranteed_downlink];
+        let mut rates = rates.into_iter().zip(largest);
+        if rates.any(|(rate, most)| most.is_some_and(|most| rate.get() > most)) {
+            let message = "no cell ever carries that much, so every gNB refuses this flow";
+            hints.add(at, message.to_owned());
+        }
+    }
     for step in scenario.for_nobody() {
         if let Some((at, what)) = chosen.get(step) {
             let message = format!("nobody who could do this step gets such a {what}");

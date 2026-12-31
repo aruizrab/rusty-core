@@ -161,6 +161,34 @@ pub enum LimitChange {
 }
 
 impl Scenario {
+    /// The most that any cell ever carries, up and down, in bits each second. `None` if one has no limit.
+    pub(crate) fn largest_cell(&self) -> [Option<u64>; 2] {
+        let steps = || {
+            self.timeline.values().filter_map(|step| match &step.what {
+                What::ChangeLimits(LimitChange::Cell { change, .. }) => Some(change),
+                _ => None,
+            })
+        };
+        let most = |usual: fn(&CellLimits) -> Option<BitRate>,
+                    new: fn(&CellChange) -> Option<NewLimit<BitRate>>| {
+            let limits = self.gnbs.values().map(|gnb| gnb.limits.as_ref());
+            let limits = limits.map(|own| usual(&own.unwrap_or(&self.limits.all).cell));
+            let usual = limits.reduce(|one, other| one.zip(other).map(|(a, b)| a.max(b)));
+            let usual = usual??;
+            steps().filter_map(new).try_fold(usual.get(), |most, new| {
+                Some(most.max(match new {
+                    NewLimit::Share(percent) => usual.share(percent).get(),
+                    NewLimit::Is(rate) => rate.get(),
+                    NewLimit::None => return None,
+                }))
+            })
+        };
+        [
+            most(|cell| cell.uplink, |change| change.uplink),
+            most(|cell| cell.downlink, |change| change.downlink),
+        ]
+    }
+
     /// Whether some cell has a rate, at least for a while.
     pub(crate) fn has_limited_cell(&self) -> bool {
         let gnbs = self.gnbs.values().filter_map(|gnb| gnb.limits.as_ref());

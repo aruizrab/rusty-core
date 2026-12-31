@@ -127,6 +127,48 @@ fn a_step_changes_how_much_a_cell_guarantees() {
     assert_eq!(ended, [10, 10, 10]);
 }
 
+/// Six residents have 1500 kbit/s each in a cell of 10 Mbit/s. A flow that cannot get more keeps what it had.
+#[test]
+fn a_step_that_asks_for_too_much_takes_nothing_away() {
+    let raised = |megabits: &str| {
+        let rate = format!("{{uplink: {megabits}, downlink: {megabits}}}");
+        let step = format!(
+            "timeline:\n  more: {{at: 5s, for: 3s, who: pcf, do: change_policy, flows: {{video: {{streams: [video], \
+             five_qi: 2, guaranteed: {rate}, highest: {rate}}}}}}}\n"
+        );
+        let yaml = EXAMPLE.replace("timeline:\n", &step);
+        let scenario = Scenario::parse(&yaml).unwrap_or_else(|problems| panic!("{problems:?}"));
+        let mut simulation = Simulation::new(&scenario).unwrap();
+        let mut flows = Rates::default();
+        let end = Time::from_nanos(7_000_000_000);
+        simulation.sim.run_until(end, &mut flows);
+        let mut kilobits: Vec<_> = flows.0.into_values().collect();
+        kilobits.sort_unstable();
+        kilobits
+    };
+    assert_eq!(raised("3Mbps"), [0, 0, 1500, 1500, 1500, 1500, 1500, 1500]);
+    assert_eq!(raised("2Mbps"), [0, 0, 1500, 1500, 1500, 1500, 2000, 2000]);
+    assert_eq!(raised("1Mbps"), [1000; 8]);
+}
+
+/// The guaranteed rate of each phone after the SMF, in kilobits up.
+#[derive(Default)]
+struct Rates(BTreeMap<Supi, u64>);
+
+impl Observer<AnyNode> for Rates {
+    fn event(&mut self, event: &RunEvent<'_, Message, Timer, Event>) {
+        if let EventKind::Reported(Event::Smf(
+            smf::Event::DataSessionOpened { supi, flows, .. }
+            | smf::Event::DataSessionChanged { supi, flows, .. },
+        )) = &event.kind
+        {
+            let rates = flows.first().and_then(|flow| flow.rates);
+            let kilobits = rates.map_or(0, |rates| rates.guaranteed_uplink.get() / 1000);
+            self.0.insert(*supi, kilobits);
+        }
+    }
+}
+
 /// The gNB says whose rate it cannot keep for a while (TS 23.501 §5.7.2.4).
 #[test]
 fn a_smaller_cell_does_not_keep_every_rate() {
