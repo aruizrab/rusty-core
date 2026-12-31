@@ -627,8 +627,14 @@ impl Smf {
         let Some(policy) = policy else { return };
         let named = refused_flows(flows);
         let had = named.common(policy.terms.flows.numbers());
-        // If it refuses even what they had, it does not have them.
-        let had = had.except(policy.unchanged);
+        // If it refuses even what they had, it does not have them. It can have followed a command since that it was
+        // the only one to hear of.
+        let asked = policy.modification.as_ref().map(|it| &it.terms.flows);
+        let same = policy.terms.flows.for_gnb();
+        let same = same.filter(|flow| asked.is_some_and(|it| it.for_gnb().any(|it| it == *flow)));
+        let had = had
+            .except(policy.unchanged)
+            .except(Numbers::of(same.map(|flow| flow.id)));
         let unchanged = if is_answer { had } else { Numbers::default() };
         policy.unchanged = policy.unchanged.except(named).and(unchanged);
         policy.refused = policy.refused.and(named.except(unchanged));

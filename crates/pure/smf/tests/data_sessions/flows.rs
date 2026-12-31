@@ -756,6 +756,34 @@ fn a_flow_without_room_does_not_hold_up_the_rest() {
     assert_eq!(again.gnb.1.len(), 2);
 }
 
+/// The phone has not confirmed yet that the flow ended, but the gNB has ended it.
+#[test]
+fn a_flow_that_the_gnb_has_ended_already_can_be_refused() {
+    let one = || vec![call(500, 64)];
+    let (mut core, context, _) = Core::opened_with(one());
+    let other = core.want_flows(context, 50, vec![call(600, 64)]).unwrap();
+    assert_eq!(other.gnb.0, [2]);
+    assert_eq!(core.gnb_answers(context, super::policy::gnb_changed()), []);
+    // The PCF wants the first one again, and the gNB lets the other one go.
+    assert_eq!(core.want_flows(context, 50, one()), None);
+    let sent = core.gnb_answers(context, gnb_let_go(&[3]));
+    let [sent] = <[_; 1]>::try_from(sent).unwrap();
+    assert_eq!(told(sent).gnb, (vec![3], vec![gnb_flow(2, &call(500, 64))]));
+    let refusal = ModifyResponseTransfer {
+        flows: vec![Qfi::new(1).unwrap()],
+        failed_flows: no_room(&[2]),
+    };
+    let sent = core.gnb_answers(context, FromGnb::Modified(refusal.encode().unwrap()));
+    let [sent] = <[_; 1]>::try_from(sent).unwrap();
+    assert_eq!(told(sent).gnb, (vec![2, 3], vec![]));
+    // The phone answers all three commands.
+    core.phone_changed(context);
+    core.phone_changed(context);
+    assert_eq!(core.both_change(context), []);
+    core.network.run(Duration::ZERO);
+    assert_eq!(core.directions(), (vec![1], vec![1]));
+}
+
 /// Also if the gNB says so when it sets the session up (TS 38.413 §8.2.1.2).
 #[test]
 fn a_new_session_does_without_a_flow_that_finds_no_room() {
