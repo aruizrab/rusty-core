@@ -1010,7 +1010,7 @@ impl File {
     fn opened_sessions(&self) -> BTreeSet<PduSessionId> {
         let steps = self.timeline.values();
         let by_steps = steps.filter(|step| step.word() == ActionWord::OpenSession);
-        let mut opened: BTreeSet<_> = by_steps.map(StepFile::session).collect();
+        let mut opened: BTreeSet<_> = by_steps.map(StepFile::session).gather();
         let profiles = self.profiles.values().map(|profile| &profile.value);
         let mut all = self.groups.values().map(|group| &group.own).chain(profiles);
         if all.any(|keys| keys.open_session_after.is_some()) {
