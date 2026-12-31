@@ -4,7 +4,8 @@ use std::collections::BTreeMap;
 use std::time::Duration;
 
 use rusty_core_codec::session::BitRate;
-use serde::Serialize;
+use rusty_core_types::Random;
+use serde::{Serialize, Serializer};
 
 use crate::{FaultInterface, Name, as_nanos, as_nanos_if_there};
 
@@ -18,6 +19,9 @@ pub struct NetworkLimits {
     /// What holds for each gNB without [limits of its own](crate::Gnb::limits), and for the links between others.
     #[serde(flatten)]
     pub all: Limited,
+    /// The core functions that need time.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub functions: BTreeMap<Name, FunctionLimits>,
     /// A limit is full when it drops something, or when something waits there for longer than this.
     #[serde(serialize_with = "as_nanos", skip_serializing_if = "is_usual")]
     pub full_after: Duration,
@@ -45,12 +49,12 @@ pub struct CellLimits {
     /// The rate from such phones.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub uplink: Option<BitRate>,
-    /// How long everything takes from when it is sent until it arrives.
+    /// How long everything takes from when it is sent until it arrives, in nanoseconds.
     #[serde(
-        serialize_with = "as_nanos_if_there",
+        serialize_with = "delay_if_there",
         skip_serializing_if = "Option::is_none"
     )]
-    pub delay: Option<Duration>,
+    pub delay: Option<Random>,
     /// How many octets of a phone can wait in each direction.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub queue: Option<u64>,
@@ -66,12 +70,54 @@ pub struct LinkLimits {
     /// Its rate.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub rate: Option<BitRate>,
-    /// How long everything takes from when it is sent until it arrives.
+    /// How long everything takes from when it is sent until it arrives, in nanoseconds.
+    #[serde(
+        serialize_with = "delay_if_there",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub delay: Option<Random>,
+    /// How many octets can wait.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub queue: Option<u64>,
+}
+
+/// What a core function can do.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+#[non_exhaustive]
+pub struct FunctionLimits {
+    /// How many messages it handles at the same time. Any number if absent.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub at_once: Option<u32>,
+    /// How long it needs for each message.
     #[serde(
         serialize_with = "as_nanos_if_there",
         skip_serializing_if = "Option::is_none"
     )]
-    pub delay: Option<Duration>,
+    pub time: Option<Duration>,
+    /// The same for those with one of these names in the event tables, in the order of the names.
+    #[serde(
+        serialize_with = "each_as_nanos",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    pub times: Vec<(String, Duration)>,
+    /// How many messages can wait.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub queue: Option<u32>,
+    /// What a UPF does with user packets.
+    #[serde(skip_serializing_if = "UserPlaneLimits::is_empty")]
+    pub user_plane: UserPlaneLimits,
+}
+
+/// What a UPF can do with user packets.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
+#[non_exhaustive]
+pub struct UserPlaneLimits {
+    /// How many in a second.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub packets: Option<u64>,
+    /// How much.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rate: Option<BitRate>,
     /// How many octets can wait.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub queue: Option<u64>,
@@ -103,6 +149,14 @@ pub enum LimitChange {
         #[serde(flatten)]
         change: LinkChange,
     },
+    /// A core function.
+    Function {
+        /// Its name.
+        function: Name,
+        /// What changes.
+        #[serde(flatten)]
+        change: FunctionChange,
+    },
 }
 
 /// What changes in a cell. The keys are those of [`CellLimits`].
@@ -114,8 +168,11 @@ pub struct CellChange {
     pub downlink: Option<NewLimit<BitRate>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub uplink: Option<NewLimit<BitRate>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub delay: Option<NewLimit<Duration>>,
+    #[serde(
+        serialize_with = "new_delay_if_there",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub delay: Option<NewLimit<Random>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub queue: Option<NewLimit<u64>>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -129,8 +186,40 @@ pub struct CellChange {
 pub struct LinkChange {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub rate: Option<NewLimit<BitRate>>,
+    #[serde(
+        serialize_with = "new_delay_if_there",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub delay: Option<NewLimit<Random>>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub delay: Option<NewLimit<Duration>>,
+    pub queue: Option<NewLimit<u64>>,
+}
+
+/// What changes in a core function. The keys are those of [`FunctionLimits`].
+#[expect(missing_docs, reason = "the same as in the limits")]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+#[non_exhaustive]
+pub struct FunctionChange {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub at_once: Option<NewLimit<u32>>,
+    /// A share also counts for the messages that have a time of their own.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub time: Option<NewLimit<Duration>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub queue: Option<NewLimit<u32>>,
+    #[serde(skip_serializing_if = "UserPlaneChange::is_empty")]
+    pub user_plane: UserPlaneChange,
+}
+
+/// What changes for the user packets in a UPF. The keys are those of [`UserPlaneLimits`].
+#[expect(missing_docs, reason = "the same as in the limits")]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
+#[non_exhaustive]
+pub struct UserPlaneChange {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub packets: Option<NewLimit<u64>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rate: Option<NewLimit<BitRate>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub queue: Option<NewLimit<u64>>,
 }
@@ -158,6 +247,7 @@ impl Default for NetworkLimits {
     fn default() -> Self {
         Self {
             all: Limited::default(),
+            functions: BTreeMap::new(),
             full_after: FULL_AFTER,
         }
     }
@@ -191,8 +281,21 @@ impl LimitChange {
         match self {
             Self::Cell { change, .. } => CellLimits::default().changed(change).limits_something(),
             Self::Links { change, .. } => LinkLimits::default().changed(change).limits_something(),
+            Self::Function { change, .. } => {
+                let new_time = match change.time {
+                    Some(NewLimit::Is(time)) => Some(time),
+                    _ => None,
+                };
+                new_time.is_some_and(|time| !time.is_zero())
+                    || is_new(change.user_plane.packets)
+                    || is_new(change.user_plane.rate)
+            }
         }
     }
+}
+
+const fn is_new<T: Copy>(change: Option<NewLimit<T>>) -> bool {
+    matches!(change, Some(NewLimit::Is(_)))
 }
 
 impl CellLimits {
@@ -236,8 +339,31 @@ impl LinkLimits {
     }
 }
 
-fn takes_time(delay: Option<Duration>) -> bool {
-    delay.is_some_and(|delay| !delay.is_zero())
+impl FunctionLimits {
+    /// Whether it can make a difference. Without time for messages, it handles them all at once.
+    pub(crate) fn limits_something(&self) -> bool {
+        let mut times = self.times.iter();
+        self.time.is_some_and(|time| !time.is_zero())
+            || times.any(|(_, time)| !time.is_zero())
+            || self.user_plane.packets.is_some()
+            || self.user_plane.rate.is_some()
+    }
+}
+
+impl UserPlaneLimits {
+    fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
+impl UserPlaneChange {
+    fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
+fn takes_time(delay: Option<Random>) -> bool {
+    delay.is_some_and(|delay| delay != Random::Fixed(0))
 }
 
 fn change<T: Quantity>(usual: Option<T>, by: Option<NewLimit<T>>) -> Option<T> {
@@ -272,6 +398,66 @@ impl Quantity for Duration {
     fn share(self, percent: u16) -> Self {
         self * u32::from(percent) / 100
     }
+}
+
+/// Each number becomes this share. So does the average, and how much it varies.
+impl Quantity for Random {
+    fn share(self, percent: u16) -> Self {
+        let of = |nanos| {
+            let share = u128::from(nanos) * u128::from(percent) / 100;
+            u64::try_from(share).unwrap_or(u64::MAX)
+        };
+        match self {
+            Self::Fixed(nanos) => Self::Fixed(of(nanos)),
+            Self::Uniform { from, to } => Self::Uniform {
+                from: of(from),
+                to: of(to),
+            },
+            Self::Exponential { average, at_most } => Self::Exponential {
+                average: of(average),
+                at_most: at_most.map(of),
+            },
+            Self::LogNormal {
+                median,
+                average,
+                at_most,
+            } => Self::LogNormal {
+                median: of(median),
+                average: of(average),
+                at_most: at_most.map(of),
+            },
+        }
+    }
+}
+
+/// One that is always the same is only a number, as in files from before others were possible, so their hash stays.
+#[expect(clippy::ref_option, reason = "serde calls it like this")]
+fn delay_if_there<S: Serializer>(delay: &Option<Random>, serializer: S) -> Result<S::Ok, S::Error> {
+    match delay {
+        Some(Random::Fixed(nanos)) => serializer.serialize_u64(*nanos),
+        delay => delay.serialize(serializer),
+    }
+}
+
+/// See [`delay_if_there`].
+#[expect(clippy::ref_option, reason = "serde calls it like this")]
+fn new_delay_if_there<S: Serializer>(
+    delay: &Option<NewLimit<Random>>,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    match delay {
+        Some(NewLimit::Is(Random::Fixed(nanos))) => {
+            NewLimit::Is(Duration::from_nanos(*nanos)).serialize(serializer)
+        }
+        delay => delay.serialize(serializer),
+    }
+}
+
+fn each_as_nanos<S: Serializer>(
+    times: &[(String, Duration)],
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    serializer.collect_map(times.iter().map(|(name, time)| (name, time.as_nanos())))
 }
 
 fn is_usual(full_after: &Duration) -> bool {

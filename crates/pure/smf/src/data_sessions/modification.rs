@@ -221,10 +221,11 @@ impl Smf {
             create,
             terms,
             newer,
-        } = session.stage
+        } = &mut session.stage
         else {
             return;
         };
+        let (create, terms, newer) = (*create, *terms, newer.take());
         let terms = match result {
             Ok(SmPolicy {
                 reference,
@@ -233,11 +234,11 @@ impl Smf {
                 monitoring: first,
             }) => {
                 let newer = newer.filter(|notice| notice.policy == reference);
-                let decided = terms.with(newer.map_or(decision, |notice| notice.decision));
+                let decided = terms.with(newer.as_ref().map_or(decision, |notice| notice.decision));
                 // Also if the SMF cannot do that, because then the PCF has to forget it.
                 let mut policy = Policy::new(reference, decided.unwrap_or(terms));
-                policy.last_notice = newer.map(|notice| notice.id);
-                let counting = newer.and_then(|notice| notice.counting);
+                policy.last_notice = newer.as_ref().map(|notice| notice.id);
+                let counting = newer.as_ref().and_then(|notice| notice.counting);
                 policy.monitoring = counting.map_or(first, |counting| counting.monitoring);
                 policy.is_stopped = newer.map_or(is_stopped, |notice| notice.is_stopped);
                 session.policy = Some(Box::new(policy));
@@ -262,20 +263,20 @@ impl Smf {
         let known = known.filter(|known| (known.supi, known.session) == (supi, session));
         let session = known.ok_or(npcf::Error::ResourceContextNotFound)?;
         if let Stage::Authorizing { terms, newer, .. } = &mut session.stage {
-            if newer.is_some_and(|newer| newer.id > id) {
+            if newer.as_ref().is_some_and(|newer| newer.id > id) {
                 return Ok(());
             }
             let decided = terms.with(update.decision);
             decided.ok_or(npcf::Error::RulePermanentError)?;
             // It may say nothing about counting, although an earlier one did.
-            let earlier = newer.and_then(|newer| newer.counting);
-            *newer = Some(Notice {
+            let earlier = newer.as_ref().and_then(|newer| newer.counting);
+            *newer = Some(Box::new(Notice {
                 id,
                 policy: update.policy,
                 decision: update.decision,
                 is_stopped: update.is_stopped,
                 counting: update.counting.or(earlier),
-            });
+            }));
             return Ok(());
         }
         let policy = session.policy.as_deref_mut();

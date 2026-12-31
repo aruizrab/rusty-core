@@ -13,7 +13,8 @@ publish.workspace = true
 oxirush-aper = { version = "=0.4.0", default-features = false }
 oxirush-nas = { version = "=0.8.0", default-features = false }
 oxirush-pfcp = { version = "=0.1.0", default-features = false }
-# Not used here. It writes the octets of `oxirush-pfcp`, which does not pin it.
+# Not used here. It writes the octets of `oxirush-pfcp`, which does not pin it. Dependabot leaves it out, so change
+# it together with `oxirush-pfcp`, to a version that this one takes.
 oxirush-utils = { version = "=0.3.0", default-features = false }
 rusty-core-crypto = { path = "../crypto" }
 rusty-core-node = { workspace = true }

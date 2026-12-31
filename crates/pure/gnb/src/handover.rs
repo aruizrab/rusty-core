@@ -13,7 +13,7 @@ use core::time::Duration;
 
 use rusty_core_codec::{
     ngap::{
-        AmfUeNgapId, Cause, CauseProtocol, CauseRadioNetwork, CellIdentity, CellSize,
+        AmfUeNgapId, Cause, CauseMisc, CauseProtocol, CauseRadioNetwork, CellIdentity, CellSize,
         CriticalityDiagnostics, FlowToMove, GlobalCell, HandoverAcceptedTransfer, HandoverCancel,
         HandoverCancelAcknowledge, HandoverCommand, HandoverFailure, HandoverNotify,
         HandoverPreparationFailure, HandoverRequest, HandoverRequestAcknowledge, HandoverRequired,
@@ -30,14 +30,14 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     CELL, Ctx, Downlink, Event, Gnb, HandoverCause, HandoverPath, Message, Neighbor, ReleaseReason,
-    Setup, Timer,
+    Setup, Timer, WhyNoHandover,
     admission::NO_ROOM,
     connections::{Connection, Lost},
     context::{Context, key_from},
     n2::WRONG_STATE,
     sessions::{failure, listed},
     user_plane::Link,
-    xn_handover::{FromXn, OnXn},
+    xn_handover::{AskedAgain, FromXn, OnXn},
 };
 
 /// `TNGRELOCprep`: how long the AMF may take to have the other gNB ready. TS 38.413 leaves the
@@ -76,6 +76,9 @@ pub(crate) struct Handovers {
     pub(crate) last_source_id: u32,
     /// The phones that come over Xn, until the AMF has switched the path.
     pub(crate) from_xn: BTreeMap<RanUeNgapId, FromXn>,
+    /// The phones about which the AMF may answer again, because it was asked several times.
+    #[serde(default)]
+    pub(crate) asked_again: BTreeMap<RanUeNgapId, AskedAgain>,
     /// The tries of other gNBs of which this one heard lately, and when, the latest last.
     pub(crate) tries_of_others: BTreeMap<NodeId, VecDeque<(UeXnapId, Time)>>,
     /// What other gNBs have to know about each phone, if there are any on Xn.
@@ -274,6 +277,7 @@ impl Handovers {
         }
         self.stop_expecting(id);
         self.end_switch(id, ctx);
+        self.asked_again.remove(&id);
         self.contexts.remove(&id);
         self.histories.remove(&id);
         self.refusals.remove(&id);
@@ -309,6 +313,35 @@ impl Stop {
     }
 }
 
+/// Why a phone goes to another gNB.
+#[derive(Clone, Copy)]
+pub(crate) enum Reason {
+    /// The phone hears it better.
+    Radio,
+    /// The operator says so.
+    Operator,
+}
+
+impl Reason {
+    /// The cause of TS 38.413 §9.3.1.2.
+    const fn on_n2(self) -> Cause {
+        match self {
+            Self::Radio => Cause::RadioNetwork(CauseRadioNetwork::HandoverDesirableForRadioReason),
+            Self::Operator => Cause::Misc(CauseMisc::OmIntervention),
+        }
+    }
+
+    /// The cause of TS 38.423 §9.2.3.2.
+    pub(crate) const fn on_xn(self) -> xnap::Cause {
+        match self {
+            Self::Radio => {
+                xnap::Cause::RadioNetwork(xnap::CauseRadioNetwork::HandoverDesirableForRadioReasons)
+            }
+            Self::Operator => xnap::Cause::Misc(xnap::CauseMisc::OmIntervention),
+        }
+    }
+}
+
 /// A request that cannot be sent, because it says too much or the gNB does not know enough.
 struct Impossible;
 
@@ -320,43 +353,70 @@ impl Gnb {
     /// The request has to name a session, so a phone without one stays.
     pub(crate) fn hears_better(&mut self, phone: NodeId, to: NodeId, ctx: &mut Ctx<'_>) {
         let connection = self.connections.of_phone(phone);
-        let Some((connection, amf_ue_id)) = connection.and_then(|it| Some((it, it.amf_id?))) else {
+        let Some(connection) = connection.filter(|it| it.amf_id.is_some()) else {
             if connection.is_none() {
                 ctx.send(phone, Message::Downlink(Downlink::NoConnection));
             }
             ctx.emit(|| Event::Unexpected { from: phone });
             return;
         };
-        let ran_ue_id = connection.ran_id;
-        let is_busy = self.handovers.stage(ran_ue_id).is_some()
-            || self.handovers.is_from_xn(ran_ue_id)
-            || self.handovers.has_to_wait(ran_ue_id, to, ctx.now());
-        let has_sessions = self.sessions.of(ran_ue_id).next().is_some();
-        if !self.config.neighbors.contains_key(&to) {
+        // A phone that rests goes by itself. It said this before it knew.
+        if self.rests.has(connection.ran_id) {
             return;
         }
-        if is_busy || !has_sessions {
-            return;
+        if !self.handovers.has_to_wait(connection.ran_id, to, ctx.now()) {
+            // If it cannot go, it stays, and says it again.
+            self.hand_over(phone, to, Reason::Radio, ctx)
+                .unwrap_or_default();
+        }
+    }
+
+    /// Has another gNB take over a phone, for whatever reason.
+    pub(crate) fn hand_over(
+        &mut self,
+        phone: NodeId,
+        to: NodeId,
+        reason: Reason,
+        ctx: &mut Ctx<'_>,
+    ) -> Result<(), WhyNoHandover> {
+        let connection = self.connections.of_phone(phone);
+        let connection = connection.and_then(|it| Some((it, it.amf_id?)));
+        let (connection, amf_ue_id) = connection.ok_or(WhyNoHandover::NoConnection)?;
+        let ran_ue_id = connection.ran_id;
+        if to == ctx.node() {
+            return Err(WhyNoHandover::AlreadyThere);
+        }
+        if !self.config.neighbors.contains_key(&to) {
+            return Err(WhyNoHandover::NotNeighbor);
+        }
+        if self.handovers.stage(ran_ue_id).is_some()
+            || self.handovers.is_from_xn(ran_ue_id)
+            || self.handovers.can_be_claimed(ran_ue_id, ctx.now())
+        {
+            return Err(WhyNoHandover::Busy);
+        }
+        // The request has to name a session.
+        if self.sessions.of(ran_ue_id).next().is_none() {
+            return Err(WhyNoHandover::NoSession);
         }
         if self.stop_asking(ran_ue_id, SecondCause::MnMobility, ctx) {
             self.go_on(ran_ue_id, ctx);
         }
-        if self.ask_over_xn(connection, to, ctx) {
-            let path = HandoverPath::Xn;
-            ctx.emit(|| Event::HandoverRequested { phone, to, path });
-            return;
-        }
-        let Some(neighbor) = self.config.neighbors.get(&to) else {
-            return;
-        };
-        let request = self.handover_request(connection, amf_ue_id, neighbor, ctx.now());
-        let is_sent = request.is_ok_and(|request| self.send_n2(request, ctx));
-        if is_sent {
+        let mut path = HandoverPath::Xn;
+        if !self.ask_over_xn(connection, to, reason, ctx) {
+            path = HandoverPath::N2;
+            let neighbor = self.config.neighbors.get(&to);
+            let neighbor = neighbor.ok_or(WhyNoHandover::NotNeighbor)?;
+            let request =
+                self.handover_request(connection, amf_ue_id, neighbor, (reason, ctx.now()));
+            if !request.is_ok_and(|request| self.send_n2(request, ctx)) {
+                return Err(WhyNoHandover::NotSent);
+            }
             let stage = Stage::Preparing(to);
             self.handovers.enter(ran_ue_id, stage, ctx);
-            let path = HandoverPath::N2;
-            ctx.emit(|| Event::HandoverRequested { phone, to, path });
         }
+        ctx.emit(|| Event::HandoverRequested { phone, to, path });
+        Ok(())
     }
 
     fn handover_request(
@@ -364,7 +424,7 @@ impl Gnb {
         connection: Connection,
         amf_ue_id: AmfUeNgapId,
         neighbor: &Neighbor,
-        now: Time,
+        (reason, now): (Reason, Time),
     ) -> Result<HandoverRequired, Impossible> {
         let ran_ue_id = connection.ran_id;
         let transfer = HandoverRequiredTransfer {
@@ -402,9 +462,7 @@ impl Gnb {
             amf_ue_id,
             ran_ue_id,
             handover_type: HandoverType::Within5g,
-            cause: Some(Cause::RadioNetwork(
-                CauseRadioNetwork::HandoverDesirableForRadioReason,
-            )),
+            cause: Some(reason.on_n2()),
             target: neighbor.target(),
             has_direct_path: false,
             sessions: sessions.collect(),
@@ -667,6 +725,7 @@ impl Gnb {
             self.refuse_phone(amf_ue_id, FAILED, ignored, ctx);
             return;
         };
+        self.note_assistance(ran_ue_id, request.assistance.as_ref(), request.reports);
         self.keep_context(ran_ue_id, request, key);
         if let Some(source) = source {
             self.handovers.histories.insert(ran_ue_id, source.history);
@@ -799,7 +858,7 @@ impl Gnb {
         &mut self,
         phone: NodeId,
         identity: u16,
-        code: [u8; 4],
+        (code, stays): ([u8; 4], bool),
         ctx: &mut Ctx<'_>,
     ) {
         let is_here = self.connections.of_phone(phone).is_some() || self.guests.is_here(phone);
@@ -809,7 +868,9 @@ impl Gnb {
         } else {
             Event::Unexpected { from: phone }
         };
-        if is_here && !is_expected {
+        // One that keeps its first gNB can have been told since then to come here for good. A release would end
+        // that, so it only gets no answer (T304, TS 38.331 §5.3.5.8.3).
+        if (is_here || stays) && !is_expected {
             ctx.emit(|| refused);
             return;
         }

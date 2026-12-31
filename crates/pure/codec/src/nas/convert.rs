@@ -4,12 +4,13 @@
 //! check the same things.
 
 use alloc::{collections::BTreeSet, string::String, string::ToString, vec::Vec};
-use core::num::NonZeroU8;
+use core::num::{NonZeroU8, NonZeroU16};
 
 use oxirush_nas::{identity as wire_id, nas_5gs as wire};
 use rusty_core_types::{
-    AmfId, ConcealedMsin, Dnn, Guami, Guti, Imeisv, Mcc, Mnc, Msin, PduSessionId, Plmn,
-    ProtectionScheme, RoutingIndicator, STmsi, SchemeOutput, Sd, Snssai, Suci, Tac, Tai, Tmsi,
+    AmfId, ConcealedMsin, Dnn, Gather as _, Guami, Guti, Imeisv, Mcc, Mnc, Msin, PduSessionId,
+    Plmn, ProtectionScheme, RoutingIndicator, STmsi, SchemeOutput, Sd, Snssai, Suci, Tac, Tai,
+    Tmsi,
 };
 
 use super::{
@@ -184,7 +185,7 @@ pub(super) fn s_tmsi_to_wire(id: STmsi) -> Result<wire::MobileIdentity, EncodeEr
 /// session status (§9.11.3.44). A session has no other number.
 pub(super) fn sessions_from_wire(numbers: Vec<u8>) -> BTreeSet<PduSessionId> {
     let sessions = numbers.into_iter().map(PduSessionId::new);
-    sessions.filter_map(Result::ok).collect()
+    sessions.filter_map(Result::ok).gather()
 }
 
 pub(super) fn sessions_to_wire(sessions: &BTreeSet<PduSessionId>) -> Vec<u8> {
@@ -467,4 +468,15 @@ pub(super) fn timer_to_wire(timer: Timer) -> Result<wire::T3512Value, EncodeErro
         Timer::Seconds(seconds) => wire::T3512Value::from_seconds(seconds)
             .map_err(|_| EncodeError::Invalid("periodic_update_timer")),
     }
+}
+
+/// Reads T3346. A phone treats one that is zero or deactivated like none (TS 24.501 §5.5.1.2.5).
+pub(super) fn wait_from_wire(timer: &wire::GprsTimer2) -> Option<NonZeroU16> {
+    let seconds = u16::try_from(timer.to_seconds()?).ok()?;
+    NonZeroU16::new(seconds)
+}
+
+pub(super) fn wait_to_wire(wait: NonZeroU16) -> Result<wire::GprsTimer2, EncodeError> {
+    let seconds = wait.get().into();
+    wire::GprsTimer2::from_seconds(seconds).map_err(|_| EncodeError::Invalid("wait"))
 }

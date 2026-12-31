@@ -1,7 +1,7 @@
 //! Initial registration (TS 24.501 §5.5.1.2), and what the phone does when it fails.
 
 use alloc::vec::Vec;
-use core::time::Duration;
+use core::{num::NonZeroU16, time::Duration};
 
 use rusty_core_codec::{
     nas::{
@@ -16,6 +16,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     Ctx, Deregistered, Event, Failure, Known, Occasion, Phone, Registered, State, Timer, Uplink,
+    barring::wait_for_core,
     data_session::DataSessions,
     refusals::is_about_area,
     session::{CAPABILITY, Outcome, Session},
@@ -44,6 +45,10 @@ pub(crate) struct Registration {
 }
 
 impl Registration {
+    pub(crate) const fn guti(&self) -> Option<Guti> {
+        self.guti
+    }
+
     fn stop_waiting(&mut self, ctx: &mut Ctx<'_>) {
         if let Some(timer) = self.answer_due.take() {
             ctx.cancel_timer(timer);
@@ -126,12 +131,12 @@ impl Failure {
 }
 
 impl Phone {
-    /// Starts a registration, or waits until the gNB may have room for the phone.
+    /// Starts a registration, or waits until the gNB may have room for the phone and the core time.
     pub(crate) fn register(&mut self, known: Known, ctx: &mut Ctx<'_>) -> State {
-        if self.has_to_wait_for_room(ctx) {
+        if self.has_to_wait(ctx) {
             return State::Deregistered(Deregistered {
                 known,
-                register_on: Some(Occasion::Room),
+                register_on: Some(Occasion::MayConnect),
                 ..Deregistered::default()
             });
         }
@@ -243,6 +248,9 @@ impl Phone {
                 if registration.session.is_protected() {
                     self.slices.refused(&reject.refused_slices, ctx);
                 }
+                if let Some(wait) = wait_for_core(reject.cause, reject.wait) {
+                    return self.registers_later(registration, wait, ctx);
+                }
                 self.fail(registration, Failure::Rejected(reject.cause), ctx)
             }
             // Without protection, an accept does not get here.
@@ -304,6 +312,28 @@ impl Phone {
             registered.needs_update();
         }
         self.update_if_needed(registered, ctx)
+    }
+
+    /// The core has too much to do, which is no failure of the phone (§5.5.1.2.5). It ends the connection.
+    fn registers_later(
+        &mut self,
+        registration: Registration,
+        wait: NonZeroU16,
+        ctx: &mut Ctx<'_>,
+    ) -> State {
+        let is_protected = registration.session.is_protected();
+        let known = registration.end(ctx);
+        let failure = Failure::Rejected(GmmCause::Congestion);
+        ctx.emit(|| Event::RegistrationFailed(failure));
+        self.slices.not_registered();
+        self.reset_attempts(ctx);
+        self.start_waiting_for_core(wait, is_protected, ctx);
+        self.expect_release(ctx);
+        State::Deregistered(Deregistered {
+            known,
+            register_on: Some(Occasion::MayConnect),
+            ..Deregistered::default()
+        })
     }
 
     /// Ends a registration and the connection with it.

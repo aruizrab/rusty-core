@@ -34,7 +34,7 @@ use rusty_core_codec::sbi::{
 };
 use rusty_core_codec::session::Ambr;
 use rusty_core_node::{Ctx, NodeId, Time};
-use rusty_core_types::{SmallMap, Supi};
+use rusty_core_types::{Gather as _, SmallMap, Supi};
 use serde::{Deserialize, Serialize};
 
 use crate::{Change, Event, Limit, Pcf, Timer};
@@ -125,7 +125,7 @@ pub(crate) struct Accounts(BTreeMap<Supi, Account>);
 impl Accounts {
     pub(crate) fn new(phones: impl IntoIterator<Item = (Supi, Allowance)>) -> Self {
         let account = |(supi, terms)| (supi, Account::new(terms, Time::ZERO));
-        Self(phones.into_iter().map(account).collect())
+        Self(phones.into_iter().map(account).gather())
     }
 
     /// What happens to a phone now, if it has used up its data.

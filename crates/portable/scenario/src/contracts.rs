@@ -4,10 +4,12 @@ use std::collections::{BTreeMap, btree_map::Entry};
 use std::time::Duration;
 
 use rusty_core_codec::session::BitRate;
-use rusty_core_types::Supi;
+use rusty_core_types::{Gather as _, Supi};
 use serde::Serialize;
 
-use crate::{Mix, Name, Scenario, as_nanos, as_nanos_if_there, chance, profile::rounded};
+use crate::{
+    Mix, Name, ProfileName, Scenario, as_nanos, as_nanos_if_there, chance, profile::rounded,
+};
 
 /// What the network lets a phone do. What is absent is as for a phone without a contract.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
@@ -184,9 +186,14 @@ impl Contracts {
     }
 }
 
-/// Who shares the parts of one mix: the phones of a group, or all with one profile that came into the
-/// run together.
-type Sharers<'a> = (u64, &'a Name, bool);
+/// Who shares the parts of one mix among those that came into the run together.
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+enum Sharers<'a> {
+    /// The phones of this group.
+    Group(&'a Name),
+    /// All with this profile.
+    Profile(&'a ProfileName),
+}
 
 impl Scenario {
     /// Which phones of the groups have which contract.
@@ -200,12 +207,12 @@ impl Scenario {
         if self.contracts.is_empty() {
             return Contracts::default();
         }
-        let mut sharers: BTreeMap<Sharers<'_>, (&ContractMix, Vec<_>)> = BTreeMap::new();
+        let mut sharers: BTreeMap<(u64, Sharers<'_>), (&ContractMix, Vec<_>)> = BTreeMap::new();
         for (name, group) in &self.groups {
             let profiles = group.mix(self.seed);
             for index in 0..group.count {
                 let (key, mix) = if let Some(mix) = &group.contract {
-                    ((group.added_at, name, false), mix)
+                    ((group.added_at, Sharers::Group(name)), mix)
                 } else {
                     let portion = group.portions.get(profiles.portion(index));
                     let Some((profile, mix)) = portion.and_then(|portion| {
@@ -213,7 +220,7 @@ impl Scenario {
                     }) else {
                         continue;
                     };
-                    ((group.added_at, profile, true), mix)
+                    ((group.added_at, Sharers::Profile(profile)), mix)
                 };
                 let phone = (rank(self.seed, group.supi(index)), name, index);
                 match sharers.entry(key) {
@@ -225,7 +232,7 @@ impl Scenario {
             }
         }
 
-        let places: BTreeMap<_, u8> = self.contracts.keys().zip(1..).collect();
+        let places: BTreeMap<_, u8> = self.contracts.keys().zip(1..).gather();
         let mut found: BTreeMap<&Name, Vec<u8>> = BTreeMap::new();
         for (ContractMix(mix), mut phones) in sharers.into_values() {
             phones.sort_unstable();
@@ -261,7 +268,7 @@ impl Scenario {
                 .collect(),
             by_group: found
                 .map(|(name, places)| (name.clone(), Mix(places)))
-                .collect(),
+                .gather(),
         }
     }
 }

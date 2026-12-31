@@ -24,8 +24,9 @@ use rusty_core_smf as smf;
 use rusty_core_transport::{Choice, Settings, Transport};
 use signal_hook::consts::{SIGINT, SIGTERM};
 
+use crate::failure::Failure;
 use crate::record::{self, Options, Queue, Readers, Recording};
-use crate::{explain, read, warn, warn_if_others_can_read};
+use crate::{explain, read_input, warn, warn_if_others_can_read};
 use randomness::System;
 
 mod brevity;
@@ -58,11 +59,12 @@ pub(crate) fn run(
     configuration: &Path,
     keys: &Path,
     directory: Option<&Path>,
-) -> Result<(), String> {
-    let yaml = read(configuration)?;
-    let parsed = Configuration::parse(&yaml).map_err(|found| explain(configuration, &found))?;
-    let secrets = read(keys)?;
-    let secrets = KeyFile::parse(&secrets, &parsed).map_err(|found| explain(keys, &found))?;
+) -> Result<(), Failure> {
+    let wrong = |file, found: Vec<_>| Failure::wrong(explain(file, &found));
+    let yaml = read_input(configuration)?;
+    let parsed = Configuration::parse(&yaml).map_err(|found| wrong(configuration, found))?;
+    let secrets = read_input(keys)?;
+    let secrets = KeyFile::parse(&secrets, &parsed).map_err(|found| wrong(keys, found))?;
     warn_if_others_can_read(keys, "keys");
     warn_about_others(&parsed, configuration);
     if let Some(directory) = directory {
@@ -85,7 +87,7 @@ pub(crate) fn run(
     let started_at = SystemTime::now().duration_since(UNIX_EPOCH);
     let started_at = started_at.map_or(0, |time| time.as_secs());
     let mut core = LiveCore::new(&parsed, &secrets, System::default(), started_at)
-        .map_err(|error| format!("{}: {error}", keys.display()))?;
+        .map_err(|error| Failure::wrong(format!("{}: {error}", keys.display())))?;
     let subscribers: Vec<_> = secrets.subscribers.keys().copied().collect();
     drop(secrets);
     let transport = open_n2(&parsed)?;
@@ -114,10 +116,13 @@ pub(crate) fn run(
             readers: Readers::OnlyUser,
             limit: Some(parsed.capture.size_limit),
             beside: (record::processors() > 1).then_some(Queue::live(parsed.capture.allow_gaps)),
+            joined: None,
+            is_made: false,
         };
         let recording = Recording::start(directory, &options, new);
-        let recording = recording.map_err(|error| cannot_record(directory, &error))?;
-        Ok::<_, String>((directory, recording))
+        let recording = recording
+            .map_err(|error| Failure::of(error.kind(), cannot_record(directory, &error)))?;
+        Ok::<_, Failure>((directory, recording))
     };
     let mut observers = Observers {
         printer: Brief::new(&names, io::BufWriter::new(io::stdout().lock())),
@@ -146,7 +151,7 @@ pub(crate) fn run(
         &mut observers,
     );
     // What happened before an error is worth keeping too.
-    result.and(observers.finish())
+    Ok(result.and(observers.finish())?)
 }
 
 fn cannot_record(directory: &Path, error: &io::Error) -> String {
@@ -794,6 +799,8 @@ mod tests {
             readers: Readers::OnlyUser,
             limit: Some(parsed.capture.size_limit),
             beside,
+            joined: None,
+            is_made: false,
         };
         let new =
             |create| Recorder::live(&parsed, &yaml, [], names.clone(), addresses.clone(), create);

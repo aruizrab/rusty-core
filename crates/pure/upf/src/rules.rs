@@ -13,7 +13,7 @@ use rusty_core_codec::pfcp::{
     PhoneAddress, PhoneTraffic, QerId, RemoveBar, RemoveFar, RemovePdr, RemoveQer, RemoveUrr,
     SourceInterface, Tunnel, UpdateBar, UpdateFar, UpdatePdr, UpdateQer, UrrId,
 };
-use rusty_core_types::{SmallMap, Teid};
+use rusty_core_types::{Gather as _, SmallMap, Teid};
 use serde::{Deserialize, Serialize};
 
 use crate::filter::Filter;
@@ -38,13 +38,14 @@ pub struct Rules {
 
 impl Rules {
     /// The tunnels that packets of the session arrive in. Rules can share one.
-    pub(crate) fn tunnels(&self) -> BTreeSet<Teid> {
+    #[must_use]
+    pub fn tunnels(&self) -> BTreeSet<Teid> {
         let tunnels = self.pdrs.values().filter_map(|pdr| pdr.detection.tunnel);
         let teids = tunnels.filter_map(|tunnel| match tunnel {
             LocalTunnel::Given(tunnel) => Some(tunnel.teid),
             LocalTunnel::Choose { .. } => None,
         });
-        teids.collect()
+        teids.gather()
     }
 
     /// Whether the detection rule says nothing but which tunnel it is about, and is the only one
@@ -81,6 +82,17 @@ impl Rules {
         })
     }
 
+    /// The tunnels to gNBs, with the address of each gNB, also those that nothing goes through now.
+    #[must_use]
+    pub fn tunnels_to_gnbs(&self) -> BTreeSet<(Ipv4Addr, Teid)> {
+        let forwarding = self.fars.values().filter_map(|far| far.forwarding.as_ref());
+        let to_gnbs = forwarding.filter(|it| it.destination == DestinationInterface::Access);
+        let headers = to_gnbs.filter_map(|forwarding| forwarding.outer_header);
+        headers
+            .filter_map(|OuterHeaderCreation(tunnel)| Some((tunnel.addresses.v4()?, tunnel.teid)))
+            .gather()
+    }
+
     /// The addresses of the gNBs that get packets from the data network.
     pub(crate) fn gnbs(&self) -> impl Iterator<Item = Ipv4Addr> {
         let pdrs = self.pdrs.values();
@@ -90,14 +102,15 @@ impl Rules {
     }
 
     /// The addresses of the phone that packets from the data network can have.
-    pub(crate) fn phones(&self) -> BTreeSet<Ipv4Addr> {
+    #[must_use]
+    pub fn phones(&self) -> BTreeSet<Ipv4Addr> {
         let detections = self.pdrs.values().map(|pdr| &pdr.detection);
         let downlink = detections.filter(|detection| detection.source == SourceInterface::Core);
         let phones = downlink.flat_map(|detection| &detection.phone);
         phones
             .filter(|phone| phone.direction == Direction::Destination)
             .filter_map(given_address)
-            .collect()
+            .gather()
     }
 
     /// The addresses of all gNBs that a tunnel of the session leads to: those above, also while they

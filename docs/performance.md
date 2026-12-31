@@ -25,6 +25,8 @@ soon as it can and does not wait for the 60 seconds of virtual time.
 
 ## Repeat it
 
+These measurements have a program of their own, which is not in the releases, so this needs [a clone](../CONTRIBUTING.md#build-and-run):
+
 ```sh
 cargo build --release --example measure
 target/release/examples/measure phones 100000            # Nothing recorded
@@ -32,18 +34,21 @@ target/release/examples/measure phones 100000 runs/scale # Everything recorded
 target/release/examples/measure concealment profile_b 100000
 target/release/examples/measure messages 100000
 target/release/examples/measure scheduler 100000
+target/release/examples/measure traffic 1000 runs/traffic # Phones that send and get packets
 ```
 
 This needs Linux. The run that records everything also writes its scenario, which
 `rusty-core sim` can run. The phones arrive at random times over 57 seconds and open a data
-session half a second later. They send no traffic. `scripts/measure-scale.sh` runs all of
+session half a second later. They send no traffic, except with `traffic`. `scripts/measure-scale.sh` runs all of
 these but `concealment`, and counts instructions, for which it needs `valgrind`.
 
 CI does the same for every pull request and every commit on `main`. The summary of the CI
 run has a table with this run and the last ones on `main`. The job fails
 
 - if a run misses a target of time or memory, recorded or not;
-- if messages or the instructions of a recorded run grow by more than a few percent.
+- if messages or the instructions of a recorded run grow by more than a few percent;
+- if the same happens to the instructions for each packet of a recorded run with traffic, or if 1,000 phones with
+  traffic need more than 60 MiB.
 
 The limits of time are for the runners of CI. A slower machine can miss them although nothing got
 worse.
@@ -53,6 +58,8 @@ much longer on another. Instructions do not have that problem: Valgrind counts n
 same on every runner, 5.0 million for each of 1,000 recorded phones, and the limit is 5.1 million.
 About 2.25 million of these are for SHA-256, which Valgrind counts without the instructions that
 processors have for it. With them it takes only about 5% of the time.
+With traffic it is about 144,000 for each packet that one of 100 recorded phones sends or gets, and the limit is 148,000. That is for the way
+through the network, from the phone over gNB and UPF to the host or back, and for writing the events and the captures.
 That finds code that does more. It does not find code that waits for memory or the disk, or that
 only many phones make slower. For those there is the time.
 
@@ -87,6 +94,13 @@ Two things change the time:
   thread at a time allocate, so these binaries use [mimalloc](https://github.com/microsoft/mimalloc) instead.
   On another machine than above, 100,000 phones took 29 s and 0.94 GiB with it, and 35 s and 0.96 GiB
   without it.
+  musl also copies memory more slowly on x86-64: with one call for each copy, in steps of eight octets, and far
+  slower if the copy overlaps what it copies from. So messages between nodes are at most 80 octets, which the
+  compiler copies without a call, and the queue of a run holds only pointers to them. What is due at once
+  waits in a list, because a map moves its entries whenever the first one leaves. So runs with traffic take
+  about as long as with a plain `cargo build` ([#1089](https://github.com/aruizrab/rusty-core/issues/1089)).
+  `scripts/compare-release-build.sh` measures both, and each release does so.
+  Compare a release only with another release, and your own build only with another one of your own.
 
 ## Phones that move
 
@@ -108,7 +122,7 @@ open a data session. The maintainer accepted about 2 minutes for 100,000 moving 
 
 About half of the added time goes into the levels of the cells, although the map of the radio works out all obstacles
 of the area before the run, with at most 64 MiB. The rest goes into waking up the phones: each one waits in
-memory that the processor has long forgotten. CI does not measure this scenario. Repeat it with
+memory that the processor has long forgotten. CI does not measure this scenario. In the clone [from above](#repeat-it), repeat it with
 
 ```sh
 target/release/examples/measure moving 100000            # Nothing recorded
@@ -134,8 +148,7 @@ multiply it. The run has 332,000 events, 332 for each phone. The last line is fr
 machine, where the run had 376,000 events and took 1.03 to 1.23 s with JSONL. Repeat it with GNU time:
 
 ```sh
-cargo build --release
-/usr/bin/time -v target/release/rusty-core sim scenarios/first-dataset.yaml runs/first-dataset >/dev/null
+/usr/bin/time -v rusty-core sim scenarios/first-dataset.yaml runs/first-dataset >/dev/null
 ```
 
 ## Many runs at once
@@ -161,9 +174,75 @@ Measured on 27 December 2026 on a shared cloud machine with 4 processors, an Int
 repeat it:
 
 ```sh
-cargo build --release
-target/release/rusty-core batch --seeds 1-24 --jobs 4 scenarios/first-dataset.yaml | tail -n 1
-target/release/rusty-core batch --seeds 1-12 --jobs 4 --record runs/many scenarios/first-dataset.yaml | tail -n 1
+rusty-core batch --seeds 1-24 --jobs 4 scenarios/first-dataset.yaml | tail -n 1
+rusty-core batch --seeds 1-12 --jobs 4 --record runs/many scenarios/first-dataset.yaml | tail -n 1
+```
+
+## Runs per hour
+
+How many runs a machine makes in an hour follows from the scenario and the machine:
+
+> **Runs per hour = 3600 × runs at once ÷ seconds of one run**
+>
+> **Runs at once** = the processors, or the memory ÷ the memory of one run if that is less
+
+**The seconds of one run** are a sum. Count how often each of these happens in the run, multiply by its microseconds, add
+all up and divide by a million:
+
+| Microseconds for each | `batch` | `batch`, recorded | The same with N2, N3 and N4 | `sim` | `sim`, recorded |
+|---|---|---|---|---|---|
+| The run itself, once | 3,500 | 8,200 | 8,600 | 5,200 | 11,600 |
+| Phone that registers and opens a data session | 210 | 380 | 400 | 300 | 480 |
+| Packet of traffic, in either direction | 3.6 | 11.5 | 14 | 7.5 | 17 |
+| Burst of traffic, in addition to its packets | 3 | 11 | 10 | 7 | 13 |
+| Phone that wakes up after it was [quiet](scenarios.md#quiet-phones) | 75 | 145 | 155 | 120 | 195 |
+| Measurement of a phone with a [place](scenarios.md#movement) | 0.9 | 2.9 | 2.9 | 0.9 | 3.0 |
+| The same, for each gNB in the scenario | 0.05 | 0.06 | 0.06 | 0.05 | 0.06 |
+| Handover | 65 | 135 | 140 | 105 | 175 |
+
+- **Phones:** one that registers again counts again, for example after a restart of the AMF.
+- **Quiet phones:** each time one wakes up, and once more for each of them. They have hardly any handovers.
+- **Packets:** all that phones and hosts send. Phones that [`real_packets`](scenarios.md#traffic) leaves out, such as all of a group with
+  `"0%"`, send one for each burst and direction instead, however large it is. Without that key, no phone is left out.
+- **Measurements:** phones × seconds that they are there × 5, or whatever `measure_every` says. Each gNB costs three to five times
+  as much if the phones share a large area: if gNBs × km² are more than 1.25 × phones, or more than 10,000.
+- **Handovers:** about one for each 60 m that a phone goes, plus five times the way between two measurements. That is for
+  many gNBs about 500 m apart. It is up to 40% more often at 200 m, and half as often at 2 km or with only two gNBs.
+- **Movement is for `urban_macro`.** In one test with movement, a run took 1.6 times as long with `urban_micro` and 1.3 times with
+  `rural_macro`, and phones had twice and 0.6 times as many handovers.
+
+**The memory of one run** is 10 MiB with `batch` and 20 MiB with `sim`, or 75 and 105 MiB if recorded, and 12 KiB for each
+phone, or 16 with a recorded `sim`. The map of the radio adds up to 64 MiB if phones move.
+
+**What makes little difference:** gNBs, if no phone has a place: 200 of them took 2 to 3% longer than one. Time in which nothing
+happens: an hour took as long as a minute, or a quarter longer if recorded. The size of packets, unless they are recorded: with 100
+octets instead of 1,200, a run took a tenth less, or a quarter to a third less if recorded. The table is for large ones.
+
+**An example:** 1,000 phones on 10 gNBs for 10 minutes, each with a burst of 20 packets every 10 seconds, recorded with `batch`. That is
+about 58,000 bursts and 1.16 million packets. So 8,200 + 1,000 × 380 + 1,160,000 × 11.5 + 58,000 × 11 microseconds are 14.4 seconds, and
+four processors make 3600 × 4 ÷ 14.4 = 1,000 runs per hour. Measured: 14.3 seconds. Each run needs 87 MiB, so 350 MiB in all.
+
+**How exact it is:** the script below made up 66 scenarios that the numbers were not fitted to, with 100 to 3,300 phones, 2 to 40
+gNBs, traffic, movement or both. Half of them took at most 7% more or less than it said, 58 at most 20%, and the worst one
+was off by 54%, with fast phones between only two gNBs. The [reference batch](https://github.com/aruizrab/rusty-core/issues/1048) of our
+weekly trial, with faults and a restart of the AMF, took 4 to 5% less.
+
+- **Your processors have another speed.** Make two runs of yours for each processor, such as `batch --seeds 1-8` on four, and
+  correct the seconds by how far off they are: the time of the batch × processors ÷ runs. Don't time a single recorded run, because
+  it [uses a second processor](#a-thread-for-the-recording) and ends sooner. A processor of a cloud is often only half a core,
+  which this machine does not show.
+- **Runs side by side do not slow each other down** here, with up to four on four processors. We have not measured larger machines.
+- **The disk can be the limit.** The events take about 190 octets for each packet, 220 MB for each run of the example. With N3, the packets
+  themselves [come on top](#recording-traffic). `batch` waits until all of it is on the disk.
+- **`batch` needs less than `sim`,** because `sim` prints a line for each message, also if nobody reads them.
+- Not in the formula: `jsonl`, `profile_b`, [limits of the network](scenarios.md#limits-of-the-network), and what [contracts and policies](scenarios.md#policies-that-change) do.
+
+Measured on 31 December 2026 with the downloaded v0.5.0 for x86-64, on a shared cloud machine with 4 processors, an Intel Xeon. For
+v0.4.0, phones, packets and movement cost the same within 10%. To measure another version or machine, in
+[a clone](../CONTRIBUTING.md#build-and-run):
+
+```sh
+scripts/measure-runs.py path/to/rusty-core --only batch,batch-events
 ```
 
 ## A thread for the recording
@@ -205,7 +284,7 @@ of N3, too.
 
 Measured on 27 December 2026 in two runs of each kind, on a shared cloud machine with 4 processors. To repeat it, change
 [`traffic.yaml`](../scenarios/traffic.yaml): four gNBs, and as its only group `count: 200`, all four in `gnbs`,
-`open_session_after: 500ms`, `device: camera` and
+a profile with `{preset: simple_camera/1, open_session_after: 500ms}` and
 `real_packets: "100%"`. Its phones register at `0s` with `over: 1s`.
 
 ## Messages
@@ -283,7 +362,7 @@ allow more:
 sudo sysctl net.core.rmem_max=4194304
 ```
 
-To repeat it, on a machine whose kernel has no SCTP loaded:
+This is one of our tests, so it needs [a clone](../CONTRIBUTING.md#build-and-run). To repeat it on a machine whose kernel has no SCTP loaded:
 
 ```sh
 cargo test --release -p rusty-core --test speed --no-run     # Prints the name of the program.

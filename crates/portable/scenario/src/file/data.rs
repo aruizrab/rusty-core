@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::time::Duration;
 
+use rusty_core_types::Gather as _;
 use schemars::JsonSchema;
 use serde::de::value::MapAccessDeserializer;
 use serde::de::{MapAccess, Visitor};
@@ -286,7 +287,7 @@ impl File {
         let with_data = self.contracts.iter();
         let with_data = with_data.filter(|(_, contract)| contract.value.data.is_some());
         let with_data = Filter {
-            contracts: with_data.map(|(name, _)| name.clone()).collect(),
+            contracts: with_data.map(|(name, _)| name.clone()).gather(),
             ..Filter::default()
         };
         let mut found = BTreeMap::new();

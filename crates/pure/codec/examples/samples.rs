@@ -3,6 +3,9 @@
 //! the open and once protected without encryption. Those that can start a connection
 //! are there a third time, protected for that. Session messages are inside a NAS
 //! message. What a gNB tells the next one about a phone is there on its own.
+//!
+//! With the argument `long`, it prints only an NGAP message that is so long that the encoding
+//! splits it into fragments (X.691 §11.9.3.8), for `scripts/fuzz.sh`.
 
 #[path = "../tests/common/samples.rs"]
 #[expect(
@@ -19,6 +22,10 @@ use rusty_core_codec::{
 use rusty_core_crypto::{NasAlgorithm, key::KAmf};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
+    if std::env::args().nth(1).as_deref() == Some("long") {
+        print("ngap", &downlink(vec![0; 16 * 1024])?.encode()?);
+        return Ok(());
+    }
     let k_amf = KAmf::from_bytes(samples::KEY);
     let mut security = SecurityContext::new(Side::Network, &k_amf, NasAlgorithm::Null);
     let mut nas = Vec::new();
@@ -42,15 +49,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             _ => {}
         }
     }
-    let nas = nas.into_iter().map(|octets| {
-        let message = DownlinkNasTransport {
-            amf_ue_id: 1.try_into()?,
-            ran_ue_id: 1.into(),
-            nas: NasPdu(octets),
-            allowed_slices: None,
-        };
-        Ok::<_, Box<dyn std::error::Error>>(Message::from(message))
-    });
+    let nas = nas.into_iter().map(downlink);
     for message in samples::ngap().into_iter().map(Ok).chain(nas) {
         print("ngap", &message?.encode()?);
     }
@@ -61,6 +60,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         print("nr-rrc", rrc::handover_preparation(can_use_two));
     }
     Ok(())
+}
+
+/// An NGAP message with this NAS message inside.
+fn downlink(nas: Vec<u8>) -> Result<Message, Box<dyn std::error::Error>> {
+    let message = DownlinkNasTransport {
+        amf_ue_id: 1.try_into()?,
+        ran_ue_id: 1.into(),
+        nas: NasPdu(nas),
+        allowed_slices: None,
+    };
+    Ok(message.into())
 }
 
 fn print(protocol: &str, octets: &[u8]) {

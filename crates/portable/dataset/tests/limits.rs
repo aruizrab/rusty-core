@@ -2,13 +2,14 @@
 
 use std::{collections::BTreeMap, num::NonZeroU64, time::Duration};
 
-use rusty_core_dataset::Rows;
+use rusty_core_dataset::{History, Rows};
 use rusty_core_node::{NodeId, Observer, RunEvent, Time};
 use rusty_core_scenario::Scenario;
 use rusty_core_setup::{
     AnyNode, CellLimits, Event, LinkKind, LinkLimits, Message, NetworkLimits, Places, Simulation,
     Timer, places,
 };
+use rusty_core_types::Random;
 use serde_json::{Value, json};
 
 /// A row, as far as it matters here.
@@ -59,7 +60,7 @@ fn the_tables_say_what_waited_and_what_was_dropped() {
     let limits = CellLimits {
         downlink: None,
         uplink: NonZeroU64::new(5_000_000),
-        delay: Duration::ZERO,
+        delay: Random::Fixed(0),
         queue: Some(100_000),
         phones: None,
     };
@@ -150,7 +151,7 @@ fn the_tables_name_both_ends_of_a_link() {
     let mut simulation = Simulation::new(&Scenario::parse(yaml).unwrap()).unwrap();
     let link = |rate, queue| LinkLimits {
         rate: NonZeroU64::new(rate),
-        delay: Duration::from_millis(5),
+        delay: Random::Fixed(5_000_000),
         queue: Some(queue),
     };
     let limits = NetworkLimits {
@@ -203,15 +204,20 @@ fn the_tables_name_both_ends_of_a_link() {
 #[test]
 fn parts_on_their_way_say_the_same_after_a_restart() {
     let yaml = include_str!("../../../../scenarios/traffic.yaml");
+    // Five times as much as the cell can carry.
+    let yaml = yaml.replace(
+        "open_session_after: 500ms}",
+        "open_session_after: 500ms, traffic: {app: {every: 4s, uplink: {packets: 1, octets: 100}}}}",
+    );
     let crash = "timeline:\n  crash: {at: 15s, do: restart, who: gnb-1}";
-    let [without, with] = [yaml.to_owned(), yaml.replace("timeline:", crash)].map(|yaml| {
+    let [without, with] = [yaml.clone(), yaml.replace("timeline:", crash)].map(|yaml| {
         let mut simulation = Simulation::new(&Scenario::parse(&yaml).unwrap()).unwrap();
         let nodes = simulation.sim.nodes();
         let mut gnbs = nodes.filter(|(_, node)| matches!(node, AnyNode::Gnb(_)));
         let limits = CellLimits {
             downlink: NonZeroU64::new(1_000_000),
             uplink: None,
-            delay: Duration::from_millis(100),
+            delay: Random::Fixed(100_000_000),
             queue: Some(2_000_000),
             phones: None,
         };
@@ -231,7 +237,7 @@ fn parts_on_their_way_say_the_same_after_a_restart() {
         simulation.sim.run_until(end, &mut watch);
         let after = watch.said.into_iter().filter(|row| {
             let is_part = row.kind == "received" && row.name.as_deref() == Some("Data");
-            is_part && row.node != "gnb-1" && row.time_ns > 15_000_000_000
+            is_part && row.node.starts_with("people") && row.time_ns > 15_000_000_000
         });
         let parts = after.map(|row| (row.time_ns, row.node, row.data.to_string()));
         parts.collect::<Vec<_>>()
@@ -320,7 +326,7 @@ fn every_part_has_the_label_of_the_fault_behind_it() {
     let limits = CellLimits {
         downlink: NonZeroU64::new(2_000_000),
         uplink: None,
-        delay: Duration::from_millis(100),
+        delay: Random::Fixed(100_000_000),
         queue: None,
         phones: None,
     };
@@ -369,14 +375,14 @@ groups:
     gnbs: [gnb-1]
     slice: "1"
     open_session_after: 100ms
-    traffic: {every: 1s, timing: steady, uplink: {packets: 100, octets: 1358}, downlink: {packets: 200, octets: 1000}}
+    traffic: {app: {every: 1s, uplink: {packets: 100, octets: 1358}, downlink: {packets: 200, octets: 1000}}}
   upload:
     count: 1
     first_supi: imsi-999700000000101
     gnbs: [gnb-1]
     slice: "2"
     open_session_after: 100ms
-    traffic: {every: 10s, timing: steady, uplink: {packets: 10000, octets: 1358}, downlink: {packets: 100, octets: 1000}}
+    traffic: {app: {every: 10s, uplink: {packets: 10000, octets: 1358}, downlink: {packets: 100, octets: 1000}}}
 timeline:
   start: {at: 1s, who: [camera, upload], do: register}
   slow: {at: 10s, for: 10s, who: pcf, do: change_policy, slice: "1", session_rate: {uplink: 500kbps, downlink: 800kbps}, fault: true}
@@ -450,4 +456,112 @@ fn the_tables_say_what_was_more_than_a_rate() {
     // In two seconds, 50 Mbit/s are 12,500,000 octets, so 9,204 packets.
     let (_, _, packets) = kinds[&expected[4]];
     assert_eq!(packets % (10_000 - 9_204), 0);
+}
+
+/// Only the newest step has an effect on a rate, so a row does not have the label of an older fault then.
+#[test]
+fn a_row_names_the_step_that_sets_the_rate() {
+    let steps = "timeline:
+  mistake: {at: 10s, for: 20s, who: pcf, do: change_policy, slice: \"1\", session_rate: {downlink: 400kbps}, fault: true}
+  repair: {at: 15s, for: 10s, who: pcf, do: change_policy, slice: \"1\", session_rate: {uplink: 9Mbps, downlink: 800kbps}}
+  start: {at: 1s, who: [camera, upload], do: register}
+  other: {at: 16s, for: 5s, who: pcf, do: change_policy, slice: \"1\", session_rate: {uplink: 8Mbps}}
+capture:";
+    let (before, rest) = RATES.split_once("timeline:").unwrap();
+    let (_, after) = rest.split_once("capture:").unwrap();
+    let scenario = Scenario::parse(&format!("{before}{steps}{after}")).unwrap();
+    let mut simulation = Simulation::new(&scenario).unwrap();
+    let mut watch = Watch {
+        rows: Rows::new(simulation.steps.clone(), places(&scenario)),
+        names: simulation.names.clone(),
+        said: Vec::new(),
+    };
+    simulation
+        .sim
+        .run_until(Time::from_nanos(40_000_000_000), &mut watch);
+    let mut found = BTreeMap::<_, (u64, u64)>::new();
+    for row in &watch.said {
+        if row.kind == "limit" && row.data["slice"] == "1" {
+            let second = row.time_ns / 1_000_000_000;
+            let kind = (row.data["steps"].to_string(), row.label.is_some());
+            let (_, last) = found.entry(kind).or_insert((second, second));
+            *last = second;
+        }
+    }
+    let of = |step: &str, has_label| ((format!("[\"{step}\"]"), has_label), ());
+    let expected = [of("mistake", true), of("repair", false)];
+    assert!(
+        found.keys().eq(expected.iter().map(|(kind, ())| kind)),
+        "{found:?}"
+    );
+    let repaired = found[&expected[1].0];
+    assert!(repaired.0 >= 15 && repaired.1 < 25, "{found:?}");
+}
+
+/// Reads the rows from an event on, and only follows what comes before it.
+struct Late {
+    history: History,
+    names: BTreeMap<NodeId, String>,
+    from: u64,
+    rows: Vec<(u64, Option<String>)>,
+}
+
+impl Observer<AnyNode> for Late {
+    fn event(&mut self, event: &RunEvent<'_, Message, Timer, Event>) {
+        let id = event.id.as_u64();
+        if id < self.from {
+            self.history.follow(event);
+            return;
+        }
+        let row = self.history.next(event, &self.names).expect("a row");
+        self.rows.extend(row.map(|row| (id, row.content.data)));
+    }
+}
+
+/// What waited when somebody begins to read says so when it arrives, and nothing else does.
+#[test]
+fn rows_say_what_waited_before_somebody_read_them() {
+    let yaml = include_str!("../../../../scenarios/traffic.yaml");
+    let scenario = Scenario::parse(yaml).unwrap();
+    let read = |from| {
+        let mut simulation = Simulation::new(&scenario).unwrap();
+        let nodes = simulation.sim.nodes();
+        let mut gnbs = nodes.filter(|(_, node)| matches!(node, AnyNode::Gnb(_)));
+        let limits = CellLimits {
+            downlink: None,
+            uplink: NonZeroU64::new(5_000_000),
+            delay: Random::default(),
+            queue: Some(100_000),
+            phones: None,
+        };
+        let cells = BTreeMap::from([(gnbs.next().unwrap().0, limits)]);
+        drop(gnbs);
+        let limits = NetworkLimits {
+            cells,
+            ..NetworkLimits::default()
+        };
+        simulation.limit(&limits, Duration::from_millis(100));
+        let mut late = Late {
+            history: History::new(&scenario, &simulation),
+            names: simulation.names.clone(),
+            from,
+            rows: Vec::new(),
+        };
+        let end = Time::from_nanos(10_000_000_000);
+        simulation.sim.run_until(end, &mut late);
+        late.rows
+    };
+    let all = read(0);
+    let waited = all.iter().filter(|(_, data)| {
+        let data = data.as_deref();
+        data.is_some_and(|data| data.contains("\"waited\":{"))
+    });
+    let waited: Vec<u64> = waited.map(|(id, _)| *id).collect();
+    assert!(waited.len() > 10, "{waited:?}");
+    let first = all[0].0;
+    for from in waited.iter().step_by(waited.len() / 8 + 1) {
+        assert!(*from > first);
+        let rest: Vec<_> = all.iter().filter(|(id, _)| id >= from).cloned().collect();
+        assert_eq!(read(*from), rest);
+    }
 }

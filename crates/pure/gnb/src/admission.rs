@@ -36,7 +36,8 @@ impl Gnb {
         let Some(most) = self.config.most_phones else {
             return true;
         };
-        let phones = self.connections.phones() + self.handovers.coming() + self.guests.here();
+        let coming = self.handovers.coming() + self.rests.fetches.len();
+        let phones = self.connections.phones() + coming + self.guests.here();
         phones < usize::try_from(most).unwrap_or(usize::MAX)
     }
 

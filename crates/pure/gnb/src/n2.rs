@@ -45,6 +45,9 @@ impl Gnb {
                 return;
             }
         };
+        if self.keeps_for_resting(&message, octets, ctx) {
+            return;
+        }
         match message {
             Ngap::NgSetupResponse(response) if self.setup == Setup::Requested => {
                 self.accepted(response, ctx);
@@ -285,6 +288,7 @@ impl Gnb {
             self.send_n2(failure, ctx);
             return;
         };
+        self.note_assistance(ran_ue_id, request.assistance.as_ref(), request.reports);
         if self.config.has_xn() {
             let context = Context::new(
                 request.guami,
@@ -349,6 +353,14 @@ impl Gnb {
         );
         if !wrong_numbers {
             self.first_message_failed(error, ctx);
+            return;
+        }
+        // The AMF has the phone at its new gNB already. That one ends what is left here, once it has
+        // the packets that still come.
+        if error
+            .ran_ue_id
+            .is_some_and(|id| self.handovers.has_left(id))
+        {
             return;
         }
         self.release_named(

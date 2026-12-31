@@ -246,7 +246,7 @@ impl Gnb {
     }
 
     /// A packet for the phone of this tunnel, whose turn it is.
-    fn receive_for_phone(
+    pub(crate) fn receive_for_phone(
         &mut self,
         downlink: Teid,
         packet: &Packet<'_>,
@@ -271,6 +271,9 @@ impl Gnb {
         };
         let phone = self.connections.of_ran_id(ran_id).and_then(|it| it.phone);
         let phone = phone.or_else(|| self.guests.phone_of(ran_id));
+        if self.keeps_for_new_gnb(ran_id, downlink, datagram) {
+            return;
+        }
         let Some(phone) = phone.filter(|_| !self.handovers.has_left(ran_id)) else {
             self.lose_between_gnbs(phone, inner.amount(), ctx);
             return;
@@ -288,6 +291,9 @@ impl Gnb {
         let Some(PduSessionContainer::Downlink(about)) = packet.container else {
             return;
         };
+        if self.keeps_packet(ran_id, downlink, datagram, ctx) {
+            return;
+        }
         let place = (ran_id, session, about.qfi);
         let Some(amount) = self.keep_to_rate(place, Way::Downlink, inner.traffic(), ctx) else {
             return;

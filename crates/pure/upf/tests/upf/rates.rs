@@ -145,6 +145,7 @@ fn packets_above_the_rate_are_dropped_in_their_direction() {
         uplink: packets(16),
         downlink: packets(23),
         dropped: packets(3),
+        ..Traffic::default()
     };
     assert_eq!(upf.traffic(), expected);
 }
@@ -179,6 +180,7 @@ fn a_message_for_many_packets_goes_on_for_some() {
         uplink: packets(23),
         downlink: packets(23),
         dropped: packets(277),
+        ..Traffic::default()
     };
     assert_eq!(upf.traffic(), expected);
 }

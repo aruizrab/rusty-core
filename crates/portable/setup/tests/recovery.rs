@@ -292,13 +292,16 @@ fn a_session_gets_its_user_plane_back_after_lost_messages() {
 }
 
 fn comes_back(key: &str, with_timer: &str) {
-    for (interface, from, start) in [
-        ("radio", "gnb-1", 19),
-        ("radio", "gnb-1", 5),
-        ("n2", "gnb-1", 19),
-        ("n2", "amf", 19),
+    for (interface, from, start, most) in [
+        ("radio", "gnb-1", 19, 5),
+        ("radio", "gnb-1", 5, 5),
+        ("n2", "gnb-1", 19, 5),
+        ("n2", "amf", 19, 5),
+        // After four tries without an answer, the AMF gives the session up on both sides.
+        ("sbi", "amf", 19, 3),
+        ("sbi", "smf", 19, 3),
     ] {
-        for count in 1..=5 {
+        for count in 1..=most {
             let fault = format!(
                 "timeline:\n  loss: {{at: {start}s, do: drop, who: {{interface: {interface}, from: {from}}}, count: {count}}}"
             );

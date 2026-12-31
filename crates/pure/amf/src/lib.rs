@@ -116,6 +116,10 @@
 //! A phone without a connection says from time to time that it is still there. If it does not, the
 //! AMF first stops to call it, and then ends its registration (TS 24.501 §5.3.7).
 //!
+//! A gNB can let a phone rest that the AMF takes for connected (TS 23.501 §5.3.3.2.5). The AMF tells
+//! each gNB what it needs for that, if [`Config::rest`] allows it, and can ask to be told each time (TS 38.413
+//! §8.3.5).
+//!
 //! # When a phone moves to another gNB
 //!
 //! The gNB of a phone can ask for this while the phone is connected (TS 23.502 §4.9.1.3).
@@ -204,6 +208,9 @@
 //!   happens.
 //! - If a phone moved while the AMF brings back its user planes, the AMF refuses the path switch.
 //!   The phone loses its connection and has to ask again.
+//! - If a phone moved while the AMF tells it to leave, the path switch gets no answer, although TS 38.413
+//!   §8.4.4 has one for each. The phone gets the message at the new gNB, and then the AMF ends the
+//!   connection. Our gNB asks again after 3 s and gives the phone up after three tries.
 //! - A phone without any session cannot be handed over, because the messages for it name at
 //!   least one (TS 38.413 §9.2.3.4).
 //! - Sessions for emergencies, over several accesses, or from another access or 4G.
@@ -262,6 +269,7 @@ mod reachability;
 mod refusal;
 mod registration;
 mod reset;
+mod rest;
 mod service;
 mod sessions;
 mod slices;
@@ -277,21 +285,22 @@ use core::time::Duration;
 
 use rusty_core_codec::{
     ngap::{self, EncodeError, NodeName},
-    sbi::{Peers, RecoveryTime},
+    sbi::{Peers, RecoveryTime, nsmf::SmContextRef},
 };
 use rusty_core_crypto::NasAlgorithm;
 use rusty_core_node::{Ctx, Input, Node, NodeId};
-use rusty_core_types::{Dnn, GnbId, Guami, PduSessionId, Plmn, Snssai, Supi, Tac};
+use rusty_core_types::{Dnn, GnbId, Guami, Guti, PduSessionId, Plmn, Snssai, Supi, Tac};
 use serde::{Deserialize, Serialize};
 
 use availability::Availability;
 pub use interface::{Command, Departure, Event, Failure, Message, Timer};
 use paging::Pages;
 use phones::Phones;
-pub use phones::Registration;
+pub use phones::{OnN2, Registration};
 use policy::Policies;
 pub use reachability::PERIODIC_UPDATE;
 use reachability::Silent;
+pub use rest::Rest;
 use sessions::contexts::Sessions;
 
 /// What an operator decides about an AMF.
@@ -310,6 +319,8 @@ pub struct Config {
     /// T3512: how often a phone without a connection has to say that it is still there. If it is
     /// silent for longer, the AMF gives it up. Usually [`PERIODIC_UPDATE`].
     pub periodic_update: Duration,
+    /// Whether gNBs may let phones rest.
+    pub rest: Rest,
     /// The AUSF to ask.
     pub ausf: NodeId,
     /// The UDM to ask.
@@ -422,6 +433,14 @@ impl Amf {
         self.phones.registration(supi)
     }
 
+    /// What SMFs call the data sessions of phones, as far as they have told the AMF. An SMF can have
+    /// lost them since.
+    pub fn session_contexts(
+        &self,
+    ) -> impl Iterator<Item = (Supi, PduSessionId, Snssai, NodeId, SmContextRef)> {
+        self.sessions.contexts()
+    }
+
     /// The data sessions for which an SMF has a context, whether they are accepted yet or not.
     pub fn data_sessions(&self) -> impl Iterator<Item = (Supi, PduSessionId)> {
         self.sessions.known()
@@ -431,6 +450,18 @@ impl Amf {
     #[must_use]
     pub fn is_registered(&self, supi: Supi) -> bool {
         self.phones.is_registered(supi)
+    }
+
+    /// The phones that are connected to a gNB or on their way to one, as far as the AMF knows.
+    pub fn connections(&self) -> impl Iterator<Item = OnN2> {
+        self.phones.connections()
+    }
+
+    /// The temporary identities that phones can use, with whose they are.
+    pub fn temporary_identities(&self) -> impl Iterator<Item = (Supi, Guti)> {
+        let guami = self.config.guami;
+        let numbers = self.phones.temporary_numbers();
+        numbers.map(move |(tmsi, supi)| (supi, Guti { guami, tmsi }))
     }
 
     /// How many phones are registered, whether they are connected or not.

@@ -38,6 +38,17 @@ fn set(numbers: &[u8]) -> BTreeSet<PduSessionId> {
     numbers.iter().copied().map(id).collect()
 }
 
+/// What the phone did before it said that it will ask for session 1 again.
+fn before_planning(did: &[Did]) -> &[Did] {
+    match did {
+        [
+            did @ ..,
+            Did::Reported(Event::WillOpenAgain { session, .. }),
+        ] if *session == id(1) => did,
+        _ => panic!("does not plan to ask again: {did:?}"),
+    }
+}
+
 fn failed(failure: Failure) -> Did {
     Did::Reported(Event::RegistrationUpdateFailed(failure))
 }
@@ -142,7 +153,7 @@ fn takes_what_the_accept_says() {
         Did::Reported(Event::Registered { guti: Some(new) }),
         dropped(1, SessionFailure::UnknownToNetwork),
     ];
-    assert_eq!(did, expected);
+    assert_eq!(before_planning(&did), expected);
 }
 
 /// The network has not heard about a session that the phone dropped after its request.
@@ -232,7 +243,8 @@ fn does_what_the_cause_of_a_reject_says() {
     let mut bench = Bench::updating();
     let cause = GmmCause::UeIdentityCannotBeDerived;
     let expected = [rejected(cause), ended, gone(Departure::ToRegisterAgain)];
-    assert_eq!(bench.answer(RegistrationReject::new(cause)), expected);
+    let did = bench.answer(RegistrationReject::new(cause));
+    assert_eq!(before_planning(&did), expected);
     let did = bench.radio(Downlink::Release);
     assert!(matches!(did[..], [Did::Connected(..)]), "{did:?}");
 
@@ -298,7 +310,12 @@ fn a_phone_that_is_refused_everywhere_does_not_update() {
         let network = bench.network.as_mut().unwrap();
         network.open_initial(octets).unwrap();
         let (cause, sessions) = (CAUSE, None);
-        ServiceReject { cause, sessions }.into()
+        ServiceReject {
+            cause,
+            sessions,
+            wait: None,
+        }
+        .into()
     };
     let of_update: fn(&mut Bench) -> Nas = |_| RegistrationReject::new(CAUSE).into();
     for refusal in [of_service, of_update] {
@@ -384,7 +401,11 @@ fn updates_after_it_was_refused_in_a_restricted_area() {
     network.open_initial(octets).unwrap();
     let cause = GmmCause::RestrictedServiceArea;
     let sessions = None;
-    bench.answer(ServiceReject { cause, sessions });
+    bench.answer(ServiceReject {
+        cause,
+        sessions,
+        wait: None,
+    });
     let did = bench.radio(Downlink::Release);
     bench.assert_update(&did, &[1, 2]);
     assert_eq!(bench.answer(accept_update()), [UPDATED]);
@@ -460,6 +481,7 @@ fn slices_after_a_reject(is_protected: bool) -> (Vec<Did>, Vec<Snssai>) {
     let reject = RegistrationReject {
         cause: GmmCause::Congestion,
         refused_slices: vec![refused_slice()],
+        wait: None,
     };
     let answer = if is_protected {
         bench.protected(reject)
@@ -503,6 +525,7 @@ fn a_reject_that_ends_the_registration_ends_the_refusals() {
     bench.protected(RegistrationReject {
         cause: GmmCause::ImplicitlyDeregistered,
         refused_slices: vec![refused_slice()],
+        wait: None,
     });
     assert!(!bench.phone().is_registered());
     // It registers again by itself when the connection ends.

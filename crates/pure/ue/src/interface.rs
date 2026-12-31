@@ -1,22 +1,22 @@
 //! What a phone exchanges with others and reports about itself.
 
-use alloc::vec::Vec;
+use alloc::{sync::Arc, vec::Vec};
 use core::{fmt, net::Ipv4Addr, ops::Not, time::Duration};
 
 use rusty_core_codec::{
-    load::Burst,
     nas::{
         DecodeError, GmmCause, ProtectError, RefusedSlice,
         sm::{self, FlowDescription, PduAddress, SmCause},
     },
     ngap::{ChainingCount, NasPdu, RrcEstablishmentCause},
-    rrc::{HandoverCommand, SecondGnbCommand},
+    rrc::{HandoverCommand, InactiveRnti, SecondGnbCommand},
     session::{Ambr, SessionType},
+    stream::Stream,
     traffic::{Amount, IpPacket},
 };
 use rusty_core_crypto::NasAlgorithm;
 use rusty_core_node::{HideKeys, NodeId, Time};
-use rusty_core_radio::{Level, Position};
+use rusty_core_radio::{Level, Mobility, Position};
 use rusty_core_types::{Dnn, Guti, PduSessionId, Qfi, STmsi, Snssai};
 use serde::{Deserialize, Serialize};
 
@@ -50,12 +50,11 @@ impl HideKeys for Message {
                     dnn: _,
                 }
                 | Command::CloseSession(_)
+                | Command::StopWanting(_)
                 | Command::Ping { session: _, to: _ }
-                | Command::StartTraffic {
-                    session: _,
-                    to: _,
-                    traffic: _,
-                    until: _,
+                | Command::Move {
+                    mobility: _,
+                    key: _,
                 }
                 | Command::Misbehave {
                     how: _,
@@ -77,6 +76,9 @@ impl HideKeys for Message {
                 | Uplink::UsesSecond { .. }
                 | Uplink::LostSecond { .. }
                 | Uplink::Listen(_)
+                | Uplink::Resume { .. }
+                | Uplink::ListenForCall(_)
+                | Uplink::StopListeningForCall(_)
                 | Uplink::StopListening(_)
                 | Uplink::Silence
                 | Uplink::Release,
@@ -94,6 +96,10 @@ impl HideKeys for Message {
                 | Downlink::SecondServes(_)
                 | Downlink::LeaveSecond
                 | Downlink::Page(_)
+                | Downlink::Rest { .. }
+                | Downlink::CallResting(_)
+                | Downlink::Resumed
+                | Downlink::CannotResume
                 | Downlink::Release
                 | Downlink::NoConnection,
             ) => self.clone(),
@@ -151,6 +157,10 @@ pub enum Command {
     },
     /// Ask to release a data session (TS 24.501 §6.4.3).
     CloseSession(PduSessionId),
+    /// Do not ask by itself again for this data session, or for any if absent, once it is lost. Nothing
+    /// happens to one that is open. That is for a session that the network ends on purpose, because a
+    /// phone without a connection could not tell this from a failure.
+    StopWanting(Option<PduSessionId>),
     /// Send one ping, and wait for the answer.
     Ping {
         /// The data session to send it in.
@@ -158,18 +168,13 @@ pub enum Command {
         /// The host to ask.
         to: Ipv4Addr,
     },
-    /// Exchange test traffic with a host from now on, in place of any earlier traffic. It
-    /// goes on until the phone is told to leave the network or is switched off, or until the
-    /// time given here.
-    StartTraffic {
-        /// The data session to use.
-        session: PduSessionId,
-        /// The host, which has to understand [test traffic](rusty_core_codec::load).
-        to: Ipv4Addr,
-        /// What to send and when.
-        traffic: Traffic,
-        /// From when on the phone sends nothing. It still takes what it asked for before.
-        until: Time,
+    /// Move like this from now on, from where the phone is. That does not depend on what the phone
+    /// does with the network, so it also moves while it is off.
+    Move {
+        /// Where it goes, and how.
+        mobility: Mobility,
+        /// Decides which random places it goes to.
+        key: u64,
     },
     /// Do what no honest phone does, in place of any earlier misbehavior. It ends early if
     /// the phone is told to register, to leave or to switch off. If it sent something at
@@ -205,29 +210,33 @@ pub enum Misbehavior {
     TakeOver,
 }
 
-/// The traffic of a phone: bursts of packets, and what comes back for each.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+/// The traffic that a phone has with a host. It serializes without sharing.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Traffic {
-    /// Time from one burst to the next, and before the first one. With [`Timing::Random`],
-    /// it is the average.
-    pub every: Duration,
-    /// How regular the bursts are.
-    pub timing: Timing,
-    /// What the phone sends.
-    pub uplink: Burst,
-    /// What the phone asks the host to send back for each of its bursts, if anything.
-    pub downlink: Option<Burst>,
+    /// The host, which has to understand [test traffic](rusty_core_codec::load).
+    pub host: Ipv4Addr,
+    /// Its streams, at most [`MAX_STREAMS`](rusty_core_codec::stream::MAX_STREAMS). Phones that have the same ones share them.
+    pub apps: Arc<[App]>,
+    /// Decides the random numbers. No other phone has the same.
+    pub key: u64,
     /// Whether every packet is sent. Otherwise one message stands for each burst.
     pub real: bool,
+    /// From when on nobody sends anything. What was sent before still arrives.
+    pub until: Time,
 }
 
-/// How regular the bursts of a phone are.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum Timing {
-    /// Always the same time apart.
-    Steady,
-    /// After a random time, from zero up to twice the average.
-    Random,
+/// What a phone and a host send each other for one app.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct App {
+    /// What it is called.
+    pub name: Arc<str>,
+    /// Decides the random numbers together with the [key of the phone](Traffic::key). No other
+    /// name has the same.
+    pub key: u64,
+    /// The data session that it uses. It runs while the phone has this one.
+    pub session: PduSessionId,
+    /// What is sent, and when.
+    pub stream: Stream,
 }
 
 /// What a phone tells the gNB over the radio.
@@ -275,8 +284,8 @@ pub enum Uplink {
         /// Shows that it has the key for this gNB, see
         /// [`arrival_code`](rusty_core_codec::rrc::arrival_code).
         code: [u8; 4],
-        /// Whether it keeps its first gNB, for which this one is the second. Only the radio needs to know,
-        /// because the gNB finds that by the identity.
+        /// Whether it keeps its first gNB, for which this one is the second. The gNB finds that by the identity,
+        /// and needs this only if it does not know that.
         #[serde(default, skip_serializing_if = "Not::not")]
         stays: bool,
     },
@@ -296,6 +305,24 @@ pub enum Uplink {
     /// is no such message in RRC: a real gNB sends a page to nobody in particular, and everyone
     /// in the cell hears it (TS 38.331 §5.3.2). Here the gNB has to know who that is.
     Listen(STmsi),
+    /// The phone, which rested, needs its radio again, or only says that it is there. It stands for an
+    /// `RRCResumeRequest` (TS 38.331 §5.3.13).
+    Resume {
+        /// The identity that it got for this.
+        identity: InactiveRnti,
+        /// Why it comes.
+        cause: ResumeCause,
+        /// Shows another gNB than the one that let it rest that it is that phone, see
+        /// [`resume_code`](rusty_core_codec::rrc::resume_code). A real phone always sends it, but its last gNB does
+        /// not look at it here.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        code: Option<[u8; 2]>,
+    },
+    /// The phone rests and has come to this gNB without a word. It listens for calls with this identity. Like
+    /// [`Self::Listen`], there is no such message in RRC.
+    ListenForCall(InactiveRnti),
+    /// The phone does not listen there any more with this identity, with which it rests or did so.
+    StopListeningForCall(InactiveRnti),
     /// The phone does not listen there any more with this identity.
     StopListening(STmsi),
     /// The gNB does not hear the phone any more, which has vanished. The phone sends no such
@@ -304,6 +331,19 @@ pub enum Uplink {
     /// The phone drops the connection. There is no such message in RRC. It stands for
     /// what a gNB does to find out that a phone is gone.
     Release,
+}
+
+/// Why a phone that rested comes back (`ResumeCause`, TS 38.331 §6.2.2, as far as it has a reason here).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ResumeCause {
+    /// It was called.
+    Called,
+    /// It has something to say to the core.
+    Signaling,
+    /// It has a packet to send.
+    Data,
+    /// It says that it is there, or that it hears another gNB better.
+    Update,
 }
 
 /// What the gNB tells a phone over the radio. See [`Uplink`].
@@ -383,6 +423,29 @@ pub enum Downlink {
     /// The core looks for the phone with this identity (TS 38.331 §5.3.2). It is for phones
     /// without a connection.
     Page(STmsi),
+    /// The phone lets go of the radio, but keeps its connection with the core and its sessions. It stands for an
+    /// `RRCRelease` that suspends the connection (TS 38.331 §5.3.8.3).
+    Rest {
+        /// With which the phone comes back.
+        identity: InactiveRnti,
+        /// T380: how often it has to say that it is there.
+        update_every: Duration,
+        /// The other gNBs where the phone can rest without a word (`ran-NotificationAreaInfo`). Any of them calls
+        /// it.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        neighbors: Vec<NodeId>,
+        /// From which key the phone makes the one for another gNB if it comes back there (TS 33.501
+        /// §6.8.2.1.2).
+        chaining_count: ChainingCount,
+    },
+    /// The gNB looks for the phone that rests with this identity (TS 38.331 §5.3.2).
+    CallResting(InactiveRnti),
+    /// The phone, which rested, has its radio again, as it was. It stands for an `RRCResume` (TS 38.331
+    /// §5.3.13.4).
+    Resumed,
+    /// The gNB does not know the phone, which rested. It stands for an `RRCSetup`, with which the phone
+    /// starts anew (TS 38.331 §5.3.13.7).
+    CannotResume,
     /// The connection ends.
     Release,
     /// There is no connection for what the phone sent. It is no news if a release came before.
@@ -416,10 +479,14 @@ pub enum Timer {
     ServicePause,
     /// T3580 or T3582: the network did not answer a request about this data session.
     SessionAnswer(PduSessionId),
+    /// Time to ask again for a data session that the phone gave up or lost.
+    OpenAgain(PduSessionId),
     /// Nobody answered the ping with this number.
     PingAnswer(u16),
-    /// Time for the next burst of traffic.
-    Burst,
+    /// Time for the next burst of the stream with this number.
+    Burst(u8),
+    /// Time to count what a host sends next in the stream with this number.
+    Count(u8),
     /// Time for the next measurement of the cells around a phone that moves.
     Measurement,
     /// T304: the gNB to which the phone was handed over did not answer.
@@ -436,6 +503,12 @@ pub enum Timer {
     ReleaseForUpdate,
     /// T302: the gNB may have room for the phone now.
     NoRoom,
+    /// T3346: the core may have time for the phone now.
+    CoreIsBusy,
+    /// T380: time for a phone that rests to tell its gNB that it is there.
+    RestUpdate,
+    /// T319: the gNB did not answer a phone that rested and wants to come back.
+    Resume,
 }
 
 /// Why a phone refuses a challenge that comes with EAP (TS 24.501 §5.4.1.2.2.4).
@@ -481,6 +554,13 @@ pub enum Event {
     RegistrationFailed(Failure),
     /// The phone will register again by itself.
     WillRetry {
+        /// How long it waits before that.
+        after: Duration,
+    },
+    /// The phone will ask by itself again for a data session that it gave up or lost.
+    WillOpenAgain {
+        /// The session.
+        session: PduSessionId,
         /// How long it waits before that.
         after: Duration,
     },
@@ -598,26 +678,69 @@ pub enum Event {
         /// How long at most.
         after: Duration,
     },
+    /// The phone lets go of the radio, because its gNB lets it rest. It stays connected with the core.
+    Rests,
+    /// The phone, which rested, has its radio again.
+    Resumed,
+    /// The gNB does not take the phone back, which rested. It goes on like one without a connection.
+    NotResumed,
+    /// The core has too much to do, so the phone waits before it asks for anything again.
+    CoreIsBusy {
+        /// How long at most.
+        after: Duration,
+    },
     /// The phone sent a burst of its traffic, or as much of it as the session may send. Nothing
     /// says so if that is nothing, but [`Event::AboveRate`] does.
     BurstSent {
         /// The session that it was sent in.
         session: PduSessionId,
+        /// The [name](App::name) of its stream.
+        stream: Arc<str>,
         /// How much it was, whether as real packets or as an example.
         amount: Amount,
     },
     /// It was time for a burst, and the phone could not send it. It tries again when the
-    /// next one is due.
+    /// next one is due. Or it could not tell a host to begin a stream.
     BurstNotSent {
         /// The session.
         session: PduSessionId,
+        /// The [name](App::name) of its stream.
+        stream: Arc<str>,
         /// Why.
         reason: SendFailure,
+    },
+    /// The phone told a host to begin a stream.
+    TrafficOrdered {
+        /// The session that it wants it in.
+        session: PduSessionId,
+        /// The [name](App::name) of the stream.
+        stream: Arc<str>,
     },
     /// Traffic arrived that the phone had asked for.
     TrafficReceived {
         /// The session that it came in.
         session: PduSessionId,
+        /// The [name](App::name) of its stream.
+        stream: Arc<str>,
+        /// How much it was.
+        amount: Amount,
+    },
+    /// Traffic arrived that the phone already had.
+    TrafficRepeated {
+        /// The session that it came in.
+        session: PduSessionId,
+        /// The [name](App::name) of its stream.
+        stream: Arc<str>,
+        /// How much it was.
+        amount: Amount,
+    },
+    /// Traffic arrived so late that the phone does not remember whether it already had it. Very much of the
+    /// stream came since, and some of what was sent before is still missing.
+    TrafficTooLate {
+        /// The session that it came in.
+        session: PduSessionId,
+        /// The [name](App::name) of its stream.
+        stream: Arc<str>,
         /// How much it was.
         amount: Amount,
     },
@@ -632,6 +755,15 @@ pub enum Event {
         /// How much stronger that is than everything else in dB (TS 38.215 §5.1.5).
         sinr: Level,
     },
+    /// The phone was told to move in another way, and leaves for this place.
+    Moves {
+        /// Where it is.
+        from: Position,
+        /// Where it goes first.
+        to: Position,
+    },
+    /// The phone was told to move, but has no place. It hears its gNB everywhere.
+    NotMoved,
     /// Its gNB handed the phone over to another one, with its data sessions.
     HandedOver {
         /// The new gNB.
@@ -687,8 +819,7 @@ pub enum SendFailure {
     /// The data session is not open.
     NotOpen,
     /// The session lost its user plane with an earlier connection, and the network did not
-    /// bring it back, or too much waits for that. Or it was a burst that waited for that when
-    /// other traffic replaced it.
+    /// bring it back, or too much waits for that.
     NoUserPlane,
     /// The session has no user plane, and the phone does not ask for one, because T3525 runs: the
     /// network did not answer its last service requests (TS 24.501 §5.6.1.7 a).

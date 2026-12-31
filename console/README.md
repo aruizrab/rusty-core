@@ -27,6 +27,8 @@ npm run build     # Write the page to dist/.
   `network.js`, with `network.css`, `worker.js` and the tokens of [Style](../docs/style/README.md). A content security policy of
   that page has to allow workers from `blob:`, and then covers the worker too. It takes the element,
   the files as `{ name, parquet }` or `{ name, jsonl }` with a `File` each, and the name of the phone to follow first.
+- `src/build` is where people build a network by hand. The text of the scenario is all that it keeps: `scenario.ts` changes it and leaves
+  comments and all other lines alone, `board.ts` says where things stand, and `builder.tsx` is the screen.
 - `example` is a small run that the page offers and the tests read. After a change of the tables, record it again and copy
   `events.parquet`, `events.jsonl` and `manifest.json`: `cargo run -- sim console/example/scenario.yaml runs/example`.
 - `src/generated` has the messages of the [control API](../crates/portable/control/proto), made from its definition by
@@ -35,6 +37,10 @@ npm run build     # Write the page to dist/.
   [erasable](https://nodejs.org/api/typescript.html#type-stripping): no `enum`, no `namespace`.
 - `licenses.mjs` writes the licenses of the packages in the page to `dist/licenses.txt`, which whoever serves the page has
   to pass on. The build fails if a package has none.
+- `site/tests/console.test.mjs` uses the built console in a browser: on a laptop and a phone, in light and dark, with the
+  mouse, a finger or only the keys. It checks contrast, names for screen readers, that nothing went wrong in the page, and 44 px for fingers in what it opens.
+  Whoever adds something that can be dragged tests there that keys do the same. `scripts/check-site.sh` runs it, or, much
+  faster, `SITE=<site> node --test site/tests/console.test.mjs` with a built site whose `console/` is a new build.
 - Text from a run can come from a stranger. Show it only through Preact, which never takes it for HTML. The page also has a
   content security policy in `src/index.html`.
 

@@ -10,7 +10,7 @@ pub(crate) const TOKEN: &str = "a-token-of-32-characters-or-more";
 
 /// A core that ends with the test, and the directory of its files.
 pub(crate) struct Core {
-    server: Child,
+    pub(crate) server: Child,
     pub(crate) address: String,
     pub(crate) directory: PathBuf,
 }
@@ -42,6 +42,7 @@ impl Core {
             .args(["serve", "server.yaml"])
             .current_dir(&directory)
             .stdout(Stdio::piped())
+            .stderr(fs::File::create(directory.join("errors")).unwrap())
             .spawn();
         let mut server = server.unwrap();
         let mut lines = BufReader::new(server.stdout.take().unwrap()).lines();

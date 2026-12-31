@@ -37,6 +37,10 @@ impl Fullness {
         self.count
     }
 
+    pub(super) const fn is_full(&self) -> bool {
+        self.is_full
+    }
+
     /// When something has waited for too long.
     pub(super) fn next_time(&self) -> Option<Time> {
         self.too_long.first().map(|&(time, _)| time)
@@ -68,6 +72,7 @@ impl Fullness {
             let kept = rest.map(|rest| rest.amount);
             let Amount { packets, octets } = kept.unwrap_or_default();
             let cause = Some(carried.cause);
+            let before = stands_for(&carried.message).map_or(0, |example| example.before);
             carried.cause = reports.add(Report {
                 node: at.node,
                 cause,
@@ -78,6 +83,7 @@ impl Fullness {
                         packets: all.packets.saturating_sub(packets),
                         octets: all.octets.saturating_sub(octets),
                     },
+                    before: before.saturating_add(packets),
                     rest: kept,
                 }),
             });
@@ -108,7 +114,14 @@ impl Fullness {
 
     /// Says that it is not full any more, once it is empty.
     pub(super) fn free(&mut self, at: Where, reports: &mut Reports<'_, Event>) {
-        if self.is_full && self.count == 0 {
+        if self.count == 0 {
+            self.empty(at, reports);
+        }
+    }
+
+    /// Says that it is not full any more.
+    pub(super) fn empty(&mut self, at: Where, reports: &mut Reports<'_, Event>) {
+        if self.is_full {
             self.is_full = false;
             let Where { node, limit, peer } = at;
             reports.add(report(node, LimitEvent::Free { limit, peer }));

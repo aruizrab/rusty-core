@@ -57,7 +57,7 @@ If it is not installed, take the first of these that works here:
    `SHA256SUMS` finds a broken download, but does not prove who made the file. If that fails or a
    network blocks it, say so and let the user decide. Do not work around it silently.
 2. **Container image**, where Docker is allowed: `references/docs/container.md`, which says how to verify it too.
-3. **From source**, on other systems too: clone the tag `v{version}` and run `cargo build --release --locked`. It needs Git, rustup and a C linker,
+3. **From source**, only if neither works, as on other systems: clone the tag `v{version}` and run `cargo build --release --locked`. It needs Git, rustup and a C linker,
    and downloads and runs code of dependencies.
 
 These stay in your working directory. Only if the user wants `rusty-core` as a command in every terminal, use the install script of that
@@ -89,7 +89,7 @@ groups:                       # Many phones that are alike, named meters-1, mete
     first_supi: imsi-999700000001001
     gnbs: [gnb-1]
     open_session_after: 1s
-    traffic: {every: 5s, uplink: {packets: 2, octets: 200}, downlink: {packets: 1, octets: 60}}
+    traffic: {readings: {every: 5s, uplink: {packets: 2, octets: 200}, downlink: {packets: 1, octets: 60}}}
 timeline:                     # Everything that happens. Each step has a name of your choice.
   join: {at: 1s, who: phone-1, do: register}
   meters-join: {at: 1s, who: meters, do: register, over: 10s}       # Each at a random time of its own.
@@ -107,11 +107,12 @@ stop:
 - `phones`, `groups` and `timeline` are maps of names, not lists. `who` can be a phone, a whole group, or one phone of it, such as `meters-7`.
 - Files with `format: 1`, which 0.3.0 and older versions read, are refused. `validate` then says for each place what to write instead.
 - **`validate` checks the file, not whether the core can do it.** For example, `session_type: ipv6` is valid, but the core refuses such
-  sessions, and `ipv4v6` gives an IPv4 session with exit code 0. Limits of rates are known to the nodes, but nothing enforces them.
+  sessions, and `ipv4v6` gives an IPv4 session with exit code 0. Guaranteed rates do not exist either.
+- **Phones, gNBs and the UPF keep to limits of rates only if the file has `contracts` or a step that sets `session_rate` or `phone_rate`**,
+  then in the whole run and for all phones. What is more is dropped.
 - Phones of a group do nothing until a step tells them to `register`. Then they open a data session after `open_session_after`. If they lose
-  it, for example because the AMF restarts, they register again when they next send something, but their traffic stops until a step
-  tells them to `open_session` again. Give that step only after they have registered again. Before, they refuse it
-  (`SessionNotOpened`), because they do not know yet that the session is gone.
+  it, for example because the AMF restarts, they open it again by themselves some seconds after they learned that, usually when they
+  next send something. If that fails, they wait longer each time, up to 10 minutes. A session that a step closed stays closed.
 - Leave time between steps that depend on each other, and before `stop`. Then late answers and retries still fit in.
 - Quote identifiers of digits only, such as `"000001"`.
 - Before you promise something, search `references/docs/scenarios.md` for it. If it is not there, this version cannot do it. Say so,
@@ -126,11 +127,13 @@ rusty-core batch --seeds 1-20 --record runs/many my.yaml
 ```
 
 - `sim` prints a line for each message. With many phones, that is too much to read, so send it to a file.
-- **Exit code 0 is not the whole answer.** 1 means that a phone or gNB did not get what it should, or that a step that is
-  not `optional` never began or was cut short. But with a step that interferes with messages or nodes (`drop`, `delay`,
+- **Exit code 0 is not the whole answer.** 3 means that a phone or gNB did not get what it should, or that a step that is
+  not `optional` never began or was cut short. The run is recorded, and would end like this again. 2 means that the command or the
+  scenario is wrong, and 1 that something else was in the way, such as a full disk. But with a step that interferes with messages or nodes (`drop`, `delay`,
   `change`, `duplicate`, `restart`, `disconnect`), a run exits with 0 even if phones or gNBs did not get what they should,
   and its last lines say what would be wrong without such steps. Read these lines, and report them. The line can be long,
   because it names each phone.
+- `sim --seed 7` takes another seed than that of the file.
 - A run never overwrites a recording. Choose a new name, and do not delete an old recording without asking.
 - For more than about 10,000 phones or much traffic, look at `references/docs/performance.md` first.
 - To go through a run step by step from a script: `printf 'to 1.5\nmessage 3\nend\n' | rusty-core play my.yaml`.
@@ -189,12 +192,13 @@ Say which run, seed and version an answer comes from, and show the query.
 ## Where to look
 
 Search first, because some of these files are long: `grep -rniE 'handover|xn' references/docs/*.md`.
-In the documents, `scenarios/` is `references/scenarios/`, and `./rusty-core` in the quick start is `rusty-core`.
+In the documents, `scenarios/` is `references/scenarios/`.
 
 | Question | File in `references/` |
 |---|---|
 | Commands, exit codes, output | `docs/command-line.md` |
 | A guided first run | `docs/quick-start.md` |
+| Typical phones to start from, which `rusty-core presets` lists | `docs/presets.md` |
 | Keys of a scenario, steps, groups, traffic, movement, faults, misbehaving phones, and what cannot be simulated | `docs/scenarios.md`, `docs/scenario.schema.json` |
 | Examples of scenarios | `scenarios/` |
 | Files, columns, labels and measurements of a recording | `docs/datasets.md` |

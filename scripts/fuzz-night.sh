@@ -31,7 +31,7 @@ if [[ -z $failed ]]; then
   # shellcheck disable=SC2016 # The inner shell expands it.
   xargs -P "$FUZZ_JOBS" -I{} bash -c '
     set -o pipefail
-    cargo fuzz cmin --sanitizer none "$1" -- -max_len=4096 -timeout=5 2>&1 | sed -u "s/^/$1: /" || {
+    cargo fuzz cmin --sanitizer none "$1" -- -max_len=20000 -timeout=5 2>&1 | sed -u "s/^/$1: /" || {
       echo "$1: failed"
       exit 1
     }

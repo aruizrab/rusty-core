@@ -39,9 +39,9 @@ const SESSION: PduSessionId = match PduSessionId::new(15) {
     Err(_) => panic!("15 is a valid number"),
 };
 
-/// How long it is silent before it registers. Messages take no time by themselves, so by then
-/// every answer to what it sent before is there, unless a fault holds it up. No longer, or it
-/// would not be registered yet at the next step of a timeline.
+/// How long it is silent before it registers. By then every answer to what it sent before is there, unless a fault or a
+/// limit holds it up. For those, its next connection has a number. No longer, or it would not be registered yet at the
+/// next step of a timeline.
 const CALM: Duration = Duration::from_nanos(1);
 
 /// The kind of message that asks to leave the network.
@@ -111,8 +111,7 @@ impl Phone {
     }
 
     /// Registers like an honest phone, but not at once if it misbehaved at this very moment.
-    /// Else the answer to its last message could end the new connection, because a gNB does not
-    /// say which connection an answer belongs to.
+    /// Else the answer to its last message could come after the new connection has begun.
     pub(crate) fn register_and_behave(&mut self, ctx: &mut Ctx<'_>) {
         self.behave(ctx);
         let last = self.misbehaving.as_ref().and_then(|own| own.last);
@@ -178,6 +177,8 @@ impl Phone {
         };
         plan.left = left;
         misbehaving.last = Some(ctx.now());
+        // Its own state does not know of a connection that this makes or ends, and answers may still come later.
+        self.attempt.drops(self.gnb);
         let how = plan.how;
         if left > 0 {
             plan.next = Some(ctx.set_timer(plan.every, Timer::Misbehave));

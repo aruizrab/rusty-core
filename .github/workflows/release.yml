@@ -247,3 +247,14 @@ jobs:
     uses: $/.github/workflows/check-published.yml
     with:
       tag: ${{ inputs.tag }}
+
+  # No job waits for it, because a slow release is still a good one. But a candidate that fails here holds
+  # back a release by an agent, which needs one that passed all jobs (GOVERNANCE.md).
+  speed:
+    name: Speed
+    needs: check
+    permissions:
+      contents: read
+    uses: $/.github/workflows/release-speed.yml
+    with:
+      commit: ${{ needs.check.outputs.commit }}

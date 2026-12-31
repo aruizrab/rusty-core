@@ -326,6 +326,8 @@ fn packets_are_forwarded_both_ways() {
         uplink: packets(1),
         downlink: packets(2),
         dropped: Amount::default(),
+        no_room: Amount::default(),
+        not_wanted: Amount::default(),
     };
     assert_eq!(upf.traffic(), expected);
 }
@@ -492,6 +494,7 @@ fn a_gate_closes_one_direction() {
         uplink: one(from_phone()),
         downlink: one(to_phone()),
         dropped: one(from_phone()).plus(one(to_phone())),
+        ..Traffic::default()
     };
     assert_eq!(upf.traffic(), expected);
 }
@@ -776,6 +779,8 @@ fn examples_are_counted_for_all_that_they_stand_for() {
         uplink: amount.plus(packets(1)),
         downlink: amount,
         dropped: amount,
+        no_room: Amount::default(),
+        not_wanted: Amount::default(),
     };
     assert_eq!(upf.traffic(), expected);
 }

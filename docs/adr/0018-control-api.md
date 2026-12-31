@@ -74,6 +74,9 @@ answered, so both are costly to change.
   It fails if one lacks a call without a reason or makes one that is not in the definition, if whoever only passes calls
   on names one itself, or if a file that uses the API is in no way. It reads the source text, so it does not find
   everything.
+- The engine does not know files, so whoever owns it gives it something that records, or a reason why it does not.
+  The server records in a directory of its configuration and chooses the names, because a caller who could choose a path could
+  write anywhere. `play` has commands of its own for that, since its user owns the machine.
 - What a core cannot do is missing in the capabilities of its first answer. The calls for it come into the definition
   together with the code that answers them.
 

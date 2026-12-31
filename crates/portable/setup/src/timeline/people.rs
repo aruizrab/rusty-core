@@ -5,8 +5,9 @@ use std::fmt;
 use std::net::Ipv4Addr;
 
 use rusty_core_node::{NodeId, Time};
-use rusty_core_scenario::{Mix, Name, Part, chance};
+use rusty_core_scenario::{Mix, Name, Part, ProfileName, chance};
 use rusty_core_sim::Nodes;
+use rusty_core_types::Gather as _;
 use serde::{Deserialize, Serialize};
 
 use crate::{AnyNode, SetupError, simulation::Identity, user_plane::HOST};
@@ -19,7 +20,7 @@ pub(crate) struct ByPhone<T>(BTreeMap<NodeId, About<T>>);
 #[derive(Clone, Default, Serialize, Deserialize)]
 pub(crate) struct Kinds {
     /// The profile of each phone with one.
-    pub(crate) profiles: ByPhone<Name>,
+    pub(crate) profiles: ByPhone<ProfileName>,
     /// The contract of each phone with one.
     pub(crate) contracts: ByPhone<Name>,
 }
@@ -63,7 +64,7 @@ pub(crate) struct Choice {
     /// No node is in it twice.
     of: Vec<Row>,
     /// Only phones with one of these profiles, if there are any here.
-    profiles: BTreeSet<Name>,
+    profiles: BTreeSet<ProfileName>,
     /// Only phones with one of these contracts, if there are any here.
     contracts: BTreeSet<Name>,
     /// Only phones that use one of these gNBs, if there are any here.
@@ -201,8 +202,8 @@ impl Choice {
         };
         Ok(Self {
             of,
-            profiles: who.profiles.iter().cloned().collect(),
-            contracts: who.contracts.iter().cloned().collect(),
+            profiles: who.profiles.iter().cloned().gather(),
+            contracts: who.contracts.iter().cloned().gather(),
             at_gnb: at_gnb.collect::<Result<_, _>>()?,
             step: step(&who.step).transpose()?,
             except: step(&who.except).transpose()?,
@@ -232,10 +233,11 @@ impl Choice {
     fn fitting(&self, kinds: &Kinds) -> impl Iterator<Item = NodeId> {
         let all = self.of.iter().flat_map(|row| row.nodes());
         all.filter(|&node| {
-            let is_in = |wanted: &BTreeSet<Name>, all: &ByPhone<Name>| {
-                wanted.is_empty() || all.get(node).is_some_and(|own| wanted.contains(own))
-            };
-            is_in(&self.profiles, &kinds.profiles) && is_in(&self.contracts, &kinds.contracts)
+            fn is_in<T: Ord>(wanted: &BTreeSet<T>, own: Option<&T>) -> bool {
+                wanted.is_empty() || own.is_some_and(|own| wanted.contains(own))
+            }
+            is_in(&self.profiles, kinds.profiles.get(node))
+                && is_in(&self.contracts, kinds.contracts.get(node))
         })
     }
 
@@ -288,7 +290,7 @@ fn take(mut nodes: Vec<NodeId>, part: Option<Part>, dice: Dice<'_>) -> Vec<NodeI
         }
         Some(Part::Count(count)) => {
             let ranked = ranked(&nodes, dice, "who");
-            let chosen: BTreeSet<_> = first(ranked, count).collect();
+            let chosen: BTreeSet<_> = first(ranked, count).gather();
             nodes.retain(|node| chosen.contains(node));
         }
     }
@@ -300,7 +302,7 @@ fn take(mut nodes: Vec<NodeId>, part: Option<Part>, dice: Dice<'_>) -> Vec<NodeI
 pub(super) fn divide(nodes: &[NodeId], until: &[Part], dice: Dice<'_>) -> Vec<Vec<NodeId>> {
     let ranks = if until.iter().any(|part| matches!(part, Part::Count(_))) {
         let ranked = ranked(nodes, dice, "stage").into_iter().zip(0..);
-        ranked.map(|((_, node), rank)| (node, rank)).collect()
+        ranked.map(|((_, node), rank)| (node, rank)).gather()
     } else {
         BTreeMap::<_, u32>::new()
     };

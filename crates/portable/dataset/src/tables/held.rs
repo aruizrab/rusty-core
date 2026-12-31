@@ -71,7 +71,7 @@ impl Held {
         }
     }
 
-    /// The numbers of those that hold for this limit.
+    /// The numbers of those that hold for this limit, or of the one that sets this rate.
     pub(super) fn at(
         &self,
         place: Place,
@@ -79,7 +79,7 @@ impl Held {
         names: &BTreeMap<NodeId, String>,
     ) -> Vec<usize> {
         let held = self.holding(place, steps, names);
-        held.map(|held| held.number).collect()
+        held.into_iter().map(|held| held.number).collect()
     }
 
     /// The label that a row about this limit gets from the newest of them that is a fault.
@@ -89,25 +89,31 @@ impl Held {
         steps: &[NamedStep],
         names: &BTreeMap<NodeId, String>,
     ) -> Option<u64> {
-        let held = self.holding(place, steps, names);
+        let held = self.holding(place, steps, names).into_iter();
         let mut faults = held.filter(|held| steps.get(held.number).is_some_and(|step| step.fault));
         faults.next_back().map(|held| held.began.as_u64())
     }
 
+    /// For a rate, that is only the newest, because the others have no effect until it is over. For a limit it is
+    /// all, because each can change something else about it.
     fn holding(
         &self,
         place: Place,
         steps: &[NamedStep],
         names: &BTreeMap<NodeId, String>,
-    ) -> impl DoubleEndedIterator<Item = &HeldStep> {
-        self.now.iter().filter(move |held| {
+    ) -> Vec<&HeldStep> {
+        let holds = |held: &&HeldStep| {
             steps.get(held.number).is_some_and(|step| {
                 let limits = step.limits.as_ref();
                 let rates = step.rates.as_ref();
                 limits.is_some_and(|change| is_about(change, place, names))
                     || rates.is_some_and(|change| sets(change, place))
             })
-        })
+        };
+        if matches!(place, Place::SessionRate(..) | Place::PhoneRate(_)) {
+            return self.now.iter().rfind(holds).into_iter().collect();
+        }
+        self.now.iter().filter(holds).collect()
     }
 }
 
@@ -140,7 +146,20 @@ fn is_about(change: &LimitChange, place: Place, names: &BTreeMap<NodeId, String>
                     .as_ref()
                     .is_none_or(|to| peer.is_some_and(|peer| is(to, peer)))
         }
-        (LimitChange::Links { .. }, Place::Phones(_))
+        (LimitChange::Function { function, change }, Place::Between(limit, node, _)) => {
+            let is_meant = match limit {
+                Limit::Function => {
+                    change.at_once.is_some() || change.time.is_some() || change.queue.is_some()
+                }
+                Limit::UserPlane => {
+                    let packets = change.user_plane;
+                    packets.packets.is_some() || packets.rate.is_some() || packets.queue.is_some()
+                }
+                _ => return false,
+            };
+            is_meant && is(function, node)
+        }
+        (LimitChange::Links { .. } | LimitChange::Function { .. }, Place::Phones(_))
         | (_, Place::SessionRate(..) | Place::PhoneRate(_)) => false,
     }
 }
@@ -165,7 +184,7 @@ fn sets(change: &RateChange, place: Place) -> bool {
 
 const fn on(limit: Limit) -> Option<FaultInterface> {
     Some(match limit {
-        Limit::Downlink | Limit::Uplink => return None,
+        Limit::Downlink | Limit::Uplink | Limit::Function | Limit::UserPlane => return None,
         Limit::N2 => FaultInterface::N2,
         Limit::N3 => FaultInterface::N3,
         Limit::N4 => FaultInterface::N4,

@@ -52,9 +52,12 @@ impl Log {
             | Uplink::UsesSecond { .. }
             | Uplink::LostSecond { .. }
             | Uplink::Listen(_)
+            | Uplink::Resume { .. }
             | Uplink::StopListening(_)
             | Uplink::Silence
             | Uplink::Release
+            | Uplink::ListenForCall(_)
+            | Uplink::StopListeningForCall(_)
             | Uplink::Data { .. } => None,
         });
         sent.collect()
@@ -93,6 +96,8 @@ fn remembering() -> (Bench, Vec<Uplink>) {
             sim,
             network: None,
             listens: None,
+            rests_at: None,
+            sent: None,
         },
         sent,
     )
@@ -255,6 +260,40 @@ fn a_command_to_register_or_leave_ends_it() {
         let connects: Vec<_> = log.signaling().iter().map(|(new, _)| *new).collect();
         let expected: &[bool] = if is_register { &[true] } else { &[] };
         assert_eq!(connects, expected);
+    }
+}
+
+/// Its state may say that it had no connection, but answers to what it sent can still be on their way.
+#[test]
+fn a_phone_that_misbehaved_does_not_take_a_late_answer_for_a_new_one() {
+    for how in [
+        Misbehavior::Replay,
+        Misbehavior::Flood,
+        Misbehavior::Malformed,
+        Misbehavior::WrongKeys,
+    ] {
+        let mut bench = Bench::registered();
+        misbehave(&mut bench.sim, how, 10, 1);
+        // It has no connection, as far as it knows.
+        bench.radio(Downlink::Release);
+        misbehave(&mut bench.sim, how, 10, 1);
+        let mut log = Log::default();
+        let sim = &mut bench.sim;
+        sim.send(USER, PHONE, Message::Command(Command::Register), &mut log);
+        for late in [
+            Downlink::NoConnection,
+            Downlink::Release,
+            Downlink::Reject { wait: None },
+        ] {
+            sim.send(GNB, PHONE, Message::Downlink(late), &mut log);
+        }
+        sim.run_until(sim.now(), &mut log);
+        let connects = log.sent.iter().filter_map(|(_, uplink)| match uplink {
+            Uplink::Connect { attempt, .. } => Some(attempt.is_some()),
+            _ => None,
+        });
+        assert_eq!(connects.collect::<Vec<_>>(), [true], "{how:?}");
+        assert_eq!(log.reported, [], "{how:?}");
     }
 }
 

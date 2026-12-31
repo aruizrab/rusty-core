@@ -2,8 +2,10 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
+use std::marker::PhantomData;
 use std::sync::Arc;
 
+use rusty_core_types::Gather as _;
 use schemars::JsonSchema;
 use serde::de::value::{MapAccessDeserializer, StringDeserializer};
 use serde::de::{DeserializeSeed, IntoDeserializer as _, MapAccess, SeqAccess, Visitor};
@@ -15,7 +17,10 @@ use super::profiles::{PortionFile, part_of};
 use super::start::Windows;
 use super::timeline::{ActionWord, For, StepFile};
 use super::{File, Percent, Problems, Word, no_gnb, present, without_default};
-use crate::{FaultInterface, Name, Part, Who, events::Kind, spanned::Spanned, start::in_order};
+use crate::faults::{EIR, NSSF, PCF};
+use crate::{
+    FaultInterface, Name, Part, ProfileName, Who, events::Kind, spanned::Spanned, start::in_order,
+};
 
 /// Who does a step.
 #[derive(Clone, JsonSchema)]
@@ -31,14 +36,13 @@ pub(super) enum WhoFile {
 
 /// A name, or several.
 #[derive(Clone, JsonSchema)]
-#[schemars(untagged)]
-pub(super) enum Names {
+#[schemars(untagged, rename = "{T}s")]
+pub(super) enum Names<T = Name> {
     /// One phone, group of phones, gNB or core function.
-    One(Name),
+    One(T),
     /// All of these. With `gap`, they queue in this order.
     Several(
-        #[schemars(with = "Vec<Name>", length(min = 1), extend("uniqueItems" = true))]
-        Vec<Spanned<Name>>,
+        #[schemars(with = "Vec<T>", length(min = 1), extend("uniqueItems" = true))] Vec<Spanned<T>>,
     ),
 }
 
@@ -53,8 +57,8 @@ pub(super) struct ChoiceFile {
     of: Option<Spanned<Names>>,
     /// Only phones with one of these profiles. That is decided before `share` and `count`.
     #[serde(default, deserialize_with = "present")]
-    #[schemars(with = "Names", transform = without_default)]
-    profile: Option<Spanned<Names>>,
+    #[schemars(with = "Names<ProfileName>", transform = without_default)]
+    profile: Option<Spanned<Names<ProfileName>>>,
     /// Only phones with one of these contracts. That is decided before `share` and `count`.
     #[serde(default, deserialize_with = "present")]
     #[schemars(with = "Names", transform = without_default)]
@@ -116,11 +120,11 @@ impl<'de> Deserialize<'de> for WhoFile {
             }
 
             fn visit_str<E: serde::de::Error>(self, name: &str) -> Result<WhoFile, E> {
-                ReadNames.visit_str(name).map(WhoFile::Named)
+                ReadNames(PhantomData).visit_str(name).map(WhoFile::Named)
             }
 
             fn visit_seq<A: SeqAccess<'de>>(self, names: A) -> Result<WhoFile, A::Error> {
-                ReadNames.visit_seq(names).map(WhoFile::Named)
+                ReadNames(PhantomData).visit_seq(names).map(WhoFile::Named)
             }
 
             fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<WhoFile, A::Error> {
@@ -141,9 +145,9 @@ impl<'de> Deserialize<'de> for WhoFile {
 }
 
 /// A map whose first key was read already.
-struct WithFirst<A> {
-    first: Option<String>,
-    map: A,
+pub(super) struct WithFirst<A> {
+    pub(super) first: Option<String>,
+    pub(super) map: A,
 }
 
 impl<'de, A: MapAccess<'de>> MapAccess<'de> for WithFirst<A> {
@@ -165,27 +169,33 @@ impl<'de, A: MapAccess<'de>> MapAccess<'de> for WithFirst<A> {
     }
 }
 
-impl<'de> Deserialize<'de> for Names {
+impl<'de, T: Readable<'de>> Deserialize<'de> for Names<T> {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        deserializer.deserialize_any(ReadNames)
+        deserializer.deserialize_any(ReadNames(PhantomData))
     }
 }
 
-struct ReadNames;
+/// A name that is a text in the file.
+pub(super) trait Readable<'de>: Deserialize<'de> + TryFrom<String, Error = String> {}
 
-impl<'de> Visitor<'de> for ReadNames {
-    type Value = Names;
+impl Readable<'_> for Name {}
+impl Readable<'_> for ProfileName {}
+
+struct ReadNames<T>(PhantomData<T>);
+
+impl<'de, T: Readable<'de>> Visitor<'de> for ReadNames<T> {
+    type Value = Names<T>;
 
     fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str("a name in text, or a list of names")
     }
 
-    fn visit_str<E: serde::de::Error>(self, name: &str) -> Result<Names, E> {
-        let name = Name::try_from(name.to_owned()).map_err(E::custom)?;
+    fn visit_str<E: serde::de::Error>(self, name: &str) -> Result<Names<T>, E> {
+        let name = T::try_from(name.to_owned()).map_err(E::custom)?;
         Ok(Names::One(name))
     }
 
-    fn visit_seq<A: SeqAccess<'de>>(self, mut names: A) -> Result<Names, A::Error> {
+    fn visit_seq<A: SeqAccess<'de>>(self, mut names: A) -> Result<Names<T>, A::Error> {
         let mut found = Vec::new();
         while let Some(name) = names.next_element()? {
             found.push(name);
@@ -226,54 +236,37 @@ pub(super) struct Known {
 #[derive(Clone, Default, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) struct Filter {
     /// Only phones with one of these profiles.
-    pub(super) profiles: Vec<Name>,
+    pub(super) profiles: Vec<ProfileName>,
     /// Only phones with one of these contracts.
     pub(super) contracts: Vec<Name>,
 }
 
 impl Filter {
-    const fn is_empty(&self) -> bool {
+    pub(super) const fn is_empty(&self) -> bool {
         self.profiles.is_empty() && self.contracts.is_empty()
-    }
-
-    fn each<'a>(&'a self, other: &'a Self) -> [(&'a [Name], &'a [Name]); 2] {
-        [
-            (&self.profiles, &other.profiles),
-            (&self.contracts, &other.contracts),
-        ]
     }
 
     /// Whether all phones that it chooses are among those that the other one chooses.
     fn is_within(&self, other: &Self) -> bool {
-        self.each(other).into_iter().all(|(own, others)| {
+        fn is_within<T: PartialEq>(own: &[T], others: &[T]) -> bool {
             others.is_empty() || !own.is_empty() && own.iter().all(|name| others.contains(name))
-        })
-    }
-
-    /// Whether both can choose the same phone.
-    fn can_share(&self, other: &Self) -> bool {
-        self.each(other).into_iter().all(|(own, others)| {
-            own.is_empty() || others.is_empty() || own.iter().any(|name| others.contains(name))
-        })
+        }
+        is_within(&self.profiles, &other.profiles) && is_within(&self.contracts, &other.contracts)
     }
 
     /// What both choose, unless that is nobody.
     pub(super) fn and(&self, other: &Self) -> Option<Self> {
-        if !self.can_share(other) {
-            return None;
-        }
-        let [profiles, contracts] = self.each(other).map(|(own, others)| {
-            if own.is_empty() {
-                return others.to_vec();
+        fn both<T: Clone + PartialEq>(own: &[T], others: &[T]) -> Option<Vec<T>> {
+            if own.is_empty() || others.is_empty() {
+                return Some([own, others].concat());
             }
-            let both = own
-                .iter()
-                .filter(|name| others.is_empty() || others.contains(name));
-            both.cloned().collect()
-        });
+            let both = own.iter().filter(|name| others.contains(name));
+            let both: Vec<_> = both.cloned().collect();
+            (!both.is_empty()).then_some(both)
+        }
         Some(Self {
-            profiles,
-            contracts,
+            profiles: both(&self.profiles, &other.profiles)?,
+            contracts: both(&self.contracts, &other.contracts)?,
         })
     }
 }
@@ -309,8 +302,8 @@ impl Known {
     }
 }
 
-impl Names {
-    fn all(&self) -> Vec<&Name> {
+impl<T> Names<T> {
+    fn all(&self) -> Vec<&T> {
         match self {
             Self::One(name) => vec![name],
             Self::Several(names) => names.iter().map(|name| &name.value).collect(),
@@ -318,7 +311,7 @@ impl Names {
     }
 
     /// Each with its place in the file. One alone is at `place`.
-    fn places(&self, place: Location) -> Vec<(Location, &Name)> {
+    fn places(&self, place: Location) -> Vec<(Location, &T)> {
         match self {
             Self::One(name) => vec![(place, name)],
             Self::Several(names) => names
@@ -327,14 +320,8 @@ impl Names {
                 .collect(),
         }
     }
-}
 
-impl Names {
-    pub(super) fn into_who(self) -> Who {
-        Who::all_of(self.into_names())
-    }
-
-    fn into_names(self) -> Vec<Name> {
+    fn into_names(self) -> Vec<T> {
         match self {
             Self::One(name) => vec![name],
             Self::Several(names) => names.into_iter().map(|name| name.value).collect(),
@@ -342,17 +329,25 @@ impl Names {
     }
 }
 
+impl Names {
+    pub(super) fn into_who(self) -> Who {
+        Who::all_of(self.into_names())
+    }
+}
+
 impl ChoiceFile {
     pub(super) fn into_who(self) -> Who {
-        let names = |of: Option<Spanned<Names>>| of.map_or_default(|of| of.value.into_names());
+        fn names<T>(names: Option<Spanned<Names<T>>>) -> Vec<T> {
+            names.map_or_default(|names| names.value.into_names())
+        }
         let share = self.share.map(|share| Part::Share(share.value.0));
         let count = self.count.map(|count| Part::Count(count.value));
         // Nobody queues by them, so their order means nothing.
-        let mut others = [self.at_gnb, self.profile, self.contract].map(names);
-        for names in &mut others {
-            names.sort();
-        }
-        let [at_gnb, profiles, contracts] = others;
+        let (mut at_gnb, mut profiles) = (names(self.at_gnb), names(self.profile));
+        let mut contracts = names(self.contract);
+        at_gnb.sort();
+        profiles.sort();
+        contracts.sort();
         Who {
             of: names(self.of),
             profiles,
@@ -365,9 +360,9 @@ impl ChoiceFile {
     }
 }
 
-fn sorted(names: Option<&Spanned<Names>>) -> Vec<Name> {
+fn sorted<T: Clone + Ord>(names: Option<&Spanned<Names<T>>>) -> Vec<T> {
     let names = names.map_or_default(|names| names.value.all());
-    let mut names: Vec<Name> = names.into_iter().cloned().collect();
+    let mut names: Vec<T> = names.into_iter().cloned().collect();
     names.sort();
     names.dedup();
     names
@@ -384,19 +379,21 @@ impl StepFile {
     /// Where it says which profiles or contracts its phones have, and which of both that is.
     pub(super) fn names_kind(&self) -> Option<(Location, &'static str)> {
         let choice = self.choice()?;
-        let profile = choice.profile.as_ref().map(|names| (names, "profile"));
-        let contract = choice.contract.as_ref().map(|names| (names, "contract"));
-        let (names, what) = profile.or(contract)?;
-        Some((names.referenced, what))
+        match (&choice.profile, &choice.contract) {
+            (Some(profile), None) => Some((profile.referenced, "profile")),
+            (None, Some(contract)) => Some((contract.referenced, "contract")),
+            (Some(profile), Some(_)) => Some((profile.referenced, "profile and such a contract")),
+            (None, None) => None,
+        }
     }
 
     /// The profiles from which it chooses phones, sorted. Any if empty.
-    pub(super) fn chosen_profiles(&self) -> Vec<Name> {
+    fn chosen_profiles(&self) -> Vec<ProfileName> {
         let profile = self.choice().and_then(|choice| choice.profile.as_ref());
         sorted(profile)
     }
 
-    fn filter(&self) -> Filter {
+    pub(super) fn filter(&self) -> Filter {
         let contract = self.choice().and_then(|choice| choice.contract.as_ref());
         Filter {
             profiles: self.chosen_profiles(),
@@ -501,11 +498,6 @@ impl File {
         if filter.is_empty() {
             return Some(sure(self.count_of(name)));
         }
-        if let Some(phone) = self.phones.get(name) {
-            let contract = phone.contract.as_ref()?;
-            let fits = profiles.is_empty() && contracts.contains(&contract.value);
-            return fits.then(|| sure(1));
-        }
         let own_group = self.groups.get(name);
         if let Some(group) = own_group
             && contracts.is_empty()
@@ -516,17 +508,7 @@ impl File {
             let counts = parts.map(|part| part.count);
             return counts.reduce(|one, other| one + other).map(sure);
         }
-        let portions = self.portions_of(name, profiles).into_iter();
-        let portions = portions.map(|portion| {
-            let having = if contracts.is_empty() {
-                Having::All
-            } else {
-                having(portion.contract(), contracts)
-            };
-            (portion, having)
-        });
-        let mut portions: Vec<_> = portions.collect();
-        portions.retain(|(_, having)| *having != Having::Nobody);
+        let portions = self.portions_having(name, filter);
         if portions.is_empty() {
             return None;
         }
@@ -569,7 +551,7 @@ impl File {
         let (names, counts): (Vec<_>, Vec<_>) = known.unzip();
         Known {
             total: counts.iter().copied().fold(0, u32::saturating_add),
-            sorted: names.iter().cloned().collect(),
+            sorted: names.iter().cloned().gather(),
             names,
             counts,
             filter,
@@ -579,7 +561,7 @@ impl File {
 
     /// The phones of this group with one of these profiles, sorted, or all if there are none. Of one phone
     /// in a group, all that it can be.
-    pub(super) fn portions_of(&self, who: &Name, profiles: &[Name]) -> Vec<PortionFile<'_>> {
+    pub(super) fn portions_of(&self, who: &Name, profiles: &[ProfileName]) -> Vec<PortionFile<'_>> {
         let of_phone = || self.groups.get(&self.group_of(who)?);
         let group = self.groups.get(who).or_else(of_phone);
         let Some(group) = group.filter(|_| !self.phones.contains_key(who)) else {
@@ -590,6 +572,32 @@ impl File {
         } else {
             group.portions_with(profiles, &self.profiles)
         }
+    }
+
+    /// Those of [`Self::portions_of`] in which this filter can choose somebody.
+    pub(super) fn portions_for(&self, who: &Name, filter: &Filter) -> Vec<PortionFile<'_>> {
+        let portions = self.portions_having(who, filter).into_iter();
+        portions.map(|(portion, _)| portion).collect()
+    }
+
+    /// The same, and whether it can choose all who are in it.
+    fn portions_having(&self, who: &Name, filter: &Filter) -> Vec<(PortionFile<'_>, Having)> {
+        let Filter {
+            profiles,
+            contracts,
+        } = filter;
+        let portions = self.portions_of(who, profiles).into_iter();
+        let portions = portions.map(|portion| {
+            let having = if contracts.is_empty() {
+                Having::All
+            } else {
+                having(portion.contract(), contracts)
+            };
+            (portion, having)
+        });
+        portions
+            .filter(|(_, having)| *having != Having::Nobody)
+            .collect()
     }
 
     /// Those among `others` whom this filter chooses too.
@@ -605,7 +613,7 @@ impl File {
     /// Finds out who may do each step.
     pub(super) fn find_members(&mut self) {
         let steps: Vec<_> = self.timeline.values().collect();
-        let numbers: BTreeMap<_, _> = self.timeline.keys().zip(0..).collect();
+        let numbers: BTreeMap<_, _> = self.timeline.keys().zip(0..).gather();
         let sources = steps
             .iter()
             .map(|step| numbers.get(step.source()?).copied());
@@ -718,12 +726,14 @@ impl File {
         if !one.is_named || !two.is_named {
             return is_phone(step) == is_phone(other);
         }
+        let Some(both) = one.of.filter.and(&two.of.filter) else {
+            return false;
+        };
         let shares = |these: &Known, others: &Known| {
             let mut names = these.names.iter();
-            names.any(|name| self.is_among(name, others))
+            names.any(|name| self.is_among(name, others) && self.fitting(name, &both).is_some())
         };
-        one.of.filter.can_share(&two.of.filter)
-            && (shares(&one.of, &two.of) || shares(&two.of, &one.of))
+        shares(&one.of, &two.of) || shares(&two.of, &one.of)
     }
 
     /// Those who do each step that does not say it itself.
@@ -734,7 +744,7 @@ impl File {
             let of = members.of.names.iter().filter(|_| members.is_named);
             (name.clone(), Who::all_of(of.cloned().collect()))
         });
-        who.collect()
+        who.gather()
     }
 
     /// Reports a step for somebody who does not exist or cannot do it.
@@ -764,8 +774,8 @@ impl File {
                 "this step is for one function, so write its name here"
             }
             (WhoFile::Choice(_) | WhoFile::Named(Names::Several(_)), For::Limits) => {
-                "this step is for one cell or for links, so write the name of a gNB here, or a link such as \
-                 `{interface: n3}`"
+                "this step is for one cell, one core function or for links, so write the name of a gNB or function \
+                 here, or a link such as `{interface: n3}`"
             }
             (WhoFile::Named(names), _) => {
                 self.check_named(names, at, is_for, problems);
@@ -805,9 +815,7 @@ impl File {
             problems.add(at, "this list needs at least one name".to_owned());
         }
         let groups = places.iter().map(|(_, name)| *name);
-        let groups: BTreeSet<_> = groups
-            .filter(|name| self.groups.contains_key(*name))
-            .collect();
+        let groups: BTreeSet<_> = groups.filter(|name| self.is_group(name)).gather();
         for &(at, name) in &places {
             if let Some(message) = self.why_not(name, is_for, problems.has_known()) {
                 problems.add(at, message);
@@ -823,12 +831,12 @@ impl File {
 
     /// Why nobody with this name can do a step of this kind.
     pub(super) fn why_not(&self, name: &Name, is_for: For, is_in_run: bool) -> Option<String> {
-        let is_group = self.groups.contains_key(name);
+        let is_group = self.is_group(name);
         Some(match (is_for, self.kind_of(name)) {
             (For::Phones, _) if is_group => return None,
             (For::Phones, Some(Kind::Phone))
-            | (For::Gnbs | For::Limits, Some(Kind::Gnb))
-            | (For::Nodes, Some(Kind::Gnb | Kind::Upf | Kind::Other(_))) => return None,
+            | (For::Gnbs | For::Limits | For::Nodes, Some(Kind::Gnb))
+            | (For::Nodes | For::Limits, Some(Kind::Upf | Kind::Other(_))) => return None,
             (For::Function(function), Some(Kind::Other(other))) if other == function => {
                 return None;
             }
@@ -836,8 +844,16 @@ impl File {
             (For::Phones, Some(_)) => format!("{name} is no phone or group of phones"),
             (For::Nodes, _) => format!("{name} is no gNB or core function, so it cannot restart"),
             (For::Gnbs, _) => no_gnb(name),
+            (For::Limits, None) if [NSSF, PCF, EIR].contains(&name.as_str()) => {
+                if is_in_run {
+                    format!("the network of the run has no {name}, and that cannot change")
+                } else {
+                    format!("the network has no {name}, so add `{name}: {{}}` to `network`")
+                }
+            }
             (For::Limits, _) => format!(
-                "{name} is no gNB, and only a cell or a link such as `{{interface: n3}}` has limits"
+                "{name} is no gNB or core function, and besides them only links such as `{{interface: n3}}` have \
+                 limits"
             ),
             (For::Function(function), _) if function != name.as_str() => {
                 format!("only `{function}` can do this")
@@ -892,7 +908,7 @@ impl File {
         if let Some(of) = &choice.of {
             self.check_named(&of.value, of.referenced, is_for, problems);
         }
-        let has_profile = |name: &Name| self.profiles.contains_key(name);
+        let has_profile = |name: &ProfileName| self.profiles.contains_key(name);
         let has_contract = |name: &Name| self.contracts.contains_key(name);
         let mut all_exist = true;
         if let Some(names) = &choice.profile {
@@ -1023,11 +1039,11 @@ pub(super) fn check_count(count: Option<&Spanned<u32>>, of: Option<u32>, problem
 
 /// Reports names of profiles or contracts that do not exist, or that make no sense here. `what` they are is
 /// one of both. Returns whether all is fine.
-fn check_kinds(
+fn check_kinds<T: Ord + fmt::Display>(
     step: &StepFile,
-    names: &Spanned<Names>,
+    names: &Spanned<Names<T>>,
     what: &str,
-    exists: impl Fn(&Name) -> bool,
+    exists: impl Fn(&T) -> bool,
     problems: &mut Problems,
 ) -> bool {
     let at = names.referenced;
