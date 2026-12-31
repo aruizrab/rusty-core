@@ -1261,7 +1261,7 @@ impl File {
                             } else {
                                 &ends
                             };
-                            for name in named(own.keys().copied(), senders) {
+                            for name in at_ends(own.keys().copied(), senders) {
                                 let own = own.get(name).and_then(|own| own.links.get(&interface));
                                 if !check(&format!("this link of {name}"), own.unwrap_or(&none)) {
                                     break;
@@ -1269,35 +1269,13 @@ impl File {
                             }
                         }
                         FaultInterface::N3 | FaultInterface::N4 | FaultInterface::N6 => {
-                            let upfs = self.upfs().into_iter().flatten();
-                            let upfs: BTreeMap<_, _> =
-                                upfs.map(|(name, upf)| (name, &upf.value)).collect();
-                            let upfs = named(upfs.keys().copied(), &ends)
-                                .into_iter()
-                                .map(|name| (Some(name), upfs.get(name).copied()));
-                            let mut upfs: Vec<_> = upfs.collect();
-                            if upfs.is_empty() {
-                                upfs.push((None, None));
-                            }
-                            let gnbs = if interface == FaultInterface::N3 {
-                                let gnbs = named(self.gnbs.keys(), &ends).into_iter();
-                                gnbs.map(|name| (Some(name), self.gnbs.get(name))).collect()
-                            } else {
-                                vec![(None, None)]
-                            };
-                            let mut links = upfs.iter().flat_map(|upf| {
-                                let gnbs = gnbs.iter();
-                                gnbs.map(move |gnb| (upf, gnb))
-                            });
                             // One that is wrong is enough.
-                            let _ = links.all(|((upf_name, upf), (gnb_name, gnb))| {
-                                let usual = self.usual_link(interface, *gnb, *upf);
-                                let own = upf.is_some_and(|upf| upf.limits.is_some());
-                                match gnb_name.or(upf_name.filter(|_| own)) {
-                                    Some(name) => check(&format!("this link of {name}"), &usual),
-                                    None => check("this link", &usual),
-                                }
-                            });
+                            let _ = self.user_plane_links(interface, &ends).iter().all(
+                                |(name, usual)| match name {
+                                    Some(name) => check(&format!("this link of {name}"), usual),
+                                    None => check("this link", usual),
+                                },
+                            );
                         }
                         _ => {
                             check("this link", usual.links.get(&interface).unwrap_or(&none));
@@ -1307,6 +1285,38 @@ impl File {
                 }
             }
         }
+    }
+
+    /// The links on this interface of UPFs that a step changes, with what they usually have. With names, those of a gNB
+    /// or of a UPF with limits of its own.
+    fn user_plane_links(
+        &self,
+        interface: FaultInterface,
+        ends: &[Option<&Name>],
+    ) -> Vec<(Option<&Name>, LinkLimits)> {
+        let upfs = self.upfs().into_iter().flatten();
+        let upfs: BTreeMap<_, _> = upfs.map(|(name, upf)| (name, &upf.value)).collect();
+        let changed = at_ends(upfs.keys().copied(), ends).into_iter();
+        let mut upfs: Vec<_> = changed
+            .map(|name| (Some(name), upfs.get(name).copied()))
+            .collect();
+        if upfs.is_empty() {
+            upfs.push((None, None));
+        }
+        let gnbs = if interface == FaultInterface::N3 {
+            let gnbs = at_ends(self.gnbs.keys(), ends).into_iter();
+            gnbs.map(|name| (Some(name), self.gnbs.get(name))).collect()
+        } else {
+            vec![(None, None)]
+        };
+        let mut links = Vec::new();
+        for (upf_name, upf) in upfs {
+            let own_name = upf_name.filter(|_| upf.is_some_and(|upf| upf.limits.is_some()));
+            links.extend(gnbs.iter().map(|&(gnb_name, gnb)| {
+                (gnb_name.or(own_name), self.usual_link(interface, gnb, upf))
+            }));
+        }
+        links
     }
 
     /// The slice has to be one of the network.
@@ -1342,12 +1352,10 @@ impl File {
 }
 
 /// Those of these names that are at one of the ends, or all of them if none is.
-fn named<'a>(names: impl Iterator<Item = &'a Name>, ends: &[Option<&Name>]) -> Vec<&'a Name> {
+fn at_ends<'a>(names: impl Iterator<Item = &'a Name>, ends: &[Option<&Name>]) -> Vec<&'a Name> {
     let all: Vec<_> = names.collect();
-    let named = all
-        .iter()
-        .copied()
-        .filter(|name| ends.contains(&Some(name)));
-    let named: Vec<_> = named.collect();
-    if named.is_empty() { all } else { named }
+    let found = all.iter().copied();
+    let found = found.filter(|name| ends.contains(&Some(name)));
+    let found: Vec<_> = found.collect();
+    if found.is_empty() { all } else { found }
 }
