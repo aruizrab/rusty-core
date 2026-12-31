@@ -107,8 +107,7 @@ stop:
 - `phones`, `groups` and `timeline` are maps of names, not lists. `who` can be a phone, a whole group, or one phone of it, such as `meters-7`.
 - Files with `format: 1`, which 0.3.0 and older versions read, are refused. `validate` then says for each place what to write instead.
 - **`validate` checks the file, not whether the core can do it.** For example, `session_type: ipv6` is valid, but the core refuses such
-  sessions, and `ipv4v6` gives an IPv4 session with exit code 0.
-  Guaranteed rates do not exist either.
+  sessions, and `ipv4v6` gives an IPv4 session with exit code 0. Guaranteed rates do not exist either.
 - **Phones, gNBs and the UPF keep to limits of rates only if the file has `contracts` or a step that sets `session_rate` or `phone_rate`**,
   then in the whole run and for all phones. What is more is dropped.
 - Phones of a group do nothing until a step tells them to `register`. Then they open a data session after `open_session_after`. If they lose

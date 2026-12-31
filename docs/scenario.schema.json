@@ -1782,8 +1782,8 @@
           "description": "How these phones and the core authenticate each other."
         },
         "contract": {
-          "$ref": "#/$defs/NameMix",
-          "description": "The contracts of these phones, from the section `contracts`, which say what the network\nlets them do. Does not go with `slice`. If absent, they have the usual rates."
+          "$ref": "#/$defs/Name",
+          "description": "The contract of the phone, from the section `contracts`, which says what the network lets it do. Does not go with `slice`. If absent, it has the usual rates."
         },
         "gnb": {
           "$ref": "#/$defs/Name",
