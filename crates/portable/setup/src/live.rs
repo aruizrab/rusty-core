@@ -107,7 +107,7 @@ impl<R: Randomness> LiveCore<R> {
         let between = Between {
             measurements: Measurements::new(
                 &configuration.slices,
-                [UPF].into_iter(),
+                ([UPF].into_iter(), [].into_iter()),
                 configuration.capture.measure_every,
                 None,
             ),
