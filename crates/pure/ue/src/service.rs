@@ -217,7 +217,7 @@ impl Registered {
 
     /// Asks this gNB for the user plane of an open session, if the phone may ask. [`Phone::stay`]
     /// does so.
-    pub(crate) fn needs_user_plane(&mut self, session: PduSessionId, gnb: NodeId, now: Time) {
+    fn needs_user_plane(&mut self, session: PduSessionId, gnb: NodeId, now: Time) {
         let is_too_early = self.sessions.asked_in_vain(session, gnb, now);
         if !is_too_early && !self.waits_for_user_plane(session) {
             let service = self.service.get_or_insert_default();
@@ -371,6 +371,22 @@ impl Phone {
         let service = registered.service.get_or_insert_default();
         service.is_called = is_served;
         self.stay(registered, ctx)
+    }
+
+    /// Has the phone ask for the user plane of an open session, if it may and if it is not too early. A
+    /// phone without a connection first looks whether it is at another gNB by now, because its last
+    /// measurement can be long ago.
+    pub(crate) fn wants_to_send(
+        &mut self,
+        registered: &mut Registered,
+        session: PduSessionId,
+        ctx: &mut Ctx<'_>,
+    ) {
+        let now = ctx.now();
+        if !registered.has_radio() && registered.sessions.asked_in_vain(session, self.gnb, now) {
+            self.choose_gnb(now);
+        }
+        registered.needs_user_plane(session, self.gnb, now);
     }
 
     /// Asks for a connection or a user plane if the phone needs one and may ask (§5.6.1.1,
@@ -560,7 +576,7 @@ impl Phone {
         // It wanted to send something else in the meantime.
         for session in service.uplink_data {
             if registered.sessions.lacks_user_plane(session) {
-                registered.needs_user_plane(session, self.gnb, ctx.now());
+                self.wants_to_send(registered, session, ctx);
             }
         }
     }

@@ -740,6 +740,32 @@ fn asks_again_at_once_after_a_handover() {
     }
 }
 
+/// Its last measurement is long ago, so it has not noticed yet that it is at another gNB.
+#[test]
+fn asks_another_gnb_at_once_without_a_connection() {
+    for (seconds, expected) in [(20, vec![]), (45, vec![EAST])] {
+        let mut config = moving_config();
+        config.movement.as_mut().unwrap().measure_every = Duration::from_secs(70);
+        let mut bench = Bench::registered_with(config);
+        bench.open(1, 1, online::accept());
+        run(&mut bench.sim, seconds);
+        bench.radio(Downlink::SessionReleased { session: id(1) });
+        let ping = || Command::Ping {
+            session: id(1),
+            to: online::HOST,
+        };
+        assert_eq!(tell(&mut bench.sim, ping()).sent.len(), 1);
+        bench.protected(nas::ServiceAccept {
+            sessions: None,
+            not_reactivated: None,
+        });
+        bench.radio(Downlink::Release);
+        run(&mut bench.sim, 9);
+        assert_eq!(bench.phone().gnb(), WEST);
+        assert_eq!(connected_to(&tell(&mut bench.sim, ping())), expected);
+    }
+}
+
 /// The old gNB is gone, so what the radio had not sent there goes to the new one.
 #[test]
 fn takes_along_what_was_not_sent() {

@@ -60,7 +60,7 @@ impl Phone {
         }
         self.advance(ctx, |phone, state, ctx| match state {
             State::Registered(mut registered) => {
-                registered.needs_user_plane(session, phone.gnb, ctx.now());
+                phone.wants_to_send(&mut registered, session, ctx);
                 phone.stay(registered, ctx)
             }
             state => state,
