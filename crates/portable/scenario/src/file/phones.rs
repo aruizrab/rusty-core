@@ -4,8 +4,9 @@ use std::collections::BTreeMap;
 
 use rusty_core_codec::stream::MAX_STREAMS;
 use rusty_core_types::{Snssai, Supi};
-use schemars::JsonSchema;
+use schemars::{JsonSchema, Schema};
 use serde::Deserialize;
+use serde_json::json;
 
 use super::groups::{self, GroupFile};
 use super::profiles::{MixFile, ProfileFile, with_profile_keys};
@@ -22,7 +23,7 @@ with_profile_keys! {
     /// A phone with a name of its own.
     #[derive(Clone, Deserialize, JsonSchema)]
     #[serde(deny_unknown_fields)]
-    #[schemars(rename = "PhoneFile")]
+    #[schemars(rename = "PhoneFile", transform = one_contract)]
     pub(super) struct WrittenPhone {
         /// Permanent identity: "imsi-" and up to 15 digits that start with the
         /// PLMN of the network.
@@ -55,6 +56,18 @@ with_profile_keys! {
         #[serde(default, deserialize_with = "present")]
         #[schemars(with = "ProfileName", transform = without_default)]
         profile: Option<Spanned<ProfileName>>,
+    }
+}
+
+/// The schema takes only a name for the contract, because one phone can't have a mix.
+fn one_contract(schema: &mut Schema) {
+    let contract = schema.pointer_mut("/properties/contract");
+    if let Some(contract) = contract {
+        *contract = json!({
+            "$ref": "#/$defs/Name",
+            "description": "The contract of the phone, from the section `contracts`, which says what the network lets it do. \
+                            Does not go with `slice`. If absent, it has the usual rates.",
+        });
     }
 }
 
