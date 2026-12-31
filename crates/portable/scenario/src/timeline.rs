@@ -8,8 +8,8 @@ use rusty_core_types::{Snssai, Tac};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    Action, LimitChange, Limited, MessageFault, Name, ProfileName, Scenario, Span, Start, as_nanos,
-    is_off, limits,
+    Action, FunctionLimits, LimitChange, Limited, MessageFault, Name, ProfileName, Scenario, Span,
+    Start, as_nanos, is_off, limits,
 };
 
 /// Something that happens, under its name in [`Scenario::timeline`].
@@ -263,6 +263,7 @@ impl Scenario {
         let own = self.gnbs.values().filter_map(|gnb| gnb.limits.as_ref());
         let mut limits = own.chain([&self.limits.all]);
         limits.any(Limited::limits_something)
+            || (self.limits.functions.values()).any(FunctionLimits::limits_something)
     }
 
     /// How long it can take, because of [delays](crate::LinkLimits::delay), until everything is done that follows from

@@ -30,6 +30,9 @@ gnbs:
 
 phones: {}
 
+profiles:
+  sensor: {preset: simple_sensor/1, open_session_after: 500ms}
+
 groups:
   viewers:
     count: 5
@@ -46,8 +49,7 @@ groups:
     count: 10
     first_supi: imsi-999700000001001
     gnbs: [west, east]
-    open_session_after: 500ms
-    device: sensor
+    profile: sensor
 
 timeline:
   viewers-arrive: {at: 1s, who: viewers, do: register, gap: 200ms}

@@ -1,0 +1,273 @@
+//! Tests of the limits of core functions against `scenarios/busy-core.yaml`.
+
+use std::time::Duration;
+
+use rusty_core_codec::session::BitRate;
+use rusty_core_scenario::{LimitChange, NewLimit, Problem, Scenario, What};
+
+const EXAMPLE: &str = include_str!("../../../../scenarios/busy-core.yaml");
+const AMF: &str = "amf: {at_once: 1, time: 4ms, times: {InitialUeMessage: 10ms}, queue: 80}";
+const CHANGE: &str = "user_plane: {packets: \"20%\"}";
+
+/// The example with this instead of that.
+fn with(before: &str, after: &str) -> String {
+    assert!(EXAMPLE.contains(before), "{before}");
+    EXAMPLE.replacen(before, after, 1)
+}
+
+/// The example with one more step.
+fn step(step: &str) -> String {
+    with(
+        "timeline:\n",
+        &format!("timeline:\n  s: {{at: 1s, do: change_limits, {step}}}\n"),
+    )
+}
+
+fn parse(yaml: &str) -> Scenario {
+    Scenario::parse(yaml).unwrap_or_else(|problems| panic!("{problems:?}\n{yaml}"))
+}
+
+/// Expects one problem, at the word that is given.
+fn rejects(yaml: &str, word: &str, message: &str) {
+    let problems = Scenario::parse(yaml).expect_err(message);
+    let [
+        Problem {
+            line,
+            column,
+            message: found,
+        },
+    ] = &problems[..]
+    else {
+        panic!("{message}: {problems:?}")
+    };
+    let line = usize::try_from(*line).expect("a line number") - 1;
+    let column = usize::try_from(*column).expect("a column number") - 1;
+    let text = yaml.lines().nth(line).unwrap_or_default();
+    let at = text.get(column..).unwrap_or_default();
+    assert!(at.starts_with(word), "{message}: points at {at:?}");
+    assert_eq!(found, message);
+}
+
+const fn millis(number: u64) -> Duration {
+    Duration::from_millis(number)
+}
+
+#[test]
+fn reads_functions() {
+    let scenario = parse(EXAMPLE);
+    let functions = &scenario.limits.functions;
+    let names: Vec<_> = functions.keys().map(ToString::to_string).collect();
+    assert_eq!(names, ["amf", "udm", "upf"]);
+    let amf = &functions["amf"];
+    let numbers = (amf.at_once, amf.time, amf.queue);
+    assert_eq!(numbers, (Some(1), Some(millis(4)), Some(80)));
+    assert_eq!(amf.times, [("InitialUeMessage".to_owned(), millis(10))]);
+    assert_eq!(functions["udm"].at_once, None);
+    let upf = &functions["upf"];
+    // One at a time, if the file does not say it.
+    assert_eq!(upf.at_once, Some(1));
+    let packets = upf.user_plane;
+    let numbers = (packets.packets, packets.rate, packets.queue);
+    let expected = (Some(20_000), BitRate::new(1_000_000_000), Some(2_000_000));
+    assert_eq!(numbers, expected);
+}
+
+#[test]
+fn reads_changes() {
+    let of = |yaml: &str, name: &str| match &parse(yaml).timeline[name].what {
+        What::ChangeLimits(LimitChange::Function { function, change }) => {
+            (function.to_string(), change.clone())
+        }
+        other => panic!("{other:?}"),
+    };
+    let (function, change) = of(EXAMPLE, "noisy-neighbor");
+    assert_eq!(function, "upf");
+    assert_eq!(change.user_plane.packets, Some(NewLimit::Share(20)));
+    assert_eq!((change.time, change.queue), (None, None));
+
+    let yaml = step("who: amf, at_once: none, time: \"500%\", queue: 7");
+    let (function, change) = of(&yaml, "s");
+    assert_eq!(function, "amf");
+    assert_eq!(change.at_once, Some(NewLimit::None));
+    assert_eq!(change.time, Some(NewLimit::Share(500)));
+    assert_eq!(change.queue, Some(NewLimit::Is(7)));
+
+    // Also with a name of its own.
+    let several = include_str!("../../../../scenarios/several-upfs.yaml");
+    let step = "  s: {at: 1s, who: edge, do: change_limits, time: 1ms}\n";
+    let yaml = several.replacen("timeline:\n", &format!("timeline:\n{step}"), 1);
+    assert_eq!(of(&yaml, "s").0, "edge");
+}
+
+#[test]
+fn the_hash_only_knows_functions_with_limits() {
+    let hash = |functions: &str| {
+        let (start, rest) = EXAMPLE.split_once("limits:\n").unwrap();
+        let (_, rest) = rest.split_once("\ngnbs:").unwrap();
+        parse(&format!("{start}{functions}\ngnbs:{rest}").replace(CHANGE, "time: 1ms")).hash()
+    };
+    let without = hash("");
+    for nothing in [
+        "{}",
+        "{amf: {}}",
+        "{amf: {at_once: 1, time: 0s, queue: none}}",
+    ] {
+        let limits = format!("limits: {{functions: {nothing}}}\n");
+        assert_eq!(hash(&limits), without, "{nothing}");
+    }
+    // The example has limits because of its step too.
+    let traffic = include_str!("../../../../scenarios/traffic.yaml");
+    let limits = "limits: {functions: {smf: {time: 1ms}}}\ngnbs:\n";
+    assert!(!parse(traffic).has_limits());
+    assert!(parse(&traffic.replacen("gnbs:\n", limits, 1)).has_limits());
+    assert_ne!(hash("limits: {functions: {amf: {time: 1ms}}}\n"), without);
+}
+
+#[test]
+fn rejects_functions_that_make_no_sense() {
+    let useless = |needs: &str| {
+        format!("nothing ever waits here without {needs}, so this queue does nothing")
+    };
+    let time = "`time` or `times`, or with `at_once: none`";
+    for (amf, word, message) in [
+        (
+            "nssf: {time: 1ms}",
+            "{time",
+            "the network has no function named nssf, only amf, ausf, udm, smf, upf".to_owned(),
+        ),
+        (
+            "town: {time: 1ms}",
+            "{time",
+            "the network has no function named town, only amf, ausf, udm, smf, upf".to_owned(),
+        ),
+        (
+            "amf: {at_once: 0}",
+            "0",
+            "this has to be more than zero".to_owned(),
+        ),
+        ("amf: {queue: 5}", "5", useless(time)),
+        ("amf: {at_once: none, time: 1ms, queue: 5}", "5", useless(time)),
+        (
+            "amf: {time: 1ms, queue: 5kB}",
+            "5kB",
+            "invalid number \"5kB\", expected a whole one".to_owned(),
+        ),
+        (
+            "amf: {user_plane: {rate: 1Gbps}}",
+            "{rate",
+            "amf handles no user packets, only a UPF does".to_owned(),
+        ),
+        (
+            "ausf: {times: {Confirmed: 1ms}}",
+            "1ms",
+            "ausf gets no message named Confirmed, only Authenticate, Confirm, ConfirmAuthResponse, ContinueEap, GenerateAuthDataResponse"
+                .to_owned(),
+        ),
+    ] {
+        rejects(&with(AMF, amf), word, &message);
+    }
+    let packets = with("packets: 20000, rate: 1Gbps, ", "");
+    let packets = packets.replace(CHANGE, "time: 1ms");
+    rejects(&packets, "2MB", &useless("`packets` or `rate`"));
+}
+
+#[test]
+fn rejects_changes_that_make_no_sense() {
+    for (change, word, message) in [
+        (
+            "who: amf",
+            "change_limits",
+            "this changes nothing, so add one of `at_once`, `time`, `queue`",
+        ),
+        (
+            "who: upf",
+            "change_limits",
+            "this changes nothing, so add one of `at_once`, `time`, `queue`, `user_plane`",
+        ),
+        (
+            "who: upf, user_plane: {}",
+            "{}",
+            "this changes nothing, so add one of `packets`, `rate`, `queue`",
+        ),
+        (
+            "who: amf, user_plane: {packets: 5}",
+            "{packets",
+            "a function only has `at_once`, `time`, `queue` and, if it is a UPF, `user_plane`",
+        ),
+        (
+            "who: amf, delay: 1ms",
+            "1ms",
+            "a function only has `at_once`, `time`, `queue` and, if it is a UPF, `user_plane`",
+        ),
+        (
+            "who: town, time: 1ms",
+            "1ms",
+            "a cell only has `downlink`, `uplink`, `delay`, `queue` and `phones`",
+        ),
+        (
+            "who: pcf, time: 1ms",
+            "pcf",
+            "the network has no pcf, so add `pcf: {}` to `network`",
+        ),
+        (
+            "who: amf, queue: 5kB",
+            "5kB",
+            "the queue of a function is a number of messages, such as 5000",
+        ),
+        (
+            "who: town, downlink: 1Mbps, queue: 5000",
+            "5000",
+            "the queue of a cell or link needs a unit (B, kB, MB, GB), such as 2MB",
+        ),
+        (
+            "who: smf, time: \"50%\"",
+            "\"50%\"",
+            "smf usually has no `time`, so there is no share of it",
+        ),
+        (
+            "who: smf, queue: 5",
+            "5}",
+            "nothing ever waits here without `time` or `times`, or with `at_once: none`, so this \
+             queue does nothing",
+        ),
+    ] {
+        rejects(&step(change), word, message);
+    }
+}
+
+/// Messages wait for time, and user packets for a speed. Both can come from another step.
+#[test]
+fn a_queue_in_a_step_needs_something_that_waits_there() {
+    let with = |change, other| {
+        let other = format!("timeline:\n  other: {{at: 1s, do: change_limits, {other}}}\n");
+        step(change).replacen("timeline:\n", &other, 1)
+    };
+    parse(&with("who: smf, queue: 5", "who: smf, time: 1ms"));
+    parse(&with(
+        "who: upf, user_plane: {queue: 5kB}",
+        "who: upf, user_plane: {packets: 5}",
+    ));
+
+    let useless =
+        |needs| format!("nothing ever waits here without {needs}, so this queue does nothing");
+    let time = useless("`time` or `times`, or with `at_once: none`");
+    let speed = useless("`packets` or `rate`");
+    for yaml in [
+        // Nothing is ever handled there for long.
+        step("who: ausf, at_once: 3, queue: 5"),
+        with("who: smf, queue: 5", "who: smf, time: 0s"),
+        with("who: smf, queue: 5", "who: ausf, time: 1ms"),
+        // A maximum speed is only for user packets.
+        with("who: upf, queue: 5", "who: upf, user_plane: {packets: 5}")
+            .replace("time: 1ms", "time: 0s"),
+    ] {
+        rejects(&yaml, "5}", &time);
+    }
+    let yaml = with("who: upf, user_plane: {queue: 5kB}", "who: upf, time: 1ms");
+    let yaml = yaml.replace(
+        ", user_plane: {packets: 20000, rate: 1Gbps, queue: 2MB}",
+        "",
+    );
+    let yaml = yaml.replace("\"20%\"", "none");
+    rejects(&yaml, "5kB", &speed);
+}
