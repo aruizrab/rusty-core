@@ -8,6 +8,23 @@ says how a new section is made.
 
 ## [Unreleased]
 
+gNBs can [fail and start again](docs/scenarios.md#gnbs-that-fail), delays can [vary](docs/scenarios.md#delays-that-vary) as in a real network,
+and core functions can be too slow for what they get. Phones can have [contracts](docs/scenarios.md#contracts) with rates and an amount
+of data. One entry describes [many gNBs](docs/scenarios.md#groups-of-gnbs), and in the web console you can build a network by hand.
+
+**If you used 0.5.0:**
+
+- **Scenario files** stay in `format: 2`. Only steps with `change_policy` that set `uplink` or `downlink` need a change: they have
+  `session_rate: {uplink: 1Mbps}` now, and `rusty-core validate` says so.
+- **Rates count:** in a scenario with a step that sets `session_rate` or `phone_rate`, [everybody keeps to all
+  rates](docs/scenarios.md#rates-that-are-kept) now, during the whole run. So phones that send more lose packets. In 0.5.0, such a step only
+  changed what the messages say.
+- **Snapshots** that 0.5.0 saved cannot be restored.
+- **Events:** the columns stay the same. Every run has some more rows, which are measurements of the gNBs, also with the same seed.
+- **Control API:** `StreamEvents` no longer has steps, faults and labels. The new call `StreamLabeledEvents` has them.
+
+Everything that is new or different:
+
 ## [0.5.0] - 2026-12-31
 
 A scenario can name typical phones, cameras, sensors and vehicles by [presets](docs/presets.md), and cells and links can have
