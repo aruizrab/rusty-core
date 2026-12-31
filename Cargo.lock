@@ -2158,7 +2158,7 @@ dependencies = [
 
 [[package]]
 name = "rusty-core-nsacf"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "rusty-core-codec",
  "rusty-core-node",
