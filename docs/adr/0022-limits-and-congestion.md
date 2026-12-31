@@ -99,7 +99,8 @@ A cell is a gNB, and its two directions do not disturb each other.
   ([document](https://www.3gpp.org/ftp/Specs/archive/38_series/38.803/)). What counts is its value for this signal,
   divided by that for the best one: 30 dB down and 22 dB up. Below -10 dB the document says zero. We take the value at
   -10 dB there, because a weak signal [loses no message](../scenarios.md#movement) in this model. Both directions use
-  the `sinr` that the phone measured last. What counts is the signal when the turn of a message begins. Without the
+  the `sinr` that the phone measured last, for a phone with [two gNBs](0024-two-gnbs.md) that of the gNB whose cell has
+  the message. What counts is the signal when the turn of a message begins. Without the
   section `radio`, or for a phone without `mobility`, the signal is the best.
 - **The queue belongs to a phone, a direction and a step of the list below**, each priority level being a step. So a
   download that waits leaves the room for a call alone, as the queue of each flow in a real gNB does. It counts what would not be sent yet if [all who wait sent at

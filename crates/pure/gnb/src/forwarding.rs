@@ -401,12 +401,15 @@ impl Gnb {
         ctx: &mut Ctx<'_>,
     ) {
         self.stop_forwarding(downlink, ctx);
+        let data = self.sessions.of_tunnel(downlink);
+        let data = data.and_then(|(phone, session)| self.sessions.get(phone, session));
+        let unwanted = data.map(|data| others(data, &flows));
         let away = Away {
             phone,
             to,
             tunnel,
             flows,
-            unwanted: None,
+            unwanted,
             ends_with_old,
             from_upf_there,
             is_unused_there: false,

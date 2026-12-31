@@ -51,6 +51,11 @@ with_profile_keys! {
         #[serde(default, deserialize_with = "present")]
         #[schemars(with = "Vec<PositionFile>", length(min = 2), transform = without_default)]
         points: Option<Points>,
+        /// Whether it can use two gNBs at once (TS 37.340 §4.1.3.3). It needs `position`, `area` or `points` and at
+        /// least two gNBs. `radio.second_gnb` says when it does.
+        #[serde(default, deserialize_with = "present")]
+        #[schemars(with = "bool", extend("default" = false))]
+        two_gnbs: Option<Spanned<bool>>,
         /// The profile of the phone, from the section `profiles`, or a preset. Without this key, it can
         /// have the keys of a profile itself.
         #[serde(default, deserialize_with = "present")]
@@ -96,6 +101,7 @@ impl WrittenPhone {
                 let is_plain = self.position.is_none()
                     && self.area.is_none()
                     && self.points.is_none()
+                    && self.two_gnbs.is_none()
                     && self.profile.is_none()
                     && self.slice.is_none()
                     && self.open_session_after.is_none()
@@ -159,6 +165,7 @@ impl WrittenPhone {
             has_position: area.is_some(),
             area: area.or(self.area),
             points: self.points,
+            two_gnbs: self.two_gnbs,
             profile: self.profile,
             own,
         }))))
