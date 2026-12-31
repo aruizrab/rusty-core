@@ -499,6 +499,28 @@ fn a_burst_that_waits_for_a_connection_outlasts_the_change() {
     }
 }
 
+/// Many changes while the phone has no connection leave no more behind than it can keep.
+#[test]
+fn only_so_many_bursts_outlast_changes() {
+    let new: Vec<_> = (1..=8)
+        .map(|number| format!("s{number}: {{every: 8ms, uplink: {{packets: 1, octets: 100}}}}"))
+        .collect();
+    let (log, wrong) = run_one(
+        "up: {every: 20s, uplink: {packets: 1, octets: 100}}",
+        ", inactivity_timer: 5s",
+        &format!(
+            "  slow: {{at: 20s, for: 10s, who: {{interface: n2}}, do: delay, by: 1s}}
+  c: {{at: 21200ms, every: 10ms, for: 9ms, times: 50, who: g, do: change_traffic, traffic: {{{}}}}}
+",
+            new.join(", ")
+        ),
+    );
+    assert_eq!(wrong, [""; 0]);
+    // One of its own and 8 for each change were due.
+    let waited = log.sent.iter().filter(|(at, ..)| *at < 40_000).count();
+    assert_eq!((waited, log.not_sent), (32, 1 + 50 * 8 - 32));
+}
+
 /// A burst that never gets a connection is reported, also after a change.
 #[test]
 fn a_burst_that_cannot_go_out_is_reported_after_a_change() {

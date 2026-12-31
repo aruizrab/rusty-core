@@ -19,7 +19,7 @@ use rusty_core_types::{PduSessionId, Qfi, mix};
 use serde::{Deserialize, Serialize};
 
 use crate::arrivals::{Arrival, Arrivals};
-use crate::unsent::What;
+use crate::unsent::{MAX_WAITING, What};
 use crate::{App, Ctx, Event, Phone, SendFailure, State, Timer, Traffic};
 
 /// How much traffic a phone had since it was created.
@@ -249,12 +249,13 @@ impl OwnTraffic {
         self.counts
     }
 
-    /// How many streams it has, and how much it remembers of what is missing in all of them.
+    /// How many streams and bursts that a change left waiting it has, and how much it remembers of what is missing in all of them.
     pub(crate) fn size(&self) -> [usize; 2] {
         let layers = core::iter::once(&self.own).chain(self.changes.iter().map(|(_, it)| it));
         let streams: usize = layers.map(|layer| layer.progress.len()).sum();
         let missing = self.lines.iter().map(|it| it.arrivals.len());
-        [streams.max(self.lines.len()), missing.sum()]
+        let streams = streams.max(self.lines.len());
+        [streams.saturating_add(self.left.len()), missing.sum()]
     }
 
     /// The number of the first packet that each line ever gets. Another phone that had its address
@@ -469,13 +470,18 @@ impl OwnTraffic {
 
 impl OwnTraffic {
     /// Keeps a burst that waits although its stream is hidden, as long as that is still in the list. `None` if it
-    /// is only an order, which nobody needs any more.
-    fn leave(&mut self, due: Due) -> Option<Due> {
+    /// is only an order, which nobody needs any more, or if there is no place for it. Such a burst is added to
+    /// `lost`.
+    fn leave(&mut self, due: Due, lost: &mut Vec<(PduSessionId, Arc<str>)>) -> Option<Due> {
         let Due::Burst { stream, burst, .. } = due else {
             return Some(due);
         };
         let left = self.burst(stream, burst)?;
         left.app.stream.uplink?;
+        if self.left.len() >= MAX_WAITING {
+            lost.push((left.app.session, left.app.name));
+            return None;
+        }
         self.all_left = self.all_left.saturating_add(1);
         let due = Due::Left(left.number);
         self.left.push(left);
@@ -661,14 +667,19 @@ impl Phone {
     fn show(&mut self, change: impl FnOnce(&mut Vec<(u32, Layer)>), ctx: &mut Ctx<'_>) {
         let Some(own) = &mut self.traffic else { return };
         // What was due before still goes out, but an order would come too late.
+        let mut lost = Vec::new();
         self.unsent.retain_mut(|unsent| {
             let Some(due) = unsent.traffic() else {
                 return true;
             };
-            let left = own.leave(*due);
+            let left = own.leave(*due, &mut lost);
             *due = left.unwrap_or(*due);
             left.is_some()
         });
+        for which in lost {
+            self.report_not_sent(which, SendFailure::NoUserPlane, ctx);
+        }
+        let Some(own) = &mut self.traffic else { return };
         let before = own.hide(ctx);
         change(&mut own.changes);
         own.shown = own.shown.saturating_add(1);

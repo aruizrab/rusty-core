@@ -12,7 +12,7 @@ use crate::{Ctx, Event, Phone, SendFailure, State};
 
 /// How much can wait at once, besides as many bursts of streams that a change hid and as many ends of streams. Those
 /// are apart, so that the orders of new streams always have a place. This is our choice.
-const MAX_WAITING: usize = 32;
+pub(crate) const MAX_WAITING: usize = 32;
 
 /// Something that waits to be sent.
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
