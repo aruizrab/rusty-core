@@ -97,7 +97,8 @@ impl Held {
     }
 
     /// For a rate, that is only the newest, because the others have no effect until it is over. For a limit it is
-    /// all, because each can change something else about it.
+    /// all, because each can change something else about it. The same goes for a flow without a name, because each step
+    /// can be the one that made it.
     fn holding(
         &self,
         place: Place<'_>,
@@ -114,7 +115,7 @@ impl Held {
         };
         if matches!(
             place,
-            Place::SessionRate(..) | Place::PhoneRate(_) | Place::FlowRate(..)
+            Place::SessionRate(..) | Place::PhoneRate(_) | Place::FlowRate(Some(_), _)
         ) {
             return self.now.iter().rfind(holds).into_iter().collect();
         }
