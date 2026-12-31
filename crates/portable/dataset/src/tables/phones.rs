@@ -17,7 +17,11 @@ pub(super) const COLUMNS: [&str; 6] = ["phone", "supi", "group", "profile", "pre
 pub(super) type PhoneRow = [Option<String>; COLUMNS.len()];
 
 pub(super) fn row(phone: Member<'_>) -> io::Result<PhoneRow> {
-    let values = Some(phone.values).filter(|values| !values.is_empty());
+    let mut values = phone.values;
+    if let Some(contract) = phone.contract {
+        values.insert("contract".into(), contract.to_string().into());
+    }
+    let values = Some(values).filter(|values| !values.is_empty());
     let values = values.map(|values| serde_json::to_string(&values));
     Ok([
         Some(phone.name.to_string()),

@@ -20,7 +20,7 @@ use rusty_core_codec::{
 };
 use rusty_core_crypto::key::KGnb;
 use rusty_core_node::{Ctx, NodeId};
-use rusty_core_types::{Guti, Snssai, Supi, Tmsi};
+use rusty_core_types::{Gather as _, Guti, Snssai, Supi, Tmsi};
 
 use crate::{
     Amf, Event, Failure, Timer,
@@ -846,7 +846,7 @@ impl Amf {
             tracking_areas: Some(vec![area]),
             allowed_slices: Some(registration.allowed_slices.clone()),
             refused_slices: request.refused_slices.clone(),
-            sessions: supi.map(|supi| self.sessions.of(supi).into_iter().collect()),
+            sessions: supi.map(|supi| self.sessions.of(supi).into_iter().gather()),
             periodic_update_timer: Some(for_phones(self.config.periodic_update)),
         })
     }

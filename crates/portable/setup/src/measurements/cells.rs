@@ -10,6 +10,7 @@ use rusty_core_codec::{
 use rusty_core_gnb as gnb;
 use rusty_core_node::{EventId, NodeId};
 use rusty_core_sim::pairs;
+use rusty_core_types::Gather as _;
 use serde::{Deserialize, Serialize};
 
 use super::{
@@ -40,7 +41,7 @@ struct OfGnb {
 impl Cells {
     pub(super) fn new(gnbs: impl Iterator<Item = NodeId>) -> Self {
         Self {
-            gnbs: gnbs.map(|gnb| (gnb, OfGnb::default())).collect(),
+            gnbs: gnbs.map(|gnb| (gnb, OfGnb::default())).gather(),
         }
     }
 

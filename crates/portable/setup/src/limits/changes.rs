@@ -12,7 +12,7 @@ use rusty_core_scenario::{
     CellChange, FaultInterface, FunctionChange, LimitChange, LinkChange, Name, NewLimit, Quantity,
     Scenario, What,
 };
-use rusty_core_types::Random;
+use rusty_core_types::{Gather as _, Random};
 use serde::{Deserialize, Serialize};
 
 use super::{CellLimits, FunctionLimits, LinkKind, LinkLimits, links::Place};
@@ -232,7 +232,7 @@ impl Changes {
                     let times = usual.times.iter();
                     let times = times
                         .map(|(name, &time)| (name.clone(), change_time(time, time, change.time)));
-                    limits.times = times.collect();
+                    limits.times = times.gather();
                 }
                 Some(New::Is(_) | New::NoLimit) => limits.times.clear(),
                 None => {}

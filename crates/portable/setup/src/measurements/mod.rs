@@ -24,7 +24,7 @@ use rusty_core_gnb::{HandoverCause, ReleaseReason};
 use rusty_core_node::{EventId, EventKind, FaultEffect, Input, NodeId, RunEvent, Time};
 use rusty_core_sim::{Report, pairs};
 use rusty_core_smf as smf;
-use rusty_core_types::{PduSessionId, Snssai, Supi};
+use rusty_core_types::{Gather as _, PduSessionId, Snssai, Supi};
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -280,10 +280,10 @@ impl Measurements {
                 stop: stop.map_or(0, nanos),
             },
             smf: Sessions {
-                slices: (slices.iter().map(|slice| (*slice, OfSlice::default()))).collect(),
+                slices: (slices.iter().map(|slice| (*slice, OfSlice::default()))).gather(),
                 ..Sessions::default()
             },
-            upfs: upfs.map(|upf| (upf, Traffic::default())).collect(),
+            upfs: upfs.map(|upf| (upf, Traffic::default())).gather(),
             cells: Cells::new(gnbs),
             ..Self::default()
         }
