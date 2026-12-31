@@ -62,6 +62,10 @@ impl Observer<AnyNode> for Log {
                 ue::Event::NoCell => "no cell",
                 ue::Event::CellFound { .. } => "cell found",
                 ue::Event::PingAnswered { .. } => "answered",
+                ue::Event::Rests => "rests",
+                ue::Event::Resumed => "resumed",
+                ue::Event::NotResumed => "not resumed",
+                ue::Event::Unexpected { .. } => "unexpected",
                 _ => return,
             },
             EventKind::Reported(Event::Gnb(gnb::Event::HandoverNotStarted { why, .. })) => {
@@ -152,6 +156,42 @@ fn a_phone_without_another_gnb_waits() {
 }
 
 /// The phone notices it only after a while, and uses its connection until then.
+/// It chooses its gNB by itself, and has no link that can fail.
+#[test]
+fn a_phone_that_rests_goes_elsewhere_or_waits() {
+    let ice = "ice: {at: 10s, for: 20s, who: west, do: weaken, by: 80}";
+    let after = "ping: {at: 40s, who: one, do: ping}";
+    let rests = r#"tracking_area: "000001", rest_after: 2s"#;
+    let run_with = |gnbs: &str, steps: &[&str]| {
+        let yaml = TWO.replacen("GNBS", gnbs, 1);
+        let yaml = yaml.replace(r#"tracking_area: "000001""#, rests);
+        let (_, log) = run_all(&format!("{yaml}  {}\n", steps.join("\n  ")));
+        log.said
+    };
+    // The other gNB does not know it, so it tells the core that it is there.
+    let expected = [
+        (1000, "registered"),
+        (4000, "rests"),
+        (10_000, "not resumed"),
+        (10_000, "registered"),
+        (40_000, "answered"),
+        (40_200, "handed over"),
+        (42_200, "rests"),
+    ];
+    assert_eq!(run_with("[west, east]", &[ice, after]), expected);
+
+    let expected = [
+        (1000, "registered"),
+        (4000, "rests"),
+        (10_000, "no cell"),
+        (30_000, "cell found"),
+        (40_000, "resumed"),
+        (40_000, "answered"),
+        (42_000, "rests"),
+    ];
+    assert_eq!(run_with("[west]", &[ice, after]), expected);
+}
+
 #[test]
 fn nobody_is_handed_over_to_a_gnb_that_is_too_weak() {
     let steps = [

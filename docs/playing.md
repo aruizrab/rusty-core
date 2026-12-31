@@ -29,8 +29,9 @@ scenario, or when standard input does, unless it is playing: then it plays to th
 a second one ends it at once, without completing the recording. While a program that reads the output does not go on
 reading, such as a pager, the first one has to wait for it.
 
-Each command but `record` and `stop` is an action of the [control API](control-api.md), and the same code carries it out. So a run goes on, is saved
-and is forked in the same way here, over gRPC and REST, and with [`call`](control-api.md#command-line).
+Each command is an action of the [control API](control-api.md), and the same code carries it out. So a run goes on, is saved,
+recorded and forked in the same way here, over gRPC and REST, and with [`call`](control-api.md#command-line). Only here can you choose
+where a recording goes.
 
 Messages take no time in a simulation, unless a [limit](scenarios.md#limits-of-the-network) or a fault delays them. So a phone registers in a single moment, also in real
 time. Use `message` to watch how.

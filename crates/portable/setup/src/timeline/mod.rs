@@ -349,6 +349,11 @@ impl Weaker {
     }
 }
 
+/// Whether this gNB takes itself for accepted by the AMF.
+fn is_ready(nodes: &dyn Nodes<AnyNode>, gnb: NodeId) -> bool {
+    matches!(nodes.node(gnb), Some(AnyNode::Gnb(gnb)) if gnb.is_ready())
+}
+
 /// After how long the AMF notices that a gNB is gone without a word. `run`
 /// takes 15 to 20 seconds for it with the SCTP of the kernel, or while a message waits for its confirmation.
 const AMF_NOTICES_AFTER: Duration = Duration::from_secs(20);
@@ -1429,8 +1434,10 @@ impl Timeline {
                     // Nothing is left of its associations.
                     self.amf_restarted = Some(self.now);
                     let gnbs = self.gnbs.iter();
-                    let gnbs =
-                        gnbs.filter(|gnb| !self.off.contains(gnb) && !self.cut.contains_key(gnb));
+                    let gnbs = gnbs.filter(|gnb| {
+                        let has_link = !self.cut.contains_key(gnb) || is_ready(nodes, **gnb);
+                        !self.off.contains(gnb) && has_link
+                    });
                     let gnbs = gnbs.map(|&gnb| Due::Disconnected {
                         step,
                         cause,
@@ -1652,6 +1659,10 @@ impl Timeline {
 
     /// The AMF gives up its association with a gNB that failed then, unless it has heard from it since. It can
     /// have none, because it restarted or a step took the link.
+    ///
+    /// The gNB can be on again without the AMF having handled anything of its new life. Usually it still asks to be
+    /// accepted then, and only the AMF has something to give up. But if the AMF answered late what it asked in its former
+    /// life, it takes itself for accepted and does not ask any more, so it has to learn of the loss too.
     fn tell_amf(&mut self, gnb: NodeId, since: Time, nodes: &dyn Nodes<AnyNode>) {
         let of_then = (self.unheard.get_mut(&gnb)).filter(|it| it.since == Some(since));
         let Some(unheard) = of_then else {
@@ -1662,16 +1673,17 @@ impl Timeline {
         let is_known = matches!(nodes.node(AMF), Some(AnyNode::Amf(amf)) if amf.gnb(gnb).is_some());
         if is_known && !self.restarts_amf_now(nodes) {
             let cause = Some(event);
-            self.due.push_back(if self.off.contains(&gnb) {
-                Due::Disconnected {
-                    step,
-                    cause,
-                    gnb,
-                    tells_amf: true,
-                }
-            } else {
-                Due::GivenUp { step, cause, gnb }
-            });
+            self.due
+                .push_back(if self.off.contains(&gnb) || is_ready(nodes, gnb) {
+                    Due::Disconnected {
+                        step,
+                        cause,
+                        gnb,
+                        tells_amf: true,
+                    }
+                } else {
+                    Due::GivenUp { step, cause, gnb }
+                });
         }
     }
 

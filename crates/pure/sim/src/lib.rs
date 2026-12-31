@@ -129,11 +129,12 @@ pub struct Sim<N: Node, H: Hook<N> = (), R: Randomness = Seed> {
     effects: Vec<Effect<N::Message, N::Timer, N::Event>>,
 }
 
-/// The nodes that are off, with the fault that did it and its event, if there was one.
-type Off = BTreeMap<NodeId, Option<(u32, EventId)>>;
+/// The nodes that are off, with the fault that did it and its event.
+type Off = BTreeMap<NodeId, (u32, EventId)>;
 
-/// By time of delivery, then by the event that requested the input.
-type Queue<N> = BTreeMap<(Time, EventId), Pending<<N as Node>::Message, <N as Node>::Timer>>;
+/// By time of delivery, then by the event that requested the input. The inputs are boxed, because
+/// the map moves its entries whenever one comes or goes, and a message is large.
+type Queue<N> = BTreeMap<(Time, EventId), Box<Pending<<N as Node>::Message, <N as Node>::Timer>>>;
 
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(bound = "")]
@@ -306,25 +307,6 @@ impl<N: Node, H: Hook<N>, R: Randomness> Sim<N, H, R> {
         self.insert_because(id, node, self.now, Some(cause))
     }
 
-    /// Adds a node that is off until [`Incident::Start`].
-    ///
-    /// # Errors
-    ///
-    /// Fails if the identifier is taken, and changes nothing.
-    pub fn insert_off(&mut self, id: NodeId, node: N) -> Result<(), DuplicateNode> {
-        if self.nodes.contains_key(&id) {
-            return Err(DuplicateNode(id));
-        }
-        let slot = Slot {
-            node,
-            random: self.randomness.stream(id),
-            start_cause: None,
-        };
-        self.nodes.insert(id, slot);
-        self.off.insert(id, None);
-        Ok(())
-    }
-
     /// Whether this node is off.
     #[must_use]
     pub fn is_off(&self, id: NodeId) -> bool {
@@ -352,10 +334,10 @@ impl<N: Node, H: Hook<N>, R: Randomness> Sim<N, H, R> {
         let key = (start.max(self.now), self.next_id.take_next());
         self.queue.insert(
             key,
-            Pending {
+            Box::new(Pending {
                 to: id,
                 input: Input::Start,
-            },
+            }),
         );
         Ok(())
     }
@@ -441,9 +423,10 @@ impl<N: Node, H: Hook<N>, R: Randomness> Sim<N, H, R> {
             }
             return true;
         }
-        let Some(((time, request), Pending { to, input })) = self.queue.pop_first() else {
+        let Some(((time, request), pending)) = self.queue.pop_first() else {
             return false;
         };
+        let Pending { to, input } = *pending;
         self.now = time;
         match input {
             Input::Message { from, message } => {
@@ -489,7 +472,7 @@ impl<N: Node, H: Hook<N>, R: Randomness> Sim<N, H, R> {
     ) {
         let off = self.off.get(&to).copied();
         let input = match (input, off) {
-            (Input::Message { from, message }, Some(Some(by))) => {
+            (Input::Message { from, message }, Some(by)) => {
                 let lost = Carried {
                     cause: request,
                     from,
@@ -611,16 +594,16 @@ impl<N: Node, H: Hook<N>, R: Randomness> Sim<N, H, R> {
                 publish(&mut self.hook, observer, &event(id.event(), timer_set));
                 let input = Input::Timer(timer);
                 self.queue
-                    .insert((id.at(), id.event()), Pending { to: node, input });
+                    .insert((id.at(), id.event()), Box::new(Pending { to: node, input }));
             }
             Effect::CancelTimer { id, timer } => {
                 // Leave alone what is not a timer of this node. A node can only
                 // have such an identifier by mistake.
                 let key = (timer.at(), timer.event());
-                let own = |pending: &Pending<_, _>| {
+                let pending = self.queue.get(&key);
+                if pending.is_some_and(|pending| {
                     pending.to == node && matches!(pending.input, Input::Timer(_))
-                };
-                if self.queue.get(&key).is_some_and(own) {
+                }) {
                     self.queue.remove(&key);
                     let set = timer.event();
                     publish(
@@ -733,7 +716,7 @@ impl<N: Node, H: Hook<N>, R: Randomness> Sim<N, H, R> {
         } = carried;
         let input = Input::Message { from, message };
         let mut key = (at.max(self.now), cause);
-        let mut pending = Pending { to, input };
+        let mut pending = Box::new(Pending { to, input });
         // A hook can send a message on in parts, which have one cause. Two of them at the same time come
         // one after the other.
         while let Some(earlier) = self.queue.insert(key, pending) {
@@ -764,14 +747,17 @@ impl<N: Node, H: Hook<N>, R: Randomness> Sim<N, H, R> {
             [from, pending.to] == [one, other] || [from, pending.to] == [other, one]
         };
         let under_way = self.queue.extract_if(.., |_, pending| is_between(pending));
-        let under_way = under_way.filter_map(|((_, cause), Pending { to, input })| match input {
-            Input::Message { from, message } => Some(Carried {
+        let under_way = under_way.filter_map(|((_, cause), pending)| {
+            let Pending { to, input } = *pending;
+            let Input::Message { from, message } = input else {
+                return None;
+            };
+            Some(Carried {
                 cause,
                 from,
                 to,
                 message,
-            }),
-            Input::Start | Input::Timer(_) => None,
+            })
         });
         let mut lost: Vec<_> = under_way.collect();
         let now = self.now;
@@ -879,14 +865,14 @@ impl<N: Node, H: Hook<N>, R: Randomness> Sim<N, H, R> {
                 }
                 let input = Input::Start;
                 self.queue
-                    .insert((self.now, fault_id), Pending { to: node, input });
+                    .insert((self.now, fault_id), Box::new(Pending { to: node, input }));
             }
             Incident::Fail => {
                 if !self.nodes.contains_key(&node) {
                     return;
                 }
                 happened(FaultEffect::Failed);
-                self.off.insert(node, Some((fault, fault_id)));
+                self.off.insert(node, (fault, fault_id));
                 self.lose_what_it_keeps(node, (fault, fault_id), observer);
             }
             Incident::Weaken { by, over } => happened(FaultEffect::Weakened { by, over }),

@@ -88,14 +88,17 @@ Parquet files also depend on the program that writes them, so its version is fix
 
 ### Runs with limits
 
-Whoever starts a run can [limit it](scenarios.md#limits). If a run or its recording ends because of that, `reached_limit` in the manifest has one of these keys. The number is the limit, not what there was:
+Whoever starts a run can [limit it](scenarios.md#limits), and so does a [live core](control-api.md#calls). If a run or its recording ends
+because of that, `reached_limit` in the manifest has one of these keys. The number is the limit, not what there was:
 
 | Key | Limit of |
 |---|---|
 | `events` | The events of the run |
 | `seconds` | Real time. This one strikes at another place each time, so the dataset cannot be repeated |
-| `memory_octets` | The estimated memory of the run, or that of its measurements, which are only written at the end |
-| `recording_octets` | The size of the recording. `sim`, `batch`, `play` and [`run`](run.md) look at it from time to time, so files can be larger |
+| `memory_octets` | The estimated memory of the run, or on the command line that of its measurements, which are only written at the end |
+| `waiting` | Messages and timers that wait. Only a live core has this limit |
+| `recording_octets` | The size of the recording. `sim`, `batch`, `play`, a live core and [`run`](run.md) look at it from time to time, so files can be larger |
+| `free_disk_octets` | What has to stay free on the disk. Only a live core has this limit |
 
 If the run itself could not go on, the manifest has `stopped` too, and the dataset is [not valid](#is-the-dataset-valid), because the
 scenario did not end. If only its recording ended, it has `ended` or, from `run`, neither, and what it has is complete.
@@ -118,7 +121,7 @@ rusty-core restore runs/changed/snapshot.json runs/again </dev/null
 
 ### A part of a run
 
-With [`play`](playing.md), a recording can start and end at any moment while the run goes on. From its start to its end it has
+With [`play`](playing.md#record-a-part) and the [control API](control-api.md#calls), a recording can start and end at any moment while the run goes on. From its start to its end it has
 the same events, labels and messages as a recording of the whole run, also in `n1-decrypted.pcapng`. What happened before is
 missing, so:
 
@@ -191,7 +194,7 @@ many there are.
 |---|---|
 | `recording` | Somebody [stopped the run](playing.md) or it reached a [limit](#runs-with-limits) before its scenario ended, or a [capture](#capture) has not as many messages as the event table has `sent` rows on its interface, apart from `N2Lost`, which [is no real message](#events), or the table of [phones](#phones) has not as many rows as the run has phones |
 | `steps` | A [step](scenarios.md#steps) of the timeline, or one of its rounds or stages, never began or did not reach everyone whom it was for, except in a later round of a step that repeats [without `times`](scenarios.md#steps-that-repeat), or it had [nobody](scenarios.md#who-does-a-step) to do it, or a phone said that it could not do what it was told, such as sending a ping without a data session |
-| `faults` | A step that goes [wrong](scenarios.md#faults) struck nothing, also with `fault: false`. One that is `optional` may do that. A `disconnect` of a gNB that has not set up its association again strikes nothing |
+| `faults` | A step that goes [wrong](scenarios.md#faults) struck nothing, also with `fault: false`. One that is `optional` may do that. A `disconnect` of a gNB that has not set up its association again strikes nothing, nor does a `restart` or another `fail` of one that is off |
 | `outcome` | At the end, something is not as it [should be](scenarios.md#run). A stopped run has no such end, so this is `not_checked` |
 
 That a recording is only [a part of a run](#a-part-of-a-run) does not make it invalid. What went wrong before it started is not
@@ -466,6 +469,23 @@ phone has to wait.
 A phone can drop a connection and connect to the same gNB again while something from the old connection is still on its
 way. So the first message of the new one has a number, `attempt` in `data`, and the gNB first answers `Heard` with it on
 `radio`. The phone ignores whatever arrives before that.
+
+### Phones that rest
+
+A phone can [rest](scenarios.md#quiet-phones) while the core takes it for connected:
+
+| What happens | The phone reports | The gNB reports |
+|---|---|---|
+| It is quiet, and rests | `Rests` | `PhoneRests` |
+| Something comes for it | | `RestingPhoneCalled`, for each call |
+| It comes back. `cause` says why: `Called`, `Signaling` or `Data`, or `Update` if it wanted to say that it is still there but cannot go on resting | `Resumed` | `PhoneResumed` |
+| It says that it is still there | | `PhoneStillRests` |
+| It is at another gNB, or its gNB forgot it. Then it connects anew | `NotResumed` | `PhoneNotResumed` |
+| It does not come | | `PhoneReleased` with the reason `NotReached` |
+| It sends something without asking, more than 60 ms after its gNB let it rest. It has not heard that, because a message got lost or the cell has a long delay | | `PhoneReleased` with the reason `MissedRest` |
+
+With `report_rests`, the AMF also reports `Rests` and `RestsNoMore`. A packet for a phone that rests is dropped with the
+reason `Resting` if too many wait already, and with `NotReached` if the phone does not come.
 
 ### Where phones are
 

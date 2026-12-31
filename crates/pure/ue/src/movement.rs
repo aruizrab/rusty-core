@@ -222,7 +222,7 @@ impl Moving {
 /// What a phone does with the radio.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Radio {
-    /// It has no connection.
+    /// It has no connection, or rests.
     Free,
     /// It has one and is registered, so that its gNB can hand it over.
     InService,
@@ -338,9 +338,12 @@ impl Phone {
 
     /// It is time for the next measurement.
     pub(crate) fn measure_again(&mut self, ctx: &mut Ctx<'_>) {
+        let rests = self.rests_quietly();
         let radio = match &self.state {
-            State::Registered(registered) if registered.connected => Radio::InService,
-            _ if self.has_radio() => Radio::Busy,
+            State::Registered(registered) if registered.connected && !self.is_resting() => {
+                Radio::InService
+            }
+            _ if self.has_radio() && !rests => Radio::Busy,
             _ => Radio::Free,
         };
         let before = self.gnb;
@@ -353,6 +356,7 @@ impl Phone {
         self.find_cell(ctx);
         if radio == Radio::Free {
             self.check_area(ctx);
+            self.may_have_left(before, ctx);
         }
     }
 
