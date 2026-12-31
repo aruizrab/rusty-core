@@ -271,9 +271,9 @@ fn place_of<'a>(
         EventKind::Reported(Event::Limit(limit)) => {
             Some(Place::Between(limit.limit(), event.node, limit.peer()))
         }
-        EventKind::Reported(Event::Gnb(gnb::Event::Full | gnb::Event::Free)) => {
-            Some(Place::Phones(event.node))
-        }
+        EventKind::Reported(Event::Gnb(
+            gnb::Event::Full | gnb::Event::Refused | gnb::Event::Free,
+        )) => Some(Place::Phones(event.node)),
         EventKind::Reported(report) => {
             AboveRate::new(report, places, flows).and_then(|dropped| dropped.place())
         }
@@ -871,6 +871,7 @@ impl<'a> Row<'a> {
                         self.peer = limit.peer().map(|peer| node_name(names, peer));
                         "limit"
                     }
+                    Event::Gnb(gnb::Event::Refused) => "limit",
                     Event::Gnb(gnb::Event::Full | gnb::Event::Free) => {
                         // As for other limits, not only the last phone is behind it.
                         self.cause = None;
@@ -1292,7 +1293,7 @@ fn report_content(report: &Event, steps: &Value) -> io::Result<Content> {
         Event::Smf(event) => tagged(event),
         Event::Upf(event) => tagged(event),
         Event::DataNetwork(event) => tagged(event),
-        Event::Gnb(event @ (gnb::Event::Full | gnb::Event::Free)) => {
+        Event::Gnb(event @ (gnb::Event::Full | gnb::Event::Refused | gnb::Event::Free)) => {
             let mut content = tagged(event)?;
             content.data = present([("limit", json!("Phones")), ("steps", steps.clone())])?;
             Ok(content)

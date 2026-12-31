@@ -210,7 +210,7 @@ expect "one that only uses a release is not" "" "$(builds "$page")"
 rm "$page"
 mapfile -t pages < <(sed -n '/^## Use it$/,/^## Understand it$/ s,^- \[[^]]*\](\([a-z-]*\.md\)).*,docs/\1,p' docs/README.md)
 expect "the guides for users build nothing, except in these sections" \
-  "docs/ai-agents.md: Build it from a clone,docs/browser.md: Build it,docs/performance.md: Repeat it,docs/performance.md: Phones that move,docs/performance.md: Packets of phones in real networks,docs/container.md: Build it yourself" \
+  "docs/ai-agents.md: Build it from a clone,docs/browser.md: Build it,docs/performance.md: Repeat it,docs/performance.md: Phones that move,docs/performance.md: With limits,docs/performance.md: Packets of phones in real networks,docs/container.md: Build it yourself" \
   "$(builds README.md "${pages[@]}")"
 
 guide=$(mktemp)

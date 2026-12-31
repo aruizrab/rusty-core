@@ -1049,6 +1049,7 @@ pub const REPORTS: &[Reports] = &[
             "PhoneSentAway",
             "PhoneStillRests",
             "ProtectionChanged",
+            "Refused",
             "ReleaseNotAnswered",
             "ReportedByAmf",
             "ReportedByGnb",

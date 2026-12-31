@@ -1607,6 +1607,7 @@ fn gnb_event(event: &gnb::Event, names: &BTreeMap<NodeId, String>) -> String {
             name(phone)
         ),
         gnb::Event::Full => "has as many phones as it takes".to_owned(),
+        gnb::Event::Refused => "has no room for a phone".to_owned(),
         gnb::Event::Free => "has room for phones again".to_owned(),
         gnb::Event::PhonePaged { phone } => format!("called {}", name(phone)),
         gnb::Event::PhoneContextSetUp { phone } => {

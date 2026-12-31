@@ -585,6 +585,9 @@ pub enum Event {
     },
     /// The gNB begins to turn phones away, because it has as many as it takes.
     Full,
+    /// The gNB has no room for a phone that wants to come, whether from another gNB or not. What it answers comes
+    /// after this.
+    Refused,
     /// It takes phones again.
     Free,
     /// The gNB has what it needs from the AMF to serve a phone.
