@@ -79,8 +79,8 @@ struct Progress {
     /// The next burst of the phone. Of a stream that a host begins, where it was when the phone last
     /// ordered it.
     place: Place,
-    /// `None` if the stream does not run or is hidden, if there are no more bursts, or if the host sends
-    /// by itself.
+    /// `None` if the stream does not run or is hidden, or if there are no more bursts. If the host sends by itself,
+    /// it is the time to [look](Phone::order_again) whether something came.
     next: Option<TimerId>,
     /// Its place in [`OwnTraffic::lines`], as long as it is shown.
     line: u8,
@@ -166,6 +166,10 @@ enum Told {
 /// How long packets of a stream may still come before a phone tells the host again that it has ended. This is
 /// our choice.
 const STILL_COMES: Duration = Duration::from_secs(1);
+
+/// How long after the first burst of a stream is due a phone waits for it before it orders the stream anew. Nothing
+/// takes as long that is not lost. This is our choice.
+const NOTHING_CAME: Duration = Duration::from_secs(10);
 
 /// How many numbers a phone leaves out if it orders a stream anew before it has counted all of the old
 /// one, which the host goes on with until it knows. This is our choice, more than can come until then.
@@ -430,18 +434,8 @@ impl OwnTraffic {
             if now >= ordered.schedule.until {
                 continue;
             }
-            // What would have come from now on is not wanted any more.
-            let line = self.lines.get(usize::from(progress.line));
-            let came = ordered.came(line, ctx.now());
-            let too_much = ordered.counted.minus(came);
-            self.counts.wanted = self.counts.wanted.minus(too_much);
-            let mut packets = 0..0;
-            if let Some(line) = self.lines.get_mut(usize::from(progress.line)) {
-                let end = line.wanted.saturating_sub(too_much.packets);
-                line.wanted = end.saturating_add(LEFT_OUT);
-                line.late = end..line.wanted;
-                packets = line.first..line.wanted;
-            }
+            let line = self.lines.get_mut(usize::from(progress.line));
+            let packets = ordered.take_back(line, &mut self.counts, ctx.now());
             let revision = ordered.schedule.revision.saturating_add(1);
             if progress.runs {
                 progress.revision = revision.saturating_add(1);
@@ -515,6 +509,24 @@ impl OwnTraffic {
 }
 
 impl Ordered {
+    /// What would have come from now on is not wanted any more. Returns the numbers of all packets of the line
+    /// until then, with those that may still come.
+    fn take_back(
+        &self,
+        line: Option<&mut Line>,
+        counts: &mut TrafficCounts,
+        now: Time,
+    ) -> Range<u64> {
+        let came = self.came(line.as_deref(), now);
+        let too_much = self.counted.minus(came);
+        counts.wanted = counts.wanted.minus(too_much);
+        let Some(line) = line else { return 0..0 };
+        let end = line.wanted.saturating_sub(too_much.packets);
+        line.wanted = end.saturating_add(LEFT_OUT);
+        line.late = end..line.wanted;
+        line.first..line.wanted
+    }
+
     /// What the host sent until now of the part that was counted last. If a change comes at the moment of a
     /// burst, only what arrived tells whether that was sent. It is the same with bursts that were overdue
     /// when they were ordered, if the change comes at that moment.
@@ -598,6 +610,7 @@ impl Phone {
         let Some(own) = &mut self.traffic else { return };
         let shown = own.shown;
         let layer = own.layer_mut();
+        let until = layer.traffic.until;
         let Some((app, progress)) = layer.get(stream) else {
             return;
         };
@@ -605,6 +618,15 @@ impl Phone {
             layer.plan(stream, ctx);
         } else {
             let (session, burst) = (app.session, progress.place.burst);
+            let at = progress.next_burst(app);
+            // Without a change, it is an order as any other, and what gets lost is lost.
+            if shown > 0
+                && at < until
+                && let Some(progress) = layer.progress.get_mut(usize::from(stream))
+            {
+                let wait = at.since(ctx.now()).saturating_add(NOTHING_CAME);
+                progress.next = Some(ctx.set_timer(wait, Timer::OrderAgain(stream)));
+            }
             let due = Due::Burst {
                 shown,
                 stream,
@@ -718,6 +740,42 @@ impl Phone {
         } else {
             progress.next = Some(ctx.set_timer(Duration::ZERO, Timer::GoOn(stream)));
         }
+    }
+
+    /// Orders a stream anew, from where it would be by now, if nothing came of it since it was ordered. The order
+    /// may be lost, or the phone could not send it. Otherwise a change could end a stream for good.
+    pub(crate) fn order_again(&mut self, stream: u8, ctx: &mut Ctx<'_>) {
+        let Some(own) = &mut self.traffic else { return };
+        let (shown, first_number) = (own.shown, own.first_number());
+        let layer = own.changes.last_mut();
+        let layer = layer.map_or(&mut own.own, |(_, layer)| layer);
+        let Some(progress) = layer.progress.get_mut(usize::from(stream)) else {
+            return;
+        };
+        progress.next = None;
+        let line = own.lines.get_mut(usize::from(progress.line));
+        if let Some(ordered) = &progress.ordered {
+            let came = line.as_ref().map_or(0, |line| {
+                let end = line.first.saturating_add(line.arrivals.end());
+                first_number.saturating_add(end)
+            });
+            if came > ordered.schedule.number {
+                return;
+            }
+        }
+        if let Some(ordered) = progress.ordered.take() {
+            if let Some((_, timer)) = ordered.rest {
+                ctx.cancel_timer(timer);
+            }
+            ordered.take_back(line, &mut own.counts, ctx.now());
+            progress.revision = ordered.schedule.revision.saturating_add(1);
+        }
+        // An order that still waits for a connection would come too late.
+        self.unsent.retain_mut(|unsent| {
+            !matches!(unsent.traffic(), Some(Due::Burst { shown: its, stream: it, .. })
+                if (*its, *it) == (shown, stream))
+        });
+        self.go_on(stream, ctx);
     }
 
     /// Counts the next part of a stream that a host begins.

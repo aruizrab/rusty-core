@@ -48,6 +48,8 @@ struct Log {
     orders: usize,
     ends: Vec<u128>,
     pushed: Vec<u128>,
+    /// When a phone got something.
+    got: Vec<u128>,
     /// How many bursts and orders a phone could not send, and how many packets it did not expect.
     not_sent: usize,
     unexpected: usize,
@@ -64,6 +66,9 @@ impl Observer<AnyNode> for Log {
             }
             EventKind::Reported(Event::Phone(ue::Event::BurstSent { stream, .. })) => {
                 self.sent.push((at, name, stream.to_string()));
+            }
+            EventKind::Reported(Event::Phone(ue::Event::TrafficReceived { .. })) => {
+                self.got.push(at);
             }
             EventKind::Reported(Event::Phone(ue::Event::BurstNotSent { .. })) => self.not_sent += 1,
             EventKind::Reported(Event::Phone(ue::Event::PacketDropped { .. })) => {
@@ -569,4 +574,93 @@ fn a_single_phone_goes_on_with_its_own_traffic() {
     assert_eq!(log.bursts("g", "video").len(), 20);
     let own = log.bursts("g", "app");
     assert!(own.contains(&10_100) && own.contains(&21_100) && !own.contains(&15_100));
+}
+
+/// When a phone gets the packets that a host sends it each second. Its contract includes so much data, and it
+/// buys more at 50 s.
+fn got_with_data(included: &str, steps: &str) -> Vec<u128> {
+    let (log, wrong) = run_yaml(&format!(
+        r#"
+format: 2
+seed: 1
+network: {{plmn: 999-70, slices: ["1"], pcf: {{}}}}
+contracts: {{prepaid: {{data: {{included: {included}, then: stop}}}}}}
+gnbs: {{g1: {{id: 000001/24, tracking_area: "000001"}}}}
+phones: {{}}
+groups:
+  g: {{count: 1, first_supi: imsi-999700000000001, gnbs: [g1], open_session_after: 100ms, contract: prepaid,
+    traffic: {{news: {{every: 1s, downlink: {{packets: 1, octets: 1000}}}}}}}}
+capture: {{interfaces: []}}
+stop: {{at: 100s}}
+timeline:
+  join: {{at: 1s, who: g, do: register}}
+  buy: {{at: 50s, who: g, do: add_data, amount: 1MB}}
+{steps}"#
+    ));
+    assert_eq!(wrong, [""; 0]);
+    log.got
+}
+
+/// A change can end while the phone has no data left. Then neither the end nor the order reaches the host, or only
+/// the end does.
+#[test]
+fn a_stream_comes_back_after_the_data_ran_out() {
+    let used_up = "  out: {at: 20s, who: g, do: use_up_data}\n";
+    for (included, begin, steps) in [("20kB", 25, ""), ("1MB", 15, used_up)] {
+        let without = got_with_data(included, steps);
+        let change = format!(
+            "{steps}  c: {{at: {begin}s, for: 10s, who: g, do: change_traffic, traffic: none}}\n"
+        );
+        let with = got_with_data(included, &change);
+        // It asks again each 10 s.
+        let later =
+            |got: Vec<u128>| -> Vec<u128> { got.into_iter().filter(|at| *at > 61_000).collect() };
+        let without = later(without);
+        assert_eq!(without.len(), 38);
+        assert_eq!(later(with), without);
+    }
+}
+
+/// A phone that sleeps where its UPF has no gNB cannot order a stream. It does so when it is back.
+#[test]
+fn a_stream_comes_back_with_the_phone() {
+    let run = |own: &str, step: &str| {
+        run_yaml(&format!(
+            r#"
+format: 2
+seed: 1
+network: {{plmn: 999-70, slices: ["1"], upfs: {{edge: {{gnbs: [west]}}, central: {{gnbs: [east]}}}}}}
+radio: {{environment: urban_macro}}
+gnbs:
+  west: {{id: 000001/24, tracking_area: "000001", inactivity_timer: 2s, position: {{x: 0, y: 0}}}}
+  east: {{id: 000002/24, tracking_area: "000001", inactivity_timer: 2s, position: {{x: 1000, y: 0}}}}
+phones:
+  g: {{supi: imsi-999700000000001, gnbs: [west, east], position: {{x: 10, y: 0}}, open_session_after: 100ms{own}}}
+capture: {{interfaces: []}}
+stop: {{at: 200s}}
+timeline:
+  join: {{at: 1s, who: g, do: register}}
+  there: {{at: 35s, who: g, do: move, to: {{x: 990, y: 0}}, speed: 300km/h}}
+  back: {{at: 120s, who: g, do: move, to: {{x: 10, y: 0}}, speed: 300km/h}}
+  c: {{at: 60s, who: g, do: change_traffic, {step}}}
+"#
+        ))
+        .0
+    };
+    let news = "traffic: {news: {every: 9s, downlink: {packets: 1, octets: 1000}}}";
+    let own = format!(", {news}");
+    let later = |log: &Log| log.got.iter().filter(|at| **at > 130_000).count();
+    // What it had before goes on, and what a step begins there comes too.
+    let back = "  hidden: {at: 40s, who: g, do: change_traffic, traffic: none}\n";
+    for (own, step) in [
+        (
+            own.as_str(),
+            format!("traffic: none, for: 1s}}\n{back}  end: {{at: 61s, who: g, do: resume_habits"),
+        ),
+        ("", news.to_owned()),
+    ] {
+        let log = run(own, &step);
+        assert_eq!(later(&log), 7, "{own}");
+        assert_eq!((log.not_sent, log.unexpected), (4, 0), "{own}");
+    }
 }

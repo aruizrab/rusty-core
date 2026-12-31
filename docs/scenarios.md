@@ -763,6 +763,9 @@ timeline:
   sends by itself, the phone tells it to stop, and what comes until then counts too.
 - A phone without a connection asks for one to tell the host that. If it can't, or if what it says gets lost, it says it
   again when it still hears that stream more than a second later, or when it opens the session anew.
+- **If nothing comes of a stream that the server begins** within 10 s after its first burst was due, the phone orders it
+  again. That can be because the order got lost, the phone could not send it, or its [included data](#included-data) had
+  run out. What was due until then is lost.
 - **At the very moment of a change**, what is due then in the traffic of before may still be sent. What a host is late
   with then, because the phone had no connection to order it, is not. What the phone was about to send while it had no
   connection goes out as soon as it has one, but no more than 32 bursts. It reports the others as not sent. If a change
