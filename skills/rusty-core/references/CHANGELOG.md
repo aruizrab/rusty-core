@@ -3,10 +3,145 @@
 Notable changes to this project, in the format of
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versions follow
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html). Entries that fix a
-vulnerability name its CVE or advisory. [Releasing](https://github.com/aruizrab/rusty-core/blob/v0.5.0/docs/releasing.md#version-and-changelog)
+vulnerability name its CVE or advisory. [Releasing](https://github.com/aruizrab/rusty-core/blob/v0.6.0/docs/releasing.md#version-and-changelog)
 says how a new section is made.
 
 ## [Unreleased]
+
+## [0.6.0] - 2026-12-31
+
+gNBs can [fail and start again](docs/scenarios.md#gnbs-that-fail), delays can [vary](docs/scenarios.md#delays-that-vary) as in a real network,
+and core functions can be too slow for what they get. Phones can have [contracts](docs/scenarios.md#contracts) with rates and an amount
+of data. One entry describes [many gNBs](docs/scenarios.md#groups-of-gnbs), and in the web console you can build a network by hand.
+
+**If you used 0.5.0:**
+
+- **Scenario files** stay in `format: 2`. Steps with `change_policy` that set `uplink` or `downlink` need a change: they have
+  `session_rate: {uplink: 1Mbps}` now, and `rusty-core validate` says so.
+- **Rates count:** in a scenario with a step that sets `session_rate` or `phone_rate`, [everybody keeps to all
+  rates](docs/scenarios.md#rates-that-are-kept) now, during the whole run. So traffic above a rate loses packets, in both directions. In 0.5.0, such a step only
+  changed what the messages say.
+- **Snapshots** that 0.5.0 saved cannot be restored.
+- **Exit codes:** some runs without faults, in which the network ends the data session of a phone that sleeps, count as failed now or no
+  longer do. If a step has the phone open that session again, `sim` gives 3 now, and gave 0 before.
+- **Events:** the columns stay the same. Every run has some more rows, also with the same seed: new measurements of the
+  gNBs and UPFs. Runs that change policies also have timers with which the PCF repeats its notices, and rows of the
+  kind `limit` for what is dropped.
+- **Control API:** `StreamEvents` no longer has steps, faults and labels. The new call `StreamLabeledEvents` has them.
+
+Everything that is new or different:
+- A phone that moves on quickly keeps its traffic if the link between a gNB and the AMF is slow. A repeated request of
+  the gNB brought its path back to where it was before, or took a newer data session away. Now the gNB sends the phone
+  on only once each request is answered, or 9 seconds after the first answer. The AMF takes a repeated request as nothing
+  new, also when the phone closed a data session and opened it again meanwhile.
+- If a gNB refuses to set up a data session because it still has it, the core has it released there, so
+  that the next try works. Before, each try failed the same way.
+- **Console: build a network by hand.** Drag gNBs, phones, groups and UPFs onto the canvas, or press their buttons, connect them,
+  say what phones do and when, and press *Run it*. That writes a normal scenario file, which you can read, change and save at any time, and
+  everything can be undone. The core checks each change, and what is wrong is shown at the part that causes it. *Change it* does the
+  same with a scenario that runs ([#555](https://github.com/aruizrab/rusty-core/issues/555)).
+- The PCF repeats what it tells the SMF and the AMF until they answer, so a lost message no longer leaves a data session
+  or a phone with its old limits. After more than eight minutes it gives up, and reports `ChangeUnanswered` or
+  `LimitUnanswered`.
+- gNBs can [fail](docs/scenarios.md#gnbs-that-fail) without a word, with `do: fail`, and start again after `for`. Phones notice
+  that they hear nothing and look for another gNB, and the AMF notices after 20 seconds. With `for`, a `disconnect` keeps a
+  gNB away from the core for so long. `scenarios/power-cut.yaml` shows both.
+- Core functions can need time for messages, and a UPF for user packets, so that they wait or get lost there. Set it in
+  the section [`limits`](docs/scenarios.md#limits-of-the-network), or change it with a step.
+- Phones that [rest](docs/scenarios.md#quiet-phones) can move to other gNBs. If these are connected over Xn, the phone comes
+  back at any of them: the new gNB gets what the last one knows about it, and the packets that wait follow. All gNBs in
+  its area call the phone.
+- A phone that the network removes while it goes to another gNB over Xn hears of it there. Before, it took itself for
+  registered until it next spoke to the core.
+- A scenario can have [contracts](docs/scenarios.md#contracts), which say how fast the data sessions of a phone may be.
+  A phone, a group or a profile names its contract, or a mix of several, and a step can choose phones by it.
+- **Breaking:** as soon as a scenario has contracts or a step that [sets a
+  rate](docs/scenarios.md#rates-that-are-kept) for data sessions or phones,
+  everybody keeps to all rates, and what is more is dropped. In the event table, these are rows of the kind `limit`.
+  Policies that change have `session_rate: {uplink: 1Mbps}` instead of `uplink: 1Mbps`, and `rusty-core validate` says so.
+  Files with such a policy lose packets now if their phones send more.
+- A [contract](docs/scenarios.md#included-data) can include an amount of data. A phone that has used it up gets slower or
+  is stopped, until a new period begins or data is added. The steps `add_data`, `use_up_data` and `renew_data` do that
+  in a short run.
+- **Breaking:** `StreamEvents` of the control API no longer has what the scenario does, such as injected faults, nor labels. The new
+  call `StreamLabeledEvents` has everything that `StreamEvents` had. So whoever tests an agent can
+  [keep the truth from it](docs/control-api.md#hiding-the-truth-from-an-agent).
+- Runs of the [control API](docs/control-api.md#calls) can be recorded, from their start or from any moment on, with the new calls
+  `StartRecording` and `StopRecording`. The [configuration](docs/control-api.md#configuration) of `serve` says where, and how much
+  that may take.
+- If the AUSF restarts while a phone answers its challenge, the phone gets another one and registers a moment later. Before,
+  it was refused and came back after 12 minutes.
+- If a phone answers so slowly that the AMF repeats the challenge, a late answer to the old one does not count against it
+  when a new one is under way. Before, the phone was kept away for 40 minutes.
+- If a request of the SMF reaches the UPF so late that it opens a second session for a phone, the SMF has that one deleted.
+  Before, it took the packets of the first one, and the phone got no answers any more. That still happens if the answer
+  about the second session is lost too ([#1187](https://github.com/aruizrab/rusty-core/issues/1187)).
+- After a restart, the SMF starts at another place in its ranges of addresses. So late packets for a phone mostly do not
+  reach the next one that opens a session. Before, the first phone always got the first address again.
+- A run without faults no longer counts as failed if the network ends a data session while the phone sleeps, or if a
+  phone that sleeps is told to open and close one at the same moment. The last line of a run counts only data sessions
+  that the core has too. So a run fails now if a phone is told to open a session again that the network ended while the
+  phone slept, because the phone still takes it for open. Before, such a run passed without the session.
+- A phone that slept while the network ended its data session does not ask for it again because of an `open_session` at
+  the moment of the end.
+- A phone that wants to send something at the moment when its gNB lets it go asks again on a new connection, and does
+  not give up the packet.
+- A phone in the section `phones` can have [all that a phone of a group can](docs/scenarios.md#single-phones): a place with
+  `position`, `area` or `points`, several `gnbs`, and a `profile` or the keys of one.
+- The new section [`gnb_groups`](docs/scenarios.md#groups-of-gnbs) of a scenario describes many gNBs at once, in rows. Steps,
+  groups of phones and UPFs can name such a group instead of each gNB.
+- If a gNB cannot set up the data session of a phone again, for example because it does not reach the UPF, the phone and
+  the core [try again after 10 seconds](docs/scenarios.md#upfs-and-servers), then less and less often, but at once when
+  the core learns that the phone is at another gNB. Before, they tried for every packet, up to 50 times a second in a
+  call.
+- A gNB can let quiet phones rest (`RRC_INACTIVE`), with the new key [`rest_after`](docs/scenarios.md#quiet-phones).
+  The core takes such a phone for connected, and has nothing to do when it comes back. The gNB keeps
+  packets for it and calls it. With `report_rests` in `network`, gNBs tell the AMF each time.
+- Delays can [vary](docs/scenarios.md#delays-that-vary), as in a real network: `delay: {each_time: {from: 4ms, to: 12ms}}` for cells and
+  links, or with a usual time and a few much longer ones. Messages still arrive in order, and the seed decides the times.
+- New [measurements](docs/datasets.md#measurements) for each gNB: connected phones, phones that it turned away and data sessions
+  that it could not serve. User packets that are lost between gNBs and UPFs are counted at both ends.
+
+### Breaking changes
+
+- read injected faults and labels with a call of their own ([#1149](https://github.com/aruizrab/rusty-core/pull/1149))
+- **scenario:** give phones contracts with rates, and keep to them ([#1116](https://github.com/aruizrab/rusty-core/pull/1116))
+
+### Features
+
+- **scenario:** let gNBs fail, start again and lose their link to the core ([#1063](https://github.com/aruizrab/rusty-core/pull/1063))
+- **scenario:** describe many gNBs at once ([#1055](https://github.com/aruizrab/rusty-core/pull/1055))
+- **dataset:** measure the connections and losses of each gNB ([#1161](https://github.com/aruizrab/rusty-core/pull/1161))
+- **scenario:** let the data of a contract run out ([#1074](https://github.com/aruizrab/rusty-core/pull/1074))
+- **core:** send packets to the gNB that has the session ([#1066](https://github.com/aruizrab/rusty-core/pull/1066))
+- **console:** build a network by hand ([#1111](https://github.com/aruizrab/rusty-core/pull/1111))
+- **gnb:** let resting phones come back at another gNB ([#1145](https://github.com/aruizrab/rusty-core/pull/1145))
+- **scenario:** let delays vary, as in a real network ([#1130](https://github.com/aruizrab/rusty-core/pull/1130))
+- **scenario:** let single phones have a place and a profile ([#1139](https://github.com/aruizrab/rusty-core/pull/1139))
+- record runs through the control API ([#1136](https://github.com/aruizrab/rusty-core/pull/1136))
+- **gnb:** let quiet phones rest while the core sees them as connected ([#1129](https://github.com/aruizrab/rusty-core/pull/1129))
+- **scenario:** let core functions need time for messages ([#1114](https://github.com/aruizrab/rusty-core/pull/1114))
+
+### Fixes
+
+- serve phones sooner after restarts and very late requests ([#1180](https://github.com/aruizrab/rusty-core/pull/1180))
+- wait before asking again for a user plane that does not come ([#1138](https://github.com/aruizrab/rusty-core/pull/1138))
+- **codec:** keep each session that a change of the second gNB names ([#1174](https://github.com/aruizrab/rusty-core/pull/1174))
+- keep the traffic of phones that move on over a slow link ([#1146](https://github.com/aruizrab/rusty-core/pull/1146))
+- **scenario:** do not fail correct runs with sleeping phones ([#1143](https://github.com/aruizrab/rusty-core/pull/1143))
+- **gnb:** keep phones that are handed over to their second gNB ([#1131](https://github.com/aruizrab/rusty-core/pull/1131))
+
+### Performance
+
+- need a seventh less memory for each phone ([#1172](https://github.com/aruizrab/rusty-core/pull/1172))
+- make the core for browsers 4% smaller ([#1170](https://github.com/aruizrab/rusty-core/pull/1170))
+- make the core for browsers 3% smaller ([#1030](https://github.com/aruizrab/rusty-core/pull/1030))
+- **sim:** keep what is due at once in a list ([#1148](https://github.com/aruizrab/rusty-core/pull/1148))
+- make releases as fast as builds from source ([#1113](https://github.com/aruizrab/rusty-core/pull/1113))
+
+### Dependencies and build
+
+- bump @biomejs/biome from 2.6.11 to 2.6.12 in /console ([#997](https://github.com/aruizrab/rusty-core/pull/997))
 
 ## [0.5.0] - 2026-12-31
 
@@ -184,7 +319,7 @@ Everything that is new or different:
   what repeats, such as a timer, as one line.
 - One command installs, updates and removes Rusty Core on Linux, without root. See [Installing](docs/install.md). The readme and
   the landing page use it, and the quick start uses a released program too, so nobody has to build Rusty Core to try it.
-  [Building it yourself](https://github.com/aruizrab/rusty-core/blob/v0.5.0/CONTRIBUTING.md#build-and-run) is described for contributors.
+  [Building it yourself](https://github.com/aruizrab/rusty-core/blob/v0.6.0/CONTRIBUTING.md#build-and-run) is described for contributors.
 - A network can have [several UPFs and servers](docs/scenarios.md#upfs-and-servers), with the new keys `upfs` and `servers` in
   the section `network`. Each phone uses a UPF that reaches its gNB, and `server` of a `ping` or a group says which
   server it is for. In the events of a run with `upfs`, the message `CreateSmContext` also names the `gnb`.
@@ -226,8 +361,7 @@ Everything that is new or different:
 - A message between core functions that arrives late does not undo what a later one did, and a copy does nothing.
   Before, a late request could end a good data session, bring old limits back, or send packets to the old gNB after a
   handover, without the phone knowing. In the events of a run, the SMF can answer `LateOverlappingRequest` and
-  `TimedOutRequest`, the AMF `TimedOutRequest`, `N1N2MessageTransfer` names the `context`, and
-  `UpdateSmContext` the message of the SMF that it comes `after`.
+  `TimedOutRequest`, the AMF `TimedOutRequest`, and `N1N2MessageTransfer` names the `context`.
 - On a machine with more than one processor, recording hardly slows a core in real time, and recorded simulations take up to
   40% less time. Only at the highest speed does recording [still cost](docs/performance.md#recording-in-real-time) a quarter
   of it or more. If `run` gets more events than it can record, it waits, as before. With the new key `allow_gaps: true` under
@@ -434,7 +568,7 @@ Everything that is new or different:
   It also runs scenarios itself, on a core in the browser that plays, pauses and steps with it. It is published
   [below the landing page](https://aruizrab.github.io/rusty-core/console/). See [Web console](docs/console.md).
 - A landing page presents the project and runs a small network in the browser, in which visitors can lose
-  messages and restart functions. See [Landing page](https://github.com/aruizrab/rusty-core/blob/v0.5.0/docs/landing-page.md).
+  messages and restart functions. See [Landing page](https://github.com/aruizrab/rusty-core/blob/v0.6.0/docs/landing-page.md).
 - Faults in messages have the new key [`skip`](docs/scenarios.md#faults), which lets some messages pass first. So a
   fault can hit one message of a procedure whose messages all happen at the same time.
 - The core can be built for a browser, where it runs in a Web Worker, answers the control API and
@@ -702,6 +836,7 @@ The [quick start](docs/quick-start.md) goes from here to a recorded run, and
 - halve the memory of a run with many phones ([#268](https://github.com/aruizrab/rusty-core/pull/268))
 
 [Unreleased]: https://github.com/aruizrab/rusty-core/commits/main
+[0.6.0]: https://github.com/aruizrab/rusty-core/releases/tag/v0.6.0
 [0.5.0]: https://github.com/aruizrab/rusty-core/releases/tag/v0.5.0
 [0.4.0]: https://github.com/aruizrab/rusty-core/releases/tag/v0.4.0
 [0.3.0]: https://github.com/aruizrab/rusty-core/releases/tag/v0.3.0
