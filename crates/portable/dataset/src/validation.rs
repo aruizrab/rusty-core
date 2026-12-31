@@ -12,6 +12,7 @@ use rusty_core_types::Snssai;
 use rusty_core_ue as ue;
 use serde::Serialize;
 
+use crate::VALIDATION;
 use crate::manifest::{Moment, ReachedLimit};
 use crate::node_name;
 
@@ -332,9 +333,20 @@ impl Seen {
         }
         let expected = end.expected();
         // With short delays, some of it met a change on the way. If there is more than that, all of it is a problem.
+        // Nobody can say what a phone can do once it has misbehaved, or its slice has gone. That it has nothing to
+        // replay is about the step itself. Nobody is told to send a burst, so it is no step that a phone does not
+        // send one.
+        let is_excused = |node, undone, excuses: Excuses| {
+            let gone = self.gone.get(..excuses.gone).unwrap_or_default();
+            let slice = expected.slice_that_goes_away(node);
+            undone == Undone::Burst
+                || excuses.struck
+                || (excuses.misbehaved && undone != Undone::Replay)
+                || slice.is_some_and(|slice| gone.contains(&slice))
+        };
         let mut orders: BTreeMap<NodeId, u64> = BTreeMap::new();
-        for (&(node, undone, _), &(_, times)) in &self.undone {
-            if !matches!(undone, Undone::Burst | Undone::Replay) {
+        for (&(node, undone, excuses), &(_, times)) in &self.undone {
+            if undone != Undone::Replay && !is_excused(node, undone, excuses) {
                 *orders.entry(node).or_default() += times;
             }
         }
@@ -347,16 +359,8 @@ impl Seen {
             if expected.is_refused(node) {
                 continue;
             }
-            // Nobody can say what a phone can do once it has misbehaved, or its slice has gone.
-            // That it has nothing to replay is about the step itself. Nobody is told to send a
-            // burst, so it is no step that a phone does not send one.
-            let gone = self.gone.get(..excuses.gone).unwrap_or_default();
-            let slice = expected.slice_that_goes_away(node);
-            let is_open = undone == Undone::Burst
-                || excuses.struck
-                || (excuses.misbehaved && undone != Undone::Replay)
-                || (is_cut_off(node) && undone != Undone::Replay)
-                || slice.is_some_and(|slice| gone.contains(&slice));
+            let is_open =
+                is_excused(node, undone, excuses) || (is_cut_off(node) && undone != Undone::Replay);
             let found = if is_open { &mut notes } else { &mut problems };
             found.add(|| {
                 let (node, text) = (node_name(names, node), undone.text());
@@ -488,6 +492,24 @@ pub(crate) struct Report {
 }
 
 impl Report {
+    /// The same for somebody who may not know what the scenario does. What went wrong with its steps
+    /// and faults would name them, so it is one line that does not even say which of the two it was.
+    pub(crate) fn apparent_problems(&self) -> Vec<String> {
+        let mut problems = self.problems();
+        let before = problems.len();
+        problems.retain(|problem| {
+            !["steps: ", "faults: "]
+                .iter()
+                .any(|it| problem.starts_with(it))
+        });
+        if problems.len() < before {
+            problems.push(format!(
+                "scenario: {VALIDATION} says what did not go as it should"
+            ));
+        }
+        problems
+    }
+
     /// A line for each check that failed, with its first problem.
     pub(crate) fn problems(&self) -> Vec<String> {
         let checks = self.checks.all().into_iter();
@@ -521,6 +543,8 @@ mod tests {
             report.problems(),
             ["recording: 3 events are missing, because they came faster than they were recorded"]
         );
+        // Nothing in it is about the scenario.
+        assert_eq!(report.apparent_problems(), report.problems());
     }
 
     /// No scenario leads to this, because the same code writes both.

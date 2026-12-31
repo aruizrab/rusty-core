@@ -164,6 +164,80 @@ fn an_order_does_not_excuse_itself() {
     assert_eq!(wrong(&with_delay(&yaml, "8ms")), lost);
 }
 
+/// A phone that sleeps is called because of a packet, and asks for service just when the core removes it. The core does not
+/// know it any more then, so it has to register again.
+#[test]
+fn a_phone_can_ask_for_service_while_the_core_removes_it() {
+    let network = ONE_PING.split("phones:").next().unwrap();
+    let area = "tracking_area: \"000001\"";
+    let network = network.replacen(area, &format!("{area}\n    inactivity_timer: 1s"), 1);
+    let group = |out: u64| {
+        format!(
+            "{network}phones: {{}}
+groups:
+  g:
+    count: 1
+    first_supi: imsi-999700000000001
+    gnbs: [gnb-1]
+    open_session_after: 1s
+    traffic: {{values: {{every: 3s, downlink: {{size: 300B}}}}}}
+timeline:
+  join: {{at: 1s, who: g, do: register}}
+  out: {{at: {out}ms, who: g, do: network_deregister}}
+capture: {{interfaces: []}}
+stop: {{at: 20s}}
+"
+        )
+    };
+    for out in (8000..8060).step_by(4) {
+        let yaml = group(out);
+        assert_eq!(wrong(&yaml), [""; 0], "{out}");
+        let delayed = format!("{yaml}limits: {{links: {{n2: {{delay: 8ms}}}}}}\n");
+        assert_eq!(wrong(&delayed), [""; 0], "{out}");
+    }
+}
+
+/// A phone that rested comes back at another gNB, and the second ping, which waited at the first one, is lost on the way.
+#[test]
+fn a_ping_can_be_lost_between_two_gnbs() {
+    let yaml = r#"format: 2
+seed: 10305
+network: {plmn: 999-70, slices: ["1"], session_inactivity_timer: 2s}
+radio: {environment: urban_macro}
+gnbs:
+  g0: {id: 000001/24, tracking_area: "000001", position: {x: 0, y: 0}, rest_after: 1s, inactivity_timer: 4s}
+  g1: {id: 000002/24, tracking_area: "000002", position: {x: 400, y: 0}, rest_after: 1s, inactivity_timer: 4s}
+  g2: {id: 000003/24, tracking_area: "000001", position: {x: 800, y: 0}, rest_after: 1s, inactivity_timer: 4s}
+phones: {}
+groups:
+  w:
+    count: 1
+    first_supi: imsi-999700000000001
+    gnbs: [g0, g1, g2]
+    open_session_after: 2s
+    area: {from: {x: -100, y: -100}, to: {x: 900, y: 100}}
+    mobility: {model: random_waypoint, speed: 50km/h, pause: 1s}
+timeline:
+  s0: {at: 1s, who: w, do: register, over: 10ms}
+  s1: {at: 8s, who: w, do: ping}
+  s2: {at: 11s, who: w, do: ping, over: 2s}
+  s3: {at: 13s, who: w, do: ping, over: 2s}
+  s4: {at: 16s, who: w, do: deregister, over: 2s}
+capture: {interfaces: []}
+stop: {at: 31s}
+"#;
+    let delays = "limits:
+  cell: {delay: {each_time: {average: 5ms}}}
+  links:
+    n2: {delay: 8ms}
+    n3: {delay: {each_time: {average: 5ms}}}
+    n4: {delay: {each_time: {from: 1ms, to: 20ms}}}
+    sbi: {delay: 30ms}
+";
+    assert_eq!(wrong(yaml), [""; 0]);
+    assert_eq!(wrong(&format!("{yaml}{delays}")), [""; 0]);
+}
+
 /// Wherever a run ends, what is still on its way is not wrong, such as the first messages of the gNBs, or a phone that
 /// moves to another gNB, of which no step says anything.
 #[test]

@@ -6,7 +6,7 @@ use std::{fmt, net::Ipv4Addr};
 use rusty_core_codec::{nas::sm::PduAddress, traffic::Amount};
 use rusty_core_gnb::Gnb;
 use rusty_core_node::{NodeId, Time};
-use rusty_core_types::PduSessionId;
+use rusty_core_types::{Gather as _, PduSessionId};
 use rusty_core_ue::{Phone, TrafficCounts};
 
 use crate::{AnyNode, Missing, Simulation, outside_name};
@@ -61,7 +61,7 @@ impl Simulation {
             .iter()
             .zip(0..)
             .filter(|(_, step)| over.contains(step));
-        let over: BTreeSet<_> = over.map(|(step, _)| step.name.as_str()).collect();
+        let over: BTreeSet<_> = over.map(|(step, _)| step.name.as_str()).gather();
         // Those that only wait for one of the others come last, because some places show just the first.
         let missed = expected.missed.iter();
         let mut missed: Vec<_> = missed
@@ -107,6 +107,7 @@ fn outcome(simulation: &Simulation) -> (Totals, Vec<String>) {
     let expected = simulation.expected();
     let now = sim.now();
     let exchanging = expected.settling.exchanging(sim.inputs());
+    let has_delays = !expected.settling.within().is_zero();
     let mut totals = Totals::default();
     let in_core = simulation.sessions_in_core();
     let mut sessions = BTreeSet::new();
@@ -160,7 +161,10 @@ fn outcome(simulation: &Simulation) -> (Totals, Vec<String>) {
                 let answers = phone.answered_pings();
                 totals.answers += answers;
                 let wanted = expected.answered_pings.get(&id).copied().unwrap_or(0);
-                if is_counted && answers != wanted && !expected.uncounted_pings.contains(&id) {
+                // Without delays, no ping is on its way while a phone moves.
+                let may_lack_one = has_delays && explained.between_gnbs.contains(&id);
+                let is_uncertain = may_lack_one || expected.uncounted_pings.contains(&id);
+                if is_counted && answers != wanted && !is_uncertain {
                     let name = name();
                     failed.push(format!(
                         "{name} has {answers} of {wanted} answers to its pings"
@@ -219,6 +223,8 @@ fn missing_links(
 struct Explained {
     /// For phones that had just left for another gNB, or rested.
     left: BTreeMap<NodeId, Amount>,
+    /// The phones that missed packets because they had just left for another gNB.
+    between_gnbs: BTreeSet<NodeId>,
     /// For phones that slept, by their address.
     no_room: BTreeMap<Ipv4Addr, Amount>,
     /// The phones that were at a gNB that the UPF of their session does not reach.
@@ -236,12 +242,13 @@ impl Explained {
             _ => None,
         });
         let mut found = Self {
-            out_of_reach: gnbs.flat_map(|gnb| gnb.out_of_reach()).collect(),
+            out_of_reach: gnbs.flat_map(|gnb| gnb.out_of_reach()).gather(),
             ..Self::default()
         };
         for node in nodes() {
             if let AnyNode::Gnb(gnb) = node {
                 for (phone, amount) in gnb.lost_between_gnbs() {
+                    found.between_gnbs.insert(phone);
                     let of_phone = found.left.entry(phone).or_default();
                     *of_phone = of_phone.plus(amount);
                     totals.lost += amount.packets;

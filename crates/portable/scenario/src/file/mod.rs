@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
 use rusty_core_codec::nas;
-use rusty_core_types::{GnbId, PduSessionId, Plmn, Snssai, Tac};
+use rusty_core_types::{Gather as _, GnbId, PduSessionId, Plmn, Snssai, Tac};
 use schemars::JsonSchema;
 use serde::de::value::Error as ValueError;
 use serde::de::{DeserializeOwned, Error as _, IgnoredAny, IntoDeserializer as _};
@@ -227,7 +227,7 @@ impl EirFile {
     fn into_eir(self) -> Eir {
         let prohibited = self.prohibited.into_iter().map(|name| name.value);
         Eir {
-            prohibited: prohibited.collect(),
+            prohibited: prohibited.gather(),
         }
     }
 }
@@ -827,13 +827,13 @@ impl File {
     fn chosen_xn(&self) -> BTreeMap<Name, BTreeSet<Name>> {
         let chosen = self.gnbs.iter().filter_map(|(name, gnb)| {
             let others = gnb.xn.as_ref()?.value.iter();
-            let others: BTreeSet<_> = others.map(|other| other.value.clone()).collect();
+            let others: BTreeSet<_> = others.map(|other| other.value.clone()).gather();
             let mut all = self.gnbs.keys().filter(|other| *other != name);
             let is_default =
                 all.all(|other| others.contains(other) || !self.share_moving_phones(name, other));
             (!is_default).then(|| (name.clone(), others))
         });
-        chosen.collect()
+        chosen.gather()
     }
 
     /// Reports gNBs that cannot be connected as they say.
@@ -1065,7 +1065,7 @@ impl File {
                 rest_after: gnb.rest_after.as_ref().map(|time| time.value.0),
                 site: gnb.site(radio.as_ref()),
                 limits: gnb.own_limits(&limits.all),
-                cannot_protect: gnb.cannot_protect.iter().map(|it| it.value.0).collect(),
+                cannot_protect: gnb.cannot_protect.iter().map(|it| it.value.0).gather(),
                 id: gnb.id.value,
                 tracking_area: gnb.tracking_area.value,
             };
@@ -1107,18 +1107,18 @@ impl File {
                 pcf: self.network.pcf.map(|PcfFile {}| Pcf {}),
                 upfs,
                 upf_choice,
-                servers: self.network.servers.into_keys().collect(),
+                servers: self.network.servers.into_keys().gather(),
                 security: self.network.security,
             },
-            gnbs: gnbs.collect(),
+            gnbs: gnbs.gather(),
             radio,
             limits,
-            phones: phones.collect(),
+            phones: phones.gather(),
             contracts: (self.contracts.into_iter())
                 .map(|(name, contract)| (name, contract.value.into_contract()))
-                .collect(),
-            groups: groups.collect(),
-            timeline: timeline.collect(),
+                .gather(),
+            groups: groups.gather(),
+            timeline: timeline.gather(),
             capture: Capture {
                 interfaces,
                 export_keys: self.capture.export_keys,

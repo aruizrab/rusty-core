@@ -13,7 +13,7 @@ use rusty_core_limits::{Cell, Direction, Passed, Removed, Signal, delay_at};
 use rusty_core_node::{EventId, NodeId, Time};
 use rusty_core_radio::Level;
 use rusty_core_sim::{Carried, Released, Report, Reports, pairs};
-use rusty_core_types::{Random, mix};
+use rusty_core_types::{Gather as _, Random, mix};
 use serde::{Deserialize, Serialize};
 
 use self::{
@@ -347,7 +347,7 @@ impl Limits {
             (gnb, state)
         });
         Self {
-            cells: cells.collect(),
+            cells: cells.gather(),
             usual_cells: limits.cells.clone(),
             links: Links::new(limits),
             functions: Functions::new(&limits.functions),

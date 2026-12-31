@@ -4,9 +4,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::slice;
 use std::time::Duration;
 
+use rusty_core_gnb::Uplink;
 use rusty_core_node::{EventKind, NodeId, RunEvent, Time};
 use rusty_core_scenario::{Phone, Scenario, What};
-use rusty_core_types::{PduSessionId, Snssai};
+use rusty_core_types::{Gather as _, PduSessionId, Snssai};
 use rusty_core_ue::{self as ue, Command};
 use serde::{Deserialize, Serialize};
 
@@ -74,6 +75,8 @@ pub struct Expected {
     interrupted: BTreeSet<NodeId>,
     /// When each phone was last told something, and the most that it was told shortly before. Only with short delays.
     told_lately: BTreeMap<NodeId, (Time, Told)>,
+    /// When the core was last told to remove each phone. Only with short delays.
+    removed: BTreeMap<NodeId, Time>,
 }
 
 /// What phones were told at this moment, because some of it has another effect if it comes at the
@@ -233,6 +236,14 @@ impl Expected {
                 self.uncount(node);
             }
         }
+        if matches!(order, Order::NetworkDeregister) && !self.settling.within().is_zero() {
+            // The core may get a request of the phone afterwards. Then the phone has to register anew.
+            self.removed.insert(node, time);
+            if self.settling.is_changing(node, time) {
+                self.interrupt(node);
+                return;
+            }
+        }
         let is_registering = self.now.registering.contains(&node);
         match order {
             Order::Phone(Command::Register) => {
@@ -289,6 +300,14 @@ impl Expected {
         }
         if self.settling.within().is_zero() {
             return;
+        }
+        if let EventKind::Sent { message, .. } = &event.kind
+            && matches!(message.with_keys(), Message::Uplink(Uplink::Connect { .. }))
+            && let Some(&removed) = self.removed.get(&event.node)
+            && self.settling.may_go_on(removed, event.time)
+        {
+            // It does not know yet that the core has removed it.
+            self.interrupt(event.node);
         }
         if let EventKind::Reported(Event::Phone(report)) = &event.kind {
             let phone = event.node;
@@ -378,7 +397,7 @@ impl Expected {
             What::WithdrawSlice(withdrawal) => Some(withdrawal.slice),
             _ => None,
         });
-        let affected: BTreeSet<_> = affected.collect();
+        let affected: BTreeSet<_> = affected.gather();
         if affected.is_empty() {
             return;
         }
@@ -489,11 +508,11 @@ mod tests {
 
     use rusty_core_codec::{
         nas::sm::{PduAddress, SmCause},
-        ngap::NasPdu,
+        ngap::{NasPdu, RrcEstablishmentCause},
         session::SessionType,
         traffic::IpPacket,
     };
-    use rusty_core_gnb::{self as gnb, Uplink};
+    use rusty_core_gnb as gnb;
     use rusty_core_node::{EventId, Input, Observed};
 
     use super::*;
@@ -716,6 +735,73 @@ mod tests {
         assert!(!expected.is_unsettled(PHONE, at(6001)));
         let expected = after(0, &[(5000, Command::Register)]);
         assert!(!expected.is_unsettled(PHONE, at(5000)));
+    }
+
+    /// If the core removes a phone that signals, it may get a request of the phone afterwards. Of another order, this makes
+    /// nothing uncertain.
+    #[test]
+    fn a_phone_that_signals_can_meet_its_removal() {
+        let message = Message::Uplink(Uplink::Nas(NasPdu(vec![])));
+        let time = |millis: u64| Time::from_nanos(millis * 1_000_000);
+        for (order, millis, met) in [
+            (Order::NetworkDeregister, 6000, true),
+            (Order::NetworkDeregister, 6001, false),
+            (Order::Phone(ping()), 6000, false),
+        ] {
+            let mut expected = after(1, &[(0, Command::Register)]);
+            expected.settling.observe(&RunEvent {
+                id: EventId::default(),
+                cause: None,
+                time: time(5000),
+                node: PHONE,
+                kind: EventKind::Sent {
+                    to: NodeId::new(100, 0),
+                    message: Observed::new(&message),
+                },
+            });
+            expected.told((time(millis), false), (PHONE, true), &order);
+            assert_eq!(is_open(&expected), [met; 2], "{order:?} at {millis} ms");
+        }
+    }
+
+    /// A sleeping phone may be called when the core removes it, and only connects afterwards.
+    #[test]
+    fn a_phone_that_connects_can_meet_its_removal() {
+        let connect = || Uplink::Connect {
+            cause: RrcEstablishmentCause::MtAccess,
+            s_tmsi: None,
+            nas: NasPdu(vec![]),
+            attempt: None,
+            can_use_two: false,
+        };
+        let time = |millis: u64| Time::from_nanos(millis * 1_000_000);
+        for (order, uplink, millis, met) in [
+            (Order::NetworkDeregister, connect(), 6000, true),
+            (Order::NetworkDeregister, connect(), 6001, false),
+            // It says that it leaves.
+            (
+                Order::NetworkDeregister,
+                Uplink::Nas(NasPdu(vec![])),
+                5500,
+                false,
+            ),
+            (Order::Phone(ping()), connect(), 5500, false),
+        ] {
+            let mut expected = after(1, &[(0, Command::Register)]);
+            expected.told((time(5000), false), (PHONE, true), &order);
+            let what = format!("{order:?}, {uplink:?} at {millis} ms");
+            expected.observe(&RunEvent {
+                id: EventId::default(),
+                cause: None,
+                time: time(millis),
+                node: PHONE,
+                kind: EventKind::Sent {
+                    to: NodeId::new(100, 0),
+                    message: Observed::new(&Message::Uplink(uplink)),
+                },
+            });
+            assert_eq!(is_open(&expected), [met; 2], "{what}");
+        }
     }
 
     /// Phones also signal without an order, for example when they move to another gNB.

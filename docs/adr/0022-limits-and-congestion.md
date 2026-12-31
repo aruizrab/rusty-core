@@ -326,8 +326,8 @@ ms. Bursts of 5 packets beside those of 100 lose 22% and not 18%, and 11% and no
     late. What a phone is told within that time of something else, or of the end, is not judged.
   - A packet that comes where the phone no longer is, is a loss that real networks have too. It counts as one only if the phone exchanged signaling within that time. Then the traffic and
     pings of this phone are not judged. Any other loss still is a failure.
-  - Once two orders to a phone met, or it came before its gNB or UPF was connected, nobody can say in which state it
-    is. As after misbehavior, nothing about it is judged until it is told to register again.
+  - Once two orders to a phone met, the core removed it while it signaled, or it came before its gNB or UPF was
+    connected, nobody can say in which state it is. As after misbehavior, nothing about it is judged until it is told to register again.
 - Measurements ([#732](https://github.com/aruizrab/rusty-core/issues/732)) are computed from these events, as all
   others ([ADR 14](0014-measurements.md)).
 
@@ -410,7 +410,7 @@ December 2026.
 |---|---|---|
 | What one phone gets from a cell, down | 819 Mbit/s on average with 80 MHz and a good signal. 880 Mbit/s by day with 100 MHz | [Europe and US, 2023](https://arxiv.org/pdf/2310.11000), [China, 2020](https://www.cs.princeton.edu/courses/archive/spring21/cos563/papers/5G_measurement.pdf) |
 | The same, up | Mostly 20 to 80 Mbit/s, and little more than 100 at best | [Europe and US, 2023](https://arxiv.org/pdf/2310.11000) |
-| Delay between gNB and N6 | 20 ms are set aside for it for most traffic. That is a budget, not a measurement | TS 23.501 table 5.7.4-1 |
+| Delay between gNB and the UPF that ends N6 | 20 ms are set aside for it for most traffic. That is a budget, not a measurement | TS 23.501 table 5.7.4-1 |
 | A stadium with 77,622 people | One operator fell from a median of 270 Mbit/s to between 53 and 61. Sending a picture took 15 to 17 s instead of 1.4 s with two others | [Notre Dame, 2025](https://arxiv.org/pdf/2607.16008) |
 | Queues in 3G and 4G | Delays of up to 10 s | [Bufferbloat, 2012](https://techrep.csc.ncsu.edu/2012/TR-2012-6.pdf) |
 | Time that a core needs | 0.7 to 7.7 ms for each step of a registration, in a core built from serverless functions | [Serverless5GC, 2026](https://arxiv.org/html/2603.27618v1) |

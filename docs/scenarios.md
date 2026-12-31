@@ -1574,7 +1574,7 @@ There is no single right value. These are for orientation, each for one directio
 | `cell` | 2 to 8 ms in private 5G networks | Measurements that [this study](https://arxiv.org/html/2511.21277v2) sums up |
 | `cell` | 4 ms as the target for normal mobile data, without sleeping phones | TR 38.913 §7.5 |
 | `cell`, with a satellite in between | up to 13 ms if it flies at 600 km, up to 271 ms if it is geostationary | TR 38.821 §4.2, which has twice that for both ways ([document](https://www.3gpp.org/ftp/Specs/archive/38_series/38.821/)) |
-| From the gNB to the end of the core: `n3`, and `n6` if you count it | 20 ms is what 3GPP sets aside for most services, 1 to 5 ms for the most urgent ones | TS 23.501 §5.7.4, the notes below the table |
+| `n3`, from the gNB to the UPF that ends N6 | 20 ms is what 3GPP sets aside for most services, 1 to 5 ms for the most urgent ones | TS 23.501 §5.7.4, the notes below the table. It ends at the UPF, so `n6` comes on top |
 | Any link over a long distance | 0.5 ms for 100 km of fiber, without devices in between | Light needs about 5 µs for each kilometer there |
 | `n4` and `sbi`, between data centers of a region | below about 1 ms, because the way there and back should stay below about 2 ms | [Azure](https://learn.microsoft.com/en-us/azure/availability-zones/az-overview). [AWS](https://docs.aws.amazon.com/whitepapers/latest/aws-fault-isolation-boundaries/availability-zones.html) only says less than 10 ms |
 
@@ -1596,7 +1596,7 @@ as in a real network. So these are not checked:
   its way when the run ends.
 - **What a phone does shortly after it was told something else, or shortly before the end of the run.** If the two can
   disturb each other, such as `close_session` and `ping`, nothing about the phone is checked until it is told to register
-  again.
+  again. The same is true if `network_deregister` meets something that a phone does by itself, such as waking up.
 - **A phone that comes before the network is ready**, shortly after the start. Its gNB turns it away until it
   has reached the core, and the phone tries again after 10 s. Then too, nothing is checked until it is told to register again.
 

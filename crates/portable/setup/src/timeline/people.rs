@@ -7,6 +7,7 @@ use std::net::Ipv4Addr;
 use rusty_core_node::{NodeId, Time};
 use rusty_core_scenario::{Mix, Name, Part, ProfileName, chance};
 use rusty_core_sim::Nodes;
+use rusty_core_types::Gather as _;
 use serde::{Deserialize, Serialize};
 
 use crate::{AnyNode, SetupError, simulation::Identity, user_plane::HOST};
@@ -201,8 +202,8 @@ impl Choice {
         };
         Ok(Self {
             of,
-            profiles: who.profiles.iter().cloned().collect(),
-            contracts: who.contracts.iter().cloned().collect(),
+            profiles: who.profiles.iter().cloned().gather(),
+            contracts: who.contracts.iter().cloned().gather(),
             at_gnb: at_gnb.collect::<Result<_, _>>()?,
             step: step(&who.step).transpose()?,
             except: step(&who.except).transpose()?,
@@ -289,7 +290,7 @@ fn take(mut nodes: Vec<NodeId>, part: Option<Part>, dice: Dice<'_>) -> Vec<NodeI
         }
         Some(Part::Count(count)) => {
             let ranked = ranked(&nodes, dice, "who");
-            let chosen: BTreeSet<_> = first(ranked, count).collect();
+            let chosen: BTreeSet<_> = first(ranked, count).gather();
             nodes.retain(|node| chosen.contains(node));
         }
     }
@@ -301,7 +302,7 @@ fn take(mut nodes: Vec<NodeId>, part: Option<Part>, dice: Dice<'_>) -> Vec<NodeI
 pub(super) fn divide(nodes: &[NodeId], until: &[Part], dice: Dice<'_>) -> Vec<Vec<NodeId>> {
     let ranks = if until.iter().any(|part| matches!(part, Part::Count(_))) {
         let ranked = ranked(nodes, dice, "stage").into_iter().zip(0..);
-        ranked.map(|((_, node), rank)| (node, rank)).collect()
+        ranked.map(|((_, node), rank)| (node, rank)).gather()
     } else {
         BTreeMap::<_, u32>::new()
     };

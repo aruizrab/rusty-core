@@ -6,7 +6,7 @@ use std::fmt;
 use std::time::Duration;
 
 use rusty_core_codec::session::BitRate;
-use rusty_core_types::Random;
+use rusty_core_types::{Gather as _, Random};
 use schemars::{JsonSchema, Schema, SchemaGenerator};
 use serde::de::value::MapAccessDeserializer;
 use serde::de::{Error as _, MapAccess, Visitor};
@@ -637,7 +637,7 @@ fn with_limits(
 ) -> BTreeMap<FaultInterface, LinkLimits> {
     links
         .filter(|(_, limits)| *limits != LinkLimits::default())
-        .collect()
+        .gather()
 }
 
 impl File {
