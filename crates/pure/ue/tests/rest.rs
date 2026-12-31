@@ -20,14 +20,19 @@ use rusty_core_codec::{
         DeregistrationAccept, GmmCause, InitialMessage, Message as Nas, RegistrationReject,
         ServiceAccept, ServiceRequest, ServiceType,
     },
-    ngap::NasPdu,
-    rrc::InactiveRnti,
+    ngap::{ChainingCount, NasPdu},
+    rrc::{HandoverCommand, InactiveRnti, arrival_code, resume_code},
 };
+use rusty_core_crypto::{
+    TargetCell,
+    key::{KGnb, NextHop},
+};
+use rusty_core_node::NodeId;
 use rusty_core_types::{Guti, PduSessionId};
-use rusty_core_ue::{Command, Departure, Downlink, Event, Failure, Message, ResumeCause};
+use rusty_core_ue::{Command, Departure, Downlink, Event, Failure, Message, ResumeCause, Uplink};
 
-use common::{Bench, Did, GNB, accept_update, guti, update};
-use moving::{EAST, WEST, moving_config};
+use common::{Bench, Did, GNB, accept_update, challenge, guti, update};
+use moving::{EAST, EAST_CELL, WEST, moving_config};
 use online::{HOST, accept, id};
 
 const NOTHING: [Did; 0] = [];
@@ -48,6 +53,8 @@ fn rest_as(identity: InactiveRnti) -> Downlink {
     Downlink::Rest {
         identity,
         update_every: UPDATE_EVERY,
+        neighbors: vec![],
+        chaining_count: ChainingCount::default(),
     }
 }
 
@@ -626,6 +633,107 @@ fn it_moves_without_its_gnb() {
     assert_eq!(bench.phone().gnb(), WEST);
     assert_eq!(bench.ping().last(), Some(&resumes(ResumeCause::Data)));
     assert_eq!(bench.phone().gnb(), EAST);
+}
+
+/// The first key of the phone, and what those for the gNBs of [`moving_config`] depend on.
+fn first_key() -> KGnb {
+    KGnb::derive(&challenge(1).1.k_amf, 0)
+}
+
+fn cell(gnb: NodeId) -> TargetCell {
+    TargetCell::new(if gnb == EAST { 3 } else { 1 }, 632_628).unwrap()
+}
+
+/// A phone that rests and may go to the gNB in the east, and has gone there.
+fn resting_in_the_east(chaining_count: u8) -> Bench {
+    let mut bench = Bench::online_with(moving_config());
+    let rest = Downlink::Rest {
+        identity: me(),
+        update_every: UPDATE_EVERY,
+        neighbors: vec![EAST],
+        chaining_count: chaining_count.try_into().unwrap(),
+    };
+    assert_eq!(bench.radio(rest), [RESTS]);
+    let did = bench.wait(Duration::from_secs(60));
+    let is_measured = |did: &Did| matches!(did, Did::Reported(Event::Measured { .. }));
+    assert!(did.iter().all(is_measured), "{did:?}");
+    assert_eq!(bench.phone().gnb(), EAST);
+    let saved = serde_json::to_string(&bench.sim).unwrap();
+    bench.sim = serde_json::from_str(&saved).unwrap();
+    bench
+}
+
+fn from_east(bench: &mut Bench, downlink: Downlink) -> Vec<Did> {
+    bench.send(EAST, Message::Downlink(downlink))
+}
+
+/// Has the gNB in the east send the phone back, which shows which key it has there.
+#[track_caller]
+fn assert_has_key_in_the_east(bench: &mut Bench, key: &KGnb, chaining_count: u8) {
+    let command = Downlink::HandOver {
+        to: WEST,
+        command: HandoverCommand {
+            identity: 9,
+            chaining_count: chaining_count.try_into().unwrap(),
+            has_new_key: false,
+        },
+        without: vec![],
+    };
+    from_east(bench, command);
+    let expected = Uplink::Arrive {
+        identity: 9,
+        code: *arrival_code(&key.for_target(cell(WEST))).as_bytes(),
+        stays: false,
+    };
+    assert_eq!(bench.sent, Some(expected));
+}
+
+/// TS 38.300 §9.2.2.3: within the area that its gNB told it, nobody has to know where it is.
+#[test]
+fn it_goes_to_another_gnb_without_a_word() {
+    let mut bench = resting_in_the_east(0);
+    // Only so that the gNB there can call it.
+    assert_eq!(bench.rests_at, Some((EAST, me())));
+    // It hears no call from where it was.
+    assert_eq!(bench.radio(Downlink::CallResting(me())), NOTHING);
+    let call = Downlink::CallResting(me());
+    assert_eq!(from_east(&mut bench, call), [resumes(ResumeCause::Called)]);
+    assert_eq!(bench.rests_at, None);
+    // TS 38.331 §5.3.13.3: it shows who it is with its present key.
+    let there = EAST_CELL.try_into().unwrap();
+    let code = *resume_code(&first_key(), 1, there, me()).as_bytes();
+    let resume = Uplink::Resume {
+        identity: me(),
+        cause: ResumeCause::Called,
+        code: Some(code),
+    };
+    assert_eq!(bench.sent, Some(resume));
+    assert_eq!(from_east(&mut bench, Downlink::Resumed), [RESUMED]);
+    // It has a new one from now on (TS 33.501 §6.8.2.1.3).
+    let key = first_key().for_target(cell(EAST));
+    assert_has_key_in_the_east(&mut bench, &key, 0);
+}
+
+/// The gNB can also let it rest on at once (TS 38.300 §9.2.2.5).
+#[test]
+fn it_rests_on_at_another_gnb() {
+    // With the next key of the AMF.
+    let mut bench = resting_in_the_east(1);
+    bench.ping();
+    bench.wait(Duration::ZERO);
+    assert_eq!(from_east(&mut bench, rest()), [resumes(ResumeCause::Data)]);
+    // This one let it rest, and knows it.
+    assert_eq!(bench.rests_at, None);
+    let resume = Uplink::Resume {
+        identity: me(),
+        cause: ResumeCause::Data,
+        code: None,
+    };
+    assert_eq!(bench.sent, Some(resume));
+    from_east(&mut bench, Downlink::Resumed);
+    let k_amf = challenge(1).1.k_amf;
+    let key = NextHop::first(&k_amf, &first_key()).for_target(cell(EAST));
+    assert_has_key_in_the_east(&mut bench, &key, 1);
 }
 
 /// While it waits for the answer of a gNB, it stays there.
