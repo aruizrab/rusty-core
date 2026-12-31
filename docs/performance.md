@@ -227,8 +227,9 @@ weekly trial, with faults and a restart of the AMF, took 4 to 5% less.
 - **`batch` needs less than `sim`,** because `sim` prints a line for each message, also if nobody reads them.
 - Not in the formula: `jsonl`, `profile_b`, [limits of the network](scenarios.md#limits-of-the-network), and what [contracts and policies](scenarios.md#policies-that-change) do.
 
-Measured on 31 December 2026 with the downloaded v0.5.0 for x86-64, and v0.4.0 was the same within 10%, on a shared cloud machine with 4 processors, an Intel Xeon. Each version
-has other numbers. To measure another one, in [a clone](../CONTRIBUTING.md#build-and-run):
+Measured on 31 December 2026 with the downloaded v0.5.0 for x86-64, on a shared cloud machine with 4 processors, an Intel Xeon. For
+v0.4.0, phones, packets and movement cost the same within 10%. To measure another version or machine, in
+[a clone](../CONTRIBUTING.md#build-and-run):
 
 ```sh
 scripts/measure-runs.py path/to/rusty-core --only batch,batch-events
