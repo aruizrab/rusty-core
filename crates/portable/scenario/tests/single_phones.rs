@@ -445,18 +445,16 @@ fn hints_speak_of_a_phone() {
         let hints = hints.into_iter().map(|hint| hint.message);
         hints.collect::<Vec<_>>()
     };
-    let unused =
-        ["driver", "second", "talker"].map(|name| format!("no phone has the profile {name}"));
-    assert_eq!(hints("gnb: a"), unused);
-    let mut expected = vec![
-        "`mobility` has no effect on this phone, because it does not say where it is, with `position`, \
-         `area` or `points`"
-            .to_owned(),
-    ];
-    expected.extend(unused);
-    assert_eq!(hints("gnb: a, mobility: {model: still}"), expected);
+    let without = "`mobility` has no effect on this phone, because it does not say where it is, with `position`, \
+                   `area` or `points`";
+    let [talker, second, driver] =
+        ["talker", "second", "driver"].map(|name| format!("no phone has the profile {name}"));
+    assert_eq!(hints("gnb: a"), [&*talker, &second, &driver]);
+    let moves = "gnb: a, mobility: {model: still}";
+    assert_eq!(hints(moves), [without, &talker, &second, &driver]);
     // The profile has it.
-    let of_profile = hints("gnb: a, profile: driver");
-    assert_eq!(of_profile.first(), expected.first());
-    assert!(!of_profile.contains(&"no phone has the profile driver".to_owned()));
+    assert_eq!(
+        hints("gnb: a, profile: driver"),
+        [without, &talker, &second]
+    );
 }
