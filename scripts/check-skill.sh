@@ -93,7 +93,7 @@ if not run(check, work).startswith(f"rusty-core {version}"):
 # A live core, as in section 4. Whatever it leaves running ends with its shell.
 (live,) = [block for block in blocks("sh") if "serve" in block]
 answers = run("trap 'kill $(jobs -p); wait' EXIT\n" + live, work)
-for part in ("run: run-1", "run: run-2", "phone-1", "visitor", "Registered"):
+for part in ("run: run-1", "run: run-2", "phone-1", "visitor", "Registered", "RECORDING_STATE_COMPLETE"):
     if part not in answers:
         problems.append(f"the live core of SKILL.md never answers with {part}")
 if not (work / "live/recording-1/manifest.json").exists():

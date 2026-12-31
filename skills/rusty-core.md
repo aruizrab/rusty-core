@@ -113,6 +113,10 @@ stop:
   next send something. If that fails, they wait longer each time, up to 10 minutes. A session that a step closed stays closed.
 - Leave time between steps that depend on each other, and before `stop`. Then late answers and retries still fit in.
 - Quote identifiers of digits only, such as `"000001"`.
+- **Cut a gNB off for a while:** `disconnect` alone lasts only about a second, then the gNB connects again. Add steps with `do: drop` and the
+  same `at`, `for: 10s` and `who: {interface: n2, from: gnb-1}`, and three more: `to: gnb-1`, and both with `n3`. The gNB asks for its connection every
+  5 s, so it can be back up to that much later than the end of the cut. More on faults: `grep -n -A 60 '^## Faults' references/docs/scenarios.md`.
+- A fault can strike nothing, for example because no message came by. Section 5 has a query for what each one struck.
 - Before you promise something, search `references/docs/scenarios.md` for it. If it is not there, this version cannot do it. Say so,
   and do not replace it with something similar without telling the user.
 
@@ -162,7 +166,8 @@ look at it, think, and change it. If somebody else has started the core, ask for
 # Start it, once. It goes on until you end it, so start it in the background.
 (umask 077 && head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n' >token)
 printf 'format: 1\ntoken_file: token\nrecordings: {directory: live}\n' >server.yaml
-rusty-core serve server.yaml >serve.log 2>&1 &
+nohup rusty-core serve server.yaml >serve.log 2>&1 &
+echo $! >serve.pid                         # To end it: kill "$(cat serve.pid)"
 export RUSTY_CORE_TOKEN_FILE=$PWD/token    # Again in each new shell. RUSTY_CORE_ADDRESS is for another address or port.
 until rusty-core call hello >hello.txt; do sleep 1; done
 
@@ -175,14 +180,17 @@ rusty-core call list-nodes run=run-1 kinds=NODE_KIND_PHONE names=phone-1
 cat >change.yaml <<'YAML'
 phones:
   visitor: {supi: imsi-999700000000099, gnb: gnb-1}
+groups:
+  more: {count: 5, first_supi: imsi-999700000002001, gnbs: [gnb-1], open_session_after: 1s}
 timeline:
   slow-n2: {at: 0s, for: 2s, do: delay, who: {interface: n2}, by: 20ms}
   visitor-comes: {at: 100ms, do: register, who: visitor}
+  more-come: {at: 200ms, do: register, who: more}
 YAML
 rusty-core call change-run run=run-1 change=@change.yaml
 rusty-core call step run=run-1 messages=5
 rusty-core call save-run run=run-1 --to saved.json          # A new file. With restore-run, a run goes on from it.
-rusty-core call fork-run run=run-1                          # run-2 is in the same place. Try something there, and compare.
+rusty-core call fork-run run=run-1                          # run-2 is in the same place, but not recorded.
 rusty-core call play run=run-1 until_ns=8000000000
 until rusty-core call get-run run=run-1 | grep -E '^state: RUN_STATE_(PAUSED|ENDED|FAILED)'; do sleep 1; done
 rusty-core call stream-events run=run-1 stop_at_newest=true filter.nodes=visitor filter.kinds=reported
@@ -199,9 +207,14 @@ rusty-core call delete-run run=run-1
 - Events are the rows of `events.parquet`, with the same names, so ask a filter for `kind`, node, interface or `name`. Without one, there can be
   hundreds of thousands. For anything that needs counting, record the run and query the dataset.
 - **If the user wants to know whether you find a fault by yourself**, use `stream-events`, and not `stream-labeled-events`, which tells the truth.
+- **What if?** To compare two ways to go on, pause, then `save-run` *before* the change, and make the second run with
+  `restore-run snapshot=@saved.json record=true`. It repeats everything up to there, so both runs have a complete recording. Wait until it is no longer
+  `RUN_STATE_RESTORING`. A fork is quicker, but it is not recorded until you say so, and then lacks what was before.
+- What the network noticed: the `reported` rows of `amf`, `smf`, `upf` and the gNBs after the change, compared with those of the run without it.
 - Names of new phones and steps have to be new in the run. A change with a mistake changes nothing, and the error names its line.
 - Recordings stay on the machine of the core, in the directory of its configuration. A recording that starts later lacks what was before.
-- Runs are gone when `serve` ends, so save what you need. End only a `serve` that you started, with `kill` and its process number.
+- Runs are gone when `serve` ends, so save what you need. End only a `serve` that you started. If it should stay for the user, say how to
+  reach it and how to end it, and let the run play with `speed=1` and a late `stop`.
 - With `--json`, an answer is JSON on one line, and each event too, for `jq` or Python. Numbers of 64 bits are text there.
 - Exit code 1 is a call that failed, with the reason on standard error, and 2 one that does not exist or has a wrong field.
 
