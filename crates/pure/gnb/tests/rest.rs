@@ -301,11 +301,18 @@ fn the_amf_learns_what_it_asks_for() {
         resume(&mut bench, ResumeCause::Data),
         resumed(ResumeCause::Data)
     );
+    // The phone is connected, so the answer says it all.
+    assert_eq!(bench.amf(ask(once)), answered(Some(RrcState::Connected)));
+    assert_eq!(bench.run_until(at(8)), rest());
+    assert_eq!(
+        resume(&mut bench, ResumeCause::Data),
+        resumed(ResumeCause::Data)
+    );
     let each = Some(InactiveReports::Each);
     assert_eq!(bench.amf(ask(each)), answered(Some(RrcState::Connected)));
     let stop = Some(InactiveReports::Stop);
     assert_eq!(bench.amf(ask(stop)), answered(Some(RrcState::Connected)));
-    assert_eq!(bench.run_until(at(8)), rest());
+    assert_eq!(bench.run_until(at(10)), rest());
 }
 
 /// A change that does not mention reports leaves them as they are.
