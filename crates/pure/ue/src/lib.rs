@@ -1179,6 +1179,11 @@ impl Node for Phone {
                     self.hear_second(downlink, ctx);
                 }
                 Message::NotSent(uplink) => self.send_there(from, uplink, ctx),
+                Message::Downlink(Downlink::Data {
+                    session, packet, ..
+                }) if self.is_late_data(from, ctx.now()) => {
+                    self.receive_packet(session, &packet, ctx);
+                }
                 Message::Downlink(_) | Message::Uplink(_) => {
                     ctx.emit(|| Event::Unexpected { from });
                 }

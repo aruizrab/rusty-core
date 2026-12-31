@@ -27,7 +27,7 @@ use rusty_core_codec::{
 };
 use rusty_core_crypto::key::KGnb;
 use rusty_core_node::{NodeId, TimerId};
-use rusty_core_types::{PduSessionId, Teid};
+use rusty_core_types::PduSessionId;
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -58,8 +58,8 @@ pub(crate) struct Fetch {
     timer: TimerId,
 }
 
-/// A packet and the tunnel from which it came.
-pub(crate) type Waiting = (Teid, TunnelDatagram);
+/// A packet for this session. Its tunnel can change meanwhile.
+pub(crate) type Waiting = (PduSessionId, TunnelDatagram);
 
 /// Refuses a request about a phone.
 fn refuse(
@@ -425,14 +425,14 @@ impl Gnb {
     pub(crate) fn keeps_for_new_gnb(
         &mut self,
         id: RanUeNgapId,
-        tunnel: Teid,
+        session: PduSessionId,
         datagram: &TunnelDatagram,
     ) -> bool {
         let leaving = self.rests.leaving.get_mut(&id);
         let Some(packets) = leaving.filter(|it| it.len() < MAX_PACKETS) else {
             return false;
         };
-        packets.push((tunnel, datagram.clone()));
+        packets.push((session, datagram.clone()));
         true
     }
 
@@ -455,7 +455,7 @@ impl Gnb {
             let wanted = wanted.map(|it| (it.session, it.forwarding.as_ref()));
             self.forward_to(gnb, phone, id, &wanted.collect::<Vec<_>>());
         }
-        self.pass_on(packets, ctx);
+        self.resend(id, packets, ctx);
     }
 
     /// The connection of a phone ends before its new gNB has said where it wants the packets.
@@ -467,10 +467,11 @@ impl Gnb {
     }
 
     /// Goes on with packets that had to wait.
-    pub(crate) fn pass_on(&mut self, packets: Vec<Waiting>, ctx: &mut Ctx<'_>) {
-        for (tunnel, datagram) in packets {
+    pub(crate) fn resend(&mut self, id: RanUeNgapId, packets: Vec<Waiting>, ctx: &mut Ctx<'_>) {
+        for (session, datagram) in packets {
+            let tunnel = self.sessions.get(id, session).map(|data| data.downlink);
             // It was read before.
-            if let Ok(packet) = Packet::decode(&datagram.octets) {
+            if let Some((tunnel, packet)) = tunnel.zip(Packet::decode(&datagram.octets).ok()) {
                 self.receive_for_phone(tunnel, &packet, &datagram, ctx);
             }
         }
