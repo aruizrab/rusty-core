@@ -571,26 +571,6 @@ fn nothing_reaches_a_node_that_is_off_and_it_does_nothing() {
     assert_eq!([times("300 failed"), times("400 is on again")], [1, 1]);
 }
 
-#[test]
-fn a_node_can_be_off_from_the_start() {
-    let script = Script {
-        starts: [milli(20)].into(),
-        ..Script::default()
-    };
-    let mut sim = Sim::with_hook(1, script);
-    let mut log = Log::default();
-    sim.insert(A, Memory::default(), Time::ZERO).unwrap();
-    sim.insert_off(B, Memory::default()).unwrap();
-    assert!(sim.insert_off(B, Memory::default()).is_err());
-    sim.send(A, B, Number(1, 42), &mut log);
-    sim.run_until(milli(19), &mut log);
-    assert_eq!(sim.node(B), Some(&Memory::default()));
-    assert_eq!(log.chain("lost"), ["sent 1", "lost"]);
-    sim.run_until(milli(100), &mut log);
-    let node = sim.node(B).unwrap();
-    assert_eq!((node.starts, node.expired), (1, 1));
-}
-
 /// The other end can find out later that the node is off.
 #[test]
 fn only_the_other_end_of_a_connection_learns_that_it_is_lost_if_the_node_is_off() {

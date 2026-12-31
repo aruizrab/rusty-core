@@ -69,6 +69,8 @@ pub(crate) struct Core<'a> {
     pub(crate) periodic_update: Option<Duration>,
     /// After how long without a packet a data session gives its radio back, if at all.
     pub(crate) session_inactivity_timer: Option<Duration>,
+    /// Whether gNBs may let phones rest.
+    pub(crate) rest: amf::Rest,
     pub(crate) subscribers: BTreeMap<Supi, Subscriber>,
     pub(crate) home_network_keys: BTreeMap<NonZeroU8, HomeNetworkKey>,
     /// The gNBs that may attach, or all.
@@ -103,6 +105,7 @@ impl Core<'_> {
             ciphering,
             periodic_update,
             session_inactivity_timer,
+            rest,
             subscribers,
             home_network_keys,
             allowed_gnbs,
@@ -132,6 +135,7 @@ impl Core<'_> {
             pcf: has_pcf.then_some(PCF),
             smfs: user_plane::smf_choices(slices, SMF, &upfs),
             limits,
+            rest,
         })?;
         let ausf = Ausf::new(ausf::Config {
             udm: UDM,

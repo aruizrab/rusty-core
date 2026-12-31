@@ -75,6 +75,18 @@ service ControlService {
     option (google.api.http) = {post: "/v1alpha1/runs:restore" body: "*"};
   }
 
+  // Records everything that happens in a run from now on. That is a dataset like those of the
+  // command `sim`. It ends with StopRecording, with the run, or at a limit, after which the run goes
+  // on. The files stay on the machine of the core, where only whoever started it decides their
+  // place. A fork of the run is not recorded.
+  rpc StartRecording(StartRecordingRequest) returns (Run) {
+    option (google.api.http) = {post: "/v1alpha1/runs/{run}:startRecording" body: "*"};
+  }
+  // Ends the recording of a run, which goes on as before. Does nothing if it is not recorded.
+  rpc StopRecording(StopRecordingRequest) returns (Run) {
+    option (google.api.http) = {post: "/v1alpha1/runs/{run}:stopRecording" body: "*"};
+  }
+
   // The nodes of a run and their state at this moment, page by page.
   rpc ListNodes(ListNodesRequest) returns (ListNodesResponse) {
     option (google.api.http) = {get: "/v1alpha1/runs/{run}/nodes"};
@@ -126,6 +138,8 @@ enum Capability {
   CAPABILITY_SAVE = 4;
   // ChangeRun.
   CAPABILITY_CHANGE = 5;
+  // StartRecording, StopRecording, and `record` in CreateRun and RestoreRun.
+  CAPABILITY_RECORD = 6;
 }
 
 // What the core refuses to go beyond, so that no caller can use up the machine.
@@ -141,7 +155,7 @@ message Limits {
   uint64 event_octets = 4;
   // gNBs in one run.
   uint32 gnbs = 5;
-  // Steps in one run that strike messages, or that restart or disconnect a node.
+  // Steps in one run that strike messages, or that restart, switch off or disconnect a node.
   uint32 faults = 6;
   // Points on the way of phones that move along a path.
   uint32 points = 7;
@@ -162,6 +176,11 @@ message Limits {
   uint64 seconds = 14;
   // How much memory one run may take, roughly: its phones, what waits in it and the events that are kept.
   uint64 memory_octets = 15;
+  // How much disk space one recording may take, roughly. It ends there. 0 if this core does not
+  // record.
+  uint64 recording_octets = 16;
+  // How much disk space all recordings may take, also those that were made before.
+  uint64 all_recordings_octets = 17;
 }
 
 // Limits of one run, each at least 1 and at most as in Limits, which counts for those that are absent.
@@ -174,12 +193,16 @@ message RunLimits {
   optional uint64 seconds = 3;
   // Octets of memory for its phones, what waits in it and the events that are kept, roughly.
   optional uint64 memory_octets = 4;
+  // Octets on the disk for each recording of it, roughly. It ends there, and the run goes on.
+  optional uint64 recording_octets = 5;
 }
 
 message CreateRunRequest {
   // The content of a scenario file, as in docs/scenarios.md. Its section `capture` changes
-  // nothing here but how often the core measures.
+  // nothing here but how often the core measures, and what a recording has.
   string scenario = 1;
+  // Record it from its start, as StartRecording does. If that is not possible, there is no run.
+  bool record = 3;
   // To allow less than this core does.
   RunLimits limits = 2;
 }
@@ -216,8 +239,41 @@ message Run {
   string parent = 15;
   // How often something was added to it. If it is not 0, the scenario alone gives another run.
   uint32 changes = 16;
-  // What it may use.
+  // The recording that goes on, or else the last one. Absent if there was none.
+  Recording recording = 18;
+  // What it may use. `recording_octets` is absent if this core does not record.
   RunLimits limits = 17;
+}
+
+// A dataset that the core writes while a run goes on.
+message Recording {
+  // The name of its directory on the machine of the core, among the others.
+  string name = 1;
+  RecordingState state = 2;
+  // The virtual time at which it began, in nanoseconds. Its files say what there was then.
+  uint64 since_ns = 3;
+  // The virtual time at which it ended. Absent while it goes on.
+  optional uint64 until_ns = 4;
+  // How much disk space it takes, roughly.
+  uint64 octets = 5;
+  // The hash of its manifest once it is complete, which proves all of its files.
+  string sha256 = 6;
+  // Why it failed. Empty if it did not.
+  string problem = 7;
+  // What is wrong in it, as its `validation.json` says. Empty if it is valid or not complete.
+  repeated string invalid = 8;
+}
+
+enum RecordingState {
+  RECORDING_STATE_UNSPECIFIED = 0;
+  // It goes on.
+  RECORDING_STATE_RECORDING = 1;
+  // It ended because the run did, or because of StopRecording.
+  RECORDING_STATE_COMPLETE = 2;
+  // It is complete too, but ended at a limit: its size, or how much of the disk has to stay free.
+  RECORDING_STATE_FULL = 3;
+  // It ended for the reason in `problem`, and may lack files. The run goes on.
+  RECORDING_STATE_FAILED = 4;
 }
 
 enum RunState {
@@ -311,8 +367,18 @@ message SavedRun {
 message RestoreRunRequest {
   // The content of the file.
   string snapshot = 1;
+  // Record it, with everything from its start. If that is not possible, there is no run.
+  bool record = 3;
   // To allow less than this core does. A saved run knows no limits.
   RunLimits limits = 2;
+}
+
+message StartRecordingRequest {
+  string run = 1;
+}
+
+message StopRecordingRequest {
+  string run = 1;
 }
 
 message ListNodesRequest {

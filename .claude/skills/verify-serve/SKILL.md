@@ -39,4 +39,6 @@ If something else uses the port, set another with `listen` in a configuration.
 - **Calls:** a missing, repeated, unknown or huge field, JSON that is none, a wrong verb or path, a run that is gone.
 - **Order:** play twice, pause what has ended, delete a run while it plays or somebody streams it, more runs than the limit.
 - **Clients:** many at once, one that stops reading, one that goes away in the middle, one that sends nothing.
+- **Recordings:** no configuration, a full or missing disk, limits that are reached, a run that is deleted or a core that ends
+  while it records, two servers with the same directory.
 - **Configuration:** wrong values, missing files, a certificate that does not fit its key, a port that is in use.

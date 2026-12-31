@@ -49,6 +49,8 @@ fn release(ue_ids: UeNgapIds) -> ngap::UeContextReleaseCommand {
 
 fn context_request(amf: u64, ran: u32) -> ngap::InitialContextSetupRequest {
     ngap::InitialContextSetupRequest {
+        assistance: None,
+        reports: None,
         amf_ue_id: amf_id(amf),
         ran_ue_id: ran.into(),
         guami: "999-70-010041".parse().expect("an identity"),
