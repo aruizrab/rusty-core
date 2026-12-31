@@ -23,7 +23,7 @@ use rusty_core_codec::{
 };
 use rusty_core_gnb::{DataSession, Downlink, Event, Gnb, ReleaseReason, Uplink};
 use rusty_core_node::NodeId;
-use rusty_core_types::{Qfi, SmallMap, Teid};
+use rusty_core_types::{Qfi, Teid};
 
 const REPEATED: Cause = Cause::RadioNetwork(CauseRadioNetwork::MultiplePduSessionIdInstances);
 const INVALID_QOS: Cause = Cause::RadioNetwork(CauseRadioNetwork::InvalidQosCombination);
@@ -117,8 +117,7 @@ fn sets_up_a_session() {
         uplink: uplink(),
         ambr: wanted().ambr,
         flows: wanted().flows,
-        used: SmallMap::default(),
-        gone: Vec::new(),
+        more: None,
     };
     let found: Vec<_> = bench.gnb().data_sessions(PHONE).collect();
     assert_eq!(found, [(session(5), &expected)]);
