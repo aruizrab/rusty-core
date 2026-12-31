@@ -858,7 +858,7 @@ impl Gnb {
         &mut self,
         phone: NodeId,
         identity: u16,
-        code: [u8; 4],
+        (code, stays): ([u8; 4], bool),
         ctx: &mut Ctx<'_>,
     ) {
         let is_here = self.connections.of_phone(phone).is_some() || self.guests.is_here(phone);
@@ -868,7 +868,9 @@ impl Gnb {
         } else {
             Event::Unexpected { from: phone }
         };
-        if is_here && !is_expected {
+        // One that keeps its first gNB can have been told since then to come here for good. A release would end
+        // that, so it only gets no answer (T304, TS 38.331 §5.3.5.8.3).
+        if (is_here || stays) && !is_expected {
             ctx.emit(|| refused);
             return;
         }

@@ -68,6 +68,9 @@ const _: () = assert!(
 );
 
 /// What nodes send each other.
+///
+/// Large ones have memory of their own, because a run moves each message many times, and most of
+/// them are user packets.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Message {
     /// The octets of one NGAP message, between a gNB and the AMF.
@@ -76,19 +79,19 @@ pub enum Message {
     /// No node sends this. It is for whoever carries N2, who has to tell both ends.
     N2Lost,
     /// Between the AMF and an SMF that asks it.
-    Namf(namf::Message),
+    Namf(Box<namf::Message>),
     /// Between the AMF and the AUSF.
-    Nausf(nausf::Message),
+    Nausf(Box<nausf::Message>),
     /// Between the AMF and the NSSF.
-    Nnssf(nnssf::Message),
+    Nnssf(Box<nnssf::Message>),
     /// Between the PCF and an SMF or the AMF.
-    Npcf(npcf::Message),
+    Npcf(Box<npcf::Message>),
     /// Between the AMF and the equipment identity register.
     Neir(neir::Message),
     /// Between the AMF and an SMF, about its sessions.
-    Nsmf(nsmf::Message),
+    Nsmf(Box<nsmf::Message>),
     /// Between the UDM and a function that asks it.
-    Nudm(nudm::Message),
+    Nudm(Box<nudm::Message>),
     /// The octets of one PFCP message, between an SMF and a UPF.
     N4(Datagram),
     /// The octets of one GTP-U packet, between a gNB and a UPF.
@@ -121,6 +124,11 @@ pub enum Message {
     GnbCommand(gnb::Command),
 }
 
+const _: () = assert!(
+    size_of::<Message>() <= 80,
+    "it takes time each time that a message moves"
+);
+
 impl Message {
     /// The slice that it tells the NSSF to take away.
     #[must_use]
@@ -136,13 +144,13 @@ impl HideKeys for Message {
     fn without_keys(&self) -> Self {
         match self {
             Self::N2(octets) => Self::N2(ngap::without_keys(octets)),
-            Self::Namf(message) => Self::Namf(message.without_keys()),
-            Self::Nausf(message) => Self::Nausf(message.without_keys()),
-            Self::Nnssf(message) => Self::Nnssf(message.without_keys()),
-            Self::Npcf(message) => Self::Npcf(message.without_keys()),
+            Self::Namf(message) => Self::Namf(Box::new(message.without_keys())),
+            Self::Nausf(message) => Self::Nausf(Box::new(message.without_keys())),
+            Self::Nnssf(message) => Self::Nnssf(Box::new(message.without_keys())),
+            Self::Npcf(message) => Self::Npcf(Box::new(message.without_keys())),
             Self::Neir(message) => Self::Neir(message.without_keys()),
-            Self::Nsmf(message) => Self::Nsmf(message.without_keys()),
-            Self::Nudm(message) => Self::Nudm(message.without_keys()),
+            Self::Nsmf(message) => Self::Nsmf(Box::new(message.without_keys())),
+            Self::Nudm(message) => Self::Nudm(Box::new(message.without_keys())),
             Self::N4(datagram) => Self::N4(datagram.without_keys()),
             Self::N3(datagram) => Self::N3(datagram.without_keys()),
             Self::XnU(datagram) => Self::XnU(datagram.without_keys()),
@@ -409,12 +417,12 @@ fn to_amf(message: Message) -> Option<amf::Message> {
     match message {
         Message::N2(octets) => Some(amf::Message::N2(octets)),
         Message::N2Lost => Some(amf::Message::N2Lost),
-        Message::Namf(message) => Some(amf::Message::Namf(message)),
-        Message::Nausf(message) => Some(amf::Message::Nausf(message)),
-        Message::Nnssf(message) => Some(amf::Message::Nnssf(message)),
-        Message::Npcf(message) => Some(amf::Message::Npcf(message)),
-        Message::Nsmf(message) => Some(amf::Message::Nsmf(message)),
-        Message::Nudm(message) => Some(amf::Message::Nudm(message)),
+        Message::Namf(message) => Some(amf::Message::Namf(*message)),
+        Message::Nausf(message) => Some(amf::Message::Nausf(*message)),
+        Message::Nnssf(message) => Some(amf::Message::Nnssf(*message)),
+        Message::Npcf(message) => Some(amf::Message::Npcf(*message)),
+        Message::Nsmf(message) => Some(amf::Message::Nsmf(*message)),
+        Message::Nudm(message) => Some(amf::Message::Nudm(*message)),
         Message::Neir(message) => Some(amf::Message::Neir(message)),
         Message::AmfCommand(command) => Some(amf::Message::Command(command)),
         Message::Xn(_)
@@ -436,8 +444,8 @@ fn to_amf(message: Message) -> Option<amf::Message> {
 
 fn to_ausf(message: Message) -> Option<ausf::Message> {
     match message {
-        Message::Nausf(message) => Some(ausf::Message::Nausf(message)),
-        Message::Nudm(message) => Some(ausf::Message::Nudm(message)),
+        Message::Nausf(message) => Some(ausf::Message::Nausf(*message)),
+        Message::Nudm(message) => Some(ausf::Message::Nudm(*message)),
         Message::N2(_)
         | Message::N2Lost
         | Message::Nnssf(_)
@@ -465,7 +473,7 @@ fn to_ausf(message: Message) -> Option<ausf::Message> {
 
 fn to_udm(message: Message) -> Option<udm::Message> {
     match message {
-        Message::Nudm(message) => Some(message),
+        Message::Nudm(message) => Some(*message),
         Message::N2(_)
         | Message::N2Lost
         | Message::Xn(_)
@@ -494,7 +502,7 @@ fn to_udm(message: Message) -> Option<udm::Message> {
 
 fn to_nssf(message: Message) -> Option<nssf::Message> {
     match message {
-        Message::Nnssf(message) => Some(nssf::Message::Nnssf(message)),
+        Message::Nnssf(message) => Some(nssf::Message::Nnssf(*message)),
         Message::NssfCommand(command) => Some(nssf::Message::Command(command)),
         Message::N2(_)
         | Message::N2Lost
@@ -523,7 +531,7 @@ fn to_nssf(message: Message) -> Option<nssf::Message> {
 
 fn to_pcf(message: Message) -> Option<pcf::Message> {
     match message {
-        Message::Npcf(message) => Some(pcf::Message::Npcf(message)),
+        Message::Npcf(message) => Some(pcf::Message::Npcf(*message)),
         Message::PcfCommand(command) => Some(pcf::Message::Command(command)),
         Message::N2(_)
         | Message::N2Lost
@@ -581,10 +589,10 @@ fn to_eir(message: Message) -> Option<eir::Message> {
 
 fn to_smf(message: Message) -> Option<smf::Message> {
     match message {
-        Message::Namf(message) => Some(smf::Message::Namf(message)),
-        Message::Nsmf(message) => Some(smf::Message::Nsmf(message)),
-        Message::Nudm(message) => Some(smf::Message::Nudm(message)),
-        Message::Npcf(message) => Some(smf::Message::Npcf(message)),
+        Message::Namf(message) => Some(smf::Message::Namf(*message)),
+        Message::Nsmf(message) => Some(smf::Message::Nsmf(*message)),
+        Message::Nudm(message) => Some(smf::Message::Nudm(*message)),
+        Message::Npcf(message) => Some(smf::Message::Npcf(*message)),
         Message::N4(datagram) => Some(smf::Message::N4(datagram)),
         Message::SmfCommand(command) => Some(smf::Message::Command(command)),
         Message::N2(_)
@@ -854,9 +862,13 @@ fn downlink_to_phone(downlink: Downlink) -> ue::Downlink {
         Downlink::Rest {
             identity,
             update_every,
+            neighbors,
+            chaining_count,
         } => ue::Downlink::Rest {
             identity,
             update_every,
+            neighbors,
+            chaining_count,
         },
         Downlink::CallResting(identity) => ue::Downlink::CallResting(identity),
         Downlink::Resumed => ue::Downlink::Resumed,
@@ -910,9 +922,13 @@ fn downlink_from_phone(downlink: ue::Downlink) -> Downlink {
         ue::Downlink::Rest {
             identity,
             update_every,
+            neighbors,
+            chaining_count,
         } => Downlink::Rest {
             identity,
             update_every,
+            neighbors,
+            chaining_count,
         },
         ue::Downlink::CallResting(identity) => Downlink::CallResting(identity),
         ue::Downlink::Resumed => Downlink::Resumed,
@@ -960,8 +976,13 @@ fn uplink_from_phone(uplink: ue::Uplink) -> Uplink {
         ue::Uplink::UsesSecond { identity } => Uplink::UsesSecond { identity },
         ue::Uplink::LostSecond { identity } => Uplink::LostSecond { identity },
         ue::Uplink::Listen(identity) => Uplink::Listen(identity),
-        ue::Uplink::Resume { identity, cause } => Uplink::Resume {
+        ue::Uplink::Resume {
             identity,
+            cause,
+            code,
+        } => Uplink::Resume {
+            identity,
+            code,
             cause: match cause {
                 ue::ResumeCause::Called => gnb::ResumeCause::Called,
                 ue::ResumeCause::Signaling => gnb::ResumeCause::Signaling,
@@ -969,6 +990,8 @@ fn uplink_from_phone(uplink: ue::Uplink) -> Uplink {
                 ue::ResumeCause::Update => gnb::ResumeCause::Update,
             },
         },
+        ue::Uplink::ListenForCall(identity) => Uplink::ListenForCall(identity),
+        ue::Uplink::StopListeningForCall(identity) => Uplink::StopListeningForCall(identity),
         ue::Uplink::StopListening(identity) => Uplink::StopListening(identity),
         ue::Uplink::Silence => Uplink::Silence,
         ue::Uplink::Release => Uplink::Release,
@@ -1013,8 +1036,13 @@ fn uplink_to_phone(uplink: Uplink) -> ue::Uplink {
         Uplink::UsesSecond { identity } => ue::Uplink::UsesSecond { identity },
         Uplink::LostSecond { identity } => ue::Uplink::LostSecond { identity },
         Uplink::Listen(identity) => ue::Uplink::Listen(identity),
-        Uplink::Resume { identity, cause } => ue::Uplink::Resume {
+        Uplink::Resume {
             identity,
+            cause,
+            code,
+        } => ue::Uplink::Resume {
+            identity,
+            code,
             cause: match cause {
                 gnb::ResumeCause::Called => ue::ResumeCause::Called,
                 gnb::ResumeCause::Signaling => ue::ResumeCause::Signaling,
@@ -1022,6 +1050,8 @@ fn uplink_to_phone(uplink: Uplink) -> ue::Uplink {
                 gnb::ResumeCause::Update => ue::ResumeCause::Update,
             },
         },
+        Uplink::ListenForCall(identity) => ue::Uplink::ListenForCall(identity),
+        Uplink::StopListeningForCall(identity) => ue::Uplink::StopListeningForCall(identity),
         Uplink::StopListening(identity) => ue::Uplink::StopListening(identity),
         Uplink::Silence => ue::Uplink::Silence,
         Uplink::Release => ue::Uplink::Release,
@@ -1034,13 +1064,13 @@ impl From<amf::Message> for Message {
             amf::Message::Command(command) => Self::AmfCommand(command),
             amf::Message::N2(octets) => Self::N2(octets),
             amf::Message::N2Lost => Self::N2Lost,
-            amf::Message::Namf(message) => Self::Namf(message),
-            amf::Message::Nausf(message) => Self::Nausf(message),
+            amf::Message::Namf(message) => Self::Namf(Box::new(message)),
+            amf::Message::Nausf(message) => Self::Nausf(Box::new(message)),
             amf::Message::Neir(message) => Self::Neir(message),
-            amf::Message::Nnssf(message) => Self::Nnssf(message),
-            amf::Message::Npcf(message) => Self::Npcf(message),
-            amf::Message::Nsmf(message) => Self::Nsmf(message),
-            amf::Message::Nudm(message) => Self::Nudm(message),
+            amf::Message::Nnssf(message) => Self::Nnssf(Box::new(message)),
+            amf::Message::Npcf(message) => Self::Npcf(Box::new(message)),
+            amf::Message::Nsmf(message) => Self::Nsmf(Box::new(message)),
+            amf::Message::Nudm(message) => Self::Nudm(Box::new(message)),
         }
     }
 }
@@ -1073,7 +1103,7 @@ impl From<nssf::Message> for Message {
     fn from(message: nssf::Message) -> Self {
         match message {
             nssf::Message::Command(command) => Self::NssfCommand(command),
-            nssf::Message::Nnssf(message) => Self::Nnssf(message),
+            nssf::Message::Nnssf(message) => Self::Nnssf(Box::new(message)),
         }
     }
 }
@@ -1096,7 +1126,7 @@ impl From<pcf::Message> for Message {
     fn from(message: pcf::Message) -> Self {
         match message {
             pcf::Message::Command(command) => Self::PcfCommand(command),
-            pcf::Message::Npcf(message) => Self::Npcf(message),
+            pcf::Message::Npcf(message) => Self::Npcf(Box::new(message)),
         }
     }
 }
@@ -1110,15 +1140,15 @@ impl From<Command> for Message {
 impl From<ausf::Message> for Message {
     fn from(message: ausf::Message) -> Self {
         match message {
-            ausf::Message::Nausf(message) => Self::Nausf(message),
-            ausf::Message::Nudm(message) => Self::Nudm(message),
+            ausf::Message::Nausf(message) => Self::Nausf(Box::new(message)),
+            ausf::Message::Nudm(message) => Self::Nudm(Box::new(message)),
         }
     }
 }
 
 impl From<udm::Message> for Message {
     fn from(message: udm::Message) -> Self {
-        Self::Nudm(message)
+        Self::Nudm(Box::new(message))
     }
 }
 
@@ -1127,10 +1157,10 @@ impl From<smf::Message> for Message {
         match message {
             smf::Message::Command(command) => Self::SmfCommand(command),
             smf::Message::N4(datagram) => Self::N4(datagram),
-            smf::Message::Nsmf(message) => Self::Nsmf(message),
-            smf::Message::Namf(message) => Self::Namf(message),
-            smf::Message::Npcf(message) => Self::Npcf(message),
-            smf::Message::Nudm(message) => Self::Nudm(message),
+            smf::Message::Nsmf(message) => Self::Nsmf(Box::new(message)),
+            smf::Message::Namf(message) => Self::Namf(Box::new(message)),
+            smf::Message::Npcf(message) => Self::Npcf(Box::new(message)),
+            smf::Message::Nudm(message) => Self::Nudm(Box::new(message)),
         }
     }
 }

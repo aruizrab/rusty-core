@@ -20,9 +20,9 @@ use common::{
 };
 use rusty_core_codec::{
     ngap::{
-        self, Cause, CauseRadioNetwork, CellIdentity, InactiveAssistance, InactiveReports,
-        InitialContextSetupRequest, KGnb, ListedSession, NasNonDeliveryIndication, PeriodicUpdate,
-        RrcInactiveTransitionReport, RrcState, UeContextModificationRequest,
+        self, Cause, CauseRadioNetwork, CellIdentity, ChainingCount, InactiveAssistance,
+        InactiveReports, InitialContextSetupRequest, KGnb, ListedSession, NasNonDeliveryIndication,
+        PeriodicUpdate, RrcInactiveTransitionReport, RrcState, UeContextModificationRequest,
         UeContextModificationResponse, UeContextReleaseCommand, UeContextReleaseRequest, UeNgapIds,
         UserLocation,
     },
@@ -94,6 +94,8 @@ fn rest() -> [Did; 2] {
     let command = Downlink::Rest {
         identity: rnti(),
         update_every: Duration::from_secs(HALF_AN_HOUR),
+        neighbors: vec![],
+        chaining_count: ChainingCount::default(),
     };
     [
         Did::ToPhone(PHONE, command),
@@ -122,7 +124,13 @@ fn call() -> [Did; 2] {
 
 fn resume(bench: &mut Bench, cause: ResumeCause) -> Vec<Did> {
     let identity = rnti();
-    bench.phone(PHONE, Uplink::Resume { identity, cause })
+    let code = None;
+    let uplink = Uplink::Resume {
+        identity,
+        cause,
+        code,
+    };
+    bench.phone(PHONE, uplink)
 }
 
 fn resumed(cause: ResumeCause) -> [Did; 2] {
@@ -131,6 +139,7 @@ fn resumed(cause: ResumeCause) -> [Did; 2] {
         Did::Reported(Event::PhoneResumed {
             phone: PHONE,
             cause,
+            from: None,
         }),
     ]
 }
@@ -292,11 +301,18 @@ fn the_amf_learns_what_it_asks_for() {
         resume(&mut bench, ResumeCause::Data),
         resumed(ResumeCause::Data)
     );
+    // The phone is connected, so the answer says it all.
+    assert_eq!(bench.amf(ask(once)), answered(Some(RrcState::Connected)));
+    assert_eq!(bench.run_until(at(8)), rest());
+    assert_eq!(
+        resume(&mut bench, ResumeCause::Data),
+        resumed(ResumeCause::Data)
+    );
     let each = Some(InactiveReports::Each);
     assert_eq!(bench.amf(ask(each)), answered(Some(RrcState::Connected)));
     let stop = Some(InactiveReports::Stop);
     assert_eq!(bench.amf(ask(stop)), answered(Some(RrcState::Connected)));
-    assert_eq!(bench.run_until(at(8)), rest());
+    assert_eq!(bench.run_until(at(10)), rest());
 }
 
 /// A change that does not mention reports leaves them as they are.
@@ -543,7 +559,12 @@ fn an_unknown_phone_has_to_connect_anew() {
     let mut bench = resting();
     let identity = InactiveRnti::new(2, 0);
     let cause = ResumeCause::Data;
-    let did = bench.phone(PHONE, Uplink::Resume { identity, cause });
+    let uplink = Uplink::Resume {
+        identity,
+        cause,
+        code: None,
+    };
+    let did = bench.phone(PHONE, uplink);
     assert_eq!(did, refused);
     // The gNB does not know who that was.
     assert_eq!(resume(&mut bench, cause), resumed(cause));
@@ -795,4 +816,35 @@ fn nothing_stays_of_a_phone_that_does_not_arrive() {
     assert_ne!(known(&bench), serde_json::json!({}));
     bench.run_until(at(3600));
     assert_eq!(known(&bench), serde_json::json!({}));
+}
+
+/// TS 38.413 §8.4.4.2: the state of a phone that has just come is a report too, also where phones never rest.
+#[test]
+fn the_amf_learns_that_a_phone_is_connected_at_its_new_gnb() {
+    let connected = report(RrcState::Connected);
+    for config in [config(), restful()] {
+        for (reports, is_told) in [
+            (None, false),
+            (Some(InactiveReports::Stop), false),
+            (Some(InactiveReports::OnceConnected), true),
+            (Some(InactiveReports::Each), true),
+        ] {
+            let rests = config.rest_after.is_some();
+            let mut bench = arrived_at(connected_as(config.clone()));
+            let mut answer = switched();
+            answer.assistance = Some(assistance(&[HERE]));
+            answer.reports = reports;
+            let did = bench.amf(answer);
+            assert_eq!(did.contains(&connected), is_told, "{reports:?}");
+            // Only one of them wants more than that.
+            let later = bench.run_until(at(10));
+            let is_told = later.contains(&report(RrcState::Inactive));
+            let wants_more = reports == Some(InactiveReports::Each);
+            assert_eq!(is_told, rests && wants_more, "{reports:?}");
+            if rests {
+                let back = resume(&mut bench, ResumeCause::Data);
+                assert_eq!(back.contains(&connected), wants_more, "{reports:?}");
+            }
+        }
+    }
 }

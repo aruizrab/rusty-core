@@ -187,6 +187,11 @@ impl Beside {
         self.gap.is_some()
     }
 
+    /// Whether the next batch would have to wait.
+    pub(super) fn is_behind(&self) -> bool {
+        self.waiting.load(Ordering::Relaxed) >= self.room && !self.has_ended()
+    }
+
     /// Hands over what there is if the thread has nothing else to do.
     pub(super) fn flush(&mut self) {
         if !self.batch.is_empty() && self.waiting.load(Ordering::Relaxed) == 0 {
@@ -282,7 +287,7 @@ mod tests {
     use rusty_core_setup::{AnyNode, Simulation};
     use serde_json::Value;
 
-    use super::super::{Options, Place, Readers, Recording};
+    use super::super::{Options, Place, Readers, Recording, join};
     use super::*;
 
     const TRAFFIC: &str = include_str!("../../../../../scenarios/traffic.yaml");
@@ -395,14 +400,10 @@ timeline: {late-registers: {at: 0s, who: late, do: register}}
                 readers: Readers::Usual,
                 limit: None,
                 beside,
-                joined: Some(run.moment().next_event),
+                joined: None,
                 is_made: false,
             };
-            let new = |create| {
-                let (scenario, yaml) = (run.scenario(), run.yaml());
-                Recorder::join(&history, run.simulation(), scenario, yaml, create)
-            };
-            let mut recording = Recording::start(&directory, &options, new).unwrap();
+            let mut recording = join(&directory, options, &run, &history).unwrap();
             let until = Until::Steps(200);
             run.advance(until, u64::MAX, &mut recording.observer());
             let completed = recording.finish(None).unwrap();
@@ -647,6 +648,29 @@ timeline: {late-registers: {at: 0s, who: late, do: register}}
             .sim
             .run_until(seconds(1), &mut recording.observer());
         recording.finish(None).unwrap();
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn a_recording_is_behind_while_no_batch_has_room() {
+        let directory = directory("behind");
+        let (_, mut recording) = start(&directory, Some(Queue::SIMULATION));
+        assert!(!recording.is_behind());
+        let it = beside(&mut recording);
+        let (waiting, room) = (Arc::clone(&it.waiting), it.room);
+        waiting.fetch_add(room, Ordering::Relaxed);
+        assert!(recording.is_behind());
+        waiting.fetch_sub(1, Ordering::Relaxed);
+        assert!(!recording.is_behind());
+        waiting.fetch_add(1, Ordering::Relaxed);
+        // Nobody would ever make room again once the thread has ended.
+        let it = beside(&mut recording);
+        let (batches, _) = sync_channel(1);
+        it.batches = batches;
+        while !it.has_ended() {
+            thread::yield_now();
+        }
+        assert!(!recording.is_behind());
         fs::remove_dir_all(directory).unwrap();
     }
 
