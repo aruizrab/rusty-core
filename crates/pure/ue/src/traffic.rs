@@ -152,7 +152,8 @@ struct Ending {
     /// All lines that the stream had since the phone last knew by which order the host goes, the newest one last,
     /// with the numbers of its packets there. The host can go by an old order if everything after that was lost.
     places: Vec<(u8, Range<u64>)>,
-    /// Whether there were more lines than it remembers. A packet that belongs to no stream can then be of this one.
+    /// Whether there were more lines than it remembers. A packet that belongs to no stream that is shown can then be
+    /// of this one.
     has_more: bool,
 }
 
@@ -1126,11 +1127,13 @@ impl Phone {
         sent.packets > 0
     }
 
-    /// Tells the host again that a stream has ended if this packet shows that it does not know that.
+    /// Tells the host again that a stream has ended if this packet shows that it does not know that. `is_ours` is
+    /// whether the phone took the packet as traffic that it asked for.
     pub(crate) fn end_again(
         &mut self,
         session: PduSessionId,
         packet: &IpPacket,
+        is_ours: bool,
         ctx: &mut Ctx<'_>,
     ) {
         let Some(own) = self.traffic.as_mut().filter(|own| !own.ending.is_empty()) else {
@@ -1146,6 +1149,9 @@ impl Phone {
         ) else {
             return;
         };
+        // Then it is of a stream that is shown, unless a place says otherwise.
+        let mut shown = own.layer().progress.iter();
+        let is_shown = is_ours && shown.any(|progress| progress.line == line);
         let of_host =
             |ending: &&mut Ending| ending.session == session && ending.host == *load.source.ip();
         let mut found: Vec<_> = own.ending.iter_mut().filter(of_host).collect();
@@ -1153,7 +1159,7 @@ impl Phone {
             found = Vec::from([found.swap_remove(place)]);
         } else {
             // It can be any of those whose line was left out, so the host has to know the end of each.
-            found.retain(|ending| ending.has_more);
+            found.retain(|ending| ending.has_more && !is_shown);
         }
         if found.is_empty() {
             return;

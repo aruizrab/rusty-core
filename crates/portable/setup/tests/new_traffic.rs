@@ -730,24 +730,56 @@ fn a_host_stops_after_several_changes_that_it_never_heard_of() {
 }
 
 /// Its phone forgets some of so many orders, among them the one by which the host goes. It heard nothing of any.
+/// What it gets of other streams afterwards does not make it say any end again.
 #[test]
 fn a_host_stops_after_more_changes_than_a_phone_remembers() {
     let traffic = "news: {every: 20s, downlink: {packets: 1, octets: 1000}}, \
                    more: {every: 20s, downlink: {packets: 1, octets: 500}}";
+    let chat = "{chat: {every: 5s, uplink: {packets: 1, octets: 100}, downlink: {packets: 1, octets: 1000}}}";
     for times in [30, 32, 33, 40, 70] {
-        // The first round ends before the outage, so the host goes by the second order.
-        let steps = format!(
-            "  a: {{at: 5s, every: 1s, for: 500ms, times: {times}, who: g, do: change_traffic, traffic: none}}
+        for (during, after) in [
+            ("none", "none"),
+            ("none", chat),
+            (chat, "none"),
+            (chat, chat),
+        ] {
+            // The first round ends before the outage, so the host goes by the second order.
+            let steps = format!(
+                "  a: {{at: 5s, every: 1s, for: 500ms, times: {times}, who: g, do: change_traffic, traffic: {during}}}
   lost: {{at: 5800ms, for: 80s, who: {{interface: n3}}, do: drop}}
-  b: {{at: 80s, who: g, do: change_traffic, traffic: none}}
+  b: {{at: 80s, who: g, do: change_traffic, traffic: {after}}}
+"
+            );
+            let (log, _) = run_one(traffic, "", &steps);
+            let late = |from: u128| log.pushed.iter().filter(|at| **at > from).count();
+            let case = format!("{times} {during} {after}");
+            // After the first round and after the outage, one for each stream.
+            assert_eq!(log.ends.len(), 4, "{case}");
+            assert_eq!(
+                late(110_000),
+                if after == "none" { 0 } else { 37 },
+                "{case}"
+            );
+            assert!(log.unexpected <= 2, "{case}: {}", log.unexpected);
+        }
+    }
+}
+
+/// The same, but then the phone goes on with its own traffic.
+#[test]
+fn many_lost_changes_leave_no_end_that_is_said_again_and_again() {
+    let news = "news: {every: 5s, downlink: {packets: 1, octets: 1000}}";
+    for times in [30, 40, 70] {
+        let steps = format!(
+            "  lost: {{at: 9s, for: 80s, who: {{interface: n3}}, do: drop}}
+  a: {{at: 10s, every: 1s, for: 500ms, times: {times}, who: g, do: change_traffic, traffic: {{chat: {{every: 5s, downlink: {{packets: 1, octets: 100}}}}}}}}
+  b: {{at: 90s, who: g, do: resume_habits}}
 "
         );
-        let (log, _) = run_one(traffic, "", &steps);
-        let late = |from: u128| log.pushed.iter().filter(|at| **at > from).count();
-        // After the first round and after the outage, one for each stream.
-        assert_eq!(log.ends.len(), 4, "{times}");
-        assert_eq!(late(110_000), 0, "{times}");
-        assert!(log.unexpected <= 2, "{times}: {}", log.unexpected);
+        let (log, _) = run_one(news, "", &steps);
+        assert!(log.ends.len() <= 1, "{times}: {}", log.ends.len());
+        let got = log.got.iter().filter(|at| **at > 110_000).count();
+        assert_eq!(got, 38, "{times}");
     }
 }
 
