@@ -55,6 +55,12 @@
 //!
 //! What it sends when it misbehaves goes to the gNB of its last measurement.
 //!
+//! # When it rests
+//!
+//! Its gNB can let it [rest](Event::Rests) (`RRC_INACTIVE`, TS 38.331 §5.3.8). It keeps its keys and
+//! sessions, and for the core it is connected. When it has something to send, or its gNB calls it, it asks
+//! that gNB to go on. It also says now and then that it is there. At any other gNB, it connects anew.
+//!
 //! # When it misbehaves
 //!
 //! On [command](Command::Misbehave), a phone does what no honest one does, to see how the
@@ -82,6 +88,8 @@
 //! - It believes a Registration Reject without protection that has cause 81 or 82,
 //!   against TS 24.501 §4.4.4.2, because the codec reads both as an unspecified
 //!   error.
+//! - It does not prove who it is when it stops resting, because the simulated radio does not let anyone
+//!   send in the name of another phone (`resumeMAC-I`, TS 38.331 §5.3.13.3).
 //! - It does not send its 5GMM capability. So the network does not know which features it has.
 //! - It never names a slice for a data session, and the network chooses one of those that the
 //!   phone may use. After a refusal it does not ask for other slices by itself (TS 24.501
@@ -128,6 +136,7 @@ mod radio_keys;
 mod refusals;
 mod registration;
 mod release;
+mod rest;
 mod retries;
 mod second_gnb;
 mod service;
@@ -145,7 +154,7 @@ pub use habits::{Behavior, DAY, Habits, Part, Plan};
 pub use identity::{ConcealmentKey, ReservedKeyId};
 pub use interface::{
     App, Command, Departure, Downlink, EapRefusal, Event, Failure, Message, Misbehavior,
-    NewTraffic, SendFailure, SessionEnd, SessionFailure, Timer, Traffic, Uplink,
+    NewTraffic, ResumeCause, SendFailure, SessionEnd, SessionFailure, Timer, Traffic, Uplink,
 };
 pub use movement::{Cells, Movement};
 pub use traffic::TrafficCounts;
@@ -173,6 +182,7 @@ use ping::Pings;
 use refusals::Refusals;
 use registration::Registration;
 use release::Remainder;
+use rest::Resting;
 use retries::Retries;
 use service::Service;
 use session::{Outcome, Security, Session};
@@ -272,6 +282,9 @@ pub struct Phone {
     attempt: Attempt,
     /// A connection that it does not use any more.
     remainder: Option<Remainder>,
+    /// Only while its gNB lets it rest.
+    #[serde(default)]
+    resting: Option<Box<Resting>>,
     /// T3346. While it runs, the core has too much to do.
     core_is_busy: Option<TimerId>,
     state: State,
@@ -467,6 +480,7 @@ impl Phone {
             no_room: None,
             attempt: Attempt::default(),
             remainder: None,
+            resting: None,
             core_is_busy: None,
             state: State::Deregistered(Deregistered::default()),
         })
@@ -677,6 +691,9 @@ impl Phone {
         }
         // Whatever it says, its gNB knows it.
         self.stop_arriving(ctx);
+        let Some(downlink) = self.hear_while_resting(downlink, ctx) else {
+            return;
+        };
         if let Downlink::Data {
             session, packet, ..
         } = downlink
@@ -761,6 +778,10 @@ impl Phone {
                 | Downlink::UseSecond { .. }
                 | Downlink::SecondServes(_)
                 | Downlink::LeaveSecond
+                | Downlink::Rest { .. }
+                | Downlink::CallResting(_)
+                | Downlink::Resumed
+                | Downlink::CannotResume
                 | Downlink::Data { .. },
             ) => {
                 let from = phone.gnb;
@@ -822,6 +843,8 @@ impl Phone {
             Timer::Release => return self.not_released(ctx),
             Timer::OpenAgain(session) => return self.open_again(session, ctx),
             Timer::CoreIsBusy => return self.try_core_again(ctx),
+            Timer::RestUpdate => return self.resume(ResumeCause::Update, ctx),
+            Timer::Resume => return self.not_resumed(ctx),
             _ => {}
         }
         self.advance(ctx, |phone, state, ctx| match (state, timer) {
@@ -1028,14 +1051,14 @@ impl Phone {
         self.identity.forget_suci(ctx);
     }
 
-    /// A registered phone without a connection waits for the network to call it (TS 38.304 §7.1).
+    /// A registered phone without a connection, or one that rests, waits for the network to call it (TS 38.304 §7.1).
     fn listen_if_idle(&mut self, ctx: &mut Ctx<'_>) {
         if self.has_vanished() {
             // The gNB does not learn that it calls nobody.
             return;
         }
         let wanted = match &self.state {
-            State::Registered(registered) if !registered.has_radio() => {
+            State::Registered(registered) if !registered.has_radio() || self.rests_quietly() => {
                 registered.guti.map(|guti| (self.gnb, guti.s_tmsi()))
             }
             _ => None,
@@ -1054,7 +1077,11 @@ impl Phone {
 
     fn drop_connection(&mut self, ctx: &mut Ctx<'_>) {
         self.attempt.drops(self.gnb);
-        ctx.send(self.gnb, Message::Uplink(Uplink::Release));
+        // One that rests cannot say so.
+        if !self.rests_quietly() {
+            ctx.send(self.gnb, Message::Uplink(Uplink::Release));
+        }
+        self.stop_resting(ctx);
     }
 
     /// Handles a message that has no special meaning at the moment.
@@ -1102,6 +1129,9 @@ impl Phone {
             self.tries_here();
             *attempt = self.attempt.next(self.gnb);
         }
+        let Some(uplink) = self.hold_while_resting(uplink, ctx) else {
+            return;
+        };
         if let Some(misbehaving) = &mut self.misbehaving {
             misbehaving.remember(&uplink);
         }

@@ -252,7 +252,7 @@ fn hints_are_about_what_is_probably_not_meant() {
         assert_eq!(scenario, parse(&yaml));
         let hints = hints.into_iter().map(|hint| hint.message);
         // Each case uses only some of the profiles.
-        let hints = hints.filter(|hint| !hint.starts_with("no group has"));
+        let hints = hints.filter(|hint| !hint.starts_with("no phone has"));
         hints.collect::<Vec<_>>()
     };
     assert_eq!(

@@ -47,8 +47,8 @@ pub use file::{Added, Growth, OpenScenario, duration};
 pub use groups::{Group, Member, traffic_end};
 pub use habits::{DayPart, GroupBehavior, GroupHabits};
 pub use limits::{
-    CellChange, CellLimits, LimitChange, Limited, LinkChange, LinkLimits, NetworkLimits, NewLimit,
-    Quantity,
+    CellChange, CellLimits, FunctionChange, FunctionLimits, LimitChange, Limited, LinkChange,
+    LinkLimits, NetworkLimits, NewLimit, Quantity, UserPlaneChange, UserPlaneLimits,
 };
 pub use live::{
     Access, Block, Configuration, HomeNetworkKeySection, InvalidBlock, KeyFile, Limits,
@@ -58,7 +58,7 @@ pub use presets::Preset;
 pub use profile::{Mix, Portion, Profile};
 pub use protection::{Protection, RadioProtection, UserTraffic};
 pub use radio::{Movement, Radio, Site};
-pub use server::{RunLimitsConfiguration, ServerConfiguration, TlsFiles};
+pub use server::{RecordingsConfiguration, RunLimitsConfiguration, ServerConfiguration, TlsFiles};
 pub use start::{Anchor, Span, Start, When};
 pub use timeline::{
     NamedStep, Part, PhoneRate, PolicyChange, Repeat, Spread, Stage, Step, What, Who, Withdrawal,
@@ -131,6 +131,9 @@ pub struct Network {
     /// connected. If absent, never.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub session_inactivity_timer: Option<Duration>,
+    /// Whether gNBs tell the core each time that a phone starts or stops resting.
+    #[serde(skip_serializing_if = "core::ops::Not::not")]
+    pub report_rests: bool,
     /// The function that decides what data sessions may do. If absent, they stay as they were
     /// opened.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -184,6 +187,9 @@ pub struct Gnb {
     /// If absent, never.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub inactivity_timer: Option<Duration>,
+    /// After how long without a message or packet it lets a phone rest. If absent, never.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rest_after: Option<Duration>,
     /// The gNBs to which it is connected over Xn, if both want that. If absent, all that phones
     /// can go to from here. Only possible if [`Scenario::radio`] is present.
     #[serde(skip_serializing_if = "Option::is_none")]

@@ -354,6 +354,8 @@ fn change_of_a_phone(
     ran_ue_id: ngap::RanUeNgapId,
 ) -> [ngap::Message; 2] {
     let request = ngap::UeContextModificationRequest {
+        assistance: None,
+        reports: None,
         amf_ue_id,
         ran_ue_id,
         ue_ambr: None,
@@ -383,6 +385,8 @@ fn refuses_requests_that_only_an_amf_sends() {
         allowed_slices: None,
     };
     let context = ngap::InitialContextSetupRequest {
+        assistance: None,
+        reports: None,
         amf_ue_id: amf,
         ran_ue_id: ran,
         guami: "999-70-010041".parse().unwrap(),
@@ -413,6 +417,8 @@ fn refuses_requests_that_only_an_amf_sends() {
     };
     let both = |procedure| refusal(Some(amf), Some(ran), procedure);
     let handover = ngap::HandoverRequest {
+        assistance: None,
+        reports: None,
         amf_ue_id: amf,
         handover_type: ngap::HandoverType::Within5g,
         cause: Some(WRONG_STATE),
