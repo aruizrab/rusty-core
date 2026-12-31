@@ -8,6 +8,17 @@ says how a new section is made.
 
 ## [Unreleased]
 
+Phones can use [two gNBs at once](docs/scenarios.md#two-gnbs-at-once): the second one carries data sessions, and the first one the
+signaling. The radio decides when, or a step does. Each gNB can also have a channel of its own, and cells on different channels do not
+disturb each other.
+
+**If you used 0.6.0:**
+
+- **Scenario files** need no changes. The examples of 0.6.0 give the same events, measurements and phones as before with the same seed.
+- **Snapshots** that 0.6.0 saved cannot be restored.
+
+Everything that is new or different:
+
 ## [0.6.0] - 2026-12-31
 
 gNBs can [fail and start again](docs/scenarios.md#gnbs-that-fail), delays can [vary](docs/scenarios.md#delays-that-vary) as in a real network,
@@ -27,7 +38,9 @@ of data. One entry describes [many gNBs](docs/scenarios.md#groups-of-gnbs), and 
 - **Events:** the columns stay the same. Every run has some more rows, also with the same seed: new measurements of the
   gNBs and UPFs. Runs that change policies also have timers with which the PCF repeats its notices, and rows of the
   kind `limit` for what is dropped.
-- **Control API:** `StreamEvents` no longer has steps, faults and labels. The new call `StreamLabeledEvents` has them.
+- **Control API:** `StreamEvents` no longer has what the scenario does, such as steps, faults and what phones are told to do, nor labels.
+  It [leaves out](docs/control-api.md#hiding-the-truth-from-an-agent) some of what follows from that too. An event
+  whose `cause` is left out has an earlier one instead, or none. The new call `StreamLabeledEvents` has everything.
 
 Everything that is new or different:
 - A phone that moves on quickly keeps its traffic if the link between a gNB and the AMF is slow. A repeated request of
