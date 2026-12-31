@@ -36,6 +36,10 @@ answered, so both are costly to change.
   what works on a dataset works on a live run, keys are left out in one place only, and one document
   describes both. What the tables hold as JSON stays JSON as text, since `google.protobuf.Struct` turns every number
   into a floating point number, which cannot hold 64 bits.
+- **What the scenario does has a call of its own.** An agent that is to find a fault must not read that it was injected, so
+  `StreamEvents` leaves out all in which the scenario acts, and gives the last visible event as the `cause`. An absent `cause`
+  would point to the messages that a fault struck. A field in the request would not do: programs that run agents can block
+  a tool, but not a value of one of its fields.
 - **[prost](https://crates.io/crates/prost) makes the types, and [protox](https://crates.io/crates/protox) reads the
   definition**, while the crate is built. Both are Rust, so nobody has to install `protoc`, and the generated code is
   not in the repository.

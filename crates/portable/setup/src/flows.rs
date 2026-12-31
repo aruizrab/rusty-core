@@ -12,7 +12,7 @@ use rusty_core_codec::{
 };
 use rusty_core_pcf::{FlowsOfKind, FlowsOfPhones, FlowsOfSessions};
 use rusty_core_scenario::{Flow, Name, Scenario, What};
-use rusty_core_types::{PduSessionId, Snssai, Supi};
+use rusty_core_types::{Gather as _, PduSessionId, Snssai, Supi};
 use serde::{Deserialize, Serialize};
 
 use crate::user_plane::USUAL_ARP;
@@ -62,7 +62,7 @@ impl PhoneKinds {
                             .and_then(|contract| contract.admission_priority),
                         streams: streams
                             .map(|(name, it)| (name.clone(), it.session))
-                            .collect(),
+                            .gather(),
                     };
                     let known = kinds.iter().position(|known| *known == kind);
                     let place = known.unwrap_or_else(|| {
@@ -83,14 +83,14 @@ impl PhoneKinds {
         steps: impl Iterator<Item = &'a FlowsOfStep>,
     ) -> BTreeMap<u32, FlowsOfKind> {
         let steps: Vec<_> = steps.collect();
-        let slices: BTreeSet<_> = steps.iter().filter_map(|(slice, _)| *slice).collect();
+        let slices: BTreeSet<_> = steps.iter().filter_map(|(slice, _)| *slice).gather();
         let kinds = self.0.iter().map(|kind| FlowsOfKind {
             usual: kind.flows(None, &steps),
             in_slices: (slices.iter())
                 .map(|slice| (*slice, kind.flows(Some(*slice), &steps)))
-                .collect(),
+                .gather(),
         });
-        (0..).zip(kinds).collect()
+        (0..).zip(kinds).gather()
     }
 }
 

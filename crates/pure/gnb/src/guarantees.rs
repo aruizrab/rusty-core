@@ -17,7 +17,7 @@ use rusty_core_codec::{
     session::{ArpPriority, FlowRates},
 };
 use rusty_core_node::NodeId;
-use rusty_core_types::{PduSessionId, Qfi, Snssai};
+use rusty_core_types::{Gather as _, PduSessionId, Qfi, Snssai};
 
 use crate::{Capacity, Ctx, Event, Gnb};
 
@@ -105,7 +105,7 @@ impl Gnb {
         // The most important ones first, and of those, the ones of the phones that came first.
         placed.sort_by_key(|it| (it.flow.arp.priority, it.phone, it.session, it.flow.id));
         let (mut sum, mut not_kept) = (Sum::default(), BTreeMap::new());
-        let before: BTreeMap<_, _> = core::mem::take(&mut self.not_kept).into_iter().collect();
+        let before: BTreeMap<_, _> = core::mem::take(&mut self.not_kept).into_iter().gather();
         for it in placed {
             let with = sum.with(it.rates);
             let is_kept = with.fits(capacity);

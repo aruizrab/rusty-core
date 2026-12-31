@@ -2,10 +2,12 @@
 //!
 //! `docs/datasets.md` describes the columns. Each format has the same rows.
 
+mod apparent;
 mod flows;
 mod held;
 mod jsonl;
 mod labels;
+mod open;
 pub(crate) mod parquet;
 mod phones;
 mod variant;
@@ -35,6 +37,7 @@ use rusty_core_upf as upf;
 use serde::Serialize;
 use serde_json::{Map, Value, json};
 
+pub use self::apparent::{Apparent, Appearance, apparent_data};
 use self::{
     flows::FlowNames,
     held::{Held, Place},

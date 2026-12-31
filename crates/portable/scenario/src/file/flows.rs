@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use rusty_core_codec::session::{FiveQi, FlowRates};
-use rusty_core_types::Snssai;
+use rusty_core_types::{Gather as _, Snssai};
 use schemars::JsonSchema;
 use serde::Deserialize;
 
@@ -105,7 +105,7 @@ impl FlowFile {
             serving_priority: self.serving_priority.as_ref().map(|it| it.value.0),
             admission_priority: self.admission_priority.as_ref().map(|it| it.value.0),
             rates: self.rates(),
-            streams: self.streams.value.into_iter().map(|it| it.value).collect(),
+            streams: self.streams.value.into_iter().map(|it| it.value).gather(),
         }
     }
 
@@ -159,7 +159,7 @@ pub(super) fn into_flows(flows: FlowFiles) -> BTreeMap<Name, Flow> {
     let flows = flows.into_iter();
     flows
         .map(|(name, flow)| (name, flow.value.into_flow()))
-        .collect()
+        .gather()
 }
 
 impl File {
@@ -182,10 +182,7 @@ impl File {
             .chain(groups)
             .filter_map(|keys| Some((keys.traffic_place()?, keys.streams()?)))
             .collect();
-        let known: BTreeSet<_> = sent
-            .iter()
-            .flat_map(|(_, streams)| streams.keys())
-            .collect();
+        let known: BTreeSet<_> = sent.iter().flat_map(|(_, streams)| streams.keys()).gather();
         let mut used = BTreeSet::new();
         let mut added = None;
         for flows in all {
@@ -294,13 +291,8 @@ impl File {
             let is_of_slice =
                 |own: Option<Snssai>| own.is_none() || slice.is_none() || own == slice;
             for (name, flow) in step.flows().into_iter().flat_map(|flows| &flows.value) {
-                let streams: BTreeSet<_> = flow
-                    .value
-                    .streams
-                    .value
-                    .iter()
-                    .map(|it| &it.value)
-                    .collect();
+                let streams: BTreeSet<_> =
+                    flow.value.streams.value.iter().map(|it| &it.value).gather();
                 let mut chosen = found.iter().filter(|(_, own)| is_of_slice(*own));
                 if !chosen.any(|(stream, _)| streams.contains(stream)) {
                     let slice = slice.map(|slice| format!(" in slice {slice}"));
