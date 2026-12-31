@@ -51,7 +51,10 @@ export function ElementCard(props: {
   const { kind, name, count, position, isOne } = element;
   const card = useRef<HTMLElement>(null);
   const action = useRef<HTMLSelectElement>(null);
-  useEffect(() => card.current?.focus({ preventScroll: true }), []);
+  useEffect(() => {
+    // *Line N* opens the card too, for people who want to write in that line.
+    if (document.activeElement?.tagName !== "TEXTAREA") card.current?.focus({ preventScroll: true });
+  }, []);
   const what = { gnbs: "gNB", phones: "Phone", groups: isOne ? "Phone" : "Group", upfs: "UPF" }[kind];
   const isPhone = kind === "phones" || kind === "groups";
   /** On a map, the radio decides or the file, but no line that somebody draws. Without its gNB, a phone needs another. */

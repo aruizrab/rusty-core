@@ -794,6 +794,9 @@ stop: {at: 200s}
       return value.slice(selectionStart, selectionEnd);
     });
     assert.match(chosen, /^ *phone-1-registers: .*}$/, "the whole line and no other");
+    await page.until("the card of the phone", () => document.querySelector(".element"));
+    await wait(100);
+    assert.equal(await page.do(() => document.activeElement.tagName), "TEXTAREA", "people can write there");
     await page.press("End");
     await page.type(" # late");
     const saved = await page.do(async () => {
