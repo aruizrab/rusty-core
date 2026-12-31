@@ -610,6 +610,7 @@ impl File {
         });
         let mut rows: Vec<_> = rows.collect();
         let is_possible = !rows.is_empty();
+        let can_be_of_function = rows.iter().any(|rows| rows.limit == EventLimit::Function);
         let ends = [&when.node, &when.peer].map(|end| end.as_ref().map(|end| &end.value));
         rows.retain(|rows| can_fill.has(rows, ends));
         if is_possible && rows.is_empty() {
@@ -624,6 +625,10 @@ impl File {
                 Some(EventLimit::Function) => {
                     "messages never wait at a function without `time` or `times`, or with \
                      `at_once: none`"
+                }
+                None if can_be_of_function => {
+                    "no limit here ever has anything to do. At a function, messages only wait with \
+                     `time` or `times`, and without `at_once: none`"
                 }
                 _ => "nothing sets this limit, neither `limits` nor a step",
             };
