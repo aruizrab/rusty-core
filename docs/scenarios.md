@@ -1735,8 +1735,8 @@ The output shows the name of the step with everything that it does. This can go 
 | `disconnect` | The N2 association of a gNB is lost with the messages under way, and both ends learn of it. With `for`, everything between the gNB and the AMF is lost for so long. Without it, the gNB connects again at once |
 | `weaken` | A gNB sends weaker, so that phones hear it less far. See [gNBs that get weaker](#gnbs-that-get-weaker) |
 
-For `restart`, `who` is `amf`, `ausf`, `udm`, `smf`, `nssf`, `pcf`, `eir`, a UPF or a gNB, and for `fail`, `disconnect` and `weaken` one gNB
-or a list of them. If the AMF restarts, all its N2 associations are lost too, which only the gNBs learn. For the other
+For `restart`, `who` is `amf`, `ausf`, `udm`, `smf`, `nssf`, `pcf`, `eir`, a UPF or a gNB, and for `fail`, `disconnect` and `weaken` one gNB,
+a list of them, or a [group](#groups-of-gnbs) of them, also with `count` or `share`. If the AMF restarts, all its N2 associations are lost too, which only the gNBs learn. For the other
 four, `who` is a link:
 
 | Key of `who` | Says | If absent |
