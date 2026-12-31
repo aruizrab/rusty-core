@@ -949,7 +949,9 @@ fn returned(
 /// receiver.
 const fn cells_left(carried: &Carried<Message>) -> Option<fn(NodeId, NodeId) -> bool> {
     match carried.message {
-        Message::Uplink(Uplink::Arrive { stays: false, .. }) => Some(|gnb, to| gnb != to),
+        Message::Uplink(Uplink::Arrive { stays: false, .. } | Uplink::Resume { .. }) => {
+            Some(|gnb, to| gnb != to)
+        }
         Message::Uplink(Uplink::Release | Uplink::Silence) => Some(|gnb, to| gnb == to),
         // It drops what it had.
         Message::Uplink(Uplink::Connect { .. }) => Some(|_, _| true),
@@ -961,7 +963,12 @@ const fn cells_left(carried: &Carried<Message>) -> Option<fn(NodeId, NodeId) -> 
 const fn place(carried: &Carried<Message>) -> Option<(NodeId, NodeId, Direction)> {
     match carried.message {
         Message::Uplink(
-            Uplink::Listen(_) | Uplink::StopListening(_) | Uplink::Silence | Uplink::Release,
+            Uplink::Listen(_)
+            | Uplink::StopListening(_)
+            | Uplink::ListenForCall(_)
+            | Uplink::StopListeningForCall(_)
+            | Uplink::Silence
+            | Uplink::Release,
         ) => None,
         Message::Uplink(_) => Some((carried.to, carried.from, Direction::Up)),
         Message::Downlink(_) => Some((carried.from, carried.to, Direction::Down)),

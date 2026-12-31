@@ -130,6 +130,40 @@ fn orders_can_follow_each_other_closely() {
     }
 }
 
+/// A phone can come before its gNB has reached the core, or the SMF its UPF. It tries again much later.
+#[test]
+fn phones_can_come_before_the_network_is_ready() {
+    let register = "  join: {at: 0s, who: phone-1, do: register}\n";
+    let open = "  open: {at: 30ms, who: phone-1, do: open_session}\n";
+    for (n2, n4, steps) in [
+        ("8ms", "0s", register.to_owned()),
+        ("0s", "30ms", format!("{register}{open}")),
+    ] {
+        let yaml = ONE_PING.split("timeline:").next().unwrap();
+        let limits = format!("limits: {{links: {{n2: {{delay: {n2}}}, n4: {{delay: {n4}}}}}}}");
+        assert_eq!(
+            wrong(&format!("{yaml}{limits}\ntimeline:\n{steps}")),
+            [""; 0]
+        );
+    }
+}
+
+/// The network closed the data session long ago, and the phone hears of that only when it wants to send. That is wrong
+/// without delays, so it is wrong with them.
+#[test]
+fn an_order_does_not_excuse_itself() {
+    let steps = "  close: {at: 10s, who: phone-1, do: network_close_session}
+  open: {at: 20s, who: phone-1, do: open_session}
+  late: {at: 30s, who: phone-1, do: ping}\n";
+    let area = "tracking_area: \"000001\"";
+    let yaml = format!("{ONE_PING}{steps}")
+        .replace("at: 5s", "at: 60s")
+        .replacen(area, &format!("{area}\n    inactivity_timer: 3s"), 1);
+    let lost = ["phone-1 has 2 of 3 answers to its pings"];
+    assert_eq!(wrong(&yaml), lost);
+    assert_eq!(wrong(&with_delay(&yaml, "8ms")), lost);
+}
+
 /// Wherever a run ends, what is still on its way is not wrong, such as the first messages of the gNBs, or a phone that
 /// moves to another gNB, of which no step says anything.
 #[test]

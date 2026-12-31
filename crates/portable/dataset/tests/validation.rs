@@ -460,32 +460,37 @@ fn limits_do_not_make_a_run_invalid() {
     );
 }
 
-/// With short delays, the phone may still be closing its data session when it is told to send a ping. Another one long
-/// after that has no excuse, and that it has nothing to replay has nothing to do with it.
+/// With short delays, the phone may still be closing its data session when it is told to send a ping. Then nobody can
+/// say what it can do, until it is told to register again. That it has nothing to replay has nothing to do with it.
 #[test]
-fn short_delays_excuse_what_met_on_its_way() {
-    let ping = |at: &str| {
-        let close = "  y-close: {at: 4500ms, who: phone-1, do: close_session}";
-        format!("{close}\n  z-ping: {{at: {at}, who: phone-1, do: ping}}")
-    };
+fn short_delays_excuse_orders_that_met() {
+    let close = "  y-close: {at: 4500ms, who: phone-1, do: close_session}";
+    let ping = |at: &str| format!("\n  z-{at}: {{at: {at}, who: phone-1, do: ping}}");
     let delays = "\nlimits: {cell: {delay: 4ms}, links: {n2: {delay: 4ms}}}\ngnbs:";
     let delayed = |steps: &str| long(steps).replacen("\ngnbs:", delays, 1);
     let soon = "phone-1 could not send a ping at 4.510000000 s";
     let late = "phone-1 could not send a ping at 6.000000000 s";
 
-    let excused = (json!([]), json!([soon]));
-    assert_eq!(steps(&long(&ping("4510ms"))), (json!([soon]), json!([])));
-    assert_eq!(steps(&delayed(&ping("4510ms"))), excused);
-    assert_eq!(steps(&delayed(&ping("6s"))), (json!([late]), json!([])));
-    let both = format!(
-        "{}\n  z-z: {{at: 6s, who: phone-1, do: ping}}",
-        ping("4510ms")
-    );
+    let met = format!("{close}{}", ping("4510ms"));
+    let apart = format!("{close}{}", ping("6s"));
+    assert_eq!(steps(&long(&met)), (json!([soon]), json!([])));
+    assert_eq!(steps(&delayed(&met)), (json!([]), json!([soon])));
+    assert_eq!(steps(&delayed(&apart)), (json!([late]), json!([])));
+    let both = steps(&delayed(&format!("{met}{}", ping("6s"))));
     let twice = format!("{soon}, 2 times in all");
-    assert_eq!(steps(&delayed(&both)), (json!([twice]), json!([])));
+    assert_eq!(both, (json!([]), json!([twice])));
+    let again = "\n  z-again: {at: 6s, who: phone-1, do: register}";
+    let after = steps(&delayed(&format!("{met}{again}{}", ping("8s"))));
+    assert_eq!(after, (json!([twice]), json!([])));
+
+    // One before that has no excuse, and then nobody can tell which of them has one.
+    let before = "  a: {at: 500ms, who: phone-1, do: ping}";
+    let twice = "phone-1 could not send a ping at 0.500000000 s, 2 times in all";
+    let all = steps(&delayed(&format!("{before}\n{met}")));
+    assert_eq!(all, (json!([twice]), json!([])));
 
     let replay = "  a: {at: 500ms, who: phone-1, do: replay}";
-    let (problems, notes) = steps(&delayed(&format!("{replay}\n{}", ping("4510ms"))));
+    let (problems, notes) = steps(&delayed(&format!("{replay}\n{met}")));
     assert_eq!(
         problems,
         json!(["phone-1 had nothing to replay at 0.500000000 s"])

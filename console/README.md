@@ -27,6 +27,8 @@ npm run build     # Write the page to dist/.
   `network.js`, with `network.css`, `worker.js` and the tokens of [Style](../docs/style/README.md). A content security policy of
   that page has to allow workers from `blob:`, and then covers the worker too. It takes the element,
   the files as `{ name, parquet }` or `{ name, jsonl }` with a `File` each, and the name of the phone to follow first.
+- `src/build` is where people build a network by hand. The text of the scenario is all that it keeps: `scenario.ts` changes it and leaves
+  comments and all other lines alone, `board.ts` says where things stand, and `builder.tsx` is the screen.
 - `example` is a small run that the page offers and the tests read. After a change of the tables, record it again and copy
   `events.parquet`, `events.jsonl` and `manifest.json`: `cargo run -- sim console/example/scenario.yaml runs/example`.
 - `src/generated` has the messages of the [control API](../crates/portable/control/proto), made from its definition by

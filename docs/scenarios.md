@@ -31,9 +31,11 @@ A run fails if, at the end:
 - a phone is registered, although the core should not know it or has a wrong key, or
   although the timeline makes it leave;
 - a phone with a `valid` subscription does not have a data session that the timeline
-  makes it open and does not close, or a phone has any other data session;
+  makes it open and does not close, or a phone has any other data session. One that the network ended while the phone
+  [slept](#quiet-phones) does not count, although the phone hears of it only when it connects again;
 - a phone with a `valid` subscription did not get an answer to each `ping` in a data
-  session that is open before that moment and that no step ends at that moment, or a phone got any other answer;
+  session that is open before that moment and that no step ends at that moment, or a phone got any other answer. Links or
+  cells with a delay can lose a ping while the gNB [lets the phone go](#quiet-phones), but then this does not fail the run;
 - a phone in a group did not get all the [traffic](#traffic) that it asked for, apart from packets that
   were lost while it went to another gNB, dropped because too many waited while it [slept](#quiet-phones), or waited in
   vain because it was at a gNB that its [UPF](#upfs-and-servers) does not reach. The last line says how many these were;
@@ -67,7 +69,7 @@ it has to `register` again, with one exception below. A phone
 that left by itself then uses the keys that it has. One that was removed forgets them and is
 authenticated again (TS 24.501 §5.5.2.3.2), unless it had no connection when it was removed:
 the core cannot call it yet, so it does not learn of it. That is the exception: when an
-`open_session` or `close_session` makes it ask the core for a connection, or it says that it is
+`open_session`, `close_session` or `ping` makes it ask the core for a connection, or it says that it is
 [still there](#quiet-phones), the core tells it to register from the start, and it does so by
 itself. So with the usual time, a phone that was removed while it slept is registered again
 after an hour at most, and `sim` reports that at the end. A `register` at the same time as a
@@ -674,10 +676,12 @@ may also send.
 Either side can release a session (`close_session`, `network_close_session`), or both at
 once. Afterwards its address is free, and the phone may open another one right away. A phone
 without a connection does not learn that the network released its session until it connects
-again, because the core cannot call it yet.
+again, because the core cannot call it yet. Until then it takes the session for open, so an `open_session` is refused
+because the session is in use, and the run can fail.
 
 `network_close_session` does nothing if the phone only asks for the session at the same time, because
-there is none yet. Nor does `close_session`, unless the phone still waits to be registered. A phone that
+there is none yet. Nor does `close_session`, unless the phone still waits to be registered, or for a connection
+because it [slept](#quiet-phones). Then it has not asked yet, and does not any more. A phone that
 still has a session does not open it again at the moment when it ends. And an `open_session` right before
 a `register` of the same moment is lost. So leave some time between these steps too.
 
@@ -701,7 +705,8 @@ example in a [restart](#faults), and after the phone had to register anew becaus
 - **It stops** when a step closes the session (`close_session` or `network_close_session`), or has the phone register,
   leave or vanish, and when the network removes the phone. If a step closes the session while the phone is asking, it
   finishes this attempt of up to 80 seconds, which can succeed, but makes no other, also if it loses that session later. For the two steps of the network, the
-  phone gets the command `StopWanting` too, because without a connection it could not tell them from a failure.
+  phone gets the command `StopWanting` too, because without a connection it could not tell them from a failure. It also
+  gets that after an `open_session` at the moment when a step ends the session that it has.
 - **It does not ask again** if the network says that it may not have the session, for example because its subscription does
   not include the data network. And it waits as long as it may not ask at all, for example after the network refused to
   update its registration.
@@ -894,8 +899,12 @@ that it is back at once and the core has nothing to do. If something comes for i
 [`resting-phones.yaml`](../scenarios/resting-phones.yaml) shows both.
 
 - Up to 32 packets wait at the gNB for each phone. The last line of a run says how many it dropped.
-- A phone that moves to another gNB connects anew there, and what waited for it at the old one is lost. Real gNBs can
-  fetch what the old one knows ([#763](https://github.com/aruizrab/rusty-core/issues/763)).
+- A phone that moves can rest on at the gNBs that are connected to its own over [Xn](#movement) and belong to the area
+  where it is registered. It goes there without a word, and all of them call it. When it has something to send or hears
+  a call, the gNB where it is gets what the last one knows of it, also the packets that wait. The core only learns where
+  the phone is now, as after a handover (TS 23.502 §4.8.2.2).
+- If it comes to a gNB in another area, it says so and rests on. At one that is not connected to its last gNB, it
+  connects anew, and what waited for it is lost.
 - A phone that does not answer three calls, or does not say now and then that it is still there, loses its connection.
 - A phone that rests still counts in the [limit](#limits-of-the-network) `phones` of its cell.
 - A phone without a data session, or whose sessions gave their radio back, does not rest (TS 38.331 §5.3.8.2).
@@ -931,8 +940,9 @@ fails at once, and pings and traffic are not sent. The phone still registers or 
 answers if the core calls it. After the
 minute, a single request without an answer brings the next minute of silence.
 
-What a phone sends at the very moment when the gNB lets it go, or one of its sessions, is lost. It repeats a request
-to open or close a data session at once, on a new connection. A packet is gone. A phone that was leaving has left, but
+What a phone sends at the very moment when the gNB lets it go, or one of its sessions, can be lost. It repeats a request
+to open or close a data session at once, on a new connection, and one for the radio of a session that it needs to send
+something. A packet that is already on its way to the gNB is gone. That takes links with a delay. A phone that was leaving has left, but
 the core takes it for registered until it comes back or was silent for too long. A packet that comes for the phone at
 this moment can be lost too, because the core does not yet wait until the UPF has stopped sending
 ([#381](https://github.com/aruizrab/rusty-core/issues/381)). When only a session goes quiet, that takes slow links. With
@@ -1510,11 +1520,18 @@ as in a real network. So these are not checked:
 - **How many pings and packets a phone got**, once one of them came too late or too early while the phone changed
   something, such as its gNB, or had no room in a queue until the change was over. The same is true if one is still on
   its way when the run ends.
-- **An order that a phone could not do because of such a change**, such as a ping while its gNB releases it. The dataset
-  lists it as a `note`. If the network refuses the order, that is still wrong.
-- **What a phone does shortly after it was told something else, or shortly before the end of the run.** Shortly is 64 times the average delay
-  plus 16 times the longest one, on the slowest interface: 640 ms if all messages need 8 ms. To have everything
-  checked, leave that much time between the steps of a phone, and at the end.
+- **What a phone does shortly after it was told something else, or shortly before the end of the run.** If the two can
+  disturb each other, such as `close_session` and `ping`, nothing about the phone is checked until it is told to register
+  again.
+- **A phone that comes before the network is ready**, shortly after the start. Its gNB turns it away until it
+  has reached the core, and the phone tries again after 10 s. Then too, nothing is checked until it is told to register again.
+
+Shortly is 64 times the average delay plus 16 times the longest one, on the slowest interface: 640 ms if all messages need
+8 ms, and 8 s if they need 100 ms. To have everything checked, leave that much time at the start, between the steps of a phone, and at
+the end. `sim` does not say what it did not check.
+
+A step that makes a delay longer with a share, such as `delay: "200%"`, counts as a limit, however short the
+delay is then. Give the delay itself to keep the check.
 
 ### Limits that change
 

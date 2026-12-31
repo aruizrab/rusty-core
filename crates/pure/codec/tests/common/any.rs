@@ -15,7 +15,7 @@ use proptest::{
 use rusty_core_codec::{
     eap,
     nas::{self, sm},
-    ngap,
+    ngap, rrc,
     sbi::Challenge,
     session::{
         Ambr, Arp, ArpPriority, BitRate, CheckedRate, CheckedRates, FiveQi, FlowRates, Protected,
@@ -2251,8 +2251,79 @@ fn xnap_rest_of_two() -> impl Strategy<Value = xnap::Message> {
     )
 }
 
+fn xnap_rested() -> impl Strategy<Value = xnap::Message> {
+    let identity = || (any::<u32>(), any::<u32>()).prop_map(|(a, b)| rrc::InactiveRnti::new(a, b));
+    let cell = || (0..1_u64 << 36).prop_map(|cell| ngap::CellIdentity::try_from(cell).unwrap());
+    let phone = (identity(), any::<u16>(), 0..=1007_u16);
+    let phone = phone.prop_map(|(identity, c_rnti, pci)| xnap::RestedPhone {
+        identity,
+        c_rnti,
+        pci,
+    });
+    let request =
+        (xnap_id(), phone, any::<[u8; 2]>(), cell()).prop_map(|(target_id, phone, code, cell)| {
+            xnap::RetrieveUeContextRequest {
+                target_id,
+                phone,
+                code: xnap::ResumeCode(code),
+                cell: xnap::AnyCell(cell),
+            }
+            .into()
+        });
+    let ids = || (xnap_id(), xnap_id());
+    let response = (ids(), guami(), xnap_context(), of(diagnostics())).prop_map(
+        |((target_id, source_id), guami, context, diagnostics)| {
+            xnap::RetrieveUeContextResponse {
+                target_id,
+                source_id,
+                guami,
+                context: xnap::RestedContext(context),
+                diagnostics,
+            }
+            .into()
+        },
+    );
+    let failure =
+        (xnap_id(), xnap_cause(), of(diagnostics())).prop_map(|(target_id, cause, diagnostics)| {
+            xnap::RetrieveUeContextFailure {
+                target_id,
+                cause: Some(cause),
+                diagnostics,
+            }
+            .into()
+        });
+    let address = (session(), of(xnap_forwarding()));
+    let address = address.prop_map(|(session, forwarding)| xnap::AddressForSession {
+        session,
+        forwarding,
+    });
+    let addresses =
+        (ids(), vec(address, 1..=256)).prop_map(|((target_id, source_id), sessions)| {
+            xnap::XnUAddressIndication {
+                target_id,
+                source_id,
+                sessions,
+            }
+            .into()
+        });
+    let area = (plmn(), vec(cell(), 1..=32));
+    let page = (s_tmsi(), identity(), select(ngap::PagingDrx::ALL), area).prop_map(
+        |(s_tmsi, identity, drx, (plmn, cells))| {
+            xnap::RanPaging {
+                index: s_tmsi.into(),
+                phone: Some(xnap::CalledPhone(identity)),
+                drx: Some(drx),
+                area: xnap::CalledArea { plmn, cells },
+            }
+            .into()
+        },
+    );
+    prop_oneof![request, response, failure, addresses, page]
+}
+
 pub(crate) fn xnap_message() -> impl Strategy<Value = xnap::Message> {
     prop_oneof![
+        xnap_rested(),
         xnap_handover(),
         xnap_setup(),
         xnap_refusal(),

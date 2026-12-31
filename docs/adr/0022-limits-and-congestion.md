@@ -324,11 +324,10 @@ ms. Bursts of 5 packets beside those of 100 lose 22% and not 18%, and 11% and no
   without. Otherwise, the more realistic a scenario is, the less its report would say.
   - What follows from an order takes a while then, not a moment. We count 64 messages in a row, of which 16 are very
     late. What a phone is told within that time of something else, or of the end, is not judged.
-  - A packet that comes where the phone no longer is, or a request that crosses a release, is a loss that real
-    networks have too. It counts as one only if the phone exchanged signaling within that time. Then the traffic and
+  - A packet that comes where the phone no longer is, is a loss that real networks have too. It counts as one only if the phone exchanged signaling within that time. Then the traffic and
     pings of this phone are not judged. Any other loss still is a failure.
-  - Each order that met a change excuses one that the phone could not do, not all that follow. Which of them it was
-    is not known where the dataset is checked, so if there are more, all of them count.
+  - Once two orders to a phone met, or it came before its gNB or UPF was connected, nobody can say in which state it
+    is. As after misbehavior, nothing about it is judged until it is told to register again.
 - Measurements ([#732](https://github.com/aruizrab/rusty-core/issues/732)) are computed from these events, as all
   others ([ADR 14](0014-measurements.md)).
 

@@ -75,6 +75,16 @@ impl Simulation {
             && matches!(amf, Some(AnyNode::Amf(amf)) if amf.is_registered(phone.supi()))
     }
 
+    /// The data sessions that the core has. A phone that sleeps does not hear that the network released one
+    /// until it connects again.
+    #[must_use]
+    pub fn sessions_in_core(&self) -> BTreeSet<(Supi, PduSessionId)> {
+        match self.sim.node(AMF) {
+            Some(AnyNode::Amf(amf)) => amf.data_sessions().collect(),
+            _ => BTreeSet::new(),
+        }
+    }
+
     /// Creates every node of the scenario. All start at time zero, the core functions
     /// first.
     ///
@@ -452,7 +462,7 @@ pub fn signaling_address(node: NodeId) -> Ipv6Addr {
 }
 
 /// The physical cell identity of each gNB, in their order.
-fn cell_identities(gnbs: &BTreeMap<Name, GnbSection>) -> impl Iterator<Item = u16> {
+fn physical_identities(gnbs: &BTreeMap<Name, GnbSection>) -> impl Iterator<Item = u16> {
     /// How many there are (TS 38.331 §6.3.2).
     const IDENTITIES: u16 = 1008;
     (0..IDENTITIES).cycle().take(gnbs.len())
@@ -463,7 +473,7 @@ fn cell_identities(gnbs: &BTreeMap<Name, GnbSection>) -> impl Iterator<Item = u1
 fn cells(scenario: &Scenario) -> BTreeMap<&Name, gnb::Cell> {
     // Without a radio model, no phone moves.
     let arfcn = scenario.radio.as_ref().map_or(0, |radio| radio.channel);
-    let identities = cell_identities(&scenario.gnbs);
+    let identities = physical_identities(&scenario.gnbs);
     let cells = identities.map(|pci| gnb::Cell { pci, arfcn });
     scenario.gnbs.keys().zip(cells).collect()
 }
@@ -687,11 +697,13 @@ impl<'a> Movements<'a> {
                 plmn: self.network,
                 tac: gnb.tracking_area,
             });
+            let broadcast = self.gnbs.values().map(|gnb| gnb::cell_identity(gnb.id));
             Arc::new(ue::Cells {
                 map: map.clone(),
                 gnbs: gnbs.collect(),
                 areas: areas.collect(),
-                identities: cell_identities(self.gnbs).collect(),
+                identities: physical_identities(self.gnbs).collect(),
+                cell_identities: broadcast.collect(),
             })
         });
         Some(ue::Movement {

@@ -207,8 +207,8 @@ What a phone could not do is only a `note` if something that had happened by the
 - A fault had struck, anywhere in the network.
 - The network had [limits](scenarios.md#limits-of-the-network), from the start or because of a step that had begun. Only [short
   delays](scenarios.md#runs-with-short-delays) do not count.
-- A short delay is why, because the order met a change on the way. If the phone could not do more orders than met one,
-  all of them are a problem.
+- With a short delay, two orders to the phone had met on the way, or it had come before the network was ready, since it was
+  last told to register. If it also could not do something before that, all of it is a problem.
 - The phone had [misbehaved](scenarios.md#misbehaving-phones) since it was last told to register, or at that moment. That it had nothing
   to replay still counts.
 - Its slice had [gone away](scenarios.md#slices-that-go-away), in any tracking area.
@@ -474,9 +474,10 @@ A phone can [rest](scenarios.md#quiet-phones) while the core takes it for connec
 |---|---|---|
 | It is quiet, and rests | `Rests` | `PhoneRests` |
 | Something comes for it | | `RestingPhoneCalled`, for each call |
-| It comes back. `cause` says why: `Called`, `Signaling` or `Data`, or `Update` if it wanted to say that it is still there but cannot go on resting | `Resumed` | `PhoneResumed` |
+| It comes back. `cause` says why: `Called`, `Signaling` or `Data`, or `Update` if it wanted to say that it is still there but cannot go on resting. `from` has the gNB where it rested if that is another one | `Resumed` | `PhoneResumed` |
+| It comes to another gNB, which asks the last one about it | | `RestingPhoneWanted`, and the last gNB `RestingPhoneGone` if it gives the phone away. The path of its packets is switched as in a [handover](#where-phones-are) |
 | It says that it is still there | | `PhoneStillRests` |
-| It is at another gNB, or its gNB forgot it. Then it connects anew | `NotResumed` | `PhoneNotResumed` |
+| The gNB cannot take it back: it cannot ask the last one, has no room, or somebody forgot the phone. Then it connects anew | `NotResumed` | `PhoneNotResumed` |
 | It does not come | | `PhoneReleased` with the reason `NotReached` |
 | It sends something without asking, more than 60 ms after its gNB let it rest. It has not heard that, because a message got lost or the cell has a long delay | | `PhoneReleased` with the reason `MissedRest` |
 

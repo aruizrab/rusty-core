@@ -7,6 +7,8 @@ They all rest on the same: each run is one process that needs nothing but its fi
 needs no kernel module and no special right, and shares nothing with the runs next to it. So any machine will do, and
 the same scenario, seed and version give the same bytes there.
 
+[How many runs a machine makes in an hour](performance.md#runs-per-hour) follows from its processors, its memory and the scenario.
+
 Everything here works with a release: [install it](install.md), or use [its image](container.md). `--part` and `--then`
 are there since v0.4.0.
 
