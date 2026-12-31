@@ -5,7 +5,7 @@
     reason = "clippy.toml allows it in tests, but not in what tests call"
 )]
 
-use std::{cell::Cell, collections::BTreeMap, num::NonZeroU8, time::Duration};
+use std::{cell::Cell, num::NonZeroU8, time::Duration};
 
 use rusty_core_codec::{
     sbi::{
@@ -26,7 +26,7 @@ use rusty_core_node::{EventKind, NodeId, Observer, RunEvent, Time};
 use rusty_core_sim::Sim;
 use rusty_core_types::{
     ConcealedMsin, Msin, Plmn, ProtectionScheme, SchemeOutput, ServingNetworkName, SmallMap, Suci,
-    Supi,
+    Supi, collections::BTreeMap,
 };
 use rusty_core_udm::{
     Authentication, Event, HomeNetworkKey, Message, Method, SequenceNumber, ServingSmf,

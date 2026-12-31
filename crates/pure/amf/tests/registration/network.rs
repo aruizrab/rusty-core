@@ -1,6 +1,6 @@
 //! The AMF, and a way to play the phone, the gNB, the AUSF and the UDM.
 
-use std::{collections::BTreeMap, time::Duration};
+use std::time::Duration;
 
 use rusty_core_amf::{
     Amf, Config, Event, Failure, Limits, Message as Sent, PERIODIC_UPDATE, Rest, SmfChoice,
@@ -32,7 +32,7 @@ use rusty_core_crypto::{
 };
 use rusty_core_node::{EventKind, NodeId, Observer, RunEvent, Time};
 use rusty_core_sim::Sim;
-use rusty_core_types::{GnbId, PduSessionId, Snssai, Supi, Tac, Tai};
+use rusty_core_types::{GnbId, PduSessionId, Snssai, Supi, Tac, Tai, collections::BTreeMap};
 
 pub(crate) const AMF: NodeId = NodeId::new(1, 0);
 pub(crate) const GNB: NodeId = NodeId::new(2, 0);

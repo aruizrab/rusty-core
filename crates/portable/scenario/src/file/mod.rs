@@ -2,11 +2,13 @@
 //! can complain about.
 
 use std::cell::OnceCell;
-use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
 use rusty_core_codec::nas;
-use rusty_core_types::{Gather as _, GnbId, PduSessionId, Plmn, Snssai, Tac};
+use rusty_core_types::{
+    Gather as _, GnbId, PduSessionId, Plmn, Snssai, Tac,
+    collections::{BTreeMap, BTreeSet},
+};
 use schemars::JsonSchema;
 use serde::de::value::Error as ValueError;
 use serde::de::{DeserializeOwned, Error as _, IgnoredAny, IntoDeserializer as _};

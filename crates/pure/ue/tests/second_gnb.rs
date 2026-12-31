@@ -10,7 +10,6 @@ mod common;
 mod moving;
 mod online;
 
-use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -25,7 +24,7 @@ use rusty_core_codec::{
 use rusty_core_crypto::{TargetCell, key::KGnb};
 use rusty_core_node::{EventKind, NodeId, Observer, RunEvent, Time};
 use rusty_core_radio::{Level, SecondCellEvents};
-use rusty_core_types::{PduSessionId, Qfi, Random};
+use rusty_core_types::{PduSessionId, Qfi, Random, collections::BTreeSet};
 use rusty_core_ue::{
     App, Command, Config, Downlink, Event, Message, Misbehavior, Phone, Timer, Traffic, Uplink,
 };

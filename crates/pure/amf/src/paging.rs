@@ -1,7 +1,7 @@
 //! Paging (TS 24.501 §5.6.2, TS 23.502 §4.2.3.3): calls a registered phone without a connection,
 //! because something waits for it.
 
-use alloc::{collections::BTreeMap, vec, vec::Vec};
+use alloc::{vec, vec::Vec};
 use core::time::Duration;
 
 use rusty_core_codec::{
@@ -13,7 +13,7 @@ use rusty_core_codec::{
     },
 };
 use rusty_core_node::{Ctx, NodeId, TimerId};
-use rusty_core_types::{Guti, PduSessionId, Supi};
+use rusty_core_types::{Guti, PduSessionId, Supi, collections::BTreeMap};
 use serde::{Deserialize, Serialize};
 
 use crate::{Amf, Event, Message, Timer, n2::send_ngap};

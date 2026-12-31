@@ -1,13 +1,12 @@
 //! Reads what phones and the AMF say to each other, for a copy of N1 that needs no keys.
 
-use std::collections::BTreeMap;
-
 use rusty_core_codec::{
     eap,
     nas::{AuthenticationChallenge, Message, NasContainer, Pdu, ProtectedMessage, SecurityHeader},
 };
 use rusty_core_crypto::{Direction, NasAlgorithm, NasCount, key::NasMac};
 use rusty_core_node::NodeId;
+use rusty_core_types::collections::BTreeMap;
 
 use crate::keys::Authentication;
 

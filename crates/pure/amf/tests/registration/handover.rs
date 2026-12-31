@@ -1,10 +1,7 @@
 //! A phone moves to another gNB over N2 (TS 23.502 §4.9.1.3). What gNBs and SMFs say about a
 //! session is made up here, because the AMF does not read it.
 
-use std::{
-    collections::{BTreeSet, VecDeque},
-    time::Duration,
-};
+use std::{collections::VecDeque, time::Duration};
 
 use rusty_core_amf::{Event, Message as Sent};
 use rusty_core_codec::{
@@ -28,7 +25,7 @@ use rusty_core_codec::{
 };
 use rusty_core_crypto::key::{KGnb, NextHop};
 use rusty_core_node::NodeId;
-use rusty_core_types::{GnbId, PduSessionId};
+use rusty_core_types::{GnbId, PduSessionId, collections::BTreeSet};
 
 use crate::{
     data_sessions::{

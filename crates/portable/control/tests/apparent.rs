@@ -6,7 +6,6 @@
     reason = "clippy.toml allows it in tests, but not in what tests call"
 )]
 
-use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
 use prost::Message;
@@ -17,6 +16,7 @@ use rusty_core_control::v1alpha1::{
     StreamEventsResponse, step_request::To,
 };
 use rusty_core_control::{Code, Control, DEFINITION, Error, Limits, Next};
+use rusty_core_types::collections::{BTreeMap, BTreeSet};
 use serde_json::{Value, json};
 
 const PING: &str = include_str!("../../../../scenarios/one-ping.yaml");

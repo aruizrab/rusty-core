@@ -13,7 +13,7 @@ mod phones;
 mod variant;
 
 use std::borrow::Cow;
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::VecDeque;
 use std::io::{self, Write};
 use std::mem;
 use std::time::Duration;
@@ -31,7 +31,10 @@ use rusty_core_gnb::{self as gnb, Downlink, Uplink};
 use rusty_core_node::{EventId, EventKind, FaultEffect, Input, NodeId, Observed, RunEvent};
 use rusty_core_scenario::{Member, NamedStep, TableFormat};
 use rusty_core_setup::{Change, Event, Limit, LimitEvent, Measured, Message, Part, Places, Timer};
-use rusty_core_types::{Qfi, Snssai};
+use rusty_core_types::{
+    Qfi, Snssai,
+    collections::{BTreeMap, BTreeSet},
+};
 use rusty_core_ue as ue;
 use rusty_core_upf as upf;
 use serde::Serialize;

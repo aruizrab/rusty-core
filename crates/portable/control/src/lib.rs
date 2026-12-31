@@ -28,7 +28,6 @@ pub mod v1alpha1 {
 /// from it which calls and messages there are.
 pub const DEFINITION: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/definition.binpb"));
 
-use std::collections::BTreeMap;
 use std::fmt;
 use std::time::Duration;
 
@@ -37,6 +36,7 @@ use rusty_core_dataset::{History, ReachedLimit, VERSION};
 use rusty_core_node::Observer;
 use rusty_core_playback::Playback;
 use rusty_core_setup::AnyNode;
+use rusty_core_types::collections::BTreeMap;
 
 pub use error::{Code, Error};
 use events::{Filter, MAX_SEEN, Shows};

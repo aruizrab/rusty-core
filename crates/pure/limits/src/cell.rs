@@ -1,12 +1,10 @@
 //! One direction of a cell, which its phones share.
 
-use alloc::{
-    collections::{BTreeMap, BTreeSet, VecDeque},
-    vec::Vec,
-};
+use alloc::{collections::VecDeque, vec::Vec};
 use core::{num::NonZeroU64, time::Duration};
 
 use rusty_core_node::Time;
+use rusty_core_types::collections::{BTreeMap, BTreeSet};
 use serde::{Deserialize, Serialize};
 
 use crate::{

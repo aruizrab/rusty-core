@@ -8,10 +8,7 @@
 //! one asks for, but not that it wants to stop. What the second one does is in
 //! [`guests`](crate::guests), and how the packets follow the sessions in [`paths`](crate::paths).
 
-use alloc::{
-    collections::{BTreeMap, BTreeSet},
-    vec::Vec,
-};
+use alloc::vec::Vec;
 use core::time::Duration;
 
 use rusty_core_codec::{
@@ -32,7 +29,10 @@ use rusty_core_codec::{
     },
 };
 use rusty_core_node::{NodeId, TimerId};
-use rusty_core_types::{Gather as _, PduSessionId, Qfi};
+use rusty_core_types::{
+    Gather as _, PduSessionId, Qfi,
+    collections::{BTreeMap, BTreeSet},
+};
 use serde::{Deserialize, Serialize};
 
 use crate::{

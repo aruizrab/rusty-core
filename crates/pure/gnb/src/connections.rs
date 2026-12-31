@@ -1,9 +1,6 @@
 //! The phones that are connected, and the numbers that N2 has for them.
 
-use alloc::{
-    collections::{BTreeMap, BTreeSet},
-    vec::Vec,
-};
+use alloc::vec::Vec;
 
 use rusty_core_codec::{
     nas::Pdu,
@@ -12,7 +9,11 @@ use rusty_core_codec::{
     session::Ambr,
 };
 use rusty_core_node::{NodeId, Time, TimerId};
-use rusty_core_types::{Gather as _, PduSessionId, mix};
+use rusty_core_types::{
+    Gather as _, PduSessionId,
+    collections::{BTreeMap, BTreeSet},
+    mix,
+};
 use serde::{Deserialize, Serialize};
 
 use crate::slice_rates::InSlices;

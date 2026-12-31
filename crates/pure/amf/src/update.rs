@@ -1,14 +1,14 @@
 //! Mobility and periodic registration update (TS 24.501 §5.5.1.3): a registered phone tells what
 //! changed, or that it is still there, and stays registered.
 
-use alloc::{collections::BTreeSet, vec::Vec};
+use alloc::vec::Vec;
 
 use rusty_core_codec::{
     nas::{GmmCause, RefusedSlice, RegistrationKind, RegistrationRequest},
     ngap::AmfUeNgapId,
 };
 use rusty_core_node::Ctx;
-use rusty_core_types::{Gather as _, Snssai};
+use rusty_core_types::{Gather as _, Snssai, collections::BTreeSet};
 
 use crate::{
     Amf,

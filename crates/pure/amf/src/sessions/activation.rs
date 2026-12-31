@@ -1,6 +1,6 @@
 //! Brings the user planes back that a phone asks for (TS 23.502 §4.2.3.2).
 
-use alloc::{boxed::Box, collections::BTreeSet, vec::Vec};
+use alloc::{boxed::Box, vec::Vec};
 
 use rusty_core_codec::{
     nas::ServiceAccept,
@@ -8,7 +8,7 @@ use rusty_core_codec::{
     sbi::{RequestId, nsmf::UserPlaneState},
 };
 use rusty_core_node::{Ctx, Time};
-use rusty_core_types::{Gather as _, PduSessionId, Snssai, Supi};
+use rusty_core_types::{Gather as _, PduSessionId, Snssai, Supi, collections::BTreeSet};
 use serde::{Deserialize, Serialize};
 
 use crate::{Amf, Event};
