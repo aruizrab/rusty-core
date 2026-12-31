@@ -60,6 +60,11 @@ pub enum Message {
     GetSessionDataResponse(ResponseTo<GetSessionData>),
 }
 
+tells_overload! {
+    answers: GenerateAuthDataResponse ConfirmAuthResponse RegisterAmfResponse DeregisterAmfResponse RegisterSmfResponse DeregisterSmfResponse GetAccessDataResponse GetSessionDataResponse;
+    others: GenerateAuthData ConfirmAuth RegisterAmf DeregisterAmf RegisterSmf DeregisterSmf GetAccessData GetSessionData;
+}
+
 impl HideKeys for Message {
     /// Also hides XRES* and XRES, the answers that prove who a phone is.
     #[expect(clippy::too_many_lines, reason = "a table with one entry per message")]
@@ -69,6 +74,7 @@ impl HideKeys for Message {
         match &mut copy {
             Self::GenerateAuthDataResponse(Response {
                 id: _,
+                overload: _,
                 result:
                     Ok(AuthData {
                         vector:
@@ -85,6 +91,7 @@ impl HideKeys for Message {
             }
             Self::GenerateAuthDataResponse(Response {
                 id: _,
+                overload: _,
                 result:
                     Ok(AuthData {
                         vector:
@@ -112,6 +119,7 @@ impl HideKeys for Message {
             })
             | Self::GenerateAuthDataResponse(Response {
                 id: _,
+                overload: _,
                 result: Err(_),
             })
             | Self::ConfirmAuth(Request {
@@ -126,6 +134,7 @@ impl HideKeys for Message {
             })
             | Self::ConfirmAuthResponse(Response {
                 id: _,
+                overload: _,
                 result: Ok(()) | Err(_),
             })
             | Self::RegisterAmf(Request {
@@ -139,6 +148,7 @@ impl HideKeys for Message {
             })
             | Self::RegisterAmfResponse(Response {
                 id: _,
+                overload: _,
                 result: Ok(()) | Err(_),
             })
             | Self::DeregisterAmf(Request {
@@ -152,6 +162,7 @@ impl HideKeys for Message {
             })
             | Self::DeregisterAmfResponse(Response {
                 id: _,
+                overload: _,
                 result: Ok(()) | Err(_),
             })
             | Self::RegisterSmf(Request {
@@ -168,6 +179,7 @@ impl HideKeys for Message {
             })
             | Self::RegisterSmfResponse(Response {
                 id: _,
+                overload: _,
                 result: Ok(()) | Err(_),
             })
             | Self::DeregisterSmf(Request {
@@ -181,6 +193,7 @@ impl HideKeys for Message {
             })
             | Self::DeregisterSmfResponse(Response {
                 id: _,
+                overload: _,
                 result: Ok(()) | Err(_),
             })
             | Self::GetAccessData(Request {
@@ -189,6 +202,7 @@ impl HideKeys for Message {
             })
             | Self::GetAccessDataResponse(Response {
                 id: _,
+                overload: _,
                 result:
                     Ok(AccessData {
                         slices: _,
@@ -207,6 +221,7 @@ impl HideKeys for Message {
             })
             | Self::GetSessionDataResponse(Response {
                 id: _,
+                overload: _,
                 result:
                     Ok(SessionData {
                         types: _,

@@ -262,6 +262,8 @@ fn message_name(message: &Message) -> String {
         Message::UplinkNotSent(uplink) => format!("{}, not sent", uplink_name(uplink)),
         Message::DownlinkNotSent(downlink) => format!("{}, not sent", downlink_name(downlink)),
         Message::Command(command) => command_name(command),
+        Message::Overloaded(true) => "word that it has too much to do".to_owned(),
+        Message::Overloaded(false) => "word that it has time again".to_owned(),
         // Leaves out which phone it is.
         Message::AmfCommand(amf::Command::Deregister { cause, .. }) => {
             format!("command to remove a phone from the network ({cause:?})")
@@ -1478,12 +1480,16 @@ fn gnb_event(event: &gnb::Event, names: &BTreeMap<NodeId, String>) -> String {
         gnb::Event::PhoneRejected {
             phone,
             wait: Some(wait),
-        } => format!(
-            "has no room for {}, which has to wait {wait} s",
-            name(phone)
-        ),
+        } => format!("turned {} away, which has to wait {wait} s", name(phone)),
         gnb::Event::Full => "has as many phones as it takes".to_owned(),
         gnb::Event::Free => "has room for phones again".to_owned(),
+        gnb::Event::AmfOverloaded { reduction } => {
+            let share = reduction.map_or("all".to_owned(), |percent| format!("{percent}% of the"));
+            format!(
+                "turns away {share} phones without priority, because the AMF has too much to do"
+            )
+        }
+        gnb::Event::AmfRecovered => "takes all phones for the AMF again".to_owned(),
         gnb::Event::PhonePaged { phone } => format!("called {}", name(phone)),
         gnb::Event::PhoneContextSetUp { phone } => {
             format!("can serve {}", name(phone))

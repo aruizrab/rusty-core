@@ -165,7 +165,8 @@ impl Network {
             resynchronization,
         };
         let mut log = self.send(Message::GenerateAuthData(Request { id: ID, operation }));
-        let Some(Message::GenerateAuthDataResponse(Response { id: ID, result })) = log.sent.pop()
+        let Some(Message::GenerateAuthDataResponse(Response { id: ID, result, .. })) =
+            log.sent.pop()
         else {
             panic!("no answer");
         };
@@ -176,7 +177,7 @@ impl Network {
     fn confirm(&mut self, id: u64, event: &AuthEvent) -> (Result<(), Error>, Vec<Event>) {
         let (id, operation) = (RequestId(id), event.clone());
         let log = self.send(Message::ConfirmAuth(Request { id, operation }));
-        let [Message::ConfirmAuthResponse(Response { id: to, result })] = log.sent[..] else {
+        let [Message::ConfirmAuthResponse(Response { id: to, result, .. })] = log.sent[..] else {
             panic!("unexpected {:?}", log.sent);
         };
         assert_eq!(to, id);
@@ -413,7 +414,11 @@ fn tells_the_amf_what_a_phone_may_do_and_remembers_the_amf() {
         let result = registered;
         assert_eq!(
             log.sent,
-            [Message::RegisterAmfResponse(Response { id, result })]
+            [Message::RegisterAmfResponse(Response {
+                overload: None,
+                id,
+                result
+            })]
         );
         assert_eq!(log.reported, [event]);
         assert_eq!(
@@ -426,7 +431,11 @@ fn tells_the_amf_what_a_phone_may_do_and_remembers_the_amf() {
         let (id, result) = (ID, known);
         assert_eq!(
             log.sent,
-            [Message::GetAccessDataResponse(Response { id, result })]
+            [Message::GetAccessDataResponse(Response {
+                overload: None,
+                id,
+                result
+            })]
         );
     }
 }
@@ -728,7 +737,13 @@ fn remembers_which_smf_serves_a_session() {
         Message::RegisterSmf(Request { id: ID, operation })
     };
     let register = |supi| register_for(supi, "internet");
-    let registered = |result| Message::RegisterSmfResponse(Response { id: ID, result });
+    let registered = |result| {
+        Message::RegisterSmfResponse(Response {
+            overload: None,
+            id: ID,
+            result,
+        })
+    };
     let deregister = |supi, session: &str| {
         let session = session.parse().unwrap();
         let operation = DeregisterSmf {
@@ -738,7 +753,13 @@ fn remembers_which_smf_serves_a_session() {
         };
         Message::DeregisterSmf(Request { id: ID, operation })
     };
-    let deregistered = |result| Message::DeregisterSmfResponse(Response { id: ID, result });
+    let deregistered = |result| {
+        Message::DeregisterSmfResponse(Response {
+            overload: None,
+            id: ID,
+            result,
+        })
+    };
     let mut network = Network::new(subscriber(0));
 
     for smf in [first, second] {
@@ -818,6 +839,7 @@ fn tells_an_smf_which_sessions_a_phone_may_have() {
 fn drops_answers_to_questions_it_never_asked() {
     let mut network = Network::new(subscriber(0));
     let answer = Response {
+        overload: None,
         id: ID,
         result: Ok(()),
     };

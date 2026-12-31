@@ -110,7 +110,11 @@ fn notify_as(network: &mut Network, id: RequestId, number: u64, rate: Option<u64
 fn change(network: &mut Network, rate: u64) -> Vec<ngap::Message> {
     let log = notify(network, REFERENCE, Some(rate));
     let result = Ok(());
-    let answer = Message::UpdateAmPolicyResponse(Response { id: ID, result });
+    let answer = Message::UpdateAmPolicyResponse(Response {
+        overload: None,
+        id: ID,
+        result,
+    });
     assert_eq!(log.pcf, [answer]);
     assert_eq!(log.reported, []);
     log.n2
@@ -121,7 +125,11 @@ fn change_as(network: &mut Network, id: u64, number: u64, rate: u64) -> Vec<ngap
     let id = RequestId(id);
     let log = notify_as(network, id, number, Some(rate));
     let result = Ok(());
-    let answer = Message::UpdateAmPolicyResponse(Response { id, result });
+    let answer = Message::UpdateAmPolicyResponse(Response {
+        overload: None,
+        id,
+        result,
+    });
     assert_eq!(log.pcf, [answer]);
     log.n2
 }
@@ -682,7 +690,11 @@ fn the_pcf_forgets_a_phone_that_leaves() {
     // It may not know that yet.
     let log = notify(&mut network, REFERENCE, Some(20));
     let result = Err(AmError::ResourceContextNotFound);
-    let refused = Message::UpdateAmPolicyResponse(Response { id: ID, result });
+    let refused = Message::UpdateAmPolicyResponse(Response {
+        overload: None,
+        id: ID,
+        result,
+    });
     assert_eq!(log.pcf, [refused]);
 }
 
@@ -708,7 +720,11 @@ fn a_notice_about_an_older_policy_does_not_count() {
     let log = notify(&mut network, REFERENCE - 1, Some(20));
     assert_eq!(log.n2, []);
     let result = Err(AmError::ResourceContextNotFound);
-    let refused = Message::UpdateAmPolicyResponse(Response { id: ID, result });
+    let refused = Message::UpdateAmPolicyResponse(Response {
+        overload: None,
+        id: ID,
+        result,
+    });
     assert_eq!(log.pcf, [refused]);
 }
 
@@ -766,7 +782,11 @@ fn a_notice_after_a_refusal_does_not_count() {
     decide(&mut network, &asked, Err(AmError::UserUnknown));
     let log = notify(&mut network, REFERENCE, Some(20));
     let result = Err(AmError::ResourceContextNotFound);
-    let refused = Message::UpdateAmPolicyResponse(Response { id: ID, result });
+    let refused = Message::UpdateAmPolicyResponse(Response {
+        overload: None,
+        id: ID,
+        result,
+    });
     assert_eq!(log.pcf, [refused]);
     open(&mut network, &mut phone, 5, FIRST);
     assert_eq!(set_up(&mut network, 5), Some(limit(100)));
@@ -866,6 +886,10 @@ fn ignores_what_no_pcf_says() {
     let other = Message::DeleteSmPolicy(Request { id: ID, operation });
     ignored(network.send(PCF, Sent::Npcf(other)));
     let result = Ok(());
-    let other = Message::DeleteSmPolicyResponse(Response { id: ID, result });
+    let other = Message::DeleteSmPolicyResponse(Response {
+        overload: None,
+        id: ID,
+        result,
+    });
     ignored(network.send(PCF, Sent::Npcf(other)));
 }

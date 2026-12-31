@@ -992,6 +992,14 @@ fn theirs() -> Vec<NGAPPDU<'static>> {
             UserLocationInformation(location()),
         ),
         build_ngap!(
+            OverloadStart,
+            AMFOverloadResponse(OverloadResponse::overloadAction(
+                OverloadAction::reject_rrc_cr_signalling
+            )),
+            AMFTrafficLoadReductionIndication(TrafficLoadReductionIndication(75)),
+        ),
+        build_ngap!(OverloadStop),
+        build_ngap!(
             NASNonDeliveryIndication,
             AMF_UE_NGAP_ID(AMF_UE_ID),
             RAN_UE_NGAP_ID(RAN_UE_ID),

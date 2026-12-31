@@ -48,8 +48,14 @@ pub enum Message {
     DeleteAmPolicyResponse(ResponseTo<DeleteAmPolicy>),
 }
 
+tells_overload! {
+    answers: CreateSmPolicyResponse UpdateSmPolicyResponse UpdateNotifyResponse DeleteSmPolicyResponse CreateAmPolicyResponse UpdateAmPolicyResponse DeleteAmPolicyResponse;
+    others: CreateSmPolicy UpdateSmPolicy UpdateNotify DeleteSmPolicy CreateAmPolicy UpdateAmPolicy DeleteAmPolicy;
+}
+
 impl HideKeys for Message {
     /// These messages carry no keys.
+    #[expect(clippy::too_many_lines, reason = "a table with one entry per message")]
     fn without_keys(&self) -> Self {
         // Without `..`, so that a new field has to be considered here.
         match self {
@@ -71,6 +77,7 @@ impl HideKeys for Message {
             })
             | Self::CreateSmPolicyResponse(Response {
                 id: _,
+                overload: _,
                 result:
                     Ok(SmPolicy {
                         reference: _,
@@ -91,6 +98,7 @@ impl HideKeys for Message {
             })
             | Self::UpdateNotifyResponse(Response {
                 id: _,
+                overload: _,
                 result: Ok(()) | Err(_),
             })
             | Self::UpdateSmPolicy(Request {
@@ -100,6 +108,7 @@ impl HideKeys for Message {
             | Self::UpdateSmPolicyResponse(Response {
                 id: _,
                 result: Ok(Counting { threshold: _ }) | Err(_),
+                overload: _,
             })
             | Self::DeleteSmPolicy(Request {
                 id: _,
@@ -107,6 +116,7 @@ impl HideKeys for Message {
             })
             | Self::DeleteSmPolicyResponse(Response {
                 id: _,
+                overload: _,
                 result: Ok(()) | Err(_),
             })
             | Self::CreateAmPolicy(Request {
@@ -124,6 +134,7 @@ impl HideKeys for Message {
             })
             | Self::CreateAmPolicyResponse(Response {
                 id: _,
+                overload: _,
                 result:
                     Ok(AmPolicy {
                         reference: _,
@@ -141,6 +152,7 @@ impl HideKeys for Message {
             })
             | Self::UpdateAmPolicyResponse(Response {
                 id: _,
+                overload: _,
                 result: Ok(()) | Err(_),
             })
             | Self::DeleteAmPolicy(Request {
@@ -149,6 +161,7 @@ impl HideKeys for Message {
             })
             | Self::DeleteAmPolicyResponse(Response {
                 id: _,
+                overload: _,
                 result: Ok(()) | Err(_),
             }) => self.clone(),
         }

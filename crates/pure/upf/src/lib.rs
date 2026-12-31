@@ -91,9 +91,12 @@ mod usage;
 use alloc::collections::{BTreeMap, BTreeSet};
 use core::{net::Ipv4Addr, time::Duration};
 
-use rusty_core_codec::pfcp::{
-    self, Body, NetworkInstance, Seid, Timestamp,
-    delivery::{Arrival, Datagram, Delivery, Failure, ReplyTo},
+use rusty_core_codec::{
+    pfcp::{
+        self, Body, NetworkInstance, Seid, Timestamp,
+        delivery::{Arrival, Datagram, Delivery, Failure, ReplyTo},
+    },
+    sbi::OwnOverload,
 };
 use rusty_core_node::{Ctx, Input, Node, NodeId, Time};
 use rusty_core_types::Teid;
@@ -237,6 +240,8 @@ pub struct Upf {
     last_report: u64,
     /// What came from gNBs that the SMF has not named yet.
     early: BTreeMap<Seid, Early>,
+    /// What it tells SMFs about how much it has to do.
+    overload: OwnOverload,
 }
 
 impl Upf {
@@ -258,6 +263,7 @@ impl Upf {
             waiting: 0,
             last_report: 0,
             early: BTreeMap::new(),
+            overload: OwnOverload::default(),
         }
     }
 
@@ -371,6 +377,7 @@ impl Upf {
         body: impl Into<Body>,
         ctx: &mut Ctx<'_, Self>,
     ) {
+        let body = self.telling(to.peer(), body, ctx.now());
         let result = if self.is_associated(to.peer()) {
             self.delivery.answer(to, session, body, ctx)
         } else {
@@ -379,6 +386,23 @@ impl Upf {
         if let Err(error) = result {
             ctx.emit(|| Event::NotSent(error));
         }
+    }
+}
+
+impl Upf {
+    /// What it adds to its messages while it gets more signaling than it can handle (TS 29.244 §6.2.4). Whoever runs it
+    /// says whether it does, because it cannot know that by itself. Usually it says nothing.
+    #[must_use]
+    pub const fn overload(&mut self) -> &mut OwnOverload {
+        &mut self.overload
+    }
+
+    /// Adds how much it has to do, if that SMF uses it.
+    fn telling(&self, smf: NodeId, body: impl Into<Body>, now: Time) -> Body {
+        let association = self.associations.get(&smf);
+        let is_used = association.is_some_and(Association::uses_overload);
+        let overload = is_used.then(|| self.overload.tell(now)).flatten();
+        body.into().telling(overload)
     }
 }
 

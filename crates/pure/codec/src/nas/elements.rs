@@ -1,7 +1,7 @@
 //! The information elements of the messages (TS 24.501 §9.11).
 
 use alloc::vec::Vec;
-use core::fmt;
+use core::{fmt, time::Duration};
 
 use rusty_core_types::{Guti, Imei, Imeisv, Snssai, Suci};
 use serde::{Deserialize, Serialize};
@@ -261,6 +261,22 @@ pub enum Timer {
 }
 
 impl Timer {
+    /// The seconds that a phone can be told to wait before it asks for a data session again, from half of this on, each
+    /// once (T3396, TS 24.008 table 10.5.163a).
+    pub fn waits(most: Duration) -> impl Iterator<Item = u64> {
+        let two_seconds = (1..=31).map(|count| count * 2);
+        let half_minutes = (3..=31).map(|count| count * 30);
+        let minutes = (16..=31).map(|count| count * 60);
+        let ten_minutes = (4..=31).map(|count| count * 600);
+        let hours = (6..=31).map(|count| count * 3600);
+        let short = two_seconds.chain(half_minutes).chain(minutes);
+        let all = short.chain(ten_minutes).chain(hours);
+        all.filter(move |&seconds| {
+            let time = Duration::from_secs(seconds);
+            time <= most && time * 2 >= most
+        })
+    }
+
     /// Whether the network can tell a phone to update its registration this often.
     #[must_use]
     pub fn fits_periodic_updates(self) -> bool {
@@ -297,5 +313,29 @@ pub struct NasContainer(pub Vec<u8>);
 impl fmt::Debug for NasContainer {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "NasContainer({} octets)", self.0.len())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn phones_wait_from_half_to_all_of_it() {
+        let told = |most: u64| -> Vec<u64> { Timer::waits(Duration::from_secs(most)).collect() };
+        assert_eq!(told(1), [0; 0]);
+        assert_eq!(told(2), [2]);
+        assert_eq!(told(10), [6, 8, 10]);
+        assert_eq!(told(150), [90, 120, 150]);
+        let usual = told(1800);
+        assert_eq!((usual.first(), usual.last()), (Some(&900), Some(&1800)));
+        for most in 2..=31 * 3600 {
+            let told = told(most);
+            assert!(!told.is_empty(), "{most}");
+            assert!(
+                told.is_sorted_by(|one, next| one < next),
+                "{most}: {told:?}"
+            );
+        }
     }
 }

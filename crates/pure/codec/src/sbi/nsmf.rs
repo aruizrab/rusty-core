@@ -38,6 +38,11 @@ pub enum Message {
     NotifySmContextStatusResponse(ResponseTo<NotifySmContextStatus>),
 }
 
+tells_overload! {
+    answers: CreateSmContextResponse UpdateSmContextResponse ReleaseSmContextResponse NotifySmContextStatusResponse;
+    others: CreateSmContext UpdateSmContext ReleaseSmContext NotifySmContextStatus;
+}
+
 impl HideKeys for Message {
     /// These messages carry no keys.
     fn without_keys(&self) -> Self {
@@ -59,6 +64,7 @@ impl HideKeys for Message {
             })
             | Self::CreateSmContextResponse(Response {
                 id: _,
+                overload: _,
                 result:
                     Ok(SmContextCreated {
                         context: _,
@@ -85,6 +91,7 @@ impl HideKeys for Message {
             })
             | Self::UpdateSmContextResponse(Response {
                 id: _,
+                overload: _,
                 result:
                     Ok(Updated { nas: _, gnb: _ })
                     | Err(UpdateError {
@@ -100,6 +107,7 @@ impl HideKeys for Message {
             })
             | Self::ReleaseSmContextResponse(Response {
                 id: _,
+                overload: _,
                 result: Ok(()) | Err(_),
             })
             | Self::NotifySmContextStatus(Request {
@@ -113,6 +121,7 @@ impl HideKeys for Message {
             })
             | Self::NotifySmContextStatusResponse(Response {
                 id: _,
+                overload: _,
                 result: Ok(()) | Err(_),
             }) => self.clone(),
         }
@@ -409,6 +418,8 @@ pub enum Error {
     ContextNotFound,
     /// `INSUFFICIENT_RESOURCES_SLICE_DNN`: for example, no address is free.
     InsufficientResources,
+    /// `DNN_CONGESTION`: the SMF has too much to do for this data network.
+    DnnCongestion,
     /// `HANDOVER_RESOURCE_ALLOCATION_FAILURE`: the new gNB does not take the session.
     HandoverRefused,
     /// `LATE_OVERLAPPING_REQUEST`: the phone has a session with this number for which the AMF asked

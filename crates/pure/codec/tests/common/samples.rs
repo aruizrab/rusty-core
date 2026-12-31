@@ -621,6 +621,14 @@ pub(crate) fn ngap() -> Vec<ngap::Message> {
             location: Some(location()),
         }
         .into(),
+        ngap::OverloadStart {
+            response: Some(ngap::OverloadResponse(
+                ngap::OverloadAction::RejectSignalling,
+            )),
+            reduction: ngap::LoadReduction::new(75),
+        }
+        .into(),
+        ngap::OverloadStop {}.into(),
         ngap::NasNonDeliveryIndication {
             amf_ue_id,
             ran_ue_id,

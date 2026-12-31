@@ -52,6 +52,7 @@ impl Privacy {
             }
             // N4 and XnAP have no identities and no packets. Those of the other messages are text.
             Message::N2Lost
+            | Message::Overloaded(_)
             | Message::N3(_)
             | Message::Xn(_)
             | Message::XnU(_)

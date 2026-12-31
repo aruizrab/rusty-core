@@ -4,12 +4,12 @@ use core::time::Duration;
 
 use rusty_core_codec::ngap::{
     AmfUeNgapId, Cause, CauseProtocol, CauseRadioNetwork, ChainingCount, CriticalityDiagnostics,
-    DownlinkNasTransport, ErrorIndication, HandoverCancel, HandoverNotify,
+    DecodeError, DownlinkNasTransport, ErrorIndication, HandoverCancel, HandoverNotify,
     HandoverPreparationFailure, InitialContextSetupFailure, InitialContextSetupRequest,
     InitialContextSetupResponse, InitialUeMessage, Message as Ngap, NgReset, NgSetupFailure,
-    NgSetupResponse, Paging, RanUeNgapId, Received, TimeToWait, TriggeringMessage,
-    UeContextReleaseCommand, UeContextReleaseComplete, UeContextReleaseRequest, UeNgapIds,
-    UplinkNasTransport, UplinkRanStatusTransfer,
+    NgSetupResponse, OverloadStart, OverloadStop, Paging, RanUeNgapId, Received, TimeToWait,
+    TriggeringMessage, UeContextReleaseCommand, UeContextReleaseComplete, UeContextReleaseRequest,
+    UeNgapIds, UplinkNasTransport, UplinkRanStatusTransfer,
 };
 use rusty_core_crypto::key::KGnb;
 
@@ -28,22 +28,7 @@ impl Gnb {
     pub(crate) fn handle_n2(&mut self, octets: &[u8], ctx: &mut Ctx<'_>) {
         let Received { message, ignored } = match Ngap::decode(octets) {
             Ok(received) => received,
-            Err(error) => {
-                let answer = error.answer();
-                let refusal = match &answer {
-                    Some(Ngap::HandoverFailure(failure)) => failure.cause,
-                    _ => None,
-                };
-                if let Some(answer) = answer {
-                    self.send_n2(answer, ctx);
-                }
-                ctx.emit(|| Event::Undecodable(error));
-                if let Some(cause) = refusal {
-                    let cause = HandoverCause::N2(cause);
-                    ctx.emit(|| Event::PhoneNotTaken { cause });
-                }
-                return;
-            }
+            Err(error) => return self.not_decoded(error, ctx),
         };
         if self.keeps_for_resting(&message, octets, ctx) {
             return;
@@ -121,9 +106,31 @@ impl Gnb {
             Ngap::NgReset(reset) if self.setup == Setup::Complete => {
                 self.reset(reset, ignored, ctx);
             }
+            Ngap::OverloadStart(message) if self.setup == Setup::Complete => {
+                self.amf_overloaded(Some(&message), ignored, ctx);
+            }
+            Ngap::OverloadStop(_) if self.setup == Setup::Complete => {
+                self.amf_overloaded(None, ignored, ctx);
+            }
             Ngap::ErrorIndication(error) => self.error_reported(&error, ctx),
 
             message => self.refuse_request(message, ctx),
+        }
+    }
+
+    fn not_decoded(&mut self, error: DecodeError, ctx: &mut Ctx<'_>) {
+        let answer = error.answer();
+        let refusal = match &answer {
+            Some(Ngap::HandoverFailure(failure)) => failure.cause,
+            _ => None,
+        };
+        if let Some(answer) = answer {
+            self.send_n2(answer, ctx);
+        }
+        ctx.emit(|| Event::Undecodable(error));
+        if let Some(cause) = refusal {
+            let cause = HandoverCause::N2(cause);
+            ctx.emit(|| Event::PhoneNotTaken { cause });
         }
     }
 
@@ -132,6 +139,8 @@ impl Gnb {
         match message {
             Ngap::Paging(_) => self.refuse(Paging::PROCEDURE_CODE, (None, None), ctx),
             Ngap::NgReset(_) => self.refuse(NgReset::PROCEDURE_CODE, (None, None), ctx),
+            Ngap::OverloadStart(_) => self.refuse(OverloadStart::PROCEDURE_CODE, (None, None), ctx),
+            Ngap::OverloadStop(_) => self.refuse(OverloadStop::PROCEDURE_CODE, (None, None), ctx),
             Ngap::NgSetupRequest(_) => {
                 let failure = NgSetupFailure {
                     cause: Some(WRONG_STATE),
@@ -230,6 +239,8 @@ impl Gnb {
 
     fn accepted(&mut self, response: NgSetupResponse, ctx: &mut Ctx<'_>) {
         self.setup = Setup::Complete;
+        // An AMF that still has too much to do says so again.
+        self.overload = None;
         self.stop_setup_timer(ctx);
         self.links.belongs_to(&response.served_guamis);
         ctx.emit(|| Event::SetupComplete { amf: response.name });

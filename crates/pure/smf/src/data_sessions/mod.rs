@@ -504,7 +504,7 @@ impl Smf {
                 Arrival::New => {}
                 // The answer follows, and does for both.
                 Arrival::Open => return ctx.emit(|| Event::Ignored),
-                Arrival::Answered(answer) => return ctx.send(from, (*answer).into()),
+                Arrival::Answered(answer) => return self.send_answer(from, *answer, ctx),
             }
         }
         match message {
@@ -550,7 +550,7 @@ impl Smf {
         ctx: &mut Ctx<'_, Self>,
     ) {
         match message {
-            namf::Message::N1N2MessageTransferResponse(Response { id, result }) => {
+            namf::Message::N1N2MessageTransferResponse(Response { id, result, .. }) => {
                 if let Some(context) = self.call_answered(from, *id) {
                     self.wake_answered(context, *result, ctx);
                 } else if let Some(context) = self.answer_to(from, *id) {
@@ -586,13 +586,16 @@ impl Smf {
         message: nudm::Message,
         ctx: &mut Ctx<'_, Self>,
     ) {
+        if from == self.config.udm {
+            self.peers.learn(from, message.overload(), ctx.now());
+        }
         match message {
-            nudm::Message::GetSessionDataResponse(Response { id, result }) => {
+            nudm::Message::GetSessionDataResponse(Response { id, result, .. }) => {
                 if let Some(context) = self.answer_to(from, id) {
                     self.subscription_answered(context, result, ctx);
                 }
             }
-            nudm::Message::RegisterSmfResponse(Response { id, result }) => {
+            nudm::Message::RegisterSmfResponse(Response { id, result, .. }) => {
                 self.was_answered(from, id, ctx);
                 if let Some(context) = self.answer_to(from, id) {
                     self.registration_answered(context, result, ctx);
@@ -930,7 +933,7 @@ impl Smf {
             }),
         };
         let id = to.request;
-        let response = nsmf::Message::CreateSmContextResponse(Response { id, result });
+        let response = nsmf::Message::CreateSmContextResponse(Response::to(id, result));
         self.answer_amf(to, response, ctx);
     }
 
@@ -947,7 +950,7 @@ impl Smf {
             recovery_time: self.recovery_time,
         });
         let id = to.request;
-        let response = nsmf::Message::UpdateSmContextResponse(Response { id, result });
+        let response = nsmf::Message::UpdateSmContextResponse(Response::to(id, result));
         self.answer_amf(to, response, ctx);
     }
 
@@ -956,6 +959,12 @@ impl Smf {
         let Asker { node, request, .. } = to;
         let copy = Box::new(answer.clone());
         self.data_sessions.requested.answer(node, request, copy);
-        ctx.send(node, answer.into());
+        self.send_answer(node, answer, ctx);
+    }
+
+    /// The same answer can go out again later. How much there is to do is what holds then.
+    fn send_answer(&self, amf: NodeId, answer: nsmf::Message, ctx: &mut Ctx<'_, Self>) {
+        let overload = self.overload.tell(ctx.now());
+        ctx.send(amf, answer.telling(overload).into());
     }
 }

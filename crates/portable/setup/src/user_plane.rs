@@ -16,7 +16,7 @@ use rusty_core_codec::{
 };
 use rusty_core_node::NodeId;
 use rusty_core_scenario::{self as scenario, Name, UserTraffic};
-use rusty_core_smf::{self as smf, AddressRange, Anchor, DataNetwork, Smf, UpfChoice};
+use rusty_core_smf::{self as smf, AddressRange, Anchor, DataNetwork, UpfChoice};
 use rusty_core_types::{Dnn, GnbId, SmallMap, Snssai};
 use rusty_core_upf::{self as upf, Gnbs};
 
@@ -250,7 +250,7 @@ pub(crate) fn smf(
     pcf: Option<NodeId>,
     (protection, inactivity_timer): (TrafficProtection, Option<Duration>),
     epoch: Timestamp,
-) -> Smf {
+) -> smf::Config {
     // A session cannot end at a UPF that reaches no server itself.
     let anchors: Vec<_> = (upfs.iter().filter(|upf| !upf.servers.is_empty())).collect();
     let of_slice = |slice: &Snssai| -> Vec<&UpfPlace> {
@@ -288,7 +288,7 @@ pub(crate) fn smf(
         };
         (*slice, BTreeMap::from([(internet(), network)]))
     });
-    Smf::new(smf::Config {
+    smf::Config {
         name: pfcp::NodeId::Ipv4(address),
         address,
         upfs: upfs.iter().map(|upf| upf.node).collect(),
@@ -296,9 +296,9 @@ pub(crate) fn smf(
         pcf,
         networks: networks.collect(),
         inactivity_timer,
+        back_off: None,
         epoch,
-    })
-    .expect("each slice and UPF has addresses of its own")
+    }
 }
 
 /// One of so many ranges of addresses for phones, all different. They are in 10.0.0.0/9, without

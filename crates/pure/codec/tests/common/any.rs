@@ -1104,6 +1104,14 @@ fn other_ngap_message() -> impl Strategy<Value = ngap::Message> {
             }
             .into()
         }),
+        (of(select(ngap::OverloadAction::ALL)), of(1_u8..=99)).prop_map(|(action, percent)| {
+            ngap::OverloadStart {
+                response: action.map(ngap::OverloadResponse),
+                reduction: percent.and_then(ngap::LoadReduction::new),
+            }
+            .into()
+        }),
+        Just(ngap::OverloadStop {}.into()),
         (ue_ids(), nas(), cause()).prop_map(|((amf_ue_id, ran_ue_id), nas, cause)| {
             ngap::NasNonDeliveryIndication {
                 amf_ue_id,

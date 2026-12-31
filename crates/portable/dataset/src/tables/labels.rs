@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use rusty_core_node::{EventId, EventKind, FaultEffect, NodeId, RunEvent};
 use rusty_core_scenario::NamedStep;
-use rusty_core_setup::{Event, LimitEvent, Message, StepEvent, Timer};
+use rusty_core_setup::{Event, Limit, LimitEvent, Message, StepEvent, Timer};
 use rusty_core_ue as ue;
 
 /// Follows the causes of a run while it goes on.
@@ -25,6 +25,9 @@ pub(super) struct Labels {
     /// Events that cause no more once the next input is handled. A copy of a message can still
     /// name them until then, although a later fault struck the original.
     ending: Vec<u64>,
+    /// The last row of each function that says that it has too much to do, or no more. The function hears of it, unless
+    /// a newer one comes first.
+    told: BTreeMap<NodeId, u64>,
     /// What was said about steps that are faults, but do nothing that says so itself.
     steps: BTreeSet<u64>,
     /// What tells a phone to misbehave although that is no fault: the beginning of such a step, and
@@ -111,6 +114,13 @@ impl Labels {
                 if let Some(pending) = pending {
                     pending.parts += 1;
                 }
+            }
+            EventKind::Reported(Event::Limit(
+                LimitEvent::Full { limit, .. } | LimitEvent::Free { limit, .. },
+            )) if *limit == Limit::Function => {
+                let last = self.told.insert(event.node, id);
+                self.forget(last);
+                self.remember(id, label, None);
             }
             EventKind::Reported(Event::Step(said)) => self.said(id, said),
             EventKind::Reported(_) => {}

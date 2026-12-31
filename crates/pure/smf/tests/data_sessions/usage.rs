@@ -237,6 +237,7 @@ impl Core {
             query: None,
         };
         let request = SessionReportRequest {
+            overload: None,
             kind: ReportType::USAR,
             downlink_data: None,
             usage: vec![usage],

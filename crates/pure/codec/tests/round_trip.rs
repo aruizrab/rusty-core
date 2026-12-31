@@ -113,7 +113,9 @@ fn messages_about_one_phone() {
         .collect();
     // A page names a phone, but not a connection.
     let whole_node = |name: &&str| {
-        name.starts_with("NgSetup") || name.starts_with("NgReset") || *name == "Paging"
+        ["NgSetup", "NgReset", "Overload", "Paging"]
+            .iter()
+            .any(|start| name.starts_with(start))
     };
     assert!(about_none.iter().all(whole_node), "{about_none:?}");
     assert!(about_none.len() >= 5, "{about_none:?}");

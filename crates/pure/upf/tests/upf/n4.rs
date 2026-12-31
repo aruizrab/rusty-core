@@ -5,13 +5,15 @@ use crate::bench::*;
 use std::net::Ipv4Addr;
 
 use rusty_core_codec::pfcp::{
-    Addresses, ApplicationId, ApplyAction, AssociationReleaseRequest, BarId, Body, Cause,
-    CreateBar, DestinationInterface, Direction, Dscp, FailedRuleId, Family, FarId,
-    ForwardingParameters, LocalTunnel, Message, NetworkInstance, NodeId as Name,
-    OuterHeaderCreation, OuterHeaderRemoval, PdnType, PdrId, PhoneAddress, PhoneTraffic,
-    PredefinedRules, QerId, RemoveFar, RemovePdr, Seid, SessionDeletionRequest,
-    SessionEstablishmentRequest, SessionModificationRequest, SourceInterface, Tunnel, UrrId,
+    Addresses, ApplicationId, ApplyAction, AssociationReleaseRequest, AssociationSetupRequest,
+    BarId, Body, Cause, CpFeatures, CreateBar, DestinationInterface, Direction, Dscp, FailedRuleId,
+    Family, FarId, ForwardingParameters, LocalTunnel, Message, NetworkInstance, NodeId as Name,
+    OuterHeaderCreation, OuterHeaderRemoval, OverloadFlags, PdnType, PdrId, PhoneAddress,
+    PhoneTraffic, PredefinedRules, QerId, RemoveFar, RemovePdr, Seid, SessionDeletionRequest,
+    SessionEstablishmentRequest, SessionModificationRequest, SourceInterface, Timestamp, Tunnel,
+    UpFeatures, UrrId,
 };
+use rusty_core_codec::sbi::{OwnOverload, TELL_OTHERS};
 use rusty_core_node::NodeId;
 use rusty_core_types::{Qfi, Teid};
 use rusty_core_upf::{End, Event};
@@ -534,4 +536,27 @@ fn what_it_cannot_read_is_answered_with_the_name_of_the_session() {
     }
     let (_, session) = bench.upf.sessions().next().unwrap();
     assert_eq!(session.rules().fars.len(), 1);
+}
+
+/// TS 29.244 §6.2.4. Only an SMF that says that it uses it is told.
+#[test]
+fn tells_how_much_it_has_to_do() {
+    for cp_features in [CpFeatures::default(), CpFeatures::OVRL] {
+        let mut bench = Bench::new();
+        let request = AssociationSetupRequest {
+            node: Name::Name("smf".into()),
+            started: Timestamp(1),
+            up_features: UpFeatures::default(),
+            cp_features,
+        };
+        bench.ask(SMF, None, request);
+        *bench.upf.overload() = OwnOverload::new(Some(TELL_OTHERS));
+        assert_eq!(bench.establish(establishment()).overload, None);
+        let now = bench.now;
+        bench.upf.overload().set(true, now);
+        let told = bench.establish(establishment()).overload;
+        let told = told.map(|told| (told.reduction, told.flags));
+        let expected = Some((50, OverloadFlags::AOCI));
+        assert_eq!(told, expected.filter(|_| cp_features == CpFeatures::OVRL));
+    }
 }

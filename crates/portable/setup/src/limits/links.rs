@@ -378,6 +378,7 @@ pub(super) const fn kind(message: &Message) -> Option<LinkKind> {
         | Message::UplinkNotSent(_)
         | Message::DownlinkNotSent(_)
         | Message::N2Lost
+        | Message::Overloaded(_)
         | Message::Command(_)
         | Message::AmfCommand(_)
         | Message::SmfCommand(_)

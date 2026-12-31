@@ -7,7 +7,7 @@ use rusty_core_codec::{
     nas::{GmmCause, OpenError, ProtectError, RegistrationKind, ServiceType},
     ngap::{self, AmfUeNgapId, Cause, DecodeError, EncodeError, GlobalGnbId},
     sbi::{
-        RequestId, namf, nausf,
+        OverloadControl, RequestId, namf, nausf,
         neir::{self, EquipmentStatus},
         nnssf::{self, AreaSlices},
         npcf, nsmf, nudm,
@@ -40,6 +40,9 @@ pub enum Message {
     /// From whoever carries N2, in the name of the gNB: the association with it is lost.
     /// Tell both ends, because the gNB has to set up again.
     N2Lost,
+    /// From whoever runs the AMF: whether it gets more messages than it can handle. What it does then is in
+    /// [`Config::back_off`](crate::Config::back_off).
+    Overloaded(bool),
     /// To or from a function that asks the AMF, such as an SMF.
     Namf(namf::Message),
     /// To or from the AUSF.
@@ -54,6 +57,23 @@ pub enum Message {
     Nsmf(nsmf::Message),
     /// To or from the UDM.
     Nudm(nudm::Message),
+}
+
+impl Message {
+    /// What a function that the AMF asked says about how much it has to do.
+    pub(crate) const fn overload(&self) -> Option<OverloadControl> {
+        match self {
+            Self::Nausf(message) => message.overload(),
+            Self::Neir(message) => message.overload(),
+            Self::Nnssf(message) => message.overload(),
+            Self::Npcf(message) => message.overload(),
+            Self::Nsmf(message) => message.overload(),
+            Self::Nudm(message) => message.overload(),
+            Self::Command(_) | Self::N2(_) | Self::N2Lost | Self::Overloaded(_) | Self::Namf(_) => {
+                None
+            }
+        }
+    }
 }
 
 impl From<nausf::Message> for Message {
@@ -71,7 +91,9 @@ impl From<nudm::Message> for Message {
 impl HideKeys for Message {
     fn without_keys(&self) -> Self {
         match self {
-            Self::Command(Command::Deregister { supi: _, cause: _ }) | Self::N2Lost => self.clone(),
+            Self::Command(Command::Deregister { supi: _, cause: _ })
+            | Self::N2Lost
+            | Self::Overloaded(_) => self.clone(),
             Self::N2(octets) => Self::N2(ngap::without_keys(octets)),
             Self::Namf(message) => Self::Namf(message.without_keys()),
             Self::Nausf(message) => Self::Nausf(message.without_keys()),
@@ -92,6 +114,7 @@ impl fmt::Debug for Message {
             Self::Command(command) => command.fmt(f),
             Self::N2(octets) => write!(f, "N2({} octets)", octets.len()),
             Self::N2Lost => f.write_str("N2Lost"),
+            Self::Overloaded(is_overloaded) => write!(f, "Overloaded({is_overloaded})"),
             Self::Namf(message) => message.fmt(f),
             Self::Nausf(message) => message.fmt(f),
             Self::Neir(message) => message.fmt(f),
@@ -129,6 +152,9 @@ pub enum Timer {
     /// The mobile reachable timer, and then the implicit de-registration timer: a phone without a
     /// connection has to say that it is still there.
     Reachability(Supi),
+    /// The gNBs are asked for more or fewer phones, while the AMF has [too much to do](Message::Overloaded) and until it
+    /// has recovered.
+    Overload,
     /// The new gNB of a phone and the SMFs have to prepare a handover, and then the phone has to
     /// arrive. Or it moved already, and only the SMFs have to do something.
     Handover(AmfUeNgapId),

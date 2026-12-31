@@ -91,22 +91,29 @@ impl Smf {
         };
         self.replace(amf, supi, session, ctx);
         let networks = self.config.networks.get(&slice);
-        let Some((dnn, _)) = networks.and_then(|networks| networks.get_key_value(&dnn)) else {
-            let refusal = self.unknown_network(&dnn);
-            let nas = encode(&sm::Message {
-                session: Some(session),
-                transaction: Some(transaction),
-                body: refusal.reject.into(),
-            });
-            let error = refusal.error;
-            self.answer_creation(create, Err((error, nas)), ctx);
-            return ctx.emit(|| Event::DataSessionRefused {
-                supi,
-                session,
-                cause: refusal.reject.cause,
-            });
+        let network = networks.and_then(|networks| networks.get_key_value(&dnn));
+        let network = network.ok_or_else(|| self.unknown_network(&dnn));
+        let network = network.and_then(|(dnn, _)| match self.congestion(ctx) {
+            Some(refusal) => Err(refusal),
+            None => Ok(dnn),
+        });
+        let dnn = match network {
+            Ok(dnn) => dnn.clone(),
+            Err(refusal) => {
+                let nas = encode(&sm::Message {
+                    session: Some(session),
+                    transaction: Some(transaction),
+                    body: refusal.reject.into(),
+                });
+                let error = refusal.error;
+                self.answer_creation(create, Err((error, nas)), ctx);
+                return ctx.emit(|| Event::DataSessionRefused {
+                    supi,
+                    session,
+                    cause: refusal.reject.cause,
+                });
+            }
         };
-        let dnn = dnn.clone();
         let id = SmContextRef(self.data_sessions.new_id());
         let data = DataSession {
             amf,
@@ -325,6 +332,9 @@ impl Smf {
             NoUpf::OutOfReach | NoUpf::NotWorking => no_upf,
             NoUpf::NoAddresses => no_address,
         })?;
+        if let Some(refusal) = self.congestion_of(upf, ctx) {
+            return Err(refusal);
+        }
 
         let pools = self.data_sessions.pools.entry(slice).or_default();
         let pools = pools.entry(dnn.clone()).or_default();

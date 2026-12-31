@@ -30,7 +30,10 @@ use crate::{Amf, Event, SmfChoice, handover::NOT_NOW, n2::send_ngap, phones::Reg
 /// The AMF could not pass a message of a phone on. TS 24.501 §5.4.5.3.2 e) has #91 for
 /// the case that the subscription or the slice does not have the data network, but here
 /// only the SMF knows that.
-const NOT_FORWARDED: GmmCause = GmmCause::PayloadWasNotForwarded;
+pub(super) const NOT_FORWARDED: Reason = (GmmCause::PayloadWasNotForwarded, None);
+
+/// Why, and how many seconds the phone has to wait before it asks again.
+pub(super) type Reason = (GmmCause, Option<u64>);
 
 impl Amf {
     /// Passes a message of a registered phone to the SMF that serves the session, or
@@ -65,13 +68,17 @@ impl Amf {
                 let is_there = is_allowed && !self.is_slice_away(id, slice);
                 let choice = self.config.smfs.get(&slice).filter(|_| is_there);
                 let Some(choice) = choice.cloned() else {
-                    return self.send_back(id, supi, session, payload, ctx);
+                    return self.send_back(id, supi, session, payload, NOT_FORWARDED, ctx);
                 };
                 let SmfChoice {
                     smf,
                     default_dnn,
                     needs_gnb,
                 } = choice;
+                if let Some(wait) = self.holds_session_back(smf, ctx) {
+                    let congested = (GmmCause::Congestion, Some(wait));
+                    return self.send_back(id, supi, session, payload, congested, ctx);
+                }
                 let operation = CreateSmContext {
                     supi,
                     guami: self.config.guami,
@@ -104,7 +111,7 @@ impl Amf {
             // The slice is not allowed, no SMF has the session (yet), or it is something
             // that is not implemented: a session that comes from another access or from 4G,
             // one over several accesses, or an emergency.
-            _ => self.send_back(id, supi, session, payload, ctx),
+            _ => self.send_back(id, supi, session, payload, NOT_FORWARDED, ctx),
         }
     }
 
@@ -114,19 +121,21 @@ impl Amf {
         self.gnb(connection.gnb).map(|gnb| gnb.id)
     }
 
-    /// Returns a message to the phone that no SMF got (TS 24.501 §5.4.5.3.1 e).
+    /// Returns a message to the phone that no SMF got (TS 24.501 §5.4.5.3.1 e and f).
     pub(super) fn send_back(
         &mut self,
         id: AmfUeNgapId,
         supi: Supi,
         session: PduSessionId,
         nas: NasContainer,
+        (cause, back_off): Reason,
         ctx: &mut Ctx<'_, Self>,
     ) {
         ctx.emit(|| Event::NotForwarded { phone: id, session });
         let delivery = Delivery {
             nas: Some(nas),
-            cause: Some(NOT_FORWARDED),
+            cause: Some(cause),
+            back_off,
             ..Delivery::new(supi, session)
         };
         self.deliver(delivery, ctx);

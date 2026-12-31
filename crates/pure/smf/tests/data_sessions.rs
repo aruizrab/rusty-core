@@ -9,14 +9,20 @@
 #[expect(dead_code, reason = "other tests use the rest")]
 mod common;
 
-use std::{cell::RefCell, collections::BTreeMap, net::Ipv4Addr, rc::Rc, time::Duration};
+use std::{
+    cell::RefCell,
+    collections::{BTreeMap, BTreeSet},
+    net::Ipv4Addr,
+    rc::Rc,
+    time::Duration,
+};
 
 use common::{INTERNET, Network, UDM, UPF, deliver, smf_config};
 use rusty_core_codec::{
     gtpu,
     icmp::{Echo, EchoKind},
     nas::{
-        NasContainer,
+        self, NasContainer,
         sm::{
             self, Body, Direction, EstablishmentAccept, EstablishmentReject, EstablishmentRequest,
             Matches, PacketFilter, PduAddress, QosRule, ReleaseCommand, ReleaseComplete,
@@ -35,7 +41,7 @@ use rusty_core_codec::{
         OuterHeaderCreation, PdrId, QerId, delivery::Datagram,
     },
     sbi::{
-        RecoveryTime, Request, RequestId, Response,
+        OverloadControl, OwnOverload, RecoveryTime, Request, RequestId, Response, VALIDITY,
         namf::{self, N1N2MessageTransfer, NotifyTransferFailure, Transferred},
         npcf,
         nsmf::{
@@ -400,6 +406,17 @@ impl Core {
         self.assert_nothing_is_left();
     }
 
+    /// Refuses the session, and the phone has to wait before it asks again.
+    fn assert_told_to_wait(&mut self) {
+        let refusal = self.created().unwrap_err();
+        assert_eq!(refusal.error, nsmf::Error::DnnCongestion);
+        let (_, body) = read(refusal.nas.as_ref());
+        assert!(matches!(
+            body,
+            Body::EstablishmentReject(reject) if reject.back_off.is_some()
+        ));
+    }
+
     /// Asks for a session until the SMF has something for the phone and the gNB.
     fn offered(&mut self, phone: u32) -> (SmContextRef, Request<N1N2MessageTransfer>) {
         self.create(phone);
@@ -677,6 +694,7 @@ impl Core {
                     up_seid: None,
                     created_pdrs: vec![],
                     failed_rule: None,
+                    overload: None,
                 };
                 (request.cp_seid.seid, response.into())
             }
@@ -688,6 +706,7 @@ impl Core {
                     usage: vec![],
                     failed_rule: None,
                     more_reports: None,
+                    overload: None,
                 };
                 (self.network.sessions_of_smf()[0], response.into())
             }
@@ -697,6 +716,7 @@ impl Core {
                     offending_element: None,
                     usage: vec![],
                     more_reports: None,
+                    overload: None,
                     flags: pfcp::DeletionResponseFlags::default(),
                 };
                 (self.network.sessions_of_smf()[0], response.into())
@@ -1039,6 +1059,117 @@ fn a_phone_that_may_not_have_a_session_is_refused() {
         core.answer_question(Ok(wrong));
         core.assert_refused(SystemFailure, NetworkFailure);
     }
+}
+
+/// TS 23.501 §5.19.7.3.
+#[test]
+fn an_smf_with_too_much_to_do_refuses_new_sessions() {
+    let mut core = Core::with(smf::Config {
+        back_off: Some(Duration::from_mins(10)),
+        ..config()
+    });
+    let open = core.opened(1);
+    core.sent();
+    core.reported();
+    core.network
+        .arrive_at_smf(OPERATOR, Message::Overloaded(true));
+    let mut times = BTreeSet::new();
+    for phone in 2..40 {
+        core.create(phone);
+        let refusal = core.created().unwrap_err();
+        assert_eq!(refusal.error, nsmf::Error::DnnCongestion);
+        let (transaction, body) = read(refusal.nas.as_ref());
+        let Body::EstablishmentReject(reject) = body else {
+            panic!("{body:?}");
+        };
+        assert_eq!(transaction, OPENING);
+        assert_eq!(reject.cause, SmCause::InsufficientResources);
+        let Some(nas::Timer::Seconds(seconds)) = reject.back_off else {
+            panic!("{reject:?}");
+        };
+        assert!((300..=600).contains(&seconds), "{seconds}");
+        times.insert(seconds);
+        let refused = Event::DataSessionRefused {
+            supi: supi(phone),
+            session: number(),
+            cause: reject.cause,
+        };
+        assert_eq!(core.reported(), [refused]);
+    }
+    assert!(times.len() > 5, "they come back together: {times:?}");
+
+    // What is there can end, and a network that does not exist is still the reason that counts.
+    core.create_from(AMF, 50, "1", "company", wants(SessionType::Ipv4));
+    let refusal = core.created().unwrap_err();
+    assert_eq!(refusal.error, nsmf::Error::DnnNotSupported);
+    core.reported();
+    core.release(open);
+    core.sent();
+    core.reported();
+    core.reported();
+
+    core.network
+        .arrive_at_smf(OPERATOR, Message::Overloaded(false));
+    core.opened(2);
+
+    // Nobody has to do that.
+    let mut core = Core::with(config());
+    core.network
+        .arrive_at_smf(OPERATOR, Message::Overloaded(true));
+    core.opened(1);
+}
+
+/// TS 29.500 §6.4.3.5.2. What it asked for goes on, but nothing new.
+#[test]
+fn a_udm_with_too_much_to_do_gets_fewer_questions() {
+    let mut core = Core::with(smf::Config {
+        back_off: Some(Duration::from_mins(10)),
+        ..config()
+    });
+    let tells = |core: &mut Core, reduction| {
+        let answer = nudm::Message::DeregisterSmfResponse(Response::to(RequestId(0), Ok(())));
+        let overload = OverloadControl {
+            timestamp: core.network.now,
+            reduction,
+            validity: VALIDITY,
+        };
+        core.network
+            .arrive_at_smf(UDM, answer.telling(Some(overload)));
+    };
+    core.opened(1);
+    tells(&mut core, 100);
+    core.sent();
+    core.create(2);
+    core.assert_told_to_wait();
+    core.network.run(SECONDS);
+    tells(&mut core, 0);
+    core.reported();
+    core.opened(2);
+}
+
+/// TS 29.244 §6.2.4. The UPF says it in its answers.
+#[test]
+fn a_upf_with_too_much_to_do_gets_fewer_sessions() {
+    let mut core = Core::with(smf::Config {
+        back_off: Some(Duration::from_mins(10)),
+        ..config()
+    });
+    let now = core.network.now;
+    let overload = core.network.upf.overload();
+    *overload = OwnOverload::new(Some(Duration::from_millis(10)));
+    overload.set(true, now);
+    core.network.run(SECONDS);
+    core.opened(1);
+    core.sent();
+    core.create(2);
+    core.answer_question(Ok(subscription()));
+    core.assert_told_to_wait();
+
+    // Without another answer, it holds only for a while.
+    core.network.run(VALIDITY);
+    core.sent();
+    core.reported();
+    core.opened(3);
 }
 
 #[test]
@@ -2114,6 +2245,7 @@ fn the_amf_ends_a_session() {
 
     core.release(context);
     let not_found = Response {
+        overload: None,
         id: RequestId(core.last),
         result: Err(nsmf::ReleaseError {
             error: nsmf::Error::ContextNotFound,

@@ -136,7 +136,7 @@ use rusty_core_node::{Input, Node, NodeId, TimerId};
 use rusty_core_types::{GnbId, PduSessionId, Plmn, Snssai, Tac, Tai, Teid};
 use serde::{Deserialize, Serialize};
 
-use admission::turn_away;
+use admission::{Overload, turn_away};
 use connections::Connections;
 use forwarding::Forwards;
 use guests::Guests;
@@ -323,6 +323,9 @@ pub struct Gnb {
     connections: Connections,
     /// Whether it turned a phone away because it had too many, and still has.
     is_full: bool,
+    /// What the AMF asked for because it has too much to do.
+    #[serde(default)]
+    overload: Option<Overload>,
     sessions: DataSessions,
     listeners: Listeners,
     handovers: Handovers,
@@ -371,6 +374,7 @@ impl Gnb {
             setup_timer: None,
             connections: Connections::default(),
             is_full: false,
+            overload: None,
             sessions: DataSessions::default(),
             listeners: Listeners::default(),
             handovers: Handovers::default(),
@@ -523,7 +527,7 @@ impl Gnb {
             } => {
                 self.lose(phone, ReleaseReason::Reconnected, ctx);
                 self.leave_phone(phone, CauseRadioNetwork::RadioConnectionWithUeLost, ctx);
-                if !self.admits(cause, ctx) {
+                if !self.admits(cause, ctx) || self.holds_back(cause, ctx) {
                     turn_away(phone, ctx);
                     return;
                 }

@@ -398,6 +398,12 @@ flags! {
         URSS = 1/2,
     }
 
+    /// What overload information is about (TS 29.244 §8.2.76).
+    OverloadFlags 1 [1] {
+        /// The function with this name, and not only its address.
+        AOCI = 1/1,
+    }
+
     /// Flags of a request to update an association (TS 29.244 §8.2.120).
     AssociationUpdateFlags 1 [1] {
         /// The association will be released, so usage reports are due.

@@ -256,10 +256,10 @@ const fn rows(
     }
 }
 
-const AMF: Kind = Kind::Other("amf");
+pub(crate) const AMF: Kind = Kind::Other("amf");
 const AUSF: Kind = Kind::Other("ausf");
 const UDM: Kind = Kind::Other("udm");
-const SMF: Kind = Kind::Other("smf");
+pub(crate) const SMF: Kind = Kind::Other("smf");
 const THE_NSSF: Kind = Kind::Other(NSSF);
 const THE_PCF: Kind = Kind::Other(PCF);
 const THE_EIR: Kind = Kind::Other(EIR);
@@ -438,6 +438,8 @@ pub const EXCHANGES: &[Exchange] = &[
             "NgResetAcknowledge",
             "NgSetupFailure",
             "NgSetupResponse",
+            "OverloadStart",
+            "OverloadStop",
             "Paging",
             "PathSwitchRequestAcknowledge",
             "PathSwitchRequestFailure",
@@ -955,6 +957,8 @@ pub const REPORTS: &[Reports] = &[
         names: &[
             "AboveRate",
             "AmfLost",
+            "AmfOverloaded",
+            "AmfRecovered",
             "ArrivalRefused",
             "CommandIgnored",
             "GuestArrived",

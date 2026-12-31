@@ -8,7 +8,10 @@ use std::num::NonZeroU8;
 
 use rusty_core_amf::{self as amf, Amf};
 use rusty_core_ausf::{self as ausf, Ausf};
-use rusty_core_codec::pfcp::Timestamp;
+use rusty_core_codec::{
+    pfcp::Timestamp,
+    sbi::{OwnOverload, TELL_OTHERS},
+};
 use rusty_core_crypto::NasAlgorithm;
 use rusty_core_data_network::{self as data_network, DataNetwork};
 use rusty_core_eir::{self as eir, Eir};
@@ -16,7 +19,7 @@ use rusty_core_node::NodeId;
 use rusty_core_nssf::{self as nssf, Nssf};
 use rusty_core_pcf::Pcf;
 use rusty_core_scenario::UserTraffic;
-use rusty_core_smf::UpfChoice;
+use rusty_core_smf::{self as smf, Smf, UpfChoice};
 use rusty_core_types::{AmfId, GnbId, Guami, Imei, Plmn, Snssai, Supi};
 use rusty_core_udm::{HomeNetworkKey, Subscriber, Udm};
 use rusty_core_upf::Upf;
@@ -77,6 +80,7 @@ pub(crate) struct Core<'a> {
     pub(crate) allowed_gnbs: Option<BTreeSet<GnbId>>,
     /// What strangers can use up in the AMF.
     pub(crate) limits: Option<amf::Limits>,
+    pub(crate) defenses: Defenses,
     /// Whether there can be strangers on N3.
     pub(crate) checks_senders: bool,
     /// At least one, in the order of their nodes.
@@ -91,6 +95,32 @@ pub(crate) struct Core<'a> {
     pub(crate) smf_address: Ipv4Addr,
     /// The date at time zero.
     pub(crate) epoch: Timestamp,
+}
+
+/// What functions do while they are full. Without a time, they do not do it.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Defenses {
+    /// For how long the AMF turns phones away.
+    pub(crate) amf_back_off: Option<Duration>,
+    /// How long the AMF waits before it asks the gNBs to turn away more or fewer of them.
+    pub(crate) ask_gnbs: Option<Duration>,
+    /// How long phones wait before they ask for a data session again that the SMF refuses.
+    pub(crate) smf_back_off: Option<Duration>,
+    /// How long functions wait before they tell others to ask for less or more, by their names. Those that are not here
+    /// wait as long as usual.
+    pub(crate) tell_others: BTreeMap<String, Option<Duration>>,
+}
+
+impl Defenses {
+    /// Lets a function tell others how much it has to do.
+    fn tell_others(&self, nodes: &mut [(NodeId, String, AnyNode)]) {
+        for (_, name, node) in nodes {
+            let every = self.tell_others.get(name).copied();
+            if let Some(overload) = node.overload() {
+                *overload = OwnOverload::new(every.unwrap_or(Some(TELL_OTHERS)));
+            }
+        }
+    }
 }
 
 impl Core<'_> {
@@ -110,6 +140,7 @@ impl Core<'_> {
             home_network_keys,
             allowed_gnbs,
             limits,
+            defenses,
             checks_senders,
             upfs,
             upf_choice,
@@ -136,6 +167,8 @@ impl Core<'_> {
             smfs: user_plane::smf_choices(slices, SMF, &upfs),
             limits,
             rest,
+            back_off: defenses.amf_back_off,
+            ask_gnbs: defenses.ask_gnbs,
         })?;
         let ausf = Ausf::new(ausf::Config {
             udm: UDM,
@@ -154,18 +187,12 @@ impl Core<'_> {
             ),
             epoch,
         );
-        let hosts = servers.iter().map(|server| {
-            let host = DataNetwork::new(data_network::Config {
-                // Each UPF knows itself which servers it reaches.
-                upfs: upfs.iter().map(|upf| upf.node).collect(),
-                host: server.address,
-                // Only simulated phones send any. Strangers could ask for more than there is time for.
-                takes_orders: !checks_senders,
-            });
-            let host = AnyNode::DataNetwork(Box::new(host));
-            (server.node, server.name.clone(), host)
+        let smf = Smf::new(smf::Config {
+            back_off: defenses.smf_back_off,
+            ..smf
         });
-        let hosts: Vec<_> = hosts.collect();
+        let smf = smf.expect("each slice and UPF has addresses of its own");
+        let hosts = hosts(&servers, &upfs, !checks_senders);
         let upfs = upfs.into_iter().map(|place| {
             let (node, name) = (place.node, place.name.clone());
             let upf = Upf::new(user_plane::upf(place, &servers, checks_senders, SMF, epoch));
@@ -194,6 +221,27 @@ impl Core<'_> {
             let eir = Eir::new(eir::Config { prohibited });
             nodes.push((EIR, EIR_NAME.to_owned(), AnyNode::Eir(Box::new(eir))));
         }
+        defenses.tell_others(&mut nodes);
         Ok(nodes)
     }
+}
+
+/// The servers in data networks.
+fn hosts(
+    servers: &[Server],
+    upfs: &[UpfPlace],
+    takes_orders: bool,
+) -> Vec<(NodeId, String, AnyNode)> {
+    let hosts = servers.iter().map(|server| {
+        let host = DataNetwork::new(data_network::Config {
+            // Each UPF knows itself which servers it reaches.
+            upfs: upfs.iter().map(|upf| upf.node).collect(),
+            host: server.address,
+            // Only simulated phones send any. Strangers could ask for more than there is time for.
+            takes_orders,
+        });
+        let host = AnyNode::DataNetwork(Box::new(host));
+        (server.node, server.name.clone(), host)
+    });
+    hosts.collect()
 }
