@@ -228,7 +228,7 @@ fn message_name(message: &Message) -> String {
             };
             format!("{name} ({} octets)", octets.len())
         }
-        Message::Namf(message) => match message {
+        Message::Namf(message) => match &**message {
             namf::Message::N1N2MessageTransfer(_) => "message transfer request",
             namf::Message::N1N2MessageTransferResponse(Response { result: Ok(_), .. }) => {
                 "message transfer response"
