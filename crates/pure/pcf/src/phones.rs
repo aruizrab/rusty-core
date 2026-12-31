@@ -1,7 +1,7 @@
 //! What whole phones may do, which the AMF asks (TS 29.507 §4.2). So far, that is how much all data
 //! sessions of a phone may use together.
 
-use alloc::{collections::BTreeMap, vec::Vec};
+use alloc::vec::Vec;
 use core::time::Duration;
 
 use rusty_core_codec::{
@@ -12,7 +12,7 @@ use rusty_core_codec::{
     session::{Ambr, BitRate},
 };
 use rusty_core_node::{Ctx, NodeId};
-use rusty_core_types::Supi;
+use rusty_core_types::{Supi, collections::BTreeMap};
 use serde::{Deserialize, Serialize};
 
 use crate::{Event, Pcf, count, is_older, notices::Notices};

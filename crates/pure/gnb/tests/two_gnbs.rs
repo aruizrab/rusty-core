@@ -10,7 +10,6 @@
 mod common;
 
 use core::time::Duration;
-use std::collections::{BTreeMap, BTreeSet};
 
 use common::{
     AMF, GNB, OTHER_GNB, THIRD_GNB, amf_id, config, connect, decode, flow, item, release, session,
@@ -30,7 +29,10 @@ use rusty_core_crypto::key;
 use rusty_core_gnb::{Command, Config, DataSession, Downlink, Event, Gnb, Message, Timer, Uplink};
 use rusty_core_node::{Ctx, EventKind, Input, Node, NodeId, Observer, RunEvent, Time};
 use rusty_core_sim::{Action, Hook, Interference, Nodes, RandomStream, Sending, Sim, Tampering};
-use rusty_core_types::{GnbId, PduSessionId, Teid};
+use rusty_core_types::{
+    GnbId, PduSessionId, Teid,
+    collections::{BTreeMap, BTreeSet},
+};
 use serde::{Deserialize, Serialize};
 
 const GNBS: [NodeId; 3] = [GNB, OTHER_GNB, THIRD_GNB];

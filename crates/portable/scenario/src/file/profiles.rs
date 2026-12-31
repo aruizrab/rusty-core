@@ -1,13 +1,12 @@
 //! The section `profiles` as written, and which phones of a group have which profile.
 
-use std::collections::BTreeMap;
 use std::fmt;
 use std::marker::PhantomData;
 use std::ptr;
 use std::time::Duration;
 
 use rusty_core_codec::stream::MAX_STREAMS;
-use rusty_core_types::{Gather as _, PduSessionId, Snssai};
+use rusty_core_types::{Gather as _, PduSessionId, Snssai, collections::BTreeMap};
 use schemars::JsonSchema;
 use serde::de::{MapAccess, SeqAccess, Visitor};
 use serde::{Deserialize, Deserializer};
@@ -881,7 +880,8 @@ impl File {
         }
         let used = self.groups.values();
         let used = used.flat_map(|group| group.portions(&self.profiles));
-        let used: std::collections::BTreeSet<_> = used.filter_map(|portion| portion.name).gather();
+        let used: rusty_core_types::collections::BTreeSet<_> =
+            used.filter_map(|portion| portion.name).gather();
         for (name, profile) in &self.profiles {
             if let Some(preset) = &profile.value.preset
                 && let Some(newer) = presets::newer(&preset.value)

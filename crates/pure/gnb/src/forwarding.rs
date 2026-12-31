@@ -9,10 +9,7 @@
 //! It is the same between the two gNBs of a phone that uses both, when a session goes from one to the
 //! other (see [`paths`](crate::paths)). The old gNB of a session is then the one that had it before.
 
-use alloc::{
-    collections::{BTreeMap, BTreeSet, VecDeque},
-    vec::Vec,
-};
+use alloc::{collections::VecDeque, vec::Vec};
 use core::time::Duration;
 
 use rusty_core_codec::{
@@ -22,7 +19,10 @@ use rusty_core_codec::{
     xnap::Forwarding,
 };
 use rusty_core_node::{NodeId, Time, TimerId};
-use rusty_core_types::{PduSessionId, Qfi, Teid};
+use rusty_core_types::{
+    PduSessionId, Qfi, Teid,
+    collections::{BTreeMap, BTreeSet},
+};
 use serde::{Deserialize, Serialize};
 
 use crate::{

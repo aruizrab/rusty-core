@@ -1,9 +1,8 @@
 //! What can still cause something.
 
-use std::collections::BTreeMap;
-
 use rusty_core_node::{FaultEffect, NodeId};
 use rusty_core_setup::{LimitEvent, Message};
+use rusty_core_types::collections::BTreeMap;
 
 /// Something to know about each event that can still cause others: messages under way, timers that
 /// are set, and faults that struck one of them. It forgets an event once nothing can follow from it.

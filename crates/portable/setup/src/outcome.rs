@@ -1,12 +1,14 @@
 //! Judges the state of a run at its end.
 
-use std::collections::{BTreeMap, BTreeSet};
 use std::{fmt, net::Ipv4Addr};
 
 use rusty_core_codec::{nas::sm::PduAddress, traffic::Amount};
 use rusty_core_gnb::Gnb;
 use rusty_core_node::NodeId;
-use rusty_core_types::{Gather as _, PduSessionId};
+use rusty_core_types::{
+    Gather as _, PduSessionId,
+    collections::{BTreeMap, BTreeSet},
+};
 use rusty_core_ue::{Phone, TrafficCounts};
 
 use crate::{AnyNode, Missing, Simulation, outside_name};

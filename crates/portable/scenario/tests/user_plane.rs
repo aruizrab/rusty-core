@@ -153,7 +153,7 @@ fn every_difference_changes_the_hash() {
         (TWO, step),
     ];
     let hashes = all.map(|(lines, step)| parse(&network(lines, &[step])).hash());
-    let different: std::collections::BTreeSet<_> = hashes.iter().collect();
+    let different: rusty_core_types::collections::BTreeSet<_> = hashes.iter().collect();
     assert_eq!(different.len(), all.len());
 }
 

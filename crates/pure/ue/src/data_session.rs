@@ -1,7 +1,7 @@
 //! The data sessions of a phone: how it opens and closes them, and what it does when the
 //! network closes one (TS 24.501 §6).
 
-use alloc::{boxed::Box, collections::BTreeSet, vec::Vec};
+use alloc::{boxed::Box, vec::Vec};
 use core::time::Duration;
 
 use rusty_core_codec::{
@@ -18,7 +18,9 @@ use rusty_core_codec::{
     session::{Ambr, SessionType, SscMode},
 };
 use rusty_core_node::{NodeId, Time, TimerId};
-use rusty_core_types::{Dnn, Gather as _, PduSessionId, Qfi, SmallMap, Snssai};
+use rusty_core_types::{
+    Dnn, Gather as _, PduSessionId, Qfi, SmallMap, Snssai, collections::BTreeSet,
+};
 use serde::{Deserialize, Serialize};
 
 use crate::{
