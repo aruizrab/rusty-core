@@ -500,13 +500,7 @@ impl Order {
             }
             Action::Misbehave(misbehavior) => {
                 return Ok(Self::Misbehave {
-                    how: match misbehavior.how {
-                        MisbehaviorKind::Replay => ue::Misbehavior::Replay,
-                        MisbehaviorKind::Flood => ue::Misbehavior::Flood,
-                        MisbehaviorKind::Malformed => ue::Misbehavior::Malformed,
-                        MisbehaviorKind::WrongKeys => ue::Misbehavior::WrongKeys,
-                        MisbehaviorKind::TakeOver => ue::Misbehavior::TakeOver,
-                    },
+                    how: way_to_misbehave(misbehavior.how),
                     times: misbehavior.times,
                     every: misbehavior.every,
                 });
@@ -644,5 +638,16 @@ fn open_session(open: &scenario::OpenSession) -> Command {
             scenario::SessionType::Unstructured => SessionType::Unstructured,
         },
         dnn: open.dnn.clone(),
+    }
+}
+
+/// How a phone misbehaves that does so in this way.
+pub(crate) const fn way_to_misbehave(how: MisbehaviorKind) -> ue::Misbehavior {
+    match how {
+        MisbehaviorKind::Replay => ue::Misbehavior::Replay,
+        MisbehaviorKind::Flood => ue::Misbehavior::Flood,
+        MisbehaviorKind::Malformed => ue::Misbehavior::Malformed,
+        MisbehaviorKind::WrongKeys => ue::Misbehavior::WrongKeys,
+        MisbehaviorKind::TakeOver => ue::Misbehavior::TakeOver,
     }
 }

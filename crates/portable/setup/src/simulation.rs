@@ -28,7 +28,10 @@ use crate::{
     limits::{Limits, NetworkLimits, changes::Changes, limits_of, network_limits},
     measurements::Measurements,
     nas_ciphering, subscribers,
-    timeline::{Addition, ByPhone, Change, Directory, Row, TIMELINE, TIMELINE_NAME, Timeline},
+    timeline::{
+        Addition, ByPhone, Change, Directory, Row, TIMELINE, TIMELINE_NAME, Timeline,
+        way_to_misbehave,
+    },
     user_plane::{self, ENFORCES_RATES, EPOCH, N4_ADDRESS_OF_SMF},
 };
 
@@ -719,6 +722,7 @@ fn plan(habits: &GroupHabits, seed: u64, phone: Supi) -> Arc<ue::Plan> {
             // Nobody asks for it if it is absent.
             lasts: habits.lasts(name, seed, phone).unwrap_or(u64::MAX),
             apps: traffic.map_or_else(Arc::default, |it| apps(it, source, seed, phone)),
+            misbehaves: (behavior.misbehave).map(|it| (way_to_misbehave(it.how), it.every)),
         }
     });
     let place = |name: &Name| {

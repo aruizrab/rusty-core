@@ -23,7 +23,7 @@ use serde::{Deserialize, Serialize};
 use crate::arrivals::{Arrival, Arrivals};
 use crate::habits::{Habits, Turn};
 use crate::unsent::What;
-use crate::{App, Ctx, Event, NewTraffic, Phone, SendFailure, State, Timer, Traffic};
+use crate::{App, Ctx, Event, Misbehavior, NewTraffic, Phone, SendFailure, State, Timer, Traffic};
 
 /// How much traffic a phone had since it was created.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -76,6 +76,9 @@ struct Doing {
     ends: Option<TimerId>,
     /// Its open data sessions, and since when.
     open: Vec<(PduSessionId, Duration)>,
+    /// Whether it misbehaves in some turns.
+    #[serde(default, skip_serializing_if = "core::ops::Not::not")]
+    misbehaves: bool,
 }
 
 /// Streams of which all or none are sent.
@@ -234,6 +237,7 @@ impl Doing {
     fn new(habits: Habits) -> Self {
         Self {
             turn: habits.first(),
+            misbehaves: habits.misbehave(|_| true),
             habits,
             ends: None,
             open: Vec::new(),
@@ -321,6 +325,13 @@ impl OwnTraffic {
             apps: apps.collect(),
             ..self.own.traffic.clone()
         }
+    }
+
+    /// The turn that it is in and how it misbehaves in that, if it does what its habits say and these say so.
+    fn misbehavior(&self) -> Option<(Turn, (Misbehavior, Duration))> {
+        let doing = self.doing.as_ref().filter(|_| self.changes.is_empty())?;
+        let how = doing.habits.behavior(doing.turn)?.misbehaves?;
+        Some((doing.turn, how))
     }
 
     /// Whether the phone does what its habits say.
@@ -539,13 +550,14 @@ impl OwnTraffic {
 
 /// What the phone does by its habits.
 impl OwnTraffic {
-    /// Follows the turns as long as they show. Returns whether another one shows now.
-    fn show_turn(&mut self, ctx: &mut Ctx<'_>) -> bool {
+    /// Follows the turns as long as they show. If the phone misbehaves in some of them, they also do without a
+    /// data session while it `is_there`. Returns whether another one shows now.
+    fn show_turn(&mut self, is_there: bool, ctx: &mut Ctx<'_>) -> bool {
         let now = ctx.now();
         let Some(doing) = &mut self.doing else {
             return false;
         };
-        if doing.open.is_empty() {
+        if doing.open.is_empty() && !(is_there && doing.misbehaves) {
             if let Some(ends) = doing.ends.take() {
                 ctx.cancel_timer(ends);
             }
@@ -571,9 +583,15 @@ impl OwnTraffic {
 
     /// Reports the behavior that shows, if there is one and the phone can do it.
     fn say_behavior(&self, ctx: &mut Ctx<'_>) {
-        let Some(doing) = self.doing.as_ref().filter(|doing| !doing.open.is_empty()) else {
-            return;
-        };
+        let doing = self.doing.as_ref();
+        // If it misbehaves, it says so when it begins.
+        if doing.is_some_and(|doing| !doing.open.is_empty()) && self.misbehavior().is_none() {
+            self.say(ctx);
+        }
+    }
+
+    fn say(&self, ctx: &mut Ctx<'_>) {
+        let Some(doing) = &self.doing else { return };
         let (behavior, part) = if self.changes.is_empty() {
             let behavior = doing.habits.behavior(doing.turn).map(|it| &it.name);
             let part = doing.habits.part(doing.turn);
@@ -599,8 +617,37 @@ impl Phone {
         self.follow_sessions(ctx);
     }
 
+    /// Misbehaves if its habits say so. When that is over, it registers and opens its data sessions again. That takes no data session, but it
+    /// begins only while the phone is registered. Returns whether another turn shows now.
+    fn follow_misbehavior(&mut self, ctx: &mut Ctx<'_>) -> bool {
+        let before = self.misbehaves_in();
+        let is_there = before.is_some() || self.is_registered() && !self.was_told_to_misbehave();
+        let Some(own) = &mut self.traffic else {
+            return false;
+        };
+        if !is_there || !own.doing.as_ref().is_some_and(|doing| doing.misbehaves) {
+            return false;
+        }
+        let is_next = own.follows_habits() && own.show_turn(true, ctx);
+        match own.misbehavior() {
+            Some((turn, how)) if before != Some(turn) => {
+                own.say(ctx);
+                self.misbehave_in(turn, how, ctx);
+            }
+            None if before.is_some() => {
+                self.register_and_behave(ctx);
+                // What it does from now on is no part of what it did before.
+                self.open_all_once_registered(ctx);
+            }
+            Some(_) | None => {}
+        }
+        is_next
+    }
+
     /// Starts the streams whose data session is open by now, and stops those that have none any more.
     pub(crate) fn follow_sessions(&mut self, ctx: &mut Ctx<'_>) {
+        let was_next = self.follow_misbehavior(ctx);
+        let is_there = self.misbehaves_in().is_some() || self.is_registered();
         let Some(own) = &mut self.traffic else { return };
         let sessions = match &self.state {
             State::Registered(registered) => Some(&registered.sessions),
@@ -622,8 +669,8 @@ impl Phone {
             is_first &= !doing.open.is_empty();
         }
         // Before its streams start, because it did not follow its turns without a session.
-        let is_next = own.follows_habits() && own.show_turn(ctx);
-        if is_first || is_next {
+        let is_next = own.follows_habits() && own.show_turn(is_there, ctx);
+        if is_first || is_next || was_next {
             own.say_behavior(ctx);
         }
         let mut started = Vec::new();

@@ -1046,9 +1046,24 @@ impl File {
                 })
             })
         });
+        let misbehaves = || {
+            let mut portions =
+                (members.present()).flat_map(|who| self.portions_of(who, &members.profiles));
+            portions.any(|portion| {
+                let behaviors = portion.keys.behaviors.as_ref();
+                behaviors.is_some_and(|all| all.value.misbehave_in(&behavior.value))
+            })
+        };
         if let Some(without) = without {
             let message = format!(
                 "everybody who can do this step needs the behavior {}, but {without} does not have it",
+                behavior.value
+            );
+            problems.add(behavior.referenced, message);
+        } else if misbehaves() {
+            let message = format!(
+                "phones misbehave in the behavior {}, and `change_traffic` can only choose traffic. For an attack at \
+                 a certain moment, use a step such as `do: flood`",
                 behavior.value
             );
             problems.add(behavior.referenced, message);

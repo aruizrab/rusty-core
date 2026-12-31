@@ -384,7 +384,8 @@ enum Occasion {
 
 impl Deregistered {
     /// Whether the phone registers by itself, without being told to. One that misbehaved can
-    /// also be [coming back](Phone::is_coming_back).
+    /// also be [coming back](Phone::is_coming_back), or do so once it no longer
+    /// [misbehaves by itself](Phone::misbehaves_in).
     const fn will_register(&self) -> bool {
         self.retry.is_some() || self.register_after_refusal || self.register_on.is_some()
     }
@@ -455,6 +456,10 @@ impl Phone {
             traffic,
             habits,
         } = config;
+        // Only one that replays needs to know from the start what it sent.
+        let replays = habits
+            .as_ref()
+            .is_some_and(|habits| habits.misbehave(|how| how == Misbehavior::Replay));
         Ok(Self {
             gnb,
             supi,
@@ -474,7 +479,7 @@ impl Phone {
             pings: Pings::default(),
             traffic: traffic.map(|traffic| Box::new(OwnTraffic::new(traffic, habits))),
             unsent: Vec::new(),
-            misbehaving: None,
+            misbehaving: replays.then(Default::default),
             moving: movement.map(|movement| Box::new(Moving::new(movement))),
             listening: None,
             no_room: None,
@@ -544,6 +549,7 @@ impl Phone {
                     || deregistered.register_elsewhere
                         && (self.is_elsewhere() || self.will_go_elsewhere())
                     || self.is_coming_back()
+                    || self.misbehaves_in().is_some()
             }
             State::Registered(_) | State::Leaving(_) => false,
         }

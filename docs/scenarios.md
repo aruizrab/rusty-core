@@ -868,7 +868,7 @@ time in it. The end of the run can cut the last round short.
 
 ### Misbehaving phones
 
-A phone can also do what no honest one does. Try
+A phone can also do what no honest one does, as a step says or by [habit](#attacks-as-a-habit). Try
 [`misbehaving-phones.yaml`](../scenarios/misbehaving-phones.yaml).
 
 | `do` | The phone sends |
@@ -1436,7 +1436,8 @@ timeline:
 | Key | Says | If absent |
 |---|---|---|
 | `behaviors` | Up to 32 things that the phone can do, each with a name | It has `traffic`, or sends nothing |
-| `traffic` of a behavior | What the phone sends and gets meanwhile, written as [always](#traffic) | It rests |
+| `traffic` of a behavior | What the phone sends and gets meanwhile, written as [always](#traffic) | It rests, or misbehaves |
+| `misbehave` of a behavior | What the phone does meanwhile that no honest one does, see [below](#attacks-as-a-habit) | It does nothing of that kind |
 | `lasts` of a behavior | How long it takes on average, at least `1s`. Each phone can draw this once, with `from` and `to` or `one_of` | Only possible if it never shares a part with others |
 | `habits` | Up to 48 parts of the day, each with a name | The phone always does its only behavior |
 | `spend` of a part | The share of the time for each behavior. All shares together are 100% | Required |
@@ -1456,9 +1457,36 @@ timeline:
   its habits. It goes on in the same way while the phone is off, and no step, fault or other phone changes it.
 - **A step wins while it lasts.** During [`change_traffic`](#other-traffic-during-a-run), the habits go on without being
   seen. Afterwards the phone does what it would do at that moment without the step.
-- **What a phone does by habit is never part of a [fault](#faults)**, also if it begins during one. The events get no label.
+- **What a phone does by habit is never part of a [fault](#faults)**, also if it begins during one. The events get no label,
+  apart from attacks.
 
 The [event tables](datasets.md#what-phones-do-by-themselves) say what each phone did when.
+
+#### Attacks as a habit
+
+A device that is infected or broken [misbehaves](#misbehaving-phones) now and then, and does its work in between. Its
+behavior then has `misbehave` in place of `traffic`. Try [`infected-cameras.yaml`](../scenarios/infected-cameras.yaml).
+
+```yaml
+behaviors:
+  work: {lasts: 30min, traffic: {pictures: {every: 10s, uplink: {size: 50kB}}}}
+  attack: {lasts: 2min, misbehave: {do: flood, every: 100ms}}
+habits:
+  always: {spend: {work: "94%", attack: "6%"}}
+```
+
+Both keys are required. `do` is one of the words for [phones that misbehave](#misbehaving-phones), and `every` is the time
+from one message to the next. How long the attack goes on is up to the turn.
+
+- **An attack begins only while the phone is registered.** It needs no data session. A phone that is told to `deregister`,
+  `switch_off` or `vanish` stops it. If it registers again in the same turn, the attack goes on.
+- **At its end, the phone registers and opens its data sessions again**, and does what the next turn says.
+- **Steps win here too.** `change_traffic` ends an attack until the step is over. After a step that makes the phone misbehave,
+  its habits attack only when it has registered again.
+- **For an attack at a certain moment**, use a [step](#misbehaving-phones). `change_traffic` cannot choose a behavior that has
+  `misbehave`.
+- **The run checks nothing about such a phone**: whether it is registered at the end, and whether its pings are answered and
+  its traffic arrives. All others have to get what they ask for.
 
 ## Limits of the network
 

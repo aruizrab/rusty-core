@@ -15,7 +15,8 @@ use super::profiles::{ProfileFile, without_time_of_day};
 use super::traffic::{self, StreamFile, TrafficFile};
 use super::{File, Percent, Problems, Time, without_default};
 use crate::{
-    DayPart, FirstBurst, GroupBehavior, GroupHabits, GroupStream, GroupTraffic, Name, Value,
+    DayPart, FirstBurst, GroupBehavior, GroupHabits, GroupStream, GroupTraffic, Misbehavior,
+    MisbehaviorKind, Name, Value,
     yaml::{Node, WrongAt, Yaml},
 };
 
@@ -67,7 +68,8 @@ pub(super) struct BehaviorFile {
     /// behavior less than 100% of some time.
     #[schemars(default, with = "Drawn<Time>", transform = without_default)]
     lasts: Option<Drawn<Time>>,
-    /// What each phone sends and gets meanwhile: up to 32 streams by name. If absent, it rests.
+    /// What each phone sends and gets meanwhile: up to 32 streams by name. If absent, it rests, or does what
+    /// `misbehave` says.
     #[schemars(
         default,
         with = "BTreeMap<Name, StreamFile>",
@@ -75,6 +77,39 @@ pub(super) struct BehaviorFile {
         transform = without_default
     )]
     traffic: Option<TrafficFile>,
+    /// What each phone does meanwhile that no honest one does. Then it has no `traffic`. When the turn is over, it
+    /// registers again.
+    #[schemars(default, with = "MisbehaveFile", transform = without_default)]
+    misbehave: Option<MisbehaveFile>,
+}
+
+/// What a phone does that no honest one does, until its turn is over.
+#[derive(JsonSchema)]
+#[expect(dead_code, reason = "only describes the keys in the schema")]
+#[schemars(rename = "Misbehave", deny_unknown_fields)]
+struct MisbehaveFile {
+    /// What it does, as in a step.
+    #[schemars(rename = "do")]
+    word: MisbehaviorWord,
+    /// The time between two messages, more than zero.
+    every: Time,
+}
+
+/// The ways to misbehave, which steps have too.
+#[derive(JsonSchema)]
+#[expect(dead_code, reason = "only describes the words in the schema")]
+#[schemars(rename = "Misbehavior", rename_all = "snake_case")]
+enum MisbehaviorWord {
+    /// It sends again what it sent before.
+    Replay,
+    /// It asks to be registered, each time on a new connection, and never answers.
+    Flood,
+    /// It sends damaged and random messages, also with valid protection.
+    Malformed,
+    /// It protects messages with keys that the core does not have.
+    WrongKeys,
+    /// It says that it comes from another gNB, to take over the connection of a phone that does.
+    TakeOver,
 }
 
 /// A part of the day.
@@ -96,6 +131,7 @@ pub(super) struct PartFile {
 struct Behavior {
     lasts: Option<Value>,
     traffic: Option<(Location, TrafficFile)>,
+    misbehave: Option<Misbehavior>,
 }
 
 /// The behaviors of a profile by name.
@@ -155,9 +191,13 @@ impl BehaviorsFile {
     fn read(&mut self, name: &Node, from: &Node) -> Result<(Name, Behavior), WrongAt> {
         let name = named(name)?;
         if !matches!(from.value, Yaml::Map(_)) {
-            return from.wrong("a behavior is a map with the keys `lasts` and `traffic`");
+            return from
+                .wrong("a behavior is a map with the keys `lasts` and `traffic` or `misbehave`");
         }
-        let [lasts, traffic] = from.keys(["lasts", "traffic"])?;
+        let [lasts, traffic, misbehave] = from.keys(["lasts", "traffic", "misbehave"])?;
+        if let (Some(_), Some(misbehave)) = (traffic, misbehave) {
+            return misbehave.wrong("a behavior has either `traffic` or `misbehave`");
+        }
         let lasts = lasts.map(|written| {
             let lasts = drawn(written, drawn::time)?;
             let message = if matches!(lasts, Value::EachTime(_)) {
@@ -181,6 +221,7 @@ impl BehaviorsFile {
         let behavior = Behavior {
             lasts: lasts.transpose()?,
             traffic: traffic.transpose()?,
+            misbehave: misbehave.map(misbehavior).transpose()?,
         };
         Ok((name, behavior))
     }
@@ -194,6 +235,12 @@ impl BehaviorsFile {
 
     pub(super) fn has(&self, name: &Name) -> bool {
         self.all.contains_key(name)
+    }
+
+    /// Whether phones misbehave in one with this name.
+    pub(super) fn misbehave_in(&self, name: &Name) -> bool {
+        let behavior = self.all.get(name);
+        behavior.is_some_and(|behavior| behavior.misbehave.is_some())
     }
 
     fn all_traffic(&self) -> impl Iterator<Item = &TrafficFile> {
@@ -297,6 +344,37 @@ impl HabitsFile {
     }
 }
 
+fn misbehavior(from: &Node) -> Result<Misbehavior, WrongAt> {
+    if !matches!(from.value, Yaml::Map(_)) {
+        return from.wrong("`misbehave` is a map with the keys `do` and `every`, such as {do: flood, every: 100ms}");
+    }
+    let [word, every] = from.keys(["do", "every"])?;
+    let (Some(word), Some(every)) = (word, every) else {
+        return from.wrong("`misbehave` needs the keys `do` and `every`");
+    };
+    let how = match &*text(word) {
+        "replay" => MisbehaviorKind::Replay,
+        "flood" => MisbehaviorKind::Flood,
+        "malformed" => MisbehaviorKind::Malformed,
+        "wrong_keys" => MisbehaviorKind::WrongKeys,
+        "take_over" => MisbehaviorKind::TakeOver,
+        other => {
+            return word.wrong(format!(
+                "{other:?} is no way to misbehave, expected replay, flood, malformed, wrong_keys or take_over"
+            ));
+        }
+    };
+    let time = Time::try_from(text(every)).or_else(|message| every.wrong(message))?;
+    if time.0.is_zero() {
+        return every.wrong("`every` has to be more than zero");
+    }
+    Ok(Misbehavior {
+        how,
+        times: None,
+        every: time.0,
+    })
+}
+
 fn named(name: &Node) -> Result<Name, WrongAt> {
     Name::try_from(name.name().to_owned()).or_else(|message| name.wrong(message))
 }
@@ -381,6 +459,7 @@ impl ProfileFile {
             let behavior = GroupBehavior {
                 lasts: behavior.lasts.clone(),
                 traffic: streams.map(|(_, streams)| traffic(traffic::streams(streams))),
+                misbehave: behavior.misbehave,
             };
             (name.clone(), behavior)
         });

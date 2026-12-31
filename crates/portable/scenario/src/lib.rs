@@ -405,7 +405,7 @@ pub enum Action {
 pub struct Misbehavior {
     /// What it does.
     pub how: MisbehaviorKind,
-    /// How many messages it sends. Until the end of the run if absent.
+    /// How many messages it sends. If absent, until the end of the run, or of the turn if it is a habit.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub times: Option<u32>,
     /// The time between two messages.

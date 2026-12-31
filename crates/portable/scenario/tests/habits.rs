@@ -8,7 +8,7 @@
 use std::collections::BTreeMap;
 use std::time::Duration;
 
-use rusty_core_scenario::{Action, GroupHabits, Problem, Scenario, Value, What};
+use rusty_core_scenario::{Action, GroupHabits, MisbehaviorKind, Problem, Scenario, Value, What};
 
 const EXAMPLE: &str = include_str!("../../../../scenarios/day.yaml");
 
@@ -285,7 +285,7 @@ fn what_cannot_be_read_says_so() {
         "behaviors: {chat: {trafic: none}}",
         &[(
             "none",
-            "unknown field `trafic`, expected one of `lasts`, `traffic`",
+            "unknown field `trafic`, expected one of `lasts`, `traffic`, `misbehave`",
         )],
     );
     for time in ["7:00", "24:00", "07:60", "07:00:00", "+7:00", "noon"] {
@@ -411,4 +411,66 @@ fn a_stream_that_is_mostly_cut_gets_a_hint() {
     assert_eq!(hints("5min", both), [""; 0]);
     // It has one turn, which takes the whole time.
     assert_eq!(hints("6min", "chat: 100%"), [""; 0]);
+}
+
+#[test]
+fn phones_can_misbehave_by_habit() {
+    let attack = |keys: &str| {
+        format!(
+            "behaviors: {{rest: {{lasts: 10min}}, attack: {{lasts: 2min, {keys}}}}}, \
+             habits: {{always: {{spend: {{rest: 90%, attack: 10%}}}}}}"
+        )
+    };
+    let scenario = parse(&with(
+        &attack("misbehave: {do: wrong_keys, every: 100ms}"),
+        "timeline: {}",
+    ));
+    let found = habits(&scenario, "g");
+    assert!(found.misbehave());
+    let misbehave = found.behaviors["attack"].misbehave;
+    let misbehave = misbehave.unwrap();
+    assert_eq!(misbehave.how, MisbehaviorKind::WrongKeys);
+    assert_eq!(misbehave.every, Duration::from_millis(100));
+    assert_eq!(misbehave.times, None);
+    let phones: Vec<_> = scenario.misbehaving_phones().collect();
+    assert_eq!(phones.len(), 10);
+    assert_eq!(phones[0], scenario.groups["g"].first_supi);
+
+    let way = "\"register\" is no way to misbehave, expected replay, flood, malformed, wrong_keys or take_over";
+    let both = format!("traffic: {{app: {STREAM}}}, misbehave: {{do: flood, every: 1s}}");
+    for (keys, at, message) in [
+        ("misbehave: {do: register, every: 1s}", "register", way),
+        (
+            "misbehave: {do: flood, every: 0s}",
+            "0s",
+            "`every` has to be more than zero",
+        ),
+        (
+            "misbehave: {do: flood}",
+            "{do:",
+            "`misbehave` needs the keys `do` and `every`",
+        ),
+        (
+            "misbehave: flood",
+            "flood",
+            "`misbehave` is a map with the keys `do` and `every`, such as {do: flood, every: 100ms}",
+        ),
+        (
+            &*both,
+            "{do:",
+            "a behavior has either `traffic` or `misbehave`",
+        ),
+    ] {
+        rejects(&attack(keys), &[(at, message)]);
+    }
+
+    let step = "timeline: {now: {at: 1s, who: g, do: change_traffic, behavior: attack, for: 1min}}";
+    let yaml = with(&attack("misbehave: {do: flood, every: 1s}"), step);
+    let message = "phones misbehave in the behavior attack, and `change_traffic` can only choose traffic. For an \
+                   attack at a certain moment, use a step such as `do: flood`";
+    points(
+        &yaml,
+        &Scenario::parse(&yaml).unwrap_err(),
+        &[("attack, for", message)],
+    );
 }

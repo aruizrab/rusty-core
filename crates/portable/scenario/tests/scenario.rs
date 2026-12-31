@@ -543,7 +543,7 @@ fn places_of_words(schema: &Value, at: &str) -> BTreeSet<String> {
 }
 
 /// Where the schema expects a word, how to get a word there in the example, and one of them.
-const WORDS: [(&str, &str, &str, &str); 23] = [
+const WORDS: [(&str, &str, &str, &str); 24] = [
     (
         "/$defs/StepFile/properties/session_type",
         "do: deregister",
@@ -677,6 +677,12 @@ const WORDS: [(&str, &str, &str, &str); 23] = [
         "gnbs:\n  gnb-1:",
         "radio: {environment: WORD}\ngnbs:\n  gnb-1:\n    position: {x: 0, y: 0}",
         "urban_micro",
+    ),
+    (
+        "/$defs/Misbehave/properties/do",
+        "timeline:",
+        "profiles:\n  a: {behaviors: {b: {misbehave: {do: WORD, every: 1s}}}}\ntimeline:",
+        "flood",
     ),
     (
         "/$defs/MobilityFile/properties/model",

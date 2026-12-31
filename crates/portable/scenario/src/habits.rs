@@ -7,7 +7,7 @@ use rusty_core_types::{Supi, below};
 use serde::{Serialize, Serializer};
 use serde_json::Value as Json;
 
-use crate::{GroupTraffic, Name, Value, chance};
+use crate::{GroupTraffic, Misbehavior, Name, Value, chance};
 
 /// Behaviors, and how much of its time each phone spends on them.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -33,6 +33,9 @@ pub struct GroupBehavior {
     /// What each phone sends and gets meanwhile. If absent, nothing.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub traffic: Option<GroupTraffic>,
+    /// How each phone misbehaves meanwhile, if it does. It has no traffic then.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub misbehave: Option<Misbehavior>,
 }
 
 /// A part of the day.
@@ -60,6 +63,13 @@ enum Shift {
 }
 
 impl GroupHabits {
+    /// Whether phones misbehave in some of their turns.
+    #[must_use]
+    pub fn misbehave(&self) -> bool {
+        let mut behaviors = self.behaviors.values();
+        behaviors.any(|behavior| behavior.misbehave.is_some())
+    }
+
     fn shift(&self, seed: u64, phone: Supi) -> Shift {
         let most = u64::try_from(self.early_or_late.as_nanos()).unwrap_or(u64::MAX);
         let drawn = below(

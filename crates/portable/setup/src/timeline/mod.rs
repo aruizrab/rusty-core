@@ -22,8 +22,8 @@ use rusty_core_ue::Command;
 use serde::{Deserialize, Serialize};
 
 pub(crate) use people::{ByPhone, Directory, Row};
-pub(crate) use steps::Order;
 use steps::{Does, Members, Pace, Planned, habit};
+pub(crate) use steps::{Order, way_to_misbehave};
 
 use crate::{
     AnyNode, Between, Event, Expected, Faults, Message, SetupError, Timer,

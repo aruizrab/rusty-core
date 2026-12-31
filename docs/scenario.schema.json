@@ -182,9 +182,13 @@
           "$ref": "#/$defs/TimeDrawn",
           "description": "How long a turn takes on average, at least \"1s\". Each turn has a random length. Needed if `habits` give the\nbehavior less than 100% of some time."
         },
+        "misbehave": {
+          "$ref": "#/$defs/Misbehave",
+          "description": "What each phone does meanwhile that no honest one does. Then it has no `traffic`. When the turn is over, it\nregisters again."
+        },
         "traffic": {
           "additionalProperties": false,
-          "description": "What each phone sends and gets meanwhile: up to 32 streams by name. If absent, it rests.",
+          "description": "What each phone sends and gets meanwhile: up to 32 streams by name. If absent, it rests, or does what\n`misbehave` says.",
           "maxProperties": 32,
           "minProperties": 1,
           "patternProperties": {
@@ -1358,6 +1362,55 @@
         }
       },
       "type": "object"
+    },
+    "Misbehave": {
+      "additionalProperties": false,
+      "description": "What a phone does that no honest one does, until its turn is over.",
+      "properties": {
+        "do": {
+          "$ref": "#/$defs/Misbehavior",
+          "description": "What it does, as in a step."
+        },
+        "every": {
+          "$ref": "#/$defs/Time",
+          "description": "The time between two messages, more than zero."
+        }
+      },
+      "required": [
+        "do",
+        "every"
+      ],
+      "type": "object"
+    },
+    "Misbehavior": {
+      "description": "The ways to misbehave, which steps have too.",
+      "oneOf": [
+        {
+          "const": "replay",
+          "description": "It sends again what it sent before.",
+          "type": "string"
+        },
+        {
+          "const": "flood",
+          "description": "It asks to be registered, each time on a new connection, and never answers.",
+          "type": "string"
+        },
+        {
+          "const": "malformed",
+          "description": "It sends damaged and random messages, also with valid protection.",
+          "type": "string"
+        },
+        {
+          "const": "wrong_keys",
+          "description": "It protects messages with keys that the core does not have.",
+          "type": "string"
+        },
+        {
+          "const": "take_over",
+          "description": "It says that it comes from another gNB, to take over the connection of a phone that does.",
+          "type": "string"
+        }
+      ]
     },
     "Mix": {
       "anyOf": [

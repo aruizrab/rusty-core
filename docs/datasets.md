@@ -422,7 +422,9 @@ session. `behavior` in `data` is the name of it, and `part` the part of its day.
 behavior, or if the phone has just one and no `habits`. While a step gives it other `traffic`, it reports nothing, but
 says it again after the step. A phone that has lost its session or is off does nothing, whatever it last reported.
 
-What a phone does by habit has no fault label. The cause of `Behaves` is then the row of the timer `Turn`, which has no
+What a phone does by habit has no fault label, unless it [misbehaves](scenarios.md#attacks-as-a-habit). Each attack then has a
+`Behaves` row and right after it a `Misbehaves` row, whose `id` is the [label](#labels) of all that follows from the attack. When
+it is over, the phone registers again, and that has no label any more. The cause of `Behaves` is then the row of the timer `Turn`, which has no
 cause itself. This counts how often phones began each behavior, by the hour of the run:
 
 ```sql
