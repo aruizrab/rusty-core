@@ -54,7 +54,7 @@ use usage::Counting;
 /// All data sessions of an SMF, and what they need.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct DataSessions {
-    contexts: BTreeMap<SmContextRef, DataSession>,
+    contexts: BTreeMap<SmContextRef, Box<DataSession>>,
     /// The latest context for each session of a phone. A phone without any has no entry.
     by_phone: BTreeMap<Supi, SmallMap<PduSessionId, SmContextRef>>,
     user_planes: BTreeMap<Seid, UserPlane>,
@@ -888,7 +888,7 @@ impl Smf {
         if let Some(policy) = data.policy.as_ref().filter(|_| !is_counted) {
             self.delete_policy(policy.reference, Vec::new(), ctx);
         }
-        Some(data)
+        Some(*data)
     }
 
     /// Ends a session that the AMF knows, or waits for.

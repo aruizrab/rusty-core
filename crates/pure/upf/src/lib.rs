@@ -94,6 +94,7 @@ mod sessions;
 mod usage;
 
 use alloc::{
+    boxed::Box,
     collections::{BTreeMap, BTreeSet},
     vec::Vec,
 };
@@ -234,7 +235,7 @@ pub struct Upf {
     delivery: Delivery<Purpose>,
     associations: BTreeMap<NodeId, Association>,
     /// By the identifier that the UPF chose.
-    sessions: BTreeMap<Seid, Session>,
+    sessions: BTreeMap<Seid, Box<Session>>,
     /// The session that each tunnel belongs to.
     tunnels: BTreeMap<Teid, Seid>,
     /// The sessions that packets to each address of a phone may belong to.
@@ -277,7 +278,7 @@ impl Upf {
 
     /// The sessions, by the identifier that the UPF chose.
     pub fn sessions(&self) -> impl Iterator<Item = (Seid, &Session)> {
-        self.sessions.iter().map(|(&id, session)| (id, session))
+        self.sessions.iter().map(|(&id, session)| (id, &**session))
     }
 
     /// The session whose packets arrive in this tunnel.

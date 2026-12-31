@@ -281,8 +281,9 @@ fn gnbs_that_share_moving_phones_are_neighbors() {
     let neighbors = |yaml: &str, name: &str| {
         let scenario = parse(yaml);
         let name = name.parse().expect("a name");
-        let neighbors = scenario.neighbors(&name);
+        let neighbors = scenario.neighbors();
         neighbors
+            .of(&name)
             .map(|(other, has_xn)| (other.to_string(), has_xn))
             .collect::<Vec<_>>()
     };

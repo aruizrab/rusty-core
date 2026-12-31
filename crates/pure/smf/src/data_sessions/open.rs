@@ -141,7 +141,7 @@ impl Smf {
             handover: None,
             relay: None,
         };
-        self.data_sessions.contexts.insert(id, data);
+        self.data_sessions.contexts.insert(id, Box::new(data));
         let of_phone = self.data_sessions.by_phone.entry(supi).or_default();
         of_phone.insert(session, id);
         let operation = GetSessionData { supi, slice, dnn };

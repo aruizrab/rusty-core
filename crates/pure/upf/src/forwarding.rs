@@ -348,7 +348,7 @@ impl Upf {
         let flow = packet.flow(way);
         if !self.may_send(peer, id, teid) {
             let is_relay = |it: &Session| it.rules().relays().any(|(here, _)| here == teid);
-            if is_downlink || session.is_some_and(is_relay) {
+            if is_downlink || session.is_some_and(|it| is_relay(it)) {
                 // Who may use it is known from its start.
                 self.drop(Some(id), DropReason::WrongSender, packet.amount(), ctx);
             } else {
@@ -411,7 +411,7 @@ impl Upf {
     pub(crate) fn sessions_with(&self, peer: NodeId) -> impl Iterator<Item = &Session> {
         let sessions = (peer, Seid(0))..=(peer, Seid(u64::MAX));
         let sessions = self.served.range(sessions);
-        sessions.filter_map(|(_, id)| self.sessions.get(id))
+        sessions.filter_map(|(_, id)| self.sessions.get(id).map(|session| &**session))
     }
 
     /// A packet arrived on N6.

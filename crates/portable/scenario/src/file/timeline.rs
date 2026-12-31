@@ -76,9 +76,9 @@ pub(super) struct StepFile {
     /// Whether it is fine if it never begins, because what it waits for does not happen.
     #[serde(default)]
     pub(super) optional: bool,
-    /// Who does it, or to whom it happens: phones, groups of phones, gNBs or core functions by
+    /// Who does it, or to whom it happens: phones, gNBs, groups of either, or core functions by
     /// their names, some of them, or for `drop`, `delay`, `change` and `duplicate` a link. For
-    /// `change_limits` a link, or a gNB for its cell. Only with `each_after`, it can be absent:
+    /// `change_limits` a link, or one gNB for its cell. Only with `each_after`, it can be absent:
     /// then it is for all who did that step.
     #[serde(default, deserialize_with = "present")]
     #[schemars(with = "WhoFile", transform = without_default)]
@@ -980,7 +980,7 @@ impl File {
         let members = &step.members;
         let of = std::ptr::from_ref(&*members.of);
         // Whoever is there when the step begins uses one of these.
-        let there = Gnbs::Any(step.chosen_gnbs());
+        let there = Gnbs::Any(self.with_gnbs_of_groups(&step.chosen_gnbs()));
         let slices = if members.is_named {
             let slices = || self.slices_of(members.of.present(), &members.of.filter);
             members.of.slices.get_or_init(slices).as_slice()
@@ -1207,7 +1207,11 @@ impl File {
         let mut found = Vec::new();
         for name in link.from.iter().chain(&link.to) {
             let Some(kind) = self.kind_of(&name.value) else {
-                let message = format!("there is no node named {}", name.value);
+                let message = if self.gnb_groups.contains_key(&name.value) {
+                    self.no_gnb(&name.value)
+                } else {
+                    format!("there is no node named {}", name.value)
+                };
                 problems.add(name.referenced, message);
                 continue;
             };
@@ -1262,6 +1266,7 @@ impl File {
     pub(super) fn has_node(&self, name: &Name) -> bool {
         let mut parts = self.functions().chain([DATA_NETWORK, TIMELINE, UPF]);
         self.gnbs.contains_key(name)
+            || self.gnb_groups.contains_key(name)
             || self.is_upf(name.as_str())
             || self.network.servers.contains_key(name)
             || parts.any(|part| part == name.as_str())
