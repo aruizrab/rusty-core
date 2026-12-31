@@ -84,6 +84,26 @@ describe("the board of a scenario", () => {
     assert.ok(!links.some(({ on }) => on.includes("N1")), "the radio decides");
   });
 
+  it("keeps marks apart and in reach, with a line to their places", () => {
+    const at = (kind: Piece["kind"], name: string, x: number, y = 0): Piece => ({
+      ...{ kind, name, gnbs: ["west"], count: 1, position: { x, y } },
+    });
+    const all = [gnb("west", 0), gnb("twin", 20), gnb("east", 900), at("phones", "far", 90_000, -90_000)];
+    const scale = scaleOf(all);
+    const { marks, grounds } = boardOf(all, CORE, scale, new Map());
+    const [west, twin, , far] = marks;
+    assert.deepEqual([west?.x, west?.y], placeAt(scale, { x: 0, y: 0 }));
+    assert.ok((twin?.y ?? 0) >= (west?.y ?? 0) + 40);
+    assert.ok(Math.abs(far?.x ?? 1e9) < 1500 && Math.abs(far?.y ?? 1e9) < 1500);
+    assert.deepEqual(
+      grounds.map(({ key, places }) => [key, places]),
+      [
+        ["gnbs twin", [placeAt(scale, { x: 20, y: 0 }), [twin?.x, twin?.y]]],
+        ["phones far", [placeAt(scale, { x: 90_000, y: -90_000 }), [far?.x, far?.y]]],
+      ],
+    );
+  });
+
   it("goes from meters to the canvas and back, with north up", () => {
     const scale = scaleOf([gnb("west", -300, 100), gnb("east", 2700, -500)]);
     for (const position of [

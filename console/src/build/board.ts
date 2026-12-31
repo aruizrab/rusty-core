@@ -16,8 +16,14 @@ const HIGH = 340;
 /** Where the first column of phones is next to a map. */
 const LEFT = -290;
 /** Marks that are nearer than this cover each other. */
-const CLOSE = 80;
-export const isClose = (a: Place, b: Place) => Math.abs(a[0] - b[0]) < CLOSE && Math.abs(a[1] - b[1]) < CLOSE;
+export const CLOSE = 80;
+/** The same for two gNBs, whose names are shorter than what is between them on a small map. */
+const CLOSE_GNBS = 40;
+export const isClose = (a: Place, b: Place, near = CLOSE) =>
+  Math.abs(a[0] - b[0]) < near && Math.abs(a[1] - b[1]) < near;
+/** Marks do not go further than this from the middle of the map, or all others would be too small to see. */
+const FAR = 1000;
+const within = (at: number, middle: number) => Math.min(Math.max(at, middle - FAR), middle + FAR);
 /** So much is in sight at least, in meters, because the next gNB will not stand next to the first one. */
 const LEAST = 1000;
 
@@ -62,7 +68,7 @@ const CORE: readonly (readonly [string, string, Link["on"][number]])[] = [
 export const keyOf = ({ kind, name }: Pick<Piece, "kind" | "name">) => `${kind} ${name}`;
 
 export interface Board {
-  /** Where phones are, by the key of the phone or group. */
+  /** Where phones are, by the key of the phone or group, and the way from the place of something to its mark beside it. */
   readonly grounds: { readonly key: string; readonly is: "area" | "points"; readonly places: readonly Place[] }[];
   readonly marks: Mark[];
   readonly links: Link[];
@@ -110,8 +116,10 @@ export function boardOf(
     const own: Place = scale && one.role === "phone" ? [tidy[0] - right + LEFT, tidy[1]] : tidy;
     [one.x, one.y] = position ? placeAt(scale, position) : (moved.get(one.key) ?? own);
     // The gNBs come first. The middle of a group is often where one of them stands, so its mark is below that.
-    if (position && one.role === "phone") {
-      while (taken.some((other) => isClose(other, [one.x, one.y]))) one.y += CLOSE;
+    if (position) {
+      [one.x, one.y] = [within(one.x, MIDDLE[0]), within(one.y, MIDDLE[1])];
+      const near = one.role === "phone" ? CLOSE : CLOSE_GNBS;
+      while (taken.some((other) => isClose(other, [one.x, one.y], near))) one.y += near;
     }
     if (position) taken.push([one.x, one.y]);
   }
@@ -138,22 +146,15 @@ export function boardOf(
     link("core smf", `upfs ${name}`, ["N4"]);
     for (const server of reached) link(`upfs ${name}`, `core ${server}`, ["N6"]);
   }
-  /** From the place of a phone to its mark, if that is beside it. */
-  const leadOf = (element: Piece): Place[] => {
-    const mark = marks[at.get(keyOf(element)) as number] as Mark;
-    return [placeAt(scale as Scale, element.position as Position), [mark.x, mark.y]];
-  };
-  const grounds = elements.flatMap((element) =>
-    scale && element.position && element.kind !== "gnbs"
-      ? [
-          {
-            key: keyOf(element),
-            is: element.ground?.is ?? ("points" as const),
-            places: element.ground?.places.map((one) => placeAt(scale, one)) ?? leadOf(element),
-          },
-        ]
-      : [],
-  );
+  const grounds = elements.flatMap((element, number): Board["grounds"] => {
+    if (!scale || !element.position) return [];
+    const key = keyOf(element);
+    const { ground } = element;
+    if (ground) return [{ key, is: ground.is, places: ground.places.map((one) => placeAt(scale, one)) }];
+    const { x, y } = marks[number] as Mark;
+    const place = placeAt(scale, element.position);
+    return x === place[0] && y === place[1] ? [] : [{ key, is: "points", places: [place, [x, y]] }];
+  });
   return { marks, links, grounds };
 }
 

@@ -303,7 +303,7 @@ export function disconnect(text: string, name: string, gnb: string): string {
 
 /** Puts a gNB, a phone or the middle of a group somewhere, which only a file with the section `radio` knows. */
 export function move(text: string, name: string, position: Position): string {
-  if (!isPlace(position)) throw new Refusal("A place is two numbers, in meters.");
+  if (!isPlace(position)) throw new Refusal("A place is two numbers in meters, at most 100,000.");
   return edit(text, (file) => {
     const { kind, node } = find(file, name);
     const { ground, position: middle } = pieceOf(kind, name, node);
@@ -581,7 +581,9 @@ const positionIn = (node: unknown): Position => ({
   x: Number(wordOf(node, "x") ?? Number.NaN),
   y: Number(wordOf(node, "y") ?? Number.NaN),
 });
-const isPlace = ({ x, y }: Position) => Number.isFinite(x) && Number.isFinite(y);
+/** The core takes nothing that is further from the origin than this, in meters. */
+const FURTHEST = 100_000;
+const isPlace = ({ x, y }: Position) => Math.abs(x) <= FURTHEST && Math.abs(y) <= FURTHEST;
 
 /** What says where phones are, if not at one point. It can have both, and then the area counts here. */
 function groundIn(node: YAMLMap | undefined): { is: "area" | "points"; nodes: YAMLMap[] } | undefined {

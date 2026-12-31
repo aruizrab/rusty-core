@@ -266,7 +266,10 @@ describe("a scenario that people build", () => {
     assert.deepEqual(changes(moving, moved), ["-    position: {x: 500, y: 0}", "+    position: {x: 480, y: -20}"]);
     assert.match(addGnb(moving, { x: 7, y: 8 }).text, /gnb-1:\n.*\n.*\n {4}position: {x: 7, y: 8}\n/);
     assert.throws(() => move(SMALL, "west", { x: 1, y: 1 }), Refusal);
-    assert.throws(() => move(moving, "middle", { x: Number.NaN, y: 1 }), /two numbers/);
+    for (const x of [Number.NaN, 100_001, -1e99])
+      assert.throws(() => move(moving, "middle", { x, y: 1 }), /two numbers/);
+    const far = moving.replace("position: {x: 500,", "position: {x: 1e99,");
+    assert.equal(read(far).pieces.find(({ name }) => name === "middle")?.position, undefined);
     assert.throws(() => move(SMALL, "anna", { x: 1, y: 1 }), Refusal, "without a map there are no places");
   });
 

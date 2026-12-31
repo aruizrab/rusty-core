@@ -13,6 +13,7 @@ import { changeDraft, refused, runDraft, savedDraft } from "../state.ts";
 import {
   type Board,
   boardOf,
+  CLOSE,
   gnbAt,
   isClose,
   keyOf,
@@ -195,13 +196,14 @@ export function Builder({ name, history, dress }: Draft) {
   };
   const elementOf = (key: string | undefined) => elements.find((element) => keyOf(element) === key);
 
-  const put = (key: string, at: Place, isDropped = true) => {
+  const put = (key: string, at: Place) => {
     const element = elementOf(key);
-    if (element?.position && scale && (element.ground || !isDropped)) {
-      // Its mark can be beside its place, so only how far it went counts. But a phone is where somebody drops it.
-      const mark = board.marks.find((one) => one.key === key) as Mark;
+    const [byX, byY] = element ? wayOf(board, { key, at }) : at;
+    if (element?.position && scale && (element.ground || Math.hypot(byX, byY) < CLOSE)) {
+      // Its mark can be beside its place, so only how far it went counts. But what somebody takes further is where it is
+      // dropped.
       const [x, y] = placeAt(scale, element.position);
-      const to = positionAt(scale, [x + at[0] - mark.x, y + at[1] - mark.y]);
+      const to = positionAt(scale, [x + byX, y + byY]);
       apply((now) => move(now, element.name, to));
       return;
     }
@@ -300,7 +302,7 @@ export function Builder({ name, history, dress }: Draft) {
         const element = elementOf(mark.key);
         if (element && !isGnb(element) && !(scale && isPlaced(element)))
           moved.value = new Map(moved.value).set(mark.key, at);
-        else put(mark.key, at, false);
+        else put(mark.key, at);
       } else pan(-x * 40, -y * 40);
     }
     event.preventDefault();

@@ -661,6 +661,12 @@ stop: {at: 200s}
     await bring(west);
     assert.match(await place(), /{x: -?\d, y: -?\d}/);
     assert.ok((await phone1())[1] > west[1] + 30);
+    // A little to the side is only that, although its mark is not at its place.
+    const numbers = async () => (await place()).match(/-?\d+/g).map(Number);
+    const [beside, held] = [await phone1(), await numbers()];
+    await bring([beside[0] + 20, beside[1]]);
+    const nudged = await numbers();
+    assert.ok(nudged[0] > held[0] && nudged[0] < held[0] + 200 && nudged[1] === held[1], `from ${held} to ${nudged}`);
     const free = [west[0] - 10, west[1] - 120];
     await bring(free);
     const [x, y] = await phone1();
