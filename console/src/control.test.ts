@@ -13,6 +13,9 @@ test("only events are a stream, as ADR 18 says", () => {
   const streams = ControlService.methods.filter((method) => method.methodKind !== "unary");
   assert.deepEqual(
     streams.map((method) => [method.name, method.methodKind]),
-    [["StreamEvents", "server_streaming"]],
+    [
+      ["StreamEvents", "server_streaming"],
+      ["StreamLabeledEvents", "server_streaming"],
+    ],
   );
 });
