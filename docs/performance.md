@@ -9,7 +9,7 @@ run has little room: on a slow or busy machine it can miss 60 s, as in one of se
 | Target | Nothing recorded | Everything recorded |
 |---|---|---|
 | At most 60 s for 100,000 phones | 19 to 31 s | 42 to 48 s in five of seven runs, 56 and 63 s in the others |
-| At most 1 GiB of memory | 0.88 GiB | 0.91 GiB |
+| At most 1 GiB of memory | 0.84 GiB | 0.86 GiB |
 
 The other two targets are measured without recording:
 
@@ -18,7 +18,7 @@ The other two targets are measured without recording:
 | At least 50,000 messages per second | 150,000 to 250,000, or 80,000 to 130,000 without the calls between core functions |
 | At least 2 million scheduler events per second (inputs that reach a node) | 4.7 to 5.0 million, for the scheduler alone |
 
-Measured on 25 December 2026, the memory a day later, on a shared cloud machine with an Intel Xeon at 2.3 GHz. What else
+Measured on 25 December 2026, the memory on 31 December, on a shared cloud machine with an Intel Xeon at 2.3 GHz. What else
 runs there can make a run half as long again, so the short times are those that say what the
 program needs, and a slower or busy machine can miss 60 s. A run uses one thread, and a second one if it is [recorded](#a-thread-for-the-recording). It ends as
 soon as it can and does not wait for the 60 seconds of virtual time.
@@ -70,13 +70,13 @@ core and the radio.
 
 | | Time | Memory | 100,000 phones |
 |---|---|---|---|
-| Nothing recorded | 190 to 305 µs | 9.3 KiB | 19 to 31 s, 0.88 GiB |
-| Everything recorded | 425 to 635 µs | 9.5 KiB | 42 to 63 s, 0.91 GiB, and 3.6 GB of files |
+| Nothing recorded | 190 to 305 µs | 8.8 KiB | 19 to 31 s, 0.84 GiB |
+| Everything recorded | 425 to 635 µs | 9.0 KiB | 42 to 63 s, 0.86 GiB, and 3.6 GB of files |
 
 Everything means the events in both formats, N1, N2, N3, N4 and the keys. The tables take most of the time that
 recording adds, and nearly all of the space: 2.9 GB as JSONL and 0.2 GB as Parquet. A run
 only writes JSONL if its scenario [asks for it](datasets.md#events), so by default all files together take 0.7 GB. Of the memory,
-3.6 KiB is there before the run starts.
+2.9 KiB is there before the run starts.
 
 The table is older than [#927](https://github.com/aruizrab/rusty-core/issues/927), which took 5 to 10% from the
 time of recorded runs: with 100,000 phones on one machine, 518 to 528 µs for each instead of 576 to 581, and on
@@ -307,10 +307,11 @@ timer. In a real run, the nodes need most of the time, so it delivers about 150,
 
 ## What would have to change
 
-**Memory:** 14% is left. Features that store more for each phone will need it. On 31 December 2026, a phone took
-8.8 KiB instead of 10.2 before [#1171](https://github.com/aruizrab/rusty-core/issues/1171): the largest maps of the AMF, the
-SMF, the UPF and the run hold pointers now, because half of each map stays empty when phones come one after the other. The parts that are there before the run starts, 3.6 KiB per phone, are the next
-candidates.
+**Memory:** 14% is left when recording, which features that store more for each phone will need. Until 31 December 2026
+it was nothing: a phone took 10.46 KiB when recorded, and 9.00 since
+[#1171](https://github.com/aruizrab/rusty-core/issues/1171). The largest maps of the AMF, the SMF, the UPF and the run
+hold pointers now, because half of each map stays empty when phones come one after the other. The parts that are there
+before the run starts, 2.9 KiB per phone, are the next candidates.
 
 **Time:** nothing for the default on the machines that we saw. When a run is recorded, most of the
 rest goes to checksums, to the operating system, and to the Parquet file.
