@@ -56,7 +56,7 @@ for await (const answer of core.stream(streamEvents.name, encode(streamEvents, {
   for a core on one's own machine. `call` is for methods with one answer, and `stream` for `StreamEvents`. Both take
   and give octets of protobuf. The page brings the code for the messages, which every generator for JavaScript can
   make from the definition. Here it is that of [Protobuf-ES](https://github.com/bufbuild/protobuf-es), as in the
-  [console](https://github.com/aruizrab/rusty-core/tree/v0.4.0/console/src/core).
+  [console](https://github.com/aruizrab/rusty-core/tree/v0.5.0-rc.1/console/src/core).
 - **Errors** are a `CoreError`, whose `code` is the number of a
   [gRPC status](https://grpc.io/docs/guides/status-codes/). The core goes on afterwards. If it cannot, because its
   memory is full or it has a bug, every call fails from then on, with a message that says how much memory it used.
