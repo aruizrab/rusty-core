@@ -296,6 +296,21 @@ pub(crate) fn path_switched_transfer() -> ngap::PathSwitchedTransfer {
     }
 }
 
+pub(crate) fn modify_indication_transfer() -> ngap::ModifyIndicationTransfer {
+    ngap::ModifyIndicationTransfer {
+        downlink: setup_response_transfer().downlink,
+        flows: vec![flow(1), flow(63)],
+    }
+}
+
+pub(crate) fn modify_confirm_transfer() -> ngap::ModifyConfirmTransfer {
+    ngap::ModifyConfirmTransfer {
+        flows: vec![flow(1), flow(63)],
+        uplink: setup_request_transfer().uplink,
+        failed_flows: setup_response_transfer().failed_flows,
+    }
+}
+
 pub(crate) fn path_not_switched_transfer() -> ngap::PathNotSwitchedTransfer {
     ngap::PathNotSwitchedTransfer {
         cause: ngap::Cause::RadioNetwork(ngap::CauseRadioNetwork::Unspecified),
@@ -506,6 +521,21 @@ fn handover(amf_ue_id: ngap::AmfUeNgapId, ran_ue_id: ngap::RanUeNgapId) -> Vec<n
         ngap::HandoverCancelAcknowledge {
             amf_ue_id,
             ran_ue_id,
+            diagnostics: Some(diagnostics()),
+        }
+        .into(),
+        ngap::PduSessionResourceModifyIndication {
+            amf_ue_id,
+            ran_ue_id,
+            sessions: vec![item(5, modify_indication_transfer().encode().unwrap())],
+            location: Some(location()),
+        }
+        .into(),
+        ngap::PduSessionResourceModifyConfirm {
+            amf_ue_id,
+            ran_ue_id,
+            modified: Some(vec![item(5, modify_confirm_transfer().encode().unwrap())]),
+            failed: Some(vec![item(15, not_switched())]),
             diagnostics: Some(diagnostics()),
         }
         .into(),
@@ -1445,6 +1475,15 @@ fn added_session() -> xnap::AddedSession {
     }
 }
 
+/// Where the packets of a session go that the second gNB gives back.
+fn forwarded() -> Vec<xnap::SessionForwarding> {
+    let forwarding = added_session().forwarding.unwrap();
+    vec![xnap::SessionForwarding {
+        session: session(5),
+        forwarding,
+    }]
+}
+
 fn refused(number: u8, cause: Option<xnap::Cause>) -> xnap::RefusedSession {
     xnap::RefusedSession {
         session: session(number),
@@ -1563,6 +1602,7 @@ fn xnap_modification() -> Vec<xnap::Message> {
         xnap::SNodeModificationConfirm {
             first_id,
             second_id,
+            released: Some(xnap::AfterModification(forwarded())),
             diagnostics: Some(diagnostics()),
         }
         .into(),
@@ -1601,6 +1641,7 @@ fn xnap_end_of_second() -> Vec<xnap::Message> {
         xnap::SNodeReleaseConfirm {
             first_id,
             second_id,
+            released: Some(xnap::AfterRelease(forwarded())),
             diagnostics: Some(diagnostics()),
         }
         .into(),
@@ -1618,6 +1659,7 @@ fn xnap_end_of_second() -> Vec<xnap::Message> {
         xnap::SNodeChangeConfirm {
             first_id,
             second_id,
+            moved: Some(xnap::AfterChange(forwarded())),
             diagnostics: Some(diagnostics()),
         }
         .into(),

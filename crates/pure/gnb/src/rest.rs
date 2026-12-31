@@ -26,7 +26,7 @@ use rusty_core_codec::{
     xnap::CauseRadioNetwork as OnXnCause,
 };
 use rusty_core_node::{NodeId, Time, TimerId};
-use rusty_core_types::Teid;
+use rusty_core_types::PduSessionId;
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -94,8 +94,8 @@ struct Resting {
 enum Held {
     /// A message of the AMF.
     N2(Vec<u8>),
-    /// A packet from this tunnel.
-    N3(Teid, TunnelDatagram),
+    /// A packet for this session. Its tunnel can change meanwhile.
+    N3(PduSessionId, TunnelDatagram),
     /// What the operator wants.
     Command(Command),
     /// The phone was quiet for so long that its connection has to end.
@@ -338,11 +338,11 @@ impl Gnb {
         is_meant && self.hold(id, || Held::N2(octets.to_vec()), ctx)
     }
 
-    /// The same for a packet from this tunnel.
+    /// The same for a packet for this session.
     pub(crate) fn keeps_packet(
         &mut self,
         id: RanUeNgapId,
-        tunnel: Teid,
+        session: PduSessionId,
         datagram: &TunnelDatagram,
         ctx: &mut Ctx<'_>,
     ) -> bool {
@@ -356,7 +356,7 @@ impl Gnb {
             self.miss_packet(phone, datagram, DropReason::Resting, ctx);
             return true;
         }
-        self.hold(id, || Held::N3(tunnel, datagram.clone()), ctx)
+        self.hold(id, || Held::N3(session, datagram.clone()), ctx)
     }
 
     /// The same for what the operator wants.
@@ -527,7 +527,7 @@ impl Gnb {
         for held in held {
             match held {
                 Held::N2(octets) => self.handle_n2(&octets, ctx),
-                Held::N3(tunnel, datagram) => self.pass_on(vec![(tunnel, datagram)], ctx),
+                Held::N3(session, datagram) => self.resend(id, vec![(session, datagram)], ctx),
                 Held::Command(command) => self.obey(command, ctx),
                 Held::LetGo if still_goes => self.let_quiet_phone_go(id, ctx),
                 Held::LetGo => {}
@@ -543,7 +543,7 @@ impl Gnb {
         for held in resting.into_iter().flat_map(|it| it.held) {
             match held {
                 Held::N2(octets) => self.handle_n2(&octets, ctx),
-                Held::N3(tunnel, datagram) => packets.push((tunnel, datagram)),
+                Held::N3(session, datagram) => packets.push((session, datagram)),
                 Held::Command(command) => self.obey(command, ctx),
                 // The new gNB counts for itself how long the phone is quiet.
                 Held::LetGo => {}
