@@ -627,7 +627,8 @@ impl File {
                      `at_once: none`"
                 }
                 None if can_be_of_function => {
-                    "no limit here ever has anything to do. At a function, messages only wait with \
+                    "nothing sets a limit here that could do anything, neither `limits` nor a step. \
+                     At a function, messages only wait with \
                      `time` or `times`, and without `at_once: none`"
                 }
                 _ => "nothing sets this limit, neither `limits` nor a step",

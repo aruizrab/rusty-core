@@ -310,7 +310,8 @@ fn rejects_limits_that_cannot_get_full() {
         rejects(&[change, &step(event)], word, message);
     }
     // Without a name of a limit, this can also be about those of functions.
-    let nothing = "no limit here ever has anything to do. At a function, messages only wait with \
+    let nothing = "nothing sets a limit here that could do anything, neither `limits` nor a step. \
+                     At a function, messages only wait with \
                    `time` or `times`, and without `at_once: none`";
     for event in ["kind: limit", "kind: limit, node: amf, name: Full"] {
         rejects(&[&step(event)], "limit", nothing);
