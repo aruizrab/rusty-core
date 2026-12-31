@@ -139,6 +139,9 @@ missing, so:
     to another over Xn, and the tunnels on N3 of its `data_sessions` at the gNB. A phone that changes its gNB can have two, because the new gNB prepares one before the phone
     arrives, and the old one ends later. In `from_gnb_teid` the new gNB gets what still reaches the old one. A connection also stays
     for a moment after its phone is gone. `phone` is missing if neither the gNB nor the AMF knows who it is.
+  - `second_gnbs` has each `phone` that [uses two gNBs](scenarios.md#two-gnbs-at-once), is about to, or did until just now: its second
+    `gnb`, the `first_gnb`, which has the one in `connections`, the numbers that Xn calls it by, and the tunnels of the `data_sessions` that the second gNB has. In
+    `from_gnb_teid` it gets what still reaches the first one. A key is missing if neither of them knows it, and a phone can have two entries while it changes its second gNB.
   - `passed_on` has the tunnels in which packets still reach the old `gnb` of a `phone` (`gnb_teid`), and where that one sends them:
     `to` the new gNB, or to a UPF that knows the way. `phone` is missing if the old gNB does not know who it is.
   - `network_sessions` has each data session of an `smf`, or of a UPF for this SMF: whose it is (`phone`, `number`), its `address`,
@@ -208,8 +211,9 @@ What a phone could not do is only a `note` if something that had happened by the
 - A fault had struck, anywhere in the network.
 - The network had [limits](scenarios.md#limits-of-the-network), from the start or because of a step that had begun. Only [short
   delays](scenarios.md#runs-with-short-delays) do not count.
-- With a short delay, two orders to the phone had met on the way, the core had removed it while it signaled, it had opened or closed a
-  data session while it went to another gNB, or it had come before the network was ready, since it was last told to register.
+- With a short delay, two orders to the phone had met on the way, the core had removed it or ended its data session while it
+  signaled, it had opened or closed a data session while it went to another gNB, or it had come
+  before the network was ready, since it was last told to register.
 - The phone had [misbehaved](scenarios.md#misbehaving-phones) since it was last told to register, or at that moment. That it had nothing
   to replay still counts.
 - Its slice had [gone away](scenarios.md#slices-that-go-away), in any tracking area.
@@ -510,7 +514,8 @@ registers on. `data` has:
 | `position` | Where it is: centimeters to the east (`x`) and north (`y`) |
 | `gnb` | The number of its gNB, as in the `started` row of that node, whether it has a connection or not |
 | `rsrp` | How strong it receives this gNB, in hundredths of dBm (TS 38.215 §5.1.1) |
-| `sinr` | How much stronger that is than the noise and all other gNBs, in hundredths of dB (TS 38.215 §5.1.5) |
+| `sinr` | How much stronger that is than the noise and all other gNBs on its [channel](scenarios.md#two-gnbs-at-once), in hundredths of dB (TS 38.215 §5.1.5) |
+| `second` | `gnb`, `rsrp` and `sinr` of its second gNB. Absent if it uses only one |
 
 If a step tells a phone to [move](scenarios.md#moving-phones-during-a-run), it reports `Moves`, and `data` has the positions
 `from`, where it is, and `to`, where it goes first. In a handover that a step ordered, the cause in the request between the gNBs or to the AMF is

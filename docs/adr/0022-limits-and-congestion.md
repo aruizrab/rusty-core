@@ -102,7 +102,8 @@ A cell is a gNB, and its two directions do not disturb each other.
   ([document](https://www.3gpp.org/ftp/Specs/archive/38_series/38.803/)). What counts is its value for this signal,
   divided by that for the best one: 30 dB down and 22 dB up. Below -10 dB the document says zero. We take the value at
   -10 dB there, because a weak signal [loses no message](../scenarios.md#movement) in this model. Both directions use
-  the `sinr` that the phone measured last. What counts is the signal when the turn of a message begins. Without the
+  the `sinr` that the phone measured last, for a phone with [two gNBs](0024-two-gnbs.md) that of the gNB whose cell has
+  the message. What counts is the signal when the turn of a message begins. Without the
   section `radio`, or for a phone without `mobility`, the signal is the best.
 - **The queue belongs to a phone and direction.** It counts what would not be sent yet if [all who wait sent at
   once](#one-message-for-many-packets), as real packets nearly do. What finds no room is dropped.
@@ -326,8 +327,9 @@ ms. Bursts of 5 packets beside those of 100 lose 22% and not 18%, and 11% and no
     late. What a phone is told within that time of something else, or of the end, is not judged.
   - A packet that comes where the phone no longer is, is a loss that real networks have too. It counts as one only if the phone exchanged signaling within that time. Then the traffic and
     pings of this phone are not judged. Any other loss still is a failure.
-  - Once two orders to a phone met, the core removed it while it signaled, it opened or closed a data session while it
-    went to another gNB, or it came before its gNB or UPF was connected, nobody can say in which state it is. As after misbehavior, nothing about it is judged until it is told to register again.
+  - Once two orders to a phone met, the core removed it or ended a session of it while it signaled, it opened or
+    closed a data session while it went to another gNB, or it came before its gNB or UPF was connected, nobody
+    can say in which state it is. As after misbehavior, nothing about it is judged until it is told to register again.
 - Measurements ([#732](https://github.com/aruizrab/rusty-core/issues/732)) are computed from these events, as all
   others ([ADR 14](0014-measurements.md)).
 

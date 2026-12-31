@@ -759,6 +759,21 @@ fn each_move_does_the_same_when_it_is_added_later() {
 }
 
 #[test]
+fn each_step_about_a_second_gnb_does_the_same_when_it_is_added_later() {
+    let yaml = include_str!("../../../../scenarios/two-gnbs.yaml");
+    let more = "timeline:
+  b-get: {at: 11s, who: {of: tram, share: \"50%\"}, do: add_second_gnb, to: west, every: 4s, times: 2}
+  c-lose: {at: 14s, who: tram, do: release_second_gnb, over: 2s}
+";
+    let yaml = yaml.replacen("timeline:\n", more, 1);
+    let yaml = yaml.replacen("{at: 1s, who: [tram", "{at: 0s, who: [tram", 1);
+    let yaml = yaml.replacen("two_gnbs: 50%", "two_gnbs: 100%", 1);
+    let yaml = yaml.replacen("count: 10", "count: 3", 1);
+    let yaml = yaml.replacen("at: 60s", "at: 25s", 1);
+    assert_eq!(each_step_later(&yaml), 4);
+}
+
+#[test]
 fn each_group_that_vanishes_does_the_same_when_it_is_added_later() {
     let vanishing = "timeline:
   b-gone: {at: 12s, for: 3s, who: walkers, do: vanish, over: 5s}

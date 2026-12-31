@@ -242,6 +242,52 @@ stop: {{at: {}ms}}
     }
 }
 
+/// A phone that sleeps comes to another tracking area and says so, just when the network closes its session. The AMF
+/// answers before it hears of that, so the phone does not know.
+#[test]
+fn the_network_can_close_a_session_while_the_phone_signals() {
+    let yaml = |at: u64| {
+        format!(
+            r#"format: 2
+seed: 1
+network: {{plmn: 999-70, slices: ["1"]}}
+radio: {{environment: urban_macro}}
+gnbs:
+  west: {{id: 000001/24, tracking_area: "000001", position: {{x: 0, y: 0}}, inactivity_timer: 3s}}
+  east: {{id: 000002/24, tracking_area: "000002", position: {{x: 500, y: 0}}, inactivity_timer: 3s}}
+phones: {{}}
+groups:
+  bus:
+    count: 1
+    first_supi: imsi-999700000000001
+    gnbs: [west, east]
+    open_session_after: 1s
+    points: [{{x: 0, y: 30}}, {{x: 500, y: 30}}]
+    mobility: {{model: path, speed: 50km/h}}
+timeline:
+  join: {{at: 1s, who: bus, do: register}}
+  close: {{at: {at}ms, who: bus, do: network_close_session}}
+  open: {{at: 30s, who: bus, do: open_session}}
+capture: {{interfaces: []}}
+stop: {{at: 40s}}
+"#
+        )
+    };
+    // The phone comes to the other area at 18.6 s. An order at that very moment is too much even without delays.
+    for at in (18_403..18_700).step_by(6) {
+        let yaml = yaml(at);
+        assert_eq!(wrong(&yaml), [""; 0], "{at}");
+        for limits in [
+            "links: {n2: {delay: 8ms}, sbi: {delay: 8ms}}",
+            "links: {sbi: {delay: 60ms}}",
+            "cell: {delay: 30ms}, links: {n2: {delay: 30ms}, sbi: {delay: 30ms}}",
+        ] {
+            let delayed = format!("{yaml}limits: {{{limits}}}\n");
+            assert_eq!(wrong(&delayed), [""; 0], "{at} {limits}");
+        }
+    }
+}
+
 /// A phone that rested comes back at another gNB, and the second ping, which waited at the first one, is lost on the way.
 #[test]
 fn a_ping_can_be_lost_between_two_gnbs() {

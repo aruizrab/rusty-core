@@ -1,25 +1,29 @@
 //! The section `radio` as written, places, and how groups move.
 
+use std::collections::BTreeMap;
 use std::time::Duration;
 
-use rusty_core_radio::{A3Event, Area, Environment, InvalidCell, Level, Mobility, Position};
+use rusty_core_radio::{
+    A3Event, Area, Environment, InvalidCell, Level, Mobility, Position, SecondCellEvents,
+};
+use rusty_core_types::Gather as _;
 use schemars::JsonSchema;
 use serde::Deserialize;
 use serde::de::IgnoredAny;
 use serde_saphyr::Location;
 
 use super::{
-    File, GnbFile, MIN_MEASURE_EVERY, Problems, Time, Word, groups::GroupFile, present,
+    File, GnbFile, MIN_MEASURE_EVERY, Problems, Time, Word, groups::GroupFile, place, present,
     without_default, word,
 };
-use crate::{Radio, Site, spanned::Spanned};
+use crate::{Radio, Site, radio::USUAL_SECOND_GNB, spanned::Spanned};
 
 /// In the band n78, which most networks use.
 const DEFAULT_CHANNEL: u32 = 632_628;
 /// At 0.5 GHz, below which the radio model says nothing (TR 38.901 §1).
-const FIRST_CHANNEL: u32 = 100_000;
+pub(super) const FIRST_CHANNEL: u32 = 100_000;
 /// At 7.125 GHz, where the frequencies end that have cells as wide as ours (TS 38.104 §5.1).
-const LAST_CHANNEL: u32 = 875_000;
+pub(super) const LAST_CHANNEL: u32 = 875_000;
 const DEFAULT_POWER: i8 = 46;
 /// This is our choice: at 50 km/h, a phone moves less than 3 m in this time.
 const DEFAULT_MEASURE_EVERY: Duration = Duration::from_millis(200);
@@ -30,6 +34,9 @@ const DEFAULT_HYSTERESIS: i32 = 1;
 const DEFAULT_TIME_TO_TRIGGER: Duration = Duration::from_millis(320);
 /// The most of both in dB, and the longest time that a gNB can tell a phone (TS 38.331 §6.3.2).
 const MAX_OFFSET: i32 = 15;
+/// The limits that a gNB can tell a phone, in dBm (`RSRP-Range` in TS 38.331 §6.3.2).
+const WEAKEST: i32 = -156;
+const STRONGEST: i32 = -30;
 const MAX_TIME_TO_TRIGGER: Duration = Duration::from_millis(5120);
 /// The furthest that something can be from the origin in each direction, in meters. This is
 /// our choice.
@@ -45,7 +52,8 @@ pub(super) struct RadioFile {
     /// The kind of place.
     #[serde(deserialize_with = "word")]
     environment: EnvironmentWord,
-    /// Number of the channel that all cells use (NR-ARFCN, TS 38.104 §5.4.2.1).
+    /// Number of the channel that cells use (NR-ARFCN, TS 38.104 §5.4.2.1), unless a gNB has a `channel`
+    /// of its own. Cells on the same channel disturb each other.
     #[serde(default, deserialize_with = "present")]
     #[schemars(with = "u32", range(min = FIRST_CHANNEL, max = LAST_CHANNEL), extend("default" = DEFAULT_CHANNEL))]
     channel: Option<Spanned<u32>>,
@@ -61,6 +69,110 @@ pub(super) struct RadioFile {
     #[serde(default, deserialize_with = "present")]
     #[schemars(with = "HandoverFile")]
     handover: Option<HandoverFile>,
+    /// When a phone that can use two gNBs, by the key `two_gnbs` of its group, does so.
+    #[serde(default, deserialize_with = "present")]
+    #[schemars(with = "SecondGnbFile")]
+    second_gnb: Option<SecondGnbFile>,
+}
+
+/// A phone with a connection and a data session gets a second gNB once it hears another one than its
+/// own better than `add_above`, and loses it once it hears it worse than `drop_below`. It gets another
+/// one that it hears better than the second one by more than `offset`. In each case, the `hysteresis`
+/// comes on top, and it has to last for the `time_to_trigger` (events A4, A2 and A3 of TS 38.331
+/// §5.5.4). Only gNBs that are connected over Xn can do it.
+#[derive(Clone, Default, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+#[schemars(rename = "SecondGnb")]
+struct SecondGnbFile {
+    /// Whether the radio decides about the second gNB. If not, only the steps `add_second_gnb` and
+    /// `release_second_gnb` do, and the other keys mean nothing.
+    #[serde(default, deserialize_with = "present")]
+    #[schemars(with = "bool", extend("default" = true))]
+    automatic: Option<Spanned<bool>>,
+    /// How well a phone has to hear a gNB that becomes its second one, in dBm.
+    #[serde(default, deserialize_with = "present")]
+    #[schemars(with = "i32", range(min = WEAKEST, max = STRONGEST), extend("default" = -100))]
+    add_above: Option<Spanned<i32>>,
+    /// How badly it hears its second gNB when it loses that, in dBm. Not more than `add_above`.
+    #[serde(default, deserialize_with = "present")]
+    #[schemars(with = "i32", range(min = WEAKEST, max = STRONGEST), extend("default" = -110))]
+    drop_below: Option<Spanned<i32>>,
+    /// How much better another gNB has to be than the second one to take its place, in dB.
+    #[serde(default, deserialize_with = "present")]
+    #[schemars(with = "i32", range(min = 0, max = MAX_OFFSET), extend("default" = DEFAULT_OFFSET))]
+    offset: Option<Spanned<i32>>,
+    /// How much further it has to go in each case, in dB.
+    #[serde(default, deserialize_with = "present")]
+    #[schemars(with = "i32", range(min = 0, max = MAX_OFFSET), extend("default" = DEFAULT_HYSTERESIS))]
+    hysteresis: Option<Spanned<i32>>,
+    /// How long that has to last. At most `5120ms`.
+    #[serde(default, deserialize_with = "present")]
+    #[schemars(with = "Time", extend("default" = "320ms"))]
+    time_to_trigger: Option<Spanned<Time>>,
+}
+
+impl SecondGnbFile {
+    /// The conditions, if the radio decides. A number that is not allowed counts as the nearest one that is.
+    fn events(&self) -> Option<SecondCellEvents> {
+        let usual = USUAL_SECOND_GNB;
+        let level = |value: &Option<Spanned<i32>>, usual, least, most| {
+            let value = value
+                .as_ref()
+                .map(|value| value.value.clamp(least, most) * 100);
+            value.map_or(usual, Level::from_hundredths)
+        };
+        let hysteresis = Level::from_hundredths(usual.hysteresis.into());
+        let hysteresis = level(&self.hysteresis, hysteresis, 0, MAX_OFFSET);
+        let is_automatic = self.automatic.as_ref().is_none_or(|it| it.value);
+        is_automatic.then(|| SecondCellEvents {
+            add_above: level(&self.add_above, usual.add_above, WEAKEST, STRONGEST),
+            drop_below: level(&self.drop_below, usual.drop_below, WEAKEST, STRONGEST),
+            swap_offset: level(&self.offset, usual.swap_offset, 0, MAX_OFFSET),
+            hysteresis: u16::try_from(hysteresis.hundredths()).unwrap_or(0),
+            time_to_trigger: (self.time_to_trigger.as_ref())
+                .map_or(usual.time_to_trigger, |time| time.value.0),
+        })
+    }
+
+    fn check(&self, problems: &mut Problems) {
+        for (name, value, least, most, unit) in [
+            ("add_above", &self.add_above, WEAKEST, STRONGEST, "dBm"),
+            ("drop_below", &self.drop_below, WEAKEST, STRONGEST, "dBm"),
+            ("offset", &self.offset, 0, MAX_OFFSET, "dB"),
+            ("hysteresis", &self.hysteresis, 0, MAX_OFFSET, "dB"),
+        ] {
+            if let Some(value) = value
+                && !(least..=most).contains(&value.value)
+            {
+                let message = format!("`{name}` has to be {least} to {most} {unit}");
+                problems.add(value.referenced, message);
+            }
+        }
+        check_time_to_trigger(self.time_to_trigger.as_ref(), problems);
+        let limit = self.drop_below.as_ref().or(self.add_above.as_ref());
+        if let Some(events) = self.events()
+            && let Some(limit) = limit
+            && events.drop_below > events.add_above
+        {
+            let message = "`drop_below` must not be more than `add_above`, or else phones would lose \
+                           their second gNB at once";
+            problems.add(limit.referenced, message.to_owned());
+        }
+        if self.automatic.as_ref().is_some_and(|it| !it.value) {
+            for (name, at) in [
+                ("add_above", place(self.add_above.as_ref())),
+                ("drop_below", place(self.drop_below.as_ref())),
+                ("offset", place(self.offset.as_ref())),
+                ("hysteresis", place(self.hysteresis.as_ref())),
+                ("time_to_trigger", place(self.time_to_trigger.as_ref())),
+            ] {
+                if let Some(at) = at {
+                    let message = format!("`{name}` means nothing if the radio does not decide");
+                    problems.add(at, message);
+                }
+            }
+        }
+    }
 }
 
 /// A phone with a connection moves to another gNB once it hears that one better than its own by
@@ -257,6 +369,8 @@ impl RadioFile {
                 .map_or(DEFAULT_MEASURE_EVERY, |every| every.value.0),
             handover: (self.handover.as_ref())
                 .map_or_else(|| HandoverFile::default().event(), HandoverFile::event),
+            second_gnb: (self.second_gnb.as_ref())
+                .map_or(Some(USUAL_SECOND_GNB), SecondGnbFile::events),
         }
     }
 
@@ -297,22 +411,39 @@ impl HandoverFile {
                 problems.add(value.referenced, message);
             }
         }
-        if let Some(time) = &self.time_to_trigger
-            && time.value.0 > MAX_TIME_TO_TRIGGER
-        {
-            let message = "`time_to_trigger` can be at most `5120ms`".to_owned();
-            problems.add(time.referenced, message);
-        }
+        check_time_to_trigger(self.time_to_trigger.as_ref(), problems);
+    }
+}
+
+fn check_time_to_trigger(time: Option<&Spanned<Time>>, problems: &mut Problems) {
+    if let Some(time) = time
+        && time.value.0 > MAX_TIME_TO_TRIGGER
+    {
+        let message = "`time_to_trigger` can be at most `5120ms`".to_owned();
+        problems.add(time.referenced, message);
+    }
+}
+
+/// Reports a channel for which the radio model says nothing.
+fn check_channel(channel: Option<&Spanned<u32>>, problems: &mut Problems) {
+    if let Some(channel) = channel
+        && !(FIRST_CHANNEL..=LAST_CHANNEL).contains(&channel.value)
+    {
+        let message = format!("the channel must be {FIRST_CHANNEL} to {LAST_CHANNEL}");
+        problems.add(channel.referenced, message);
     }
 }
 
 impl GnbFile {
     /// Where the antenna is, if the scenario says what the radio is like.
     pub(super) fn site(&self, radio: Option<&Radio>) -> Option<Site> {
-        let usual = radio?.environment.antenna_height();
+        let radio = radio?;
+        let usual = radio.environment.antenna_height();
+        let channel = self.channel.as_ref().map(|channel| channel.value);
         Some(Site {
             position: self.position.as_ref()?.value.position(),
             height: self.height.as_ref().map_or(usual, |height| height.value),
+            channel: channel.filter(|channel| *channel != radio.channel),
         })
     }
 }
@@ -422,12 +553,11 @@ impl File {
             let message = "`measure_every` has to be at least `1ms`".to_owned();
             problems.add(every.referenced, message);
         }
-        if let Some(file) = &self.radio
-            && let Some(channel) = &file.channel
-            && !(FIRST_CHANNEL..=LAST_CHANNEL).contains(&channel.value)
-        {
-            let message = format!("the channel must be {FIRST_CHANNEL} to {LAST_CHANNEL}");
-            problems.add(channel.referenced, message);
+        if let Some(file) = &self.radio {
+            check_channel(file.channel.as_ref(), problems);
+            if let Some(second) = &file.second_gnb {
+                second.check(problems);
+            }
         }
         if let Some(handover) = self
             .radio
@@ -440,7 +570,12 @@ impl File {
             let Some(radio) = &radio else {
                 let position = gnb.position.as_ref().map(|position| position.referenced);
                 let height = gnb.height.as_ref().map(|height| height.referenced);
-                for (key, at) in [("position", position), ("height", height)] {
+                let channel = gnb.channel.as_ref().map(|channel| channel.referenced);
+                for (key, at) in [
+                    ("position", position),
+                    ("height", height),
+                    ("channel", channel),
+                ] {
                     if let Some(at) = at {
                         problems.add(at, format!("`{key}` needs the section `radio`"));
                     }
@@ -454,6 +589,7 @@ impl File {
                 continue;
             };
             check_distance(position.value, position.referenced, problems);
+            check_channel(gnb.channel.as_ref(), problems);
             let Some(site) = gnb.site(Some(radio)) else {
                 continue;
             };
@@ -462,6 +598,32 @@ impl File {
             {
                 problems.add(height.referenced, InvalidCell::Height.to_string());
             }
+        }
+    }
+
+    /// Reports phones that should use two gNBs and never can.
+    pub(super) fn check_second_gnbs(&self, problems: &mut Problems) {
+        // Many groups can have the same gNBs, and each of these can name many others.
+        let mut connected = BTreeMap::new();
+        for group in self.groups.values() {
+            let Some(share) = group.two_gnbs.as_ref().filter(|it| it.value.0 > 0) else {
+                continue;
+            };
+            let gnbs = group.gnbs.value.iter().map(|gnb| &gnb.value);
+            // Those that are there twice by mistake are reported anyway.
+            let message = if group.place().is_none() {
+                "only phones with `position`, `area` or `points` can use two gNBs, because the others always hear \
+                 only one"
+            } else if group.gnbs.value.len() < 2 {
+                "these phones can use only one gNB, which is in `gnbs`"
+            } else if !*(connected.entry(gnbs.gather()))
+                .or_insert_with_key(|gnbs| self.are_some_connected(gnbs))
+            {
+                "these phones can use only one gNB, because `xn` of the others does not connect any two of them"
+            } else {
+                continue;
+            };
+            problems.add(share.referenced, message.to_owned());
         }
     }
 

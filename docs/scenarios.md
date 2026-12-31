@@ -682,6 +682,7 @@ fault of messages, it counts its rounds. A phone that misbehaves repeats that by
 | `move` | goes to another place, or moves in another way. See [Moving phones during a run](#moving-phones-during-a-run) |
 | `hand_over` | is handed over to another gNB, whatever it hears |
 | `add_data`, `use_up_data`, `renew_data` | gets or loses [included data](#included-data) |
+| `add_second_gnb`, `release_second_gnb` | uses another gNB too from now on, or only one again. See [Two gNBs at once](#two-gnbs-at-once) |
 | `replay`, `flood`, `malformed`, `wrong_keys`, `take_over` | [misbehaves](#misbehaving-phones) |
 
 A step about a data session has more keys, all optional:
@@ -1043,6 +1044,7 @@ timeline:
 | `traffic` P | What the phones [send and get](#traffic) | Nothing |
 | `server` P | The [server](#upfs-and-servers) that the phones exchange this traffic with | `internet` |
 | `mobility` P | How the phones [move](#movement) | They stay where they are |
+| `two_gnbs` | Which share of the phones can use [two gNBs at once](#two-gnbs-at-once), such as `50%` | `0%` |
 | `real_packets` | Which share of the phones sends every packet, such as `"10%"` | `"100%"` |
 
 The phones have the name of the group and a number: `sensors-1`, `sensors-2` and so on. They do nothing before the
@@ -1082,7 +1084,7 @@ timeline:
 | `first_id` | gNB ID of the first one. Each other one is one higher than the one before | Required |
 | `tracking_area` | The tracking area of all of them | Required |
 | `grid` | Where they are: the place of the first one, the `spacing` between neighbors in whole meters, and how many `columns` are in a row. The first row goes to the east, and each further one is north of the one before | Required with the section `radio`, and only possible then |
-| `inactivity_timer`, `rest_after`, `height`, `limits`, `cannot_protect` | The same as in `gnbs`, for each of them | As in `gnbs` |
+| `inactivity_timer`, `rest_after`, `height`, `channel`, `limits`, `cannot_protect` | The same as in `gnbs`, for each of them | As in `gnbs` |
 | `xn` | To which gNBs each of them is connected over Xn, as in `gnbs`. The name of a group, also of this one, stands for all others in it to which phones can go, and `[]` for no connection | All gNBs that share a group of moving phones |
 
 - **They are called like the group**, with a hyphen and their number from 1, and behave like gNBs in `gnbs`.
@@ -1170,6 +1172,7 @@ phones:
 | `gnbs` | The gNBs that it can use, in place of `gnb`. Several need one of the next three keys | `gnb` is required |
 | `position` | The place where it stays, unless a [step](#moving-phones-during-a-run) sends it somewhere | It has no such place |
 | `area`, `points` | Where it is or moves, as for a [group](#movement). Only one of these and `position` is possible | It has no such place |
+| `two_gnbs` | With `true`, it can use [two gNBs at once](#two-gnbs-at-once) | `false` |
 | `profile` | The name of its [profile](#profiles) or [preset](presets.md) | It has the keys of a profile itself |
 
 It can also have all keys of a [group](#groups) that are marked with P. With `profile`, the same rule as for groups says which of them
@@ -1320,15 +1323,17 @@ groups:
 
 A position is a number of whole meters to the east (`x`) and north (`y`) of an origin of your
 choice, at most 100 km away. With the section `radio`, every gNB needs a `position`. The `height` of its
-antenna in meters, from 10 to 150, is optional.
+antenna in meters, from 10 to 150, is optional, and so is its `channel`. Cells on the same channel disturb each other,
+and those on different ones do not.
 
 | Key of `radio` | Says | If absent |
 |---|---|---|
 | `environment` | The kind of place: `rural_macro`, `urban_macro`, or `urban_micro` for antennas below the roofs | Required |
-| `channel` | Number of the channel that all cells use (NR-ARFCN). From 100000 to 875000, which is 0.5 to 7.125 GHz | 632628, which is 3.49 GHz |
+| `channel` | Number of the channel that cells use (NR-ARFCN), unless a gNB has a `channel` of its own. From 100000 to 875000, which is 0.5 to 7.125 GHz | 632628, which is 3.49 GHz |
 | `power` | What each cell sends, in dBm | 46 |
 | `measure_every` | How often a phone measures the cells and reports where it is. At least `1ms` | `200ms` |
 | `handover` | When a phone with a connection goes to another gNB, see below | See below |
+| `second_gnb` | When it uses another gNB too, see [Two gNBs at once](#two-gnbs-at-once) | See there |
 
 An antenna is 35 m high by default for `rural_macro`, 25 m for `urban_macro` and 10 m for `urban_micro`.
 
@@ -1460,6 +1465,68 @@ can be in a bad cell for longer.
 The [event tables](datasets.md#where-phones-are) say where each phone was and what it heard. That is a row
 for each phone and measurement, so choose a longer `measure_every` for many phones.
 
+#### Two gNBs at once
+
+A phone can use a second gNB besides its own (dual connectivity, TS 37.340). The second one then carries its data
+sessions, and the first one its signaling. Try [`two-gnbs.yaml`](../scenarios/two-gnbs.yaml).
+
+```yaml
+groups:
+  tram:
+    # and everything else that a group needs
+    gnbs: [west, east]
+    two_gnbs: 50%
+```
+
+`two_gnbs` says which share of the phones can do it. It is the chance of each phone, so the share of a small group can
+differ. The group needs `area` or `points` and at least two gNBs, and these have to be connected over [Xn](#xn).
+A [single phone](#single-phones) has `two_gnbs: true` instead.
+
+A phone gets a second gNB if it has a connection and a data session and hears another gNB of its group well enough. When it
+hears that one too badly, it only uses its own again. If it hears a third one clearly better than the second one, that one
+takes its place. All of this goes on if the phone hears another gNB better than its first one, but that one refuses it. The
+key `second_gnb` of `radio` says what well and badly mean, for example
+`second_gnb: {add_above: -95, drop_below: -105}`:
+
+| Key of `second_gnb` | Says | If absent |
+|---|---|---|
+| `add_above` | How well the phone has to hear a gNB that becomes its second one, in dBm | -100 |
+| `drop_below` | How badly it hears its second gNB when it loses that, in dBm. Not more than `add_above` | -110 |
+| `offset` | How much better a third gNB has to be than the second one, in dB. From 0 to 15 | 3 |
+| `hysteresis` | How much further it has to go in each case, in dB. From 0 to 15 | 1 |
+| `time_to_trigger` | How long that has to last. At most `5120ms` | `320ms` |
+| `automatic` | With `false`, none of this happens, and only steps decide | `true` |
+
+If the other gNB refuses or does not answer, the first one asks it again after 1 second at the earliest, and after each
+further failure waits twice as long, up to a minute.
+
+Two steps do it by hand, whatever the phone hears:
+
+```yaml
+timeline:
+  more: {at: 10s, who: camera, do: add_second_gnb, to: east}
+  less: {at: 20s, who: camera, do: release_second_gnb}
+```
+
+- **`add_second_gnb`** moves all data sessions of the phone to the gNB in `to`, as the radio does. Sessions that open later
+  stay at its first gNB. If the phone has a second gNB already, the new one takes its place and gets only the sessions
+  that were there, also if the radio decides. To move the later ones too, release the second gNB first
+  ([#1181](https://github.com/aruizrab/rusty-core/issues/1181)).
+- **`at_gnb` finds phones by their first gNB**, not by their second one.
+- **What the phone hears counts afterwards as before.** So the radio can undo a step as soon as `time_to_trigger` has passed.
+  With `automatic: false` it does not.
+- **If it cannot be done**, the gNB reports `SecondGnbNotAdded` with the cause, or `CommandIgnored` if there is no second gNB to
+  release. The run goes on, and does not fail because of that.
+- **What the phone sends to its second gNB just before it leaves it can be lost**, also if the radio decides. The slower the
+  radio, the more ([#1194](https://github.com/aruizrab/rusty-core/issues/1194)).
+
+A handover ends the use of the second gNB. The phone gets another one as soon as it hears one well enough. The first gNB asks the
+core to send the packets of a session to the second one, and until then passes them on (TS 37.340 §10.2.2). A
+session is always at one of the two gNBs. Splitting its traffic over both is not possible yet
+([#1053](https://github.com/aruizrab/rusty-core/issues/1053)).
+
+If a gNB has an [`inactivity_timer`](#quiet-phones), that one of the second gNB counts for the sessions there.
+
 ### Traffic
 
 A phone with `traffic` exchanges bursts of UDP packets with a host in the data network, through the
@@ -1584,10 +1651,10 @@ gnbs:
 
 | Key | Says | If absent |
 |---|---|---|
-| `downlink`, `uplink` | What it carries to and from phones with the best signal. The phones share it, and a weaker signal takes more of it, for groups that [move](#movement) | No limit |
+| `downlink`, `uplink` | What it carries to and from phones with the best signal. The phones share it, and a weaker signal takes more of it, for groups that [move](#movement). With [two gNBs at once](#two-gnbs-at-once), the signal of each counts in its own cell | No limit |
 | `delay` | How long everything takes from when it is sent until it arrives. It can [vary](#delays-that-vary) | No time |
 | `queue` | How much can wait for each phone, and how much from it. What finds no room is lost, but never signaling. At least `2kB` | No limit |
-| `phones` | The most phones that can be connected. The gNB sends others away for 1 to 16 seconds. Emergency calls, priority users and phones that the network calls get in anyway | No limit |
+| `phones` | The most phones that can be connected. The gNB sends others away for 1 to 16 seconds. Emergency calls, priority users and phones that the network calls get in anyway. A phone that uses the gNB as its [second one](#two-gnbs-at-once) counts too | No limit |
 
 `links` has a key for each interface: `n2`, `n3`, `n4`, `n6`, `xn`, and `sbi` for the calls between core functions. It
 holds for every link of this kind, and each direction has all of it for itself:
@@ -1716,7 +1783,8 @@ as in a real network. So these are not checked:
   its way when the run ends.
 - **What a phone does shortly after it was told something else, or shortly before the end of the run.** If the two can
   disturb each other, such as `close_session` and `ping`, nothing about the phone is checked until it is told to register
-  again. The same is true if `network_deregister` meets something that a phone does by itself, such as waking up.
+  again. The same is true if `network_deregister` or `network_close_session` meets something that a phone does by itself,
+  such as waking up.
 - **A phone that opens or closes a data session while it goes to another gNB**, also if a `ping` makes it ask for the
   session again. The message can get lost between the two gNBs, and the phone asks again only after 16 s (T3580 and T3582, TS 24.501
   §10.3). Nothing is checked either, until it is told to register again.
@@ -1727,6 +1795,9 @@ as in a real network. So these are not checked:
 Shortly is 64 times the average delay plus 16 times the longest one, on the slowest interface: 640 ms if all messages need
 8 ms, and 8 s if they need 100 ms. To have everything checked, leave that much time at the start, between the steps of a phone, and at
 the end, and give moving phones a `register` now and then. `sim` does not say what it did not check.
+
+Delays can decide whether a phone sleeps at the moment of a step. If the network closes the data session of a sleeping phone, the
+phone does not hear of it, and a later `open_session` fails, with delays as without.
 
 A step that makes a delay longer with a share, such as `delay: "200%"`, counts as a limit, however short the
 delay is then. Give the delay itself to keep the check.
