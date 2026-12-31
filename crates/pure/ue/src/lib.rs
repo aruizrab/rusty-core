@@ -479,6 +479,12 @@ impl Phone {
         matches!(self.state, State::Registered(_))
     }
 
+    /// Whether the phone can ask for data sessions right now, without a new connection or registration.
+    #[must_use]
+    pub fn asks_at_once(&self) -> bool {
+        matches!(&self.state, State::Registered(registered) if registered.may_use_connection())
+    }
+
     /// The gNB that it is connected to, or that it used last.
     #[must_use]
     pub const fn gnb(&self) -> NodeId {
@@ -992,6 +998,11 @@ impl Phone {
     /// Ends all that belongs to the connection. The keys stay.
     fn disconnected(&mut self, mut registered: Registered, ctx: &mut Ctx<'_>) -> Registered {
         let was_connected = core::mem::take(&mut registered.connected);
+        if was_connected {
+            // The request did not get through, and the phone still wants what it asked for
+            // (§5.6.1.7 h). It asks again on a new connection, and gives up if that ends too.
+            registered.postpone_service(ctx);
+        }
         registered.stop_asking(SessionFailure::ConnectionLost, &mut self.retries, ctx);
         self.update_failed(&mut registered, Failure::ConnectionLost, ctx);
         registered.sessions.disconnect();

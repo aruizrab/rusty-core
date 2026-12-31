@@ -147,8 +147,14 @@ impl Expected {
     }
 
     /// A phone, or the network about it, is told this. `is_reaction` says whether that is because
-    /// of something that happened at this very moment.
-    pub(crate) fn told(&mut self, time: Time, is_reaction: bool, node: NodeId, order: &Order) {
+    /// of something that happened at this very moment, and `asks_at_once` whether the phone can ask
+    /// for data sessions now, or has to connect or register first.
+    pub(crate) fn told(
+        &mut self,
+        (time, is_reaction): (Time, bool),
+        (node, asks_at_once): (NodeId, bool),
+        order: &Order,
+    ) {
         if matches!(order, Order::Move { .. }) {
             // It changes nothing for its registration and sessions.
             return;
@@ -203,8 +209,12 @@ impl Expected {
                 self.expect_open((node, *session));
             }
             // The phone has not asked for it yet, and does not any more.
-            Order::Phone(Command::CloseSession(session)) if is_registering => {
+            Order::Phone(Command::CloseSession(session))
+                if is_registering
+                    || !asks_at_once && self.now.opened.contains(&(node, *session)) =>
+            {
                 self.sessions.remove(&(node, *session));
+                self.now.opened.remove(&(node, *session));
             }
             // A phone does not close a session that it only just asked for. And the SMF hears of
             // a release before a request that a phone sends at the same time.

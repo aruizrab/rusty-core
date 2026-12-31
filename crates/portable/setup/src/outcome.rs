@@ -105,6 +105,7 @@ fn outcome(simulation: &Simulation) -> (Totals, Vec<String>) {
     let Simulation { sim, names, .. } = simulation;
     let expected = simulation.expected();
     let mut totals = Totals::default();
+    let in_core = simulation.sessions_in_core();
     let mut sessions = BTreeSet::new();
     let mut failed = Vec::new();
     let explained = Explained::new(simulation, &mut totals);
@@ -139,11 +140,18 @@ fn outcome(simulation: &Simulation) -> (Totals, Vec<String>) {
                     (true, true) | (false, false) => {}
                 }
                 let open = phone.data_sessions().filter(|_| is_registered);
-                let open = open.map(|(session, _)| (id, session));
-                let open: Vec<_> = open.collect();
-                totals.sessions += open.len();
-                if is_predictable {
-                    sessions.extend(open);
+                for (session, _) in open {
+                    let is_known = in_core.contains(&(phone.supi(), session));
+                    totals.sessions += usize::from(is_known);
+                    if is_predictable && is_known {
+                        sessions.insert((id, session));
+                    } else if is_predictable && expected.sessions.contains(&(id, session)) {
+                        sessions.insert((id, session));
+                        failed.push(format!(
+                            "the core does not have data session {session} of {} any more",
+                            name()
+                        ));
+                    }
                 }
                 let answers = phone.answered_pings();
                 totals.answers += answers;
