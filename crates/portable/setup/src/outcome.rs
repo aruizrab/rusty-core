@@ -194,13 +194,9 @@ fn outcome(simulation: &Simulation) -> (Totals, Vec<String>) {
             | AnyNode::DataNetwork(_) => {}
         }
     }
-    let settled = expected.sessions.iter();
-    let settled = settled.filter(|(phone, _)| !expected.is_unsettled(*phone, now));
-    failed.extend(wrong_sessions(
-        &settled.copied().collect(),
-        &sessions,
-        names,
-    ));
+    let is_settled = |phone| !expected.is_unsettled(phone, now);
+    let wrong = wrong_sessions(&expected.sessions, &sessions, is_settled, names);
+    failed.extend(wrong);
     (totals, failed)
 }
 
@@ -453,13 +449,16 @@ fn name(names: &BTreeMap<NodeId, String>, id: NodeId) -> String {
         .unwrap_or_else(|| id.to_string())
 }
 
-/// The data sessions that are missing and those that should not be there.
+/// The data sessions that are missing and those that should not be there. Only those of settled phones are open here.
 fn wrong_sessions(
     expected: &BTreeSet<(NodeId, PduSessionId)>,
     open: &BTreeSet<(NodeId, PduSessionId)>,
+    is_settled: impl Fn(NodeId) -> bool,
     names: &BTreeMap<NodeId, String>,
 ) -> Vec<String> {
-    let missing = expected.difference(open).map(|(phone, session)| {
+    let missing = expected.difference(open);
+    let missing = missing.filter(|(phone, _)| is_settled(*phone));
+    let missing = missing.map(|(phone, session)| {
         let name = name(names, *phone);
         format!("{name} does not have data session {session}")
     });
@@ -482,13 +481,13 @@ mod tests {
             let id = |number| PduSessionId::new(number).unwrap();
             numbers.map(|number| (phone, id(number))).into()
         };
-        assert_eq!(
-            wrong_sessions(&sessions([1, 2]), &sessions([2, 3]), &names),
-            [
-                "phone-1 does not have data session 1",
-                "phone-1 has data session 3"
-            ]
-        );
+        let wrong = |is_settled| {
+            let (expected, open) = (sessions([1, 2]), sessions([2, 3]));
+            wrong_sessions(&expected, &open, |_| is_settled, &names)
+        };
+        let extra = "phone-1 has data session 3";
+        assert_eq!(wrong(true), ["phone-1 does not have data session 1", extra]);
+        assert_eq!(wrong(false), [extra]);
     }
 
     #[test]
