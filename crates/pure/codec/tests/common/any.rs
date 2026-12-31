@@ -578,7 +578,7 @@ fn handover_message() -> impl Strategy<Value = ngap::Message> {
             vec(taken, 1..=16),
             slices(8),
             container(),
-            guami()
+            (guami(), resting())
         )
             .prop_map(
                 |(
@@ -587,7 +587,7 @@ fn handover_message() -> impl Strategy<Value = ngap::Message> {
                     sessions,
                     allowed_slices,
                     container,
-                    guami,
+                    (guami, (assistance, reports)),
                 )| {
                     ngap::HandoverRequest {
                         amf_ue_id,
@@ -602,6 +602,8 @@ fn handover_message() -> impl Strategy<Value = ngap::Message> {
                         allowed_slices,
                         container,
                         guami,
+                        assistance,
+                        reports,
                     }
                     .into()
                 }
@@ -722,7 +724,8 @@ fn path_switch() -> impl Strategy<Value = ngap::Message> {
             session_items(),
             of(session_items()),
             slices(8),
-            of(diagnostics())
+            of(diagnostics()),
+            resting()
         )
             .prop_map(
                 |(
@@ -731,6 +734,7 @@ fn path_switch() -> impl Strategy<Value = ngap::Message> {
                     released,
                     allowed_slices,
                     diagnostics,
+                    (assistance, reports),
                 )| {
                     ngap::PathSwitchRequestAcknowledge {
                         amf_ue_id,
@@ -742,6 +746,8 @@ fn path_switch() -> impl Strategy<Value = ngap::Message> {
                         released,
                         allowed_slices,
                         diagnostics,
+                        assistance,
+                        reports,
                     }
                     .into()
                 }
@@ -840,21 +846,62 @@ fn session_change() -> impl Strategy<Value = ngap::Message> {
     ]
 }
 
+fn rrc_state() -> impl Strategy<Value = ngap::RrcState> {
+    select(ngap::RrcState::ALL)
+}
+
+/// What the AMF says so that a phone may rest.
+fn resting() -> impl Strategy<
+    Value = (
+        Option<ngap::InactiveAssistance>,
+        Option<ngap::InactiveReports>,
+    ),
+> {
+    let seconds = (select(vec![2, 30, 60, 600, 3600, 36_000]), 0..32_u32);
+    let every = of(seconds.prop_map(|(unit, count)| unit * count));
+    let assistance = (s_tmsi(), of(select(ngap::PagingDrx::ALL)), every, tais()).prop_map(
+        |(s_tmsi, drx, every, areas)| ngap::InactiveAssistance {
+            index: s_tmsi.into(),
+            drx,
+            periodic_update: every
+                .map_or(ngap::PeriodicUpdate::Never, ngap::PeriodicUpdate::Seconds),
+            areas,
+        },
+    );
+    (of(assistance), of(select(ngap::InactiveReports::ALL)))
+}
+
 fn context_changes() -> impl Strategy<Value = ngap::Message> {
     prop_oneof![
-        (ue_ids(), of(ngap_ambr())).prop_map(|((amf_ue_id, ran_ue_id), ue_ambr)| {
-            ngap::UeContextModificationRequest {
-                amf_ue_id,
-                ran_ue_id,
-                ue_ambr,
+        (ue_ids(), of(ngap_ambr()), resting()).prop_map(
+            |((amf_ue_id, ran_ue_id), ue_ambr, (assistance, reports))| {
+                ngap::UeContextModificationRequest {
+                    amf_ue_id,
+                    ran_ue_id,
+                    ue_ambr,
+                    assistance,
+                    reports,
+                }
+                .into()
             }
-            .into()
-        }),
-        (ue_ids(), of(location()), of(diagnostics())).prop_map(
-            |((amf_ue_id, ran_ue_id), location, diagnostics)| {
+        ),
+        (ue_ids(), rrc_state(), location()).prop_map(
+            |((amf_ue_id, ran_ue_id), state, location)| {
+                ngap::RrcInactiveTransitionReport {
+                    amf_ue_id,
+                    ran_ue_id,
+                    state: Some(state),
+                    location: Some(location),
+                }
+                .into()
+            }
+        ),
+        (ue_ids(), of(rrc_state()), of(location()), of(diagnostics())).prop_map(
+            |((amf_ue_id, ran_ue_id), state, location, diagnostics)| {
                 ngap::UeContextModificationResponse {
                     amf_ue_id,
                     ran_ue_id,
+                    state,
                     location,
                     diagnostics,
                 }
@@ -1116,10 +1163,19 @@ fn other_ngap_message() -> impl Strategy<Value = ngap::Message> {
             slices(8),
             capabilities,
             any::<[u8; 32]>(),
-            of(nas())
+            of(nas()),
+            resting()
         )
             .prop_map(
-                |((amf_ue_id, ran_ue_id), guami, allowed_slices, capabilities, key, nas)| {
+                |(
+                    (amf_ue_id, ran_ue_id),
+                    guami,
+                    allowed_slices,
+                    capabilities,
+                    key,
+                    nas,
+                    (assistance, reports),
+                )| {
                     ngap::InitialContextSetupRequest {
                         amf_ue_id,
                         ran_ue_id,
@@ -1128,6 +1184,8 @@ fn other_ngap_message() -> impl Strategy<Value = ngap::Message> {
                         security_capabilities: capabilities,
                         key: ngap::KGnb::from_bytes(key),
                         nas,
+                        assistance,
+                        reports,
                     }
                     .into()
                 }

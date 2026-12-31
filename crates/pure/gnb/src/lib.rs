@@ -26,6 +26,14 @@
 //! 38.413 §8.4). A phone without a session cannot move like this, because the messages have to name
 //! one.
 //!
+//! # When a phone rests
+//!
+//! With [`Config::rest_after`], the gNB takes the radio from a phone that is quiet, but keeps its
+//! connections with the core (`RRC_INACTIVE`, TS 38.300 §9.2.2). What comes for the phone waits here while the
+//! gNB calls it. If the phone does not come, or does not say now and then that it is there, the gNB asks
+//! the AMF to end the connection (TS 23.501 §5.3.3.2.5). The AMF says how long a phone may be silent,
+//! and whether it wants to know when phones rest (TS 38.413 §8.3.5).
+//!
 //! # When a phone uses two gNBs
 //!
 //! A [`Command`] makes the gNB ask another one over Xn to serve a phone too (TS 37.340 §10.2.2). The
@@ -61,6 +69,9 @@
 //!   with it (TS 37.340 §8.1, issue #1051).
 //! - It takes every flow with a guaranteed rate, also if it could not keep the promise, and a change of
 //!   a session cannot remove a flow.
+//! - A phone that rests can only come back here, because the gNB does not give what it knows about the phone
+//!   to another one (TS 38.423 §8.2.4, issue #763). It does not check a proof of who comes back, and
+//!   the phone gets no new key then (TS 33.501 §6.8.2.1.4).
 //! - Pages go out at once, not only when a phone listens (TS 38.304 §7.1), and never get lost in a
 //!   full cell.
 //! - It learns at once that a phone is gone. If it does not, only `inactivity_timer` ends the
@@ -74,9 +85,10 @@
 //!   another second, and what comes later is lost.
 //! - An `ACTIVITY NOTIFICATION` has no answer (TS 38.423 §8.3.11), and goes out once. If it is lost, the first
 //!   gNB does not know whether the phone is quiet at the second one until the next one comes.
-//! - A second gNB without [`Config::inactivity_timer`] never says that a phone is quiet, so the
-//!   first one does not let it go. One with a shorter time than the first says it earlier, and then the
-//!   phone goes earlier too, because each gNB only tells whether its own time has passed.
+//! - A second gNB with neither [`Config::inactivity_timer`] nor [`Config::rest_after`] never says that a
+//!   phone is quiet, so the first one does not let it go. Each gNB only tells whether its own time has
+//!   passed, and the first one takes it for the same as here. If it is not, the phone goes or
+//!   rests earlier or later.
 
 #![no_std]
 
@@ -97,6 +109,7 @@ mod protection;
 mod rates;
 mod release;
 mod reset;
+mod rest;
 mod second;
 mod sessions;
 mod user_plane;
@@ -106,7 +119,7 @@ mod xn_handover;
 pub use forwarding::PassedOn;
 pub use message::{
     Command, Downlink, DropReason, Event, HandoverCause, HandoverPath, Message, Rate,
-    ReleaseReason, Timer, Uplink, WhyNoHandover,
+    ReleaseReason, ResumeCause, Timer, Uplink, WhyNoHandover,
 };
 pub use sessions::DataSession;
 
@@ -135,6 +148,7 @@ use forwarding::Forwards;
 use guests::Guests;
 use handover::Handovers;
 use paging::Listeners;
+use rest::Rests;
 use second::Seconds;
 use sessions::DataSessions;
 use user_plane::Link;
@@ -177,6 +191,9 @@ pub struct Config {
     /// After how long without a message or packet the gNB lets a phone go, which stays
     /// registered. If absent, never.
     pub inactivity_timer: Option<Duration>,
+    /// After how long without a message or packet the gNB lets a phone rest, if the AMF gives what that
+    /// needs. The phone then keeps its connection with the core, but not its radio. If absent, never.
+    pub rest_after: Option<Duration>,
     /// The most phones that can be connected. Emergency calls, priority users and phones that the network
     /// calls get in anyway. If absent, there is no limit.
     pub most_phones: Option<u32>,
@@ -318,6 +335,9 @@ pub struct Gnb {
     links: Links,
     /// What was lost of the packets for each phone, because it was on its way.
     lost_between_gnbs: BTreeMap<NodeId, Amount>,
+    /// The same because it rested.
+    #[serde(default)]
+    missed_at_rest: BTreeMap<NodeId, Amount>,
     /// The same for phones that are not here yet, or did not come.
     lost_before_arrival: Amount,
     /// The phones that did not get a session because the gNB does not reach its UPF.
@@ -330,6 +350,9 @@ pub struct Gnb {
     /// The phones of other gNBs that use this one too.
     #[serde(default)]
     guests: Guests,
+    /// The phones that rest or may do so.
+    #[serde(default)]
+    rests: Rests,
 }
 
 impl Gnb {
@@ -343,11 +366,13 @@ impl Gnb {
         Ok(Self {
             config,
             lost_between_gnbs: BTreeMap::new(),
+            missed_at_rest: BTreeMap::new(),
             lost_before_arrival: Amount::default(),
             out_of_reach: BTreeSet::new(),
             forwards: Forwards::default(),
             seconds: Seconds::default(),
             guests: Guests::default(),
+            rests: Rests::default(),
             setup: Setup::NotStarted,
             setup_timer: None,
             connections: Connections::default(),
@@ -423,6 +448,13 @@ impl Gnb {
             .map(|(phone, amount)| (*phone, *amount))
     }
 
+    /// The phones that did not get all packets because they rested: too many waited already, or the phone
+    /// did not come when it was called.
+    pub fn missed_at_rest(&self) -> impl Iterator<Item = (NodeId, Amount)> {
+        let missed = self.missed_at_rest.iter();
+        missed.map(|(phone, amount)| (*phone, *amount))
+    }
+
     /// What other gNBs sent here for phones that have not come. The gNB does not know which
     /// phones those are.
     #[must_use]
@@ -478,6 +510,12 @@ impl Gnb {
             ctx.send(phone, Message::Downlink(Downlink::Heard(attempt)));
         }
         match uplink {
+            Uplink::Nas(_) | Uplink::HearsBetter(_) if self.has_missed_rest(phone, ctx) => {
+                ctx.emit(|| Event::Unexpected { from: phone });
+            }
+            Uplink::Data { .. } if self.has_missed_rest(phone, ctx) => {
+                ctx.emit(|| Event::PacketDropped(DropReason::UnknownSession));
+            }
             Uplink::Connect { .. } if !self.is_ready() => reject(phone, ctx),
             Uplink::Connect { nas, .. } if self.connections.is_copy(phone, &nas) => {
                 ctx.emit(|| Event::Unexpected { from: phone });
@@ -547,6 +585,7 @@ impl Gnb {
             Uplink::LostSecond { identity } => self.lost_second(phone, identity, ctx),
             Uplink::Listen(identity) => self.listeners.add(identity, phone),
             Uplink::StopListening(identity) => self.listeners.remove(identity, phone),
+            Uplink::Resume { identity, cause } => self.resume(phone, identity, cause, ctx),
             Uplink::Silence => self.hears_nothing(phone, ctx),
             Uplink::Release => {
                 // Often there is no connection any more, because the phone did not hear that the
@@ -603,6 +642,9 @@ impl Node for Gnb {
             Input::Timer(Timer::Release(id)) => self.release_expired(id, ctx),
             Input::Timer(Timer::Silence(id)) => self.silence_expired(id, ctx),
             Input::Timer(Timer::Inactivity(id)) => self.inactivity_expired(id, ctx),
+            Input::Timer(Timer::Rest(id)) => self.rest_expired(id, ctx),
+            Input::Timer(Timer::RestGuard(id)) => self.not_reached(id, ctx),
+            Input::Timer(Timer::CallResting(id)) => self.call_expired(id, ctx),
             Input::Timer(Timer::Handover(id)) => self.handover_expired(id, ctx),
             Input::Timer(Timer::PathSwitch(id)) => self.switch_expired(id, ctx),
             Input::Timer(Timer::Forwarding(tunnel)) => self.forwarding_expired(tunnel, ctx),

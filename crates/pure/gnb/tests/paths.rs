@@ -1027,6 +1027,8 @@ mod first {
             security_capabilities: CAPABILITIES,
             key: ngap::KGnb::from_bytes([7; 32]),
             nas: None,
+            assistance: None,
+            reports: None,
         });
         bench.amf(ngap::PduSessionResourceSetupRequest {
             amf_ue_id: ids.0,

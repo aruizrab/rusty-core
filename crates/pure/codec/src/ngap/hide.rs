@@ -13,10 +13,11 @@ use super::{
     PduSessionResourceModifyIndication, PduSessionResourceModifyRequest,
     PduSessionResourceModifyResponse, PduSessionResourceNotify, PduSessionResourceReleaseCommand,
     PduSessionResourceReleaseResponse, PduSessionResourceSetupRequest,
-    PduSessionResourceSetupResponse, SecurityContext, SessionToSetUp, SourceContainer, Transfer,
-    UeContextModificationFailure, UeContextModificationRequest, UeContextModificationResponse,
-    UeContextReleaseCommand, UeContextReleaseComplete, UeContextReleaseRequest, UplinkNasTransport,
-    UplinkRanStatusTransfer, ies::with_value, modification::SessionToModify,
+    PduSessionResourceSetupResponse, RrcInactiveTransitionReport, SecurityContext, SessionToSetUp,
+    SourceContainer, Transfer, UeContextModificationFailure, UeContextModificationRequest,
+    UeContextModificationResponse, UeContextReleaseCommand, UeContextReleaseComplete,
+    UeContextReleaseRequest, UplinkNasTransport, UplinkRanStatusTransfer, ies::with_value,
+    modification::SessionToModify,
 };
 use crate::nas;
 
@@ -158,6 +159,8 @@ fn parts(message: &Message) -> Parts<'_> {
             guami: _,
             allowed_slices: _,
             security_capabilities: _,
+            assistance: _,
+            reports: _,
             key,
             nas,
         }) => Parts {
@@ -182,6 +185,8 @@ fn parts(message: &Message) -> Parts<'_> {
             sessions: _,
             allowed_slices: _,
             container,
+            assistance: _,
+            reports: _,
             guami: _,
         }) => Parts {
             key: Some(next_hop),
@@ -201,6 +206,8 @@ fn parts(message: &Message) -> Parts<'_> {
             switched: _,
             released: _,
             allowed_slices: _,
+            assistance: _,
+            reports: _,
             diagnostics: _,
         }) => Parts {
             key: Some(next_hop),
@@ -330,10 +337,13 @@ fn parts(message: &Message) -> Parts<'_> {
             amf_ue_id: _,
             ran_ue_id: _,
             ue_ambr: _,
+            assistance: _,
+            reports: _,
         })
         | Message::UeContextModificationResponse(UeContextModificationResponse {
             amf_ue_id: _,
             ran_ue_id: _,
+            state: _,
             location: _,
             diagnostics: _,
         })
@@ -342,6 +352,12 @@ fn parts(message: &Message) -> Parts<'_> {
             ran_ue_id: _,
             cause: _,
             diagnostics: _,
+        })
+        | Message::RrcInactiveTransitionReport(RrcInactiveTransitionReport {
+            amf_ue_id: _,
+            ran_ue_id: _,
+            state: _,
+            location: _,
         })
         | Message::UeContextReleaseRequest(UeContextReleaseRequest {
             amf_ue_id: _,

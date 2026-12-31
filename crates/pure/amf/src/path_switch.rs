@@ -234,7 +234,11 @@ impl Amf {
         let (Some(connection), Some(switch)) = (connection, self.end_switch(id, ctx)) else {
             return;
         };
-        let Connection { gnb, ran_id, .. } = connection;
+        let Connection {
+            gnb,
+            ran_id,
+            tracking_area,
+        } = connection;
         let PathSwitch {
             switched,
             mut released,
@@ -259,6 +263,8 @@ impl Amf {
                 released: (!released.is_empty()).then_some(released),
                 allowed_slices,
                 diagnostics: ignored,
+                assistance: self.assistance(self.phones.guti(id), tracking_area),
+                reports: self.wanted_reports(),
             };
             send_ngap(gnb, &answer.into(), ctx);
             self.phones.key_is_in_use(id);

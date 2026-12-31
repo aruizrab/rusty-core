@@ -43,6 +43,7 @@ pub(crate) mod error;
 pub(crate) mod handover;
 mod hide;
 pub(crate) mod ies;
+mod inactive;
 mod messages;
 mod modification;
 mod path_switch;
@@ -67,6 +68,7 @@ pub use handover::{
     TargetContainer, VisitedCell,
 };
 pub use hide::{Kind, readable_without_keys, with_other_identities, without_keys};
+pub use inactive::{IdentityIndex, InactiveAssistance, InactiveReports, PeriodicUpdate, RrcState};
 pub use messages::{
     DownlinkNasTransport, DownlinkRanStatusTransfer, ErrorIndication, HandoverCancel,
     HandoverCancelAcknowledge, HandoverCommand, HandoverFailure, HandoverNotify,
@@ -78,9 +80,10 @@ pub use messages::{
     PduSessionResourceModifyIndication, PduSessionResourceModifyRequest,
     PduSessionResourceModifyResponse, PduSessionResourceNotify, PduSessionResourceReleaseCommand,
     PduSessionResourceReleaseResponse, PduSessionResourceSetupRequest,
-    PduSessionResourceSetupResponse, Received, UeContextModificationFailure,
-    UeContextModificationRequest, UeContextModificationResponse, UeContextReleaseCommand,
-    UeContextReleaseComplete, UeContextReleaseRequest, UplinkNasTransport, UplinkRanStatusTransfer,
+    PduSessionResourceSetupResponse, Received, RrcInactiveTransitionReport,
+    UeContextModificationFailure, UeContextModificationRequest, UeContextModificationResponse,
+    UeContextReleaseCommand, UeContextReleaseComplete, UeContextReleaseRequest, UplinkNasTransport,
+    UplinkRanStatusTransfer,
 };
 pub use modification::{
     ModifyConfirmTransfer, ModifyIndicationTransfer, ModifyRequestTransfer, ModifyResponseTransfer,
