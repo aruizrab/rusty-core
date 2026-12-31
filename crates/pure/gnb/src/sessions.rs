@@ -49,15 +49,12 @@ pub struct DataSession {
     pub more: Option<Box<MoreFlows>>,
 }
 
-/// What a gNB remembers about flows with a guaranteed rate, and about those that come and go.
+/// What a gNB remembers about flows with a guaranteed rate.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MoreFlows {
     /// What those with a guaranteed rate used so far of what they may use at most, if the gNB keeps to
     /// that.
     pub(crate) used: SmallMap<Qfi, BothWays>,
-    /// Flows that the session had or was asked for, and does not have. The phone may still use them, because it
-    /// hears of that later, or has packets under way.
-    pub(crate) gone: Vec<Qfi>,
 }
 
 /// The data sessions of all phones. No two have the same tunnel.
@@ -462,7 +459,7 @@ impl Gnb {
         });
         let security = security.transpose()?;
         let downlink = self.sessions.new_tunnel(&self.forwards);
-        let mut data = DataSession {
+        let data = DataSession {
             slice,
             session_type: request.session_type,
             downlink,
@@ -472,9 +469,6 @@ impl Gnb {
             flows,
             more: None,
         };
-        for (flow, _) in &failed_flows {
-            data.end_flow(*flow);
-        }
         let admitted = Admitted {
             downlink: self.tunnel_to(downlink),
             flows: data.flows.iter().map(|flow| flow.id).collect(),
