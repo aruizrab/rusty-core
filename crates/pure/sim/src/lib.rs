@@ -1018,7 +1018,7 @@ pub mod pairs {
     /// If there is something else.
     pub fn deserialize<'de, K, V, D>(deserializer: D) -> Result<BTreeMap<K, V>, D::Error>
     where
-        K: Deserialize<'de> + Ord,
+        K: Deserialize<'de> + Ord + Clone,
         V: Deserialize<'de>,
         D: Deserializer<'de>,
     {

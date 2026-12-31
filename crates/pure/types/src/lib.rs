@@ -1,4 +1,4 @@
-//! Identifiers that several crates share, [`SmallMap`] for what each phone has few of, and [`Random`]
+//! Identifiers that several crates share, maps and sets in [`collections`], and [`Random`]
 //! numbers that everybody draws alike.
 //!
 //! Each identifier has its own type, so the compiler rejects a mix-up, and a
@@ -52,6 +52,7 @@ extern crate std;
 
 mod amf;
 mod area;
+pub mod collections;
 mod device;
 mod digits;
 mod error;
@@ -61,7 +62,6 @@ mod plmn;
 mod random;
 mod session;
 mod slice;
-mod small_map;
 mod subscriber;
 #[cfg(test)]
 mod tests;
@@ -70,6 +70,9 @@ mod user_plane;
 
 pub use amf::{AmfId, AmfSet, Guami, Guti, STmsi, Tmsi};
 pub use area::{GnbId, Tac, Tai};
+/// Another name for [`BTreeMap`](collections::BTreeMap), which needs little memory for few entries. This was a map of its
+/// own for them.
+pub use collections::BTreeMap as SmallMap;
 pub use device::{Imei, Imeisv};
 pub use error::InvalidIdentifier;
 pub use gather::Gather;
@@ -78,7 +81,6 @@ pub use plmn::{Mcc, Mnc, Plmn};
 pub use random::{Random, below, mix, normal};
 pub use session::PduSessionId;
 pub use slice::{Sd, Snssai};
-pub use small_map::SmallMap;
 pub use subscriber::{
     ConcealedMsin, Imsi, Msin, ProtectionScheme, RoutingIndicator, SchemeOutput, Suci, Supi,
 };

@@ -14,6 +14,7 @@ rusty-core-node.workspace = true
 rusty-core-scenario = { path = "../scenario" }
 rusty-core-setup = { path = "../setup" }
 rusty-core-sim = { path = "../../pure/sim" }
+rusty-core-types = { path = "../../pure/types" }
 serde.workspace = true
 serde_json.workspace = true
 sha2 = "0.11"
