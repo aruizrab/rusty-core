@@ -313,7 +313,11 @@ impl Gnb {
                 report_ignored(gnb, ignored, ctx);
             }
             Xnap::XnUAddressIndication(it) => {
-                self.follow(gnb, &it, ctx);
+                if self.guests.uses(it.source_id) {
+                    self.note_addresses(gnb, &it, ctx);
+                } else {
+                    self.follow(gnb, &it, ctx);
+                }
                 report_ignored(gnb, ignored, ctx);
             }
             Xnap::RanPaging(it) => {

@@ -322,6 +322,37 @@ messages! {
         19 Ignore Optional diagnostics: CriticalityDiagnostics,
     }
 
+    /// The gNB asks the core to change sessions, for example to send their packets to another gNB
+    /// that serves the phone too (TS 38.413 §9.2.1.8).
+    PduSessionResourceModifyIndication = 27 Initiating Reject {
+        /// The number that the AMF gave the phone.
+        10 Reject Required amf_ue_id: AmfUeNgapId,
+        /// The number that the gNB gave the phone.
+        85 Reject Required ran_ue_id: RanUeNgapId,
+        /// The sessions, 1 to 256, each with a
+        /// [`ModifyIndicationTransfer`](super::ModifyIndicationTransfer).
+        63 Reject Required sessions: Vec<SessionItem>,
+        /// Where the phone is.
+        121 Ignore Optional location: UserLocation,
+    }
+
+    /// The core says how that went for each session (TS 38.413 §9.2.1.9).
+    PduSessionResourceModifyConfirm = 27 SuccessfulOutcome Reject {
+        /// The number that the AMF gave the phone.
+        10 Ignore Required amf_ue_id: AmfUeNgapId,
+        /// The number that the gNB gave the phone.
+        85 Ignore Required ran_ue_id: RanUeNgapId,
+        /// The sessions that changed at least in part, 1 to 256, each with a
+        /// [`ModifyConfirmTransfer`](super::ModifyConfirmTransfer).
+        62 Ignore Optional modified: Vec<SessionItem>,
+        /// The sessions that stay as they are, 1 to 256, each with a
+        /// [`PathNotSwitchedTransfer`](super::PathNotSwitchedTransfer), which has the same field as
+        /// the type in §9.3.4.22.
+        131 Ignore Optional failed: Vec<SessionItem>,
+        /// What the AMF did not understand in the request.
+        19 Ignore Optional diagnostics: CriticalityDiagnostics,
+    }
+
     /// The AMF asks the gNB to let sessions go (TS 38.413 §9.2.1.3).
     PduSessionResourceReleaseCommand = 28 Initiating Reject {
         /// The number that the AMF gave the phone.
@@ -667,6 +698,8 @@ impl Message {
             | Self::PduSessionResourceSetupResponse(_)
             | Self::PduSessionResourceModifyRequest(_)
             | Self::PduSessionResourceModifyResponse(_)
+            | Self::PduSessionResourceModifyIndication(_)
+            | Self::PduSessionResourceModifyConfirm(_)
             | Self::PduSessionResourceReleaseCommand(_)
             | Self::PduSessionResourceReleaseResponse(_)
             | Self::PduSessionResourceNotify(_)
