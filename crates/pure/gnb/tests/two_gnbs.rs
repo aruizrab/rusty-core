@@ -848,6 +848,7 @@ fn check(sim: &World) -> usize {
                 let mut own = gnb(sim, node).data_sessions(phone);
                 let own = own.find(|(own, _)| *own == id).map(|(_, own)| DataSession {
                     downlink: data.downlink,
+                    gone: data.gone.clone(),
                     ..own.clone()
                 });
                 assert_eq!(own.as_ref(), Some(data), "{phone}, {id}");

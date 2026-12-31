@@ -24,6 +24,23 @@ impl DataSession {
     fn has_flow(&self, flow: Qfi) -> bool {
         self.flows.iter().any(|it| it.id == flow)
     }
+
+    /// Takes a flow away. Packets that the phone still sends in it go on in another one.
+    pub(crate) fn end_flow(&mut self, flow: Qfi) {
+        self.flows.retain(|it| it.id != flow);
+        self.used.remove(&flow);
+        if !self.gone.contains(&flow) {
+            self.gone.push(flow);
+        }
+    }
+
+    /// The flow in which a packet of the phone goes on. Our choice: packets of a flow that is gone go in one without
+    /// a guaranteed rate, because the phone cannot know yet.
+    fn flow_for(&self, flow: Qfi) -> Qfi {
+        let mut others = self.flows.iter().filter(|it| it.rates.is_none());
+        let other = others.next().filter(|_| self.gone.contains(&flow));
+        other.map_or(flow, |other| other.id)
+    }
 }
 
 impl Gnb {
@@ -45,6 +62,8 @@ impl Gnb {
             ctx.emit(|| Event::PacketDropped(DropReason::UnknownSession));
             return;
         };
+        let data = self.sessions.get(id, session);
+        let flow = data.map_or(flow, |data| data.flow_for(flow));
         match self.put_in_tunnel(id, session, flow, packet) {
             Ok((upf, mut datagram)) => {
                 let place = (id, session, flow);

@@ -47,6 +47,10 @@ pub struct DataSession {
     /// that.
     #[serde(default)]
     pub used: SmallMap<Qfi, BothWays>,
+    /// Flows that it had or was asked for, and does not have. The phone may still use them, because it hears of
+    /// that later, or has packets under way.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub gone: Vec<Qfi>,
 }
 
 /// The data sessions of all phones. No two have the same tunnel.
@@ -460,6 +464,7 @@ impl Gnb {
             security,
             flows,
             used: SmallMap::default(),
+            gone: failed_flows.iter().map(|(flow, _)| *flow).collect(),
         };
         let admitted = Admitted {
             downlink: self.tunnel_to(downlink),

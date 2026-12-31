@@ -13,7 +13,7 @@ use rusty_core_codec::ngap::{
     UeContextModificationFailure, UeContextModificationRequest, UeContextModificationResponse,
 };
 use rusty_core_node::NodeId;
-use rusty_core_types::{Gather as _, PduSessionId};
+use rusty_core_types::{Gather as _, PduSessionId, Qfi};
 
 use crate::{
     Ctx, DataSession, Downlink, Event, Gnb, Message,
@@ -48,15 +48,21 @@ fn change(
         // Our choice too. The SMF releases the session if it wants none of its flows.
         return Err(failure(CauseRadioNetwork::InvalidQosCombination));
     }
+    // One that it has already stays as it was.
+    let has = |flow: &Qfi| session.flows.iter().any(|it| it.id == *flow);
+    let refused = failed_flows.iter().map(|(flow, _)| *flow);
+    let refused: Vec<_> = refused.filter(|flow| !has(flow)).collect();
     session.ambr = ambr;
-    session.flows.retain(|flow| !released.contains(&flow.id));
-    session.used.retain(|flow, _| !released.contains(flow));
+    for flow in released.into_iter().chain(refused) {
+        session.end_flow(flow);
+    }
     for new in &flows {
         let earlier = session.flows.iter_mut().find(|flow| flow.id == new.id);
         match earlier {
             Some(flow) => *flow = *new,
             None => session.flows.push(*new),
         }
+        session.gone.retain(|flow| *flow != new.id);
     }
     Ok(ModifyResponseTransfer {
         flows: flows.iter().map(|flow: &QosFlow| flow.id).collect(),
