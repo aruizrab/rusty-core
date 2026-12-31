@@ -13,7 +13,7 @@ use core::cmp::Reverse;
 use rusty_core_codec::{
     ngap::{
         AmfUeNgapId, Cause, CauseRadioNetwork, NotifyTransfer, PduSessionResourceNotify, QosFlow,
-        RanUeNgapId, SessionItem,
+        RanUeNgapId, SessionItem, Tunnel,
     },
     session::{ArpPriority, FlowRates},
     xnap,
@@ -64,6 +64,8 @@ pub(crate) type Place = (RanUeNgapId, PduSessionId, Qfi);
 struct Placed {
     phone: RanUeNgapId,
     session: PduSessionId,
+    /// Where the session sends. No other session of the network does.
+    uplink: Tunnel,
     flow: QosFlow,
     rates: FlowRates,
     /// Whether the second gNB of the phone has the session.
@@ -109,7 +111,7 @@ impl Gnb {
         if capacity == Capacity::default() && self.not_kept.is_empty() {
             return;
         }
-        let mut placed: Vec<_> = self.placed().collect();
+        let mut placed = self.placed();
         // The most important ones first, and of those, the ones of the phones that came first.
         placed.sort_by_key(|it| (it.flow.arp.priority, it.phone, it.session, it.flow.id));
         let (mut sum, mut not_kept) = (Sum::default(), BTreeMap::new());
@@ -222,7 +224,7 @@ impl Gnb {
     /// all of them fit.
     pub(crate) fn find_room(
         &mut self,
-        (phone, session, slice): (RanUeNgapId, PduSessionId, Snssai),
+        (phone, session, slice, uplink): (RanUeNgapId, PduSessionId, Snssai, Tunnel),
         flows: &mut Vec<QosFlow>,
         released: &[Qfi],
         needs_all: bool,
@@ -233,16 +235,27 @@ impl Gnb {
         if capacity == Capacity::default() || !has_rates {
             return Vec::new();
         }
-        let mut placed: Vec<_> = self.placed().collect();
+        let mut placed = self.placed();
         placed.retain(|it| {
             let is_own = (it.phone, it.session) == (phone, session);
+            // The phone can be here already because this is its second gNB. It does not need both places.
+            let is_same = (it.uplink, it.session) == (uplink, session);
             if is_own {
                 !released.contains(&it.flow.id)
             } else {
-                !it.is_elsewhere
+                !it.is_elsewhere && !is_same
             }
         });
         let mut sum = (placed.iter()).fold(Sum::default(), |sum, it| sum.with(it.rates));
+        // The request says how important its flows are from now on.
+        for it in &mut placed {
+            let mut own = flows
+                .iter()
+                .filter(|_| (it.phone, it.session) == (phone, session));
+            if let Some(flow) = own.find(|flow| flow.id == it.flow.id) {
+                it.flow.arp = flow.arp;
+            }
+        }
         // The least important ones first, and of those, the ones of the phones that came last.
         placed.sort_by_key(|it| Reverse((it.flow.arp.priority, it.phone, it.session, it.flow.id)));
 
@@ -261,13 +274,16 @@ impl Gnb {
                 sum = others.with(rates);
                 continue;
             }
-            let ended = self.places_for(
-                &flow,
-                &placed,
-                (others.with(rates), capacity),
-                (phone, session),
-            );
+            let ended = self.places_for(&flow, &placed, (others.with(rates), capacity));
+            // A more important one of this session may just have taken its place.
+            let is_flow =
+                |it: &Placed| (it.phone, it.session, it.flow.id) == (phone, session, flow.id);
+            let lost = to_end.iter().position(|(it, _)| is_flow(it));
             let Some(ended) = ended else {
+                if lost.is_some() {
+                    refused.push((flow.id, FOR_ANOTHER));
+                    continue;
+                }
                 refused.push((flow.id, NO_ROOM));
                 let phone = self.connections.of_ran_id(phone).and_then(|it| it.phone);
                 ctx.emit(|| Event::FlowRefused {
@@ -280,6 +296,9 @@ impl Gnb {
                 });
                 continue;
             };
+            if let Some(lost) = lost {
+                to_end.remove(lost);
+            }
             sum = others.with(rates);
             for it in ended {
                 sum = sum.without(it.rates);
@@ -301,22 +320,31 @@ impl Gnb {
         refused
     }
 
-    /// All flows with a guaranteed rate that have a place, also those of phones that are on their way.
-    fn placed(&self) -> impl Iterator<Item = Placed> {
+    /// All flows with a guaranteed rate that have a place, also those of phones that are on their way. Nobody has two
+    /// places for one.
+    fn placed(&self) -> Vec<Placed> {
         let here = self.sessions.all();
         let here = here.filter(|(phone, session, _)| !self.guests.has_gone_back(*phone, *session));
-        here.flat_map(|(phone, session, data)| {
+        let placed = here.flat_map(|(phone, session, data)| {
             let is_elsewhere = self.seconds.has_there(phone, session);
             data.flows.iter().filter_map(move |flow| {
                 Some(Placed {
                     phone,
                     session,
+                    uplink: data.uplink,
                     flow: *flow,
                     rates: flow.rates?,
                     is_elsewhere,
                 })
             })
-        })
+        });
+        let mut placed: Vec<_> = placed.collect();
+        // A phone goes to its second gNB, or gets the one that it has just left as its second one. The newer number
+        // of the phone counts.
+        let flow = |it: &Placed| (it.uplink, it.session, it.flow.id);
+        placed.sort_by_key(|it| (flow(it), Reverse(it.phone)));
+        placed.dedup_by_key(|it| flow(it));
+        placed
     }
 
     /// Which flows have to end for a new one, so that the sum with it fits. `None` if that is not enough.
@@ -325,7 +353,6 @@ impl Gnb {
         new: &QosFlow,
         placed: &[Placed],
         (mut sum, capacity): (Sum, Capacity),
-        place: (RanUeNgapId, PduSessionId),
     ) -> Option<Vec<Placed>> {
         let mut ended = Vec::new();
         if sum.fits(capacity) {
@@ -336,7 +363,7 @@ impl Gnb {
         }
         for it in placed {
             let is_less = it.flow.arp.priority > new.arp.priority && it.flow.arp.preemptable;
-            if is_less && (it.phone, it.session) != place && self.can_end(it) {
+            if is_less && self.can_end(it) {
                 sum = sum.without(it.rates);
                 ended.push(*it);
                 if sum.fits(capacity) {

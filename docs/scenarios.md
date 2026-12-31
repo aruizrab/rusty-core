@@ -1802,8 +1802,8 @@ rescuers get the places of others.
   flows in the cell. What counts are the `downlink` and `uplink` of the cell, as if every phone heard it as well as
   possible, and not how much the flows send.
 - **If there is no room, the flow takes the places of others** with a higher `admission_priority`, the highest first, and
-  of those with the same one, the newest first. No more of them end than necessary. If that is not enough, the gNB
-  refuses the flow, and nobody loses anything.
+  of those with the same one, the newest first. That can also be another flow of the same data session. No more of
+  them end than necessary. If that is not enough, the gNB refuses the flow, and nobody loses anything.
 - **A step can ask for a higher guaranteed rate** for a flow that is in already. If there is no room for it, the flow
   keeps the rates and the priorities that it had. Phones are asked one after the other, so some can get more and others not.
 - **The data session goes on without the flow.** Its streams then share the ordinary flow with everything else, also
@@ -1816,12 +1816,13 @@ rescuers get the places of others.
   second gNB takes a data session only with all its flows. If it has no room for one of them, the session stays at the
   first gNB, with the flow, and the same goes for a step that asks for more. A second gNB never ends such a flow for
   another one. If its cell gets smaller and it can no longer keep the rate, it reports `RateNotKept` and gives the
-  session back. A first gNB always takes a session back. If its own cell has no room for the rate by then, it says so
-  with `RateNotKept`.
+  session back. A first gNB always takes a session back. If its own cell has no room for all guaranteed rates by then,
+  it reports `RateNotKept` for the flows that it cannot keep to.
 - **When a step makes the cell smaller**, all flows stay in, but the gNB keeps to as many guaranteed rates as it can,
-  those with the lowest `admission_priority` first. The others go by their priority level for as long as that lasts. The
-  gNB says so to the core, also when it keeps a rate again (TS 23.501 §5.7.2.4). A new flow then only gets in if there is
-  room for the guaranteed rates of all, or in the place of others.
+  those with the lowest `admission_priority` first, and of those with the same one, the ones of the phones that came
+  first. The others go by their priority level for as long as that lasts. The gNB says so to the core, also when it
+  keeps a rate again (TS 23.501 §5.7.2.4). A new flow then only gets in if there is room for the guaranteed rates of
+  all, or in the place of others.
 - **A guaranteed rate is no promise at the edge of the cell.** A phone that hears its gNB badly needs more of the cell for
   the same packets. The gNB does not count that, so its flow can get much less, and no `RateNotKept` says so. The rows of
   the kind `limit` show what was dropped.

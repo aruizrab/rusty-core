@@ -269,7 +269,7 @@ fn write_arp(arp: Arp, range: PriorityRange, to: &mut Writer<'_>) -> Write {
 
 /// Where user traffic is sent: an IP address of the receiver and the number of the
 /// tunnel there (TS 38.413 §9.3.2.2).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct Tunnel {
     /// The address.
     pub address: TunnelAddress,
@@ -279,7 +279,7 @@ pub struct Tunnel {
 
 /// The address of a node that receives user traffic (TS 38.413 §9.3.2.4,
 /// TS 38.414 §5.3).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum TunnelAddress {
     /// IPv4.
     V4(Ipv4Addr),

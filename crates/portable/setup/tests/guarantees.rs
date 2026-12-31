@@ -13,6 +13,7 @@ use rusty_core_scenario::Scenario;
 use rusty_core_setup::{AnyNode, Event, Message, Simulation, Timer};
 use rusty_core_smf as smf;
 use rusty_core_types::Supi;
+use rusty_core_ue as ue;
 
 const EXAMPLE: &str = include_str!("../../../../scenarios/emergency-crews.yaml");
 
@@ -250,6 +251,7 @@ impl Observer<AnyNode> for News {
             | Event::Smf(smf::Event::GuaranteeChanged { is_kept: false, .. }) => "not kept",
             Event::Gnb(gnb::Event::RateKeptAgain { .. })
             | Event::Smf(smf::Event::GuaranteeChanged { .. }) => "kept",
+            Event::Phone(ue::Event::ReportedBySmf { .. }) => "got an error",
             _ => return,
         };
         let second = event.time.as_nanos() / 1_000_000_000;
@@ -387,4 +389,31 @@ fn a_handover_makes_a_rate_kept_again() {
         let news = with_steps(&yaml, &[small, go]);
         assert_eq!(news, ["2 west not kept", "2 smf not kept", "3 smf kept"]);
     }
+}
+
+/// It counts once for the phone, so nobody has to go for it.
+#[test]
+fn a_handover_to_the_own_second_gnb_counts_the_rate_once() {
+    let go = "at: 5s, who: callers, do: hand_over, to: east";
+    let news = with_steps(TWO_GNBS, &[SHARE, go]);
+    assert_eq!(news, ["3 west has a second gNB", "5 west has none"]);
+}
+
+/// The phone answers the first command only after the SMF has sent the second one.
+#[test]
+fn a_flow_that_goes_for_another_one_of_its_session_confuses_nobody() {
+    let step = |importance: u8| {
+        let rates = "guaranteed: {uplink: 3Mbps, downlink: 3Mbps}, highest: {uplink: 3Mbps, downlink: 3Mbps}";
+        format!(
+            "at: 5s, who: pcf, do: change_policy, flows: {{call: {{streams: [call], five_qi: 2, \
+             admission_priority: {importance}, {rates}}}}}"
+        )
+    };
+    let large = TWO_GNBS.replace(": 1Mbps, downlink: 1Mbps}\n", ": 2Mbps, downlink: 2Mbps}\n");
+    let large = large.replace(
+        "traffic: {",
+        "traffic: {call: {every: 40ms, uplink: {packets: 1, octets: 100}}, ",
+    );
+    assert_eq!(with_steps(&large, &[&step(1)]), ["5 west ended"]);
+    assert_eq!(with_steps(&large, &[&step(15)]), ["5 west no room"]);
 }

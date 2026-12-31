@@ -597,7 +597,7 @@ impl Gnb {
         if !is_usable || !change.flows.iter().all(has_flow) {
             return false;
         }
-        let place = (id, change.session, data.slice);
+        let place = (id, change.session, data.slice, data.uplink);
         let mut flows = change.flows.clone();
         let refused = self.find_room(place, &mut flows, &change.released, true, ctx);
         let Some(data) = (self.sessions.get_mut(id, change.session)).filter(|_| refused.is_empty())

@@ -213,7 +213,7 @@ impl Gnb {
         let request = ModifyRequestTransfer::decode(&wanted.transfer.0)
             .map_err(|error| error.setup_failure())?;
         let (mut flows, mut failed) = check(data, &request)?;
-        let place = (ran_ue_id, session, data.slice);
+        let place = (ran_ue_id, session, data.slice, data.uplink);
         let released: Vec<_> = request.released.iter().map(|(flow, _)| *flow).collect();
         // If the second gNB of the phone has the session, that one looks for room. It gives a session with a new
         // flow back.

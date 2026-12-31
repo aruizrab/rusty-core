@@ -76,6 +76,8 @@ pub(super) struct Policy {
     last_notice: Option<RequestId>,
     /// Only while the session is active.
     modification: Option<Modification>,
+    /// How many commands the phone still answers although the SMF gave them up.
+    outdated: u8,
 }
 
 /// What the PCF decided about a session that does not have its policy yet.
@@ -122,6 +124,7 @@ impl Policy {
             not_kept: Numbers::default(),
             last_notice: None,
             modification: None,
+            outdated: 0,
         }
     }
 
@@ -156,6 +159,14 @@ impl Policy {
     /// Whatever goes on with the session now comes first. The change starts again after that.
     pub(super) fn abort(&mut self) {
         self.modification = None;
+        self.outdated = 0;
+    }
+
+    /// The same if the phone stays where it is. So it still answers the command.
+    pub(super) fn abort_at_same_gnb(&mut self) {
+        let change = self.modification.take();
+        let is_answered = change.is_none_or(|it| !it.phone || it.waits_for_upf);
+        self.outdated = self.outdated.saturating_add((!is_answered).into());
     }
 }
 
@@ -625,7 +636,7 @@ impl Smf {
         let is_under_way = is_under_way.is_some_and(|it| it.terms != policy.target());
         if is_under_way {
             // The phone may follow the command nevertheless.
-            self.stop_change(id, ctx);
+            self.stop_passed_change(id, ctx);
             if let Some(session) = self.data_sessions.contexts.get(&id) {
                 let (supi, session) = (session.supi, session.session);
                 ctx.emit(|| Event::DataSessionNotChanged {
@@ -713,6 +724,42 @@ impl Smf {
         self.is_about_change(id, update) && self.modification(id).is_some_and(|it| it.phone)
     }
 
+    /// Whether the next answer of the phone is for a command that the SMF has given up.
+    pub(super) fn awaits_outdated(&self, id: SmContextRef) -> bool {
+        let session = self.data_sessions.contexts.get(&id);
+        let policy = session.and_then(|session| session.policy.as_deref());
+        policy.is_some_and(|policy| policy.outdated > 0)
+    }
+
+    /// The phone answered a command that the SMF has given up. That changes nothing.
+    pub(super) fn phone_answered_outdated(
+        &mut self,
+        id: SmContextRef,
+        update: Asker,
+        ctx: &mut Ctx<'_, Self>,
+    ) {
+        let session = self.data_sessions.contexts.get_mut(&id);
+        if let Some(policy) = session.and_then(|session| session.policy.as_deref_mut()) {
+            policy.outdated = policy.outdated.saturating_sub(1);
+        }
+        self.answer_update(update, Ok(Updated::default()), ctx);
+    }
+
+    /// The SMF gives a command up that the gNB has passed on, so the phone still answers it.
+    fn stop_passed_change(&mut self, id: SmContextRef, ctx: &mut Ctx<'_, Self>) {
+        if self.modification(id).is_none() {
+            return;
+        }
+        let session = self.data_sessions.contexts.get_mut(&id);
+        let Some(session) = session else { return };
+        if let Some(timer) = session.timer.take() {
+            ctx.cancel_timer(timer);
+        }
+        if let Some(policy) = session.policy.as_deref_mut() {
+            policy.abort_at_same_gnb();
+        }
+    }
+
     /// Goes on once both are done (steps 12 and 13).
     fn changed_by(
         &mut self,
@@ -783,7 +830,7 @@ impl Smf {
             ctx.cancel_timer(timer);
         }
         if let Some(policy) = session.policy.as_deref_mut() {
-            policy.abort();
+            policy.modification = None;
         }
     }
 
@@ -799,7 +846,11 @@ impl Smf {
         let Some(modification) = self.modification(id).cloned() else {
             return;
         };
-        self.stop_change(id, ctx);
+        if matches!(reason, ChangeFailure::Gnb(None)) {
+            self.stop_passed_change(id, ctx);
+        } else {
+            self.stop_change(id, ctx);
+        }
         let Some(session) = self.data_sessions.contexts.get_mut(&id) else {
             return;
         };
@@ -831,6 +882,12 @@ impl Smf {
             return;
         };
         modification.expiries += 1;
+        // If an earlier command got no answer either, none comes any more.
+        if let Some(session) = self.data_sessions.contexts.get_mut(&id)
+            && let Some(policy) = session.policy.as_deref_mut()
+        {
+            policy.outdated = 0;
+        }
         if modification.expiries < LAST_EXPIRY {
             return self.send_change(id, modification, ctx);
         }

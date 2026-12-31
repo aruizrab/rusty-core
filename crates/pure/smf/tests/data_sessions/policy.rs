@@ -249,7 +249,7 @@ impl Core {
         assert_eq!(offers(sent), both(rule));
     }
 
-    fn phone_changed(&mut self, context: SmContextRef) -> Vec<Message> {
+    pub(super) fn phone_changed(&mut self, context: SmContextRef) -> Vec<Message> {
         let (answer, sent) = self.phone_says(context, None, ModificationComplete);
         assert_eq!(answer, DONE);
         sent

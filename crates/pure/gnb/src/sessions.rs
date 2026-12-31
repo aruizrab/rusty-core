@@ -470,12 +470,11 @@ impl Gnb {
     /// `needs_all`, that includes room for each of its flows.
     pub(crate) fn admit(
         &mut self,
-        place: (RanUeNgapId, PduSessionId, Snssai),
+        (ran_ue_id, session, slice): (RanUeNgapId, PduSessionId, Snssai),
         wanted: SetupRequestTransfer,
         needs_all: bool,
         ctx: &mut Ctx<'_>,
     ) -> Result<Admitted, SetupFailureTransfer> {
-        let (ran_ue_id, session, slice) = place;
         let Accepted {
             request,
             mut flows,
@@ -487,6 +486,7 @@ impl Gnb {
             Ok((policy, protected))
         });
         let security = security.transpose()?;
+        let place = (ran_ue_id, session, slice, request.uplink);
         let no_room = self.find_room(place, &mut flows, &[], needs_all, ctx);
         failed_flows.extend(no_room);
         if flows.is_empty() {

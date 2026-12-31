@@ -733,6 +733,9 @@ fn a_flow_without_room_does_not_hold_up_the_rest() {
             ..
         }]
     ));
+    // The phone answers the first command too, which says nothing about the second one.
+    assert_eq!(core.phone_changed(context), []);
+    assert_eq!(core.reported(), []);
     assert_eq!(core.both_change(context), []);
     core.network.run(Duration::ZERO);
     assert_eq!(core.directions(), (vec![3, 1], vec![3, 1]));
