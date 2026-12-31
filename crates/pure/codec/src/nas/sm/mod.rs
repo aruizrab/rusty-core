@@ -37,7 +37,7 @@ pub use messages::{
 };
 pub use qos::{
     Direction, FlowChange, FlowDescription, FlowParameters, Matches, NotChanged, PacketFilter,
-    QosRule,
+    QosRule, RuleChange,
 };
 
 pub(super) use elements::{back_off_from_wire, back_off_to_wire};

@@ -333,7 +333,8 @@ on N2 is read once for the capture and the tables.
 
 A `BTreeMap` reserves room for eleven entries as soon as it has one. For the few things that
 each phone has, use `SmallMap` from the crate `types` instead. That took a run from 1.78 GiB
-to 0.92 GiB.
+to 0.92 GiB. Each phone has more than ten of them, also empty ones. Since each is only as large as a vector, 24 octets instead of
+48, a phone needs 0.55 KiB less.
 
 An enum is as large as its largest variant. The one for all kinds of nodes was as large as the AMF,
 for each phone too. Now the large ones have memory of their own, which saves 0.9 KiB per phone.

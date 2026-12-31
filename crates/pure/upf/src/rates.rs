@@ -8,7 +8,7 @@ use rusty_core_codec::{
     traffic::{Amount, Example},
 };
 use rusty_core_node::{Ctx, Time};
-use rusty_core_types::SmallMap;
+use rusty_core_types::{Qfi, SmallMap};
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -54,6 +54,14 @@ impl Session {
         ids.filter_map(move |(_, id)| Some((*id, limit(self.rules().qers.get(id)?, way)?)))
     }
 
+    /// The flow of packets of this detection rule, if it has a guaranteed rate. Then its maximum rate is its own.
+    fn flow_with_rate(&self, pdr: PdrId) -> Option<Qfi> {
+        let rules = self.rules();
+        let qers = rules.pdrs.get(&pdr)?.qers.iter();
+        let mut qers = qers.filter_map(|id| rules.qers.get(id));
+        qers.find(|qer| qer.guaranteed.is_some())?.qfi
+    }
+
     /// How much of a packet may pass now.
     fn allows(&self, pdr: &CreatePdr, way: Way, packet: &UserPacket<'_>, now: Time) -> Amount {
         let traffic = packet.traffic();
@@ -95,18 +103,21 @@ impl Upf {
     /// So much of a packet was sent. Counts that, and drops the rest.
     pub(crate) fn sent(
         &mut self,
-        (id, pdr, way): (Seid, PdrId, Way),
+        (id, rule, way): (Seid, PdrId, Way),
         packet: &UserPacket<'_>,
         amount: Amount,
         ctx: &mut Ctx<'_, Self>,
     ) {
-        self.count_forwarded(id, pdr, (way, amount), ctx);
+        // What was dropped does not start to measure the time either.
+        if amount.packets > 0 {
+            self.count_forwarded(id, rule, (way, amount), ctx);
+        }
         if !self.config.enforces_rates {
             return;
         }
         if let Some(session) = self.sessions.get_mut(&id) {
             let mut rates = session.rates.take();
-            let pdr = session.rules().pdrs.get(&pdr);
+            let pdr = session.rules().pdrs.get(&rule);
             for (id, limit) in pdr.into_iter().flat_map(|pdr| session.limits(pdr, way)) {
                 let rates = &mut rates.get_or_insert_default().0;
                 let mut both = rates.get(&id).copied().unwrap_or_default();
@@ -121,10 +132,12 @@ impl Upf {
         }
         if let Some(session) = self.sessions.get_mut(&id) {
             session.count(|traffic| traffic.dropped = traffic.dropped.plus(amount));
+            let flow = session.flow_with_rate(rule);
             ctx.emit(|| Event::AboveRate {
                 session: id,
                 phone: session.rules().phones().first().copied(),
                 way,
+                flow,
                 amount,
             });
         }

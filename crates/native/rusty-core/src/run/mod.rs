@@ -186,6 +186,7 @@ impl<W: Write> Observer<AnyNode> for Observers<'_, W> {
                 supi,
                 session,
                 address,
+                ..
             })) = event.kind
         {
             gateway.opened(*supi, *session, *address);

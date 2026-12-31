@@ -117,6 +117,7 @@ fn sets_up_a_session() {
         uplink: uplink(),
         ambr: wanted().ambr,
         flows: wanted().flows,
+        more: None,
     };
     let found: Vec<_> = bench.gnb().data_sessions(PHONE).collect();
     assert_eq!(found, [(session(5), &expected)]);
@@ -470,6 +471,7 @@ fn tells_the_phone_that_a_session_is_ready() {
 /// TS 38.413 §8.2.3.
 mod modification {
     use rusty_core_codec::{
+        gtpu::{Packet, PduSessionContainer},
         ngap::{
             ModifyRequestTransfer, ModifyResponseTransfer, PduSessionResourceModifyRequest,
             PduSessionResourceModifyResponse, QosFlow, SessionToModify,
@@ -477,6 +479,7 @@ mod modification {
             UeContextModificationResponse,
         },
         session::{Ambr, BitRate},
+        traffic::IpPacket,
     };
 
     use super::*;
@@ -496,7 +499,13 @@ mod modification {
         SessionToModify {
             session: session(number),
             nas: Some(nas(number + 0x10)),
-            transfer: ModifyRequestTransfer { ambr, flows }.encode().unwrap(),
+            transfer: ModifyRequestTransfer {
+                ambr,
+                flows,
+                released: vec![],
+            }
+            .encode()
+            .unwrap(),
         }
     }
 
@@ -595,6 +604,34 @@ mod modification {
         let flows = vec![flow(1, 7), flow(2, 9)];
         assert_eq!(found(&bench), (Some(rates(6000)), flows));
 
+        // The SMF takes one away. That it names one that is not there does no harm.
+        let less = |ids: &[u8], flows: &[QosFlow]| {
+            let released = ids.iter().map(|id| (Qfi::new(*id).unwrap(), REPEATED));
+            let request = ModifyRequestTransfer {
+                ambr: None,
+                flows: flows.to_vec(),
+                released: released.collect(),
+            };
+            modify(vec![SessionToModify {
+                transfer: request.encode().unwrap(),
+                ..change(5, None, &[])
+            }])
+        };
+        let did = bench.amf(less(&[2, 3], &[flow(4, 9)]));
+        assert_eq!(did, done(&[4]));
+        let flows = vec![flow(1, 7), flow(4, 9)];
+        assert_eq!(found(&bench), (Some(rates(6000)), flows.clone()));
+        // Not the last ones, and not one that it also wants to change.
+        let twice = Cause::RadioNetwork(CauseRadioNetwork::MultipleQosFlowIdInstances);
+        for (request, cause) in [
+            (less(&[1, 4], &[]), INVALID_QOS),
+            (less(&[1], &[flow(1, 9)]), twice),
+        ] {
+            let did = bench.amf(request);
+            assert_eq!(did, [not_modified(5, cause), answer(&[], &[(5, cause)])]);
+            assert_eq!(found(&bench), (Some(rates(6000)), flows.clone()));
+        }
+
         // The phone need not hear about it.
         let silent = SessionToModify {
             nas: None,
@@ -666,6 +703,53 @@ mod modification {
             assert_eq!(did, expected);
             assert_eq!(found(&bench), (Some(rates(5000)), flows()));
         }
+    }
+
+    /// The phone hears later that a flow is gone or never came, and has packets under way then. After a handover, it
+    /// can know one of which this gNB has not heard.
+    #[test]
+    fn packets_of_an_unknown_flow_go_on_in_another() {
+        let mut bench = with_sessions(&[5]);
+        let passed_in = |bench: &mut Bench, in_flow: u8| {
+            let packet = Uplink::Data {
+                session: session(5),
+                flow: Qfi::new(in_flow).unwrap(),
+                packet: IpPacket {
+                    octets: b"packet".to_vec(),
+                    stands_for: None,
+                },
+            };
+            let did = bench.phone(PHONE, packet);
+            let [Did::ToUpf(datagram)] = &did[..] else {
+                panic!("{did:?}");
+            };
+            match Packet::decode(&datagram.octets).unwrap().container {
+                Some(PduSessionContainer::Uplink(about)) => about.qfi.get(),
+                other => panic!("{other:?}"),
+            }
+        };
+        assert_eq!(passed_in(&mut bench, 2), 1);
+        // Flow 3 needs a rate, which is not there.
+        let request = change(5, None, &[guaranteed(2, 1), flow(3, 1)]);
+        bench.amf(modify(vec![request]));
+        assert_eq!([2, 3].map(|flow| passed_in(&mut bench, flow)), [2, 1]);
+        // One that cannot change stays.
+        bench.amf(modify(vec![change(5, Some(rates(5000)), &[flow(2, 1)])]));
+        assert_eq!(passed_in(&mut bench, 2), 2);
+
+        let mut less = change(5, None, &[]);
+        let released = vec![(Qfi::new(2).unwrap(), REPEATED)];
+        let transfer = ModifyRequestTransfer {
+            ambr: None,
+            flows: vec![],
+            released,
+        };
+        less.transfer = transfer.encode().unwrap();
+        bench.amf(modify(vec![less]));
+        assert_eq!([2, 4].map(|flow| passed_in(&mut bench, flow)), [1, 1]);
+        // It can come again.
+        bench.amf(modify(vec![change(5, None, &[guaranteed(2, 1)])]));
+        assert_eq!(passed_in(&mut bench, 2), 2);
     }
 
     /// Nobody said how much the ordinary flow may use.
