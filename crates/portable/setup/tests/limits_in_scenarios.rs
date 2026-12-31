@@ -13,8 +13,12 @@ use std::{
 use rusty_core_gnb::{self as gnb, Downlink};
 use rusty_core_node::{EventId, EventKind, FaultEffect, Input, NodeId, Observer, RunEvent, Time};
 use rusty_core_scenario::Scenario;
-use rusty_core_setup::{AnyNode, Between, Event, Message, Simulation, StepEvent, Timer};
+use rusty_core_setup::{
+    AnyNode, Between, Event, LinkKind, LinkLimits, Message, NetworkLimits, Simulation, StepEvent,
+    Timer,
+};
 use rusty_core_sim::Sim;
+use rusty_core_types::Random;
 
 const EXAMPLE: &str = include_str!("../../../../scenarios/crowded-cell.yaml");
 /// Its end.
@@ -225,30 +229,72 @@ fn with_delays(delay: &str) -> String {
     )
 }
 
-#[test]
-fn delays_vary_and_nothing_overtakes() {
-    let yaml = with_delays("{each_time: {from: 2ms, to: 8ms}}");
-    // Every packet for itself.
+/// The same, but every packet for itself.
+fn with_single_packets(yaml: &str) -> String {
     let yaml = yaml.replace("real_packets: \"10%\"", "real_packets: \"100%\"");
-    let yaml = yaml.replace("packets: 200", "packets: 10");
-    let log = run(&yaml);
-    for on in ["radio", "n2", "n3", "n4", "n6", "sbi"] {
+    yaml.replace("packets: 200", "packets: 10")
+}
+
+/// Single packets so close together that some would overtake others.
+fn with_many_packets(yaml: &str) -> String {
+    let yaml = yaml.replace("{from: 0s, to: 1s}", "{from: 0s, to: 40ms}");
+    let yaml = yaml.replace("packets: 200", "packets: 1");
+    yaml.replace("uplink: {packets: 10", "uplink: {packets: 1")
+}
+
+/// It often falls faster than time passes, so that messages would overtake others if nothing kept their order.
+const LONG_TAIL: &str = "{each_time: {median: 1ms, average: 39ms, at_most: 40ms}}";
+
+impl Log {
+    /// Nothing overtook on this interface, but some messages arrived together with one before them, because
+    /// alone they would have been faster.
+    fn assert_order(&self, on: &str, ends: [&str; 2]) {
         let mut last = BTreeMap::new();
-        let mut taken = BTreeSet::new();
+        let mut held_up = 0;
         // In the order in which they arrive.
-        for it in log.on(on, ["", ""]) {
-            let took = it.at.since(it.sent);
-            assert!(
-                (Duration::from_millis(2)..=Duration::from_millis(8)).contains(&took),
-                "{on}: {took:?}"
-            );
-            taken.insert(took);
-            let last = last.entry(&it.ends).or_insert(Time::ZERO);
-            assert!(it.sent >= *last, "{on}: something was overtaken");
-            *last = it.sent;
+        for it in self.on(on, ends) {
+            let (sent, at) = last.entry(&it.ends).or_insert((Time::ZERO, Time::ZERO));
+            assert!(it.sent >= *sent, "{on}: something was overtaken");
+            held_up += u32::from(it.sent > *sent && it.at == *at);
+            (*sent, *at) = (it.sent, it.at);
         }
+        assert!(held_up > 10, "{on}, {ends:?}: {held_up}");
+    }
+}
+
+#[test]
+fn delays_vary_as_written() {
+    let yaml = with_delays("{each_time: {from: 2ms, to: 8ms}}");
+    let log = run(&with_single_packets(&yaml));
+    for on in ["radio", "n2", "n3", "n4", "n6", "sbi"] {
+        let messages = log.on(on, ["", ""]);
+        let taken: BTreeSet<_> = messages.map(|it| it.at.since(it.sent)).collect();
+        let all = Duration::from_millis(2)..=Duration::from_millis(8);
+        assert!(taken.iter().all(|took| all.contains(took)), "{on}");
         assert!(taken.len() > 50, "{on}: only {} times", taken.len());
     }
+}
+
+#[test]
+fn nothing_overtakes_where_only_cells_have_delays_that_vary() {
+    let yaml = with_delays("0s");
+    let yaml = yaml.replace(
+        "cell: {delay: 0s}",
+        &format!("cell: {{delay: {LONG_TAIL}}}"),
+    );
+    run(&with_many_packets(&yaml)).assert_order("radio", ["", ""]);
+}
+
+#[test]
+fn nothing_overtakes_where_only_one_gnb_has_delays_that_vary() {
+    let yaml = with_delays("0s");
+    let area = "    tracking_area: \"000001\"\n";
+    let (start, end) = yaml.rsplit_once(area).unwrap();
+    let own = format!("    limits:\n      links: {{n3: {{delay: {LONG_TAIL}}}}}\n");
+    let log = run(&with_many_packets(&format!("{start}{area}{own}{end}")));
+    log.assert_order("n3", ["village", "upf"]);
+    log.assert_order("n3", ["upf", "village"]);
+    assert!(log.on("n3", ["", "town"]).all(|it| it.at == it.sent));
 }
 
 #[test]
@@ -267,6 +313,48 @@ fn the_seed_decides_the_delays() {
         same != words(&yaml.replacen(seed, "seed: 987", 1)),
         "too many to show"
     );
+}
+
+/// Limits that are set later use the seed of the run too.
+#[test]
+fn limits_that_come_later_have_the_same_seed() {
+    let first = |seed: u64| {
+        let yaml = EXAMPLE.replacen("seed: 1", &format!("seed: {seed}"), 1);
+        let (mut simulation, mut log) = simulation(&yaml);
+        let varies = LinkLimits {
+            delay: Random::Uniform {
+                from: 0,
+                to: 100_000_000,
+            },
+            ..LinkLimits::default()
+        };
+        let limits = NetworkLimits {
+            links: [(LinkKind::N2, varies)].into(),
+            ..NetworkLimits::default()
+        };
+        simulation.limit(&limits, Duration::ZERO);
+        simulation.sim.run_until(seconds(2), &mut log);
+        let mut all = log.on("n2", ["", "amf"]);
+        all.next().map(|it| it.at.since(it.sent)).unwrap()
+    };
+    assert_eq!(first(1), first(1));
+    assert_ne!(first(1), first(2));
+}
+
+#[test]
+fn a_step_can_take_a_delay_away() {
+    let step = "at: 3s, for: 5s, who: {interface: n3}, do: change_limits, delay: none";
+    let yaml = with(&[step]);
+    let log = run(&yaml.replace("rate: 1Gbps, delay: 5ms, queue: 2MB", "delay: 5ms"));
+    let fastest = |from, to| {
+        let sent = log
+            .on("n3", ["", ""])
+            .filter(|it| (seconds(from)..seconds(to)).contains(&it.sent));
+        sent.map(|it| it.at.since(it.sent)).min().unwrap()
+    };
+    assert_eq!(fastest(0, 3), Duration::from_millis(5));
+    assert_eq!(fastest(3, 8), Duration::ZERO);
+    assert_eq!(fastest(8, 20), Duration::from_millis(5));
 }
 
 /// The step also makes the delay vary where it did not.

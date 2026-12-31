@@ -911,7 +911,10 @@ fn whole_db(level: Level) -> i8 {
 
 #[cfg(test)]
 mod tests {
-    use rusty_core_codec::ngap::{NasPdu, RrcEstablishmentCause};
+    use rusty_core_codec::{
+        ngap::{NasPdu, RrcEstablishmentCause},
+        traffic::TunnelDatagram,
+    };
     use rusty_core_node::{EventKind, Input, Observer, RunEvent};
     use rusty_core_scenario::Scenario;
     use rusty_core_sim::Sim;
@@ -1045,6 +1048,82 @@ mod tests {
             (2400 + 3000, "2 packets"),
         ];
         assert_eq!(log, said(expected));
+    }
+
+    const VARIES: Random = Random::Uniform {
+        from: 0,
+        to: 1_000_000_000,
+    };
+
+    fn carried(from: NodeId, to: NodeId, message: Message) -> Carried<Message> {
+        Carried {
+            cause: EventId::default(),
+            from,
+            to,
+            message,
+        }
+    }
+
+    /// Two phones of a cell, two gNBs, both directions, and two kinds of links between the same nodes.
+    #[test]
+    fn each_way_has_delays_of_its_own() {
+        let [one, other] = PHONES;
+        let (elsewhere, core) = (NodeId::new(100, 1), NodeId::new(1, 0));
+        let nas = |octets| Message::Uplink(Uplink::Nas(NasPdu(vec![0; octets])));
+        let n2 = || Message::N2(vec![0; 10]);
+        let ways = [
+            (GNB, one, data(1)),
+            (GNB, other, data(1)),
+            (one, GNB, nas(10)),
+            (elsewhere, one, data(1)),
+            (GNB, core, n2()),
+            (elsewhere, core, n2()),
+            (core, GNB, n2()),
+            (GNB, core, Message::N3(TunnelDatagram::new(vec![0; 10]))),
+        ];
+        let mut limits = Limits::new(&NetworkLimits::default(), Duration::ZERO, 1);
+        let mut arrival = |(from, to, message)| {
+            let carried = carried(from, to, message);
+            limits.arrival(Time::ZERO, Time::ZERO, VARIES, &carried)
+        };
+        let count = ways.len();
+        let arrivals: BTreeSet<_> = ways.clone().map(&mut arrival).into();
+        assert_eq!(arrivals.len(), count, "{arrivals:?}");
+        // The same way at the same time has the same.
+        assert!(ways.map(arrival).iter().all(|it| arrivals.contains(it)));
+    }
+
+    /// More ways than it remembers, and only what is on its way for long has to stay.
+    #[test]
+    fn only_what_is_under_way_is_remembered() {
+        let mut limits = Limits::new(&NetworkLimits::default(), Duration::ZERO, 1);
+        limits.remember();
+        let millis = |millis: u64| Random::Fixed(millis * 1_000_000);
+        let mut send = |micros: u64, phone: NodeId, delay| {
+            let now = Time::from_nanos(micros * 1000);
+            let arrival = limits.arrival(now, now, delay, &carried(GNB, phone, data(1)));
+            assert!(limits.last_arrivals.len() <= LEAST_ARRIVALS);
+            arrival
+        };
+        let slow = send(0, PHONES[0], millis(10_000));
+        for number in 0..5000 {
+            send(u64::from(number) * 100, NodeId::new(300, number), millis(1));
+        }
+        assert_eq!(slow, Time::from_nanos(10_000_000_000));
+        assert_eq!(send(500_000, PHONES[0], millis(1)), slow);
+    }
+
+    #[test]
+    fn what_a_fault_makes_later_also_takes_time_that_varies() {
+        let mut limits = Limits::new(&NetworkLimits::default(), Duration::ZERO, 1);
+        let taken: BTreeSet<_> = (1..=5)
+            .map(|seconds| {
+                let at = Time::from_nanos(seconds * 100_000_000_000);
+                let carried = carried(GNB, PHONES[0], data(1));
+                limits.arrival(Time::ZERO, at, VARIES, &carried).since(at)
+            })
+            .collect();
+        assert_eq!(taken.len(), 5, "{taken:?}");
     }
 
     #[test]
