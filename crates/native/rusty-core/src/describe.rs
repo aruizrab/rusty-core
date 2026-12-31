@@ -516,6 +516,7 @@ fn uplink_name(uplink: &gnb::Uplink) -> String {
         gnb::Uplink::Nas(_) => "NAS message",
         gnb::Uplink::Data { packet, .. } => return packet_name(packet),
         gnb::Uplink::HearsBetter(_) => "report of a better gNB",
+        gnb::Uplink::HearsSecond { .. } => "report about a second gNB",
         gnb::Uplink::Arrive { .. } => "arrival from another gNB",
         gnb::Uplink::LostSecond { .. } => "loss of the second gNB",
         gnb::Uplink::UsesSecond { .. } => "answer that it uses a second gNB",
@@ -1715,7 +1716,10 @@ fn gnb_event(event: &gnb::Event, names: &BTreeMap<NodeId, String>) -> String {
             )
         }
         gnb::Event::CommandIgnored { phone } => {
-            format!("cannot do what the operator wants with {}", name(phone))
+            format!(
+                "changed nothing for {}, because it has no second gNB or one that already ends",
+                name(phone)
+            )
         }
         gnb::Event::GuestExpected { gnb } => format!("expects a phone of {}", name(gnb)),
         gnb::Event::GuestNotTaken { gnb, cause } => {
