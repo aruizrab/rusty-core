@@ -82,6 +82,8 @@ struct Account {
     is_over: bool,
     /// Under which key the usage counts for this amount.
     key: u32,
+    /// How often the PCF told an SMF how to count.
+    decisions: u64,
     /// When the next period begins.
     renewal: Option<Time>,
     /// The associations that can still report something, by their numbers.
@@ -105,6 +107,7 @@ impl Account {
             left: terms.included.saturating_sub(terms.used_before),
             is_over: false,
             key: 1,
+            decisions: 0,
             renewal: first.map(|first| now.after(first)),
             reporting: SmallMap::default(),
         }
@@ -187,15 +190,17 @@ impl Pcf {
         self.accounts.then(supi) == Some(Then::Stop)
     }
 
-    /// How the usage of each session of a phone is counted, if at all.
-    pub(crate) fn monitoring(&self, supi: Supi) -> Option<Monitoring> {
-        let account = self.accounts.0.get(&supi)?;
+    /// Decides how the usage of each session of a phone is counted from now on, if at all.
+    pub(crate) fn monitoring(&mut self, supi: Supi) -> Option<Monitoring> {
+        let account = self.accounts.0.get_mut(&supi)?;
         let sessions = self.associations.get(&supi).map_or(1, SmallMap::len);
         let sessions = u64::try_from(sessions).unwrap_or(u64::MAX).max(1);
+        account.decisions += 1;
         Some(Monitoring {
             key: account.key,
             // With nothing left, only the end is of interest.
             threshold: account.left.div_ceil(sessions),
+            number: account.decisions,
         })
     }
 

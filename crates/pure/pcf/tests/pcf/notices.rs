@@ -104,7 +104,9 @@ fn a_late_copy_of_the_question_does_not_end_a_stop() {
     let first = told(network.send(OPERATOR, command));
     assert!(first[0].1.operation.is_stopped);
     assert!(ask(&mut network).0.unwrap().is_stopped);
-    assert_eq!(told(network.wait(SECOND * 2)), first);
+    let again = told(network.wait(SECOND * 2));
+    assert_eq!((again.len(), again[0].1.id), (1, first[0].1.id));
+    assert!(again[0].1.operation.is_stopped);
 }
 
 /// The same for a phone.

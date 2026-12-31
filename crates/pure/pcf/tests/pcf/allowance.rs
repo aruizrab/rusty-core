@@ -68,9 +68,22 @@ const fn slow(session: u8, key: u32) -> Told {
 }
 
 fn monitoring(key: u32, threshold: u64) -> Counting {
+    let monitoring = Monitoring {
+        key,
+        threshold,
+        number: 0,
+    };
     Counting {
-        monitoring: Some(Monitoring { key, threshold }),
+        monitoring: Some(monitoring),
     }
+}
+
+/// Without the number of the decision, which `the_latest_decision_has_the_highest_number` is about.
+fn without_number(monitoring: Option<Monitoring>) -> Option<Monitoring> {
+    monitoring.map(|monitoring| Monitoring {
+        number: 0,
+        ..monitoring
+    })
 }
 
 fn is_slow(decision: SessionRule) -> bool {
@@ -103,7 +116,9 @@ impl Network {
         let Some((SMF, npcf::Message::CreateSmPolicyResponse(response))) = answer else {
             panic!("{answer:?}");
         };
-        (response.result.unwrap(), self.heard(log).0)
+        let mut policy = response.result.unwrap();
+        policy.monitoring = without_number(policy.monitoring);
+        (policy, self.heard(log).0)
     }
 
     fn question(&self, phone: u32, number: u8) -> CreateSmPolicy {
@@ -133,7 +148,7 @@ impl Network {
                 counting,
                 ..
             } = notice.operation;
-            let Monitoring { key, threshold } = counting.unwrap().monitoring.unwrap();
+            let Monitoring { key, threshold, .. } = counting.unwrap().monitoring.unwrap();
             heard.push(Told {
                 phone: if policy.supi == supi(1) { 1 } else { 2 },
                 session: policy.session.get(),
@@ -179,7 +194,10 @@ impl Network {
         };
         assert_eq!(response.id, id);
         let (told, reported) = self.heard(log);
-        (response.result, told, reported)
+        let result = response.result.map(|counting| Counting {
+            monitoring: without_number(counting.monitoring),
+        });
+        (result, told, reported)
     }
 
     /// The session ends, after so many octets more.
@@ -713,7 +731,10 @@ fn a_new_phone_can_be_added() {
         panic!("{:?}", answer.sent);
     };
     let policy = answer.result.unwrap();
-    assert_eq!(policy.monitoring, monitoring(1, 500).monitoring);
+    assert_eq!(
+        without_number(policy.monitoring),
+        monitoring(1, 500).monitoring
+    );
     assert_eq!(network.pass(HOUR.saturating_sub(NANO)).1, []);
     let began = Event::PeriodBegan {
         supi: supi(2),
@@ -729,4 +750,50 @@ fn a_new_phone_can_be_added() {
     let (told, reported) = network.command(add(3, 0));
     assert_eq!(told, []);
     assert_eq!(reported, [Event::DataUsedUp { supi: supi(3) }]);
+}
+
+/// A notice and the answer to a report can cross, so the SMF has to see which one the PCF decided later. Each copy
+/// says what counts by then.
+#[test]
+fn the_latest_decision_has_the_highest_number() {
+    let mut network = Network::allowing(allowance(Then::Stop));
+    let numbers = |log: &Log| -> Vec<(u64, u64)> {
+        let sent = log.sent.iter().map(|(_, message)| match message {
+            npcf::Message::CreateSmPolicyResponse(response) => response.result.unwrap().monitoring,
+            npcf::Message::UpdateNotify(notice) => notice.operation.counting.unwrap().monitoring,
+            npcf::Message::UpdateSmPolicyResponse(response) => response.result.unwrap().monitoring,
+            other => panic!("{other:?}"),
+        });
+        let sent = sent.map(Option::unwrap);
+        sent.map(|it| (it.threshold, it.number)).collect()
+    };
+    let operation = network.question(1, 5);
+    let question = npcf::Message::CreateSmPolicy(Request {
+        id: RequestId(50),
+        operation,
+    });
+    let log = network.send(SMF, question);
+    let npcf::Message::CreateSmPolicyResponse(answer) = &log.sent[0].1 else {
+        panic!("{:?}", log.sent);
+    };
+    let policy = answer.result.unwrap().reference;
+    let mut decided = numbers(&log);
+    let change = Command::Change {
+        slice: slice(1),
+        change: SLOW,
+    };
+    decided.extend(numbers(&network.send(OPERATOR, change)));
+    let operation = UpdateSmPolicy {
+        policy,
+        used: vec![used(1, 400)],
+    };
+    let report = npcf::Message::UpdateSmPolicy(Request {
+        id: RequestId(51),
+        operation,
+    });
+    decided.extend(numbers(&network.send(SMF, report.clone())));
+    decided.extend(numbers(&network.wait(Duration::from_secs(2))));
+    decided.extend(numbers(&network.send(SMF, report)));
+    let expected = [(1000, 1), (1000, 2), (600, 3), (600, 4), (600, 5)];
+    assert_eq!(decided, expected);
 }

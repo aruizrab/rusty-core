@@ -82,6 +82,7 @@ impl HideKeys for Message {
                             | Some(Monitoring {
                                 key: _,
                                 threshold: _,
+                                number: _,
                             }),
                     })
                     | Err(_),
@@ -245,12 +246,14 @@ const fn is_false(it: &bool) -> bool {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Monitoring {
     /// `umId`: names what is counted together. With another one, the SMF reports what was used until
-    /// then under the old one, and starts anew. Here a PCF counts up from 1, so of two of them the higher
-    /// one is newer, whatever arrives first.
+    /// then under the old one, and starts anew.
     pub key: u32,
     /// `volumeThreshold`: the SMF reports each time that so many octets were used, in both directions
     /// together, and at the end. With 0, only at the end.
     pub threshold: u64,
+    /// A later decision of the PCF about a session has a higher number. A notice and the answer to a report
+    /// can overtake each other, and only this says which of them counts. The specification has nothing for that.
+    pub number: u64,
 }
 
 /// How the usage of a session is counted from now on.

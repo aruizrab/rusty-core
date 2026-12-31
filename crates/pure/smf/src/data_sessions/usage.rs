@@ -13,6 +13,10 @@
 //! changes, for example because a new month begins, the old rule ends with a last report. So it is
 //! always clear what was used before.
 //!
+//! The PCF says how to count in a notice and in the answer to a report, and these can cross. Only the
+//! latest decision counts, by the number that the PCF gave it. Otherwise the UPF could go back to a
+//! threshold from before a report, and the phone would get more than it has.
+//!
 //! The rule for this does not name the gNB. So a handover or a sleep changes nothing about it.
 
 use alloc::{collections::BTreeMap, vec::Vec};
@@ -49,8 +53,6 @@ struct Meter {
     monitoring: Option<Monitoring>,
     /// The report that the PCF has not answered.
     report: Option<RequestId>,
-    /// Whether the PCF decided something newer meanwhile, which its answer may not know.
-    is_outdated: bool,
     /// What was used since then.
     waiting: Vec<Used>,
     /// How many reports of the UPF have come. `None` once the UPF had to start a new rule, because it
@@ -103,7 +105,6 @@ impl Smf {
             policy,
             monitoring,
             report: None,
-            is_outdated: false,
             waiting: Vec::new(),
             received: Some(0),
             total: None,
@@ -125,28 +126,12 @@ impl Smf {
         let session = self.data_sessions.contexts.get_mut(&context);
         let policy = session.and_then(|session| session.policy.as_deref_mut());
         if let Some(policy) = policy {
-            let key = |monitoring: Option<Monitoring>| monitoring.map(|it| it.key);
-            if monitoring.is_some() && key(monitoring) < key(policy.monitoring) {
+            let number = |monitoring: Option<Monitoring>| monitoring.map(|it| it.number);
+            if monitoring.is_some() && number(monitoring) <= number(policy.monitoring) {
                 return;
             }
             policy.monitoring = monitoring;
             self.change_counting(context, ctx);
-        }
-    }
-
-    /// The PCF said on its own how to count. The answer to a report that is under way can be from before
-    /// that, also if it arrives later, for example because it is a copy.
-    pub(super) fn count_as_noticed(
-        &mut self,
-        context: SmContextRef,
-        monitoring: Option<Monitoring>,
-        ctx: &mut Ctx<'_, Self>,
-    ) {
-        self.count_until(context, monitoring, ctx);
-        let counting = &mut self.data_sessions.counting;
-        let seid = counting.of_context.get(&context);
-        if let Some(meter) = seid.and_then(|seid| counting.meters.get_mut(seid)) {
-            meter.is_outdated = true;
         }
     }
 
@@ -202,7 +187,8 @@ impl Smf {
         let Some(before) = meter.map(|meter| meter.monitoring) else {
             return;
         };
-        if wanted == before {
+        let rule = |monitoring: Option<Monitoring>| monitoring.map(|it| (it.key, it.threshold));
+        if rule(wanted) == rule(before) {
             return;
         }
         let before = before.map(|before| before.key);
@@ -281,7 +267,6 @@ impl Smf {
         counting.reports.insert(id, seid);
         if let Some(meter) = counting.meters.get_mut(&seid) {
             meter.report = Some(id);
-            meter.is_outdated = false;
         }
     }
 
@@ -298,11 +283,7 @@ impl Smf {
         let seid = self.data_sessions.counting.reports.get(&response.id);
         if let Some(meter) = seid.and_then(|seid| meters.get(seid)) {
             let monitoring = response.result.ok().and_then(|answer| answer.monitoring);
-            let key = |monitoring: Option<Monitoring>| monitoring.map(|it| it.key);
-            // A new key is newer, whatever came before.
-            if !meter.is_outdated || key(monitoring) > key(meter.monitoring) {
-                self.count_until(meter.context, monitoring, ctx);
-            }
+            self.count_until(meter.context, monitoring, ctx);
         }
         self.report_is_over(response.id, ctx);
     }
