@@ -1,16 +1,21 @@
 //! How steps of a scenario change limits during a run.
 
-use std::{collections::BTreeMap, num::NonZeroU64};
+use std::{
+    collections::BTreeMap,
+    num::{NonZeroU32, NonZeroU64},
+    time::Duration,
+};
 
 use rusty_core_codec::session::BitRate;
 use rusty_core_node::NodeId;
 use rusty_core_scenario::{
-    CellChange, FaultInterface, LimitChange, LinkChange, Name, NewLimit, Quantity, Scenario, What,
+    CellChange, FaultInterface, FunctionChange, LimitChange, LinkChange, Name, NewLimit, Quantity,
+    Scenario, What,
 };
 use rusty_core_types::Random;
 use serde::{Deserialize, Serialize};
 
-use super::{CellLimits, LinkKind, LinkLimits, links::Place};
+use super::{CellLimits, FunctionLimits, LinkKind, LinkLimits, links::Place};
 use crate::SetupError;
 
 /// The changes that a scenario makes, and which of them hold.
@@ -27,6 +32,7 @@ pub(crate) struct Changes {
 enum Change {
     Cell(NodeId, OfCell),
     Links(Links, OfLink),
+    Function(NodeId, OfFunction),
 }
 
 /// Links in one direction, or in both.
@@ -42,6 +48,7 @@ pub(super) struct Links {
 pub(super) enum About {
     Cell(NodeId),
     Links(Links),
+    Function(NodeId),
 }
 
 #[derive(Clone, Copy, Serialize, Deserialize)]
@@ -60,7 +67,17 @@ struct OfLink {
     queue: Option<New>,
 }
 
-/// A number while a step holds.
+#[derive(Clone, Copy, Serialize, Deserialize)]
+struct OfFunction {
+    at_once: Option<New>,
+    time: Option<New>,
+    queue: Option<New>,
+    packets: Option<New>,
+    rate: Option<New>,
+    packets_queue: Option<New>,
+}
+
+/// A number while a step holds. Times are in nanoseconds.
 #[derive(Clone, Copy, Serialize, Deserialize)]
 enum New {
     Share(u16),
@@ -107,6 +124,9 @@ impl Changes {
                     let (from, to) = (from?, to?);
                     Change::Links(Links { kind, from, to }, change.into())
                 }
+                LimitChange::Function { function, change } => {
+                    Change::Function(find(function)?, change.into())
+                }
             };
             all.insert(number, change);
         }
@@ -135,6 +155,7 @@ impl Changes {
         self.all.values().any(|change| match change {
             Change::Cell(_, change) => change.delay.is_some(),
             Change::Links(_, change) => change.delay.is_some(),
+            Change::Function(..) => false,
         })
     }
 
@@ -143,6 +164,7 @@ impl Changes {
         Some(match *self.all.get(&step)? {
             Change::Cell(gnb, _) => About::Cell(gnb),
             Change::Links(links, _) => About::Links(links),
+            Change::Function(node, _) => About::Function(node),
         })
     }
 
@@ -166,12 +188,7 @@ impl Changes {
                 uplink: change_rate(limits.uplink, usual.uplink, change.uplink),
                 delay: change_delay(limits.delay, usual.delay, change.delay),
                 queue: change_number(limits.queue, usual.queue, change.queue),
-                phones: change_number(
-                    limits.phones.map(u64::from),
-                    usual.phones.map(u64::from),
-                    change.phones,
-                )
-                .map(|phones| u32::try_from(phones).unwrap_or(u32::MAX)),
+                phones: change_count(limits.phones, usual.phones, change.phones),
             },
             _ => limits,
         })
@@ -187,6 +204,46 @@ impl Changes {
             },
             _ => limits,
         })
+    }
+}
+
+impl Changes {
+    /// The limits of a core function that usually has these.
+    pub(super) fn function(&self, node: NodeId, usual: &FunctionLimits) -> FunctionLimits {
+        let mut limits = usual.clone();
+        for change in self.holding() {
+            let Change::Function(it, change) = change else {
+                continue;
+            };
+            if *it != node {
+                continue;
+            }
+            limits.at_once = change_count(
+                Some(limits.at_once.get()).filter(|&count| count < u32::MAX),
+                Some(usual.at_once.get()).filter(|&count| count < u32::MAX),
+                change.at_once,
+            )
+            .and_then(NonZeroU32::new)
+            .unwrap_or(NonZeroU32::MAX);
+            limits.time = change_time(limits.time, usual.time, change.time);
+            match change.time {
+                // Everything becomes slower or faster than usual, also what an older step has set.
+                Some(New::Share(_)) => {
+                    let times = usual.times.iter();
+                    let times = times
+                        .map(|(name, &time)| (name.clone(), change_time(time, time, change.time)));
+                    limits.times = times.collect();
+                }
+                Some(New::Is(_) | New::NoLimit) => limits.times.clear(),
+                None => {}
+            }
+            limits.queue = change_count(limits.queue, usual.queue, change.queue);
+            let (packets, before) = (&mut limits.user_plane, usual.user_plane);
+            packets.packets = change_rate(packets.packets, before.packets, change.packets);
+            packets.rate = change_rate(packets.rate, before.rate, change.rate);
+            packets.queue = change_number(packets.queue, before.queue, change.packets_queue);
+        }
+        limits
     }
 }
 
@@ -235,6 +292,20 @@ impl From<&LinkChange> for OfLink {
     }
 }
 
+impl From<&FunctionChange> for OfFunction {
+    fn from(change: &FunctionChange) -> Self {
+        let packets = change.user_plane;
+        Self {
+            at_once: change.at_once.map(|new| New::of(new, u64::from)),
+            time: change.time.map(|new| New::of(new, nanos)),
+            queue: change.queue.map(|new| New::of(new, u64::from)),
+            packets: packets.packets.map(|new| New::of(new, |number| number)),
+            rate: packets.rate.map(|new| New::of(new, BitRate::get)),
+            packets_queue: packets.queue.map(|new| New::of(new, |octets| octets)),
+        }
+    }
+}
+
 impl New {
     fn of<T>(new: NewLimit<T>, number: impl FnOnce(T) -> u64) -> Self {
         match new {
@@ -265,6 +336,11 @@ fn change_number(now: Option<u64>, usual: Option<u64>, new: Option<New>) -> Opti
     }
 }
 
+fn change_count(now: Option<u32>, usual: Option<u32>, new: Option<New>) -> Option<u32> {
+    let count = change_number(now.map(u64::from), usual.map(u64::from), new);
+    count.map(|count| u32::try_from(count).unwrap_or(u32::MAX))
+}
+
 fn change_rate(
     now: Option<NonZeroU64>,
     usual: Option<NonZeroU64>,
@@ -272,6 +348,17 @@ fn change_rate(
 ) -> Option<NonZeroU64> {
     let [now, usual] = [now, usual].map(|rate| rate.map(NonZeroU64::get));
     change_number(now, usual, new).and_then(NonZeroU64::new)
+}
+
+fn change_time(now: Duration, usual: Duration, new: Option<New>) -> Duration {
+    // No time and no delay are the same.
+    let there = |delay| Some(nanos(delay)).filter(|&nanos| nanos > 0);
+    let nanos = change_number(there(now), there(usual), new);
+    Duration::from_nanos(nanos.unwrap_or(0))
+}
+
+fn nanos(time: Duration) -> u64 {
+    u64::try_from(time.as_nanos()).unwrap_or(u64::MAX)
 }
 
 fn change_delay(now: Random, usual: Random, new: Option<NewDelay>) -> Random {
