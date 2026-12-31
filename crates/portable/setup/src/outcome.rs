@@ -107,6 +107,7 @@ fn outcome(simulation: &Simulation) -> (Totals, Vec<String>) {
     let now = sim.now();
     let exchanging = expected.settling.exchanging(sim.inputs());
     let mut totals = Totals::default();
+    let in_core = simulation.sessions_in_core();
     let mut sessions = BTreeSet::new();
     let mut failed = Vec::new();
     let explained = Explained::new(simulation, &mut totals);
@@ -143,11 +144,23 @@ fn outcome(simulation: &Simulation) -> (Totals, Vec<String>) {
                     (true, true) | (false, false) => {}
                 }
                 let open = phone.data_sessions().filter(|_| is_registered);
-                let open = open.map(|(session, _)| (id, session));
-                let open: Vec<_> = open.collect();
-                totals.sessions += open.len();
-                if is_predictable {
-                    sessions.extend(open);
+                for (session, _) in open {
+                    let is_known = in_core.contains(&(phone.supi(), session));
+                    totals.sessions += usize::from(is_known);
+                    if !is_predictable {
+                        continue;
+                    }
+                    let is_expected = expected.sessions.contains(&(id, session));
+                    // Without a connection, a phone cannot hear that the network ended a session.
+                    if is_known || is_expected || phone.asks_at_once() {
+                        sessions.insert((id, session));
+                    }
+                    if !is_known && is_expected {
+                        failed.push(format!(
+                            "the core does not have data session {session} of {} any more",
+                            name()
+                        ));
+                    }
                 }
                 let answers = phone.answered_pings();
                 totals.answers += answers;
