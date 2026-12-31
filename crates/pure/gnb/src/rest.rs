@@ -223,7 +223,9 @@ impl Gnb {
     /// it does.
     pub(crate) fn let_rest(&mut self, id: RanUeNgapId, has_timer: bool, ctx: &mut Ctx<'_>) -> bool {
         // A phone that came over Xn waits by itself: until its path is switched, the AMF has said nothing.
-        let is_busy = self.handovers.stage(id).is_some() || self.seconds.is_used(id);
+        let is_busy = self.handovers.stage(id).is_some()
+            || self.handovers.can_be_claimed(id, ctx.now())
+            || self.seconds.is_used(id);
         let has_session = self.sessions.of(id).next().is_some();
         let phone = self.connections.of_ran_id(id).and_then(|it| it.phone);
         let Some((phone, every)) = phone
