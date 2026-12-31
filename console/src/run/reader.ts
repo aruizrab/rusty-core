@@ -78,6 +78,11 @@ export class Reader {
     return this.#ask({ do: "append", answer }) as Promise<Appended>;
   }
 
+  /** Forgets all but the first events of a core, because the run goes on in another way from there. */
+  async cut(events: number): Promise<void> {
+    await this.#ask({ do: "cut", events });
+  }
+
   /** The run is over, so no more events come. */
   async finish(): Promise<void> {
     await this.#ask({ do: "finish" });

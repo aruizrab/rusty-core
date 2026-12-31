@@ -70,6 +70,12 @@ class Block {
     this.#length = length;
   }
 
+  /** Forgets all but the first events. */
+  cut(count: number): void {
+    this.count = count;
+    this.#length = count === 0 ? 0 : (this.#ends[count * PIECES.length - 1] as number);
+  }
+
   number(at: number, key: (typeof NUMBERS)[number]): bigint | undefined {
     const nth = NUMBERS.indexOf(key);
     return (this.#has[at] as number) & (1 << nth) ? this.#numbers[at * NUMBERS.length + nth] : undefined;
@@ -108,6 +114,16 @@ export class LiveSource implements Source {
       this.end = Number(event.timeNs);
     }
     return { cursor: Number(cursor), dropped: Number(dropped) };
+  }
+
+  /** Forgets all but the first events, because the run goes on in another way from there. */
+  cut(events: number): void {
+    if (events >= this.events) return;
+    this.#blocks.length = Math.ceil(events / BLOCK);
+    this.#blocks.at(-1)?.cut(events - (this.#blocks.length - 1) * BLOCK);
+    this.events = events;
+    this.end = events === 0 ? 0 : this.#row(events - 1).time;
+    this.goesOn = true;
   }
 
   async read(span: Span, take: Take, progress: (share: number) => void): Promise<{ isCutShort: boolean }> {

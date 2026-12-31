@@ -6,12 +6,15 @@ import type { Open } from "./canvas/between.ts";
 import { comesAfter, nextToFollow, Play } from "./canvas/play.ts";
 import type { More } from "./canvas/player.tsx";
 import { browserCore } from "./core/browser.ts";
-import { Live } from "./core/live.ts";
+import { newStep } from "./core/faults.ts";
+import { type Acts, actionsOf, did, nothingDone, rowOf } from "./core/history.ts";
+import { Live, type Origin, type Plan } from "./core/live.ts";
 import type { Dataset } from "./run/files.ts";
 import { type About, type Loaded, messageOf, type Part } from "./run/load.ts";
 import { Reader } from "./run/reader.ts";
-import { LIMIT, NONE } from "./run/run.ts";
+import { LIMIT, NONE, type Run } from "./run/run.ts";
 import { type Filter, firstToFollow, type Group, show, spanOf } from "./run/view.ts";
+import { seconds } from "./text.ts";
 
 export type Screen =
   | { is: "start" }
@@ -37,6 +40,12 @@ export function changeDraft(history: History): void {
 
 /** The scenario that runs now, to change it. */
 export const source = signal<{ name: string; text: string } | undefined>(undefined);
+/** What people did in the live run that is open. */
+export const acts = signal<Acts>(nothingDone);
+/** If people can do something in the run that is open. */
+export const canAct = signal(false);
+/** Why the core did not do the last action. */
+export const refusal = signal<string | undefined>(undefined);
 /** Why the last attempt to open something failed. */
 export const problem = signal<string | undefined>(undefined);
 
@@ -108,12 +117,18 @@ effect(() => {
   untracked(() => player?.resume());
 });
 
+// Why something was not done is only of interest there.
+effect(() => {
+  play.value?.row.value;
+  refusal.value = undefined;
+});
+
 /** The view needs new events this many steps before the last one, so that it rarely has to wait. */
 const AHEAD = 12;
 effect(() => {
   const player = play.value;
-  if (!player?.isLive || isGoingOn.value) return;
-  if (player.wanted.value || (player.isPlaying.value && player.ahead.value < AHEAD)) void goOn();
+  if (!player?.isLive || isGoingOn.value || isActing.value) return;
+  if (player.wanted.value || (player.isPlaying.value && player.ahead.value < AHEAD)) going = goOn();
 });
 
 /** Which parts of an open run are on the screen. */
@@ -126,8 +141,22 @@ let reader: Reader | undefined;
 let live: Live | undefined;
 /** While the core plays, and what it did is read. */
 const isGoingOn = signal(false);
+/** The end of that. */
+let going: Promise<void> = Promise.resolve();
+/** While the core makes the run again because of an action. */
+export const isActing = signal(false);
 /** How far the core is in a live run, and where that ends. */
 export const reached = signal<{ readonly time: number; readonly end: number } | undefined>(undefined);
+
+/** The text of the scenario or the saved run that is open, which has the names of all its steps. */
+let made = "";
+
+/** The run that is open as a file, with all that people did in it. */
+export async function savedRun(): Promise<Blob> {
+  if (!live) throw new Error("No core is running.");
+  await going;
+  return new Blob([await live.save()], { type: "application/json" });
+}
 
 /** The worker that has the files of the open run. */
 export function openReader(): Reader {
@@ -141,6 +170,10 @@ export function close(): void {
   live?.close();
   live = undefined;
   isGoingOn.value = false;
+  isActing.value = false;
+  acts.value = nothingDone;
+  canAct.value = false;
+  refusal.value = undefined;
   reached.value = undefined;
   problem.value = undefined;
   source.value = undefined;
@@ -206,13 +239,22 @@ effect(() => {
 });
 
 /** Runs a scenario on a core in this page and shows it from its start. `load` gets its text. Returns why that failed. */
-export async function runScenario(name: string, load: () => string | Promise<string>): Promise<string | undefined> {
+export function runScenario(name: string, load: () => string | Promise<string>): Promise<string | undefined> {
+  return runFrom(name, async () => ({ scenario: await load() }));
+}
+
+/** Runs what somebody saved, with all that was done in it, and shows it from its start. */
+export function runSaved(name: string, load: () => Promise<string>): Promise<string | undefined> {
+  return runFrom(name, async () => ({ snapshot: await load() }));
+}
+
+async function runFrom(name: string, load: () => Promise<Origin>): Promise<string | undefined> {
   close();
   const own = new Reader();
   reader = own;
   screen.value = { is: "reading", name };
   try {
-    const scenario = await load();
+    const origin = await load();
     if (reader !== own) return;
     const core = await browserCore();
     if (reader !== own) {
@@ -220,7 +262,7 @@ export async function runScenario(name: string, load: () => string | Promise<str
       return;
     }
     await own.begin();
-    const started = await Live.start(core, scenario, (answer) => own.append(answer)).catch((error) => {
+    const started = await Live.start(core, origin, own).catch((error) => {
       core.close();
       throw error;
     });
@@ -237,7 +279,10 @@ export async function runScenario(name: string, load: () => string | Promise<str
     if (started.isOver) await own.finish();
     const loaded = await own.load({}, () => {});
     if (reader !== own) return;
-    source.value = { name, text: scenario };
+    // A saved run is not a scenario that somebody can change.
+    source.value = "scenario" in origin ? { name, text: origin.scenario } : undefined;
+    made = Object.values(origin).join();
+    canAct.value = started.canChange;
     showRun(aboutLive(name, started, loaded), {}, loaded, !started.isOver);
   } catch (error) {
     if (reader !== own) return;
@@ -281,11 +326,109 @@ async function goOn(): Promise<void> {
   }
 }
 
+/** Does something at the moment that is shown. `plan` gets a name for its step. */
+export function act(plan: (step: string) => Plan): Promise<void> {
+  const before = acts.value;
+  const action = plan(newStep(made, actionsOf(before)));
+  return change(async (core, event) => {
+    await core.act(action, event);
+    return did(before, core.actions);
+  });
+}
+
+/** Makes the run as it was before the last action, or as it was before that was undone. */
+export function undo(by: 1 | -1 = -1): Promise<void> {
+  const next = { ...acts.value, at: acts.value.at + by };
+  if (!next.lists[next.at]) return Promise.resolve();
+  return change(async (core) => {
+    await core.repeat(actionsOf(next));
+    return next;
+  });
+}
+
+/** Changes the run that is open, by something that people did. It gets the event after which it happens. */
+async function change(how: (core: Live, event: number | undefined) => Promise<Acts>): Promise<void> {
+  const [own, core, player] = [reader, live, play.peek()];
+  if (!own || !core || !player || isActing.peek()) return;
+  isActing.value = true;
+  refusal.value = undefined;
+  const { moving } = player;
+  // What is on its way arrives first.
+  if (moving.value?.is === "event") player.goTo(moving.value.row);
+  else player.stop();
+  const seen = player.seen.value;
+  const event = seen === NONE ? undefined : player.run.id[seen];
+  if (seen + 1 < core.since) {
+    refusal.value = `This run was saved. It can only be changed after what is in the file, from ${seconds(core.saved ?? 0)} s on.`;
+    isActing.value = false;
+    return;
+  }
+  try {
+    await going;
+    if (reader !== own) return;
+    const { actions } = core;
+    let next: Acts;
+    try {
+      next = await how(core, event);
+    } catch (error) {
+      // Half of another run cannot be shown.
+      if (core.actions !== actions) throw error;
+      if (reader === own) refusal.value = `The core says: ${messageOf(error)}.`;
+      return;
+    }
+    const same = core.firstOther;
+    /** Where to see what was done. */
+    let place: number | undefined;
+    // So what follows at once is there too.
+    await core.goOn();
+    if (reader !== own) return;
+    if (core.isOver) await own.finish();
+    const loaded = await own.load({}, () => {});
+    const now = screen.peek();
+    if (reader !== own || now.is !== "run") return;
+    batch(() => {
+      showOther(now.run, loaded.run, same);
+      acts.value = next;
+      const added = actionsOf(next).find((action) => !actions.includes(action));
+      place = added && rowOf(loaded.run, added);
+      const about = aboutLive(now.about.name, core, loaded);
+      screen.value = { is: "run", about, part: {}, ...loaded, isLive: !core.isOver && !loaded.isCut };
+    });
+    if (place !== undefined) choose(place);
+  } catch (error) {
+    if (reader === own) fail(error);
+  } finally {
+    if (reader === own) isActing.value = false;
+  }
+}
+
+/** Keeps the view where it was in a run that is another one from an event on. */
+function showOther(before: Run, run: Run, same: number): void {
+  const last = same - 1;
+  const isGone = (play.peek()?.row.peek() ?? NONE) > last;
+  trail.value = trail.peek().filter((row) => row <= last);
+  if (isGone && last >= 0) choose(last);
+  else if (isGone) play.peek()?.goTo(NONE);
+  const { from, to } = span.peek();
+  const { start, end } = spanOf(run);
+  span.value = to === spanOf(before).end || from > end ? { from: from > end ? start : from, to: end } : { from, to };
+  // Nodes that came later can have other numbers now.
+  if (phone.peek() !== undefined) {
+    const name = before.nodes[phone.peek() as number];
+    const node = run.nodes.indexOf(name as string);
+    phone.value = node < 0 ? undefined : node;
+  }
+}
+
 function aboutLive(name: string, core: Live, { run }: Loaded, broken?: string): About {
   const notes = broken ? [broken] : [];
   if (core.problem) notes.push(`The core gave up on this run: ${core.problem}.`);
   if (core.dropped > 0)
     notes.push(`The core forgot ${core.dropped.toLocaleString("en")} events before they were read.`);
+  if (core.saved !== undefined)
+    notes.push(
+      `This run was saved. What was done in it is there, and you can do more from ${seconds(core.saved)} s on.`,
+    );
   const { end } = spanOf(run);
   const { manifest, place } = core;
   return { name, format: "Live", events: run.count, isExact: true, end, manifest, place, notes };

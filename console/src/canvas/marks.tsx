@@ -207,6 +207,17 @@ export function Struck(props: {
   );
 }
 
+/** Where a fault waits for messages. */
+export function Trap({ at, title }: { at: [number, number]; title: string }) {
+  return (
+    <g class="trap" transform={`translate(${at[0]} ${at[1]})`}>
+      <title>{`You set a fault here: ${title}`}</title>
+      <circle r="16" />
+      <path d="M1-8-5 1H-1L-2 8 5-2H1Z" />
+    </g>
+  );
+}
+
 /** What happens right now: a message on its way, or a word at the node where it happens. */
 export function Now(props: {
   play: Play;

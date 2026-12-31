@@ -94,6 +94,29 @@ A live run that meets its first fault later goes there when you look for a fault
 
 The canvas plays what the filters let through, and nothing else.
 
+## Act on a run
+
+A run on a core in the browser can be changed while you look at it. Choose a core function or a gNB on the canvas and press *Restart it now*: it
+loses its state and starts again. *Cut its N2 now* lets a gNB lose its connection to the core. Or choose a line and press *Break it*, to lose, delay, damage or
+repeat messages on it. These are the [faults](scenarios.md#faults) that a scenario can have too.
+
+- **It happens at the moment that you see,** also if the core was further already. The run goes another way from there, and the playback goes
+  to where a restart strikes. In a silence, it happens at the start of it. After the last moment of a run, nothing can be done any more.
+- **A fault on a line** waits there for messages, as a ⚡ in a dashed circle, until its time is over or it has struck. It strikes the next message, all,
+  or each with a chance, in one direction or both. It is about one node at each end or about all, so on the line of a group it also strikes the
+  phones that are not in the group, and the window says so. A line between core functions has no octets to damage.
+- **What you did** is below the playback. Choose something there to go to it. What follows from it has it as its first cause.
+- **Undo** and *Redo*, or Ctrl+Z and Ctrl+Shift+Z, make the run as it was before, event by event. If you act before something that
+  you did, that goes away with all that came later, and *Undo* brings it back.
+
+For this, the core runs the scenario again up to that moment, as fast as it can. In a test with 96,000 events, that took up to a quarter of a second.
+A recorded run cannot be changed.
+
+**Save** writes a file with the scenario, everything that you did and where, up to the place that the core has got to. *Choose files* on the start page opens
+it again, also on another computer, and the same version of the console gives the same events. More can be done after that place, but what is in the
+file cannot be changed or undone. The file is a [snapshot](playing.md#save-and-restore), so `rusty-core restore` turns it into a
+[dataset](datasets.md#runs-that-somebody-changed) with the program of the same version. It holds the seed of all test keys.
+
 ## Find your way
 
 - **What is what** says what each part of the open network is called in full and what it does, and what the lines, colors and signs

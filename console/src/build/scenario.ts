@@ -79,7 +79,7 @@ const NAME = /^[a-z0-9-]{1,63}$/;
 /** Names that YAML takes for a number, a date or another value if they have no quotes. Some of them only in its older version. */
 const NEEDS_QUOTES = /^(-.*|\d[\d-]*(e-?\d+)?|0[xob][\da-f]+|true|false|null|yes|no|on|off|y|n)$/;
 /** How far the phones of a new group are from its middle in each direction, in meters. */
-const AROUND = 100;
+export const AROUND = 100;
 /** What the core and the network already have. */
 const TAKEN = new Set(["amf", "ausf", "udm", "smf", "upf", "nssf", "pcf", "eir", "internet", "timeline"]);
 
