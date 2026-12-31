@@ -797,6 +797,8 @@ pub enum Event {
     AboveRate {
         /// The session.
         session: PduSessionId,
+        /// The slice of the session.
+        slice: Option<Snssai>,
         /// How much was dropped.
         amount: Amount,
     },

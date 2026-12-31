@@ -627,7 +627,7 @@ const fn no_handover(why: gnb::WhyNoHandover) -> &'static str {
         WhyNoHandover::NoSession => "the phone has no data session",
         WhyNoHandover::NotHeard => "the phone never hears that gNB",
         WhyNoHandover::NotNeighbor => "phones cannot go there from here",
-        WhyNoHandover::Busy => "another handover is under way",
+        WhyNoHandover::Busy => "its last handover is not finished",
         WhyNoHandover::NotSent => "the AMF cannot be asked",
     }
 }
@@ -1237,6 +1237,21 @@ fn upf_event(event: &upf::Event, names: &BTreeMap<NodeId, String>) -> String {
                 dropped_by_upf(*reason)
             )
         }
+        upf::Event::AboveRate {
+            session,
+            way,
+            amount,
+            ..
+        } => format!(
+            "dropped {} {} the phone of session {:#x}, which may not {} more",
+            size(*amount),
+            from_or_for(*way),
+            session.0,
+            match way {
+                rate::Way::Uplink => "send",
+                rate::Way::Downlink => "receive",
+            }
+        ),
         upf::Event::UnreadableTunnelPacket(error) => {
             format!("got a tunnel packet it cannot read: {error}")
         }
@@ -1301,6 +1316,13 @@ fn because_of(rule: Option<FailedRuleId>) -> String {
     format!(" because of {kind} {number}")
 }
 
+const fn from_or_for(way: rate::Way) -> &'static str {
+    match way {
+        rate::Way::Uplink => "from",
+        rate::Way::Downlink => "for",
+    }
+}
+
 const fn dropped_by_upf(reason: upf::DropReason) -> &'static str {
     match reason {
         upf::DropReason::UnknownTunnel => "its tunnel does not exist",
@@ -1309,7 +1331,6 @@ const fn dropped_by_upf(reason: upf::DropReason) -> &'static str {
         upf::DropReason::Rule => "a rule says so",
         upf::DropReason::GateClosed => "nothing may pass in this direction",
         upf::DropReason::QuotaUsedUp => "the session has used up what it may",
-        upf::DropReason::AboveRate => "they are more than the highest rate",
         upf::DropReason::NotIpv4 => "it is not an IPv4 packet",
         upf::DropReason::NoRoute => "the UPF does not know where it should go",
         upf::DropReason::TooLong => "it does not fit in a tunnel",
@@ -1678,13 +1699,11 @@ fn gnb_event(event: &gnb::Event, names: &BTreeMap<NodeId, String>) -> String {
             way,
             rate,
             amount,
+            slice: _,
         } => format!(
             "dropped {} {} {} in data session {session}: {}",
             size(*amount),
-            match way {
-                rate::Way::Uplink => "from",
-                rate::Way::Downlink => "for",
-            },
+            from_or_for(*way),
             name(phone),
             match rate {
                 gnb::Rate::Phone => "the phone may not use more",
@@ -1919,7 +1938,9 @@ fn phone_event(event: &ue::Event, names: &BTreeMap<NodeId, String>) -> Option<St
         ue::Event::NotHeard => "did not hear that, because it vanished".to_owned(),
         ue::Event::Misbehaves(how) => format!("starts to {}", misbehavior(*how)),
         ue::Event::NothingToReplay => "has sent nothing that it could replay".to_owned(),
-        ue::Event::AboveRate { session, amount } => format!(
+        ue::Event::AboveRate {
+            session, amount, ..
+        } => format!(
             "did not send {}, because data session {session} may not send more",
             size(*amount)
         ),

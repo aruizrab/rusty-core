@@ -64,8 +64,8 @@ An event of `StreamLabeledEvents` is a row of the [event tables](datasets.md) of
 an event. That is not the `events` of a run, which only counts them, because some numbers belong to nothing that is shown.
 
 **Changing.** A change is a piece of a [scenario](scenarios.md) with at least one of the sections `phones`, `groups` and
-`timeline`, or `copies`, which only a change can have. It can also have `profiles` for its phones and groups, which can use those of
-the run too. All its times count from now. It works while the run plays, too:
+`timeline`, or `copies`, which only a change can have. It can also have `profiles` and `contracts` for its phones and groups,
+which can use those of the run too. All its times count from now. It works while the run plays, too:
 
 ```sh
 cat >change.yaml <<'END'
@@ -193,7 +193,9 @@ token can make every call. So the program that runs the agent makes the calls, a
 - events of the kinds `fault` and `step`, and all to and from `timeline`, so also what a phone is told to do by a harmless step
 - the reports `Misbehaves` and `NothingToReplay` of a phone, and its timers named `Misbehave`
 - everything that a phone reports, gets, sends or sets from when it [vanished](scenarios.md#phones-that-vanish) until it is back, and what
-  only the simulation knows then: the message `Silence` on the radio, and the timer of the gNB with that name
+  only the simulation knows then: the message `Silence` on the radio, the timer of the gNB with that name, and at the same moment what
+  the cell and the gNB do because of it, such as `Returned` and `Free` for messages that still waited. So a cell can be `Full` twice
+  in a row
 - every `label`, and the `steps` in the `data` of `limit`, `received` and `lost`, which are the names of the steps that hold for a limit
 - a `cause` that is left out itself. Instead, it has the last one before that which is not, if there is any. A node that starts and
   a [measurement](datasets.md#measurements) have none

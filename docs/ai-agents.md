@@ -90,8 +90,8 @@ had format 1 then, so one of the tasks now has another recording:
 | Claude Sonnet 5.6 | All four | 16 and 16 of 17 | 6 instead of 13 minutes | 334,000 instead of 373,000 |
 | Claude Haiku 5.5, after improving the skill | Three, without the installation | 12 and 12 of 13 | 6 instead of 22 minutes | 276,000 instead of 432,000 |
 
-- **Most of the time was saved in one task, which asks for something that Rusty Core cannot do.** With the skill, an agent reads that nobody
-  enforces rates. Without it, both models built and ran experiments to find out. In the other tasks, Sonnet was as fast without the skill, and
+- **Most of the time was saved in one task, which asks for something that Rusty Core cannot do.** With the skill, an agent read that nobody
+  enforced rates in that version. Without it, both models built and ran experiments to find out. In the other tasks, Sonnet was as fast without the skill, and
   Haiku took 4 minutes with it instead of 6.
 - **Without the skill, the smaller model also said two wrong things** that no check looks for: that phones with a late data session had lost it, and
   that phones which had nothing to send may be stuck because of a bug.

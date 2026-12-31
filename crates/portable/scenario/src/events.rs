@@ -849,10 +849,10 @@ pub const REPORTS: &[Reports] = &[
     Reports {
         node: Kind::Gnb,
         names: &[
-            "AboveRate",
             "AmfLost",
             "ArrivalRefused",
             "CommandIgnored",
+            "Dropped",
             "Free",
             "Full",
             "GuestArrived",
@@ -922,7 +922,6 @@ pub const REPORTS: &[Reports] = &[
     Reports {
         node: Kind::Phone,
         names: &[
-            "AboveRate",
             "BurstNotSent",
             "BurstSent",
             "CameBack",
@@ -930,6 +929,7 @@ pub const REPORTS: &[Reports] = &[
             "CoreIsBusy",
             "Deregistered",
             "Disconnected",
+            "Dropped",
             "EapChallengeRefused",
             "HandedOver",
             "LostSecondGnb",
