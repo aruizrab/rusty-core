@@ -90,6 +90,7 @@ enum Kind {
 
 impl WrittenPhone {
     fn into_kind(self, problems: &mut Problems) -> Option<Kind> {
+        let has_one_gnb = self.gnb.is_some();
         let gnbs = match (self.gnb, self.gnbs) {
             (Some(gnb), None) => {
                 let is_plain = self.position.is_none()
@@ -154,6 +155,7 @@ impl WrittenPhone {
         Some(Kind::Group(Box::new(GroupFile::listed(groups::Listed {
             supi: self.supi,
             gnbs,
+            has_one_gnb,
             has_position: area.is_some(),
             area: area.or(self.area),
             points: self.points,

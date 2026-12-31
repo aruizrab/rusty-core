@@ -77,9 +77,10 @@ fn all() -> impl Iterator<Item = Qfi> {
 }
 
 impl Flows {
-    /// Gives each rule a flow: that of `known`, if one of these has the rule already, or else one
-    /// that is in none of them and that nobody was `told` of. `None` if the SMF cannot do what a rule
-    /// says.
+    /// Gives each rule a flow: that of `known`, if one of these has the rule already and for the same
+    /// packets, or else one that is in none of them and that nobody was `told` of. So while a session
+    /// changes, the UPF can take both the old and the new packets. `None` if the SMF cannot do what a
+    /// rule says.
     pub(crate) fn choose(rules: Vec<FlowRule>, known: [&Self; 2], told: Numbers) -> Option<Self> {
         let mut chosen = SmallMap::new();
         let mut new = Vec::new();
@@ -93,8 +94,10 @@ impl Flows {
                 return None;
             }
             let mut flows = known.into_iter().flat_map(Self::iter);
-            let flow =
-                flows.find(|(flow, known)| known.id == rule.id && !chosen.contains_key(flow));
+            let flow = flows.find(|(flow, known)| {
+                (&known.id, &known.packets) == (&rule.id, &rule.packets)
+                    && !chosen.contains_key(flow)
+            });
             match flow {
                 Some((flow, _)) => {
                     chosen.insert(flow, rule);
