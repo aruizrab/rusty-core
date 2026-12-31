@@ -170,11 +170,15 @@ look at it, think, and change it. If somebody else has started the core, ask for
 export RUSTY_CORE_TOKEN_FILE=$PWD/token    # Again in each new shell.
 if ! rusty-core call hello 2>hello.log; then
   [ -e token ] || (umask 077 && head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n' >token)
-  printf 'format: 1\ntoken_file: token\nrecordings: {directory: live}\n' >server.yaml
+  [ -e server.yaml ] || printf 'format: 1\ntoken_file: token\nrecordings: {directory: live}\n' >server.yaml
   nohup rusty-core serve server.yaml >serve.log 2>&1 &
   echo $! >serve.pid                       # To end it: kill "$(cat serve.pid)"
-  while kill -0 "$(cat serve.pid)" && ! rusty-core call hello 2>hello.log; do sleep 1; done
-  cat serve.log                            # Says where it listens, or why it could not start.
+  for try in $(seq 20); do
+    sleep 1; rusty-core call hello 2>hello.log && break
+    kill -0 "$(cat serve.pid)" || break    # It has ended.
+  done
+  cat serve.log hello.log                  # Where it listens, or why it could not start or be reached.
+  rusty-core call hello >hello.txt 2>&1 || kill "$(cat serve.pid)"    # Leave none behind that you cannot reach.
 fi
 
 rusty-core call create-run scenario=@my.yaml record=true    # The answer names it: run-1. It is paused at 0.
@@ -205,8 +209,8 @@ rusty-core call stop-recording run=run-1                    # Now live/recording
 rusty-core call delete-run run=run-1
 ```
 
-- **If the port is taken**, `serve.log` says `Address already in use`: another core runs there, which is not yours. Leave it alone, and take another port, with
-  `listen: 127.0.0.1:5118` in `server.yaml` and `export RUSTY_CORE_ADDRESS=http://127.0.0.1:5118`.
+- **If the port is taken**, `serve.log` says `Address already in use`: another core runs there, which is not yours. Leave it alone, and take another port:
+  add the line `listen: 127.0.0.1:5118` to `server.yaml`, `export RUSTY_CORE_ADDRESS=http://127.0.0.1:5118` in each shell, and start again.
 - **Wait for the state, not for a time.** `play` answers before the run is there. Then look at the state: `RUN_STATE_PAUSED`, `RUN_STATE_ENDED`, or
   `RUN_STATE_FAILED` with a `problem`.
 - `until_ns` is a time of the run, in nanoseconds, and not a duration. Without it, a run plays to its end, and an ended one cannot go on or be changed.

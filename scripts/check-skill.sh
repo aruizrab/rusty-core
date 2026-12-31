@@ -112,7 +112,7 @@ def same(what, known, taught):
         problems.append(f"this check finds no {what}, neither in the program nor in the skill")
     problems.extend(f"skills/rusty-core.md does not teach {what} {name}, which the program has" for name in sorted(known - taught))
     problems.extend(f"skills/rusty-core.md teaches {what} {name}, which the program does not have" for name in sorted(taught - known))
-option = r"(?<![\w-])--[a-z][a-z-]*"
+option = r"(?<![\w-])--?[a-zA-Z][\w-]*"
 of_call = ask("call").split("\nCalls, each", 1)
 # In the usage, options of several commands have a paragraph of their own, which names these commands. `call` has its own help.
 usage = re.split(r"^(?:  rusty-core |    (?=--))", ask(), flags=re.M)[1:]
@@ -130,10 +130,10 @@ above = [name for names, _ in rows[:[names for names, _ in rows].index(["with ea
 same("the command with limits", re.findall(r"[a-z]+", re.search(r"With ([^:]+):", " ".join(shared))[1].replace(" and ", " ")), above)
 same("the option of `call`", set(re.findall(option, of_call[0])) | {"--help"}, re.findall(option, re.search(r"^Options of `call`:.*$", text, re.M)[0]))
 calls = {name: fields for (name,), fields in cells("Call")}
-same("the call", re.findall(r"^  ([a-z-]+)$", of_call[1], re.M), calls)
+same("the call", re.findall(r"^  (\S+)$", of_call[1], re.M), calls)
 for call in calls:
     fields = subprocess.run([core, "call", call, "--help"], stdout=subprocess.PIPE, text=True).stdout
-    known = re.findall(r"^  ([a-z_.]+)=\.\.\.$", fields, re.M)
+    known = re.findall(r"^  (\S+)=\.\.\.$", fields, re.M)
     if known or calls[call]:
         same(f"the field of `call {call}`", known, calls[call])
 
