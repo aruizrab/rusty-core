@@ -3,10 +3,20 @@
 Notable changes to this project, in the format of
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versions follow
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html). Entries that fix a
-vulnerability name its CVE or advisory. [Releasing](https://github.com/aruizrab/rusty-core/blob/v0.6.0/docs/releasing.md#version-and-changelog)
+vulnerability name its CVE or advisory. [Releasing](https://github.com/aruizrab/rusty-core/blob/v0.7.0-rc.1/docs/releasing.md#version-and-changelog)
 says how a new section is made.
 
 ## [Unreleased]
+
+## [0.7.0-rc.1] - 2026-12-31
+
+- Phones with `two_gnbs`, of a group or alone, can use [two gNBs at once](docs/scenarios.md#two-gnbs-at-once). The radio decides when,
+  or the steps `add_second_gnb` and `release_second_gnb`. `scenarios/two-gnbs.yaml` shows both.
+- Each gNB, and each group of gNBs, can have a `channel` of its own.
+
+### Features
+
+- **scenario:** scenarios can use two gNBs at once ([#1124](https://github.com/aruizrab/rusty-core/pull/1124))
 
 ## [0.6.0] - 2026-12-31
 
@@ -319,7 +329,7 @@ Everything that is new or different:
   what repeats, such as a timer, as one line.
 - One command installs, updates and removes Rusty Core on Linux, without root. See [Installing](docs/install.md). The readme and
   the landing page use it, and the quick start uses a released program too, so nobody has to build Rusty Core to try it.
-  [Building it yourself](https://github.com/aruizrab/rusty-core/blob/v0.6.0/CONTRIBUTING.md#build-and-run) is described for contributors.
+  [Building it yourself](https://github.com/aruizrab/rusty-core/blob/v0.7.0-rc.1/CONTRIBUTING.md#build-and-run) is described for contributors.
 - A network can have [several UPFs and servers](docs/scenarios.md#upfs-and-servers), with the new keys `upfs` and `servers` in
   the section `network`. Each phone uses a UPF that reaches its gNB, and `server` of a `ping` or a group says which
   server it is for. In the events of a run with `upfs`, the message `CreateSmContext` also names the `gnb`.
@@ -568,7 +578,7 @@ Everything that is new or different:
   It also runs scenarios itself, on a core in the browser that plays, pauses and steps with it. It is published
   [below the landing page](https://aruizrab.github.io/rusty-core/console/). See [Web console](docs/console.md).
 - A landing page presents the project and runs a small network in the browser, in which visitors can lose
-  messages and restart functions. See [Landing page](https://github.com/aruizrab/rusty-core/blob/v0.6.0/docs/landing-page.md).
+  messages and restart functions. See [Landing page](https://github.com/aruizrab/rusty-core/blob/v0.7.0-rc.1/docs/landing-page.md).
 - Faults in messages have the new key [`skip`](docs/scenarios.md#faults), which lets some messages pass first. So a
   fault can hit one message of a procedure whose messages all happen at the same time.
 - The core can be built for a browser, where it runs in a Web Worker, answers the control API and
@@ -836,6 +846,7 @@ The [quick start](docs/quick-start.md) goes from here to a recorded run, and
 - halve the memory of a run with many phones ([#268](https://github.com/aruizrab/rusty-core/pull/268))
 
 [Unreleased]: https://github.com/aruizrab/rusty-core/commits/main
+[0.7.0-rc.1]: https://github.com/aruizrab/rusty-core/releases/tag/v0.7.0-rc.1
 [0.6.0]: https://github.com/aruizrab/rusty-core/releases/tag/v0.6.0
 [0.5.0]: https://github.com/aruizrab/rusty-core/releases/tag/v0.5.0
 [0.4.0]: https://github.com/aruizrab/rusty-core/releases/tag/v0.4.0

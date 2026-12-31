@@ -99,7 +99,8 @@ A cell is a gNB, and its two directions do not disturb each other.
   ([document](https://www.3gpp.org/ftp/Specs/archive/38_series/38.803/)). What counts is its value for this signal,
   divided by that for the best one: 30 dB down and 22 dB up. Below -10 dB the document says zero. We take the value at
   -10 dB there, because a weak signal [loses no message](../scenarios.md#movement) in this model. Both directions use
-  the `sinr` that the phone measured last. What counts is the signal when the turn of a message begins. Without the
+  the `sinr` that the phone measured last, for a phone with [two gNBs](0024-two-gnbs.md) that of the gNB whose cell has
+  the message. What counts is the signal when the turn of a message begins. Without the
   section `radio`, or for a phone without `mobility`, the signal is the best.
 - **The queue belongs to a phone and direction.** It counts what would not be sent yet if [all who wait sent at
   once](#one-message-for-many-packets), as real packets nearly do. What finds no room is dropped.
@@ -282,7 +283,7 @@ links are full, a single burst can end earlier or later than its real packets, b
 would have lost.
 
 All of these compare totals, with packets of one size. The prototype below knew no parts.
-[A test](https://github.com/aruizrab/rusty-core/blob/v0.6.0/crates/pure/limits/tests/like_packets.rs) repeats the 720 combinations with the cells and links of the
+[A test](https://github.com/aruizrab/rusty-core/blob/v0.7.0-rc.1/crates/pure/limits/tests/like_packets.rs) repeats the 720 combinations with the cells and links of the
 core. Where real packets lose nothing, parts lose nothing. In 697, the losses differ by at most 1 percentage point, and
 in 14 by up to 3.7. In the other 9, cells send in lockstep, and real packets lose up to 39 points more. The longest wait
 of a small packet is at most 17 ms longer, through a cell and a link that are both busy. Which phones lose is as wrong as

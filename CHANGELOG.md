@@ -8,6 +8,16 @@ says how a new section is made.
 
 ## [Unreleased]
 
+## [0.7.0-rc.1] - 2026-12-31
+
+- Phones with `two_gnbs`, of a group or alone, can use [two gNBs at once](docs/scenarios.md#two-gnbs-at-once). The radio decides when,
+  or the steps `add_second_gnb` and `release_second_gnb`. `scenarios/two-gnbs.yaml` shows both.
+- Each gNB, and each group of gNBs, can have a `channel` of its own.
+
+### Features
+
+- **scenario:** scenarios can use two gNBs at once ([#1124](https://github.com/aruizrab/rusty-core/pull/1124))
+
 ## [0.6.0] - 2026-12-31
 
 gNBs can [fail and start again](docs/scenarios.md#gnbs-that-fail), delays can [vary](docs/scenarios.md#delays-that-vary) as in a real network,
@@ -836,6 +846,7 @@ The [quick start](docs/quick-start.md) goes from here to a recorded run, and
 - halve the memory of a run with many phones ([#268](https://github.com/aruizrab/rusty-core/pull/268))
 
 [Unreleased]: https://github.com/aruizrab/rusty-core/commits/main
+[0.7.0-rc.1]: https://github.com/aruizrab/rusty-core/releases/tag/v0.7.0-rc.1
 [0.6.0]: https://github.com/aruizrab/rusty-core/releases/tag/v0.6.0
 [0.5.0]: https://github.com/aruizrab/rusty-core/releases/tag/v0.5.0
 [0.4.0]: https://github.com/aruizrab/rusty-core/releases/tag/v0.4.0

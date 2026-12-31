@@ -2,9 +2,9 @@
 
 Most of this design is built. The largest parts that are not are the mode `distributed` with HTTP/2 between functions, the
 NRF, the NWDAF subset, the MCP server, the profiles for Release 18 and 19, the control API for `run`, and the console for a
-core outside the page. The issues of the [milestones](https://github.com/aruizrab/rusty-core/blob/v0.6.0/docs/goals.md#milestones) say what else is missing.
+core outside the page. The issues of the [milestones](https://github.com/aruizrab/rusty-core/blob/v0.7.0-rc.1/docs/goals.md#milestones) say what else is missing.
 The reasons behind the main choices are in the [decision records](adr/).
-[ADR 6](adr/0006-crate-layers.md) and [CONTRIBUTING.md](https://github.com/aruizrab/rusty-core/blob/v0.6.0/CONTRIBUTING.md#where-code-goes) say which crate and layer code
+[ADR 6](adr/0006-crate-layers.md) and [CONTRIBUTING.md](https://github.com/aruizrab/rusty-core/blob/v0.7.0-rc.1/CONTRIBUTING.md#where-code-goes) say which crate and layer code
 belongs in.
 
 ## Overview
