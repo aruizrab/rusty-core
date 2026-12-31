@@ -96,9 +96,10 @@ Two things change the time:
   without it.
   musl also copies memory more slowly on x86-64: with one call for each copy, in steps of eight octets, and far
   slower if the copy overlaps what it copies from. So messages between nodes are at most 80 octets, which the
-  compiler copies without a call, and the queue of a run holds only pointers to them. Runs with traffic still take
-  up to 15% more time on x86-64 than with a plain `cargo build` ([#1089](https://github.com/aruizrab/rusty-core/issues/1089)),
-  and no more on ARM64. `scripts/compare-release-build.sh` measures both, and each release does so.
+  compiler copies without a call, and the queue of a run holds only pointers to them. What is due at once
+  waits in a list, because a map moves its entries whenever the first one leaves. So runs with traffic take
+  about as long as with a plain `cargo build` ([#1089](https://github.com/aruizrab/rusty-core/issues/1089)).
+  `scripts/compare-release-build.sh` measures both, and each release does so.
   Compare a release only with another release, and your own build only with another one of your own.
 
 ## Phones that move
