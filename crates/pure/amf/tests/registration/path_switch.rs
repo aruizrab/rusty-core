@@ -716,6 +716,7 @@ fn a_repeated_request_only_confirms() {
         amf_ue_id: network.id,
         ran_ue_id: NEW_RAN_ID,
         released: items(&[6]),
+        notified: None,
         location: None,
     };
     // The AMF knows that the gNB has it.
