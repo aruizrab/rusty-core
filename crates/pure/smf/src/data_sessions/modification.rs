@@ -1,7 +1,7 @@
 //! Changes an open session after the policy for it changed (TS 23.502 §4.3.3.2, TS 24.501
 //! §6.3.2).
 
-use alloc::boxed::Box;
+use alloc::{boxed::Box, vec::Vec};
 use core::time::Duration;
 
 use rusty_core_codec::{
@@ -14,8 +14,8 @@ use rusty_core_codec::{
         Request, RequestId,
         namf::{self, N1N2MessageTransfer},
         npcf::{
-            self, Counting, CreateSmPolicy, DeleteSmPolicy, SessionRule, SmPolicy, SmPolicyRef,
-            UpdateNotify, Used,
+            self, Counting, CreateSmPolicy, DeleteSmPolicy, Monitoring, SessionRule, SmPolicy,
+            SmPolicyRef, UpdateNotify, Used,
         },
         nsmf::{SmContextRef, ToGnb, Updated},
     },
@@ -47,8 +47,12 @@ pub(super) struct Policy {
     terms: Terms,
     /// What they should go by.
     wanted: Terms,
-    /// After how many octets the PCF wants to hear of them, if at all.
-    pub(super) threshold: Option<u64>,
+    /// Whether the PCF wants nothing to pass.
+    pub(super) is_stopped: bool,
+    /// Whether the UPF lets packets pass, or will.
+    pub(super) has_open_gates: bool,
+    /// How the PCF wants the usage counted, if at all.
+    pub(super) monitoring: Option<Monitoring>,
     /// Whether the phone or the gNB may know something else than `terms`, because a change was
     /// not finished.
     is_unsure: bool,
@@ -64,6 +68,7 @@ pub(super) struct Notice {
     id: RequestId,
     policy: SmPolicyRef,
     decision: SessionRule,
+    is_stopped: bool,
     counting: Option<Counting>,
 }
 
@@ -88,7 +93,9 @@ impl Policy {
             reference,
             terms,
             wanted: terms,
-            threshold: None,
+            is_stopped: false,
+            has_open_gates: true,
+            monitoring: None,
             is_unsure: false,
             last_notice: None,
             modification: None,
@@ -159,7 +166,7 @@ impl Smf {
                     // Nobody waits for it any more, so nobody would ever delete it. But the
                     // answer that a session goes by can arrive twice.
                     (None, Ok(policy)) if !self.goes_by(policy.reference) => {
-                        self.delete_policy(policy.reference, None, ctx);
+                        self.delete_policy(policy.reference, Vec::new(), ctx);
                     }
                     (None, _) => {}
                 }
@@ -214,23 +221,29 @@ impl Smf {
             create,
             terms,
             newer,
-        } = session.stage
+        } = &mut session.stage
         else {
             return;
         };
+        let (create, terms, newer) = (*create, *terms, newer.take());
         let terms = match result {
             Ok(SmPolicy {
                 reference,
                 decision,
-                threshold: first,
+                is_stopped,
+                monitoring: first,
             }) => {
                 let newer = newer.filter(|notice| notice.policy == reference);
-                let decided = terms.with(newer.map_or(decision, |notice| notice.decision));
+                let decided = terms.with(newer.as_ref().map_or(decision, |notice| notice.decision));
                 // Also if the SMF cannot do that, because then the PCF has to forget it.
                 let mut policy = Policy::new(reference, decided.unwrap_or(terms));
-                policy.last_notice = newer.map(|notice| notice.id);
-                let counting = newer.and_then(|notice| notice.counting);
-                policy.threshold = counting.map_or(first, |counting| counting.threshold);
+                policy.last_notice = newer.as_ref().map(|notice| notice.id);
+                let counting = newer.as_ref().and_then(|notice| notice.counting);
+                policy.monitoring = counting.map_or(first, |counting| {
+                    let latest = first.into_iter().chain(counting.monitoring);
+                    latest.max_by_key(|monitoring| monitoring.number)
+                });
+                policy.is_stopped = newer.map_or(is_stopped, |notice| notice.is_stopped);
                 session.policy = Some(Box::new(policy));
                 decided.ok_or_else(Refusal::unusable_policy)
             }
@@ -253,19 +266,20 @@ impl Smf {
         let known = known.filter(|known| (known.supi, known.session) == (supi, session));
         let session = known.ok_or(npcf::Error::ResourceContextNotFound)?;
         if let Stage::Authorizing { terms, newer, .. } = &mut session.stage {
-            if newer.is_some_and(|newer| newer.id > id) {
+            if newer.as_ref().is_some_and(|newer| newer.id > id) {
                 return Ok(());
             }
             let decided = terms.with(update.decision);
             decided.ok_or(npcf::Error::RulePermanentError)?;
             // It may say nothing about counting, although an earlier one did.
-            let earlier = newer.and_then(|newer| newer.counting);
-            *newer = Some(Notice {
+            let earlier = newer.as_ref().and_then(|newer| newer.counting);
+            *newer = Some(Box::new(Notice {
                 id,
                 policy: update.policy,
                 decision: update.decision,
+                is_stopped: update.is_stopped,
                 counting: update.counting.or(earlier),
-            });
+            }));
             return Ok(());
         }
         let policy = session.policy.as_deref_mut();
@@ -277,8 +291,10 @@ impl Smf {
         policy.last_notice = Some(id);
         let wanted = policy.wanted.with(update.decision);
         policy.wanted = wanted.ok_or(npcf::Error::RulePermanentError)?;
-        if let Some(Counting { threshold }) = update.counting {
-            self.count_as_noticed(update.context, threshold, ctx);
+        policy.is_stopped = update.is_stopped;
+        self.change_gates(update.context, ctx);
+        if let Some(Counting { monitoring }) = update.counting {
+            self.count_until(update.context, monitoring, ctx);
         }
         Ok(())
     }
@@ -288,7 +304,7 @@ impl Smf {
     pub(super) fn delete_policy(
         &mut self,
         policy: SmPolicyRef,
-        used: Option<Used>,
+        used: Vec<Used>,
         ctx: &mut Ctx<'_, Self>,
     ) {
         let Some(pcf) = self.config.pcf else {

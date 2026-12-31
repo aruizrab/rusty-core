@@ -5,7 +5,7 @@
     reason = "clippy.toml allows it in tests, but not in what tests call"
 )]
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
 use rusty_core_dataset::{CurrentMetrics, Recorder};
@@ -17,6 +17,7 @@ use serde_json::{Value, json};
 const PING: &str = include_str!("../../../../scenarios/one-ping.yaml");
 const TRAFFIC: &str = include_str!("../../../../scenarios/traffic.yaml");
 const SEVERAL_UPFS: &str = include_str!("../../../../scenarios/several-upfs.yaml");
+const CROWDED: &str = include_str!("../../../../scenarios/crowded-cell.yaml");
 const FAULTS: &str = include_str!("../../../../scenarios/faults.yaml");
 const SECOND: u64 = 1_000_000_000;
 
@@ -175,6 +176,243 @@ fn each_upf_is_measured() {
     }
 }
 
+impl Run {
+    /// Everything that this node measured under this name, added up.
+    fn sum(&self, node: &str, name: &str) -> u64 {
+        let rows = self.measured.iter();
+        let rows = rows.filter(|row| row["node"] == node && row["name"] == name);
+        rows.map(|row| row["data"]["value"].as_u64().unwrap()).sum()
+    }
+
+    /// How many user packets these events are about. What arrives as it was sent does not say it again.
+    fn packets(&self, is_one: impl Fn(&Value) -> bool) -> u64 {
+        let by_id: BTreeMap<_, _> = self
+            .events
+            .iter()
+            .map(|row| (row["id"].as_u64(), row))
+            .collect();
+        let rows = self.events.iter().filter(|row| is_one(row));
+        rows.map(|mut row| {
+            loop {
+                let data = &row["data"];
+                // Of a burst that did not fit completely, the rest goes on.
+                let packets = [&data["stands_for"], &data["rest"]].map(|it| it["packets"].as_u64());
+                if let Some(packets) = packets.into_iter().flatten().next() {
+                    return packets;
+                }
+                if row["kind"] == "sent" {
+                    return 1;
+                }
+                row = by_id[&row["cause"].as_u64()];
+            }
+        })
+        .sum()
+    }
+}
+
+/// What gNBs and UPFs send on N3 arrives or is lost, because the link is full or because of a fault.
+#[test]
+fn what_is_lost_between_gnbs_and_upfs_is_measured() {
+    let faults = "timeline:
+  wire: {at: 6s, for: 1s, who: {interface: n3}, do: drop, chance: \"30%\"}
+";
+    let yaml = changed(CROWDED, "timeline:\n", faults);
+    let run = run(&yaml);
+    let on_n3 = |row: &Value, kind: &str, node: &str, peer: &str| {
+        row["interface"] == "n3"
+            && row["kind"] == kind
+            && row["node"] == node
+            && row["peer"] == peer
+    };
+    let gnbs = ["town", "village"];
+    let count = |kind: &str, ends: &dyn Fn(&str) -> [String; 2]| -> Vec<u64> {
+        let gnbs = gnbs.iter().map(|gnb| ends(gnb));
+        gnbs.map(|[node, peer]| run.packets(|row| on_n3(row, kind, &node, &peer)))
+            .collect()
+    };
+    let to_gnb = |gnb: &str| ["upf".to_owned(), gnb.to_owned()];
+    let from_gnb = |gnb: &str| [gnb.to_owned(), "upf".to_owned()];
+    let sent_down = count("sent", &to_gnb);
+    let came_down = count("received", &from_gnb);
+    let sent_up: u64 = count("sent", &from_gnb).iter().sum();
+    let came_up: u64 = count("received", &to_gnb).iter().sum();
+    assert_eq!(run.sum("upf", "GTP.InDataPktN3UPF"), came_up);
+    assert_eq!(
+        run.sum("upf", "GTP.OutDataPktN3UPF"),
+        sent_down.iter().sum::<u64>()
+    );
+
+    let mut lost_down = 0;
+    for ((gnb, sent), came) in gnbs.iter().zip(sent_down).zip(came_down) {
+        let lost = run.sum(gnb, "GTP.InDataPktPacketLossN3gNB");
+        assert!(lost > 1000, "{gnb}: {lost}");
+        assert_eq!(sent, came + lost, "{gnb}");
+        lost_down += lost;
+    }
+    assert_eq!(run.sum("upf", "GTP.OutDataPktPacketLossN3UPF"), lost_down);
+    let lost_up = run.sum("upf", "GTP.InDataPktPacketLossN3UPF");
+    assert!(lost_up > 100, "{lost_up}");
+    assert_eq!(sent_up, came_up + lost_up);
+}
+
+/// Nobody can use a packet that a fault made unreadable. If another fault drops it then, it is still one packet.
+#[test]
+fn unreadable_packets_are_lost_too() {
+    for (from, name) in [
+        ("gnb-1", "GTP.InDataPktPacketLossN3UPF"),
+        ("upf", "GTP.OutDataPktPacketLossN3UPF"),
+    ] {
+        for is_dropped in [false, true] {
+            let who = format!("{{interface: n3, from: {from}}}");
+            let fault = |what| format!("  {what}: {{at: 6s, for: 2s, who: {who}, do: {what}}}\n");
+            let drop = if is_dropped {
+                fault("drop")
+            } else {
+                String::new()
+            };
+            let timeline = format!("timeline:\n{}{drop}", fault("change"));
+            let run = run(&changed(TRAFFIC, "timeline:\n", &timeline));
+            let struck = run.packets(|row| {
+                let time = row["time_ns"].as_u64().unwrap();
+                let is_sent = row["kind"] == "sent" && row["interface"] == "n3";
+                is_sent && row["node"] == from && (6 * SECOND..8 * SECOND).contains(&time)
+            });
+            assert!(struck > 0);
+            let lost = run.sum("upf", name);
+            if is_dropped {
+                assert_eq!(lost, struck, "{name}");
+            } else {
+                // Some changes leave a packet that can be read.
+                assert!((1..=struck).contains(&lost), "{name}: {lost} of {struck}");
+            }
+        }
+    }
+}
+
+const NARROW: &str = r#"
+format: 2
+seed: 1
+network: {plmn: 999-70, slices: ["1"]}
+limits:
+  links:
+    n3: {rate: 1Mbps, queue: 20kB}
+gnbs: {gnb-1: {id: 000001/24, tracking_area: "000001"}}
+phones: {}
+groups:
+  walkers:
+    count: 5
+    first_supi: imsi-999700000000001
+    gnbs: [gnb-1]
+    open_session_after: 1s
+    traffic: {app: {every: 500ms, uplink: {packets: 10, octets: 200}, downlink: {packets: 100, octets: 1000}}}
+    real_packets: "20%"
+timeline:
+  start: {at: 1s, who: walkers, do: register}
+  FAULT
+capture:
+  interfaces: []
+stop: {at: 10s}
+"#;
+
+/// A packet that somebody sent is lost once at most, also if a fault and a full link both strike it. The copies that a
+/// fault makes are not packets that somebody sent.
+#[test]
+fn a_full_link_and_a_fault_count_a_packet_once() {
+    let n3 = "at: 4s, for: 3s, who: {interface: n3, from: upf}";
+    for fault in [
+        "do: delay, by: 30ms",
+        "do: duplicate",
+        "do: duplicate, by: 40ms",
+        "do: change",
+    ] {
+        let run = run(&changed(
+            NARROW,
+            "FAULT",
+            &format!("wire: {{{n3}, {fault}}}"),
+        ));
+        let rows = run.events.iter().map(|row| (row["id"].as_u64(), row));
+        let by_id: BTreeMap<_, _> = rows.collect();
+        // If only a part of it fitted, the copy is behind the row about that.
+        let is_copy = |row: &Value| {
+            let mut row = row;
+            while row["kind"] != "sent" {
+                row = by_id[&row["cause"].as_u64()];
+                if row["name"] == "Duplicated" {
+                    return true;
+                }
+            }
+            false
+        };
+        let on_n3 = |row: &Value, kind: &str| row["interface"] == "n3" && row["kind"] == kind;
+        let sent = run.packets(|row| on_n3(row, "sent") && row["node"] == "upf");
+        let came =
+            run.packets(|row| on_n3(row, "received") && row["node"] == "gnb-1" && !is_copy(row));
+        let lost = run.sum("upf", "GTP.OutDataPktPacketLossN3UPF");
+        assert_eq!(sent, run.sum("upf", "GTP.OutDataPktN3UPF"), "{fault}");
+        assert_eq!(
+            lost,
+            run.sum("gnb-1", "GTP.InDataPktPacketLossN3gNB"),
+            "{fault}"
+        );
+        assert!(lost > 1000, "{fault}: {lost}");
+        if fault == "do: change" {
+            // Some of those that came cannot be read, and are lost.
+            assert!(
+                (sent - came..=sent).contains(&lost),
+                "{lost} of {sent}, {came} came"
+            );
+        } else {
+            assert_eq!(sent, came + lost, "{fault}");
+        }
+    }
+}
+
+/// What waits in a UPF has crossed the link already.
+#[test]
+fn a_restart_loses_nothing_between_gnbs_and_upfs() {
+    let slow = "limits:\n  functions: {upf: {user_plane: {packets: 20, queue: 5MB}}}\n";
+    let link = "limits:\n  links:\n    n3: {rate: 1Mbps, queue: 20kB}\n";
+    let yaml = changed(NARROW, "FAULT", "crash: {at: 5s, who: upf, do: restart}");
+    let run = run(&changed(&yaml, link, slow));
+    let mut events = run.events.iter();
+    assert!(events.any(|row| row["name"] == "LostUnderWay" && row["peer"] == "upf"));
+    assert_eq!(run.sum("upf", "GTP.InDataPktPacketLossN3UPF"), 0);
+}
+
+/// Each phone counts where it uses the radio, and whoever is turned away counts there too.
+#[test]
+fn the_connections_of_each_gnb_are_measured() {
+    let run = run(CROWDED);
+    let rows = run.measured.iter();
+    let mut rejecting = rows.filter(|row| row["name"] == "RRC.ConnEstabFailCause.NetworkReject");
+    // Where that never happens, no row says so.
+    assert!(rejecting.all(|row| row["node"] == "village"));
+    let rejected = run.events.iter();
+    let rejected = rejected.filter(|row| row["name"] == "PhoneRejected");
+    let rejected = rejected.inspect(|row| assert_eq!(row["node"], "village"));
+    assert_eq!(
+        run.sum("village", "RRC.ConnEstabFailCause.NetworkReject"),
+        rejected.count() as u64
+    );
+    let most = |name: &str, node: &str| {
+        let rows = run.measured.iter();
+        let rows = rows.filter(|row| row["node"] == node && row["name"] == name);
+        let values = rows.map(|row| row["data"]["value"].as_u64().unwrap());
+        assert_eq!(values.clone().count(), 20);
+        values.max().unwrap()
+    };
+    for (gnb, phones) in [("town", 20), ("village", 18)] {
+        assert_eq!(most("RRC.ConnMax", gnb), phones);
+        assert_eq!(most("RRC.ConnMean", gnb), phones);
+    }
+
+    // A phone that drives is at one of both.
+    let run = self::run(CAR);
+    let mean = |gnb: &str| run.sum(gnb, "RRC.ConnMean");
+    assert!(mean("west") > 0 && mean("east") > 0);
+    assert!((28..=29).contains(&(mean("west") + mean("east"))));
+}
+
 /// The table in Parquet has a part at its end that grows with the run.
 #[test]
 fn the_end_of_the_event_table_counts_too() {
@@ -194,6 +432,7 @@ fn the_end_of_the_event_table_counts_too() {
             time: Time::ZERO,
             node: rusty_core_setup::AMF,
             kind: EventKind::TimerCancelled { set: id },
+            is_excused: false,
         });
     }
     let waiting = recorder.waiting();
@@ -217,12 +456,15 @@ fn prometheus_gets_the_values_of_the_last_interval() {
     for yaml in [PING, TRAFFIC, FAULTS] {
         let run = run(yaml);
         assert!(run.pages.len() > 3);
+        // A counter that begins later has a 0 in the file for the time before, which nobody knew then.
+        let mut names = BTreeSet::new();
+        let samples = run.metrics.lines().filter(|line| !line.starts_with('#'));
+        let first = samples.filter(|line| names.insert(line.split(' ').next()));
+        let begins: BTreeSet<_> = first.filter(|line| line.contains("_total{")).collect();
         for (page, second) in run.pages.iter().zip(1..) {
             let time = format!(" {second}.000000000");
-            let recorded = run
-                .metrics
-                .lines()
-                .filter_map(|line| line.strip_suffix(&time));
+            let recorded = run.metrics.lines().filter(|line| !begins.contains(line));
+            let recorded = recorded.filter_map(|line| line.strip_suffix(&time));
             let recorded: Vec<_> = recorded.collect();
             assert!(recorded.len() > 10);
             let shown = page.lines().filter(|line| !line.starts_with('#'));
@@ -379,6 +621,9 @@ impl Run {
         let mut sums = BTreeMap::new();
         for row in self.measured.iter().filter(|row| row["node"] == gnb) {
             let name = row["name"].as_str().unwrap();
+            if !name.starts_with("MM.") {
+                continue;
+            }
             let cause = row["data"].get("cause").map(Value::to_string);
             let key = format!("{name} {}", cause.unwrap_or_default());
             *sums.entry(key.trim().to_owned()).or_default() +=

@@ -272,6 +272,7 @@ mod tests {
                 time: Time::from_nanos(millis * 1_000_000),
                 node,
                 kind,
+                is_excused: false,
             })
         }
 

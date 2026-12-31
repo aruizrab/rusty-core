@@ -1026,6 +1026,41 @@ fn short_delays_can_come_later() {
     }
 }
 
+/// It does not matter whether the delays were there when the first of them came, only that it was at that moment.
+#[test]
+fn what_came_at_the_moment_of_the_first_delays_can_be_met() {
+    let step = |what: &str| format!("timeline: {{a-{what}: {{at: 0s, who: phone-1, do: {what}");
+    for (first, second, is_unpredictable) in [
+        (step("deregister"), step("ping"), true),
+        (
+            step("open_session") + ", session: 2",
+            step("ping") + ", session: 2",
+            false,
+        ),
+    ] {
+        let mut playback = start(PING);
+        let mut lines = Lines::new(&playback);
+        play_to(&mut playback, 2500, &mut lines);
+        change(&mut playback, &format!("{first}}}}}"), &mut lines);
+        play_to(&mut playback, 2500, &mut lines);
+        change(&mut playback, &delays("50ms"), &mut lines);
+        play_to(&mut playback, 2510, &mut lines);
+        change(&mut playback, &format!("{second}}}}}"), &mut lines);
+        play_to(&mut playback, 2600, &mut lines);
+        let expected = playback.simulation().expected();
+        assert_eq!(
+            !expected.unpredictable.is_empty(),
+            is_unpredictable,
+            "{first}"
+        );
+        assert_eq!(
+            names(&playback, &expected.uncounted_pings),
+            ["phone-1"],
+            "{first}"
+        );
+    }
+}
+
 /// What is on its way then is not missing, although the data sessions were open before the delays came.
 #[test]
 fn packets_can_be_on_their_way_after_short_delays_came_later() {

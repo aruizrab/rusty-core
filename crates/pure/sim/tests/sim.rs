@@ -163,6 +163,7 @@ impl Observer<TestNode> for Log {
             time,
             node,
             ref kind,
+            is_excused: _,
         } = event;
         let origin = Origin {
             id,

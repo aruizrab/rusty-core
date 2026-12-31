@@ -5,7 +5,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use rusty_core_node::{EventId, EventKind, FaultEffect, NodeId, RunEvent, Time};
+use rusty_core_node::{EventKind, FaultEffect, NodeId, RunEvent, Time};
 use rusty_core_scenario::{LimitChange, NamedStep, Scenario};
 use rusty_core_setup::{Event, Message, Simulation, StepEvent, Timer, phone_supi};
 use rusty_core_types::Snssai;
@@ -87,9 +87,8 @@ struct Excuses {
     misbehaved: bool,
     /// How many of the slices that have gone away had done so.
     gone: usize,
-    /// The report itself, if none of these is the reason, and it is about an order. With short delays, only the
-    /// simulation knows whether this order met another one.
-    alone: Option<EventId>,
+    /// With short delays, what it was told had met another order.
+    has_met: bool,
 }
 
 /// What has to be remembered of a run.
@@ -185,25 +184,23 @@ impl Seen {
                 _ => {}
             },
             EventKind::Reported(Event::Phone(report)) => {
-                self.phone(event.node, (event.id, event.time), report);
+                self.phone(event, report);
             }
             _ => {}
         }
     }
 
-    fn phone(&mut self, phone: NodeId, (id, time): (EventId, Time), report: &ue::Event) {
+    fn phone(&mut self, event: &RunEvent<'_, Message, Timer, Event>, report: &ue::Event) {
         if let Some(undone) = Undone::of(report) {
-            let struck = self.limited || !self.struck.is_empty();
-            let misbehaved = self.misbehaved.contains(&phone);
-            let is_order = !matches!(undone, Undone::Burst | Undone::Replay);
+            let phone = event.node;
             let excuses = Excuses {
-                struck,
-                misbehaved,
+                struck: self.limited || !self.struck.is_empty(),
+                misbehaved: self.misbehaved.contains(&phone),
                 gone: self.gone.len(),
-                alone: (is_order && !struck && !misbehaved).then_some(id),
+                has_met: event.is_excused,
             };
             let entry = self.undone.entry((phone, undone, excuses));
-            entry.or_insert((time, 0)).1 += 1;
+            entry.or_insert((event.time, 0)).1 += 1;
         }
     }
 
@@ -349,25 +346,16 @@ impl Seen {
             let slice = expected.slice_that_goes_away(node);
             undone == Undone::Burst
                 || excuses.struck
+                || excuses.has_met
                 || (excuses.misbehaved && undone != Undone::Replay)
                 || slice.is_some_and(|slice| gone.contains(&slice))
         };
-        let mut found: BTreeMap<_, (Time, u64)> = BTreeMap::new();
         for (&(node, undone, excuses), &(first, times)) in &self.undone {
-            let has_met = excuses
-                .alone
-                .is_some_and(|id| expected.cut_off.contains(&id));
-            let is_open = is_excused(node, undone, excuses) || has_met;
-            let alone = None;
-            let kind = (node, undone, Excuses { alone, ..excuses }, is_open);
-            // They come in the order in which they happened.
-            found.entry(kind).or_insert((first, 0)).1 += times;
-        }
-        for ((node, undone, _, is_open), (first, times)) in found {
             // The core is not to serve these, so they cannot do most of what they are told.
             if expected.is_refused(node) {
                 continue;
             }
+            let is_open = is_excused(node, undone, excuses);
             let found = if is_open { &mut notes } else { &mut problems };
             found.add(|| {
                 let (node, text) = (node_name(names, node), undone.text());
