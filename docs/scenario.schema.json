@@ -1630,6 +1630,10 @@
       "additionalProperties": false,
       "description": "What cells and links can carry, and what core functions can do. Everything that is absent has no limit, and takes no time.",
       "properties": {
+        "based_on": {
+          "$ref": "#/$defs/ProfileName",
+          "description": "The preset whose numbers are written out here. This only informs."
+        },
         "cell": {
           "$ref": "#/$defs/CellLimits",
           "description": "What each cell can carry."
@@ -1652,6 +1656,10 @@
         "links": {
           "$ref": "#/$defs/Links",
           "description": "What the links can carry that the messages between nodes use."
+        },
+        "preset": {
+          "$ref": "#/$defs/ProfileName",
+          "description": "Ready-made limits and their version, such as `normal_day/1`. The command `rusty-core presets` lists them. Each\nnumber here counts instead of that of the preset, and `none` takes one away."
         },
         "scale": {
           "$ref": "#/$defs/Scale",

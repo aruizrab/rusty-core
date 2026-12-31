@@ -56,7 +56,8 @@ before, so is every file but `host.json`, which the manifest leaves out for this
 reason.
 
 A scenario that uses [presets](presets.md) is there a second time, as `scenario-full.yaml`: each profile has all of its values
-and says with `based_on` which preset they come from. Presets that a group names directly are profiles there too. This
+and says with `based_on` which preset they come from. Presets that a group names directly are profiles there too, and
+`limits` have all of their numbers. This
 file has the same hash and gives the same events, so you can see what each phone was without looking up a preset. The
 manifest is another one, because the files of the two recordings differ.
 

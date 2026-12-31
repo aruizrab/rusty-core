@@ -22,6 +22,7 @@ use crate::{
     events::TIMELINE,
     faults::{DATA_NETWORK, UPF},
     groups::traffic_end,
+    limit_presets,
     limits::Scaled as _,
     spanned::Spanned,
     yaml::Node,
@@ -527,7 +528,12 @@ fn read_folded(yaml: &str) -> Result<File, Vec<Problem>> {
 }
 
 fn read_file(tree: &Node) -> Result<File, Vec<Problem>> {
-    let mut file: File = read_type(tree).map_err(|problem| vec![problem])?;
+    let limits = limit_presets::merged(tree).map_err(|(at, message)| vec![problem(at, message)])?;
+    let mut file: File = match limits {
+        Some(limits) => read_type(&tree.with("limits", limits)),
+        None => read_type(tree),
+    }
+    .map_err(|problem| vec![problem])?;
     if file.format.value != FORMAT {
         // Whoever calls this says more about it.
         return Err(Vec::new());
@@ -554,6 +560,7 @@ pub(crate) fn parse_with_hints(yaml: &str) -> Result<(Scenario, Vec<Problem>), V
     let (file, problems) = read_scenario(yaml)?;
     checked(&file, problems)?;
     let mut hints = Problems::default();
+    file.limit_hints(&mut hints);
     file.profile_hints(&mut hints);
     file.reach_hints(&mut hints);
     file.contract_hints(&mut hints);
@@ -644,13 +651,16 @@ pub(crate) fn read_tree(yaml: &str) -> Result<Node, Problem> {
 fn read_type<T: DeserializeOwned>(tree: &Node) -> Result<T, Problem> {
     tree.read().map_err(|wrong| {
         let (at, message) = wrong.into_parts();
-        let at = at.unwrap_or(tree.referenced);
-        Problem {
-            line: at.line().max(1),
-            column: at.column().max(1),
-            message,
-        }
+        problem(at.unwrap_or(tree.referenced), message)
     })
+}
+
+fn problem(at: Location, message: String) -> Problem {
+    Problem {
+        line: at.line().max(1),
+        column: at.column().max(1),
+        message,
+    }
 }
 
 /// Reads a file without looking for contradictions. Fails at the first thing that it does not

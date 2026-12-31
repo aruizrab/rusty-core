@@ -1790,6 +1790,21 @@ gnbs:
       links: {n3: {rate: 100Mbps}}
 ```
 
+**You need no numbers of your own.** `preset` names ready-made limits: `normal_day/1`, `crowded_place/1` or
+`small_core/1`. [Presets](presets.md#ready-made-limits) says what each stands for, how close it comes to real networks and
+what it cannot show. Whatever else is in `limits` counts instead of what the preset says, one number at a time, and `none`
+takes one away:
+
+```yaml
+limits:
+  preset: crowded_place/1
+  cell: {uplink: 10Mbps} # Everything else of the cell stays.
+  links: {n3: {rate: none}}
+```
+
+The queues of the preset stay, so a gNB or a step can set a rate again. Without one, as here on `n3`, nothing waits.
+What a preset says about `upf` holds for each of [several UPFs](#upfs-and-servers). A gNB has no preset of its own.
+
 `cell` holds for the cell of each gNB:
 
 | Key | Says | If absent |
@@ -1848,8 +1863,8 @@ of its own. A packet takes as long as the slower of `packets` and `rate` says:
   function slower.
 - **A message that takes less time can overtake another one** in a function that handles several at once.
 - **A function that restarts loses what waits in it.** What is still on its way to it arrives.
-- **A queue needs a rate**, or a time in a function, because nothing waits without one. On N3, the gNB or the UPF can have it for a queue of the other, but one
-  in the section needs its rate there too. For a step, another step can set it. A rate without a queue loses nothing, but the longer it is
+- **A queue needs a rate**, or a time in a function, because nothing waits without one. On N3, the gNB or the UPF can have it for a queue of the other.
+  `validate` says so if nothing in the file can set one, and a step where that is so is wrong. A rate without a queue loses nothing, but the longer it is
   too much, the longer everything waits.
 - **Signaling goes before user packets** in cells and on links. In cells, there is [more order](#who-goes-first-in-a-full-cell).
 - **`full_after`** in `limits` says after how long something that waits makes a limit [count as
@@ -1870,7 +1885,8 @@ of its own. A packet takes as long as the slower of `packets` and `rate` says:
   [refuses data sessions](#data-sessions-that-the-core-refuses), and the others
   [ask these two to hold back](#functions-that-ask-others-to-hold-back). Traffic goes on as before, also if much
   of it gets lost.
-- **There is no measurement behind these numbers.** Choose what fits your study. For the reasons behind the model, see
+- **There is no measurement behind the numbers on this page.** Those of the [presets](presets.md#ready-made-limits) have
+  sources, or choose what fits your study. For the reasons behind the model, see
   [ADR 22](adr/0022-limits-and-congestion.md).
 
 As with faults, `sim` cannot say what should come out of a run with limits. So it exits with 0, and says what would be
@@ -2418,7 +2434,7 @@ The hash identifies what a scenario means. It stays the same when you change:
 - formatting, comments or the order of keys, names, slices, interfaces and formats;
 - how a time is written, such as `1s` or `1000ms`;
 - whether a default is spelled out;
-- whether a profile names a [preset](presets.md) or has the same values itself;
+- whether a profile or `limits` names a [preset](presets.md) or has the same values itself;
 - the shares of [profiles](#profiles), if each still has the same number of phones;
 - how a mix of [contracts](#contracts) is written, such as `[basic, fast]` or both with `"50%"`.
 

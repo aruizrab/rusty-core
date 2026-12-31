@@ -1,53 +1,132 @@
-//! Profiles that ship with this program, and how a file changes them.
+//! Profiles and limits that ship with this program, and how a file changes them.
 //!
-//! `docs/adr/0021-phone-profiles.md` has the rules.
+//! `docs/adr/0021-phone-profiles.md` has the rules, and `docs/adr/0022-limits-and-congestion.md` for limits.
 
 use rusty_core_types::collections::BTreeMap;
 use serde_json::Value;
 use serde_saphyr::Location;
 
-use crate::ProfileName;
 use crate::file::{Problems, read_tree};
 use crate::yaml::{Entry, Map, Node, Wrong, Yaml, write_map};
+use crate::{ProfileName, limit_presets};
 
 /// A preset, to show how a name is written.
 pub(crate) const EXAMPLE: &str = "simple_phone/1";
 
 /// The file of each preset. All versions of one follow each other, the newest last.
-const FILES: [(&str, &str); 8] = [
+const FILES: [(&str, Kind, &str); 11] = [
     (
         "camera_drone/1",
+        Kind::Profile,
         include_str!("../presets/camera_drone-1.yaml"),
     ),
     (
+        "crowded_place/1",
+        Kind::Limits,
+        include_str!("../presets/crowded_place-1.yaml"),
+    ),
+    (
         "factory_sensor/1",
+        Kind::Profile,
         include_str!("../presets/factory_sensor-1.yaml"),
     ),
     (
+        "normal_day/1",
+        Kind::Limits,
+        include_str!("../presets/normal_day-1.yaml"),
+    ),
+    (
         "simple_camera/1",
+        Kind::Profile,
         include_str!("../presets/simple_camera-1.yaml"),
     ),
     (
         "simple_phone/1",
+        Kind::Profile,
         include_str!("../presets/simple_phone-1.yaml"),
     ),
     (
         "simple_sensor/1",
+        Kind::Profile,
         include_str!("../presets/simple_sensor-1.yaml"),
     ),
     (
+        "small_core/1",
+        Kind::Limits,
+        include_str!("../presets/small_core-1.yaml"),
+    ),
+    (
         "smart_meter/1",
+        Kind::Profile,
         include_str!("../presets/smart_meter-1.yaml"),
     ),
     (
         "traffic_camera/1",
+        Kind::Profile,
         include_str!("../presets/traffic_camera-1.yaml"),
     ),
     (
         "vehicle_tracker/1",
+        Kind::Profile,
         include_str!("../presets/vehicle_tracker-1.yaml"),
     ),
 ];
+
+/// What a preset can be for.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Kind {
+    Profile,
+    Limits,
+}
+
+impl Kind {
+    /// The names of all of them.
+    fn names(self) -> Vec<&'static str> {
+        let files = FILES.iter().filter(|(_, kind, _)| *kind == self);
+        files.map(|(name, ..)| *name).collect()
+    }
+
+    /// Whether there is one with this name.
+    fn has(self, name: &str) -> bool {
+        let mut files = FILES.iter();
+        files.any(|(other, kind, _)| *other == name && *kind == self)
+    }
+
+    /// What to say about one that does not exist, or that is for something else.
+    fn unknown(self, name: &str) -> String {
+        let (own, other) = match self {
+            Self::Profile => ("a profile", Self::Limits),
+            Self::Limits => ("`limits`", Self::Profile),
+        };
+        if other.has(name) {
+            let all = self.names().join(", ");
+            return format!("{name} is no preset for {own}, only {all}");
+        }
+        unknown_among(name, &self.names())
+    }
+
+    /// What to say if there is no such preset of this kind.
+    pub(crate) fn unknown_one(self, name: &ProfileName) -> Option<String> {
+        (!self.has(name.as_str())).then(|| self.unknown(name.as_str()))
+    }
+
+    /// The newest version of this preset, if it is another one.
+    pub(crate) fn newer(self, name: &ProfileName) -> Option<&'static str> {
+        newer_among(name.as_str(), &self.names())
+    }
+
+    /// Its values, as they are in our file.
+    ///
+    /// # Errors
+    ///
+    /// Says which ones there are.
+    pub(crate) fn values(self, name: &str) -> Result<Node, String> {
+        let mut files = FILES.iter();
+        let file = files.find(|(other, kind, _)| *other == name && *kind == self);
+        let values = file.and_then(|(.., file)| parse(file)?.value.get("values").cloned());
+        values.ok_or_else(|| self.unknown(name))
+    }
+}
 
 /// The keys in a profile that hold things by their names. A profile that has a preset changes each
 /// of these alone, and all other keys as a whole.
@@ -62,7 +141,7 @@ const NOTHING: &str = "none";
 pub struct Preset {
     /// Its name with its version, such as `simple_phone/1`.
     pub name: &'static str,
-    /// What it is for: `profile`.
+    /// What it is for: `profile` or `limits`.
     pub kind: String,
     /// What it stands for, in a few words.
     pub about: String,
@@ -76,7 +155,7 @@ pub struct Preset {
 impl Preset {
     /// All of them, sorted by name, the newest version of each last.
     pub fn all() -> impl Iterator<Item = Self> {
-        FILES.iter().filter_map(|(name, file)| {
+        FILES.iter().filter_map(|(name, _, file)| {
             let file = parse(file)?;
             let mut values = String::new();
             write_map(entries(file.value.get("values")?), 0, &mut values);
@@ -100,13 +179,13 @@ impl Preset {
     pub fn find(name: &str) -> Result<Self, String> {
         let mut all = Self::all();
         all.find(|preset| preset.name == name)
-            .ok_or_else(|| unknown(name))
+            .ok_or_else(|| unknown_among(name, &FILES.map(|(name, ..)| name)))
     }
 
-    /// The same as a profile that somebody can put into a file. It says in comments what it is and
+    /// The same as a profile or as `limits` that somebody can put into a file. It says in comments what it is and
     /// where its values come from.
     #[must_use]
-    pub fn as_profile(&self) -> String {
+    pub fn as_yaml(&self) -> String {
         let Self {
             name,
             about,
@@ -165,10 +244,6 @@ fn split(name: &str) -> (&str, Option<u32>) {
 }
 
 /// What to say about a preset that does not exist.
-fn unknown(name: &str) -> String {
-    unknown_among(name, &FILES.map(|(name, _)| name))
-}
-
 fn unknown_among(name: &str, all: &[&str]) -> String {
     let of_name = all.iter().filter(|other| split(other).0 == split(name).0);
     let of_name: Vec<_> = of_name.copied().collect();
@@ -181,17 +256,6 @@ fn unknown_among(name: &str, all: &[&str]) -> String {
         Some(_) => format!("there is no preset {name}, only {of_name}"),
         None => format!("a preset needs its version, so write {of_name}"),
     }
-}
-
-/// What to say if there is no such preset.
-pub(crate) fn unknown_one(name: &ProfileName) -> Option<String> {
-    let is_known = FILES.iter().any(|(other, _)| *other == name.as_str());
-    (!is_known).then(|| unknown(name.as_str()))
-}
-
-/// The newest version of this preset, if it is another one.
-pub(crate) fn newer(name: &ProfileName) -> Option<&'static str> {
-    newer_among(name.as_str(), &FILES.map(|(name, _)| name))
 }
 
 fn newer_among<'a>(name: &str, all: &[&'a str]) -> Option<&'a str> {
@@ -238,9 +302,7 @@ impl Presets {
         let mut values = if let Some(values) = self.read.get(name) {
             values.clone()
         } else {
-            let file = FILES.iter().find(|(other, _)| *other == name);
-            let values = file.and_then(|(_, file)| parse(file)?.value.get("values").cloned());
-            let values = values.ok_or_else(|| unknown(name))?;
+            let values = Kind::Profile.values(name)?;
             self.read.insert(name.to_owned(), values.clone());
             values
         };
@@ -414,13 +476,7 @@ fn written_out(yaml: &str) -> Option<String> {
         if profile.value.get("preset").is_some() {
             has_changed = true;
             profile = presets.merge(profile, &mut problems)?.node;
-            let Yaml::Map(keys) = &mut profile.value else {
-                return None;
-            };
-            // It comes first.
-            let place = keys.iter().position(|(key, _)| key.name() == "preset")?;
-            let (_, name) = keys.remove(place);
-            keys.insert(0, (Node::plain(BASED_ON), name));
+            is_based_on(&mut profile)?;
         }
         profiles.push((name.clone(), profile));
     }
@@ -432,15 +488,24 @@ fn written_out(yaml: &str) -> Option<String> {
         }
         profiles.push((Node::plain(&*name), profile));
     }
-    if !has_changed {
+    let limits = limit_presets::merged(&file).ok()?;
+    if !has_changed && limits.is_none() {
         return None;
     }
     let Yaml::Map(sections) = &mut file.value else {
         return None;
     };
+    if let Some(mut limits) = limits
+        && let Some((_, place)) = sections.iter_mut().find(|(key, _)| key.name() == "limits")
+    {
+        is_based_on(&mut limits)?;
+        *place = limits;
+    }
     let profiles = Node::map(profiles);
     let place = |name| sections.iter().position(|(key, _)| key.name() == name);
-    if let Some(place) = place("profiles") {
+    if !has_changed {
+        // Only the limits had a preset.
+    } else if let Some(place) = place("profiles") {
         sections.get_mut(place)?.1 = profiles;
     } else {
         let place = place("phones").into_iter().chain(place("groups")).min()?;
@@ -454,6 +519,17 @@ fn written_out(yaml: &str) -> Option<String> {
 
 /// The key that replaces `preset` once a preset is written out.
 const BASED_ON: &str = "based_on";
+
+/// Says that something was made from its preset instead of naming it. That comes first.
+fn is_based_on(written: &mut Node) -> Option<()> {
+    let Yaml::Map(keys) = &mut written.value else {
+        return None;
+    };
+    let place = keys.iter().position(|(key, _)| key.name() == "preset")?;
+    let (_, name) = keys.remove(place);
+    keys.insert(0, (Node::plain(BASED_ON), name));
+    Some(())
+}
 
 /// The names of the profiles in a mix.
 fn names_in(mix: &Node) -> Vec<String> {
@@ -479,7 +555,7 @@ mod tests {
     fn files() -> impl Iterator<Item = (&'static str, Node)> {
         FILES
             .iter()
-            .map(|(name, file)| (*name, parse(file).expect("valid YAML")))
+            .map(|(name, _, file)| (*name, parse(file).expect("valid YAML")))
     }
 
     fn values(file: &Node) -> &Node {
@@ -498,20 +574,28 @@ mod tests {
                 .expect("text")
         });
         let files: BTreeSet<_> = files.filter(|file| file != "checksums.txt").collect();
-        let named = FILES.map(|(name, _)| format!("{}.yaml", name.replace('/', "-")));
+        let named = FILES.map(|(name, ..)| format!("{}.yaml", name.replace('/', "-")));
         assert_eq!(files, BTreeSet::from(named));
-        for (name, file) in FILES {
+        for (name, _, file) in FILES {
             let path = format!("{directory}/{}.yaml", name.replace('/', "-"));
             assert_eq!(std::fs::read_to_string(path).expect("a file"), file);
             assert!(ProfileName::try_from(name.to_owned()).is_ok(), "{name}");
         }
-        assert!(FILES.is_sorted_by_key(|(name, _)| split(name)));
+        assert!(FILES.is_sorted_by_key(|(name, ..)| split(name)));
         assert_eq!(
             Preset::all().count(),
             FILES.len(),
             "each has all that it needs"
         );
         assert!(Preset::find(EXAMPLE).is_ok());
+        for preset in Preset::all() {
+            let kind = if preset.kind == "limits" {
+                Kind::Limits
+            } else {
+                Kind::Profile
+            };
+            assert!(kind.has(preset.name), "{}", preset.name);
+        }
     }
 
     /// See `scripts/check-presets.sh`.

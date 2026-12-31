@@ -336,11 +336,6 @@ fn rejects_limits_that_make_no_sense() {
         ("cell: {downlink: \"50%\"}", "\"50%\"", share),
         ("cell: {downlink: 1Mbps, queue: 1999B}", "1999B", small),
         ("cell: {downlink: 1Mbps, queue: 2000}", "2000", size),
-        (
-            "cell: {queue: 2kB}",
-            "2kB",
-            "nothing ever waits here without `downlink` or `uplink`, so this queue does nothing",
-        ),
     ] {
         rejects(&with(CELL, cell), word, message);
     }
@@ -349,8 +344,8 @@ fn rejects_limits_that_make_no_sense() {
     let xn = "`xn` needs the section `radio`, because only moving phones need it";
     let yaml = with(N3, &format!("{N3}\n    xn: {{delay: 1ms}}"));
     rejects(&yaml, "1ms", xn);
-    let alone = "nothing ever waits here without `rate`, so this queue does nothing";
-    rejects(&with("n2: {delay: 5ms}", "n2: {queue: 5kB}"), "5kB", alone);
+    let yaml = with("n2: {delay: 5ms}", "n2: {queue: 1kB}");
+    rejects(&yaml, "1kB", small);
 }
 
 #[test]

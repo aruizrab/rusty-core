@@ -30,6 +30,11 @@ fn parse(yaml: &str) -> Scenario {
     Scenario::parse(yaml).unwrap_or_else(|problems| panic!("{problems:?}\n{yaml}"))
 }
 
+/// The presets for phones.
+fn profiles() -> impl Iterator<Item = Preset> {
+    Preset::all().filter(|preset| preset.kind == "profile")
+}
+
 /// What is at the place of each problem, and its message.
 fn problems(yaml: &str) -> Vec<(String, String)> {
     let found = Scenario::parse(yaml).expect_err(yaml).into_iter();
@@ -64,7 +69,7 @@ fn same(changed: &str, plain: &str) {
 
 #[test]
 fn each_preset_is_the_same_as_its_printed_values() {
-    for preset in Preset::all() {
+    for preset in profiles() {
         let with_preset = with(&format!("p: {{preset: {}}}", preset.name), "profile: p");
         let values = preset.values.replace('\n', "\n    ");
         let own = with("", "profile: p");
@@ -232,7 +237,7 @@ fn a_profile_changes_its_preset() {
 
 #[test]
 fn says_what_is_wrong_in_a_change() {
-    let all: Vec<_> = Preset::all().map(|preset| preset.name).collect();
+    let all: Vec<_> = profiles().map(|preset| preset.name).collect();
     let all = all.join(", ");
     for (profile, at, message) in [
         (
@@ -417,7 +422,7 @@ fn no_preset_relies_on_a_default() {
             .unwrap_or_else(|| panic!("no keys of {of}"));
         keys.clone()
     };
-    for preset in Preset::all() {
+    for preset in profiles() {
         let name = preset.name;
         let values: Value = serde_saphyr::from_str(&preset.values).unwrap();
         for key in keys("ProfileFile").keys() {
@@ -443,8 +448,8 @@ fn the_documentation_has_each_preset() {
     let page = include_str!("../../../../docs/presets.md");
     let (_, presets) = page.split_once("\n## The presets\n").unwrap();
     let expected = Preset::all().map(|preset| {
-        let profile = preset.as_profile();
-        format!("\n### `{}`\n\n```yaml\n{profile}```\n", preset.name)
+        let printed = preset.as_yaml();
+        format!("\n### `{}`\n\n```yaml\n{printed}```\n", preset.name)
     });
     assert_eq!(presets, expected.collect::<String>());
 }
