@@ -7,6 +7,7 @@ use std::time::Duration;
 use rusty_core_codec::{
     gtpu::{self, Packet},
     nas::sm::PduAddress,
+    session::SessionType,
 };
 use rusty_core_gnb::{self as gnb, Command, Gnb};
 use rusty_core_node::{EventKind, NodeId, Observer, RunEvent, Time};
@@ -729,6 +730,120 @@ fn a_phone_leaves_its_second_gnbs_quickly() {
     }
 }
 
+/// Nor does a phone have to wait. The core is slower than the gNBs, so a session has left a second gNB before the core
+/// could send its packets there, and no end marker of the UPF comes there.
+#[test]
+fn a_phone_does_not_wait_for_a_gnb_that_the_upf_never_used() {
+    for (delays, gaps) in [([1, 1, 1, 30], [1, 15, 40]), ([7, 3, 5, 5], [8, 10, 12])] {
+        let yaml = with_delays(delays);
+        for (pause, second) in gaps
+            .into_iter()
+            .flat_map(|gap| [Some("middle"), None].map(|second| (gap, second)))
+        {
+            for last in (1..58).step_by(3) {
+                let mut simulation = simulation(&yaml);
+                let [phone, east, middle] =
+                    ["bus-1", "east", "middle"].map(|name| node(&simulation, name));
+                let add = |gnb| Command::AddSecond {
+                    phone,
+                    gnb,
+                    sessions: vec![],
+                };
+                let release = Command::ReleaseSecond { phone };
+                let mut steps = vec![(5000, add(east))];
+                if second.is_some() {
+                    steps.push((5000 + pause, add(middle)));
+                    steps.push((5000 + pause + last, release));
+                } else {
+                    steps.push((5000 + pause, release.clone()));
+                    steps.push((5000 + 2 * pause, add(east)));
+                    steps.push((5000 + 2 * pause + last, release));
+                }
+                let case = format!("{delays:?} {pause} {second:?} {last}");
+                nobody_waits(&mut simulation, steps, &case);
+            }
+        }
+    }
+}
+
+/// A session comes back and goes on to the next gNB while the core is still busy with another one.
+#[test]
+fn a_session_changes_its_gnb_while_the_core_is_busy_with_another() {
+    for (delays, times) in [
+        ([7, 3, 5, 20], [20, 42, 57, 74]),
+        ([1, 1, 1, 30], [5, 25, 35, 60]),
+        ([1, 15, 1, 1], [20, 42, 57, 74]),
+    ] {
+        let yaml = with_delays(delays);
+        for shift in 0..20 {
+            let mut simulation = simulation(&yaml);
+            let [phone, east, middle] =
+                ["bus-1", "east", "middle"].map(|name| node(&simulation, name));
+            let [first, second] = [1, 2].map(|it| PduSessionId::new(it).expect("a valid number"));
+            let add = |gnb, session| Command::AddSecond {
+                phone,
+                gnb,
+                sessions: vec![session],
+            };
+            let give = Command::MoveSessions {
+                phone,
+                to_second: vec![first],
+                to_first: vec![],
+            };
+            let release = Command::ReleaseSecond { phone };
+            let [give_at, back_at, next_at, end_at] = times.map(|it| 5500 + it);
+            let steps = vec![
+                (5500, add(middle, second)),
+                (give_at, give),
+                (back_at + shift, release.clone()),
+                (next_at + shift, add(east, first)),
+                (end_at + shift, release),
+            ];
+            open_second_session(&mut simulation, phone);
+            nobody_waits(&mut simulation, steps, &format!("{delays:?} {shift}"));
+        }
+    }
+}
+
+/// The west gets these commands at these times, and every ping is answered soon.
+fn nobody_waits(simulation: &mut Simulation, steps: Vec<(u64, Command)>, case: &str) {
+    let [phone, west] = ["bus-1", "west"].map(|name| node(simulation, name));
+    let mut all = PingCount::default();
+    for (time, command) in steps {
+        ping_until(simulation, phone, time, 1, &mut all);
+        let message = gnb::Message::Command(command).into();
+        simulation.sim.send(west, west, message, &mut all);
+    }
+    ping_until(simulation, phone, 6200, 1, &mut all);
+    let slowest = all.are_complete(simulation, case);
+    assert!(slowest < Duration::from_millis(300), "{case} {slowest:?}");
+}
+
+fn open_second_session(simulation: &mut Simulation, phone: NodeId) {
+    let mut all = PingCount::default();
+    simulation
+        .sim
+        .run_until(Time::from_nanos(4_900_000_000), &mut all);
+    let open = ue::Command::OpenSession {
+        session: PduSessionId::new(2).expect("a valid number"),
+        session_type: SessionType::Ipv4,
+        dnn: None,
+    };
+    simulation.sim.send(phone, phone, open.into(), &mut all);
+}
+
+/// All gNBs are connected, and everything on N3, N2, Xn and N4 takes this many milliseconds.
+fn with_delays(delays: [u64; 4]) -> String {
+    let mut yaml = connected();
+    for (name, by) in ["n3", "n2", "xn", "n4"].into_iter().zip(delays) {
+        let delay = format!("{{interface: {name}}}, do: delay, by: ");
+        let (before, after) = yaml.split_once(&delay).expect("a delay");
+        let (_, after) = after.split_once("ms").expect("a time");
+        yaml = format!("{before}{delay}{by}ms{after}");
+    }
+    yaml
+}
+
 /// The slow network, but all gNBs are connected to each other.
 fn connected() -> String {
     let yaml = slow_network().replace("    xn: [east]\n", "");
@@ -741,30 +856,34 @@ fn node(simulation: &Simulation, name: &str) -> NodeId {
     *names.find(|(_, it)| *it == name).expect("a node").0
 }
 
-/// How many pings a phone sent and how many answers it got.
+/// How many pings a phone sent, how many answers it got, and how long the slowest took.
 #[derive(Default)]
 struct PingCount {
     phone: Option<NodeId>,
     sent: u32,
     answered: u32,
+    slowest: Duration,
 }
 
 impl Observer<AnyNode> for PingCount {
     fn event(&mut self, event: &RunEvent<'_, Message, Timer, Event>) {
-        let is_answer = matches!(
-            event.kind,
-            EventKind::Reported(Event::Phone(ue::Event::PingAnswered { .. }))
-        );
-        self.answered += u32::from(is_answer && self.phone == Some(event.node));
+        if let EventKind::Reported(Event::Phone(ue::Event::PingAnswered { after, .. })) = event.kind
+            && self.phone == Some(event.node)
+        {
+            self.answered += 1;
+            self.slowest = self.slowest.max(*after);
+        }
     }
 }
 
 impl PingCount {
-    fn are_complete(mut self, simulation: &mut Simulation, case: &str) {
+    /// Returns how long the slowest answer took.
+    fn are_complete(mut self, simulation: &mut Simulation, case: &str) -> Duration {
         let end = simulation.sim.now().after(Duration::from_secs(5));
         simulation.sim.run_until(end, &mut self);
         assert!(self.sent > 500, "{case}");
         assert_eq!(self.answered, self.sent, "{case}");
+        self.slowest
     }
 }
 

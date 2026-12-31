@@ -126,6 +126,10 @@ impl Gnb {
             gtpu::Message::Data(_) | gtpu::Message::EndMarker => {
                 let is_end = packet.message == gtpu::Message::EndMarker;
                 let mut known = self.downlink(link, packet.teid);
+                if is_end && known.is_none() {
+                    // The first gNB speaks for the UPF (see `paths.rs`).
+                    known = self.downlink(Link::N3, packet.teid);
+                }
                 if self.forwards.has_replaced() && !is_end {
                     known = self.newest(link, packet.teid, known, ctx.now());
                 }
@@ -331,7 +335,7 @@ impl Gnb {
         let Some(PduSessionContainer::Downlink(about)) = packet.container else {
             return;
         };
-        if self.keeps_packet(ran_id, downlink, datagram, ctx) {
+        if self.keeps_packet(ran_id, session, datagram, ctx) {
             return;
         }
         let place = (ran_id, session, about.qfi);

@@ -22,7 +22,7 @@ use rusty_core_codec::{
     xnap::CauseRadioNetwork as OnXnCause,
 };
 use rusty_core_node::{NodeId, Time, TimerId};
-use rusty_core_types::Teid;
+use rusty_core_types::PduSessionId;
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -75,8 +75,8 @@ struct Resting {
 enum Held {
     /// A message of the AMF.
     N2(Vec<u8>),
-    /// A packet from this tunnel.
-    N3(Teid, TunnelDatagram),
+    /// A packet for this session. Its tunnel can change meanwhile.
+    N3(PduSessionId, TunnelDatagram),
     /// What the operator wants.
     Command(Command),
     /// The phone was quiet for so long that its connection has to end.
@@ -270,11 +270,11 @@ impl Gnb {
         is_meant && self.hold(id, || Held::N2(octets.to_vec()), ctx)
     }
 
-    /// The same for a packet from this tunnel.
+    /// The same for a packet for this session.
     pub(crate) fn keeps_packet(
         &mut self,
         id: RanUeNgapId,
-        tunnel: Teid,
+        session: PduSessionId,
         datagram: &TunnelDatagram,
         ctx: &mut Ctx<'_>,
     ) -> bool {
@@ -288,7 +288,7 @@ impl Gnb {
             self.miss_packet(phone, datagram, DropReason::Resting, ctx);
             return true;
         }
-        self.hold(id, || Held::N3(tunnel, datagram.clone()), ctx)
+        self.hold(id, || Held::N3(session, datagram.clone()), ctx)
     }
 
     /// The same for what the operator wants.
@@ -450,8 +450,10 @@ impl Gnb {
         for held in held {
             match held {
                 Held::N2(octets) => self.handle_n2(&octets, ctx),
-                Held::N3(tunnel, datagram) => {
-                    if let Ok(packet) = Packet::decode(&datagram.octets) {
+                Held::N3(session, datagram) => {
+                    let tunnel = self.sessions.get(id, session).map(|data| data.downlink);
+                    let packet = Packet::decode(&datagram.octets).ok();
+                    if let Some((tunnel, packet)) = tunnel.zip(packet) {
                         self.receive_for_phone(tunnel, &packet, &datagram, ctx);
                     }
                 }

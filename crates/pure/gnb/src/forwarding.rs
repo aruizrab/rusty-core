@@ -97,6 +97,10 @@ struct Away {
     /// last thing to pass on.
     #[serde(default)]
     ends_with_old: bool,
+    /// The tunnel for the UPF there, if the UPF never hears of it although it could have. The end marker of
+    /// this gNB is the last thing in both then.
+    #[serde(default)]
+    unused_there: Option<Teid>,
     /// Once the phone is known to be there.
     timer: Option<TimerId>,
 }
@@ -346,6 +350,7 @@ impl Gnb {
                     tunnel: teid,
                     flows: wanted.flows.clone(),
                     ends_with_old: self.is_unused(id, session),
+                    unused_there: None,
                     timer: None,
                 };
                 self.forwards.away.insert(data.downlink, away);
@@ -370,6 +375,7 @@ impl Gnb {
             tunnel,
             flows,
             ends_with_old,
+            unused_there: None,
             timer: None,
         };
         self.forwards.away.insert(downlink, away);
@@ -422,6 +428,7 @@ impl Gnb {
                     tunnel: teid,
                     flows,
                     ends_with_old: self.is_unused(id, session),
+                    unused_there: None,
                     timer: None,
                 };
                 self.forwards.away.insert(data.downlink, away);
@@ -701,7 +708,27 @@ impl Gnb {
         };
         let (link, to) = away.to;
         ctx.send(to, link.message(datagram));
+        if let Some(there) = away.unused_there
+            && packet.message == gtpu::Message::EndMarker
+        {
+            send_end(to, there, ctx);
+        }
         true
+    }
+
+    /// The UPF never hears of this tunnel of the other gNB, so nothing comes there after the packets that this
+    /// gNB passes on. The other one has to know that, because it can have to pass them on as well.
+    pub(crate) fn end_unused(
+        &mut self,
+        downlink: Teid,
+        (gnb, there): (NodeId, Teid),
+        ctx: &mut Ctx<'_>,
+    ) {
+        if let Some(away) = self.forwards.away.get_mut(&downlink) {
+            away.unused_there = Some(there);
+        } else {
+            send_end(gnb, there, ctx);
+        }
     }
 
     /// Whose packets in this tunnel go to another gNB.
@@ -791,6 +818,19 @@ impl Gnb {
             .of(id)
             .map(|(_, data)| data.downlink)
             .collect()
+    }
+}
+
+/// Tells another gNB that nothing more comes in this tunnel (TS 29.281 §7.3.2).
+fn send_end(gnb: NodeId, teid: Teid, ctx: &mut Ctx<'_>) {
+    let end = Packet {
+        teid,
+        sequence: None,
+        container: None,
+        message: gtpu::Message::EndMarker,
+    };
+    if let Ok(octets) = end.encode() {
+        ctx.send(gnb, Link::Xn.message(TunnelDatagram::new(octets)));
     }
 }
 

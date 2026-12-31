@@ -9,12 +9,14 @@
 
 mod common;
 
+use core::time::Duration;
+
 use common::{
     Bench, Did, GNB, OTHER_GNB, OTHER_PHONE, PHONE, THIRD_GNB, UPF, amf_id, arrive_with, config,
     connect, downlink_nas, flow, good, session, set_up,
     xn::{
-        CAPABILITIES, GUEST_KEY, THERE, about, after, confirm_all, connected, from_phone,
-        guest_request, guest_session, ready, with_session, xn,
+        CAPABILITIES, GUEST_KEY, THERE, about, after, confirm_all, connected, connected_as,
+        from_phone, guest_request, guest_session, ready, with_session, with_session_on, xn,
     },
 };
 use rusty_core_codec::{
@@ -23,19 +25,20 @@ use rusty_core_codec::{
     rrc::{self, SecondGnbCommand},
     traffic::{IpPacket, TunnelDatagram},
     xnap::{
-        self, AddedSession, AfterRelease, Cause, CauseRadioNetwork, Changed, Forwarding,
-        ForwardingAddresses, Outcome, PhoneChange, RefusedSession, SNodeAdditionRequest,
-        SNodeAdditionRequestAcknowledge, SNodeChangeRequired, SNodeModificationRequest,
-        SNodeModificationRequestAcknowledge, SNodeModificationRequestReject,
-        SNodeReconfigurationComplete, SNodeReleaseConfirm, SNodeReleaseRequest,
-        SNodeReleaseRequestAcknowledge, SNodeReleaseRequired, SessionForwarding, SessionToChange,
-        UeContextRelease, UeXnapId, XnSetupRequest, XnUAddressIndication,
+        self, Activity, ActivityNotification, AddedSession, AfterRelease, Cause, CauseRadioNetwork,
+        Changed, Forwarding, ForwardingAddresses, Outcome, PhoneChange, RefusedSession,
+        SNodeAdditionRequest, SNodeAdditionRequestAcknowledge, SNodeChangeRequired,
+        SNodeModificationRequest, SNodeModificationRequestAcknowledge,
+        SNodeModificationRequestReject, SNodeReconfigurationComplete, SNodeReleaseConfirm,
+        SNodeReleaseRequest, SNodeReleaseRequestAcknowledge, SNodeReleaseRequired,
+        SessionForwarding, SessionToChange, UeContextRelease, UeXnapId, XnSetupRequest,
+        XnUAddressIndication,
     },
 };
 use rusty_core_crypto::key;
-use rusty_core_gnb::{Command, Downlink, Event, Message, Uplink};
+use rusty_core_gnb::{Command, Config, Downlink, Event, Message, ResumeCause, Uplink};
 use rusty_core_node::NodeId;
-use rusty_core_types::Teid;
+use rusty_core_types::{STmsi, Teid};
 
 /// The identity of the phone at its second gNB.
 const IDENTITY: u16 = 9;
@@ -275,8 +278,12 @@ mod first {
     }
 
     fn stopped() -> SNodeReleaseRequestAcknowledge {
+        stopped_as(1)
+    }
+
+    fn stopped_as(first_id: u32) -> SNodeReleaseRequestAcknowledge {
         SNodeReleaseRequestAcknowledge {
-            first_id: UeXnapId(1),
+            first_id: UeXnapId(first_id),
             second_id: Some(THERE),
             diagnostics: None,
         }
@@ -451,9 +458,8 @@ mod first {
         assert_eq!(done, ["5 at third", "6 at third", "other, forget"]);
     }
 
-    /// The core has just been asked to send packets here again, so they go on from here.
-    #[test]
-    fn a_session_comes_back_and_leaves_again() {
+    /// The core has just been asked to send packets here again, but the phone has got a third gNB.
+    fn third_after_release() -> (Bench, Core) {
         let (mut bench, mut core) = moved();
         release(&mut bench, &mut core);
         says(&mut bench, OTHER_GNB, stopped());
@@ -461,12 +467,95 @@ mod first {
         let answer = with_two(2, vec![added(5, 7), added(6, 8)]);
         says(&mut bench, THIRD_GNB, answer);
         assert_eq!(uses_second(&mut bench, &mut core), [""; 0]);
+        (bench, core)
+    }
+
+    /// So the packets go on from here.
+    #[test]
+    fn a_session_comes_back_and_leaves_again() {
+        let (mut bench, mut core) = third_after_release();
         assert_eq!(other(&mut bench, packet(4, 1)), ["third gets 1 in 107"]);
         assert_eq!(other(&mut bench, end(4)), [""; 0]);
         let done = core.answers(&mut bench);
         assert_eq!(done, ["5 at own", "6 at own", "core, send 5:2/7 6:2/8"]);
         assert_eq!(upf(&mut bench, packet(3, 2)), ["third gets 2 in 107"]);
         assert_eq!(upf(&mut bench, end(3)), ["third gets end in 107"]);
+    }
+
+    /// The core was never asked to send packets to the third gNB, so only this one can say there that nothing more
+    /// comes. It does that behind the last packet.
+    #[test]
+    fn a_gnb_hears_that_the_upf_never_used_it() {
+        for ends_first in [false, true] {
+            let (mut bench, mut core) = shared();
+            assert_eq!(release(&mut bench, &mut core)[1..], ["other, stop"]);
+            says(&mut bench, OTHER_GNB, stopped());
+            // The core has been asked for the other one, so the UPF says it there.
+            assert_eq!(upf(&mut bench, end(1)), ["other gets end in 105"]);
+            add(&mut bench, THIRD_GNB);
+            let answer = with_two(2, vec![added(5, 7), added(6, 8)]);
+            says(&mut bench, THIRD_GNB, answer);
+            assert_eq!(uses_second(&mut bench, &mut core), [""; 0]);
+            assert_eq!(other(&mut bench, packet(4, 1)), ["third gets 1 in 107"]);
+            if ends_first {
+                assert_eq!(other(&mut bench, end(4)), ["third gets end in 107"]);
+            }
+            bench.save_and_load();
+            let done = release(&mut bench, &mut core);
+            let back = ["third,  5:1/8 6:1/10", "third, stop"];
+            if ends_first {
+                assert_eq!(done, ["third gets end in 7", back[0], back[1]]);
+            } else {
+                assert_eq!(done, back);
+                assert_eq!(other(&mut bench, packet(4, 2)), ["third gets 2 in 107"]);
+                let expected = ["third gets end in 107", "third gets end in 7"];
+                assert_eq!(other(&mut bench, end(4)), expected);
+            }
+        }
+    }
+
+    /// The core was asked for the second gNB, which has given the sessions back since, and refuses.
+    #[test]
+    fn a_gnb_hears_that_the_upf_will_not_use_it() {
+        let (mut bench, mut core) = shared();
+        release(&mut bench, &mut core);
+        core.refuses(&mut bench);
+        assert_eq!(upf(&mut bench, packet(1, 1)), ["other gets 1 in 105"]);
+        let expected = ["other gets end in 105", "other gets end in 5"];
+        assert_eq!(upf(&mut bench, end(1)), expected);
+
+        // Before, there was no answer. Then the refusal does not say that nothing goes there.
+        let (mut bench, mut core) = shared();
+        core.0 = None;
+        core.note(&bench.run_until(after(30)));
+        release(&mut bench, &mut core);
+        core.refuses(&mut bench);
+        assert_eq!(upf(&mut bench, end(1)), ["other gets end in 105"]);
+    }
+
+    /// The second gNB does not agree to give one session back while the core refuses to send the packets of the other
+    /// one there. That one is here already.
+    #[test]
+    fn only_the_session_that_should_come_back_stays_there() {
+        let (mut bench, mut core) = shared();
+        let command = Command::MoveSessions {
+            phone: PHONE,
+            to_second: vec![],
+            to_first: vec![session(5)],
+        };
+        assert_eq!(
+            operator(&mut bench, command),
+            ["other,  5:1/4", "other, change"]
+        );
+        assert_eq!(core.refuses(&mut bench)[..2], ["5 refused", "6 refused"]);
+        let answer = SNodeModificationRequestReject {
+            first_id: UeXnapId(1),
+            second_id: THERE,
+            cause: Some(Cause::RadioNetwork(CauseRadioNetwork::Unspecified)),
+            diagnostics: None,
+        };
+        let done = says(&mut bench, OTHER_GNB, answer);
+        assert_eq!(done[..2], ["other,  5:1/6", "other, stop"]);
     }
 
     /// The UPF never sends in the tunnel that a session has here between two other gNBs, so no end
@@ -608,6 +697,8 @@ mod first {
         ];
         assert_eq!(done[..2], ["5 refused", "6 refused"]);
         assert_eq!(done[2..], back);
+        // The UPF may send there, and then says itself when that ends.
+        assert_eq!(upf(&mut bench, end(1)), ["other gets end in 105"]);
     }
 
     #[test]
@@ -1010,11 +1101,9 @@ mod first {
         }
     }
 
-    /// The tunnel of a session at its second gNB can have the same number as one here.
-    #[test]
-    fn a_phone_that_goes_away_does_not_end_the_tunnel_of_another_one() {
+    /// Two phones with the session 5 in the tunnels 1 and 2 of their gNB.
+    fn two_phones() -> Bench {
         let mut bench = with_session();
-        let mut core = Core::default();
         let phone = OTHER_PHONE;
         let ids = (amf_id(8), RanUeNgapId(1));
         bench.phone(phone, connect());
@@ -1035,21 +1124,87 @@ mod first {
             ran_ue_id: ids.1,
             ..set_up(vec![good(5)])
         });
-        // The first phone has its session in the tunnel 1, and this one in the tunnel 2.
-        add(&mut bench, OTHER_GNB);
-        says(&mut bench, OTHER_GNB, with_two(1, vec![added(5, 2)]));
-        uses_second(&mut bench, &mut core);
-        core.answers(&mut bench);
+        bench
+    }
+
+    /// The other phone uses the third gNB, which has this tunnel for the UPF.
+    fn other_uses_third(bench: &mut Bench, first_id: u32, teid: u32) -> Core {
+        let phone = OTHER_PHONE;
         operator(
-            &mut bench,
+            bench,
             Command::AddSecond {
                 phone,
                 gnb: THIRD_GNB,
                 sessions: vec![],
             },
         );
-        says(&mut bench, THIRD_GNB, with_two(2, vec![added(5, 7)]));
-        bench.phone(phone, Uplink::UsesSecond { identity: IDENTITY });
+        says(bench, THIRD_GNB, with_two(first_id, vec![added(5, teid)]));
+        let mut core = Core::default();
+        core.note(&bench.phone(phone, Uplink::UsesSecond { identity: IDENTITY }));
+        core
+    }
+
+    /// Meanwhile, the core refuses to send packets in the new tunnel for good, so the session has its old one again.
+    #[test]
+    fn a_packet_waits_for_a_phone_that_rests_whatever_its_tunnel_is() {
+        let mut bench = with_session_on(connected_as(Config {
+            rest_after: Some(Duration::from_secs(2)),
+            ..config()
+        }));
+        let identity: STmsi = "004100000001".parse().unwrap();
+        bench.amf(ngap::UeContextModificationRequest {
+            amf_ue_id: amf_id(7),
+            ran_ue_id: RanUeNgapId(0),
+            ue_ambr: None,
+            assistance: Some(ngap::InactiveAssistance {
+                index: identity.into(),
+                drx: None,
+                periodic_update: ngap::PeriodicUpdate::Never,
+                areas: vec!["999-70-000001".parse().unwrap()],
+            }),
+            reports: None,
+        });
+        let mut core = Core::default();
+        add(&mut bench, OTHER_GNB);
+        says(&mut bench, OTHER_GNB, with_two(1, vec![added(5, 5)]));
+        uses_second(&mut bench, &mut core);
+        let quiet = ActivityNotification {
+            first_id: UeXnapId(1),
+            second_id: THERE,
+            activity: Some(Activity::Inactive),
+        };
+        says(&mut bench, OTHER_GNB, quiet);
+        let done = bench.run_until(after(4));
+        assert_eq!(brief(&done), ["other,  5:1/3", "other, stop"]);
+        assert_eq!(other(&mut bench, packet(3, 1)), [""; 0]);
+        core.refuses(&mut bench);
+        for second in [5, 6] {
+            core.refuses(&mut bench);
+            core.note(&bench.run_until(after(second)));
+        }
+        core.refuses(&mut bench);
+        let present = |bench: &Bench| {
+            let mut sessions = bench.gnb().data_sessions(PHONE);
+            sessions.next().map(|(_, data)| data.downlink)
+        };
+        assert_eq!(present(&bench), Some(Teid(1)));
+        let resume = Uplink::Resume {
+            identity: rrc::InactiveRnti::new(1, 0),
+            cause: ResumeCause::Called,
+        };
+        assert_eq!(brief(&bench.phone(PHONE, resume)), ["phone gets 1"]);
+    }
+
+    /// The tunnel of a session at its second gNB can have the same number as one here.
+    #[test]
+    fn a_phone_that_goes_away_does_not_end_the_tunnel_of_another_one() {
+        let mut bench = two_phones();
+        let mut core = Core::default();
+        add(&mut bench, OTHER_GNB);
+        says(&mut bench, OTHER_GNB, with_two(1, vec![added(5, 2)]));
+        uses_second(&mut bench, &mut core);
+        core.answers(&mut bench);
+        other_uses_third(&mut bench, 2, 7);
         assert_eq!(upf(&mut bench, packet(2, 1)), ["third gets 1 in 107"]);
 
         bench.phone(PHONE, Uplink::HearsBetter(THIRD_GNB));
@@ -1062,6 +1217,51 @@ mod first {
         assert!(bench.gnb().data_sessions(PHONE).next().is_none());
         bench.run_until(after(10));
         assert_eq!(upf(&mut bench, packet(2, 1)), ["third gets 1 in 107"]);
+    }
+
+    /// The core sends to the tunnel 3 of the third gNB. That does not end the wait in the tunnel 3 here.
+    #[test]
+    fn a_phone_that_moves_does_not_end_the_wait_of_another_one() {
+        let mut bench = two_phones();
+        let mut others = other_uses_third(&mut bench, 1, 3);
+        let mut core = Core::default();
+        add(&mut bench, OTHER_GNB);
+        says(&mut bench, OTHER_GNB, with_two(2, vec![added(5, 5)]));
+        uses_second(&mut bench, &mut core);
+        core.answers(&mut bench);
+        let done = release(&mut bench, &mut core);
+        assert_eq!(done[2..], ["core, send 5:1/3"]);
+        says(&mut bench, OTHER_GNB, stopped_as(2));
+        add(&mut bench, OTHER_GNB);
+        says(&mut bench, OTHER_GNB, with_two(3, vec![added(5, 7)]));
+        uses_second(&mut bench, &mut core);
+        release(&mut bench, &mut core);
+        says(&mut bench, OTHER_GNB, stopped_as(3));
+        assert_eq!(others.answers(&mut bench), ["5 at third"]);
+        assert_eq!(upf(&mut bench, packet(3, 1)), [""; 0]);
+        assert_eq!(brief(&bench.run_until(after(5))), [""; 0]);
+        assert_eq!(other(&mut bench, end(4)), ["other gets 1 in 107"]);
+    }
+
+    /// The core answers for a tunnel that the session does not have any more. The end marker of the second gNB is lost.
+    #[test]
+    fn packets_wait_for_a_second_in_an_old_tunnel_too() {
+        let (mut bench, mut core) = third_after_release();
+        release(&mut bench, &mut core);
+        assert_eq!(core.answers(&mut bench)[..2], ["5 at own", "6 at own"]);
+        assert_eq!(upf(&mut bench, packet(3, 1)), [""; 0]);
+        assert_eq!(brief(&bench.run_until(after(1))), ["third gets 1 in 107"]);
+    }
+
+    /// The core sends the packets to the present tunnel, but does not say for long that they go to the third gNB.
+    #[test]
+    fn a_present_tunnel_does_not_end_soon() {
+        let (mut bench, mut core) = third_after_release();
+        assert_eq!(other(&mut bench, end(4)), [""; 0]);
+        let done = core.answers(&mut bench);
+        assert_eq!(done, ["5 at own", "6 at own", "core, send 5:2/7 6:2/8"]);
+        bench.run_until(after(20));
+        assert_eq!(upf(&mut bench, packet(3, 1)), ["third gets 1 in 107"]);
     }
 
     /// An end marker was lost, and the core did not hear yet that the packets come back.
@@ -1408,6 +1608,23 @@ mod second {
         assert_eq!(upf(&mut bench, packet(3, 4)), ["other gets 4 in 60"]);
         assert_eq!(upf(&mut bench, end(3)), ["other gets end in 60"]);
         assert_eq!(upf(&mut bench, packet(3, 5)), ["lost, UnknownTunnel"]);
+    }
+
+    /// The core was never asked to send packets here. The first gNB says so in the tunnel of the UPF.
+    #[test]
+    fn the_first_gnb_speaks_for_the_upf() {
+        let mut bench = expecting();
+        arrives(&mut bench);
+        says(&mut bench, OTHER_GNB, where_to(&[5, 6]));
+        says(&mut bench, OTHER_GNB, STOP);
+        assert_eq!(other(&mut bench, packet(2, 1)), ["other gets 1 in 50"]);
+        assert_eq!(other(&mut bench, end(2)), [""; 0]);
+        assert_eq!(other(&mut bench, packet(1, 2)), ["lost, UnknownTunnel"]);
+        assert_eq!(other(&mut bench, end(1)), ["other gets end in 50"]);
+        // The two can overtake each other.
+        assert_eq!(other(&mut bench, end(3)), [""; 0]);
+        assert_eq!(other(&mut bench, packet(4, 3)), ["other gets 3 in 60"]);
+        assert_eq!(other(&mut bench, end(4)), ["other gets end in 60"]);
     }
 
     /// The core can be faster than the first gNB.

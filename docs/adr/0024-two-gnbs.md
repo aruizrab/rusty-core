@@ -92,6 +92,9 @@ The simulated radio has no layers. A phone and a gNB exchange whole messages and
   from it, or when the phone is gone. Without that word, the second one forgets the phone after 40
   seconds, so that packets still get through if one message between the first gNB and the core is lost. If two in a
   row are, the phone can get nothing from then on until the core answers.
+- A second gNB can lose a session again before the core was asked to send packets there, or because the core
+  refused. Then the UPF sends it no end marker, so the first gNB does, behind the last packet that it passes on.
+  Without that, packets would wait a second for it.
 - If a phone leaves its second gNB before the first one has said where it wants the packets, as when it is
   handed over to that same gNB, they wait there until it has.
 - If the core refuses to send packets to the second gNB, the session goes back. If it refuses to
