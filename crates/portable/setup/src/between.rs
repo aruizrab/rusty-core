@@ -2,7 +2,7 @@
 
 use rusty_core_node::{EventKind, Input, NodeId, RunEvent, Time};
 use rusty_core_sim::{
-    Action, Carried, Hook, Interference, Nodes, Released, Report, Reports, Sending,
+    Action, Carried, Hook, Interference, Nodes, Released, Report, Reports, Sending, Tampering,
 };
 use rusty_core_ue as ue;
 use serde::{Deserialize, Serialize};
@@ -28,6 +28,10 @@ pub struct Between {
 
 impl Hook<AnyNode> for Between {
     fn sending(&mut self, sending: &Sending<'_, Message>) -> Vec<Interference<Message>> {
+        if let Some(fault) = self.timeline.cut_by(sending.from, sending.to) {
+            let tampering = Tampering::Drop;
+            return vec![Interference { fault, tampering }];
+        }
         self.faults.sending(sending)
     }
 
@@ -100,6 +104,10 @@ impl Hook<AnyNode> for Between {
 
     fn last_kept(&self, now: Time, node: NodeId, peer: NodeId) -> Option<Time> {
         self.limits.last_kept(now, node, peer)
+    }
+
+    fn is_silent(&self, node: NodeId) -> bool {
+        self.timeline.is_starting(node)
     }
 
     fn keeps(&self) -> usize {

@@ -353,6 +353,16 @@ impl Observer<AnyNode> for WithoutFlow {
     }
 }
 
+/// How many packets such a run loses. Losses of other kinds do not count here.
+fn without_flow(yaml: &str) -> u64 {
+    let scenario = Scenario::parse(yaml).unwrap();
+    let mut simulation = Simulation::new(&scenario).unwrap();
+    let mut lost = WithoutFlow::default();
+    let end = Time::ZERO.after(scenario.stop.at);
+    simulation.sim.run_until(end, &mut lost);
+    lost.0
+}
+
 /// The phone knows a change before the UPF hears that, and sends something every 2 ms.
 #[test]
 fn a_stream_that_changes_its_flow_loses_nothing() {
@@ -456,10 +466,62 @@ capture: {{interfaces: []}}
 stop: {{at: 8s}}
 "
         );
-        let mut simulation = Simulation::new(&Scenario::parse(&yaml).unwrap()).unwrap();
-        let mut lost = WithoutFlow::default();
-        let end = Time::from_nanos(8_000_000_000);
-        simulation.sim.run_until(end, &mut lost);
-        assert_eq!(lost.0, 0, "{limits} {data}");
+        assert_eq!(without_flow(&yaml), 0, "{limits} {data}");
+    }
+}
+
+/// The first change is still on its way when the PCF wants another one, also if a handover then cuts it short.
+#[test]
+fn flows_that_change_again_at_once_lose_nothing() {
+    let slow_upf = "n4: {delay: 200ms}";
+    let slow_core = "n2: {delay: 5ms}, n4: {delay: 5ms}";
+    for (links, steps) in [
+        (
+            slow_upf,
+            &[
+                "at: 5000ms, for: 50ms, who: pcf, do: change_policy, flows: {x: {streams: [a], five_qi: 80}}",
+                "at: 5100ms, for: 2s, who: pcf, do: change_policy, flows: {y: {streams: [b], five_qi: 80}}",
+            ][..],
+        ),
+        (
+            slow_core,
+            &[
+                "at: 5005ms, for: 50ms, who: pcf, do: change_policy, flows: {x: {streams: [a, b], five_qi: 80}}",
+                "at: 5002ms, for: 3ms, who: pcf, do: change_policy, flows: {x: {streams: [a], five_qi: 80}}",
+                "at: 5024ms, for: 20ms, who: pcf, do: change_policy, flows: {y: {streams: [b], five_qi: 80}}",
+                "at: 5037ms, who: g, do: hand_over, to: gnb-2",
+            ],
+        ),
+    ] {
+        let steps = steps.iter().zip(1..);
+        let steps = steps.map(|(step, number)| format!("  s{number}: {{{step}}}"));
+        let steps = steps.collect::<Vec<_>>().join("\n");
+        let yaml = format!(
+            "format: 2
+seed: 11
+network: {{plmn: 999-70, slices: [\"1\"], pcf: {{}}}}
+limits: {{links: {{{links}}}}}
+radio: {{environment: urban_macro}}
+gnbs:
+  gnb-1: {{id: 000001/24, tracking_area: \"000001\", position: {{x: 0, y: 0}}}}
+  gnb-2: {{id: 000002/24, tracking_area: \"000001\", position: {{x: 300, y: 0}}}}
+phones: {{}}
+groups:
+  g:
+    count: 1
+    first_supi: imsi-999700000000001
+    gnbs: [gnb-1, gnb-2]
+    open_session_after: 500ms
+    area: {{from: {{x: 140, y: 20}}, to: {{x: 160, y: 40}}}}
+    mobility: {{model: still}}
+    traffic: {{a: {{every: 1ms, uplink: {{size: 200B}}}}, b: {{every: 1ms, uplink: {{size: 200B}}}}}}
+timeline:
+  start: {{at: 1s, who: g, do: register}}
+{steps}
+capture: {{interfaces: []}}
+stop: {{at: 8s}}
+"
+        );
+        assert_eq!(without_flow(&yaml), 0, "{links}");
     }
 }

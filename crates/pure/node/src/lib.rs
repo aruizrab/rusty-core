@@ -116,6 +116,11 @@ pub trait Node: Clone + Serialize + DeserializeOwned {
     fn restart_after(&mut self, before: &Self) {
         let _ = before;
     }
+
+    /// The same for a node that was off, so that the world around it went on without it.
+    fn start_after(&mut self, before: &Self) {
+        self.restart_after(before);
+    }
 }
 
 /// Something that happens to a node.

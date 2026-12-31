@@ -115,7 +115,7 @@ impl Observer<AnyNode> for Log {
                 self.counts.push((event.time, self.here.len()));
             }
             EventKind::Fault {
-                effect: FaultEffect::Restarted,
+                effect: FaultEffect::Restarted | FaultEffect::Failed,
                 ..
             } if is_village => self.here.clear(),
             _ => {}
@@ -445,6 +445,14 @@ fn a_gnb_takes_as_many_phones_as_the_step_says() {
     ]));
     assert_eq!(log.most(seconds(10), seconds(15)), 7);
     assert!((8..=18).contains(&log.most(seconds(15), END)));
+
+    // One that is off hears of a change when it starts.
+    let log = run(&with(&[
+        "at: 8s, for: 4s, who: village, do: fail",
+        "at: 9s, who: village, do: change_limits, phones: 7",
+    ]));
+    assert_eq!(log.told, [(12, 7)]);
+    assert_eq!(log.most(seconds(12), END), 7);
 }
 
 /// Like for slices: of several steps, the one that began last counts, and without it the others.

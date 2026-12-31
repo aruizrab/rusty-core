@@ -159,7 +159,7 @@ impl Links {
             again: None,
             wake: None,
         });
-        if matches!(carried.message, Message::N2(_) | Message::Xn(_)) {
+        if is_signaling(&carried.message) {
             let since = now;
             wire.unsent.push_back(Unsent { carried, since });
             if wire.unsent.len() == 1 {
@@ -385,6 +385,11 @@ pub(super) const fn kind(message: &Message) -> Option<LinkKind> {
         | Message::PcfCommand(_)
         | Message::GnbCommand(_) => return None,
     })
+}
+
+/// Whether SCTP carries it, which sends again what finds no room.
+pub(super) const fn is_signaling(message: &Message) -> bool {
+    matches!(message, Message::N2(_) | Message::Xn(_))
 }
 
 /// Whether these are the same two nodes, in any order.
