@@ -98,6 +98,21 @@ fn a_group_is_as_many_gnbs_in_rows() {
     assert!(!json.contains("gnb_groups"));
 }
 
+#[test]
+fn phones_can_rest_at_each_gnb_of_a_group() {
+    let rests = edited(&[
+        ("count: 5", "count: 5, rest_after: 2s"),
+        ("slices: [\"1\"]", "slices: [\"1\"], report_rests: true"),
+    ]);
+    let scenario = Scenario::parse(&rests).expect("valid");
+    let rest_after = |gnb: &str| scenario.gnbs[gnb].rest_after;
+    assert_eq!(
+        rest_after("masts-5"),
+        Some(std::time::Duration::from_secs(2))
+    );
+    assert_eq!(rest_after("town"), None);
+}
+
 fn step_with_sessions(step: &str) -> String {
     with_step(step).replace("fans: {", "fans: {open_session_after: 1s, ")
 }
@@ -227,6 +242,12 @@ const WRONG: &[(&str, &str, u64, &str)] = &[
         "columns: 3}, inactivity_timer: 1ms",
         8,
         "`inactivity_timer` has to be at least `1s`",
+    ),
+    (
+        "columns: 3}",
+        "columns: 3}, inactivity_timer: 5s, rest_after: 5s",
+        8,
+        "`rest_after` has to be less than the `inactivity_timer`",
     ),
     (
         "  town:",

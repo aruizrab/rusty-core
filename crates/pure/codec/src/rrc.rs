@@ -14,6 +14,27 @@ use serde::{Deserialize, Serialize};
 
 use crate::ngap::ChainingCount;
 
+/// How a phone that rests is known (I-RNTI, TS 38.331 §6.3.2). It says at which gNB, and which of the
+/// phones there (TS 38.300 §9.2.2.4.1). Of its 40 bits, each has 20.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct InactiveRnti(u64);
+
+impl InactiveRnti {
+    /// Of numbers that are longer than 20 bits, only the last bits count.
+    #[must_use]
+    pub fn new(gnb: u32, phone: u32) -> Self {
+        let last_bits = |number: u32| u64::from(number & 0xF_FFFF);
+        Self(last_bits(gnb) << 20 | last_bits(phone))
+    }
+
+    /// The 40 bits.
+    #[must_use]
+    pub const fn get(self) -> u64 {
+        self.0
+    }
+}
+
 /// A `HandoverPreparationInformation`, which the old gNB sends. It has to say what the phone can do,
 /// which is an empty list here, and how the old gNB has set it up (`sourceConfig`). That is an
 /// `RRCReconfiguration` of one octet, which sets up nothing.
@@ -234,6 +255,16 @@ mod tests {
     fn an_arrival_has_the_code_of_the_specification() {
         let key = KGnb::from_bytes([0xAB; 32]);
         assert_eq!(arrival_code(&key).as_bytes(), &[0xDC, 0x73, 0x00, 0x96]);
+    }
+
+    #[test]
+    fn a_resting_phone_has_the_numbers_of_its_gnb_and_its_own() {
+        assert_eq!(InactiveRnti::new(1, 2).get(), 0x00001_00002);
+        assert_eq!(InactiveRnti::new(0xABCDE, 0xF1234).get(), 0xABCDE_F1234);
+        // Neither changes the other.
+        let long = InactiveRnti::new(0xF00_0001, 0xF00_0002);
+        assert_eq!(long, InactiveRnti::new(1, 2));
+        assert!(long.get() < 1 << 40);
     }
 
     /// Wireshark reads the same values in it, inside the message `SNodeAdditionRequestAcknowledge`.

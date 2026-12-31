@@ -163,6 +163,11 @@ struct NetworkFile {
     #[serde(default, deserialize_with = "present")]
     #[schemars(with = "Time", transform = without_default)]
     session_inactivity_timer: Option<Spanned<Time>>,
+    /// Whether gNBs tell the core each time that a phone starts or stops resting. Needs a gNB with
+    /// `rest_after`.
+    #[serde(default, deserialize_with = "present")]
+    #[schemars(with = "bool", transform = without_default)]
+    report_rests: Option<Spanned<bool>>,
     /// The policy control function (PCF), as `{}`. If absent, the network has none, and data
     /// sessions stay as they were opened.
     #[serde(default, deserialize_with = "present")]
@@ -244,6 +249,12 @@ struct GnbFile {
     #[serde(default, deserialize_with = "present")]
     #[schemars(with = "Time", transform = without_default)]
     inactivity_timer: Option<Spanned<Time>>,
+    /// After how long without a message or packet it lets a phone rest (`RRC_INACTIVE`), such as "2s". At
+    /// least one second, and less than the `inactivity_timer`. For the core, the phone stays connected. The
+    /// gNB keeps what comes for it, and calls it. If absent, phones never rest here.
+    #[serde(default, deserialize_with = "present")]
+    #[schemars(with = "Time", transform = without_default)]
+    rest_after: Option<Spanned<Time>>,
     /// The gNBs to which it is connected over Xn, so that they can hand phones over to each other
     /// without the AMF. Both have to want that. If absent, all gNBs that share a group of moving
     /// phones with it. Needs the section `radio`.
@@ -783,6 +794,23 @@ pub(crate) fn check_periodic_update(every: Option<&Spanned<Time>>, problems: &mu
     }
 }
 
+impl GnbFile {
+    fn check_rest(&self, problems: &mut Problems) {
+        let Some(rest) = &self.rest_after else {
+            return;
+        };
+        if rest.value.0 < MIN_INACTIVITY {
+            let message = "`rest_after` has to be at least `1s`".to_owned();
+            problems.add(rest.referenced, message);
+        } else if let Some(timer) = &self.inactivity_timer
+            && rest.value.0 >= timer.value.0
+        {
+            let message = "`rest_after` has to be less than the `inactivity_timer`".to_owned();
+            problems.add(rest.referenced, message);
+        }
+    }
+}
+
 /// The SMF tells the UPF this time in 32 bits of seconds, where 0 means never (TS 29.244 §8.2.83).
 fn check_session_inactivity(time: Option<&Spanned<Time>>, problems: &mut Problems) {
     let Some(time) = time else {
@@ -937,7 +965,16 @@ impl File {
                 let message = "`inactivity_timer` has to be at least `1s`".to_owned();
                 problems.add(timer.referenced, message);
             }
+            gnb.check_rest(problems);
             problems.repeated_protection(&gnb.cannot_protect);
+        }
+        let mut gnbs = self.gnbs.values();
+        if let Some(reports) = &self.network.report_rests
+            && reports.value
+            && gnbs.all(|gnb| gnb.rest_after.is_none())
+        {
+            let message = "`report_rests` needs a gNB with `rest_after`".to_owned();
+            problems.add(reports.referenced, message);
         }
         self.check_xn(problems);
         self.check_user_plane(problems);
@@ -1097,6 +1134,7 @@ impl File {
             let gnb = Gnb {
                 xn: xn.remove(&name),
                 inactivity_timer: gnb.inactivity_timer.as_ref().map(|time| time.value.0),
+                rest_after: gnb.rest_after.as_ref().map(|time| time.value.0),
                 site: gnb.site(radio.as_ref()),
                 limits: gnb.own_limits(&limits.all),
                 cannot_protect: gnb.cannot_protect.iter().map(|it| it.value.0).collect(),
@@ -1138,6 +1176,7 @@ impl File {
                     .network
                     .session_inactivity_timer
                     .map(|it| it.value.0),
+                report_rests: self.network.report_rests.is_some_and(|it| it.value),
                 pcf: self.network.pcf.map(|PcfFile {}| Pcf {}),
                 upfs,
                 upf_choice,

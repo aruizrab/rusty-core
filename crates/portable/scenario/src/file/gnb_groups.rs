@@ -42,6 +42,10 @@ pub(super) struct GnbGroupFile {
     #[serde(default, deserialize_with = "present")]
     #[schemars(with = "Time", transform = without_default)]
     inactivity_timer: Option<Spanned<Time>>,
+    /// As for a single gNB.
+    #[serde(default, deserialize_with = "present")]
+    #[schemars(with = "Time", transform = without_default)]
+    rest_after: Option<Spanned<Time>>,
     /// As for a single gNB, for each of them. The name of the group itself stands for all others in it.
     #[serde(default, deserialize_with = "present")]
     #[schemars(with = "Vec<Name>", extend("uniqueItems" = true), transform = without_default)]
@@ -116,6 +120,7 @@ impl GnbGroupFile {
             id: Spanned::new(self.id(index)?, self.first_id.referenced),
             tracking_area: self.tracking_area.clone(),
             inactivity_timer: self.inactivity_timer.clone(),
+            rest_after: self.rest_after.clone(),
             xn,
             position,
             height: self.height.clone(),

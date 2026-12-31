@@ -619,6 +619,7 @@ impl Aper for PagingArea {
 
 enumerated! {
     /// How often a phone listens for paging, in radio frames (TS 38.413 §9.3.1.90).
+    #[derive(Serialize, Deserialize)]
     pub PagingDrx {
         /// Every 32 frames.
         V32,

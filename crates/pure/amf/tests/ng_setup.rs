@@ -7,7 +7,7 @@
 
 use std::time::Duration;
 
-use rusty_core_amf::{Amf, Config, Event, Gnb, Message as Sent, PERIODIC_UPDATE};
+use rusty_core_amf::{Amf, Config, Event, Gnb, Message as Sent, PERIODIC_UPDATE, Rest};
 use rusty_core_codec::ngap::{
     Cause, CauseMisc, CauseProtocol, Criticality, EncodeError, ErrorIndication, Fault, GlobalGnbId,
     IeDiagnostics, IeError, Message, NgSetupFailure, NgSetupRequest, NgSetupResponse, PagingDrx,
@@ -27,6 +27,7 @@ fn slices() -> Vec<Snssai> {
 
 fn config() -> Config {
     Config {
+        rest: Rest::No,
         name: "amf-1".try_into().unwrap(),
         guami: "999-70-010041".parse().unwrap(),
         slices: slices(),

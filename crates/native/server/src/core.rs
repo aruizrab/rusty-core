@@ -179,7 +179,17 @@ pub(crate) fn run(control: Control, commands: Commands) {
 }
 
 /// The runs and the streams take turns, which are this long.
-fn run_with(mut control: Control, Commands(commands): Commands, runs: Duration, streams: Duration) {
+fn run_with(mut control: Control, commands: Commands, runs: Duration, streams: Duration) {
+    take_turns(&mut control, commands, runs, streams);
+    control.close();
+}
+
+fn take_turns(
+    control: &mut Control,
+    Commands(commands): Commands,
+    runs: Duration,
+    streams: Duration,
+) {
     let start = Instant::now();
     let mut waiting: VecDeque<Waiting> = VecDeque::new();
     let mut slow = VecDeque::new();
@@ -197,7 +207,7 @@ fn run_with(mut control: Control, Commands(commands): Commands, runs: Duration, 
         let mut expected = 0_usize;
         loop {
             let is_up = || start.elapsed() >= end;
-            let (answered, is_left) = Waiting::check_all(&mut waiting, &control, is_up);
+            let (answered, is_left) = Waiting::check_all(&mut waiting, control, is_up);
             expected += answered;
             let left = end.saturating_sub(start.elapsed());
             let first = match pause_for_calls(pause, is_left || !slow.is_empty(), expected, left) {
@@ -224,11 +234,11 @@ fn run_with(mut control: Control, Commands(commands): Commands, runs: Duration, 
                 if command.is_slow() {
                     slow.push_back(command);
                 } else {
-                    handle(command, &mut control, &mut waiting);
+                    handle(command, control, &mut waiting);
                 }
             }
             if let Some(command) = slow.pop_front() {
-                handle(command, &mut control, &mut waiting);
+                handle(command, control, &mut waiting);
             }
             let asked = waiting.len() - before;
             expected = expected.saturating_sub(asked);
