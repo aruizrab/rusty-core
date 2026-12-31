@@ -8,7 +8,7 @@ use schemars::JsonSchema;
 use serde::Deserialize;
 
 use super::groups::{self, GroupFile};
-use super::profiles::{ProfileFile, with_profile_keys};
+use super::profiles::{MixFile, ProfileFile, with_profile_keys};
 use super::radio::{AreaFile, MobilityFile, Points, PositionFile};
 use super::traffic::{StreamFile, TrafficFile};
 use super::{
@@ -87,6 +87,7 @@ impl WrittenPhone {
                     && self.open_session_after.is_none()
                     && self.traffic.is_none()
                     && self.server.is_none()
+                    && self.contract.is_none()
                     && self.mobility.is_none();
                 if is_plain {
                     return Some(Kind::Plain(PhoneFile {
@@ -133,6 +134,7 @@ impl WrittenPhone {
             open_session_after: self.open_session_after,
             traffic: self.traffic,
             server: self.server,
+            contract: self.contract,
             mobility: self.mobility,
             ..ProfileFile::default()
         };

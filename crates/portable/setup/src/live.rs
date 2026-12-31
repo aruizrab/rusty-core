@@ -95,6 +95,7 @@ impl<R: Randomness> LiveCore<R> {
                 new_phones_at_gnb: limits.new_phones_at_gnb,
             }),
             checks_senders: true,
+            enforces_rates: false,
             upfs: vec![UpfPlace::only(gnbs, configuration.n3_address)],
             upf_choice: UpfChoice::default(),
             user_traffic: configuration.user_traffic,
@@ -188,7 +189,7 @@ fn subscribers(keys: &KeyFile) -> Result<BTreeMap<Supi, Subscriber>, InvalidSlic
             slices: SubscribedSlices::new(default, other)?,
             // An outside gNB should get one (TS 38.413 §8.2.1.2).
             ue_ambr: Some(PHONE_LIMIT),
-            data_networks: data_networks(slices),
+            data_networks: data_networks(slices, None),
         };
         Ok((supi, subscriber))
     });

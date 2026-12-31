@@ -85,7 +85,7 @@ session again. A scenario cannot change what the core uses:
 | SMF | 172.16.0.1 |
 | UPFs | From 172.16.0.2 on, in the order of their names |
 | Hosts that answer pings and traffic | 198.51.100.1 is `internet`, then the [servers](#upfs-and-servers) in the order of their names |
-| Quality of service | 5QI 9, up to 100 Mbit/s to the phone and 50 Mbit/s from it. Nothing holds a session to these rates yet, but [cells, links and core functions](#limits-of-the-network) can have limits |
+| Quality of service | 5QI 9, up to 100 Mbit/s to the phone and 50 Mbit/s from it. A session is only [held to these rates](#rates-that-are-kept) if the scenario has `contracts` or a step that sets a rate, and [cells, links and core functions](#limits-of-the-network) can have limits |
 
 With a directory, the run is also [recorded](datasets.md) there.
 
@@ -268,6 +268,7 @@ that support JSON Schema use it for completion when the file starts with:
 | `limits` | What cells and links [can carry](#limits-of-the-network), and how much time core functions need. Can be absent, and then nothing has a limit |
 | `gnbs` | Simulated base stations, by name |
 | `phones` | Simulated phones, by name, and what is [special about each one](#single-phones) |
+| `contracts` | What the network lets phones do, by the name of the [contract](#contracts). Can be absent |
 | `profiles` | What phones are and do by themselves, by the name of the [profile](#profiles). Can be absent |
 | `groups` | [Groups](#groups) of phones that belong together. Can be absent |
 | `timeline` | What happens and when, as [steps](#steps) with names: what phones do, what goes [wrong](#faults) on purpose, and what the operator of the network changes |
@@ -278,7 +279,7 @@ Quote identifiers that consist only of digits, such as `"1"` or `"000001"`.
 `validate` also reads them without quotes, but an editor takes them for numbers
 and marks them as wrong.
 
-Every section but `radio`, `limits`, `profiles` and `groups` is required, and unknown keys are errors, so a file
+Every section but `radio`, `limits`, `contracts`, `profiles` and `groups` is required, and unknown keys are errors, so a file
 never relies on something that this version ignores.
 
 Everything needs a name of its own, because steps and the output only have that to tell things apart. So a gNB, a
@@ -456,7 +457,7 @@ network:
   pcf: {}
 # and so on
 timeline:
-  limit: {at: 3s, for: 4s, who: pcf, do: change_policy, slice: "2", uplink: 1Mbps, downlink: 5Mbps}
+  limit: {at: 3s, for: 4s, who: pcf, do: change_policy, slice: "2", session_rate: {uplink: 1Mbps, downlink: 5Mbps}}
   urgent: {at: 5s, who: pcf, do: change_policy, slice: "1", five_qi: 8}
 ```
 
@@ -464,11 +465,10 @@ timeline:
 |---|---|---|
 | `slice` | The slice whose data sessions change, one of the network | Required, but see `phone_rate` below |
 | `for` | After how long the change ends | It stays |
-| `uplink` | The most that each data session may send, as a number up to 65535 with `kbps`, `Mbps`, `Gbps` or `Tbps`, and at most `4Tbps` | As before |
-| `downlink` | The most that it may receive | As before |
+| `session_rate` | The most that each data session may send as `uplink` and receive as `downlink`, or one of them. Each is a number up to 65535 with `kbps`, `Mbps`, `Gbps` or `Tbps`, and at most `4Tbps` | As before |
 | `five_qi` | How urgent its traffic is and how much of it may get lost, as a 5QI without a guaranteed rate from TS 23.501 table 5.7.4-1: 5 to 10, 69, 70, 79 or 80 | As before |
 
-A change needs at least one of the last three. If several changes of a slice overlap, the one that began last counts for
+A change needs at least one of the last two. If several changes of a slice overlap, the one that began last counts for
 what it says, and the others for the rest. When one is over, data sessions may do what the others say.
 Without such a step, they may do the same as without a PCF.
 
@@ -478,8 +478,7 @@ Without such a step, they may do the same as without a PCF.
 - The core does not call a phone without a connection for this. The data session changes when the phone uses it again.
 - The PCF tells the SMF once. If a fault loses that message, the data session keeps what it has until the next change
   of its slice.
-- **Nothing enforces the rates so far.** Phone, gNB and UPF know them, but let all packets through, and treat them all
-  alike.
+- Nothing treats traffic with another `five_qi` differently so far.
 
 The AMF also asks the PCF about each phone that registers (TS 29.507): how much all its data sessions may use together.
 That is 1 Gbit/s each way, or what a step with `phone_rate` says, which can be less or more:
@@ -488,7 +487,7 @@ That is 1 Gbit/s each way, or what a step with `phone_rate` says, which can be l
   slow-phones: {at: 2s, for: 2s, who: pcf, do: change_policy, phone_rate: {uplink: 20Mbps, downlink: 50Mbps}}
 ```
 
-`uplink` and `downlink` mean the same as in a change of a slice, and at least one of them has to be there. Such a step
+`uplink` and `downlink` mean the same as in `session_rate`, and at least one of them has to be there. Such a step
 has no `slice`, and of several at the same time the newest counts for what it says. It counts for all phones, and their gNB learns it: with the first data
 session, with a phone that moves to it, or at once if it changes in between. In the events of a run, a change is
 `PhonesLimited` or `LimitEnded` of the PCF, and for each phone that uses its data session then, `PhoneLimited` of the
@@ -496,6 +495,31 @@ gNB and `LimitChanged` of the AMF. A limit that comes with a data session or a m
 the message. Without a PCF, the limit is always 1 Gbit/s each way. If a fault loses what the PCF tells the AMF, the
 phone keeps what it has until the next limit. If it loses the question of the AMF, the PCF does not know the phone,
 which then keeps the 1 Gbit/s of its subscription until it registers again.
+
+#### Rates that are kept
+
+**As soon as a scenario has a [contract](#contracts), or a step with `session_rate` or `phone_rate`, phones, gNBs and
+UPFs keep to all rates in the whole run**, and drop what is more. That includes the time before and after the step, and
+rates that neither a contract nor a step says, such as the usual 50 Mbit/s from a data session and 100 Mbit/s to it. In
+other runs, nobody drops anything because of a rate. If a contract or such a step [is added to a live
+run](control-api.md#calls), that counts from then on.
+
+| Rate | Who drops what is more |
+|---|---|
+| Of a data session | The phone for what it sends, and the UPF in both directions |
+| Of all data sessions of a phone together | The gNB in both directions |
+
+- **A rate is an average over two seconds.** After a quiet time, a phone can use what two seconds allow at once.
+  In two seconds, 1 Mbit/s are 250,000 octets of IP packets.
+- **A higher rate counts from now on.** A phone that has used up a rate has also used it up right after it rises, so a
+  burst in the first two seconds can still lose packets. The same goes for the rate of the whole phone when another data
+  session opens.
+- **The gNB never lets more through than all open data sessions of a phone may use together**, also if `phone_rate` is
+  higher.
+- **What is more is dropped at once** and never waits, unlike in a [cell or link](#limits-of-the-network) with a limit. Nobody sends it
+  again. Of a burst that stands for many packets, those that fit go on.
+- Such a loss is no fault. Each has a [row in the dataset](datasets.md#limits), and once there is one, nobody expects that
+  every ping is answered and all traffic arrives.
 
 [`policy-changes.yaml`](../scenarios/policy-changes.yaml) shows data sessions that open before and during a change.
 
@@ -757,13 +781,14 @@ timeline:
 | `{of: fans, share: "80%"}` | A share of them |
 | `{of: fans, count: 20}` | Exactly so many of them. More than the group has are refused |
 | `{of: village, profile: resident}` | Those of them who have this [profile](#profiles). With a list, one of these |
+| `{contract: basic}` | The phones with this [contract](#contracts). With a list, one of these |
 | `{at_gnb: north}` | The phones that are registered and use this gNB at the moment when the step begins. With a list, one of these |
 | `{step: stream}` | Those who have begun the step `stream` by then |
 | `{of: fans, except: stream}` | Those who have not. Both keys take the name of one step |
 
 The keys of a choice work together: `{of: fans, at_gnb: north, share: "50%"}` is about half of the fans that are there.
 `share` and `count` choose last, from those who are left by the others.
-With `profile`, `at_gnb` or `step` alone, all phones and groups count. To choose from gNBs or core functions, always say `of`.
+With `profile`, `contract`, `at_gnb` or `step` alone, all phones and groups count. To choose from gNBs or core functions, always say `of`.
 `share`, `count` and `except` need one of the other keys.
 
 - **A `share` is the chance of each one**, so a small group can miss it: 80% of 200 fans were 154 in the example.
@@ -992,6 +1017,7 @@ timeline:
 | `authentication` P | How they prove who they are, as in `phones` | `5g_aka` |
 | `slice` P | The only slice in their subscription | All slices of the network |
 | `requested_slices` P | The slices that each phone asks for, up to 8. They need not be in the subscription or the network | The core chooses |
+| `contract` P | The [contracts](#contracts) of the phones. Does not go with `slice` | The usual rates |
 | `open_session_after` P | Time from when a phone starts to register until it opens data session 1, with IPv4, each time that the timeline makes it register. More than zero. If it is not registered by then, it opens the session as soon as it is. If the timeline makes it register again or leave before, it does not | No data session by itself |
 | `traffic` P | What the phones [send and get](#traffic) | Nothing |
 | `server` P | The [server](#upfs-and-servers) that the phones exchange this traffic with | `internet` |
@@ -1047,7 +1073,7 @@ timeline:
 - **A share can be too small for a group.** 1% of 20 phones is none. `validate` then prints a hint, and the file is
   valid all the same. It also does that for a step that is for a profile that none of its phones got. A group can have up to 100 profiles.
 - **A profile can have the keys that are marked with P** in the table above. A group with `profile` can't have them, with
-  one exception: `subscription`, `authentication`, `slice`, `requested_slices` and `server` can be in the group if none of
+  one exception: `subscription`, `authentication`, `slice`, `requested_slices`, `contract` and `server` can be in the group if none of
   its profiles has the same key. A group with one kind of phones needs no profile.
 - **A profile can build on a [preset](presets.md)** that comes with Rusty Core, such as `preset: simple_phone/1`, and change some
   of its values. A group can also name one without a profile: `profile: simple_phone/1`.
@@ -1090,6 +1116,49 @@ phones:
 It can also have all keys of a [group](#groups) that are marked with P. With `profile`, the same rule as for groups says which of them
 it can still have. Without a place, it always hears its gNB. `real_packets` is only for groups, because it is a share of
 their phones: a single phone sends every packet.
+
+### Contracts
+
+A profile says what a phone does, and a contract what the network lets it do. Try
+[`contracts.yaml`](../scenarios/contracts.yaml).
+
+```yaml
+contracts:
+  basic:
+    session_rate: {uplink: 2Mbps, downlink: 10Mbps}
+  fast:
+    session_rate: {uplink: 100Mbps, downlink: 500Mbps}
+    phone_rate: {downlink: 400Mbps}
+
+groups:
+  people:
+    # and everything else that a group needs
+    profile: resident
+    contract: {basic: "80%", fast: "20%"}
+
+timeline:
+  leave: {at: 1h, who: {contract: basic}, do: deregister}
+```
+
+| Key of a contract | Says | If absent |
+|---|---|---|
+| `session_rate` | The most that each data session may use, as `uplink`, `downlink` or both | 50 Mbit/s up, 100 Mbit/s down |
+| `phone_rate` | The most that all data sessions of a phone may use together | 1 Gbit/s in each direction |
+
+- **`contract` is a name, a list for equal parts, or names with shares**, as `profile` is. A group can have it, or a
+  profile, but not both for one phone. A phone in `phones` can have the name of one.
+- **How many phones have a contract is exact**, among the phones that this `contract` is for: those of the group, or all
+  phones with the profile together. Which ones these are is random and has nothing to do with their
+  profiles. `validate` prints a hint if a share is too small for anybody. Phones that are [added to a live run](control-api.md#calls) share a mix only with those that are added at the
+  same time, so nobody gets another contract because of them.
+- **With at least one contract, everybody keeps to all rates**, as [Rates that are kept](#rates-that-are-kept) says. For a phone
+  without a contract, these are the usual ones.
+- **A phone with a contract cannot have `slice` yet**, because contracts will say themselves which slices it may use.
+- **A step `change_policy` wins over the contract**, for the time that it holds and only for what it says.
+- **A phone with one data session never gets more than its `session_rate`**, also if `phone_rate` is higher. `validate`
+  prints a hint about that.
+
+Included data, prices and priorities will follow. [ADR 23](adr/0023-contracts.md) has the plan.
 
 ### Movement
 
@@ -1691,7 +1760,8 @@ The hash identifies what a scenario means. It stays the same when you change:
 - how a time is written, such as `1s` or `1000ms`;
 - whether a default is spelled out;
 - whether a profile names a [preset](presets.md) or has the same values itself;
-- the shares of [profiles](#profiles), if each still has the same number of phones.
+- the shares of [profiles](#profiles), if each still has the same number of phones;
+- how a mix of [contracts](#contracts) is written, such as `[basic, fast]` or both with `"50%"`.
 
 It also leaves out the seed, so runs of one scenario with several seeds share a
 hash. Record both. A new version of Rusty Core may change the hash of a file

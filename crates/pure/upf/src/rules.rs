@@ -90,7 +90,7 @@ impl Rules {
         let headers = to_gnbs.filter_map(|forwarding| forwarding.outer_header);
         headers
             .filter_map(|OuterHeaderCreation(tunnel)| Some((tunnel.addresses.v4()?, tunnel.teid)))
-            .collect()
+            .gather()
     }
 
     /// The addresses of the gNBs that get packets from the data network.

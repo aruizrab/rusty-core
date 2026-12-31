@@ -20,13 +20,17 @@ use rusty_core_codec::{
     nas::{self, Pdu},
     ngap,
     pfcp::{self, delivery::Datagram},
-    traffic::{Example, IpPacket, TunnelDatagram},
+    rate::Way,
+    traffic::{Amount, Example, IpPacket, TunnelDatagram},
     xnap,
 };
 use rusty_core_gnb::{self as gnb, Downlink, Uplink};
 use rusty_core_node::{EventId, EventKind, FaultEffect, Input, NodeId, Observed, RunEvent};
 use rusty_core_scenario::{Member, NamedStep, TableFormat};
-use rusty_core_setup::{Antenna, Change, Event, Limit, LimitEvent, Measured, Message, Part, Timer};
+use rusty_core_setup::{Change, Event, Limit, LimitEvent, Measured, Message, Part, Places, Timer};
+use rusty_core_types::Snssai;
+use rusty_core_ue as ue;
+use rusty_core_upf as upf;
 use serde::Serialize;
 use serde_json::{Map, Value, json};
 
@@ -144,14 +148,87 @@ pub(crate) struct Sent {
     says: Option<ngap::Kind>,
 }
 
+/// Packets that were dropped because of a rate.
+struct AboveRate {
+    way: Way,
+    /// The slice of their data session.
+    slice: Option<Snssai>,
+    /// Their data session, as the node numbers it.
+    session: u64,
+    /// The phone, if the node knows which one it is.
+    phone: Option<NodeId>,
+    amount: Amount,
+    /// Whether this is the rate of the phone, and not of its data sessions.
+    is_of_phone: bool,
+}
+
+impl AboveRate {
+    fn new(event: &Event, places: &Places) -> Option<Self> {
+        Some(match *event {
+            Event::Upf(upf::Event::AboveRate {
+                session,
+                phone,
+                way,
+                amount,
+            }) => Self {
+                way,
+                slice: phone.and_then(|phone| places.slice_of(phone)),
+                session: session.0,
+                phone: None,
+                amount,
+                is_of_phone: false,
+            },
+            Event::Gnb(gnb::Event::AboveRate {
+                phone,
+                session,
+                slice,
+                way,
+                rate,
+                amount,
+            }) => Self {
+                way,
+                slice,
+                session: session.get().into(),
+                phone: Some(phone),
+                amount,
+                is_of_phone: rate == gnb::Rate::Phone,
+            },
+            Event::Phone(ue::Event::AboveRate {
+                session,
+                slice,
+                amount,
+            }) => Self {
+                way: Way::Uplink,
+                slice,
+                session: session.get().into(),
+                phone: None,
+                amount,
+                is_of_phone: false,
+            },
+            _ => return None,
+        })
+    }
+
+    const fn place(&self) -> Place {
+        if self.is_of_phone {
+            Place::PhoneRate(self.way)
+        } else {
+            Place::SessionRate(self.way, self.slice)
+        }
+    }
+}
+
 /// The limit that an event is about, if there is one.
-const fn place_of(event: &RunEvent<'_, Message, Timer, Event>) -> Option<Place> {
+fn place_of(event: &RunEvent<'_, Message, Timer, Event>, places: &Places) -> Option<Place> {
     match &event.kind {
         EventKind::Reported(Event::Limit(limit)) => {
             Some(Place::Between(limit.limit(), event.node, limit.peer()))
         }
         EventKind::Reported(Event::Gnb(gnb::Event::Full | gnb::Event::Free)) => {
             Some(Place::Phones(event.node))
+        }
+        EventKind::Reported(report) => {
+            AboveRate::new(report, places).map(|dropped| dropped.place())
         }
         _ => None,
     }
@@ -166,8 +243,7 @@ type Called = (Option<&'static str>, Option<Cow<'static, str>>);
 pub struct Rows {
     /// The steps of the scenario. Events have the place in this list.
     steps: Vec<NamedStep>,
-    /// Those of the gNBs, if the scenario says where they are.
-    antennas: BTreeMap<NodeId, Antenna>,
+    places: Places,
     labels: Labels,
     /// What messages under way are called, by the event of sending them. To find out again
     /// when they arrive takes longer than all the rest of that row.
@@ -206,13 +282,13 @@ struct Limited {
 }
 
 impl Rows {
-    /// `steps` has those of the scenario, each at the place of its number, and `antennas` those of
-    /// the gNBs that have a place.
+    /// `steps` has those of the scenario, each at the place of its number, and `places` what else
+    /// the scenario says.
     #[must_use]
-    pub fn new(steps: Vec<NamedStep>, antennas: BTreeMap<NodeId, Antenna>) -> Self {
+    pub fn new(steps: Vec<NamedStep>, places: Places) -> Self {
         let mut rows = Self {
             steps: Vec::new(),
-            antennas,
+            places,
             labels: Labels::default(),
             under_way: BTreeMap::new(),
             limited: VecDeque::new(),
@@ -326,7 +402,8 @@ impl Rows {
         let Some(cause) = event.cause else {
             return false;
         };
-        let steps = place_of(event).map(|place| self.held.at(place, &self.steps, names));
+        let steps =
+            place_of(event, &self.places).map(|place| self.held.at(place, &self.steps, names));
         let turn = Turn {
             limit: *limit,
             waited: *nanos,
@@ -349,7 +426,7 @@ impl Rows {
             event.kind,
             EventKind::Reported(Event::Limit(LimitEvent::Returned { .. }))
         );
-        let place = place_of(event).filter(|_| !returned);
+        let place = place_of(event, &self.places).filter(|_| !returned);
         let of_limit = place.and_then(|place| self.held.label(place, &self.steps, names));
         let label = self.labels.next(event, &self.steps, of_limit);
         (label, of_limit.is_some())
@@ -372,7 +449,8 @@ impl Rows {
         event: &RunEvent<'_, Message, Timer, Event>,
         names: &BTreeMap<NodeId, String>,
     ) -> Value {
-        let place = place_of(event).map(|place| self.held.at(place, &self.steps, names));
+        let place =
+            place_of(event, &self.places).map(|place| self.held.at(place, &self.steps, names));
         self.names_of(place.unwrap_or_default())
     }
 
@@ -704,7 +782,7 @@ impl<'a> Row<'a> {
                     // `data` in other rows has numbers of nodes. This says whose they are.
                     self.content.data = present([
                         ("number", json!(event.node)),
-                        ("antenna", json!(run.antennas.get(&event.node))),
+                        ("antenna", json!(run.places.antennas.get(&event.node))),
                     ])?;
                 }
             }
@@ -743,9 +821,16 @@ impl<'a> Row<'a> {
                         self.cause = None;
                         "limit"
                     }
+                    _ if report.is_above_rate() => "limit",
                     _ => "reported",
                 };
-                self.content = report_content(report, &run.steps_at(event, names))?;
+                let steps = run.steps_at(event, names);
+                self.content = if let Some(dropped) = AboveRate::new(report, &run.places) {
+                    self.peer = dropped.phone.map(|phone| node_name(names, phone));
+                    dropped_content(&dropped, &steps)?
+                } else {
+                    report_content(report, &steps)?
+                };
             }
             EventKind::Fault { fault, effect } => {
                 let number = usize::try_from(*fault).ok();
@@ -1179,6 +1264,26 @@ fn limit_content(event: &LimitEvent, steps: &Value) -> io::Result<Content> {
     })
 }
 
+fn dropped_content(dropped: &AboveRate, steps: &Value) -> io::Result<Content> {
+    let limit = if dropped.is_of_phone {
+        "PhoneRate"
+    } else {
+        "SessionRate"
+    };
+    Ok(Content {
+        name: Some("Dropped".into()),
+        data: present([
+            ("limit", json!(limit)),
+            ("steps", steps.clone()),
+            ("way", json!(dropped.way)),
+            ("slice", json!(dropped.slice)),
+            ("session", json!(dropped.session)),
+            ("amount", json!(dropped.amount)),
+        ])?,
+        ..Content::default()
+    })
+}
+
 /// A measurement has the name that it has in TS 28.552.
 fn measured_content(
     Measured {
@@ -1315,7 +1420,7 @@ gnbs:";
         let scenario = Scenario::parse(&yaml).unwrap();
         let mut simulation = Simulation::new(&scenario).unwrap();
         let mut parts = Parts {
-            rows: Rows::new(scenario.named_steps(), BTreeMap::new()),
+            rows: Rows::new(scenario.named_steps(), Places::default()),
             names: simulation.names.clone(),
             sent: BTreeMap::new(),
             in_both: 0,
@@ -1341,7 +1446,7 @@ gnbs:";
             kind,
         };
         let names = BTreeMap::from([(NODE, "node".to_owned()), (PEER, "peer".to_owned())]);
-        let run = Rows::new(steps(), BTreeMap::new());
+        let run = Rows::new(steps(), Places::default());
         let mut row = Row::default();
         row.fill(&event, None, None, &names, &run).unwrap();
         assert!(KINDS.contains(&row.kind), "{} is not in KINDS", row.kind);

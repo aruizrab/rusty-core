@@ -16,7 +16,7 @@ use rusty_core_codec::{
     xnap,
 };
 use rusty_core_node::{HideKeys, NodeId};
-use rusty_core_types::{PduSessionId, Qfi, STmsi, Teid};
+use rusty_core_types::{PduSessionId, Qfi, STmsi, Snssai, Teid};
 use serde::{Deserialize, Serialize};
 
 use crate::Neighbor;
@@ -826,6 +826,8 @@ pub enum Event {
         phone: NodeId,
         /// The session that they are in.
         session: PduSessionId,
+        /// The slice of the session.
+        slice: Option<Snssai>,
         /// Whether they are from or for the phone.
         way: Way,
         /// Which limit they are above.

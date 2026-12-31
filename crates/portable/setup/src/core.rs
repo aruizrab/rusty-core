@@ -57,6 +57,10 @@ pub(crate) const PCF_NAME: &str = "pcf";
 pub(crate) const EIR_NAME: &str = "eir";
 
 /// What differs between the cores of two runs.
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "what a core has and does, which is independent"
+)]
 pub(crate) struct Core<'a> {
     pub(crate) plmn: Plmn,
     pub(crate) slices: &'a [Snssai],
@@ -81,6 +85,8 @@ pub(crate) struct Core<'a> {
     pub(crate) limits: Option<amf::Limits>,
     /// Whether there can be strangers on N3.
     pub(crate) checks_senders: bool,
+    /// Whether UPFs drop what is above the rates that the core tells them.
+    pub(crate) enforces_rates: bool,
     /// At least one, in the order of their nodes.
     pub(crate) upfs: Vec<UpfPlace>,
     /// What decides which of them a session gets.
@@ -113,6 +119,7 @@ impl Core<'_> {
             allowed_gnbs,
             limits,
             checks_senders,
+            enforces_rates,
             upfs,
             upf_choice,
             user_traffic,
@@ -170,7 +177,8 @@ impl Core<'_> {
         let hosts: Vec<_> = hosts.collect();
         let upfs = upfs.into_iter().map(|place| {
             let (node, name) = (place.node, place.name.clone());
-            let upf = Upf::new(user_plane::upf(place, &servers, checks_senders, SMF, epoch));
+            let does = (checks_senders, enforces_rates);
+            let upf = Upf::new(user_plane::upf(place, &servers, does, SMF, epoch));
             (node, name, AnyNode::Upf(Box::new(upf)))
         });
         let mut nodes = vec![
