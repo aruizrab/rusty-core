@@ -217,6 +217,8 @@ mod tests {
         {
             queue.insert(now, key, value);
         }
+        // What is due later would only keep others out of the list.
+        assert!(queue.soon.iter().all(|((time, _), _)| *time == now));
         let saved = serde_json::to_string(&queue).unwrap();
         let read: Queue<usize> = serde_json::from_str(&saved).unwrap();
         assert_eq!(serde_json::to_string(&read).unwrap(), saved);
