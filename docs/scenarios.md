@@ -112,7 +112,8 @@ They work with `sim`, `batch`, `play`, `restore` and `fork`, in any order, and w
 run has all of them for itself, so with `--jobs 8` the memory can be eight times as much.
 
 - `--max-phones` refuses the file before it takes any memory, and `--max-memory-mib` does if the phones with their streams of traffic, the gNBs or the text alone
-  need more. Each octet of the text counts as 185, because many short steps and profiles need so much.
+  need more. Each octet of the text counts as 185, because many short steps and profiles need so much. Each gNB in a list
+  counts as 110, because the name of a [group](#groups-of-gnbs) stands for all of its gNBs.
 - `--max-time` is real time, such as `90s` or `2h`. The limits of events and memory end the same run at the same place, and that of
   the recording does not, because its size depends on when it is written.
 - `--max-memory-mib` limits an estimate of what the phones and everything on its way need. The program itself needs 20 to 40 MiB more.
@@ -269,6 +270,7 @@ that support JSON Schema use it for completion when the file starts with:
 | `radio` | How well phones hear the gNBs, for phones that have a place or [move](#movement). Can be absent |
 | `limits` | What cells and links [can carry](#limits-of-the-network), and how much time core functions need. Can be absent, and then nothing has a limit |
 | `gnbs` | Simulated base stations, by name |
+| `gnb_groups` | [Groups of base stations](#groups-of-gnbs) that are alike. Can be absent |
 | `phones` | Simulated phones, by name, and what is [special about each one](#single-phones) |
 | `contracts` | What the network lets phones do, by the name of the [contract](#contracts). Can be absent |
 | `profiles` | What phones are and do by themselves, by the name of the [profile](#profiles). Can be absent |
@@ -281,12 +283,12 @@ Quote identifiers that consist only of digits, such as `"1"` or `"000001"`.
 `validate` also reads them without quotes, but an editor takes them for numbers
 and marks them as wrong.
 
-Every section but `radio`, `limits`, `contracts`, `profiles` and `groups` is required, and unknown keys are errors, so a file
-never relies on something that this version ignores.
+Every section but `radio`, `limits`, `gnb_groups`, `contracts`, `profiles` and `groups` is required, and unknown keys are
+errors, so a file never relies on something that this version ignores.
 
 Everything needs a name of its own, because steps and the output only have that to tell things apart. So a gNB, a
-phone, a group, a UPF and a server cannot share a name. Nor can one be called `amf`, `ausf`, `udm`, `smf`, `internet` or
-`timeline`, nor `nssf`, `pcf` or `eir` if the network has one, or like a phone of a group, such as `sensors-1`. Only a UPF can
+phone, a group of either, a UPF and a server cannot share a name. Nor can one be called `amf`, `ausf`, `udm`, `smf`, `internet` or
+`timeline`, nor `nssf`, `pcf` or `eir` if the network has one, or like a phone or gNB of a group, such as `sensors-1`. Only a UPF can
 be called `upf`.
 
 Subscriber keys are not in the file. They are generated from the seed. Every
@@ -789,13 +791,13 @@ timeline:
 
 | `who` | Means |
 |---|---|
-| `fans-7`, `fans`, `gnb-2` | One phone, a whole group, one gNB |
+| `fans-7`, `fans`, `gnb-2`, `masts` | One phone, a whole group, one gNB, a whole [group of gNBs](#groups-of-gnbs) |
 | `[fans, meters-1]` | All of these, which can be phones and groups, or gNBs and core functions |
 | `{of: fans, share: "80%"}` | A share of them |
-| `{of: fans, count: 20}` | Exactly so many of them. More than the group has are refused |
+| `{of: fans, count: 20}`, `{of: masts, count: 2}` | Exactly so many of them. More than the group has are refused |
 | `{of: village, profile: resident}` | Those of them who have this [profile](#profiles). With a list, one of these |
 | `{contract: basic}` | The phones with this [contract](#contracts). With a list, one of these |
-| `{at_gnb: north}` | The phones that are registered and use this gNB at the moment when the step begins. With a list, one of these |
+| `{at_gnb: north}` | The phones that are registered and use this gNB, or one of this group, at the moment when the step begins. With a list, one of these |
 | `{step: stream}` | Those who have begun the step `stream` by then |
 | `{of: fans, except: stream}` | Those who have not. Both keys take the name of one step |
 
@@ -1053,6 +1055,44 @@ What a phone is and when it does something depends only on the seed, its group a
 SUPI. So changing a group, or adding phones to it, leaves the other phones as they were.
 What the core gives a phone, such as its IP address, can still change, because all phones
 share the core.
+
+### Groups of gNBs
+
+`gnb_groups` stands for many gNBs that are alike, such as those of a stadium or a city:
+
+```yaml
+gnb_groups:
+  masts: # masts-1 to masts-12, in three rows of four.
+    count: 12
+    first_id: 000101/24
+    tracking_area: "000001"
+    grid: {from: {x: 800, y: 0}, spacing: 300, columns: 4}
+groups:
+  fans:
+    gnbs: [masts, town]
+    # and everything else that a group needs
+timeline:
+  crash: {at: 10min, who: {of: masts, count: 3}, do: restart}
+```
+
+| Key | Says | If absent |
+|---|---|---|
+| `count` | How many gNBs it has. All groups together have at most 1000 | Required |
+| `first_id` | gNB ID of the first one. Each other one is one higher than the one before | Required |
+| `tracking_area` | The tracking area of all of them | Required |
+| `grid` | Where they are: the place of the first one, the `spacing` between neighbors in whole meters, and how many `columns` are in a row. The first row goes to the east, and each further one is north of the one before | Required with the section `radio`, and only possible then |
+| `inactivity_timer`, `rest_after`, `height`, `limits`, `cannot_protect` | The same as in `gnbs`, for each of them | As in `gnbs` |
+| `xn` | To which gNBs each of them is connected over Xn, as in `gnbs`. The name of a group, also of this one, stands for all others in it to which phones can go, and `[]` for no connection | All gNBs that share a group of moving phones |
+
+- **They are called like the group**, with a hyphen and their number from 1, and behave like gNBs in `gnbs`.
+- **In a list of gNBs, the group stands for all of them.** That is so in `gnbs` of groups, [single phones](#single-phones)
+  and UPFs, and in `xn`. Where only one gNB can be, such as in `gnb` of a phone or `to` of `hand_over`, name one.
+- **Steps can name the group or one of its gNBs**, and so can `node` and `peer` of [`when`](#waiting-for-something-to-happen).
+- **More gNBs take more time.** Phones that move or stay at a place measure all gNBs that they can use, so list only those
+  that are near.
+- **Many gNBs that share moving phones make many connections over Xn**: with 1000, about half a million, which fill the
+  recording. `xn: []` leaves them out. Handovers then go through the AMF.
+- `gnbs` stays required. If all gNBs are in groups, write `gnbs: {}`.
 
 ### Profiles
 
@@ -1578,7 +1618,7 @@ of its own. A packet takes as long as the slower of `packets` and `rate` says:
 | `queue` | How much can wait. What finds no room is lost. At least `2kB` | No limit |
 
 - **Each number can be there alone.** `limits: {links: {n2: {delay: 5ms}}}` only makes messages on N2 take time.
-- **A gNB can have `limits` of its own**, for its cell and its links on `n2`, `n3` and `xn`. On `xn`, that is what it
+- **A gNB, or each one of a [group](#groups-of-gnbs), can have `limits` of its own**, for its cell and its links on `n2`, `n3` and `xn`. On `xn`, that is what it
   sends. Each number that it does not have is that of the section, and `none` takes a limit away.
 - **Timers go on while messages wait** in a function. So whoever gets no answer asks again, and that makes a slow
   function slower.
@@ -1794,14 +1834,23 @@ A few things to know:
     learns that it is gone when it wants to use or close it, for example with a `ping`.
     If closing it is the first that the SMF hears after its restart, the phone gets no answer until it asks again 16
     seconds later ([#709](https://github.com/aruizrab/rusty-core/issues/709)).
+    It then mostly gives out other addresses than before, so that late packets for an old session do not reach another
+    phone. It does not know the old ones, but starts further on in its [range](#upfs-and-servers), by 10,000 addresses for
+    each second. Once that has gone round the range, which takes 52 seconds in the largest one, the start can be among
+    the old addresses again. The more of the range is in use, the likelier that is. It also starts among them if phones
+    opened more than 10,000 sessions for each second since the start before.
   - After a restart of the AMF, it is the next session that the AMF asks an SMF for, and the next phone
     that it registers at the UDM or the PCF. The phones have to register again.
   - After a restart of the UPF, it is the next packet of a phone in an old session, the next session that the
     SMF asks it for or changes, or the next time they ask each other whether they still work, which they do every
-    60 seconds. A restarted SMF contacts the UPF at once. The phones are told that their sessions ended. The
+    60 seconds. That time counts in whole seconds, so if the UPF restarts within the second in which it started, only
+    a packet or a session shows it. A restarted SMF contacts the UPF at once. The phones are told that their sessions ended. The
     first session that a phone opens after a restart of the UPF takes 5 seconds longer, because the SMF waits
     before it sets up a new association. If another UPF reaches the gNB, that one takes the session at once. A
     `close_session` during these 5 seconds does nothing, because the phone does not have the session yet.
+  - After a restart of the AUSF, it is the next phone that answers a challenge from before. The AMF then asks
+    for a new challenge, so the phone registers a moment later. If the AUSF forgets that one too, the AMF rejects the
+    phone, which tries again after 12 minutes.
   - The UDM does not learn again who serves a phone, until the phone registers or opens a session
     ([#686](https://github.com/aruizrab/rusty-core/issues/686)).
 - A step with `fault: false` does the same, but the event tables take it for a part of the plan: nothing gets its label. So
