@@ -1500,10 +1500,19 @@ as in a real network. So these are not checked:
   something, such as its gNB, or had no room in a queue until the change was over. The same is true if one is still on
   its way when the run ends.
 - **An order that a phone could not do because of such a change**, such as a ping while its gNB releases it. The dataset
-  lists it as a `note`. If the network refuses the order, that is still wrong.
-- **What a phone does shortly after it was told something else, or shortly before the end of the run.** Shortly is 64 times the average delay
-  plus 16 times the longest one, on the slowest interface: 640 ms if all messages need 8 ms. To have everything
-  checked, leave that much time between the steps of a phone, and at the end.
+  lists it as a `note`.
+- **What a phone does shortly after it was told something else, or shortly before the end of the run.** If the two can
+  disturb each other, such as `close_session` and `ping`, nothing about the phone is checked until it is told to register
+  again.
+- **A phone that comes before the network is ready**, shortly after the start. Its gNB turns it away until it
+  has reached the core, and the phone tries again after 10 s. Then too, nothing is checked until it is told to register again.
+
+Shortly is 64 times the average delay plus 16 times the longest one, on the slowest interface: 640 ms if all messages need
+8 ms, and 8 s if they need 100 ms. To have everything checked, leave that much time at the start, between the steps of a phone, and at
+the end. `sim` does not say what it did not check.
+
+A step that makes a delay longer with a share, such as `delay: "200%"`, counts as a limit, however short the
+delay is then. Give the delay itself to keep the check.
 
 ### Limits that change
 

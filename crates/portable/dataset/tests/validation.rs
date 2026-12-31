@@ -460,37 +460,56 @@ fn limits_do_not_make_a_run_invalid() {
     );
 }
 
-/// With short delays, the phone may still be closing its data session when it is told to send a ping. Another one long
-/// after that has no excuse, and that it has nothing to replay has nothing to do with it.
+/// With short delays, the phone may still be closing its data session when it is told to send a ping. Then nobody can
+/// say what it can do, until it is told to register again. That it has nothing to replay has nothing to do with it.
 #[test]
-fn short_delays_excuse_what_met_on_its_way() {
-    let ping = |at: &str| {
-        let close = "  y-close: {at: 4500ms, who: phone-1, do: close_session}";
-        format!("{close}\n  z-ping: {{at: {at}, who: phone-1, do: ping}}")
-    };
+fn short_delays_excuse_orders_that_met() {
+    let close = "  y-close: {at: 4500ms, who: phone-1, do: close_session}";
+    let ping = |at: &str| format!("\n  z-{at}: {{at: {at}, who: phone-1, do: ping}}");
     let delays = "\nlimits: {cell: {delay: 4ms}, links: {n2: {delay: 4ms}}}\ngnbs:";
     let delayed = |steps: &str| long(steps).replacen("\ngnbs:", delays, 1);
     let soon = "phone-1 could not send a ping at 4.510000000 s";
     let late = "phone-1 could not send a ping at 6.000000000 s";
 
-    let excused = (json!([]), json!([soon]));
-    assert_eq!(steps(&long(&ping("4510ms"))), (json!([soon]), json!([])));
-    assert_eq!(steps(&delayed(&ping("4510ms"))), excused);
-    assert_eq!(steps(&delayed(&ping("6s"))), (json!([late]), json!([])));
-    let both = format!(
-        "{}\n  z-z: {{at: 6s, who: phone-1, do: ping}}",
-        ping("4510ms")
-    );
+    let met = format!("{close}{}", ping("4510ms"));
+    let apart = format!("{close}{}", ping("6s"));
+    assert_eq!(steps(&long(&met)), (json!([soon]), json!([])));
+    assert_eq!(steps(&delayed(&met)), (json!([]), json!([soon])));
+    assert_eq!(steps(&delayed(&apart)), (json!([late]), json!([])));
+    let both = steps(&delayed(&format!("{met}{}", ping("6s"))));
     let twice = format!("{soon}, 2 times in all");
-    assert_eq!(steps(&delayed(&both)), (json!([twice]), json!([])));
+    assert_eq!(both, (json!([]), json!([twice])));
+    let again = "\n  z-again: {at: 6s, who: phone-1, do: register}";
+    let after = steps(&delayed(&format!("{met}{again}{}", ping("8s"))));
+    assert_eq!(after, (json!([twice]), json!([])));
 
     let replay = "  a: {at: 500ms, who: phone-1, do: replay}";
-    let (problems, notes) = steps(&delayed(&format!("{replay}\n{}", ping("4510ms"))));
+    let (problems, notes) = steps(&delayed(&format!("{replay}\n{met}")));
     assert_eq!(
         problems,
         json!(["phone-1 had nothing to replay at 0.500000000 s"])
     );
     assert_eq!(notes, json!([soon]));
+}
+
+/// The gNB lets the phone go while it is told to send a ping. That excuses this ping, but no other one.
+#[test]
+fn short_delays_excuse_what_met_a_release() {
+    let run = |steps: &str| {
+        let yaml = long(steps).replacen("\ngnbs:", "\nlimits: {cell: {delay: 8ms}}\ngnbs:", 1);
+        let area = "tracking_area: \"000001\"";
+        yaml.replacen(area, &format!("{area}\n    inactivity_timer: 1s"), 1)
+    };
+    // To open a session, the phone connects without a user plane for the other one.
+    let open = "  y-open: {at: 7s, who: phone-1, do: open_session, session: 2}";
+    let ping = "  z-ping: {at: 8026ms, who: phone-1, do: ping}";
+    let wrong = "  z-wrong: {at: 12s, who: phone-1, do: ping, session: 3}";
+    let met = "phone-1 could not send a ping at 8.032000000 s";
+    let cut_off = format!("{open}\n{ping}");
+    assert_eq!(steps(&run(&cut_off)), (json!([]), json!([met])));
+    let twice = format!("{met}, 2 times in all");
+    let both = steps(&run(&format!("{cut_off}\n{wrong}")));
+    assert_eq!(both, (json!([twice]), json!([])));
 }
 
 /// A limit excuses only what failed after it was there, and one that limits nothing excuses nothing.

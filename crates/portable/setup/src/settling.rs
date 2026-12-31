@@ -9,7 +9,11 @@ use std::{
     time::Duration,
 };
 
-use rusty_core_codec::{gtpu, nas::sm::PduAddress, traffic::Ipv4Header};
+use rusty_core_codec::{
+    gtpu,
+    nas::sm::{PduAddress, SmCause},
+    traffic::Ipv4Header,
+};
 use rusty_core_gnb::{self as gnb, Downlink, Uplink};
 use rusty_core_node::{EventKind, Input, NodeId, RunEvent, Time};
 use rusty_core_ue as ue;
@@ -162,27 +166,42 @@ impl Settling {
 /// Whether a phone could not do something because of a change of which it did not know yet, such as a gNB that
 /// releases it while it sends. That the network refuses something has nothing to do with that.
 const fn is_cut_off(event: &ue::Event) -> bool {
+    use ue::SessionFailure::{ConnectionLost, NotConnected, RegistrationEnded};
+    matches!(
+        event,
+        ue::Event::PingNotSent {
+            reason: ue::SendFailure::NoUserPlane,
+            ..
+        } | ue::Event::SessionNotOpened {
+            reason: ConnectionLost | RegistrationEnded | NotConnected,
+            ..
+        } | ue::Event::SessionNotClosed {
+            reason: ConnectionLost | RegistrationEnded | NotConnected,
+            ..
+        }
+    )
+}
+
+/// Whether a phone says that it could not do what it was told.
+pub(crate) const fn is_undone(event: &ue::Event) -> bool {
     matches!(
         event,
         ue::Event::PingNotSent { .. }
-            | ue::Event::SessionNotOpened {
-                reason: ue::SessionFailure::ConnectionLost
-                    | ue::SessionFailure::RegistrationEnded
-                    | ue::SessionFailure::NotConnected
-                    | ue::SessionFailure::Withdrawn
-                    | ue::SessionFailure::InUse
-                    | ue::SessionFailure::NotOpen,
-                ..
-            }
-            | ue::Event::SessionNotClosed {
-                reason: ue::SessionFailure::ConnectionLost
-                    | ue::SessionFailure::RegistrationEnded
-                    | ue::SessionFailure::NotConnected
-                    | ue::SessionFailure::UnknownToNetwork
-                    | ue::SessionFailure::NotOpen,
-                ..
-            }
+            | ue::Event::SessionNotOpened { .. }
+            | ue::Event::SessionNotClosed { .. }
             | ue::Event::NothingToLeave
+    )
+}
+
+/// Whether a phone came too early: its gNB is not connected to the core yet, or no UPF to the SMF.
+pub(crate) const fn is_too_early(event: &ue::Event) -> bool {
+    matches!(
+        event,
+        ue::Event::RegistrationFailed(ue::Failure::NoConnection)
+            | ue::Event::SessionNotOpened {
+                reason: ue::SessionFailure::Rejected(SmCause::InsufficientResources),
+                ..
+            }
     )
 }
 
@@ -489,14 +508,11 @@ mod tests {
     #[test]
     fn a_phone_that_loses_its_connection_can_do_less() {
         let (session, reason) = (session(), ue::SessionFailure::ConnectionLost);
+        let not_sent = |reason| ue::Event::PingNotSent { session, reason };
         for cannot in [
-            ue::Event::PingNotSent {
-                session,
-                reason: ue::SendFailure::NotOpen,
-            },
+            not_sent(ue::SendFailure::NoUserPlane),
             ue::Event::SessionNotOpened { session, reason },
             ue::Event::SessionNotClosed { session, reason },
-            ue::Event::NothingToLeave,
         ] {
             let cannot = Event::from(cannot);
             for (millis, expected) in [(500, Some(Missed::Order(PHONE))), (1001, None)] {
@@ -504,9 +520,10 @@ mod tests {
                 assert_eq!(late, expected, "{cannot:?} after {millis} ms");
             }
         }
-        // That the network refuses something has another reason.
+        // That the network refuses something, or that the session is not there, has another reason.
         let reason = ue::SessionFailure::NoAnswer;
         for refused in [
+            not_sent(ue::SendFailure::NotOpen),
             ue::Event::SessionNotOpened { session, reason },
             ue::Event::SessionNotClosed { session, reason },
         ] {

@@ -4,15 +4,15 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::slice;
 use std::time::Duration;
 
-use rusty_core_node::{NodeId, RunEvent, Time};
+use rusty_core_node::{EventKind, NodeId, RunEvent, Time};
 use rusty_core_scenario::{Phone, Scenario, What};
 use rusty_core_types::{PduSessionId, Snssai};
-use rusty_core_ue::Command;
+use rusty_core_ue::{self as ue, Command};
 use serde::{Deserialize, Serialize};
 
 use crate::{
     Event, Message, Timer,
-    settling::{Missed, Settling},
+    settling::{self, Missed, Settling},
     simulation::phone_node,
     timeline::{ByPhone, Order},
     waiting::Missing,
@@ -66,6 +66,9 @@ pub struct Expected {
     pub has_limits: bool,
     now: Now,
     pub(crate) settling: Settling,
+    /// The phones of which nobody can say what they are able to do, because orders to them met on the way, or they
+    /// came too early, since they were last told to register.
+    interrupted: BTreeSet<NodeId>,
     /// When each phone was last told something, and the most that it was told shortly before. Only with short delays.
     told_lately: BTreeMap<NodeId, (Time, Told)>,
 }
@@ -81,6 +84,8 @@ struct Now {
     /// Who was told something.
     told: BTreeMap<NodeId, Told>,
     registering: BTreeSet<NodeId>,
+    /// Those who start anew after they were [interrupted](Expected::interrupted).
+    recovering: BTreeSet<NodeId>,
     opened: BTreeSet<(NodeId, PduSessionId)>,
     closed: BTreeSet<(NodeId, PduSessionId)>,
     /// How many pings should be answered.
@@ -211,9 +216,7 @@ impl Expected {
         {
             if before == Told::Other || matches!(new, Told::Register | Told::Other) {
                 // Nobody can say how far the phone and the network were with the other orders.
-                self.expect_anything(node);
-                self.uncounted_pings.insert(node);
-                self.uncounted_traffic.insert(node);
+                self.interrupt(node);
                 return;
             }
             if before == Told::OpenSession {
@@ -226,6 +229,9 @@ impl Expected {
         match order {
             Order::Phone(Command::Register) => {
                 self.unpredictable.remove(&node);
+                if self.interrupted.remove(&node) {
+                    self.now.recovering.insert(node);
+                }
                 // It starts without any session.
                 self.expect_gone(node);
                 self.now.registering.insert(node);
@@ -266,9 +272,44 @@ impl Expected {
 
     /// Something happens in the run.
     pub(crate) fn observe(&mut self, event: &RunEvent<'_, Message, Timer, Event>) {
-        if let Some(missed) = self.settling.observe(event) {
+        let mut missed = self.settling.observe(event);
+        if self.settling.within().is_zero() {
+            return;
+        }
+        if let EventKind::Reported(Event::Phone(report)) = &event.kind {
+            let phone = event.node;
+            if settling::is_too_early(report) && self.settling.may_go_on(Time::ZERO, event.time) {
+                self.interrupt(phone);
+            }
+            if settling::is_undone(report) && self.has_met(phone, report, event.time) {
+                missed = Some(Missed::Order(phone));
+            }
+        }
+        if let Some(missed) = missed {
             self.miss(missed);
         }
+    }
+
+    /// Whether the phone could not do this because of another order that was still on its way, or of what followed.
+    fn has_met(&self, phone: NodeId, report: &ue::Event, now: Time) -> bool {
+        let is_recovering = self.now.time == now && self.now.recovering.contains(&phone);
+        let is_opening = || {
+            let told = self.told_lately.get(&phone);
+            told.is_some_and(|(since, told)| {
+                *told == Told::OpenSession && self.settling.may_go_on(*since, now)
+            })
+        };
+        is_recovering
+            || self.interrupted.contains(&phone)
+            || matches!(report, ue::Event::PingNotSent { .. }) && is_opening()
+    }
+
+    /// Orders to the phone met, so nothing is certain until it registers again.
+    fn interrupt(&mut self, phone: NodeId) {
+        self.expect_anything(phone);
+        self.interrupted.insert(phone);
+        self.uncounted_pings.insert(phone);
+        self.uncounted_traffic.insert(phone);
     }
 
     fn miss(&mut self, missed: Missed) {
@@ -434,9 +475,9 @@ impl Expected {
 mod tests {
     use std::net::Ipv4Addr;
 
-    use rusty_core_codec::{ngap::NasPdu, session::SessionType};
+    use rusty_core_codec::{nas::sm::SmCause, ngap::NasPdu, session::SessionType};
     use rusty_core_gnb::Uplink;
-    use rusty_core_node::{EventId, EventKind, Observed};
+    use rusty_core_node::{EventId, Observed};
 
     use super::*;
 
@@ -522,6 +563,86 @@ mod tests {
             expected.miss(missed);
             assert_eq!(is_open(&expected), [false, true], "{missed:?}");
             assert_eq!(expected.cut_off.values().sum::<u64>(), cut_off);
+        }
+    }
+
+    /// What the phone reports after these orders, if it takes one second until everything is done.
+    fn reports(
+        orders: &[(u64, Command)],
+        reports: impl IntoIterator<Item = (u64, ue::Event)>,
+    ) -> Expected {
+        let mut expected = after(1, orders);
+        for (millis, report) in reports {
+            expected.observe(&RunEvent {
+                id: EventId::default(),
+                cause: None,
+                time: Time::from_nanos(millis * 1_000_000),
+                node: PHONE,
+                kind: EventKind::Reported(&report.into()),
+            });
+        }
+        expected
+    }
+
+    /// What a phone could not do because of orders that met is not wrong until it has registered again.
+    #[test]
+    fn orders_that_met_explain_what_a_phone_cannot_do() {
+        let session = session();
+        let not_open = ue::Event::PingNotSent {
+            session,
+            reason: ue::SendFailure::NotOpen,
+        };
+        let reason = ue::SessionFailure::InUse;
+        let not_opened = || ue::Event::SessionNotOpened { session, reason };
+        let not_closed = ue::Event::SessionNotClosed { session, reason };
+        let (leave, close) = (Command::Deregister, Command::CloseSession(session));
+        let register = |millis| (millis, Command::Register);
+        let met = [(5000, open()), (5500, close)];
+        let again = [met.clone().as_slice(), &[register(8000)]].concat();
+        let opening = [(5000, open()), (5500, ping())];
+        let registering = [register(5000), (5500, ping())];
+        let left = [(5000, leave.clone()), (5500, leave)];
+        for (orders, report, is_explained) in [
+            (&met[..], (5500, not_opened()), true),
+            (&met, (9000, not_opened()), true),
+            (&met, (9000, not_closed), true),
+            (&met, (9000, not_open.clone()), true),
+            (&met[..1], (5500, not_opened()), false),
+            // It says only now that it gave up what it was told before.
+            (&again, (8000, not_opened()), true),
+            (&again, (8001, not_opened()), false),
+            (&opening, (6500, not_open.clone()), true),
+            (&opening, (6501, not_open.clone()), false),
+            (&opening, (6500, not_opened()), false),
+            (&registering, (5500, not_open), false),
+            (&left, (5500, ue::Event::NothingToLeave), true),
+        ] {
+            let what = format!("{orders:?}, {report:?}");
+            let expected = reports(orders, [report]);
+            let count = expected.cut_off.get(&PHONE).copied();
+            assert_eq!(count, is_explained.then_some(1), "{what}");
+        }
+    }
+
+    /// Shortly after the start, a gNB may not have reached the core yet, and the SMF not its UPF.
+    #[test]
+    fn a_phone_can_come_too_early() {
+        let turned_away = || ue::Event::RegistrationFailed(ue::Failure::NoConnection);
+        let refused = |cause| ue::Event::SessionNotOpened {
+            session: session(),
+            reason: ue::SessionFailure::Rejected(cause),
+        };
+        let no_upf = || refused(SmCause::InsufficientResources);
+        for (millis, report, is_too_early) in [
+            (1000, turned_away(), true),
+            (1001, turned_away(), false),
+            (1000, no_upf(), true),
+            (1001, no_upf(), false),
+            (1000, refused(SmCause::MissingOrUnknownDnn), false),
+        ] {
+            let what = format!("{report:?} after {millis} ms");
+            let expected = reports(&[(0, Command::Register)], [(millis, report)]);
+            assert_eq!(is_open(&expected), [is_too_early; 2], "{what}");
         }
     }
 
