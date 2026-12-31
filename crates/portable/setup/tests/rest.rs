@@ -328,6 +328,10 @@ fn phones_that_rest_survive_faults() {
         "do: duplicate, who: {interface: n2}, chance: 50%",
         "do: delay, by: 700ms, who: {interface: n2}, chance: 50%",
         "do: delay, by: 700ms, who: {interface: n3}, chance: 50%",
+        "do: drop, who: {interface: xn}, chance: 30%",
+        "do: duplicate, who: {interface: xn}, chance: 50%",
+        "do: delay, by: 700ms, who: {interface: xn}, chance: 50%",
+        "do: delay, by: 3s, who: {interface: xn}, chance: 20%",
     ]
     .into_iter()
     .enumerate()
