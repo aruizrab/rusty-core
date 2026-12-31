@@ -18,7 +18,7 @@ use rusty_core_codec::{
     session::{Ambr, SessionType, SscMode},
 };
 use rusty_core_node::{NodeId, Time, TimerId};
-use rusty_core_types::{Dnn, PduSessionId, Qfi, SmallMap, Snssai};
+use rusty_core_types::{Dnn, Gather as _, PduSessionId, Qfi, SmallMap, Snssai};
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -357,7 +357,7 @@ impl DataSessions {
     /// The sessions that the phone has, also those that are being opened or closed
     /// (TS 24.501 §9.11.3.44).
     pub(crate) fn numbers(&self) -> BTreeSet<PduSessionId> {
-        self.all.keys().copied().collect()
+        self.all.keys().copied().gather()
     }
 
     fn is_closing(&self, id: PduSessionId) -> bool {

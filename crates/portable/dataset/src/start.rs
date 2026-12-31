@@ -11,7 +11,7 @@ use rusty_core_node::NodeId;
 use rusty_core_scenario::Scenario;
 use rusty_core_setup::{Antenna, AnyNode, Simulation, places};
 use rusty_core_smf::InUpf;
-use rusty_core_types::{PduSessionId, Supi, Teid};
+use rusty_core_types::{Gather as _, PduSessionId, Supi, Teid};
 use rusty_core_ue::Phone;
 use serde::Serialize;
 
@@ -200,7 +200,7 @@ impl Start {
                 AnyNode::Phone(phone) => Some((phone.supi(), id)),
                 _ => None,
             })
-            .collect();
+            .gather();
         Self {
             format: FORMAT,
             moment,
@@ -299,7 +299,7 @@ type AtUpfs = BTreeMap<(NodeId, NodeId, Seid), (Option<Ipv4Addr>, OnN4)>;
 fn at_upfs(simulation: &Simulation) -> AtUpfs {
     let by_address: BTreeMap<_, _> = (simulation.addresses.iter())
         .map(|(&id, &address)| (address, id))
-        .collect();
+        .gather();
     let mut sessions = AtUpfs::new();
     for (id, node) in simulation.sim.nodes() {
         let AnyNode::Upf(upf) = node else {
