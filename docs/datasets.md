@@ -419,8 +419,8 @@ session. `behavior` in `data` is the name of it, and `part` the part of its day.
 behavior, or if the phone has just one and no `habits`. While a step gives it other `traffic`, it reports nothing, but
 says it again after the step. A phone that has lost its session or is off does nothing, whatever it last reported.
 
-`Behaves` has no fault label, and its cause is absent unless a step or a new session is the reason. This counts
-how often phones began each behavior, by the hour of the run:
+What a phone does by habit has no fault label. The cause of `Behaves` is then the row of the timer `Turn`, which has no
+cause itself. This counts how often phones began each behavior, by the hour of the run:
 
 ```sql
 SELECT time_ns // 3600000000000 AS hour, data->>'behavior' AS behavior, count(*) AS times
