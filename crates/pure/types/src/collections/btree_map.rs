@@ -45,7 +45,8 @@ struct More<K, V> {
     heads: Vec<K>,
     /// Sorted, none empty but for those that are gone, and each with at most [`BTreeMap::MOST`] entries.
     parts: Vec<Vec<(K, V)>>,
-    /// How many of the first parts are empty, because somebody took all that was in them.
+    /// How many of the first parts are empty, because somebody took all that was in them. Their
+    /// heads stay sorted, but keys that came later can be smaller.
     gone: usize,
     /// How many entries they have.
     len: usize,
@@ -306,11 +307,13 @@ impl<K, V> BTreeMap<K, V> {
                     len: 0,
                 })
             });
-            more.heads.insert(more.gone + part, head);
-            more.parts.insert(more.gone + part, other);
             if part == 0 {
                 more.len += moved;
+                // The new head can be smaller than those of parts that are gone.
+                more.forget_gone();
             }
+            more.heads.insert(more.gone + part, head);
+            more.parts.insert(more.gone + part, other);
             if at > half || is_end {
                 (part, at) = (part + 1, at - half);
             }
@@ -1106,12 +1109,31 @@ mod tests {
             .as_ref()
             .map_or(&[][..], |more| &more.heads[more.gone..]);
         assert_eq!(heads.len(), map.rest().len());
+        assert!(map.more.as_ref().is_none_or(|more| more.heads.is_sorted()));
         let mut before = &map.first;
         for (head, part) in heads.iter().zip(map.rest()) {
             assert!(*head <= part[0].0 && before.iter().all(|(key, _)| key < head));
             before = part;
         }
         assert!(parts().flatten().map(|(key, _)| key).is_sorted());
+    }
+
+    /// The parts that are gone began with later keys than those that come now.
+    #[test]
+    fn a_queue_takes_entries_before_the_ones_that_are_gone() {
+        let mut map: BTreeMap<_, _> = (1000..1400).map(|key| (key, Large::new(key))).collect();
+        for _ in 0..100 {
+            map.pop_first();
+        }
+        assert!(map.more.as_ref().is_some_and(|more| more.gone > 1));
+        for key in (0..100).map(|key| key * 37 % 100) {
+            map.insert(key, Large::new(key));
+            check(&map);
+        }
+        for key in (0..100).chain(1100..1400) {
+            assert_eq!(map.remove(&key), Some(Large::new(key)));
+        }
+        assert!(map.is_empty());
     }
 
     proptest! {
@@ -1134,6 +1156,13 @@ mod tests {
                     9 => {
                         map.entry(key).or_insert(value).0 += 1;
                         model.entry(key).or_insert(value).0 += 1;
+                    }
+                    10 if key % 2 == 0 => {
+                        // Many keys next to each other, often before all others.
+                        for key in from / 2..from / 2 + other / 8 {
+                            assert_eq!(map.insert(key, value), model.insert(key, value));
+                            check(&map);
+                        }
                     }
                     10 => {
                         for _ in 0..other / 4 {
