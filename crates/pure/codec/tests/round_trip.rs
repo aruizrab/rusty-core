@@ -54,7 +54,7 @@ fn read_transfer(octets: &[u8]) {
     }
     read_as! {
         SetupRequestTransfer SetupResponseTransfer SetupFailureTransfer
-        ModifyRequestTransfer ModifyResponseTransfer NotifyTransfer
+        ModifyRequestTransfer ModifyResponseTransfer NotifyTransfer ModifyIndicationTransfer ModifyConfirmTransfer
         ReleaseCommandTransfer ReleaseResponseTransfer HandoverRequiredTransfer HandoverAcceptedTransfer
         HandoverCommandTransfer HandoverRefusedTransfer SourceContainer TargetContainer
         PathSwitchTransfer PathSwitchedTransfer PathNotSwitchedTransfer
@@ -81,6 +81,8 @@ fn transfers() -> Vec<Vec<u8>> {
         common::samples::path_switch_transfer().encode(),
         common::samples::path_switched_transfer().encode(),
         common::samples::path_not_switched_transfer().encode(),
+        common::samples::modify_indication_transfer().encode(),
+        common::samples::modify_confirm_transfer().encode(),
     ]
     .map(|transfer| transfer.unwrap().0)
     .into()
@@ -184,6 +186,11 @@ fn sample_transfers() {
     );
     survives!(SourceContainer, samples::source_container());
     survives!(TargetContainer, samples::target_container());
+    survives!(
+        ModifyIndicationTransfer,
+        samples::modify_indication_transfer()
+    );
+    survives!(ModifyConfirmTransfer, samples::modify_confirm_transfer());
     survives!(PathSwitchTransfer, samples::path_switch_transfer());
     survives!(PathSwitchedTransfer, samples::path_switched_transfer());
     survives!(PathSwitchedTransfer, ngap::PathSwitchedTransfer::default());
@@ -313,6 +320,18 @@ proptest! {
     fn handover_accepted_transfers(transfer in common::any::handover_accepted_transfer()) {
         let octets = transfer.encode().unwrap().0;
         prop_assert_eq!(ngap::HandoverAcceptedTransfer::decode(&octets), Ok(transfer));
+    }
+
+    #[test]
+    fn modify_indication_transfers(transfer in common::any::modify_indication_transfer()) {
+        let octets = transfer.encode().unwrap().0;
+        prop_assert_eq!(ngap::ModifyIndicationTransfer::decode(&octets), Ok(transfer));
+    }
+
+    #[test]
+    fn modify_confirm_transfers(transfer in common::any::modify_confirm_transfer()) {
+        let octets = transfer.encode().unwrap().0;
+        prop_assert_eq!(ngap::ModifyConfirmTransfer::decode(&octets), Ok(transfer));
     }
 
     #[test]

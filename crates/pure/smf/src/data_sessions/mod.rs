@@ -110,7 +110,7 @@ struct DataSession {
     is_counted: bool,
     /// What the PCF decided, if there is one.
     policy: Option<Box<Policy>>,
-    /// A handover, which can only go on while the session is active.
+    /// A handover, which can only go on while the session can move ([`Stage::can_move`]).
     handover: Option<Box<Handover>>,
     /// A tunnel through the UPF from the old gNB to the new one, during a handover and for a while
     /// after it.
@@ -159,8 +159,8 @@ enum Stage {
     Connecting {
         /// The request of the AMF, which waits for an answer.
         update: Asker,
-        /// If that is because the phone moved there without the AMF, what the gNB wants to know.
-        switch: Option<Switched>,
+        /// Why, which decides what the gNB is told.
+        way: Way,
         /// The AMF wants to take the tunnel down already.
         then_suspend: Option<Asker>,
         /// The phone is back already, so that the AMF wants a tunnel to another gNB after that.
@@ -199,15 +199,8 @@ enum Way {
     HandedOver,
     /// The phone moved there without the AMF.
     Switched(Switched),
-}
-
-impl Way {
-    const fn switch(self) -> Option<Switched> {
-        match self {
-            Self::Switched(switch) => Some(switch),
-            Self::SetUp | Self::HandedOver => None,
-        }
-    }
+    /// The gNB of the phone wants that. It can be the tunnel of another gNB that serves the phone too.
+    Moved,
 }
 
 /// What a gNB is told to which a phone moved without the AMF.
@@ -219,22 +212,21 @@ struct Switched {
 }
 
 impl Stage {
-    /// The updates of the AMF that wait for the UPF, and which of them are about a phone that
-    /// moved without the AMF.
-    fn updates(&self) -> impl Iterator<Item = (Asker, Option<Switched>)> + use<> {
+    /// The updates of the AMF that wait for the UPF, and those of them that a gNB started.
+    fn updates(&self) -> impl Iterator<Item = (Asker, Option<Way>)> + use<> {
         let other = |update: Asker| (update, None);
         let updates = match *self {
             Self::Connecting {
                 update,
-                switch,
+                way,
                 then_suspend,
                 then_activate,
                 ref then_connect,
             } => {
                 let next = then_connect.as_ref();
-                let next = next.map(|next| (next.0, next.2.switch()));
+                let next = next.map(|next| (next.0, Some(next.2)));
                 [
-                    Some((update, switch)),
+                    Some((update, Some(way))),
                     then_suspend.map(other),
                     then_activate.map(other),
                     next,
@@ -261,6 +253,22 @@ impl Stage {
                 | Self::Suspended
                 | Self::Activating
         )
+    }
+
+    /// Whether the phone can take the session to another gNB. The UPF can still be busy with a tunnel that the
+    /// old one wanted.
+    fn can_move(&self) -> bool {
+        match self {
+            Self::Active => true,
+            Self::Connecting {
+                way: Way::Moved,
+                then_suspend: None,
+                then_activate: None,
+                then_connect,
+                ..
+            } => (then_connect.as_ref()).is_none_or(|next| next.2 == Way::Moved),
+            _ => false,
+        }
     }
 
     /// Whether a gNB may have the session.
@@ -688,8 +696,16 @@ impl Smf {
             {
                 self.data_sessions.calls.remove(&call);
             }
+            // The old gNB can have another tunnel while the phone gets ready to go to a new one.
+            let moves_tunnel = match (&session.stage, &stage) {
+                (_, Stage::Connecting { way, .. })
+                | (Stage::Connecting { way, .. }, Stage::Active) => *way == Way::Moved,
+                _ => false,
+            };
+            if !moves_tunnel {
+                session.handover = None;
+            }
             session.stage = stage;
-            session.handover = None;
             if let Some(policy) = session.policy.as_deref_mut() {
                 policy.abort();
             }

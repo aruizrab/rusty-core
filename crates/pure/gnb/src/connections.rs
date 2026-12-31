@@ -12,7 +12,7 @@ use rusty_core_codec::{
     session::Ambr,
 };
 use rusty_core_node::{NodeId, Time, TimerId};
-use rusty_core_types::{PduSessionId, mix};
+use rusty_core_types::{Gather as _, PduSessionId, mix};
 use serde::{Deserialize, Serialize};
 
 use crate::slice_rates::InSlices;
@@ -368,8 +368,8 @@ impl From<Saved> for Connections {
         let mut all = Self {
             next_id: saved.next_id,
             held: saved.held,
-            lost: saved.lost.into_iter().collect(),
-            last_used: saved.last_used.into_iter().collect(),
+            lost: saved.lost.into_iter().gather(),
+            last_used: saved.last_used.into_iter().gather(),
             in_slices: saved.in_slices,
             ..Self::default()
         };

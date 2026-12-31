@@ -23,7 +23,7 @@ use rusty_core_codec::{
 };
 use rusty_core_gnb::{DataSession, Downlink, Event, Gnb, ReleaseReason, Uplink};
 use rusty_core_node::NodeId;
-use rusty_core_types::{Qfi, SmallMap, Teid};
+use rusty_core_types::{Qfi, Teid};
 
 const REPEATED: Cause = Cause::RadioNetwork(CauseRadioNetwork::MultiplePduSessionIdInstances);
 const INVALID_QOS: Cause = Cause::RadioNetwork(CauseRadioNetwork::InvalidQosCombination);
@@ -117,7 +117,7 @@ fn sets_up_a_session() {
         uplink: uplink(),
         ambr: wanted().ambr,
         flows: wanted().flows,
-        used: SmallMap::default(),
+        more: None,
     };
     let found: Vec<_> = bench.gnb().data_sessions(PHONE).collect();
     assert_eq!(found, [(session(5), &expected)]);
@@ -471,6 +471,7 @@ fn tells_the_phone_that_a_session_is_ready() {
 /// TS 38.413 §8.2.3.
 mod modification {
     use rusty_core_codec::{
+        gtpu::{Packet, PduSessionContainer},
         ngap::{
             ModifyRequestTransfer, ModifyResponseTransfer, PduSessionResourceModifyRequest,
             PduSessionResourceModifyResponse, QosFlow, SessionToModify,
@@ -478,7 +479,9 @@ mod modification {
             UeContextModificationResponse,
         },
         session::{Ambr, BitRate},
+        traffic::IpPacket,
     };
+    use rusty_core_gnb::DropReason;
 
     use super::*;
 
@@ -701,6 +704,62 @@ mod modification {
             assert_eq!(did, expected);
             assert_eq!(found(&bench), (Some(rates(5000)), flows()));
         }
+    }
+
+    /// The phone hears later that a flow is gone or never came, and has packets under way then.
+    #[test]
+    fn packets_of_a_flow_that_is_gone_go_on_in_another() {
+        let mut bench = with_sessions(&[5]);
+        let passed_in = |bench: &mut Bench, in_flow: u8| {
+            let packet = Uplink::Data {
+                session: session(5),
+                flow: Qfi::new(in_flow).unwrap(),
+                packet: IpPacket {
+                    octets: b"packet".to_vec(),
+                    stands_for: None,
+                },
+            };
+            let did = bench.phone(PHONE, packet);
+            let [Did::ToUpf(datagram)] = &did[..] else {
+                assert_eq!(
+                    did,
+                    [Did::Reported(Event::PacketDropped(DropReason::UnknownFlow))]
+                );
+                return None;
+            };
+            match Packet::decode(&datagram.octets).unwrap().container {
+                Some(PduSessionContainer::Uplink(about)) => Some(about.qfi.get()),
+                other => panic!("{other:?}"),
+            }
+        };
+        assert_eq!(passed_in(&mut bench, 2), None);
+        // Flow 3 needs a rate, which is not there.
+        let request = change(5, None, &[guaranteed(2, 1), flow(3, 1)]);
+        bench.amf(modify(vec![request]));
+        assert_eq!(
+            [2, 3].map(|flow| passed_in(&mut bench, flow)),
+            [2, 1].map(Some)
+        );
+        // One that cannot change stays.
+        bench.amf(modify(vec![change(5, Some(rates(5000)), &[flow(2, 1)])]));
+        assert_eq!(passed_in(&mut bench, 2), Some(2));
+
+        let mut less = change(5, None, &[]);
+        let released = vec![(Qfi::new(2).unwrap(), REPEATED)];
+        let transfer = ModifyRequestTransfer {
+            ambr: None,
+            flows: vec![],
+            released,
+        };
+        less.transfer = transfer.encode().unwrap();
+        bench.amf(modify(vec![less]));
+        assert_eq!(
+            [2, 4].map(|flow| passed_in(&mut bench, flow)),
+            [Some(1), None]
+        );
+        // It can come again.
+        bench.amf(modify(vec![change(5, None, &[guaranteed(2, 1)])]));
+        assert_eq!(passed_in(&mut bench, 2), Some(2));
     }
 
     /// Nobody said how much the ordinary flow may use.

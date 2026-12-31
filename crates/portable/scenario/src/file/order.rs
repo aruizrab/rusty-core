@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::slice;
 use std::time::Duration;
 
-use rusty_core_types::PduSessionId;
+use rusty_core_types::{Gather as _, PduSessionId};
 use serde_saphyr::Location;
 
 use super::start::Window;
@@ -240,7 +240,7 @@ fn steps_of<'a>(
             let chosen = (!filter.contracts.is_empty()).then(|| {
                 let portions = file.portions_for(who, filter).into_iter();
                 let names = portions.filter_map(|portion| portion.name);
-                names.collect::<BTreeSet<_>>()
+                names.gather::<BTreeSet<_>>()
             });
             let is_chosen = |profile| match &chosen {
                 Some(chosen) => chosen.contains(profile),
@@ -279,7 +279,7 @@ fn mixes(file: &File) -> BTreeMap<&Name, Vec<&ProfileName>> {
         let parts = group.parts.iter().filter(|part| part.count > 0);
         (name, parts.map(|part| &part.name).collect())
     });
-    mixes.collect()
+    mixes.gather()
 }
 
 fn place(at: Location) -> (u64, u64) {

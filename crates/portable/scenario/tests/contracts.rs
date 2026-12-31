@@ -996,6 +996,31 @@ fn contracts_flows_and_steps_say_what_goes_first() {
     }
 }
 
+/// Nobody would get such a flow.
+#[test]
+fn a_hint_says_that_no_cell_carries_a_guaranteed_rate() {
+    let is_too_much = |limits: &str, step: &str| {
+        let yaml = with_flows(STREAMS, CALL, step);
+        let yaml = yaml.replacen("gnbs: {", &format!("{limits}gnbs: {{"), 1);
+        let (_, hints) = Scenario::parse_with_hints(&yaml).unwrap_or_else(|it| panic!("{it:?}"));
+        let mut hints = hints.iter();
+        hints.any(|hint| hint.message.contains("no cell ever carries that much"))
+    };
+    let (small, large) = (
+        "limits: {cell: {uplink: 10kbps}}\n",
+        "limits: {cell: {uplink: 1Gbps, downlink: 1Gbps}}\n",
+    );
+    assert!(!is_too_much("", ""));
+    assert!(is_too_much(small, ""));
+    assert!(!is_too_much(large, ""));
+    // For a while, it can.
+    let step = |what: &str| format!("t: {{at: 1s, who: a, do: change_limits, {what}}}");
+    assert!(!is_too_much(small, &step("uplink: 1Gbps")));
+    assert!(!is_too_much(small, &step("uplink: none")));
+    assert!(is_too_much(small, &step("uplink: 50%")));
+    assert!(is_too_much(small, &step("downlink: 1Gbps")));
+}
+
 /// The lowest number gets in first, and there are 15 (TS 23.501 §5.7.2.2).
 #[test]
 fn contracts_and_flows_say_who_gets_in_first() {

@@ -17,7 +17,7 @@ use rusty_core_codec::{
     session::{ArpPriority, FlowRates},
 };
 use rusty_core_node::NodeId;
-use rusty_core_types::{PduSessionId, Qfi, Snssai};
+use rusty_core_types::{Gather as _, PduSessionId, Qfi, Snssai};
 
 use crate::{Capacity, Ctx, Event, Gnb, Room};
 
@@ -115,7 +115,7 @@ impl Gnb {
         // The most important ones first, and of those, the ones of the phones that came first.
         placed.sort_by_key(|it| (it.flow.arp.priority, it.phone, it.session, it.flow.id));
         let (mut sum, mut not_kept) = (Sum::default(), BTreeMap::new());
-        let before: BTreeMap<_, _> = core::mem::take(&mut self.not_kept).into_iter().collect();
+        let before: BTreeMap<_, _> = core::mem::take(&mut self.not_kept).into_iter().gather();
         for it in placed {
             let with = sum.with(it.rates);
             let is_kept = with.fits(capacity);
@@ -188,11 +188,14 @@ impl Gnb {
     }
 
     /// Leaves only those flows for a session for which there is room, or for which less important ones of others
-    /// make room now: in the cell, and in what the phone may use in the slice. Returns the rest. The more important ones choose first.
+    /// make room now: in the cell, and in what the phone may use in the slice. Returns the rest, which stay as they
+    /// were if the session has them already. The more important ones choose first. The session gives the `released`
+    /// ones back.
     pub(crate) fn find_room(
         &mut self,
         (phone, session, slice): (RanUeNgapId, PduSessionId, Snssai),
         flows: &mut Vec<QosFlow>,
+        released: &[Qfi],
         ctx: &mut Ctx<'_>,
     ) -> Vec<(Qfi, Cause)> {
         let capacity = self.config.capacity;
@@ -202,9 +205,10 @@ impl Gnb {
         if !(is_limited && has_rates) {
             return Vec::new();
         }
-        let is_new = |id| flows.iter().any(|flow| flow.id == id);
         let mut placed: Vec<_> = self.placed().collect();
-        placed.retain(|it| (it.phone, it.session) != (phone, session) || !is_new(it.flow.id));
+        placed.retain(|it| {
+            (it.phone, it.session) != (phone, session) || !released.contains(&it.flow.id)
+        });
         // The least important ones first, and of those, the ones of the phones that came last.
         placed.sort_by_key(|it| Reverse((it.flow.arp.priority, it.phone, it.session, it.flow.id)));
 
@@ -222,11 +226,20 @@ impl Gnb {
         let mut refused = Vec::new();
         for new in wanted {
             let importance = new.flow.arp.priority;
+            let before = placed.iter().position(|it| it.is(&new));
+            if let Some(before) = before.and_then(|at| placed.get_mut(at))
+                && before.rates.guarantee(new.rates)
+            {
+                // It keeps its place, also in a cell that carries less by now.
+                *before = new;
+                continue;
+            }
+            let others = || placed.iter().filter(|it| !it.is(&new));
             let in_slice = |it: &&Placed| (it.phone, it.slice) == (phone, slice);
-            let of_phone: Vec<_> = placed.iter().filter(in_slice).copied().collect();
+            let of_phone: Vec<_> = others().filter(in_slice).copied().collect();
             let rooms = [
                 (Room::SliceRate, of_slice.unwrap_or_default(), of_phone),
-                (Room::Cell, capacity, placed.clone()),
+                (Room::Cell, capacity, others().copied().collect()),
             ];
             let mut ended: Vec<(Placed, Room)> = Vec::new();
             let full = rooms.into_iter().find_map(|(room, capacity, mut others)| {
@@ -256,7 +269,7 @@ impl Gnb {
                 });
                 continue;
             }
-            placed.retain(|it| !ended.iter().any(|(gone, _)| gone.is(it)));
+            placed.retain(|it| !it.is(&new) && !ended.iter().any(|(gone, _)| gone.is(it)));
             placed.push(new);
             for (it, full) in ended {
                 self.end_flow(it, importance, full, ctx);
@@ -347,8 +360,7 @@ impl Gnb {
         else {
             return;
         };
-        data.flows.retain(|other| other.id != flow.id);
-        data.used.remove(&flow.id);
+        data.end_flow(flow.id);
         let slice = data.slice;
         self.seconds.note_change(id, session);
         ctx.emit(|| Event::FlowEnded {

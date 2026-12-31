@@ -282,6 +282,7 @@ mod rest;
 mod service;
 mod sessions;
 mod slices;
+mod tunnel_move;
 mod update;
 mod waiting;
 

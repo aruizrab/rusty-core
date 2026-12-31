@@ -1,6 +1,7 @@
-use alloc::{collections::BTreeMap, vec::Vec};
+use alloc::{boxed::Box, collections::BTreeMap, vec::Vec};
 use core::{fmt, ops::Index};
 
+use crate::Gather as _;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 /// An ordered map for the few things that each of very many phones has, such as its data
@@ -12,10 +13,15 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 ///
 /// It stays fast if it grows, because it turns into a [`BTreeMap`] then.
 #[derive(Clone)]
-pub struct SmallMap<K, V> {
-    /// Sorted by key, and at most [`FEW`] entries. Empty once `many` has any.
-    few: Vec<(K, V)>,
-    many: BTreeMap<K, V>,
+pub struct SmallMap<K, V>(Entries<K, V>);
+
+/// As large as the vector alone, because each phone has more than ten of these.
+#[derive(Clone)]
+enum Entries<K, V> {
+    /// Sorted by key, and at most [`FEW`].
+    Few(Vec<(K, V)>),
+    #[expect(clippy::box_collection, reason = "otherwise all maps are larger")]
+    Many(Box<BTreeMap<K, V>>),
 }
 
 /// From this size on, a search in a [`BTreeMap`] is worth its memory.
@@ -25,28 +31,43 @@ impl<K, V> SmallMap<K, V> {
     /// An empty map, which needs no memory of its own.
     #[must_use]
     pub const fn new() -> Self {
-        Self {
-            few: Vec::new(),
-            many: BTreeMap::new(),
+        Self(Entries::Few(Vec::new()))
+    }
+
+    /// The entries if there are few, or else none.
+    fn few(&self) -> &[(K, V)] {
+        match &self.0 {
+            Entries::Few(few) => few,
+            Entries::Many(_) => &[],
+        }
+    }
+
+    fn many(&self) -> Option<&BTreeMap<K, V>> {
+        match &self.0 {
+            Entries::Few(_) => None,
+            Entries::Many(many) => Some(many),
         }
     }
 
     /// The number of entries.
     #[must_use]
     pub fn len(&self) -> usize {
-        self.few.len() + self.many.len()
+        match &self.0 {
+            Entries::Few(few) => few.len(),
+            Entries::Many(many) => many.len(),
+        }
     }
 
     /// Whether it has no entry.
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.few.is_empty() && self.many.is_empty()
+        self.len() == 0
     }
 
     /// All entries, ordered by key.
     pub fn iter(&self) -> impl Iterator<Item = (&K, &V)> {
-        let few = self.few.iter().map(|(key, value)| (key, value));
-        few.chain(&self.many)
+        let few = self.few().iter().map(|(key, value)| (key, value));
+        few.chain(self.many().into_iter().flatten())
     }
 
     /// All keys, in order.
@@ -61,32 +82,34 @@ impl<K, V> SmallMap<K, V> {
 
     /// All values, ordered by key.
     pub fn values_mut(&mut self) -> impl Iterator<Item = &mut V> {
-        let few = self.few.iter_mut().map(|(_, value)| value);
-        few.chain(self.many.values_mut())
+        let (few, many) = match &mut self.0 {
+            Entries::Few(few) => (few.as_mut_slice(), None),
+            Entries::Many(many) => (&mut [][..], Some(many.values_mut())),
+        };
+        let few = few.iter_mut().map(|(_, value)| value);
+        few.chain(many.into_iter().flatten())
     }
 }
 
 impl<K: Ord, V> SmallMap<K, V> {
-    /// Where `few` has the key, or where it belongs.
-    fn position(&self, key: &K) -> Result<usize, usize> {
-        self.few.binary_search_by(|(other, _)| other.cmp(key))
-    }
-
     /// The value of a key.
     #[must_use]
     pub fn get(&self, key: &K) -> Option<&V> {
-        match self.position(key) {
-            Ok(position) => self.few.get(position).map(|(_, value)| value),
-            Err(_) => self.many.get(key),
+        match &self.0 {
+            Entries::Few(few) => few.get(position(few, key).ok()?).map(|(_, value)| value),
+            Entries::Many(many) => many.get(key),
         }
     }
 
     /// The value of a key, to change it.
     #[must_use]
     pub fn get_mut(&mut self, key: &K) -> Option<&mut V> {
-        match self.position(key) {
-            Ok(position) => self.few.get_mut(position).map(|(_, value)| value),
-            Err(_) => self.many.get_mut(key),
+        match &mut self.0 {
+            Entries::Few(few) => {
+                let position = position(few, key).ok()?;
+                few.get_mut(position).map(|(_, value)| value)
+            }
+            Entries::Many(many) => many.get_mut(key),
         }
     }
 
@@ -98,22 +121,25 @@ impl<K: Ord, V> SmallMap<K, V> {
 
     /// Adds an entry, and returns the value that the key had before.
     pub fn insert(&mut self, key: K, value: V) -> Option<V> {
-        if !self.many.is_empty() {
-            return self.many.insert(key, value);
-        }
-        match self.position(&key) {
+        let few = match &mut self.0 {
+            Entries::Few(few) => few,
+            Entries::Many(many) => return many.insert(key, value),
+        };
+        match position(few, &key) {
             Ok(position) => {
-                let (_, old) = self.few.get_mut(position)?;
+                let (_, old) = few.get_mut(position)?;
                 Some(core::mem::replace(old, value))
             }
-            Err(_) if self.few.len() == FEW => {
-                self.many = core::mem::take(&mut self.few).into_iter().collect();
-                self.many.insert(key, value)
+            Err(_) if few.len() == FEW => {
+                let mut many: BTreeMap<_, _> = core::mem::take(few).into_iter().gather();
+                many.insert(key, value);
+                self.0 = Entries::Many(Box::new(many));
+                None
             }
             Err(position) => {
                 // Otherwise a vector reserves room for several.
-                self.few.reserve_exact(1);
-                self.few.insert(position, (key, value));
+                few.reserve_exact(1);
+                few.insert(position, (key, value));
                 None
             }
         }
@@ -121,22 +147,44 @@ impl<K: Ord, V> SmallMap<K, V> {
 
     /// Removes an entry, and returns its value.
     pub fn remove(&mut self, key: &K) -> Option<V> {
-        match self.position(key) {
-            Ok(position) => {
-                let (_, value) = self.few.remove(position);
-                self.few.shrink_to_fit();
+        match &mut self.0 {
+            Entries::Few(few) => {
+                let (_, value) = few.remove(position(few, key).ok()?);
+                few.shrink_to_fit();
                 Some(value)
             }
-            Err(_) => self.many.remove(key),
+            Entries::Many(many) => {
+                let value = many.remove(key);
+                self.start_anew_if_empty();
+                value
+            }
         }
     }
 
     /// Keeps the entries for which this returns true.
     pub fn retain(&mut self, mut keep: impl FnMut(&K, &mut V) -> bool) {
-        self.few.retain_mut(|(key, value)| keep(key, value));
-        self.few.shrink_to_fit();
-        self.many.retain(|key, value| keep(key, value));
+        match &mut self.0 {
+            Entries::Few(few) => {
+                few.retain_mut(|(key, value)| keep(key, value));
+                few.shrink_to_fit();
+            }
+            Entries::Many(many) => {
+                many.retain(|key, value| keep(key, value));
+                self.start_anew_if_empty();
+            }
+        }
     }
+
+    fn start_anew_if_empty(&mut self) {
+        if self.is_empty() {
+            *self = Self::new();
+        }
+    }
+}
+
+/// Where a few entries have the key, or where it belongs.
+fn position<K: Ord, V>(few: &[(K, V)], key: &K) -> Result<usize, usize> {
+    few.binary_search_by(|(other, _)| other.cmp(key))
 }
 
 impl<K, V> Default for SmallMap<K, V> {
@@ -195,7 +243,11 @@ impl<K, V> IntoIterator for SmallMap<K, V> {
     >;
 
     fn into_iter(self) -> Self::IntoIter {
-        self.few.into_iter().chain(self.many)
+        let (few, many) = match self.0 {
+            Entries::Few(few) => (few, BTreeMap::new()),
+            Entries::Many(many) => (Vec::new(), *many),
+        };
+        few.into_iter().chain(many)
     }
 }
 
@@ -220,6 +272,13 @@ mod tests {
 
     use super::*;
 
+    fn has_no_room(map: &SmallMap<u8, u8>) -> bool {
+        match &map.0 {
+            Entries::Few(few) => few.capacity() == few.len(),
+            Entries::Many(_) => true,
+        }
+    }
+
     proptest! {
         /// Up to 24 keys, so that it grows past `FEW` and shrinks again.
         #[test]
@@ -232,7 +291,7 @@ mod tests {
                 } else {
                     prop_assert_eq!(map.remove(&key), model.remove(&key));
                 }
-                prop_assert!(map.few.len() <= 8 && (map.few.is_empty() || map.many.is_empty()));
+                prop_assert!(map.few().len() <= 8 && map.many().is_none_or(|many| !many.is_empty()));
                 prop_assert!(map.iter().eq(&model));
                 prop_assert!(map.keys().eq(model.keys()));
                 prop_assert!(map.values().eq(model.values()));
@@ -248,7 +307,7 @@ mod tests {
             kept.retain(|key, _| key % 3 == 0);
             model.retain(|key, _| key % 3 == 0);
             prop_assert!(kept.iter().eq(&model));
-            prop_assert_eq!(kept.few.capacity(), kept.few.len());
+            prop_assert!(has_no_room(&kept));
             let map = kept;
             let saved = serde_json::to_string(&map).unwrap();
             prop_assert_eq!(&saved, &serde_json::to_string(&model).unwrap());
@@ -263,19 +322,19 @@ mod tests {
         let mut map = SmallMap::new();
         for key in 0..3 {
             map.insert(key, key);
-            assert_eq!(map.few.capacity(), map.len());
+            assert!(has_no_room(&map));
         }
         map.remove(&1);
-        assert_eq!(map.few.capacity(), 2);
+        assert!(has_no_room(&map));
+        assert_eq!(size_of_val(&map), size_of::<Vec<u8>>());
     }
 
     /// Otherwise a peer that adds many entries would make it slow.
     #[test]
     fn turns_into_a_btree_map_when_it_grows() {
         let mut map: SmallMap<_, _> = (0..8).map(|key| (key, key)).collect();
-        assert_eq!((map.few.len(), map.many.len()), (8, 0));
+        assert!(map.many().is_none());
         map.insert(8, 8);
-        assert_eq!((map.few.len(), map.many.len()), (0, 9));
-        assert_eq!(map.few.capacity(), 0);
+        assert_eq!(map.many().map(BTreeMap::len), Some(9));
     }
 }

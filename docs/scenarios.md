@@ -1634,7 +1634,8 @@ When a cell has more to send than it can, this counts. Try [`full-cell.yaml`](..
 3. Everything else by its priority level, the lowest number first (TS 23.501 §5.7.3.3)
 
 The priority level is the `serving_priority` of the flow, of a step or of the contract. Where none is written, it is
-that of the 5QI in TS 23.501 table 5.7.4-1, for example 20 for calls, 68 for games and 90 for the usual 5QI 9.
+that of the 5QI in TS 23.501 table 5.7.4-1, for example 20 for calls, 68 for games and 90 for the usual 5QI 9. So a step
+with only `five_qi` changes nothing here if the contract has a `serving_priority`.
 
 - **Phones with the same level share the cell equally.** A higher number gets only what the lower ones leave, which can
   be nothing. So a small difference is as strong as a large one.
@@ -1654,6 +1655,8 @@ rescuers get the places of others.
 - **If there is no room, the flow takes the places of others** with a higher `admission_priority`, the highest first, and
   of those with the same one, the newest first. No more of them end than necessary. If that is not enough, the gNB
   refuses the flow, and nobody loses anything.
+- **A step can ask for a higher guaranteed rate** for a flow that is in already. If there is no room for it, the flow
+  keeps the rates and the priorities that it had. Phones are asked one after the other, so some can get more and others not.
 - **The data session goes on without the flow.** Its streams then share the ordinary flow with everything else, also
   its rate. The flow does not come back by itself when there is room again. It gets another chance when the phone goes
   to another cell or connects again, when a step changes the flows of the data session, or with a new data session.
@@ -1668,6 +1671,9 @@ rescuers get the places of others.
   those with the lowest `admission_priority` first. The others go by their priority level for as long as that lasts. The
   gNB says so to the core, also when it keeps a rate again (TS 23.501 §5.7.2.4). A new flow then only gets in if there is
   room for the guaranteed rates of all, or in the place of others.
+- **A guaranteed rate is no promise at the edge of the cell.** A phone that hears its gNB badly needs more of the cell for
+  the same packets. The gNB does not count that, so its flow can get much less, and no `RateNotKept` says so. The rows of
+  the kind `limit` show what was dropped.
 
 3GPP leaves to the operator who may take a place and who can lose one (TS 23.501 §5.7.2.2). Here, all flows with a
 guaranteed rate may and can.
