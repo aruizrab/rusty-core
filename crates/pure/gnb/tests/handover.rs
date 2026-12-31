@@ -540,6 +540,7 @@ fn faster(number: u8) -> PduSessionResourceModifyRequest {
     let transfer = ModifyRequestTransfer {
         ambr: common::wanted().ambr,
         flows: vec![],
+        released: vec![],
     };
     PduSessionResourceModifyRequest {
         amf_ue_id: amf_id(7),

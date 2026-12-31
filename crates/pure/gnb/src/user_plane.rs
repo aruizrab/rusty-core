@@ -24,6 +24,24 @@ impl DataSession {
     fn has_flow(&self, flow: Qfi) -> bool {
         self.flows.iter().any(|it| it.id == flow)
     }
+
+    /// Takes a flow away. Packets that still come in it go on in another one.
+    pub(crate) fn end_flow(&mut self, flow: Qfi) {
+        self.flows.retain(|it| it.id != flow);
+        if let Some(more) = &mut self.more {
+            more.used.remove(&flow);
+        }
+    }
+
+    /// The flow in which a packet goes on. Our choice: packets of a flow that the session does not have go in one
+    /// without a guaranteed rate. The phone or the UPF may not know yet that a flow is gone. And if the phone came
+    /// from another gNB or connected again in the middle of a change, it can know a flow of which this gNB hears
+    /// later.
+    fn flow_for(&self, flow: Qfi) -> Qfi {
+        let mut others = self.flows.iter().filter(|it| it.rates.is_none());
+        let other = others.next().filter(|_| !self.has_flow(flow));
+        other.map_or(flow, |other| other.id)
+    }
 }
 
 impl Gnb {
@@ -45,6 +63,8 @@ impl Gnb {
             ctx.emit(|| Event::PacketDropped(DropReason::UnknownSession));
             return;
         };
+        let data = self.sessions.get(id, session);
+        let flow = data.map_or(flow, |data| data.flow_for(flow));
         match self.put_in_tunnel(id, session, flow, packet) {
             Ok((upf, mut datagram)) => {
                 let place = (id, session, flow);
@@ -327,28 +347,27 @@ impl Gnb {
         };
         // Without its flow, the gNB cannot know how to treat it on the radio.
         let data = self.sessions.get(ran_id, session);
-        let is_known = matches!(
-            (packet.container, data),
-            (Some(PduSessionContainer::Downlink(about)), Some(data)) if data.has_flow(about.qfi)
-        );
-        if !is_known {
+        let flow = match (packet.container, data) {
+            (Some(PduSessionContainer::Downlink(about)), Some(data)) => {
+                Some(data.flow_for(about.qfi)).filter(|flow| data.has_flow(*flow))
+            }
+            _ => None,
+        };
+        let Some(flow) = flow else {
             ctx.emit(|| Event::PacketDropped(DropReason::UnknownFlow));
-            return;
-        }
-        let Some(PduSessionContainer::Downlink(about)) = packet.container else {
             return;
         };
         if self.keeps_packet(ran_id, session, datagram, ctx) {
             return;
         }
-        let place = (ran_id, session, about.qfi);
+        let place = (ran_id, session, flow);
         let Some(amount) = self.keep_to_rate(place, Way::Downlink, inner.traffic(), ctx) else {
             return;
         };
         inner.stands_for = inner.stands_for.map(|all| all.first(amount));
         let downlink = Downlink::Data {
             session,
-            flow: about.qfi,
+            flow,
             packet: inner,
         };
         ctx.send(phone, Message::Downlink(downlink));

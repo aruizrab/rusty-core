@@ -6,8 +6,8 @@ use rusty_core_node::{NodeId, Time};
 use rusty_core_pcf as pcf;
 use rusty_core_radio::Mobility;
 use rusty_core_scenario::{
-    self as scenario, Action, LimitChange, MisbehaviorKind, Name, PhoneRate, PolicyChange, Repeat,
-    Span, Spread, Step, What, Withdrawal, chance,
+    self as scenario, Action, FlowChange, LimitChange, MisbehaviorKind, Name, PhoneRate,
+    PolicyChange, Repeat, Span, Spread, Step, What, Withdrawal, chance,
 };
 use rusty_core_types::{Gather as _, PduSessionId};
 use rusty_core_ue::{self as ue, Command};
@@ -178,6 +178,10 @@ impl Planned {
                     downlink: *downlink,
                 };
                 (Choice::only(PCF), Does::Set(Setting::PhoneRate(limit)))
+            }
+            What::ChangeFlows(FlowChange { slice, flows, .. }) => {
+                let flows = Setting::Flows((*slice, flows.clone()));
+                (Choice::only(PCF), Does::Set(flows))
             }
         };
         let stages = step
