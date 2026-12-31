@@ -1,5 +1,6 @@
 //! The section `contracts` as written, and who has which contract.
 
+use rusty_core_types::Gather as _;
 use std::collections::{BTreeMap, BTreeSet};
 
 use schemars::JsonSchema;
@@ -201,7 +202,7 @@ impl File {
         let portions = portions.flat_map(|group| group.portions(&self.profiles));
         let of_groups = portions.filter_map(|portion: PortionFile<'_>| portion.contract());
         let of_groups = of_groups.flat_map(|mix| mix.value.names(mix.referenced));
-        let used: BTreeSet<_> = of_groups.map(|(_, name)| name).collect();
+        let used: BTreeSet<_> = of_groups.map(|(_, name)| name).gather();
         for (name, contract) in &self.contracts {
             if !used.contains(name) {
                 let message = format!("nobody has the contract {name}");

@@ -6,7 +6,7 @@ use rusty_core_codec::{
     load::{Burst, InvalidBurst},
     stream::{MAX_STREAMS, Schedule},
 };
-use rusty_core_types::PduSessionId;
+use rusty_core_types::{Gather as _, PduSessionId};
 use schemars::JsonSchema;
 use serde::{Deserialize, Deserializer, de::Error};
 use serde_json::Value as Json;
@@ -325,7 +325,7 @@ pub(super) fn check((at, traffic): (Location, &TrafficFile), problems: &mut Prob
 pub(super) fn streams(traffic: &TrafficFile) -> BTreeMap<Name, GroupStream> {
     let each = traffic.streams.iter();
     each.map(|(name, (_, stream))| (name.clone(), stream.clone()))
-        .collect()
+        .gather()
 }
 
 /// Which data session each stream uses, with its place.

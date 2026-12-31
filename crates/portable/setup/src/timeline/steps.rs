@@ -9,7 +9,7 @@ use rusty_core_scenario::{
     self as scenario, Action, GroupTraffic, LimitChange, MisbehaviorKind, Name, PhoneRate,
     PolicyChange, Repeat, Span, Spread, Step, What, Withdrawal, chance, traffic_end, traffic_key,
 };
-use rusty_core_types::PduSessionId;
+use rusty_core_types::{Gather as _, PduSessionId};
 use rusty_core_ue::{self as ue, Command};
 use serde::{Deserialize, Serialize};
 
@@ -261,7 +261,7 @@ impl Planned {
         let times = times.into_iter();
         times
             .map(|(at, node)| (node, at.after(rounds).after(lasts)))
-            .collect()
+            .gather()
     }
 
     /// How much later than the first round the last one begins, and its number. `None` if there is
@@ -374,7 +374,7 @@ impl Members {
             Pace::Over(_) => pace.times(&nodes, Time::ZERO, round, dice),
             Pace::Together | Pace::Gap(_) => Vec::new(),
         };
-        let added: BTreeMap<_, _> = added.into_iter().map(|(time, node)| (node, time)).collect();
+        let added: BTreeMap<_, _> = added.into_iter().map(|(time, node)| (node, time)).gather();
         let time = |(at, node): &(Time, NodeId)| {
             let added = added.get(node).map(|time| time.since(Time::ZERO));
             (at.after(added.unwrap_or_default()), *node)
