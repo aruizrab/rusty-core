@@ -223,6 +223,13 @@ impl Smf {
                 // TS 24.501 §7.3.1 a.
                 SmCause::PtiMismatch
             }
+            // It answers a command that the SMF has given up since. All of them have the same transaction, none, so
+            // the phone answers them in order, and there is no mismatch (TS 24.501 §7.3.1 a).
+            sm::Body::ModificationComplete(_) | sm::Body::ModificationCommandReject(_)
+                if transaction.is_none() && self.awaits_outdated(id) =>
+            {
+                return self.phone_answered_outdated(id, update, ctx);
+            }
             // TS 24.501 §7.3.1 a, also for one that comes too late.
             sm::Body::ModificationComplete(_) | sm::Body::ModificationCommandReject(_)
                 if !self.is_under_way((id, update), sm::Procedure::Modification, transaction) =>

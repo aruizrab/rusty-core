@@ -719,7 +719,11 @@ impl Smf {
             }
             session.stage = stage;
             if let Some(policy) = session.policy.as_deref_mut() {
-                policy.abort();
+                if moves_tunnel {
+                    policy.abort_at_same_gnb();
+                } else {
+                    policy.abort();
+                }
             }
             let timer = time.map(|time| ctx.set_timer(time, Timer::DataSession(id)));
             if let Some(old) = core::mem::replace(&mut session.timer, timer) {

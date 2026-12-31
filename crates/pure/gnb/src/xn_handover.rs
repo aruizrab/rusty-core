@@ -406,7 +406,7 @@ impl Gnb {
         let ran_ue_id = self.connections.reserve();
         let can_use_two = rrc::can_use_two(&context.rrc.0);
         (self.connections.in_slices).set(ran_ue_id, context.slice_rates.as_ref());
-        let (admitted, refused) = self.take_sessions(ran_ue_id, context.sessions, ctx);
+        let (admitted, refused) = self.take_sessions(ran_ue_id, context.sessions, false, ctx);
         if admitted.is_empty() {
             let cause = refused.first().and_then(|(session, _)| session.cause);
             let cause = cause.unwrap_or(Cause::Misc(CauseMisc::Unspecified));
@@ -493,6 +493,7 @@ impl Gnb {
         &mut self,
         ran_ue_id: RanUeNgapId,
         sessions: Vec<SessionToSetUp>,
+        needs_all: bool,
         ctx: &mut Ctx<'_>,
     ) -> (
         Vec<AdmittedSession>,
@@ -523,7 +524,8 @@ impl Gnb {
                     security: wanted.security,
                     flows: wanted.flows,
                 };
-                let outcome = self.admit(ran_ue_id, session, wanted.slice, transfer, ctx);
+                let outcome =
+                    self.admit((ran_ue_id, session, wanted.slice), transfer, needs_all, ctx);
                 (outcome.map(|works| (works, offered))).map_err(|failure| failure.cause)
             };
             match outcome {
@@ -856,6 +858,7 @@ fn on_xn(cause: ngap::Cause) -> Cause {
                 CauseRadioNetwork::UpConfidentialityProtectionNotPossible
             }
             Ng::SliceNotSupported => CauseRadioNetwork::SliceNotSupportedByNgRan,
+            Ng::RadioResourcesNotAvailable => CauseRadioNetwork::NoRadioResourcesAvailable,
             _ => CauseRadioNetwork::Unspecified,
         }),
         ngap::Cause::Transport(CauseTransport::TransportResourceUnavailable) => {

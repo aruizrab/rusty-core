@@ -66,6 +66,12 @@ impl<T> Server<T> {
         self.handled.len() + self.waiting.len()
     }
 
+    /// How many it handles at the same time at most.
+    #[must_use]
+    pub const fn at_once(&self) -> NonZeroU32 {
+        self.at_once
+    }
+
     /// Whether the next one has to wait.
     #[must_use]
     pub fn is_busy(&self) -> bool {

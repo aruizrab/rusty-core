@@ -2194,9 +2194,10 @@ fn xnap_modification() -> impl Strategy<Value = xnap::Message> {
         of(tunnel()),
         setup_request_transfer(),
         any::<bool>(),
+        vec(flow(1), 0..=64),
     )
         .prop_map(
-            |(session, uplink, transfer, has_flows)| xnap::SessionToChange {
+            |(session, uplink, transfer, has_flows, released)| xnap::SessionToChange {
                 session,
                 ambr: transfer.ambr,
                 uplink,
@@ -2205,6 +2206,7 @@ fn xnap_modification() -> impl Strategy<Value = xnap::Message> {
                 } else {
                     Vec::new()
                 },
+                released,
             },
         );
     let change = (

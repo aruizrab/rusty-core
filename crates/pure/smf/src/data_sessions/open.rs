@@ -639,7 +639,7 @@ impl Smf {
                 };
                 let refused =
                     response.map_or_default(|response| refused_flows(&response.failed_flows));
-                self.gnb_took(id, refused);
+                self.gnb_took(id, refused, ctx);
                 if is_busy {
                     return self.connect_next(id, (update, tunnel, Way::SetUp), ctx);
                 }

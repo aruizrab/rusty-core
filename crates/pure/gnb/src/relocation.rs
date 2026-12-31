@@ -259,7 +259,7 @@ impl Gnb {
             return None;
         }
         (self.connections.in_slices).set(id, context.slice_rates.as_ref());
-        let (admitted, refused) = self.take_sessions(id, context.sessions, ctx);
+        let (admitted, refused) = self.take_sessions(id, context.sessions, false, ctx);
         if admitted.is_empty() {
             self.connections.in_slices.forget(id);
             return None;

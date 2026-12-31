@@ -281,6 +281,7 @@ fn guaranteed_rates_have_to_fit_into_that_of_the_slice() {
         session: session(2),
         slice: first(),
         flow: qfi(3),
+        stays: false,
         importance: ArpPriority::new(7).unwrap(),
     };
     assert_eq!(

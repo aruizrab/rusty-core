@@ -9,18 +9,20 @@ mod common;
 
 use core::num::NonZeroU64;
 
-use common::{Bench, Did, amf_id, config, connect, downlink_nas, flow, item, session, wanted};
+use common::{
+    Bench, Did, amf_id, config, connect, downlink_nas, flow, item, session, uplink, wanted,
+};
 use rusty_core_codec::{
     ngap::{
         self, Cause, CauseRadioNetwork, ModifyRequestTransfer, ModifyResponseTransfer,
         NotifyTransfer, PduSessionResourceModifyRequest, PduSessionResourceSetupRequest, QosFlow,
-        RanUeNgapId, SessionToModify, SetupRequestTransfer, SetupResponseTransfer,
+        RanUeNgapId, SessionToModify, SetupRequestTransfer, SetupResponseTransfer, Tunnel,
     },
     session::{Arp, ArpPriority, BitRate, FlowRates},
 };
 use rusty_core_gnb::{Capacity, Command, Event, Message};
 use rusty_core_node::NodeId;
-use rusty_core_types::{PduSessionId, Qfi};
+use rusty_core_types::{PduSessionId, Qfi, Teid};
 
 const NO_ROOM: Cause = Cause::RadioNetwork(CauseRadioNetwork::RadioResourcesNotAvailable);
 const FOR_ANOTHER: Cause = Cause::RadioNetwork(CauseRadioNetwork::ReleaseDueToPreEmption);
@@ -98,7 +100,10 @@ impl Outcome {
                 Did::ToAmf(ngap::Message::PduSessionResourceModifyResponse(response)) => {
                     for item in response.modified.iter().flatten() {
                         let transfer = ModifyResponseTransfer::decode(&item.transfer.0).unwrap();
-                        let flows = numbers(transfer.failed_flows, NO_ROOM);
+                        let mut failed = transfer.failed_flows;
+                        // The notice has said so already.
+                        failed.retain(|(_, cause)| *cause != FOR_ANOTHER);
+                        let flows = numbers(failed, NO_ROOM);
                         refused.extend(flows.map(|flow| (phone_of(response.ran_ue_id), flow)));
                     }
                 }
@@ -116,6 +121,14 @@ impl Outcome {
 /// The phones have these nodes, in the order in which they come.
 fn node(phone: u8) -> NodeId {
     NodeId::new(2, phone.into())
+}
+
+/// Each session has its own.
+fn tunnel(phone: u8, number: u8) -> Tunnel {
+    Tunnel {
+        teid: Teid(u32::from(phone) << 8 | u32::from(number)),
+        ..uplink()
+    }
 }
 
 fn number(node: NodeId) -> u8 {
@@ -144,6 +157,7 @@ impl Bench {
         all.extend(flows);
         let transfer = SetupRequestTransfer {
             flows: all,
+            uplink: tunnel(phone, number),
             ..wanted()
         };
         let request = PduSessionResourceSetupRequest {
@@ -266,6 +280,26 @@ fn a_more_important_flow_takes_the_place_of_others() {
     assert_eq!(bench.open(4, 5, &[call(2, 8, 5)]), ended(&[(1, 2)]));
     assert_eq!(bench.flows(1, session(5)), [1]);
     assert_eq!(bench.open(5, 5, &[call(2, 1, 5)]), ended(&[(0, 2), (2, 2)]));
+}
+
+/// The SMF names all flows of the session, also the one that has to go.
+#[test]
+fn a_more_important_flow_takes_the_place_of_another_one_of_its_session() {
+    let mut bench = with_phones(1, megabits(10));
+    let low = call(2, 9, 6);
+    assert_eq!(bench.open(0, 5, &[low]), Outcome::default());
+    let both = [flow(1, 9), low, call(3, 4, 6)];
+    assert_eq!(bench.change(0, 5, &both, &[]), ended(&[(0, 2)]));
+    assert_eq!(bench.flows(0, session(5)), [1, 3]);
+    // What the request says about importance counts, and not what was before.
+    let swapped = [flow(1, 9), call(3, 9, 6), call(2, 4, 6)];
+    assert_eq!(bench.change(0, 5, &swapped, &[]), ended(&[(0, 3)]));
+    let risen = [flow(1, 9), call(2, 3, 6), call(3, 4, 6)];
+    assert_eq!(bench.change(0, 5, &risen, &[]), refused(&[(0, 3)]));
+    // One that finds another place stays, with less than before.
+    let smaller = [flow(1, 9), call(2, 9, 4), call(3, 4, 6)];
+    assert_eq!(bench.change(0, 5, &smaller, &[]), Outcome::default());
+    assert_eq!(bench.flows(0, session(5)), [1, 2, 3]);
 }
 
 /// One that is large enough alone spares the smaller ones that would go first.

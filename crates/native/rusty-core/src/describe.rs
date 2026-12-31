@@ -1715,6 +1715,7 @@ fn gnb_event(event: &gnb::Event, names: &BTreeMap<NodeId, String>) -> String {
             phone,
             session,
             flow,
+            stays,
             importance,
             slice,
             full,
@@ -1723,8 +1724,9 @@ fn gnb_event(event: &gnb::Event, names: &BTreeMap<NodeId, String>) -> String {
                 .as_ref()
                 .map_or_default(|phone| format!(" of {}", name(phone)));
             format!(
-                "has no room{} for what flow {flow} of data session {session}{of} is guaranteed, with priority {}",
+                "has no room{} for {} flow {flow} of data session {session}{of} is guaranteed, with priority {}",
                 in_rate(*full, *slice),
+                if *stays { "more than" } else { "what" },
                 importance.get()
             )
         }

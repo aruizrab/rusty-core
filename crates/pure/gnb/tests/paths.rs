@@ -2166,6 +2166,7 @@ mod second {
             ambr: None,
             uplink: None,
             flows: vec![flow(1, 8)],
+            released: vec![],
         }];
         let done = xn(&mut bench, OTHER_GNB, request);
         let is_refused = |did: &Did| {
