@@ -10,10 +10,11 @@ use alloc::vec::Vec;
 use rusty_core_types::Guami;
 
 use super::{
-    Activity, AddedSession, AddressForSession, AdmittedSession, Algorithms, AmfRegion, AnyCell,
-    Bearers, CalledArea, CalledPhone, Cause, Changed, DecodeError, History, NotAdded, NotChanged,
-    Outcome, PhoneChange, RefusedSession, ReleasedSessions, RestedContext, RestedPhone, ResumeCode,
-    Sender, SessionToAdd, TrackingAreas, UeContext, UeXnapId,
+    Activity, AddedSession, AddressForSession, AdmittedSession, AfterChange, AfterModification,
+    AfterRelease, Algorithms, AmfRegion, AnyCell, Bearers, CalledArea, CalledPhone, Cause, Changed,
+    DecodeError, History, NotAdded, NotChanged, Outcome, PhoneChange, RefusedSession,
+    ReleasedSessions, RestedContext, RestedPhone, ResumeCode, Sender, SessionToAdd, TrackingAreas,
+    UeContext, UeXnapId,
 };
 use crate::ngap::{
     Criticality, CriticalityDiagnostics, EncodeError, Fault, GlobalCell, IdentityIndex, KGnb,
@@ -137,12 +138,12 @@ messages! {
         52 Reject Required area: CalledArea,
     }
 
-    /// The new gNB says where it wants the packets that still wait at the old one (TS 38.423
-    /// §9.1.1.11).
+    /// The new gNB says where it wants the packets that still wait at the old one, or the first gNB of a
+    /// phone where it wants those that its second one still gets (TS 38.423 §9.1.1.11).
     XnUAddressIndication = 5 Initiating Reject {
-        /// The number that the new gNB gave the phone.
+        /// The number that the new or first gNB gave the phone.
         27 Ignore Required target_id: UeXnapId,
-        /// The number that the old gNB gave the phone.
+        /// The number that the old or second gNB gave the phone.
         29 Ignore Required source_id: UeXnapId,
         /// The sessions, 1 to 256.
         11 Reject Required sessions: Vec<AddressForSession>,
@@ -275,6 +276,8 @@ messages! {
         23 Ignore Required first_id: UeXnapId,
         /// The number that the second gNB gave the phone.
         71 Ignore Required second_id: UeXnapId,
+        /// Where the packets go that the second gNB still gets.
+        40 Ignore Optional released: AfterModification,
         /// What the other gNB did not understand.
         10 Ignore Optional diagnostics: CriticalityDiagnostics,
     }
@@ -329,6 +332,8 @@ messages! {
         23 Ignore Required first_id: UeXnapId,
         /// The number that the second gNB gave the phone.
         71 Ignore Required second_id: UeXnapId,
+        /// Where the packets go that the second gNB still gets.
+        39 Ignore Optional released: AfterRelease,
         /// What the other gNB did not understand.
         10 Ignore Optional diagnostics: CriticalityDiagnostics,
     }
@@ -353,6 +358,8 @@ messages! {
         23 Ignore Required first_id: UeXnapId,
         /// The number that the second gNB gave the phone.
         71 Ignore Required second_id: UeXnapId,
+        /// Where the packets go that the second gNB still gets.
+        45 Ignore Optional moved: AfterChange,
         /// What the other gNB did not understand.
         10 Ignore Optional diagnostics: CriticalityDiagnostics,
     }
