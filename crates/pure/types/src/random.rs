@@ -161,6 +161,12 @@ impl Random {
     }
 }
 
+/// A number between 0 and 1, without these two.
+#[must_use]
+pub fn unit(bits: u64) -> f64 {
+    units(bits)[0]
+}
+
 /// Two independent numbers between 0 and 1, each in the middle of one of 2^32 equal steps. So none is
 /// 0, which has no logarithm.
 fn units(bits: u64) -> [f64; 2] {

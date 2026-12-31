@@ -85,6 +85,8 @@ struct Excuses {
     struck: bool,
     /// The phone had misbehaved since it was last told to register.
     misbehaved: bool,
+    /// The phone had heard no gNB since it was last told to register.
+    unheard: bool,
     /// How many of the slices that have gone away had done so.
     gone: usize,
 }
@@ -106,6 +108,10 @@ pub(crate) struct Seen {
     associated: BTreeSet<NodeId>,
     /// The phones that have misbehaved since they were last told to register.
     misbehaved: BTreeSet<NodeId>,
+    /// The phones that hear no gNB.
+    without_cell: BTreeSet<NodeId>,
+    /// The phones that heard none at some time since they were last told to register.
+    unheard: BTreeSet<NodeId>,
     /// The slices that have gone away, in the order in which they did.
     gone: Vec<Snssai>,
     /// What phones could not do: when first, and how often.
@@ -148,6 +154,9 @@ impl Seen {
                 Message::N2(_) => self.associated.extend([event.node, *to]),
                 Message::Command(ue::Command::Register) => {
                     self.misbehaved.remove(to);
+                    if !self.without_cell.contains(to) {
+                        self.unheard.remove(to);
+                    }
                 }
                 Message::Command(ue::Command::Misbehave { .. }) => {
                     self.misbehaved.insert(*to);
@@ -187,10 +196,21 @@ impl Seen {
     }
 
     fn phone(&mut self, phone: NodeId, time: Time, report: &ue::Event) {
+        match report {
+            ue::Event::NoCell => {
+                self.without_cell.insert(phone);
+                self.unheard.insert(phone);
+            }
+            ue::Event::CellFound { .. } => {
+                self.without_cell.remove(&phone);
+            }
+            _ => {}
+        }
         if let Some(undone) = Undone::of(report) {
             let excuses = Excuses {
                 struck: self.limited || !self.struck.is_empty(),
                 misbehaved: self.misbehaved.contains(&phone),
+                unheard: self.unheard.contains(&phone),
                 gone: self.gone.len(),
             };
             let entry = self.undone.entry((phone, undone, excuses));
@@ -337,14 +357,16 @@ impl Seen {
             if expected.is_refused(node) {
                 continue;
             }
-            // Nobody can say what a phone can do once it has misbehaved, or its slice has gone.
+            // Nobody can say what a phone can do once it has misbehaved, heard no gNB, or its slice has gone,
+            // nor whether one is there that has an average.
             // That it has nothing to replay is about the step itself. Nobody is told to send a
             // burst, so it is no step that a phone does not send one.
             let gone = self.gone.get(..excuses.gone).unwrap_or_default();
             let slice = expected.slice_that_goes_away(node);
             let is_open = undone == Undone::Burst
                 || excuses.struck
-                || (excuses.misbehaved && undone != Undone::Replay)
+                || end.has_average(node)
+                || ((excuses.misbehaved || excuses.unheard) && undone != Undone::Replay)
                 || slice.is_some_and(|slice| gone.contains(&slice));
             let found = if is_open { &mut notes } else { &mut problems };
             found.add(|| {
@@ -361,18 +383,25 @@ impl Seen {
     }
 
     /// Every step that is to strike messages or nodes has to strike something, unless it is
-    /// optional.
+    /// optional, or chance decides whether these are there.
     fn faults(&self, end: &Simulation) -> Check {
-        let mut problems = Found::default();
+        let [mut problems, mut notes] = [Found::default(), Found::default()];
         for (step, number) in end.steps.iter().zip(0..) {
+            // Chance decides whether somebody fails who comes and goes by an average.
+            let is_to_strike = step.interferes && !step.keeps_average;
             let is_idle =
-                step.interferes && !self.struck.contains(&number) && !self.over.contains(&number);
+                is_to_strike && !self.struck.contains(&number) && !self.over.contains(&number);
             if is_idle && !end.is_optional(number) {
                 let name = &step.name;
-                problems.add(|| format!("fault `{name}` struck nothing"));
+                let found = if end.is_left_to_chance(number) {
+                    &mut notes
+                } else {
+                    &mut problems
+                };
+                found.add(|| format!("fault `{name}` struck nothing"));
             }
         }
-        Check::new(problems, Found::default())
+        Check::new(problems, notes)
     }
 }
 

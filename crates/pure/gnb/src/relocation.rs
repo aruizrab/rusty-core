@@ -96,7 +96,7 @@ impl Gnb {
             return false;
         };
         let goes_first = cause == ResumeCause::Called;
-        if !self.is_ready() || !(goes_first || self.finds_room(ctx)) {
+        if !self.takes_phones() || !(goes_first || self.finds_room(ctx)) {
             return false;
         }
         let id = self.connections.reserve();
@@ -252,7 +252,7 @@ impl Gnb {
         ctx: &mut Ctx<'_>,
     ) -> Option<(Vec<AddressForSession>, Vec<PduSessionId>)> {
         let RestedContext(context) = response.context;
-        let is_possible = self.is_ready()
+        let is_possible = self.takes_phones()
             && self.links.belongs_to_group_of(&response.guami)
             && self.may_expect(context.amf_ue_id, fetch.gnb);
         if !is_possible {

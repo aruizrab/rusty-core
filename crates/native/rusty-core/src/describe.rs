@@ -37,8 +37,9 @@ use rusty_core_node::{EventKind, FaultEffect, NodeId};
 use rusty_core_nssf as nssf;
 use rusty_core_pcf as pcf;
 use rusty_core_scenario::NamedStep;
+use rusty_core_scenario::Part;
 use rusty_core_setup::{
-    Change, Event, Limit, LimitEvent, Message, StepEvent, StepName, Timer, cut_short,
+    Change, Event, Limit, LimitEvent, Message, StepEvent, StepName, Timer, cut_short, is_fault,
 };
 use rusty_core_smf::{self as smf, ChangeFailure};
 use rusty_core_types::{Dnn, PduSessionId, Snssai, Tac, Teid};
@@ -86,7 +87,7 @@ pub(crate) fn describe(
         EventKind::Fault { fault, effect } => {
             let number = usize::try_from(*fault).ok();
             let step = number.and_then(|number| steps.get(number));
-            let kind = if step.is_none_or(|step| step.fault) {
+            let kind = if is_fault(step, effect) {
                 "fault"
             } else {
                 "step"
@@ -202,7 +203,8 @@ fn fault_effect(effect: &FaultEffect<'_, Message>, names: &BTreeMap<NodeId, Stri
         }
         FaultEffect::Restarted => "loses its state and starts again".to_owned(),
         FaultEffect::Failed => "fails without a word".to_owned(),
-        FaultEffect::Started => "starts again without its state".to_owned(),
+        FaultEffect::SwitchedOff => "is off now".to_owned(),
+        FaultEffect::Started => "starts with an empty memory".to_owned(),
         FaultEffect::Disconnected { from } => {
             format!("loses its association with {}", name(names, *from))
         }
@@ -364,6 +366,7 @@ fn gnb_command_name(command: &gnb::Command) -> String {
             return format!("command to take at most {most} phone{plural}");
         }
         gnb::Command::TakePhones(None) => "command to take any number of phones",
+        gnb::Command::SwitchOff => "command to prepare to be switched off",
         gnb::Command::HandOver { .. } => "command to hand over a phone",
         gnb::Command::AddSecond { .. } => "command to use a second gNB",
         gnb::Command::MoveSessions { .. } => "command to move sessions between two gNBs",
@@ -668,16 +671,30 @@ fn step_event(event: &StepEvent) -> String {
         None => String::new(),
         Some(members) => format!(" for {members}"),
     };
+    let kept = |average: Option<Part>| match average {
+        None => String::new(),
+        Some(Part::Share(share)) => format!(", {share}% of them on average"),
+        Some(Part::Count(count)) => format!(", {count} of them on average"),
+    };
     let StepName { step, .. } = event.step();
     match event {
-        StepEvent::Began { members: count, .. } => {
-            format!("step {step} begins{}", members(*count))
+        StepEvent::Began {
+            members: count,
+            average,
+            ..
+        } => {
+            format!("step {step} begins{}{}", members(*count), kept(*average))
         }
         StepEvent::NextRound {
             round,
             members: count,
+            average,
             ..
-        } => format!("round {round} of step {step} begins{}", members(*count)),
+        } => format!(
+            "round {round} of step {step} begins{}{}",
+            members(*count),
+            kept(*average)
+        ),
         StepEvent::NextStage {
             stage,
             members: count,
@@ -1530,6 +1547,8 @@ fn gnb_event(event: &gnb::Event, names: &BTreeMap<NodeId, String>) -> String {
             format!("got an error from {}: {}", name(gnb), xn_reason(*cause))
         }
         gnb::Event::AmfLost => "lost the AMF".to_owned(),
+        gnb::Event::SwitchingOff => "is being switched off and lets all phones go".to_owned(),
+        gnb::Event::ReadyToSwitchOff => "can be switched off now".to_owned(),
         gnb::Event::Reset { cause } => format!("was reset by the AMF: {}", reason(*cause)),
         gnb::Event::SetupNotAnswered => {
             "was neither accepted nor refused by the AMF and asks again".to_owned()
@@ -1563,10 +1582,7 @@ fn gnb_event(event: &gnb::Event, names: &BTreeMap<NodeId, String>) -> String {
         gnb::Event::PhoneRejected {
             phone,
             wait: Some(wait),
-        } => format!(
-            "has no room for {}, which has to wait {wait} s",
-            name(phone)
-        ),
+        } => format!("turns {} away, which has to wait {wait} s", name(phone)),
         gnb::Event::Full => "has as many phones as it takes".to_owned(),
         gnb::Event::Free => "has room for phones again".to_owned(),
         gnb::Event::PhonePaged { phone } => format!("called {}", name(phone)),
@@ -1797,6 +1813,7 @@ fn released(why: gnb::ReleaseReason) -> String {
         gnb::ReleaseReason::Reconnected => "the phone connected again",
         gnb::ReleaseReason::Mismatch => "the AMF knows it by other numbers",
         gnb::ReleaseReason::NotAccepted => "the AMF did not accept its first message",
+        gnb::ReleaseReason::SwitchedOff => "the gNB is being switched off",
         gnb::ReleaseReason::Reset => "the AMF reset the connection",
         gnb::ReleaseReason::AmfLost => "the AMF is lost",
         gnb::ReleaseReason::HandoverExpired => "nobody said in time that it arrived at its new gNB",

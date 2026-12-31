@@ -88,7 +88,9 @@ pub enum FaultEffect<'a, M: HideKeys> {
     Restarted,
     /// The node is off from now on, and its state is lost. It gets and sends nothing.
     Failed,
-    /// The node was off, and starts again without its state.
+    /// The same, but somebody switched it off, and it knew before.
+    SwitchedOff,
+    /// The node was off, and starts without an earlier state.
     Started,
     /// The node lost its connection to another one. What tells both ends of it has this
     /// event as its cause, and so has the loss of each message under way between them.

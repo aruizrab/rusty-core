@@ -165,6 +165,8 @@ gNBs.
 
 - **Each member comes and goes by itself.** How long it stays is random, and so is the time away, whose average
   follows: `stay × (1 − share) ÷ share`. So the count moves around the average as by chance, and nothing has to count.
+- **Both times follow an exponential distribution**, so that how long somebody is there already says nothing about how
+  long they stay. Only then the average holds at every moment, and not only after some time.
 - **A share keeps members independent.** A number is a share of `count`, so changing `count` changes what all members
   do.
 - **A change does not wait for `stay`.** When the share falls from `a` to `b`, each one who is there leaves at once
@@ -172,11 +174,15 @@ gNBs.
   the first average, `a` is 1 for a member that is on from the start, as gNBs are, and 0 for others. So a first
   average of 40% at 0s has 40% of the gNBs on from the start. With a `ramp`, this happens little by little along the
   line from `a` to `b`. So the new average holds at once, and still each member decides by itself.
+- **At a change, those who don't change sides draw their remaining time anew**, with the new averages. With the old
+  times, a change from 30% to 85% would drop to about 75% after 30 minutes. During a `ramp`, the chance to
+  come or go grows by just what the line needs. So nobody has to draw again on the way.
 - **The newest average counts** until the end of the run. `average: "0%"` sends everybody away, and with `"100%"`
   nobody leaves.
 - **A phone can still misbehave.** After that, it registers again, because its average wants it there.
-- **A gNB that fails by `abrupt` is labelled as a fault**, each time, although `keep_online` is none. A phone that
-  vanishes is not, because that is everyday life.
+- **A gNB that fails by `abrupt` is labelled as a fault**, each time, although `keep_online` is none. When it
+  starts again, the `fault` row of the failure is the cause of that, as after `fail` with `for`. So the return has the
+  label too. A phone that vanishes is no fault, because that is everyday life.
 - **`ramp` is not `over`.** `over` spreads who begins when. `ramp` changes a value little by little, also that of
   `weaken`.
 

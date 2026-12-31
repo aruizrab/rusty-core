@@ -75,7 +75,7 @@ pub use error::InvalidIdentifier;
 pub use gather::Gather;
 pub use network_name::ServingNetworkName;
 pub use plmn::{Mcc, Mnc, Plmn};
-pub use random::{Random, below, mix, normal};
+pub use random::{Random, below, mix, normal, unit};
 pub use session::PduSessionId;
 pub use slice::{Sd, Snssai};
 pub use small_map::SmallMap;

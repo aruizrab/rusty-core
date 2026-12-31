@@ -1,0 +1,53 @@
+# yaml-language-server: $schema=../docs/scenario.schema.json
+#
+# A town from 7:00 to 9:30 in the morning. Nobody has a time here to come or go. Instead, the file says how many are
+# there on average, and the seed decides who that is and for how long.
+#
+# At night, 30% of the phones are on. From 8:00 on, which is after an hour, more and more come, until 85% are
+# on at 8:30. Of the small gNBs in the streets, 6 of 8 are on. When one goes, the operator switches it off or it
+# fails. The mast is always on. The format is described in docs/scenarios.md.
+format: 2
+seed: 1
+
+network:
+  plmn: 999-70 # Country code 999 is for internal use, so it matches no operator.
+  slices: ["1"]
+
+radio:
+  environment: urban_micro
+
+gnbs:
+  mast:
+    id: 000001/24
+    tracking_area: "000001"
+    position: {x: 150, y: 50}
+
+gnb_groups:
+  street:
+    count: 8
+    first_id: 000101/24
+    tracking_area: "000001"
+    grid: {from: {x: 0, y: 0}, spacing: 100, columns: 4}
+
+phones: {}
+
+groups:
+  residents:
+    count: 40
+    first_supi: imsi-999700000000001
+    gnbs: [mast, street]
+    area: {from: {x: 0, y: 0}, to: {x: 300, y: 100}}
+    open_session_after: 1s
+    mobility:
+      model: still
+
+timeline:
+  night: {at: 0s, who: residents, do: keep_online, average: "30%", stay: 20min, abrupt: "10%"}
+  day: {at: 1h, who: residents, do: keep_online, average: "85%", stay: 1h, abrupt: "10%", ramp: 30min}
+  cells: {at: 0s, who: street, do: keep_online, average: 6, stay: 1h, abrupt: "50%"}
+
+capture:
+  interfaces: [n2]
+
+stop:
+  at: 150min

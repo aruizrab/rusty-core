@@ -10,7 +10,7 @@ use serde_saphyr::Location;
 
 use super::limits::GnbLimitsFile;
 use super::radio::{FURTHEST, PositionFile};
-use super::{File, GnbFile, Problems, Time, Word, no_gnb, present, without_default};
+use super::{File, GnbFile, Problems, Time, Word, no_gnb, present, without_default, yes};
 use crate::{GnbGroup, Name, RadioProtection, spanned::Spanned};
 
 /// The most gNBs that all groups can have together. This is our choice: there are 1008 physical cell
@@ -66,6 +66,9 @@ pub(super) struct GnbGroupFile {
     #[serde(default)]
     #[schemars(with = "Vec<RadioProtection>", extend("uniqueItems" = true))]
     cannot_protect: Vec<Spanned<Word<RadioProtection>>>,
+    /// As for a single gNB.
+    #[serde(default = "yes")]
+    on_at_start: bool,
 }
 
 /// Places in rows. The first row goes from the first gNB to the east, and each other one is north of
@@ -126,6 +129,7 @@ impl GnbGroupFile {
             height: self.height.clone(),
             limits: self.limits.clone(),
             cannot_protect: self.cannot_protect.clone(),
+            on_at_start: self.on_at_start,
         })
     }
 

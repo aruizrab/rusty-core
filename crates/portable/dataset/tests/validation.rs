@@ -227,6 +227,18 @@ fn count(list: &Value) -> usize {
     list.as_array().map_or(0, Vec::len)
 }
 
+/// Without a gNB, a phone can do nothing of what it is told. That its session is missing later follows from it.
+#[test]
+fn a_phone_that_heard_no_gnb_is_excused() {
+    let first = "    tracking_area: \"000001\"\n";
+    let off = format!("{first}    on_at_start: false\n");
+    let on = "  on: {at: 10s, who: gnb-1, do: switch_on}\n  \
+              later: {at: 15s, who: phone-1, do: ping}";
+    let yaml = long(on).replacen(first, &off, 1);
+    let (problems, notes) = steps(&yaml);
+    assert_eq!((count(&problems), count(&notes) > 0), (0, true), "{notes}");
+}
+
 #[test]
 fn misbehavior_excuses_only_what_failed_after_it() {
     let ping_before = long(
@@ -625,4 +637,38 @@ stop: {at: 2min}
     let note = notes[0].as_str().unwrap();
     let start = "g-1 was at a gNB that its UPF does not reach, and missed ";
     assert!(note.starts_with(start), "{note}");
+}
+
+#[test]
+fn a_fault_may_strike_nothing_if_chance_decides_who_is_there() {
+    // The only gNB of the group is off from the start on, so it has no link to lose. The messages between
+    // the functions of the core do not depend on that.
+    let start = PING
+        .split("timeline:")
+        .next()
+        .expect("what comes before the timeline");
+    let yaml = |more: &str| {
+        format!(
+            "{start}gnb_groups:
+  street: {{count: 1, first_id: 000101/24, tracking_area: \"000001\"}}
+timeline:
+  nobody: {{at: 0s, who: street, do: keep_online, average: \"0%\", stay: 1h}}
+  cut: {{at: 2s, who: street, do: disconnect}}
+{more}"
+        )
+    };
+
+    let (_, report) = record(&yaml(""), None);
+    assert_eq!(report["valid"], true, "{report}");
+    let faults = &report["checks"]["faults"];
+    assert_eq!(
+        faults["notes"],
+        json!(["fault `cut` struck nothing"]),
+        "{report}"
+    );
+
+    let drop = "  idle: {at: 0s, who: {interface: sbi}, do: drop, skip: 1000}\n";
+    let (dataset, report) = record(&yaml(drop), None);
+    assert_eq!(report["valid"], false, "{report}");
+    assert_eq!(dataset.problems, ["faults: fault `idle` struck nothing"]);
 }

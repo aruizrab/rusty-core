@@ -53,5 +53,5 @@ pub use nodes::{AnyNode, Event, Message, Timer};
 pub use outcome::{Totals, cut_short};
 pub use simulation::{Network, SetupError, Simulation, phone_supi, signaling_address};
 pub use subscribers::subscribers;
-pub use timeline::{Change, StepEvent, StepName, TIMELINE, TIMELINE_NAME};
+pub use timeline::{Change, StepEvent, StepName, TIMELINE, TIMELINE_NAME, is_fault};
 pub use waiting::Missing;

@@ -93,6 +93,9 @@ pub enum Command {
         /// What it is like.
         neighbor: Neighbor,
     },
+    /// The gNB lets all phones go, takes no new ones, and [says](Event::ReadyToSwitchOff) when it can be
+    /// switched off.
+    SwitchOff,
     /// A phone goes to another gNB, whatever it hears. What it hears then counts again, so it can
     /// come back.
     HandOver {
@@ -475,6 +478,8 @@ pub enum Timer {
     /// The core has not said whether it sends the packets for the phone with this number to the gNB
     /// that serves each session.
     Paths(RanUeNgapId),
+    /// The gNB is to be switched off, and does not wait any longer.
+    SwitchOff,
 }
 
 /// What a gNB reports about itself.
@@ -500,6 +505,10 @@ pub enum Event {
         /// Why, if the AMF said so.
         cause: Option<Cause>,
     },
+    /// The gNB is to be switched off, and lets all phones go.
+    SwitchingOff,
+    /// It has no phones any more, or did not wait any longer. It can be switched off.
+    ReadyToSwitchOff,
     /// The AMF neither accepted nor refused the gNB in time. The gNB asks again.
     SetupNotAnswered,
     /// A phone connected.
@@ -1010,6 +1019,8 @@ pub enum ReleaseReason {
     Reset,
     /// The association with the AMF is lost.
     AmfLost,
+    /// The gNB is being switched off, and the AMF has not let the phone go in time.
+    SwitchedOff,
     /// It was sent to another gNB, and neither the AMF nor that one said in time that it arrived.
     HandoverExpired,
     /// It is at another gNB, which said so over Xn.

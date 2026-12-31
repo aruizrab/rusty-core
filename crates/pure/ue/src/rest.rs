@@ -129,7 +129,7 @@ impl Phone {
             return;
         }
         self.choose_gnb(ctx);
-        let is_heard = !ctx.is_off(self.gnb);
+        let is_heard = !ctx.is_silent(self.gnb);
         if !is_heard {
             self.lose_cell(ctx);
         }
@@ -318,7 +318,7 @@ impl Phone {
     /// that is off hears nothing.
     pub(crate) fn listen_for_call(&mut self, ctx: &mut Ctx<'_>) {
         let resting = self.resting.as_ref().filter(|it| !it.is_resuming);
-        let elsewhere = resting.filter(|it| it.last != self.gnb && !ctx.is_off(self.gnb));
+        let elsewhere = resting.filter(|it| it.last != self.gnb && !ctx.is_silent(self.gnb));
         let wanted = elsewhere.map(|it| (self.gnb, it.identity));
         // Only a phone that moves can be somewhere else.
         let Some(moving) = self.moving.as_mut() else {
@@ -328,7 +328,7 @@ impl Phone {
             return;
         }
         if let Some((gnb, identity)) = moving.listening_for_call
-            && !ctx.is_off(gnb)
+            && !ctx.is_silent(gnb)
         {
             ctx.send(gnb, Message::Uplink(Uplink::StopListeningForCall(identity)));
         }

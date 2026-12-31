@@ -353,8 +353,7 @@ impl File {
             let rest = before_it.map_or_default(|before| before.rest);
             // A phone that misbehaves does its rounds by itself, and can do so until the run ends.
             let rounds = step.repeat().map_or_default(|_| step.last_round());
-            let lasts = step.lasts.as_ref();
-            let lasts = lasts.map_or_else(Span::default, |lasts| lasts.value.span());
+            let lasts = step.goes_on_for();
             let length =
                 [(shortest, lasts.from), (longest, lasts.longest())].map(|(own, lasts)| {
                     own.saturating_add(step.rest())

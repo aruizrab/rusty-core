@@ -334,6 +334,28 @@ fn a_gnb_that_is_off_learns_of_new_neighbors() {
     }
 }
 
+/// It gets no message while it is off, but has to know them once it is on.
+#[test]
+fn a_gnb_that_was_never_on_learns_of_new_neighbors() {
+    let (start_of_file, _) = MOVING.split_once("groups:").unwrap();
+    let start_of_file = start_of_file.replace("  east:\n", "  east:\n    on_at_start: false\n");
+    let yaml =
+        format!("{start_of_file}timeline: {{}}\ncapture: {{interfaces: []}}\nstop: {{at: 20s}}\n");
+    let mut playback = start(&yaml);
+    let mut lines = Lines::new(&playback);
+    play_to(&mut playback, 1000, &mut lines);
+    change(&mut playback, &moving(GROUP), &mut lines);
+    play_to(&mut playback, 3000, &mut lines);
+    let on = "timeline: {on: {at: 3s, do: switch_on, who: east}}";
+    change(&mut playback, on, &mut lines);
+    to_the_end(&mut playback, &mut lines);
+    for gnb in ["west", "east"] {
+        assert!(lines.has(gnb, "XnSetUp"), "{gnb}");
+    }
+    let off = "timeline: {off: {at: 9s, do: switch_off, who: west}}";
+    check_repeats(&yaml, [&moving(GROUP), on, LEAVE, off]);
+}
+
 /// Somebody can add it between two messages of the same moment.
 #[test]
 fn a_fault_begins_before_it_strikes() {

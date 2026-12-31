@@ -4,7 +4,7 @@ use std::collections::BTreeSet;
 
 use rusty_core_node::{EventId, EventKind, RunEvent};
 use rusty_core_scenario::NamedStep;
-use rusty_core_setup::{Event, Message, StepEvent, Timer};
+use rusty_core_setup::{Event, Message, StepEvent, Timer, is_fault};
 use rusty_core_ue as ue;
 
 use super::open::Open;
@@ -88,7 +88,7 @@ impl Labels {
             EventKind::Fault { fault, effect } => {
                 let number = usize::try_from(*fault).ok();
                 let step = number.and_then(|number| steps.get(number));
-                let own = if step.is_none_or(|step| step.fault) {
+                let own = if is_fault(step, effect) {
                     Some(id)
                 } else {
                     label
@@ -207,7 +207,7 @@ mod tests {
                         self.timers.retain(|_, node| *node != event.node);
                         self.timers.insert(id, event.node);
                     }
-                    FaultEffect::Failed => {
+                    FaultEffect::Failed | FaultEffect::SwitchedOff => {
                         self.timers.retain(|_, node| *node != event.node);
                     }
                     FaultEffect::Started => {

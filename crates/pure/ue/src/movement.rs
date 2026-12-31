@@ -52,7 +52,7 @@ impl Cells {
             let sender = self.senders.get(number).copied();
             sender
                 .or_else(|| self.gnb(number))
-                .is_none_or(|gnb| !ctx.is_off(gnb))
+                .is_none_or(|gnb| !ctx.is_silent(gnb))
         };
         heard.filter(|(number, _)| is_on(*number)).collect()
     }

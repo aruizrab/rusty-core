@@ -133,6 +133,13 @@ impl StepFile {
         Some(waits.saturating_add(last))
     }
 
+    /// How long a round still goes on for each one who has begun it: until it is undone, or the
+    /// average has its new value.
+    pub(super) fn goes_on_for(&self) -> Span {
+        let lasts = self.lasts.as_ref();
+        lasts.map_or_else(|| Span::fixed(self.ramp()), |lasts| lasts.value.span())
+    }
+
     /// What is left of [`length`](Self::length) once the last one has begun: random times are
     /// shorter than the time that the step takes.
     pub(super) fn rest(&self) -> Duration {
@@ -333,8 +340,13 @@ impl File {
         {
             let whole = match step.spread() {
                 Spread::Together => {
-                    let lasts = step.lasts.as_ref();
-                    lasts.map(|lasts| ("`for`", lasts.value.span().longest()))
+                    let key = if step.keeps_average() {
+                        "`ramp`"
+                    } else {
+                        "`for`"
+                    };
+                    let longest = step.goes_on_for().longest();
+                    (!longest.is_zero()).then_some((key, longest))
                 }
                 Spread::Gap(_) => {
                     let queue = longest(step.spread(), most);

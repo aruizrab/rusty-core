@@ -9,6 +9,7 @@ use rusty_core_types::{Dnn, Gather as _, PduSessionId, Snssai, Tac};
 use schemars::JsonSchema;
 use serde::Deserialize;
 
+use super::averages::AverageFile;
 use super::functions::{Count, FunctionChangeFile, MakesWait, Room, UserPlaneChangeFile};
 use super::limits::{ChangeFile, Changed, ChangedSchema, Delay, Phones, Place, Usual};
 use super::moves::{Nowhere, ToFile};
@@ -29,12 +30,13 @@ use crate::{
     events::Kind,
     faults::{DATA_NETWORK, EIR, FUNCTIONS, NSSF, PCF, UPF},
     spanned::Spanned,
+    yaml::Node,
 };
 
 /// The time between two messages of a phone that misbehaves only once does not matter.
 const ONLY_ONCE: Duration = Duration::from_millis(100);
 
-const ENDING: &str = "`vanish`, `fail`, `disconnect`, `drop`, `delay`, `change`, `duplicate`, `withdraw_slice`, \
+const ENDING: &str = "`vanish`, `fail`, `disconnect`, `switch_on` and `switch_off` of gNBs, `drop`, `delay`, `change`, `duplicate`, `withdraw_slice`, \
                       `change_policy` and `change_limits`";
 
 /// Something that happens.
@@ -94,9 +96,9 @@ pub(super) struct StepFile {
     #[schemars(with = "ActionWord")]
     pub(super) action: Spanned<Word<ActionWord>>,
     /// After how long it is undone: messages are safe again, a slice comes back, a policy ends. Each
-    /// phone that vanished registers again, each gNB that failed starts again, and each that lost its
-    /// link to the AMF gets it back, counted from its own turn. It can be a
-    /// range. Until the end of the run if absent.
+    /// phone that vanished registers again, each gNB that failed or was switched off starts again, each
+    /// that was switched on is switched off, and each that lost its link to the AMF gets it back,
+    /// counted from its own turn. It can be a range. Until the end of the run if absent.
     #[serde(default, rename = "for", deserialize_with = "present")]
     #[schemars(with = "SpanFile", transform = without_default)]
     pub(super) lasts: Option<Spanned<SpanFile>>,
@@ -261,6 +263,25 @@ pub(super) struct StepFile {
     #[serde(default, deserialize_with = "present")]
     #[schemars(with = "Size", transform = without_default)]
     pub(super) amount: Option<Spanned<Size>>,
+    /// How many of the members of `keep_online` are there on average. The newest one counts.
+    #[serde(default, deserialize_with = "present")]
+    #[schemars(with = "AverageFile", transform = without_default)]
+    pub(super) average: Option<Node>,
+    /// How long each one stays before it leaves, on average. How long it is away then follows from
+    /// `average`.
+    #[serde(default, deserialize_with = "present")]
+    #[schemars(with = "Time", transform = without_default)]
+    pub(super) stay: Option<Spanned<Time>>,
+    /// How many of those who leave do so without a word: phones that vanish, and gNBs that fail. None if
+    /// absent.
+    #[serde(default, deserialize_with = "present")]
+    #[schemars(with = "Percent", transform = without_default)]
+    pub(super) abrupt: Option<Spanned<Percent>>,
+    /// How long `average` takes to get from the value before to the new one, in a straight line. It
+    /// changes at once if absent.
+    #[serde(default, deserialize_with = "present")]
+    #[schemars(with = "Time", transform = without_default)]
+    pub(super) ramp: Option<Spanned<Time>>,
 }
 
 /// What a phone or a data session may use in both directions. At least one of them.
@@ -301,8 +322,14 @@ pub(super) enum ActionWord {
     /// The phone deregisters and stays on (TS 24.501 §5.5.2.2).
     Deregister,
     /// The phone deregisters because it is being switched off, so it does not
-    /// wait for an answer (TS 24.501 §5.5.2.2).
+    /// wait for an answer (TS 24.501 §5.5.2.2). Or somebody switches a gNB off: it lets its phones go
+    /// first, and the AMF knows at once that it is gone. With `for`, a gNB is on again after that time.
     SwitchOff,
+    /// The word above for a gNB. See [`File::find_members`].
+    #[serde(skip)]
+    SwitchGnbOff,
+    /// The gNB was off, and starts. With `for`, it is switched off again after that time.
+    SwitchOn,
     /// The phone is gone from one moment to the next and tells nobody, as with an empty battery.
     /// With `for`, it registers again after that time, if it was registered before or about to be.
     Vanish,
@@ -366,6 +393,12 @@ pub(super) enum ActionWord {
     /// `uplink`, `delay`, `queue` and `phones` for a cell, of `rate`, `delay` and `queue` for links, and of `at_once`,
     /// `time`, `queue` and `user_plane` for a function.
     ChangeLimits,
+    /// The phones or gNBs of whole groups come and go by themselves, so that `average` of them are
+    /// there. Needs `average` and `stay`.
+    KeepOnline,
+    /// The word above for gNBs. See [`File::find_members`].
+    #[serde(skip)]
+    KeepGnbsOnline,
 }
 
 /// Whom a word is for.
@@ -401,10 +434,15 @@ impl ActionWord {
             | Self::Flood
             | Self::Malformed
             | Self::WrongKeys
-            | Self::TakeOver => For::Phones,
+            | Self::TakeOver
+            | Self::KeepOnline => For::Phones,
             Self::Drop | Self::Delay | Self::Change | Self::Duplicate => For::Links,
             Self::Restart => For::Nodes,
-            Self::Disconnect | Self::Fail => For::Gnbs,
+            Self::Disconnect
+            | Self::Fail
+            | Self::SwitchOn
+            | Self::SwitchGnbOff
+            | Self::KeepGnbsOnline => For::Gnbs,
             Self::WithdrawSlice => For::Function(NSSF),
             Self::ChangePolicy => For::Function(PCF),
             Self::ChangeLimits => For::Limits,
@@ -424,7 +462,18 @@ impl ActionWord {
 
     /// Whether it is a fault if the step does not say it.
     const fn is_fault(self) -> bool {
-        self.misbehavior().is_some() || matches!(self.is_for(), For::Links | For::Nodes | For::Gnbs)
+        self.misbehavior().is_some() || (self.interferes() && !matches!(self, Self::ChangeLimits))
+    }
+
+    /// See [`Step::interferes`].
+    const fn interferes(self) -> bool {
+        matches!(
+            self.is_for(),
+            For::Links | For::Nodes | For::Gnbs | For::Limits
+        ) && !matches!(
+            self,
+            Self::SwitchOn | Self::SwitchGnbOff | Self::KeepGnbsOnline
+        )
     }
 
     /// Whether it is about links or cells, and not about what somebody does.
@@ -432,13 +481,26 @@ impl ActionWord {
         matches!(self.is_for(), For::Links | For::Limits)
     }
 
+    /// The word for the same with gNBs, if there are two.
+    pub(super) const fn of_gnbs(self) -> Self {
+        match self {
+            Self::SwitchOff => Self::SwitchGnbOff,
+            Self::KeepOnline => Self::KeepGnbsOnline,
+            _ => self,
+        }
+    }
+
+    pub(super) const fn keeps_average(self) -> bool {
+        matches!(self, Self::KeepOnline | Self::KeepGnbsOnline)
+    }
+
     /// Whether `for` can undo it.
-    const fn can_end(self) -> bool {
+    pub(super) const fn can_end(self) -> bool {
         matches!(self, Self::Vanish)
             || matches!(
                 self.is_for(),
                 For::Links | For::Gnbs | For::Function(_) | For::Limits
-            )
+            ) && !self.keeps_average()
     }
 }
 
@@ -483,12 +545,9 @@ impl StepFile {
         self.spread() == Spread::Together && self.stages.is_none() && self.every.is_none()
     }
 
-    /// Whether it strikes messages, restarts or disconnects a node, or changes a limit.
+    /// Whether it strikes messages, restarts or disconnects a node, changes a limit, or lets some fail.
     pub(super) fn interferes(&self) -> bool {
-        matches!(
-            self.word().is_for(),
-            For::Links | For::Nodes | For::Gnbs | For::Limits
-        )
+        self.word().interferes() || self.word() == ActionWord::KeepGnbsOnline && self.is_abrupt()
     }
 
     /// Whether it goes on until the run ends, so that it is never over.
@@ -511,11 +570,13 @@ impl StepFile {
             word,
             ActionWord::CloseSession | ActionWord::NetworkCloseSession | ActionWord::Ping
         );
-        let many = matches!(word.is_for(), For::Phones | For::Nodes | For::Gnbs);
+        let many =
+            matches!(word.is_for(), For::Phones | For::Nodes | For::Gnbs) && !word.keeps_average();
         let links = word.is_for() == For::Links;
         let withdraws = word == ActionWord::WithdrawSlice;
         let changes = word == ActionWord::ChangePolicy;
-        let of_many = "what phones do, and to `restart`, `disconnect` and `fail`";
+        let of_many = "what phones do, and to `restart`, `disconnect`, `fail`, `switch_on` and \
+                       `switch_off`. For `keep_online`, there is `ramp`";
         let of_links = "`drop`, `delay`, `change` and `duplicate`";
         let of_sessions = "`open_session`, `close_session`, `network_close_session` and `ping`";
         let slices = "`withdraw_slice` and `change_policy`";
@@ -597,6 +658,7 @@ impl StepFile {
                 problems.add(at, format!("`{key}` only belongs to {only}"));
             }
         }
+        self.check_average_keys(problems);
         self.check_combinations(problems);
         self.check_amount(problems);
     }
@@ -671,6 +733,8 @@ impl StepFile {
             ("gap", &self.gap),
             ("over", &self.over),
             ("every", &self.every),
+            ("stay", &self.stay),
+            ("ramp", &self.ramp),
         ] {
             check_more_than_zero(key, found.as_ref(), problems);
         }
@@ -825,6 +889,7 @@ impl StepFile {
             .then(|| self.action())
             .flatten();
         let gnb = self.chosen_gnb().cloned();
+        let average = self.average();
         let start = self.start();
         let lasts = self.lasts.as_ref().map(|lasts| lasts.value.span());
         let optional = self.optional;
@@ -845,6 +910,7 @@ impl StepFile {
                 who: who?,
                 to: gnb?,
             },
+            For::Phones | For::Gnbs if word.keeps_average() => What::KeepOnline(average?),
             For::Phones => What::Phones {
                 who: who?,
                 action: action?,
@@ -863,6 +929,8 @@ impl StepFile {
             }
             For::Nodes => What::Restart(who?),
             For::Gnbs if word == ActionWord::Fail => What::Fail(who?),
+            For::Gnbs if word == ActionWord::SwitchOn => What::SwitchOn(who?),
+            For::Gnbs if word == ActionWord::SwitchGnbOff => What::SwitchOff(who?),
             For::Gnbs => What::Disconnect(who?),
             For::Function(NSSF) => What::WithdrawSlice(Withdrawal {
                 slice: slice?,
@@ -943,6 +1011,7 @@ fn first_reason(
 
 impl File {
     pub(super) fn check_steps(&self, problems: &mut Problems) {
+        self.check_averages(problems);
         self.check_starts(problems);
         let windows = self.windows();
         let first_registrations = self.first_registrations(&windows);
@@ -958,6 +1027,7 @@ impl File {
             step.check_no_limits(problems);
             self.check_movement(step, &mut nowhere, problems);
             step.check_numbers(problems);
+            self.check_average(step, problems);
             self.check_who(name, step, &windows, problems);
             if let Some(slice) = &step.slice {
                 self.check_slice(slice, problems);

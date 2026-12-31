@@ -205,7 +205,8 @@ that wait for it.
 
 What a phone could not do is only a `note` if something that had happened by then can be why:
 
-- A fault had struck, anywhere in the network.
+- A fault had struck, or a gNB had been [switched on or off](scenarios.md#gnbs-that-come-and-go), anywhere in the network.
+- The phone had heard no gNB at some time since it was last told to register.
 - The network had [limits](scenarios.md#limits-of-the-network), from the start or because of a step that had begun.
 - The phone had [misbehaved](scenarios.md#misbehaving-phones) since it was last told to register, or at that moment. That it had nothing
   to replay still counts.
@@ -220,7 +221,9 @@ send one.
 
 With limits, or steps that interfere with messages or nodes, as [faults](scenarios.md#faults) do, nobody can say how the run
 should end, so what differs at the end is a `note` too. A step that never ran and a fault that struck nothing
-make the dataset invalid also then, unless they are `optional`. Phones whose `subscription` is not `valid` are expected to be unable, so nothing is said
+make the dataset invalid also then, unless they are `optional`. If a step
+for phones or gNBs struck nothing, and some of them come and go by an [average](scenarios.md#averages), that is only a `note`, because chance
+decides who is there. A fault of messages gets no such excuse. Phones whose `subscription` is not `valid` are expected to be unable, so nothing is said
 about them.
 
 [`run`](run.md) has no scenario, so only `recording` is checked.
@@ -356,6 +359,7 @@ same places, because nothing goes back then. For a step with
 | `follows` | The step that it names in `after`, `with` or `each_after`. Only with `Began` |
 | `event` | The `id` of the event for which it [waited](scenarios.md#waiting-for-something-to-happen) |
 | `wait_ns`, `for_ns` | The `wait` and `for` that the seed chose from a range |
+| `average` | How many the step keeps online [on average](scenarios.md#averages) from now on, or once its `ramp` is over: `{"share": 30}` for 30%, or `{"count": 200}` |
 | `round`, `stage` | Which one this is, from 2 on |
 
 `NeverBegan` comes when a step gives up, or at the end of the run. Its `data` says with `optional` whether that is fine,
@@ -378,7 +382,8 @@ the names of the new `phones`, `groups` and `steps`.
 | `Duplicated` | A copy arrives too, `after_ns` later. This row is the cause of the copy only |
 | `Restarted` | The node lost its state and starts again |
 | `Failed` | The gNB [is off](scenarios.md#gnbs-that-fail) from now on. It is the cause of what the phones and the core make of it |
-| `Started` | The gNB was off, and starts again without its state |
+| `SwitchedOff` | The gNB is off from now on, because somebody [switched it off](scenarios.md#gnbs-that-come-and-go). It has let its phones go before |
+| `Started` | The gNB was off, and starts with an empty memory |
 | `Disconnected` | The node and `peer` lost their association. Both get an `N2Lost`, which is no real message, except an AMF that restarts at that moment, and a gNB that is off. If `node` is the AMF, only it gets one: the gNB had failed, and is on again without a link |
 | `LostUnderWay` | A message to `peer` was lost with the association, or it had not left a node that restarted or failed: it still waited in the cell of that gNB, in that core function, or before a link with a [rate](scenarios.md#limits-of-the-network) that a fault or a lack of room kept it from. Or it reached a gNB that is off. `request` in `data` is the row that would have caused its arrival, and `cause` is the `Disconnected`, `Restarted` or `Failed` row |
 
@@ -544,7 +549,8 @@ them. It leads to a row of one of these kinds:
 - a `step` row, with the name of the step in `data`, if another step is a fault, such as a `withdraw_slice`,
   `change_policy` or `change_limits` with `fault: true`, or if a fault is undone
 
-A step with `fault: false` gets no labels.
+A step with `fault: false` gets no labels. `keep_online` is no fault, but each gNB that
+[fails](scenarios.md#averages) because of it is one.
 
 Labels come from causes. The only exception are the rows `Dropped`, `SentAgain`, `Full` and `Free` of a
 [limit](#limits) or rate that a step with `fault: true` changes: until it is undone, they lead to the `step`

@@ -2265,6 +2265,7 @@ dependencies = [
 name = "rusty-core-setup"
 version = "0.6.0"
 dependencies = [
+ "libm",
  "rusty-core-amf",
  "rusty-core-ausf",
  "rusty-core-codec",

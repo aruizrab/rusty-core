@@ -6,7 +6,7 @@ use std::slice;
 use rusty_core_node::{NodeId, Time};
 use rusty_core_scenario::{Phone, Scenario, What};
 use rusty_core_types::{Gather as _, PduSessionId, Snssai};
-use rusty_core_ue::Command;
+use rusty_core_ue::{self as ue, Command};
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -34,10 +34,11 @@ pub struct Expected {
     /// absent.
     pub answered_pings: BTreeMap<NodeId, u64>,
     /// The phones of which nobody can say in which state they are, because they
-    /// misbehaved after they last registered, or because all of their slices go away at times.
+    /// misbehaved after they last registered, because all of their slices go away at times, or
+    /// because they come and go by an average.
     pub unpredictable: BTreeSet<NodeId>,
     /// The phones of which nobody can say how many pings are answered, because they sent some
-    /// in such a state, because of their slices, while a gNB was off, or at the very moment when they started to misbehave.
+    /// in such a state, because of their slices, while a gNB was off, while they came and went by an average, or at the very moment when they started to misbehave.
     pub uncounted_pings: BTreeSet<NodeId>,
     /// The phones of which nobody can say how much of their traffic arrives, because they left the
     /// network, lost the data session or their gNB, or misbehaved while they had some, or before it started.
@@ -239,10 +240,25 @@ impl Expected {
         }
     }
 
+    /// The phone hears no gNB while it is told something, so it may do that later, in part or never. Or
+    /// chance decides what it is told.
+    pub(crate) fn leaves_to_chance(&mut self, node: NodeId) {
+        self.uncounted_pings.insert(node);
+        self.uncounted_traffic.insert(node);
+        self.expect_anything(node);
+    }
+
     /// A gNB of the phone goes off, or is on again. What the phone sent meanwhile may be lost.
-    pub(crate) fn loses_signal(&mut self, phone: NodeId) {
-        self.uncounted_pings.insert(phone);
-        self.uncounted_traffic.insert(phone);
+    pub(crate) fn loses_signal(&mut self, node: NodeId, phone: &ue::Phone) {
+        self.uncounted_pings.insert(node);
+        self.uncounted_traffic.insert(node);
+        let is_open = |session| phone.data_sessions().any(|(own, _)| own == session);
+        let has_all =
+            phone.is_registered() && (self.sessions_of(node)).all(|(_, session)| is_open(session));
+        if self.registered.contains(&node) && !has_all {
+            // It was in the middle of something, and nobody can say when it tries that again.
+            self.expect_anything(node);
+        }
     }
 
     pub(crate) fn sessions_of(

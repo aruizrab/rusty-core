@@ -4,12 +4,12 @@ use std::collections::BTreeSet;
 use std::time::Duration;
 
 use rusty_core_codec::session::{BitRate, FiveQi};
-use rusty_core_types::{Snssai, Tac};
+use rusty_core_types::{Snssai, Tac, below};
 use serde::{Deserialize, Serialize};
 
 use crate::{
     Action, FunctionLimits, LimitChange, Limited, MessageFault, Name, ProfileName, Scenario, Span,
-    Start, as_nanos, is_off,
+    Start, as_nanos, chance, is_off,
 };
 
 /// Something that happens, under its name in [`Scenario::timeline`].
@@ -68,6 +68,12 @@ pub enum What {
     /// These gNBs are off from one moment to the next. If the step is undone, they start again without
     /// their state.
     Fail(Who),
+    /// These gNBs start, if they were off. If the step is undone, they are switched off.
+    SwitchOn(Who),
+    /// These gNBs let their phones go and are off then. If the step is undone, they start again.
+    SwitchOff(Who),
+    /// The members of whole groups come and go by themselves, so that so many are there on average.
+    KeepOnline(Average),
     /// A slice is not there. No two steps take the same one away in the same place at the same
     /// time.
     WithdrawSlice(Withdrawal),
@@ -79,6 +85,29 @@ pub enum What {
     ChangePhoneRate(PhoneRate),
     /// A cell or links carry something else. If several steps change the same number, the one that began last counts.
     ChangeLimits(LimitChange),
+}
+
+/// How many phones or gNBs of some groups are there on average. Each of them comes and goes by itself,
+/// after random times that follow an exponential distribution.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[non_exhaustive]
+pub struct Average {
+    /// Whole groups. All steps that keep an average for one of them do so for the same ones.
+    pub who: Who,
+    /// The lowest average.
+    pub from: Part,
+    /// The highest one. Either both are shares, or both are numbers.
+    pub to: Part,
+    /// Whether they are gNBs, and not phones.
+    pub are_gnbs: bool,
+    /// How long one is there before it leaves, on average.
+    #[serde(serialize_with = "as_nanos")]
+    pub stay: Duration,
+    /// How many percent of those who leave do so without a word.
+    pub abrupt: u8,
+    /// How long the average takes to get to a new value.
+    #[serde(serialize_with = "as_nanos")]
+    pub ramp: Duration,
 }
 
 /// Who does a step. They are chosen when it begins, and have to fit to everything here.
@@ -207,6 +236,10 @@ pub enum RateChange {
 /// How the recording of a run calls a step.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "each is a question of its own about the step"
+)]
 pub struct NamedStep {
     /// Its name in the scenario.
     pub name: String,
@@ -221,6 +254,9 @@ pub struct NamedStep {
     pub rates: Option<RateChange>,
     /// As [`Step::interferes`], but not if it changes a limit.
     pub interferes: bool,
+    /// Whether it keeps an average. Then only chance decides whether something fails because of it.
+    /// That is a fault each time, although the step is none.
+    pub keeps_average: bool,
 }
 
 impl Step {
@@ -241,6 +277,9 @@ impl Step {
     #[must_use]
     pub const fn interferes(&self) -> bool {
         match self.what {
+            What::KeepOnline(Average {
+                are_gnbs, abrupt, ..
+            }) => are_gnbs && abrupt > 0,
             What::Messages(_)
             | What::Restart(_)
             | What::Disconnect(_)
@@ -248,9 +287,36 @@ impl Step {
             | What::ChangeLimits(_) => true,
             What::Phones { .. }
             | What::HandOver { .. }
+            | What::SwitchOn(_)
+            | What::SwitchOff(_)
             | What::WithdrawSlice(_)
             | What::ChangePolicy(_)
             | What::ChangePhoneRate(_) => false,
+        }
+    }
+}
+
+impl Part {
+    /// One from this one to the other, which is the same kind of part: the average of a round of this
+    /// step. Rounds count from 1.
+    #[must_use]
+    pub fn draw(self, to: Self, seed: u64, step: &str, round: u32) -> Self {
+        let purpose = match round {
+            1 => format!("step {step}/average"),
+            _ => format!("step {step}/average/{round}"),
+        };
+        let draw = |from: u32, to: u32| {
+            let count = u64::from(to.saturating_sub(from)) + 1;
+            let more = below(count, chance::bits(&purpose, seed, &"all"));
+            from.saturating_add(u32::try_from(more).unwrap_or_default())
+        };
+        match (self, to) {
+            (Self::Share(from), Self::Share(to)) => {
+                let share = draw(from.into(), to.into());
+                Self::Share(u8::try_from(share).unwrap_or(to))
+            }
+            (Self::Count(from), Self::Count(to)) => Self::Count(draw(from, to)),
+            (from, _) => from,
         }
     }
 }
@@ -317,13 +383,14 @@ impl Scenario {
                 _ => None,
             },
             rates: step.sets_rate(),
+            keeps_average: matches!(step.what, What::KeepOnline(_)),
             interferes: step.interferes() && !matches!(step.what, What::ChangeLimits(_)),
             shows_itself: match step.what {
                 What::Phones {
                     action: Action::Misbehave(_),
                     ..
                 } => true,
-                What::ChangeLimits(_) => false,
+                What::ChangeLimits(_) | What::KeepOnline(_) => false,
                 _ => step.interferes(),
             },
         });

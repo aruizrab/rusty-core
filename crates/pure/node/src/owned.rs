@@ -37,6 +37,7 @@ enum OwnedEffect<M> {
     },
     Restarted,
     Failed,
+    SwitchedOff,
     Started,
     Disconnected {
         from: NodeId,
@@ -86,6 +87,7 @@ impl<M: HideKeys> OwnedEffect<M> {
             Self::Duplicated { after } => FaultEffect::Duplicated { after: *after },
             Self::Restarted => FaultEffect::Restarted,
             Self::Failed => FaultEffect::Failed,
+            Self::SwitchedOff => FaultEffect::SwitchedOff,
             Self::Started => FaultEffect::Started,
             Self::Disconnected { from } => FaultEffect::Disconnected { from: *from },
             Self::LostUnderWay {
@@ -159,6 +161,7 @@ fn owned_effect<M: HideKeys>(
         FaultEffect::Duplicated { after } => OwnedEffect::Duplicated { after: *after },
         FaultEffect::Restarted => OwnedEffect::Restarted,
         FaultEffect::Failed => OwnedEffect::Failed,
+        FaultEffect::SwitchedOff => OwnedEffect::SwitchedOff,
         FaultEffect::Started => OwnedEffect::Started,
         FaultEffect::Disconnected { from } => OwnedEffect::Disconnected { from: *from },
         FaultEffect::LostUnderWay {

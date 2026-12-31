@@ -129,7 +129,7 @@ impl<T: Copy> Open<T> {
                 self.known.retain(|_, known| known.only_for != Some(node));
                 self.remember(id, value, Some(node));
             }
-            FaultEffect::Failed | FaultEffect::Started => {
+            FaultEffect::Failed | FaultEffect::SwitchedOff | FaultEffect::Started => {
                 self.known.retain(|_, known| known.only_for != Some(node));
                 self.failures.extend(value.map(|value| (id, value)));
             }

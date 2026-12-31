@@ -198,6 +198,10 @@ impl Gnb {
     }
 
     fn ask_for_xn(&mut self, gnb: NodeId, ctx: &mut Ctx<'_>) {
+        // There is no association with it then (TS 38.422 §7). It asks by itself once it is on.
+        if ctx.is_off(gnb) {
+            return;
+        }
         let request = XnSetupRequest {
             gnb: Sender(self.config.global_id()),
             tracking_areas: TrackingAreas(self.config.tracking_areas()),

@@ -873,6 +873,7 @@ fn a_ping_goes_through_the_core_and_back() {
             event: None,
             wait_ns: None,
             for_ns: None,
+            average: None,
         }),
         Event::DataNetwork(data_network::Event::PingAnswered { from }),
         Event::Phone(ue::Event::PingAnswered {

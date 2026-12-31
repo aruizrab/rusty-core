@@ -61,8 +61,8 @@ pub use radio::{Movement, Neighbors, Radio, Site};
 pub use server::{RecordingsConfiguration, RunLimitsConfiguration, ServerConfiguration, TlsFiles};
 pub use start::{Anchor, Span, Start, When};
 pub use timeline::{
-    NamedStep, Part, PhoneRate, PolicyChange, RateChange, Repeat, Spread, Stage, Step, What, Who,
-    Withdrawal,
+    Average, NamedStep, Part, PhoneRate, PolicyChange, RateChange, Repeat, Spread, Stage, Step,
+    What, Who, Withdrawal,
 };
 pub use traffic::{BurstSize, FirstBurst, GroupStream, GroupTraffic, stream_key, traffic_key};
 pub use user_plane::{Upf, UpfChoice};
@@ -205,6 +205,9 @@ pub struct Gnb {
     /// What it cannot do for the packets of phones.
     #[serde(skip_serializing_if = "BTreeSet::is_empty")]
     pub cannot_protect: BTreeSet<RadioProtection>,
+    /// Whether it is off until a step switches it on.
+    #[serde(skip_serializing_if = "is_off")]
+    pub off_at_start: bool,
 }
 
 /// Simulated base stations whose names and IDs follow each other.

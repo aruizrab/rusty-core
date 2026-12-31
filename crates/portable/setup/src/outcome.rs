@@ -106,7 +106,9 @@ impl fmt::Display for Missing {
 fn missing_neighbors(simulation: &Simulation, id: NodeId, gnb: &Gnb) -> Option<String> {
     let Simulation { sim, names, .. } = simulation;
     let missing = gnb.missing_xn();
-    let missing = missing.filter(|&other| !sim.is_off(id) && !sim.is_off(other));
+    let timeline = &sim.hook().timeline;
+    let is_late = |gnb| sim.is_off(gnb) || timeline.has_just_started(gnb, sim.now());
+    let missing = missing.filter(|&other| !is_late(id) && !is_late(other));
     let missing: Vec<_> = missing.map(|other| name(names, other)).collect();
     (!missing.is_empty()).then(|| missing.join(", "))
 }

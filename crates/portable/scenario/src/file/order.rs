@@ -343,7 +343,7 @@ impl Possible {
         let no_registration = || format!("{who} has no registration left that this step could end");
         let no_session = || format!("{who} has no session {session} that this step could close");
         match step.word() {
-            ActionWord::Register => {
+            ActionWord::Register | ActionWord::KeepOnline => {
                 self.is_registered = true;
                 self.is_known = true;
                 if is_certain {

@@ -376,6 +376,11 @@ impl StepFile {
         }
     }
 
+    /// Whether it is for some of many.
+    pub(super) fn chooses(&self) -> bool {
+        self.choice().is_some()
+    }
+
     /// Where it says which profiles or contracts its phones have, and which of both that is.
     pub(super) fn names_kind(&self) -> Option<(Location, &'static str)> {
         let choice = self.choice()?;
@@ -612,7 +617,7 @@ impl File {
         Arc::clone(known)
     }
 
-    /// Finds out who may do each step.
+    /// Finds out who may do each step, and which steps are for gNBs and not for phones.
     pub(super) fn find_members(&mut self) {
         let steps: Vec<_> = self.timeline.values().collect();
         let numbers: BTreeMap<_, _> = self.timeline.keys().zip(0..).gather();
@@ -636,9 +641,25 @@ impl File {
             let source = sources[number].map(|source| (steps[source], &found[source]));
             found[number] = self.members_of(steps[number], source, &anyone, &mut by_filter);
         }
-        for (step, members) in self.timeline.values_mut().zip(found) {
+        let are_for_gnbs = found.iter().map(|members| {
+            let first = members.of.names.first().filter(|_| members.is_named);
+            first.is_some_and(|name| self.is_of_gnbs(name))
+        });
+        let are_for_gnbs: Vec<_> = are_for_gnbs.collect();
+        let found = found.into_iter().zip(are_for_gnbs);
+        for (step, (members, is_for_gnbs)) in self.timeline.values_mut().zip(found) {
             step.members = members;
+            let word = &mut step.action.value.0;
+            if is_for_gnbs {
+                *word = word.of_gnbs();
+            }
         }
+    }
+
+    fn is_of_gnbs(&self, name: &Name) -> bool {
+        self.gnbs.contains_key(name)
+            || self.gnb_groups.contains_key(name)
+            || self.gnb_group_of(name).is_some()
     }
 
     /// `source` is the step that [`StepFile::source`] names, and `anyone` has all phones.

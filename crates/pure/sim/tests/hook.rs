@@ -68,6 +68,8 @@ struct Script {
     cuts: VecDeque<Time>,
     /// Whether only B learns of a cut.
     hides_cuts: bool,
+    /// Whether it does not fail, but is switched off.
+    is_planned: bool,
 }
 
 #[derive(Clone, Copy, Serialize, Deserialize)]
@@ -104,7 +106,12 @@ impl Hook<Memory> for Script {
         let (event, fault) = if self.restarts.pop_front_if(is_due).is_some() {
             (Incident::Restart(Memory::default()), 100)
         } else if self.fails.pop_front_if(is_due).is_some() {
-            (Incident::Fail, 300)
+            let event = if self.is_planned {
+                Incident::SwitchOff
+            } else {
+                Incident::Fail
+            };
+            (event, 300)
         } else if self.starts.pop_front_if(is_due).is_some() {
             (Incident::Start(Memory::default()), 400)
         } else {
@@ -141,6 +148,7 @@ impl Observer<Memory> for Log {
                 FaultEffect::Duplicated { after } => format!("{fault} duplicated after {after:?}"),
                 FaultEffect::Restarted => format!("{fault} restarted"),
                 FaultEffect::Failed => format!("{fault} failed"),
+                FaultEffect::SwitchedOff => format!("{fault} switched off"),
                 FaultEffect::Started => format!("{fault} is on again"),
                 FaultEffect::Disconnected { from } => format!("{fault} disconnected from {from}"),
                 FaultEffect::LostUnderWay {
@@ -569,6 +577,45 @@ fn nothing_reaches_a_node_that_is_off_and_it_does_nothing() {
     // It cannot fail twice, nor start twice.
     let times = |text: &str| log.0.iter().filter(|(.., other)| other == text).count();
     assert_eq!([times("300 failed"), times("400 is on again")], [1, 1]);
+}
+
+/// Only the name differs.
+#[test]
+fn a_node_can_be_switched_off() {
+    let [failed, switched_off] = [false, true].map(|is_planned| {
+        let (mut sim, mut log) = run(Script {
+            fails: [milli(5)].into(),
+            is_planned,
+            ..Script::default()
+        });
+        sim.run_until(milli(100), &mut log);
+        assert!(sim.is_off(B));
+        log
+    });
+    assert_eq!(switched_off.chain("300 switched off").len(), 1);
+    let events = switched_off.0.iter();
+    let events = events.map(|(.., text)| text.replace("switched off", "failed"));
+    assert!(events.eq(failed.0.iter().map(|(.., text)| text.clone())));
+}
+
+#[test]
+fn a_node_can_be_off_from_the_start() {
+    let script = Script {
+        starts: [milli(20)].into(),
+        ..Script::default()
+    };
+    let mut sim = Sim::with_hook(1, script);
+    let mut log = Log::default();
+    sim.insert(A, Memory::default(), Time::ZERO).unwrap();
+    sim.insert_off(B, Memory::default()).unwrap();
+    assert!(sim.insert_off(B, Memory::default()).is_err());
+    sim.send(A, B, Number(1, 42), &mut log);
+    sim.run_until(milli(19), &mut log);
+    assert_eq!(sim.node(B), Some(&Memory::default()));
+    assert_eq!(log.chain("lost"), ["sent 1", "lost"]);
+    sim.run_until(milli(100), &mut log);
+    let node = sim.node(B).unwrap();
+    assert_eq!((node.starts, node.expired), (1, 1));
 }
 
 /// The other end can find out later that the node is off.

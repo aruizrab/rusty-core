@@ -120,6 +120,7 @@ mod reset;
 mod rest;
 mod second;
 mod sessions;
+mod switch_off;
 mod user_plane;
 mod xn;
 mod xn_handover;
@@ -159,6 +160,7 @@ use paging::Listeners;
 use rest::Rests;
 use second::Seconds;
 use sessions::DataSessions;
+use switch_off::Goodbye;
 use user_plane::Link;
 use xn::Links;
 
@@ -373,6 +375,9 @@ pub struct Gnb {
     /// The phones that rest or may do so.
     #[serde(default)]
     rests: Rests,
+    /// Set while the gNB prepares to be switched off.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    goodbye: Option<Goodbye>,
 }
 
 impl Gnb {
@@ -393,6 +398,7 @@ impl Gnb {
             seconds: Seconds::default(),
             guests: Guests::default(),
             rests: Rests::default(),
+            goodbye: None,
             setup: Setup::NotStarted,
             setup_timer: None,
             connections: Connections::default(),
@@ -530,6 +536,7 @@ impl Gnb {
             ctx.send(phone, Message::Downlink(Downlink::Heard(attempt)));
         }
         match uplink {
+            Uplink::Connect { .. } if self.goodbye.is_some() => turn_away(phone, ctx),
             Uplink::Nas(_) | Uplink::HearsBetter(_) if self.has_missed_rest(phone, ctx) => {
                 ctx.emit(|| Event::Unexpected { from: phone });
             }
@@ -699,6 +706,7 @@ impl Node for Gnb {
             Input::Timer(Timer::Guest(id)) => self.guest_expired(id, ctx),
             Input::Timer(Timer::GuestSessions(id)) => self.guest_sessions_expired(id, ctx),
             Input::Timer(Timer::Paths(id)) => self.core_expired(id, ctx),
+            Input::Timer(Timer::SwitchOff) => self.patience_ends(ctx),
             Input::Timer(Timer::XnSetup(gnb)) => self.xn_setup_expired(gnb, ctx),
             Input::Message { from, message } => match message {
                 Message::Command(command) => self.obey(command, ctx),
@@ -732,5 +740,6 @@ impl Node for Gnb {
             },
         }
         self.check_room(ctx);
+        self.check_goodbye(ctx);
     }
 }

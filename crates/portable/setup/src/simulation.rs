@@ -209,7 +209,13 @@ impl Simulation {
                 neighbors: neighbors(&all_neighbors, scenario, &cells, name).collect(),
             })?;
             let id = gnb_node(gnb.id);
-            simulation.add(id, name.as_str(), AnyNode::Gnb(Box::new(node)))?;
+            let node = AnyNode::Gnb(Box::new(node));
+            if gnb.off_at_start {
+                simulation.sim.insert_off(id, node)?;
+                simulation.names.insert(id, name.to_string());
+            } else {
+                simulation.add(id, name.as_str(), node)?;
+            }
             simulation.addresses.insert(id, gnb_address(number));
         }
         Ok(simulation)
@@ -261,6 +267,18 @@ impl Simulation {
         self.sim.hook().timeline.is_optional(step)
     }
 
+    /// Whether this phone or gNB comes and goes by itself, to keep an average.
+    #[must_use]
+    pub fn has_average(&self, node: NodeId) -> bool {
+        self.sim.hook().timeline.has_average(node)
+    }
+
+    /// Whether the step with this number can be for phones or gNBs with an average, which may be away then.
+    #[must_use]
+    pub fn is_left_to_chance(&self, step: u32) -> bool {
+        self.sim.hook().timeline.is_left_to_chance(step)
+    }
+
     /// Remembers what a change can ask for later: what every phone sent last, so that it can
     /// replay that, who has begun each step, and what links and cells need if a step changes their limits.
     pub fn remember(&mut self) {
@@ -307,7 +325,16 @@ impl Simulation {
         // A function or a gNB that restarts is then as it would be at the start of a run, but the
         // UDM knows the new phones.
         let mut restarts = new.timeline.values();
-        let restarts = restarts.any(|step| matches!(step.what, What::Restart(_) | What::Fail(_)));
+        let restarts = restarts.any(|step| {
+            matches!(
+                step.what,
+                What::Restart(_)
+                    | What::Fail(_)
+                    | What::SwitchOn(_)
+                    | What::SwitchOff(_)
+                    | What::KeepOnline(_)
+            )
+        });
         let fresh = restarts.then(|| Self::without_phones(&all)).transpose()?;
         let fresh = fresh.as_ref().map_or(&self.sim, |fresh| &fresh.sim);
         let steps = Addition::new(new, &directory, |name| added.number_of(name), fresh)?;
