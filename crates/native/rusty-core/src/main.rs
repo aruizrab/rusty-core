@@ -90,8 +90,8 @@ Usage:
                                        Make a call of the control API of a live
                                        core. --help lists the calls and options
   rusty-core validate <file>           Check a scenario without running it
-  rusty-core presets [<name>]          List the profiles of phones that a scenario can
-                                       use by their names, or print one of them
+  rusty-core presets [<name>]          List the profiles of phones and the limits that a
+                                       scenario can use by name, or print one of them
   rusty-core schema                    Print the JSON Schema of scenario files
   rusty-core --version                 Print the version"
 );
@@ -432,7 +432,7 @@ fn list_presets() -> Result<(), String> {
 
 fn print_preset(name: &str) -> Result<(), Failure> {
     let preset = Preset::find(name).map_err(Failure::wrong)?;
-    print(format_args!("{}", preset.as_profile()))?;
+    print(format_args!("{}", preset.as_yaml()))?;
     Ok(())
 }
 

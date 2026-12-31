@@ -19,8 +19,9 @@ use super::values::{Rate, Scale, Size};
 use super::{File, GnbFile, NO_XN, Problems, Time, place, present, without_default};
 use crate::{
     CellChange, CellLimits, FaultInterface, Limited, LinkChange, LinkLimits, Name, NetworkLimits,
-    NewLimit,
+    NewLimit, ProfileName,
     limits::{MIN_QUEUE, Quantity, Scaled as _},
+    presets::Kind,
     spanned::Spanned,
     yaml::{Node, Yaml},
 };
@@ -35,6 +36,15 @@ const MAX_SHARE: u16 = 1000;
 #[serde(deny_unknown_fields)]
 #[schemars(rename = "Limits")]
 pub(super) struct LimitsFile {
+    /// Ready-made limits and their version, such as `normal_day/1`. The command `rusty-core presets` lists them. Each
+    /// number here counts instead of that of the preset, and `none` takes one away.
+    #[serde(default, deserialize_with = "present")]
+    #[schemars(with = "ProfileName", transform = without_default)]
+    pub(super) preset: Option<Spanned<ProfileName>>,
+    /// The preset whose numbers are written out here. This only informs.
+    #[serde(default, deserialize_with = "present")]
+    #[schemars(with = "ProfileName", transform = without_default)]
+    pub(super) based_on: Option<Spanned<ProfileName>>,
     /// What each cell can carry.
     #[serde(default)]
     cell: CellFile,
@@ -606,6 +616,31 @@ fn with_limits(
 }
 
 impl File {
+    /// Says what is not wrong with the preset of the limits, but probably not what somebody wants.
+    pub(super) fn limit_hints(&self, hints: &mut Problems) {
+        let Some(limits) = &self.limits else { return };
+        if let Some(preset) = &limits.preset
+            && let Some(newer) = Kind::Limits.newer(&preset.value)
+        {
+            let message = format!("there is a newer version of this preset, {newer}");
+            hints.add(preset.referenced, message);
+        }
+        if let Some(preset) = &limits.based_on {
+            let name = &preset.value;
+            let message = Kind::Limits.unknown_one(name).or_else(|| {
+                (limits.limits() == Limited::default() && limits.functions.is_empty()).then(|| {
+                    format!(
+                        "`based_on` only informs, so there are no limits. To get those of the preset, write \
+                         `preset: {name}`"
+                    )
+                })
+            });
+            if let Some(message) = message {
+                hints.add(preset.referenced, message);
+            }
+        }
+    }
+
     /// What holds without any step, for gNBs that say nothing themselves. It is not scaled yet.
     pub(super) fn usual_limits(&self) -> NetworkLimits {
         let Some(limits) = &self.limits else {

@@ -118,7 +118,7 @@ fn lists_and_prints_presets() {
         String::from_utf8(output.stdout).unwrap()
     };
     let list = text(&["presets"]);
-    assert_eq!(list.lines().count(), 8, "{list}");
+    assert_eq!(list.lines().count(), 11, "{list}");
     for line in list.lines() {
         let (name, about) = line.split_once(' ').unwrap();
         let profile = text(&["presets", name]);

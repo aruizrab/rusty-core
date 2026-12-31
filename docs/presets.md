@@ -1,7 +1,8 @@
 # Presets
 
-A preset is a [profile](scenarios.md#profiles) that comes with Rusty Core, so that a scenario can have typical phones without
-numbers of your own. A group names one as it is, or a profile changes some of its values:
+A preset has values that come with Rusty Core, so that a scenario can have typical phones or a crowded network without
+numbers of your own. Most are [profiles](scenarios.md#profiles) of phones, and three are [limits of a
+network](#ready-made-limits). A group names a profile as it is, or a profile of its own changes some of the values:
 
 ```yaml
 profiles:
@@ -17,7 +18,8 @@ groups:
     profile: {reader: "80%", simple_camera/1: "20%"}
 ```
 
-`rusty-core presets` lists them, and `rusty-core presets simple_phone/1` prints one as a profile that you can copy.
+`rusty-core presets` lists them, and `rusty-core presets simple_phone/1` prints one so that you can copy it into a profile, or into
+`limits`.
 
 ## How a profile changes a preset
 
@@ -28,6 +30,43 @@ groups:
 - **What the preset leaves out** has the default of [every group](scenarios.md#groups): the subscription, the slices and the
   server.
 - A profile builds on one preset, and not on another profile.
+
+## Ready-made limits
+
+Without [`limits`](scenarios.md#limits-of-the-network), nothing takes time or gets full. One line gives a network realistic ones:
+
+```yaml
+limits: {preset: crowded_place/1}
+```
+
+| Preset | Stands for | What it does |
+|---|---|---|
+| `normal_day/1` | Good cells and room for everybody | A cell carries 800 Mbit/s to phones and 100 Mbit/s from them. Core functions need no time |
+| `crowded_place/1` | A stadium, where hundreds of phones share each cell | A cell carries 270 and 20 Mbit/s |
+| `small_core/1` | A normal day with a core on a small computer | Core functions need time for each message, so many phones at once are too much for it |
+
+[Limits of the network](scenarios.md#limits-of-the-network) says how to change single numbers.
+
+**How close they come.** A test runs each of them and compares it with what others measured:
+
+| Measured | There | Here |
+|---|---|---|
+| One phone downloads as fast as it can, in [two](https://arxiv.org/abs/2310.11000) studies of speed tests | 819 and 880 Mbit/s | about 800 Mbit/s with `normal_day/1`. Its number comes from these studies, so this only shows that it arrives |
+| Sending a picture of 1 MB [during a football game](https://arxiv.org/abs/2607.16008), in the median | 14.9 and 16.9 s with two operators | 14.4 s with `crowded_place/1`, if 36 phones send at once. How many it were at the game is not known, and 36 is our choice |
+| The same without a game | 1.4 s | 0.16 s with `normal_day/1`. **Ours is much too fast**: every phone has the best signal unless it [moves](scenarios.md#movement), and nothing waits for answers of a server |
+| Phones that register, [with a core for research](https://arxiv.org/abs/2603.27618) on four processors | all of them, at 50 per second | all of them, at 50 per second with `small_core/1`. At 300 per second, it takes a phone some seconds instead of 65 ms |
+
+**What they cannot show:**
+
+- **They are not a certain network.** The numbers come from different countries, operators and years, and the delays and
+  queues are our own assumption.
+- **A small core is a free one.** We found no public number for the core of an operator.
+- **Registering takes longer in reality.** Most cores answer here within milliseconds, but the study measured about 0.4 s,
+  most of it in its simulated phones. Our phones think in no time.
+- **A small run is not crowded by itself.** Two phones in a stadium have the cell for themselves. Take as many phones as the
+  real place has for each cell, or fewer with [`scale`](scenarios.md#limits-of-the-network).
+- **At most 1800 phones can be connected to a cell at once.** The gNB sends others away, and they try again.
+- **Neighboring cells do not disturb each other** more when more phones send. The lower numbers of `crowded_place/1` stand for that.
 
 ## Versions
 
@@ -56,10 +95,11 @@ Every value has a source next to it, [below](#the-presets) and in what `rusty-co
 |---|---|---|
 | `camera_drone`, `factory_sensor`, `smart_meter`, `traffic_camera`, `vehicle_tracker` | Typical devices | Specifications. When they open their session, how their bursts are spread and most of how they move are our own assumptions |
 | `simple_camera`, `simple_phone`, `simple_sensor` | Trying things out | Round numbers of our own |
+| `crowded_place`, `normal_day`, `small_core` | Limits of a network | Measurements. Delays, links and queues are our own assumptions |
 
 Know this before you use them for a study:
 
-- **None of the values is measured yet**, and we found no public measurement of such devices over a mobile network with
+- **None of the values of devices is measured yet**, and we found no public measurement of such devices over a mobile network with
   which we could compare them.
 - **Real devices can be very quiet.** 40% of the meters report once a day, so a run of ten minutes has hardly a report.
   `validate` gives a hint if fewer than 10% of the phones get to begin a stream before the end, counted
@@ -78,6 +118,8 @@ later](https://github.com/aruizrab/rusty-core/issues/722). Try the present ones 
 
 Each version has a file in `crates/portable/scenario/presets/`, with what it is, its values, and for each value where it comes
 from:
+
+`kind` at the top says what it is for, `profile` or `limits`.
 
 | `kind` of a source | The value |
 |---|---|
@@ -130,6 +172,30 @@ traffic:
     session: 1
 ```
 
+### `crowded_place/1`
+
+```yaml
+# crowded_place/1: Limits of a network whose cells are shared by hundreds of phones, as in a stadium.
+# Sources:
+#   cell.downlink: measured, counters of the 293 cells at 3.5 GHz with 100 MHz of an operator in Slovakia, doi.org/10.5281/zenodo.17815388. Note: worked out by us: what a cell carried, divided by the share of the radio that it used, if that was over 20%. The median with 200 phones and more is 269 Mbit/s
+#   cell.uplink: measured, counters of the 293 cells at 3.5 GHz with 100 MHz of an operator in Slovakia, doi.org/10.5281/zenodo.17815388. Note: worked out by us: the median of the 75 quarters of an hour in which 20 phones and more sent at once
+#   cell.delay: our own assumption. Note: between the 2.1 and 6.9 ms of arxiv.org/abs/2310.11000, which does not say whether they are for one direction
+#   cell.queue: our own assumption
+#   cell.phones: measured, counters of the 293 cells at 3.5 GHz with 100 MHz of an operator in Slovakia, doi.org/10.5281/zenodo.17815388. Note: rounded up from 1,753, the most that were connected at once. The real limit is unknown
+#   links: our own assumption. Note: with the cell, a packet takes 14 ms to the data network, and TS 23.501 table 5.7.4-1 sets 20 ms aside for most traffic
+based_on: crowded_place/1
+cell:
+  downlink: 270Mbps
+  uplink: 20Mbps
+  delay: 4ms
+  queue: 2MB
+  phones: 1800
+links:
+  n2: {delay: 5ms}
+  n3: {rate: 10Gbps, delay: 5ms, queue: 5MB}
+  n6: {delay: 5ms}
+```
+
 ### `factory_sensor/1`
 
 ```yaml
@@ -150,6 +216,30 @@ traffic:
     first: random
     uplink: {packets: 1, octets: 48}
     session: 1
+```
+
+### `normal_day/1`
+
+```yaml
+# normal_day/1: Limits of a network with good cells and room for everybody.
+# Sources:
+#   cell.downlink: measured, speed tests of 819 Mbit/s with 80 MHz, arxiv.org/abs/2310.11000, and of 880 with 100 MHz, Xu et al., SIGCOMM 2020. Note: rounded down. They are of one phone with a good signal
+#   cell.uplink: measured, arxiv.org/abs/2310.11000. Note: the best operator there reaches little more
+#   cell.delay: our own assumption. Note: between the 2.1 and 6.9 ms of arxiv.org/abs/2310.11000, which does not say whether they are for one direction
+#   cell.queue: our own assumption
+#   cell.phones: measured, counters of the 293 cells at 3.5 GHz with 100 MHz of an operator in Slovakia, doi.org/10.5281/zenodo.17815388. Note: rounded up from 1,753, the most that were connected at once. The real limit is unknown
+#   links: our own assumption. Note: with the cell, a packet takes 14 ms to the data network, and TS 23.501 table 5.7.4-1 sets 20 ms aside for most traffic
+based_on: normal_day/1
+cell:
+  downlink: 800Mbps
+  uplink: 100Mbps
+  delay: 4ms
+  queue: 2MB
+  phones: 1800
+links:
+  n2: {delay: 5ms}
+  n3: {rate: 10Gbps, delay: 5ms, queue: 5MB}
+  n6: {delay: 5ms}
 ```
 
 ### `simple_camera/1`
@@ -213,6 +303,43 @@ traffic:
     uplink: {packets: 1, octets: 100}
     downlink: {packets: 1, octets: 60}
     session: 1
+```
+
+### `small_core/1`
+
+```yaml
+# small_core/1: Limits of a normal day, and a core on a small computer that has too much to do when many phones come at once.
+# Sources:
+#   cell.downlink: measured, speed tests of 819 Mbit/s with 80 MHz, arxiv.org/abs/2310.11000, and of 880 with 100 MHz, Xu et al., SIGCOMM 2020. Note: rounded down. They are of one phone with a good signal
+#   cell.uplink: measured, arxiv.org/abs/2310.11000. Note: the best operator there reaches little more
+#   cell.delay: our own assumption. Note: between the 2.1 and 6.9 ms of arxiv.org/abs/2310.11000, which does not say whether they are for one direction
+#   cell.queue: our own assumption
+#   cell.phones: measured, counters of the 293 cells at 3.5 GHz with 100 MHz of an operator in Slovakia, doi.org/10.5281/zenodo.17815388. Note: rounded up from 1,753, the most that were connected at once. The real limit is unknown
+#   links: our own assumption. Note: with the cell, a packet takes 14 ms to the data network, and TS 23.501 table 5.7.4-1 sets 20 ms aside for most traffic
+#   functions: our own assumption
+#   functions.amf.time: measured, Serverless5GC, arxiv.org/abs/2603.27618, table VI. Note: a research core. Its two steps of a registration take 10.0 ms, which we split evenly over the 14 messages that the AMF gets for one here
+#   functions.ausf.time: measured, Serverless5GC, arxiv.org/abs/2603.27618, table VI. Note: 0.80 ms for the step, split evenly over two messages
+#   functions.udm.time: measured, Serverless5GC, arxiv.org/abs/2603.27618, table VI. Note: 0.74 to 0.84 ms for a step
+#   functions.smf.time: measured, Serverless5GC, arxiv.org/abs/2603.27618, table VI. Note: 0.93 ms for the step, split evenly over the messages of a new data session
+#   functions.upf.user_plane.packets: measured, Open5GS and free5GC on a virtual machine with two processors, github.com/s5uishida/simple_measurement_of_upf_performance_8. Note: about 166,000 packets were sent per second
+#   functions.upf.user_plane.rate: measured, the same, 1.80 and 1.85 Gbit/s
+based_on: small_core/1
+cell:
+  downlink: 800Mbps
+  uplink: 100Mbps
+  delay: 4ms
+  queue: 2MB
+  phones: 1800
+links:
+  n2: {delay: 5ms}
+  n3: {rate: 10Gbps, delay: 5ms, queue: 5MB}
+  n6: {delay: 5ms}
+functions:
+  amf: {at_once: 1, time: 700us, queue: 1000}
+  ausf: {at_once: 1, time: 400us, queue: 1000}
+  udm: {at_once: 1, time: 800us, queue: 1000}
+  smf: {at_once: 1, time: 130us, queue: 1000}
+  upf: {user_plane: {packets: 160000, rate: 1800Mbps, queue: 2MB}}
 ```
 
 ### `smart_meter/1`

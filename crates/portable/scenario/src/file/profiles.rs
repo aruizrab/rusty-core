@@ -26,7 +26,7 @@ use crate::{
     Authentication, FirstBurst, GroupStream, GroupTraffic, Mix, Name, Portion, Problem, Profile,
     ProfileName, Subscription,
     faults::DATA_NETWORK,
-    presets::{self, Presets},
+    presets::{Kind, Presets},
     profile::rounded,
     spanned::Spanned,
     yaml::{Node, Yaml},
@@ -839,7 +839,7 @@ impl File {
         let used: std::collections::BTreeSet<_> = used.filter_map(|portion| portion.name).collect();
         for (name, profile) in &self.profiles {
             if let Some(preset) = &profile.value.preset
-                && let Some(newer) = presets::newer(&preset.value)
+                && let Some(newer) = Kind::Profile.newer(&preset.value)
             {
                 let message = format!("there is a newer version of this preset, {newer}");
                 hints.add(preset.referenced, message);
@@ -847,7 +847,7 @@ impl File {
             if let Some(preset) = &profile.value.based_on {
                 let name = &preset.value;
                 let is_alone = profile.value.present().next().is_none();
-                let message = presets::unknown_one(name).or_else(|| {
+                let message = Kind::Profile.unknown_one(name).or_else(|| {
                     is_alone.then(|| {
                         format!(
                             "`based_on` only informs, so these phones do nothing by themselves. To \
