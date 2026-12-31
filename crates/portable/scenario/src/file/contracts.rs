@@ -41,7 +41,7 @@ pub(super) struct ContractFile {
     /// The most that all data sessions of a phone in one slice may use together, by slice. Unlike the other two, it
     /// includes flows with a guaranteed rate. If absent, there is no such limit.
     #[serde(default, deserialize_with = "present")]
-    #[schemars(with = "BTreeMap<SliceText, RatesFile>", extend("minProperties" = 1), transform = without_default)]
+    #[schemars(with = "crate::file::SchemaMap<SliceText, RatesFile>", extend("minProperties" = 1), transform = without_default)]
     slice_rate: Option<Spanned<SliceRateFiles>>,
     /// The number that says how the ordinary flow of each data session is treated (5QI, TS 23.501 table
     /// 5.7.4-1). If absent, 9, for traffic without special needs.
@@ -65,7 +65,7 @@ pub(super) struct ContractFile {
     /// Flows of their own for some streams of the phone, by name. If absent, everything is in the
     /// ordinary flow of its data session. Needs `pcf` in `network`.
     #[serde(default, deserialize_with = "present")]
-    #[schemars(with = "BTreeMap<Name, FlowFile>", extend("minProperties" = 1), transform = without_default)]
+    #[schemars(with = "crate::file::SchemaMap<Name, FlowFile>", extend("minProperties" = 1), transform = without_default)]
     pub(super) flows: Option<Spanned<FlowFiles>>,
 }
 
