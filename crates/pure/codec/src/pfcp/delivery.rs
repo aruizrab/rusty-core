@@ -13,7 +13,7 @@ use alloc::{collections::VecDeque, vec::Vec};
 use core::time::Duration;
 
 use rusty_core_node::{Ctx, HideKeys, Node, NodeId, Time, TimerId};
-use rusty_core_types::collections::BTreeMap;
+use rusty_core_types::collections::{BTreeMap, btree_map::Entry};
 use serde::{Deserialize, Serialize};
 
 use super::{Body, DecodeError, EncodeError, Header, Message, Received, Seid, messages};
@@ -34,9 +34,16 @@ pub const RETRIES: u8 = 5;
 /// and 2 seconds, and three times the longest.
 pub const GIVE_UP_AFTER: Duration = Duration::from_millis(12_500);
 
-/// How long an answer is kept for copies of its request. Our choice: twice as long as
-/// we try to deliver a request, because a peer may be more patient and the network slow.
-pub const ANSWER_LIFETIME: Duration = GIVE_UP_AFTER.saturating_mul(2);
+/// How long to wait at most for an answer while the peer answers others. Then it is not gone but has much to do,
+/// and will come to this one too. It is not asked again meanwhile, because that would only be more to do. TS 29.244
+/// §6.4 leaves both times to us.
+pub const BUSY_FOR: Duration = Duration::from_secs(60);
+
+/// How long an answer is kept for copies of its request. A peer waits for at most the first two of these times for
+/// an answer, so no copy that it still sent within the third comes later than this after the first.
+pub const ANSWER_LIFETIME: Duration = BUSY_FOR
+    .saturating_add(LONGEST_PAUSE)
+    .saturating_add(GIVE_UP_AFTER);
 
 /// How many octets of answers and their requests are kept for each peer. Our choice:
 /// enough for more than 10,000 common session requests. If a peer sends more, copies of
@@ -73,8 +80,20 @@ pub struct Delivery<P> {
     next_sequence: u32,
     /// Requests without an answer, by sequence number.
     requests: BTreeMap<u32, Request<P>>,
+    /// The peers that have not answered all of these requests.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    busy: BTreeMap<NodeId, Busy>,
     /// Answers for copies of requests, by peer.
     answers: BTreeMap<NodeId, Answers>,
+}
+
+/// A peer that has requests to answer.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+struct Busy {
+    /// How many.
+    with: usize,
+    /// When it last answered another one.
+    answered: Option<Time>,
 }
 
 /// The last answers to one peer.
@@ -93,6 +112,7 @@ struct Request<P> {
     message_type: u8,
     datagram: Datagram,
     purpose: P,
+    since: Time,
     retries: u8,
     timer: TimerId,
 }
@@ -157,6 +177,7 @@ impl<P> Default for Delivery<P> {
         Self {
             next_sequence: 0,
             requests: BTreeMap::new(),
+            busy: BTreeMap::new(),
             answers: BTreeMap::new(),
         }
     }
@@ -203,14 +224,17 @@ impl<P> Delivery<P> {
             message_type,
             datagram,
             purpose,
+            since: ctx.now(),
             retries: 0,
             timer: ctx.set_timer(ANSWER_TIMEOUT, Unanswered(sequence).into()),
         };
         self.requests.insert(sequence, request);
+        self.busy.entry(to).or_default().with += 1;
         Ok(())
     }
 
-    /// Sends a request again, or gives it up and returns who did not answer what.
+    /// Sends a request again, or gives it up and returns who did not answer what. After the last try, it only waits
+    /// as long as the peer answers others, see [`BUSY_FOR`].
     pub fn expired<N: Endpoint>(
         &mut self,
         timer: Unanswered,
@@ -226,8 +250,28 @@ impl<P> Delivery<P> {
             request.timer = ctx.set_timer(pause, timer.into());
             return None;
         }
+        let now = ctx.now();
+        let last = self.busy.get(&request.to).and_then(|busy| busy.answered);
+        let is_busy = last.is_some_and(|last| now.since(last) < LONGEST_PAUSE);
+        if is_busy && now.since(request.since) < BUSY_FOR {
+            request.timer = ctx.set_timer(LONGEST_PAUSE, timer.into());
+            return None;
+        }
         let request = self.requests.remove(&sequence)?;
+        self.has_less(request.to, None);
         Some((request.to, request.purpose))
+    }
+
+    /// One request less waits for this peer, because of an answer at this time or without one.
+    fn has_less(&mut self, peer: NodeId, answered: Option<Time>) {
+        if let Entry::Occupied(mut entry) = self.busy.entry(peer) {
+            let busy = entry.get_mut();
+            busy.with = busy.with.saturating_sub(1);
+            busy.answered = answered.or(busy.answered);
+            if busy.with == 0 {
+                entry.remove();
+            }
+        }
     }
 
     /// Whether a request with such a purpose has no answer yet.
@@ -239,6 +283,7 @@ impl<P> Delivery<P> {
 
     /// Stops waiting for any answer of a peer. An answer that still comes is discarded.
     pub fn give_up<N: Endpoint>(&mut self, peer: NodeId, ctx: &mut Ctx<'_, N>) {
+        self.busy.remove(&peer);
         self.requests.retain(|_, request| {
             let keep = request.to != peer;
             if !keep {
@@ -305,6 +350,10 @@ impl<P> Delivery<P> {
             response.map_or(Arrival::Discarded, Arrival::Unasked)
         };
         let Some(request) = self.requests.get(&sequence) else {
+            // It may answer a copy of a request that it has answered already. That shows too that it works.
+            if let Some(busy) = self.busy.get_mut(&from) {
+                busy.answered = Some(ctx.now());
+            }
             return unasked(response);
         };
         let expected = match &response {
@@ -321,6 +370,7 @@ impl<P> Delivery<P> {
         };
         // One that cannot be read ends the request too (TS 29.244 §7.6.1).
         ctx.cancel_timer(request.timer);
+        self.has_less(from, Some(ctx.now()));
         let result = match response.map(|received| received.message.body) {
             Ok(Body::VersionNotSupportedResponse(_)) => Err(Failure::Version),
             Ok(body) => Ok(body),
