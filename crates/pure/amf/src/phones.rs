@@ -523,7 +523,7 @@ pub(crate) struct Request {
     pub registered: Option<Registration>,
 }
 
-/// What the AMF does only once in an authentication, so that it ends (TS 24.501
+/// What the AMF does only once in an authentication, so that it ends (such as TS 24.501
 /// §5.4.1.3.7 e and f). One does not count for the other.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct Repaired {
@@ -531,6 +531,8 @@ pub(crate) struct Repaired {
     pub sequence_number: bool,
     /// The number of the keys.
     pub key_set: bool,
+    /// The challenge itself, because the AUSF forgot it.
+    pub challenge: bool,
 }
 
 /// What an authentication gave the phone and the AMF. It outlives the connection, so

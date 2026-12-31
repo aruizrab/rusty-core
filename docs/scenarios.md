@@ -1677,14 +1677,20 @@ A few things to know:
     learns that it is gone when it wants to use or close it, for example with a `ping`.
     If closing it is the first that the SMF hears after its restart, the phone gets no answer until it asks again 16
     seconds later ([#709](https://github.com/aruizrab/rusty-core/issues/709)).
+    It then gives out other addresses than before, unless its [range](#upfs-and-servers) is too small, so late packets
+    for an old session do not reach another phone.
   - After a restart of the AMF, it is the next session that the AMF asks an SMF for, and the next phone
     that it registers at the UDM or the PCF. The phones have to register again.
   - After a restart of the UPF, it is the next packet of a phone in an old session, the next session that the
     SMF asks it for or changes, or the next time they ask each other whether they still work, which they do every
-    60 seconds. A restarted SMF contacts the UPF at once. The phones are told that their sessions ended. The
+    60 seconds. That time counts in whole seconds, so if the UPF restarts within the second in which it started, only
+    a packet or a session shows it. A restarted SMF contacts the UPF at once. The phones are told that their sessions ended. The
     first session that a phone opens after a restart of the UPF takes 5 seconds longer, because the SMF waits
     before it sets up a new association. If another UPF reaches the gNB, that one takes the session at once. A
     `close_session` during these 5 seconds does nothing, because the phone does not have the session yet.
+  - After a restart of the AUSF, it is the next phone that answers a challenge from before. The AMF then asks
+    for a new challenge, so the phone registers a moment later. If the AUSF forgets that one too, the AMF rejects the
+    phone, which tries again after 12 minutes.
   - The UDM does not learn again who serves a phone, until the phone registers or opens a session
     ([#686](https://github.com/aruizrab/rusty-core/issues/686)).
 - A step with `fault: false` does the same, but the event tables take it for a part of the plan: nothing gets its label. So

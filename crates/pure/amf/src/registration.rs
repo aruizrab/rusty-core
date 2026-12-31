@@ -475,7 +475,7 @@ impl Amf {
                         self.reject_authentication(id, None, ctx);
                     }
                     (step @ Step::Confirmation { .. }, Err(error)) => {
-                        self.refuse(id, &step, refusal_by_ausf(error), ctx);
+                        self.not_confirmed(id, step, error, ctx);
                     }
                     (step, _) => self.wrong_answer(id, step, ctx),
                 }
@@ -509,7 +509,7 @@ impl Amf {
                         self.reject_authentication(id, packet, ctx);
                     }
                     (step @ Step::Confirmation { .. }, Err(error)) => {
-                        self.refuse(id, &step, refusal_by_ausf(error), ctx);
+                        self.not_confirmed(id, step, error, ctx);
                     }
                     (step, _) => self.wrong_answer(id, step, ctx),
                 }

@@ -22,6 +22,7 @@ use crate::{
     Amf, Event,
     nas_transport::not_sent,
     phones::{Asked, Repaired, Request, Security, Step},
+    refusal::refusal_by_ausf,
     registration::{octets_of, registration_asked_for},
 };
 
@@ -220,6 +221,29 @@ impl Amf {
                 let packet = None;
                 self.continue_eap(id, ContinueEap { context, packet }, ctx);
             }
+        }
+    }
+
+    /// The AUSF cannot say whether the answer of the phone is right. If it does not know the
+    /// challenge, it has restarted since. The phone then gets another one, which the network can send
+    /// at any time (§5.4.1.3.2).
+    pub(crate) fn not_confirmed(
+        &mut self,
+        id: AmfUeNgapId,
+        step: Step,
+        error: nausf::Error,
+        ctx: &mut Ctx<'_, Self>,
+    ) {
+        match step {
+            Step::Confirmation {
+                mut request,
+                identity,
+                ..
+            } if error == nausf::Error::ContextNotFound && !request.repaired.challenge => {
+                request.repaired.challenge = true;
+                self.authenticate(id, identity, request, None, ctx);
+            }
+            step => self.refuse(id, &step, refusal_by_ausf(error), ctx),
         }
     }
 
