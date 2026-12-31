@@ -283,6 +283,10 @@ impl Gnb {
             }
             _ => return,
         }
+        self.send_state(id, state, ctx);
+    }
+
+    fn send_state(&self, id: RanUeNgapId, state: RrcState, ctx: &mut Ctx<'_>) {
         let connection = self.connections.of_ran_id(id);
         if let Some(amf_ue_id) = connection.and_then(|it| it.amf_id) {
             let report = RrcInactiveTransitionReport {
@@ -296,9 +300,24 @@ impl Gnb {
     }
 
     /// The AMF wants reports about a phone that has just come from another gNB, and the first one at once
-    /// (TS 38.413 §8.4.4.2).
-    pub(crate) fn report_arrival(&mut self, id: RanUeNgapId, ctx: &mut Ctx<'_>) {
-        self.report_state(id, RrcState::Connected, ctx);
+    /// (TS 38.413 §8.4.4.2), also if phones never rest here.
+    pub(crate) fn report_arrival(
+        &mut self,
+        id: RanUeNgapId,
+        reports: Option<InactiveReports>,
+        ctx: &mut Ctx<'_>,
+    ) {
+        if matches!(
+            reports,
+            Some(InactiveReports::Each | InactiveReports::OnceConnected)
+        ) {
+            self.send_state(id, RrcState::Connected, ctx);
+        }
+        if let Some(known) = self.rests.known.get_mut(&id)
+            && known.reports == Some(InactiveReports::OnceConnected)
+        {
+            known.reports = None;
+        }
     }
 
     /// Keeps a message of the AMF if the phone that it is for has to come back first. Returns whether it

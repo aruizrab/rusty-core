@@ -395,3 +395,50 @@ fn survives(number: usize, seed: u32, step: &str) {
     sim.run_until(now, &mut counts);
     assert_eq!(counts.of("answered") as usize, phones.len(), "{what}");
 }
+
+/// A phone rests at one gNB and moves to the other before the core has something for it.
+fn at_the_other_gnb(rest_after: &str, step: &str) -> (Counts, Vec<String>) {
+    run(&format!(
+        r#"
+format: 2
+seed: 1
+network: {{plmn: 999-70, slices: ["1"], report_rests: true, periodic_update: 1min}}
+radio: {{environment: urban_macro}}
+gnbs:
+  west: {{id: 000001/24, tracking_area: "000001", position: {{x: 0, y: 0}}, rest_after: 2s}}
+  east: {{id: 000002/24, tracking_area: "000001", position: {{x: 1000, y: 0}}{rest_after}}}
+phones: {{}}
+groups:
+  bus:
+    count: 1
+    first_supi: imsi-999700000001001
+    gnbs: [west, east]
+    open_session_after: 1s
+    area: {{from: {{x: 0, y: 10}}, to: {{x: 1, y: 11}}}}
+    mobility: {{model: still}}
+timeline:
+  start: {{at: 1s, who: bus, do: register}}
+  go: {{at: 6s, who: bus, do: move, to: {{x: 1000, y: 20}}, speed: 200km/h}}
+  step: {{at: 30s, who: bus, do: {step}}}
+capture: {{interfaces: []}}
+stop: {{at: 200s}}
+"#
+    ))
+}
+
+/// The core has forgotten the phone when that comes back for the request to leave.
+#[test]
+fn a_phone_that_rests_elsewhere_can_be_removed() {
+    let (counts, wrong) = at_the_other_gnb(", rest_after: 2s", "network_deregister");
+    assert_eq!(wrong, [""; 0]);
+    assert_eq!(counts.of("gone"), 1);
+}
+
+/// Without `rest_after` there, the next gNB still says that the phone does not rest any more.
+#[test]
+fn the_core_learns_where_a_phone_stops_resting() {
+    let (counts, wrong) = at_the_other_gnb("", "ping");
+    assert_eq!(wrong, [""; 0]);
+    let counts = ["gone", "answered", "amf rests", "amf resumed"].map(|name| counts.of(name));
+    assert_eq!(counts, [1, 1, 1, 1]);
+}

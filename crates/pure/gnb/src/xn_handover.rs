@@ -704,7 +704,7 @@ impl Gnb {
             }
         }
         self.note_assistance(ran_id, answer.assistance.as_ref(), answer.reports);
-        self.report_arrival(ran_id, ctx);
+        self.report_arrival(ran_id, answer.reports, ctx);
         self.expect_end(ran_id, HandoverPath::Xn, ctx);
         let release = UeContextRelease {
             source_id: from.source_id,

@@ -808,3 +808,34 @@ fn nothing_stays_of_a_phone_that_does_not_arrive() {
     bench.run_until(at(3600));
     assert_eq!(known(&bench), serde_json::json!({}));
 }
+
+/// TS 38.413 §8.4.4.2: the state of a phone that has just come is a report too, also where phones never rest.
+#[test]
+fn the_amf_learns_that_a_phone_is_connected_at_its_new_gnb() {
+    let connected = report(RrcState::Connected);
+    for config in [config(), restful()] {
+        for (reports, is_told) in [
+            (None, false),
+            (Some(InactiveReports::Stop), false),
+            (Some(InactiveReports::OnceConnected), true),
+            (Some(InactiveReports::Each), true),
+        ] {
+            let rests = config.rest_after.is_some();
+            let mut bench = arrived_at(connected_as(config.clone()));
+            let mut answer = switched();
+            answer.assistance = Some(assistance(&[HERE]));
+            answer.reports = reports;
+            let did = bench.amf(answer);
+            assert_eq!(did.contains(&connected), is_told, "{reports:?}");
+            // Only one of them wants more than that.
+            let later = bench.run_until(at(10));
+            let is_told = later.contains(&report(RrcState::Inactive));
+            let wants_more = reports == Some(InactiveReports::Each);
+            assert_eq!(is_told, rests && wants_more, "{reports:?}");
+            if rests {
+                let back = resume(&mut bench, ResumeCause::Data);
+                assert_eq!(back.contains(&connected), wants_more, "{reports:?}");
+            }
+        }
+    }
+}
