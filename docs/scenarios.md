@@ -1041,8 +1041,8 @@ timeline:
 | `xn` | To which gNBs each of them is connected over Xn, as in `gnbs`. The name of the group itself stands for all others in it, and `[]` for no connection | All gNBs that share a group of moving phones |
 
 - **They are called like the group**, with a hyphen and their number from 1, and behave like gNBs in `gnbs`.
-- **In a list of gNBs, the group stands for all of them.** That is so in `gnbs` of groups and UPFs, and in `xn`. Where only
-  one gNB can be, such as in `to` of `hand_over`, name one.
+- **In a list of gNBs, the group stands for all of them.** That is so in `gnbs` of groups, [single phones](#single-phones)
+  and UPFs, and in `xn`. Where only one gNB can be, such as in `gnb` of a phone or `to` of `hand_over`, name one.
 - **Steps can name the group or one of its gNBs**, and so can `node` and `peer` of [`when`](#waiting-for-something-to-happen).
 - **More gNBs take more time.** Phones that move or stay at a place measure all gNBs that they can use, so list only those
   that are near.
