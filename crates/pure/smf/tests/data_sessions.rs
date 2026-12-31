@@ -2573,6 +2573,32 @@ fn a_restart_forgets_all_sessions() {
     assert_eq!(answer.unwrap_err().error, nsmf::Error::ContextNotFound);
 }
 
+/// Late packets for the old session must not reach the phone that has the new one.
+#[test]
+fn an_address_does_not_come_again_right_after_a_restart() {
+    let address = |core: &mut Core| {
+        let (_, transfer) = core.offered(1);
+        let Body::EstablishmentAccept(accept) = read(transfer.operation.nas.as_ref()).1 else {
+            panic!("no session");
+        };
+        accept.address.unwrap()
+    };
+    let last = Ipv4Addr::new(10, 45, 255, 254);
+    let mut large = internet();
+    large.anchors[0].addresses = AddressRange::new(FIRST, last).unwrap();
+    let networks = BTreeMap::from([("internet".parse().unwrap(), large)]);
+    let config = smf::Config {
+        networks: [("1".parse().unwrap(), networks)].into(),
+        ..smf_config()
+    };
+    let mut core = Core::with(config.clone());
+    let old = address(&mut core);
+    assert_eq!(old, PduAddress::V4(FIRST));
+    core.network.restart_smf(config, SECONDS * 2);
+    core.network.settle();
+    assert_ne!(address(&mut core), old);
+}
+
 /// Packets for the phone wait, and those from it can still come.
 fn assert_suspended(core: &Core) {
     let waits = ApplyAction::BUFF | ApplyAction::NOCP;

@@ -300,7 +300,7 @@ impl Smf {
         // apart that follow each other quickly.
         let first = (u64::from(self.started.0) << 32) + u64::from(since.subsec_nanos()) + 1;
         self.next_session = first;
-        self.data_sessions.start(first);
+        self.data_sessions.start(first, since);
     }
 
     fn start(&mut self, ctx: &mut Ctx<'_, Self>) {
