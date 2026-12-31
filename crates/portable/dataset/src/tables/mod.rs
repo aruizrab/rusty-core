@@ -13,7 +13,7 @@ mod phones;
 mod variant;
 
 use std::borrow::Cow;
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::VecDeque;
 use std::io::{self, Write};
 use std::mem;
 use std::time::Duration;
@@ -31,7 +31,10 @@ use rusty_core_gnb::{self as gnb, Downlink, Uplink};
 use rusty_core_node::{EventId, EventKind, FaultEffect, Input, NodeId, Observed, RunEvent};
 use rusty_core_scenario::{Member, NamedStep, TableFormat};
 use rusty_core_setup::{Change, Event, Limit, LimitEvent, Measured, Message, Part, Places, Timer};
-use rusty_core_types::{Qfi, Snssai};
+use rusty_core_types::{
+    Qfi, Snssai,
+    collections::{BTreeMap, BTreeSet},
+};
 use rusty_core_ue as ue;
 use rusty_core_upf as upf;
 use serde::Serialize;
@@ -857,7 +860,12 @@ impl<'a> Row<'a> {
             }
             EventKind::Reported(report) => {
                 self.kind = match report {
-                    Event::Measured(_) => "measured",
+                    Event::Measured(measured) => {
+                        if let Part::Limit(_, Some(peer)) = measured.part {
+                            self.peer = Some(node_name(names, peer));
+                        }
+                        "measured"
+                    }
                     Event::Step(_) => "step",
                     Event::Limit(limit) => {
                         self.peer = limit.peer().map(|peer| node_name(names, peer));
@@ -1350,7 +1358,7 @@ fn dropped_content(dropped: &AboveRate, steps: &Value) -> io::Result<Content> {
     })
 }
 
-/// A measurement has the name that it has in TS 28.552.
+/// A measurement has the name that it has in TS 28.552, if it is there.
 fn measured_content(
     Measured {
         what,
@@ -1361,6 +1369,7 @@ fn measured_content(
 ) -> io::Result<Content> {
     let mut slice = Value::Null;
     let mut cause = Value::Null;
+    let mut limit = Value::Null;
     match part {
         Part::Whole => {}
         Part::Slice(only) => slice = json!(only),
@@ -1368,6 +1377,7 @@ fn measured_content(
         Part::NotPrepared(only) => cause = json!(only),
         Part::NotSetUp(only) => cause = json!(only),
         Part::Ended(only) => cause = json!(only),
+        Part::Limit(only, _) => limit = json!(only),
     }
     Ok(Content {
         name: Some(what.name().into()),
@@ -1376,6 +1386,7 @@ fn measured_content(
             ("interval_ns", json!(interval_ns)),
             ("slice", slice),
             ("cause", cause),
+            ("limit", limit),
         ])?,
         ..Content::default()
     })

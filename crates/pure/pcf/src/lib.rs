@@ -59,7 +59,7 @@ mod flows;
 mod notices;
 mod phones;
 
-use alloc::{collections::BTreeMap, vec::Vec};
+use alloc::vec::Vec;
 use core::{fmt, time::Duration};
 
 use rusty_core_codec::{
@@ -74,7 +74,7 @@ use rusty_core_codec::{
     session::{Ambr, BitRate, FiveQi},
 };
 use rusty_core_node::{Ctx, HideKeys, Input, Node, NodeId};
-use rusty_core_types::{PduSessionId, SmallMap, Snssai, Supi};
+use rusty_core_types::{PduSessionId, SmallMap, Snssai, Supi, collections::BTreeMap};
 use serde::{Deserialize, Serialize};
 
 use allowance::Accounts;
@@ -613,7 +613,7 @@ impl Pcf {
         let before = self.flows.set(flows);
         let mut concerned = Vec::new();
         for (&supi, sessions) in &self.associations {
-            for (&session, known) in sessions.iter() {
+            for (&session, known) in sessions {
                 if before.differs(&self.flows, supi, session, known.slice) {
                     concerned.push(SmPolicyRef {
                         supi,

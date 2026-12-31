@@ -1,6 +1,6 @@
 //! Flows for some packets of a session, which the PCF asks for.
 
-use std::{collections::BTreeSet, slice::from_ref};
+use std::slice::from_ref;
 
 use rusty_core_codec::{
     nas::sm::{
@@ -12,6 +12,7 @@ use rusty_core_codec::{
     sbi::npcf::{self, Counting, CreateSmPolicy, FlowRule, Monitoring, SmPolicy, UpdateNotify},
     session::{BitRate, FlowRates, PacketsOf},
 };
+use rusty_core_types::collections::BTreeSet;
 
 use super::{
     policy::{PCF, gnb_did_not, reference, rule, with_pcf},
@@ -64,7 +65,7 @@ fn until(number: u64, key: u32, threshold: u64) -> Monitoring {
 }
 
 /// How the UPF treats some packets.
-#[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 struct Treatment {
     is_uplink: bool,
     /// The filters. The ordinary flow has none.

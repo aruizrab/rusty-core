@@ -3,11 +3,7 @@
 //! Without delays, everything that follows from an order happens at the same moment. With them, it takes a while,
 //! so what happens within that while of each other can meet on the way.
 
-use std::{
-    collections::{BTreeMap, BTreeSet},
-    net::Ipv4Addr,
-    time::Duration,
-};
+use std::{net::Ipv4Addr, time::Duration};
 
 use rusty_core_codec::{
     gtpu,
@@ -18,6 +14,7 @@ use rusty_core_codec::{
 };
 use rusty_core_gnb::{self as gnb, Downlink, Uplink};
 use rusty_core_node::{EventKind, Input, NodeId, RunEvent, Time};
+use rusty_core_types::collections::{BTreeMap, BTreeSet};
 use rusty_core_ue as ue;
 use rusty_core_upf as upf;
 use serde::{Deserialize, Serialize};

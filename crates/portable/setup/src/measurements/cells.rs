@@ -1,9 +1,6 @@
 //! The connections and data sessions of each gNB, and what is lost between gNBs and UPFs.
 
-use std::{
-    collections::{BTreeMap, BTreeSet},
-    mem,
-};
+use std::mem;
 
 use rusty_core_codec::{
     gtpu,
@@ -13,7 +10,10 @@ use rusty_core_codec::{
 use rusty_core_gnb as gnb;
 use rusty_core_node::{EventId, NodeId};
 use rusty_core_sim::pairs;
-use rusty_core_types::Gather as _;
+use rusty_core_types::{
+    Gather as _,
+    collections::{BTreeMap, BTreeSet},
+};
 use serde::{Deserialize, Serialize};
 
 use super::{
@@ -133,8 +133,8 @@ impl OfGnb {
 /// whatever happens to it, and a copy that a fault makes is no packet that somebody sent.
 #[derive(Clone, Default, Serialize, Deserialize)]
 pub(super) struct LastSent {
-    /// The last message, if it was on N3: to whom it went, and how many packets it has that are not lost yet. What
-    /// strikes it comes right after it, and does not say what is in it.
+    /// The last message, if it was on N3: what causes its arrival, to whom it went, and how many packets it has that
+    /// are not lost yet. What strikes it comes right after it, and does not say what is in it.
     last: Option<(EventId, NodeId, u64)>,
     /// Those under way that a fault touched and that have no such packets, by the event that causes their arrival.
     without: BTreeSet<EventId>,
@@ -148,13 +148,19 @@ impl LastSent {
 
     /// To whom the last one went, and how many packets are lost with it.
     pub(super) fn take(&mut self) -> Option<(NodeId, u64)> {
-        let (_, to, packets) = self.last.as_mut()?;
+        let (cause, to, packets) = self.last.as_mut()?;
+        self.without.remove(cause);
         Some((*to, mem::take(packets)))
     }
 
     /// A fault touched the last one, and is what causes its arrival now.
     pub(super) fn goes_on(&mut self, fault: EventId) {
-        if let Some((_, _, 0)) = self.last {
+        let Some((cause, _, packets)) = &mut self.last else {
+            return;
+        };
+        let before = mem::replace(cause, fault);
+        if *packets == 0 {
+            self.without.remove(&before);
             self.without.insert(fault);
         }
     }
@@ -172,8 +178,9 @@ impl LastSent {
         let Some(cause) = cause else {
             return true;
         };
+        let is_without = !self.without.is_empty() && self.without.remove(&cause);
         let is_signaling = matches!(self.last, Some((sent, _, 0)) if sent == cause);
-        !is_signaling && (self.without.is_empty() || !self.without.remove(&cause))
+        !is_without && !is_signaling
     }
 }
 
@@ -328,6 +335,13 @@ mod tests {
         last.goes_on(id(7));
         assert!(!last.counts(Some(id(6))));
         assert!(!last.counts(Some(id(7))));
+        assert_eq!(last.without, BTreeSet::new());
+        // Several faults can strike one message, and only the last of them causes its arrival, if none drops it.
+        last.sent(id(10), GNB, Some(&end_marker));
+        last.goes_on(id(11));
+        last.goes_on(id(12));
+        assert_eq!(last.without, BTreeSet::from([id(12)]));
+        last.take();
         assert_eq!(last.without, BTreeSet::new());
         // What is not on N3 is none of its business.
         last.sent(id(8), GNB, None);

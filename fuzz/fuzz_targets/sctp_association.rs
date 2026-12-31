@@ -3,7 +3,6 @@
 //! The first octet of a step says what happens. Everything else in it is the content.
 #![no_main]
 
-use std::collections::{BTreeMap, BTreeSet};
 use std::net::IpAddr;
 use std::time::Duration;
 
@@ -13,6 +12,7 @@ use rand_core::SeedableRng;
 use rusty_core_node::Time;
 use rusty_core_sctp::packet::{Builder, Chunk, Data, Init, Packet, Parameter, ParameterKind, Sack};
 use rusty_core_sctp::{Action, AssociationId, Config, Ctx, Datagram, Endpoint, Event, Message};
+use rusty_core_types::collections::{BTreeMap, BTreeSet};
 
 mod packet_of;
 

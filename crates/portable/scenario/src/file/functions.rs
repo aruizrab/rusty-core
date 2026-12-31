@@ -1,9 +1,9 @@
 //! What core functions can do: `functions` in the section `limits`, and the step `change_limits` for one of them.
 
 use rusty_core_types::Gather as _;
-use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
+use rusty_core_types::collections::{BTreeMap, BTreeSet};
 use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_saphyr::Location;
@@ -13,7 +13,7 @@ use super::limits::{
     short_queue, time_or_usual, useless_queue,
 };
 use super::values::{Rate, Size};
-use super::{File, Problems, Time, place, present, without_default};
+use super::{File, Problems, SchemaMap, Time, place, present, without_default};
 use crate::{
     EXCHANGES, EventInterface, FunctionChange, FunctionLimits, Kind, Name, NewLimit,
     UserPlaneChange, UserPlaneLimits, faults::UPF, spanned::Spanned,
@@ -40,7 +40,7 @@ pub(super) struct FunctionFile {
     time: Option<Spanned<OrNone<Time>>>,
     /// How long it needs for some messages instead, by their names in the event tables.
     #[serde(default)]
-    #[schemars(with = "BTreeMap<String, LimitSchema<Time>>")]
+    #[schemars(with = "SchemaMap<String, LimitSchema<Time>>")]
     times: BTreeMap<String, Spanned<OrNone<Time>>>,
     /// How many messages can wait. One more is lost.
     #[serde(default, deserialize_with = "present")]

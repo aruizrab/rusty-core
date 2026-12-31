@@ -20,10 +20,7 @@
 //! only grow, so the PCF recognizes a copy. A report can also arrive when the phone has opened its
 //! session anew already. That is another association, so the PCF knows both.
 
-use alloc::{
-    collections::{BTreeMap, btree_map::Entry},
-    vec::Vec,
-};
+use alloc::vec::Vec;
 use core::time::Duration;
 
 use rusty_core_codec::sbi::{
@@ -34,7 +31,10 @@ use rusty_core_codec::sbi::{
 };
 use rusty_core_codec::session::Ambr;
 use rusty_core_node::{Ctx, NodeId, Time};
-use rusty_core_types::{Gather as _, SmallMap, Supi};
+use rusty_core_types::{
+    Gather as _, SmallMap, Supi,
+    collections::{BTreeMap, btree_map::Entry},
+};
 use serde::{Deserialize, Serialize};
 
 use crate::{Change, Event, Limit, Pcf, Timer};

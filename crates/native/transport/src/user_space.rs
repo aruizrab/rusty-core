@@ -1,7 +1,6 @@
 //! Our own SCTP over raw sockets, one for each of our addresses. So it is known which
 //! address a packet came to, and each packet can be sent from the right one.
 
-use std::collections::BTreeMap;
 use std::io;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, UdpSocket};
 use std::os::fd::OwnedFd;
@@ -19,6 +18,7 @@ use rustix::net::{
 use rustix::thread::{CapabilitySet, capabilities, set_capabilities};
 use rusty_core_node::Time;
 use rusty_core_sctp::{Action, AssociationId, Ctx, Datagram, Endpoint, Event};
+use rusty_core_types::collections::BTreeMap;
 
 use crate::shared::{PATIENCE, Shared};
 

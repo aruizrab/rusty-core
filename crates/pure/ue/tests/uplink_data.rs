@@ -11,7 +11,7 @@
 mod common;
 mod online;
 
-use std::{collections::BTreeSet, time::Duration};
+use std::time::Duration;
 
 use common::{Bench, Did, KEY_SET, config, guti};
 use online::{HOST, accept, id};
@@ -27,7 +27,7 @@ use rusty_core_codec::{
     stream::{First, Size, Stream},
 };
 use rusty_core_node::Time;
-use rusty_core_types::{PduSessionId, Random};
+use rusty_core_types::{PduSessionId, Random, collections::BTreeSet};
 use rusty_core_ue::{
     App, Command, Config, Downlink, Event, Failure, SendFailure, SessionFailure, Traffic,
 };

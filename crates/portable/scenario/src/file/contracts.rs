@@ -1,8 +1,8 @@
 //! The section `contracts` as written, and who has which contract.
 
 use rusty_core_types::Gather as _;
-use std::collections::{BTreeMap, BTreeSet};
 
+use rusty_core_types::collections::{BTreeMap, BTreeSet};
 use schemars::JsonSchema;
 use serde::Deserialize;
 
@@ -38,7 +38,7 @@ pub(super) struct ContractFile {
     /// Flows of their own for some streams of the phone, by name. If absent, everything is in the
     /// ordinary flow of its data session. Needs `pcf` in `network`.
     #[serde(default, deserialize_with = "present")]
-    #[schemars(with = "BTreeMap<Name, FlowFile>", extend("minProperties" = 1), transform = without_default)]
+    #[schemars(with = "crate::file::SchemaMap<Name, FlowFile>", extend("minProperties" = 1), transform = without_default)]
     pub(super) flows: Option<Spanned<FlowFiles>>,
 }
 

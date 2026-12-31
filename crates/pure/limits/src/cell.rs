@@ -1,12 +1,10 @@
 //! One direction of a cell, which its phones share.
 
-use alloc::{
-    collections::{BTreeMap, BTreeSet, VecDeque},
-    vec::Vec,
-};
+use alloc::{collections::VecDeque, vec::Vec};
 use core::{num::NonZeroU64, time::Duration};
 
 use rusty_core_node::Time;
+use rusty_core_types::collections::{BTreeMap, BTreeSet};
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -39,7 +37,7 @@ pub const ROUND: Duration = Duration::from_millis(100);
 /// Whoever holds a cell calls [`Cell::pop`] at each [`Cell::next_time`], before anything else that happens
 /// at a later time. No call may name an earlier time than the one before.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Cell<P: Ord, T> {
+pub struct Cell<P: Ord + Clone, T> {
     rate: NonZeroU64,
     /// Until when the turn and the progress of the first level are counted.
     counted_until: Time,
@@ -83,7 +81,7 @@ pub struct Removed<T> {
 ///
 /// Times on air are counted as the capacity that they take, in billionths of a bit.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-struct Level<P: Ord, T> {
+struct Level<P: Ord + Clone, T> {
     /// How much a phone would have got that was here all the time, if all sent at once.
     progress: u128,
     phones: BTreeMap<P, Queue<T>>,
@@ -451,7 +449,7 @@ fn carried(rate: NonZeroU64, from: Time, to: Time) -> u128 {
     u128::from(nanos) * u128::from(rate.get())
 }
 
-impl<P: Ord, T> Default for Level<P, T> {
+impl<P: Ord + Clone, T> Default for Level<P, T> {
     fn default() -> Self {
         Self {
             progress: BEGIN,

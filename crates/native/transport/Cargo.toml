@@ -16,6 +16,7 @@ rand_core.workspace = true
 rustix = { version = "1.1.5", features = ["net", "thread"] }
 rusty-core-node.workspace = true
 rusty-core-sctp = { path = "../../pure/sctp" }
+rusty-core-types = { path = "../../pure/types" }
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 rand_chacha.workspace = true

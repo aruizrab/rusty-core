@@ -412,7 +412,7 @@ fn every_event_names_its_cause() {
 #[test]
 fn numbers_rise_and_causes_come_first() {
     let log = finish(&mut busy(7, 0..50));
-    let mut seen = std::collections::BTreeSet::new();
+    let mut seen = rusty_core_types::collections::BTreeSet::new();
     for (origin, text) in &log.all {
         assert!(seen.last() < Some(&origin.id), "{origin:?} {text}");
         assert_eq!(origin.cause.is_none(), text == "start", "{origin:?} {text}");

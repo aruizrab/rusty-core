@@ -5,10 +5,11 @@
     reason = "clippy.toml allows it in tests, but not in what tests call"
 )]
 
-use std::{collections::BTreeMap, num::NonZeroU64, time::Duration};
+use std::{num::NonZeroU64, time::Duration};
 
 use rusty_core_limits::{Arrival, Link, Size};
 use rusty_core_node::Time;
+use rusty_core_types::collections::BTreeMap;
 
 const MILLI: u64 = 1_000_000;
 

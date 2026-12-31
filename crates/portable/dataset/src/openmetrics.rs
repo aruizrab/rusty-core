@@ -1,10 +1,10 @@
 //! The measurements in the text format of `OpenMetrics` 1.0, which Prometheus reads.
 
-use std::collections::BTreeMap;
 use std::io::{self, BufWriter, Write};
 
 use rusty_core_node::{EventKind, NodeId, Observer, RunEvent};
 use rusty_core_setup::{AnyNode, Event, Measured, Measurement, Message, Part, Timer};
+use rusty_core_types::collections::BTreeMap;
 
 use crate::node_name;
 
@@ -172,7 +172,12 @@ fn header(what: Measurement) -> String {
     } else {
         "gauge"
     };
-    format!("# TYPE {family} {kind}\n# HELP {family} {name} of TS 28.552\n")
+    let of = if is_own(what) {
+        "Rusty Core"
+    } else {
+        "TS 28.552"
+    };
+    format!("# TYPE {family} {kind}\n# HELP {family} {name} of {of}\n")
 }
 
 /// What a sample is called: what is measured, at which node, and which part of it.
@@ -191,8 +196,19 @@ fn name(what: Measurement, node: NodeId, part: &Part, names: &BTreeMap<NodeId, S
         Part::NotPrepared(None) => add("cause", String::new()),
         Part::NotSetUp(cause) => add("cause", format!("{cause:?}")),
         Part::Ended(reason) => add("cause", format!("{reason:?}")),
+        Part::Limit(limit, peer) => {
+            add("limit", format!("{limit:?}"));
+            if let Some(peer) = peer {
+                add("peer", node_name(names, *peer).into_owned());
+            }
+        }
     }
     name + "}"
+}
+
+/// Whether the measurement is our own, because TS 28.552 has none.
+fn is_own(what: Measurement) -> bool {
+    what.name().starts_with("Limit.")
 }
 
 /// The name of a measurement in Prometheus. `Open5GS` builds its names in the same way, so
@@ -205,8 +221,12 @@ fn family(what: Measurement) -> String {
         Some(("RM", _)) => "amffunction",
         Some(("SM", _)) => "smffunction",
         Some(("MM" | "RRC", _)) => "nrcellcu",
+        Some(("RRU" | "DRB", _)) => "nrcelldu",
         _ => "ep_n3",
     };
     let name = what.name().to_lowercase().replace('.', "_");
+    if is_own(what) {
+        return format!("rusty_core_{name}");
+    }
     format!("fivegs_{object}_{name}")
 }

@@ -1,7 +1,6 @@
 //! Runs many scenarios side by side, each on virtual time and isolated from the others.
 
 use std::any::Any;
-use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::fmt;
 use std::fs;
@@ -18,6 +17,7 @@ use std::time::{Duration, Instant};
 use rusty_core_node::Time;
 use rusty_core_scenario::Scenario;
 use rusty_core_setup::Simulation;
+use rusty_core_types::collections::BTreeMap;
 
 mod program;
 mod store;

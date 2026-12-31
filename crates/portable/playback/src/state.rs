@@ -404,8 +404,8 @@ impl ser::SerializeStructVariant for &mut StateHash {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::{BTreeMap, BTreeSet};
 
+    use rusty_core_types::collections::{BTreeMap, BTreeSet};
     use serde::Serialize;
 
     use super::*;
