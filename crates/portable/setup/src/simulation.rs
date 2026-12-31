@@ -6,7 +6,10 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use rusty_core_codec::{
-    nas::{GmmCause, sm::SmCause},
+    nas::{
+        GmmCause,
+        sm::{PduAddress, SmCause},
+    },
     ngap::{EncodeError, InvalidElement, NodeName, TunnelAddress},
 };
 use rusty_core_gnb::{self as gnb, Gnb};
@@ -255,9 +258,7 @@ impl Simulation {
     /// Remembers what a change can ask for later: what every phone sent last, so that it can
     /// replay that, who has begun each step, and what links and cells need if a step changes their limits.
     pub fn remember(&mut self) {
-        let hook = self.sim.hook_mut();
-        hook.limits.remember();
-        hook.expected.settling.remember();
+        self.sim.hook_mut().limits.remember();
         let ids: Vec<_> = self.sim.nodes().map(|(id, _)| id).collect();
         for id in ids {
             if let Some(AnyNode::Phone(phone)) = self.sim.node_mut(id) {
@@ -352,8 +353,30 @@ impl Simulation {
         let never = between.timeline.add(steps, now, Some(event));
         between.timeline.never_begin(never, &mut between.expected);
         between.timeline.add_subscribers(&subscribers);
+        let had_delays = !between.expected.settling.within().is_zero();
         between.expected.change(&all, refused, traffic, now);
+        if !had_delays && !between.expected.settling.within().is_zero() {
+            self.know_addresses();
+        }
         Ok(event)
+    }
+
+    /// The first delays come now, so from now on, who a packet is for has to be known. Until then, that would only
+    /// take memory.
+    fn know_addresses(&mut self) {
+        let phones = self.sim.nodes().filter_map(|(id, node)| match node {
+            AnyNode::Phone(phone) => Some((id, phone)),
+            _ => None,
+        });
+        let addresses = phones.flat_map(|(id, phone)| {
+            let sessions = phone.data_sessions();
+            sessions.filter_map(move |(_, session)| match session.address? {
+                PduAddress::V4(address) | PduAddress::V4v6(address, _) => Some((address, id)),
+                PduAddress::V6(_) => None,
+            })
+        });
+        let addresses: Vec<_> = addresses.collect();
+        self.sim.hook_mut().expected.settling.know(addresses);
     }
 
     /// From now on, everybody keeps to the rates that the core says.

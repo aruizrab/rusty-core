@@ -1332,6 +1332,11 @@ A phone can only be handed over if it has a connection and a data session, and i
 can also find phones without a place, or of a group that does not use that gNB. If it can't, its gNB reports
 `HandoverNotStarted` and why. The run goes on, and does not fail because of that.
 
+With a slow link to the core, a phone that has just moved over Xn stays for a while. If the AMF takes more than 3 seconds to
+confirm the move, the gNB has asked it again, and lets the phone go on once each request has its answer, or after 9 seconds
+without one. Until then `hand_over` is refused with `Busy`, and what the phone measures starts no handover. So fast phones
+can be in a bad cell for longer.
+
 The [event tables](datasets.md#where-phones-are) say where each phone was and what it heard. That is a row
 for each phone and measurement, so choose a longer `measure_every` for many phones.
 

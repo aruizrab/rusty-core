@@ -28,8 +28,6 @@ pub(crate) struct Settling {
     /// How long it can take until everything is done that follows from an order. Zero without delays, and then nothing
     /// is remembered here.
     within: Duration,
-    /// Whether a step can be added that brings delays, so that the addresses have to be known then.
-    can_start: bool,
     /// When each phone last exchanged signaling with a gNB.
     signaled: BTreeMap<NodeId, Time>,
     /// Who got each address last.
@@ -48,9 +46,9 @@ impl Settling {
         self.within = within;
     }
 
-    /// Steps can be added while the run goes on.
-    pub(crate) const fn remember(&mut self) {
-        self.can_start = true;
+    /// The phones have these addresses already.
+    pub(crate) fn know(&mut self, addresses: impl IntoIterator<Item = (Ipv4Addr, NodeId)>) {
+        self.addresses.extend(addresses);
     }
 
     /// Whether something may still go on that began then.
@@ -69,7 +67,7 @@ impl Settling {
         &mut self,
         event: &RunEvent<'_, Message, Timer, Event>,
     ) -> Option<NodeId> {
-        if self.within.is_zero() && !self.can_start {
+        if self.within.is_zero() {
             return None;
         }
         if let EventKind::Reported(Event::Phone(ue::Event::SessionOpened {
@@ -78,9 +76,6 @@ impl Settling {
         })) = &event.kind
         {
             self.addresses.insert(*address, event.node);
-        }
-        if self.within.is_zero() {
-            return None;
         }
         match &event.kind {
             EventKind::Sent { to, message } => {
@@ -450,23 +445,6 @@ mod tests {
         let (from, message) = (SERVER_NODE, Message::N6(packet(SERVER, ADDRESS)));
         let packet = Input::Message { from, message };
         assert_eq!(network.0.exchanging([&packet].into_iter()), [].into());
-    }
-
-    /// The session was open before the first step that brings delays.
-    #[test]
-    fn addresses_are_known_if_delays_can_come_later() {
-        for remembers in [false, true] {
-            let mut network = Network(Settling::default());
-            if remembers {
-                network.0.remember();
-            }
-            network.open_session();
-            network.0.set(Duration::from_secs(1));
-            let (from, message) = (SERVER_NODE, Message::N6(packet(SERVER, ADDRESS)));
-            let on_its_way = Input::Message { from, message };
-            let found = network.0.exchanging([&on_its_way].into_iter());
-            assert_eq!(found.contains(&PHONE), remembers);
-        }
     }
 
     /// Signaling in both directions says that something changes, but user packets do not.
