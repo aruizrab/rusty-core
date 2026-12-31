@@ -82,7 +82,7 @@ update the program, replace the folder too.
 It saves time and tokens, above all for smaller models and where Rusty Core cannot do what is asked. Our checks found no difference in how good
 the answers were.
 
-On 28 December 2026, we gave fresh agents the tasks in [`skills/evals`](https://github.com/aruizrab/rusty-core/tree/v0.4.0/skills/evals), each once with the skill and once without. Scenarios
+On 28 December 2026, we gave fresh agents the tasks in [`skills/evals`](https://github.com/aruizrab/rusty-core/tree/v0.5.0/skills/evals), each once with the skill and once without. Scenarios
 had format 1 then, so one of the tasks now has another recording:
 
 | Model | Tasks | Checks passed, with and without | Time | Tokens |
@@ -120,4 +120,4 @@ scripts/build-skill.sh ~/.agents/skills/rusty-core
 It fits only a program built from the same commit, and says so to the agent.
 
 To change the skill, edit `skills/rusty-core.md`, which becomes `SKILL.md`, or the documentation. Never edit
-`skills/rusty-core`: [a release](https://github.com/aruizrab/rusty-core/blob/v0.4.0/docs/releasing.md) makes it. `scripts/check-skill.sh` checks both, and so does CI.
+`skills/rusty-core`: [a release](https://github.com/aruizrab/rusty-core/blob/v0.5.0/docs/releasing.md) makes it. `scripts/check-skill.sh` checks both, and so does CI.
