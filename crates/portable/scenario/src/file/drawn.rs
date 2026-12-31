@@ -239,20 +239,7 @@ impl<T: JsonSchema> JsonSchema for Drawn<T> {
     fn json_schema(generator: &mut SchemaGenerator) -> Schema {
         let unit = generator.subschema_for::<T>();
         let percent = generator.subschema_for::<Percent>();
-        let map = |description: &str, keys: &[&str], required: &[&str]| {
-            let properties: serde_json::Map<_, _> = keys
-                .iter()
-                .map(|key| ((*key).to_owned(), unit.clone().to_value()))
-                .collect();
-            schemars::json_schema!({
-                "description": description,
-                "type": "object",
-                "properties": properties,
-                "required": required,
-                "additionalProperties": false,
-            })
-        };
-        let range = |description| map(description, &["from", "to"], &["from", "to"]);
+        let range = |description| map_of(&unit, description, &["from", "to"], &["from", "to"]);
         schemars::json_schema!({
             "description": "A value, or how each phone draws one.",
             "anyOf": [
@@ -271,31 +258,7 @@ impl<T: JsonSchema> JsonSchema for Drawn<T> {
                     "required": ["one_of"],
                     "additionalProperties": false,
                 },
-                {
-                    "description": "Drawn anew for each burst.",
-                    "type": "object",
-                    "properties": {
-                        "each_time": {
-                            "anyOf": [
-                                range("Each value between these two has the same chance."),
-                                map(
-                                    "Exponential, like the time between events that do not depend on each other. \
-                                     What is more than `at_most` becomes that.",
-                                    &["average", "at_most"],
-                                    &["average"],
-                                ),
-                                map(
-                                    "Log-normal: mostly small, with a few very large ones. What is more than \
-                                     `at_most` becomes that.",
-                                    &["median", "average", "at_most"],
-                                    &["median", "average"],
-                                ),
-                            ],
-                        },
-                    },
-                    "required": ["each_time"],
-                    "additionalProperties": false,
-                },
+                each_time::<T>(generator, "Drawn anew for each burst."),
             ],
         })
     }
@@ -333,5 +296,65 @@ pub(super) fn problem_of(value: &Value) -> Option<String> {
             },
         ) if at_most <= average => "`at_most` has to be more than `average`".to_owned(),
         _ => return None,
+    })
+}
+
+/// A number that is drawn anew each time.
+pub(super) struct EachTimeSchema<T>(PhantomData<T>);
+
+impl<T: JsonSchema> JsonSchema for EachTimeSchema<T> {
+    fn schema_name() -> Cow<'static, str> {
+        format!("{}EachTime", T::schema_name()).into()
+    }
+
+    fn json_schema(generator: &mut SchemaGenerator) -> Schema {
+        each_time::<T>(generator, "It varies all the time.")
+    }
+}
+
+fn each_time<T: JsonSchema>(generator: &mut SchemaGenerator, description: &str) -> Schema {
+    let unit = generator.subschema_for::<T>();
+    let range = |description| map_of(&unit, description, &["from", "to"], &["from", "to"]);
+    schemars::json_schema!({
+        "description": description,
+        "type": "object",
+        "properties": {
+            "each_time": {
+                "anyOf": [
+                    range("Each value between these two has the same chance."),
+                    map_of(
+                        &unit,
+                        "Exponential, like the time between events that do not depend on each other. \
+                         What is more than `at_most` becomes that.",
+                        &["average", "at_most"],
+                        &["average"],
+                    ),
+                    map_of(
+                        &unit,
+                        "Log-normal: mostly small, with a few very large ones. What is more than \
+                         `at_most` becomes that.",
+                        &["median", "average", "at_most"],
+                        &["median", "average"],
+                    ),
+                ],
+            },
+        },
+        "required": ["each_time"],
+        "additionalProperties": false,
+    })
+}
+
+/// A map in which each key has such a value.
+fn map_of(unit: &Schema, description: &str, keys: &[&str], required: &[&str]) -> Schema {
+    let properties: serde_json::Map<_, _> = keys
+        .iter()
+        .map(|key| ((*key).to_owned(), unit.clone().to_value()))
+        .collect();
+    schemars::json_schema!({
+        "description": description,
+        "type": "object",
+        "properties": properties,
+        "required": required,
+        "additionalProperties": false,
     })
 }

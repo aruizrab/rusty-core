@@ -10,7 +10,7 @@ use schemars::JsonSchema;
 use serde::Deserialize;
 
 use super::functions::{Count, FunctionChangeFile, MakesWait, Room, UserPlaneChangeFile};
-use super::limits::{ChangeFile, Changed, ChangedSchema, Phones, Place, Usual};
+use super::limits::{ChangeFile, Changed, ChangedSchema, Delay, Phones, Place, Usual};
 use super::moves::{Nowhere, ToFile};
 use super::radio::{AreaFile, MobilityFile, Points, PositionFile, Speed};
 use super::spread::{StageFile, check_more_than_zero};
@@ -217,8 +217,8 @@ pub(super) struct StepFile {
     rate: Option<Spanned<Changed<Rate>>>,
     /// How long everything takes on the link or in the cell after `change_limits`. As before if absent.
     #[serde(default, deserialize_with = "present")]
-    #[schemars(with = "ChangedSchema<Time>", transform = without_default)]
-    delay: Option<Spanned<Changed<Time>>>,
+    #[schemars(with = "ChangedSchema<Delay>", transform = without_default)]
+    delay: Option<Spanned<Changed<Delay>>>,
     /// How much can wait after `change_limits`, for a link or for each phone of a cell, or how many messages for a
     /// function. As before if absent.
     #[serde(default, deserialize_with = "present")]

@@ -15,6 +15,7 @@ use rusty_core_scenario::Scenario;
 use rusty_core_setup::{
     AnyNode, Event, LinkKind, LinkLimits, Message, NetworkLimits, Simulation, Timer,
 };
+use rusty_core_types::Random;
 
 const EXAMPLE: &str = include_str!("../../../../scenarios/one-ping.yaml");
 
@@ -178,7 +179,7 @@ fn the_register_is_behind_the_links_between_functions() {
     let mut simulation = Simulation::new(&scenario).unwrap();
     let delay = Duration::from_millis(200);
     let link = LinkLimits {
-        delay,
+        delay: Random::Fixed(200_000_000),
         ..LinkLimits::default()
     };
     let limits = NetworkLimits {
