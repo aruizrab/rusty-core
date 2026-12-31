@@ -97,7 +97,7 @@ because of that, `reached_limit` in the manifest has one of these keys. The numb
 | `seconds` | Real time. This one strikes at another place each time, so the dataset cannot be repeated |
 | `memory_octets` | The estimated memory of the run, or on the command line that of its measurements, which are only written at the end |
 | `waiting` | Messages and timers that wait. Only a live core has this limit |
-| `recording_octets` | The size of the recording. `sim`, `batch`, a live core and [`run`](run.md) look at it from time to time, so files can be larger |
+| `recording_octets` | The size of the recording. `sim`, `batch`, `play`, a live core and [`run`](run.md) look at it from time to time, so files can be larger |
 | `free_disk_octets` | What has to stay free on the disk. Only a live core has this limit |
 
 If the run itself could not go on, the manifest has `stopped` too, and the dataset is [not valid](#is-the-dataset-valid), because the

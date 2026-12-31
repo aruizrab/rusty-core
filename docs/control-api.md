@@ -310,7 +310,7 @@ limits:                    # What one run may use at most. These are the default
 A recording can get larger than its limit by what waits to be written, usually a few MiB, and if
 several go on at once, this adds up for the total too. One that goes on
 counts for the total with the most that it may take, so the next one may get less, or is refused once less than 1 MiB is
-left. The core never deletes a recording. If it is killed, those that went on stay without a `manifest.json`.
+left. What the core may not read in the directory, such as `lost+found` on a disk of its own, does not count. The core never deletes a recording. If it is killed, those that went on stay without a `manifest.json`.
 
 Files are found from the directory of the configuration. Both kinds of files with secrets should be readable only for you:
 

@@ -345,25 +345,34 @@ fn full(why: String) -> Error {
     Error::new(Code::ResourceExhausted, why)
 }
 
-/// How many octets a file has, or all files in a directory. It follows no links.
+/// How many octets a file has, or all files in a directory. It follows no links, and leaves out what
+/// it may not look into, such as `lost+found` on a disk of its own.
 fn size(entry: &fs::DirEntry) -> io::Result<u64> {
-    let metadata = match entry.metadata() {
-        // Somebody deletes it at the moment.
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(0),
-        metadata => metadata?,
+    let Some(metadata) = if_visible(entry.metadata())? else {
+        return Ok(0);
     };
     if !metadata.is_dir() {
         return Ok(metadata.len());
     }
-    let entries = match fs::read_dir(entry.path()) {
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(0),
-        entries => entries?,
-    };
     let mut sum = 0_u64;
-    for entry in entries {
+    for entry in if_visible(fs::read_dir(entry.path()))?
+        .into_iter()
+        .flatten()
+    {
         sum = sum.saturating_add(size(&entry?)?);
     }
     Ok(sum)
+}
+
+/// `None` if somebody deletes it at the moment, or only others may look at it.
+fn if_visible<T>(found: io::Result<T>) -> io::Result<Option<T>> {
+    match found {
+        Ok(found) => Ok(Some(found)),
+        Err(error) => match error.kind() {
+            io::ErrorKind::NotFound | io::ErrorKind::PermissionDenied => Ok(None),
+            _ => Err(error),
+        },
+    }
 }
 
 /// Whether this program can still write as many octets where the directory is.
@@ -547,6 +556,31 @@ mod tests {
         file.set_len(7 * MEBIBYTE).unwrap();
         assert_eq!(room(&shelf), Some(2));
         remove(&shelf);
+    }
+
+    /// A new disk has a directory that only root can read.
+    #[cfg(unix)]
+    #[test]
+    fn what_only_others_can_read_does_not_count() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let mut shelf = shelf("lost", 4 * MEBIBYTE, 10 * MEBIBYTE);
+        let lost = shelf.directory.join("lost+found");
+        fs::create_dir_all(&lost).unwrap();
+        let file = fs::File::create(lost.join("file")).unwrap();
+        file.set_len(20 * MEBIBYTE).unwrap();
+        assert!(start(&mut shelf).is_err());
+        let set_mode = |mode| fs::set_permissions(&lost, fs::Permissions::from_mode(mode)).unwrap();
+        set_mode(0);
+        // Root can read it all the same.
+        if fs::read_dir(&lost).is_err() {
+            assert!(start(&mut shelf).is_ok());
+        }
+        set_mode(0o700);
+        remove(&shelf);
+        for kind in [io::ErrorKind::PermissionDenied, io::ErrorKind::NotFound] {
+            assert!(matches!(if_visible::<()>(Err(kind.into())), Ok(None)));
+        }
+        assert!(if_visible::<()>(Err(io::ErrorKind::StorageFull.into())).is_err());
     }
 
     #[test]
