@@ -293,7 +293,6 @@ impl Expected {
                 self.interrupt(phone);
             }
             if settling::is_undone(report) && self.has_met(phone, report, event.time) {
-                self.uncount(phone);
                 *self.cut_off.entry(phone).or_default() += 1;
             }
         }
@@ -485,9 +484,14 @@ impl Expected {
 mod tests {
     use std::net::Ipv4Addr;
 
-    use rusty_core_codec::{nas::sm::SmCause, ngap::NasPdu, session::SessionType};
-    use rusty_core_gnb::Uplink;
-    use rusty_core_node::{EventId, Observed};
+    use rusty_core_codec::{
+        nas::sm::{PduAddress, SmCause},
+        ngap::NasPdu,
+        session::SessionType,
+        traffic::IpPacket,
+    };
+    use rusty_core_gnb::{self as gnb, Uplink};
+    use rusty_core_node::{EventId, Input, Observed};
 
     use super::*;
 
@@ -563,6 +567,62 @@ mod tests {
     fn what_was_told_before_the_last_order_counts_too() {
         let orders = [(0, Command::Deregister), (900, ping()), (1800, ping())];
         assert_eq!(is_open(&after(1, &orders)), [true, true]);
+    }
+
+    /// A packet that met a change on the way makes only the pings and the traffic of its phone uncertain.
+    #[test]
+    fn a_late_packet_is_not_counted() {
+        let (gnb, upf) = (NodeId::new(100, 0), NodeId::new(1, 0));
+        let address = Ipv4Addr::new(10, 0, 0, 1);
+        let opened = Event::from(ue::Event::SessionOpened {
+            session: session(),
+            session_type: SessionType::Ipv4,
+            address: Some(PduAddress::V4(address)),
+            dnn: None,
+        });
+        let signaling = Message::Uplink(Uplink::Nas(NasPdu(vec![])));
+        // Version and length, and that it has 20 octets.
+        let mut octets = vec![0x45, 0, 0, 20, 0, 0, 0, 0, 0, 17, 0, 0];
+        octets.extend(
+            [Ipv4Addr::new(198, 51, 100, 1), address]
+                .map(|it| it.octets())
+                .concat(),
+        );
+        let packet = Message::N6(IpPacket {
+            octets,
+            stands_for: None,
+        });
+        let dropped = Event::from(gnb::Event::PacketDropped(gnb::DropReason::UnknownSession));
+        let mut expected = after(1, &[]);
+        for (node, kind) in [
+            (PHONE, EventKind::Reported(&opened)),
+            (
+                PHONE,
+                EventKind::Sent {
+                    to: gnb,
+                    message: Observed::new(&signaling),
+                },
+            ),
+            (
+                gnb,
+                EventKind::Input(Input::Message {
+                    from: upf,
+                    message: Observed::new(&packet),
+                }),
+            ),
+            (gnb, EventKind::Reported(&dropped)),
+        ] {
+            assert_eq!(is_open(&expected), [false, false]);
+            expected.observe(&RunEvent {
+                id: EventId::default(),
+                cause: None,
+                time: Time::from_nanos(5_000_000_000),
+                node,
+                kind,
+            });
+        }
+        assert_eq!(is_open(&expected), [false, true]);
+        assert_eq!(expected.cut_off, BTreeMap::new());
     }
 
     /// What the phone reports after these orders, if it takes one second until everything is done.

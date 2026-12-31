@@ -4,6 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::{fmt, net::Ipv4Addr};
 
 use rusty_core_codec::{nas::sm::PduAddress, traffic::Amount};
+use rusty_core_gnb::Gnb;
 use rusty_core_node::{NodeId, Time};
 use rusty_core_types::PduSessionId;
 use rusty_core_ue::{Phone, TrafficCounts};
@@ -117,14 +118,8 @@ fn outcome(simulation: &Simulation) -> (Totals, Vec<String>) {
             AnyNode::Gnb(gnb) => {
                 totals.gnbs += 1;
                 totals.connected += u32::from(gnb.is_ready());
-                if !gnb.is_ready() && !expected.settling.may_go_on(Time::ZERO, now) {
-                    failed.push(format!("{} is not connected to the core", name()));
-                }
-                let missing = gnb.missing_xn().map(|other| self::name(names, other));
-                let missing: Vec<_> = missing.collect();
-                if !missing.is_empty() && !expected.settling.may_go_on(Time::ZERO, now) {
-                    let others = missing.join(", ");
-                    failed.push(format!("{} is not connected over Xn to {others}", name()));
+                if !expected.settling.may_go_on(Time::ZERO, now) {
+                    failed.extend(missing_links(gnb, &name(), names));
                 }
             }
             AnyNode::Phone(phone) => {
@@ -207,6 +202,20 @@ fn outcome(simulation: &Simulation) -> (Totals, Vec<String>) {
         names,
     ));
     (totals, failed)
+}
+
+/// The core and the other gNBs that a gNB is not connected to although it should be.
+fn missing_links(
+    gnb: &Gnb,
+    name: &str,
+    names: &BTreeMap<NodeId, String>,
+) -> impl Iterator<Item = String> {
+    let core = (!gnb.is_ready()).then(|| format!("{name} is not connected to the core"));
+    let others = gnb.missing_xn().map(|other| self::name(names, other));
+    let others = others.collect::<Vec<_>>().join(", ");
+    let over_xn = !others.is_empty();
+    let over_xn = over_xn.then(|| format!("{name} is not connected over Xn to {others}"));
+    core.into_iter().chain(over_xn)
 }
 
 /// Packets of traffic that did not arrive although nothing went wrong.
