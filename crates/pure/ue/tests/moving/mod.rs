@@ -16,6 +16,8 @@ use crate::common::{Bench, Did, GNB, OTHER_GNB, accept, config};
 
 pub(crate) const WEST: NodeId = GNB;
 pub(crate) const EAST: NodeId = OTHER_GNB;
+/// The identity that the cell in the east broadcasts.
+pub(crate) const EAST_CELL: u64 = 0x2001;
 /// It has a cell on the way, but the phone may not use it.
 pub(crate) const PRIVATE: NodeId = NodeId::new(1, 3);
 
@@ -48,6 +50,10 @@ pub(crate) fn moving_config() -> Config {
             lowest: Level::from_hundredths(-20_000),
             areas: vec![area(1); 3],
             identities: vec![1, 2, 3],
+            cell_identities: vec![EAST_CELL - 2, EAST_CELL - 1, EAST_CELL]
+                .into_iter()
+                .map(|cell| cell.try_into().unwrap())
+                .collect(),
         }),
         measure_every: Duration::from_secs(10),
         handover: A3Event {

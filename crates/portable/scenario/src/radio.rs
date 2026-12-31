@@ -5,7 +5,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use rusty_core_radio::{A3Event, Cell, Environment, InvalidCell, Position, RadioMap, Route};
-use rusty_core_types::GnbId;
+use rusty_core_types::{Gather as _, GnbId};
 use serde::{Serialize, Serializer};
 
 use crate::{Gnb, Name, Scenario, as_nanos};
@@ -118,7 +118,7 @@ impl Scenario {
     pub fn neighbors(&self, name: &Name) -> impl Iterator<Item = (&Name, bool)> {
         let groups = self.groups.values();
         let moving = groups.filter(|group| group.has_place() && group.gnbs.contains(name));
-        let others: BTreeSet<&Name> = moving.flat_map(|group| &group.gnbs).collect();
+        let others: BTreeSet<&Name> = moving.flat_map(|group| &group.gnbs).gather();
         let wants = |one: &Name, other: &Name| {
             let wanted = self.gnbs.get(one).and_then(|gnb| gnb.xn.as_ref());
             wanted.is_none_or(|wanted| wanted.contains(other))

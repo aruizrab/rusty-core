@@ -5,7 +5,7 @@ use std::slice;
 
 use rusty_core_node::{NodeId, Time};
 use rusty_core_scenario::{Phone, Scenario, What};
-use rusty_core_types::{PduSessionId, Snssai};
+use rusty_core_types::{Gather as _, PduSessionId, Snssai};
 use rusty_core_ue::Command;
 use serde::{Deserialize, Serialize};
 
@@ -57,6 +57,9 @@ pub struct Expected {
     without_slices: BTreeMap<NodeId, Snssai>,
     /// Whether the network has limits, from the start or because of a step, so that nobody can say what happens.
     pub has_limits: bool,
+    /// Whether packets of phones were dropped because of a rate, so that nobody can say how much of what they send and
+    /// ask for arrives.
+    pub(crate) has_dropped: bool,
     now: Now,
 }
 
@@ -147,8 +150,14 @@ impl Expected {
     }
 
     /// A phone, or the network about it, is told this. `is_reaction` says whether that is because
-    /// of something that happened at this very moment.
-    pub(crate) fn told(&mut self, time: Time, is_reaction: bool, node: NodeId, order: &Order) {
+    /// of something that happened at this very moment, and `asks_at_once` whether the phone can ask
+    /// for data sessions now, or has to connect or register first.
+    pub(crate) fn told(
+        &mut self,
+        (time, is_reaction): (Time, bool),
+        (node, asks_at_once): (NodeId, bool),
+        order: &Order,
+    ) {
         if matches!(order, Order::Move { .. }) {
             // It changes nothing for its registration and sessions.
             return;
@@ -203,8 +212,12 @@ impl Expected {
                 self.expect_open((node, *session));
             }
             // The phone has not asked for it yet, and does not any more.
-            Order::Phone(Command::CloseSession(session)) if is_registering => {
+            Order::Phone(Command::CloseSession(session))
+                if is_registering
+                    || !asks_at_once && self.now.opened.contains(&(node, *session)) =>
+            {
                 self.sessions.remove(&(node, *session));
+                self.now.opened.remove(&(node, *session));
             }
             // A phone does not close a session that it only just asked for. And the SMF hears of
             // a release before a request that a phone sends at the same time.
@@ -257,6 +270,11 @@ impl Expected {
         self.without_slices.get(&phone).copied()
     }
 
+    /// Whether this data session ends at this moment, of a phone that does not start anew at the same time.
+    pub(crate) fn just_ended(&self, session: (NodeId, PduSessionId)) -> bool {
+        self.now.closed.contains(&session) && !self.now.registering.contains(&session.0)
+    }
+
     fn expect_open(&mut self, session: (NodeId, PduSessionId)) {
         if self.has_traffic(session) && self.unpredictable.contains(&session.0) {
             self.uncounted_traffic.insert(session.0);
@@ -264,7 +282,7 @@ impl Expected {
         // A phone does not open a session again that it has, also if it loses it at the same
         // time. If it only just started to register, it has none.
         if self.registered.contains(&session.0)
-            && (self.now.registering.contains(&session.0) || !self.now.closed.contains(&session))
+            && !self.just_ended(session)
             && self.sessions.insert(session)
         {
             self.now.opened.insert(session);
@@ -280,7 +298,7 @@ impl Expected {
             What::WithdrawSlice(withdrawal) => Some(withdrawal.slice),
             _ => None,
         });
-        let affected: BTreeSet<_> = affected.collect();
+        let affected: BTreeSet<_> = affected.gather();
         if affected.is_empty() {
             return;
         }

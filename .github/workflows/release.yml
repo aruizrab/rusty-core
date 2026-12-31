@@ -248,7 +248,8 @@ jobs:
     with:
       tag: ${{ inputs.tag }}
 
-  # Nothing waits for it, because a slow release is still a good one.
+  # No job waits for it, because a slow release is still a good one. But a candidate that fails here holds
+  # back a release by an agent, which needs one that passed all jobs (GOVERNANCE.md).
   speed:
     name: Speed
     needs: check

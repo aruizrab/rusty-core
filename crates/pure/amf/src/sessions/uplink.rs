@@ -5,9 +5,10 @@ use alloc::vec::Vec;
 use rusty_core_codec::{
     nas::{GmmCause, NasContainer, RequestType, UlNasTransport},
     ngap::{
-        AmfUeNgapId, Cause, CauseNas, PduSessionResourceModifyResponse,
+        AmfUeNgapId, Cause, CauseNas, CauseRadioNetwork, PduSessionResourceModifyResponse,
         PduSessionResourceReleaseCommand, PduSessionResourceReleaseResponse,
-        PduSessionResourceSetupResponse, ReleaseCommandTransfer, SessionItem,
+        PduSessionResourceSetupResponse, ReleaseCommandTransfer, SessionItem, SetupFailureTransfer,
+        Transfer,
     },
     sbi::{
         Request, RequestId,
@@ -213,9 +214,9 @@ impl Amf {
         answer: FromGnb,
         ctx: &mut Ctx<'_, Self>,
     ) {
-        let (task, succeeded) = match answer {
+        let (task, is_there) = match &answer {
             FromGnb::SetUp(_) => (Task::SetUp, true),
-            FromGnb::NotSetUp(_) => (Task::SetUp, false),
+            FromGnb::NotSetUp(transfer) => (Task::SetUp, has_it_already(transfer)),
             FromGnb::Modified(_) | FromGnb::NotModified(_) => (Task::Modify, true),
             FromGnb::Released(_) => (Task::Release, true),
             // They do not answer a task.
@@ -224,10 +225,11 @@ impl Amf {
             | FromGnb::HandoverRefused(_)
             | FromGnb::PathSwitch(_)
             | FromGnb::NoPathSwitch(_)
-            | FromGnb::LetGo(_) => return,
+            | FromGnb::LetGo(_)
+            | FromGnb::MoveTunnel(_) => return,
         };
         let radio = self.phones.radio(id);
-        let client = radio.and_then(|radio| radio.answered(session, task, succeeded));
+        let client = radio.and_then(|radio| radio.answered(session, task, is_there));
         if task == Task::Release && client.is_some() {
             let next = self.phones.radio(id);
             if let Some(next) = next.and_then(|radio| radio.take_next(session)) {
@@ -293,7 +295,8 @@ impl Amf {
     }
 
     /// Tells the SMF of a session what the gNB of the phone said without being asked, such as whether
-    /// a new gNB has the session. Returns the number of the question, if there is such a session.
+    /// a new gNB has the session, or which tunnel its gNB wants. Returns the number of the question, if
+    /// there is such a session.
     pub(crate) fn report_from_gnb(
         &mut self,
         supi: Supi,
@@ -500,4 +503,11 @@ impl Amf {
         };
         send_ngap(connection.gnb, &command.into(), ctx);
     }
+}
+
+/// Whether a gNB refuses to set a session up because it has it (TS 38.413 §8.2.1.4). This is meant
+/// for the SMF, but only the AMF can have the old one released before the next try.
+fn has_it_already(refusal: &Transfer) -> bool {
+    let cause = Cause::RadioNetwork(CauseRadioNetwork::MultiplePduSessionIdInstances);
+    SetupFailureTransfer::decode(&refusal.0).is_ok_and(|refusal| refusal.cause == cause)
 }

@@ -14,9 +14,9 @@ use serde::{Deserialize, Serialize};
 use super::{
     Cause, CauseProtocol, Criticality, CriticalityDiagnostics, EncodeError, Fault,
     HandoverAcceptedTransfer, HandoverCommandTransfer, HandoverRefusedTransfer,
-    HandoverRequiredTransfer, IeDiagnostics, ModifyResponseTransfer, NasPdu,
-    PathNotSwitchedTransfer, PathSwitchTransfer, PathSwitchedTransfer, SourceContainer,
-    TargetContainer, TriggeringMessage,
+    HandoverRequiredTransfer, IeDiagnostics, ModifyConfirmTransfer, ModifyIndicationTransfer,
+    ModifyResponseTransfer, NasPdu, PathNotSwitchedTransfer, PathSwitchTransfer,
+    PathSwitchedTransfer, SourceContainer, TargetContainer, TriggeringMessage,
     aper::{Aper, Decoder, Read, Unreadable, Unwritable, Write, begin_sequence, write_list},
     elements::{encode, message_list},
     error::{Flaw, Header},
@@ -750,6 +750,8 @@ macro_rules! sequence_transfers {
 sequence_transfers! {
     SetupResponseTransfer, "If there is no flow, or more than 64 in one list.";
     ModifyResponseTransfer, "If there are more than 64 flows in one list.";
+    ModifyIndicationTransfer, "If there is no flow, or more than 64.";
+    ModifyConfirmTransfer, "If there is no flow, or more than 64 in one list.";
     SetupFailureTransfer, "If there are more than 256 elements in the diagnostics.";
     ReleaseCommandTransfer, "Never, but the other parts have errors.";
     ReleaseResponseTransfer, "Never, but the other parts have errors.";
@@ -801,6 +803,27 @@ impl Aper for UsedBy {
     }
 }
 
+/// Reads a tunnel and the flows that use it, `QosFlowPerTNLInformation`.
+pub(super) fn read_tunnel_with_flows(from: &mut Decoder<'_>) -> Read<(Tunnel, Vec<Qfi>)> {
+    from.sequence(|from, []| {
+        let tunnel = Aper::read(from)?;
+        let flows = from.list::<UsedBy>(MAX_FLOWS)?.into_iter();
+        Ok((tunnel, flows.map(|UsedBy(flow)| flow).collect()))
+    })
+}
+
+/// Writes what [`read_tunnel_with_flows`] reads.
+pub(super) fn write_tunnel_with_flows(
+    tunnel: &Tunnel,
+    flows: &[Qfi],
+    to: &mut Writer<'_>,
+) -> Write {
+    begin_sequence(to, []);
+    tunnel.write(to)?;
+    let flows: Vec<_> = flows.iter().copied().map(UsedBy).collect();
+    write_list(&flows, MAX_FLOWS, to)
+}
+
 /// `QosFlowWithCauseItem`.
 struct Failed(Qfi, Cause);
 
@@ -841,16 +864,13 @@ pub(super) fn write_failed_flows(flows: &[(Qfi, Cause)], to: &mut Writer<'_>) ->
 impl Aper for SetupResponseTransfer {
     fn read(from: &mut Decoder<'_>) -> Read<Self> {
         from.sequence(|from, [more_tunnels, is_protected, has_failed]| {
-            let (downlink, flows) = from.sequence(|from, []| {
-                let tunnel = Aper::read(from)?;
-                Ok((tunnel, from.list::<UsedBy>(MAX_FLOWS)?))
-            })?;
+            let (downlink, flows) = read_tunnel_with_flows(from)?;
             if more_tunnels {
                 return Err(Unreadable::NotUnderstood);
             }
             Ok(Self {
                 downlink,
-                flows: flows.into_iter().map(|UsedBy(flow)| flow).collect(),
+                flows,
                 protected: from.optional(is_protected)?,
                 failed_flows: read_failed_flows(from, has_failed)?,
             })
@@ -860,10 +880,7 @@ impl Aper for SetupResponseTransfer {
     fn write(&self, to: &mut Writer<'_>) -> Write {
         let has_failed = !self.failed_flows.is_empty();
         begin_sequence(to, [false, self.protected.is_some(), has_failed]);
-        begin_sequence(to, []);
-        self.downlink.write(to)?;
-        let flows: Vec<_> = self.flows.iter().copied().map(UsedBy).collect();
-        write_list(&flows, MAX_FLOWS, to)?;
+        write_tunnel_with_flows(&self.downlink, &self.flows, to)?;
         (self.protected.iter()).try_for_each(|protected| protected.write(to))?;
         write_failed_flows(&self.failed_flows, to)
     }

@@ -512,11 +512,19 @@ fn packets_follow_a_phone_that_goes_on_at_once() {
     assert_eq!(done[0], ended(FROM_GNB));
     assert_eq!(done[1..], rest);
 
-    // The third one is ready before the end marker of the first one comes.
-    let done = xn(&mut quick, THIRD_GNB, done_there(1));
-    assert_eq!(done[..3], rest);
-    assert_eq!(done.len(), 4);
+    // The third one is ready before the end marker of the first one comes. That still counts.
+    assert_eq!(xn(&mut quick, THIRD_GNB, done_there(1)).len(), 1);
+    let late = quick.gnb_sends(OTHER_GNB, packet(FROM_GNB, 1));
+    assert_eq!(late, [forwarded(packet(THERE, 1))]);
+    let mut lost = Bench(serde_json::from_str(&serde_json::to_string(&quick.0).unwrap()).unwrap());
+    let done = quick.gnb_sends(OTHER_GNB, end(FROM_GNB));
+    assert_eq!(done[0], ended(FROM_GNB));
+    assert_eq!(done[1..], rest);
     assert_eq!(quick.run_until(after(60)), []);
+    // It gets lost.
+    let [data, end_of_upf, end_there] = rest;
+    let expected = [not_ended(FROM_GNB), data, end_of_upf, end_there];
+    assert_eq!(lost.run_until(after(60)), expected);
 }
 
 /// The third one wants none of its packets.

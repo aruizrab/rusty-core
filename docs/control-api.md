@@ -57,14 +57,15 @@ comment for each call and field.
 | `StartRecording` | `POST /v1alpha1/runs/{run}:startRecording` | Records a run from now on, as a [dataset](datasets.md) on the machine of the core |
 | `StopRecording` | `POST /v1alpha1/runs/{run}:stopRecording` | Completes the recording. The run goes on |
 | `ListNodes` | `GET /v1alpha1/runs/{run}/nodes` | Shows the state of its functions, gNBs and phones, page by page |
-| `StreamEvents` | `GET /v1alpha1/runs/{run}/events` | Streams what happens, from the start or from a cursor on |
+| `StreamEvents` | `GET /v1alpha1/runs/{run}/events` | Streams what happens in the network, from the start or from a cursor on |
+| `StreamLabeledEvents` | `GET /v1alpha1/runs/{run}/labeledEvents` | The same with [what the scenario does](#hiding-the-truth-from-an-agent), such as faults, and with labels |
 
-An event has the columns of the [event tables](datasets.md) of a recording, with the same content. `Step` takes the `id` of
+An event of `StreamLabeledEvents` is a row of the [event tables](datasets.md) of a recording, with the same content. `Step` takes the `id` of
 an event. That is not the `events` of a run, which only counts them, because some numbers belong to nothing that is shown.
 
 **Changing.** A change is a piece of a [scenario](scenarios.md) with at least one of the sections `phones`, `groups` and
-`timeline`, or `copies`, which only a change can have. It can also have `profiles` for its groups, which can use those of
-the run too. All its times count from now. It works while the run plays, too:
+`timeline`, or `copies`, which only a change can have. It can also have `profiles` and `contracts` for its phones and groups,
+which can use those of the run too. All its times count from now. It works while the run plays, too:
 
 ```sh
 cat >change.yaml <<'END'
@@ -95,7 +96,8 @@ jq -Rs '{change: .}' change.yaml | call --json @- "$api/runs/run-1:change" | jq 
   run, also one that is over. They are not checked for sense, because nobody knows which state the phone will be in. So a
   phone that is not registered may be told to open a session.
 - The answer has the number of the event that stands for the change. Whatever follows from it goes back to it by its
-  `cause`: the registration of a new phone, the restart of a function. A fault in messages is a row with the name of its step.
+  `cause` in `StreamLabeledEvents`: the registration of a new phone, the restart of a function. A fault in messages is a row
+  there with the name of its step.
 - If anything is wrong in it, nothing changes, and the error says in which line of the change, counted from 1.
 - Changes are recorded. Saving and restoring the run repeats them at the same place, with the same events.
 
@@ -171,6 +173,59 @@ A run without a `speed` waits up to 10 ms in each turn for those who read its ev
 usually miss nothing. That is no promise: with many readers, or a slow one, the run goes on without them. If you need every
 event, play in steps with `until_ns`, and after each read on from the last `cursor`, with `stop_at_newest=true`. Or record the run with
 [`sim`](datasets.md).
+
+### Hiding the truth from an agent
+
+Whoever tests whether an agent finds a fault can keep it from the agent. Rusty Core itself limits nothing: everybody with the
+token can make every call. So the program that runs the agent makes the calls, and offers it all but these:
+
+| Block | Because |
+|---|---|
+| `StreamLabeledEvents` | It has everything that the scenario does, and says which events go back to a fault |
+| `SaveRun` | The file holds the scenario, with its seed, its description and all faults, also those to come |
+| `ForkRun` | A fork can play ahead, and shows what will happen |
+| `ChangeRun` | It answers differently if there is already a step with a name, or a phone. It can also add phones and faults |
+
+`CreateRun` and `RestoreRun` show nothing about the runs that are there. `Play` and `Step` let time go on.
+
+`StreamEvents` leaves out, compared to `StreamLabeledEvents`:
+
+- events of the kinds `fault` and `step`, and all to and from `timeline`, so also what a phone is told to do by a harmless step
+- the reports `Misbehaves` and `NothingToReplay` of a phone, and its timers named `Misbehave`
+- everything that a phone reports, gets, sends or sets from when it [vanished](scenarios.md#phones-that-vanish) until it is back, and what
+  only the simulation knows then: the message `Silence` on the radio, the timer of the gNB with that name, and at the same moment what
+  the cell and the gNB do because of it, such as `Returned` and `Free` for messages that still waited. So a cell can be `Full` twice
+  in a row
+- the messages `Silence` and `Signal` from a gNB, which tell phones that it is off or on again when it
+  [fails](scenarios.md#gnbs-that-fail). What the phones then do stays, such as their timer `Silence`, which is T310
+- every `label`, and the `steps` in the `data` of `limit`, `received` and `lost`, which are the names of the steps that hold for a limit
+- a `cause` that is left out itself. Instead, it has the last one before that which is not, if there is any. A node that starts and
+  a [measurement](datasets.md#measurements) have none
+
+What a fault leads to stays, because that is what the agent has to understand: a message that is sent but not received, a function that
+starts again, a phone that sends nonsense. These also tell something:
+
+- **Names.** An agent sees the names of nodes, so do not call a phone `attacker`.
+- **Gaps.** The numbers of events and the `cursor` also count what is left out, and that gives away more than that something
+  happened. A fault that strikes a message leaves out one event right after it was sent, a step for a phone leaves out three before
+  the phone does something, and a phone that misbehaves leaves out two before each message. So an agent that looks at the numbers
+  can guess most faults, and which phones misbehave. If your agent should not be able to, let the program between it and the core
+  give the events numbers without gaps, also in `timer` and `cursor`, and leave out `events` and `steps` of a run.
+- **A missing `cause`.** What a phone does because the scenario tells it to has no `cause` here, also if nobody hides the gaps. An honest
+  phone has a few such messages, and one that misbehaves up to thousands. So the same program has to leave out every `cause`, too. What
+  a phone sends, and how often, stays visible.
+- **The state of phones.** `ListNodes` shows what each phone knows about itself, and a run counts `registered_phones` and `data_sessions` in
+  the same way. So a phone that vanished is missing there at once, while the network still counts it. Leave both out for an agent
+  that should only see what the network sees.
+- **`Step`.** It also stops at events that are left out, and the `time_ns` of the run says when they happen. So `Step` with `steps: 1`
+  shows when each fault begins and ends. If your agent should not see that, let it move time only with `until_ns`.
+- **The hash and the seed** in the state of a run. They say nothing by themselves, but whoever has the file of the scenario can tell that
+  it is that one.
+- **`invalid` of a recording** says that something is wrong with the steps or faults of the scenario if one did not happen, but not
+  which one.
+- **Files.** An agent that can read files on the machine of the core finds the truth in a [dataset](datasets.md): in `scenario.yaml` and
+  the snapshot, in the kinds, labels and causes of the event tables, and in `validation.json`.
+- **The token.** With it, an agent that can reach the port makes the blocked calls itself.
 
 ### Command line
 

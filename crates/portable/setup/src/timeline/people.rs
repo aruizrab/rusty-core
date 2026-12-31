@@ -7,6 +7,7 @@ use std::net::Ipv4Addr;
 use rusty_core_node::{NodeId, Time};
 use rusty_core_scenario::{Mix, Name, Part, ProfileName, chance};
 use rusty_core_sim::Nodes;
+use rusty_core_types::Gather as _;
 use serde::{Deserialize, Serialize};
 
 use crate::{AnyNode, SetupError, simulation::Identity, user_plane::HOST};
@@ -14,6 +15,22 @@ use crate::{AnyNode, SetupError, simulation::Identity, user_plane::HOST};
 /// Something about each of many phones.
 #[derive(Clone, Serialize, Deserialize)]
 pub(crate) struct ByPhone<T>(BTreeMap<NodeId, About<T>>);
+
+/// What steps can choose phones by.
+#[derive(Clone, Default, Serialize, Deserialize)]
+pub(crate) struct Kinds {
+    /// The profile of each phone with one.
+    pub(crate) profiles: ByPhone<ProfileName>,
+    /// The contract of each phone with one.
+    pub(crate) contracts: ByPhone<Name>,
+}
+
+impl Kinds {
+    pub(super) fn extend(&mut self, more: Self) {
+        self.profiles.extend(more.profiles);
+        self.contracts.extend(more.contracts);
+    }
+}
 
 /// Something about phones whose numbers follow each other, such as all of a group.
 #[derive(Clone, Serialize, Deserialize)]
@@ -48,6 +65,8 @@ pub(crate) struct Choice {
     of: Vec<Row>,
     /// Only phones with one of these profiles, if there are any here.
     profiles: BTreeSet<ProfileName>,
+    /// Only phones with one of these contracts, if there are any here.
+    contracts: BTreeSet<Name>,
     /// Only phones that use one of these gNBs, if there are any here.
     at_gnb: BTreeSet<NodeId>,
     /// Only those who have begun the step with this number.
@@ -183,7 +202,8 @@ impl Choice {
         };
         Ok(Self {
             of,
-            profiles: who.profiles.iter().cloned().collect(),
+            profiles: who.profiles.iter().cloned().gather(),
+            contracts: who.contracts.iter().cloned().gather(),
             at_gnb: at_gnb.collect::<Result<_, _>>()?,
             step: step(&who.step).transpose()?,
             except: step(&who.except).transpose()?,
@@ -209,24 +229,22 @@ impl Choice {
         self.of.iter().any(|row| row.has(node))
     }
 
-    /// All with one of the profiles.
-    fn fitting(&self, profiles: &ByPhone<ProfileName>) -> impl Iterator<Item = NodeId> {
+    /// All with one of the profiles and one of the contracts.
+    fn fitting(&self, kinds: &Kinds) -> impl Iterator<Item = NodeId> {
         let all = self.of.iter().flat_map(|row| row.nodes());
         all.filter(|&node| {
-            let mut profile = profiles.get(node).into_iter();
-            self.profiles.is_empty() || profile.any(|profile| self.profiles.contains(profile))
+            fn is_in<T: Ord>(wanted: &BTreeSet<T>, own: Option<&T>) -> bool {
+                wanted.is_empty() || own.is_some_and(|own| wanted.contains(own))
+            }
+            is_in(&self.profiles, kinds.profiles.get(node))
+                && is_in(&self.contracts, kinds.contracts.get(node))
         })
     }
 
-    /// All who can be among them, whatever happens in the run. `profiles` has the profile of each
-    /// phone with one.
-    pub(super) fn all_possible(
-        &self,
-        dice: Dice<'_>,
-        profiles: &ByPhone<ProfileName>,
-    ) -> Vec<NodeId> {
+    /// All who can be among them, whatever happens in the run.
+    pub(super) fn all_possible(&self, dice: Dice<'_>, kinds: &Kinds) -> Vec<NodeId> {
         let depends = !self.at_gnb.is_empty() || self.step.is_some() || self.except.is_some();
-        let all = self.fitting(profiles).collect();
+        let all = self.fitting(kinds).collect();
         match self.part {
             // Who else is there decides who is among so many.
             Some(Part::Count(_)) if depends => all,
@@ -235,13 +253,13 @@ impl Choice {
     }
 
     /// Those who do the step now, in the order in which they would queue. `begun` has those who
-    /// have begun each step that a choice names, and `profiles` the profile of each phone with one. If `among` is there, only these can do it.
+    /// have begun each step that a choice names. If `among` is there, only these can do it.
     pub(super) fn choose(
         &self,
         dice: Dice<'_>,
         among: Option<&BTreeMap<NodeId, Time>>,
         begun: &BTreeMap<u32, BTreeSet<NodeId>>,
-        profiles: &ByPhone<ProfileName>,
+        kinds: &Kinds,
         nodes: &dyn Nodes<AnyNode>,
     ) -> Vec<NodeId> {
         let has_begun = |step: Option<u32>, node| {
@@ -253,7 +271,7 @@ impl Choice {
             }
             _ => false,
         };
-        let fitting = self.fitting(profiles).filter(|&node| {
+        let fitting = self.fitting(kinds).filter(|&node| {
             among.is_none_or(|among| among.contains_key(&node))
                 && has_begun(self.step, node) != Some(false)
                 && has_begun(self.except, node) != Some(true)
@@ -272,7 +290,7 @@ fn take(mut nodes: Vec<NodeId>, part: Option<Part>, dice: Dice<'_>) -> Vec<NodeI
         }
         Some(Part::Count(count)) => {
             let ranked = ranked(&nodes, dice, "who");
-            let chosen: BTreeSet<_> = first(ranked, count).collect();
+            let chosen: BTreeSet<_> = first(ranked, count).gather();
             nodes.retain(|node| chosen.contains(node));
         }
     }
@@ -284,7 +302,7 @@ fn take(mut nodes: Vec<NodeId>, part: Option<Part>, dice: Dice<'_>) -> Vec<NodeI
 pub(super) fn divide(nodes: &[NodeId], until: &[Part], dice: Dice<'_>) -> Vec<Vec<NodeId>> {
     let ranks = if until.iter().any(|part| matches!(part, Part::Count(_))) {
         let ranked = ranked(nodes, dice, "stage").into_iter().zip(0..);
-        ranked.map(|((_, node), rank)| (node, rank)).collect()
+        ranked.map(|((_, node), rank)| (node, rank)).gather()
     } else {
         BTreeMap::<_, u32>::new()
     };

@@ -168,17 +168,16 @@ fn a_phone_that_rests_goes_elsewhere_or_waits() {
         let (_, log) = run_all(&format!("{yaml}  {}\n", steps.join("\n  ")));
         log.said
     };
-    // The other gNB does not know it, so it tells the core that it is there.
+    // It may rest at the other gNB too, so it tells nobody that it is there, and goes on there.
     let expected = [
         (1000, "registered"),
         (4000, "rests"),
-        (10_000, "not resumed"),
-        (10_000, "registered"),
-        (40_000, "answered"),
-        (40_200, "handed over"),
-        (42_200, "rests"),
+        (20_000, "resumed"),
+        (20_000, "answered"),
+        (22_000, "rests"),
     ];
-    assert_eq!(run_with("[west, east]", &[ice, after]), expected);
+    let meanwhile = "ping: {at: 20s, who: one, do: ping}";
+    assert_eq!(run_with("[west, east]", &[ice, meanwhile]), expected);
 
     let expected = [
         (1000, "registered"),

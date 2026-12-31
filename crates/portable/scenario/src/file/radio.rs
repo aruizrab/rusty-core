@@ -62,7 +62,7 @@ pub(super) struct RadioFile {
     #[serde(default, deserialize_with = "present")]
     #[schemars(with = "i16", range(min = LOWEST_LEVEL, max = HIGHEST_LEVEL), extend("default" = DEFAULT_LEVEL))]
     lowest_level: Option<Spanned<i16>>,
-    /// How often a phone in a group with `area` or `points` measures the cells and reports where it is.
+    /// How often a phone that has a place, or whose group has one, measures the cells and reports where it is.
     /// At least `1ms`.
     #[serde(default, deserialize_with = "present")]
     #[schemars(with = "Time", extend("default" = "200ms"))]
@@ -477,7 +477,12 @@ impl File {
     /// Reports a place that is wrong, or that does not fit to how the phones of the group move.
     pub(super) fn check_place(&self, group: &GroupFile, problems: &mut Problems) {
         let Some(place) = group.place() else { return };
-        let area = place.area.map(|area| ("area", area.referenced));
+        let area_key = if group.has_position {
+            "position"
+        } else {
+            "area"
+        };
+        let area = place.area.map(|area| (area_key, area.referenced));
         let points = place.points.map(|points| ("points", points.referenced));
         if self.radio.is_none() {
             for (key, at) in area.into_iter().chain(points) {
@@ -508,12 +513,21 @@ impl File {
             };
             is_used[place] = true;
             if there.is_none() && is_there {
-                let message = match model {
-                    ModelWord::Still => {
+                // A listed phone has only one place, so this is the wrong one.
+                let wrong = area.or(points).filter(|_| group.is_listed);
+                let message = match (model, wrong) {
+                    (ModelWord::Still, None) => {
                         "these phones stay at a place, so the group needs the key `area`".to_owned()
                     }
-                    _ => format!(
+                    (_, None) => format!(
                         "these phones move with the model `{}`, so the group needs the key `{key}`",
+                        model.name()
+                    ),
+                    (ModelWord::Still, Some((wrong, _))) => format!(
+                        "this phone stays at a place, so it needs `position` or `area` instead of `{wrong}`"
+                    ),
+                    (_, Some((wrong, _))) => format!(
+                        "this phone moves with the model `{}`, so it needs `{key}` instead of `{wrong}`",
                         model.name()
                     ),
                 };
@@ -525,7 +539,7 @@ impl File {
             .zip(is_used)
             .filter_map(|(there, is_used)| Some((there?, is_used)))
         {
-            if !is_used && !models.is_empty() {
+            if !is_used && !models.is_empty() && !group.is_listed {
                 let message = format!(
                     "`{key}` means nothing here, because no phone of the group moves so that it needs \
                      it"
@@ -539,13 +553,23 @@ impl File {
                 .iter()
                 .any(|(model, _, is_there)| *is_there && *model == ModelWord::RandomWaypoint)
         {
-            let message = "there is nowhere to go in this area".to_owned();
+            let message = if group.has_position {
+                "a phone with a `position` stays there. To move at random, it needs `area` instead"
+            } else {
+                "there is nowhere to go in this area"
+            };
+            let message = message.to_owned();
             problems.add(area.referenced, message);
         }
     }
 }
 
 impl AreaFile {
+    /// Only this place.
+    pub(super) const fn point(at: PositionFile) -> Self {
+        Self { from: at, to: at }
+    }
+
     pub(super) fn area(&self) -> Area {
         Area {
             from: self.from.position(),
@@ -556,7 +580,9 @@ impl AreaFile {
     pub(super) fn check(&self, at: Location, problems: &mut Problems) {
         let Self { from, to } = *self;
         check_distance(from, at, problems);
-        check_distance(to, at, problems);
+        if !self.is_a_point() {
+            check_distance(to, at, problems);
+        }
         if from.x > to.x || from.y > to.y {
             let message = "`from` has to be in the south-west of `to`".to_owned();
             problems.add(at, message);

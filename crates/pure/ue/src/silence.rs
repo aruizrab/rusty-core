@@ -76,7 +76,7 @@ impl Phone {
     fn loses_signal(&mut self, ctx: &mut Ctx<'_>) {
         if self.is_quiet() {
             self.look_for_cell(ctx);
-        } else if !matches!(self.reach, Reach::Silent(_)) {
+        } else if !matches!(self.reach, Reach::Silent(_) | Reach::None) {
             self.stop_waiting_for_room(ctx);
             self.reach = Reach::Silent(ctx.set_timer(T310, Timer::Silence));
         }
@@ -135,7 +135,6 @@ impl Phone {
 
     /// The gNB of a phone that only listens is off or too weak.
     fn look_for_cell(&mut self, ctx: &mut Ctx<'_>) {
-        let before = self.gnb;
         self.choose_gnb(ctx);
         if !self.hears_gnb(ctx) {
             self.lose_cell(ctx);
@@ -145,7 +144,7 @@ impl Phone {
             self.try_again(ctx);
         }
         self.check_area(ctx);
-        self.may_have_left(before, ctx);
+        self.may_have_left(ctx);
     }
 
     /// There is no gNB that the phone can use.

@@ -37,7 +37,7 @@ use crate::{
     n2::WRONG_STATE,
     sessions::{failure, listed},
     user_plane::Link,
-    xn_handover::{FromXn, OnXn},
+    xn_handover::{AskedAgain, FromXn, OnXn},
 };
 
 /// `TNGRELOCprep`: how long the AMF may take to have the other gNB ready. TS 38.413 leaves the
@@ -76,6 +76,9 @@ pub(crate) struct Handovers {
     pub(crate) last_source_id: u32,
     /// The phones that come over Xn, until the AMF has switched the path.
     pub(crate) from_xn: BTreeMap<RanUeNgapId, FromXn>,
+    /// The phones about which the AMF may answer again, because it was asked several times.
+    #[serde(default)]
+    pub(crate) asked_again: BTreeMap<RanUeNgapId, AskedAgain>,
     /// The tries of other gNBs of which this one heard lately, and when, the latest last.
     pub(crate) tries_of_others: BTreeMap<NodeId, VecDeque<(UeXnapId, Time)>>,
     /// What other gNBs have to know about each phone, if there are any on Xn.
@@ -164,6 +167,11 @@ impl Handovers {
     /// Whether the phone was sent to another gNB.
     pub(crate) fn has_left(&self, id: RanUeNgapId) -> bool {
         self.stage(id) == Some(Stage::Left)
+    }
+
+    /// Whether the phone goes to another gNB, or gets ready for that.
+    pub(crate) fn is_under_way(&self, id: RanUeNgapId) -> bool {
+        matches!(self.stage(id), Some(Stage::Preparing(_) | Stage::Left))
     }
 
     pub(crate) fn stage(&self, id: RanUeNgapId) -> Option<Stage> {
@@ -274,6 +282,7 @@ impl Handovers {
         }
         self.stop_expecting(id);
         self.end_switch(id, ctx);
+        self.asked_again.remove(&id);
         self.contexts.remove(&id);
         self.histories.remove(&id);
         self.refusals.remove(&id);
@@ -385,7 +394,10 @@ impl Gnb {
         if !self.config.neighbors.contains_key(&to) {
             return Err(WhyNoHandover::NotNeighbor);
         }
-        if self.handovers.stage(ran_ue_id).is_some() || self.handovers.is_from_xn(ran_ue_id) {
+        if self.handovers.stage(ran_ue_id).is_some()
+            || self.handovers.is_from_xn(ran_ue_id)
+            || self.handovers.can_be_claimed(ran_ue_id, ctx.now())
+        {
             return Err(WhyNoHandover::Busy);
         }
         // The request has to name a session.
@@ -514,10 +526,10 @@ impl Gnb {
             return;
         };
         let moving = command.moving.as_deref().unwrap_or_default();
+        self.leave_second_behind(ran_ue_id, SecondCause::MnMobility, ctx);
         self.forward_through_upf(phone, ran_ue_id, moving);
         self.deliver_before_leaving(ran_ue_id, ctx);
         self.handovers.enter(ran_ue_id, Stage::Left, ctx);
-        self.end_second(ran_ue_id, SecondCause::MnMobility, ctx);
         let without = self.stay_behind(ran_ue_id, |id| moving.iter().any(|it| it.session == id));
         let downlink = Downlink::HandOver {
             to,
@@ -655,6 +667,7 @@ impl Gnb {
         if let Some(phone) = connection.phone {
             ctx.emit(|| Event::HandoverFailed { phone, cause });
         }
+        self.settle_paths(connection.ran_id, ctx);
     }
 
     /// Another gNB wants to send a phone here (§8.4.2). This one can take it if at least
@@ -851,7 +864,7 @@ impl Gnb {
         &mut self,
         phone: NodeId,
         identity: u16,
-        code: [u8; 4],
+        (code, stays): ([u8; 4], bool),
         ctx: &mut Ctx<'_>,
     ) {
         let is_here = self.connections.of_phone(phone).is_some() || self.guests.is_here(phone);
@@ -861,7 +874,9 @@ impl Gnb {
         } else {
             Event::Unexpected { from: phone }
         };
-        if is_here && !is_expected {
+        // One that keeps its first gNB can have been told since then to come here for good. A release would end
+        // that, so it only gets no answer (T304, TS 38.331 §5.3.5.8.3).
+        if (is_here || stays) && !is_expected {
             ctx.emit(|| refused);
             return;
         }

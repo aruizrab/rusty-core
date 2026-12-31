@@ -110,7 +110,7 @@ fn each_place_has_a_message_with_its_step() {
         (
             "changes:",
             "change-policy: {at: 60s, who: pcf, do: change_policy, for: 1min, slice: 1, \
-             uplink: 1Mbps, downlink: 5Mbps, five_qi: 8}",
+             session_rate: {uplink: 1Mbps, downlink: 5Mbps}, five_qi: 8}",
         ),
         (
             "arrival: {start: 1s",
