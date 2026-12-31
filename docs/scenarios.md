@@ -48,7 +48,8 @@ Nobody can say how it ends for a phone that had a network and then heard no gNB 
 run:
 
 - that it is not registered or has no data session at the end, if it is out of range then, or if a step told it something else than a
-  ping while it was. That stays so if it was switched off and on again meanwhile, and until a step makes it `register` again;
+  ping while it was. That stays so if it was switched off and on again meanwhile, and
+  until a step makes it `register` again. Until then, whatever later steps do to its sessions does not fail the run either;
 - that it did not hear what the network ended, if it was out of range some time before and had no active connection then;
 - pings without an answer that were under way at that time, so up to 10 seconds before and after it;
 - traffic that it did not get, at any time of the run. The last line does not count that.
@@ -1516,7 +1517,7 @@ key `second_gnb` of `radio` says what well and badly mean, for example
 If the other gNB refuses or does not answer, the first one asks it again after 1 second at the earliest, and after each
 further failure waits twice as long, up to a minute.
 
-Two steps do it by hand, whatever the phone hears:
+Two steps do it by hand. `add_second_gnb` only needs a gNB that the phone hears better than `lowest_level`:
 
 ```yaml
 timeline:
@@ -1530,8 +1531,8 @@ timeline:
   ([#1181](https://github.com/aruizrab/rusty-core/issues/1181)).
 - **`at_gnb` finds phones by their first gNB**, not by their second one.
 - **What the phone hears counts afterwards as before.** So the radio can undo a step as soon as `time_to_trigger` has passed.
-  With `automatic: false` it does not. But a phone always loses a second gNB that it hears no better than `lowest_level`, as
-  if that was off.
+  With `automatic: false` it does not. But a phone always loses a second gNB that it hears no better than `lowest_level`, at
+  its first measurement that says so, as if that gNB was off. With `automatic: false`, only another step brings it back.
 - **If it cannot be done**, the gNB reports `SecondGnbNotAdded` with the cause, or `CommandIgnored` if there is no second gNB to
   release. The run goes on, and does not fail because of that.
 - **What the phone sends to its second gNB just before it leaves it can be lost**, also if the radio decides. The slower the
