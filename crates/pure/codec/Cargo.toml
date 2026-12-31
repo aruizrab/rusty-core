@@ -19,7 +19,7 @@ oxirush-utils = { version = "=0.3.0", default-features = false }
 rusty-core-crypto = { path = "../crypto" }
 rusty-core-node = { workspace = true }
 rusty-core-types = { path = "../types" }
-serde = { workspace = true }
+serde = { workspace = true, features = ["rc"] }
 zeroize = { version = "1.9.2", default-features = false }
 
 [dev-dependencies]

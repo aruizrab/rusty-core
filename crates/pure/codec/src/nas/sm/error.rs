@@ -42,7 +42,7 @@ pub enum Fault {
     QosSemantics,
     /// A packet filter in a `QoS` rule is wrong (§6.4.1.3).
     PacketFilter,
-    /// It changes the rules that sort packets into flows, which is not implemented.
+    /// It changes a rule that sorts packets into flows, instead of replacing it, which is not implemented.
     RuleChange,
     /// Any other fault.
     Malformed,
@@ -317,7 +317,9 @@ impl fmt::Display for DecodeError {
             Fault::InvalidMandatory => "session message has invalid mandatory information",
             Fault::Qos => "session message has an invalid QoS rule or flow description",
             Fault::QosSemantics => "session message has QoS rules that contradict each other",
-            Fault::RuleChange => "session message changes QoS rules, which is not implemented",
+            Fault::RuleChange => {
+                "session message changes a part of a QoS rule, which is not implemented"
+            }
             Fault::PacketFilter => "session message has an invalid packet filter",
             Fault::Malformed => "session message is malformed",
         })

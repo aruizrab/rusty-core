@@ -2,10 +2,16 @@
 
 use rusty_core_nssf as nssf;
 use rusty_core_pcf as pcf;
-use rusty_core_types::{Gather as _, Snssai, Tac, collections::BTreeSet};
+use rusty_core_types::{
+    Gather as _, Snssai, Tac,
+    collections::{BTreeMap, BTreeSet},
+};
 use serde::{Deserialize, Serialize};
 
-use crate::Message;
+use crate::{
+    Message,
+    flows::{FlowsOfStep, PhoneKinds},
+};
 
 /// The changes that count now. It is saved with the run.
 ///
@@ -17,6 +23,9 @@ pub(crate) struct Changes {
     withdrawals: Vec<(u32, Snssai, Option<BTreeSet<Tac>>)>,
     policies: Vec<(u32, Snssai, pcf::Change)>,
     phone_rates: Vec<(u32, pcf::Limit)>,
+    flows: Vec<(u32, FlowsOfStep)>,
+    /// Whom the flows are for.
+    kinds: PhoneKinds,
 }
 
 /// What a step sets.
@@ -27,6 +36,8 @@ pub(crate) enum Setting {
     Policy(Snssai, pcf::Change),
     /// What all data sessions of a phone may use together.
     PhoneRate(pcf::Limit),
+    /// Some streams have flows of their own.
+    Flows(FlowsOfStep),
 }
 
 impl Changes {
@@ -50,6 +61,11 @@ impl Changes {
                 self.phone_rates.push((step, *limit));
                 pcf::Command::LimitPhones(self.phone_rate()).into()
             }
+            Setting::Flows(flows) => {
+                self.flows.retain(|(other, _)| *other != step);
+                self.flows.push((step, flows.clone()));
+                Self::set_flows(self.flows())
+            }
         }
     }
 
@@ -72,6 +88,13 @@ impl Changes {
                 pcf::Command::LimitPhones(limit)
             };
             return (limit != before).then(|| command.into());
+        }
+        let mut flows = self.flows.iter();
+        if let Some(place) = flows.position(|(other, _)| *other == step) {
+            let before = self.flows();
+            self.flows.remove(place);
+            let now = self.flows();
+            return (now != before).then(|| Self::set_flows(now));
         }
         let mut policies = self.policies.iter();
         let place = policies.position(|(other, ..)| *other == step)?;
@@ -120,6 +143,23 @@ impl Changes {
             downlink: new.downlink.or(before.downlink),
             five_qi: new.five_qi.or(before.five_qi),
         })
+    }
+
+    /// The flows of all kinds of phones now.
+    fn flows(&self) -> BTreeMap<u32, pcf::FlowsOfKind> {
+        self.kinds.flows(self.flows.iter().map(|(_, flows)| flows))
+    }
+
+    fn set_flows(kinds: BTreeMap<u32, pcf::FlowsOfKind>) -> Message {
+        // Nobody becomes of another kind.
+        let phones = BTreeMap::new();
+        pcf::Command::SetFlows(pcf::FlowsOfPhones { kinds, phones }).into()
+    }
+
+    /// Takes the kinds of all phones of the run. Returns the flows that they have now.
+    pub(crate) fn know_phones(&mut self, kinds: PhoneKinds) -> BTreeMap<u32, pcf::FlowsOfKind> {
+        self.kinds = kinds;
+        self.flows()
     }
 
     /// What phones may use now.

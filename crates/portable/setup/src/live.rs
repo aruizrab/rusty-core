@@ -12,6 +12,8 @@ use rusty_core_udm::{
 };
 use rusty_core_upf::Gnbs;
 
+use rusty_core_pcf::FlowsOfPhones;
+
 use crate::{
     AnyNode, Between, SetupError, UPF,
     ciphering::nas_algorithm,
@@ -80,6 +82,7 @@ impl<R: Randomness> LiveCore<R> {
             slices: &configuration.slices,
             has_nssf: false,
             has_pcf: false,
+            flows: FlowsOfPhones::default(),
             prohibited_devices: None,
             ciphering: nas_algorithm(configuration.ciphering),
             periodic_update: configuration.periodic_update,

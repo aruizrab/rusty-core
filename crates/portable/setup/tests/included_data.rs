@@ -150,6 +150,41 @@ fn a_phone_is_stopped_when_its_data_is_used_up() {
     run.succeeds();
 }
 
+/// A flow of its own uses up the same data and stops with the rest, although the rate of its data session does not
+/// count for it. A slower data session does not slow it down, if its own rate is guaranteed.
+#[test]
+fn a_guaranteed_flow_stops_too_but_gets_no_slower() {
+    let guaranteed = "five_qi: 2, guaranteed: {uplink: 100kbps, downlink: 100kbps}, \
+                      highest: {uplink: 200kbps, downlink: 200kbps}";
+    let flow = format!("flows: {{own: {{streams: [data], {guaranteed}}}}}");
+    let of_contract = |then: &str, more: &str| {
+        let data = format!("included: 45kB, then: {then}");
+        let yaml = with(&data, "", more, 25);
+        yaml.replace(
+            &format!("data: {{{data}}}"),
+            &format!("data: {{{data}}}, {flow}"),
+        )
+    };
+    let more = "more: {at: 15s, who: g, do: add_data, amount: 1MB}";
+    let by_step = format!("{more}\n  own: {{at: 10s, who: pcf, do: change_policy, {flow}}}");
+    let stop = "included: 45kB, then: stop";
+    for yaml in [of_contract("stop", more), with(stop, "", &by_step, 25)] {
+        let run = Run::new(&yaml).until(25);
+        let (over, _) = run.said()[0];
+        assert!((5..=8).contains(&over), "{over}");
+        assert_eq!(run.received("g-1", over + 1..15), 0, "{yaml}");
+        assert!(run.log.stopped > 5_000, "{}", run.log.stopped);
+        assert!(run.received("g-1", 16..25) > 60_000);
+        run.succeeds();
+    }
+
+    let slower = "{slow_down: {session_rate: {downlink: 8kbps}, phone_rate: {downlink: 8kbps}}}";
+    let run = Run::new(&of_contract(slower, "")).until(20);
+    let (over, _) = run.said()[0];
+    assert!(run.received("g-1", over + 1..20) >= 9_000 * (18 - over));
+    run.succeeds();
+}
+
 /// 1 Mbit/s would be enough for all, so this can only be the lower rate: 8 kbit/s are 1 kB in each second.
 #[test]
 fn a_phone_gets_slower_and_faster_again() {

@@ -2,19 +2,19 @@
 
 use std::time::Duration;
 
-use rusty_core_codec::session::BitRate;
+use rusty_core_codec::session::{BitRate, FiveQi, FlowRates};
 use rusty_core_types::{
     Gather as _, Supi,
-    collections::{BTreeMap, btree_map::Entry},
+    collections::{BTreeMap, BTreeSet, btree_map::Entry},
 };
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::{
     Mix, Name, ProfileName, Scenario, as_nanos, as_nanos_if_there, chance, profile::rounded,
 };
 
 /// What the network lets a phone do. What is absent is as for a phone without a contract.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 #[non_exhaustive]
 pub struct Contract {
     /// The most of each data session.
@@ -26,6 +26,9 @@ pub struct Contract {
     /// How much data it includes. If absent, nothing is counted.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub data: Option<IncludedData>,
+    /// Flows of their own for some streams of the phone, by name. No stream is in two of them.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub flows: BTreeMap<Name, Flow>,
 }
 
 /// How much data a phone may use, all its data sessions together, and what comes then.
@@ -100,6 +103,20 @@ impl IncludedData {
             }
         })
     }
+}
+
+/// A part of a data session that is treated in another way than the rest.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct Flow {
+    /// The [streams](crate::GroupTraffic::streams) that it carries. It is in each data session that one of
+    /// them uses.
+    pub streams: BTreeSet<Name>,
+    /// How it is treated.
+    pub five_qi: FiveQi,
+    /// What it may use, exactly if its 5QI has a guaranteed rate.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rates: Option<FlowRates>,
 }
 
 /// The most in each direction, if there is something to say about it.

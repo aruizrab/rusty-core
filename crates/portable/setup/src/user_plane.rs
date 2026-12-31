@@ -186,6 +186,13 @@ pub(crate) const SESSION_LIMIT: Ambr = {
     Ambr { downlink, uplink }
 };
 
+/// Who gets in first when there is no room: all are alike.
+pub(crate) const USUAL_ARP: Arp = Arp {
+    priority: ArpPriority::new(8).expect("a valid priority"),
+    may_preempt: false,
+    preemptable: true,
+};
+
 /// Every slice has the same SMF.
 pub(crate) fn smf_choices(
     slices: &[Snssai],
@@ -273,11 +280,7 @@ pub(crate) fn smf(
             default_qos: DefaultQos {
                 // For traffic without special needs (TS 23.501 §5.7.4).
                 five_qi: FiveQi::new(9).expect("a valid number"),
-                arp: Arp {
-                    priority: ArpPriority::new(8).expect("a valid priority"),
-                    may_preempt: false,
-                    preemptable: true,
-                },
+                arp: USUAL_ARP,
             },
             ambr: SESSION_LIMIT,
             protection,
