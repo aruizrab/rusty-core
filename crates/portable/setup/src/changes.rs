@@ -4,7 +4,7 @@ use std::collections::BTreeSet;
 
 use rusty_core_nssf as nssf;
 use rusty_core_pcf as pcf;
-use rusty_core_types::{Snssai, Tac};
+use rusty_core_types::{Gather as _, Snssai, Tac};
 use serde::{Deserialize, Serialize};
 
 use crate::Message;
@@ -98,11 +98,11 @@ impl Changes {
         let others = others.filter(|(_, other, _)| *other == slice);
         let others: Option<Vec<_>> = others.map(|(.., areas)| areas.as_ref()).collect();
         // Without a list, another one takes it away everywhere.
-        let away: BTreeSet<Tac> = others?.into_iter().flatten().copied().collect();
+        let away: BTreeSet<Tac> = others?.into_iter().flatten().copied().gather();
         let (areas, except) = match areas {
             None => (None, away),
             Some(areas) => {
-                let back: BTreeSet<Tac> = areas.difference(&away).copied().collect();
+                let back: BTreeSet<Tac> = areas.difference(&away).copied().gather();
                 (Some((!back.is_empty()).then_some(back)?), BTreeSet::new())
             }
         };

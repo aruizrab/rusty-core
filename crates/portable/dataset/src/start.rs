@@ -9,9 +9,9 @@ use rusty_core_codec::pfcp::Seid;
 use rusty_core_gnb::Tunnels;
 use rusty_core_node::NodeId;
 use rusty_core_scenario::Scenario;
-use rusty_core_setup::{Antenna, AnyNode, Simulation, antennas};
+use rusty_core_setup::{Antenna, AnyNode, Simulation, places};
 use rusty_core_smf::InUpf;
-use rusty_core_types::{PduSessionId, Supi, Teid};
+use rusty_core_types::{Gather as _, PduSessionId, Supi, Teid};
 use rusty_core_ue::Phone;
 use serde::Serialize;
 
@@ -154,11 +154,12 @@ struct OnN3 {
     from_gnb_teid: Option<Teid>,
 }
 
-/// An old gNB passes on what still comes for a phone that has left.
+/// A gNB passes on what still comes for a session that another gNB has now.
 #[derive(Serialize)]
 struct PassedOn {
     gnb: String,
-    phone: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    phone: Option<String>,
     gnb_teid: Teid,
     to: String,
     to_teid: Teid,
@@ -175,7 +176,7 @@ impl Start {
                 }
             }
         }
-        let mut antennas = antennas(scenario);
+        let mut antennas = places(scenario).antennas;
         let mut nodes = Vec::new();
         let mut phones = Vec::new();
         for (id, node) in simulation.sim.nodes() {
@@ -200,7 +201,7 @@ impl Start {
                 AnyNode::Phone(phone) => Some((phone.supi(), id)),
                 _ => None,
             })
-            .collect();
+            .gather();
         Self {
             format: FORMAT,
             moment,
@@ -283,7 +284,7 @@ fn passed_on(simulation: &Simulation) -> Vec<PassedOn> {
         if let AnyNode::Gnb(gnb) = node {
             all.extend(gnb.passed_on().map(|it| PassedOn {
                 gnb: name(simulation, id),
-                phone: name(simulation, it.phone),
+                phone: it.phone.map(|phone| name(simulation, phone)),
                 gnb_teid: it.tunnel,
                 to: name(simulation, it.to),
                 to_teid: it.next,
@@ -299,7 +300,7 @@ type AtUpfs = BTreeMap<(NodeId, NodeId, Seid), (Option<Ipv4Addr>, OnN4)>;
 fn at_upfs(simulation: &Simulation) -> AtUpfs {
     let by_address: BTreeMap<_, _> = (simulation.addresses.iter())
         .map(|(&id, &address)| (address, id))
-        .collect();
+        .gather();
     let mut sessions = AtUpfs::new();
     for (id, node) in simulation.sim.nodes() {
         let AnyNode::Upf(upf) = node else {

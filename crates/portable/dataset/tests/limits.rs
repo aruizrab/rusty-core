@@ -6,7 +6,8 @@ use rusty_core_dataset::{History, Rows};
 use rusty_core_node::{NodeId, Observer, RunEvent, Time};
 use rusty_core_scenario::Scenario;
 use rusty_core_setup::{
-    AnyNode, CellLimits, Event, LinkKind, LinkLimits, Message, NetworkLimits, Simulation, Timer,
+    AnyNode, CellLimits, Event, LinkKind, LinkLimits, Message, NetworkLimits, Places, Simulation,
+    Timer, places,
 };
 use rusty_core_types::Random;
 use serde_json::{Value, json};
@@ -71,7 +72,7 @@ fn the_tables_say_what_waited_and_what_was_dropped() {
     };
     simulation.limit(&limits, Duration::from_millis(100));
     let mut watch = Watch {
-        rows: Rows::new(Vec::new(), BTreeMap::new()),
+        rows: Rows::new(Vec::new(), Places::default()),
         names: simulation.names.clone(),
         said: Vec::new(),
     };
@@ -162,7 +163,7 @@ fn the_tables_name_both_ends_of_a_link() {
     };
     simulation.limit(&limits, Duration::from_millis(100));
     let mut watch = Watch {
-        rows: Rows::new(Vec::new(), BTreeMap::new()),
+        rows: Rows::new(Vec::new(), Places::default()),
         names: simulation.names.clone(),
         said: Vec::new(),
     };
@@ -228,7 +229,7 @@ fn parts_on_their_way_say_the_same_after_a_restart() {
         };
         simulation.limit(&limits, Duration::from_millis(100));
         let mut watch = Watch {
-            rows: Rows::new(Vec::new(), BTreeMap::new()),
+            rows: Rows::new(Vec::new(), Places::default()),
             names: simulation.names.clone(),
             said: Vec::new(),
         };
@@ -256,7 +257,7 @@ fn the_tables_name_the_steps_that_change_a_limit() {
     let scenario = Scenario::parse(&yaml.replace("timeline:", slow)).unwrap();
     let mut simulation = Simulation::new(&scenario).unwrap();
     let mut watch = Watch {
-        rows: Rows::new(scenario.named_steps(), BTreeMap::new()),
+        rows: Rows::new(scenario.named_steps(), Places::default()),
         names: simulation.names.clone(),
         said: Vec::new(),
     };
@@ -335,7 +336,7 @@ fn every_part_has_the_label_of_the_fault_behind_it() {
     };
     simulation.limit(&limits, Duration::from_millis(100));
     let mut watch = Watch {
-        rows: Rows::new(simulation.steps.clone(), BTreeMap::new()),
+        rows: Rows::new(simulation.steps.clone(), Places::default()),
         names: simulation.names.clone(),
         said: Vec::new(),
     };
@@ -353,6 +354,115 @@ fn every_part_has_the_label_of_the_fault_behind_it() {
     for (cause, labels) in parts {
         assert!(labels.iter().all(|label| *label == labels[0]), "{cause:?}");
     }
+}
+
+/// Cameras send and get too much for their slice during a step that is a fault, and get too much for a phone during
+/// another one. What an upload sends is always too much.
+const RATES: &str = include_str!("rates.yaml");
+
+#[test]
+fn the_tables_say_what_was_more_than_a_rate() {
+    let scenario = Scenario::parse(RATES).unwrap();
+    let mut simulation = Simulation::new(&scenario).unwrap();
+    let mut watch = Watch {
+        rows: Rows::new(simulation.steps.clone(), places(&scenario)),
+        names: simulation.names.clone(),
+        said: Vec::new(),
+    };
+    simulation
+        .sim
+        .run_until(Time::from_nanos(40_000_000_000), &mut watch);
+    // Nobody can say how much arrives then.
+    assert_eq!(simulation.outcome().1, Vec::<String>::new());
+
+    let dropped = || watch.said.iter().filter(|row| row.kind == "limit");
+    let step = |name: &str| {
+        let mut rows = watch.said.iter().filter(|row| row.kind == "step");
+        rows.find(|row| row.data["step"] == name).unwrap()
+    };
+    let slow = Some(step("slow").id);
+    let mut kinds = BTreeMap::<_, (u64, u64, u64)>::new();
+    for row in dropped() {
+        assert_eq!(row.name.as_deref(), Some("Dropped"));
+        let text = |key: &str| row.data[key].to_string();
+        let what = [&row.node, &text("limit"), &text("way"), &text("slice")].map(Clone::clone);
+        let peer = (row.node == "gnb-1").then_some("camera-1");
+        assert_eq!(row.peer.as_deref(), peer);
+        let kind = (what, text("steps"), row.label);
+        let (first, last, packets) = kinds.entry(kind).or_insert((row.time_ns, 0, 0));
+        *first = row.time_ns.min(*first);
+        *last = row.time_ns;
+        *packets += row.data["amount"]["packets"].as_u64().unwrap();
+    }
+    let found: Vec<_> = kinds.keys().cloned().collect();
+    let kind = |what: [&str; 4], steps: &str, label: Option<u64>| {
+        let [node, limit, way, slice] = what;
+        let quoted = |text: &str| format!("\"{text}\"");
+        let what = [node.to_owned(), quoted(limit), quoted(way), quoted(slice)];
+        (what, steps.to_owned(), label)
+    };
+    let expected = [
+        kind(
+            ["camera-1", "SessionRate", "Uplink", "1"],
+            "[\"slow\"]",
+            slow,
+        ),
+        kind(["gnb-1", "PhoneRate", "Downlink", "1"], "[\"tight\"]", None),
+        kind(["upf", "SessionRate", "Downlink", "1"], "[\"slow\"]", slow),
+        kind(["upf", "SessionRate", "Downlink", "2"], "[\"low\"]", None),
+        // The step is about the other direction.
+        kind(["upload-1", "SessionRate", "Uplink", "2"], "null", None),
+    ];
+    assert_eq!(found, expected);
+    for (kind, from, to) in [(0, 10, 20), (1, 25, 35), (2, 10, 20)] {
+        let (first, last, packets) = kinds[&expected[kind]];
+        let seconds = |time| time / 1_000_000_000;
+        assert!(seconds(first) >= from && seconds(last) <= to, "{kind}");
+        assert!(packets > 100, "{kind}: {packets}");
+    }
+    // In two seconds, 50 Mbit/s are 12,500,000 octets, so 9,204 packets.
+    let (_, _, packets) = kinds[&expected[4]];
+    assert_eq!(packets % (10_000 - 9_204), 0);
+}
+
+/// Only the newest step has an effect on a rate, so a row does not have the label of an older fault then.
+#[test]
+fn a_row_names_the_step_that_sets_the_rate() {
+    let steps = "timeline:
+  mistake: {at: 10s, for: 20s, who: pcf, do: change_policy, slice: \"1\", session_rate: {downlink: 400kbps}, fault: true}
+  repair: {at: 15s, for: 10s, who: pcf, do: change_policy, slice: \"1\", session_rate: {uplink: 9Mbps, downlink: 800kbps}}
+  start: {at: 1s, who: [camera, upload], do: register}
+  other: {at: 16s, for: 5s, who: pcf, do: change_policy, slice: \"1\", session_rate: {uplink: 8Mbps}}
+capture:";
+    let (before, rest) = RATES.split_once("timeline:").unwrap();
+    let (_, after) = rest.split_once("capture:").unwrap();
+    let scenario = Scenario::parse(&format!("{before}{steps}{after}")).unwrap();
+    let mut simulation = Simulation::new(&scenario).unwrap();
+    let mut watch = Watch {
+        rows: Rows::new(simulation.steps.clone(), places(&scenario)),
+        names: simulation.names.clone(),
+        said: Vec::new(),
+    };
+    simulation
+        .sim
+        .run_until(Time::from_nanos(40_000_000_000), &mut watch);
+    let mut found = BTreeMap::<_, (u64, u64)>::new();
+    for row in &watch.said {
+        if row.kind == "limit" && row.data["slice"] == "1" {
+            let second = row.time_ns / 1_000_000_000;
+            let kind = (row.data["steps"].to_string(), row.label.is_some());
+            let (_, last) = found.entry(kind).or_insert((second, second));
+            *last = second;
+        }
+    }
+    let of = |step: &str, has_label| ((format!("[\"{step}\"]"), has_label), ());
+    let expected = [of("mistake", true), of("repair", false)];
+    assert!(
+        found.keys().eq(expected.iter().map(|(kind, ())| kind)),
+        "{found:?}"
+    );
+    let repaired = found[&expected[1].0];
+    assert!(repaired.0 >= 15 && repaired.1 < 25, "{found:?}");
 }
 
 /// Reads the rows from an event on, and only follows what comes before it.

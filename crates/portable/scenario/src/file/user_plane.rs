@@ -3,7 +3,7 @@
 use std::borrow::Borrow;
 use std::collections::{BTreeMap, BTreeSet};
 
-use rusty_core_types::Snssai;
+use rusty_core_types::{Gather as _, Snssai};
 use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_saphyr::Location;
@@ -170,7 +170,7 @@ impl Reach {
     fn new(upfs: &BTreeMap<Name, Spanned<UpfFile>>) -> Self {
         let files = || upfs.values().map(|upf| &upf.value);
         Self {
-            numbers: upfs.keys().cloned().zip(0..).collect(),
+            numbers: upfs.keys().cloned().zip(0..).gather(),
             gnbs: ReachedBy::new(files().map(|upf| upf.gnbs.as_ref())),
             servers: ReachedBy::new(files().map(|upf| upf.servers.as_ref())),
             slices: ReachedBy::new(files().map(|upf| upf.slices.as_ref())),
@@ -377,7 +377,7 @@ impl File {
         let direct = upfs.iter();
         let direct = direct.filter(|(_, upf)| upf.value.reaches_any_server());
         let mut next: Vec<_> = direct.map(|(name, _)| name).collect();
-        let mut with_way_out: BTreeSet<_> = next.iter().copied().collect();
+        let mut with_way_out: BTreeSet<_> = next.iter().copied().gather();
         while let Some(upf) = next.pop() {
             for other in connections.get(upf).into_iter().flatten().copied() {
                 if with_way_out.insert(other) {
@@ -534,32 +534,32 @@ impl File {
             return None;
         }
         let slices = upf.slices.as_ref()?.value.iter();
-        Some(slices.map(|slice| slice.value).collect())
+        Some(slices.map(|slice| slice.value).gather())
     }
 
     /// What the UPFs reach, with everything spelled out. Empty if there is only the usual one.
     pub(super) fn all_upfs(&self) -> BTreeMap<Name, Upf> {
-        let gnbs: BTreeSet<_> = self.gnbs.keys().cloned().collect();
+        let gnbs: BTreeSet<_> = self.gnbs.keys().cloned().gather();
         let internet = Name(DATA_NETWORK.to_owned());
         let servers = self.network.servers.keys().cloned().chain([internet]);
-        let servers: BTreeSet<_> = servers.collect();
+        let servers: BTreeSet<_> = servers.gather();
         let mut connections = self.connections();
         let listed = |names: &Option<Names>, all: &BTreeSet<Name>| match names {
             None => all.clone(),
-            Some(names) => names.value.iter().map(|name| name.value.clone()).collect(),
+            Some(names) => names.value.iter().map(|name| name.value.clone()).gather(),
         };
         let upfs = self.upfs().into_iter().flatten().map(|(name, upf)| {
             let connected = connections.remove(name).unwrap_or_default();
             let upf = Upf {
                 gnbs: listed(&upf.value.gnbs, &gnbs),
                 servers: listed(&upf.value.servers, &servers),
-                upfs: connected.into_iter().cloned().collect(),
+                upfs: connected.into_iter().cloned().gather(),
                 slices: self.chosen_slices(&upf.value),
                 weight: upf.value.weight.as_ref().map_or(1, |weight| weight.value),
             };
             (name.clone(), upf)
         });
-        let mut upfs: BTreeMap<_, _> = upfs.collect();
+        let mut upfs: BTreeMap<_, _> = upfs.gather();
         // One alone gets all data sessions.
         if upfs.len() == 1 {
             for alone in upfs.values_mut() {

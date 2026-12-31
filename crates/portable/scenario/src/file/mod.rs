@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
 use rusty_core_codec::nas;
-use rusty_core_types::{GnbId, PduSessionId, Plmn, Snssai, Tac};
+use rusty_core_types::{Gather as _, GnbId, PduSessionId, Plmn, Snssai, Tac};
 use schemars::JsonSchema;
 use serde::de::value::Error as ValueError;
 use serde::de::{DeserializeOwned, Error as _, IgnoredAny, IntoDeserializer as _};
@@ -26,6 +26,7 @@ use crate::{
 
 mod can_fill;
 mod changes;
+mod contracts;
 mod drawn;
 mod functions;
 mod groups;
@@ -46,6 +47,7 @@ mod user_plane;
 mod values;
 mod who;
 
+use contracts::ContractFiles;
 use groups::GroupFile;
 pub use growth::Growth;
 use limits::{GnbLimitsFile, LimitsFile};
@@ -109,6 +111,11 @@ pub(crate) struct File {
     /// Those of them that do nothing by themselves and are nowhere. The others are in `groups`.
     #[serde(skip)]
     phones: BTreeMap<Name, PhoneFile>,
+    /// What the network lets phones do, by the name of the contract. As soon as a file has this, phones, gNBs
+    /// and UPFs drop what is more than a rate.
+    #[serde(default)]
+    #[schemars(with = "BTreeMap<Name, contracts::ContractFile>")]
+    contracts: ContractFiles,
     /// What phones are and do by themselves, by the name of the profile.
     #[serde(default, rename = "profiles")]
     #[schemars(with = "BTreeMap<ProfileName, changes::WrittenProfile>", transform = without_default)]
@@ -221,7 +228,7 @@ impl EirFile {
     fn into_eir(self) -> Eir {
         let prohibited = self.prohibited.into_iter().map(|name| name.value);
         Eir {
-            prohibited: prohibited.collect(),
+            prohibited: prohibited.gather(),
         }
     }
 }
@@ -517,11 +524,12 @@ pub(crate) fn parse_with_hints(yaml: &str) -> Result<(Scenario, Vec<Problem>), V
     let mut hints = Problems::default();
     file.profile_hints(&mut hints);
     file.reach_hints(&mut hints);
-    let chosen = file.chosen_profiles();
+    file.contract_hints(&mut hints);
+    let chosen = file.chosen_kinds();
     let scenario = checked(file)?;
     for step in scenario.for_nobody() {
-        if let Some(at) = chosen.get(step) {
-            let message = "nobody who could do this step gets such a profile".to_owned();
+        if let Some((at, what)) = chosen.get(step) {
+            let message = format!("nobody who could do this step gets such a {what}");
             hints.add(*at, message);
         }
     }
@@ -820,13 +828,13 @@ impl File {
     fn chosen_xn(&self) -> BTreeMap<Name, BTreeSet<Name>> {
         let chosen = self.gnbs.iter().filter_map(|(name, gnb)| {
             let others = gnb.xn.as_ref()?.value.iter();
-            let others: BTreeSet<_> = others.map(|other| other.value.clone()).collect();
+            let others: BTreeSet<_> = others.map(|other| other.value.clone()).gather();
             let mut all = self.gnbs.keys().filter(|other| *other != name);
             let is_default =
                 all.all(|other| others.contains(other) || !self.share_moving_phones(name, other));
             (!is_default).then(|| (name.clone(), others))
         });
-        chosen.collect()
+        chosen.gather()
     }
 
     /// Reports gNBs that cannot be connected as they say.
@@ -941,6 +949,7 @@ impl File {
             }
         }
         self.check_profiles(problems);
+        self.check_contracts(problems);
         self.check_groups(problems);
         self.check_radio(problems);
         self.check_limits(problems);
@@ -1057,7 +1066,7 @@ impl File {
                 rest_after: gnb.rest_after.as_ref().map(|time| time.value.0),
                 site: gnb.site(radio.as_ref()),
                 limits: gnb.own_limits(&limits.all),
-                cannot_protect: gnb.cannot_protect.iter().map(|it| it.value.0).collect(),
+                cannot_protect: gnb.cannot_protect.iter().map(|it| it.value.0).gather(),
                 id: gnb.id.value,
                 tracking_area: gnb.tracking_area.value,
             };
@@ -1071,6 +1080,7 @@ impl File {
                 authentication: phone.authentication,
                 slice: None,
                 requested_slices: requested_slices(phone.requested_slices),
+                contract: None,
                 movement: None,
             };
             (name, phone)
@@ -1098,15 +1108,18 @@ impl File {
                 pcf: self.network.pcf.map(|PcfFile {}| Pcf {}),
                 upfs,
                 upf_choice,
-                servers: self.network.servers.into_keys().collect(),
+                servers: self.network.servers.into_keys().gather(),
                 security: self.network.security,
             },
-            gnbs: gnbs.collect(),
+            gnbs: gnbs.gather(),
             radio,
             limits,
-            phones: phones.collect(),
-            groups: groups.collect(),
-            timeline: timeline.collect(),
+            phones: phones.gather(),
+            contracts: (self.contracts.into_iter())
+                .map(|(name, contract)| (name, contract.value.into_contract()))
+                .gather(),
+            groups: groups.gather(),
+            timeline: timeline.gather(),
             capture: Capture {
                 interfaces,
                 export_keys: self.capture.export_keys,

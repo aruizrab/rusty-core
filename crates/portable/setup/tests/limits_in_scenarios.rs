@@ -550,6 +550,44 @@ fn a_step_waits_until_no_phone_finds_room() {
     assert_eq!(log.began.map(|(_, cause)| cause), log.phones_full.map(Some));
 }
 
+/// So are the rates that the core sets. A phone and a UPF don't name another end, but a gNB does.
+#[test]
+fn a_step_waits_until_a_rate_is_too_low() {
+    for (rate, event, node) in [
+        (
+            "slice: \"1\", session_rate: {uplink: 10kbps}",
+            "limit: session_rate, node: PHONES",
+            "phone",
+        ),
+        (
+            "slice: \"1\", session_rate: {downlink: 10kbps}",
+            "limit: session_rate, node: upf",
+            "upf",
+        ),
+        (
+            "phone_rate: {downlink: 10kbps}",
+            "limit: phone_rate, peer: PHONES, name: Dropped",
+            "gnb",
+        ),
+    ] {
+        let change = format!("at: 2s, who: pcf, do: change_policy, {rate}");
+        let step = format!("when: {{kind: limit, {event}}}, who: udm, do: restart");
+        let step = step.replace("PHONES", "villagers");
+        let yaml = with(&[&change, &step]);
+        let yaml = yaml.replacen("\nnetwork:\n", "\nnetwork:\n  pcf: {}\n", 1);
+        let (mut simulation, _) = simulation(&yaml);
+        let names = &simulation.names;
+        let mut log = Reaction::default();
+        simulation.sim.run_until(END, &mut log);
+        let (_, cause) = log.began.unwrap_or_else(|| panic!("{event}"));
+        let mut dropped = log.above_rates.iter().filter(|(_, kind, phone)| {
+            let phone = phone.map(|phone| &names[&phone]);
+            *kind == node && phone.is_none_or(|phone| phone.starts_with("villagers"))
+        });
+        assert_eq!(dropped.next().map(|(id, ..)| *id), cause, "{event}");
+    }
+}
+
 /// What a step waited for.
 #[derive(Default)]
 struct Reaction {
@@ -557,6 +595,8 @@ struct Reaction {
     began: Option<(Time, Option<EventId>)>,
     limits: Vec<(Time, EventId, LimitEvent)>,
     phones_full: Option<EventId>,
+    /// The packets above a rate, with the kind of node that dropped them, and the phone if it says so.
+    above_rates: Vec<(EventId, &'static str, Option<NodeId>)>,
 }
 
 impl Observer<AnyNode> for Reaction {
@@ -567,6 +607,14 @@ impl Observer<AnyNode> for Reaction {
             }
             EventKind::Reported(Event::Gnb(gnb::Event::Full)) => {
                 self.phones_full.get_or_insert(event.id);
+            }
+            EventKind::Reported(report) if report.is_above_rate() => {
+                let (node, phone) = match report {
+                    Event::Phone(_) => ("phone", Some(event.node)),
+                    Event::Gnb(gnb::Event::AboveRate { phone, .. }) => ("gnb", Some(*phone)),
+                    _ => ("upf", None),
+                };
+                self.above_rates.push((event.id, node, phone));
             }
             EventKind::Reported(Event::Step(StepEvent::Began { event: seen, .. }))
                 if seen.is_some() =>

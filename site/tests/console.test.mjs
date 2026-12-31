@@ -139,11 +139,16 @@ describe("the console", { concurrency: 3 }, () => {
         const back = await browser.open("/console/", { ...size, isDark });
         await back.until("the start page", () => document.querySelector(".runs button"));
         await check(back, "the start page", size);
+        const built = await build({ ...size, isDark });
+        for (const part of ["gNB", "Phone", "Group", "UPF"]) await press(built, part);
+        await built.until("the card", () => document.querySelector(".card"));
+        await canRun(built);
+        await check(built, "a network that somebody builds", size);
         const saved = await openExample({ ...size, isDark });
         await openFilters(saved);
         await saved.until("the filters", () => document.querySelector(".strip"));
         await check(saved, "a saved run with its filters", size);
-        assert.deepEqual([...page.problems, ...back.problems, ...saved.problems], []);
+        assert.deepEqual([...page.problems, ...back.problems, ...built.problems, ...saved.problems], []);
       });
     }
   }
@@ -212,15 +217,16 @@ timeline:
   lost: {at: 60s, for: 1s, who: {interface: radio, from: phone-2}, do: drop, count: 1}
 stop: {at: 200s}
 `;
+    // It waits for the button, and takes the start of its name.
     const press = (page, text) => page.until(`a button ${text}`, (text) => {
-      const button = [...document.querySelectorAll("button")].find((one) => one.innerText.startsWith(text));
+      const button = [...document.querySelectorAll("button")].find((one) => one.checkVisibility() && one.innerText.trim().startsWith(text));
       button?.click();
       return button !== undefined;
     }, text);
     const followed = (page) => page.do(() => document.querySelector(".phones [aria-current=true]").innerText);
     for (const isChosen of [false, true]) {
       const page = await browser.open("/console/", LAPTOP);
-      await press(page, "Write your own");
+      await press(page, "Start with nothing");
       await page.until("a place for the scenario", (scenario) => {
         const text = document.querySelector("textarea");
         if (!text) return false;
@@ -237,30 +243,6 @@ stop: {at: 200s}
       assert.match(await followed(page), isChosen ? /^phone-1/ : /^phone-2/);
       assert.deepEqual(page.problems, []);
     }
-  });
-
-  test("gives a long scenario room, without a corner that only the mouse can drag", async () => {
-    const page = await browser.open("/console/", LAPTOP);
-    await page.until("a button to write a scenario", () => {
-      const button = [...document.querySelectorAll("button")].find((one) => one.innerText === "Write your own");
-      button?.click();
-      return button !== undefined;
-    });
-    const height = () => page.do(() => document.querySelector("textarea").offsetHeight);
-    await page.until("a place for the scenario", () => document.querySelector("textarea"));
-    await page.do(() => {
-      const text = document.querySelector("textarea");
-      text.focus();
-      text.select();
-    });
-    await page.type("a: 1");
-    const low = await height();
-    await page.type("\nb: 2".repeat(200));
-    const high = await height();
-    assert.ok(high > low * 1.2 && high < LAPTOP.height, `the field grows from ${low} to ${high}`);
-    const corners = await page.do(() => [...document.body.querySelectorAll("*")].filter((one) => getComputedStyle(one).resize !== "none").map((one) => one.outerHTML.slice(0, 80)));
-    assert.deepEqual(corners, []);
-    assert.deepEqual(page.problems, []);
   });
 
   test("goes from message to message with the keys", async () => {
@@ -373,13 +355,13 @@ stop: {at: 200s}
       assert.deepEqual([next[0] - sizeNow[0], next[1] - sizeNow[1]], by, `the size of a window follows Shift and ${key}`);
       sizeNow = next;
     }
-    await page.send("Emulation.setDeviceMetricsOverride", { ...PHONE, deviceScaleFactor: 1, mobile: false });
-    await page.until("the window fits on a narrow page", () => {
-      const { left, right } = document.querySelector(".window").getBoundingClientRect();
-      return left === 0 && right === innerWidth;
-    });
-    // Larger than its half of the page, as a window on a large page can be.
+    // Larger than its half of the pages below, as a window on a large page can be.
     await page.do(() => Object.assign(document.querySelector(".window").style, { width: "700px", height: "700px" }));
+    await page.send("Emulation.setDeviceMetricsOverride", { ...PHONE, deviceScaleFactor: 1, mobile: false });
+    await page.until("the window has the upper half of a narrow page", () => {
+      const { left, right, top, bottom } = document.querySelector(".window").getBoundingClientRect();
+      return left === 0 && right === innerWidth && top === 0 && bottom <= innerHeight / 2 + 1;
+    });
     await page.send("Emulation.setDeviceMetricsOverride", { width: 800, height: 400, deviceScaleFactor: 1, mobile: false });
     await page.until("the window has the left half of a low page", () => {
       const { left, right, top, bottom } = document.querySelector(".window").getBoundingClientRect();
@@ -501,6 +483,438 @@ stop: {at: 200s}
     await page.press("ArrowUp", { shift: true });
     await wait(100);
     assert.deepEqual(await sizeOf(), size, "on a phone, a window keeps its size");
+    assert.deepEqual(page.problems, []);
+  });
+
+  const press = (page, name) => page.do((name) => {
+    [...document.querySelectorAll("button")].find((one) => (one.ariaLabel ?? one.innerText.trim()) === name).click();
+  }, name);
+  const file = (page) => page.do(() => document.querySelector(".file textarea").value);
+  const canRun = (page) => page.until("the core says yes", () => /The core can run this/.test(document.querySelector(".file .says").innerText));
+  const build = async (size) => {
+    const page = await browser.open("/console/", size);
+    await page.until("the start page", () => document.querySelector(".runs button"));
+    // As people do on a narrow page, to get to the button.
+    await page.do(() => scrollTo(0, document.body.scrollHeight));
+    await press(page, "Start with nothing");
+    await canRun(page);
+    return page;
+  };
+
+  test("builds a network with the mouse and runs it", async () => {
+    const page = await build(LAPTOP);
+    const parts = await page.do(() => [...document.querySelectorAll(".part")].map((part) => {
+      const { x, y, width, height } = part.getBoundingClientRect();
+      return [x + width / 2, y + height / 2];
+    }));
+    const drop = async (part, [x, y]) => {
+      const [fromX, fromY] = parts[part];
+      await page.drag([fromX, fromY], [x - fromX, y - fromY]);
+    };
+    await drop(0, [320, 260]);
+    await drop(0, [320, 560]);
+    await drop(1, [120, 260]);
+    assert.match(await file(page), /phone-1:\n.*\n {4}gnb: gnb-1\n/, "a phone uses the gNB that is next to it");
+    // The way of a button that somebody lets go somewhere else adds nothing.
+    await drop(1, [1100, 500]);
+    assert.doesNotMatch(await file(page), /phone-2/);
+    const from = await middle(page, "[data-mark='phones phone-1'] .body");
+    const to = await middle(page, "[data-mark='gnbs gnb-2'] .body");
+    await page.drag(from, [to[0] - from[0], to[1] - from[1]]);
+    assert.match(await file(page), /gnb: gnb-2\n/, "a phone that is dropped on a gNB uses it");
+    await canRun(page);
+    await press(page, "Undo");
+    assert.match(await file(page), /gnb: gnb-1\n/);
+    await press(page, "Redo");
+
+    // Without its gNB, the phone says what it lacks.
+    await page.click(await middle(page, "[data-mark='gnbs gnb-2'] .body"));
+    await page.until("the card", () => document.querySelector(".card"));
+    await press(page, "Remove it");
+    await page.until("the phone says it", () => /Not right yet/.test(document.querySelector("[data-mark='phones phone-1']").textContent));
+    await press(page, "Undo");
+    await canRun(page);
+    await press(page, "Run it");
+    await page.until("it runs", () => document.querySelector(".player") && document.querySelector("[data-mark='node phone-1']"));
+    await press(page, "Change it");
+    await page.until("it can be changed again", () => document.querySelector(".build [data-mark='phones phone-1']"));
+    assert.ok(await page.do(() => ![...document.querySelectorAll("button")].find((one) => one.ariaLabel === "Undo").disabled));
+    const corners = await page.do(() => [...document.body.querySelectorAll("*")].filter((one) => getComputedStyle(one).resize !== "none").map((one) => one.outerHTML.slice(0, 80)));
+    assert.deepEqual(corners, [], "only the mouse could drag such a corner");
+    assert.deepEqual(page.problems, []);
+  });
+
+  test("builds a network with nothing but the keyboard", async () => {
+    const page = await build(LAPTOP);
+    const add = async (what, card) => {
+      await page.do(() => document.querySelector(".bar").focus());
+      await tabTo(page, what);
+      await page.press("Enter");
+      // A test that is faster than any person would lose the focus to it later.
+      await page.until(`the card of ${card} has the focus`, (card) => document.activeElement.ariaLabel === card, card);
+    };
+    await add(/^BUTTON\.part: gNB/, "gNB gnb-1");
+    await add(/^BUTTON\.part: gNB/, "gNB gnb-2");
+    await add(/^BUTTON\.part: Phone/, "Phone phone-1");
+    await add(/^BUTTON\.part: Group/, "Group group-1");
+    await tabTo(page, /^INPUT/);
+    await page.type("sensors");
+    await page.press("Enter");
+    await page.until("the group has its name", () => document.querySelector("[data-mark='groups sensors']"));
+    await page.press("Escape");
+    const mark = "[data-mark='phones phone-1']";
+    const before = await placeOf(page, mark);
+    await page.do((mark) => document.querySelector(mark).focus(), mark);
+    await page.press("ArrowUp", { shift: true });
+    assert.deepEqual(away(await placeOf(page, mark), before), [0, -1]);
+    await page.press("Enter");
+    await page.until("the card of the phone", () => document.activeElement.ariaLabel === "Phone phone-1");
+    await tabTo(page, /^SELECT/);
+    await page.press("ArrowUp");
+    await page.until("the phone uses the other gNB", () => /phone-1:\n.*\n {4}gnb: gnb-1\n/.test(document.querySelector("textarea").value));
+    // Pings without a data session would fail, so the core must see both, in this order.
+    await tabTo(page, /^SELECT.*What else/);
+    await page.press("ArrowDown");
+    await tabTo(page, /^BUTTON.*Add/);
+    await page.press("Enter");
+    await page.until("it opens a data session", () => /phone-1-connects: {at: 2s, /.test(document.querySelector("textarea").value));
+    await page.press("Tab", { shift: true });
+    await page.press("ArrowDown");
+    await page.press("Tab");
+    await page.press("Enter");
+    await page.until("it pings", () => /phone-1-pings: {at: 3s, /.test(document.querySelector("textarea").value));
+    assert.doesNotMatch(await file(page), /registers-2/, "the arrow keys add nothing by themselves");
+    await page.do(() => [...document.querySelectorAll(".steps label")].find((one) => one.innerText.includes("Send a ping")).control.select());
+    await page.type("5");
+    // The answer of the core draws the page again, which must not take away what somebody is typing.
+    await canRun(page);
+    await page.press("Enter");
+    await page.until("it pings later", () => /phone-1-pings: {at: 5s, /.test(document.querySelector("textarea").value));
+    await canRun(page);
+    assert.deepEqual(page.problems, []);
+  });
+
+  test("adds a UPF near one of the gNBs", async () => {
+    const page = await build(LAPTOP);
+    for (const what of ["gNB", "gNB", "UPF"]) await press(page, what);
+    await page.until("the card of the UPF", () => document.activeElement.ariaLabel === "UPF upf-1");
+    const lines = () => page.do(() => document.querySelectorAll(".wire[data-group='N3']").length);
+    assert.equal(await lines(), 4, "each UPF reaches each gNB");
+    await page.do(() => [...document.querySelectorAll(".element .check input")].at(-1).click());
+    await page.until("it is in the file", () => /upf-1: {gnbs: \[gnb-1\]}|upf-1:\n +gnbs: \[gnb-1\]\n/.test(document.querySelector("textarea").value));
+    assert.equal(await lines(), 3);
+    await canRun(page);
+    const mark = "[data-mark='upfs upf-1'] .body";
+    const from = await middle(page, mark);
+    const gnb = await middle(page, "[data-mark='gnbs gnb-1'] .body");
+    const text = await file(page);
+    await page.drag(from, [gnb[0] - from[0], gnb[1] - from[1] + 20]);
+    assert.notDeepEqual(await middle(page, mark), from, "it stays where it was dropped");
+    assert.equal(await file(page), text, "and its place is not in the file");
+    await press(page, "Remove it");
+    await page.until("it is gone", () => !document.querySelector("[data-mark='upfs upf-1']"));
+    await canRun(page);
+    assert.deepEqual(page.problems, []);
+  });
+
+  test("builds on a map, where the radio decides", async () => {
+    const page = await browser.open("/console/?run=moving-phones", LAPTOP);
+    await page.until("the scenario runs", () => document.querySelector(".player"));
+    await press(page, "Change it");
+    await canRun(page);
+    const start = await file(page);
+    const walkers = "[data-mark='groups walkers']";
+    await page.drag(await middle(page, `${walkers} .body`), [40, 0]);
+    const area = (text) => text.match(/area: {from: {x: (-?\d+), .*to: {x: (-?\d+),/).slice(1).map(Number);
+    const [from, to] = [area(start), area(await file(page))];
+    assert.ok(to[0] > from[0] && to[0] - from[0] === to[1] - from[1], `the phones go from ${from} to ${to}`);
+    await page.do((walkers) => document.querySelector(walkers).focus(), walkers);
+    await page.press("ArrowLeft", { shift: true });
+    await page.until("they go back with the keys", (far) => Number(document.querySelector("textarea").value.match(/area: {from: {x: (-?\d+)/)[1]) < far, to[0]);
+    await press(page, "Group");
+    await page.until("a group that can use all gNBs, at a place", () => /group-1:\n.*\n.*\n {4}gnbs: \[west, middle, east\]\n {4}area: /.test(document.querySelector("textarea").value));
+    await canRun(page);
+    await press(page, "Phone");
+    await page.until("the card of the phone", () => document.activeElement.ariaLabel === "Phone phone-1");
+    await canRun(page);
+    const lines = () => page.do(() => [...document.querySelectorAll(".wire")].filter((one) => one.textContent.includes("N1")).length);
+    assert.equal(await lines(), 0, "the radio decides");
+    const place = async () => (await file(page)).match(/phone-1:\n.*\n {4}gnbs: \[.*\]\n {4}position: ({.*?})\n/)?.[1];
+    const before = await place();
+    assert.ok(before, "a phone stands at one point");
+    await page.drag(await middle(page, "[data-mark='phones phone-1'] .body"), [-30, 20]);
+    assert.ok((await place()) && (await place()) !== before, "and can be dragged to another");
+    const kept = await file(page);
+    await page.do(() => {
+      const east = [...document.querySelectorAll(".element label")].find((one) => /Meters east/.test(one.innerText)).querySelector("input");
+      east.value = "";
+      for (const kind of ["input", "change"]) east.dispatchEvent(new Event(kind, { bubbles: true }));
+    });
+    assert.equal(await file(page), kept, "an emptied field moves nothing");
+    // On a gNB its mark is beside the place, and leaves for where somebody drops it all the same.
+    const phone1 = () => middle(page, "[data-mark='phones phone-1'] .body");
+    const bring = async (to) => {
+      const from = await phone1();
+      await page.drag(from, [to[0] - from[0], to[1] - from[1]]);
+    };
+    const west = await middle(page, "[data-mark='gnbs west'] .body");
+    await bring(west);
+    assert.match(await place(), /{x: -?\d, y: -?\d}/);
+    assert.ok((await phone1())[1] > west[1] + 30);
+    // A little to the side is only that, although its mark is not at its place.
+    const numbers = async () => (await place()).match(/-?\d+/g).map(Number);
+    const [beside, held] = [await phone1(), await numbers()];
+    await bring([beside[0] + 20, beside[1]]);
+    const nudged = await numbers();
+    assert.ok(nudged[0] > held[0] && nudged[0] < held[0] + 200 && nudged[1] === held[1], `from ${held} to ${nudged}`);
+    const free = [west[0] - 10, west[1] - 120];
+    await bring(free);
+    const [x, y] = await phone1();
+    assert.ok(Math.hypot(x - free[0], y - free[1]) < 4, `${x}, ${y} is not ${free}`);
+    await canRun(page);
+
+    // A phone for which the file has no place has a line to its gNB, until it gets a place. Nobody draws it to another gNB.
+    await page.do((phone) => {
+      const area = document.querySelector("textarea");
+      area.value = area.value.replace(/^phones:.*\n/m, `$&${phone}`);
+      area.dispatchEvent(new Event("input", { bubbles: true }));
+    }, "  anna: {supi: imsi-999700000009999, gnb: west}\n");
+    await page.until("its line", () => [...document.querySelectorAll(".wire")].some((one) => one.textContent.includes("N1")));
+    await press(page, "Tidy up");
+    await page.do(() => document.querySelector("[data-mark='phones anna']").focus());
+    await page.press("Enter");
+    await page.until("its card", () => /The file names west for this phone/.test(document.querySelector(".element")?.innerText));
+    assert.equal(await page.do(() => document.querySelectorAll(".element label select, .element .check").length), 0);
+    const [anna, east] = [await middle(page, "[data-mark='phones anna'] .body"), await middle(page, "[data-mark='gnbs east'] .body")];
+    await page.drag(anna, [east[0] - anna[0], east[1] - anna[1]]);
+    assert.match(await file(page), /anna: {.*gnb: west, position: {x: /);
+    assert.equal(await lines(), 0);
+    await page.until("its gNBs", () => document.querySelectorAll(".element .check input:checked").length === 1);
+    await page.do(() => [...document.querySelectorAll(".element .check")].find((one) => /middle/.test(one.innerText)).querySelector("input").click());
+    await page.until("another one", () => /anna: {.*gnbs: \[west, middle\], position/.test(document.querySelector("textarea").value));
+    await canRun(page);
+
+    // The same goes for a group.
+    await page.do(() => {
+      const area = document.querySelector("textarea");
+      area.value = area.value.replace(/^groups:\n/m, "$&  crowd: {count: 2, first_supi: imsi-999700000008000, gnbs: [west]}\n");
+      area.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await page.until("the group", () => document.querySelector("[data-mark='groups crowd']"));
+    await press(page, "Tidy up");
+    assert.equal(await lines(), 1);
+    await page.drag(await middle(page, "[data-mark='groups crowd'] .body"), [60, 40]);
+    assert.match(await file(page), /crowd: {.*gnbs: \[west\], area: {from: /);
+    assert.equal(await lines(), 0);
+    assert.deepEqual(page.problems, []);
+  });
+
+  test("keeps work that is not saved when somebody starts another network", async () => {
+    const page = await build(LAPTOP);
+    await press(page, "gNB");
+    await press(page, "Phone");
+    await page.until("the card of the phone", () => document.activeElement.ariaLabel === "Phone phone-1");
+    await tabTo(page, /^INPUT/);
+    await page.type("123");
+    await page.press("Enter");
+    await page.until("a name in quotes", () => /"123":/.test(document.querySelector("textarea").value));
+    await canRun(page);
+    const work = await file(page);
+    const canLeave = () => page.do(() => dispatchEvent(new Event("beforeunload", { cancelable: true })));
+    assert.equal(await canLeave(), false, "the browser asks before the page is closed");
+    await press(page, "Save the file");
+    assert.equal(await canLeave(), true, "but not if all is saved");
+    await press(page, "Close");
+    await press(page, "Start with nothing");
+    assert.doesNotMatch(await file(page), /123/);
+    await press(page, "gNB");
+    await press(page, "Close");
+    await press(page, "Go on with My network");
+    assert.equal(await file(page), work);
+    assert.deepEqual(page.problems, []);
+  });
+
+  test("goes back step by step with the keys, wherever the focus is", async () => {
+    const page = await build(LAPTOP);
+    const key = (key) => page.press(key, { control: true });
+    const start = await file(page);
+    const focus = (what) => page.do((what) => (what ? document.querySelector(what).focus() : document.activeElement.blur()), what);
+    // What is typed in the text is also in the history of the browser, which knows nothing of the rest.
+    await focus("textarea");
+    await key("a");
+    await page.type(start);
+    await page.type("# mine");
+    const typed = await file(page);
+    assert.equal(typed, `${start}# mine`);
+    await press(page, "gNB");
+    const gnb = await file(page);
+    await press(page, "Phone");
+    const all = await file(page);
+    await press(page, "Remove it");
+    const removed = await file(page);
+    const goes = async (way, to) => {
+      await key(way);
+      assert.equal(await file(page), to);
+    };
+    await focus();
+    await goes("z", all);
+    await goes("y", removed);
+    await focus("textarea");
+    await goes("z", all);
+    assert.ok((await page.do(() => document.querySelector("textarea").selectionStart)) < all.length, "the caret is at the change");
+    // In a field where nothing was typed, the browser would undo that of the text too.
+    await focus(".parts input");
+    await goes("z", gnb);
+    while ((await file(page)) !== typed) await press(page, "Undo");
+    await focus("textarea");
+    await goes("z", start);
+    await goes("y", typed);
+    assert.deepEqual(await page.do(() => [document.activeElement.tagName, document.activeElement.selectionStart]), ["TEXTAREA", typed.length]);
+    // After a pause, what is typed is another step.
+    await page.type("1");
+    await wait(1200);
+    await page.type("2");
+    await page.press("Backspace");
+    await page.type("3");
+    assert.equal(await file(page), `${typed}13`);
+    await goes("z", `${typed}1`);
+    await goes("z", typed);
+    assert.deepEqual(page.problems, []);
+  });
+
+  test("keeps the line ends of a file that somebody writes in", async () => {
+    const page = await build(LAPTOP);
+    await press(page, "gNB");
+    await press(page, "Phone");
+    const own = `\uFEFF${await file(page)}`.replaceAll("\n", "\r\n").replace("at: 1s", "at: 1h");
+    await press(page, "Close");
+    await page.do((own) => {
+      const files = new DataTransfer();
+      files.items.add(new File([own], "windows.yaml"));
+      const input = document.querySelector(".choices input");
+      input.files = files.files;
+      input.dispatchEvent(new Event("change", { bubbles: true }));
+    }, own);
+    await page.until("what is wrong with it", () => document.querySelector(".says button"));
+    await page.do(() => document.querySelector(".says button").click());
+    const chosen = await page.do(() => {
+      const { value, selectionStart, selectionEnd } = document.querySelector("textarea");
+      return value.slice(selectionStart, selectionEnd);
+    });
+    assert.match(chosen, /^ *phone-1-registers: .*}$/, "the whole line and no other");
+    await page.until("the card of the phone", () => document.querySelector(".element"));
+    await wait(100);
+    assert.equal(await page.do(() => document.activeElement.tagName), "TEXTAREA", "people can write there");
+    await page.press("End");
+    await page.type(" # late");
+    const saved = await page.do(async () => {
+      const make = URL.createObjectURL;
+      const blobs = [];
+      URL.createObjectURL = (blob) => {
+        blobs.push(blob);
+        return make.call(URL, blob);
+      };
+      [...document.querySelectorAll("button")].find((one) => one.innerText.trim() === "Save the file").click();
+      URL.createObjectURL = make;
+      return [...new Uint8Array(await blobs[0].arrayBuffer())];
+    });
+    assert.equal(Buffer.from(saved).toString(), own.replace("do: register}", "do: register} # late"));
+    assert.deepEqual(page.problems, []);
+  });
+
+  test("keeps a mark in sight and lets a UPF crash", async () => {
+    const page = await build(LAPTOP);
+    await press(page, "gNB");
+    await page.drag(await middle(page, "[data-mark='gnbs gnb-1'] .body"), [900, 0]);
+    const [x] = await middle(page, "[data-mark='gnbs gnb-1'] .body");
+    const edge = await page.do(() => document.querySelector(".sheet").getBoundingClientRect().right);
+    assert.ok(x < edge, `${x} is in sight`);
+    assert.equal(await page.do(() => { const { selectionStart, selectionEnd } = document.querySelector("textarea"); return selectionEnd - selectionStart; }), 0);
+    await press(page, "gNB");
+    await press(page, "UPF");
+    await page.until("its card", () => document.activeElement.ariaLabel === "UPF upf-1");
+    // Nobody types in a checkbox, which keeps the focus after a click.
+    const before = await file(page);
+    await page.do(() => { const box = document.querySelector(".element .check input"); box.focus(); box.click(); });
+    assert.notEqual(await file(page), before);
+    await page.press("z", { control: true });
+    assert.equal(await file(page), before);
+    await press(page, "Add: Crash and start again");
+    assert.match(await file(page), /upf-1-restarts: {at: 15s, who: upf-1, do: restart}/);
+    await canRun(page);
+    assert.deepEqual(page.problems, []);
+  });
+
+  test("stays with a network that the core refuses, and says why at the part", async () => {
+    // So many phones that nothing is checked before somebody runs it.
+    const page = await build({ ...PHONE, height: 640 });
+    assert.equal(await page.do(() => scrollY), 0, "it opens at its top");
+    await press(page, "gNB");
+    await press(page, "Group");
+    const write = (from, to) => page.do((from, to) => {
+      const area = document.querySelector("textarea");
+      area.value = area.value.replace(from, to);
+      area.dispatchEvent(new Event("input", { bubbles: true }));
+    }, from, to);
+    await write("count: 20", "count: 600");
+    await write("at: 30s", "at: 500ms");
+    await page.until("it is not checked", () => /only checks it when you run it/.test(document.querySelector(".says").innerText));
+    await press(page, "Run it");
+    await page.until("the group says it", () => /Not right yet/.test(document.querySelector("[data-mark='groups group-1']")?.textContent));
+    assert.match(await page.do(() => document.querySelector(".says").innerText), /group-1: this step never happens/);
+    assert.deepEqual(page.problems, []);
+  });
+
+  test("says how far a long run is", async () => {
+    const page = await build(LAPTOP);
+    await press(page, "gNB");
+    await press(page, "Group");
+    await page.until("the card of the group", () => document.activeElement.ariaLabel === "Group group-1");
+    await tabTo(page, /^INPUT/);
+    // Behind the name.
+    await page.press("Tab");
+    await page.type("2000");
+    await page.press("Enter");
+    await press(page, "Run it");
+    await page.until("it runs", () => document.querySelector(".player"));
+    await page.do(() => {
+      const until = document.querySelector("[aria-label='Until what it runs']");
+      until.value = "end";
+      until.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    await press(page, "Run until");
+    await page.until("the end", () => {
+      const text = document.querySelector(".now").innerText;
+      const far = text.match(/The core goes on and is at (\d+\.\d) of 30\.0 s/)?.[1];
+      window.seen ??= new Set();
+      if (far) window.seen.add(Number(far));
+      return !text.includes("The core goes on") && !text.includes("Before the first event");
+    });
+    const times = await page.do(() => [...window.seen]);
+    assert.ok(times.length > 1 && times.every((time, at) => at === 0 || time > times[at - 1]), `it was at ${times}`);
+    assert.deepEqual(page.problems, []);
+  });
+
+  test("shows a mistake in the file at its line, and keeps the drawing meanwhile", async () => {
+    const page = await build(LAPTOP);
+    await press(page, "gNB");
+    const write = (from, to) => page.do((from, to) => {
+      const area = document.querySelector("textarea");
+      area.value = area.value.replace(from, to);
+      area.dispatchEvent(new Event("input", { bubbles: true }));
+    }, from, to);
+    await write("gnbs:", "gnbs: [");
+    await page.until("the mistake", () => document.querySelector(".says .link"));
+    assert.ok(await page.do(() => document.querySelector("[data-mark='gnbs gnb-1']") !== null));
+    await write("gnbs: [", "gnbs:");
+    await write("000001/24", "1");
+    await page.until("the gNB says it", () => /Not right yet/.test(document.querySelector("[data-mark='gnbs gnb-1']").textContent));
+    await page.do(() => document.querySelector(".says .link").click());
+    const chosen = await page.do(() => {
+      const { value, selectionStart, selectionEnd } = document.querySelector("textarea");
+      return value.slice(selectionStart, selectionEnd);
+    });
+    assert.match(chosen, /id: 1/);
     assert.deepEqual(page.problems, []);
   });
 

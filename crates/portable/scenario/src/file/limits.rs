@@ -6,7 +6,7 @@ use std::fmt;
 use std::time::Duration;
 
 use rusty_core_codec::session::BitRate;
-use rusty_core_types::Random;
+use rusty_core_types::{Gather as _, Random};
 use schemars::{JsonSchema, Schema, SchemaGenerator};
 use serde::de::value::MapAccessDeserializer;
 use serde::de::{Error as _, MapAccess, Visitor};
@@ -316,14 +316,6 @@ impl<T: Value> Changed<T> {
         }
     }
 
-    /// The number, if it is one.
-    pub(super) fn value(self) -> Option<T::Number> {
-        match self {
-            Self::Is(value) => Some(value.number()),
-            Self::Share(_) | Self::None => None,
-        }
-    }
-
     fn read(text: &str) -> Result<Self, String> {
         let Some(digits) = text.strip_suffix('%') else {
             return if text == NONE {
@@ -599,7 +591,7 @@ fn with_limits(
 ) -> BTreeMap<FaultInterface, LinkLimits> {
     links
         .filter(|(_, limits)| *limits != LinkLimits::default())
-        .collect()
+        .gather()
 }
 
 impl File {

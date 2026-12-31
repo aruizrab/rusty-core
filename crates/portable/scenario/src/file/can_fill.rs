@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::File;
-use super::timeline::ActionWord;
+use super::timeline::{ActionWord, StepFile};
 use crate::{
     EventLimit, FaultInterface, LimitChange, LinkLimits, Name, NewLimit,
     events::{Kind, LimitRows},
@@ -37,6 +37,11 @@ impl CanFill {
         };
         found.add_usual(file);
         found.add_steps(file);
+        // As soon as anything says something about a rate, everybody keeps to all of them.
+        if !file.contracts.is_empty() || file.timeline.values().any(StepFile::sets_rate) {
+            found.add(EventLimit::SessionRate, ANY, ANY);
+            found.add(EventLimit::PhoneRate, ANY, ANY);
+        }
         found
     }
 

@@ -92,12 +92,35 @@ pub(crate) fn connected_as(config: Config) -> Bench {
     bench
 }
 
+/// The numbers of the two others end alike.
+pub(crate) fn with_similar_neighbors(is_third_connected: bool) -> Bench {
+    let number = 0x10_0002;
+    let third = Neighbor {
+        id: GnbId::new(number, 24).unwrap(),
+        ..other(3)
+    };
+    let config = Config {
+        neighbors: [(OTHER_GNB, other(2)), (THIRD_GNB, third)].into(),
+        ..config()
+    };
+    let mut bench = start(Gnb::new(config).unwrap());
+    connect_over_xn(&mut bench, OTHER_GNB);
+    if is_third_connected {
+        connect_as(number, &mut bench, THIRD_GNB);
+    }
+    bench
+}
+
 /// The other gNBs have not answered yet.
 pub(crate) fn not_connected(inactivity_timer: Option<Duration>) -> Bench {
     start(gnb(Config {
         inactivity_timer,
         ..config()
     }))
+}
+
+pub(crate) fn alone_as(config: Config) -> Bench {
+    start(gnb(config))
 }
 
 fn gnb(config: Config) -> Gnb {
@@ -130,7 +153,10 @@ pub(crate) fn restarted(before: &Bench) -> Bench {
 }
 
 pub(crate) fn connect_over_xn(bench: &mut Bench, node: NodeId) {
-    let number = if node == OTHER_GNB { 2 } else { 3 };
+    connect_as(if node == OTHER_GNB { 2 } else { 3 }, bench, node);
+}
+
+fn connect_as(number: u32, bench: &mut Bench, node: NodeId) {
     let (gnb, tracking_areas, amf_regions) = about(number);
     let response = XnSetupResponse {
         gnb,
@@ -530,5 +556,23 @@ pub(crate) fn request_of_amf(sessions: Vec<ngap::SessionToTakeOver>) -> ngap::Ha
         allowed_slices: config().slices,
         container: container.encode().unwrap(),
         guami: over_xn.guami,
+    }
+}
+
+/// The core sends the packets where the gNB wants them.
+pub(crate) fn confirm_all(
+    request: &ngap::PduSessionResourceModifyIndication,
+) -> ngap::PduSessionResourceModifyConfirm {
+    let modified = request.sessions.iter().map(|item| ngap::SessionItem {
+        session: item.session,
+        transfer: Transfer(vec![0]),
+    });
+    let modified: Vec<_> = modified.collect();
+    ngap::PduSessionResourceModifyConfirm {
+        amf_ue_id: request.amf_ue_id,
+        ran_ue_id: request.ran_ue_id,
+        modified: (!modified.is_empty()).then_some(modified),
+        failed: None,
+        diagnostics: None,
     }
 }

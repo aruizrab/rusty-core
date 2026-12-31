@@ -73,6 +73,10 @@ pub enum EventLimit {
     Function,
     /// The user packets in a UPF.
     UserPlane,
+    /// The rate of a data session.
+    SessionRate,
+    /// The rate of all data sessions of a phone together.
+    PhoneRate,
 }
 
 /// Where a message is, as the event tables call it.
@@ -237,10 +241,29 @@ pub fn limit_rows() -> impl Iterator<Item = LimitRows> {
             [EventLimit::Downlink, EventLimit::Uplink, EventLimit::Phones]
                 .map(|limit| rows(limit, Kind::Gnb, None, CHANGES)),
         )
+        .chain(RATES)
 }
 
 const LOSES: &[&str] = &["Dropped", "Full", "Free"];
 const CHANGES: &[&str] = &["Full", "Free"];
+
+/// Only a gNB knows whose packets they are.
+const RATES: [LimitRows; 4] = [
+    rows(EventLimit::SessionRate, Kind::Phone, None, &["Dropped"]),
+    rows(EventLimit::SessionRate, Kind::Upf, None, &["Dropped"]),
+    rows(
+        EventLimit::SessionRate,
+        Kind::Gnb,
+        Some(Kind::Phone),
+        &["Dropped"],
+    ),
+    rows(
+        EventLimit::PhoneRate,
+        Kind::Gnb,
+        Some(Kind::Phone),
+        &["Dropped"],
+    ),
+];
 
 const fn rows(
     limit: EventLimit,
@@ -352,12 +375,14 @@ pub const EXCHANGES: &[Exchange] = &[
             "Data",
             "HearsBetter",
             "Listen",
+            "ListenForCall",
             "LostSecond",
             NOT_SENT,
             "Release",
             "Resume",
             "Silence",
             "StopListening",
+            "StopListeningForCall",
             "UsesSecond",
         ],
     ),
@@ -407,6 +432,7 @@ pub const EXCHANGES: &[Exchange] = &[
             "NgResetAcknowledge",
             "NgSetupRequest",
             "PathSwitchRequest",
+            "PduSessionResourceModifyIndication",
             "PduSessionResourceModifyResponse",
             "PduSessionResourceNotify",
             "PduSessionResourceReleaseResponse",
@@ -441,6 +467,7 @@ pub const EXCHANGES: &[Exchange] = &[
             "Paging",
             "PathSwitchRequestAcknowledge",
             "PathSwitchRequestFailure",
+            "PduSessionResourceModifyConfirm",
             "PduSessionResourceModifyRequest",
             "PduSessionResourceReleaseCommand",
             "PduSessionResourceSetupRequest",
@@ -463,6 +490,10 @@ pub const EXCHANGES: &[Exchange] = &[
             "HandoverPreparationFailure",
             "HandoverRequest",
             "HandoverRequestAcknowledge",
+            "RanPaging",
+            "RetrieveUeContextFailure",
+            "RetrieveUeContextRequest",
+            "RetrieveUeContextResponse",
             "SNodeAdditionRequest",
             "SNodeAdditionRequestAcknowledge",
             "SNodeAdditionRequestReject",
@@ -485,6 +516,7 @@ pub const EXCHANGES: &[Exchange] = &[
             "XnSetupFailure",
             "XnSetupRequest",
             "XnSetupResponse",
+            "XnUAddressIndication",
         ],
     ),
     exchange(EventInterface::N3, Kind::Gnb, Kind::Upf, IN_TUNNELS),
@@ -953,7 +985,6 @@ pub const REPORTS: &[Reports] = &[
     Reports {
         node: Kind::Gnb,
         names: &[
-            "AboveRate",
             "AmfLost",
             "ArrivalRefused",
             "CommandIgnored",
@@ -967,6 +998,8 @@ pub const REPORTS: &[Reports] = &[
             "HandoverNotStarted",
             "HandoverRequested",
             "PacketDropped",
+            "PathMoved",
+            "PathNotMoved",
             "PathSwitched",
             "PhoneArrived",
             "PhoneConnected",
@@ -989,6 +1022,8 @@ pub const REPORTS: &[Reports] = &[
             "ReportedByGnb",
             "Reset",
             "RestingPhoneCalled",
+            "RestingPhoneGone",
+            "RestingPhoneWanted",
             "SecondGnbAdded",
             "SecondGnbChanged",
             "SecondGnbNotAdded",
@@ -1022,7 +1057,6 @@ pub const REPORTS: &[Reports] = &[
     Reports {
         node: Kind::Phone,
         names: &[
-            "AboveRate",
             "BurstNotSent",
             "BurstSent",
             "CameBack",

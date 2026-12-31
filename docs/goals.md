@@ -242,6 +242,8 @@ Antennas and frequency bands are not part of a profile, because they would chang
 
 Cells, links and core functions can get a limit. When too much arrives, it waits, is slowed down, dropped or refused, as the scenario says. Without limits, nothing changes: a scenario that does not ask for congestion has none, and its dataset stays the same.
 
+Messages can also need time on their way through a network that is not full: always the same, or a time that varies, as in a real network, in a range or usually short and sometimes much longer. That can be set for cells and each kind of link, also between core functions, and for single gNBs and UPFs. Messages stay in order where the real link keeps them in order, and the same seed gives the same times. Delays that stay far below the timers of the network do not switch off the check of how a run ends.
+
 Ready-made settings mimic real life, such as a normal day, a crowded place and a core that is too small. Each names the measurements that it comes from. Every number in them can be changed. They are a model, not a measurement of a certain network.
 
 Phones and their apps react: they send less, try again, or give up. The core defends itself as 3GPP describes: it tells gNBs and phones to stay away for a while.
@@ -250,6 +252,7 @@ Phones and their apps react: they send less, try again, or give up. The core def
 - Cells: [#727](https://github.com/aruizrab/rusty-core/issues/727), [#850](https://github.com/aruizrab/rusty-core/issues/850)
 - Set in a scenario: [#849](https://github.com/aruizrab/rusty-core/issues/849)
 - Links: [#728](https://github.com/aruizrab/rusty-core/issues/728)
+- Delays that vary: [#1093](https://github.com/aruizrab/rusty-core/issues/1093)
 - Core functions: [#729](https://github.com/aruizrab/rusty-core/issues/729)
 - The core defends itself: [#730](https://github.com/aruizrab/rusty-core/issues/730)
 - Phones and apps react: [#731](https://github.com/aruizrab/rusty-core/issues/731)
@@ -287,7 +290,7 @@ A scenario says which share of a group can do it. The radio model decides when a
 
 - A second gNB over Xn, added, changed, swapped and released: [#740](https://github.com/aruizrab/rusty-core/issues/740)
 - The phone with two gNBs, with keys for the second: [#741](https://github.com/aruizrab/rusty-core/issues/741)
-- Traffic through either gNB, or split by flow: [#742](https://github.com/aruizrab/rusty-core/issues/742)
+- Traffic through either gNB, or split by flow: [#742](https://github.com/aruizrab/rusty-core/issues/742), [#1053](https://github.com/aruizrab/rusty-core/issues/1053)
 - A share of a group, and the radio model or a step decides: [#743](https://github.com/aruizrab/rusty-core/issues/743)
 - Handovers of a phone that uses two gNBs: [#744](https://github.com/aruizrab/rusty-core/issues/744)
 - Failures, with labels: [#745](https://github.com/aruizrab/rusty-core/issues/745)
