@@ -157,6 +157,8 @@ impl Amf {
         supi.is_some_and(|supi| self.phones.reach(supi) == Reach::Registered(id))
             // What is left is for new keys.
             && !self.phones.saves_counts(id)
+            // The answer to its update says which slices it gets.
+            && !self.phones.is_being_admitted(id)
     }
 
     /// The slices that a registered phone would get now (TS 23.501 §5.15.5.2.1), if they are not
@@ -181,7 +183,8 @@ impl Amf {
         } = entitlement;
         let is_in_doubt = *is_in_doubt;
         let names_area = is_in_doubt || *known_area != area;
-        let allowed = subscribed.select(wanted, &available);
+        let counted = self.config.nsacf.as_ref();
+        let allowed = slices::choose(subscribed, wanted, &available, counted);
         let refused = slices::refused(
             wanted,
             &slices::in_network(subscribed, in_network),

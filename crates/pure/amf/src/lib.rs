@@ -188,7 +188,7 @@
 //!
 //! If there is an NSACF ([`Config::nsacf`]), the AMF asks it before a phone gets a slice that can be
 //! full, and says when the phone does not have that slice any more (TS 23.502 §4.2.11.2). A phone gets the
-//! other slices that it asked for, or the default ones if it can have none of these. It learns how long
+//! other slices that it asked for, or the default ones that are never full if it can have none of these. It learns how long
 //! to wait before it asks again, which is another time for each phone. If the NSACF does not answer, phones
 //! get in.
 //!

@@ -267,3 +267,29 @@ fn rejects_limits_of_slices_that_cannot_be() {
     let problems = Scenario::parse(&named).expect_err("a name of its own");
     println!("{}", problems[0]);
 }
+
+/// These phones never get their default slice (TS 24.501 §5.5.1.2.4).
+#[test]
+fn a_hint_says_who_has_to_ask_for_a_counted_slice() {
+    let requested = "    requested_slices: [\"2\"]\n";
+    let hints = |nsacf: &str, keys: &str| {
+        let yaml = with_nsacf(nsacf);
+        assert!(yaml.contains(requested));
+        let (_, hints) = Scenario::parse_with_hints(&yaml.replace(requested, keys)).unwrap();
+        let hints = hints.into_iter().map(|hint| hint.message);
+        hints
+            .filter(|hint| hint.contains("ask for it"))
+            .collect::<Vec<_>>()
+    };
+    let limited = "{slices: {\"1\": {phones: 1}}}";
+    let [hint] = &hints(limited, "")[..] else {
+        panic!("not one hint");
+    };
+    assert!(hint.contains("requested_slices: [\"1\"]"), "{hint}");
+    assert_eq!(hints(limited, requested), Vec::<String>::new());
+    assert_eq!(hints(limited, "    slice: \"2\"\n"), Vec::<String>::new());
+    assert_eq!(
+        hints("{slices: {\"1\": {sessions: 1}}}", ""),
+        Vec::<String>::new()
+    );
+}

@@ -158,22 +158,18 @@ fn an_old_phone_is_told_that_the_slice_is_not_there() {
 
 #[test]
 fn a_phone_gets_the_default_slice_if_the_others_are_full() {
-    let (mut network, mut phone, log) = asked(&["1", "2"], &["2"], false);
+    let (mut network, mut phone, log) = asked(&["2"], &["2"], false);
     let log = answer(&mut network, &log, &["2"]);
-    // That one can be full too.
-    assert_eq!(told(&log), all(Change::Enter, &["1"]));
-    assert_eq!(log.n2, []);
-    let log = answer(&mut network, &log, &[]);
     let accept = open_accept(&mut phone, &log);
     assert_eq!(accept.allowed_slices, Some(slices(&["1"])));
     assert_eq!(refused(&accept.refused_slices), slices(&["2"]));
 }
 
+/// It does not get the default one, because phones are counted there (TS 24.501 §5.5.1.2.4).
 #[test]
 fn a_phone_without_any_slice_is_rejected() {
     let (mut network, mut phone, log) = asked(&["1", "2"], &["2"], false);
     let log = answer(&mut network, &log, &["2"]);
-    let log = answer(&mut network, &log, &["1"]);
     let Ok(nas::Message::RegistrationReject(reject)) = phone.open(log.nas()) else {
         panic!("not rejected");
     };
@@ -190,8 +186,9 @@ fn a_phone_without_any_slice_is_rejected() {
 /// If it asked for nothing, the AMF cannot say that its slices are not there (§A.3).
 #[test]
 fn a_phone_that_asked_for_nothing_is_told_to_look_elsewhere() {
-    let (mut network, mut phone, log) = asked(&["1"], &[], false);
-    let log = answer(&mut network, &log, &["1"]);
+    let (mut network, mut phone) = Network::with_config(config_with(&["1"])).secure();
+    let log = network.finish(&mut phone, wants(&[], false));
+    assert_eq!(log.nsacf, []);
     let reject = nas::RegistrationReject::new(GmmCause::NoSuitableCells);
     assert_eq!(phone.open(log.nas()), Ok(reject.into()));
 }
@@ -280,6 +277,22 @@ fn a_phone_counts_only_in_the_slices_that_it_has_where_it_is() {
     assert_eq!(accept.allowed_slices, Some(slices(&["2"])));
 }
 
+/// In another area, it leaves out what it was refused until its time to wait is over, and does not get it either.
+#[test]
+fn a_phone_that_waits_does_not_get_the_slice_earlier() {
+    let (mut network, mut phone) = registered(&["2"], &["1", "2"], &["2"]);
+    let request = update(&network, &["1"]);
+    let log = network.uplink(protected(&mut phone, request));
+    assert_eq!(log.nsacf, []);
+    let accept = updated(&mut phone, &log);
+    assert_eq!(accept.allowed_slices, Some(slices(&["1"])));
+    network.uplink(protected(&mut phone, RegistrationComplete));
+
+    let request = update(&network, &["1", "2"]);
+    let log = network.uplink(protected(&mut phone, request));
+    assert_eq!(told(&log), all(Change::Enter, &["2"]));
+}
+
 #[test]
 fn a_periodic_update_does_not_ask_again() {
     let (mut network, mut phone) = registered(&["2"], &["2"], &[]);
@@ -293,6 +306,50 @@ fn a_periodic_update_does_not_ask_again() {
     assert_eq!(log.nsacf, []);
     let accept = updated(&mut phone, &log);
     assert_eq!(accept.allowed_slices, Some(slices(&["2"])));
+}
+
+/// With an NSSF, the slices of a phone can change at any time, but not while an update decides them.
+#[test]
+fn an_update_asks_only_once() {
+    let mut network = Network::with_config(Config {
+        nssf: Some(NSSF),
+        ..config_with(&["2"])
+    });
+    let log = network.n2(setup(1, "999-70"));
+    settle(&mut network, &log);
+    let (mut network, mut phone) = network.secure();
+    let log = network.finish(&mut phone, wants(&["2"], false));
+    let log = network.select(&log, Ok(selected(&["2"])));
+    let log = answer(&mut network, &log, &["2"]);
+    assert_eq!(
+        open_accept(&mut phone, &log).allowed_slices,
+        Some(slices(&["1"]))
+    );
+    network.uplink(protected(&mut phone, RegistrationComplete));
+
+    let request = update(&network, &["2"]);
+    let log = network.uplink(protected(&mut phone, request));
+    assert_eq!(told(&log), all(Change::Enter, &["2"]));
+    let log = answer(&mut network, &log, &["2"]);
+    assert_eq!(log.reported.first(), Some(&full(&network, &["2"])));
+    assert_eq!(log.nsacf, []);
+}
+
+/// The NSSF does not know where phones are counted.
+#[test]
+fn a_counted_default_slice_of_the_nssf_is_not_for_a_phone_that_does_not_ask() {
+    let mut network = Network::with_config(Config {
+        nssf: Some(NSSF),
+        ..config_with(&["1"])
+    });
+    let log = network.n2(setup(1, "999-70"));
+    settle(&mut network, &log);
+    let (mut network, mut phone) = network.secure();
+    let log = network.finish(&mut phone, wants(&[], false));
+    let log = network.select(&log, Ok(selected(&["1"])));
+    assert_eq!(log.nsacf, []);
+    let reject = nas::RegistrationReject::new(GmmCause::NoSuitableCells);
+    assert_eq!(phone.open(log.nas()), Ok(reject.into()));
 }
 
 /// The NSSF takes a slice away and brings it back. By then, others may have the place.

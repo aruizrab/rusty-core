@@ -24,6 +24,7 @@ use crate::{
     Amf, Event, Message, Timer,
     phones::{Asked, Request, Step},
     sessions::repeating::{FIRST_PAUSE, LAST_EXPIRY_OF_RELEASE},
+    slices,
 };
 
 /// A registration, or an update of it, while the slices of the phone are decided.
@@ -125,9 +126,16 @@ impl Amf {
         let Some(supi) = self.phones.supi(id) else {
             return;
         };
-        // It may try again.
+        // It may try again. What it does not ask for, for example because it is in another area before its time
+        // to wait is over, it still does not get.
         if let Some(seats) = self.seats.of_phones.get_mut(&supi) {
-            seats.retain(|(_, seat)| *seat != Seat::None);
+            let asks_for = |slice: &Snssai| admission.request.slices.contains(slice);
+            seats.retain(|(slice, seat)| *seat != Seat::None || !asks_for(slice));
+        }
+        let full = self.full_for(id);
+        if admission.allowed.iter().any(|slice| full.contains(slice)) {
+            let full: Vec<_> = full.into_iter().collect();
+            return self.admit_without(id, supi, admission, &full, k_gnb, ctx);
         }
         self.admit_to(id, supi, admission, k_gnb, ctx);
     }
@@ -257,12 +265,9 @@ impl Amf {
             request.refused_slices.sort_by_key(|refused| refused.slice);
         }
         if allowed.is_empty() {
-            // The default slices that have room (TS 23.502 §4.2.11.2, step 4). They may have to be asked
-            // for too, which ends because each can be full only once.
-            let is_full = self.full_for(id);
-            let mut available = self.slices_at(id);
-            available.retain(|slice| !is_full.contains(slice));
-            *allowed = subscribed.select(&[], &available);
+            // The default slices, if they are never full (TS 24.501 §4.6.2.5 b).
+            let available = self.slices_at(id);
+            *allowed = slices::choose(subscribed, &[], &available, self.config.nsacf.as_ref());
         }
         self.admit_to(id, supi, admission, k_gnb, ctx);
     }

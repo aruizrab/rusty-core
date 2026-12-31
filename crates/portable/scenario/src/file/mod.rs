@@ -535,6 +535,7 @@ pub(crate) fn parse_with_hints(yaml: &str) -> Result<(Scenario, Vec<Problem>), V
     file.reach_hints(&mut hints);
     file.contract_hints(&mut hints);
     file.flow_hints(&mut hints);
+    file.admission_hints(&mut hints);
     let chosen = file.chosen_kinds();
     let (serving, admission) = (file.serving_priority(), file.admission_priority());
     let guaranteed: Vec<_> = file.guaranteed().collect();

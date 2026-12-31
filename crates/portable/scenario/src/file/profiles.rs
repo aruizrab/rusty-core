@@ -445,6 +445,11 @@ impl<'a> PortionFile<'a> {
         slice.map(|slice| slice.value)
     }
 
+    /// Whether they ask for slices when they register.
+    pub(super) fn requests_slices(&self) -> bool {
+        self.either(|keys| &keys.requested_slices).is_some()
+    }
+
     /// Which contracts they have, if a key says it. That of the group is for all its phones together,
     /// and that of a profile for all phones with it.
     pub(super) fn contract(&self) -> Option<&'a Spanned<MixFile<Name>>> {

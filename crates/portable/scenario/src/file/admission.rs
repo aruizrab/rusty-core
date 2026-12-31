@@ -64,4 +64,33 @@ impl File {
             }
         }
     }
+    /// Says which phones never get a slice, because phones are counted in their default one and they ask for none
+    /// (TS 24.501 §5.5.1.2.4).
+    pub(super) fn admission_hints(&self, hints: &mut Problems) {
+        let Some(nsacf) = &self.network.nsacf else {
+            return;
+        };
+        let first = self.network.slices.value.first().map(|slice| slice.value);
+        let phones = self.phones.values();
+        let phones = phones
+            .filter(|phone| phone.requested_slices.is_none())
+            .map(|phone| (phone.supi.referenced, first));
+        let groups = self.groups.values();
+        let portions = groups.flat_map(|group| group.portions(&self.profiles));
+        let portions = portions
+            .filter(|portion| !portion.requests_slices())
+            .map(|portion| (portion.at, portion.only_slice().or(first)));
+        for (at, slice) in phones.chain(portions) {
+            let limits = nsacf.slices.value.0.iter();
+            let mut counted = limits.filter(|(_, limits)| limits.value.phones.is_some());
+            if let Some((slice, _)) = counted.find(|(counted, _)| Some(counted.value) == slice) {
+                let slice = slice.value;
+                let message = format!(
+                    "the default slice {slice} has a limit for phones, so only those that ask for it get it: add \
+                     `requested_slices: [\"{slice}\"]`, or the core rejects these"
+                );
+                hints.add(at, message);
+            }
+        }
+    }
 }

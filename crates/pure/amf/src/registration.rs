@@ -693,7 +693,12 @@ impl Amf {
         available: &BTreeSet<Snssai>,
         ctx: &mut Ctx<'_, Self>,
     ) {
-        let allowed = subscribed.select(&request.slices, available);
+        let allowed = slices::choose(
+            subscribed,
+            &request.slices,
+            available,
+            self.config.nsacf.as_ref(),
+        );
         let in_network = slices::in_network(subscribed, &self.config.slices);
         request.refused_slices = slices::refused(&request.slices, &in_network, available);
         let admission = Admission::new(request, allowed, subscribed.clone());

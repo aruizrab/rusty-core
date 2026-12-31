@@ -150,10 +150,11 @@ impl Amf {
             // Until the phone confirms the answer, which can be lost.
             entitlement.is_in_doubt = true;
             let subscribed = &entitlement.subscribed;
+            let counted = self.config.nsacf.as_ref();
             // It may get slices that it did not ask for, but is only refused those that it asked for
             // (§5.5.1.3.4).
             let in_network = slices::in_network(subscribed, of_network);
-            let allowed = subscribed.select(&entitlement.wanted, available);
+            let allowed = slices::choose(subscribed, &entitlement.wanted, available, counted);
             return AfterUpdate {
                 default: slices::for_sessions(&allowed, subscribed),
                 refused: slices::refused(requested, &in_network, available),

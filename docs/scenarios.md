@@ -476,13 +476,15 @@ A slice needs one of the two. This is what happens when it is full:
 
 - A phone gets the other slices that it asked for, or its default slice if there are none. The core tells it that the slice is
   full (`TooManyPhones` in `SlicesRefused`), and how long to wait, between 32 and 62 seconds. That time is another
-  one for each phone. Then the phone asks again by itself, as often as needed.
+  one for each phone. Then the phone asks again by itself, as often as needed. Before that it does not get the slice, also
+  not in another tracking area.
+- A default slice with a limit for `phones` is only for phones that ask for it in `requested_slices` (TS 24.501 §5.5.1.2.4).
+  The core rejects a phone that could get nothing else. If it has no `requested_slices`, `validate` says so, and it does not
+  come back by itself.
 - If the phone asked for `requested_slices` and gets one of them later, it can lose the default slice that it had meanwhile,
   and its data sessions there end.
-- If the default slice is full too, or the phone has no `requested_slices` and all it could get is full, the core rejects it.
-  Without `requested_slices`, it does not come back by itself.
-- A data session that finds no room is refused with `InsufficientSliceResources`. The phone does not open another one there by
-  itself.
+- A data session that finds no room is refused with `InsufficientSliceResources`. The phone
+  [asks for it again](#sessions-that-a-phone-asks-for-again) later.
 - Phones without a connection count as long as the core has them registered, so one that vanished keeps its place until
   the core gives it up.
 
@@ -1672,7 +1674,7 @@ holds for every link of this kind, and each direction has all of it for itself:
 | `delay` | How long everything takes from when it is sent until it arrives. It can [vary](#delays-that-vary). This is the only key of `sbi` | No time |
 | `queue` | How much can wait. What finds no room is lost. On `n2` and `xn`, signaling is sent again later. At least `2kB` | No limit |
 
-`functions` has a key for each core function by its name: `amf`, `ausf`, `udm`, `smf`, `nssf`, `pcf`, `eir`, `upf`, or the
+`functions` has a key for each core function by its name: `amf`, `ausf`, `udm`, `smf`, `nssf`, `pcf`, `eir`, `nsacf`, `upf`, or the
 names of [several UPFs](#upfs-and-servers). It cannot name a function that the network does not have:
 
 | Key | Says | If absent |

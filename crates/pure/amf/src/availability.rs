@@ -27,6 +27,7 @@ use crate::{
     Amf, Event, Message, Timer,
     admission::Admission,
     phones::{Asked, Request, Step},
+    slices,
     waiting::LAST_EXPIRY,
 };
 
@@ -356,9 +357,11 @@ impl Amf {
         let supported = self.supported_at(id);
         let (mut allowed, missing): (Vec<_>, Vec<_>) =
             (selected.allowed.into_iter()).partition(|slice| supported.contains(slice));
+        let counted = self.config.nsacf.as_ref();
+        allowed = slices::without_counted(allowed, &request.slices, counted);
         if allowed.is_empty() {
             // The NSSF did not know that this gNB has none of them.
-            allowed = subscribed.select(&[], &self.slices_at(id));
+            allowed = slices::choose(subscribed, &[], &self.slices_at(id), counted);
         }
         let missing = missing.into_iter().filter(|it| request.slices.contains(it));
         let not_in_area = selected.not_in_area.into_iter().chain(missing);

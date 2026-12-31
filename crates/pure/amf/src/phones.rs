@@ -1567,6 +1567,12 @@ impl Phones {
         }
     }
 
+    /// Whether the NSACF is asked about a phone that registers or updates its registration.
+    pub(crate) fn is_being_admitted(&self, id: AmfUeNgapId) -> bool {
+        let phone = self.by_id.get(&id);
+        phone.is_some_and(|phone| matches!(phone.step, Step::Admission { .. }))
+    }
+
     /// How to call a phone without a connection: the temporary numbers that it may have, and the
     /// tracking area where it was last. That is its whole registration area, because the AMF
     /// gives a phone no other areas.
