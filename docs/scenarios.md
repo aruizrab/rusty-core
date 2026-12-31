@@ -1705,7 +1705,8 @@ as in a real network. So these are not checked:
   its way when the run ends.
 - **What a phone does shortly after it was told something else, or shortly before the end of the run.** If the two can
   disturb each other, such as `close_session` and `ping`, nothing about the phone is checked until it is told to register
-  again. The same is true if `network_deregister` meets something that a phone does by itself, such as waking up.
+  again. The same is true if `network_deregister` or `network_close_session` meets something that a phone does by itself,
+  such as waking up.
 - **A phone that opens or closes a data session while it goes to another gNB**, also if a `ping` makes it ask for the
   session again. The message can get lost between the two gNBs, and the phone asks again only after 16 s (T3580 and T3582, TS 24.501
   §10.3). Nothing is checked either, until it is told to register again.
@@ -1716,6 +1717,9 @@ as in a real network. So these are not checked:
 Shortly is 64 times the average delay plus 16 times the longest one, on the slowest interface: 640 ms if all messages need
 8 ms, and 8 s if they need 100 ms. To have everything checked, leave that much time at the start, between the steps of a phone, and at
 the end, and give moving phones a `register` now and then. `sim` does not say what it did not check.
+
+Delays can decide whether a phone sleeps at the moment of a step. If the network closes the data session of a sleeping phone, the
+phone does not hear of it, and a later `open_session` fails, with delays as without.
 
 A step that makes a delay longer with a share, such as `delay: "200%"`, counts as a limit, however short the
 delay is then. Give the delay itself to keep the check.

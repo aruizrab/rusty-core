@@ -74,8 +74,8 @@ pub struct Expected {
     /// When each phone was last told to open each session. Only with short delays.
     #[serde(with = "crate::pairs")]
     opened_lately: BTreeMap<(NodeId, PduSessionId), Time>,
-    /// When the core was last told to remove each phone. Only with short delays.
-    removed: BTreeMap<NodeId, Time>,
+    /// When the core was last told to remove each phone, or to end a session of it. Only with short delays.
+    changed_by_core: BTreeMap<NodeId, Time>,
 }
 
 /// What phones were told at this moment, because some of it has another effect if it comes at the
@@ -240,9 +240,14 @@ impl Expected {
                 self.uncount(node);
             }
         }
-        if matches!(order, Order::NetworkDeregister) && !self.settling.within().is_zero() {
-            // The core may get a request of the phone afterwards. Then the phone has to register anew.
-            self.removed.insert(node, time);
+        let is_by_core = matches!(
+            order,
+            Order::NetworkDeregister | Order::NetworkCloseSession(_)
+        );
+        if is_by_core && !self.settling.within().is_zero() {
+            // One part of the core may get a request of the phone before it hears of this. A phone that was removed has to
+            // register anew then, and one without its session may never hear of that.
+            self.changed_by_core.insert(node, time);
             if self.settling.is_changing(node, time) {
                 self.interrupt(node);
                 return;
@@ -352,10 +357,10 @@ impl Expected {
         }
         if let EventKind::Sent { message, .. } = &event.kind
             && matches!(message.with_keys(), Message::Uplink(Uplink::Connect { .. }))
-            && let Some(&removed) = self.removed.get(&event.node)
-            && self.settling.may_go_on(removed, event.time)
+            && let Some(&changed) = self.changed_by_core.get(&event.node)
+            && self.settling.may_go_on(changed, event.time)
         {
-            // It does not know yet that the core has removed it.
+            // It does not know yet what the core has done.
             self.interrupt(event.node);
         }
         let EventKind::Reported(Event::Phone(report)) = &event.kind else {
