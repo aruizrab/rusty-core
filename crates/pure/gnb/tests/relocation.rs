@@ -396,6 +396,15 @@ fn a_phone_that_only_says_where_it_is_rests_on() {
     bench.phone(PHONE, resume);
     assert_eq!(rests(&bench.run_until(after(100))), 1);
 
+    // Something came or went meanwhile.
+    let mut bench = asking_from(restful(), ResumeCause::Update);
+    xn::xn(&mut bench, OTHER_GNB, answer());
+    bench.run_until(after(1));
+    bench.phone(PHONE, from_phone(1));
+    assert_eq!(rests(&bench.amf(switched.clone())), 0);
+    assert_eq!(rests(&bench.run_until(after(20))), 0);
+    assert_eq!(rests(&bench.run_until(after(60))), 1);
+
     let mut bench = asking_from(restful(), ResumeCause::Called);
     xn::xn(&mut bench, OTHER_GNB, answer());
     assert_eq!(rests(&bench.amf(switched)), 0);

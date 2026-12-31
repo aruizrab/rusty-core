@@ -90,9 +90,10 @@ pub(crate) struct FromXn {
     pub(crate) failed: Vec<SessionItem>,
     /// Once the phone is here.
     pub(crate) switch: Option<Switch>,
-    /// Whether the phone, which rested, only says where it is, and can rest again once the path is switched.
+    /// When the phone came, if it rested and only says where it is. Then it can rest again once the path
+    /// is switched.
     #[serde(default)]
-    pub(crate) rests_on: bool,
+    pub(crate) rests_on: Option<Time>,
 }
 
 /// The AMF was asked to switch the path.
@@ -400,7 +401,7 @@ impl Gnb {
             source_id,
             failed: failed.into_iter().flatten().collect(),
             switch: None,
-            rests_on: false,
+            rests_on: None,
         };
         self.handovers.from_xn.insert(ran_ue_id, from);
         let answer = HandoverRequestAcknowledge {
@@ -717,7 +718,8 @@ impl Gnb {
                 self.let_go(connection, session, cause, ctx);
             }
         }
-        if from.rests_on {
+        let last_used = self.connections.last_used(ran_id);
+        if from.rests_on.is_some_and(|came| last_used <= Some(came)) {
             // Its timer goes on. If the phone cannot rest now, it may do so then.
             self.let_rest(ran_id, true, ctx);
         }

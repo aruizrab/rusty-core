@@ -254,7 +254,7 @@ impl Gnb {
             source_id: response.source_id,
             failed: failed.into_iter().flatten().collect(),
             switch: None,
-            rests_on: fetch.cause == ResumeCause::Update,
+            rests_on: (fetch.cause == ResumeCause::Update).then(|| ctx.now()),
         };
         self.handovers.from_xn.insert(id, from);
         let sessions = admitted.into_iter().map(|it| AddressForSession {

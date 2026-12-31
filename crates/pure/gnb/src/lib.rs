@@ -613,14 +613,16 @@ impl Gnb {
                 self.stop_fetching(phone, ctx);
                 self.hears_nothing(phone, ctx);
             }
-            Uplink::Release => {
-                self.stop_fetching(phone, ctx);
-                // Often there is no connection any more, because the phone did not hear that the
-                // gNB ended it.
-                self.leave_phone(phone, CauseRadioNetwork::RadioConnectionWithUeLost, ctx);
-                self.lose(phone, ReleaseReason::PhoneLost, ctx);
-            }
+            Uplink::Release => self.phone_releases(phone, ctx),
         }
+    }
+
+    /// A phone gives its connection up.
+    fn phone_releases(&mut self, phone: NodeId, ctx: &mut Ctx<'_>) {
+        self.stop_fetching(phone, ctx);
+        // Often there is no connection any more, because the phone did not hear that the gNB ended it.
+        self.leave_phone(phone, CauseRadioNetwork::RadioConnectionWithUeLost, ctx);
+        self.lose(phone, ReleaseReason::PhoneLost, ctx);
     }
 }
 
