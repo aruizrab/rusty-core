@@ -35,8 +35,8 @@ use rusty_core_codec::{
 };
 use rusty_core_crypto::{TargetCell, key};
 use rusty_core_gnb::{
-    Command, Config, Downlink, DropReason, Event, Message, Neighbor, ReleaseReason, ResumeCause,
-    Uplink, WhyNoHandover, cell_identity,
+    Command, Config, Downlink, DropReason, Event, Message, ReleaseReason, ResumeCause, Uplink,
+    WhyNoHandover, cell_identity,
 };
 use rusty_core_node::{NodeId, Time};
 use rusty_core_types::{GnbId, Qfi, STmsi, Teid};
@@ -274,22 +274,13 @@ fn a_last_gnb_can_refuse() {
 /// The identity of a phone has only the last 20 bits of the number of its gNB.
 #[test]
 fn several_gnbs_can_be_the_last_one() {
-    let similar = Neighbor {
-        id: GnbId::new(0x10_0002, 24).unwrap(),
-        ..xn::other(3)
-    };
-    let neighbors = [(OTHER_GNB, xn::other(2)), (THIRD_GNB, similar)];
-    let config = Config {
-        neighbors: neighbors.into(),
-        ..config()
-    };
     let failure = RetrieveUeContextFailure {
         target_id: UeXnapId(0),
         cause: Some(radio(CauseRadioNetwork::UeContextIdNotKnown)),
         diagnostics: None,
     };
     let refused_once = || {
-        let mut bench = asking_from(xn::connected_as(config.clone()), ResumeCause::Data);
+        let mut bench = asking_from(xn::with_similar_neighbors(true), ResumeCause::Data);
         let did = xn::xn(&mut bench, OTHER_GNB, failure.clone());
         assert_eq!(did, asks_at(THIRD_GNB, UeXnapId(0)));
         // It has said so already.
@@ -313,7 +304,7 @@ fn several_gnbs_can_be_the_last_one() {
     assert_eq!(bench.run_until(after(1)), cannot());
 
     // One that is not connected is not asked.
-    let mut bench = asking_from(xn::connected_to(&[OTHER_GNB], config), ResumeCause::Data);
+    let mut bench = asking_from(xn::with_similar_neighbors(false), ResumeCause::Data);
     assert_eq!(xn::xn(&mut bench, OTHER_GNB, failure.clone()), cannot());
 }
 
