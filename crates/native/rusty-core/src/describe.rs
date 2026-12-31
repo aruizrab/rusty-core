@@ -269,23 +269,40 @@ fn message_name(message: &Message) -> String {
         Message::SmfCommand(smf::Command::ReleaseSession { session, cause, .. }) => {
             format!("command to end session {session} of a phone ({cause:?})")
         }
-        Message::PcfCommand(pcf::Command::Change { slice, change }) => {
-            format!(
-                "command to change the policy for slice {slice}: {}",
-                policy(change)
-            )
-        }
-        Message::PcfCommand(pcf::Command::Revert { slice }) => {
-            format!("command to end the change for slice {slice}")
-        }
-        Message::PcfCommand(pcf::Command::LimitPhones(limit)) => {
-            format!("command to limit each phone: {}", limit_of_phones(limit))
-        }
-        Message::PcfCommand(pcf::Command::EndLimit) => {
-            "command to end the limit for phones".to_owned()
-        }
+        Message::PcfCommand(command) => pcf_command_name(command),
         Message::GnbCommand(command) => gnb_command_name(command),
         Message::NssfCommand(command) => nssf_command_name(command),
+    }
+}
+
+fn pcf_command_name(command: &pcf::Command) -> String {
+    match command {
+        pcf::Command::Change { slice, change } => format!(
+            "command to change the policy for slice {slice}: {}",
+            policy(change)
+        ),
+        pcf::Command::Revert { slice } => format!("command to end the change for slice {slice}"),
+        pcf::Command::LimitPhones(limit) => {
+            format!("command to limit each phone: {}", limit_of_phones(limit))
+        }
+        pcf::Command::EndLimit => "command to end the limit for phones".to_owned(),
+        pcf::Command::AddAllowance { allowance, .. } => format!(
+            "command to count the data of a new phone, which includes {} octets",
+            allowance.included
+        ),
+        pcf::Command::AddData { amount, .. } => {
+            format!("command to add {amount} octets of data to a phone")
+        }
+        pcf::Command::UseUpData { amount: None, .. } => {
+            "command to take the data that is left from a phone".to_owned()
+        }
+        pcf::Command::UseUpData {
+            amount: Some(amount),
+            ..
+        } => format!("command to take {amount} octets of data from a phone"),
+        pcf::Command::RenewData { .. } => {
+            "command to begin a new period of data for a phone".to_owned()
+        }
     }
 }
 
@@ -1009,6 +1026,23 @@ fn pcf_event(event: &pcf::Event, names: &BTreeMap<NodeId, String>) -> String {
         pcf::Event::LimitRefused { error, .. } => {
             format!("could not change the limit of a phone: {error:?}")
         }
+        pcf::Event::ChangeUnanswered { session, .. } => format!(
+            "got no answer about session {session} of a phone, which may still go by what counted before"
+        ),
+        pcf::Event::LimitUnanswered { .. } => {
+            "got no answer about the limit of a phone, which may still have the one before"
+                .to_owned()
+        }
+        pcf::Event::DataUsedUp { .. } => "noticed that a phone has used up its data".to_owned(),
+        pcf::Event::DataAdded { amount, left, .. } => {
+            format!("added {amount} octets of data to a phone, which now has {left}")
+        }
+        pcf::Event::DataTaken { amount, left, .. } => {
+            format!("took {amount} octets of data from a phone, which now has {left}")
+        }
+        pcf::Event::PeriodBegan { included, .. } => {
+            format!("began a new period for a phone, which now has {included} octets of data")
+        }
         pcf::Event::AmfRefused(error) => format!("refused a request: {error:?}"),
         pcf::Event::Refused(error) => format!("refused a request: {error:?}"),
         pcf::Event::Ignored => "ignored a message that it does not expect".to_owned(),
@@ -1261,6 +1295,17 @@ fn upf_event(event: &upf::Event, names: &BTreeMap<NodeId, String>) -> String {
                 rate::Way::Uplink => "send",
                 rate::Way::Downlink => "receive",
             }
+        ),
+        upf::Event::Stopped {
+            session,
+            way,
+            amount,
+            ..
+        } => format!(
+            "dropped {} {} the phone of session {:#x}, for which nothing may pass now",
+            size(*amount),
+            from_or_for(*way),
+            session.0,
         ),
         upf::Event::UnreadableTunnelPacket(error) => {
             format!("got a tunnel packet it cannot read: {error}")

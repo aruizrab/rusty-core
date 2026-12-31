@@ -39,7 +39,7 @@ mod user_plane;
 mod value;
 mod yaml;
 
-pub use contracts::{Contract, ContractMix, Contracts, Rates};
+pub use contracts::{Contract, ContractMix, Contracts, FirstRenewal, IncludedData, Rates, Then};
 pub use events::{
     EXCHANGES, EventInterface, EventPattern, Exchange, Kind, REPORTS, Reports, SeenKind,
 };
@@ -393,6 +393,12 @@ pub enum Action {
     ChangeTraffic(Option<GroupTraffic>),
     /// The phone goes on with its own traffic, whatever steps had changed.
     ResumeHabits,
+    /// The phone may use this many more octets before its included data counts as used up.
+    AddData(u64),
+    /// This many octets of its data are gone, or all that is left.
+    UseUpData(Option<u64>),
+    /// A new period of its data begins.
+    RenewData,
     /// The phone does what no honest one does. Until it registers again, nobody can say in
     /// which state it is.
     Misbehave(Misbehavior),

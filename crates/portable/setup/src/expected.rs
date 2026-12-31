@@ -113,6 +113,7 @@ impl Told {
             | Order::ChangeTraffic { .. }
             | Order::NetworkDeregister
             | Order::NetworkCloseSession(_)
+            | Order::ChangeData(_)
             | Order::Misbehave { .. } => Self::Other,
         }
     }
@@ -163,8 +164,8 @@ impl Expected {
         (node, asks_at_once): (NodeId, bool),
         order: &Order,
     ) {
-        if matches!(order, Order::Move { .. }) {
-            // It changes nothing for its registration and sessions.
+        if matches!(order, Order::Move { .. } | Order::ChangeData(_)) {
+            // Neither its registration nor its sessions depend on that.
             return;
         }
         if let Order::ChangeTraffic { .. } | Order::Phone(Command::EndTraffic { .. }) = order {
@@ -242,7 +243,8 @@ impl Expected {
                 | Command::EndTraffic { .. },
             )
             | Order::Move { .. }
-            | Order::ChangeTraffic { .. } => {}
+            | Order::ChangeTraffic { .. }
+            | Order::ChangeData(_) => {}
             Order::Phone(Command::Misbehave { .. }) | Order::Misbehave { .. } => {
                 self.expect_anything(node);
             }

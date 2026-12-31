@@ -1153,7 +1153,7 @@ impl Gnb {
         let confirm = SNodeChangeConfirm {
             first_id: before.first_id,
             second_id: before.second_id,
-            moved: (!back.is_empty()).then_some(AfterChange(back)),
+            moved: (!back.is_empty()).then(|| AfterChange::from(back)),
             diagnostics: None,
         };
         send_xn(before.gnb, confirm, ctx);

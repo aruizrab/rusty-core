@@ -318,6 +318,7 @@ impl Amf {
             ctx.emit(|| Event::PathSwitched { phone: id, gnb });
             self.resume_deliveries(id, ctx);
             if let Some(supi) = self.phones.supi(id) {
+                self.report_new_place(id, supi, ctx);
                 self.finish_activation(id, supi, ctx);
             }
             return;
