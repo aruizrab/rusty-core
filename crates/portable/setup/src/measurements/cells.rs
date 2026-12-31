@@ -29,12 +29,12 @@ struct OfGnb {
     /// The phones that use its radio. Those that rest do not.
     phones: BTreeSet<NodeId>,
     connected: Gauge,
-    /// Phones that it turned away.
-    rejected: Counter,
+    /// Phones that it turned away, from the first one on.
+    rejected: Option<Counter>,
     #[serde(with = "pairs")]
     sessions_not_set_up: BTreeMap<Cause, Counter>,
-    /// Packets that a UPF sent and that did not get here.
-    lost: Counter,
+    /// Packets that a UPF sent and that did not get here, from the first one on.
+    lost: Option<Counter>,
 }
 
 impl Cells {
@@ -61,7 +61,10 @@ impl Cells {
                 of.phones.remove(phone);
                 of.count_phones(now);
             }
-            gnb::Event::PhoneRejected { .. } => self.of(gnb).rejected.add(1, now),
+            gnb::Event::PhoneRejected { .. } => {
+                let rejected = &mut self.of(gnb).rejected;
+                rejected.get_or_insert_default().add(1, now);
+            }
             gnb::Event::SessionNotSetUp { cause, .. } => {
                 let failures = &mut self.of(gnb).sessions_not_set_up;
                 failures.entry(*cause).or_default().add(1, now);
@@ -78,7 +81,7 @@ impl Cells {
     pub(super) fn lost(&mut self, gnb: NodeId, packets: u64, now: Now) {
         // One that is not simulated counts for itself.
         if let Some(of) = self.gnbs.get_mut(&gnb) {
-            of.lost.add(packets, now);
+            of.lost.get_or_insert_default().add(packets, now);
         }
     }
 
@@ -107,14 +110,18 @@ impl OfGnb {
         let (mean, max) = self.connected.close(start, end);
         add(Measurement::ConnectionsMean, Part::Whole, mean);
         add(Measurement::ConnectionsMax, Part::Whole, max);
-        let rejected = self.rejected.close();
-        add(Measurement::ConnectionsRejected, Part::Whole, rejected);
+        for (what, counter) in [
+            (Measurement::ConnectionsRejected, &mut self.rejected),
+            (Measurement::PacketsLostToGnb, &mut self.lost),
+        ] {
+            if let Some(counter) = counter {
+                add(what, Part::Whole, counter.close());
+            }
+        }
         for (cause, failures) in &mut self.sessions_not_set_up {
             let part = Part::NotSetUp(*cause);
             add(Measurement::SetupFailures, part, failures.close());
         }
-        let lost = self.lost.close();
-        add(Measurement::PacketsLostToGnb, Part::Whole, lost);
     }
 }
 

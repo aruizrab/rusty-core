@@ -5,7 +5,7 @@
     reason = "clippy.toml allows it in tests, but not in what tests call"
 )]
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
 use rusty_core_dataset::{CurrentMetrics, Recorder};
@@ -293,7 +293,10 @@ fn unreadable_packets_are_lost_too() {
 #[test]
 fn the_connections_of_each_gnb_are_measured() {
     let run = run(CROWDED);
-    assert_eq!(run.sum("town", "RRC.ConnEstabFailCause.NetworkReject"), 0);
+    let rows = run.measured.iter();
+    let mut rejecting = rows.filter(|row| row["name"] == "RRC.ConnEstabFailCause.NetworkReject");
+    // Where that never happens, no row says so.
+    assert!(rejecting.all(|row| row["node"] == "village"));
     let rejected = run.events.iter();
     let rejected = rejected.filter(|row| row["name"] == "PhoneRejected");
     let rejected = rejected.inspect(|row| assert_eq!(row["node"], "village"));
@@ -362,12 +365,15 @@ fn prometheus_gets_the_values_of_the_last_interval() {
     for yaml in [PING, TRAFFIC, FAULTS] {
         let run = run(yaml);
         assert!(run.pages.len() > 3);
+        // A counter that begins later has a 0 in the file for the time before, which nobody knew then.
+        let mut names = BTreeSet::new();
+        let samples = run.metrics.lines().filter(|line| !line.starts_with('#'));
+        let first = samples.filter(|line| names.insert(line.split(' ').next()));
+        let begins: BTreeSet<_> = first.filter(|line| line.contains("_total{")).collect();
         for (page, second) in run.pages.iter().zip(1..) {
             let time = format!(" {second}.000000000");
-            let recorded = run
-                .metrics
-                .lines()
-                .filter_map(|line| line.strip_suffix(&time));
+            let recorded = run.metrics.lines().filter(|line| !begins.contains(line));
+            let recorded = recorded.filter_map(|line| line.strip_suffix(&time));
             let recorded: Vec<_> = recorded.collect();
             assert!(recorded.len() > 10);
             let shown = page.lines().filter(|line| !line.starts_with('#'));

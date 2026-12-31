@@ -612,8 +612,8 @@ What happens at the end of an interval still belongs to it, and not to the next 
 the start of the run belongs to the first. The last interval ends with the run and can be shorter.
 
 A time has no row if nothing was timed in the interval, and a failure has none before the first with
-its cause. The rows about handovers of a gNB begin with its first one. Everything else has a row for each interval,
-also if it is 0.
+its cause. The rows about handovers of a gNB begin with its first one, and so do those about phones that it turned away
+and about packets that it lost. Everything else has a row for each interval, also if it is 0.
 
 What differs from TS 28.552, or is easy to misread:
 
