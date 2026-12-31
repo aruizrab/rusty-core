@@ -13,7 +13,7 @@ use rusty_core_codec::pfcp::{
     PhoneAddress, PhoneTraffic, QerId, RemoveBar, RemoveFar, RemovePdr, RemoveQer, RemoveUrr,
     SourceInterface, Tunnel, UpdateBar, UpdateFar, UpdatePdr, UpdateQer, UrrId,
 };
-use rusty_core_types::{SmallMap, Teid};
+use rusty_core_types::{Gather as _, SmallMap, Teid};
 use serde::{Deserialize, Serialize};
 
 use crate::filter::Filter;
@@ -45,7 +45,7 @@ impl Rules {
             LocalTunnel::Given(tunnel) => Some(tunnel.teid),
             LocalTunnel::Choose { .. } => None,
         });
-        teids.collect()
+        teids.gather()
     }
 
     /// Whether the detection rule says nothing but which tunnel it is about, and is the only one
@@ -90,7 +90,7 @@ impl Rules {
         let headers = to_gnbs.filter_map(|forwarding| forwarding.outer_header);
         headers
             .filter_map(|OuterHeaderCreation(tunnel)| Some((tunnel.addresses.v4()?, tunnel.teid)))
-            .collect()
+            .gather()
     }
 
     /// The addresses of the gNBs that get packets from the data network.
@@ -110,7 +110,7 @@ impl Rules {
         phones
             .filter(|phone| phone.direction == Direction::Destination)
             .filter_map(given_address)
-            .collect()
+            .gather()
     }
 
     /// The addresses of all gNBs that a tunnel of the session leads to: those above, also while they
