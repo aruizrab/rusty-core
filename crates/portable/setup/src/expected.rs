@@ -5,7 +5,7 @@ use std::slice;
 use std::time::Duration;
 
 use rusty_core_gnb::Uplink;
-use rusty_core_node::{EventKind, NodeId, RunEvent, Time};
+use rusty_core_node::{EventId, EventKind, NodeId, RunEvent, Time};
 use rusty_core_scenario::{Phone, Scenario, What};
 use rusty_core_types::{Gather as _, PduSessionId, Snssai};
 use rusty_core_ue::{self as ue, Command};
@@ -46,9 +46,9 @@ pub struct Expected {
     /// The phones of which nobody can say how much of their traffic arrives, because they left the
     /// network, lost the data session or misbehaved while they had some, or before it started.
     pub uncounted_traffic: BTreeSet<NodeId>,
-    /// How often each phone could not do what it was told because orders to it met on their way, or because it came
-    /// too early.
-    pub cut_off: BTreeMap<NodeId, u64>,
+    /// The reports of phones that could not do what they were told because orders met on their way, or because they
+    /// came too early.
+    pub cut_off: BTreeSet<EventId>,
     /// The steps that never began although they are not optional, and why.
     pub missed: BTreeMap<String, Missing>,
     /// The steps that the end of the run cut short although they are not optional, and how many
@@ -315,7 +315,7 @@ impl Expected {
                 self.interrupt(phone);
             }
             if settling::is_undone(report) && self.has_met(phone, report, event.time) {
-                *self.cut_off.entry(phone).or_default() += 1;
+                self.cut_off.insert(event.id);
             }
         }
     }
@@ -513,7 +513,7 @@ mod tests {
         traffic::IpPacket,
     };
     use rusty_core_gnb as gnb;
-    use rusty_core_node::{EventId, Input, Observed};
+    use rusty_core_node::{Input, Observed};
 
     use super::*;
 
@@ -644,7 +644,7 @@ mod tests {
             });
         }
         assert_eq!(is_open(&expected), [false, true]);
-        assert_eq!(expected.cut_off, BTreeMap::new());
+        assert_eq!(expected.cut_off, BTreeSet::new());
     }
 
     /// What the phone reports after these orders, if it takes one second until everything is done.
@@ -700,8 +700,8 @@ mod tests {
         ] {
             let what = format!("{orders:?}, {report:?}");
             let expected = reports(orders, [report]);
-            let count = expected.cut_off.get(&PHONE).copied();
-            assert_eq!(count, is_explained.then_some(1), "{what}");
+            let explained = is_explained.then(EventId::default);
+            assert_eq!(expected.cut_off, explained.into_iter().collect(), "{what}");
         }
     }
 

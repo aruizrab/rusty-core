@@ -480,6 +480,30 @@ fn what_went_wrong_before_is_no_problem_of_it() {
     assert_eq!(part["checks"]["steps"]["result"], "passed", "{part}");
 }
 
+/// Orders to the phone met before, but it was told to register again since then.
+#[test]
+fn what_met_before_excuses_nothing_in_it() {
+    let limits = "\nlimits: {links: {n2: {delay: 4ms}}}\ntimeline:
+  met-1: {at: 3200ms, who: phone-1, do: close_session}
+  met-2: {at: 3210ms, who: phone-1, do: ping}
+  new: {at: 4s, who: phone-1, do: register}
+  late: {at: 4600ms, who: phone-1, do: ping}";
+    let mut run = Run::new(&everything(PING).replace("\ntimeline:", limits));
+    run.record();
+    run.play_to(4100);
+    run.record();
+    run.play_to(5000);
+    let [whole, part] = [Rest::Never; 2].map(|rest| json(&run.finish(rest), "validation.json"));
+    let problems = serde_json::json!(["phone-1 could not send a ping at 4.600000000 s"]);
+    // The example has another ping before the phone registers again.
+    let notes = "phone-1 could not send a ping at 3.210000000 s, 2 times in all";
+    let notes = serde_json::json!([notes]);
+    assert_eq!(whole["checks"]["steps"]["problems"], problems);
+    assert_eq!(whole["checks"]["steps"]["notes"], notes);
+    assert_eq!(part["checks"]["steps"]["problems"], problems);
+    assert_eq!(part["checks"]["steps"]["notes"], serde_json::json!([]));
+}
+
 /// The scenario of a ping with more steps, and a recording from this time on.
 fn part_with(steps: &str, from: u64) -> Dataset<Vec<u8>> {
     let yaml = everything(PING).replace("\ntimeline:", &format!("\ntimeline:\n{steps}"));

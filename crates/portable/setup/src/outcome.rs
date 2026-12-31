@@ -5,7 +5,7 @@ use std::{fmt, net::Ipv4Addr};
 
 use rusty_core_codec::{nas::sm::PduAddress, traffic::Amount};
 use rusty_core_gnb::Gnb;
-use rusty_core_node::{NodeId, Time};
+use rusty_core_node::NodeId;
 use rusty_core_types::{Gather as _, PduSessionId};
 use rusty_core_ue::{Phone, TrafficCounts};
 
@@ -119,7 +119,7 @@ fn outcome(simulation: &Simulation) -> (Totals, Vec<String>) {
             AnyNode::Gnb(gnb) => {
                 totals.gnbs += 1;
                 totals.connected += u32::from(gnb.is_ready());
-                if !expected.settling.may_go_on(Time::ZERO, now) {
+                if !expected.settling.is_connecting(now) {
                     failed.extend(missing_links(gnb, &name(), names));
                 }
             }

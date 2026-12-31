@@ -335,6 +335,10 @@ impl Simulation {
             }),
         };
         let event = self.sim.announce(change, observer);
+        if !neighbors.is_empty() {
+            let now = self.sim.now();
+            self.sim.hook_mut().expected.settling.connect(now);
+        }
         for (gnb, command) in neighbors {
             let command = Message::GnbCommand(command);
             (self.sim).send_because(Some(event), [TIMELINE, gnb], command, observer);

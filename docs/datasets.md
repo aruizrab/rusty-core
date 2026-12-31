@@ -139,7 +139,7 @@ missing, so:
     arrives, and the old one ends later. In `from_gnb_teid` the new gNB gets what still reaches the old one. A connection also stays
     for a moment after its phone is gone. `phone` is missing if neither the gNB nor the AMF knows who it is.
   - `passed_on` has the tunnels in which packets still reach the old `gnb` of a `phone` (`gnb_teid`), and where that one sends them:
-    `to` the new gNB, or to a UPF that knows the way.
+    `to` the new gNB, or to a UPF that knows the way. `phone` is missing if the old gNB does not know who it is.
   - `network_sessions` has each data session of an `smf`, or of a UPF for this SMF: whose it is (`phone`, `number`), its `address`,
     `data_network` and `slice`, what the functions of the core call it between them (`context`), and what N4 does (`n4`), with the tunnels in which the UPF gets
     its packets (`upf_teids`) and sends them `to_gnbs`. It belongs to the entry in `phones` with the same `phone`, `number` and `address`. If there is none, the phone
@@ -208,7 +208,7 @@ What a phone could not do is only a `note` if something that had happened by the
 - The network had [limits](scenarios.md#limits-of-the-network), from the start or because of a step that had begun. Only [short
   delays](scenarios.md#runs-with-short-delays) do not count.
 - With a short delay, two orders to the phone had met on the way, the core had removed it while it signaled, or it had come
-  before the network was ready, since it was last told to register. If it also could not do something before that for which there is no reason in this list, all of it is a problem.
+  before the network was ready, since it was last told to register.
 - The phone had [misbehaved](scenarios.md#misbehaving-phones) since it was last told to register, or at that moment. That it had nothing
   to replay still counts.
 - Its slice had [gone away](scenarios.md#slices-that-go-away), in any tracking area.

@@ -1597,6 +1597,7 @@ as in a real network. So these are not checked:
 - **What a phone does shortly after it was told something else, or shortly before the end of the run.** If the two can
   disturb each other, such as `close_session` and `ping`, nothing about the phone is checked until it is told to register
   again. The same is true if `network_deregister` meets something that a phone does by itself, such as waking up.
+- **Whether the gNBs are connected**, shortly after the start, or after you added the first phones that move.
 - **A phone that comes before the network is ready**, shortly after the start. Its gNB turns it away until it
   has reached the core, and the phone tries again after 10 s. Then too, nothing is checked until it is told to register again.
 

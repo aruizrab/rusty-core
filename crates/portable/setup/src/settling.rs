@@ -29,6 +29,8 @@ pub(crate) struct Settling {
     /// How long it can take until everything is done that follows from an order. Zero without delays, and then nothing
     /// is remembered here.
     within: Duration,
+    /// When gNBs last began to connect to each other: at the start, or since phones that move were added.
+    connecting: Time,
     /// When each phone last exchanged signaling with a gNB.
     signaled: BTreeMap<NodeId, Time>,
     /// Who got each address last.
@@ -54,6 +56,16 @@ impl Settling {
     /// The phones have these addresses already.
     pub(crate) fn know(&mut self, addresses: impl IntoIterator<Item = (Ipv4Addr, NodeId)>) {
         self.addresses.extend(addresses);
+    }
+
+    /// gNBs begin to connect to each other now.
+    pub(crate) const fn connect(&mut self, now: Time) {
+        self.connecting = now;
+    }
+
+    /// Whether gNBs may still be connecting to the core or to each other.
+    pub(crate) fn is_connecting(&self, now: Time) -> bool {
+        self.may_go_on(self.connecting, now)
     }
 
     /// Whether something may still go on that began then.
@@ -413,6 +425,17 @@ mod tests {
             network.get(500, node, from, &message);
             assert_eq!(network.report(500, node, &dropped), None, "{dropped:?}");
         }
+    }
+
+    #[test]
+    fn gnbs_connect_for_a_while() {
+        let at = |millis: u64| Time::from_nanos(millis * 1_000_000);
+        let mut network = Network::new();
+        assert!(network.0.is_connecting(at(1000)));
+        assert!(!network.0.is_connecting(at(1001)));
+        network.0.connect(at(5000));
+        assert!(network.0.is_connecting(at(6000)));
+        assert!(!network.0.is_connecting(at(6001)));
     }
 
     /// The UPF gives up what waited when the SMF tells it to, so long after the packet came.

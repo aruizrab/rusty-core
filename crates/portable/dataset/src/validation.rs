@@ -5,7 +5,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use rusty_core_node::{EventKind, FaultEffect, NodeId, RunEvent, Time};
+use rusty_core_node::{EventId, EventKind, FaultEffect, NodeId, RunEvent, Time};
 use rusty_core_scenario::{LimitChange, NamedStep, Scenario};
 use rusty_core_setup::{Event, Message, Simulation, StepEvent, Timer, phone_supi};
 use rusty_core_types::Snssai;
@@ -87,6 +87,9 @@ struct Excuses {
     misbehaved: bool,
     /// How many of the slices that have gone away had done so.
     gone: usize,
+    /// The report itself, if none of these is the reason, and it is about an order. With short delays, only the
+    /// simulation knows whether this order met another one.
+    alone: Option<EventId>,
 }
 
 /// What has to be remembered of a run.
@@ -181,17 +184,23 @@ impl Seen {
                 }
                 _ => {}
             },
-            EventKind::Reported(Event::Phone(report)) => self.phone(event.node, event.time, report),
+            EventKind::Reported(Event::Phone(report)) => {
+                self.phone(event.node, (event.id, event.time), report);
+            }
             _ => {}
         }
     }
 
-    fn phone(&mut self, phone: NodeId, time: Time, report: &ue::Event) {
+    fn phone(&mut self, phone: NodeId, (id, time): (EventId, Time), report: &ue::Event) {
         if let Some(undone) = Undone::of(report) {
+            let struck = self.limited || !self.struck.is_empty();
+            let misbehaved = self.misbehaved.contains(&phone);
+            let is_order = !matches!(undone, Undone::Burst | Undone::Replay);
             let excuses = Excuses {
-                struck: self.limited || !self.struck.is_empty(),
-                misbehaved: self.misbehaved.contains(&phone),
+                struck,
+                misbehaved,
                 gone: self.gone.len(),
+                alone: (is_order && !struck && !misbehaved).then_some(id),
             };
             let entry = self.undone.entry((phone, undone, excuses));
             entry.or_insert((time, 0)).1 += 1;
@@ -332,7 +341,6 @@ impl Seen {
             }
         }
         let expected = end.expected();
-        // With short delays, some of it met a change on the way. If there is more than that, all of it is a problem.
         // Nobody can say what a phone can do once it has misbehaved, or its slice has gone. That it has nothing to
         // replay is about the step itself. Nobody is told to send a burst, so it is no step that a phone does not
         // send one.
@@ -344,23 +352,22 @@ impl Seen {
                 || (excuses.misbehaved && undone != Undone::Replay)
                 || slice.is_some_and(|slice| gone.contains(&slice))
         };
-        let mut orders: BTreeMap<NodeId, u64> = BTreeMap::new();
-        for (&(node, undone, excuses), &(_, times)) in &self.undone {
-            if undone != Undone::Replay && !is_excused(node, undone, excuses) {
-                *orders.entry(node).or_default() += times;
-            }
-        }
-        let is_cut_off = |node| {
-            let cut_off = expected.cut_off.get(&node).copied().unwrap_or_default();
-            cut_off > 0 && orders.get(&node).is_none_or(|&all| all <= cut_off)
-        };
+        let mut found: BTreeMap<_, (Time, u64)> = BTreeMap::new();
         for (&(node, undone, excuses), &(first, times)) in &self.undone {
+            let has_met = excuses
+                .alone
+                .is_some_and(|id| expected.cut_off.contains(&id));
+            let is_open = is_excused(node, undone, excuses) || has_met;
+            let alone = None;
+            let kind = (node, undone, Excuses { alone, ..excuses }, is_open);
+            // They come in the order in which they happened.
+            found.entry(kind).or_insert((first, 0)).1 += times;
+        }
+        for ((node, undone, _, is_open), (first, times)) in found {
             // The core is not to serve these, so they cannot do most of what they are told.
             if expected.is_refused(node) {
                 continue;
             }
-            let is_open =
-                is_excused(node, undone, excuses) || (is_cut_off(node) && undone != Undone::Replay);
             let found = if is_open { &mut notes } else { &mut problems };
             found.add(|| {
                 let (node, text) = (node_name(names, node), undone.text());
