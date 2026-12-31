@@ -604,6 +604,8 @@ impl Timeline {
             | Happens::Ends(_)
             | Happens::Opens(..)
             | Happens::Returns(..)
+            | Happens::Noticed
+            | Happens::N2Silent(..)
             | Happens::Stops => None,
         });
         coming.chain(self.waiting.to_begin())

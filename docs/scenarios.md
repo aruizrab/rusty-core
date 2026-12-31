@@ -1505,10 +1505,12 @@ reaches it.
   `disconnect` with `for` begins while the gNB is off, what the gNB sent before it failed still arrives.
 
 While a gNB has no link to the core, phones still hear it, but it turns away those that want to connect. It asks the AMF
-every five seconds to accept it, so it can take so long until it is ready after `for`. What phones want meanwhile can be lost for
-longer than the link:
+every five seconds to accept it, so it can take so long until it is ready after `for`. What phones want meanwhile can take
+longer than the link needs to come back:
 
-- A step such as `open_session` fails, because the phone has no connection, and the phone does not try again.
+- A phone that a step tells to open a data session cannot do so without a connection. It
+  [asks again by itself](#sessions-that-a-phone-asks-for-again), each time after a longer wait.
+- Other steps that need the core, such as `ping`, fail, and the phone does not try them again.
 - A phone that registers tries five times, ten seconds apart, and then waits 12 minutes (TS 24.501 §5.5.1.2.7).
 
 At the end of a run, a gNB that is still off or without its link is not a problem, nor is what became of phones that hear no
