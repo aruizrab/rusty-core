@@ -796,7 +796,20 @@ impl File {
                  here, or a link such as `{interface: n3}`"
             }
             (WhoFile::Named(names), _) => {
-                self.check_named(names, at, is_for, problems);
+                // Without a known name, it is not clear whether phones or gNBs are to be switched off.
+                let of_nobody = names.places(at).into_iter().filter(|(_, name)| {
+                    step.word() == ActionWord::SwitchOff
+                        && self.why_not(name, is_for, false).is_some()
+                        && !self.is_of_gnbs(name)
+                });
+                let of_nobody: Vec<_> = of_nobody.collect();
+                for (at, name) in &of_nobody {
+                    let message = format!("there is no phone, gNB or group named {name}");
+                    problems.add(*at, message);
+                }
+                if of_nobody.is_empty() {
+                    self.check_named(names, at, is_for, problems);
+                }
                 return;
             }
             (WhoFile::Choice(choice), _) => {

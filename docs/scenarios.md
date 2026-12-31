@@ -811,7 +811,8 @@ gNBs are on from the start, unless they have `on_at_start: false`. `for` undoes 
   it sent last. If the AMF does not answer, it waits for no longer than 5 seconds. Then it is off, and the AMF knows that at once. All
   these times are our choice.
 - **Phones look for another gNB at once**, and connect there if they still have something to send. Without one they report `NoCell`,
-  stay registered and wait, as after a failure.
+  stay registered and wait, as after a failure. They have no connection then, so a phone that `network_deregister` removes
+  before it connects again [does not learn of it](#run) and can register again by itself.
 - **The gNB does not hand phones over first**, as a real one may (TS 38.300 §15.4.2.1), and does not tell its neighbors. Some
   packets on their way get lost.
 - **It is no fault**: `sim` still checks at the end that phones have what the steps promise. It leaves out what nobody can

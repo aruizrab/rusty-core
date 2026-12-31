@@ -2,12 +2,14 @@
 //!
 //! TS 38.300 §15.4.2.1 leaves the way open. This gNB asks the AMF to let every phone go (TS 38.413
 //! §8.3.2), so that each one hears that its connection ends. It takes no new ones meanwhile, and says that
-//! there is no room, so that a phone does not count this as a failure (TS 38.331 §5.3.15). It does not hand
+//! there is no room, so that a phone does not count this as a failure (TS 38.331 §5.3.15). A phone that rests
+//! hears only calls, so it is called first (TS 38.300 §9.2.2.4.1). The gNB does not hand
 //! phones over first, and does not tell other gNBs, although it may do the one and should do the other.
 
+use alloc::vec::Vec;
 use core::time::Duration;
 
-use rusty_core_codec::ngap::{Cause, CauseMisc};
+use rusty_core_codec::ngap::{Cause, CauseMisc, RanUeNgapId};
 use rusty_core_node::TimerId;
 use serde::{Deserialize, Serialize};
 
@@ -55,14 +57,22 @@ impl Gnb {
                 // The gNB has asked already, or the phone is on its way here.
                 continue;
             };
-            if let Some(amf_ue_id) = connection.amf_id {
-                let sessions: alloc::vec::Vec<_> = self.sessions.of(id).map(|(id, _)| id).collect();
-                let cause = Cause::Misc(CauseMisc::OmIntervention);
-                self.request_release(amf_ue_id, id, &sessions, cause, ctx);
-            } else {
+            if connection.amf_id.is_none() {
                 // The gNB cannot name it to the AMF yet.
                 self.release(id, ReleaseReason::SwitchedOff, ctx);
+            } else if !self.wakes_to_let_go(id, ctx) {
+                self.say_goodbye(id, ctx);
             }
+        }
+    }
+
+    /// Asks the AMF to let a phone go that hears this gNB.
+    pub(crate) fn say_goodbye(&self, id: RanUeNgapId, ctx: &mut Ctx<'_>) {
+        let connection = self.connections.of_ran_id(id);
+        if let Some(amf_ue_id) = connection.and_then(|connection| connection.amf_id) {
+            let sessions: Vec<_> = self.sessions.of(id).map(|(id, _)| id).collect();
+            let cause = Cause::Misc(CauseMisc::OmIntervention);
+            self.request_release(amf_ue_id, id, &sessions, cause, ctx);
         }
     }
 

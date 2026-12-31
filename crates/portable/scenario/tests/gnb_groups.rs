@@ -656,6 +656,18 @@ fn switches_gnbs_on_and_off() {
             "there is no gNB named fans",
         ),
         (
+            "{at: 1s, who: [masts, towm], do: switch_off}",
+            "there is no gNB named towm",
+        ),
+        (
+            "{at: 1s, who: [towm, masts], do: switch_off}",
+            "there is no phone, gNB or group named towm",
+        ),
+        (
+            "{at: 1s, who: amf, do: switch_off}",
+            "there is no phone, gNB or group named amf",
+        ),
+        (
             "{at: 1s, who: fans, do: switch_on}",
             "there is no gNB named fans",
         ),

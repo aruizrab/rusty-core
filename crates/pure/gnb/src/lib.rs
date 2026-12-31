@@ -684,6 +684,11 @@ impl Node for Gnb {
         self.handovers.count_on_from(&before.handovers);
         self.listeners.clone_from(&before.listeners);
         self.rests.visitors.clone_from(&before.rests.visitors);
+        // What phones have missed until now stays missed.
+        (self.lost_between_gnbs).clone_from(&before.lost_between_gnbs);
+        self.missed_at_rest.clone_from(&before.missed_at_rest);
+        self.lost_before_arrival = before.lost_before_arrival;
+        self.out_of_reach.clone_from(&before.out_of_reach);
         // A limit can be set after the state for a restart was made.
         self.config.most_phones = before.config.most_phones;
         self.config.enforces_rates |= before.config.enforces_rates;
