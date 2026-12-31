@@ -17,7 +17,9 @@ use rusty_core_scenario::{
     Radio, Scenario, Subscription, What, chance, stream_key, traffic_key,
 };
 use rusty_core_sim::{DuplicateNode, Report, Sim};
-use rusty_core_types::{GnbId, Imei, Imeisv, InvalidIdentifier, PduSessionId, Plmn, Supi, Tai};
+use rusty_core_types::{
+    Gather as _, GnbId, Imei, Imeisv, InvalidIdentifier, PduSessionId, Plmn, Supi, Tai,
+};
 use rusty_core_udm::{HomeNetworkKey, InvalidSlices};
 use rusty_core_ue::{self as ue, ConcealmentKey, Phone, WrongNetwork};
 
@@ -98,7 +100,7 @@ impl Simulation {
         let mut simulation = Self::without_phones(scenario)?;
         let directory = directory(scenario, &simulation.names);
         let steps = scenario.timeline.keys();
-        let numbers: BTreeMap<_, _> = steps.zip(0..).collect();
+        let numbers: BTreeMap<_, _> = steps.zip(0..).gather();
         let number = |name: &Name| numbers.get(name).copied();
         let steps = Addition::new(scenario, &directory, number, &simulation.sim)?;
         let timeline = Timeline::new(scenario, &simulation.sim, steps);
@@ -138,7 +140,7 @@ impl Simulation {
             sim: Sim::with_hook(scenario.seed, Between::default()),
             names: BTreeMap::new(),
             added: Vec::new(),
-            addresses: BTreeMap::from([(SMF, N4_ADDRESS_OF_SMF)]),
+            addresses: [(SMF, N4_ADDRESS_OF_SMF)].into_iter().gather(),
             steps: scenario.named_steps(),
         };
 
@@ -148,7 +150,7 @@ impl Simulation {
             (name, place)
         });
         let servers = user_plane::servers(network);
-        let upfs = user_plane::upfs(network, &servers, &gnbs.collect());
+        let upfs = user_plane::upfs(network, &servers, &gnbs.gather());
         let addresses = upfs.iter().map(|upf| (upf.node, upf.address));
         simulation.addresses.extend(addresses);
         let mut reached = user_plane::reached_by_gnbs(&upfs);
@@ -163,7 +165,7 @@ impl Simulation {
             session_inactivity_timer: network.session_inactivity_timer,
             rest: rest(scenario),
             subscribers: subscribers(scenario)?,
-            home_network_keys: home_network_key.into_iter().collect(),
+            home_network_keys: home_network_key.into_iter().gather(),
             allowed_gnbs: None,
             limits: None,
             checks_senders: false,
@@ -235,9 +237,9 @@ impl Simulation {
         let Between {
             timeline, faults, ..
         } = self.sim.hook();
-        let going_on: BTreeSet<_> = timeline.can_begin().chain(faults.that_strike()).collect();
+        let going_on: BTreeSet<_> = timeline.can_begin().chain(faults.that_strike()).gather();
         let steps = self.steps.iter().zip(0..).map(|(_, step)| step);
-        steps.filter(|step| !going_on.contains(step)).collect()
+        steps.filter(|step| !going_on.contains(step)).gather()
     }
 
     /// Whether the network has limits, or a step gets in the way of nodes that do what they should, also
@@ -411,7 +413,7 @@ fn directory(scenario: &Scenario, names: &BTreeMap<NodeId, String>) -> Directory
     let phones: Vec<_> = phones.chain(groups).collect();
     let others = names.iter();
     let others = others.filter_map(|(id, name)| Some((name.parse().ok()?, Row::one(*id))));
-    let mut names: BTreeMap<Name, Row> = others.collect();
+    let mut names: BTreeMap<Name, Row> = others.gather();
     names.extend(phones.iter().map(|(name, row)| ((*name).clone(), *row)));
     names.extend(scenario.gnb_groups.iter().map(|(name, group)| {
         let first = gnb_node(group.first_id);
@@ -421,7 +423,7 @@ fn directory(scenario: &Scenario, names: &BTreeMap<NodeId, String>) -> Directory
     Directory {
         names,
         phones: phones.into_iter().map(|(_, row)| row).collect(),
-        hosts: servers.map(|it| (it.name, it.address)).collect(),
+        hosts: servers.map(|it| (it.name, it.address)).gather(),
     }
 }
 
@@ -470,7 +472,7 @@ fn traffic(
     for (name, group) in &scenario.groups {
         let sessions = group.portions.iter().map(|portion| {
             let traffic = portion.profile.traffic.as_ref()?;
-            Some(traffic.streams.values().map(|it| it.session).collect())
+            Some(traffic.streams.values().map(|it| it.session).gather())
         });
         let mix = group.mix(scenario.seed);
         found.insert_mixed(directory.find(name)?, mix, sessions.collect());
@@ -500,7 +502,7 @@ fn cells(scenario: &Scenario) -> BTreeMap<&Name, gnb::Cell> {
     let arfcn = scenario.radio.as_ref().map_or(0, |radio| radio.channel);
     let identities = physical_identities(&scenario.gnbs);
     let cells = identities.map(|pci| gnb::Cell { pci, arfcn });
-    scenario.gnbs.keys().zip(cells).collect()
+    scenario.gnbs.keys().zip(cells).gather()
 }
 
 /// The address on N3 of the gNB with this position. It is private, and nothing else in a

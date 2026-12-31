@@ -5,6 +5,7 @@ use std::fmt;
 use std::marker::PhantomData;
 use std::sync::Arc;
 
+use rusty_core_types::Gather as _;
 use schemars::JsonSchema;
 use serde::de::value::{MapAccessDeserializer, StringDeserializer};
 use serde::de::{DeserializeSeed, IntoDeserializer as _, MapAccess, SeqAccess, Visitor};
@@ -552,7 +553,7 @@ impl File {
         let (names, counts): (Vec<_>, Vec<_>) = known.unzip();
         Known {
             total: counts.iter().copied().fold(0, u32::saturating_add),
-            sorted: names.iter().cloned().collect(),
+            sorted: names.iter().cloned().gather(),
             names,
             counts,
             filter,
@@ -614,7 +615,7 @@ impl File {
     /// Finds out who may do each step.
     pub(super) fn find_members(&mut self) {
         let steps: Vec<_> = self.timeline.values().collect();
-        let numbers: BTreeMap<_, _> = self.timeline.keys().zip(0..).collect();
+        let numbers: BTreeMap<_, _> = self.timeline.keys().zip(0..).gather();
         let sources = steps
             .iter()
             .map(|step| numbers.get(step.source()?).copied());
@@ -745,7 +746,7 @@ impl File {
             let of = members.of.names.iter().filter(|_| members.is_named);
             (name.clone(), Who::all_of(of.cloned().collect()))
         });
-        who.collect()
+        who.gather()
     }
 
     /// Reports a step for somebody who does not exist or cannot do it.
@@ -818,7 +819,7 @@ impl File {
         let groups = places.iter().map(|(_, name)| *name);
         let groups: BTreeSet<_> = groups
             .filter(|name| self.is_group(name) || self.gnb_groups.contains_key(*name))
-            .collect();
+            .gather();
         for &(at, name) in &places {
             if let Some(message) = self.why_not(name, is_for, problems.has_known()) {
                 problems.add(at, message);

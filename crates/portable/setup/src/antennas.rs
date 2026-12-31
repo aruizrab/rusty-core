@@ -6,7 +6,7 @@ use rusty_core_node::NodeId;
 use rusty_core_radio::{Level, Position};
 use rusty_core_scenario::Scenario;
 use rusty_core_smf::AddressRange;
-use rusty_core_types::Snssai;
+use rusty_core_types::{Gather as _, Snssai};
 use serde::Serialize;
 
 use crate::{simulation::gnb_node, user_plane::slices_by_address};
@@ -81,5 +81,5 @@ fn antennas(scenario: &Scenario) -> BTreeMap<NodeId, Antenna> {
         };
         (gnb_node(gnb.id), antenna)
     });
-    antennas.collect()
+    antennas.gather()
 }

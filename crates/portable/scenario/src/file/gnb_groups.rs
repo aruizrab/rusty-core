@@ -3,7 +3,7 @@
 use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 
-use rusty_core_types::{GnbId, Tac};
+use rusty_core_types::{Gather as _, GnbId, Tac};
 use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_saphyr::Location;
@@ -282,7 +282,7 @@ impl File {
 
     fn add_gnbs(&mut self, problems: &mut Problems) {
         let ids = self.gnbs.values();
-        let mut ids: BTreeMap<_, _> = ids.map(|gnb| (gnb.id.value, gnb.id.referenced)).collect();
+        let mut ids: BTreeMap<_, _> = ids.map(|gnb| (gnb.id.value, gnb.id.referenced)).gather();
         for (name, group) in &self.gnb_groups {
             let gnbs = (0..group.count.value).filter_map(|index| {
                 let name = name.of_member(index);

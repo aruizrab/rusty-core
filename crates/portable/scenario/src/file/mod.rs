@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
 use rusty_core_codec::nas;
-use rusty_core_types::{GnbId, PduSessionId, Plmn, Snssai, Tac};
+use rusty_core_types::{Gather as _, GnbId, PduSessionId, Plmn, Snssai, Tac};
 use schemars::JsonSchema;
 use serde::de::value::Error as ValueError;
 use serde::de::{DeserializeOwned, Error as _, IgnoredAny, IntoDeserializer as _};
@@ -232,7 +232,7 @@ impl EirFile {
     fn into_eir(self) -> Eir {
         let prohibited = self.prohibited.into_iter().map(|name| name.value);
         Eir {
-            prohibited: prohibited.collect(),
+            prohibited: prohibited.gather(),
         }
     }
 }
@@ -860,20 +860,20 @@ impl File {
         let moving = self.gnbs_of_moving_phones();
         let chosen = self.gnbs.iter().filter_map(|(name, gnb)| {
             let others = gnb.xn.as_ref()?.value.iter();
-            let others: BTreeSet<_> = others.map(|other| other.value.clone()).collect();
+            let others: BTreeSet<_> = others.map(|other| other.value.clone()).gather();
             let mut all = self.gnbs.keys().filter(|other| *other != name);
             let is_default =
                 all.all(|other| others.contains(other) || !have_both(&moving, name, other));
             (!is_default).then(|| (name.clone(), others))
         });
-        chosen.collect()
+        chosen.gather()
     }
 
     /// For groups of phones that can go from one gNB to another, those that they can use. Many can have the same.
     fn gnbs_of_moving_phones(&self) -> BTreeSet<BTreeSet<&Name>> {
         let moving = self.groups.values().filter(|group| group.place().is_some());
-        let gnbs = moving.map(|group| group.gnbs.value.iter().map(|gnb| &gnb.value).collect());
-        gnbs.collect()
+        let gnbs = moving.map(|group| group.gnbs.value.iter().map(|gnb| &gnb.value).gather());
+        gnbs.gather()
     }
 
     /// Reports gNBs that cannot be connected as they say.
@@ -881,9 +881,9 @@ impl File {
         let moving = self.gnbs_of_moving_phones();
         let wanted = self.gnbs.iter().filter_map(|(name, gnb)| {
             let others = gnb.xn.as_ref()?.value.iter();
-            Some((name, others.map(|other| &other.value).collect()))
+            Some((name, others.map(|other| &other.value).gather()))
         });
-        let wanted: BTreeMap<&Name, BTreeSet<&Name>> = wanted.collect();
+        let wanted: BTreeMap<&Name, BTreeSet<&Name>> = wanted.gather();
         // One name in the file can stand for a whole group of gNBs.
         let mut reported = BTreeSet::new();
         // Such a name is only wrong if none of them needs the connection.
@@ -1140,7 +1140,7 @@ impl File {
                 rest_after: gnb.rest_after.as_ref().map(|time| time.value.0),
                 site: gnb.site(radio.as_ref()),
                 limits: gnb.own_limits(&limits.all),
-                cannot_protect: gnb.cannot_protect.iter().map(|it| it.value.0).collect(),
+                cannot_protect: gnb.cannot_protect.iter().map(|it| it.value.0).gather(),
                 id: gnb.id.value,
                 tracking_area: gnb.tracking_area.value,
             };
@@ -1184,19 +1184,19 @@ impl File {
                 pcf: self.network.pcf.map(|PcfFile {}| Pcf {}),
                 upfs,
                 upf_choice,
-                servers: self.network.servers.into_keys().collect(),
+                servers: self.network.servers.into_keys().gather(),
                 security: self.network.security,
             },
-            gnbs: gnbs.collect(),
-            gnb_groups: gnb_groups.collect(),
+            gnbs: gnbs.gather(),
+            gnb_groups: gnb_groups.gather(),
             radio,
             limits,
-            phones: phones.collect(),
+            phones: phones.gather(),
             contracts: (self.contracts.into_iter())
                 .map(|(name, contract)| (name, contract.value.into_contract()))
-                .collect(),
-            groups: groups.collect(),
-            timeline: timeline.collect(),
+                .gather(),
+            groups: groups.gather(),
+            timeline: timeline.gather(),
             capture: Capture {
                 interfaces,
                 export_keys: self.capture.export_keys,

@@ -4,6 +4,8 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 
+use rusty_core_types::Gather as _;
+
 use super::open::PieceFile;
 use super::profiles::{MixFile, ProfileFile, Profiles};
 use super::timeline::{ActionWord, For, StepFile};
@@ -213,7 +215,7 @@ impl Growth {
             size: Size::default(),
             profiles: Arc::new(std::mem::take(&mut file.profiles)),
             groups: BTreeMap::new(),
-            gnb_groups: Arc::new(gnb_groups.collect()),
+            gnb_groups: Arc::new(gnb_groups.gather()),
             listed_phones: 0,
             sharers: BTreeMap::new(),
             pieces: 0,
@@ -346,7 +348,7 @@ impl Growth {
 
     fn add_steps(&mut self, steps: &BTreeMap<Name, StepFile>) {
         let all: Vec<_> = steps.iter().collect();
-        let numbers: BTreeMap<_, _> = steps.keys().zip(0..).collect();
+        let numbers: BTreeMap<_, _> = steps.keys().zip(0..).gather();
         let sources = all.iter().map(|(_, step)| {
             let source = step.source().filter(|_| step.whom().is_none())?;
             numbers.get(source).copied()

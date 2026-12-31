@@ -29,7 +29,8 @@ const CALL: usize = 128;
 const AT_A_LIMIT: usize = 2 << 10;
 
 /// What the queue has for each message or timer: a place in its map, whose nodes are only half full, because
-/// nearly everything comes after what is there, and memory of its own with the receiver.
+/// nearly everything comes after what is there, and memory of its own with the receiver. What is due at
+/// once has a place in a list instead, which can be half empty too.
 const ENTRY: usize = 2 * (size_of::<(Time, EventId)>() + size_of::<u64>())
     + size_of::<NodeId>()
     + size_of::<Input<Message, Timer>>();

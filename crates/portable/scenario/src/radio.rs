@@ -5,7 +5,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use rusty_core_radio::{A3Event, Cell, Environment, InvalidCell, Position, RadioMap, Route};
-use rusty_core_types::GnbId;
+use rusty_core_types::{Gather as _, GnbId};
 use serde::{Serialize, Serializer};
 
 use crate::{Gnb, Group, Name, Scenario, as_nanos};
@@ -125,7 +125,7 @@ impl Scenario {
             places
         };
         // Many groups can have the same gNBs.
-        let lists: BTreeSet<_> = moving.map(list).collect();
+        let lists: BTreeSet<_> = moving.map(list).gather();
         Neighbors {
             scenario: self,
             names,
