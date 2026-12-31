@@ -183,8 +183,9 @@ impl Stay {
     }
 }
 
-/// How many packets a message or a part of it is, and how long they were there. The last one came `since`, and the last one of the part is through `now`. The packets `before` came one after the other, and so they are
-/// through in the part that is `now` sent.
+/// How many packets a message or a part of it is, and how long they were there. The last one came `since`, and the last
+/// one of the part is through `now`. The packets `before` came one after the other, and so they are through in the part
+/// that is `now` sent.
 pub(super) fn time_there(
     since: Time,
     now: Time,

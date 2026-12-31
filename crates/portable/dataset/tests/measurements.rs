@@ -468,6 +468,36 @@ timeline:
     }
 }
 
+/// A limit that is taken away for a part of an interval still names what came last, and not what came before that.
+#[test]
+fn a_limit_that_comes_back_names_what_came_last() {
+    let often = changed(BURST, "every: 10s", "every: 100ms");
+    for (limits, off) in [
+        (
+            "{cell: {downlink: 1Mbps, queue: 3kB}}",
+            "who: gnb-1, do: change_limits, downlink: none",
+        ),
+        (
+            "{links: {n3: {rate: 1Mbps, queue: 3kB}}}",
+            "who: {interface: n3}, do: change_limits, rate: none",
+        ),
+        (
+            "{functions: {upf: {user_plane: {packets: 100, queue: 3kB}}}}",
+            "who: upf, do: change_limits, user_plane: {packets: none}",
+        ),
+    ] {
+        let yaml = changed(&changed(&often, "LIMITS", limits), "REAL", "100%");
+        let end = format!("off: {{at: 5200ms, for: 400ms, {off}}}");
+        let run = run(&changed(&changed(&yaml, "UP", "1"), "END", &end));
+        // This also compares the causes of what was lost.
+        assert!(same_drops(&run).values().sum::<u64>() > 0, "{limits}");
+        for name in ["Limit.Dropped", "Limit.QueueMean", "Limit.WaitMean"] {
+            let time = run.cause(name, 6)["time_ns"].as_u64().unwrap();
+            assert!(time > 5_600_000_000, "{limits} {name}: {time}");
+        }
+    }
+}
+
 /// Nothing new comes while a function works, and it is still busy because of what came before.
 #[test]
 fn what_goes_on_keeps_its_cause() {

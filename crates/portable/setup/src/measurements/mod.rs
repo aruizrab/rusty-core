@@ -1,7 +1,7 @@
 //! Performance measurements with the names and rules of TS 28.552, for each interval of a run.
 //!
-//! They come from the events of the run, and what [limits] did from the limits themselves. `docs/datasets.md` lists them, and where they
-//! deviate.
+//! They come from the events of the run, and what [limits] did from the limits themselves. `docs/datasets.md` lists
+//! them, and where they deviate.
 
 mod cells;
 mod count;

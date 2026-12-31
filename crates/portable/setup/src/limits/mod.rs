@@ -477,10 +477,12 @@ impl Limits {
         self.links.measure(end, &self.changes, &mut all);
         self.functions.measure(end, &mut all);
         all.sort_by_key(|&(at, _)| at);
-        all.dedup_by(|(at, usage), (before, sum)| {
-            let is_same = at == before;
+        // What ended comes before what is there now, and this keeps the first one of the same limit.
+        all.dedup_by(|(at, usage), (at_before, before)| {
+            let is_same = at == at_before;
             if is_same {
-                sum.add(usage);
+                usage.add(before);
+                *before = mem::take(usage);
             }
             is_same
         });
