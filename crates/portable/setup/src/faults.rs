@@ -264,6 +264,7 @@ const fn octets(message: &mut Message) -> Option<&mut Vec<u8>> {
             | Uplink::UsesSecond { .. }
             | Uplink::LostSecond { .. }
             | Uplink::Listen(_)
+            | Uplink::Resume { .. }
             | Uplink::StopListening(_)
             | Uplink::Silence
             | Uplink::Release,
@@ -280,6 +281,10 @@ const fn octets(message: &mut Message) -> Option<&mut Vec<u8>> {
             | Downlink::SecondServes(_)
             | Downlink::LeaveSecond
             | Downlink::Page(_)
+            | Downlink::Rest { .. }
+            | Downlink::CallResting(_)
+            | Downlink::Resumed
+            | Downlink::CannotResume
             | Downlink::Release
             | Downlink::NoConnection,
         )

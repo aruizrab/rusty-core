@@ -18,6 +18,7 @@ use rusty_core_codec::{
         UeSecurityCapability,
     },
     ngap::{NasPdu, RrcEstablishmentCause},
+    rrc::InactiveRnti,
     sbi::Challenge,
     traffic::IpPacket,
 };
@@ -28,7 +29,7 @@ use rusty_core_crypto::{
 use rusty_core_node::{EventKind, NodeId, Observer, RunEvent, Time};
 use rusty_core_sim::Sim;
 use rusty_core_types::{Guti, PduSessionId, Qfi, STmsi};
-use rusty_core_ue::{Command, Config, Downlink, Event, Message, Phone, Timer, Uplink};
+use rusty_core_ue::{Command, Config, Downlink, Event, Message, Phone, ResumeCause, Timer, Uplink};
 
 pub(crate) const GNB: NodeId = NodeId::new(1, 0);
 /// Where a phone that moves can go.
@@ -50,6 +51,8 @@ pub(crate) enum Did {
     Repeated(InitialMessage),
     /// It sent a packet in this flow of a data session.
     Packet(PduSessionId, Qfi, IpPacket),
+    /// It rested and asks its gNB to come back.
+    Resumes(InactiveRnti, ResumeCause),
     /// It dropped its connection.
     Left,
     Reported(Event),
@@ -232,6 +235,7 @@ impl Bench {
                 Some(network) => Did::Said(network.open(&octets).unwrap()),
                 None => Did::Said(Nas::decode(&octets).unwrap()),
             },
+            Raw::Sent(Uplink::Resume { identity, cause }) => Did::Resumes(identity, cause),
             Raw::Sent(_) => Did::Left,
         })
         .collect()

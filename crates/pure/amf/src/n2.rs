@@ -64,15 +64,16 @@ impl Amf {
                 self.identify(from, response.amf_ue_id, response.ran_ue_id, ctx);
             }
             ngap::Message::InitialContextSetupFailure(failure) => {
-                if self.identify(from, failure.amf_ue_id, failure.ran_ue_id, ctx) {
-                    self.context_not_set_up(failure.amf_ue_id, failure.cause, ctx);
-                }
+                self.context_not_set_up(from, &failure, ctx);
             }
             ngap::Message::UeContextModificationResponse(response) => {
                 self.limit_changed(from, &response, ctx);
             }
             ngap::Message::UeContextModificationFailure(failure) => {
                 self.limit_not_changed(from, &failure, ctx);
+            }
+            ngap::Message::RrcInactiveTransitionReport(report) => {
+                self.rest_reported(from, &report, ctx);
             }
             ngap::Message::UeContextReleaseRequest(request) => {
                 if self.identify(from, request.amf_ue_id, request.ran_ue_id, ctx) {
@@ -128,9 +129,7 @@ impl Amf {
                 }
             }
             ngap::Message::HandoverCancel(cancel) => {
-                if self.identify(from, cancel.amf_ue_id, cancel.ran_ue_id, ctx) {
-                    self.handover_cancelled(cancel.amf_ue_id, in_answer(ignored), ctx);
-                }
+                self.handover_cancelled(from, &cancel, in_answer(ignored), ctx);
             }
             ngap::Message::PathSwitchRequest(request) if self.gnbs.contains_key(&from) => {
                 self.path_switch_requested(from, request, in_answer(ignored), ctx);
@@ -199,11 +198,12 @@ impl Amf {
     /// gone.
     fn context_not_set_up(
         &mut self,
-        id: AmfUeNgapId,
-        cause: Option<Cause>,
+        from: NodeId,
+        failure: &InitialContextSetupFailure,
         ctx: &mut Ctx<'_, Self>,
     ) {
-        if self.phones.is_released(id) {
+        let (id, cause) = (failure.amf_ue_id, failure.cause);
+        if !self.identify(from, id, failure.ran_ue_id, ctx) || self.phones.is_released(id) {
             return;
         }
         let reason = Failure::ContextNotSetUp(cause);

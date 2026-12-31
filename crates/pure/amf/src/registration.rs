@@ -763,17 +763,17 @@ impl Amf {
         };
         if self.phones.set_up_context(id) {
             let accept = self.accept_message(id, &request, &registration);
-            let slices = &registration.allowed_slices;
             self.send_with_context(
                 id,
                 accept.map(Into::into),
                 &request.capability,
-                slices,
+                &registration,
                 k_gnb,
                 ctx,
             );
         } else {
             self.send_accept(id, &request, &registration, ctx);
+            self.update_assistance(id, guti, ctx);
         }
         self.phones.begin_registration(id);
         ctx.emit(|| Event::RegistrationAccepted(id));
@@ -793,7 +793,7 @@ impl Amf {
         id: AmfUeNgapId,
         message: Option<nas::Message>,
         capability: &UeSecurityCapability,
-        allowed_slices: &[Snssai],
+        registration: &Registration,
         k_gnb: &KGnb,
         ctx: &mut Ctx<'_, Self>,
     ) {
@@ -810,10 +810,12 @@ impl Amf {
             amf_ue_id: id,
             ran_ue_id: connection.ran_id,
             guami: self.config.guami,
-            allowed_slices: allowed_slices.to_vec(),
+            allowed_slices: registration.allowed_slices.clone(),
             security_capabilities: capability.into(),
             key: ngap::KGnb::from_bytes(*k_gnb.as_bytes()),
             nas,
+            assistance: self.assistance(Some(registration.guti), connection.tracking_area),
+            reports: self.wanted_reports(),
             slice_rates: self.slice_rates_of(id, allowed_slices),
         };
         send_ngap(connection.gnb, &setup.into(), ctx);

@@ -287,6 +287,11 @@ pub enum Event {
         /// Why, if the gNB said so.
         cause: Option<Cause>,
     },
+    /// A phone rests: its gNB let go of the radio, but not of the connection with the AMF. Only a gNB that was
+    /// asked reports it.
+    Rests(AmfUeNgapId),
+    /// A phone that rested uses its radio again.
+    RestsNoMore(AmfUeNgapId),
     /// The PCF does not decide about a phone, so the subscription counts.
     NoPolicy {
         /// The phone.

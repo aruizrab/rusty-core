@@ -1,6 +1,6 @@
 //! How much memory a run takes.
 
-use rusty_core_node::{EventId, Input, Time};
+use rusty_core_node::{EventId, Input, NodeId, Time};
 use rusty_core_scenario::Size;
 use rusty_core_sim::Hook as _;
 
@@ -20,13 +20,17 @@ const NEIGHBOR: u64 = 80;
 const TEXT: u64 = 185;
 /// What a message needs besides its octets, or what it has if nobody encodes it.
 const MESSAGE: usize = 64;
+/// What a message between core functions holds outside of itself, such as names and what it passes on. Nobody
+/// encodes it.
+const CALL: usize = 128;
 /// What waits at a limit is not looked at one by one. Most of it are user packets.
 const AT_A_LIMIT: usize = 2 << 10;
 
-/// What the queue has for each message or timer. Its nodes are only half full, because nearly
-/// everything comes after what is there.
-const ENTRY: usize =
-    2 * (size_of::<(Time, EventId)>() + size_of::<u64>() + size_of::<Input<Message, Timer>>());
+/// What the queue has for each message or timer: a place in its map, whose nodes are only half full, because
+/// nearly everything comes after what is there, and memory of its own with the receiver.
+const ENTRY: usize = 2 * (size_of::<(Time, EventId)>() + size_of::<u64>())
+    + size_of::<NodeId>()
+    + size_of::<Input<Message, Timer>>();
 
 /// How many octets of memory a run takes, roughly: its phones, and what is on its way. It follows from the
 /// run alone, so it is the same each time and on each machine.
@@ -103,7 +107,40 @@ fn memory_of_text(octets: usize) -> u64 {
 
 fn size(input: &Input<Message, Timer>) -> usize {
     match input {
-        Input::Message { message, .. } => ENTRY + MESSAGE + encoded_octets(message),
+        Input::Message { message, .. } => {
+            ENTRY + MESSAGE + encoded_octets(message) + boxed(message)
+        }
         Input::Timer(_) | Input::Start => ENTRY,
     }
+}
+
+/// What the kinds of messages need that have memory of their own.
+fn boxed(message: &Message) -> usize {
+    let itself = match message {
+        Message::Namf(message) => size_of_val(&**message),
+        Message::Nausf(message) => size_of_val(&**message),
+        Message::Nnssf(message) => size_of_val(&**message),
+        Message::Npcf(message) => size_of_val(&**message),
+        Message::Nsmf(message) => size_of_val(&**message),
+        Message::Nudm(message) => size_of_val(&**message),
+        Message::N2(_)
+        | Message::N2Lost
+        | Message::Neir(_)
+        | Message::N4(_)
+        | Message::N3(_)
+        | Message::Xn(_)
+        | Message::XnU(_)
+        | Message::N6(_)
+        | Message::Uplink(_)
+        | Message::Downlink(_)
+        | Message::UplinkNotSent(_)
+        | Message::DownlinkNotSent(_)
+        | Message::Command(_)
+        | Message::AmfCommand(_)
+        | Message::SmfCommand(_)
+        | Message::NssfCommand(_)
+        | Message::PcfCommand(_)
+        | Message::GnbCommand(_) => return 0,
+    };
+    itself + CALL
 }

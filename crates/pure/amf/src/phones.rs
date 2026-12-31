@@ -436,6 +436,8 @@ enum Certainty {
     Asked,
     /// Several changes are on their way, and no answer says which of them it is about.
     AskedAgain,
+    /// It has not answered, but was asked only to do what it does already.
+    Repeated,
     /// The phone moved before it was certain, so its gNB has to be told again.
     Lost,
 }
@@ -460,7 +462,9 @@ impl ToldLimit {
             self.now = Some(limit);
             self.certainty = match self.certainty {
                 Certainty::Certain | Certainty::Lost => Certainty::Asked,
-                Certainty::Asked | Certainty::AskedAgain => Certainty::AskedAgain,
+                Certainty::Asked | Certainty::AskedAgain | Certainty::Repeated => {
+                    Certainty::AskedAgain
+                }
             };
         }
         is_needed
@@ -479,10 +483,29 @@ impl ToldLimit {
         is_needed
     }
 
-    pub(crate) fn confirm(&mut self) {
-        if self.certainty == Certainty::Asked {
+    /// The limit for a request about something else, whose answer looks the same.
+    pub(crate) fn repeat(&mut self) -> Option<Ambr> {
+        let limit = self.now?;
+        self.certainty = match self.certainty {
+            Certainty::Certain | Certainty::Repeated => Certainty::Repeated,
+            Certainty::Lost => Certainty::Asked,
+            Certainty::Asked | Certainty::AskedAgain => Certainty::AskedAgain,
+        };
+        Some(limit)
+    }
+
+    /// Whether an answer of the gNB can be about another limit than before.
+    pub(crate) fn is_new(&self) -> bool {
+        !matches!(self.certainty, Certainty::Certain | Certainty::Repeated)
+    }
+
+    /// The gNB did what a request says. Returns whether that can be about another limit than before.
+    pub(crate) fn confirm(&mut self) -> bool {
+        let is_new = self.is_new();
+        if matches!(self.certainty, Certainty::Asked | Certainty::Repeated) {
             self.certainty = Certainty::Certain;
         }
+        is_new
     }
 
     /// The phone moved without the AMF. Its gNB before may have refused a change because of that,
@@ -1701,6 +1724,16 @@ impl Phones {
     pub(crate) fn is_served(&self, id: AmfUeNgapId) -> bool {
         let phone = self.by_id.get(&id);
         phone.is_some_and(|phone| phone.step.registration().is_some())
+    }
+
+    /// The identity that the phone got last on this connection or before.
+    pub(crate) fn guti(&self, id: AmfUeNgapId) -> Option<Guti> {
+        let step = &self.by_id.get(&id)?.step;
+        let accepted = match step {
+            Step::Accepted { registration, .. } => Some(registration),
+            other => other.registration(),
+        };
+        accepted.map(|it| it.guti)
     }
 
     /// What the phone got, if it completed its registration.

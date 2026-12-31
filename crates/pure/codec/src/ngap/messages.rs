@@ -11,11 +11,11 @@ use rusty_core_types::{Guami, STmsi, Snssai};
 
 use super::{
     AmfUeNgapId, BearerStatus, Cause, ConnectionIds, Criticality, CriticalityDiagnostics,
-    DecodeError, EncodeError, Fault, GlobalGnbId, HandoverTarget, HandoverType, KGnb,
-    ListedSession, NasPdu, NodeName, PagingAreas, PagingDrx, PagingIdentity, PlmnSupport,
-    RanUeNgapId, ResetType, RrcEstablishmentCause, SecurityContext, ServedGuami, SessionItem,
-    SessionToModify, SessionToSetUp, SessionToTakeOver, SupportedTa, TimeToWait, Transfer,
-    TriggeringMessage, UeNgapIds, UeSecurityCapabilities, UserLocation,
+    DecodeError, EncodeError, Fault, GlobalGnbId, HandoverTarget, HandoverType, InactiveAssistance,
+    InactiveReports, KGnb, ListedSession, NasPdu, NodeName, PagingAreas, PagingDrx, PagingIdentity,
+    PlmnSupport, RanUeNgapId, ResetType, RrcEstablishmentCause, RrcState, SecurityContext,
+    ServedGuami, SessionItem, SessionToModify, SessionToSetUp, SessionToTakeOver, SupportedTa,
+    TimeToWait, Transfer, TriggeringMessage, UeNgapIds, UeSecurityCapabilities, UserLocation,
     elements::Requested,
     error::{Flaw, Header},
     ies::{self, Presence, Sending},
@@ -132,6 +132,8 @@ messages! {
         10 Reject Required amf_ue_id: AmfUeNgapId,
         /// The number that the gNB gave the phone.
         85 Reject Required ran_ue_id: RanUeNgapId,
+        /// What the gNB needs to let the phone rest.
+        18 Ignore Optional assistance: InactiveAssistance,
         /// The identity of the AMF.
         28 Reject Required guami: Guami,
         /// The slices the phone may use, 1 to 8.
@@ -142,6 +144,8 @@ messages! {
         94 Reject Required key: KGnb,
         /// A NAS message for the phone, such as a Registration Accept.
         38 Ignore Optional nas: NasPdu,
+        /// Whether the gNB says when the phone starts and stops to rest.
+        91 Ignore Optional reports: InactiveReports,
         /// The most that it may use in some slices.
         335 Ignore Optional slice_rates: SliceRates,
     }
@@ -177,6 +181,10 @@ messages! {
         /// The most that all sessions of the phone may use together, for flows
         /// without a guaranteed rate.
         110 Ignore Optional ue_ambr: Ambr,
+        /// What the gNB needs to let the phone rest.
+        18 Ignore Optional assistance: InactiveAssistance,
+        /// Whether the gNB says when the phone starts and stops to rest.
+        91 Ignore Optional reports: InactiveReports,
     }
 
     /// The gNB has changed it (TS 38.413 §9.2.2.8).
@@ -185,6 +193,8 @@ messages! {
         10 Ignore Required amf_ue_id: AmfUeNgapId,
         /// The number that the gNB gave the phone.
         85 Ignore Required ran_ue_id: RanUeNgapId,
+        /// Whether the phone rests, if the AMF wants to know.
+        92 Ignore Optional state: RrcState,
         /// Where the phone is.
         121 Ignore Optional location: UserLocation,
         /// What the gNB did not understand in the request.
@@ -201,6 +211,18 @@ messages! {
         15 Ignore Expected cause: Cause,
         /// What the gNB did not understand in the request.
         19 Ignore Optional diagnostics: CriticalityDiagnostics,
+    }
+
+    /// A phone starts or stops to rest (TS 38.413 §9.2.2.10).
+    RrcInactiveTransitionReport = 37 Initiating Ignore {
+        /// The number that the AMF gave the phone.
+        10 Reject Required amf_ue_id: AmfUeNgapId,
+        /// The number that the gNB gave the phone.
+        85 Reject Required ran_ue_id: RanUeNgapId,
+        /// Whether it rests now.
+        92 Ignore Expected state: RrcState,
+        /// Where the phone is.
+        121 Ignore Expected location: UserLocation,
     }
 
     /// The gNB lost a phone, or wants to let it go (TS 38.413 §9.2.2.4). The AMF
@@ -441,6 +463,8 @@ messages! {
         /// The most that all sessions of the phone may use together, for flows
         /// without a guaranteed rate.
         110 Reject Required ue_ambr: Ambr,
+        /// What the gNB needs to let the phone rest.
+        18 Ignore Optional assistance: InactiveAssistance,
         /// The algorithms the phone supports.
         119 Reject Required security_capabilities: UeSecurityCapabilities,
         /// What the key for the radio is made from.
@@ -455,6 +479,8 @@ messages! {
         0 Reject Required allowed_slices: Vec<Snssai>,
         /// An encoded [`SourceContainer`](super::SourceContainer) of the old gNB.
         101 Reject Required container: Transfer,
+        /// Whether the gNB says when the phone starts and stops to rest.
+        91 Ignore Optional reports: InactiveReports,
         /// The identity of the AMF.
         28 Reject Required guami: Guami,
         /// The most that it may use in some slices.
@@ -579,6 +605,10 @@ messages! {
         68 Ignore Optional released: Vec<SessionItem>,
         /// The slices the phone may use, 1 to 8.
         0 Reject Required allowed_slices: Vec<Snssai>,
+        /// What the gNB needs to let the phone rest.
+        18 Ignore Optional assistance: InactiveAssistance,
+        /// Whether the gNB says when the phone starts and stops to rest.
+        91 Ignore Optional reports: InactiveReports,
         /// What was not understood in the request.
         19 Ignore Optional diagnostics: CriticalityDiagnostics,
     }
@@ -636,6 +666,7 @@ impl Message {
             | Self::UeContextModificationRequest(_)
             | Self::UeContextModificationResponse(_)
             | Self::UeContextModificationFailure(_)
+            | Self::RrcInactiveTransitionReport(_)
             | Self::UeContextReleaseRequest(_)
             | Self::UeContextReleaseCommand(_)
             | Self::UeContextReleaseComplete(_)
