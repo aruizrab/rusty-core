@@ -860,7 +860,12 @@ impl<'a> Row<'a> {
             }
             EventKind::Reported(report) => {
                 self.kind = match report {
-                    Event::Measured(_) => "measured",
+                    Event::Measured(measured) => {
+                        if let Part::Limit(_, Some(peer)) = measured.part {
+                            self.peer = Some(node_name(names, peer));
+                        }
+                        "measured"
+                    }
                     Event::Step(_) => "step",
                     Event::Limit(limit) => {
                         self.peer = limit.peer().map(|peer| node_name(names, peer));
@@ -1353,7 +1358,7 @@ fn dropped_content(dropped: &AboveRate, steps: &Value) -> io::Result<Content> {
     })
 }
 
-/// A measurement has the name that it has in TS 28.552.
+/// A measurement has the name that it has in TS 28.552, if it is there.
 fn measured_content(
     Measured {
         what,
@@ -1364,6 +1369,7 @@ fn measured_content(
 ) -> io::Result<Content> {
     let mut slice = Value::Null;
     let mut cause = Value::Null;
+    let mut limit = Value::Null;
     match part {
         Part::Whole => {}
         Part::Slice(only) => slice = json!(only),
@@ -1371,6 +1377,7 @@ fn measured_content(
         Part::NotPrepared(only) => cause = json!(only),
         Part::NotSetUp(only) => cause = json!(only),
         Part::Ended(only) => cause = json!(only),
+        Part::Limit(only, _) => limit = json!(only),
     }
     Ok(Content {
         name: Some(what.name().into()),
@@ -1379,6 +1386,7 @@ fn measured_content(
             ("interval_ns", json!(interval_ns)),
             ("slice", slice),
             ("cause", cause),
+            ("limit", limit),
         ])?,
         ..Content::default()
     })
