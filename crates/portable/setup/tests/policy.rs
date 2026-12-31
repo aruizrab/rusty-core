@@ -17,6 +17,7 @@ use rusty_core_scenario::Scenario;
 use rusty_core_setup::{AnyNode, Event, Message, Simulation, Timer, UPF};
 use rusty_core_smf as smf;
 use rusty_core_ue as ue;
+use rusty_core_upf as upf;
 
 const EXAMPLE: &str = include_str!("../../../../scenarios/policy-changes.yaml");
 
@@ -331,4 +332,196 @@ fn a_policy_wins_over_a_contract() {
     assert_eq!(count(&run, (2_000, 5_000)), 5);
     run.until(10);
     assert_eq!(count(&run, (1_000, 5_000)), 5);
+}
+
+/// How many packets were in no flow that the UPF or the gNB knew.
+#[derive(Default)]
+struct WithoutFlow(u64);
+
+impl Observer<AnyNode> for WithoutFlow {
+    fn event(&mut self, event: &RunEvent<'_, Message, Timer, Event>) {
+        if let EventKind::Reported(
+            Event::Upf(upf::Event::Dropped {
+                reason: upf::DropReason::NoMatch,
+                ..
+            })
+            | Event::Gnb(gnb::Event::PacketDropped(gnb::DropReason::UnknownFlow)),
+        ) = &event.kind
+        {
+            self.0 += 1;
+        }
+    }
+}
+
+/// How many packets such a run loses. Losses of other kinds do not count here.
+fn without_flow(yaml: &str) -> u64 {
+    let scenario = Scenario::parse(yaml).unwrap();
+    let mut simulation = Simulation::new(&scenario).unwrap();
+    let mut lost = WithoutFlow::default();
+    let end = Time::ZERO.after(scenario.stop.at);
+    simulation.sim.run_until(end, &mut lost);
+    lost.0
+}
+
+/// The phone knows a change before the UPF hears that, and sends something every 2 ms.
+#[test]
+fn a_stream_that_changes_its_flow_loses_nothing() {
+    for (contract, step) in [
+        (
+            "m: {streams: [a], five_qi: 80}",
+            "m: {streams: [b], five_qi: 80}",
+        ),
+        (
+            "m: {streams: [a], five_qi: 80}",
+            "m: {streams: [a, b], five_qi: 80}",
+        ),
+        (
+            "m: {streams: [a, b], five_qi: 80}",
+            "n: {streams: [b], five_qi: 80}",
+        ),
+    ] {
+        let yaml = format!(
+            "format: 2
+seed: 1
+network: {{plmn: 999-70, slices: [\"1\"], pcf: {{}}}}
+limits: {{cell: {{delay: 4ms}}, links: {{n2: {{delay: 5ms}}, n4: {{delay: 5ms}}, sbi: {{delay: 1ms}}}}}}
+gnbs: {{gnb-1: {{id: 000001/24, tracking_area: \"000001\"}}}}
+contracts: {{c: {{flows: {{{contract}}}}}}}
+phones: {{}}
+groups:
+  g:
+    count: 1
+    first_supi: imsi-999700000000001
+    gnbs: [gnb-1]
+    contract: c
+    open_session_after: 500ms
+    traffic: {{a: {{every: 2ms, uplink: {{size: 100B}}}}, b: {{every: 2ms, uplink: {{size: 100B}}}}}}
+timeline:
+  start: {{at: 1s, who: g, do: register}}
+  swap: {{at: 5s, for: 3s, who: pcf, do: change_policy, flows: {{{step}}}}}
+capture: {{interfaces: []}}
+stop: {{at: 11s}}
+"
+        );
+        let mut simulation = Simulation::new(&Scenario::parse(&yaml).unwrap()).unwrap();
+        let mut lost = WithoutFlow::default();
+        let end = Time::from_nanos(11_000_000_000);
+        simulation.sim.run_until(end, &mut lost);
+        assert_eq!(lost.0, 0, "{contract} and {step}");
+        assert_eq!(simulation.outcome().1, Vec::<String>::new());
+    }
+}
+
+/// A flow that begins and ends while its packets are on their way, or while the UPF is busy with something else.
+#[test]
+fn a_flow_that_begins_and_ends_loses_nothing() {
+    let slow = |links: &str| format!("limits: {{links: {{{links}}}}}");
+    for (data, limits) in [
+        (true, String::new()),
+        (false, slow("n3: {delay: 10ms}")),
+        (false, slow("n4: {delay: 10ms}")),
+        (false, slow("n4: {delay: 200ms}")),
+        (
+            false,
+            slow("n2: {delay: 5ms}, n3: {delay: 10ms}, n4: {delay: 5ms}"),
+        ),
+    ] {
+        // Both change what the UPF does at the moment of a packet.
+        let (contract, buy) = if data {
+            (
+                "{data: {included: 5MB, then: stop}, flows: {y: {streams: [game], five_qi: 80}}}",
+                "buy: {at: 3s, who: g, do: add_data, amount: 1MB}",
+            )
+        } else {
+            ("{}", "")
+        };
+        // If only N3 is slow, the UPF gives the flow up before the last packets from the phone arrive.
+        let is_only_n3 = limits.contains("n3") && !limits.contains("n4");
+        let uplink = if is_only_n3 {
+            ""
+        } else {
+            "uplink: {packets: 1, octets: 200}, "
+        };
+        let yaml = format!(
+            "format: 2
+seed: 1
+network: {{plmn: 999-70, slices: [\"1\"], pcf: {{}}}}
+{limits}
+gnbs: {{gnb-1: {{id: 000001/24, tracking_area: \"000001\"}}}}
+contracts: {{c: {contract}}}
+phones: {{}}
+groups:
+  g:
+    count: 1
+    first_supi: imsi-999700000000001
+    gnbs: [gnb-1]
+    contract: c
+    open_session_after: 500ms
+    traffic: {{game: {{every: 5ms, {uplink}downlink: {{packets: 1, octets: 200}}}}}}
+timeline:
+  start: {{at: 1s, who: g, do: register}}
+  {buy}
+  play: {{at: 4s, for: 1s, who: pcf, do: change_policy, flows: {{z: {{streams: [game], five_qi: 80}}}}}}
+capture: {{interfaces: []}}
+stop: {{at: 8s}}
+"
+        );
+        assert_eq!(without_flow(&yaml), 0, "{limits} {data}");
+    }
+}
+
+/// The first change is still on its way when the PCF wants another one, also if a handover then cuts it short.
+#[test]
+fn flows_that_change_again_at_once_lose_nothing() {
+    let slow_upf = "n4: {delay: 200ms}";
+    let slow_core = "n2: {delay: 5ms}, n4: {delay: 5ms}";
+    for (links, steps) in [
+        (
+            slow_upf,
+            &[
+                "at: 5000ms, for: 50ms, who: pcf, do: change_policy, flows: {x: {streams: [a], five_qi: 80}}",
+                "at: 5100ms, for: 2s, who: pcf, do: change_policy, flows: {y: {streams: [b], five_qi: 80}}",
+            ][..],
+        ),
+        (
+            slow_core,
+            &[
+                "at: 5005ms, for: 50ms, who: pcf, do: change_policy, flows: {x: {streams: [a, b], five_qi: 80}}",
+                "at: 5002ms, for: 3ms, who: pcf, do: change_policy, flows: {x: {streams: [a], five_qi: 80}}",
+                "at: 5024ms, for: 20ms, who: pcf, do: change_policy, flows: {y: {streams: [b], five_qi: 80}}",
+                "at: 5037ms, who: g, do: hand_over, to: gnb-2",
+            ],
+        ),
+    ] {
+        let steps = steps.iter().zip(1..);
+        let steps = steps.map(|(step, number)| format!("  s{number}: {{{step}}}"));
+        let steps = steps.collect::<Vec<_>>().join("\n");
+        let yaml = format!(
+            "format: 2
+seed: 11
+network: {{plmn: 999-70, slices: [\"1\"], pcf: {{}}}}
+limits: {{links: {{{links}}}}}
+radio: {{environment: urban_macro}}
+gnbs:
+  gnb-1: {{id: 000001/24, tracking_area: \"000001\", position: {{x: 0, y: 0}}}}
+  gnb-2: {{id: 000002/24, tracking_area: \"000001\", position: {{x: 300, y: 0}}}}
+phones: {{}}
+groups:
+  g:
+    count: 1
+    first_supi: imsi-999700000000001
+    gnbs: [gnb-1, gnb-2]
+    open_session_after: 500ms
+    area: {{from: {{x: 140, y: 20}}, to: {{x: 160, y: 40}}}}
+    mobility: {{model: still}}
+    traffic: {{a: {{every: 1ms, uplink: {{size: 200B}}}}, b: {{every: 1ms, uplink: {{size: 200B}}}}}}
+timeline:
+  start: {{at: 1s, who: g, do: register}}
+{steps}
+capture: {{interfaces: []}}
+stop: {{at: 8s}}
+"
+        );
+        assert_eq!(without_flow(&yaml), 0, "{links}");
+    }
 }

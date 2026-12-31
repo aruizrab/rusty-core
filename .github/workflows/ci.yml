@@ -75,6 +75,7 @@ jobs:
       - run: cargo run --locked -- sim scenarios/single-phones.yaml
       - run: cargo run --locked -- sim scenarios/crash-at-handover.yaml
       - run: cargo run --locked -- sim scenarios/faults.yaml
+      - run: cargo run --locked -- sim scenarios/power-cut.yaml
       - run: cargo run --locked -- sim scenarios/misbehaving-phones.yaml
       - run: cargo doc --workspace --all-features --no-deps --locked
         env:

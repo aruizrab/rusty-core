@@ -31,7 +31,7 @@ use rusty_core_types::GnbId;
 
 use crate::{
     data_sessions::{
-        self, FIRST, SECOND, answer_update, gnb_set_up, items, later, offer, open, session,
+        self, FIRST, SECOND, answer_update, gnb_set_up, items, later, notify, offer, open, session,
         transfer, transferred, update,
     },
     handover::{
@@ -270,6 +270,23 @@ fn an_smf_hears_that_the_phone_left_the_gnb_that_failed() {
         let log = way(&mut network, &mut phone);
         let told: Vec<_> = log.smf.iter().filter_map(place).collect();
         assert_eq!(told, expected);
+    }
+}
+
+/// The failure belongs to the session that had it, and not to the next one with its number.
+#[test]
+fn an_smf_hears_nothing_of_a_failure_before_its_session() {
+    const THIRD: SmContextRef = SmContextRef(3);
+    for ends_first in [true, false] {
+        let (mut network, mut phone) = data_sessions::with_sessions();
+        gnb_set_up(&mut network, &[], &[6]);
+        if ends_first {
+            assert_eq!(notify(&mut network, SMF, 6, SECOND), Ok(()));
+        }
+        open(&mut network, &mut phone, 6, THIRD);
+        let log = network.n2_from(OTHER_GNB, moved(&network, &[5], &[]));
+        let log = answer_update(&mut network, &updates(&log.smf)[0], done(1));
+        assert_eq!(log.smf.iter().filter_map(place).count(), 0, "{ends_first}");
     }
 }
 

@@ -108,8 +108,8 @@ stop:
 - Files with `format: 1`, which 0.3.0 and older versions read, are refused. `validate` then says for each place what to write instead.
 - **`validate` checks the file, not whether the core can do it.** For example, `session_type: ipv6` is valid, but the core refuses such
   sessions, and `ipv4v6` gives an IPv4 session with exit code 0.
-- **Phones, gNBs and the UPF keep to limits of rates only if the file has `contracts` or a step that sets `session_rate` or `phone_rate`**,
-  then in the whole run and for all phones. What is more is dropped.
+- **Phones, gNBs and the UPF keep to limits of rates only if the file has `contracts` or a step that sets `session_rate`, `phone_rate` or
+  `flows`**, then in the whole run and for all phones. What is more is dropped.
 - **A guaranteed rate, from `flows` with `guaranteed`, needs `limits` for the cell to matter.** Without them, it only
   keeps a flow out of the other rates. With them, the cell keeps room for it and refuses flows for which it has none.
 - Phones of a group do nothing until a step tells them to `register`. Then they open a data session after `open_session_after`. If they lose
@@ -132,7 +132,7 @@ rusty-core batch --seeds 1-20 --record runs/many my.yaml
 - **Exit code 0 is not the whole answer.** 3 means that a phone or gNB did not get what it should, or that a step that is
   not `optional` never began or was cut short. The run is recorded, and would end like this again. 2 means that the command or the
   scenario is wrong, and 1 that something else was in the way, such as a full disk. But with a step that interferes with messages or nodes (`drop`, `delay`,
-  `change`, `duplicate`, `restart`, `disconnect`), a run exits with 0 even if phones or gNBs did not get what they should,
+  `change`, `duplicate`, `restart`, `fail`, `disconnect`), a run exits with 0 even if phones or gNBs did not get what they should,
   and its last lines say what would be wrong without such steps. Read these lines, and report them. The line can be long,
   because it names each phone.
 - `sim --seed 7` takes another seed than that of the file.

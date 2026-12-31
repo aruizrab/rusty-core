@@ -306,9 +306,42 @@ fn a_phone_that_cannot_be_authenticated_is_rejected_with_the_cause() {
     let asked = network.connect(request());
     network.give_challenge(&asked);
     let asked = network.respond();
-    let log = network.confirm(&asked, Err(nausf::Error::ContextNotFound));
+    let log = network.confirm(&asked, Err(nausf::Error::UpstreamServerError));
     let cause = GmmCause::ProtocolErrorUnspecified;
     assert_eq!(log.plain(), RegistrationReject::new(cause).into());
+}
+
+/// The AUSF has restarted since the challenge.
+#[test]
+fn a_phone_gets_another_challenge_once_if_the_ausf_forgot_it() {
+    for works in [true, false] {
+        let mut network = Network::new();
+        let first = network.connect(request());
+        network.give_challenge(&first);
+        let asked = network.respond();
+        let again = network.confirm(&asked, Err(nausf::Error::ContextNotFound));
+        assert_eq!((&again.n2[..], &again.reported[..]), (&[][..], &[][..]));
+        let questions = [&first, &again].map(|log| match &log.ausf[..] {
+            [nausf::Message::Authenticate(question)] => question.operation.clone(),
+            other => panic!("unexpected {other:?}"),
+        });
+        assert_eq!(questions[0], questions[1]);
+
+        if works {
+            let log = network.authenticate(&again);
+            let mut phone = phone(NasAlgorithm::Aes);
+            phone.open(log.nas()).unwrap();
+            let log = network.finish(&mut phone, SecurityModeComplete::default());
+            open_accept(&mut phone, &log);
+        } else {
+            network.give_challenge(&again);
+            let asked = network.respond();
+            let log = network.confirm(&asked, Err(nausf::Error::ContextNotFound));
+            let cause = GmmCause::ProtocolErrorUnspecified;
+            assert_eq!(log.failure(), Failure::Rejected(cause));
+            network.assert_released();
+        }
+    }
 }
 
 #[test]

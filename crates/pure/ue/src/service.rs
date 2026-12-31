@@ -384,7 +384,7 @@ impl Phone {
     ) {
         let now = ctx.now();
         if !registered.has_radio() && registered.sessions.asked_in_vain(session, self.gnb, now) {
-            self.choose_gnb(now);
+            self.choose_gnb(ctx);
         }
         registered.needs_user_plane(session, self.gnb, now);
     }
