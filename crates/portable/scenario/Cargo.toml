@@ -13,7 +13,7 @@ rusty-core-codec = { path = "../../pure/codec" }
 rusty-core-crypto = { path = "../../pure/crypto" }
 rusty-core-node.workspace = true
 rusty-core-radio = { path = "../../pure/radio" }
-rusty-core-types = { path = "../../pure/types", features = ["schemars"] }
+rusty-core-types = { path = "../../pure/types" }
 schemars = "1.2"
 serde = { version = "1", features = ["derive"] }
 serde-saphyr = { version = "3.1", default-features = false, features = ["deserialize"] }

@@ -1072,31 +1072,6 @@ impl<'de, K: Deserialize<'de> + Ord + Clone, V: Deserialize<'de>> Deserialize<'d
     }
 }
 
-/// Like the one for the map in `alloc`. Keys are strings, with or without a pattern.
-#[cfg(feature = "schemars")]
-impl<K: schemars::JsonSchema, V: schemars::JsonSchema> schemars::JsonSchema for BTreeMap<K, V> {
-    fn inline_schema() -> bool {
-        true
-    }
-
-    fn schema_name() -> alloc::borrow::Cow<'static, str> {
-        alloc::format!("Map_from_{}_to_{}", K::schema_name(), V::schema_name()).into()
-    }
-
-    fn json_schema(generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
-        let key = K::json_schema(generator);
-        let value = generator.subschema_for::<V>();
-        match key.get("pattern").and_then(|pattern| pattern.as_str()) {
-            None => schemars::json_schema!({"type": "object", "additionalProperties": value}),
-            Some(pattern) => schemars::json_schema!({
-                "type": "object",
-                "additionalProperties": false,
-                "patternProperties": {pattern: value},
-            }),
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use alloc::format;

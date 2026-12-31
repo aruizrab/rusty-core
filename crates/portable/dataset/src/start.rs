@@ -5,7 +5,7 @@ use std::net::Ipv4Addr;
 use rusty_core_amf::OnN2;
 use rusty_core_codec::nas::sm::PduAddress;
 use rusty_core_codec::pfcp::Seid;
-use rusty_core_gnb::{Gnb, Tunnels};
+use rusty_core_gnb::{Gnb, OverTwo, Tunnels};
 use rusty_core_node::NodeId;
 use rusty_core_scenario::Scenario;
 use rusty_core_setup::{Antenna, AnyNode, Simulation, places};
@@ -36,6 +36,7 @@ pub(crate) struct Start {
     phones: Vec<PhoneNow>,
     /// Those of all gNBs and the AMF, so a phone can have two while it changes its gNB.
     connections: Vec<Connection>,
+    second_gnbs: Vec<SecondGnb>,
     passed_on: Vec<PassedOn>,
     network_sessions: Vec<NetworkSession>,
 }
@@ -93,6 +94,22 @@ struct Connection {
     #[serde(skip_serializing_if = "Option::is_none")]
     target_ue_xnap_id: Option<u32>,
     /// None if only the AMF has the connection.
+    data_sessions: Vec<OnN3>,
+}
+
+/// What two gNBs have for a phone that uses both, is about to, or did until just now.
+#[derive(Serialize)]
+struct SecondGnb {
+    gnb: String,
+    first_gnb: String,
+    /// Unless neither of them knows who it is.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    phone: Option<String>,
+    /// What the first and the second gNB call the phone on Xn (TS 38.423 §9.2.3.16).
+    first_ue_xnap_id: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    second_ue_xnap_id: Option<u32>,
+    /// Those that the second gNB has.
     data_sessions: Vec<OnN3>,
 }
 
@@ -214,6 +231,7 @@ impl Start {
             nodes,
             phones,
             connections: connections(simulation, &by_supi),
+            second_gnbs: second_gnbs(simulation),
             passed_on: passed_on(simulation),
             network_sessions: network_sessions(simulation, &by_supi),
         }
@@ -279,6 +297,32 @@ fn gnbs(simulation: &Simulation) -> impl Iterator<Item = (NodeId, &Gnb)> {
         AnyNode::Gnb(gnb) if !simulation.sim.is_off(id) => Some((id, &**gnb)),
         _ => None,
     })
+}
+
+/// What the first gNBs know, and what the second ones do. One can have let go already what the other still has.
+fn second_gnbs(simulation: &Simulation) -> Vec<SecondGnb> {
+    let mut all = BTreeMap::new();
+    for (first, gnb) in gnbs(simulation) {
+        let phones = gnb.as_first();
+        all.extend(phones.map(|it| ((first, it.other, it.first_id), (it, Vec::new()))));
+    }
+    for (second, gnb) in gnbs(simulation) {
+        for (id, mut it) in gnb.as_second() {
+            let key = (it.other, second, it.first_id);
+            // The phone may not be there yet.
+            it.phone = it.phone.or_else(|| all.get(&key)?.0.phone);
+            all.insert(key, (it, gnb.tunnels(id).map(on_n3).collect()));
+        }
+    }
+    let of_phone = |((first, second, _), (it, data_sessions)): (_, (OverTwo, _))| SecondGnb {
+        gnb: name(simulation, second),
+        first_gnb: name(simulation, first),
+        phone: it.phone.map(|phone| name(simulation, phone)),
+        first_ue_xnap_id: it.first_id.0,
+        second_ue_xnap_id: it.second_id.map(|id| id.0),
+        data_sessions,
+    };
+    all.into_iter().map(of_phone).collect()
 }
 
 fn on_n3(tunnels: Tunnels) -> OnN3 {

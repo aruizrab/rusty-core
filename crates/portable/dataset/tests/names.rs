@@ -105,6 +105,7 @@ fn steps_wait_for_what_the_tables_show() {
         include_str!("../../../../scenarios/one-phone.yaml"),
         include_str!("../../../../scenarios/policy-changes.yaml"),
         include_str!("../../../../scenarios/slice-outages.yaml"),
+        include_str!("../../../../scenarios/two-gnbs.yaml"),
         include_str!("../../../../scenarios/two-groups.yaml"),
     ] {
         seen.extend(compare(yaml));

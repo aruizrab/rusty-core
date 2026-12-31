@@ -676,6 +676,7 @@ fn act(sim: &mut World, random: &mut RandomStream, events: &mut Seen) {
                 phone,
                 gnb: other,
                 sessions,
+                hears: true,
             },
         ),
         6..10 => {
@@ -980,6 +981,7 @@ fn move_quickly(seed: u64, fault: Option<(usize, Fault)>) -> Option<bool> {
         phone,
         gnb: other,
         sessions,
+        hears: true,
     };
     sim.send(own, own, Message::Command(add), &mut events);
     wait(&mut sim, 200, &mut events);
@@ -1053,6 +1055,7 @@ fn with_second(seed: u64, sessions: &[u8], events: &mut Seen) -> World {
             phone: phone(0),
             gnb: OTHER_GNB,
             sessions: sessions.iter().copied().map(session).collect(),
+            hears: true,
         };
         sim.send(GNB, GNB, Message::Command(add), events);
         wait(&mut sim, 200, events);
@@ -1071,6 +1074,7 @@ fn gnbs_agree_on_what_the_core_changes_meanwhile() {
             phone,
             gnb,
             sessions: some(sessions),
+            hears: true,
         })
     };
     let move_sessions = |to_second: &[u8], to_first: &[u8]| {

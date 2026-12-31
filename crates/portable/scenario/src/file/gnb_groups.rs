@@ -9,7 +9,7 @@ use serde::Deserialize;
 use serde_saphyr::Location;
 
 use super::limits::GnbLimitsFile;
-use super::radio::{FURTHEST, PositionFile};
+use super::radio::{FIRST_CHANNEL, FURTHEST, LAST_CHANNEL, PositionFile};
 use super::{File, GnbFile, Problems, Time, Word, no_gnb, present, without_default};
 use crate::{GnbGroup, Name, RadioProtection, spanned::Spanned};
 
@@ -58,6 +58,10 @@ pub(super) struct GnbGroupFile {
     #[serde(default, deserialize_with = "present")]
     #[schemars(with = "u8", range(min = 10, max = 150), transform = without_default)]
     height: Option<Spanned<u8>>,
+    /// As for a single gNB.
+    #[serde(default, deserialize_with = "present")]
+    #[schemars(with = "u32", range(min = FIRST_CHANNEL, max = LAST_CHANNEL), transform = without_default)]
+    channel: Option<Spanned<u32>>,
     /// As for a single gNB, for each of them.
     #[serde(default, deserialize_with = "present")]
     #[schemars(with = "GnbLimitsFile", transform = without_default)]
@@ -124,6 +128,7 @@ impl GnbGroupFile {
             xn,
             position,
             height: self.height.clone(),
+            channel: self.channel.clone(),
             limits: self.limits.clone(),
             cannot_protect: self.cannot_protect.clone(),
         })

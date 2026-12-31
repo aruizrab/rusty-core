@@ -82,7 +82,7 @@ pub(crate) struct Handovers {
     /// Where phones were that came from another gNB or are on their way, the latest cell first.
     pub(crate) histories: BTreeMap<RanUeNgapId, Vec<VisitedCell>>,
     /// The gNBs to which phones could not go.
-    refusals: BTreeMap<RanUeNgapId, BTreeMap<NodeId, Refusal>>,
+    refusals: Refusals,
 }
 
 /// A phone that is on its way here.
@@ -94,7 +94,46 @@ struct Coming {
     code: MacI,
 }
 
-/// A phone had to stay that wanted to go to a certain gNB.
+/// The gNBs that phones could not use, which are not asked again at once.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(transparent)]
+pub(crate) struct Refusals(BTreeMap<RanUeNgapId, BTreeMap<NodeId, Refusal>>);
+
+impl Refusals {
+    /// The phone could not use this gNB.
+    pub(crate) fn note(&mut self, id: RanUeNgapId, gnb: NodeId, now: Time) {
+        let refusals = self.0.entry(id).or_default();
+        let times = refusals.get(&gnb).map_or(0, |refusal| refusal.times);
+        let pause = PAUSE.saturating_mul(2_u32.saturating_pow(times));
+        let refusal = Refusal {
+            times: times.saturating_add(1),
+            until: now.after(pause.min(LONGEST_PAUSE)),
+        };
+        refusals.insert(gnb, refusal);
+    }
+
+    /// Whether it is too early to ask this gNB again.
+    pub(crate) fn has_to_wait(&self, id: RanUeNgapId, gnb: NodeId, now: Time) -> bool {
+        let refusal = self.0.get(&id).and_then(|gnbs| gnbs.get(&gnb));
+        refusal.is_some_and(|refusal| now < refusal.until)
+    }
+
+    /// The phone uses this gNB.
+    pub(crate) fn end(&mut self, id: RanUeNgapId, gnb: NodeId) {
+        if let Some(gnbs) = self.0.get_mut(&id) {
+            gnbs.remove(&gnb);
+            if gnbs.is_empty() {
+                self.0.remove(&id);
+            }
+        }
+    }
+
+    pub(crate) fn forget(&mut self, id: RanUeNgapId) {
+        self.0.remove(&id);
+    }
+}
+
+/// A phone could not use a certain gNB.
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
 struct Refusal {
     /// How often in a row.
@@ -235,24 +274,6 @@ impl Handovers {
         Some(xn)
     }
 
-    /// The phone could not go to this gNB.
-    fn note_refusal(&mut self, id: RanUeNgapId, to: NodeId, now: Time) {
-        let refusals = self.refusals.entry(id).or_default();
-        let times = refusals.get(&to).map_or(0, |refusal| refusal.times);
-        let pause = PAUSE.saturating_mul(2_u32.saturating_pow(times));
-        let refusal = Refusal {
-            times: times.saturating_add(1),
-            until: now.after(pause.min(LONGEST_PAUSE)),
-        };
-        refusals.insert(to, refusal);
-    }
-
-    /// Whether it is too early to ask again to have the phone go to this gNB.
-    fn has_to_wait(&self, id: RanUeNgapId, to: NodeId, now: Time) -> bool {
-        let refusal = self.refusals.get(&id).and_then(|gnbs| gnbs.get(&to));
-        refusal.is_some_and(|refusal| now < refusal.until)
-    }
-
     /// Whether the gNB waits for the phone, which is still at another one.
     pub(crate) fn is_coming(&self, id: RanUeNgapId) -> bool {
         self.coming.values().any(|coming| coming.id == id)
@@ -281,7 +302,7 @@ impl Handovers {
         self.asked_again.remove(&id);
         self.contexts.remove(&id);
         self.histories.remove(&id);
-        self.refusals.remove(&id);
+        self.refusals.forget(id);
     }
 }
 
@@ -365,7 +386,8 @@ impl Gnb {
         if self.rests.has(connection.ran_id) {
             return;
         }
-        if !self.handovers.has_to_wait(connection.ran_id, to, ctx.now()) {
+        let refusals = &self.handovers.refusals;
+        if !refusals.has_to_wait(connection.ran_id, to, ctx.now()) {
             // If it cannot go, it stays, and says it again.
             self.hand_over(phone, to, Reason::Radio, ctx)
                 .unwrap_or_default();
@@ -590,7 +612,7 @@ impl Gnb {
         if let Some(Stage::Preparing(to)) = self.handovers.stage(connection.ran_id) {
             self.cancel_handover(connection, to, Stop::SessionsChange, ctx);
         }
-        self.handovers.refusals.remove(&connection.ran_id);
+        self.handovers.refusals.forget(connection.ran_id);
     }
 
     /// The other gNB was not ready in time (§8.4.1.3), the phone did not get there, or a phone that
@@ -659,7 +681,8 @@ impl Gnb {
         cause: Option<HandoverCause>,
         ctx: &mut Ctx<'_>,
     ) {
-        (self.handovers).note_refusal(connection.ran_id, to, ctx.now());
+        let refusals = &mut self.handovers.refusals;
+        refusals.note(connection.ran_id, to, ctx.now());
         if let Some(phone) = connection.phone {
             ctx.emit(|| Event::HandoverFailed { phone, cause });
         }

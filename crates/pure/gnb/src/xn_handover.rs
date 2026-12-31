@@ -617,6 +617,7 @@ impl Gnb {
     /// Forgets a phone that did not come, and of which the AMF does not know.
     pub(crate) fn forget_unknown(&mut self, id: RanUeNgapId, ctx: &mut Ctx<'_>) {
         self.handovers.forget(id, ctx);
+        self.seconds.refusals.forget(id);
         self.remove_sessions(id, false, ctx);
         if let Some((_, Some(lost))) = self.connections.remove(id) {
             ctx.cancel_timer(lost.timer);

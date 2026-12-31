@@ -1,0 +1,67 @@
+# yaml-language-server: $schema=../docs/scenario.schema.json
+#
+# Phones that use two gNBs at once (dual connectivity). Trams go from one gNB to the other and back. Some
+# of the phones in them can use both, and do so between the two. A camera hears the other gNB too badly for that,
+# but whoever runs the network has it use that one too for a while.
+# The format is described in docs/scenarios.md.
+format: 2
+seed: 1
+
+network:
+  plmn: 999-70 # Country code 999 is for internal use, so it matches no operator.
+  slices: ["1"]
+
+radio:
+  environment: urban_macro
+  second_gnb: {add_above: -108, drop_below: -114} # dBm
+
+gnbs:
+  west:
+    id: 000001/24
+    tracking_area: "000001"
+    position: {x: 0, y: 0}
+  east:
+    id: 000002/24
+    tracking_area: "000001"
+    position: {x: 600, y: 0}
+    channel: 650000 # 3.75 GHz, so the two cells do not disturb each other.
+
+phones: {}
+
+groups:
+  tram:
+    count: 10
+    first_supi: imsi-999700000000001
+    gnbs: [west, east]
+    two_gnbs: 50%
+    points: [{x: 50, y: 20}, {x: 550, y: 20}]
+    mobility: {model: path, speed: 50km/h}
+    open_session_after: 1s
+    traffic:
+      video: # 0.8 Mbit/s for each phone
+        every: 10ms
+        uplink: {packets: 1, octets: 100}
+        downlink: {packets: 1, octets: 1000}
+  camera:
+    count: 1
+    first_supi: imsi-999700000001001
+    gnbs: [west, east]
+    two_gnbs: 100%
+    area: {from: {x: 100, y: 20}, to: {x: 100, y: 20}}
+    open_session_after: 1s
+    traffic:
+      video:
+        every: 10ms
+        uplink: {packets: 1, octets: 1000}
+        downlink: {packets: 1, octets: 100}
+
+timeline:
+  all-start: {at: 1s, who: [tram, camera], do: register, over: 5s}
+  camera-gets-east: {at: 10s, who: camera, do: add_second_gnb, to: east}
+  camera-loses-east: {at: 20s, who: camera, do: release_second_gnb}
+
+capture:
+  interfaces: [n2, xn]
+
+stop:
+  at: 60s
