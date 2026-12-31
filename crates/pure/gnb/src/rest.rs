@@ -299,7 +299,9 @@ impl Gnb {
             | Command::MoveSessions { phone, .. }
             | Command::ReleaseSecond { phone }
             | Command::ReplaceSecond { phone, .. } => *phone,
-            Command::AddNeighbor { .. } | Command::TakePhones(_) => return false,
+            Command::AddNeighbor { .. } | Command::TakePhones(_) | Command::Carry(_) => {
+                return false;
+            }
         };
         let connection = self.connections.of_phone(phone);
         connection.is_some_and(|it| self.hold(it.ran_id, || Held::Command(command.clone()), ctx))
