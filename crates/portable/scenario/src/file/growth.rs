@@ -8,7 +8,7 @@ use super::open::PieceFile;
 use super::profiles::{MixFile, ProfileFile, Profiles};
 use super::timeline::{ActionWord, For, StepFile};
 use super::who::Filter;
-use super::{File, GroupFile, PhoneFile, read_scenario};
+use super::{File, GroupFile, read_scenario};
 use crate::{Name, Problem, ProfileName, Size, spanned::Spanned, start::in_order};
 
 /// How much there is in a scenario and in what is added to it, known before anybody adds it. That
@@ -20,8 +20,6 @@ pub struct Growth {
     groups: BTreeMap<Name, GroupSize>,
     /// The phones that are in no group.
     listed_phones: u64,
-    /// The contracts of those of them that have one.
-    contracts: Arc<BTreeMap<Name, Name>>,
     /// How many phones share the contracts of a profile: those that came at the same time.
     sharers: BTreeMap<Sharers, u32>,
     /// How many pieces were added before.
@@ -212,7 +210,6 @@ impl Growth {
             profiles: Arc::new(std::mem::take(&mut file.profiles)),
             groups: BTreeMap::new(),
             listed_phones: 0,
-            contracts: Arc::default(),
             sharers: BTreeMap::new(),
             pieces: 0,
             members: BTreeMap::new(),
@@ -222,7 +219,7 @@ impl Growth {
         all.size.gnbs = file.gnbs.len();
         let in_gnbs: usize = xn.map(|others| others.value.len()).sum();
         all.size.listed_gnbs = in_gnbs.saturating_add(file.listed_by_upfs());
-        all.add_phones(&file.phones, &file.groups);
+        all.add_phones(file.phones.len(), &file.groups);
         all.add_steps(&file.timeline);
         Ok(all)
     }
@@ -255,27 +252,14 @@ impl Growth {
                 profiles.entry(name).or_insert(preset);
             }
         }
-        all.add_phones(&piece.phones.named, &piece.groups.named);
+        all.add_phones(piece.phones.named.len(), &piece.groups.named);
         all.add_steps(&piece.timeline.named);
         Ok(all)
     }
 
-    fn add_phones(
-        &mut self,
-        phones: &BTreeMap<Name, PhoneFile>,
-        groups: &BTreeMap<Name, GroupFile>,
-    ) {
-        let count = phones.len() as u64;
-        self.size.phones = self.size.phones.saturating_add(count);
-        self.listed_phones = self.listed_phones.saturating_add(count);
-        let contracts = phones.iter().filter_map(|(name, phone)| {
-            let contract = phone.contract.as_ref()?;
-            Some((name.clone(), contract.value.clone()))
-        });
-        let contracts: Vec<_> = contracts.collect();
-        if !contracts.is_empty() {
-            Arc::make_mut(&mut self.contracts).extend(contracts);
-        }
+    fn add_phones(&mut self, phones: usize, groups: &BTreeMap<Name, GroupFile>) {
+        self.size.phones = self.size.phones.saturating_add(phones as u64);
+        self.listed_phones = self.listed_phones.saturating_add(phones as u64);
         for (name, group) in groups {
             self.size.points = self.size.points.max(group.points());
             if group.place().is_some() {
@@ -352,10 +336,7 @@ impl Growth {
             let source = step.source().filter(|_| step.whom().is_none())?;
             numbers.get(source).copied()
         });
-        let groups: Arc<[Name]> = self.groups.keys().cloned().collect();
-        // Only they can have contracts.
-        let phones = self.groups.keys().chain(self.contracts.keys());
-        let phones = phones.cloned().collect();
+        let groups = self.groups.keys().cloned().collect();
         // Steps that name each other in a circle are wrong. What they do does not matter.
         // Many steps can choose the same ones among all.
         let mut chosen = BTreeMap::new();
@@ -365,10 +346,10 @@ impl Growth {
             let is_among_all = step.whom().is_none() && step.source().is_none();
             let whom = if is_among_all && !filter.is_empty() {
                 let whom = chosen.entry(filter);
-                let whom = whom.or_insert_with(|| self.whom(step, &groups, &phones));
+                let whom = whom.or_insert_with(|| self.whom(step, &groups));
                 whom.clone()
             } else {
-                self.whom(step, &groups, &phones)
+                self.whom(step, &groups)
             };
             self.members.insert(name.clone(), whom);
         }
@@ -384,9 +365,8 @@ impl Growth {
         }
     }
 
-    /// Those whom a step may concern, unless it can be any phone. `groups` has all groups, and `phones`
-    /// also has the listed phones with a contract.
-    fn whom(&self, step: &StepFile, groups: &Arc<[Name]>, phones: &Arc<[Name]>) -> Option<Whom> {
+    /// Those whom a step may concern, unless it can be any phone. `groups` has all groups.
+    fn whom(&self, step: &StepFile, groups: &Arc<[Name]>) -> Option<Whom> {
         let mut filter = step.filter();
         let names = if let Some(names) = step.whom() {
             names.into_iter().cloned().collect()
@@ -396,11 +376,6 @@ impl Growth {
             if filter.is_empty() {
                 return source.cloned();
             }
-            let all = if filter.profiles.is_empty() {
-                phones
-            } else {
-                groups
-            };
             if let Some(source) = source {
                 let Some(both) = filter.and(&source.filter) else {
                     return Some(Whom {
@@ -411,7 +386,7 @@ impl Growth {
                 };
                 filter = both;
             }
-            Arc::clone(source.map_or(all, |source| &source.names))
+            Arc::clone(source.map_or(groups, |source| &source.names))
         };
         let crowd = self.crowd(&names, &filter);
         Some(Whom {
@@ -442,11 +417,7 @@ impl Growth {
                 if let Some(most) = self.chosen(&[group], filter).most_habits() {
                     crowd.add(1, most);
                 }
-            } else if filter.contracts.is_empty()
-                || filter.profiles.is_empty()
-                    && (self.contracts.get(name))
-                        .is_some_and(|contract| filter.contracts.contains(contract))
-            {
+            } else if filter.contracts.is_empty() {
                 crowd.add(1, 0);
             }
         }

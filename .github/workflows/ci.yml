@@ -69,6 +69,7 @@ jobs:
       - run: cargo run --locked -- sim scenarios/apps.yaml
       - run: cargo run --locked -- sim scenarios/several-upfs.yaml
       - run: cargo run --locked -- sim scenarios/moving-phones.yaml
+      - run: cargo run --locked -- sim scenarios/single-phones.yaml
       - run: cargo run --locked -- sim scenarios/crash-at-handover.yaml
       - run: cargo run --locked -- sim scenarios/faults.yaml
       - run: cargo run --locked -- sim scenarios/misbehaving-phones.yaml

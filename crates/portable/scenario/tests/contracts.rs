@@ -322,6 +322,62 @@ fn steps_for_a_contract_count_only_the_phones_that_have_it() {
     }
 }
 
+/// A single phone has the contract that it names, or that of its profile, which it shares with the groups.
+#[test]
+fn a_single_phone_can_have_a_profile_and_a_contract() {
+    let phones = "one: {supi: imsi-999700000009999, gnb: a, contract: fast, profile: plain}, \
+                  three: {supi: imsi-999700000009997, gnb: a, profile: mixed}, two: {";
+    let yaml = |groups: &str, timeline: &str| {
+        let yaml = with(groups, timeline);
+        let yaml = yaml.replace(
+            "one: {supi: imsi-999700000009999, gnb: a, contract: fast}, two: {",
+            phones,
+        );
+        assert!(yaml.contains("three"));
+        yaml
+    };
+    let kind = |scenario: &Scenario, name: &str| kinds(scenario)[name].clone();
+    let some = |name: &str| Some(name.to_owned());
+    let scenario = parse(&yaml("", ""));
+    assert_eq!(kind(&scenario, "one"), (some("plain"), some("fast")));
+    assert_eq!(kind(&scenario, "two"), (None, None));
+    // One of four has the other contract, and it can be this phone.
+    let found: Vec<_> = (1..=40)
+        .map(|seed| {
+            let yaml = yaml(&group("g", 1, 3, "profile: mixed"), "");
+            let scenario = parse(&yaml.replace("seed: 1", &format!("seed: {seed}")));
+            let own = usize::from(kind(&scenario, "three").1 == some("fast"));
+            assert_eq!(own + count(&scenario, "g-", Some("fast")), 1);
+            own
+        })
+        .collect();
+    let often: usize = found.iter().sum();
+    assert!((4..=18).contains(&often), "{found:?}");
+
+    let step = "a: {at: 1s, who: {of: [one, two], contract: fast}, do: register}";
+    parse(&yaml("", step));
+    rejects(
+        &yaml("", "").replace(
+            "contract: fast, profile",
+            "contract: [fast, basic], profile",
+        ),
+        &[(
+            "[fast",
+            "a single phone has one contract, so write only its name",
+        )],
+    );
+    rejects(
+        &yaml("", "").replace(
+            "gnb: a, profile: mixed",
+            "gnb: a, contract: fast, profile: mixed",
+        ),
+        &[(
+            "fast, profile: mixed",
+            "the profile mixed has `contract` too. Either the phone or its profiles can say it",
+        )],
+    );
+}
+
 /// Who has a profile also has its contract, so a step for one and a step for the other can miss each other.
 #[test]
 fn a_step_after_another_needs_somebody_who_can_do_both() {
