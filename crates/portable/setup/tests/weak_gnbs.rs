@@ -149,9 +149,11 @@ fn a_phone_goes_to_another_gnb_and_back() {
 fn a_phone_without_another_gnb_waits() {
     let steps = [
         "ice: {at: 10s, for: 20s, who: west, do: weaken, by: 80}",
-        "ping: {at: 20s, who: one, do: ping}",
+        "old: {at: 20s, who: one, do: ping}",
+        "ping: {at: 29s, who: one, do: ping}",
     ];
     let (_, log) = run("[west]", &steps);
+    // The first ping has waited for too long.
     let expected = [
         (1000, "registered"),
         (11_000, "link failed"),

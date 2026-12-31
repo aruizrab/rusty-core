@@ -214,7 +214,7 @@ impl Expected {
         let may_miss = is_called && self.absences.had_one(node) && self.had_network.contains(&node);
         if !contact.hears_gnb || may_miss {
             if matches!(order, Order::Phone(Command::Ping { .. })) {
-                // It sends the ping when it hears a gNB again.
+                // It sends the ping when it hears a gNB again, if that is soon.
             } else if self.had_network.contains(&node) {
                 // The core, the phone, or both hear of it only later, and what they had can be over by then.
                 self.expect_anything(node);
