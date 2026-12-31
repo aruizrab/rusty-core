@@ -80,7 +80,9 @@ fn change(
             Some(flow) => *flow = *new,
             None => session.flows.push(*new),
         }
-        session.gone.retain(|flow| *flow != new.id);
+        if let Some(more) = &mut session.more {
+            more.gone.retain(|flow| *flow != new.id);
+        }
     }
     Ok(ModifyResponseTransfer {
         flows: flows.iter().map(|flow: &QosFlow| flow.id).collect(),

@@ -28,17 +28,19 @@ impl DataSession {
     /// Takes a flow away. Packets that the phone still sends in it go on in another one.
     pub(crate) fn end_flow(&mut self, flow: Qfi) {
         self.flows.retain(|it| it.id != flow);
-        self.used.remove(&flow);
-        if !self.gone.contains(&flow) {
-            self.gone.push(flow);
+        let more = self.more.get_or_insert_default();
+        more.used.remove(&flow);
+        if !more.gone.contains(&flow) {
+            more.gone.push(flow);
         }
     }
 
     /// The flow in which a packet of the phone goes on. Our choice: packets of a flow that is gone go in one without
     /// a guaranteed rate, because the phone cannot know yet.
     fn flow_for(&self, flow: Qfi) -> Qfi {
+        let is_gone = (self.more.as_ref()).is_some_and(|more| more.gone.contains(&flow));
         let mut others = self.flows.iter().filter(|it| it.rates.is_none());
-        let other = others.next().filter(|_| self.gone.contains(&flow));
+        let other = others.next().filter(|_| is_gone);
         other.map_or(flow, |other| other.id)
     }
 }

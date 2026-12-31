@@ -85,7 +85,8 @@ impl Gnb {
             return None;
         }
         let used = if guaranteed.is_some() {
-            self.sessions.used(id, session)?.1.get_mut(&flow)?
+            let (_, more) = self.sessions.more_flows(id, session)?;
+            more.as_mut()?.used.get_mut(&flow)?
         } else {
             self.connections.used(id)?
         };
@@ -121,7 +122,7 @@ impl Gnb {
         flow: Qfi,
         way: Way,
     ) -> Option<(FlowRates, RateLimit, &mut BothWays)> {
-        let (flows, all) = self.sessions.used(id, session)?;
+        let (flows, more) = self.sessions.more_flows(id, session)?;
         let rates = flows.iter().find(|it| it.id == flow)?.rates?;
         let rate = match way {
             Way::Uplink => rates.maximum_uplink,
@@ -131,9 +132,10 @@ impl Gnb {
             rate: rate.get(),
             window: WINDOW,
         };
-        if !all.contains_key(&flow) {
-            all.insert(flow, BothWays::default());
+        let used = &mut more.get_or_insert_default().used;
+        if !used.contains_key(&flow) {
+            used.insert(flow, BothWays::default());
         }
-        Some((rates, limit, all.get_mut(&flow)?))
+        Some((rates, limit, used.get_mut(&flow)?))
     }
 }
