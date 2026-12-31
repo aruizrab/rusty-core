@@ -3,7 +3,7 @@
 use std::{num::NonZeroU32, time::Duration};
 
 use rusty_core_codec::traffic::Amount;
-use rusty_core_limits::Server;
+use rusty_core_limits::{Busy, Server};
 use rusty_core_node::{HideKeys, NodeId, Time};
 use rusty_core_sim::{Carried, Report, Reports};
 use rusty_core_types::collections::{BTreeMap, BTreeSet};
@@ -24,6 +24,8 @@ use crate::{Event, Message};
 #[derive(Clone, Default, Serialize, Deserialize)]
 pub(super) struct Functions {
     usual: BTreeMap<NodeId, FunctionLimits>,
+    /// How long they are busy with a message, if only some of the phones of a real place are there.
+    busy: Busy,
     /// What holds now for those that have limits, or had some because of a step.
     now: BTreeMap<NodeId, FunctionLimits>,
     /// Those that had something to do.
@@ -54,10 +56,11 @@ struct Messages {
 }
 
 impl Functions {
-    pub(super) fn new(usual: &BTreeMap<NodeId, FunctionLimits>) -> Self {
+    pub(super) fn new(usual: &BTreeMap<NodeId, FunctionLimits>, busy: Busy) -> Self {
         Self {
             usual: usual.clone(),
             now: usual.clone(),
+            busy,
             ..Self::default()
         }
     }
@@ -97,12 +100,12 @@ impl Functions {
             }
         } else {
             let takes = limits.time_of(&carried.message);
-            let is_empty = (function.messages.as_ref()).is_none_or(|it| it.server.count() == 0);
-            if takes.is_zero() && is_empty {
+            let is_idle = (function.messages.as_mut()).is_none_or(|it| it.server.is_idle(now));
+            if takes.is_zero() && is_idle {
                 return Some(carried);
             }
             let messages = function.messages.get_or_insert_with(|| Messages {
-                server: Server::new(limits.at_once),
+                server: Server::new(limits.at_once, self.busy),
                 fullness: Fullness::default(),
                 full_after,
                 freed: None,
@@ -200,7 +203,8 @@ impl Functions {
         };
         let mut lost = Vec::new();
         if let Some(messages) = &mut function.messages {
-            lost = messages.take(now, node, |_| true, reports);
+            lost = messages.server.restart(now);
+            messages.free(of_messages(node), reports);
         }
         if let Some(pipe) = &mut function.user_plane {
             lost.extend(pipe.take(now).into_iter().map(|(_, carried)| carried));
@@ -287,7 +291,7 @@ impl Messages {
         let room = queue.map_or(usize::MAX, |queue| {
             usize::try_from(queue).unwrap_or(usize::MAX)
         });
-        if self.server.is_busy() && self.server.waiting() >= room {
+        if self.server.is_busy(now) && self.server.waiting() >= room {
             let Amount { octets, .. } = Load::of(&carried.message).amount;
             self.fullness.usage.dropped(1, carried.cause);
             reports.add(Report {

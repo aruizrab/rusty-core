@@ -53,7 +53,7 @@ pub use file::{Added, Growth, OpenScenario, duration};
 pub use groups::{Group, Member};
 pub use limits::{
     CellChange, CellLimits, FunctionChange, FunctionLimits, LimitChange, Limited, LinkChange,
-    LinkLimits, NetworkLimits, NewLimit, Quantity, UserPlaneChange, UserPlaneLimits,
+    LinkLimits, NetworkLimits, NewLimit, Quantity, Scale, UserPlaneChange, UserPlaneLimits,
 };
 pub use live::{
     Access, Block, Configuration, HomeNetworkKeySection, InvalidBlock, KeyFile, Limits,

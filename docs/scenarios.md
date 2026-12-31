@@ -1775,6 +1775,13 @@ of its own. A packet takes as long as the slower of `packets` and `rate` says:
 - **Signaling goes before user packets** in cells and on links. In cells, there is [more order](#who-goes-first-in-a-full-cell).
 - **`full_after`** in `limits` says after how long something that waits makes a limit [count as
   full](datasets.md#limits), `100ms` if absent.
+- **`scale` makes a small run of a big place.** To simulate 5% of its phones, write its real limits and
+  `scale: "5%"`, from `0.001%` to `100%`. Then everything that phones share is 5% of what the file says, also in the
+  `limits` of gNBs and in steps: rates, `packets`, `phones`, and the queues of links and functions. What one phone has
+  for itself stays, such as delays and the queue of a cell. Whole numbers, such as `phones`, are rounded down, but never to
+  less than 1. A function handles as many messages at once and answers one as fast, but can then do 5% as much. So a phone
+  that needs several of them in a row, such as for a registration, waits longer. With few phones, chance matters more, and one
+  phone alone can fill what is left.
 - **Phones and functions do not react yet.** Traffic goes on as before, also if much of it gets lost, and a function that
   has too much to do turns nobody away ([#730](https://github.com/aruizrab/rusty-core/issues/730)).
 - **There is no measurement behind these numbers.** Choose what fits your study. For the reasons behind the model, see
