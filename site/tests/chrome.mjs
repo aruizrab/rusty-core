@@ -5,8 +5,9 @@ import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { FLAGS, findBrowser, serve } from "../../crates/portable/browser/tests/browser.mjs";
 
-const KEYS = { Tab: 9, Enter: 13, Escape: 27, End: 35, Home: 36, ArrowLeft: 37, ArrowUp: 38, ArrowRight: 39, ArrowDown: 40, " ": 32 };
+const KEYS = { Backspace: 8, Tab: 9, Enter: 13, Escape: 27, End: 35, Home: 36, ArrowLeft: 37, ArrowUp: 38, ArrowRight: 39, ArrowDown: 40, " ": 32 };
 const SHIFT = 8;
+const CONTROL = 2;
 /** What a page is asked takes a few seconds at most, so after so many it hangs. */
 const PATIENCE = 30_000;
 
@@ -154,8 +155,11 @@ class Page {
     throw new Error(`waited 15 s for this: ${what}. The page shows: ${await this.do(() => document.body.innerText.slice(0, 400))}`);
   }
 
-  async press(key, { shift = false } = {}) {
-    const about = { key, code: key === " " ? "Space" : key, windowsVirtualKeyCode: KEYS[key], modifiers: shift ? SHIFT : 0 };
+  async press(key, { shift = false, control = false } = {}) {
+    const isLetter = /^[a-z]$/.test(key);
+    const code = isLetter ? `Key${key.toUpperCase()}` : key === " " ? "Space" : key;
+    const windowsVirtualKeyCode = isLetter ? key.toUpperCase().charCodeAt(0) : KEYS[key];
+    const about = { key, code, windowsVirtualKeyCode, modifiers: (shift ? SHIFT : 0) + (control ? CONTROL : 0) };
     const text = { Enter: "\r", " ": " " }[key];
     await this.send("Input.dispatchKeyEvent", { type: "keyDown", ...about, ...(text && { text }) });
     await this.send("Input.dispatchKeyEvent", { type: "keyUp", ...about });

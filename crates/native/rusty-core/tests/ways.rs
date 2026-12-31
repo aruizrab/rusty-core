@@ -105,10 +105,13 @@ const WAYS: &[Way] = &[
     },
     Way {
         name: "the console",
-        files: &["console/src/core/live.ts", "console/src/run/live.ts"],
+        files: &[
+            "console/src/core/check.ts",
+            "console/src/core/live.ts",
+            "console/src/run/live.ts",
+        ],
         offers: Offers::AllBut(&[
             ("ListRuns", "its core has one run until #61"),
-            ("DeleteRun", "its core has one run until #61"),
             ("Step", "to come with #64"),
             ("ChangeRun", "to come with #65"),
             ("ForkRun", "to come with #66"),
