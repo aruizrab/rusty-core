@@ -210,6 +210,18 @@ impl DataSessions {
         self.all.values().any(|entry| entry.has_user_plane)
     }
 
+    /// The sessions that can carry packets.
+    pub(crate) fn with_user_plane(&self) -> impl Iterator<Item = PduSessionId> {
+        let all = self.all.iter();
+        all.filter_map(|(id, entry)| entry.has_user_plane.then_some(*id))
+    }
+
+    /// Whether the phone asked to open or close a session, and has no answer yet.
+    pub(crate) fn wait_for_answer(&self) -> bool {
+        let mut entries = self.all.values();
+        entries.any(|entry| entry.state.procedure().is_some())
+    }
+
     /// The network brought the user plane of a session back.
     pub(crate) fn activate(&mut self, id: PduSessionId) {
         if let Some(entry) = self.all.get_mut(&id) {

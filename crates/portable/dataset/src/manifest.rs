@@ -64,6 +64,8 @@ pub enum ReachedLimit {
     Waiting(u64),
     /// How large the recording may get.
     RecordingOctets(u64),
+    /// How much of the disk has to stay free.
+    FreeDiskOctets(u64),
 }
 
 impl fmt::Display for ReachedLimit {
@@ -75,6 +77,9 @@ impl fmt::Display for ReachedLimit {
             Self::MemoryOctets(octets) => write!(f, "{} of memory", Octets(octets)),
             Self::Waiting(count) => write!(f, "{count} messages and timers that wait"),
             Self::RecordingOctets(octets) => write!(f, "{} for a recording", Octets(octets)),
+            Self::FreeDiskOctets(octets) => {
+                write!(f, "{} of the disk that stay free", Octets(octets))
+            }
         }
     }
 }

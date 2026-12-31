@@ -175,7 +175,7 @@ fn cancel(timer: Option<TimerId>, ctx: &mut Ctx<'_>) {
 }
 
 /// The user packets in a datagram.
-fn amount((_, _, datagram): &Waiting) -> Amount {
+pub(crate) fn amount_in(datagram: &TunnelDatagram) -> Amount {
     let octets = match Packet::decode(&datagram.octets).map(|packet| packet.message) {
         Ok(gtpu::Message::Data(octets)) => octets.len(),
         _ => return Amount::default(),
@@ -317,7 +317,7 @@ impl Gnb {
         if queue.len() < MAX_WAITING {
             queue.push_back(waiting);
         } else if is_coming {
-            here.lost = here.lost.plus(amount(&waiting));
+            here.lost = here.lost.plus(amount_in(&waiting.2));
             self.lose_waiting(downlink, [waiting], ctx);
         } else {
             here.from_upf.push_back(waiting);
@@ -356,7 +356,7 @@ impl Gnb {
     ) {
         let receiver = self.sessions.of_tunnel(downlink);
         let phone = receiver.and_then(|(id, _)| self.connections.of_ran_id(id)?.phone);
-        for amount in lost.into_iter().map(|waiting| amount(&waiting)) {
+        for amount in lost.into_iter().map(|waiting| amount_in(&waiting.2)) {
             if amount != Amount::default() {
                 self.lose_between_gnbs(phone, amount, ctx);
             }

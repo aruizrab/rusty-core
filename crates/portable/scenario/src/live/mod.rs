@@ -153,7 +153,7 @@ pub(crate) struct Mebibytes(pub(crate) u32);
 
 impl<'de> Deserialize<'de> for Mebibytes {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let why = "a size in MiB has to be a number from 1 to 4294967295";
+        let why = "a size in MiB has to be a whole number up to 4294967295";
         let size = u32::deserialize(deserializer);
         size.map(Self).map_err(|_| D::Error::custom(why))
     }

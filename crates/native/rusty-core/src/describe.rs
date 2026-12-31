@@ -228,7 +228,7 @@ fn message_name(message: &Message) -> String {
             };
             format!("{name} ({} octets)", octets.len())
         }
-        Message::Namf(message) => match message {
+        Message::Namf(message) => match &**message {
             namf::Message::N1N2MessageTransfer(_) => "message transfer request",
             namf::Message::N1N2MessageTransferResponse(Response { result: Ok(_), .. }) => {
                 "message transfer response"
@@ -504,6 +504,12 @@ fn uplink_name(uplink: &gnb::Uplink) -> String {
         gnb::Uplink::LostSecond { .. } => "loss of the second gNB",
         gnb::Uplink::UsesSecond { .. } => "answer that it uses a second gNB",
         gnb::Uplink::Listen(_) => "phone listens for pages",
+        gnb::Uplink::Resume { cause, .. } => match cause {
+            gnb::ResumeCause::Called => "answer to a call while it rests",
+            gnb::ResumeCause::Signaling => "request to stop resting, to say something",
+            gnb::ResumeCause::Data => "request to stop resting, to send a packet",
+            gnb::ResumeCause::Update => "news that it rests here",
+        },
         gnb::Uplink::StopListening(_) => "phone ignores pages",
         gnb::Uplink::Silence => "the end of its signal",
         gnb::Uplink::Release => "loss of the radio connection",
@@ -526,6 +532,10 @@ fn downlink_name(downlink: &gnb::Downlink) -> String {
         gnb::Downlink::SecondServes(_) => "sessions of the second gNB",
         gnb::Downlink::UseSecond { .. } => "command to use a second gNB",
         gnb::Downlink::Page(_) => "page",
+        gnb::Downlink::Rest { .. } => "command to rest",
+        gnb::Downlink::CallResting(_) => "call while it rests",
+        gnb::Downlink::Resumed => "permission to stop resting",
+        gnb::Downlink::CannotResume => "answer that the gNB does not know it",
         gnb::Downlink::Release => "radio connection release",
         gnb::Downlink::NoConnection => "missing connection",
     }
@@ -777,6 +787,10 @@ fn amf_event(event: &amf::Event, names: &BTreeMap<NodeId, String>) -> String {
                 phone.get(),
                 not_registered(*reason)
             )
+        }
+        amf::Event::Rests(phone) => format!("knows that phone {} rests", phone.get()),
+        amf::Event::RestsNoMore(phone) => {
+            format!("knows that phone {} does not rest any more", phone.get())
         }
         amf::Event::PhoneSilent(phone) => {
             format!("got no answer from phone {} and gives up", phone.get())
@@ -1502,6 +1516,17 @@ fn gnb_event(event: &gnb::Event, names: &BTreeMap<NodeId, String>) -> String {
             "was neither accepted nor refused by the AMF and asks again".to_owned()
         }
         gnb::Event::PhoneConnected { phone, .. } => format!("connected {}", name(phone)),
+        gnb::Event::PhoneRests { phone } => format!("lets {} rest", name(phone)),
+        gnb::Event::PhoneStillRests { phone } => {
+            format!("lets {} go on resting", name(phone))
+        }
+        gnb::Event::RestingPhoneCalled { phone } => format!("calls {}, which rests", name(phone)),
+        gnb::Event::PhoneResumed { phone, .. } => {
+            format!("gave {}, which rested, its radio back", name(phone))
+        }
+        gnb::Event::PhoneNotResumed { phone } => {
+            format!("does not know {}, which rested", name(phone))
+        }
         gnb::Event::PhoneRejected { phone, wait: None } => format!("turned {} away", name(phone)),
         gnb::Event::PhoneRejected {
             phone,
@@ -1721,6 +1746,8 @@ fn released(why: gnb::ReleaseReason) -> String {
         }
         gnb::ReleaseReason::PhoneLost => "the phone dropped the connection",
         gnb::ReleaseReason::PhoneSilent => "nothing was heard of the phone any more",
+        gnb::ReleaseReason::NotReached => "it rested, and nothing was heard of it any more",
+        gnb::ReleaseReason::MissedRest => "it went on although it should rest",
         gnb::ReleaseReason::Reconnected => "the phone connected again",
         gnb::ReleaseReason::Mismatch => "the AMF knows it by other numbers",
         gnb::ReleaseReason::NotAccepted => "the AMF did not accept its first message",
@@ -1742,6 +1769,8 @@ const fn dropped_by_gnb(reason: gnb::DropReason) -> &'static str {
         gnb::DropReason::TooLong => "it does not fit in a tunnel",
         gnb::DropReason::BetweenGnbs => "the phone is between two gNBs",
         gnb::DropReason::NotSent => "the phone left before it was sent",
+        gnb::DropReason::Resting => "too many wait for the phone, which rests",
+        gnb::DropReason::NotReached => "the phone, which rested, did not come",
     }
 }
 
@@ -1809,6 +1838,9 @@ fn phone_event(event: &ue::Event, names: &BTreeMap<NodeId, String>) -> Option<St
             format!("will ask the core again in {after:?}, because it has too much to do")
         }
         ue::Event::Disconnected(failure) => format!("dropped its connection: {failure}"),
+        ue::Event::Rests => "rests".to_owned(),
+        ue::Event::Resumed => "has its radio again".to_owned(),
+        ue::Event::NotResumed => "rested, and cannot come back to its gNB".to_owned(),
         ue::Event::Paged => "was called by the network".to_owned(),
         ue::Event::ServiceAccepted => "is served again".to_owned(),
         ue::Event::RegistrationUpdated => "updated its registration".to_owned(),
