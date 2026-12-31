@@ -18,17 +18,16 @@ use rusty_core_codec::{
     ngap::{self, CriticalityDiagnostics, QosFlow, RanUeNgapId, Transfer, Tunnel},
     rrc::{self, SecondGnbCommand},
     xnap::{
-        Activity, ActivityNotification, AddedSession, AdmittedSession, AfterChange,
-        AfterModification, AfterRelease, Cause, CauseMisc, CauseRadioNetwork, CauseTransport,
-        Changed, ForwardingAddresses, NotAdded, NotChanged, Outcome, PhoneChange, RefusedSession,
-        ReleasedSessions, SNodeAdditionRequest, SNodeAdditionRequestAcknowledge,
-        SNodeAdditionRequestReject, SNodeChangeConfirm, SNodeChangeRefuse, SNodeChangeRequired,
-        SNodeModificationConfirm, SNodeModificationRefuse, SNodeModificationRequest,
-        SNodeModificationRequestAcknowledge, SNodeModificationRequestReject,
-        SNodeModificationRequired, SNodeReconfigurationComplete, SNodeReleaseConfirm,
-        SNodeReleaseRequest, SNodeReleaseRequestAcknowledge, SNodeReleaseRequired, Sender,
-        SessionForwarding, SessionToAdd, SessionToChange, UeContextRelease, UeXnapId,
-        XnUAddressIndication,
+        Activity, ActivityNotification, AddedSession, AdmittedSession, Cause, CauseMisc,
+        CauseRadioNetwork, CauseTransport, Changed, Forwarding, NotAdded, NotChanged, Outcome,
+        PhoneChange, RefusedSession, ReleasedSessions, SNodeAdditionRequest,
+        SNodeAdditionRequestAcknowledge, SNodeAdditionRequestReject, SNodeChangeConfirm,
+        SNodeChangeRefuse, SNodeChangeRequired, SNodeModificationConfirm, SNodeModificationRefuse,
+        SNodeModificationRequest, SNodeModificationRequestAcknowledge,
+        SNodeModificationRequestReject, SNodeModificationRequired, SNodeReconfigurationComplete,
+        SNodeReleaseConfirm, SNodeReleaseRequest, SNodeReleaseRequestAcknowledge,
+        SNodeReleaseRequired, Sender, SessionForwarding, SessionToAdd, SessionToChange,
+        UeContextRelease, UeXnapId, XnUAddressIndication,
     },
 };
 use rusty_core_crypto::key::KGnb;
@@ -233,12 +232,6 @@ impl Guest {
             };
             self.timer = Some(ctx.set_timer(time, Timer::Guest(id)));
         }
-    }
-
-    fn note_addresses(&mut self, addresses: &[SessionForwarding]) {
-        let addresses = addresses.iter();
-        let addresses = addresses.filter_map(|it| Some((it.session, Onward::to(&it.forwarding)?)));
-        self.addresses.extend(addresses);
     }
 
     /// Whether the gNB still does something for the guest.
@@ -640,9 +633,10 @@ impl Gnb {
         answer: &SNodeModificationConfirm,
         ctx: &mut Ctx<'_>,
     ) {
-        let named = self
-            .guests
-            .find(gnb, answer.first_id, Some(answer.second_id));
+        let (first_id, second_id) = (answer.first_id, answer.second_id);
+        let released = answer.released.as_ref().map(|it| &it.0);
+        self.note_where(gnb, (first_id, second_id), of_sessions(released), ctx);
+        let named = self.guests.find(gnb, first_id, Some(second_id));
         let Some((id, guest)) = named.filter(|(_, guest)| guest.is_served()) else {
             ctx.emit(|| Event::Unexpected { from: gnb });
             return;
@@ -653,9 +647,6 @@ impl Gnb {
         };
         let sessions = sessions.clone();
         guest.enter(id, Stage::Served, ctx);
-        if let Some(AfterModification(addresses)) = &answer.released {
-            guest.note_addresses(addresses);
-        }
         self.send_back(id, &sessions, ctx);
         ctx.emit(|| Event::GuestChanged { gnb });
     }
@@ -741,16 +732,10 @@ impl Gnb {
         answer: &SNodeChangeConfirm,
         ctx: &mut Ctx<'_>,
     ) {
-        let named = self
-            .guests
-            .find(gnb, answer.first_id, Some(answer.second_id));
-        // It says so only once, so this counts even if this gNB does not wait for it any more.
-        let named = named.map(|(id, guest)| {
-            if let Some(AfterChange(addresses)) = &answer.moved {
-                guest.note_addresses(addresses);
-            }
-            (id, guest)
-        });
+        let (first_id, second_id) = (answer.first_id, answer.second_id);
+        let moved = answer.moved.as_ref().map(|it| &it.0);
+        self.note_where(gnb, (first_id, second_id), of_sessions(moved), ctx);
+        let named = self.guests.find(gnb, first_id, Some(second_id));
         if let Some((id, _)) = named.filter(|(_, guest)| guest.is_served()) {
             self.stop_serving(id, ctx);
         } else {
@@ -808,20 +793,38 @@ impl Gnb {
         message: &XnUAddressIndication,
         ctx: &mut Ctx<'_>,
     ) {
-        let (first_id, second_id) = (message.first_id, message.second_id);
-        let ForwardingAddresses(addresses) = &message.addresses;
-        let Some((id, guest)) = self.guests.find(gnb, first_id, Some(second_id)) else {
+        let named = (message.target_id, message.source_id);
+        let sessions = message.sessions.iter();
+        let sessions = sessions.filter_map(|it| Some((it.session, it.forwarding.as_ref()?)));
+        if !self.note_where(gnb, named, sessions, ctx) {
             ctx.emit(|| Event::Unexpected { from: gnb });
-            return;
+        }
+    }
+
+    /// The first gNB wants the packets of these sessions there. It says so only once, so this counts whatever
+    /// this gNB waits for, and also if it has given the sessions back already. Returns whether there is such a guest.
+    fn note_where<'a>(
+        &mut self,
+        gnb: NodeId,
+        (first_id, second_id): (UeXnapId, UeXnapId),
+        sessions: impl Iterator<Item = (PduSessionId, &'a Forwarding)>,
+        ctx: &mut Ctx<'_>,
+    ) -> bool {
+        let Some((id, guest)) = self.guests.find(gnb, first_id, Some(second_id)) else {
+            return false;
         };
-        guest.note_addresses(addresses);
-        // The other message can have come first.
-        let is_over = guest.stage == Stage::Left;
-        let named = addresses.iter().map(|it| it.session);
-        let late: Vec<_> = named
-            .filter(|session| is_over || guest.gone_back.contains(session))
-            .collect();
+        let mut late = Vec::new();
+        for (session, forwarding) in sessions {
+            let Some(there) = Onward::to(forwarding) else {
+                continue;
+            };
+            guest.addresses.insert(session, there);
+            if guest.stage == Stage::Left || guest.gone_back.contains(&session) {
+                late.push(session);
+            }
+        }
         self.send_packets_back(id, &late, ctx);
+        true
     }
 
     /// The first gNB serves these sessions again.
@@ -854,7 +857,7 @@ impl Gnb {
             let phone = guest.phone;
             if let Some(there) = guest.addresses.remove(session) {
                 let to = (Link::Xn, guest.first);
-                self.send_away((downlink, phone), to, there, false, ctx);
+                self.send_away((downlink, phone), to, there, (None, false), ctx);
             }
             if phone.is_none() {
                 self.stop_keeping(downlink, None, ctx);
@@ -962,14 +965,12 @@ impl Gnb {
         answer: &SNodeReleaseConfirm,
         ctx: &mut Ctx<'_>,
     ) {
-        let named = self
-            .guests
-            .find(gnb, answer.first_id, Some(answer.second_id));
+        let (first_id, second_id) = (answer.first_id, answer.second_id);
+        let released = answer.released.as_ref().map(|it| &it.0);
+        self.note_where(gnb, (first_id, second_id), of_sessions(released), ctx);
+        let named = self.guests.find(gnb, first_id, Some(second_id));
         let asked = named.filter(|(_, guest)| matches!(guest.stage, Stage::Leaving(_)));
-        if let Some((id, guest)) = asked {
-            if let Some(AfterRelease(addresses)) = &answer.released {
-                guest.note_addresses(addresses);
-            }
+        if let Some((id, _)) = asked {
             self.stop_serving(id, ctx);
         } else {
             ctx.emit(|| Event::Unexpected { from: gnb });
@@ -1036,4 +1037,12 @@ impl Gnb {
             self.forget_guest(id, ctx);
         }
     }
+}
+
+/// Where the packets of each session go that an answer names.
+fn of_sessions(
+    named: Option<&Vec<SessionForwarding>>,
+) -> impl Iterator<Item = (PduSessionId, &Forwarding)> {
+    let named = named.into_iter().flatten();
+    named.map(|it| (it.session, &it.forwarding))
 }

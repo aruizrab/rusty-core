@@ -10,13 +10,15 @@ use ctr::Ctr64BE;
 use ctr::cipher::{KeyInit as _, KeyIvInit as _, StreamCipher as _};
 use zeroize::Zeroizing;
 
-use crate::key::{KNasEnc, KNasInt, KRrcInt, MacI, NasMac};
+use crate::key::{KNasEnc, KNasInt, KRrcInt, MacI, NasMac, ResumeMacI};
 
 /// BEARER for 3GPP access: the NAS connection identifier of TS 33.501 §6.4.2.2.
 /// Other access is not supported.
 const BEARER_3GPP_ACCESS: Bearer = Bearer::new(1);
 /// BEARER for the signaling radio bearer 1: one less than its number (TS 38.323 §5.9).
 const BEARER_SRB1: Bearer = Bearer::new(0);
+/// BEARER for a phone that asks to come back, which has no bearer yet.
+const ALL_ONES: Bearer = Bearer::new(31);
 
 /// NAS COUNT, TS 24.501 §4.4.3.1. Each direction of a connection has its own.
 ///
@@ -95,6 +97,15 @@ impl KRrcInt {
     pub fn nia2(&self, count: u32, direction: Direction, packet: &[u8]) -> MacI {
         let header = header(count, BEARER_SRB1, direction);
         MacI::from_bytes(aes_cmac(self.as_bytes(), header, packet))
+    }
+
+    /// Computes `resumeMAC-I` with 128-NIA2, for which COUNT, BEARER and DIRECTION have only ones
+    /// (TS 38.331 §5.3.13.3). It covers `input`, an encoded `VarResumeMAC-Input`.
+    #[must_use]
+    pub fn resume_mac(&self, input: &[u8]) -> ResumeMacI {
+        let header = header(u32::MAX, ALL_ONES, Direction::Downlink);
+        let [_, _, last @ ..] = aes_cmac(self.as_bytes(), header, input);
+        ResumeMacI::from_bytes(last)
     }
 }
 
@@ -210,6 +221,9 @@ mod tests {
         // 12345678 04000000
         let code = key.nia2(0x1234_5678, Direction::Downlink, &packet);
         assert_eq!(code.as_bytes(), &hex!("b06dcb47"));
+        // ffffffff fc000000
+        let code = key.resume_mac(&packet);
+        assert_eq!(code.as_bytes(), &hex!("29e6"));
     }
 
     #[test]

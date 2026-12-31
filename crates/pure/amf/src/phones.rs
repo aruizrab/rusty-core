@@ -1657,6 +1657,13 @@ impl Phones {
         }
     }
 
+    /// Whether the phone was told to leave and has not answered yet.
+    pub(crate) fn is_being_removed(&self, id: AmfUeNgapId) -> bool {
+        let phone = self.by_id.get(&id);
+        phone
+            .is_some_and(|phone| matches!(phone.step, Step::Removal(_)) && phone.released.is_none())
+    }
+
     /// Whether the phone was told to use new keys and has not confirmed them yet.
     pub(crate) fn is_changing_keys(&self, id: AmfUeNgapId) -> bool {
         let phone = self.by_id.get(&id);

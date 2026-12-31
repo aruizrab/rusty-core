@@ -151,7 +151,7 @@ impl Connections {
     /// Adds a phone that is still at another gNB, with a number from [`Self::reserve`]. The AMF has
     /// one for it already, which no other phone here may have.
     ///
-    /// Call [`Self::wait_for`] or [`Self::remove`] next.
+    /// Call [`Self::wait_for`], [`Self::is_here`] or [`Self::remove`] next.
     pub(crate) fn expect(
         &mut self,
         ran_id: RanUeNgapId,
@@ -204,6 +204,14 @@ impl Connections {
         connection.since = now;
         self.by_phone.insert(phone, ran_id);
         Some((amf_id, ran_id, lost))
+    }
+
+    /// A phone that [`Self::expect`] added is here already.
+    pub(crate) fn is_here(&mut self, ran_id: RanUeNgapId, phone: NodeId) {
+        if let Some(connection) = self.by_ran_id.get_mut(&ran_id) {
+            connection.phone = Some(phone);
+            self.by_phone.insert(phone, ran_id);
+        }
     }
 
     fn insert(&mut self, connection: Connection) {

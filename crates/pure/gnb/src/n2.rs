@@ -362,6 +362,14 @@ impl Gnb {
             self.first_message_failed(error, ctx);
             return;
         }
+        // The AMF has the phone at its new gNB already. That one ends what is left here, once it has
+        // the packets that still come.
+        if error
+            .ran_ue_id
+            .is_some_and(|id| self.handovers.has_left(id))
+        {
+            return;
+        }
         self.release_named(
             (error.amf_ue_id, error.ran_ue_id),
             ReleaseReason::Mismatch,

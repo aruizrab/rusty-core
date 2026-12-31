@@ -95,6 +95,8 @@ The simulated radio has no layers. A phone and a gNB exchange whole messages and
 - A second gNB can lose a session again before the core was asked to send packets there, or because the core
   refused. Then the UPF sends it no end marker, so the first gNB does, behind the last packet that it passes on.
   Without that, packets would wait a second for it.
+- The first gNB says only once where it wants the packets of a session, whatever message that is in. So a second
+  gNB always notes it, also if it has stopped or gone on to something else since.
 - If a phone leaves its second gNB before the first one has said where it wants the packets, as when it is
   handed over to that same gNB, they wait there until it has.
 - If the core refuses to send packets to the second gNB, the session goes back. If it refuses to
@@ -153,6 +155,8 @@ The simulated radio has no layers. A phone and a gNB exchange whole messages and
 - If an end marker gets lost, packets in the new tunnel wait up to a second. If messages between the
   gNBs get lost, a few packets can get lost too. A few can come too late if the core refuses a new
   tunnel.
+- A phone can lose what it gets from its second gNB if it is quiet for so long that the first one lets it rest at
+  the same moment. The word that it is not quiet any more takes the way between the gNBs once.
 - More throughput for one flow, and sending each packet twice for reliability, are impossible.
   Either would need a model of the radio layers, which would have to say that it is one.
 - A gNB has two kinds of phones. Code that asks whether a phone is here has to say which kind it

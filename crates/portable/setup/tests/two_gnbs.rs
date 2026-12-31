@@ -812,16 +812,66 @@ fn a_session_changes_its_gnb_while_the_core_is_busy_with_another() {
 
 /// The west gets these commands at these times, and every ping is answered soon.
 fn nobody_waits(simulation: &mut Simulation, steps: Vec<(u64, Command)>, case: &str) {
-    let [phone, west] = ["bus-1", "west"].map(|name| node(simulation, name));
+    let steps = steps
+        .into_iter()
+        .map(|(time, command)| (time, "west", command));
+    nobody_waits_after(simulation, steps.collect(), case);
+}
+
+/// The same with the gNB that gets each command.
+fn nobody_waits_after(simulation: &mut Simulation, steps: Vec<(u64, &str, Command)>, case: &str) {
+    let phone = node(simulation, "bus-1");
     let mut all = PingCount::default();
-    for (time, command) in steps {
+    for (time, gnb, command) in steps {
         ping_until(simulation, phone, time, 1, &mut all);
+        let gnb = node(simulation, gnb);
         let message = gnb::Message::Command(command).into();
-        simulation.sim.send(west, west, message, &mut all);
+        simulation.sim.send(gnb, gnb, message, &mut all);
     }
     ping_until(simulation, phone, 6200, 1, &mut all);
     let slowest = all.are_complete(simulation, case);
     assert!(slowest < Duration::from_millis(300), "{case} {slowest:?}");
+}
+
+/// The second gNB gives a session back, and stops before the first one has answered.
+#[test]
+fn a_phone_does_not_wait_if_its_second_gnb_stops_while_it_gives_a_session_back() {
+    let delays = [
+        [7, 3, 5, 5],
+        [7, 3, 12, 5],
+        [20, 3, 5, 5],
+        [1, 15, 1, 1],
+        [1, 1, 1, 30],
+    ];
+    for (delays, has_two) in delays.into_iter().flat_map(|it| [(it, false), (it, true)]) {
+        let yaml = with_delays(delays);
+        for pause in (0..=44).step_by(4) {
+            let mut simulation = simulation(&yaml);
+            let phone = node(&simulation, "bus-1");
+            let gnb = node(&simulation, "east");
+            if has_two {
+                open_second_session(&mut simulation, phone);
+            }
+            let sessions = vec![];
+            let add = Command::AddSecond {
+                phone,
+                gnb,
+                sessions,
+            };
+            let back = Command::MoveSessions {
+                phone,
+                to_second: vec![],
+                to_first: vec![PduSessionId::new(1).unwrap()],
+            };
+            let steps = vec![
+                (5100, "west", add),
+                (5600, "east", back),
+                (5600 + pause, "east", Command::ReleaseSecond { phone }),
+            ];
+            let case = format!("{delays:?} {has_two} {pause}");
+            nobody_waits_after(&mut simulation, steps, &case);
+        }
+    }
 }
 
 fn open_second_session(simulation: &mut Simulation, phone: NodeId) {

@@ -318,6 +318,9 @@ impl Gnb {
         };
         let phone = self.connections.of_ran_id(ran_id).and_then(|it| it.phone);
         let phone = phone.or_else(|| self.guests.phone_of(ran_id));
+        if self.keeps_for_new_gnb(ran_id, session, datagram) {
+            return;
+        }
         let Some(phone) = phone.filter(|_| !self.handovers.has_left(ran_id)) else {
             self.lose_between_gnbs(phone, inner.amount(), ctx);
             return;

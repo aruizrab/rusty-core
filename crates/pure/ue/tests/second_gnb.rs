@@ -606,6 +606,8 @@ fn a_phone_that_rests_uses_no_second_gnb() {
     let rest = Downlink::Rest {
         identity: InactiveRnti::new(1, 7),
         update_every: Duration::from_mins(30),
+        neighbors: vec![],
+        chaining_count: ChainingCount::default(),
     };
     let log = hear(&mut bench, Some((WEST, rest)), 0);
     assert!(matches!(log.0[..], [(WEST, Uplink::Listen(_))]));

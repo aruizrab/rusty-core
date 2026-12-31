@@ -1,5 +1,7 @@
 // What the page knows, in one place. Everything on the screen follows from these signals.
 import { batch, computed, effect, signal, untracked } from "@preact/signals";
+import { type Draft, isUnsaved, opened } from "./build/drafts.ts";
+import { type History, textOf } from "./build/scenario.ts";
 import type { Open } from "./canvas/between.ts";
 import { comesAfter, nextToFollow, Play } from "./canvas/play.ts";
 import type { More } from "./canvas/player.tsx";
@@ -13,6 +15,8 @@ import { type Filter, firstToFollow, type Group, show, spanOf } from "./run/view
 
 export type Screen =
   | { is: "start" }
+  /** People change a scenario, which is in `draft`. */
+  | { is: "build" }
   | { is: "choose"; datasets: Dataset[] }
   /** Without a share, nobody knows how long it takes. */
   | { is: "reading"; name: string; share?: number }
@@ -21,6 +25,18 @@ export type Screen =
   | ({ is: "run"; about: About; part: Part; isLive?: boolean } & Loaded);
 
 export const screen = signal<Screen>({ is: "start" });
+/** The scenarios that people change. They stay while one runs, and the first one is open or was the last. */
+export const drafts = signal<readonly Draft[]>([]);
+export const draft = computed(() => drafts.value[0]);
+
+/** Something was changed in the open one. */
+export function changeDraft(history: History): void {
+  const [first, ...others] = drafts.peek();
+  if (first) drafts.value = [{ ...first, history }, ...others];
+}
+
+/** The scenario that runs now, to change it. */
+export const source = signal<{ name: string; text: string } | undefined>(undefined);
 /** Why the last attempt to open something failed. */
 export const problem = signal<string | undefined>(undefined);
 
@@ -110,6 +126,8 @@ let reader: Reader | undefined;
 let live: Live | undefined;
 /** While the core plays, and what it did is read. */
 const isGoingOn = signal(false);
+/** How far the core is in a live run, and where that ends. */
+export const reached = signal<{ readonly time: number; readonly end: number } | undefined>(undefined);
 
 /** The worker that has the files of the open run. */
 export function openReader(): Reader {
@@ -123,7 +141,9 @@ export function close(): void {
   live?.close();
   live = undefined;
   isGoingOn.value = false;
+  reached.value = undefined;
   problem.value = undefined;
+  source.value = undefined;
   screen.value = { is: "start" };
   // It can name the scenario that was open.
   globalThis.history?.replaceState(null, "", location.pathname);
@@ -149,8 +169,44 @@ export async function openDataset(dataset: Dataset): Promise<void> {
   }
 }
 
-/** Runs a scenario on a core in this page and shows it from its start. `load` gets its text. */
-export async function runScenario(name: string, load: () => string | Promise<string>): Promise<void> {
+/** Opens a scenario to change it. One that was changed here before keeps what it was, and so do the others. */
+export function build(name: string, text: string, isFile = false): void {
+  close();
+  drafts.value = opened(drafts.peek(), name, text, isFile);
+  screen.value = { is: "build" };
+}
+
+/** What the core said about a scenario that somebody built, when it was run and refused. */
+export const refused = signal<{ readonly text: string; readonly message: string } | undefined>(undefined);
+
+/** Runs the scenario that is open. If the core refuses it, it stays open and says why. */
+export async function runDraft(): Promise<void> {
+  const now = draft.peek();
+  if (!now) return;
+  const text = textOf(now.history);
+  const message = await runScenario(now.name, () => text);
+  if (message === undefined) return;
+  build(now.name, text);
+  refused.value = { text, message };
+}
+
+/** The text of the open scenario is in a file now. */
+export function savedDraft(): void {
+  const [first, ...others] = drafts.peek();
+  if (first) drafts.value = [{ ...first, saved: textOf(first.history) }, ...others];
+}
+
+// The browser asks before the page is closed or loaded again, while there is something to lose.
+const hasUnsaved = computed(() => drafts.value.some(isUnsaved));
+effect(() => {
+  if (!hasUnsaved.value) return;
+  const ask = (event: Event) => event.preventDefault();
+  globalThis.addEventListener("beforeunload", ask);
+  return () => globalThis.removeEventListener("beforeunload", ask);
+});
+
+/** Runs a scenario on a core in this page and shows it from its start. `load` gets its text. Returns why that failed. */
+export async function runScenario(name: string, load: () => string | Promise<string>): Promise<string | undefined> {
   close();
   const own = new Reader();
   reader = own;
@@ -159,21 +215,34 @@ export async function runScenario(name: string, load: () => string | Promise<str
     const scenario = await load();
     if (reader !== own) return;
     const core = await browserCore();
-    if (reader !== own) return core.close();
+    if (reader !== own) {
+      core.close();
+      return;
+    }
     await own.begin();
     const started = await Live.start(core, scenario, (answer) => own.append(answer)).catch((error) => {
       core.close();
       throw error;
     });
-    if (reader !== own) return started.close();
+    if (reader !== own) {
+      started.close();
+      return;
+    }
     live = started;
+    started.onTime = (time) => {
+      if (live === started) reached.value = { time, end: started.end };
+    };
     await started.goOn();
     if (reader !== own) return;
     if (started.isOver) await own.finish();
     const loaded = await own.load({}, () => {});
-    if (reader === own) showRun(aboutLive(name, started, loaded), {}, loaded, !started.isOver);
+    if (reader !== own) return;
+    source.value = { name, text: scenario };
+    showRun(aboutLive(name, started, loaded), {}, loaded, !started.isOver);
   } catch (error) {
-    if (reader === own) fail(error);
+    if (reader !== own) return;
+    fail(error);
+    return messageOf(error);
   }
 }
 

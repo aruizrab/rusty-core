@@ -19,15 +19,16 @@ use rusty_core_codec::{
     rrc::{self, SecondGnbCommand},
     session::{Ambr, BitRate},
     xnap::{
-        Activity, ActivityNotification, AddedSession, AfterChange, AfterModification, AfterRelease,
-        Algorithms, Bearers, Cause, CauseProtocol, CauseRadioNetwork, ForwardingAddresses, Outcome,
-        PhoneChange, RefusedSession, SNodeAdditionRequest, SNodeAdditionRequestAcknowledge,
-        SNodeAdditionRequestReject, SNodeChangeConfirm, SNodeChangeRefuse, SNodeChangeRequired,
-        SNodeModificationConfirm, SNodeModificationRefuse, SNodeModificationRequest,
-        SNodeModificationRequestAcknowledge, SNodeModificationRequestReject,
-        SNodeModificationRequired, SNodeReconfigurationComplete, SNodeReleaseConfirm,
-        SNodeReleaseRequest, SNodeReleaseRequestAcknowledge, SNodeReleaseRequired,
-        SessionForwarding, SessionToAdd, SessionToChange, UeXnapId, XnUAddressIndication,
+        Activity, ActivityNotification, AddedSession, AddressForSession, AfterChange,
+        AfterModification, AfterRelease, Algorithms, Bearers, Cause, CauseProtocol,
+        CauseRadioNetwork, Outcome, PhoneChange, RefusedSession, SNodeAdditionRequest,
+        SNodeAdditionRequestAcknowledge, SNodeAdditionRequestReject, SNodeChangeConfirm,
+        SNodeChangeRefuse, SNodeChangeRequired, SNodeModificationConfirm, SNodeModificationRefuse,
+        SNodeModificationRequest, SNodeModificationRequestAcknowledge,
+        SNodeModificationRequestReject, SNodeModificationRequired, SNodeReconfigurationComplete,
+        SNodeReleaseConfirm, SNodeReleaseRequest, SNodeReleaseRequestAcknowledge,
+        SNodeReleaseRequired, SessionForwarding, SessionToAdd, SessionToChange, UeXnapId,
+        XnUAddressIndication,
     },
 };
 use rusty_core_node::{NodeId, TimerId};
@@ -1302,10 +1303,14 @@ impl Gnb {
 /// sessions (TS 37.340 §10.3.2, §10.4.2).
 fn say_where(peer: Peer, addresses: Vec<SessionForwarding>, ctx: &mut Ctx<'_>) {
     if !addresses.is_empty() {
+        let sessions = addresses.into_iter().map(|it| AddressForSession {
+            session: it.session,
+            forwarding: Some(it.forwarding),
+        });
         let indication = XnUAddressIndication {
-            first_id: peer.first_id,
-            second_id: peer.second_id,
-            addresses: ForwardingAddresses(addresses),
+            target_id: peer.first_id,
+            source_id: peer.second_id,
+            sessions: sessions.collect(),
         };
         send_xn(peer.gnb, indication, ctx);
     }

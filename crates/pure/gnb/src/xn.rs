@@ -303,6 +303,27 @@ impl Gnb {
                 self.phone_moved(gnb, &release, ctx);
                 report_ignored(gnb, ignored, ctx);
             }
+            Xnap::RetrieveUeContextRequest(it) => self.give_away(gnb, &it, ignored, ctx),
+            Xnap::RetrieveUeContextResponse(it) => {
+                self.fetched(gnb, it, ctx);
+                report_ignored(gnb, ignored, ctx);
+            }
+            Xnap::RetrieveUeContextFailure(it) => {
+                self.not_fetched(gnb, &it, ctx);
+                report_ignored(gnb, ignored, ctx);
+            }
+            Xnap::XnUAddressIndication(it) => {
+                if self.guests.uses(it.source_id) {
+                    self.note_addresses(gnb, &it, ctx);
+                } else {
+                    self.follow(gnb, &it, ctx);
+                }
+                report_ignored(gnb, ignored, ctx);
+            }
+            Xnap::RanPaging(it) => {
+                self.call_visitor(&it, ctx);
+                report_ignored(gnb, ignored, ctx);
+            }
             message => self.handle_two_gnbs(gnb, message, ignored, ctx),
         }
     }
@@ -365,10 +386,6 @@ impl Gnb {
             }
             Xnap::SNodeReleaseRequestAcknowledge(it) => {
                 self.second_stopped(gnb, &it, ctx);
-                report_ignored(gnb, ignored, ctx);
-            }
-            Xnap::XnUAddressIndication(it) => {
-                self.note_addresses(gnb, &it, ctx);
                 report_ignored(gnb, ignored, ctx);
             }
             Xnap::SNodeReleaseRequired(it) => {

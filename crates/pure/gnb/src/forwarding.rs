@@ -19,7 +19,7 @@ use rusty_core_codec::{
     gtpu::{self, Packet, PduSessionContainer},
     ngap::{HandoverCommandTransfer, RanUeNgapId, SessionItem, Tunnel},
     traffic::{Amount, Example, TunnelDatagram, amount_of},
-    xnap::{AdmittedSession, Forwarding},
+    xnap::Forwarding,
 };
 use rusty_core_node::{NodeId, Time, TimerId};
 use rusty_core_types::{PduSessionId, Qfi, Teid};
@@ -97,10 +97,12 @@ struct Away {
     /// last thing to pass on.
     #[serde(default)]
     ends_with_old: bool,
-    /// The tunnel for the UPF there, if the UPF never hears of it although it could have. The end marker of
-    /// this gNB is the last thing in both then.
+    /// The tunnel for the UPF there, if that is the second gNB of the phone.
     #[serde(default)]
-    unused_there: Option<Teid>,
+    from_upf_there: Option<Teid>,
+    /// Whether the UPF never hears of that one. The end marker of this gNB is the last thing in both then.
+    #[serde(default)]
+    is_unused_there: bool,
     /// Once the phone is known to be there.
     timer: Option<TimerId>,
 }
@@ -231,6 +233,14 @@ impl Forwards {
         self.from_gnbs.get(&tunnel).copied()
     }
 
+    /// The tunnel of which the packets go to the second gNB that has this tunnel for the UPF. Looks at all.
+    pub(crate) fn way_to(&self, gnb: NodeId, from_upf_there: Teid) -> Option<Teid> {
+        let goes_there =
+            |away: &Away| away.to == (Link::Xn, gnb) && away.from_upf_there == Some(from_upf_there);
+        let mut all = self.away.iter();
+        all.find(|(_, away)| goes_there(away)).map(|(it, _)| *it)
+    }
+
     /// Whether packets from the UPF in this tunnel go to another gNB.
     pub(crate) fn is_away(&self, tunnel: Teid) -> bool {
         self.away.contains_key(&tunnel)
@@ -335,12 +345,11 @@ impl Gnb {
         gnb: NodeId,
         phone: NodeId,
         id: RanUeNgapId,
-        admitted: &[AdmittedSession],
+        wanted: &[(PduSessionId, Option<&Forwarding>)],
     ) {
         for (session, data) in self.sessions.of(id) {
-            let admitted = admitted.iter().find(|other| other.session == session);
-            let wanted = admitted.and_then(|admitted| admitted.forwarding.as_ref());
-            let Some(wanted) = wanted else {
+            let wanted = wanted.iter().find(|(other, _)| *other == session);
+            let Some(wanted) = wanted.and_then(|(_, wanted)| *wanted) else {
                 continue;
             };
             if let Some(Tunnel { teid, .. }) = wanted.downlink {
@@ -350,7 +359,8 @@ impl Gnb {
                     tunnel: teid,
                     flows: wanted.flows.clone(),
                     ends_with_old: self.is_unused(id, session),
-                    unused_there: None,
+                    from_upf_there: None,
+                    is_unused_there: false,
                     timer: None,
                 };
                 self.forwards.away.insert(data.downlink, away);
@@ -365,7 +375,7 @@ impl Gnb {
         (downlink, phone): (Teid, Option<NodeId>),
         to: (Link, NodeId),
         Onward { tunnel, flows }: Onward,
-        ends_with_old: bool,
+        (from_upf_there, ends_with_old): (Option<Teid>, bool),
         ctx: &mut Ctx<'_>,
     ) {
         self.stop_forwarding(downlink, ctx);
@@ -375,7 +385,8 @@ impl Gnb {
             tunnel,
             flows,
             ends_with_old,
-            unused_there: None,
+            from_upf_there,
+            is_unused_there: false,
             timer: None,
         };
         self.forwards.away.insert(downlink, away);
@@ -428,7 +439,8 @@ impl Gnb {
                     tunnel: teid,
                     flows,
                     ends_with_old: self.is_unused(id, session),
-                    unused_there: None,
+                    from_upf_there: None,
+                    is_unused_there: false,
                     timer: None,
                 };
                 self.forwards.away.insert(data.downlink, away);
@@ -708,7 +720,7 @@ impl Gnb {
         };
         let (link, to) = away.to;
         ctx.send(to, link.message(datagram));
-        if let Some(there) = away.unused_there
+        if let Some(there) = away.from_upf_there.filter(|_| away.is_unused_there)
             && packet.message == gtpu::Message::EndMarker
         {
             send_end(to, there, ctx);
@@ -720,14 +732,23 @@ impl Gnb {
     /// gNB passes on. The other one has to know that, because it can have to pass them on as well.
     pub(crate) fn end_unused(
         &mut self,
-        downlink: Teid,
+        downlink: Option<Teid>,
         (gnb, there): (NodeId, Teid),
         ctx: &mut Ctx<'_>,
     ) {
-        if let Some(away) = self.forwards.away.get_mut(&downlink) {
-            away.unused_there = Some(there);
+        let away = downlink.and_then(|downlink| self.forwards.away.get_mut(&downlink));
+        if let Some(away) = away {
+            away.is_unused_there = true;
         } else {
             send_end(gnb, there, ctx);
+        }
+    }
+
+    /// The core refused to have the UPF send in this tunnel. If its packets go to another gNB, those that come from
+    /// the gNB before this one are all.
+    pub(crate) fn ends_with_old(&mut self, downlink: Teid) {
+        if let Some(away) = self.forwards.away.get_mut(&downlink) {
+            away.ends_with_old = true;
         }
     }
 

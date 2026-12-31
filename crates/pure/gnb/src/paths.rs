@@ -137,7 +137,8 @@ impl Gnb {
         let Some((paths, data)) = paths.zip(self.sessions.get(id, session)) else {
             return false;
         };
-        let asked = paths.asked.iter().flat_map(|asked| &asked.wanted);
+        let asked = paths.asked.iter().filter(|asked| !asked.is_refused);
+        let asked = asked.flat_map(|asked| &asked.wanted);
         let mut asked = asked.filter(|(wanted, _)| **wanted == session);
         let is_wanted = asked.any(|(_, end)| *end == self.own_end(data));
         paths.elsewhere.contains_key(&session) && !is_wanted
@@ -167,7 +168,8 @@ impl Gnb {
             if let Some(there) = onward {
                 let to = (Link::Xn, gnb);
                 let ends_with_old = self.is_unused(id, session);
-                self.send_away((downlink, Some(phone)), to, there, ends_with_old, ctx);
+                let about_ends = (Some(tunnel.teid), ends_with_old);
+                self.send_away((downlink, Some(phone)), to, there, about_ends, ctx);
             }
         }
     }
@@ -198,7 +200,7 @@ impl Gnb {
                 // The core still sends there until it is asked again.
                 paths.elsewhere.entry(session).or_insert(end);
                 if let Some(gnb) = there.gnb.filter(|_| is_unused) {
-                    self.end_unused(before, (gnb, there.tunnel.teid), ctx);
+                    self.end_unused(Some(before), (gnb, there.tunnel.teid), ctx);
                 }
             }
             let downlink = self.sessions.new_tunnel(&self.forwards);
@@ -353,6 +355,9 @@ impl Gnb {
         let has_more_tries = asked.tries < CORE_TRIES;
         let mut again = BTreeMap::new();
         for (session, end) in asked.wanted {
+            if end.gnb.is_none() && !modified.contains(&session) {
+                self.ends_with_old(end.tunnel.teid);
+            }
             if modified.contains(&session) {
                 self.path_moved(id, session, end, ctx);
             } else if end.gnb.is_none() && (has_more_tries || self.has_to_ask_on(id, session)) {
@@ -473,8 +478,16 @@ impl Gnb {
         if let Some(phone) = self.connections.of_ran_id(id).and_then(|it| it.phone) {
             ctx.emit(|| Event::PathNotMoved { phone, session });
         }
-        let is_given = paths.given.contains_key(&session);
-        if end.gnb.is_some() && is_given {
+        let given = paths.given.get(&session).copied();
+        if let Some(gnb) = end.gnb {
+            if given != Some(end) {
+                // It is not there any more, so the gNB asks for something else next.
+                if !paths.may_use(session, end) {
+                    let way = self.forwards.way_to(gnb, end.tunnel.teid);
+                    self.end_unused(way, (gnb, end.tunnel.teid), ctx);
+                }
+                return;
+            }
             paths.refused.insert(session);
             if !paths.elsewhere.contains_key(&session) && !paths.unsure.contains(&session) {
                 // Nothing goes there, so nothing has to come back.
@@ -485,21 +498,15 @@ impl Gnb {
         }
         match paths.elsewhere.get(&session).copied() {
             // It stays in the tunnel that it had here before.
-            Some(End { gnb: None, tunnel }) if end.tunnel.teid == downlink && !is_given => {
+            Some(End { gnb: None, tunnel }) if end.tunnel.teid == downlink && given.is_none() => {
                 paths.elsewhere.remove(&session);
                 self.let_through(downlink, ctx);
                 self.stop_forwarding(tunnel.teid, ctx);
                 self.sessions.change_downlink(id, session, tunnel.teid);
                 self.forwards.replace(downlink, tunnel.teid, ctx.now());
             }
-            Some(_) if end.gnb.is_none() && !is_given => {
+            Some(_) if given.is_none() => {
                 paths.refused.insert(session);
-            }
-            // It is not there any more, so the gNB asks for something else next.
-            Some(End { gnb: None, tunnel }) if !paths.may_use(session, end) => {
-                if let Some(gnb) = end.gnb {
-                    self.end_unused(tunnel.teid, (gnb, end.tunnel.teid), ctx);
-                }
             }
             _ => {}
         }

@@ -40,35 +40,6 @@ impl Aper for SessionForwarding {
     }
 }
 
-/// The same in an [`XnUAddressIndication`](super::XnUAddressIndication), 1 to 256 of them
-/// (`XnUAddressInfoperPDUSession-List`).
-///
-/// Decoding drops a session about which it says nothing. Tunnels for bearers count as not understood.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ForwardingAddresses(pub Vec<SessionForwarding>);
-
-/// `XnUAddressInfoperPDUSession-Item`.
-struct Indicated(PduSessionId, Option<Forwarding>);
-
-impl Aper for Indicated {
-    fn read(from: &mut Decoder<'_>) -> Read<Self> {
-        from.sequence(|from, [has_forwarding, has_bearers]| {
-            let session = Aper::read(from)?;
-            let forwarding = from.optional(has_forwarding)?;
-            if has_bearers {
-                return Err(Unreadable::NotUnderstood);
-            }
-            Ok(Self(session, forwarding))
-        })
-    }
-
-    fn write(&self, to: &mut Writer<'_>) -> Write {
-        begin_sequence(to, [self.1.is_some(), false]);
-        self.0.write(to)?;
-        self.1.iter().try_for_each(|it| it.write(to))
-    }
-}
-
 /// `PDUSession-SNChangeConfirm-Item`.
 struct Changed(PduSessionId, Option<Forwarding>);
 
@@ -95,36 +66,30 @@ impl Aper for Changed {
     }
 }
 
-macro_rules! lists_of {
-    ($($list:ident of $item:ident;)*) => {$(
-        impl Aper for $list {
-            fn read(from: &mut Decoder<'_>) -> Read<Self> {
-                let items = from.list(MAX_SESSIONS)?.into_iter();
-                let items = items.filter_map(|$item(session, forwarding)| {
-                    let forwarding = forwarding?;
-                    Some(SessionForwarding { session, forwarding })
-                });
-                Ok(Self(items.collect()))
-            }
-
-            fn write(&self, to: &mut Writer<'_>) -> Write {
-                let items = self.0.iter();
-                let items = items.map(|it| $item(it.session, Some(it.forwarding.clone())));
-                write_list(&items.collect::<Vec<_>>(), MAX_SESSIONS, to)
-            }
-        }
-    )*};
-}
-
-lists_of! {
-    ForwardingAddresses of Indicated;
-    AfterChange of Changed;
-}
-
 /// The same when another gNB takes the place of the second one, 1 to 256 of them
 /// (`PDUSession-SNChangeConfirm-List`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AfterChange(pub Vec<SessionForwarding>);
+
+impl Aper for AfterChange {
+    fn read(from: &mut Decoder<'_>) -> Read<Self> {
+        let items = from.list(MAX_SESSIONS)?.into_iter();
+        let items = items.filter_map(|Changed(session, forwarding)| {
+            let forwarding = forwarding?;
+            Some(SessionForwarding {
+                session,
+                forwarding,
+            })
+        });
+        Ok(Self(items.collect()))
+    }
+
+    fn write(&self, to: &mut Writer<'_>) -> Write {
+        let items = self.0.iter();
+        let items = items.map(|it| Changed(it.session, Some(it.forwarding.clone())));
+        write_list(&items.collect::<Vec<_>>(), MAX_SESSIONS, to)
+    }
+}
 
 /// The same for sessions that the second gNB gives back, 1 to 256 of them
 /// (`PDUSessionReleasedSNModConfirm`).
