@@ -542,3 +542,27 @@ fn the_longest_delay_says_how_long_everything_takes() {
     let range = within(&range).as_micros();
     assert!((463_999..=464_000).contains(&range), "{range}");
 }
+
+/// On Xn, the limits are those of the gNB that sends.
+#[test]
+fn a_share_on_xn_is_of_what_the_sender_has() {
+    let yaml = include_str!("../../../../scenarios/moving-phones.yaml");
+    let scenario = Scenario::parse(yaml).unwrap();
+    let mut names = scenario.gnbs.keys();
+    let (one, other) = (names.next().unwrap(), names.next().unwrap());
+    let share = |from: &Name, to: &Name| {
+        let limits = format!("\n  {one}:\n    limits: {{links: {{xn: {{delay: 1ms}}}}}}\n");
+        let who = format!("{{interface: xn, from: {from}, to: {to}}}");
+        let step = format!(
+            "\ntimeline:\n  more: {{at: 1s, who: {who}, do: change_limits, delay: \"200%\"}}\n"
+        );
+        let yaml = yaml.replacen(&format!("\n  {one}:\n"), &limits, 1);
+        Scenario::parse(&yaml.replacen("\ntimeline:\n", &step, 1))
+    };
+    share(one, other).unwrap();
+    let problems = share(other, one).unwrap_err();
+    assert_eq!(
+        problems[0].message,
+        format!("this link of {other} usually has no `delay`, so there is no share of it")
+    );
+}

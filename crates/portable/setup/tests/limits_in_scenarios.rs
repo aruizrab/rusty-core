@@ -298,6 +298,16 @@ fn nothing_overtakes_where_only_one_gnb_has_delays_that_vary() {
 }
 
 #[test]
+fn nothing_overtakes_where_only_one_upf_has_delays_that_vary() {
+    let own = format!("{{upf: {{limits: {{links: {{n3: {{delay: {LONG_TAIL}}}}}}}}}}}");
+    let network = format!("\nnetwork:\n  upfs: {own}\n");
+    let yaml = with_delays("0s").replacen("\nnetwork:\n", &network, 1);
+    let log = run(&with_many_packets(&yaml));
+    log.assert_order("n3", ["", "upf"]);
+    log.assert_order("n3", ["upf", ""]);
+}
+
+#[test]
 fn nothing_overtakes_where_only_a_step_makes_a_delay_vary() {
     let yaml = with_delays("0s");
     let step = "  jitter: {at: 0s, for: 20s, who: {interface: n3}, do: change_limits, delay: ";

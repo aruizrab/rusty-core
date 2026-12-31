@@ -124,6 +124,11 @@ fn what_a_gnb_says_about_n3_counts_first() {
     assert_eq!(log.on("n3", "edge", "west"), 2);
     assert_eq!(log.on("n3", "east", "central"), 20);
 
+    // It says nothing about N3, so the UPF counts.
+    let own = "limits: {links: {n2: {delay: 2ms}}}";
+    let log = run(CENTRAL, EDGE, own, SECTION);
+    assert_eq!(log.on("n3", "west", "edge"), 1);
+
     let own = "limits: {links: {n3: {rate: 1Gbps}}}";
     let log = run(CENTRAL, EDGE, own, SECTION);
     let took = &log.links[&("n3", "west".to_owned(), "edge".to_owned())];
@@ -132,21 +137,119 @@ fn what_a_gnb_says_about_n3_counts_first() {
     assert!(took.iter().all(|took| expected.contains(took)), "{took:?}");
 }
 
+/// What is wrong with the example with these keys and this step for links, which wants more than there is.
+fn problem(own: [(&str, &str); 2], who: &str, change: &str) -> Option<String> {
+    let step =
+        format!("\ntimeline:\n  more: {{at: 20s, who: {{{who}}}, do: change_limits, {change}}}\n");
+    let mut yaml = EXAMPLE.replacen("\ntimeline:\n", &step, 1);
+    for (name, limits) in own {
+        let (start, end) = yaml.split_once(&format!("  {name}:\n")).unwrap();
+        // One space more than the name, so that it fits a gNB and a UPF.
+        let space = " ".repeat(start.len() - start.trim_end_matches(' ').len() + 4);
+        yaml = format!("{start}  {name}:\n{space}{limits}\n{end}");
+    }
+    let problems = Scenario::parse(&yaml).err()?;
+    Some(problems.first()?.message.clone())
+}
+
+/// A share needs a delay of which it is one, on every link that the step is about.
 #[test]
 fn a_step_changes_a_share_of_what_a_upf_has() {
-    let step = "\ntimeline:\n  slower: {at: 20s, who: {interface: n4, from: smf, to: central}, \
-                do: change_limits, delay: \"300%\"}\n";
-    let yaml = EXAMPLE.replacen("\ntimeline:\n", step, 1).replacen(
+    let all = "limits: {links: {n3: {delay: 1ms}, n4: {delay: 2ms}, n6: {delay: 3ms}}}";
+    let share = "delay: \"300%\"";
+    let lacks = |link: &str| {
+        Some(format!(
+            "{link} usually has no `delay`, so there is no share of it"
+        ))
+    };
+    let central = [("central", all), ("edge", "weight: 1")];
+    for (who, problem_of) in [
+        ("interface: n4, from: smf, to: central", None),
+        ("interface: n4, from: smf, to: edge", lacks("this link")),
+        ("interface: n4", lacks("this link")),
+        ("interface: n6, from: central", None),
+        ("interface: n6, from: edge", lacks("this link")),
+        ("interface: n3, from: central, to: east", None),
+        (
+            "interface: n3, from: edge, to: west",
+            lacks("this link of west"),
+        ),
+        ("interface: n3, to: west", lacks("this link of west")),
+    ] {
+        assert_eq!(problem(central, who, share), problem_of, "{who}");
+    }
+
+    // A gNB can say it for the links to every UPF.
+    let west = [
+        ("west", "limits: {links: {n3: {delay: 1ms}}}"),
+        ("edge", "weight: 1"),
+    ];
+    assert_eq!(problem(west, "interface: n3, from: west", share), None);
+    let east = lacks("this link of east");
+    assert_eq!(problem(west, "interface: n3, from: east", share), east);
+
+    // Its name says which UPF it is about, if that has limits of its own.
+    let only_n3 = [
+        ("central", "limits: {links: {n3: {delay: 1ms}}}"),
+        ("edge", "weight: 1"),
+    ];
+    let of_central = lacks("this link of central");
+    assert_eq!(
+        problem(only_n3, "interface: n4, to: central", share),
+        of_central
+    );
+}
+
+/// The keys mean the same as for all links, so what is wrong there is wrong here.
+#[test]
+fn a_queue_of_a_upf_needs_a_rate() {
+    let own = EXAMPLE.replacen(
         "    central:\n",
-        &format!("    central:\n      {CENTRAL}\n"),
+        "    central:\n      limits: {links: {n3: {queue: 1MB}}}\n",
         1,
     );
-    let scenario = Scenario::parse(&yaml);
-    assert!(scenario.is_ok(), "{:?}", scenario.err());
-    // The other one has no delay of which there could be a share.
-    let other = yaml.replacen("to: central}, do", "to: edge}, do", 1);
-    Scenario::parse(&other).unwrap_err();
-    Scenario::parse(&yaml.replacen("n4, from: smf, to: central", "n4", 1)).unwrap_err();
+    let everywhere = EXAMPLE.replacen(
+        "\ngnbs:\n",
+        "\nlimits: {links: {n3: {queue: 1MB}}}\ngnbs:\n",
+        1,
+    );
+    let messages = |yaml: &str| {
+        let problems = Scenario::parse(yaml).unwrap_err();
+        problems
+            .iter()
+            .map(|it| it.message.clone())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(messages(&own), messages(&everywhere));
+}
+
+/// A UPF alone can have limits, also the one that is there without the section `upfs`.
+#[test]
+fn limits_of_a_upf_count_without_any_others() {
+    let log = run(CENTRAL, "weight: 1", "", "");
+    assert_eq!(log.on("n3", "east", "central"), 20);
+    assert_eq!(log.on("n3", "west", "edge"), 0);
+
+    let one = include_str!("../../../../scenarios/one-ping.yaml");
+    let with = |limits: &str| {
+        let network = format!("\nnetwork:\n  upfs: {{upf: {{limits: {{links: {limits}}}}}}}\n");
+        Scenario::parse(&one.replacen("\nnetwork:\n", &network, 1)).unwrap()
+    };
+    let slow = with("{n6: {delay: 8ms}}");
+    assert!(!slow.has_limits());
+    // 64 messages, and 16 late ones.
+    assert_eq!(slow.settles_within(), Duration::from_millis(8 * 80));
+    let mut simulation = Simulation::new(&slow).unwrap();
+    let mut log = Log {
+        names: simulation.names.clone(),
+        ..Log::default()
+    };
+    let end = Time::ZERO.after(slow.stop.at);
+    simulation.sim.run_until(end, &mut log);
+    assert_eq!(log.pings["phone-1"].as_millis(), 16);
+
+    assert!(with("{n6: {rate: 1Gbps}}").has_limits());
+    assert!(with("{n6: {delay: 1s}}").has_limits());
 }
 
 /// Nothing is different if a file spells out what holds anyway.
@@ -160,4 +263,20 @@ fn the_usual_limits_are_no_limits_of_their_own() {
     let same = "      limits: {links: {n4: {delay: 6ms}}}\n";
     assert_eq!(with(same), with(""));
     assert_ne!(with(&same.replace("6ms", "5ms")), with(""));
+
+    // Nor if a gNB says what holds for this UPF anyway.
+    let west = |n3: &str| {
+        let own = format!("  west:\n    limits: {{links: {{n2: {{delay: 1ms}}{n3}}}}}\n");
+        let yaml = EXAMPLE.replacen("  west:\n", &own, 1);
+        let upf = "    central:\n      limits: {links: {n3: {delay: 9ms}}}\n";
+        parse(&yaml.replacen("    central:\n", upf, 1))
+    };
+    let links = |scenario: &Scenario| {
+        let upfs = scenario.network.upfs.values();
+        let own = upfs.filter_map(|upf| upf.limits.as_ref());
+        own.map(|own| own.n3_to.len()).sum::<usize>()
+    };
+    assert_eq!(links(&west("")), 0);
+    assert_eq!(links(&west(", n3: {delay: 9ms}")), 0);
+    assert_eq!(links(&west(", n3: {delay: 8ms}")), 1);
 }

@@ -337,8 +337,7 @@ impl Limits {
     pub(crate) fn new(limits: &NetworkLimits, full_after: Duration, seed: u64) -> Self {
         let of_gnbs = limits.of_gnbs.values();
         let own = of_gnbs.chain(limits.of_upfs.values());
-        let links = own.chain([&limits.links]).flat_map(BTreeMap::values);
-        let mut links = links.chain(limits.of_pairs.values());
+        let mut links = own.chain([&limits.links]).flat_map(BTreeMap::values);
         let mut of_cells = limits.cells.values();
         let varies =
             links.any(|link| varies(link.delay)) || of_cells.any(|cell| varies(cell.delay));

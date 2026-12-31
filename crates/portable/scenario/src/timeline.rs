@@ -301,11 +301,11 @@ impl Scenario {
             || (self.limits.functions.values()).any(FunctionLimits::limits_something)
     }
 
-    /// What the links of UPFs with limits of their own can carry.
+    /// What the links of UPFs with limits of their own can carry. What a gNB says about them is among its own limits.
     fn links_of_upfs(&self) -> impl Iterator<Item = &LinkLimits> {
         let upfs = self.network.upfs.values();
         let own = upfs.filter_map(|upf| upf.limits.as_ref());
-        own.flat_map(|own| own.links.values().chain(own.n3_to.values()))
+        own.flat_map(|own| own.links.values())
     }
 
     /// How long it can take, because of [delays](crate::LinkLimits::delay), until everything is done that follows from
