@@ -61,9 +61,9 @@
 extern crate alloc;
 
 mod hook;
+mod queue;
 mod random;
 
-use alloc::boxed::Box;
 use alloc::{
     collections::{BTreeMap, BTreeSet},
     vec::Vec,
@@ -80,6 +80,7 @@ pub use hook::{
     Action, Carried, Hook, Incident, Interference, Nodes, Released, Report, Reports, Sending,
     Tampering,
 };
+use queue::Queue;
 pub use random::{RandomStream, Randomness, Seed};
 
 /// What the hook keeps of the messages of one node.
@@ -106,8 +107,8 @@ pub struct Sim<N: Node, H: Hook<N> = (), R: Randomness = Seed> {
     next_id: EventId,
     #[serde(with = "pairs")]
     nodes: BTreeMap<NodeId, Slot<N, R>>,
-    #[serde(with = "pairs")]
-    queue: Queue<N>,
+    /// By time of delivery, then by the event that requested the input.
+    queue: Queue<Pending<N::Message, N::Timer>>,
     /// The groups whose nodes are outside.
     outside: BTreeSet<u32>,
     /// Messages for them, in order.
@@ -117,10 +118,6 @@ pub struct Sim<N: Node, H: Hook<N> = (), R: Randomness = Seed> {
     #[serde(skip)]
     effects: Vec<Effect<N::Message, N::Timer, N::Event>>,
 }
-
-/// By time of delivery, then by the event that requested the input. The inputs are boxed, because
-/// the map moves its entries whenever one comes or goes, and a message is large.
-type Queue<N> = BTreeMap<(Time, EventId), Box<Pending<<N as Node>::Message, <N as Node>::Timer>>>;
 
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(bound = "")]
@@ -192,7 +189,7 @@ impl<N: Node, H: Hook<N>, R: Randomness> Sim<N, H, R> {
             now: Time::ZERO,
             next_id: EventId::default(),
             nodes: BTreeMap::new(),
-            queue: BTreeMap::new(),
+            queue: Queue::new(),
             outside: BTreeSet::new(),
             outbound: Vec::new(),
             hook,
@@ -223,7 +220,7 @@ impl<N: Node, H: Hook<N>, R: Randomness> Sim<N, H, R> {
     }
 
     /// The messages and timers on their way, without what the hook keeps.
-    pub fn inputs(&self) -> impl ExactSizeIterator<Item = &Input<N::Message, N::Timer>> {
+    pub fn inputs(&self) -> impl Iterator<Item = &Input<N::Message, N::Timer>> {
         self.queue.values().map(|pending| &pending.input)
     }
 
@@ -238,7 +235,7 @@ impl<N: Node, H: Hook<N>, R: Randomness> Sim<N, H, R> {
     }
 
     fn next_input(&self) -> Option<Time> {
-        self.queue.first_key_value().map(|(&(time, _), _)| time)
+        self.queue.next_time()
     }
 
     /// The hook.
@@ -307,13 +304,11 @@ impl<N: Node, H: Hook<N>, R: Randomness> Sim<N, H, R> {
             },
         );
         let key = (start.max(self.now), self.next_id.take_next());
-        self.queue.insert(
-            key,
-            Box::new(Pending {
-                to: id,
-                input: Input::Start,
-            }),
-        );
+        let pending = Pending {
+            to: id,
+            input: Input::Start,
+        };
+        self.queue.insert(self.now, key, pending);
         Ok(())
     }
 
@@ -400,10 +395,9 @@ impl<N: Node, H: Hook<N>, R: Randomness> Sim<N, H, R> {
             }
             return true;
         }
-        let Some(((time, request), pending)) = self.queue.pop_first() else {
+        let Some(((time, request), Pending { to, input })) = self.queue.pop_first() else {
             return false;
         };
-        let Pending { to, input } = *pending;
         self.now = time;
         match input {
             Input::Message { from, message } => {
@@ -557,17 +551,16 @@ impl<N: Node, H: Hook<N>, R: Randomness> Sim<N, H, R> {
                 publish(&mut self.hook, observer, &event(id.event(), timer_set));
                 let input = Input::Timer(timer);
                 self.queue
-                    .insert((id.at(), id.event()), Box::new(Pending { to: node, input }));
+                    .insert(time, (id.at(), id.event()), Pending { to: node, input });
             }
             Effect::CancelTimer { id, timer } => {
                 // Leave alone what is not a timer of this node. A node can only
                 // have such an identifier by mistake.
                 let key = (timer.at(), timer.event());
-                let pending = self.queue.get(&key);
-                if pending.is_some_and(|pending| {
+                let own = |pending: &Pending<_, _>| {
                     pending.to == node && matches!(pending.input, Input::Timer(_))
-                }) {
-                    self.queue.remove(&key);
+                };
+                if self.queue.remove_if(&key, own).is_some() {
                     let set = timer.event();
                     publish(
                         &mut self.hook,
@@ -679,20 +672,16 @@ impl<N: Node, H: Hook<N>, R: Randomness> Sim<N, H, R> {
         } = carried;
         let input = Input::Message { from, message };
         let mut key = (at.max(self.now), cause);
-        let mut pending = Box::new(Pending { to, input });
         // A hook can send a message on in parts, which have one cause. Two of them at the same time come
         // one after the other.
-        while let Some(earlier) = self.queue.insert(key, pending) {
-            pending = self
-                .queue
-                .insert(key, earlier)
-                .expect("it was just put there");
+        while self.queue.contains(&key) {
             if key.0 == Time::MAX {
                 // The run never gets there.
                 return;
             }
             key.0 = key.0.after(Duration::from_nanos(1));
         }
+        self.queue.insert(self.now, key, Pending { to, input });
     }
 
     /// Discards the messages between two nodes that are under way, because of a fault.
@@ -709,9 +698,8 @@ impl<N: Node, H: Hook<N>, R: Randomness> Sim<N, H, R> {
             let [one, other] = ends;
             [from, pending.to] == [one, other] || [from, pending.to] == [other, one]
         };
-        let under_way = self.queue.extract_if(.., |_, pending| is_between(pending));
-        let under_way = under_way.filter_map(|((_, cause), pending)| {
-            let Pending { to, input } = *pending;
+        let under_way = self.queue.extract_if(is_between).into_iter();
+        let under_way = under_way.filter_map(|((_, cause), Pending { to, input })| {
             let Input::Message { from, message } = input else {
                 return None;
             };
@@ -810,12 +798,12 @@ impl<N: Node, H: Hook<N>, R: Randomness> Sim<N, H, R> {
                 state.restart_after(&slot.node);
                 slot.node = state;
                 slot.start_cause = Some(fault_id);
-                self.queue.retain(|_, pending| {
-                    pending.to != node || matches!(pending.input, Input::Message { .. })
+                self.queue.extract_if(|pending| {
+                    pending.to == node && !matches!(pending.input, Input::Message { .. })
                 });
                 let input = Input::Start;
                 self.queue
-                    .insert((self.now, fault_id), Box::new(Pending { to: node, input }));
+                    .insert(self.now, (self.now, fault_id), Pending { to: node, input });
                 let now = self.now;
                 let lost = self.with_reports(observer, |hook, _, reports| {
                     hook.restarted(now, node, reports)

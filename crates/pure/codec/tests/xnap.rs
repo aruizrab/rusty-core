@@ -12,10 +12,11 @@ use proptest::prelude::*;
 use rusty_core_codec::{
     MAX_MESSAGE_LEN,
     ngap::{IeDiagnostics, IeError, KGnb},
+    rrc::InactiveRnti,
     xnap::{
         AdmittedSession, Cause, CauseProtocol, Criticality, CriticalityDiagnostics, DecodeError,
         EncodeError, ErrorIndication, Fault, Forwarding, HandoverRequest,
-        HandoverRequestAcknowledge, Message, Outcome, SNodeModificationRefuse,
+        HandoverRequestAcknowledge, Message, Outcome, ResumeCode, SNodeModificationRefuse,
         SNodeModificationRequestReject, UeXnapId, XnSetupRequest, without_keys,
     },
 };
@@ -75,7 +76,12 @@ fn samples_survive_a_round_trip() {
         .collect();
     assert_eq!(
         about_none,
-        ["XnSetupRequest", "XnSetupResponse", "XnSetupFailure"]
+        [
+            "XnSetupRequest",
+            "XnSetupResponse",
+            "XnSetupFailure",
+            "RanPaging"
+        ]
     );
 }
 
@@ -106,7 +112,7 @@ proptest! {
     #[test]
     fn any_octets(
         kind in 0..3_u8,
-        procedure in prop::sample::select(vec![0_u8, 2, 6, 7, 8, 9, 10, 11, 12, 14, 17, 21]),
+        procedure in prop::sample::select(vec![0_u8, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 14, 17, 21]),
         rest in prop::collection::vec(any::<u8>(), 0..100),
     ) {
         read(&rest);
@@ -256,6 +262,50 @@ fn a_request_without_its_elements_is_refused() {
     assert_eq!(failure.diagnostics.unwrap().elements, error.elements());
 }
 
+/// By hand from the ASN.1 of §9.3.4 to §9.3.7: the procedure 3, the number 27, the element 82 with a phone
+/// that rests, the code and the cell. Each CHOICE takes two bits.
+#[test]
+fn a_phone_that_comes_back_octet_by_octet() {
+    let digits = "00030028 000004 001B000200 01 0052000B 00 ABCDE12345 1234 00 0155 \
+                  0015000212 34 001A000600 0000070010";
+    let request = octets(digits);
+    let Message::RetrieveUeContextRequest(message) = Message::decode(&request).unwrap().message
+    else {
+        panic!("another message");
+    };
+    assert_eq!(message.phone.identity, InactiveRnti::new(0xABCDE, 0x12345));
+    assert_eq!(message.phone.c_rnti, 0x1234);
+    assert_eq!(message.phone.pci, 0x155);
+    assert_eq!(message.code, ResumeCode([0x12, 0x34]));
+    assert_eq!(message.cell.0.get(), 0x7001);
+    assert_eq!(Message::from(message).encode().unwrap(), request);
+}
+
+/// If the number of the phone is known, the gNB that asked gets the refusal that it waits for. A wrong page
+/// gets an error, because it has no answer.
+#[test]
+fn faulty_messages_about_a_phone_that_rested() {
+    let (error, reply) = answer("00030009 000001 001B000200 01");
+    let Some(Message::RetrieveUeContextFailure(failure)) = reply else {
+        panic!("{error}");
+    };
+    assert_eq!(failure.target_id, UeXnapId(1));
+    assert_eq!(failure.cause, Some(REJECT));
+    assert_eq!(failure.diagnostics.unwrap().elements, error.elements());
+    for (digits, target_id) in [
+        ("00030003 000000", None),
+        ("00040003 000000", None),
+        ("00050009 000001 001B400200 01", Some(UeXnapId(1))),
+    ] {
+        let (error, reply) = answer(digits);
+        let Some(Message::ErrorIndication(indication)) = reply else {
+            panic!("{error}");
+        };
+        assert_eq!(indication.target_id, target_id, "{digits}");
+        assert_eq!(indication.cause, Some(REJECT), "{digits}");
+    }
+}
+
 /// The release of a phone has no answer of its own.
 #[test]
 fn a_faulty_release_gets_an_error_indication() {
@@ -362,6 +412,11 @@ fn only_what_can_have_a_key_becomes_zero() {
                 request.context.key = KGnb::from_bytes([0; 32]);
                 request.context.rrc.0.fill(0);
                 Message::from(request).encode().unwrap()
+            }
+            Message::RetrieveUeContextResponse(mut answer) => {
+                answer.context.0.key = KGnb::from_bytes([0; 32]);
+                answer.context.0.rrc.0.fill(0);
+                Message::from(answer).encode().unwrap()
             }
             Message::SNodeAdditionRequest(mut request) => {
                 request.key = KGnb::from_bytes([0; 32]);

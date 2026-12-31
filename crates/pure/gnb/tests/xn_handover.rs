@@ -1207,3 +1207,24 @@ fn an_operator_can_hand_a_phone_over() {
     let request = request(&done, OTHER_GNB);
     assert_eq!(request.cause, Cause::Misc(CauseMisc::OmIntervention));
 }
+
+/// The AMF can ask for something that crosses the path switch, and does not know the old numbers any
+/// more when the answer comes. The old gNB still has packets to send on.
+#[test]
+fn an_error_about_a_phone_that_has_left_ends_nothing() {
+    let mut bench = sent_away();
+    let cause = ngap::Cause::RadioNetwork(ngap::CauseRadioNetwork::UnknownLocalUeNgapId);
+    let error = ngap::ErrorIndication {
+        amf_ue_id: Some(amf_id(7)),
+        ran_ue_id: Some(RanUeNgapId(0)),
+        cause: Some(cause),
+        diagnostics: None,
+        s_tmsi: None,
+    };
+    let reported = Did::Reported(Event::ReportedByAmf(Some(cause)));
+    assert_eq!(bench.amf(error), [reported]);
+    assert_eq!(
+        xn(&mut bench, OTHER_GNB, done_there(1)),
+        [released(ReleaseReason::HandedOver)]
+    );
+}

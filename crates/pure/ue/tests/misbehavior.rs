@@ -56,6 +56,8 @@ impl Log {
             | Uplink::StopListening(_)
             | Uplink::Silence
             | Uplink::Release
+            | Uplink::ListenForCall(_)
+            | Uplink::StopListeningForCall(_)
             | Uplink::Data { .. } => None,
         });
         sent.collect()
@@ -94,6 +96,8 @@ fn remembering() -> (Bench, Vec<Uplink>) {
             sim,
             network: None,
             listens: None,
+            rests_at: None,
+            sent: None,
         },
         sent,
     )

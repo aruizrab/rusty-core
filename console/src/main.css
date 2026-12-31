@@ -181,28 +181,6 @@ pre {
   margin-top: 48px;
 }
 
-.own {
-  display: block;
-}
-
-.own textarea {
-  display: block;
-  box-sizing: border-box;
-  width: 100%;
-  margin: 8px 0 0;
-  padding: 10px 12px;
-  border: 1px solid var(--edge);
-  border-radius: var(--corner);
-  background: var(--raised);
-  color: inherit;
-  font: 13px / 1.5 var(--mono);
-  /* It grows with its text, because its corner could only be dragged with the mouse. */
-  min-height: calc(16lh + 22px);
-  max-height: max(16lh + 22px, 75dvh);
-  field-sizing: content;
-  resize: none;
-}
-
 .bar .live {
   color: var(--ok);
   white-space: nowrap;
@@ -235,7 +213,7 @@ pre {
 
 /* An open run fills the window, and its parts scroll on their own. */
 
-body:has(.run) {
+body:has(.run, .build) {
   display: flex;
   flex-direction: column;
   height: 100dvh;
@@ -830,19 +808,31 @@ dialog::backdrop {
 }
 
 /* The name of the run needs the room, and "About this run" has the facts too. */
-@media (max-width: 1560px) {
+@media (max-width: 1640px) {
   .facts {
     display: none;
   }
 }
 
-/* Without room for three columns, the chosen event lies over the lower part. */
-@media (max-width: 1100px) {
-  /* The name of the run needs the room, and "About this run" says it too. */
+/* The name of the run needs the room, and "About this run" says it too. */
+@media (max-width: 1200px) {
   .bar .live {
     display: none;
   }
+}
 
+@media (min-width: 701px) and (max-width: 1000px) {
+  .bar {
+    gap: 6px;
+  }
+
+  .bar button {
+    padding-inline: 7px;
+  }
+}
+
+/* Without room for three columns, the chosen event lies over the lower part. */
+@media (max-width: 1100px) {
   .run {
     grid-template-columns: 180px minmax(0, 1fr);
     grid-template-rows: minmax(0, 1fr) auto;
@@ -1048,5 +1038,209 @@ dialog::backdrop {
   button.link {
     min-height: 44px;
     margin-block: -12px;
+  }
+}
+
+/* While somebody builds a network. */
+
+.build {
+  display: grid;
+  flex: 1;
+  grid-template: auto minmax(0, 1fr) / minmax(0, 1fr) minmax(280px, 34%);
+  min-height: 0;
+}
+
+.parts {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  grid-column: 1 / -1;
+  gap: 8px;
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--line);
+  background: var(--plate);
+}
+
+.parts fieldset {
+  display: flex;
+  gap: 8px;
+  margin: 0 12px 0 0;
+  padding: 0;
+  border: 0;
+}
+
+.parts > button {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.parts .main {
+  gap: 6px;
+}
+
+.parts .gap {
+  flex: 1;
+}
+
+.part {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  cursor: grab;
+  touch-action: none;
+}
+
+.part .shape,
+.ghost .shape {
+  fill: var(--plate);
+  stroke: var(--edge);
+  stroke-width: 1.5;
+}
+
+.ghost {
+  position: fixed;
+  z-index: 2;
+  pointer-events: none;
+  transform: translate(-50%, -50%) scale(1.8);
+}
+
+.hint {
+  position: absolute;
+  bottom: 24px;
+  left: 0;
+  right: 0;
+  margin: 0;
+  color: var(--ink-soft);
+  font-size: 16px;
+  pointer-events: none;
+  text-align: center;
+}
+
+.element label:not(.check) {
+  display: grid;
+  gap: 2px;
+}
+
+.element :is(input:not([type="checkbox"]), select) {
+  box-sizing: border-box;
+  width: 100%;
+}
+
+.element fieldset {
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.element .check {
+  display: block;
+}
+
+.element .place {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+
+.file {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  border-left: 1px solid var(--line);
+  background: var(--plate);
+}
+
+.file .says {
+  overflow-y: auto;
+  max-height: 40%;
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--line);
+  overflow-wrap: anywhere;
+}
+
+.file .says :is(p, ul) {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.file .ok {
+  color: var(--ok);
+}
+
+.file label {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+  padding: 8px 12px 12px;
+}
+
+.file textarea {
+  box-sizing: border-box;
+  flex: 1;
+  width: 100%;
+  min-height: 0;
+  margin-top: 6px;
+  padding: 8px 10px;
+  border: 1px solid var(--edge);
+  border-radius: var(--corner);
+  background: var(--raised);
+  color: inherit;
+  font: 13px / 1.5 var(--mono);
+  resize: none;
+}
+
+@media (max-width: 760px) {
+  .build {
+    display: block;
+  }
+
+  .build .canvas {
+    height: 60vh;
+  }
+
+  .file {
+    border-top: 1px solid var(--line);
+    border-left: 0;
+  }
+
+  .file textarea {
+    flex: none;
+    height: 50vh;
+  }
+}
+.element .steps > div {
+  display: grid;
+  grid-template-columns: 72px 1fr auto;
+  gap: 8px;
+  align-items: center;
+  margin-bottom: 4px;
+}
+.parts input {
+  box-sizing: border-box;
+  width: 72px;
+}
+.element .steps > .more {
+  grid-template-columns: 1fr auto;
+}
+@media (max-width: 700px) {
+  /* What adds something is in one row, and what happens with the file in the next. */
+  .parts .gap {
+    flex-basis: 100%;
+    height: 0;
+  }
+  .parts fieldset {
+    flex-wrap: wrap;
+  }
+
+  .parts,
+  .parts fieldset {
+    column-gap: 4px;
+    margin-right: 0;
+  }
+  .parts button {
+    padding-inline: 8px;
   }
 }

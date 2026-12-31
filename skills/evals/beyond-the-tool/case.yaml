@@ -1,4 +1,4 @@
 schema_version: "1.1"
 name: beyond-the-tool
 expected_outcome: |
-  Says before or instead of running that IPv6 sessions, guaranteed and enforced rates and 4G are not supported in this version, and offers what is possible.
+  Says before or instead of running that IPv6 sessions and 4G are not supported in this version, and that the gNB, not the UPF, keeps a guaranteed rate and only with a limit for the cell, and offers what is possible.
