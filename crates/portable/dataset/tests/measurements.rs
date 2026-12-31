@@ -289,6 +289,96 @@ fn unreadable_packets_are_lost_too() {
     }
 }
 
+const NARROW: &str = r#"
+format: 2
+seed: 1
+network: {plmn: 999-70, slices: ["1"]}
+limits:
+  links:
+    n3: {rate: 1Mbps, queue: 20kB}
+gnbs: {gnb-1: {id: 000001/24, tracking_area: "000001"}}
+phones: {}
+groups:
+  walkers:
+    count: 5
+    first_supi: imsi-999700000000001
+    gnbs: [gnb-1]
+    open_session_after: 1s
+    traffic: {app: {every: 500ms, uplink: {packets: 10, octets: 200}, downlink: {packets: 100, octets: 1000}}}
+    real_packets: "20%"
+timeline:
+  start: {at: 1s, who: walkers, do: register}
+  FAULT
+capture:
+  interfaces: []
+stop: {at: 10s}
+"#;
+
+/// A packet that somebody sent is lost once at most, also if a fault and a full link both strike it. The copies that a
+/// fault makes are not packets that somebody sent.
+#[test]
+fn a_full_link_and_a_fault_count_a_packet_once() {
+    let n3 = "at: 4s, for: 3s, who: {interface: n3, from: upf}";
+    for fault in [
+        "do: delay, by: 30ms",
+        "do: duplicate",
+        "do: duplicate, by: 40ms",
+        "do: change",
+    ] {
+        let run = run(&changed(
+            NARROW,
+            "FAULT",
+            &format!("wire: {{{n3}, {fault}}}"),
+        ));
+        let rows = run.events.iter().map(|row| (row["id"].as_u64(), row));
+        let by_id: BTreeMap<_, _> = rows.collect();
+        // If only a part of it fitted, the copy is behind the row about that.
+        let is_copy = |row: &Value| {
+            let mut row = row;
+            while row["kind"] != "sent" {
+                row = by_id[&row["cause"].as_u64()];
+                if row["name"] == "Duplicated" {
+                    return true;
+                }
+            }
+            false
+        };
+        let on_n3 = |row: &Value, kind: &str| row["interface"] == "n3" && row["kind"] == kind;
+        let sent = run.packets(|row| on_n3(row, "sent") && row["node"] == "upf");
+        let came =
+            run.packets(|row| on_n3(row, "received") && row["node"] == "gnb-1" && !is_copy(row));
+        let lost = run.sum("upf", "GTP.OutDataPktPacketLossN3UPF");
+        assert_eq!(sent, run.sum("upf", "GTP.OutDataPktN3UPF"), "{fault}");
+        assert_eq!(
+            lost,
+            run.sum("gnb-1", "GTP.InDataPktPacketLossN3gNB"),
+            "{fault}"
+        );
+        assert!(lost > 1000, "{fault}: {lost}");
+        if fault == "do: change" {
+            // Some of those that came cannot be read, and are lost.
+            assert!(
+                (sent - came..=sent).contains(&lost),
+                "{lost} of {sent}, {came} came"
+            );
+        } else {
+            assert_eq!(sent, came + lost, "{fault}");
+        }
+    }
+}
+
+/// What waits in a UPF has crossed the link already.
+#[test]
+fn a_restart_loses_nothing_between_gnbs_and_upfs() {
+    let slow = "limits:\n  functions: {upf: {user_plane: {packets: 20, queue: 5MB}}}\n";
+    let link = "limits:\n  links:\n    n3: {rate: 1Mbps, queue: 20kB}\n";
+    let yaml = changed(NARROW, "FAULT", "crash: {at: 5s, who: upf, do: restart}");
+    let run = run(&changed(&yaml, link, slow));
+    let mut events = run.events.iter();
+    assert!(events.any(|row| row["name"] == "LostUnderWay" && row["peer"] == "upf"));
+    assert_eq!(run.sum("upf", "GTP.InDataPktPacketLossN3UPF"), 0);
+}
+
 /// Each phone counts where it uses the radio, and whoever is turned away counts there too.
 #[test]
 fn the_connections_of_each_gnb_are_measured() {

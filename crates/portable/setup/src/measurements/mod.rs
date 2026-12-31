@@ -340,6 +340,13 @@ impl Measurements {
             };
             self.last_sent.sent(event.id, *to, datagram);
         }
+        let counts = match &event.kind {
+            EventKind::Input(Input::Message { .. })
+            | EventKind::Reported(Event::Limit(LimitEvent::Dropped { .. })) => {
+                self.last_sent.counts(event.cause)
+            }
+            _ => true,
+        };
         match (&event.kind, event.node) {
             (EventKind::Reported(Event::Amf(report)), _) => self.amf.reported(report, now),
             (EventKind::Reported(Event::Smf(report)), _) => self.smf.reported(report, now),
@@ -355,7 +362,7 @@ impl Measurements {
                     ..
                 })),
                 from,
-            ) if !self.last_sent.is_signaling(event.cause) => {
+            ) if counts => {
                 self.lost(from, *peer, amount.packets, now);
             }
             (EventKind::Sent { to: SMF, message }, AMF) => {
@@ -410,17 +417,21 @@ impl Measurements {
                 }
             },
             FaultEffect::Dropped => self.last_is_lost(node, now),
-            // Whoever gets it cannot tell whose packet it is.
-            FaultEffect::Changed(message) if matches!(message.with_keys(), Message::N3(datagram) if packets_in(datagram) == 0) =>
-            {
-                self.last_is_lost(node, now);
-            }
-            FaultEffect::LostUnderWay { to, message, .. } => {
-                if let Message::N3(datagram) = message.with_keys() {
-                    self.lost(node, *to, packets_in(datagram), now);
+            FaultEffect::Changed(message) => {
+                // Whoever gets it cannot tell whose packet it is.
+                if matches!(message.with_keys(), Message::N3(datagram) if packets_in(datagram) == 0)
+                {
+                    self.last_is_lost(node, now);
                 }
+                self.last_sent.goes_on(now.event);
             }
-            _ => {}
+            FaultEffect::Delayed { .. } => self.last_sent.goes_on(now.event),
+            FaultEffect::Duplicated { .. } => self.last_sent.is_copied(now.event),
+            // On N3, nothing is lost with a connection. What waited in a UPF that starts again had arrived there.
+            FaultEffect::LostUnderWay { request, .. } => {
+                self.last_sent.counts(Some(*request));
+            }
+            FaultEffect::Disconnected { .. } => {}
         }
     }
 

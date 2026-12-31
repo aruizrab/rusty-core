@@ -1,6 +1,9 @@
 //! The connections and data sessions of each gNB, and what is lost between gNBs and UPFs.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    mem,
+};
 
 use rusty_core_codec::{
     gtpu,
@@ -126,25 +129,51 @@ impl OfGnb {
     }
 }
 
-/// The user packets of the last message on N3. What strikes it comes right after it, and does not say what is in it.
-#[derive(Clone, Copy, Default, Serialize, Deserialize)]
-pub(super) struct LastSent(Option<(EventId, NodeId, u64)>);
+/// Which messages on N3 have user packets that can still get lost. Each packet that was sent is lost once at most,
+/// whatever happens to it, and a copy that a fault makes is no packet that somebody sent.
+#[derive(Clone, Default, Serialize, Deserialize)]
+pub(super) struct LastSent {
+    /// The last message, if it was on N3: to whom it went, and how many packets it has that are not lost yet. What
+    /// strikes it comes right after it, and does not say what is in it.
+    last: Option<(EventId, NodeId, u64)>,
+    /// Those under way that a fault touched and that have no such packets, by the event that causes their arrival.
+    without: BTreeSet<EventId>,
+}
 
 impl LastSent {
     /// Something was sent, if on N3 this datagram.
     pub(super) fn sent(&mut self, event: EventId, to: NodeId, datagram: Option<&TunnelDatagram>) {
-        self.0 = datagram.map(|datagram| (event, to, packets_in(datagram)));
+        self.last = datagram.map(|datagram| (event, to, packets_in(datagram)));
     }
 
-    /// To whom it went, and how many packets it stands for. It is lost only once.
+    /// To whom the last one went, and how many packets are lost with it.
     pub(super) fn take(&mut self) -> Option<(NodeId, u64)> {
-        self.0.take().map(|(_, to, packets)| (to, packets))
+        let (_, to, packets) = self.last.as_mut()?;
+        Some((*to, mem::take(packets)))
     }
 
-    /// Whether this event sent signaling of a tunnel.
-    pub(super) fn is_signaling(self, event: Option<EventId>) -> bool {
-        self.0
-            .is_some_and(|(sent, _, packets)| Some(sent) == event && packets == 0)
+    /// A fault touched the last one, and is what causes its arrival now.
+    pub(super) fn goes_on(&mut self, fault: EventId) {
+        if let Some((_, _, 0)) = self.last {
+            self.without.insert(fault);
+        }
+    }
+
+    /// A fault made a copy of the last one, and causes the arrival of that.
+    pub(super) fn is_copied(&mut self, fault: EventId) {
+        if self.last.is_some() {
+            self.without.insert(fault);
+        }
+    }
+
+    /// Something with this cause arrived or was lost. The answer is whether it can have user packets that are not lost
+    /// yet.
+    pub(super) fn counts(&mut self, cause: Option<EventId>) -> bool {
+        let Some(cause) = cause else {
+            return true;
+        };
+        let is_signaling = matches!(self.last, Some((sent, _, 0)) if sent == cause);
+        !is_signaling && (self.without.is_empty() || !self.without.remove(&cause))
     }
 }
 
@@ -265,5 +294,44 @@ mod tests {
         let mut cells = Cells::new([].into_iter());
         cells.lost(GNB, 5, now(1));
         assert_eq!(closed(&mut cells, 0), []);
+    }
+
+    /// Signaling of a tunnel has no user packets, also after a fault touched it.
+    #[test]
+    fn only_user_packets_that_are_not_lost_yet_count() {
+        let id = |number| now(number).event;
+        let end_marker = TunnelDatagram {
+            octets: vec![0x30, 254, 0, 0, 0, 0, 0, 1],
+            stands_for: None,
+            marking: None,
+        };
+        let packet = TunnelDatagram {
+            octets: vec![0x30, 255, 0, 1, 0, 0, 0, 1, 0],
+            stands_for: None,
+            marking: None,
+        };
+        let mut last = LastSent::default();
+        last.sent(id(1), GNB, Some(&end_marker));
+        assert!(!last.counts(Some(id(1))));
+        last.goes_on(id(2));
+        last.is_copied(id(3));
+        // It can also meet the link later.
+        last.sent(id(4), GNB, Some(&packet));
+        assert!(!last.counts(Some(id(2))));
+        assert!(!last.counts(Some(id(3))));
+        assert!(last.counts(Some(id(4))));
+        last.goes_on(id(5));
+        assert!(last.counts(Some(id(5))));
+        last.is_copied(id(6));
+        assert_eq!(last.take(), Some((GNB, 1)));
+        assert_eq!(last.take(), Some((GNB, 0)));
+        last.goes_on(id(7));
+        assert!(!last.counts(Some(id(6))));
+        assert!(!last.counts(Some(id(7))));
+        assert_eq!(last.without, BTreeSet::new());
+        // What is not on N3 is none of its business.
+        last.sent(id(8), GNB, None);
+        last.is_copied(id(9));
+        assert!(last.counts(Some(id(9))));
     }
 }

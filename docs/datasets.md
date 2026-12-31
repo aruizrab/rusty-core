@@ -647,9 +647,12 @@ What differs from TS 28.552, or is easy to misread:
   it counts once. A request that comes after its own cancellation is dropped there too, and does not
   count at the new gNB. A copy of a request for a data session counts as a request, but the SMF
   answers only the first one.
-- **Lost packets are counted where they get lost**, by a full link, a [fault](scenarios.md#faults) or a lost connection. A
-  packet that a fault made unreadable is lost too. The document counts missing numbers in the headers, which our packets don't have. If a fault also makes a copy of a packet,
-  the packet counts as lost even if the copy arrives. What comes to a UPF that has no room for it is not lost on N3.
+- **Lost packets are counted where they get lost**, by a full link or a [fault](scenarios.md#faults). A
+  packet that a fault made unreadable is lost too. The document counts missing numbers in the headers, which our packets
+  don't have. Each packet that was sent counts once at most. If a fault makes a copy of it, what happens to the copy does
+  not count. What comes to a UPF that has no room for it, or that restarts before it is its turn, is not lost on N3.
+- **A data session for a phone that is already gone** fails without a `SM.PDUSessionSetupFail`, though the document counts
+  it.
 - **A phone that a gNB sends to another one** is no longer connected to it from that moment on.
 - **Only refusals of new connections count** as `NetworkReject`. The other two causes of the document never happen here:
   phones always answer, and nothing else fails.
