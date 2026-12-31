@@ -185,7 +185,7 @@ impl Seen {
                 _ => {}
             },
             EventKind::Reported(Event::Phone(report)) => {
-                self.phone(event.node, (event.id, event.time), report)
+                self.phone(event.node, (event.id, event.time), report);
             }
             _ => {}
         }
