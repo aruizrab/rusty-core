@@ -112,7 +112,7 @@ pub struct Sim<N: Node, H: Hook<N> = (), R: Randomness = Seed> {
     now: Time,
     next_id: EventId,
     #[serde(with = "pairs")]
-    nodes: BTreeMap<NodeId, Slot<N, R>>,
+    nodes: BTreeMap<NodeId, Box<Slot<N, R>>>,
     #[serde(with = "pairs", default)]
     off: Off,
     /// By time of delivery, then by the event that requested the input.
@@ -145,7 +145,7 @@ struct Pending<M, T> {
     input: Input<M, T>,
 }
 
-impl<N: Node, R: Randomness> Nodes<N> for BTreeMap<NodeId, Slot<N, R>> {
+impl<N: Node, R: Randomness> Nodes<N> for BTreeMap<NodeId, Box<Slot<N, R>>> {
     fn node(&self, id: NodeId) -> Option<&N> {
         self.get(&id).map(|slot| &slot.node)
     }
@@ -319,11 +319,11 @@ impl<N: Node, H: Hook<N>, R: Randomness> Sim<N, H, R> {
         }
         self.nodes.insert(
             id,
-            Slot {
+            Box::new(Slot {
                 node,
                 random: self.randomness.stream(id),
                 start_cause,
-            },
+            }),
         );
         let key = (start.max(self.now), self.next_id.take_next());
         let pending = Pending {
