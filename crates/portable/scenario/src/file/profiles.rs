@@ -7,7 +7,7 @@ use std::ptr;
 use std::time::Duration;
 
 use rusty_core_codec::stream::MAX_STREAMS;
-use rusty_core_types::{PduSessionId, Snssai};
+use rusty_core_types::{Gather as _, PduSessionId, Snssai};
 use schemars::JsonSchema;
 use serde::de::{MapAccess, SeqAccess, Visitor};
 use serde::{Deserialize, Deserializer};
@@ -744,7 +744,7 @@ impl File {
     pub(super) fn chosen_kinds(&self) -> BTreeMap<Name, (Location, &'static str)> {
         let steps = self.timeline.iter();
         let chosen = steps.filter_map(|(name, step)| Some((name.clone(), step.names_kind()?)));
-        chosen.collect()
+        chosen.gather()
     }
 
     /// The earliest moment at which phones of each group can register or open a data session by a
@@ -881,7 +881,7 @@ impl File {
         }
         let used = self.groups.values();
         let used = used.flat_map(|group| group.portions(&self.profiles));
-        let used: std::collections::BTreeSet<_> = used.filter_map(|portion| portion.name).collect();
+        let used: std::collections::BTreeSet<_> = used.filter_map(|portion| portion.name).gather();
         for (name, profile) in &self.profiles {
             if let Some(preset) = &profile.value.preset
                 && let Some(newer) = presets::newer(&preset.value)

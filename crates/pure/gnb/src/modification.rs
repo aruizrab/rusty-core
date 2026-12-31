@@ -13,7 +13,7 @@ use rusty_core_codec::ngap::{
     UeContextModificationFailure, UeContextModificationRequest, UeContextModificationResponse,
 };
 use rusty_core_node::NodeId;
-use rusty_core_types::PduSessionId;
+use rusty_core_types::{Gather as _, PduSessionId};
 
 use crate::{
     Ctx, DataSession, Downlink, Event, Gnb, Message,
@@ -27,7 +27,7 @@ fn change(
 ) -> Result<ModifyResponseTransfer, SetupFailureTransfer> {
     let released = request.released.iter().map(|(flow, _)| *flow);
     let ids = (request.flows.iter().map(|flow| flow.id)).chain(released.clone());
-    let ids: BTreeSet<_> = ids.collect();
+    let ids: BTreeSet<_> = ids.gather();
     if ids.len() < request.flows.len() + request.released.len() {
         // Our choice, as for a new session.
         return Err(failure(CauseRadioNetwork::MultipleQosFlowIdInstances));
@@ -43,7 +43,7 @@ fn change(
         // Our choice, as for a new session (§8.2.1.4). Nobody would know how much this flow may use.
         return Err(failure(CauseRadioNetwork::InvalidQosCombination));
     }
-    let released: BTreeSet<_> = released.collect();
+    let released: BTreeSet<_> = released.gather();
     if flows.is_empty() && session.flows.iter().all(|flow| released.contains(&flow.id)) {
         // Our choice too. The SMF releases the session if it wants none of its flows.
         return Err(failure(CauseRadioNetwork::InvalidQosCombination));

@@ -5,7 +5,7 @@ use std::ptr;
 use std::time::Duration;
 
 use rusty_core_codec::session::BitRate;
-use rusty_core_types::{Dnn, PduSessionId, Snssai, Tac};
+use rusty_core_types::{Dnn, Gather as _, PduSessionId, Snssai, Tac};
 use schemars::JsonSchema;
 use serde::Deserialize;
 
@@ -868,7 +868,7 @@ impl StepFile {
                 slice: slice?,
                 tracking_areas: self.tracking_areas.map(|areas| {
                     let areas = areas.value.into_iter().map(|area| area.value);
-                    areas.collect()
+                    areas.gather()
                 }),
             }),
             For::Function(_) => {
@@ -1059,9 +1059,9 @@ impl File {
     fn slices_of(&self, who: &Name, filter: &Filter) -> BTreeSet<Option<Snssai>> {
         let portions = self.portions_for(who, filter).into_iter();
         let portions = portions.filter(|portion| portion.count > 0);
-        let slices: BTreeSet<_> = portions.map(|portion| portion.only_slice()).collect();
+        let slices: BTreeSet<_> = portions.map(|portion| portion.only_slice()).gather();
         if slices.is_empty() {
-            return BTreeSet::from([None]);
+            return [None].into_iter().gather();
         }
         slices
     }
@@ -1277,7 +1277,7 @@ impl File {
         let none = LinkLimits::default();
         let own: BTreeMap<_, _> = (self.gnbs.iter())
             .map(|(name, gnb)| (name, gnb.limits(&usual)))
-            .collect();
+            .gather();
         for step in self.timeline.values() {
             let Some(place) = step.limited(is_function) else {
                 continue;

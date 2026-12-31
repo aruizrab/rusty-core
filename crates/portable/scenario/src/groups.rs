@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use rusty_core_node::Time;
 use rusty_core_radio::{Mobility, Position, Route};
-use rusty_core_types::Supi;
+use rusty_core_types::{Gather as _, Supi};
 use serde::{Serialize, Serializer};
 use serde_json::{Value, json};
 
@@ -212,7 +212,7 @@ impl Group {
             let there = self.counts().filter(|(_, count)| *count > 0);
             return there
                 .map(|(portion, _)| (portion.name.as_ref(), None))
-                .collect();
+                .gather();
         }
         let mix = self.mix(seed);
         let kinds = (0..self.count).map(|index| {
@@ -220,7 +220,7 @@ impl Group {
             let profile = portion.and_then(|portion| portion.name.as_ref());
             (profile, contracts.of(name, index))
         });
-        kinds.collect()
+        kinds.gather()
     }
 }
 
@@ -308,8 +308,8 @@ impl Scenario {
             .groups
             .iter()
             .map(|(name, group)| (name, group.kinds(name, self.seed, &contracts)));
-        let of_groups: BTreeMap<_, _> = of_groups.collect();
-        let of_all: BTreeSet<_> = of_groups.values().flatten().copied().collect();
+        let of_groups: BTreeMap<_, _> = of_groups.gather();
+        let of_all: BTreeSet<_> = of_groups.values().flatten().copied().gather();
         let mut mixes = BTreeMap::new();
         let mut found = Vec::new();
         for (name, step) in &self.timeline {
