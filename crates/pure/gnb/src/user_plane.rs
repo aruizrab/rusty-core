@@ -246,7 +246,7 @@ impl Gnb {
     }
 
     /// A packet for the phone of this tunnel, whose turn it is.
-    fn receive_for_phone(
+    pub(crate) fn receive_for_phone(
         &mut self,
         downlink: Teid,
         packet: &Packet<'_>,
@@ -288,6 +288,9 @@ impl Gnb {
         let Some(PduSessionContainer::Downlink(about)) = packet.container else {
             return;
         };
+        if self.keeps_packet(ran_id, downlink, datagram, ctx) {
+            return;
+        }
         let place = (ran_id, session, about.qfi);
         let Some(amount) = self.keep_to_rate(place, Way::Downlink, inner.traffic(), ctx) else {
             return;

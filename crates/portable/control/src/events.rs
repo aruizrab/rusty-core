@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, VecDeque};
 use std::io;
 
 use prost::Message as _;
-use rusty_core_dataset::{History, INTERFACES, KINDS, Known, Row, with_timeline};
+use rusty_core_dataset::{History, INTERFACES, KINDS, Known, News, Row, with_timeline};
 use rusty_core_node::{NodeId, Observer, RunEvent};
 use rusty_core_playback::Playback;
 use rusty_core_setup::{AnyNode, Event, Message, Simulation, Timer};
@@ -53,12 +53,12 @@ impl Events {
         }
     }
 
-    /// Learns the names of what was added to the run.
-    pub(crate) fn learn(&mut self, simulation: &Simulation) {
-        if let Some(news) = self.known.learn(simulation) {
-            self.names.extend(news.names.clone());
-            self.history.learn(news);
-        }
+    /// Learns the names of what was added to the run, and tells what is new.
+    pub(crate) fn learn(&mut self, simulation: &Simulation) -> Option<News> {
+        let news = self.known.learn(simulation)?;
+        self.history.learn(news.clone());
+        self.names.extend(news.names.clone());
+        Some(news)
     }
 
     /// What a recording has to know if it starts now.

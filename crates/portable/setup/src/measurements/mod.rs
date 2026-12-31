@@ -302,15 +302,15 @@ impl Measurements {
             (EventKind::Reported(Event::Smf(report)), _) => self.smf.reported(report, now),
             (EventKind::Reported(Event::Gnb(report)), gnb) => self.gnbs.reported(gnb, report, now),
             (EventKind::Sent { to: SMF, message }, AMF) => {
-                if let Message::Nsmf(nsmf::Message::CreateSmContext(request)) =
-                    message.without_keys()
+                if let Message::Nsmf(message) = message.without_keys()
+                    && let nsmf::Message::CreateSmContext(request) = *message
                 {
                     self.smf.asked(request.id, &request.operation, now);
                 }
             }
             (EventKind::Sent { to: AMF, message }, SMF) => {
-                if let Message::Nsmf(nsmf::Message::CreateSmContextResponse(answer)) =
-                    message.without_keys()
+                if let Message::Nsmf(message) = message.without_keys()
+                    && let nsmf::Message::CreateSmContextResponse(answer) = *message
                 {
                     let created = answer.result.map(|created| created.context);
                     let result = created.map_err(|refusal| refusal.error);

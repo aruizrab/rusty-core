@@ -960,6 +960,10 @@
           "$ref": "#/$defs/Position",
           "description": "Where its antenna is. Needed with the section `radio`, and only possible then."
         },
+        "rest_after": {
+          "$ref": "#/$defs/Time",
+          "description": "After how long without a message or packet it lets a phone rest (`RRC_INACTIVE`), such as \"2s\". At\nleast one second, and less than the `inactivity_timer`. For the core, the phone stays connected. The\ngNB keeps what comes for it, and calls it. If absent, phones never rest here."
+        },
         "tracking_area": {
           "description": "Tracking area code of its cell: six hexadecimal digits.",
           "pattern": "^[0-9A-Fa-f]{6}$",
@@ -1398,6 +1402,10 @@
           "description": "Mobile country code and network code, such as \"999-70\".",
           "pattern": "^[0-9]{3}-[0-9]{2,3}$",
           "type": "string"
+        },
+        "report_rests": {
+          "description": "Whether gNBs tell the core each time that a phone starts or stops resting. Needs a gNB with\n`rest_after`.",
+          "type": "boolean"
         },
         "security": {
           "$ref": "#/$defs/Security",
