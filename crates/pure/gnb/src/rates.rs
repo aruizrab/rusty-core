@@ -100,9 +100,10 @@ impl Gnb {
             rate: rate.get(),
             window: WINDOW,
         };
-        if !session.used.contains_key(&flow) {
-            session.used.insert(flow, BothWays::default());
+        let used = &mut session.more.get_or_insert_default().used;
+        if !used.contains_key(&flow) {
+            used.insert(flow, BothWays::default());
         }
-        Some((limit, session.used.get_mut(&flow)?))
+        Some((limit, used.get_mut(&flow)?))
     }
 }
