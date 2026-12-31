@@ -1,7 +1,6 @@
 //! What a scenario and a configuration leave open about data sessions: the only data network, and how the SMF
 //! and the UPFs are configured for it.
 
-use std::collections::{BTreeMap, BTreeSet};
 use std::net::Ipv4Addr;
 use std::time::Duration;
 
@@ -17,7 +16,10 @@ use rusty_core_codec::{
 use rusty_core_node::NodeId;
 use rusty_core_scenario::{self as scenario, Contract, Name, UserTraffic};
 use rusty_core_smf::{self as smf, AddressRange, Anchor, DataNetwork, NsacfChoice, Smf, UpfChoice};
-use rusty_core_types::{Dnn, Gather as _, GnbId, SmallMap, Snssai};
+use rusty_core_types::{
+    Dnn, Gather as _, GnbId, SmallMap, Snssai,
+    collections::{BTreeMap, BTreeSet},
+};
 use rusty_core_upf::{self as upf, Gnbs};
 
 use crate::core::{INTERNET as INTERNET_NODE, UDM, UPF, UPF_NAME};

@@ -5,14 +5,15 @@
     reason = "clippy.toml allows it in tests, but not in what tests call"
 )]
 
-use std::collections::{BTreeMap, BTreeSet};
-
 use rusty_core_gnb as gnb;
 use rusty_core_node::{EventKind, NodeId, Observer, RunEvent, Time};
 use rusty_core_scenario::Scenario;
 use rusty_core_setup::{AnyNode, Event, Message, Simulation, Timer};
 use rusty_core_smf as smf;
-use rusty_core_types::Supi;
+use rusty_core_types::{
+    Supi,
+    collections::{BTreeMap, BTreeSet},
+};
 use rusty_core_ue as ue;
 
 const EXAMPLE: &str = include_str!("../../../../scenarios/emergency-crews.yaml");

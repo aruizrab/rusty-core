@@ -178,7 +178,6 @@ mod pool;
 mod rules;
 mod sessions;
 
-use alloc::collections::{BTreeMap, BTreeSet};
 use core::{net::Ipv4Addr, time::Duration};
 
 use rusty_core_codec::{
@@ -189,7 +188,10 @@ use rusty_core_codec::{
     sbi::{Peers, RecoveryTime},
 };
 use rusty_core_node::{Ctx, Input, Node, NodeId, Time};
-use rusty_core_types::{Dnn, Snssai};
+use rusty_core_types::{
+    Dnn, Snssai,
+    collections::{BTreeMap, BTreeSet},
+};
 use serde::{Deserialize, Serialize};
 
 use association::Association;

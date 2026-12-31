@@ -1,6 +1,6 @@
 //! What a phone uses of the most that it may use in a slice (UE-Slice-MBR, TS 23.501 §5.7.1.10).
 
-use alloc::{collections::BTreeMap, vec::Vec};
+use alloc::vec::Vec;
 use core::num::NonZeroU64;
 
 use rusty_core_codec::{
@@ -10,7 +10,7 @@ use rusty_core_codec::{
     traffic::{Amount, Example},
 };
 use rusty_core_node::Time;
-use rusty_core_types::{PduSessionId, Qfi, Snssai};
+use rusty_core_types::{PduSessionId, Qfi, Snssai, collections::BTreeMap};
 use serde::{Deserialize, Serialize};
 
 use crate::{Capacity, rates::in_direction};

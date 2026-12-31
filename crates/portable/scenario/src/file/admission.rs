@@ -1,8 +1,8 @@
 //! The key `nsacf` of a network as written: how many may use each slice.
 
-use std::collections::BTreeMap;
 use std::num::NonZeroU32;
 
+use rusty_core_types::collections::BTreeMap;
 use schemars::JsonSchema;
 use serde::Deserialize;
 

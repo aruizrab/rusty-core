@@ -3,12 +3,13 @@
 //! [`Seen`] watches the run while it is recorded. At the end, [`Seen::judge`] makes the report
 //! that `validation.json` holds. `docs/datasets.md` says what each check means.
 
-use std::collections::{BTreeMap, BTreeSet};
-
 use rusty_core_node::{EventKind, FaultEffect, NodeId, RunEvent, Time};
 use rusty_core_scenario::{LimitChange, NamedStep, Scenario};
 use rusty_core_setup::{Event, Message, Simulation, StepEvent, Timer, phone_supi};
-use rusty_core_types::Snssai;
+use rusty_core_types::{
+    Snssai,
+    collections::{BTreeMap, BTreeSet},
+};
 use rusty_core_ue as ue;
 use serde::Serialize;
 

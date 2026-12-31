@@ -286,10 +286,7 @@ mod tunnel_move;
 mod update;
 mod waiting;
 
-use alloc::{
-    collections::{BTreeMap, BTreeSet},
-    vec::Vec,
-};
+use alloc::vec::Vec;
 
 use core::time::Duration;
 
@@ -299,7 +296,10 @@ use rusty_core_codec::{
 };
 use rusty_core_crypto::NasAlgorithm;
 use rusty_core_node::{Ctx, Input, Node, NodeId};
-use rusty_core_types::{Dnn, GnbId, Guami, Guti, PduSessionId, Plmn, Snssai, Supi, Tac};
+use rusty_core_types::{
+    Dnn, GnbId, Guami, Guti, PduSessionId, Plmn, Snssai, Supi, Tac,
+    collections::{BTreeMap, BTreeSet},
+};
 use serde::{Deserialize, Serialize};
 
 use admission::Seats;

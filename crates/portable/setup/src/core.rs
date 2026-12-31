@@ -2,7 +2,6 @@
 
 use std::time::Duration;
 
-use std::collections::{BTreeMap, BTreeSet};
 use std::net::Ipv4Addr;
 use std::num::NonZeroU8;
 
@@ -20,6 +19,7 @@ use rusty_core_scenario::UserTraffic;
 use rusty_core_smf::{self as smf, UpfChoice};
 use rusty_core_types::{
     AmfId, Gather as _, GnbId, Guami, Imei, Plmn, ServingNetworkName, Snssai, Supi,
+    collections::{BTreeMap, BTreeSet},
 };
 use rusty_core_udm::{HomeNetworkKey, Subscriber, Udm};
 use rusty_core_upf::Upf;

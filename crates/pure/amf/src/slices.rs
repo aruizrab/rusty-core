@@ -1,12 +1,12 @@
 //! Which slices a phone may use.
 
-use alloc::{collections::BTreeSet, vec::Vec};
+use alloc::vec::Vec;
 
 use rusty_core_codec::{
     nas::{RefusedSlice, SliceRefusal},
     sbi::nudm::SubscribedSlices,
 };
-use rusty_core_types::{Gather as _, Snssai};
+use rusty_core_types::{Gather as _, Snssai, collections::BTreeSet};
 
 use crate::NsacfChoice;
 

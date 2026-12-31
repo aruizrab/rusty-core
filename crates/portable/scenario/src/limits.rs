@@ -1,11 +1,10 @@
 //! What a network can carry (ADR 22). What is absent has no limit, and takes no time.
 
-use std::collections::BTreeMap;
 use std::iter;
 use std::time::Duration;
 
 use rusty_core_codec::session::BitRate;
-use rusty_core_types::Random;
+use rusty_core_types::{Random, collections::BTreeMap};
 use serde::{Serialize, Serializer};
 
 use crate::{FaultInterface, Name, Scenario, What, as_nanos, as_nanos_if_there};

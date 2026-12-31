@@ -1,10 +1,11 @@
 //! What is the same for every limit: when it is full, and what it says about it.
 
-use std::{collections::BTreeSet, time::Duration};
+use std::time::Duration;
 
 use rusty_core_codec::traffic::Amount;
 use rusty_core_node::{EventId, NodeId, Time};
 use rusty_core_sim::{Carried, Report, Reports};
+use rusty_core_types::collections::BTreeSet;
 use serde::{Deserialize, Serialize};
 
 use super::{

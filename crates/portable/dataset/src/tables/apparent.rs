@@ -1,10 +1,9 @@
 //! What of a run can be told without telling what its scenario does.
 
-use std::collections::BTreeSet;
-
 use rusty_core_gnb as gnb;
 use rusty_core_node::{EventId, EventKind, FaultEffect, Input, NodeId, Observed, RunEvent, Time};
 use rusty_core_setup::{Event, Limit, LimitEvent, Message, TIMELINE, Timer};
+use rusty_core_types::collections::BTreeSet;
 use rusty_core_ue as ue;
 use serde_json::{Map, Value};
 

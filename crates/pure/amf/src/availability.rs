@@ -1,10 +1,7 @@
 //! What the AMF asks the NSSF and hears from it (TS 29.531), if there is one: which slices a
 //! phone gets, and which there are in each tracking area at the moment.
 
-use alloc::{
-    collections::{BTreeMap, BTreeSet},
-    vec::Vec,
-};
+use alloc::vec::Vec;
 use core::{cmp::Ordering, time::Duration};
 
 use rusty_core_codec::{
@@ -20,7 +17,10 @@ use rusty_core_codec::{
 };
 use rusty_core_crypto::key::KGnb;
 use rusty_core_node::{Ctx, NodeId, Time, TimerId};
-use rusty_core_types::{Gather as _, Snssai, Tac, Tai};
+use rusty_core_types::{
+    Gather as _, Snssai, Tac, Tai,
+    collections::{BTreeMap, BTreeSet},
+};
 use serde::{Deserialize, Serialize};
 
 use crate::{

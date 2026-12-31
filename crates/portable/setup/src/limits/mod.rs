@@ -1,7 +1,7 @@
 //! What can get full (ADR 22): the cells, the links behind them, and the core functions.
 
 use std::{
-    collections::{BTreeMap, BTreeSet, VecDeque},
+    collections::VecDeque,
     mem,
     num::{NonZeroU32, NonZeroU64},
     time::Duration,
@@ -13,7 +13,11 @@ use rusty_core_limits::{Cell, Direction, Passed, Removed, Signal, delay_at};
 use rusty_core_node::{EventId, NodeId, Time};
 use rusty_core_radio::Level;
 use rusty_core_sim::{Carried, Nodes, Released, Report, Reports, pairs};
-use rusty_core_types::{Gather as _, Random, mix};
+use rusty_core_types::{
+    Gather as _, Random,
+    collections::{BTreeMap, BTreeSet},
+    mix,
+};
 use serde::{Deserialize, Serialize};
 
 use self::{

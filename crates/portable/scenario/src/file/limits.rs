@@ -1,12 +1,11 @@
 //! The section `limits`, the key of a gNB with the same name, and the step `change_limits`.
 
 use std::borrow::Cow;
-use std::collections::BTreeMap;
 use std::fmt;
 use std::time::Duration;
 
 use rusty_core_codec::session::BitRate;
-use rusty_core_types::{Gather as _, Random};
+use rusty_core_types::{Gather as _, Random, collections::BTreeMap};
 use schemars::{JsonSchema, Schema, SchemaGenerator};
 use serde::de::value::MapAccessDeserializer;
 use serde::de::{Error as _, MapAccess, Visitor};

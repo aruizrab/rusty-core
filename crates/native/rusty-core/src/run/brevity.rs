@@ -1,11 +1,11 @@
 //! Prints what happens, but only so much in a second. What others send too much of could fill the
 //! disk otherwise, if the output goes to a file or a journal.
 
-use std::collections::BTreeMap;
 use std::io::{self, Write};
 
 use rusty_core_node::{NodeId, RunEvent, Time};
 use rusty_core_setup::{Event, LiveCore, Message, Timer};
+use rusty_core_types::collections::BTreeMap;
 
 use super::randomness::System;
 use crate::describe::{describe, is_described};

@@ -1,9 +1,10 @@
 //! The section `contracts` as written, and who has which contract.
 
-use std::collections::{BTreeMap, BTreeSet};
-
 use rusty_core_codec::session::{BitRate, FlowRates};
-use rusty_core_types::{Gather as _, Snssai};
+use rusty_core_types::{
+    Gather as _, Snssai,
+    collections::{BTreeMap, BTreeSet},
+};
 use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_saphyr::Location;

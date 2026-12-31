@@ -1,9 +1,10 @@
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::VecDeque;
 use std::error::Error;
 use std::time::Duration;
 
 use rusty_core_sctp::{AssociationId, Config, Event, Message, SendError};
 use rusty_core_transport::{Choice, Report, Settings, Transport};
+use rusty_core_types::collections::BTreeMap;
 
 /// How many messages can wait for a peer that does not take them.
 const MAX_WAITING: usize = 1000;

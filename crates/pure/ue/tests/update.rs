@@ -9,7 +9,7 @@
 mod common;
 mod online;
 
-use std::{collections::BTreeSet, time::Duration};
+use std::time::Duration;
 
 use common::{Bench, Did, UPDATED, accept_update, guti, update, updates};
 use online::{HOST, accept, id};
@@ -20,7 +20,7 @@ use rusty_core_codec::{
     },
     ngap::RrcEstablishmentCause,
 };
-use rusty_core_types::{PduSessionId, Snssai};
+use rusty_core_types::{PduSessionId, Snssai, collections::BTreeSet};
 use rusty_core_ue::{
     Command, Departure, Downlink, Event, Failure, SendFailure, SessionEnd, SessionFailure,
 };

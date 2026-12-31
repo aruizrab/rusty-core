@@ -21,7 +21,7 @@
 
 extern crate alloc;
 
-use alloc::{collections::BTreeMap, vec::Vec};
+use alloc::vec::Vec;
 use core::fmt;
 
 use rusty_core_codec::sbi::{
@@ -29,7 +29,7 @@ use rusty_core_codec::sbi::{
     nnsacf::{self, Change, Error, Refusal, UpdatePhones, UpdateSessions},
 };
 use rusty_core_node::{Ctx, HideKeys, Input, Node, NodeId};
-use rusty_core_types::{PduSessionId, Snssai, Supi};
+use rusty_core_types::{PduSessionId, Snssai, Supi, collections::BTreeMap};
 use serde::{Deserialize, Serialize};
 
 /// What an operator decides about an NSACF.

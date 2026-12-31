@@ -6,15 +6,13 @@
     reason = "clippy.toml allows it in tests, but not in what tests call"
 )]
 
-use std::collections::BTreeSet;
-
 use rusty_core_amf as amf;
 use rusty_core_node::{EventKind, NodeId, Observer, RunEvent, Time};
 use rusty_core_nsacf as nsacf;
 use rusty_core_scenario::Scenario;
 use rusty_core_setup::{AnyNode, Event, Message, Simulation, Timer};
 use rusty_core_smf as smf;
-use rusty_core_types::Supi;
+use rusty_core_types::{Supi, collections::BTreeSet};
 use rusty_core_ue as ue;
 
 const EXAMPLE: &str = include_str!("../../../../scenarios/full-slice.yaml");

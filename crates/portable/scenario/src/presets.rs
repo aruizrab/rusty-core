@@ -2,8 +2,7 @@
 //!
 //! `docs/adr/0021-phone-profiles.md` has the rules.
 
-use std::collections::BTreeMap;
-
+use rusty_core_types::collections::BTreeMap;
 use serde_json::Value;
 use serde_saphyr::Location;
 
@@ -470,9 +469,9 @@ fn names_in(mix: &Node) -> Vec<String> {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeSet;
     use std::fmt::Write as _;
 
+    use rusty_core_types::collections::BTreeSet;
     use sha2::{Digest, Sha256};
 
     use super::*;

@@ -1,11 +1,11 @@
 //! Files of format 1, which had a list of steps for single phones and other sections for the rest.
 //! This reads just enough of them to say what to write instead.
 
-use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::time::Duration;
 
 use rusty_core_codec::load::Burst;
+use rusty_core_types::collections::{BTreeMap, BTreeSet};
 use serde_json::Value;
 use serde_saphyr::Location;
 

@@ -1,10 +1,7 @@
 //! Asks the NSACF whether slices have room for a phone (TS 23.501 §5.15.11.1, TS 23.502
 //! §4.2.11.2).
 
-use alloc::{
-    collections::{BTreeMap, BTreeSet},
-    vec::Vec,
-};
+use alloc::vec::Vec;
 
 use rusty_core_codec::{
     nas::{RefusedSlice, SliceRefusal, Timer as BackOff},
@@ -17,7 +14,10 @@ use rusty_core_codec::{
 };
 use rusty_core_crypto::key::KGnb;
 use rusty_core_node::{Ctx, NodeId, TimerId};
-use rusty_core_types::{Snssai, Supi};
+use rusty_core_types::{
+    Snssai, Supi,
+    collections::{BTreeMap, BTreeSet},
+};
 use serde::{Deserialize, Serialize};
 
 use crate::{

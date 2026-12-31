@@ -3,11 +3,11 @@
 //! To add one, write its type and its [`Convert`], and add a row to `messages!`.
 //! Then add it to `samples.rs` and `any.rs` of the tests, which every check uses.
 
-use alloc::{collections::BTreeSet, vec::Vec};
+use alloc::vec::Vec;
 use core::{fmt, num::NonZeroU16};
 
 use oxirush_nas::{Error as WireError, nas_5gs as wire};
-use rusty_core_types::{Dnn, Guti, PduSessionId, STmsi, Snssai, Tai};
+use rusty_core_types::{Dnn, Guti, PduSessionId, STmsi, Snssai, Tai, collections::BTreeSet};
 use wire::GmmMessage as Wire;
 
 use super::{

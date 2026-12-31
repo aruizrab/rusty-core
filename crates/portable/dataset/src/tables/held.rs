@@ -1,12 +1,10 @@
 //! Which steps of the scenario hold for a limit or a rate.
 
-use std::collections::BTreeMap;
-
 use rusty_core_codec::rate::Way;
 use rusty_core_node::{EventId, EventKind, NodeId, RunEvent};
 use rusty_core_scenario::{FaultInterface, LimitChange, Name, NamedStep, RateChange};
 use rusty_core_setup::{Event, Limit, Message, StepEvent, Timer};
-use rusty_core_types::Snssai;
+use rusty_core_types::{Snssai, collections::BTreeMap};
 
 /// A limit as rows name it.
 #[derive(Clone, Copy)]
