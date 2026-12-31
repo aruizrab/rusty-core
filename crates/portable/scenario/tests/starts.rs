@@ -311,12 +311,7 @@ fn rejects_limits_that_cannot_get_full() {
     }
     rejects(&[&step("kind: limit")], "limit", unset);
     // What another step changes is no reason to wait for this.
-    for event in [
-        "limit: phones",
-        "limit: downlink, node: east",
-        "limit: n2",
-        "limit: function",
-    ] {
+    for event in ["limit: phones", "limit: downlink, node: east", "limit: n2"] {
         rejects(
             &[change, &step(&format!("kind: limit, {event}"))],
             "limit",
@@ -325,6 +320,9 @@ fn rejects_limits_that_cannot_get_full() {
     }
     // Messages take no time there, or it is the queue for user packets.
     let wait = step("kind: limit, limit: function");
+    let no_time =
+        "messages never wait at a function without `time` or `times`, or with `at_once: none`";
+    rejects(&[change, &wait], "limit", no_time);
     for change in [
         "who: ausf, at_once: 3",
         "who: upf, user_plane: {packets: 5}",
@@ -332,7 +330,7 @@ fn rejects_limits_that_cannot_get_full() {
         "who: smf, time: 200ms, at_once: none",
     ] {
         let change = format!("a: {{at: 2s, do: change_limits, {change}}}");
-        rejects(&[&change, &wait], "limit", unset);
+        rejects(&[&change, &wait], "limit", no_time);
     }
     parse(&[
         "a: {at: 2s, who: ausf, do: change_limits, time: 1ms}",
@@ -359,16 +357,12 @@ fn rejects_limits_that_cannot_get_full() {
     for event in ["uplink", "n3", "function, node: smf"] {
         result(&format!("kind: limit, limit: {event}")).expect(event);
     }
-    for event in [
-        "downlink",
-        "phones",
-        "n4",
-        "function, node: amf",
-        "user_plane",
-    ] {
+    for event in ["downlink", "phones", "n4", "user_plane"] {
         let found = result(&format!("kind: limit, limit: {event}"));
         assert_eq!(found.expect_err(event), unset, "{event}");
     }
+    let found = result("kind: limit, limit: function, node: amf");
+    assert_eq!(found.expect_err("only the SMF"), no_time);
 }
 
 #[test]

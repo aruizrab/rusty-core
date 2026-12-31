@@ -618,6 +618,10 @@ impl File {
                 Some(EventLimit::IncludedData) => {
                     "no contract here stops phones once their data is used up"
                 }
+                Some(EventLimit::Function) => {
+                    "messages never wait at a function without `time` or `times`, or with \
+                     `at_once: none`"
+                }
                 _ => "nothing sets this limit, neither `limits` nor a step",
             };
             problems.add(when.kind.referenced, message.to_owned());
