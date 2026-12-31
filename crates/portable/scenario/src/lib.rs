@@ -522,7 +522,7 @@ pub struct Size {
     pub phones: u64,
     /// The gNBs.
     pub gnbs: usize,
-    /// The steps that strike messages, or that restart or disconnect a node.
+    /// The steps that strike messages, or that restart, switch off or disconnect a node.
     pub faults: usize,
     /// What phones are told to do, one by one, and each round of steps for others that repeat.
     pub phone_steps: u64,

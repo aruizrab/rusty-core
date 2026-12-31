@@ -31,6 +31,8 @@ const MOMENT: Duration = Duration::from_millis(1);
 /// Longer than the AMF waits for anything.
 const FOREVER: Duration = Duration::from_secs(120);
 const AUTS: [u8; 14] = [8; 14];
+/// What the phone would say to another challenge.
+const OTHER_AUTS: [u8; 14] = [9; 14];
 
 const GAVE_UP: Cause = Cause::Nas(CauseNas::Unspecified);
 const REPLACED: Cause = Cause::Nas(CauseNas::NormalRelease);
@@ -398,6 +400,11 @@ fn a_sequence_number_that_does_not_fit_is_repaired_once() {
             open_accept(&mut phone, &log);
         } else {
             network.give_challenge(&asked);
+            // A copy of what it said to the first challenge.
+            let log = network.say(refusal);
+            assert_eq!(log.reported, [Event::UnexpectedNas(network.id)]);
+            log.assert_silent();
+            let refusal = failure(GmmCause::SynchronizationFailure, Some(OTHER_AUTS));
             let log = network.say(refusal);
             assert_eq!(log.plain(), AuthenticationReject::default().into());
             assert_eq!(log.failure(), Failure::Authentication);
@@ -444,7 +451,8 @@ fn the_key_set_and_the_sequence_number_are_repaired_apart() {
                     network.give_challenge(&log);
                 }
             }
-            let log = network.say(again);
+            let auts = again.auts.map(|_| OTHER_AUTS);
+            let log = network.say(failure(again.cause, auts));
             assert_eq!(log.failure(), Failure::Authentication);
         }
     }

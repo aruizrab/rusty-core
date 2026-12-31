@@ -163,7 +163,7 @@ message Limits {
   uint64 event_octets = 4;
   // gNBs in one run.
   uint32 gnbs = 5;
-  // Steps in one run that strike messages, or that restart or disconnect a node.
+  // Steps in one run that strike messages, or that restart, switch off or disconnect a node.
   uint32 faults = 6;
   // Points on the way of phones that move along a path.
   uint32 points = 7;

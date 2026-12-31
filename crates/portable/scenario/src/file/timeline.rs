@@ -35,8 +35,8 @@ use crate::{
 /// The time between two messages of a phone that misbehaves only once does not matter.
 const ONLY_ONCE: Duration = Duration::from_millis(100);
 
-const ENDING: &str = "`vanish`, `drop`, `delay`, `change`, `duplicate`, `withdraw_slice`, `change_policy` \
-                      and `change_limits`";
+const ENDING: &str = "`vanish`, `fail`, `disconnect`, `drop`, `delay`, `change`, `duplicate`, `withdraw_slice`, \
+                      `change_policy` and `change_limits`";
 
 /// Something that happens.
 #[derive(Clone, Deserialize, JsonSchema)]
@@ -94,8 +94,9 @@ pub(super) struct StepFile {
     #[serde(rename = "do")]
     #[schemars(with = "ActionWord")]
     pub(super) action: Spanned<Word<ActionWord>>,
-    /// After how long it is undone: messages are safe again, a slice comes back, a policy ends, or
-    /// each phone that vanished registers again, counted from its own turn. It can be a
+    /// After how long it is undone: messages are safe again, a slice comes back, a policy ends. Each
+    /// phone that vanished registers again, each gNB that failed starts again, and each that lost its
+    /// link to the AMF gets it back, counted from its own turn. It can be a
     /// range. Until the end of the run if absent.
     #[serde(default, rename = "for", deserialize_with = "present")]
     #[schemars(with = "SpanFile", transform = without_default)]
@@ -361,8 +362,12 @@ pub(super) enum ActionWord {
     Duplicate,
     /// The core function or gNB loses its state and starts again at once.
     Restart,
-    /// The N2 association of the gNB is lost.
+    /// The N2 association of the gNB is lost. With `for`, it stays away for that time. Without it, the gNB
+    /// sets it up again at once.
     Disconnect,
+    /// The gNB is off from one moment to the next and tells nobody, as in a power cut. With `for`, it
+    /// starts again after that time, without its state.
+    Fail,
     /// The NSSF says that a slice is not there.
     WithdrawSlice,
     /// The PCF lets the data sessions of a slice do more or less, or treats them in another way.
@@ -411,7 +416,7 @@ impl ActionWord {
             | Self::TakeOver => For::Phones,
             Self::Drop | Self::Delay | Self::Change | Self::Duplicate => For::Links,
             Self::Restart => For::Nodes,
-            Self::Disconnect => For::Gnbs,
+            Self::Disconnect | Self::Fail => For::Gnbs,
             Self::WithdrawSlice => For::Function(NSSF),
             Self::ChangePolicy => For::Function(PCF),
             Self::ChangeLimits => For::Limits,
@@ -442,7 +447,10 @@ impl ActionWord {
     /// Whether `for` can undo it.
     const fn can_end(self) -> bool {
         matches!(self, Self::Vanish)
-            || matches!(self.is_for(), For::Links | For::Function(_) | For::Limits)
+            || matches!(
+                self.is_for(),
+                For::Links | For::Gnbs | For::Function(_) | For::Limits
+            )
     }
 }
 
@@ -519,7 +527,7 @@ impl StepFile {
         let links = word.is_for() == For::Links;
         let withdraws = word == ActionWord::WithdrawSlice;
         let changes = word == ActionWord::ChangePolicy;
-        let of_many = "what phones do, and to `restart` and `disconnect`";
+        let of_many = "what phones do, and to `restart`, `disconnect` and `fail`";
         let of_links = "`drop`, `delay`, `change` and `duplicate`";
         let of_sessions = "`open_session`, `close_session`, `network_close_session` and `ping`";
         let slices = "`withdraw_slice` and `change_policy`";
@@ -891,6 +899,7 @@ impl StepFile {
                 })
             }
             For::Nodes => What::Restart(who?),
+            For::Gnbs if word == ActionWord::Fail => What::Fail(who?),
             For::Gnbs => What::Disconnect(who?),
             For::Function(NSSF) => What::WithdrawSlice(Withdrawal {
                 slice: slice?,

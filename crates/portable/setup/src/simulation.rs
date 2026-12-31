@@ -309,7 +309,7 @@ impl Simulation {
         // A function or a gNB that restarts is then as it would be at the start of a run, but the
         // UDM knows the new phones.
         let mut restarts = new.timeline.values();
-        let restarts = restarts.any(|step| matches!(step.what, What::Restart(_)));
+        let restarts = restarts.any(|step| matches!(step.what, What::Restart(_) | What::Fail(_)));
         let fresh = restarts.then(|| Self::without_phones(&all)).transpose()?;
         let fresh = fresh.as_ref().map_or(&self.sim, |fresh| &fresh.sim);
         let steps = Addition::new(new, &directory, |name| added.number_of(name), fresh)?;
@@ -341,9 +341,13 @@ impl Simulation {
             }),
         };
         let event = self.sim.announce(change, observer);
-        for (gnb, command) in neighbors {
-            let command = Message::GnbCommand(command);
-            (self.sim).send_because(Some(event), [TIMELINE, gnb], command, observer);
+        for (id, gnb, neighbor) in neighbors {
+            // The message is lost if this one is off, now or before it arrives.
+            if let Some(AnyNode::Gnb(node)) = self.sim.node_mut(id) {
+                node.learn_neighbor(gnb, neighbor);
+            }
+            let command = Message::GnbCommand(gnb::Command::AddNeighbor { gnb, neighbor });
+            (self.sim).send_because(Some(event), [TIMELINE, id], command, observer);
         }
         for (id, _, node) in nodes {
             self.sim.join(id, node, event)?;
@@ -389,7 +393,7 @@ impl Simulation {
     }
 
     /// What gNBs have to learn, because phones that move can now go where nobody went before.
-    fn new_neighbors(&self, all: &Scenario) -> Vec<(NodeId, gnb::Command)> {
+    fn new_neighbors(&self, all: &Scenario) -> Vec<(NodeId, NodeId, gnb::Neighbor)> {
         let cells = cells(all);
         let all_neighbors = all.neighbors();
         let gnbs = all.gnbs.iter().flat_map(|(name, gnb)| {
@@ -400,8 +404,7 @@ impl Simulation {
             Some(AnyNode::Gnb(gnb)) => !gnb.has_neighbor(*other),
             _ => false,
         });
-        new.map(|(to, gnb, neighbor)| (to, gnb::Command::AddNeighbor { gnb, neighbor }))
-            .collect()
+        new.collect()
     }
 
     /// What should come out of what the phones were told so far.
@@ -746,6 +749,7 @@ impl<'a> Movements<'a> {
             Arc::new(ue::Cells {
                 map: map.clone(),
                 gnbs: gnbs.collect(),
+                senders: self.gnbs.values().map(|gnb| gnb_node(gnb.id)).collect(),
                 areas: areas.collect(),
                 identities: physical_identities(self.gnbs).collect(),
                 cell_identities: broadcast.collect(),

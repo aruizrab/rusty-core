@@ -7,7 +7,11 @@ mod cells;
 mod count;
 mod handovers;
 
-use std::{collections::BTreeMap, mem, time::Duration};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    mem,
+    time::Duration,
+};
 
 use rusty_core_amf as amf;
 use rusty_core_codec::{
@@ -239,6 +243,8 @@ pub(crate) struct Measurements {
     cells: Cells,
     handovers: Handovers,
     last_sent: LastSent,
+    /// The gNBs that are off.
+    off: BTreeSet<NodeId>,
 }
 
 /// The interval that is measured now, in nanoseconds.
@@ -406,8 +412,13 @@ impl Measurements {
     /// Takes note of what a fault did at this node, or to what it sent.
     fn struck(&mut self, node: NodeId, effect: &FaultEffect<'_, Message>, now: Now) {
         match effect {
+            FaultEffect::Failed => _ = self.off.insert(node),
+            FaultEffect::Started => _ = self.off.remove(&node),
+            _ => {}
+        }
+        match effect {
             // What the node counted goes on in the measurements, but what it had is gone.
-            FaultEffect::Restarted => match node {
+            FaultEffect::Restarted | FaultEffect::Failed => match node {
                 AMF => self.amf.restarted(now),
                 SMF => self.smf.restarted(now),
                 // Whatever else it is, a node that is no gNB has nothing to forget.
@@ -427,11 +438,22 @@ impl Measurements {
             }
             FaultEffect::Delayed { .. } => self.last_sent.goes_on(now.event),
             FaultEffect::Duplicated { .. } => self.last_sent.is_copied(now.event),
-            // On N3, nothing is lost with a connection. What waited in a UPF that starts again had arrived there.
-            FaultEffect::LostUnderWay { request, .. } => {
-                self.last_sent.counts(Some(*request));
+            // On N3, nothing is lost with a connection. What waited in a UPF that starts again had arrived there. But
+            // nothing arrives at a gNB that is off.
+            FaultEffect::LostUnderWay {
+                request,
+                to,
+                message,
+            } => {
+                let counts = self.last_sent.counts(Some(*request));
+                if counts
+                    && self.off.contains(to)
+                    && let Message::N3(datagram) = message.with_keys()
+                {
+                    self.lost(node, *to, packets_in(datagram), now);
+                }
             }
-            FaultEffect::Disconnected { .. } => {}
+            FaultEffect::Disconnected { .. } | FaultEffect::Started => {}
         }
     }
 

@@ -312,6 +312,28 @@ fn new_phones_can_go_from_one_gnb_to_another() {
     check_repeats(&yaml, [&group, restart, LEAVE, &more]);
 }
 
+/// Whichever of the two is off when they become neighbors, both know it once it is back.
+#[test]
+fn a_gnb_that_is_off_learns_of_new_neighbors() {
+    let (start_of_file, _) = MOVING.split_once("groups:").unwrap();
+    let group = moving(GROUP);
+    for who in ["west", "east", "west, east"] {
+        let fail = format!("timeline: {{gone: {{at: 500ms, for: 2s, do: fail, who: [{who}]}}}}");
+        let yaml =
+            format!("{start_of_file}{fail}\ncapture: {{interfaces: []}}\nstop: {{at: 20s}}\n");
+        let mut playback = start(&yaml);
+        let mut lines = Lines::new(&playback);
+        play_to(&mut playback, 1000, &mut lines);
+        change(&mut playback, &group, &mut lines);
+        to_the_end(&mut playback, &mut lines);
+        assert!(lines.has("west", "XnSetUp"), "{who}");
+        assert!(lines.has("east", "XnSetUp"), "{who}");
+        for gnb in ["west", "east"] {
+            assert!(lines.has(gnb, "PathSwitched"), "{who}: from {gnb}");
+        }
+    }
+}
+
 /// Somebody can add it between two messages of the same moment.
 #[test]
 fn a_fault_begins_before_it_strikes() {
@@ -663,6 +685,9 @@ fn contents(lines: &Lines) -> Vec<String> {
     let contents = rows.map(|mut row| {
         let time = row["time_ns"].as_u64().unwrap();
         row["id"].take();
+        if let Some(data) = row["data"].as_object_mut() {
+            data.remove("request");
+        }
         row["cause"].take();
         row["timer"].take();
         row["label"] = (!row["label"].is_null()).into();
@@ -745,6 +770,19 @@ fn each_group_that_vanishes_does_the_same_when_it_is_added_later() {
     let yaml = MOVING.replacen("timeline:\n", vanishing, 1);
     let yaml = yaml.replace("{at: 1s, who", "{at: 0s, who");
     assert_eq!(each_step_later(&yaml), 4);
+}
+
+#[test]
+fn each_failure_of_a_gnb_does_the_same_when_it_is_added_later() {
+    let failures = "timeline:
+  b-gone: {at: 12s, for: 3s, who: [west, middle], do: fail, gap: 2s}
+  c-cut: {at: 13s, for: 6s, who: east, do: disconnect}
+  d-gone: {at: 14s, for: 2s, who: east, do: fail, every: 6s, times: 2}
+  e-gone: {at: 25s, who: middle, do: fail}
+";
+    let yaml = MOVING.replacen("timeline:\n", failures, 1);
+    let yaml = yaml.replace("{at: 1s, who", "{at: 0s, who");
+    assert_eq!(each_step_later(&yaml), 5);
 }
 
 /// Some follow one another directly.

@@ -125,7 +125,12 @@
         },
         {
           "const": "disconnect",
-          "description": "The N2 association of the gNB is lost.",
+          "description": "The N2 association of the gNB is lost. With `for`, it stays away for that time. Without it, the gNB\nsets it up again at once.",
+          "type": "string"
+        },
+        {
+          "const": "fail",
+          "description": "The gNB is off from one moment to the next and tells nobody, as in a power cut. With `for`, it\nstarts again after that time, without its state.",
           "type": "string"
         },
         {
@@ -2856,7 +2861,7 @@
         },
         "for": {
           "$ref": "#/$defs/TimeOrRange",
-          "description": "After how long it is undone: messages are safe again, a slice comes back, a policy ends, or\neach phone that vanished registers again, counted from its own turn. It can be a\nrange. Until the end of the run if absent."
+          "description": "After how long it is undone: messages are safe again, a slice comes back, a policy ends. Each\nphone that vanished registers again, each gNB that failed starts again, and each that lost its\nlink to the AMF gets it back, counted from its own turn. It can be a\nrange. Until the end of the run if absent."
         },
         "gap": {
           "$ref": "#/$defs/Time",
