@@ -165,6 +165,7 @@ fn packets_wait_and_go_out_in_their_order() {
             over_ns: 1000,
             ..amount.into()
         }),
+        departure: None,
     };
     let message = Message::N6(example);
     let from = INTERNET;
@@ -334,6 +335,7 @@ fn fill(bench: &mut Bench, first: u32) -> (Vec<Seid>, usize) {
         let packet = IpPacket {
             octets,
             stands_for: None,
+            departure: None,
         };
         let message = Message::N6(packet);
         bench.input(Input::Message { from, message });

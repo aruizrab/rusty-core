@@ -311,11 +311,13 @@ mod tests {
             octets: vec![0x30, 254, 0, 0, 0, 0, 0, 1],
             stands_for: None,
             marking: None,
+            departure: None,
         };
         let packet = TunnelDatagram {
             octets: vec![0x30, 255, 0, 1, 0, 0, 0, 1, 0],
             stands_for: None,
             marking: None,
+            departure: None,
         };
         let mut last = LastSent::default();
         last.sent(id(1), GNB, Some(&end_marker));

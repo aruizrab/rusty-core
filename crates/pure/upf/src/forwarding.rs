@@ -1,7 +1,7 @@
 //! Forwards user packets (TS 23.501 §5.8.2, TS 29.244 §5.2.1), and answers what gNBs say
 //! about tunnels (TS 29.281 §7).
 
-use alloc::vec::Vec;
+use alloc::{boxed::Box, vec::Vec};
 use core::net::{IpAddr, Ipv4Addr};
 
 use rusty_core_codec::{
@@ -11,7 +11,7 @@ use rusty_core_codec::{
         OuterHeaderCreation, Pdi, PdrId, PhoneTraffic, Seid, SourceInterface, Tunnel,
     },
     rate::Way,
-    traffic::{Amount, Example, IpPacket, Ipv4Header, TunnelDatagram, amount_of},
+    traffic::{Amount, Departure, Example, IpPacket, Ipv4Header, TunnelDatagram, amount_of},
 };
 use rusty_core_node::{Ctx, NodeId};
 use rusty_core_types::{Qfi, Teid};
@@ -191,7 +191,8 @@ impl Upf {
                         sequence: None,
                         ..packet
                     };
-                    self.relay(id, there, (&onward, &packet_in_tunnel), ctx);
+                    let packet = (&onward, &packet_in_tunnel, datagram.departure.clone());
+                    self.relay(id, there, packet, ctx);
                     return;
                 }
                 let flow = match packet.container {
@@ -243,7 +244,7 @@ impl Upf {
         &mut self,
         id: Seid,
         there: Tunnel,
-        (onward, packet): (&Packet<'_>, &UserPacket<'_>),
+        (onward, packet, departure): (&Packet<'_>, &UserPacket<'_>, Option<Box<Departure>>),
         ctx: &mut Ctx<'_, Self>,
     ) {
         let gnb = there.addresses.v4();
@@ -253,6 +254,7 @@ impl Upf {
                 octets: onward.encode().map_err(|_| DropReason::TooLong)?,
                 marking: None,
                 stands_for: packet.stands_for,
+                departure,
             };
             ctx.send(gnb, Message::N3(datagram));
             Ok(())
@@ -457,13 +459,21 @@ impl Upf {
                     // TS 29.244 §5.4.13.
                     marking: orders.forwarding.transport_level_marking,
                     stands_for,
+                    departure: None,
                 };
                 (gnb, Message::N3(datagram))
             } else {
                 let octets = packet.octets.to_vec();
                 let network = orders.forwarding.network.as_ref();
                 let network = self.data_network(network, packet.octets);
-                (network, Message::N6(IpPacket { octets, stands_for }))
+                (
+                    network,
+                    Message::N6(IpPacket {
+                        octets,
+                        stands_for,
+                        departure: None,
+                    }),
+                )
             };
         ctx.send(to.ok_or(DropReason::NoRoute)?, message);
         Ok(())

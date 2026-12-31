@@ -150,7 +150,11 @@ impl Burst {
             let octets = first.encode(if is_last { self.last } else { self.octets });
             first.wanted = None;
             first.number = first.number.wrapping_add(1);
-            IpPacket { octets, stands_for }
+            IpPacket {
+                octets,
+                stands_for,
+                departure: None,
+            }
         })
     }
 }
@@ -303,6 +307,7 @@ mod tests {
         let expected = IpPacket {
             octets: real[0].octets.clone(),
             stands_for: Some(amount.into()),
+            departure: None,
         };
         assert_eq!(example, [expected]);
     }

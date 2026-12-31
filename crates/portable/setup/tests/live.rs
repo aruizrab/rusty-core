@@ -154,6 +154,7 @@ impl Lab {
                         let answer = IpPacket {
                             octets: ping.reply().encode().unwrap(),
                             stands_for: None,
+                            departure: None,
                         };
                         let sim = &mut self.core.sim;
                         sim.send(INTERNET, UPF, Message::N6(answer), &mut self.measured);

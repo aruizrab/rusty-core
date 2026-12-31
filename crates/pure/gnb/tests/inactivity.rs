@@ -90,6 +90,7 @@ fn a_phone_with_traffic_is_not_quiet() {
         packet: IpPacket {
             octets: b"packet".to_vec(),
             stands_for: None,
+            departure: None,
         },
     });
     let for_phone = Packet {
