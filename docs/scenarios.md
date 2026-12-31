@@ -1297,7 +1297,7 @@ burst well below the limit, or the phone gets less than the rate. `first` cannot
 What a phone draws depends on the seed, its identity, and the names of the stream and the key. So nothing else in the file
 changes it. The table [`phones`](datasets.md#phones) of the dataset has what each phone drew once.
 
-[Presets](presets.md) such as `simple_phone/1` have traffic already.
+[Presets](presets.md) such as `smart_meter/1` have traffic already.
 
 Sending every packet of many phones takes long. So `real_packets` can limit that to a share of
 the phones. For the others, one message stands for each burst, and everybody who counts
