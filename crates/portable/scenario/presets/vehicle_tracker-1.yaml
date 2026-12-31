@@ -1,0 +1,18 @@
+kind: profile
+about: Says where a taxi or van is while it drives through a city
+values:
+  open_session_after: 1s
+  mobility: {model: random_waypoint, speed: 40km/h, pause: 0s}
+  traffic:
+    position:
+      every: {from: 10s, to: 15s}
+      first: random
+      uplink: {packets: 1, octets: 128}
+      session: 1
+sources:
+  open_session_after: {kind: assumption}
+  mobility: {kind: assumption, note: it never stops}
+  mobility.speed: {kind: specification, from: "TR 37.868 §B.2", note: the average that is assumed there}
+  traffic.position: {kind: assumption, note: nobody answers}
+  traffic.position.every: {kind: specification, from: "TR 37.868 §B.2", note: "typical for taxis in Beijing, in 2011"}
+  traffic.position.uplink: {kind: specification, from: "TR 37.868 §B.2", note: "about 100 octets, and 28 of headers"}
