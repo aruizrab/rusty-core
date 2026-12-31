@@ -464,6 +464,12 @@ pub enum Timer {
     SecondGnb(xnap::UeXnapId),
     /// The first gNB of the phone with this number has not answered, or the phone has not come.
     Guest(RanUeNgapId),
+    /// Nothing more comes for the sessions that the phone with this number does not have here any
+    /// more, although it is still a phone of two gNBs.
+    GuestSessions(RanUeNgapId),
+    /// The core has not said whether it sends the packets for the phone with this number to the gNB
+    /// that serves each session.
+    Paths(RanUeNgapId),
 }
 
 /// What a gNB reports about itself.
@@ -853,6 +859,22 @@ pub enum Event {
         phone: NodeId,
         /// The gNB that was the second one.
         gnb: NodeId,
+    },
+    /// The core sends the packets of a session of a phone with two gNBs to this one from now on.
+    PathMoved {
+        /// The phone.
+        phone: NodeId,
+        /// The session.
+        session: PduSessionId,
+        /// The gNB, which is the second one of the phone or the one that reports this.
+        gnb: NodeId,
+    },
+    /// The core does not send the packets of a session to the gNB that serves it.
+    PathNotMoved {
+        /// The phone.
+        phone: NodeId,
+        /// The session.
+        session: PduSessionId,
     },
     /// One of the two gNBs of a phone did not answer when the other one asked it several times to
     /// end that. This one has forgotten it.

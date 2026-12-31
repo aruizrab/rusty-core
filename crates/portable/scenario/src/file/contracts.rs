@@ -1,5 +1,6 @@
 //! The section `contracts` as written, and who has which contract.
 
+use rusty_core_types::Gather as _;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
@@ -101,7 +102,7 @@ impl ContractFile {
             slice_rate: self.slice_rate.map_or_default(|all| {
                 let all = all.value.0.into_iter();
                 all.map(|(slice, rate)| (slice.value, Rates::new(rate.value.into_rates())))
-                    .collect()
+                    .gather()
             }),
             five_qi: self.five_qi.map(|number| number.value.0),
             serving_priority: self.serving_priority.map(|it| it.value.0),
@@ -393,7 +394,7 @@ impl File {
         let portions = portions.flat_map(|group| group.portions(&self.profiles));
         let of_groups = portions.filter_map(|portion: PortionFile<'_>| portion.contract());
         let of_groups = of_groups.flat_map(|mix| mix.value.names(mix.referenced));
-        of_groups.map(|(_, name)| name).collect()
+        of_groups.map(|(_, name)| name).gather()
     }
 }
 

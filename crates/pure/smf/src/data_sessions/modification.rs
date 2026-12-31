@@ -60,6 +60,10 @@ pub(super) struct Policy {
     /// or a gNB sets the session up.
     #[serde(default)]
     refused: Numbers,
+    /// The flows for which it has no more room than for what they had before (TS 38.413 §8.2.3.2), which they
+    /// keep for as long.
+    #[serde(default)]
+    unchanged: Numbers,
     pub(super) at_upf: AtUpf,
     /// The newest notice of the PCF that arrived.
     last_notice: Option<RequestId>,
@@ -102,6 +106,7 @@ impl Policy {
             threshold: None,
             is_unsure: false,
             refused: Numbers::default(),
+            unchanged: Numbers::default(),
             last_notice: None,
             modification: None,
         }
@@ -112,9 +117,9 @@ impl Policy {
         self.modification.is_some()
     }
 
-    /// What the SMF reports about the flows besides the ordinary one.
+    /// What the SMF reports about the flows besides the ordinary one, without those that the gNB refused.
     pub(super) fn own_flows(&self) -> Vec<OwnFlow> {
-        self.terms.flows.report()
+        self.terms.flows.except(self.refused).report()
     }
 
     /// The flows of the session that are not among these.
@@ -126,6 +131,9 @@ impl Policy {
     /// What the session should be like where the phone is.
     fn target(&self) -> Terms {
         let mut terms = self.wanted.clone();
+        if self.unchanged != Numbers::default() {
+            terms.flows = terms.flows.keeping(self.unchanged, &self.terms.flows);
+        }
         if self.refused != Numbers::default() {
             terms.flows = terms.flows.except(self.refused);
         }
@@ -321,6 +329,7 @@ impl Smf {
         let wanted = policy.wanted.with(decision, &policy.terms, policy.told);
         policy.wanted = wanted.ok_or(npcf::Error::RulePermanentError)?;
         policy.refused = Numbers::default();
+        policy.unchanged = Numbers::default();
         if let Some(Counting { threshold }) = update.counting {
             self.count_as_noticed(update.context, threshold, ctx);
         }
@@ -483,7 +492,7 @@ impl Smf {
                 self.changed_by(id, |modification| modification.gnb = false, ctx);
             }
             Some(response) if self.can_leave_out(id, &response.failed_flows) => {
-                self.leave_out(id, &response.failed_flows, ctx);
+                self.leave_out(id, &response.failed_flows, true, ctx);
             }
             // Without its ordinary flow, a session is of no use. The phone may follow the command nevertheless.
             _ => self.keep_terms(id, ChangeFailure::Gnb(None), true, ctx),
@@ -501,7 +510,7 @@ impl Smf {
         self.answer_update(update, Ok(Updated::default()), ctx);
         let notice = NotifyTransfer::decode(&transfer.0).unwrap_or_default();
         if !notice.released.is_empty() {
-            self.leave_out(id, &notice.released, ctx);
+            self.leave_out(id, &notice.released, false, ctx);
         }
         let Some(session) = self.data_sessions.contexts.get(&id) else {
             return;
@@ -532,11 +541,24 @@ impl Smf {
 
     /// The gNB does not serve some flows. So their packets go in the ordinary one, which the UPF and the
     /// phone have to know (TS 23.502 §4.3.2.2.1, step 14). The PCF does not hear of it (#1083).
-    fn leave_out(&mut self, id: SmContextRef, flows: &[(Qfi, Cause)], ctx: &mut Ctx<'_, Self>) {
+    /// If this answers a change, flows that the session had before stay as they were.
+    fn leave_out(
+        &mut self,
+        id: SmContextRef,
+        flows: &[(Qfi, Cause)],
+        is_answer: bool,
+        ctx: &mut Ctx<'_, Self>,
+    ) {
         let session = self.data_sessions.contexts.get_mut(&id);
         let policy = session.and_then(|session| session.policy.as_deref_mut());
         let Some(policy) = policy else { return };
-        policy.refused = policy.refused.and(refused_flows(flows));
+        let named = refused_flows(flows);
+        let had = named.common(policy.terms.flows.numbers());
+        // If it refuses even what they had, it does not have them.
+        let had = had.except(policy.unchanged);
+        let unchanged = if is_answer { had } else { Numbers::default() };
+        policy.unchanged = policy.unchanged.except(named).and(unchanged);
+        policy.refused = policy.refused.and(named.except(unchanged));
         let is_under_way = policy.modification.as_ref();
         let is_under_way = is_under_way.is_some_and(|it| it.terms != policy.target());
         if is_under_way {
@@ -559,6 +581,7 @@ impl Smf {
         let session = self.data_sessions.contexts.get_mut(&id);
         if let Some(policy) = session.and_then(|session| session.policy.as_deref_mut()) {
             policy.refused = refused;
+            policy.unchanged = Numbers::default();
         }
     }
 

@@ -246,7 +246,8 @@ impl Amf {
             | FromGnb::PathSwitch(_)
             | FromGnb::NoPathSwitch(_)
             | FromGnb::Notified(_)
-            | FromGnb::LetGo(_) => return,
+            | FromGnb::LetGo(_)
+            | FromGnb::MoveTunnel(_) => return,
         };
         let radio = self.phones.radio(id);
         let client = radio.and_then(|radio| radio.answered(session, task, is_there));
@@ -315,7 +316,8 @@ impl Amf {
     }
 
     /// Tells the SMF of a session what the gNB of the phone said without being asked, such as whether
-    /// a new gNB has the session. Returns the number of the question, if there is such a session.
+    /// a new gNB has the session, or which tunnel its gNB wants. Returns the number of the question, if
+    /// there is such a session.
     pub(crate) fn report_from_gnb(
         &mut self,
         supi: Supi,

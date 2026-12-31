@@ -3,9 +3,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use rusty_core_codec::session::{FiveQi, FlowRates};
-use rusty_core_types::Snssai;
+use rusty_core_types::{Gather as _, Snssai};
 use schemars::JsonSchema;
 use serde::Deserialize;
+use serde_saphyr::Location;
 
 use super::timeline::RatesFile;
 use super::values::{AdmissionPriority, ServingPriority};
@@ -99,13 +100,18 @@ impl FlowFile {
         self.guaranteed.is_some()
     }
 
+    /// Its rates, and where the guaranteed ones are.
+    fn guaranteed(&self) -> Option<(Location, FlowRates)> {
+        Some((self.guaranteed.as_ref()?.referenced, self.rates()?))
+    }
+
     pub(super) fn into_flow(self) -> Flow {
         Flow {
             five_qi: self.five_qi.value.0,
             serving_priority: self.serving_priority.as_ref().map(|it| it.value.0),
             admission_priority: self.admission_priority.as_ref().map(|it| it.value.0),
             rates: self.rates(),
-            streams: self.streams.value.into_iter().map(|it| it.value).collect(),
+            streams: self.streams.value.into_iter().map(|it| it.value).gather(),
         }
     }
 
@@ -159,11 +165,17 @@ pub(super) fn into_flows(flows: FlowFiles) -> BTreeMap<Name, Flow> {
     let flows = flows.into_iter();
     flows
         .map(|(name, flow)| (name, flow.value.into_flow()))
-        .collect()
+        .gather()
 }
 
 impl File {
     /// All flows, by where they are written together.
+    /// All guaranteed rates.
+    pub(super) fn guaranteed(&self) -> impl Iterator<Item = (Location, FlowRates)> {
+        let flows = self.flows().flat_map(|flows| flows.value.values());
+        flows.filter_map(|flow| flow.value.guaranteed())
+    }
+
     pub(super) fn flows(&self) -> impl Iterator<Item = &Spanned<FlowFiles>> {
         let contracts = self.contracts.values();
         let contracts = contracts.filter_map(|contract| contract.value.flows.as_ref());
@@ -182,10 +194,7 @@ impl File {
             .chain(groups)
             .filter_map(|keys| Some((keys.traffic_place()?, keys.streams()?)))
             .collect();
-        let known: BTreeSet<_> = sent
-            .iter()
-            .flat_map(|(_, streams)| streams.keys())
-            .collect();
+        let known: BTreeSet<_> = sent.iter().flat_map(|(_, streams)| streams.keys()).gather();
         let mut used = BTreeSet::new();
         let mut added = None;
         for flows in all {
@@ -294,13 +303,8 @@ impl File {
             let is_of_slice =
                 |own: Option<Snssai>| own.is_none() || slice.is_none() || own == slice;
             for (name, flow) in step.flows().into_iter().flat_map(|flows| &flows.value) {
-                let streams: BTreeSet<_> = flow
-                    .value
-                    .streams
-                    .value
-                    .iter()
-                    .map(|it| &it.value)
-                    .collect();
+                let streams: BTreeSet<_> =
+                    flow.value.streams.value.iter().map(|it| &it.value).gather();
                 let mut chosen = found.iter().filter(|(_, own)| is_of_slice(*own));
                 if !chosen.any(|(stream, _)| streams.contains(stream)) {
                     let slice = slice.map(|slice| format!(" in slice {slice}"));

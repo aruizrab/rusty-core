@@ -1,4 +1,5 @@
-//! What the messages about a change of a session carry (TS 38.413 §9.2.1.5 and §9.2.1.6).
+//! What the messages about a change of a session carry (TS 38.413 §9.2.1.5, §9.2.1.6, §9.2.1.8 and
+//! §9.2.1.9).
 
 use alloc::vec::Vec;
 
@@ -7,13 +8,15 @@ use rusty_core_types::{PduSessionId, Qfi};
 
 use super::{
     Cause, Criticality, EncodeError, NasPdu, QosFlow, Transfer, TransferError, TriggeringMessage,
+    Tunnel,
     aper::{Aper, Decoder, Read, Unreadable, Write, begin_sequence, write_list},
     elements::message_list,
     error::Header,
     handover::{read_listed_flows, write_listed_flows},
     ies::{self, Presence, Sending},
     session::{
-        FlowToModify, MAX_FLOWS, MAX_SESSIONS, check_length, read_failed_flows, write_failed_flows,
+        FlowToModify, MAX_FLOWS, MAX_SESSIONS, check_length, read_failed_flows,
+        read_tunnel_with_flows, write_failed_flows, write_tunnel_with_flows,
     },
 };
 use crate::session::Ambr;
@@ -228,5 +231,87 @@ impl Aper for NotifyTransfer {
             write_list(&kept, MAX_FLOWS, to)?;
         }
         write_failed_flows(&self.released, to)
+    }
+}
+
+/// Where the gNB wants the packets of a session from now on (TS 38.413 §9.3.4.6).
+///
+/// The flows of a session could go to several tunnels. That is not implemented (#1053) and counts as not
+/// understood.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ModifyIndicationTransfer {
+    /// Where the UPF sends what goes to the phone.
+    pub downlink: Tunnel,
+    /// The flows that use the tunnel, 1 to 64.
+    pub flows: Vec<Qfi>,
+}
+
+impl Aper for ModifyIndicationTransfer {
+    fn read(from: &mut Decoder<'_>) -> Read<Self> {
+        from.sequence(|from, [more_tunnels]| {
+            let (downlink, flows) = read_tunnel_with_flows(from)?;
+            if more_tunnels {
+                return Err(Unreadable::NotUnderstood);
+            }
+            Ok(Self { downlink, flows })
+        })
+    }
+
+    fn write(&self, to: &mut Writer<'_>) -> Write {
+        begin_sequence(to, [false]);
+        write_tunnel_with_flows(&self.downlink, &self.flows, to)
+    }
+}
+
+/// The UPF sends them there (TS 38.413 §9.3.4.7).
+///
+/// More tunnels answer a request that [`ModifyIndicationTransfer`] cannot make. They count as not
+/// understood.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ModifyConfirmTransfer {
+    /// The flows that use the new tunnel, 1 to 64.
+    pub flows: Vec<Qfi>,
+    /// Where the gNB sends what comes from the phone.
+    pub uplink: Tunnel,
+    /// The flows that stay as they were, and why, at most 64.
+    pub failed_flows: Vec<(Qfi, Cause)>,
+}
+
+/// `QosFlowModifyConfirmItem`.
+struct Confirmed(Qfi);
+
+impl Aper for Confirmed {
+    fn read(from: &mut Decoder<'_>) -> Read<Self> {
+        from.sequence(|from, []| Aper::read(from).map(Self))
+    }
+
+    fn write(&self, to: &mut Writer<'_>) -> Write {
+        begin_sequence(to, []);
+        self.0.write(to)
+    }
+}
+
+impl Aper for ModifyConfirmTransfer {
+    fn read(from: &mut Decoder<'_>) -> Read<Self> {
+        from.sequence(|from, [more_tunnels, has_failed]| {
+            let flows = from.list::<Confirmed>(MAX_FLOWS)?.into_iter();
+            let uplink = Aper::read(from)?;
+            if more_tunnels {
+                return Err(Unreadable::NotUnderstood);
+            }
+            Ok(Self {
+                flows: flows.map(|Confirmed(flow)| flow).collect(),
+                uplink,
+                failed_flows: read_failed_flows(from, has_failed)?,
+            })
+        })
+    }
+
+    fn write(&self, to: &mut Writer<'_>) -> Write {
+        begin_sequence(to, [false, !self.failed_flows.is_empty()]);
+        let flows: Vec<_> = self.flows.iter().copied().map(Confirmed).collect();
+        write_list(&flows, MAX_FLOWS, to)?;
+        self.uplink.write(to)?;
+        write_failed_flows(&self.failed_flows, to)
     }
 }
