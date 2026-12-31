@@ -73,7 +73,13 @@ impl Paths {
 
     pub(super) fn reported(&mut self, report: &upf::Event, now: Now) {
         match report {
-            upf::Event::Dropped { .. } if self.can_be_anchor => self.is_anchor(),
+            upf::Event::Dropped { .. }
+            | upf::Event::Stopped { .. }
+            | upf::Event::AboveRate { .. }
+                if self.can_be_anchor =>
+            {
+                self.is_anchor();
+            }
             upf::Event::PathMeasured {
                 role, round_trip, ..
             } => {
@@ -118,6 +124,8 @@ impl Paths {
 mod tests {
     use rusty_core_codec::{
         gtpu::{Downlink, Packet, Uplink},
+        pfcp::Seid,
+        rate::Way,
         traffic::{Amount, IpPacket},
     };
     use rusty_core_types::{Qfi, Teid};
@@ -163,20 +171,36 @@ mod tests {
                 stands_for: None,
             })
         };
+        let amount = Amount {
+            packets: 1,
+            octets: 40,
+        };
+        let (session, phone, way) = (Seid(1), None, Way::Uplink);
         let dropped = upf::Event::Dropped {
             session: None,
             reason: DropReason::NoRoute,
-            amount: Amount {
-                packets: 1,
-                octets: 40,
-            },
+            amount,
+        };
+        let stopped = upf::Event::Stopped {
+            session,
+            phone,
+            way,
+            amount,
+        };
+        let above_rate = upf::Event::AboveRate {
+            session,
+            phone,
+            way,
+            amount,
         };
 
-        for (can_be_anchor, expected) in [(true, [1, 0]), (false, [0, 0])] {
-            let mut paths = Paths::new(can_be_anchor);
-            paths.handles(Some(up()), now());
-            paths.reported(&dropped, now());
-            assert_eq!(counts(&mut paths), expected);
+        for report in [&dropped, &stopped, &above_rate] {
+            for (can_be_anchor, expected) in [(true, [1, 0]), (false, [0, 0])] {
+                let mut paths = Paths::new(can_be_anchor);
+                paths.handles(Some(up()), now());
+                paths.reported(report, now());
+                assert_eq!(counts(&mut paths), expected, "{report:?}");
+            }
         }
 
         let mut paths = Paths::new(true);

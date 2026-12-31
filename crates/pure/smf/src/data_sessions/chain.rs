@@ -49,7 +49,6 @@ impl DataSession {
         behind.or(self.user_plane)
     }
 
-    /// All that the session has in UPFs. Nothing is left of it here.
     /// All that it has in UPFs, that at the gNB first.
     pub(super) fn planes(&self) -> impl Iterator<Item = Seid> + use<'_> {
         let behind = self.chain.iter().flat_map(|chain| &chain.behind);
@@ -61,6 +60,7 @@ impl DataSession {
         planes.get(&self.anchor()?)?.address
     }
 
+    /// All that the session has in UPFs. Nothing is left of it here.
     pub(super) fn take_planes(&mut self) -> impl Iterator<Item = Seid> + use<> {
         let behind = self.chain.take().map(|chain| chain.behind);
         let first = self.user_plane.take();

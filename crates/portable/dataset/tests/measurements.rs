@@ -495,6 +495,59 @@ fn packets_that_a_upf_drops_count_for_the_anchor_only() {
     assert_eq!(middle("regional"), (2, 0));
 }
 
+/// The same for packets that are above the rate of the session, or that come when its data is used up.
+#[test]
+fn packets_that_an_anchor_does_not_let_pass_count() {
+    for (contract, packets, limit) in [
+        ("data: {included: 5kB, then: stop}", 1, "IncludedData"),
+        (
+            "session_rate: {uplink: 100kbps, downlink: 1Mbps}",
+            50,
+            "SessionRate",
+        ),
+    ] {
+        let run = run(&format!(
+            r#"
+format: 2
+seed: 1
+network:
+  plmn: 999-70
+  slices: ["1"]
+  pcf: {{}}
+  upfs:
+    center: {{gnbs: [], servers: [internet]}}
+    near: {{servers: [], upfs: [center]}}
+gnbs: {{west: {{id: 000001/24, tracking_area: "000001"}}}}
+phones: {{}}
+contracts: {{small: {{{contract}}}}}
+groups:
+  p:
+    count: 1
+    first_supi: imsi-999700000000001
+    gnbs: [west]
+    contract: small
+    open_session_after: 500ms
+    traffic: {{data: {{every: 1s, uplink: {{packets: {packets}, octets: 1000}}}}}}
+timeline:
+  start: {{at: 1s, who: p, do: register}}
+  twice: {{at: 1s, for: 15s, who: {{interface: n3, from: west}}, do: duplicate}}
+capture:
+  interfaces: []
+stop: {{at: 20s}}
+"#
+        ));
+        let mut events = run.events.iter();
+        assert!(events.any(|row| row["node"] == "center" && row["data"]["limit"] == limit));
+        let came = run.packets(|row| {
+            let is_here = row["node"] == "center" && row["interface"] == "n9";
+            is_here && row["kind"] == "received" && row["name"] == "Data"
+        });
+        assert!(came > 0);
+        assert_eq!(run.sum("center", "GTP.InDataPktN9PsaUpf"), came, "{limit}");
+        assert_eq!(run.sum("near", "GTP.InDataPktN3UPF"), came, "{limit}");
+    }
+}
+
 /// The table in Parquet has a part at its end that grows with the run.
 #[test]
 fn the_end_of_the_event_table_counts_too() {
