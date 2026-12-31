@@ -87,6 +87,7 @@ impl<R: Randomness> LiveCore<R> {
             session_inactivity_timer: None,
             rest: amf::Rest::No,
             subscribers: subscribers(keys)?,
+            allowances: Vec::new(),
             home_network_keys: home_network_keys.gather(),
             allowed_gnbs: allowed.map(|gnbs| gnbs.keys().copied().gather()),
             limits: Some(amf::Limits {
@@ -106,7 +107,7 @@ impl<R: Randomness> LiveCore<R> {
         let between = Between {
             measurements: Measurements::new(
                 &configuration.slices,
-                [UPF].into_iter(),
+                ([UPF].into_iter(), [].into_iter()),
                 configuration.capture.measure_every,
                 None,
             ),

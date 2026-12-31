@@ -40,10 +40,16 @@ impl Aper for SessionForwarding {
     }
 }
 
-/// `PDUSession-SNChangeConfirm-Item`.
-struct Changed(PduSessionId, Option<Forwarding>);
+/// A session of [`AfterChange`] (`PDUSession-SNChangeConfirm-Item`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ChangedSession {
+    /// The session.
+    pub session: PduSessionId,
+    /// Which packets, and where to. Without it, none are passed on.
+    pub forwarding: Option<Forwarding>,
+}
 
-impl Aper for Changed {
+impl Aper for ChangedSession {
     fn read(from: &mut Decoder<'_>) -> Read<Self> {
         from.sequence(|from, [at_second, at_first]| {
             let session = Aper::read(from)?;
@@ -54,40 +60,43 @@ impl Aper for Changed {
             }
             let forwarding =
                 from.sequence(|from, [has_forwarding]| from.optional(has_forwarding))?;
-            Ok(Self(session, forwarding))
+            Ok(Self {
+                session,
+                forwarding,
+            })
         })
     }
 
     fn write(&self, to: &mut Writer<'_>) -> Write {
         begin_sequence(to, [true, false]);
-        self.0.write(to)?;
-        begin_sequence(to, [self.1.is_some()]);
-        self.1.iter().try_for_each(|it| it.write(to))
+        self.session.write(to)?;
+        begin_sequence(to, [self.forwarding.is_some()]);
+        self.forwarding.iter().try_for_each(|it| it.write(to))
     }
 }
 
 /// The same when another gNB takes the place of the second one, 1 to 256 of them
 /// (`PDUSession-SNChangeConfirm-List`).
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct AfterChange(pub Vec<SessionForwarding>);
+pub struct AfterChange(pub Vec<ChangedSession>);
+
+impl From<Vec<SessionForwarding>> for AfterChange {
+    fn from(sessions: Vec<SessionForwarding>) -> Self {
+        let sessions = sessions.into_iter().map(|it| ChangedSession {
+            session: it.session,
+            forwarding: Some(it.forwarding),
+        });
+        Self(sessions.collect())
+    }
+}
 
 impl Aper for AfterChange {
     fn read(from: &mut Decoder<'_>) -> Read<Self> {
-        let items = from.list(MAX_SESSIONS)?.into_iter();
-        let items = items.filter_map(|Changed(session, forwarding)| {
-            let forwarding = forwarding?;
-            Some(SessionForwarding {
-                session,
-                forwarding,
-            })
-        });
-        Ok(Self(items.collect()))
+        from.list(MAX_SESSIONS).map(Self)
     }
 
     fn write(&self, to: &mut Writer<'_>) -> Write {
-        let items = self.0.iter();
-        let items = items.map(|it| Changed(it.session, Some(it.forwarding.clone())));
-        write_list(&items.collect::<Vec<_>>(), MAX_SESSIONS, to)
+        write_list(&self.0, MAX_SESSIONS, to)
     }
 }
 

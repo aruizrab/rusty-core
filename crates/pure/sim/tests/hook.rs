@@ -416,10 +416,12 @@ impl Hook<Memory> for Director {
         true
     }
 
-    fn observe(&mut self, event: &RunEvent<'_, Number, (), ()>) {
-        if let EventKind::Reported(()) = event.kind {
+    fn observe(&mut self, event: &RunEvent<'_, Number, (), ()>) -> bool {
+        let is_report = matches!(event.kind, EventKind::Reported(()));
+        if is_report {
             self.said = Some(event.id);
         }
+        is_report
     }
 }
 
@@ -441,6 +443,8 @@ fn a_hook_can_tell_nodes_what_to_do_and_say_why() {
                 _ => return,
             };
             let (time, node) = (event.time, event.node);
+            // That is what the hook answered when it saw the event.
+            assert_eq!(event.is_excused, text == "said");
             self.0.push((time, node, event.id, event.cause, text));
         }
     }

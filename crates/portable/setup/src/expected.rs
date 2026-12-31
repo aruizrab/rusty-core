@@ -5,7 +5,7 @@ use std::slice;
 use std::time::Duration;
 
 use rusty_core_gnb::Uplink;
-use rusty_core_node::{EventId, EventKind, NodeId, RunEvent, Time};
+use rusty_core_node::{EventKind, NodeId, RunEvent, Time};
 use rusty_core_scenario::{Phone, Scenario, What};
 use rusty_core_types::{Gather as _, PduSessionId, Snssai};
 use rusty_core_ue::{self as ue, Command};
@@ -46,9 +46,6 @@ pub struct Expected {
     /// The phones of which nobody can say how much of their traffic arrives, because they left the
     /// network, lost the data session or misbehaved while they had some, or before it started.
     pub uncounted_traffic: BTreeSet<NodeId>,
-    /// The reports of phones that could not do what they were told because orders met on their way, or because they
-    /// came too early.
-    pub cut_off: BTreeSet<EventId>,
     /// The steps that never began although they are not optional, and why.
     pub missed: BTreeMap<String, Missing>,
     /// The steps that the end of the run cut short although they are not optional, and how many
@@ -73,8 +70,11 @@ pub struct Expected {
     /// The phones of which nobody can say what they are able to do, because orders to them met on the way, or they
     /// came too early, since they were last told to register.
     interrupted: BTreeSet<NodeId>,
-    /// When each phone was last told something, and the most that it was told shortly before. Only with short delays.
-    told_lately: BTreeMap<NodeId, (Time, Told)>,
+    /// When each phone was last told something. Only with short delays.
+    told_lately: BTreeMap<NodeId, Lately>,
+    /// When each phone was last told to open each session. Only with short delays.
+    #[serde(with = "crate::pairs")]
+    opened_lately: BTreeMap<(NodeId, PduSessionId), Time>,
     /// When the core was last told to remove each phone. Only with short delays.
     removed: BTreeMap<NodeId, Time>,
 }
@@ -97,6 +97,15 @@ struct Now {
     /// How many pings should be answered.
     #[serde(with = "crate::pairs")]
     pings: BTreeMap<(NodeId, PduSessionId), u64>,
+}
+
+/// When a phone was last told something.
+#[derive(Clone, Copy, Serialize, Deserialize)]
+struct Lately {
+    time: Time,
+    /// Whether it was something that ends what the phone has. What it is told shortly afterwards meets that, and then
+    /// nothing is certain until it registers again.
+    is_ending: bool,
 }
 
 /// The most that a phone was told at one moment.
@@ -128,6 +137,7 @@ impl Told {
             | Order::Move { .. }
             | Order::NetworkDeregister
             | Order::NetworkCloseSession(_)
+            | Order::ChangeData(_)
             | Order::Misbehave { .. } => Self::Other,
         }
     }
@@ -160,10 +170,14 @@ impl Expected {
             scenario.settles_within()
         });
         if before.is_zero() && !self.settling.within().is_zero() {
-            let told = self.now.told.iter();
-            self.told_lately = told
-                .map(|(&node, &told)| (node, (self.now.time, told)))
-                .collect();
+            let time = self.now.time;
+            let told = self.now.told.iter().map(|(&node, &told)| {
+                let is_ending = told == Told::Other;
+                (node, Lately { time, is_ending })
+            });
+            self.told_lately = told.gather();
+            let opened = self.now.opened.iter().map(|&session| (session, time));
+            self.opened_lately = opened.gather();
         }
     }
 
@@ -196,8 +210,8 @@ impl Expected {
         (node, asks_at_once): (NodeId, bool),
         order: &Order,
     ) {
-        if matches!(order, Order::Move { .. }) {
-            // It changes nothing for its registration and sessions.
+        if matches!(order, Order::Move { .. } | Order::ChangeData(_)) {
+            // Neither its registration nor its sessions depend on that.
             return;
         }
         if time != self.now.time {
@@ -208,21 +222,16 @@ impl Expected {
         }
         self.now.is_mixed |= is_reaction;
         let new = Told::new(order);
+        // What it was told a moment ago may still be on its way.
+        self.now.is_mixed |= !self.settling.within().is_zero();
         let before = if self.settling.within().is_zero() {
-            self.now.told.get(&node).copied()
-        } else {
-            // What it was told a moment ago may still be on its way.
-            self.now.is_mixed = true;
-            let before = self.told_lately.get(&node);
-            let before = before.filter(|(since, _)| self.settling.may_go_on(*since, time));
-            before.map(|(_, before)| *before)
-        };
-        let most = before.map_or(new, |before| before.max(new));
-        if self.settling.within().is_zero() {
+            let before = self.now.told.get(&node).copied();
+            let most = before.map_or(new, |before| before.max(new));
             self.now.told.insert(node, most);
+            before
         } else {
-            self.told_lately.insert(node, (time, most));
-        }
+            self.told_before(time, node, order)
+        };
         if self.now.is_mixed
             && let Some(before) = before
         {
@@ -282,7 +291,9 @@ impl Expected {
                 self.expect_closed((node, *session));
             }
             Order::Phone(Command::Ping { session, .. }) => self.expect_answer((node, *session)),
-            Order::Phone(Command::Move { .. } | Command::StopWanting(_)) | Order::Move { .. } => {}
+            Order::Phone(Command::Move { .. } | Command::StopWanting(_))
+            | Order::Move { .. }
+            | Order::ChangeData(_) => {}
             Order::Phone(Command::Misbehave { .. }) | Order::Misbehave { .. } => {
                 self.expect_anything(node);
             }
@@ -293,13 +304,45 @@ impl Expected {
         }
     }
 
-    /// Something happens in the run.
-    pub(crate) fn observe(&mut self, event: &RunEvent<'_, Message, Timer, Event>) {
+    /// The most of what the phone was told shortly before and what this order can meet, and remembers the order.
+    fn told_before(&mut self, now: Time, node: NodeId, order: &Order) -> Option<Told> {
+        let new = Told::new(order);
+        let is_recent = |since: Time| self.settling.may_go_on(since, now);
+        let lately = Lately {
+            time: now,
+            is_ending: new == Told::Other,
+        };
+        let before = self.told_lately.insert(node, lately);
+        let before = before.filter(|before| is_recent(before.time));
+        let session = match order {
+            Order::Phone(Command::OpenSession { session, .. } | Command::Ping { session, .. }) => {
+                Some((node, *session))
+            }
+            _ => None,
+        };
+        let opened = session.and_then(|session| self.opened_lately.get(&session));
+        let most = if before.is_some_and(|before| before.is_ending) {
+            Some(Told::Other)
+        } else if opened.copied().is_some_and(is_recent) {
+            Some(Told::OpenSession)
+        } else {
+            // What else it was told changes nothing for a session.
+            before.map(|_| Told::Ping)
+        };
+        if let Some(session) = session.filter(|_| new == Told::OpenSession) {
+            self.opened_lately.insert(session, now);
+        }
+        most
+    }
+
+    /// Something happens in the run. The answer is whether it is a report of a phone that could not do what it was told
+    /// because orders met on their way, or because it came too early.
+    pub(crate) fn observe(&mut self, event: &RunEvent<'_, Message, Timer, Event>) -> bool {
         if let Some(phone) = self.settling.observe(event) {
             self.uncount(phone);
         }
         if self.settling.within().is_zero() {
-            return;
+            return false;
         }
         if let EventKind::Sent { message, .. } = &event.kind
             && matches!(message.with_keys(), Message::Uplink(Uplink::Connect { .. }))
@@ -309,29 +352,26 @@ impl Expected {
             // It does not know yet that the core has removed it.
             self.interrupt(event.node);
         }
-        if let EventKind::Reported(Event::Phone(report)) = &event.kind {
-            let phone = event.node;
-            if settling::is_too_early(report) && self.settling.may_go_on(Time::ZERO, event.time) {
-                self.interrupt(phone);
-            }
-            if settling::is_undone(report) && self.has_met(phone, report, event.time) {
-                self.cut_off.insert(event.id);
-            }
+        let EventKind::Reported(Event::Phone(report)) = &event.kind else {
+            return false;
+        };
+        let phone = event.node;
+        if settling::is_too_early(report) && self.settling.may_go_on(Time::ZERO, event.time) {
+            self.interrupt(phone);
         }
+        settling::is_undone(report) && self.has_met(phone, report, event.time)
     }
 
     /// Whether the phone could not do this because of another order that was still on its way, or of what followed.
     fn has_met(&self, phone: NodeId, report: &ue::Event, now: Time) -> bool {
         let is_recovering = self.now.time == now && self.now.recovering.contains(&phone);
-        let is_opening = || {
-            let told = self.told_lately.get(&phone);
-            told.is_some_and(|(since, told)| {
-                *told == Told::OpenSession && self.settling.may_go_on(*since, now)
-            })
+        let opened = match report {
+            ue::Event::PingNotSent { session, .. } => self.opened_lately.get(&(phone, *session)),
+            _ => None,
         };
         is_recovering
             || self.interrupted.contains(&phone)
-            || matches!(report, ue::Event::PingNotSent { .. }) && is_opening()
+            || opened.is_some_and(|&since| self.settling.may_go_on(since, now))
     }
 
     /// Orders to the phone met, so nothing is certain until it registers again.
@@ -351,7 +391,7 @@ impl Expected {
     /// say how it should be now.
     pub(crate) fn is_unsettled(&self, phone: NodeId, now: Time) -> bool {
         let told = self.told_lately.get(&phone);
-        told.is_some_and(|(since, _)| self.settling.may_go_on(*since, now))
+        told.is_some_and(|told| self.settling.may_go_on(told.time, now))
             || self.settling.is_changing(phone, now)
     }
 
@@ -513,7 +553,7 @@ mod tests {
         traffic::IpPacket,
     };
     use rusty_core_gnb as gnb;
-    use rusty_core_node::{Input, Observed};
+    use rusty_core_node::{EventId, Input, Observed};
 
     use super::*;
 
@@ -589,6 +629,34 @@ mod tests {
     fn what_was_told_before_the_last_order_counts_too() {
         let orders = [(0, Command::Deregister), (900, ping()), (1800, ping())];
         assert_eq!(is_open(&after(1, &orders)), [true, true]);
+        let other_session = |order| match order {
+            Command::Ping { to, .. } => Command::Ping {
+                session: PduSessionId::new(2).unwrap(),
+                to,
+            },
+            order => order,
+        };
+        let orders = [(0, open()), (900, other_session(ping())), (1000, ping())];
+        assert_eq!(is_open(&after(1, &orders)), [false, true]);
+    }
+
+    /// Pings that follow each other closely do not make the time longer, and one over another session does not meet it.
+    #[test]
+    fn what_was_told_long_ago_does_not_count() {
+        let pings = [900, 1800, 2700].map(|millis| (millis, ping()));
+        let left = [(0, Command::Deregister)];
+        let after_left = after(1, &[&left[..], &pings[1..]].concat());
+        assert_eq!(is_open(&after_left), is_open(&after(0, &left)));
+        let opened = [(0, Command::Register), (1, open())];
+        let orders = [&opened[..], &pings[1..]].concat();
+        assert_eq!(is_open(&after(1, &orders)), [false, false]);
+        let other = Command::OpenSession {
+            session: PduSessionId::new(2).unwrap(),
+            session_type: SessionType::Ipv4,
+            dnn: None,
+        };
+        let orders = [&[(500, other)], &pings[..]].concat();
+        assert_eq!(is_open(&after(1, &orders)), [false, false]);
     }
 
     /// A packet that met a change on the way makes only the pings and the traffic of its phone uncertain.
@@ -641,28 +709,31 @@ mod tests {
                 time: Time::from_nanos(5_000_000_000),
                 node,
                 kind,
+                is_excused: false,
             });
         }
         assert_eq!(is_open(&expected), [false, true]);
-        assert_eq!(expected.cut_off, BTreeSet::new());
     }
 
-    /// What the phone reports after these orders, if it takes one second until everything is done.
+    /// What the phone reports after these orders, if it takes one second until everything is done. The second answer is whether
+    /// the last report has an excuse.
     fn reports(
         orders: &[(u64, Command)],
         reports: impl IntoIterator<Item = (u64, ue::Event)>,
-    ) -> Expected {
+    ) -> (Expected, bool) {
         let mut expected = after(1, orders);
+        let mut is_excused = false;
         for (millis, report) in reports {
-            expected.observe(&RunEvent {
+            is_excused = expected.observe(&RunEvent {
                 id: EventId::default(),
                 cause: None,
                 time: Time::from_nanos(millis * 1_000_000),
                 node: PHONE,
                 kind: EventKind::Reported(&report.into()),
+                is_excused: false,
             });
         }
-        expected
+        (expected, is_excused)
     }
 
     /// What a phone could not do because of orders that met is not wrong until it has registered again.
@@ -681,6 +752,10 @@ mod tests {
         let met = [(5000, open()), (5500, close)];
         let again = [met.clone().as_slice(), &[register(8000)]].concat();
         let opening = [(5000, open()), (5500, ping())];
+        let other_session = ue::Event::PingNotSent {
+            session: PduSessionId::new(2).unwrap(),
+            reason: ue::SendFailure::NotOpen,
+        };
         let registering = [register(5000), (5500, ping())];
         let left = [(5000, leave.clone()), (5500, leave)];
         for (orders, report, is_explained) in [
@@ -692,16 +767,17 @@ mod tests {
             // It says only now that it gave up what it was told before.
             (&again, (8000, not_opened()), true),
             (&again, (8001, not_opened()), false),
-            (&opening, (6500, not_open.clone()), true),
-            (&opening, (6501, not_open.clone()), false),
-            (&opening, (6500, not_opened()), false),
+            (&opening, (6000, not_open.clone()), true),
+            // Another ping since then changes nothing.
+            (&opening, (6001, not_open.clone()), false),
+            (&opening, (5500, other_session), false),
+            (&opening, (6000, not_opened()), false),
             (&registering, (5500, not_open), false),
             (&left, (5500, ue::Event::NothingToLeave), true),
         ] {
             let what = format!("{orders:?}, {report:?}");
-            let expected = reports(orders, [report]);
-            let explained = is_explained.then(EventId::default);
-            assert_eq!(expected.cut_off, explained.into_iter().collect(), "{what}");
+            let (_, is_excused) = reports(orders, [report]);
+            assert_eq!(is_excused, is_explained, "{what}");
         }
     }
 
@@ -722,7 +798,7 @@ mod tests {
             (1000, refused(SmCause::MissingOrUnknownDnn), false),
         ] {
             let what = format!("{report:?} after {millis} ms");
-            let expected = reports(&[(0, Command::Register)], [(millis, report)]);
+            let (expected, _) = reports(&[(0, Command::Register)], [(millis, report)]);
             assert_eq!(is_open(&expected), [is_too_early; 2], "{what}");
         }
     }
@@ -758,6 +834,7 @@ mod tests {
                     to: NodeId::new(100, 0),
                     message: Observed::new(&message),
                 },
+                is_excused: false,
             });
             expected.told((time(millis), false), (PHONE, true), &order);
             assert_eq!(is_open(&expected), [met; 2], "{order:?} at {millis} ms");
@@ -799,6 +876,7 @@ mod tests {
                     to: NodeId::new(100, 0),
                     message: Observed::new(&Message::Uplink(uplink)),
                 },
+                is_excused: false,
             });
             assert_eq!(is_open(&expected), [met; 2], "{what}");
         }
@@ -819,6 +897,7 @@ mod tests {
                 to: NodeId::new(100, 0),
                 message: Observed::new(&message),
             },
+            is_excused: false,
         });
         assert!(expected.is_unsettled(PHONE, time(6000)));
         assert!(!expected.is_unsettled(PHONE, time(6001)));

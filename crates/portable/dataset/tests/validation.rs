@@ -510,6 +510,25 @@ fn short_delays_excuse_orders_that_met() {
     assert_eq!(all, (json!([last]), json!([soon, excused])));
 }
 
+/// Session 2 is only opened at 40 s, and what the phone is told in between does not change that.
+#[test]
+fn short_delays_do_not_excuse_pings_without_end() {
+    let pings = "  o: {at: 3s, who: phone-1, do: open_session}
+  p: {at: 3200ms, who: phone-1, do: ping, session: 2, every: 200ms, times: 50}
+  late: {at: 20s, who: phone-1, do: open_session, session: 2}";
+    let yaml = long(pings);
+    let delays = "\nlimits: {links: {n2: {delay: 4ms}}}\ngnbs:";
+    let delayed = yaml.replacen("\ngnbs:", delays, 1);
+    let all = "phone-1 could not send a ping at 3.200000000 s, 50 times in all";
+    for yaml in [yaml, delayed] {
+        let (problems, _) = steps(&yaml);
+        assert!(
+            problems.as_array().unwrap().contains(&json!(all)),
+            "{problems}"
+        );
+    }
+}
+
 /// A limit excuses only what failed after it was there, and one that limits nothing excuses nothing.
 #[test]
 fn what_failed_before_a_limit_makes_a_run_invalid() {

@@ -53,7 +53,9 @@ impl TryFrom<String> for Rate {
 }
 
 /// How many octets: a whole number and one of the units B, kB, MB and GB. A kB has 1000 B.
-#[derive(Clone, Copy, JsonSchema)]
+#[derive(Clone, Copy, Deserialize, JsonSchema)]
+#[serde(try_from = "String")]
+#[schemars(!try_from)]
 pub(super) struct Size(
     #[schemars(with = "String", regex(pattern = r"^[1-9][0-9]*(B|kB|MB|GB)$"))] pub(super) u64,
 );

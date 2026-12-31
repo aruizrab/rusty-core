@@ -37,7 +37,9 @@ pub use elements::{
     SessionToSetUp, TrackingAreas, UeContext, UeXnapId,
 };
 pub use error::DecodeError;
-pub use forwarding::{AfterChange, AfterModification, AfterRelease, SessionForwarding};
+pub use forwarding::{
+    AfterChange, AfterModification, AfterRelease, ChangedSession, SessionForwarding,
+};
 pub use hide::without_keys;
 pub use messages::{
     ActivityNotification, ErrorIndication, HandoverCancel, HandoverPreparationFailure,
