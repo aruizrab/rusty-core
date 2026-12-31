@@ -130,7 +130,7 @@ pub use message::{
     Command, Downlink, DropReason, Event, HandoverCause, HandoverPath, Message, Rate,
     ReleaseReason, ResumeCause, Timer, Uplink, WhyNoHandover,
 };
-pub use sessions::DataSession;
+pub use sessions::{DataSession, MoreFlows};
 
 use alloc::{
     collections::{BTreeMap, BTreeSet},

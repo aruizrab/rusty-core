@@ -810,6 +810,7 @@ fn in_core(sim: &mut World, index: u64, number: u8, step: InCore, events: &mut S
             let transfer = ModifyRequestTransfer {
                 ambr: None,
                 flows: vec![flow(1, five_qi)],
+                released: vec![],
             };
             PduSessionResourceModifyRequest {
                 amf_ue_id,
@@ -848,6 +849,7 @@ fn check(sim: &World) -> usize {
                 let mut own = gnb(sim, node).data_sessions(phone);
                 let own = own.find(|(own, _)| *own == id).map(|(_, own)| DataSession {
                     downlink: data.downlink,
+                    more: data.more.clone(),
                     ..own.clone()
                 });
                 assert_eq!(own.as_ref(), Some(data), "{phone}, {id}");

@@ -70,6 +70,13 @@ impl Meter {
     }
 }
 
+impl Counting {
+    /// How the UPF counts in this session, if it does.
+    pub(super) fn monitoring(&self, seid: Seid) -> Option<Monitoring> {
+        self.meters.get(&seid)?.monitoring
+    }
+}
+
 /// The UPF is deleting its session. The PCF hears of the rest and of the end together
 /// (TS 29.512 §4.2.5.3).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -154,6 +161,7 @@ impl Smf {
         }
         policy.has_open_gates = !policy.is_stopped;
         let change = PlaneChange::Gates {
+            qers: policy.at_upf.gates(),
             is_open: policy.has_open_gates,
         };
         // Otherwise the session ends with the association.
@@ -175,6 +183,7 @@ impl Smf {
             return;
         };
         let (reference, wanted, plane) = (policy.reference, policy.monitoring, session.user_plane);
+        let of_flows = policy.at_upf.pdrs();
         let counting = &self.data_sessions.counting;
         let counted = counting.of_context.get(&context).copied();
         let Some(seid) = counted.or(plane.filter(|_| wanted.is_some())) else {
@@ -195,6 +204,7 @@ impl Smf {
         let change = PlaneChange::Count {
             before,
             after: wanted,
+            of_flows,
         };
         match self.change_plane(seid, change, ctx) {
             Ok(()) => {

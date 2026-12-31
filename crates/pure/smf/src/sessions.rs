@@ -167,11 +167,17 @@ impl Smf {
         self.modify(id, self.changes_for(change), ctx)
     }
 
+    /// Whether the UPF still has to answer what it was asked about a session.
+    pub(crate) fn is_changing_plane(&self, id: Seid) -> bool {
+        let state = self.sessions.get(&id).map(|session| &session.state);
+        matches!(state, Some(State::Modifying { .. }))
+    }
+
     /// What to ask of the UPF. With a new tunnel or if asked to, it waits for the whole time again before
     /// it reports that nothing comes, even if it did so already.
     fn changes_for(&self, change: PlaneChange) -> SessionModificationRequest {
-        let changes = SessionModificationRequest::from(change);
         let watches = matches!(change, PlaneChange::Towards(..) | PlaneChange::WatchAgain);
+        let changes = SessionModificationRequest::from(change);
         SessionModificationRequest {
             inactivity_timer: self.inactivity_timer().filter(|_| watches),
             ..changes

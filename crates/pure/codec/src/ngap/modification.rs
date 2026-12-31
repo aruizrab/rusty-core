@@ -60,8 +60,7 @@ message_list! {
 
 /// What the SMF wants to be different in a session (TS 38.413 §9.3.4.3).
 ///
-/// To move or add tunnels and to release flows is not implemented. A request for that is
-/// not understood.
+/// To move or add tunnels is not implemented. A request for that is not understood.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ModifyRequestTransfer {
     /// The most that its flows without a guaranteed rate may use together, if that changes.
@@ -69,11 +68,27 @@ pub struct ModifyRequestTransfer {
     /// The flows to add or to change, at most 64. Each replaces all that the gNB knows about
     /// a flow with this number.
     pub flows: Vec<QosFlow>,
+    /// The flows to give up, and why, at most 64.
+    pub released: Vec<(Qfi, Cause)>,
+}
+
+/// A `QosFlowListWithCause`.
+struct Released(Vec<(Qfi, Cause)>);
+
+impl Aper for Released {
+    fn read(from: &mut Decoder<'_>) -> Read<Self> {
+        read_failed_flows(from, true).map(Self)
+    }
+
+    fn write(&self, to: &mut Writer<'_>) -> Write {
+        write_failed_flows(&self.0, to)
+    }
 }
 
 impl ModifyRequestTransfer {
     const AMBR: u16 = 130;
     const FLOWS: u16 = 135;
+    const RELEASED: u16 = 137;
 
     /// Only gives the errors something to point to. It is not part of the octets.
     const HEADER: Header = Header {
@@ -93,11 +108,13 @@ impl ModifyRequestTransfer {
         let mut ies = ies::Received::read(Self::HEADER, octets)?;
         let ambr = ies.value(Self::AMBR, reject, optional)?;
         let flows: Option<Vec<FlowToModify>> = ies.value(Self::FLOWS, reject, optional)?;
-        ies.finish(&[Self::AMBR, Self::FLOWS])?;
+        let released: Option<Released> = ies.value(Self::RELEASED, reject, optional)?;
+        ies.finish(&[Self::AMBR, Self::FLOWS, Self::RELEASED])?;
         let flows = flows.unwrap_or_default().into_iter();
         Ok(Self {
             ambr,
             flows: flows.map(|FlowToModify(flow)| flow).collect(),
+            released: released.map_or_else(Vec::new, |Released(flows)| flows),
         })
     }
 
@@ -105,7 +122,7 @@ impl ModifyRequestTransfer {
     ///
     /// # Errors
     ///
-    /// If there are more than 64 flows.
+    /// If there are more than 64 flows of a kind.
     pub fn encode(&self) -> Result<Transfer, EncodeError> {
         let (reject, optional) = (Criticality::Reject, Presence::Optional);
         let flows: Vec<_> = self.flows.iter().copied().map(FlowToModify).collect();
@@ -113,6 +130,9 @@ impl ModifyRequestTransfer {
         let mut ies = Sending::default();
         ies.value(("ambr", Self::AMBR), reject, optional, self.ambr.as_ref())?;
         ies.value(("flows", Self::FLOWS), reject, optional, flows.as_ref())?;
+        let released = (!self.released.is_empty()).then(|| Released(self.released.clone()));
+        let place = ("released", Self::RELEASED);
+        ies.value(place, reject, optional, released.as_ref())?;
         ies.elements().map(Transfer)
     }
 }
