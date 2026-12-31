@@ -166,17 +166,20 @@ All commands and their options, with the whole text in `references/docs/command-
 look at it, think, and change it. If somebody else has started the core, ask for its address and the file with its token, and skip the first step.
 
 ```sh
-# Start it, once. It goes on until you end it, so start it in the background.
-(umask 077 && head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n' >token)
-printf 'format: 1\ntoken_file: token\nrecordings: {directory: live}\n' >server.yaml
-nohup rusty-core serve server.yaml >serve.log 2>&1 &
-echo $! >serve.pid                         # To end it: kill "$(cat serve.pid)"
-export RUSTY_CORE_TOKEN_FILE=$PWD/token    # Again in each new shell. RUSTY_CORE_ADDRESS is for another address or port.
-until rusty-core call hello >hello.txt; do sleep 1; done
+# Start it, unless yours runs already. It goes on until you end it, so start it in the background.
+export RUSTY_CORE_TOKEN_FILE=$PWD/token    # Again in each new shell.
+if ! rusty-core call hello 2>hello.log; then
+  [ -e token ] || (umask 077 && head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n' >token)
+  printf 'format: 1\ntoken_file: token\nrecordings: {directory: live}\n' >server.yaml
+  nohup rusty-core serve server.yaml >serve.log 2>&1 &
+  echo $! >serve.pid                       # To end it: kill "$(cat serve.pid)"
+  while kill -0 "$(cat serve.pid)" && ! rusty-core call hello 2>hello.log; do sleep 1; done
+  cat serve.log                            # Says where it listens, or why it could not start.
+fi
 
 rusty-core call create-run scenario=@my.yaml record=true    # The answer names it: run-1. It is paused at 0.
 rusty-core call play run=run-1 until_ns=3000000000          # Answers at once, and pauses 3 s after the start.
-until rusty-core call get-run run=run-1 | grep -E '^state: RUN_STATE_(PAUSED|ENDED|FAILED)'; do sleep 1; done
+while rusty-core call get-run run=run-1 | grep '^state: RUN_STATE_PLAYING'; do sleep 1; done
 rusty-core call list-nodes run=run-1 kinds=NODE_KIND_PHONE names=phone-1
 
 # Change it. A change is a piece of a scenario, and its times count from now.
@@ -196,13 +199,16 @@ rusty-core call step run=run-1 messages=5                   # Pauses after 5 mor
 rusty-core call save-run run=run-1 --to saved.json          # A new file. With restore-run, a run goes on from it.
 rusty-core call fork-run run=run-1                          # run-2 is in the same place, but not recorded.
 rusty-core call play run=run-1 until_ns=8000000000
-until rusty-core call get-run run=run-1 | grep -E '^state: RUN_STATE_(PAUSED|ENDED|FAILED)'; do sleep 1; done
+while rusty-core call get-run run=run-1 | grep '^state: RUN_STATE_PLAYING'; do sleep 1; done
 rusty-core call stream-events run=run-1 stop_at_newest=true filter.nodes=visitor filter.kinds=reported
 rusty-core call stop-recording run=run-1                    # Now live/recording-1 is a dataset, see section 5.
 rusty-core call delete-run run=run-1
 ```
 
-- **Wait for the state, not for a time.** `play` answers before the run is there. `RUN_STATE_FAILED` comes with a `problem`.
+- **If the port is taken**, `serve.log` says `Address already in use`: another core runs there, which is not yours. Leave it alone, and take another port, with
+  `listen: 127.0.0.1:5118` in `server.yaml` and `export RUSTY_CORE_ADDRESS=http://127.0.0.1:5118`.
+- **Wait for the state, not for a time.** `play` answers before the run is there. Then look at the state: `RUN_STATE_PAUSED`, `RUN_STATE_ENDED`, or
+  `RUN_STATE_FAILED` with a `problem`.
 - `until_ns` is a time of the run, in nanoseconds, and not a duration. Without it, a run plays to its end, and an ended one cannot go on or be changed.
   So choose a late `stop` in the scenario if you do not know how long you need. `time_ns` in each answer says where it is.
 - **How many phones are registered?** `registered_phones` of `get-run` has those of which both the phone and the core say so. In `list-nodes`, `registered` is
@@ -220,10 +226,11 @@ rusty-core call delete-run run=run-1
 - What the network noticed: the `reported` rows of `amf`, `smf`, `upf` and the gNBs after the change, compared with those of the run without it.
 - Names of new phones and steps have to be new in the run. A change with a mistake changes nothing, and the error names its line.
 - Recordings stay on the machine of the core, in the directory of its configuration. A recording that starts later lacks what was before.
-- Runs are gone when `serve` ends, so save what you need. `--to` never overwrites a file. A new `serve` counts from `run-1` again, so
+- Runs are gone when `serve` ends, so save what you need, and stop each recording first, or it is not valid. `--to` never overwrites a file. A new `serve` counts from `run-1` again, so
   take the name of a run from the answer of `create-run`, `restore-run` or `fork-run`. End only a `serve` that you started. If it should stay for the user, say how to
   reach it and how to end it, and let the run play with `speed=1` and a late `stop`.
-- With `--json`, an answer is JSON on one line, and each event too, for `jq` or Python. Numbers of 64 bits are text there.
+- With `--json`, an answer is JSON on one line, for `jq` or Python. Events come many to a line, in `events`, next to `cursor` and `dropped`: `jq -c '.events[]'`.
+  Numbers of 64 bits are text there.
 - Exit code 1 is a call that failed, with the reason on standard error, and 2 one that does not exist or has a wrong field.
 
 All calls. For what a field takes, ask for the help of its call, such as `rusty-core call step --help`, and for the rest `references/docs/control-api.md`:
@@ -234,7 +241,7 @@ All calls. For what a field takes, ask for the help of its call, such as `rusty-
 | `create-run` | `scenario`, `record`, `limits.phones`, `limits.events`, `limits.seconds`, `limits.memory_octets`, `limits.recording_octets` | Makes a paused run |
 | `list-runs` | | All runs |
 | `get-run` | `run` | Where a run is, and how many phones are registered |
-| `delete-run` | `run` | Forgets a run, and completes its recording. A core has at most 8 runs |
+| `delete-run` | `run` | Forgets a run. Stop its recording first, or it is not valid. A core has at most 8 runs |
 | `play` | `run`, `until_ns`, `speed` | Lets it go on |
 | `pause` | `run` | Stops it where it is |
 | `step` | `run`, and one of `steps`, `messages`, `next_message`, `event` | Goes on by a little |
