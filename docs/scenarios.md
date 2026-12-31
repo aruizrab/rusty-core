@@ -1167,9 +1167,9 @@ timeline:
   if the CHF restarts, because then it no longer knows what it has granted. That is at most what was granted before, and
   it counts as `unpaid`, as the last packet does.
 - **Each data session has a portion of its own.** If there is not enough for all, each gets an equal part, and the CHF
-  asks those that hold more to give it back. A session that has used nothing for 10 seconds gets only a hundredth, and
-  nothing if another one would have to stop. So for up to 10 seconds, one can be stopped while another one still has a
-  part, and one that begins to use something just then may have to wait for more data or money.
+  asks those that hold more to give it back. A session that has used nothing for 10 seconds gets only a hundredth.
+  When less than about a packet of 1,500 octets is left, one session gets all of it. Then another one can be stopped
+  for up to 20 seconds, until the first one has used the rest, or has used nothing for a while.
 - **The CHF learns only from the SMF what was used**, so `DataUsedUp` and `MoneyUsedUp` can come up to a portion late.
 - **`stop` drops all traffic at the UPF**, as for included data. A step `add_money`, more data or a new period lets it
   go on at once, also in open data sessions.

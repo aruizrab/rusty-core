@@ -1010,6 +1010,13 @@ fn steps_add_money() {
         let problems = Scenario::parse(&yaml).expect_err(amount);
         assert!(problems[0].message.contains(expected), "{problems:?}");
     }
+    // What one step finds out about these phones does not count for another kind of step.
+    let timeline = "a: {at: 1s, who: free, do: add_data, amount: 1B},
+         b: {at: 2s, who: free, do: add_money, amount: 1}";
+    let groups = group("free", 1, 4, "contract: basic");
+    let yaml = with_data("included: 1MB, then: stop", &groups, timeline);
+    let message = "none of these phones has a contract with `pay`";
+    rejects(&yaml, &[("add_money", message)]);
 }
 
 /// Messages to and from the CHF are on the SBI.

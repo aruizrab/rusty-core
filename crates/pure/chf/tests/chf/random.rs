@@ -115,11 +115,38 @@ impl Run {
         self.follow(log);
     }
 
+    /// Without traffic, no session keeps all for itself while another one has to stop.
+    fn nobody_waits_for_idle_ones(&mut self) {
+        for _ in 0..6 {
+            let mut logs = vec![self.network.wait(Duration::from_secs(10))];
+            while let Some(log) = logs.pop() {
+                for charging in log.notified() {
+                    self.network.answer(&log, charging);
+                    let (granted, log) = self.network.uses(charging, 0);
+                    let known = self.open.iter_mut().find(|it| it.charging == charging);
+                    known.unwrap().granted = granted;
+                    logs.push(log);
+                }
+            }
+        }
+        let has = |it: &Traffic| match it.granted {
+            Granted::Portion { octets, .. } | Granted::Last { octets } => octets,
+            Granted::Suspended { .. } => 1,
+        };
+        let most = self.open.iter().map(has).max().unwrap_or(0);
+        let least = self.open.iter().map(has).min().unwrap_or(0);
+        assert!(most <= 1 || least > 0, "seed {}: one has {most}", self.seed);
+        // Then nothing goes on.
+        self.network.wait(Duration::from_secs(20));
+        let log = self.network.wait(Duration::from_mins(5));
+        assert_eq!((log.sent.len(), log.looks), (0, 0), "seed {}", self.seed);
+    }
+
     /// Those that shall ask again do so, which wakes others, but not for ever.
     fn follow(&mut self, log: Log) {
         let mut logs = vec![log];
         for count in 0.. {
-            assert!(count < 50, "seed {}: it never ends", self.seed);
+            assert!(count < 200, "seed {}: it never ends", self.seed);
             let Some(log) = logs.pop() else {
                 return;
             };
@@ -140,7 +167,7 @@ impl Run {
 /// Without a restart, nobody can use more than there is, and the sums are right.
 #[test]
 fn it_never_grants_more_than_there_is() {
-    for seed in 0..300 {
+    for seed in 0..1000 {
         let when_empty = if seed % 3 == 0 {
             WhenEmpty::LetPass
         } else {
@@ -166,6 +193,7 @@ fn it_never_grants_more_than_there_is() {
         for _ in 0..80 {
             run.step();
         }
+        run.nobody_waits_for_idle_ones();
         while !run.open.is_empty() {
             run.end_one();
         }

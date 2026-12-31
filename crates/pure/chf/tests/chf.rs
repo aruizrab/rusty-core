@@ -498,7 +498,8 @@ fn an_idle_session_does_not_keep_all_for_itself() {
     assert_eq!(log.notified(), [idle, busy]);
     network.answer(&log, idle);
     assert_eq!(network.uses(idle, 0).0, last(0));
-    assert_eq!(network.uses(busy, 0).0, last(500));
+    // The other one hears if it begins to use something.
+    assert_eq!(network.uses(busy, 0).0, portion(495));
 }
 
 #[test]
@@ -514,7 +515,7 @@ fn an_idle_session_can_begin_again() {
     let (granted, log) = network.uses(idle, 13);
     assert_eq!((granted, log.notified()), (last(0), vec![busy]));
     network.answer(&log, busy);
-    assert_eq!(network.uses(busy, 0).0, portion(644));
+    assert_eq!(network.uses(busy, 0).0, portion(643));
     assert_eq!(network.uses(idle, 0).0, portion(643));
 }
 
@@ -542,6 +543,77 @@ fn the_chf_looks_again_when_a_session_has_to_stop() {
     }
 }
 
+/// The CHF hears late that one used something, so it cannot know that it does not any more.
+#[test]
+fn a_new_session_gets_a_part_of_little_data() {
+    let mut network = Network::new(TERMS, 1_000_000);
+    network.command(Command::AddData {
+        supi: supi(),
+        amount: 8600,
+    });
+    let one = network.open(1).0;
+    network.wait(Duration::from_secs(27));
+    let (two, granted) = network.open(2);
+    assert_eq!(granted, last(0));
+    let log = network.uses(one, 100).1;
+    assert_eq!(network.uses(one, 0).0, portion(4950));
+    assert_eq!(log.notified(), [two]);
+    assert_eq!(network.uses(two, 0).0, portion(4950));
+}
+
+/// Nobody hears if it would use something.
+#[test]
+fn a_session_that_never_got_anything_does_not_wait_forever() {
+    // What there is, is less than a packet, so one gets it all.
+    let mut network = Network::new(TERMS, 1_000_000);
+    let one = network.open(1).0;
+    let (two, granted) = network.open(2);
+    assert_eq!(granted, last(0));
+    assert_eq!(network.uses(one, 100).0, last(1300));
+    assert_eq!(network.uses(two, 0).0, last(0));
+    // Now both are idle, so nobody knows which one begins first.
+    let log = network.wait(Duration::from_secs(10));
+    assert_eq!(log.notified(), [one]);
+    network.answer(&log, one);
+    let (granted, log) = network.uses(one, 0);
+    assert_eq!((granted, log.notified()), (portion(650), vec![two]));
+    network.answer(&log, two);
+    assert_eq!(network.uses(two, 0).0, portion(650));
+    // All have something, so nothing goes on.
+    let log = network.wait(Duration::from_mins(5));
+    assert_eq!((log.sent.len(), log.looks), (0, 1));
+}
+
+/// Its SMF may never say what it used.
+#[test]
+fn a_replaced_session_does_not_wait_for_data() {
+    let mut network = Network::new(TERMS, 5000);
+    let one = network.open(1).0;
+    let request = network.asks(2);
+    let log = network.create(request).1;
+    let (two, granted) = network.open(2);
+    assert_eq!(granted, last(0));
+    network.answer(&log, one);
+    let log = network.uses(one, 0).1;
+    assert_eq!(log.notified(), [two]);
+    network.answer(&log, two);
+    assert_eq!(network.uses(two, 0).0, portion(700));
+    let log = network.wait(Duration::from_mins(5));
+    assert_eq!((log.sent.len(), log.looks), (0, 1));
+}
+
+/// It looks again and again only while that can help.
+#[test]
+fn one_octet_cannot_be_shared() {
+    let mut network = Network::new(TERMS, 1_000_000);
+    let one = network.open(1).0;
+    let two = network.open(2).0;
+    assert_eq!(network.uses(one, 1399).0, last(1));
+    assert_eq!(network.uses(two, 0).0, last(0));
+    let log = network.wait(Duration::from_mins(5));
+    assert_eq!((log.sent.len(), log.looks), (0, 1));
+}
+
 /// What it lacked before says nothing about later.
 #[test]
 fn a_session_that_had_to_stop_can_become_idle() {
@@ -558,9 +630,9 @@ fn a_session_that_had_to_stop_can_become_idle() {
     // Both have some time to go on.
     network.wait(Duration::from_secs(9));
     assert_eq!(network.uses(two, 1).1.notified(), []);
-    network.wait(Duration::from_secs(1));
-    let log = network.uses(two, 100).1;
+    let log = network.wait(Duration::from_secs(1));
     assert_eq!(log.notified(), [one]);
+    network.uses(two, 100);
     network.answer(&log, one);
     // It has not used anything of the 500 that it got.
     assert_eq!(network.uses(one, 0).0, portion(9));

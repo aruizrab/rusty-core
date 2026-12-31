@@ -30,6 +30,8 @@ const MOST_REPLACED: usize = 16;
 const IDLE_AFTER: Duration = Duration::from_secs(10);
 /// One of so many parts of a portion is small. Our choice.
 const SMALL: u64 = 100;
+/// Below about one packet, sessions no longer share what is left. Our choice.
+const A_PACKET: u64 = 1500;
 
 pub(crate) type Notices = BTreeMap<RequestId, ChargingRef>;
 
@@ -154,41 +156,55 @@ impl Phone {
     /// One that uses nothing gets just enough that the SMF hears when it begins, or nothing if another
     /// one has to stop.
     fn part(&self, number: u64, portion: u64, now: Time) -> u64 {
-        let Some(session) = self.sessions.0.get(&number).filter(|it| !it.is_replaced) else {
+        let session = self.sessions.0.get(&number);
+        let Some(session) = session.filter(|it| !it.is_replaced) else {
             return 0;
         };
-        let most = self.account.affordable().min(portion);
-        let others = self
-            .sessions
-            .0
-            .iter()
-            .filter(|(other, it)| **other != number && !it.is_replaced);
-        let mut busy = others
-            .map(|(_, it)| it)
-            .filter(|it| !it.is_idle(now))
-            .peekable();
-        if session.is_idle(now) && busy.peek().is_some() {
-            return if busy.any(|it| it.offered == Some(0)) {
-                0
-            } else {
-                most.div_ceil(SMALL)
-            };
+        let affordable = self.account.affordable();
+        let small = affordable.min(portion).div_ceil(SMALL);
+        let open = self.sessions.0.values().filter(|it| !it.is_replaced);
+        let (idle, busy): (Vec<_>, Vec<_>) = open.partition(|it| it.is_idle(now));
+        if busy.is_empty() {
+            return (affordable / count(&idle)).max(1).min(portion);
         }
-        let sharing = if session.is_idle(now) {
-            self.sessions.len()
-        } else {
-            busy.count() + 1
-        };
-        let sharing = u64::try_from(sharing).unwrap_or(u64::MAX).max(1);
-        let part = self.account.affordable().div_ceil(sharing);
+        if session.is_idle(now) {
+            let has_one_to_stop = busy.iter().any(|it| it.offered == Some(0));
+            return if has_one_to_stop { 0 } else { small };
+        }
         // Without this, they would share the last octets again and again.
-        part.max(portion.div_ceil(SMALL)).min(portion)
+        let least = portion.div_ceil(SMALL).min(A_PACKET);
+        let for_idle = small.saturating_mul(count(&idle));
+        let equal = affordable.saturating_sub(for_idle) / count(&busy);
+        equal.max(least).min(portion)
     }
 
     /// Whether a session got less than its part.
     fn lacks(&self, number: u64, portion: u64, now: Time) -> bool {
-        let offered = self.sessions.0.get(&number).and_then(|it| it.offered);
-        offered.is_some_and(|offered| offered < self.part(number, portion, now))
+        let session = self.sessions.0.get(&number);
+        let got = session.and_then(|it| {
+            if it.has_to_stop() {
+                Some(0)
+            } else {
+                it.offered
+            }
+        });
+        got.is_some_and(|got| got < self.part(number, portion, now))
+    }
+
+    /// Whether a session has to stop only because others were busy. There is something for it now.
+    fn can_go_on(&self, number: u64, portion: u64, now: Time) -> bool {
+        let session = self.sessions.0.get(&number);
+        session.is_some_and(Session::has_to_stop)
+            && self.part(number, portion, now) > 0
+            && self.sessions.available(number, &self.account) > 0
+    }
+
+    /// Whether a session that has to stop could go on when others have become idle. Nobody hears if it
+    /// would use something.
+    fn may_go_on_later(&self) -> bool {
+        let sessions = &self.sessions.0;
+        // One octet can't be shared.
+        sessions.values().any(Session::has_to_stop) && sessions.values().any(|it| it.reserved > 1)
     }
 
     /// Sets something aside for a session.
@@ -370,12 +386,12 @@ impl Chf {
         let Some(phone) = self.phones.get_mut(&supi) else {
             return;
         };
-        if !phone.lacks(number, portion, now) || phone.sessions.reserved() == 0 {
-            return;
-        }
-        if !phone.looks_again {
+        if !phone.looks_again && phone.may_go_on_later() {
             phone.looks_again = true;
             ctx.set_timer(IDLE_AFTER, Timer::Share(supi));
+        }
+        if !phone.lacks(number, portion, now) {
+            return;
         }
         let all = phone.sessions.0.iter();
         let too_much = all.filter(|(other, it)| it.reserved > phone.part(**other, portion, now));
@@ -434,8 +450,9 @@ impl Chf {
         let Some(phone) = self.phones.get(&supi) else {
             return;
         };
-        let numbers = phone.sessions.could_have_more(&phone.account);
-        let numbers: Vec<_> = numbers.collect();
+        let mut numbers: Vec<_> = phone.sessions.could_have_more(&phone.account).collect();
+        let open = phone.sessions.open();
+        numbers.extend(open.filter(|&it| phone.can_go_on(it, self.portion, ctx.now())));
         for number in numbers {
             self.notify(ChargingRef { supi, number }, ctx);
         }
@@ -517,6 +534,10 @@ impl Chf {
 }
 
 impl Session {
+    fn has_to_stop(&self) -> bool {
+        self.granted == Granted::Last { octets: 0 } && !self.is_replaced
+    }
+
     /// As far as the CHF knows. Whether it is true, only the SMF can say.
     fn is_idle(&self, now: Time) -> bool {
         !self.is_out && now.since(self.last_used) >= IDLE_AFTER
@@ -549,4 +570,8 @@ impl Session {
             ctx.cancel_timer(notice.timer);
         }
     }
+}
+
+fn count(sessions: &[&Session]) -> u64 {
+    u64::try_from(sessions.len()).unwrap_or(u64::MAX)
 }
