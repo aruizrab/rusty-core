@@ -320,7 +320,11 @@ fn a_phone_repeats_an_end_that_got_lost() {
 /// Runs a single phone with these streams of its own, this timer and these steps, also with faults. Returns
 /// what would be wrong without them, too.
 fn run_one(own: &str, idle: &str, steps: &str) -> (Log, Vec<String>) {
-    let yaml = format!(
+    run_yaml(&yaml_of_one(own, idle, steps))
+}
+
+fn yaml_of_one(own: &str, idle: &str, steps: &str) -> String {
+    format!(
         r#"
 format: 2
 seed: 1
@@ -339,8 +343,11 @@ stop: {{at: 300s}}
 timeline:
   join: {{at: 1s, who: g, do: register}}
 {steps}"#
-    );
-    let scenario = Scenario::parse(&yaml).unwrap_or_else(|error| panic!("{yaml}{error:?}"));
+    )
+}
+
+fn run_yaml(yaml: &str) -> (Log, Vec<String>) {
+    let scenario = Scenario::parse(yaml).unwrap_or_else(|error| panic!("{yaml}{error:?}"));
     let mut simulation = Simulation::new(&scenario).unwrap();
     let mut log = Log {
         names: simulation.names.clone(),
@@ -519,4 +526,25 @@ fn a_new_session_repeats_an_end_that_got_lost() {
     );
     assert_eq!(log.pushed, [6_100]);
     assert_eq!(log.ends, [10_000]);
+}
+
+/// Also one that is listed by itself.
+#[test]
+fn a_single_phone_goes_on_with_its_own_traffic() {
+    let steps = format!("  tv: {{at: 10300ms, for: 10s, who: g, do: change_traffic, {VIDEO}}}\n");
+    let own = "app: {every: 1s, uplink: {packets: 1, octets: 100}}";
+    let yaml = yaml_of_one(own, "", &steps);
+    let (i, j) = (
+        yaml.find("phones: {}").unwrap(),
+        yaml.find("capture:").unwrap(),
+    );
+    let phone = format!(
+        "phones:\n  g: {{supi: imsi-999700000001001, gnb: g1, open_session_after: 100ms, traffic: {{{own}}}}}\n"
+    );
+    let (log, wrong) = run_yaml(&format!("{}{phone}{}", &yaml[..i], &yaml[j..]));
+    assert_eq!(wrong, [""; 0]);
+    assert_eq!(log.changes("g"), [(10_300, "video"), (20_300, "app")]);
+    assert_eq!(log.bursts("g", "video").len(), 20);
+    let own = log.bursts("g", "app");
+    assert!(own.contains(&10_100) && own.contains(&21_100) && !own.contains(&15_100));
 }

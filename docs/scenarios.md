@@ -721,7 +721,7 @@ timeline:
 - **It belongs to the phone**, not to its registration. So it can come before the phone registers, and stays if the phone
   leaves, vanishes or loses its session. Like all traffic, it only flows while the phone has the `session` that the
   stream uses. `validate` refuses a stream whose session nobody ever opens.
-- **A phone in `phones`**, which has no traffic of its own, can get some in this way. It sends every packet. Phones of a
+- **A phone without traffic of its own** can get some in this way, also one in `phones`. That sends every packet. Phones of a
   group with [`real_packets`](#traffic) keep to what the seed chose for them.
 - **No packet is lost or counts twice** because of a change. What was asked for before still arrives and counts. If a host
   sends by itself, the phone tells it to stop, and what comes until then counts too.
@@ -731,8 +731,8 @@ timeline:
   with then, because the phone had no connection to order it, is not. What the phone was about to send while it had no
   connection goes out as soon as it has one. If a change of a host's stream is shorter than the way to that host, a burst
   in between can come twice.
-- **`validate` does not check whether each of these phones opens the session.** Phones in `phones` only do so if a step
-  says so.
+- **`validate` does not check whether each of these phones opens the session.** Those without
+  `open_session_after` only do so if a step says so.
 - The [event tables](datasets.md#traffic-that-changes) say when each phone changed.
 
 #### Sessions that a phone asks for again
