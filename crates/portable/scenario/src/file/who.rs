@@ -253,13 +253,8 @@ impl Filter {
         is_within(&self.profiles, &other.profiles) && is_within(&self.contracts, &other.contracts)
     }
 
-    /// Whether both can choose the same phone.
-    fn can_share(&self, other: &Self) -> bool {
-        self.and(other).is_some()
-    }
-
     /// What both choose, unless that is nobody.
-    fn and(&self, other: &Self) -> Option<Self> {
+    pub(super) fn and(&self, other: &Self) -> Option<Self> {
         fn both<T: Clone + PartialEq>(own: &[T], others: &[T]) -> Option<Vec<T>> {
             if own.is_empty() || others.is_empty() {
                 return Some([own, others].concat());
@@ -392,12 +387,12 @@ impl StepFile {
     }
 
     /// The profiles from which it chooses phones, sorted. Any if empty.
-    pub(super) fn chosen_profiles(&self) -> Vec<ProfileName> {
+    fn chosen_profiles(&self) -> Vec<ProfileName> {
         let profile = self.choice().and_then(|choice| choice.profile.as_ref());
         sorted(profile)
     }
 
-    fn filter(&self) -> Filter {
+    pub(super) fn filter(&self) -> Filter {
         let contract = self.choice().and_then(|choice| choice.contract.as_ref());
         Filter {
             profiles: self.chosen_profiles(),
@@ -735,12 +730,14 @@ impl File {
         if !one.is_named || !two.is_named {
             return is_phone(step) == is_phone(other);
         }
+        let Some(both) = one.of.filter.and(&two.of.filter) else {
+            return false;
+        };
         let shares = |these: &Known, others: &Known| {
             let mut names = these.names.iter();
-            names.any(|name| self.is_among(name, others))
+            names.any(|name| self.is_among(name, others) && self.fitting(name, &both).is_some())
         };
-        one.of.filter.can_share(&two.of.filter)
-            && (shares(&one.of, &two.of) || shares(&two.of, &one.of))
+        shares(&one.of, &two.of) || shares(&two.of, &one.of)
     }
 
     /// Those who do each step that does not say it itself.

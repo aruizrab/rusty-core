@@ -154,6 +154,7 @@ impl Simulation {
             ciphering: nas_ciphering(scenario),
             periodic_update: network.periodic_update,
             session_inactivity_timer: network.session_inactivity_timer,
+            rest: rest(scenario),
             subscribers: subscribers(scenario)?,
             home_network_keys: home_network_key.into_iter().collect(),
             allowed_gnbs: None,
@@ -185,6 +186,7 @@ impl Simulation {
                 n3_address: gnb_address(number),
                 upfs: reached.remove(&gnb_node(gnb.id)).unwrap_or_default(),
                 inactivity_timer: gnb.inactivity_timer,
+                rest_after: gnb.rest_after,
                 most_phones: limits_of(scenario, gnb).cell.phones,
                 capacity: CellLimits::from(limits_of(scenario, gnb).cell).capacity(),
                 protects: user_plane::protects(gnb),
@@ -841,6 +843,17 @@ impl From<InvalidSlices> for SetupError {
 impl From<DuplicateNode> for SetupError {
     fn from(error: DuplicateNode) -> Self {
         Self::Duplicate(error)
+    }
+}
+
+/// What the core lets gNBs do with quiet phones.
+fn rest(scenario: &Scenario) -> rusty_core_amf::Rest {
+    if scenario.network.report_rests {
+        rusty_core_amf::Rest::Reported
+    } else if scenario.gnbs.values().any(|gnb| gnb.rest_after.is_some()) {
+        rusty_core_amf::Rest::Yes
+    } else {
+        rusty_core_amf::Rest::No
     }
 }
 

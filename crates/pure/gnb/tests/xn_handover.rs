@@ -353,6 +353,8 @@ fn a_change_of_the_limit_comes_first() {
     let limit = |rate| {
         let rate = BitRate::new(rate).unwrap();
         ngap::UeContextModificationRequest {
+            assistance: None,
+            reports: None,
             amf_ue_id: amf_id(7),
             ran_ue_id: HERE,
             ue_ambr: Some(Ambr {

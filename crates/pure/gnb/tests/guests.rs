@@ -15,9 +15,9 @@ use common::{
     flow, session,
     xn::{
         GUEST_KEY as KEY, about, accept as accept_handover, after, arrive as arrive_for_good,
-        connected, connected_with, for_the_phone, from_phone, from_upf, guest_request as request,
-        guest_session as to_add, not_connected, radio, unexpected, unknown_tunnel, with_session,
-        xn,
+        connected, connected_as, connected_with, for_the_phone, from_phone, from_upf,
+        guest_request as request, guest_session as to_add, not_connected, radio, unexpected,
+        unknown_tunnel, with_session, xn,
     },
 };
 use rusty_core_codec::{
@@ -37,7 +37,9 @@ use rusty_core_codec::{
     },
 };
 use rusty_core_crypto::key;
-use rusty_core_gnb::{Command, DataSession, Downlink, DropReason, Event, Message, Timer, Uplink};
+use rusty_core_gnb::{
+    Command, Config, DataSession, Downlink, DropReason, Event, Message, Timer, Uplink,
+};
 use rusty_core_node::{Ctx, Effect, EventId, Input, Node, NodeId, Time, Underway};
 use rusty_core_sim::{Randomness, Seed};
 use rusty_core_types::{PduSessionId, Teid};
@@ -1070,6 +1072,27 @@ fn says(activity: Activity) -> Did {
         second_id: HERE,
         activity: Some(activity),
     })
+}
+
+/// The first gNB decides whether the phone rests, so it has to know (TS 38.423 §8.3.11.2).
+#[test]
+fn the_first_gnb_hears_early_enough_to_let_a_guest_rest() {
+    let limits = [(None, 2), (Some(10), 2), (Some(1), 1)];
+    for (inactivity_timer, quiet_after) in limits {
+        let config = Config {
+            inactivity_timer: inactivity_timer.map(Duration::from_secs),
+            rest_after: Some(Duration::from_secs(2)),
+            ..config()
+        };
+        let mut bench = expecting_in(connected_as(config));
+        bench.phone(PHONE, arrive(1, KEY));
+        xn(&mut bench, OTHER_GNB, complete(Outcome::Applied(None)));
+        assert_eq!(bench.run_until(after(quiet_after - 1)), []);
+        let done = bench.run_until(after(quiet_after));
+        assert_eq!(done, [says(Activity::Inactive)]);
+        // It says so once, and does not let the phone rest itself.
+        assert_eq!(bench.run_until(after(60)), []);
+    }
 }
 
 /// TS 38.423 §8.3.11.2.
