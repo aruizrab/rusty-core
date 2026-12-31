@@ -9,7 +9,7 @@ use std::collections::BTreeMap;
 use std::time::Duration;
 
 use rusty_core_codec::session::{ArpPriority, PriorityLevel};
-use rusty_core_scenario::{Name, OpenScenario, Problem, Scenario, What};
+use rusty_core_scenario::{Growth, Name, OpenScenario, Problem, Scenario, What};
 
 /// A scenario with two contracts and these groups and steps.
 fn with(groups: &str, timeline: &str) -> String {
@@ -268,6 +268,80 @@ fn says_when_a_share_is_too_small() {
         let hints = hints.iter().map(|hint| hint.message.as_str());
         let hints: Vec<_> = hints.filter(|hint| hint.contains("contract")).collect();
         assert_eq!(hints, expected);
+    }
+}
+
+/// Otherwise, a run would refuse steps although it has room for them.
+#[test]
+fn steps_for_a_contract_count_only_the_phones_that_have_it() {
+    let groups = [
+        group("g", 1, 100, "contract: {basic: 90%, fast: 10%}"),
+        group("h", 1001, 100, "profile: {plain: 80%, mixed: 20%}"),
+        group("i", 2001, 100, "profile: mixed"),
+        group(
+            "j",
+            3001,
+            10,
+            "profile: {plain: 90%, talker: 10%}, contract: {basic: 50%, fast: 50%}",
+        ),
+    ];
+    let yaml = with(&groups.join(", "), "").replace(
+        "  sliced:",
+        "  talker: {open_session_after: 1s}
+  sliced:",
+    );
+    let copies = "copies: {c: {of: i, count: 1000, first_supi: imsi-999700000100001}}";
+    let earlier = "timeline: {quick: {at: 1s, who: {contract: fast}, do: deregister}, \
+                   some: {at: 1s, who: [g, h], do: deregister}, \
+                   slow: {at: 1s, who: {contract: basic}, do: deregister}}";
+    let start = Growth::start(&yaml).unwrap();
+    let start = start.with(copies).unwrap().with(earlier).unwrap();
+    for (who, expected) in [
+        ("{of: g, contract: fast}", 10),
+        ("{of: g, contract: [fast, basic]}", 100),
+        // All of `mixed` in `h` and `i` together have it 30 times, and nobody counts who.
+        ("{of: h, contract: fast}", 20),
+        ("{of: i, contract: fast}", 30),
+        ("{of: [h, i], contract: fast}", 30),
+        ("{of: [h, i], contract: fast, profile: plain}", 0),
+        ("{of: c, contract: fast}", 250),
+        ("{of: j, contract: fast}", 5 + 1),
+        ("{of: j, contract: fast, profile: plain}", 5),
+        ("{of: j, contract: fast, profile: talker}", 2),
+        ("{of: [g-1, h-1, one, two], contract: fast}", 3),
+        // The phone `one` has it too.
+        ("{contract: fast}", 10 + 30 + 250 + 5 + 1 + 1),
+        ("{contract: fast, profile: mixed}", 30 + 250),
+        ("{step: quick}", 10 + 30 + 250 + 5 + 1 + 1),
+        ("{step: quick, profile: mixed}", 30 + 250),
+        ("{step: some, contract: fast}", 10 + 20),
+        ("{step: slow, contract: fast}", 0),
+    ] {
+        let step = format!("timeline: {{s: {{at: 2s, who: {who}, do: register}}}}");
+        let told = start.with(&step).unwrap().size().phone_steps - start.size().phone_steps;
+        assert_eq!(told, expected, "{who}");
+    }
+}
+
+/// Who has a profile also has its contract, so a step for one and a step for the other can miss each other.
+#[test]
+fn a_step_after_another_needs_somebody_who_can_do_both() {
+    let groups = group("g", 1, 40, "profile: [plain, mixed]");
+    let after = |first: &str, then: &str| {
+        let steps = format!(
+            "a: {{at: 1s, who: {first}, do: ping}}, \
+             b: {{each_after: a, wait: 1s, who: {then}, do: register}}"
+        );
+        with(&groups, &steps)
+    };
+    parse(&after("{contract: fast}", "{of: g, profile: mixed}"));
+    parse(&after("{of: g, profile: mixed}", "{contract: basic}"));
+    let message = "nobody who does this step does a too, so use `after` instead";
+    for (first, then) in [
+        ("{contract: fast}", "{of: g, profile: plain}"),
+        ("{of: g, profile: plain}", "{of: g, contract: fast}"),
+    ] {
+        rejects(&after(first, then), &[("a, wait", message)]);
     }
 }
 

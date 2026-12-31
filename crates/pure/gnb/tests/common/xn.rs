@@ -199,6 +199,8 @@ pub(crate) fn slice_rates() -> Option<SliceRates> {
 fn with_context_at(mut bench: Bench, ran_ue_id: RanUeNgapId) -> Bench {
     bench.amf(downlink_nas(7, ran_ue_id.0));
     bench.amf(InitialContextSetupRequest {
+        assistance: None,
+        reports: None,
         amf_ue_id: amf_id(7),
         ran_ue_id,
         guami: "999-70-010041".parse().unwrap(),
@@ -359,6 +361,8 @@ pub(crate) fn switched() -> PathSwitchRequestAcknowledge {
         uplink: None,
     };
     PathSwitchRequestAcknowledge {
+        assistance: None,
+        reports: None,
         amf_ue_id: amf_id(7),
         ran_ue_id: HERE,
         security_capabilities: None,
@@ -520,6 +524,8 @@ pub(crate) fn request_of_amf(sessions: Vec<ngap::SessionToTakeOver>) -> ngap::Ha
         history: over_xn.history.unwrap().0,
     };
     ngap::HandoverRequest {
+        assistance: None,
+        reports: None,
         amf_ue_id: amf_id(7),
         handover_type: ngap::HandoverType::Within5g,
         cause: Some(ngap::Cause::RadioNetwork(

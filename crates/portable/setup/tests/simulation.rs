@@ -151,6 +151,7 @@ fn a_gnb_of_another_network_is_refused_and_stays_down() {
     let original = simulation(ONE_GNB);
     let (amf_node, gnb_node) = (node(&original, "amf"), node(&original, "gnb-1"));
     let amf = Amf::new(amf::Config {
+        rest: rusty_core_amf::Rest::No,
         name: "amf".try_into().unwrap(),
         guami: "001-01-010041".parse().unwrap(),
         slices: vec!["1".parse().unwrap()],
@@ -266,10 +267,10 @@ fn nodes_drop_what_is_not_for_them() {
     run(&mut simulation.sim);
     let command = Message::Command(Command::Register);
     let radio = Message::Downlink(Downlink::Release);
-    let from_ausf = Message::Nausf(nausf::Message::ConfirmResponse(Response {
+    let from_ausf = Message::Nausf(Box::new(nausf::Message::ConfirmResponse(Response {
         id: RequestId(0),
         result: Err(nausf::Error::ContextNotFound),
-    }));
+    })));
 
     let removal = Message::from(amf::Command::Deregister {
         supi: "imsi-999700000000001".parse().unwrap(),
@@ -346,6 +347,8 @@ fn the_key_of_a_phone_stays_out_of_what_is_shown_or_stored() {
     let sim = &mut simulation.sim;
     run(sim);
     let request = InitialContextSetupRequest {
+        assistance: None,
+        reports: None,
         amf_ue_id: 1.try_into().unwrap(),
         ran_ue_id: 0.into(),
         guami: "999-70-010041".parse().unwrap(),
@@ -394,26 +397,33 @@ impl Observer<AnyNode> for KeyLog {
             return;
         };
         match message.with_keys() {
-            Message::Nudm(nudm::Message::GenerateAuthDataResponse(Response {
-                result: Ok(data),
-                ..
-            })) => self.k_ausf.push(match &data.vector {
-                nudm::Vector::FiveGAka(vector) => *vector.k_ausf.as_bytes(),
-                nudm::Vector::EapAkaPrime(vector) => {
-                    let keys = [*vector.ck_prime.as_bytes(), *vector.ik_prime.as_bytes()];
-                    keys.concat().try_into().expect("twice 16 octets")
+            Message::Nudm(message) => {
+                if let nudm::Message::GenerateAuthDataResponse(Response {
+                    result: Ok(data), ..
+                }) = &**message
+                {
+                    self.k_ausf.push(match &data.vector {
+                        nudm::Vector::FiveGAka(vector) => *vector.k_ausf.as_bytes(),
+                        nudm::Vector::EapAkaPrime(vector) => {
+                            let keys = [*vector.ck_prime.as_bytes(), *vector.ik_prime.as_bytes()];
+                            keys.concat().try_into().expect("twice 16 octets")
+                        }
+                    });
                 }
-            }),
-            Message::Nausf(
-                nausf::Message::ConfirmResponse(Response {
+            }
+            Message::Nausf(message) => {
+                if let nausf::Message::ConfirmResponse(Response {
                     result: Ok(Confirmation::Success { k_seaf, .. }),
                     ..
                 })
                 | nausf::Message::ContinueEapResponse(Response {
                     result: Ok(nausf::EapStep::Success { k_seaf, .. }),
                     ..
-                }),
-            ) => self.k_seaf.push(*k_seaf.as_bytes()),
+                }) = &**message
+                {
+                    self.k_seaf.push(*k_seaf.as_bytes());
+                }
+            }
             Message::N2(octets) => {
                 if let ngap::Message::InitialContextSetupRequest(request) =
                     ngap::Message::decode(octets).expect("valid NGAP").message

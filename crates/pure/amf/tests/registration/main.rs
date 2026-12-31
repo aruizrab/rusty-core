@@ -23,6 +23,7 @@ mod reachability;
 mod recovery;
 mod repeating;
 mod reset;
+mod rest;
 mod restart;
 mod service;
 mod sessions;
@@ -1011,6 +1012,8 @@ fn every_message_can_leave_its_keys_out() {
     };
     let setup = |key| {
         let request = InitialContextSetupRequest {
+            assistance: None,
+            reports: None,
             amf_ue_id: 1.try_into().unwrap(),
             ran_ue_id: RAN_ID,
             guami: "999-70-010041".parse().unwrap(),
