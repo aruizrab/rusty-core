@@ -1,6 +1,5 @@
 //! Phones that move, through the whole core, against `scenarios/moving-phones.yaml`.
 
-use std::collections::{BTreeMap, BTreeSet};
 use std::net::Ipv4Addr;
 use std::time::Duration;
 
@@ -10,7 +9,10 @@ use rusty_core_node::{EventKind, Input, NodeId, Observer, RunEvent, Time};
 use rusty_core_radio::Position;
 use rusty_core_scenario::Scenario;
 use rusty_core_setup::{AMF, AnyNode, Event, INTERNET, Message, Simulation, Timer, UPF};
-use rusty_core_types::PduSessionId;
+use rusty_core_types::{
+    PduSessionId,
+    collections::{BTreeMap, BTreeSet},
+};
 use rusty_core_ue as ue;
 use serde_json::{Value, json};
 

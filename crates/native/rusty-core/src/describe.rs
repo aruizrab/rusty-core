@@ -5,7 +5,6 @@
 // Whoever adds an event has to find words for it. The debug text would show what is inside.
 #![warn(clippy::wildcard_enum_match_arm)]
 
-use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::net::Ipv6Addr;
 
@@ -41,7 +40,10 @@ use rusty_core_setup::{
     Change, Event, Limit, LimitEvent, Message, StepEvent, StepName, Timer, cut_short,
 };
 use rusty_core_smf::{self as smf, ChangeFailure};
-use rusty_core_types::{Dnn, PduSessionId, Snssai, Tac, Teid};
+use rusty_core_types::{
+    Dnn, PduSessionId, Snssai, Tac, Teid,
+    collections::{BTreeMap, BTreeSet},
+};
 use rusty_core_udm as udm;
 use rusty_core_ue as ue;
 use rusty_core_upf as upf;

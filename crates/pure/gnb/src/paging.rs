@@ -1,10 +1,10 @@
 //! Calls phones without a connection for the AMF (TS 38.413 §8.5.1).
 
-use alloc::{collections::BTreeSet, vec::Vec};
+use alloc::vec::Vec;
 
 use rusty_core_codec::ngap::{Paging, PagingAreas, PagingIdentity};
 use rusty_core_node::NodeId;
-use rusty_core_types::STmsi;
+use rusty_core_types::{STmsi, collections::BTreeSet};
 use serde::{Deserialize, Serialize};
 
 use crate::{Ctx, Downlink, Event, Gnb, Message};

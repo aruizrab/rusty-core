@@ -1,12 +1,11 @@
 //! The section `limits`, the key of a gNB with the same name, and the step `change_limits`.
 
 use std::borrow::Cow;
-use std::collections::BTreeMap;
 use std::fmt;
 use std::time::Duration;
 
 use rusty_core_codec::session::BitRate;
-use rusty_core_types::{Gather as _, Random};
+use rusty_core_types::{Gather as _, Random, collections::BTreeMap};
 use schemars::{JsonSchema, Schema, SchemaGenerator};
 use serde::de::value::MapAccessDeserializer;
 use serde::de::{Error as _, MapAccess, Visitor};
@@ -16,7 +15,7 @@ use serde_saphyr::Location;
 use super::drawn::{self, EachTimeSchema, drawn, problem_of};
 use super::functions::{FunctionChangeFile, FunctionFile, Room};
 use super::values::{Rate, Size};
-use super::{File, GnbFile, NO_XN, Problems, Time, place, present, without_default};
+use super::{File, GnbFile, NO_XN, Problems, SchemaMap, Time, place, present, without_default};
 use crate::{
     CellChange, CellLimits, FaultInterface, Limited, LinkChange, LinkLimits, Name, NetworkLimits,
     NewLimit,
@@ -46,7 +45,7 @@ pub(super) struct LimitsFile {
     /// How much time the core functions need, by their names: `amf`, `ausf`, `udm`, `smf`, `nssf`, `pcf`, `eir`, and
     /// the UPFs.
     #[serde(default)]
-    #[schemars(with = "BTreeMap<Name, FunctionFile>")]
+    #[schemars(with = "SchemaMap<Name, FunctionFile>")]
     pub(super) functions: BTreeMap<Name, Spanned<FunctionFile>>,
     /// A limit counts as full when it drops something, or when something waits there for longer than this.
     #[serde(default, deserialize_with = "present")]

@@ -19,7 +19,7 @@
 //!
 //! The rule for this does not name the gNB. So a handover or a sleep changes nothing about it.
 
-use alloc::{collections::BTreeMap, vec::Vec};
+use alloc::vec::Vec;
 
 use rusty_core_codec::{
     pfcp::{Seid, UrrId, VolumeMeasurement},
@@ -30,6 +30,7 @@ use rusty_core_codec::{
     },
 };
 use rusty_core_node::{Ctx, NodeId};
+use rusty_core_types::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 
 use crate::{Event, NotSent, Smf, data_sessions::Stage, rules::PlaneChange};

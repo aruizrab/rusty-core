@@ -1,7 +1,7 @@
-use alloc::{collections::BTreeSet, vec::Vec};
+use alloc::vec::Vec;
 use core::fmt;
 
-use rusty_core_types::{Gather as _, Snssai};
+use rusty_core_types::{Gather as _, Snssai, collections::BTreeSet};
 use serde::{Deserialize, Serialize};
 
 /// The slices of a subscription (TS 23.501 §5.15.3): at least one default and at

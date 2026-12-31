@@ -3,13 +3,13 @@
 //! So the input does not have to guess keys, numbers or the order of messages: everything
 //! starts from a run that works. It is a list of steps, and each belongs to the next message.
 
-use std::collections::BTreeMap;
 use std::time::Duration;
 
 use rusty_core_node::{NodeId, Time};
 use rusty_core_scenario::Scenario;
 use rusty_core_setup::{AnyNode, Message, Simulation};
 use rusty_core_sim::{Action, Hook, Interference, Nodes, Seed, Sending, Sim, Tampering};
+use rusty_core_types::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 
 /// Two phones at two gNBs register, use a data session, lose it, come back, move and leave.

@@ -29,7 +29,6 @@ mod sequence;
 mod subscriber;
 mod vector;
 
-use alloc::collections::BTreeMap;
 use core::num::NonZeroU8;
 
 use rusty_core_codec::sbi::{
@@ -42,6 +41,7 @@ use rusty_core_codec::sbi::{
 use rusty_core_node::{Ctx, Input, Node, NodeId, Time};
 use rusty_core_types::{
     Dnn, Guami, PduSessionId, Plmn, ServingNetworkName, SmallMap, Snssai, Supi,
+    collections::BTreeMap,
 };
 use serde::{Deserialize, Serialize};
 

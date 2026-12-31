@@ -554,7 +554,7 @@ mod tests {
         let scenario = include_str!("../../../../scenarios/one-gnb.yaml");
         let create = serde_json::json!({ "scenario": scenario }).to_string();
         let limit = LIMITS.octets / 4 * 5 - crate::budget::CALL;
-        let mut statuses = std::collections::BTreeSet::new();
+        let mut statuses = rusty_core_types::collections::BTreeSet::new();
         for length in (limit - 1500..=limit).step_by(100) {
             let padded = create.clone() + &" ".repeat(length - create.len());
             let answer = ask(address, "POST /v1alpha1/runs", &padded).await;

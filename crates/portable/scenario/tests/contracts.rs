@@ -5,12 +5,12 @@
     reason = "clippy.toml allows it in tests, but not in what tests call"
 )]
 
-use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
 use rusty_core_scenario::{
     Action, FirstRenewal, Growth, Name, OpenScenario, Problem, Scenario, Then, What,
 };
+use rusty_core_types::collections::{BTreeMap, BTreeSet};
 
 /// A scenario with two contracts and these groups and steps.
 fn with(groups: &str, timeline: &str) -> String {
