@@ -241,11 +241,34 @@ fn says_what_is_probably_not_wanted() {
                  higher too",
             ),
             (
+                "fast: 1%",
+                "no phone gets the contract fast, because this mix is for only 3",
+            ),
+            (
                 "fast}",
                 "nobody who could do this step gets such a contract",
             ),
         ],
     );
+}
+
+/// The phones of all groups with a profile share its contracts, so all of them count.
+#[test]
+fn says_when_a_share_is_too_small() {
+    let one = group("g", 1, 1, "profile: mixed");
+    let two = format!("{one}, {}", group("h", 101, 3, "profile: mixed"));
+    let hint = "no phone gets the contract fast, because this mix is for only 1";
+    for (groups, fast, expected) in [(&one, 0, vec![hint]), (&two, 1, vec![])] {
+        let (scenario, hints) = Scenario::parse_with_hints(&with(groups, "")).unwrap();
+        let all = kinds(&scenario);
+        let having = all
+            .values()
+            .filter(|(profile, contract)| profile.is_some() && contract.as_deref() == Some("fast"));
+        assert_eq!(having.count(), fast);
+        let hints = hints.iter().map(|hint| hint.message.as_str());
+        let hints: Vec<_> = hints.filter(|hint| hint.contains("contract")).collect();
+        assert_eq!(hints, expected);
+    }
 }
 
 #[test]
@@ -291,7 +314,7 @@ fn a_step_can_choose_by_contract() {
         (
             "{of: h, contract: fast, profile: plain}",
             "plain",
-            "nobody who could do this step has such a profile",
+            "nobody who could do this step has such a profile and such a contract",
         ),
     ] {
         let yaml = with(
@@ -307,6 +330,92 @@ fn a_step_can_choose_by_contract() {
             "only phones have a contract, and this step is not for them",
         )],
     );
+}
+
+/// Whoever chooses the contract that only one profile has means the phones with this profile, so all that is
+/// checked about their steps is the same.
+#[test]
+fn a_contract_stands_for_the_profiles_that_have_it() {
+    let messages = |keys: &str, timeline: &str, who: &str| {
+        let timeline = timeline.replace("CHEAP", who);
+        let yaml = format!(
+            "format: 2
+seed: 1
+network:
+  plmn: 999-70
+  slices: [\"1\", \"2\"]
+  servers: {{game: {{}}}}
+  upfs: {{one: {{slices: [\"1\"]}}, two: {{slices: [\"2\"], servers: [internet]}}}}
+gnbs: {{a: {{id: 000001/24, tracking_area: \"000001\"}}}}
+phones: {{}}
+contracts: {{basic: {{session_rate: {{downlink: 10Mbps}}}}, fast: {{session_rate: {{downlink: 20Mbps}}}}}}
+profiles:
+  cheap: {{contract: basic}}
+  rich: {{contract: fast{keys}}}
+  sliced: {{slice: \"2\", open_session_after: 70s}}
+groups: {{g: {{first_supi: imsi-999700000000001, count: 9, gnbs: [a], profile: [cheap, rich, sliced]}}}}
+capture: {{interfaces: []}}
+stop: {{at: 1min}}
+timeline: {{{timeline}}}
+"
+        );
+        let problems = Scenario::parse_with_hints(&yaml).map_or_else(|all| all, |(_, hints)| hints);
+        let messages = problems.into_iter().map(|problem| problem.message);
+        messages.collect::<Vec<_>>()
+    };
+    let stream = ", traffic: {video: {every: 40s, downlink: {packets: 1, octets: 100}}}";
+    let start = "a: {at: 1s, who: CHEAP, do: register}";
+    for (keys, timeline, expected) in [
+        // The others are still there.
+        (
+            "",
+            "a: {at: 1s, who: {of: g, profile: [cheap, rich]}, do: register}, \
+             b: {at: 9s, who: CHEAP, do: deregister}, \
+             c: {at: 20s, who: {of: g, profile: rich}, do: deregister}"
+                .to_owned(),
+            None,
+        ),
+        // Only the others are not registered.
+        (
+            "",
+            format!("{start}, b: {{at: 9s, who: {{of: g, profile: rich}}, do: open_session}}"),
+            Some("g with the profile rich is not registered, so it cannot open a session"),
+        ),
+        // Only the others would wait for longer than the run takes.
+        ("", start.to_owned(), None),
+        // Nobody else has registered before.
+        (
+            "",
+            format!("{start}, b: {{at: 2s, who: {{of: g, profile: sliced}}, do: register}}"),
+            Some("the run stops before all of these phones open their data sessions"),
+        ),
+        // Only the others have no way to the server.
+        (
+            "",
+            format!(
+                "{start}, b: {{at: 2s, who: CHEAP, do: open_session}}, \
+                 c: {{at: 9s, who: CHEAP, do: ping, server: game}}"
+            ),
+            None,
+        ),
+        // Only the others open a session early enough for the stream.
+        (
+            stream,
+            "a: {at: 1s, who: {of: g, profile: [cheap, rich]}, do: register}, \
+             b: {at: 2s, who: CHEAP, do: open_session}, \
+             c: {at: 50s, who: {of: g, profile: rich}, do: open_session}"
+                .to_owned(),
+            Some(
+                "the run is too short for the stream video: only about 1% or less of these phones begin \
+                 it before the end. A longer run, an earlier data session or a shorter `every` helps",
+            ),
+        ),
+    ] {
+        let by_profile = messages(keys, &timeline, "{of: g, profile: cheap}");
+        assert_eq!(Vec::from_iter(expected), by_profile, "{timeline}");
+        let by_contract = messages(keys, &timeline, "{contract: basic}");
+        assert_eq!(by_contract, by_profile, "{timeline}");
+    }
 }
 
 /// Nobody gets another contract because somebody else comes.

@@ -44,7 +44,7 @@ limits:
     n2: {delay: 5ms}
     n3: {rate: 10Gbps, delay: 5ms, queue: 5MB}
   functions:
-    amf: {at_once: 4, time: 1ms, times: {InitialUEMessage: 5ms}, queue: 5000}
+    amf: {at_once: 4, time: 1ms, times: {InitialUeMessage: 5ms}, queue: 5000}
     upf: {user_plane: {packets: 1000000, rate: 10Gbps, queue: 5MB}}
 
 gnbs:
@@ -70,7 +70,8 @@ timeline:
 - **`change_limits` is a new word of the [timeline](0020-one-timeline.md#what).** A gNB as `who` means its cell, a
   link is named as for a fault, and a core function by its name. The keys are those above. A share, such as `"50%"`,
   is of what holds without any step, so two steps do not multiply. It is refused where there is no limit, while a
-  number can also set a new one. `for` and `undo` work. It counts as a fault only with `fault: true`, and then [labels
+  number can also set a new one. For a function, a share in `time` also counts for `times`, and anything else holds for
+  every message, so a step has no `times`. `for` and `undo` work. It counts as a fault only with `fault: true`, and then [labels
   what it does](#labels).
 - **A change does not lose what already waits.** Those messages go on at the new speed, also if the queue is now too
   long. Only new ones have to fit. When `phones` falls, nobody has to leave.
@@ -302,7 +303,8 @@ hold, it is the newest of them. What follows from them has it too, by its causes
 
 - **This is the one exception to labels that [come from causes alone](0020-one-timeline.md#what-the-recording-says).**
   The cause of such a row stays the message, because a row has one cause, and a message has many limits on its way.
-  The rows for the rates of [contracts](0023-contracts.md#who-enforces-a-rate) work in the same way.
+  The rows for the rates of [contracts](0023-contracts.md#who-enforces-a-rate) work in the same way, but only the
+  newest step counts for them, whether it is a fault or not, because it alone sets the rate.
 - **A message that only waits gets no label from this.** Its `received` row names the limit and the steps.
 - **A refusal gets none either.** It names the limit, and the row `Full` of the limit has the label.
 - **After `Undone`, new rows get no such label**, also if the queue is still full from before.

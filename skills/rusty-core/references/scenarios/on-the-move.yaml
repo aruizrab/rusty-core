@@ -32,7 +32,6 @@ groups:
     gnbs: [west, east]
     area: {from: {x: 50, y: 20}, to: {x: 60, y: 22}} # A bus stop.
     open_session_after: 1s
-    device: camera
     traffic:
       video: # 8 Mbit/s for each phone
         every: {each_time: {from: 0s, to: 20ms}}

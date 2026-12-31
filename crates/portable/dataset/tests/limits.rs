@@ -2,7 +2,7 @@
 
 use std::{collections::BTreeMap, num::NonZeroU64, time::Duration};
 
-use rusty_core_dataset::Rows;
+use rusty_core_dataset::{History, Rows};
 use rusty_core_node::{NodeId, Observer, RunEvent, Time};
 use rusty_core_scenario::Scenario;
 use rusty_core_setup::{
@@ -536,5 +536,113 @@ fn the_tables_name_the_flow_that_was_full() {
             let seconds = [first, last].map(|time| time / 1_000_000_000);
             assert!(seconds[0] >= 10 && seconds[1] <= 20, "{what:?} {seconds:?}");
         }
+    }
+}
+
+/// Only the newest step has an effect on a rate, so a row does not have the label of an older fault then.
+#[test]
+fn a_row_names_the_step_that_sets_the_rate() {
+    let steps = "timeline:
+  mistake: {at: 10s, for: 20s, who: pcf, do: change_policy, slice: \"1\", session_rate: {downlink: 400kbps}, fault: true}
+  repair: {at: 15s, for: 10s, who: pcf, do: change_policy, slice: \"1\", session_rate: {uplink: 9Mbps, downlink: 800kbps}}
+  start: {at: 1s, who: [camera, upload], do: register}
+  other: {at: 16s, for: 5s, who: pcf, do: change_policy, slice: \"1\", session_rate: {uplink: 8Mbps}}
+capture:";
+    let (before, rest) = RATES.split_once("timeline:").unwrap();
+    let (_, after) = rest.split_once("capture:").unwrap();
+    let scenario = Scenario::parse(&format!("{before}{steps}{after}")).unwrap();
+    let mut simulation = Simulation::new(&scenario).unwrap();
+    let mut watch = Watch {
+        rows: Rows::new(simulation.steps.clone(), places(&scenario)),
+        names: simulation.names.clone(),
+        said: Vec::new(),
+    };
+    simulation
+        .sim
+        .run_until(Time::from_nanos(40_000_000_000), &mut watch);
+    let mut found = BTreeMap::<_, (u64, u64)>::new();
+    for row in &watch.said {
+        if row.kind == "limit" && row.data["slice"] == "1" {
+            let second = row.time_ns / 1_000_000_000;
+            let kind = (row.data["steps"].to_string(), row.label.is_some());
+            let (_, last) = found.entry(kind).or_insert((second, second));
+            *last = second;
+        }
+    }
+    let of = |step: &str, has_label| ((format!("[\"{step}\"]"), has_label), ());
+    let expected = [of("mistake", true), of("repair", false)];
+    assert!(
+        found.keys().eq(expected.iter().map(|(kind, ())| kind)),
+        "{found:?}"
+    );
+    let repaired = found[&expected[1].0];
+    assert!(repaired.0 >= 15 && repaired.1 < 25, "{found:?}");
+}
+
+/// Reads the rows from an event on, and only follows what comes before it.
+struct Late {
+    history: History,
+    names: BTreeMap<NodeId, String>,
+    from: u64,
+    rows: Vec<(u64, Option<String>)>,
+}
+
+impl Observer<AnyNode> for Late {
+    fn event(&mut self, event: &RunEvent<'_, Message, Timer, Event>) {
+        let id = event.id.as_u64();
+        if id < self.from {
+            self.history.follow(event);
+            return;
+        }
+        let row = self.history.next(event, &self.names).expect("a row");
+        self.rows.extend(row.map(|row| (id, row.content.data)));
+    }
+}
+
+/// What waited when somebody begins to read says so when it arrives, and nothing else does.
+#[test]
+fn rows_say_what_waited_before_somebody_read_them() {
+    let yaml = include_str!("../../../../scenarios/traffic.yaml");
+    let scenario = Scenario::parse(yaml).unwrap();
+    let read = |from| {
+        let mut simulation = Simulation::new(&scenario).unwrap();
+        let nodes = simulation.sim.nodes();
+        let mut gnbs = nodes.filter(|(_, node)| matches!(node, AnyNode::Gnb(_)));
+        let limits = CellLimits {
+            downlink: None,
+            uplink: NonZeroU64::new(5_000_000),
+            delay: Duration::ZERO,
+            queue: Some(100_000),
+            phones: None,
+        };
+        let cells = BTreeMap::from([(gnbs.next().unwrap().0, limits)]);
+        drop(gnbs);
+        let limits = NetworkLimits {
+            cells,
+            ..NetworkLimits::default()
+        };
+        simulation.limit(&limits, Duration::from_millis(100));
+        let mut late = Late {
+            history: History::new(&scenario, &simulation),
+            names: simulation.names.clone(),
+            from,
+            rows: Vec::new(),
+        };
+        let end = Time::from_nanos(10_000_000_000);
+        simulation.sim.run_until(end, &mut late);
+        late.rows
+    };
+    let all = read(0);
+    let waited = all.iter().filter(|(_, data)| {
+        let data = data.as_deref();
+        data.is_some_and(|data| data.contains("\"waited\":{"))
+    });
+    let waited: Vec<u64> = waited.map(|(id, _)| *id).collect();
+    assert!(waited.len() > 10, "{waited:?}");
+    let first = all[0].0;
+    for from in waited.iter().step_by(waited.len() / 8 + 1) {
+        assert!(*from > first);
+        let rest: Vec<_> = all.iter().filter(|(id, _)| id >= from).cloned().collect();
+        assert_eq!(read(*from), rest);
     }
 }

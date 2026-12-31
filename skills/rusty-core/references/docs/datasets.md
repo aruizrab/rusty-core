@@ -21,7 +21,9 @@ breaks messages.
 | File | Holds | Written |
 |---|---|---|
 | `scenario.yaml` | A copy of the scenario file | By `sim` |
-| `snapshot.json` | [What somebody added](#runs-that-somebody-changed) to the run, and where the run was at the end of the recording | If anything was added |
+| `scenario-full.yaml` | The same scenario with the values of its [presets](presets.md) written out | By `sim`, if the scenario uses presets |
+| `snapshot.json` | [What somebody added](#runs-that-somebody-changed) to the run, and where the run was at the end of the recording | If anything was added, or if this is [a part of a run](#a-part-of-a-run) |
+| `start.json` | [What there was](#a-part-of-a-run) when the recording started | If something had happened before |
 | `configuration.yaml` | A copy of the [configuration](run.md#configuration), and never of the keys | By `run` |
 | `events.parquet` | [Everything that happened](#events), as a table | Always, unless `tables` in `capture` leaves it out |
 | `events.jsonl` | The same table as lines of JSON | If `tables` in `capture` has `jsonl` |
@@ -53,6 +55,11 @@ command prints the checksum of the manifest at the end. If it is the same as
 before, so is every file but `host.json`, which the manifest leaves out for this
 reason.
 
+A scenario that uses [presets](presets.md) is there a second time, as `scenario-full.yaml`: each profile has all of its values
+and says with `based_on` which preset they come from. Presets that a group names directly are profiles there too. This
+file has the same hash and gives the same events, so you can see what each phone was without looking up a preset. The
+manifest is another one, because the files of the two recordings differ.
+
 CI runs a ping through the core twice as a native program and once as wasm, as a browser would,
 and compares every event and every file but `host.json`. If this check fails, it
 prints the first event that differs, or the first file if all events are the same. It
@@ -70,6 +77,8 @@ Parquet files also depend on the program that writes them, so its version is fix
 | `replaced_identities` | `true` if the permanent identities are [not the real ones](run.md#what-a-recording-says-about-people). Otherwise this key is missing |
 | `hidden_user_packets` | `true` if the packets of phones are zeros. Otherwise this key is missing |
 | `parent` | Only of a [fork](playing.md#fork): `snapshot`, the SHA-256 of the snapshot that it comes from, as `save` wrote it, and `until`, up to when both runs are the same: the time (`time_ns`) and the number of the first event that can differ (`next_event`) |
+| `started` | Only if [something had happened before](#a-part-of-a-run) the recording: the time (`time_ns`) and the number of the first event that can be in it (`next_event`) |
+| `ended` | Only if the recording [ended while the run could go on](#a-part-of-a-run): the time, and the number that the next event would have had, as in `started` |
 | `stopped` | Only if somebody [stopped the run](playing.md) before its scenario ended: the time (`time_ns`), and the number that the next event would have had (`next_event`). `sim` runs further, so it gives another dataset |
 | `reached_limit` | Only if the recording ended because of a [limit](#runs-with-limits): which one, and how much it allowed, such as `{"events": 1000}` |
 | `changes` | Only if somebody [added something](#runs-that-somebody-changed) to the run: how often. The `scenario` is then the one from the start, and alone gives another dataset |
@@ -89,7 +98,7 @@ Whoever starts a run can [limit it](scenarios.md#limits). If a run or its record
 | `recording_octets` | The size of the recording. `sim`, `batch`, `play` and [`run`](run.md) look at it from time to time, so files can be larger |
 
 If the run itself could not go on, the manifest has `stopped` too, and the dataset is [not valid](#is-the-dataset-valid), because the
-scenario did not end. In `run`, only the recording ends, and what it has is complete.
+scenario did not end. If only its recording ended, it has `ended` or, from `run`, neither, and what it has is complete.
 
 ### Runs that somebody changed
 
@@ -104,7 +113,48 @@ So this gives the same dataset again, with the same version of Rusty Core:
 rusty-core restore runs/changed/snapshot.json runs/again </dev/null
 ```
 
-`scenario.yaml` is still the scenario from the start, and `sim` with it gives a run without the changes.
+`scenario.yaml` is still the scenario from the start, and `sim` with it gives a run without the changes. The same goes for
+`scenario-full.yaml`: what was added is only in the snapshot, with [presets](presets.md) by their names, whose values never change.
+
+### A part of a run
+
+With [`play`](playing.md), a recording can start and end at any moment while the run goes on. From its start to its end it has
+the same events, labels and messages as a recording of the whole run, also in `n1-decrypted.pcapng`. What happened before is
+missing, so:
+
+- **`start.json` says what there was,** and the numbers that later messages and events call it by. Each node knows only its own part,
+  and one can still have what another has already let go, so there is a list for each kind. TEIDs are hexadecimal text, as in the event table. The file has the place of the start (`time_ns` and
+  `next_event`) and these lists. A key is missing if nobody knows it.
+  - `nodes` has everything but phones, each with its name (`node`) and the `number` that `data` in the event table calls it. A
+    node on N3 or N4 also has its `address`, and a gNB says whether the AMF had accepted it (`ready`) and [where it is](#where-phones-are) (`antenna`).
+  - `phones` has each phone with its `node`, `number` and `supi`, whether it takes itself for `registered`, and its `gnb`, or the
+    last one. `gutis` are the temporary identities that the phone or the AMF uses for it. A phone that has
+    [vanished](scenarios.md#phones-that-vanish) and is still away has `vanished: true`. `data_sessions` has the `number`, `address`,
+    `data_network` and `slice` of each session, as the phone knows it.
+  - `connections` has each `phone` at a `gnb`, as this gNB or the AMF knows it: the numbers that N2 calls it by, those of Xn while it goes from one gNB
+    to another over Xn, and the tunnels on N3 of its `data_sessions` at the gNB. A phone that changes its gNB can have two, because the new gNB prepares one before the phone
+    arrives, and the old one ends later. In `from_gnb_teid` the new gNB gets what still reaches the old one. A connection also stays
+    for a moment after its phone is gone. `phone` is missing if neither the gNB nor the AMF knows who it is.
+  - `passed_on` has the tunnels in which packets still reach the old `gnb` of a `phone` (`gnb_teid`), and where that one sends them:
+    `to` the new gNB, or to a UPF that knows the way.
+  - `network_sessions` has each data session of an `smf`, or of a UPF for this SMF: whose it is (`phone`, `number`), its `address`,
+    `data_network` and `slice`, what the functions of the core call it between them (`context`), and what N4 does (`n4`), with the tunnels in which the UPF gets
+    its packets (`upf_teids`) and sends them `to_gnbs`. It belongs to the entry in `phones` with the same `phone`, `number` and `address`. If there is none, the phone
+    does not know of it yet or any more, or never learned of it. After its end, a session has no `context`, and stays until the UPF has deleted it. If the SMF has
+    restarted and the UPF does not know that yet, only the `address` says whose it was. If only the AMF still thinks that the SMF has a session, there is neither `address` nor `n4`.
+- **What was just under way is not listed.** An answer can have the `id` of a question from before, the AUSF the number of an authentication that had
+  begun, and a phone on its way to another gNB arrives with an `identity` from there.
+- **A PCF can name a session that nobody else has any more,** after restarts of both the SMF and the AMF. Its messages say whose it is (`supi`,
+  `session`), as they do for the number of each policy, which `start.json` does not have.
+- **`cause` and `label` can name events that are not there.** Their numbers are lower than `next_event` in `started`. The same goes for
+  `timer`.
+- **`keys.json` has the authentications that still matter.** These are the ones with whose keys a phone can still protect messages.
+- **The first [measurements](#measurements) can cover time before the start,** because each is about a whole interval. For the same
+  reason there are none of the interval in which the recording ended. Counters in `metrics.txt` begin at 0 with the recording.
+- **Captures begin like those of a new association,** so the numbers of SCTP start at 1.
+
+`snapshot.json` leads to the rest: [`restore`](playing.md#save-and-restore) with it and a new directory records the run from its
+beginning up to where this recording ended.
 
 ## Is the dataset valid
 
@@ -136,10 +186,15 @@ many there are.
 
 | Check | Fails if |
 |---|---|
-| `recording` | Somebody [stopped the run](playing.md) or it reached a [limit](#runs-with-limits) before its scenario ended, or a [capture](#capture) has not as many messages as the event table has `sent` rows on its interface, apart from `N2Lost`, which [is no real message](#events) |
+| `recording` | Somebody [stopped the run](playing.md) or it reached a [limit](#runs-with-limits) before its scenario ended, or a [capture](#capture) has not as many messages as the event table has `sent` rows on its interface, apart from `N2Lost`, which [is no real message](#events), or the table of [phones](#phones) has not as many rows as the run has phones |
 | `steps` | A [step](scenarios.md#steps) of the timeline, or one of its rounds or stages, never began or did not reach everyone whom it was for, except in a later round of a step that repeats [without `times`](scenarios.md#steps-that-repeat), or it had [nobody](scenarios.md#who-does-a-step) to do it, or a phone said that it could not do what it was told, such as sending a ping without a data session |
 | `faults` | A step that goes [wrong](scenarios.md#faults) struck nothing, also with `fault: false`. One that is `optional` may do that. A `disconnect` of a gNB that has not set up its association again strikes nothing |
 | `outcome` | At the end, something is not as it [should be](scenarios.md#run). A stopped run has no such end, so this is `not_checked` |
+
+That a recording is only [a part of a run](#a-part-of-a-run) does not make it invalid. What went wrong before it started is not
+held against it, nor is a step that never began or a fault that struck nothing, if its time was over by then. A fault that struck
+before has struck. If it ended while the run could go on, nobody knows what comes, so
+`faults` and `outcome` are `not_checked`, and `steps` only looks at what phones could not do and at steps that had nobody.
 
 With `optional: true`, a step is fine that never ran, was cut short, or had nobody to do it. The same is true for the steps
 that wait for it.
@@ -147,14 +202,18 @@ that wait for it.
 What a phone could not do is only a `note` if something that had happened by then can be why:
 
 - A fault had struck, anywhere in the network.
+- The network had [limits](scenarios.md#limits-of-the-network), from the start or because of a step that had begun.
 - The phone had [misbehaved](scenarios.md#misbehaving-phones) since it was last told to register, or at that moment. That it had nothing
   to replay still counts.
 - Its slice had [gone away](scenarios.md#slices-that-go-away), in any tracking area.
 
+A phone that wanted to use its data session at a gNB that its [UPF](scenarios.md#upfs-and-servers) does not reach
+is always a `note` too, with the packets that it missed there, unless the data session has ended since. That is why it has less traffic than others.
+
 A burst of [traffic](scenarios.md#traffic) that a phone could not send is always a `note`. Nobody tells a phone to
 send one.
 
-With steps that interfere with messages or nodes, as [faults](scenarios.md#faults) do, nobody can say how the run
+With limits, or steps that interfere with messages or nodes, as [faults](scenarios.md#faults) do, nobody can say how the run
 should end, so what differs at the end is a `note` too. A step that never ran and a fault that struck nothing
 make the dataset invalid also then, unless they are `optional`. Phones whose `subscription` is not `valid` are expected to be unable, so nothing is said
 about them.
@@ -274,7 +333,8 @@ it while it is away. On the radio, the message `Silence` is not a real one: it s
 
 `name` of a `step` is `Began`, `Undone`, `NeverBegan` or `CutShort`, or `NextRound` or `NextStage` for each later
 [round](scenarios.md#steps-that-repeat) or [stage](scenarios.md#many-phones-in-one-step). `data` has the name of the step in
-the scenario as `step`, and whether it is a `fault`. `node` is `timeline`, or the NSSF or PCF if something of theirs is undone.
+the scenario as `step`, and whether it is a `fault`. `node` is `timeline`, or the NSSF or PCF if something of theirs is undone, or the gNB if it is
+about the limits of its cell.
 For phones that [vanish](scenarios.md#phones-that-vanish), each one that comes back has an `Undone` of its own.
 What the step makes nodes do has the row of its part as its cause, so the rows with this cause also say who did it. A step that
 is over at once, or only at the end of the run, has no row with `Undone`. Nor has one that ends while a
@@ -347,7 +407,7 @@ the phones that the scenario lists, then those of each group by their numbers.
 | `supi` | Text | Its permanent identity |
 | `group` | Text | Its group, if it is in one |
 | `profile` | Text | Its [profile](scenarios.md#profiles), if it has one |
-| `preset` | Text | Always empty for now. Presets will come with [#717](https://github.com/aruizrab/rusty-core/issues/717) |
+| `preset` | Text | The [preset](presets.md) on which its profile builds, such as `simple_phone/1`, if there is one |
 | `values` | JSON | What the seed decided for this phone once and for the whole run, by the key in the scenario. That is whether it sends `real_packets`, if just a share of its group does; its `position` if it stays at a random place, in centimeters to the east (`x`) and north (`y`); and the numbers of its [traffic](scenarios.md#traffic) that it drew once, by the way to each, such as `traffic/video/downlink/rate`: times in nanoseconds, sizes in octets, rates in bits per second |
 
 This counts the messages that phones of each profile sent:
@@ -358,14 +418,14 @@ FROM 'runs/first/events.parquet' JOIN 'runs/first/phones.parquet' ON node = phon
 WHERE kind = 'sent' GROUP BY profile;
 ```
 
-Phones that were [added to a live run](control-api.md#calls) are not in it. `rusty_core.schema` in the metadata of
+Phones that were [added to a live run](control-api.md#calls) come at the end: again those with a name of their own, then
+those of each group. Phones that have left are still in it. `rusty_core.schema` in the metadata of
 the Parquet file is the version of its columns, always 1 for now.
 
 ### Limits
 
-Cells and links can carry only so much, if they have limits. No scenario can set them yet
-([#849](https://github.com/aruizrab/rusty-core/issues/849)). Then messages wait for each other, and rows of the kind
-`limit` say what happens because of that. `limit` in `data` says which one it is:
+Cells and links can carry only so much, if a scenario [sets limits](scenarios.md#limits-of-the-network). Then messages wait for each
+other, and rows of the kind `limit` say what happens because of that. `limit` in `data` says which one it is:
 
 - **In a cell:** `Downlink` to the phones, `Uplink` from them, or `Phones`, the number of phones that can be connected.
   `node` is the gNB.
@@ -380,8 +440,12 @@ Cells and links can carry only so much, if they have limits. No scenario can set
 | `Full` | Something was dropped, or has waited for too long, or a phone was turned away | None |
 | `Free` | That is over: nothing waits any more, or a phone can connect again | None |
 
+While steps with [`change_limits`](scenarios.md#limits-that-change) hold for the limit, `steps` in `data` has their
+names. If one of them is a fault, the rows `Dropped`, `SentAgain`, `Full` and `Free` have its [label](#labels).
+
 There is no row for each message that waits. Instead, `data` in the row where it arrives has `waited`: for how many
-nanoseconds, for each limit. That is the time that it lost to others, and not what it takes alone.
+nanoseconds, for each limit. That is the time that it lost to others, and not what it takes alone. `steps` names the steps that held for these
+limits. This alone gives no label.
 
 A burst that stands for many packets can arrive in parts. Each has a `received` row of its own with the same `cause`,
 and says in `stands_for` how many packets it is and how many of the burst came `before`. `over_ns` is how long it took
@@ -389,6 +453,10 @@ at its last limit, because its packets went one after the other. The part arrive
 
 A gNB reports `PhoneRejected` for each phone that it turns away. If it has no room, `wait` says how many seconds the
 phone has to wait.
+
+A phone can drop a connection and connect to the same gNB again while something from the old connection is still on its
+way. So the first message of the new one has a number, `attempt` in `data`, and the gNB first answers `Heard` with it on
+`radio`. The phone ignores whatever arrives before that.
 
 ### Where phones are
 
@@ -434,12 +502,14 @@ them. It leads to a row of one of these kinds:
 
 - a `fault` row, with the name of the step in `data`
 - the row in which a phone reports that it `Misbehaves`, with how it does in `data`
-- a `step` row, with the name of the step in `data`, if another step is a fault, such as a `withdraw_slice` with
-  `fault: true`, or if a fault is undone
+- a `step` row, with the name of the step in `data`, if another step is a fault, such as a `withdraw_slice` or
+  `change_limits` with `fault: true`, or if a fault is undone
 
 A step with `fault: false` gets no labels.
 
-Labels come from causes alone. The label of a row is, in this order:
+Labels come from causes. The only exception are the rows `Dropped`, `SentAgain`, `Full` and `Free` of a
+[limit](#limits) that a step with `change_limits` and `fault: true` changes: until it is undone, they lead to the `step`
+row in which it began, or the newest of several. The label of any other row is, in this order:
 
 1. its `cause`, if that is a `fault` row, or a `step` row of the third kind above
 2. a `Misbehaves` row before it with the same `cause`, because a phone reports this first and then
@@ -571,7 +641,7 @@ prometheus --config.file=runs/prometheus.yml --storage.tsdb.path=runs/prometheus
 
 A name is made of `fivegs`, what is measured, and the name of the measurement in lower case, such as
 `fivegs_amffunction_rm_reginitreq_total`. [Open5GS](https://open5gs.org) does it the same way.
-A counter goes on over the whole run, so ask for the `rate` or `increase` of it. Labels are `node`, and
+A counter goes on over the whole recording, so ask for the `rate` or `increase` of it. Labels are `node`, and
 `snssai` for the slice or `cause`.
 
 A core in real time also [answers Prometheus while it runs](run.md#prometheus).
