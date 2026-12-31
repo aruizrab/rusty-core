@@ -28,7 +28,8 @@ struct Log {
     turned_away: BTreeSet<Supi>,
     /// The phones that got into it, now or earlier.
     admitted: BTreeSet<Supi>,
-    sessions_refused: usize,
+    /// The phones that got no session, also if they asked more than once.
+    sessions_refused: BTreeSet<Supi>,
     /// How many phones and sessions went on without an answer.
     not_counted: [usize; 2],
     messages: usize,
@@ -46,7 +47,7 @@ impl Observer<AnyNode> for Log {
             }
             EventKind::Reported(Event::Nsacf(nsacf::Event::Full { member, .. })) => {
                 if member.session.is_some() {
-                    self.sessions_refused += 1;
+                    self.sessions_refused.insert(member.supi);
                 } else {
                     self.turned_away.insert(member.supi);
                 }
@@ -92,7 +93,7 @@ fn a_full_slice_takes_others_when_some_have_left() {
     assert_eq!(log.most, [6, 8]);
     assert_eq!(log.registered.len(), 10);
     assert_eq!(log.turned_away.len(), 4);
-    assert_eq!(log.sessions_refused, 4);
+    assert_eq!(log.sessions_refused.len(), 4);
     // Two of the four are not among those who left, and got in later.
     assert_eq!(log.turned_away.intersection(&log.admitted).count(), 2);
 }
