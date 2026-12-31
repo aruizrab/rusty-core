@@ -19,6 +19,9 @@ updates:
     ignore:
       # Pinned only for oxirush-pfcp, which says which version it needs. So it changes together with that one, by hand.
       - dependency-name: oxirush-utils
+      # Its crates lack the license files that our releases need, see #998. A later version may have them.
+      - dependency-name: mimalloc
+        versions: ["3.7.3"]
   - package-ecosystem: npm
     directory: /console
     schedule:
