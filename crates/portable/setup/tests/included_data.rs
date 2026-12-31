@@ -64,7 +64,7 @@ impl Observer<AnyNode> for Log {
                 | pcf::Event::DataAdded { .. }
                 | pcf::Event::DataTaken { .. }
                 | pcf::Event::PeriodBegan { .. }),
-            )) => self.data.push((seconds, *said)),
+            )) => self.data.push((seconds, said.clone())),
             EventKind::Reported(Event::Phone(ue::Event::TrafficReceived { amount, .. })) => {
                 let of_phone = self.received.entry(event.node).or_default();
                 let second = event.time.since(Time::ZERO).as_secs();
@@ -125,7 +125,8 @@ impl Run {
         )]
         let second = |seconds: f64| seconds as u64;
         let said = self.log.data.iter();
-        said.map(|(at, event)| (second(*at), *event)).collect()
+        said.map(|(at, event)| (second(*at), event.clone()))
+            .collect()
     }
 }
 
@@ -259,7 +260,12 @@ fn steps_reach_phones_that_are_off() {
             included: 45_000,
         },
     ];
-    let said: Vec<_> = run.log.data.iter().map(|(_, event)| *event).collect();
+    let said: Vec<_> = run
+        .log
+        .data
+        .iter()
+        .map(|(_, event)| event.clone())
+        .collect();
     assert_eq!(said, expected);
 }
 

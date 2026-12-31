@@ -824,7 +824,7 @@ fn phones_vanish_and_come_back() {
             (
                 "1s",
                 "`for` only belongs to `vanish`, `drop`, `delay`, `change`, `duplicate`, \
-                 `withdraw_slice`, `change_policy` and `change_limits`",
+                 `withdraw_slice`, `change_policy`, `split_traffic` and `change_limits`",
             ),
         ],
     );

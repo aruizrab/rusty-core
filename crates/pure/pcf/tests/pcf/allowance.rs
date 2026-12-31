@@ -1,6 +1,6 @@
 //! Phones whose contract includes an amount of data.
 
-use rusty_core_codec::sbi::npcf::Monitoring;
+use rusty_core_codec::sbi::npcf::{FailureCode, Monitoring};
 use rusty_core_pcf::{Allowance, Then};
 
 use super::*;
@@ -183,6 +183,7 @@ impl Network {
         let operation = UpdateSmPolicy {
             policy,
             used: vec![used(key, octets)],
+            failed: None,
         };
         let mut log = self.send(
             SMF,
@@ -351,6 +352,36 @@ fn the_end_of_a_session_can_use_up_the_data() {
     assert_eq!(network.end(first.reference, 1, 7), (Ok(()), vec![], vec![]));
     assert_eq!((network.sessions(), network.reporting()), (0, 0));
     assert!(network.open(5).0.is_stopped);
+}
+
+/// An SMF says that a rule has no effect while it repeats a report whose number is lower.
+#[test]
+fn a_report_about_a_rule_does_not_hide_one_about_usage() {
+    let mut network = Network::allowing(allowance(Then::Stop));
+    let policy = network.open(5).0.reference;
+    let operation = UpdateSmPolicy {
+        policy,
+        used: Vec::new(),
+        failed: Some(FailureCode::DnaiSteeringError),
+    };
+    let id = RequestId(2);
+    let request = npcf::Message::UpdateSmPolicy(Request { id, operation });
+    let log = network.send(SMF, request);
+    let expected = Some(Monitoring {
+        key: 1,
+        threshold: 1000,
+        number: 2,
+    });
+    let answer = Response {
+        id,
+        result: Ok(Counting {
+            monitoring: expected,
+        }),
+    };
+    let answer = npcf::Message::UpdateSmPolicyResponse(answer);
+    assert_eq!((log.sent, log.reported), (vec![(SMF, answer)], vec![]));
+    let used = network.report_as(RequestId(1), policy, 1, 300);
+    assert_eq!(used, (Ok(monitoring(1, 700)), vec![], vec![]));
 }
 
 /// The SMF repeats a report if the answer is lost. A late copy of an older one counts just as little.
@@ -583,6 +614,7 @@ fn a_policy_counts_before_the_slower_rate() {
     let operation = UpdateSmPolicy {
         policy,
         used: vec![used(1, 1000)],
+        failed: None,
     };
     let request = Request { id, operation };
     let mut log = network.send(SMF, npcf::Message::UpdateSmPolicy(request));
@@ -629,7 +661,7 @@ fn the_whole_phone_gets_slower() {
     };
     let subscribed = Some(subscribed().ambr);
     assert_eq!(ask(&mut network, subscribed), subscribed);
-    let log = network.send(OPERATOR, take);
+    let log = network.send(OPERATOR, take.clone());
     assert_eq!(limits(log), [(OTHER_SMF, Some(slower))]);
     assert_eq!(ask(&mut network, subscribed), Some(slower));
     // The limit for all phones counts before it.
@@ -655,7 +687,7 @@ fn the_whole_phone_gets_slower() {
     assert_eq!(limits(log), []);
     // Without a limit there is nothing to decide.
     assert_eq!(ask(&mut network, None), None);
-    assert_eq!(limits(network.send(OPERATOR, take)), []);
+    assert_eq!(limits(network.send(OPERATOR, take.clone())), []);
 
     // Only the sessions get slower.
     let mut network = Network::allowing(allowance(Then::SlowDown {
@@ -730,7 +762,7 @@ fn a_new_phone_can_be_added() {
     let Some((_, npcf::Message::CreateSmPolicyResponse(answer))) = answer.sent.first() else {
         panic!("{:?}", answer.sent);
     };
-    let policy = answer.result.unwrap();
+    let policy = answer.result.as_ref().unwrap();
     assert_eq!(
         without_number(policy.monitoring),
         monitoring(1, 500).monitoring
@@ -759,7 +791,9 @@ fn the_latest_decision_has_the_highest_number() {
     let mut network = Network::allowing(allowance(Then::Stop));
     let numbers = |log: &Log| -> Vec<(u64, u64)> {
         let sent = log.sent.iter().map(|(_, message)| match message {
-            npcf::Message::CreateSmPolicyResponse(response) => response.result.unwrap().monitoring,
+            npcf::Message::CreateSmPolicyResponse(response) => {
+                response.result.as_ref().unwrap().monitoring
+            }
             npcf::Message::UpdateNotify(notice) => notice.operation.counting.unwrap().monitoring,
             npcf::Message::UpdateSmPolicyResponse(response) => response.result.unwrap().monitoring,
             other => panic!("{other:?}"),
@@ -776,7 +810,7 @@ fn the_latest_decision_has_the_highest_number() {
     let npcf::Message::CreateSmPolicyResponse(answer) = &log.sent[0].1 else {
         panic!("{:?}", log.sent);
     };
-    let policy = answer.result.unwrap().reference;
+    let policy = answer.result.as_ref().unwrap().reference;
     let mut decided = numbers(&log);
     let change = Command::Change {
         slice: slice(1),
@@ -786,6 +820,7 @@ fn the_latest_decision_has_the_highest_number() {
     let operation = UpdateSmPolicy {
         policy,
         used: vec![used(1, 400)],
+        failed: None,
     };
     let report = npcf::Message::UpdateSmPolicy(Request {
         id: RequestId(51),

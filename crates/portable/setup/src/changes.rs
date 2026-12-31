@@ -2,6 +2,7 @@
 
 use std::collections::BTreeSet;
 
+use rusty_core_codec::sbi::npcf::SteeringRule;
 use rusty_core_nssf as nssf;
 use rusty_core_pcf as pcf;
 use rusty_core_types::{Gather as _, Snssai, Tac};
@@ -19,6 +20,7 @@ pub(crate) struct Changes {
     withdrawals: Vec<(u32, Snssai, Option<BTreeSet<Tac>>)>,
     policies: Vec<(u32, Snssai, pcf::Change)>,
     phone_rates: Vec<(u32, pcf::Limit)>,
+    splits: Vec<(u32, Snssai, Box<SteeringRule>)>,
 }
 
 /// What a step sets.
@@ -29,6 +31,28 @@ pub(crate) enum Setting {
     Policy(Snssai, pcf::Change),
     /// What all data sessions of a phone may use together.
     PhoneRate(pcf::Limit),
+    /// Some packets of the slice leave the network elsewhere.
+    Split(Snssai, Box<SteeringRule>),
+}
+
+/// What the PCF has only once, so that a step replaces what another one says.
+#[derive(PartialEq, Eq)]
+pub(crate) enum OfPcf {
+    Policy(Snssai),
+    PhoneRate,
+    Split(Snssai),
+}
+
+impl Setting {
+    /// `None` if it is not one of the PCF.
+    pub(crate) const fn of_pcf(&self) -> Option<OfPcf> {
+        match self {
+            Self::Away(..) => None,
+            Self::Policy(slice, _) => Some(OfPcf::Policy(*slice)),
+            Self::PhoneRate(_) => Some(OfPcf::PhoneRate),
+            Self::Split(slice, _) => Some(OfPcf::Split(*slice)),
+        }
+    }
 }
 
 impl Changes {
@@ -52,6 +76,12 @@ impl Changes {
                 self.phone_rates.push((step, *limit));
                 pcf::Command::LimitPhones(self.phone_rate()).into()
             }
+            Setting::Split(slice, rule) => {
+                self.splits.retain(|(other, ..)| *other != step);
+                self.splits.push((step, *slice, rule.clone()));
+                let (slice, rule) = (*slice, rule.clone());
+                pcf::Command::Split { slice, rule }.into()
+            }
         }
     }
 
@@ -74,6 +104,11 @@ impl Changes {
                 pcf::Command::LimitPhones(limit)
             };
             return (limit != before).then(|| command.into());
+        }
+        let mut splits = self.splits.iter();
+        if let Some(place) = splits.position(|(other, ..)| *other == step) {
+            let (_, slice, rule) = self.splits.remove(place);
+            return self.join(place, slice, &rule).map(Message::from);
         }
         let mut policies = self.policies.iter();
         let place = policies.position(|(other, ..)| *other == step)?;
@@ -113,6 +148,19 @@ impl Changes {
         })
     }
 
+    /// What the PCF has to know after a split of a slice ended that was at this place in the list.
+    fn join(&self, place: usize, slice: Snssai, rule: &SteeringRule) -> Option<pcf::Command> {
+        let mut others = self.splits.iter().enumerate().rev();
+        match others.find(|(_, (_, other, _))| *other == slice) {
+            None => Some(pcf::Command::Join { slice }),
+            Some((other, (.., before))) if other < place && **before != *rule => {
+                let rule = before.clone();
+                Some(pcf::Command::Split { slice, rule })
+            }
+            Some(_) => None,
+        }
+    }
+
     /// What is different for a slice now.
     fn policy(&self, slice: Snssai) -> pcf::Change {
         let changes = self.policies.iter();
@@ -136,7 +184,7 @@ impl Changes {
 
 #[cfg(test)]
 mod tests {
-    use rusty_core_codec::session::BitRate;
+    use rusty_core_codec::{sbi::npcf::Dnai, session::BitRate};
 
     use super::*;
 
@@ -235,6 +283,44 @@ mod tests {
         changes.begin(1, &b);
         changes.begin(0, &a);
         assert_eq!(changes.end(1), None);
+    }
+
+    #[test]
+    fn the_newest_split_counts() {
+        let rule = |place: &str| {
+            Box::new(SteeringRule {
+                flows: vec!["permit out ip from 192.0.2.1 to assigned".to_owned()],
+                place: Dnai(place.to_owned()),
+            })
+        };
+        let [one, two]: [Snssai; 2] = ["1", "2"].map(|slice| slice.parse().unwrap());
+        let split = |slice, place| {
+            let rule = rule(place);
+            Message::from(pcf::Command::Split { slice, rule })
+        };
+        let join = |slice| Message::from(pcf::Command::Join { slice });
+        let set = |slice, place| Setting::Split(slice, rule(place));
+
+        let mut changes = Changes::default();
+        assert_eq!(changes.begin(0, &set(one, "a")), split(one, "a"));
+        assert_eq!(changes.begin(1, &set(one, "b")), split(one, "b"));
+        // Another slice has its own.
+        assert_eq!(changes.begin(2, &set(two, "c")), split(two, "c"));
+
+        let mut newest_first = changes.clone();
+        assert_eq!(newest_first.end(1), Some(split(one, "a")));
+        assert_eq!(newest_first.end(0), Some(join(one)));
+        assert_eq!(newest_first.end(2), Some(join(two)));
+        assert_eq!(newest_first.end(2), None);
+
+        assert_eq!(changes.end(0), None);
+        assert_eq!(changes.end(1), Some(join(one)));
+
+        // Nothing changes if both say the same.
+        changes.begin(0, &set(one, "a"));
+        changes.begin(1, &set(one, "a"));
+        assert_eq!(changes.end(1), None);
+        assert_eq!(changes.end(0), Some(join(one)));
     }
 
     #[test]

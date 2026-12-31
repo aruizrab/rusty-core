@@ -311,6 +311,7 @@ With an uplink classifier (ULCL), a UPF splits the traffic of one session by whe
 - UPFs pass packets on over N9, with a capture: [#736](https://github.com/aruizrab/rusty-core/issues/736)
 - A session keeps its anchor when the phone moves away: [#737](https://github.com/aruizrab/rusty-core/issues/737)
 - ULCL, added and removed during a session: [#738](https://github.com/aruizrab/rusty-core/issues/738)
+- The ULCL begins and ends with the place of the phone: [#885](https://github.com/aruizrab/rusty-core/issues/885)
 - One UPF fails, and the others go on: [#739](https://github.com/aruizrab/rusty-core/issues/739)
 - A session gets a new address on a nearer UPF: [#767](https://github.com/aruizrab/rusty-core/issues/767)
 

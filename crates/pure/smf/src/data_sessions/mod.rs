@@ -10,6 +10,7 @@ mod quiet;
 mod relay;
 mod release;
 mod repeating;
+mod split;
 mod suspend;
 mod updates;
 mod usage;
@@ -49,6 +50,7 @@ use modification::{Notice, Policy};
 use relay::Relay;
 use release::Release;
 use repeating::Repeated;
+use split::Splits;
 use usage::Counting;
 
 /// All data sessions of an SMF, and what they need.
@@ -70,6 +72,8 @@ pub(crate) struct DataSessions {
     counting: Counting,
     /// What the SMF sends again until it is answered.
     repeated: BTreeMap<RequestId, Repeated>,
+    /// The packets that leave elsewhere, for sessions that have some.
+    splits: Splits,
     /// Names the next context or request.
     next_id: u64,
 }
@@ -265,6 +269,11 @@ impl Stage {
             } => (then_connect.as_ref()).is_none_or(|next| next.2 == Way::Moved),
             _ => false,
         }
+    }
+
+    /// Whether nobody has to answer before the session can go on.
+    const fn is_settled(&self) -> bool {
+        matches!(self, Self::Active | Self::Suspended)
     }
 
     /// Whether a gNB may have the session.
@@ -713,6 +722,7 @@ impl Smf {
             if let Some(old) = core::mem::replace(&mut session.timer, timer) {
                 ctx.cancel_timer(old);
             }
+            self.change_split(id, ctx);
         }
     }
 
@@ -875,6 +885,7 @@ impl Smf {
             // A copy of the registration that arrives long after this would bring the session back.
             self.was_answered(udm, registration, ctx);
         }
+        self.data_sessions.splits.remove(&id);
         let is_counted = self.stop_counting(id, ctx);
         if let Some(policy) = data.policy.as_ref().filter(|_| !is_counted) {
             self.delete_policy(policy.reference, Vec::new(), ctx);

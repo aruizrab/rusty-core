@@ -139,6 +139,7 @@ impl Pcf {
             is_stopped: self.is_stopped(supi),
             // Otherwise it says nothing about that.
             counting: monitoring.map(|_| Counting { monitoring }),
+            steering: self.steering.get(&known.slice).cloned(),
         };
         let message = npcf::Message::UpdateNotify(Request { id, operation });
         Some((known.smf, message))

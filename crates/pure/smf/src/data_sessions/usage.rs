@@ -17,6 +17,10 @@
 //! latest decision counts, by the number that the PCF gave it. Otherwise the UPF could go back to a
 //! threshold from before a report, and the phone would get more than it has.
 //!
+//! If some packets leave the network before the end of the session, the UPF there counts them, and only
+//! them. The PCF hears of the whole session (TS 23.501 §5.8.2.6.3), so the SMF adds up what the UPFs
+//! report at the same time.
+//!
 //! The rule for this does not name the gNB. So a handover or a sleep changes nothing about it.
 
 use alloc::{collections::BTreeMap, vec::Vec};
@@ -32,55 +36,102 @@ use rusty_core_codec::{
 use rusty_core_node::{Ctx, NodeId};
 use serde::{Deserialize, Serialize};
 
-use crate::{Event, NotSent, Smf, data_sessions::Stage, rules::PlaneChange};
+use crate::{
+    Event, NotSent, Smf,
+    data_sessions::Stage,
+    rules::{Counted, PlaneChange},
+};
 
 /// What the SMF knows about counting. Nothing for sessions that nobody wants counted.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct Counting {
-    /// By the session in the UPF that counts, until that is gone.
-    meters: BTreeMap<Seid, Meter>,
-    /// The same, for sessions that are not over yet.
-    of_context: BTreeMap<SmContextRef, Seid>,
-    /// The session of each report that the PCF has not answered.
-    reports: BTreeMap<RequestId, Seid>,
+    /// By the data session, until all that it had in UPFs is gone.
+    meters: BTreeMap<SmContextRef, Meter>,
+    /// The data session of each session in a UPF that counts.
+    of_plane: BTreeMap<Seid, SmContextRef>,
+    /// The same for each report that the PCF has not answered.
+    reports: BTreeMap<RequestId, SmContextRef>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 struct Meter {
-    context: SmContextRef,
     policy: SmPolicyRef,
-    /// What the UPF goes by, or will.
-    monitoring: Option<Monitoring>,
+    /// The UPFs that count: the one at the end of the session, and those where some packets leave
+    /// before that.
+    planes: Vec<Plane>,
     /// The report that the PCF has not answered.
     report: Option<RequestId>,
     /// What was used since then.
     waiting: Vec<Used>,
+    /// Whether the UPFs are deleting their sessions. The PCF hears of the rest and of the end together
+    /// (TS 29.512 §4.2.5.3).
+    is_ending: bool,
+    /// Whether the data session is over for the phone and the gNB too.
+    is_over: bool,
+}
+
+/// What counts in a UPF.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+struct Plane {
+    seid: Seid,
+    /// What the UPF goes by, or will.
+    monitoring: Option<Monitoring>,
     /// How many reports of the UPF have come. `None` once the UPF had to start a new rule, because it
     /// counts them anew then.
     received: Option<u32>,
     /// How many there are, once the UPF has deleted its session.
     total: Option<u32>,
-    end: Option<End>,
+    /// Whether the UPF has said all.
+    is_done: bool,
 }
 
-impl Meter {
+impl Plane {
+    const fn new(seid: Seid, monitoring: Option<Monitoring>) -> Self {
+        Self {
+            seid,
+            monitoring,
+            received: Some(0),
+            total: None,
+            is_done: false,
+        }
+    }
+
     /// Whether no more reports come. Only known after the end.
     fn has_all(&self) -> bool {
         self.total.is_some() && self.total == self.received
     }
 }
 
-/// The UPF is deleting its session. The PCF hears of the rest and of the end together
-/// (TS 29.512 §4.2.5.3).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-struct End {
-    /// Whether the UPF has said all.
-    is_counted: bool,
-    /// Whether the data session is over for the phone and the gNB too.
-    is_over: bool,
+impl Counting {
+    fn of_plane(&mut self, seid: Seid) -> Option<&mut Meter> {
+        self.meters.get_mut(self.of_plane.get(&seid)?)
+    }
+
+    fn plane(&mut self, seid: Seid) -> Option<&mut Plane> {
+        let mut planes = self.of_plane(seid)?.planes.iter_mut();
+        planes.find(|plane| plane.seid == seid)
+    }
+
+    /// Another UPF counts for a data session.
+    fn add_plane(&mut self, (id, policy): (SmContextRef, SmPolicyRef), plane: Plane) {
+        self.of_plane.insert(plane.seid, id);
+        let meter = self.meters.entry(id).or_insert_with(|| Meter::new(policy));
+        meter.planes.push(plane);
+    }
 }
 
 impl Meter {
+    const fn new(policy: SmPolicyRef) -> Self {
+        Self {
+            policy,
+            planes: Vec::new(),
+            report: None,
+            waiting: Vec::new(),
+            is_ending: false,
+            is_over: false,
+        }
+    }
+
     /// Adds what a UPF reported under a key.
     fn add(&mut self, used: Used) {
         let known = self.waiting.iter_mut().find(|known| known.key == used.key);
@@ -92,6 +143,16 @@ impl Meter {
     }
 }
 
+/// What each of several UPFs goes by, so that together they do not count much more than the threshold
+/// before one of them reports it.
+fn share(monitoring: Monitoring, upfs: usize) -> Monitoring {
+    let upfs = u64::try_from(upfs).unwrap_or(u64::MAX).max(1);
+    Monitoring {
+        threshold: monitoring.threshold.div_ceil(upfs),
+        ..monitoring
+    }
+}
+
 impl Smf {
     /// A UPF counts for a new session from the start.
     pub(super) fn start_counting(
@@ -100,19 +161,9 @@ impl Smf {
         policy: SmPolicyRef,
         monitoring: Option<Monitoring>,
     ) {
-        let meter = Meter {
-            context,
-            policy,
-            monitoring,
-            report: None,
-            waiting: Vec::new(),
-            received: Some(0),
-            total: None,
-            end: None,
-        };
+        let plane = Plane::new(seid, monitoring);
         let counting = &mut self.data_sessions.counting;
-        counting.meters.insert(seid, meter);
-        counting.of_context.insert(context, seid);
+        counting.add_plane((context, policy), plane);
     }
 
     /// The PCF wants to hear when so much was used, or nothing any more. What it said before that can
@@ -145,25 +196,25 @@ impl Smf {
         if matches!(session.stage, Stage::Creating { .. }) {
             return;
         }
-        let plane = session.anchor();
-        let Some((policy, seid)) = session.policy.as_deref_mut().zip(plane) else {
+        let Some(policy) = session.policy.as_deref_mut() else {
             return;
         };
         if policy.has_open_gates != policy.is_stopped {
             return;
         }
         policy.has_open_gates = !policy.is_stopped;
-        let change = PlaneChange::Gates {
-            is_open: policy.has_open_gates,
-        };
-        // Otherwise the session ends with the association.
-        if let Err(NotSent::Invalid(error)) = self.change_plane(seid, change, ctx) {
-            ctx.emit(|| Event::NotSent(error));
+        let is_open = policy.has_open_gates;
+        for seid in self.limiting(context) {
+            // Otherwise the session ends with the association.
+            let change = PlaneChange::Gates { is_open };
+            if let Err(NotSent::Invalid(error)) = self.change_plane(seid, change, ctx) {
+                ctx.emit(|| Event::NotSent(error));
+            }
         }
     }
 
-    /// Has the UPF count as the PCF wants. While the UPF still creates the session, that has to wait,
-    /// because it takes no changes yet.
+    /// Has the UPFs count as the PCF wants. While they still create the session, that has to wait,
+    /// because they take no changes yet.
     pub(super) fn change_counting(&mut self, context: SmContextRef, ctx: &mut Ctx<'_, Self>) {
         let Some(session) = self.data_sessions.contexts.get(&context) else {
             return;
@@ -171,45 +222,67 @@ impl Smf {
         if matches!(session.stage, Stage::Creating { .. }) {
             return;
         }
-        let Some(policy) = session.policy.as_deref() else {
+        let anchor = session.anchor();
+        let Some((policy, wanted)) = self.wanted_counting(context) else {
             return;
         };
-        let (reference, wanted, plane) = (policy.reference, policy.monitoring, session.anchor());
-        let counting = &self.data_sessions.counting;
-        let counted = counting.of_context.get(&context).copied();
-        let Some(seid) = counted.or(plane.filter(|_| wanted.is_some())) else {
-            return;
-        };
-        if counted.is_none() {
-            self.start_counting((context, seid), reference, None);
-        }
-        let meter = self.data_sessions.counting.meters.get(&seid);
-        let Some(before) = meter.map(|meter| meter.monitoring) else {
-            return;
-        };
-        let rule = |monitoring: Option<Monitoring>| monitoring.map(|it| (it.key, it.threshold));
-        if rule(wanted) == rule(before) {
-            return;
-        }
-        let before = before.map(|before| before.key);
-        let change = PlaneChange::Count {
-            before,
-            after: wanted,
-        };
-        match self.change_plane(seid, change, ctx) {
-            Ok(()) => {
-                if let Some(meter) = self.data_sessions.counting.meters.get_mut(&seid) {
-                    if counted.is_some() && wanted.is_some_and(|wanted| before != Some(wanted.key))
-                    {
-                        meter.received = None;
-                    }
-                    meter.monitoring = wanted;
-                }
+        for seid in self.limiting(context) {
+            let counting = &mut self.data_sessions.counting;
+            let known = counting.plane(seid).map(|plane| plane.monitoring);
+            let before = known.flatten();
+            let rule = |monitoring: Option<Monitoring>| monitoring.map(|it| (it.key, it.threshold));
+            if rule(wanted) == rule(before) {
+                continue;
             }
-            // The session ends with the association.
-            Err(NotSent::Busy | NotSent::NotAssociated | NotSent::UnknownSession) => {}
-            Err(NotSent::Invalid(error)) => ctx.emit(|| Event::NotSent(error)),
+            if known.is_none() {
+                counting.add_plane((context, policy), Plane::new(seid, None));
+            }
+            let before = before.map(|before| before.key);
+            let of = if anchor == Some(seid) {
+                Counted::All
+            } else {
+                self.counted_on_the_way(context, seid)
+            };
+            let change = PlaneChange::Count {
+                before,
+                after: wanted,
+                of,
+            };
+            match self.change_plane(seid, change, ctx) {
+                Ok(()) => {
+                    if let Some(plane) = self.data_sessions.counting.plane(seid) {
+                        let is_new = wanted.is_some_and(|wanted| before != Some(wanted.key));
+                        if known.is_some() && is_new {
+                            plane.received = None;
+                        }
+                        plane.monitoring = wanted;
+                    }
+                }
+                // The session ends with the association.
+                Err(NotSent::Busy | NotSent::NotAssociated | NotSent::UnknownSession) => {}
+                Err(NotSent::Invalid(error)) => ctx.emit(|| Event::NotSent(error)),
+            }
         }
+    }
+
+    /// How each UPF of a session should count, if it should.
+    fn wanted_counting(&self, id: SmContextRef) -> Option<(SmPolicyRef, Option<Monitoring>)> {
+        let policy = self.data_sessions.contexts.get(&id)?.policy.as_deref()?;
+        let upfs = self.limiting(id).count();
+        let monitoring = policy.monitoring.map(|all| share(all, upfs));
+        Some((policy.reference, monitoring))
+    }
+
+    /// How a UPF on the way counts packets that leave there from now on. If it did not count yet, it
+    /// needs a rule for this.
+    pub(super) fn count_on_the_way(&mut self, id: SmContextRef, seid: Seid) -> Option<Monitoring> {
+        if let Some(plane) = self.data_sessions.counting.plane(seid) {
+            return plane.monitoring;
+        }
+        let (policy, wanted) = self.wanted_counting(id)?;
+        wanted?;
+        self.start_counting((id, seid), policy, wanted);
+        wanted
     }
 
     /// The UPF says how much was used since the last time.
@@ -219,12 +292,19 @@ impl Smf {
         reports: impl Iterator<Item = (UrrId, Option<VolumeMeasurement>)>,
         ctx: &mut Ctx<'_, Self>,
     ) {
-        let Some(meter) = self.data_sessions.counting.meters.get_mut(&seid) else {
+        let counting = &mut self.data_sessions.counting;
+        let Some(&context) = counting.of_plane.get(&seid) else {
+            return;
+        };
+        let Some(meter) = counting.meters.get_mut(&context) else {
             return;
         };
         let SmPolicyRef { supi, session, .. } = meter.policy;
         for (UrrId(key), volume) in reports {
-            meter.received = meter.received.map(|received| received.saturating_add(1));
+            let mut planes = meter.planes.iter_mut();
+            if let Some(plane) = planes.find(|plane| plane.seid == seid) {
+                plane.received = plane.received.map(|received| received.saturating_add(1));
+            }
             // It only leaves out what is not known.
             let octets = volume.unwrap_or_default().octets;
             let used = Used {
@@ -243,29 +323,30 @@ impl Smf {
                 downlink: used.downlink,
             });
         }
-        self.report_usage(seid, ctx);
+        self.report_usage(context, ctx);
     }
 
     /// Tells the PCF what was used, unless it has not answered the last report yet, or hears of it with
     /// the end.
-    fn report_usage(&mut self, seid: Seid, ctx: &mut Ctx<'_, Self>) {
+    fn report_usage(&mut self, context: SmContextRef, ctx: &mut Ctx<'_, Self>) {
         let Some((pcf, meter)) =
-            (self.config.pcf).zip(self.data_sessions.counting.meters.get_mut(&seid))
+            (self.config.pcf).zip(self.data_sessions.counting.meters.get_mut(&context))
         else {
             return;
         };
-        if meter.end.is_some() || meter.report.is_some() || meter.waiting.is_empty() {
+        if meter.is_ending || meter.report.is_some() || meter.waiting.is_empty() {
             return;
         }
         let operation = UpdateSmPolicy {
             policy: meter.policy,
             used: core::mem::take(&mut meter.waiting),
+            failed: None,
         };
         let request = |id| npcf::Message::UpdateSmPolicy(Request { id, operation }).into();
         let id = self.tell_until_answered(pcf, request, ctx);
         let counting = &mut self.data_sessions.counting;
-        counting.reports.insert(id, seid);
-        if let Some(meter) = counting.meters.get_mut(&seid) {
+        counting.reports.insert(id, context);
+        if let Some(meter) = counting.meters.get_mut(&context) {
             meter.report = Some(id);
         }
     }
@@ -279,11 +360,11 @@ impl Smf {
         ctx: &mut Ctx<'_, Self>,
     ) {
         self.was_answered(from, response.id, ctx);
-        let meters = &self.data_sessions.counting.meters;
-        let seid = self.data_sessions.counting.reports.get(&response.id);
-        if let Some(meter) = seid.and_then(|seid| meters.get(seid)) {
+        let counting = &self.data_sessions.counting;
+        let context = counting.reports.get(&response.id).copied();
+        if let Some(context) = context {
             let monitoring = response.result.ok().and_then(|answer| answer.monitoring);
-            self.count_until(meter.context, monitoring, ctx);
+            self.count_until(context, monitoring, ctx);
         }
         self.report_is_over(response.id, ctx);
     }
@@ -291,81 +372,73 @@ impl Smf {
     /// The PCF has a report, or does not answer. The next one can follow.
     pub(super) fn report_is_over(&mut self, id: RequestId, ctx: &mut Ctx<'_, Self>) {
         let counting = &mut self.data_sessions.counting;
-        let Some(seid) = counting.reports.remove(&id) else {
+        let Some(context) = counting.reports.remove(&id) else {
             return;
         };
-        if let Some(meter) = counting.meters.get_mut(&seid) {
+        if let Some(meter) = counting.meters.get_mut(&context) {
             meter.report = None;
         }
-        self.report_usage(seid, ctx);
-        self.tell_the_end(seid, ctx);
+        self.report_usage(context, ctx);
+        self.tell_the_end(context, ctx);
     }
 
     /// The user plane is created again elsewhere. Nobody used the first one.
     pub(super) fn forget_counting(&mut self, context: SmContextRef) {
-        if let Some(seid) = self.data_sessions.counting.of_context.remove(&context) {
-            self.forget_meter(seid);
-        }
+        self.forget_meter(context);
     }
 
     /// The UPFs delete what they have for a data session. What was used until then comes with the end.
     pub(super) fn count_the_rest(&mut self, context: SmContextRef) {
-        let counting = &mut self.data_sessions.counting;
-        let seid = counting.of_context.get(&context);
-        if let Some(meter) = seid.and_then(|seid| counting.meters.get_mut(seid)) {
-            meter.end.get_or_insert_default();
+        if let Some(meter) = self.data_sessions.counting.meters.get_mut(&context) {
+            meter.is_ending = true;
         }
     }
 
     /// The data session is over. Returns whether the PCF hears of it from here, which may be later,
-    /// when the UPF has said how much was used in the end.
+    /// when the UPFs have said how much was used in the end.
     pub(super) fn stop_counting(&mut self, context: SmContextRef, ctx: &mut Ctx<'_, Self>) -> bool {
-        let counting = &mut self.data_sessions.counting;
-        let Some(seid) = counting.of_context.remove(&context) else {
+        let Some(meter) = self.data_sessions.counting.meters.get_mut(&context) else {
             return false;
         };
-        let Some(meter) = counting.meters.get_mut(&seid) else {
-            return false;
-        };
-        meter.end.get_or_insert_default().is_over = true;
-        self.tell_the_end(seid, ctx);
+        meter.is_ending = true;
+        meter.is_over = true;
+        self.tell_the_end(context, ctx);
         true
     }
 
-    /// The UPF does not have the session any more.
+    /// The UPF does not have the session any more. If nobody asked for this, there is no last report,
+    /// and the data session ends too.
     pub(super) fn count_ended(&mut self, seid: Seid, ctx: &mut Ctx<'_, Self>) {
         let counting = &mut self.data_sessions.counting;
-        match counting.meters.get_mut(&seid).map(|meter| &mut meter.end) {
-            Some(Some(end)) => {
-                end.is_counted = true;
-                self.tell_the_end(seid, ctx);
-            }
-            // Nobody asked for this, so there is no last report. The data session ends too.
-            Some(meter_end) => {
-                *meter_end = Some(End {
-                    is_counted: true,
-                    is_over: false,
-                });
-            }
-            None => {}
+        if let Some(plane) = counting.plane(seid) {
+            plane.is_done = true;
+        }
+        if let Some(meter) = counting.of_plane(seid) {
+            meter.is_ending = true;
+        }
+        if let Some(context) = counting.of_plane.remove(&seid) {
+            self.tell_the_end(context, ctx);
         }
     }
 
     /// Tells the PCF, once everybody is done and it has the reports of before.
-    fn tell_the_end(&mut self, seid: Seid, ctx: &mut Ctx<'_, Self>) {
-        let meter = self.data_sessions.counting.meters.get(&seid);
+    fn tell_the_end(&mut self, context: SmContextRef, ctx: &mut Ctx<'_, Self>) {
+        let meter = self.data_sessions.counting.meters.get(&context);
         let is_done = meter.is_some_and(|meter| {
-            let is_over = meter.end.is_some_and(|end| end.is_counted && end.is_over);
-            is_over && meter.report.is_none()
+            let is_counted = meter.planes.iter().all(|plane| plane.is_done);
+            is_counted && meter.is_over && meter.report.is_none()
         });
-        if is_done && let Some(meter) = self.forget_meter(seid) {
+        if is_done && let Some(meter) = self.forget_meter(context) {
             self.delete_policy(meter.policy, meter.waiting, ctx);
         }
     }
 
-    fn forget_meter(&mut self, seid: Seid) -> Option<Meter> {
+    fn forget_meter(&mut self, context: SmContextRef) -> Option<Meter> {
         let counting = &mut self.data_sessions.counting;
-        let meter = counting.meters.remove(&seid)?;
+        let meter = counting.meters.remove(&context)?;
+        for plane in &meter.planes {
+            counting.of_plane.remove(&plane.seid);
+        }
         if let Some(report) = meter.report {
             counting.reports.remove(&report);
         }
@@ -376,16 +449,16 @@ impl Smf {
     /// there are, because it numbers them from 0 (TS 29.244 §5.2.2.3.1). Returns whether some are missing
     /// that the PCF should hear of.
     pub(crate) fn has_to_wait_for_reports(&mut self, seid: Seid, last: Option<u32>) -> bool {
-        let Some(meter) = self.data_sessions.counting.meters.get_mut(&seid) else {
+        let Some(plane) = self.data_sessions.counting.plane(seid) else {
             return false;
         };
-        meter.total = last.and_then(|number| number.checked_add(1));
-        !meter.has_all()
+        plane.total = last.and_then(|number| number.checked_add(1));
+        !plane.has_all()
     }
 
     /// Whether the last report came of a session that the UPF has deleted.
-    pub(crate) fn has_all_reports(&self, seid: Seid) -> bool {
-        let meter = self.data_sessions.counting.meters.get(&seid);
-        meter.is_some_and(Meter::has_all)
+    pub(crate) fn has_all_reports(&mut self, seid: Seid) -> bool {
+        let plane = self.data_sessions.counting.plane(seid);
+        plane.is_some_and(|plane| plane.has_all())
     }
 }

@@ -398,6 +398,54 @@ to the one that the core chose at the servers, its anchor. Packets go between th
 - **[Limits](#limits-of-the-network) and [faults](#faults) are for N9 too**, with the key `n9` in `links` and with `interface: n9`. With a
   `delay`, a path takes as long as the real one would.
 
+### Packets that leave earlier
+
+A server can be reachable from several UPFs, for example from one near the gNBs too. With `pcf` in the section `network`, a
+[step](#steps) lets packets to a server leave at a UPF that they pass on their way to the anchor, so that they do not go
+the whole way. That UPF is then an uplink classifier (TS 23.501 §5.6.4.2) and an anchor of its own in one:
+
+```yaml
+network:
+  plmn: 999-70
+  slices: ["1"]
+  servers:
+    cache: {}
+  upfs:
+    central: {gnbs: [], servers: [internet, cache]}
+    edge: {gnbs: [east], servers: [cache], upfs: [central], weight: 0}
+  pcf: {}
+# and so on
+timeline:
+  short-way: {at: 5s, for: 5s, who: pcf, do: split_traffic, slice: "1", through: edge, server: cache}
+```
+
+| Key of `split_traffic` | Says | If absent |
+|---|---|---|
+| `slice` | The slice whose data sessions change, one of the network | Required |
+| `through` | The UPF at which the packets leave. It has to reach the server and to be connected to another UPF | Required |
+| `server` | The server to which the packets go | Required |
+| `protocol` | Only packets of this protocol: `icmp`, `tcp` or `udp`. `icmp` is a ping | All |
+| `ports` | Only packets to these ports of the server, for `tcp` and `udp`: one, such as `"443"`, or a range, such as `"1000-1999"`. The [traffic of groups](#groups) goes to UDP port 50000 | All |
+| `for` | After how long all packets go the whole way again | It stays |
+
+Give the UPF near the gNBs `weight: 0`. Otherwise it is the nearest one, so that all data sessions end there and there is
+nothing to split.
+
+- **It changes the open data sessions and those that open meanwhile.** The PCF tells the SMF, and the SMF changes the
+  UPF. The phone and the gNB do not notice: the phone keeps its address, and all other packets go on to the anchor.
+  A data session that is opening or going to another gNB changes right after that.
+- **No packet gets lost when it begins or ends.** Answers that are still on their way arrive too: until the data session
+  closes, this UPF takes packets for the phone and keeps to the limits of the data session.
+- **Only data sessions that pass this UPF change.** The SMF reports `TrafficSplit` for each of them. For the others,
+  it reports `TrafficNotSplit` with a reason, and their packets go the whole way. The core does not lead a data session
+  through another UPF for this ([#885](https://github.com/aruizrab/rusty-core/issues/885)).
+- **If several such steps of a slice overlap**, only the one that began last counts, for all packets of the slice. When it
+  ends, the one before it counts again, if that still goes on.
+- **What leaves earlier counts for [included data](#included-data) too**, each packet once: the UPF where it leaves counts
+  it, and the SMF adds up what both UPFs say. A `stop` and a slower rate hold at both.
+
+[`split-traffic.yaml`](../scenarios/split-traffic.yaml) shows how much sooner the answers come.
+
 ## Slices
 
 A phone asks for the slices in `requested_slices`, a key of `phones` and `groups`, for example `["1", "2"]`.
@@ -584,7 +632,7 @@ timeline:
 | `at`, `after`, `with`, `each_after`, `when` | [When it begins](#when-a-step-begins) | One of them is required |
 | `who` | Who does it, or to whom it happens: a name, a list, or [some of many](#who-does-a-step) | Required, except with `each_after`: then it is everybody who did that step |
 | `do` | What happens | Required |
-| `for` | After how long it is undone: a time, or a range such as `{from: 1s, to: 5s}`. Only for messages, slices, policies, limits and phones that [vanish](#phones-that-vanish) | At the end of the run, except that a phone stays away |
+| `for` | After how long it is undone: a time, or a range such as `{from: 1s, to: 5s}`. Only for messages, slices, policies, packets that leave earlier, limits and phones that [vanish](#phones-that-vanish) | At the end of the run, except that a phone stays away |
 | `over`, `gap`, `stages` | How the step [spreads](#many-phones-in-one-step) over many phones or gNBs | All at once |
 | `every`, `times` | How often it [repeats](#steps-that-repeat) | It happens once |
 | `fault` | Whether it is a fault, which the [labels](datasets.md#labels) of the event tables mark | `true` for what goes [wrong](#faults) and for phones that [misbehave](#misbehaving-phones), otherwise `false` |
@@ -598,7 +646,7 @@ What `do` can say depends on `who`:
 | A core function, such as a UPF, or a gNB | `restart`, and for a gNB `disconnect`, see [Faults](#faults) |
 | A gNB, a core function, or a link | `change_limits`, see [Limits](#limits-that-change) |
 | `nssf` | `withdraw_slice`, see [Slices that go away](#slices-that-go-away) |
-| `pcf` | `change_policy`, see [Policies that change](#policies-that-change) |
+| `pcf` | `change_policy`, see [Policies that change](#policies-that-change), and `split_traffic`, see [Packets that leave earlier](#packets-that-leave-earlier) |
 
 - **The order in the file means nothing.** At the same moment, a step comes after the one that it names in `after`,
   `with` or `each_after`. Others go in the alphabetical order of their names.
@@ -864,7 +912,7 @@ time in it. The end of the run can cut the last round short.
 - `over`, `for` and the whole queue of a `gap` have to fit into `every`, so that one round is over before the next.
   For phones that [vanish](#phones-that-vanish), `for` comes on top of the others, because each one is away for so long.
   If only the run decides who is in the queue, as with `at_gnb`, nobody checks that, and rounds can overlap.
-- Links, `withdraw_slice` and `change_policy` need `for` too, because otherwise nothing would end between two rounds.
+- Links, `withdraw_slice`, `change_policy` and `split_traffic` need `for` too, because otherwise nothing would end between two rounds.
 - `stages` and `every` exclude each other.
 - A phone that [misbehaves](#misbehaving-phones) is told so once, and then does its rounds by itself.
 
@@ -1776,8 +1824,8 @@ A few things to know:
   - The UDM does not learn again who serves a phone, until the phone registers or opens a session
     ([#686](https://github.com/aruizrab/rusty-core/issues/686)).
 - A step with `fault: false` does the same, but the event tables take it for a part of the plan: nothing gets its label. So
-  a link that is always slow, or a restart for maintenance, does not look like something to find. A `withdraw_slice` or
-  `change_policy` with `fault: true` gets a label, for example if the operator makes a mistake.
+  a link that is always slow, or a restart for maintenance, does not look like something to find. A `withdraw_slice`,
+  `change_policy` or `split_traffic` with `fault: true` gets a label, for example if the operator makes a mistake.
 
 ## Files in format 1
 

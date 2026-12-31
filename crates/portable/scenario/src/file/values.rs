@@ -88,6 +88,34 @@ impl TryFrom<String> for Size {
     }
 }
 
+/// A port such as "443", or all from one to another such as "1000-1999".
+#[derive(Clone, Copy, Deserialize, JsonSchema)]
+#[serde(try_from = "String")]
+#[schemars(!try_from)]
+pub(super) struct Ports(
+    #[schemars(with = "String", regex(pattern = r"^[0-9]{1,5}(-[0-9]{1,5})?$"))]
+    pub(super)  (u16, u16),
+);
+
+impl TryFrom<String> for Ports {
+    type Error = String;
+
+    fn try_from(text: String) -> Result<Self, String> {
+        let (first, last) = text.split_once('-').unwrap_or((&text, &text));
+        let port = |text: &str| {
+            let is_plain = text.bytes().all(|octet| octet.is_ascii_digit());
+            text.parse::<u16>().ok().filter(|_| is_plain)
+        };
+        let ports = port(first).zip(port(last));
+        let ports = ports.filter(|(first, last)| first <= last);
+        ports.map(Self).ok_or_else(|| {
+            format!(
+                "invalid ports {text:?}, expected a number up to 65535, or the first and the last one, such as 1000-1999"
+            )
+        })
+    }
+}
+
 /// One of the numbers without a guaranteed rate in TS 23.501 table 5.7.4-1.
 #[derive(Clone, Copy, Deserialize, JsonSchema)]
 #[serde(try_from = "u8")]

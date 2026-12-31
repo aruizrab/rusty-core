@@ -1,14 +1,14 @@
 //! Policy control function (PCF).
 //!
 //! [`Pcf`] is the state machine. It tells the SMF what a data session may do: how much it may
-//! use, and how its first flow is treated (TS 29.512 §4.2). Its operator can change that for all
-//! sessions of a slice, and the open ones follow (§4.2.3.2):
+//! use, how its first flow is treated, and which packets take a short way (TS 29.512 §4.2). Its operator
+//! can change that for all sessions of a slice, and the open ones follow (§4.2.3.2):
 //!
 //! ```text
 //! SMF                                    PCF
 //!  │── CreateSmPolicy, for each session ─>│ what the subscription allows
 //!  │<── what the session may do ──────────│
-//!  │<── UpdateNotify, for each session ───│ after Change or Revert
+//!  │<── UpdateNotify, for each session ───│ after a command
 //!  │── DeleteSmPolicy ───────────────────>│ the session is gone
 //! ```
 //!
@@ -20,6 +20,9 @@
 //! What its subscription allows, unless the operator changed something for its slice. That counts
 //! then, also if it is more. A change says only what is different, and one slice has at most one
 //! change at a time.
+//!
+//! Apart from that, the operator can let some packets of a slice leave the network at another place
+//! than the rest (TS 29.512 §4.2.6.2.6.2). The SMF knows the places, and says if a session has no way there.
 //!
 //! # Included data
 //!
@@ -41,7 +44,9 @@
 //!
 //! # What it leaves out
 //!
-//! - It has no rules for single flows (PCC rules), so no flow has a guaranteed rate.
+//! - Its only rule for single flows (PCC rule) is about the way they take, and a slice has at most one.
+//!   So no flow has a guaranteed rate.
+//! - It goes by neither the place nor the time when it chooses that way.
 //! - It does not know subscribers, and has no UDR to ask.
 //! - It tells an AMF only how much all sessions of a phone may use together, and no other policy
 //!   for phones (TS 29.507 §4.2.2.3).
@@ -55,14 +60,15 @@ mod allowance;
 mod notices;
 mod phones;
 
-use alloc::{collections::BTreeMap, vec::Vec};
+use alloc::{boxed::Box, collections::BTreeMap, vec::Vec};
 use core::{fmt, time::Duration};
 
 use rusty_core_codec::{
     sbi::{
         AnsweredRequests, Arrival, Life, Peers, Request, RequestId, ResponseTo,
         npcf::{
-            self, AmError, CreateSmPolicy, Error, SessionRule, SmPolicy, SmPolicyRef, UpdateNotify,
+            self, AmError, CreateSmPolicy, Error, SessionRule, SmPolicy, SmPolicyRef, SteeringRule,
+            UpdateNotify,
         },
         nsmf::SmContextRef,
         nudm::DefaultQos,
@@ -107,7 +113,7 @@ impl Change {
 }
 
 /// What an operator tells the PCF.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Command {
     /// Decide something else for a slice. This replaces an earlier change of it.
     Change {
@@ -153,6 +159,18 @@ pub enum Command {
     RenewData {
         /// The phone.
         supi: Supi,
+    },
+    /// Let some packets of a slice leave the network elsewhere. This replaces an earlier rule of it.
+    Split {
+        /// The slice.
+        slice: Snssai,
+        /// Which packets, and where.
+        rule: Box<SteeringRule>,
+    },
+    /// Let all packets of a slice take the same way again.
+    Join {
+        /// The slice.
+        slice: Snssai,
     },
 }
 
@@ -211,7 +229,9 @@ impl HideKeys for Command {
             }
             | Self::AddData { supi: _, amount: _ }
             | Self::UseUpData { supi: _, amount: _ }
-            | Self::RenewData { supi: _ } => *self,
+            | Self::RenewData { supi: _ }
+            | Self::Split { slice: _, rule: _ }
+            | Self::Join { slice: _ } => self.clone(),
         }
     }
 }
@@ -235,7 +255,7 @@ pub enum Timer {
 }
 
 /// What the PCF reports about itself.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub enum Event {
     /// Something else counts for a slice now.
     PolicyChanged {
@@ -251,6 +271,22 @@ pub enum Event {
         /// The slice.
         slice: Snssai,
         /// How many open sessions this changes.
+        sessions: u32,
+    },
+    /// Some packets of a slice leave the network elsewhere now, in the sessions that have a way there.
+    TrafficSplit {
+        /// The slice.
+        slice: Snssai,
+        /// Which packets, and where.
+        rule: Box<SteeringRule>,
+        /// How many open sessions this concerns.
+        sessions: u32,
+    },
+    /// All packets of a slice take the same way again.
+    TrafficJoined {
+        /// The slice.
+        slice: Snssai,
+        /// How many open sessions this concerns.
         sessions: u32,
     },
     /// An SMF did not take over a change.
@@ -339,6 +375,8 @@ pub enum Event {
 pub struct Pcf {
     /// What the operator changed.
     changes: BTreeMap<Snssai, Change>,
+    /// The packets that take another way.
+    steering: BTreeMap<Snssai, Box<SteeringRule>>,
     /// The sessions that it knows.
     associations: BTreeMap<Supi, SmallMap<PduSessionId, Association>>,
     phones: Phones,
@@ -508,6 +546,7 @@ impl Pcf {
             decision: self.decide(supi, slice, subscribed),
             is_stopped: self.is_stopped(supi),
             monitoring: self.monitoring(supi),
+            steering: self.steering.get(&slice).cloned(),
         })
     }
 
@@ -566,6 +605,25 @@ impl Pcf {
                 ctx.emit(|| Event::PolicyReverted { slice, sessions });
                 self.tell_about_sessions(concerned, ctx);
             }
+            Command::Split { slice, rule } => {
+                let before = self.steering.insert(slice, rule.clone());
+                let is_new = before.as_ref() != Some(&rule);
+                let concerned = self.of_slice(slice, is_new);
+                let sessions = count(&concerned);
+                ctx.emit(|| Event::TrafficSplit {
+                    slice,
+                    rule,
+                    sessions,
+                });
+                self.tell_about_sessions(concerned, ctx);
+            }
+            Command::Join { slice } => {
+                let before = self.steering.remove(&slice);
+                let concerned = self.of_slice(slice, before.is_some());
+                let sessions = count(&concerned);
+                ctx.emit(|| Event::TrafficJoined { slice, sessions });
+                self.tell_about_sessions(concerned, ctx);
+            }
             Command::LimitPhones(limit) => self.limit_phones(Some(limit), ctx),
             Command::EndLimit => self.limit_phones(None, ctx),
             Command::AddAllowance { supi, allowance } => self.add_allowance(supi, allowance, ctx),
@@ -577,11 +635,22 @@ impl Pcf {
 
     /// The open sessions of a slice that may do something else after a change (TS 29.512 §4.2.3.2).
     fn concerned(&self, slice: Snssai, before: Change, after: Change) -> Vec<SmPolicyRef> {
+        self.sessions_where(|supi, known| {
+            let rule = self.accounts.of_session(supi, known.subscribed);
+            known.slice == slice && before.apply(rule) != after.apply(rule)
+        })
+    }
+
+    /// All open sessions of a slice, or none unless something `is_new` for them.
+    fn of_slice(&self, slice: Snssai, is_new: bool) -> Vec<SmPolicyRef> {
+        self.sessions_where(|_, known| is_new && known.slice == slice)
+    }
+
+    fn sessions_where(&self, fits: impl Fn(Supi, &Association) -> bool) -> Vec<SmPolicyRef> {
         let mut concerned = Vec::new();
         for (&supi, sessions) in &self.associations {
-            for (&session, known) in sessions.iter().filter(|(_, known)| known.slice == slice) {
-                let rule = self.accounts.of_session(supi, known.subscribed);
-                if before.apply(rule) != after.apply(rule) {
+            for (&session, known) in sessions.iter() {
+                if fits(supi, known) {
                     concerned.push(SmPolicyRef {
                         supi,
                         session,

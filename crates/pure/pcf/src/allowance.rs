@@ -165,7 +165,8 @@ impl Accounts {
     fn take(&mut self, policy: SmPolicyRef, id: RequestId, used: &[Used]) -> Option<Taken> {
         let account = self.0.get_mut(&policy.supi)?;
         let known = account.reporting.get_mut(&policy.number)?;
-        if known.last >= Some(id) {
+        // One about something else can overtake one with usage, which still has to count then.
+        if used.is_empty() || known.last >= Some(id) {
             return Some(Taken::Nothing);
         }
         known.last = Some(id);
@@ -239,7 +240,12 @@ impl Pcf {
         request: &Request<UpdateSmPolicy>,
         ctx: &mut Ctx<'_, Self>,
     ) -> Result<Counting, Error> {
-        let UpdateSmPolicy { policy, used } = &request.operation;
+        // If a rule has no effect there, this PCF has no other place for the packets.
+        let UpdateSmPolicy {
+            policy,
+            used,
+            failed: _,
+        } = &request.operation;
         if !self.take(*policy, request.id, used, ctx) {
             // It wants no reports about this phone.
             self.association(*policy)

@@ -153,6 +153,7 @@ impl Core {
             decision,
             is_stopped: false,
             monitoring: None,
+            steering: None,
         });
         let answer = npcf::Message::CreateSmPolicyResponse(request.respond(result));
         self.network.arrive_at_smf(PCF, answer);
@@ -218,6 +219,7 @@ impl Core {
             decision,
             is_stopped: false,
             counting: None,
+            steering: None,
         });
         assert_eq!(answer, Ok(()));
         sent
@@ -400,6 +402,7 @@ fn a_change_can_overtake_the_answer() {
         decision: rule(20, 1),
         is_stopped: false,
         counting: None,
+        steering: None,
     };
     let refused = Err(npcf::Error::RulePermanentError);
     assert_eq!(core.notify(unusable), (refused, vec![]));
@@ -422,8 +425,9 @@ fn a_change_of_another_policy_does_not_overtake_the_answer() {
         decision: rule(20, 8),
         is_stopped: false,
         counting: None,
+        steering: None,
     };
-    assert_eq!(core.notify(other), (Ok(()), vec![]));
+    assert_eq!(core.notify(other.clone()), (Ok(()), vec![]));
     let mut other_session = other;
     other_session.policy.session = PduSessionId::new(6).unwrap();
     let unknown = Err(npcf::Error::ResourceContextNotFound);
@@ -442,6 +446,7 @@ fn a_late_notice_does_not_bring_an_old_policy_back() {
         decision: rule(megabits, 9),
         is_stopped: false,
         counting: None,
+        steering: None,
     };
     // While the session waits for its policy, and afterwards.
     let mut core = with_pcf();
@@ -892,14 +897,15 @@ fn the_smf_says_what_it_cannot_do() {
         decision: rule(20, 9),
         is_stopped: false,
         counting: None,
+        steering: None,
     };
     let guaranteed = UpdateNotify {
         decision: rule(20, 1),
-        ..good
+        ..good.clone()
     };
-    let mut other_policy = good;
+    let mut other_policy = good.clone();
     other_policy.policy.number += 1;
-    let mut other_context = good;
+    let mut other_context = good.clone();
     other_context.context.0 += 1;
     for (update, error) in [
         (guaranteed, npcf::Error::RulePermanentError),

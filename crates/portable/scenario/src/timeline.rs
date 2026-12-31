@@ -5,6 +5,7 @@ use std::time::Duration;
 
 use rusty_core_codec::session::{BitRate, FiveQi};
 use rusty_core_types::{Snssai, Tac};
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -75,6 +76,8 @@ pub enum What {
     ChangePhoneRate(PhoneRate),
     /// A cell or links carry something else. If several steps change the same number, the one that began last counts.
     ChangeLimits(LimitChange),
+    /// Some packets of a slice leave the network elsewhere.
+    SplitTraffic(TrafficSplit),
 }
 
 /// Who does a step. They are chosen when it begins, and have to fit to everything here.
@@ -200,6 +203,38 @@ pub enum RateChange {
     Phones(PhoneRate),
 }
 
+/// Which packets of a slice leave the network at a UPF that they pass, and not at the one where their
+/// data session ends.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[non_exhaustive]
+pub struct TrafficSplit {
+    /// The slice, one of [`Network::slices`](crate::Network::slices).
+    pub slice: Snssai,
+    /// The UPF, a key of [`Network::upfs`](crate::Network::upfs).
+    pub through: Name,
+    /// The server to which they go: a key of [`Network::servers`](crate::Network::servers), or
+    /// `internet`.
+    pub server: Name,
+    /// Only packets of this protocol. All if absent.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub protocol: Option<Protocol>,
+    /// Only packets to a port from the first to the second one. To all if absent.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ports: Option<(u16, u16)>,
+}
+
+/// What a packet carries.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Protocol {
+    /// Pings and errors.
+    Icmp,
+    /// TCP.
+    Tcp,
+    /// UDP, which test traffic uses.
+    Udp,
+}
+
 /// How the recording of a run calls a step.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
@@ -244,7 +279,8 @@ impl Step {
             | What::HandOver { .. }
             | What::WithdrawSlice(_)
             | What::ChangePolicy(_)
-            | What::ChangePhoneRate(_) => false,
+            | What::ChangePhoneRate(_)
+            | What::SplitTraffic(_) => false,
         }
     }
 }

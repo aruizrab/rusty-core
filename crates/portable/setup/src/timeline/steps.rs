@@ -22,6 +22,7 @@ use crate::{
     changes::Setting,
     core::{AMF, NSSF, PCF, SMF},
     simulation::{Identity, RELEASED, REMOVED, supi},
+    user_plane::steering_rule,
 };
 
 /// The data session of the phones in a group.
@@ -168,6 +169,11 @@ impl Planned {
                     downlink: *downlink,
                 };
                 (Choice::only(PCF), Does::Set(Setting::PhoneRate(limit)))
+            }
+            What::SplitTraffic(split) => {
+                let rule = steering_rule(split, directory.host(Some(&split.server))?);
+                let setting = Setting::Split(split.slice, Box::new(rule));
+                (Choice::only(PCF), Does::Set(setting))
             }
         };
         let stages = step

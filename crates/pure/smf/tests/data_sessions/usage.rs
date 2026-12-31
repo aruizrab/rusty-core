@@ -58,7 +58,7 @@ fn data_used(uplink: u64, downlink: u64) -> Event {
 }
 
 /// An echo in an IP packet of so many octets.
-fn echo(length: usize, source: Ipv4Addr, destination: Ipv4Addr) -> Vec<u8> {
+pub(super) fn echo(length: usize, source: Ipv4Addr, destination: Ipv4Addr) -> Vec<u8> {
     let echo = Echo {
         kind: EchoKind::Request,
         source,
@@ -72,7 +72,7 @@ fn echo(length: usize, source: Ipv4Addr, destination: Ipv4Addr) -> Vec<u8> {
 
 const NOW: Timestamp = Timestamp::from_unix(1_800_000_000);
 
-const SERVER: Ipv4Addr = Ipv4Addr::new(203, 0, 113, 1);
+pub(super) const SERVER: Ipv4Addr = Ipv4Addr::new(203, 0, 113, 1);
 
 impl Core {
     /// The PCF decides about a session that the UDM allows.
@@ -92,6 +92,7 @@ impl Core {
             decision: rule(100, 9),
             is_stopped: false,
             monitoring: self.numbered(until(threshold)).monitoring,
+            steering: None,
         };
         let answer = npcf::Message::CreateSmPolicyResponse(request.respond(Ok(decided)));
         self.network.arrive_at_smf(PCF, answer);
@@ -244,6 +245,7 @@ impl Core {
             decision: rule(100, 9),
             is_stopped,
             counting: counting.map(|counting| self.numbered(counting)),
+            steering: None,
         };
         let id = self.next();
         let request = npcf::Message::UpdateNotify(Request { id, operation });
@@ -957,6 +959,7 @@ fn the_first_answer_can_be_later_than_a_notice() {
         decision: rule(100, 9),
         is_stopped: false,
         monitoring: later.monitoring,
+        steering: None,
     };
     let answer = npcf::Message::CreateSmPolicyResponse(request.respond(Ok(decided)));
     core.network.arrive_at_smf(PCF, answer);
@@ -1071,6 +1074,7 @@ fn the_pcf_can_stop_a_session() {
         decision: rule(100, 9),
         is_stopped: false,
         counting: None,
+        steering: None,
     };
     let late = npcf::Message::UpdateNotify(Request { id, operation });
     core.network.arrive_at_smf(PCF, late);
@@ -1116,6 +1120,7 @@ fn a_new_session_can_be_stopped() {
             decision: rule(100, 9),
             is_stopped: first,
             monitoring: None,
+            steering: None,
         };
         let answer = npcf::Message::CreateSmPolicyResponse(request.respond(Ok(decided)));
         core.network.arrive_at_smf(PCF, answer);

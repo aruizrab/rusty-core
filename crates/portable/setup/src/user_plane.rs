@@ -7,20 +7,28 @@ use std::time::Duration;
 
 use rusty_core_amf::SmfChoice;
 use rusty_core_codec::{
+    icmp::ICMP,
     pfcp::{self, NetworkInstance, Timestamp},
-    sbi::nudm::{Allowed, DefaultQos, SessionData},
+    sbi::{
+        npcf::{Dnai, SteeringRule},
+        nudm::{Allowed, DefaultQos, SessionData},
+    },
     session::{
         Ambr, Arp, ArpPriority, FiveQi, Protected, Protection, SessionType, SscMode,
         TrafficProtection,
     },
+    udp::UDP,
 };
 use rusty_core_node::NodeId;
-use rusty_core_scenario::{self as scenario, Contract, Name, UserTraffic};
+use rusty_core_scenario::{self as scenario, Contract, Name, Protocol, TrafficSplit, UserTraffic};
 use rusty_core_smf::{self as smf, AddressRange, Anchor, DataNetwork, Smf, UpfChoice, Waypoint};
 use rusty_core_types::{Dnn, Gather as _, GnbId, SmallMap, Snssai};
 use rusty_core_upf::{self as upf, Gnbs};
 
 use crate::core::{INTERNET as INTERNET_NODE, UDM, UPF, UPF_NAME};
+
+/// The number of TCP in an IP header (IETF RFC 9293).
+const TCP: u8 = 6;
 
 /// The name of the data network, for people and in signaling.
 pub(crate) const INTERNET: &str = "internet";
@@ -307,11 +315,15 @@ pub(crate) fn smf(
         slices: (upf.slices.as_ref()).map(|slices| slices.iter().copied().gather()),
         upfs: upf.upfs.values().copied().gather(),
     });
+    // Each place has the name of its UPF.
+    let places = upfs.iter().filter(|upf| !upf.servers.is_empty());
+    let places = places.map(|upf| (Dnai(upf.name.clone()), upf.node));
     Smf::new(smf::Config {
         name: pfcp::NodeId::Ipv4(address),
         address,
         upfs: upfs.iter().map(|upf| upf.node).gather(),
         waypoints: waypoints.collect(),
+        places: places.collect(),
         udm: UDM,
         pcf,
         networks: networks.gather(),
@@ -319,6 +331,30 @@ pub(crate) fn smf(
         epoch,
     })
     .expect("each slice and UPF has addresses of its own")
+}
+
+/// Which packets to this server a step has leave elsewhere, and where, for the PCF.
+pub(crate) fn steering_rule(split: &TrafficSplit, server: Ipv4Addr) -> SteeringRule {
+    let ports = split.ports.map(|(first, last)| {
+        if first == last {
+            format!(" {first}")
+        } else {
+            format!(" {first}-{last}")
+        }
+    });
+    let ports = ports.unwrap_or_default();
+    let protocol = match split.protocol {
+        None => "ip".to_owned(),
+        Some(Protocol::Icmp) => ICMP.to_string(),
+        Some(Protocol::Tcp) => TCP.to_string(),
+        Some(Protocol::Udp) => UDP.to_string(),
+    };
+    SteeringRule {
+        flows: vec![format!(
+            "permit out {protocol} from {server}{ports} to assigned"
+        )],
+        place: Dnai(split.through.to_string()),
+    }
 }
 
 /// For each slice, the UPFs where its data sessions can end, with the addresses that phones get there.

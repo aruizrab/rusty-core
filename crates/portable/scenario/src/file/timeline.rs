@@ -8,6 +8,7 @@ use rusty_core_codec::session::BitRate;
 use rusty_core_types::{Dnn, Gather as _, PduSessionId, Snssai, Tac};
 use schemars::JsonSchema;
 use serde::Deserialize;
+use serde_saphyr::Location;
 
 use super::functions::{Count, FunctionChangeFile, MakesWait, Room, UserPlaneChangeFile};
 use super::limits::{ChangeFile, Changed, ChangedSchema, Delay, Phones, Place, Usual};
@@ -16,7 +17,7 @@ use super::radio::{AreaFile, MobilityFile, Points, PositionFile, Speed};
 use super::spread::{StageFile, check_more_than_zero};
 use super::start::{SpanFile, WhenFile, Window, Windows};
 use super::user_plane::{Gnbs, chosen_server};
-use super::values::{FiveQiNumber, Rate, Size, TacText};
+use super::values::{FiveQiNumber, Ports, Rate, Size, TacText};
 use super::who::{Filter, Known, Link, Members, Names, WhoFile};
 use super::{
     DEFAULT_SESSION, DnnText, File, NO_N9, NO_XN, Percent, Problems, SliceText, TIMELINE, Time,
@@ -24,8 +25,8 @@ use super::{
 };
 use crate::{
     Action, FaultInterface, LimitChange, LinkLimits, MessageEffect, MessageFault, Misbehavior,
-    MisbehaviorKind, Name, OpenSession, PhoneRate, Ping, PolicyChange, ProfileName, SessionType,
-    Spread, Step, What, Who, Withdrawal,
+    MisbehaviorKind, Name, OpenSession, PhoneRate, Ping, PolicyChange, ProfileName, Protocol,
+    SessionType, Spread, Step, TrafficSplit, What, Who, Withdrawal,
     events::Kind,
     faults::{DATA_NETWORK, EIR, FUNCTIONS, NSSF, PCF, UPF},
     spanned::Spanned,
@@ -34,8 +35,8 @@ use crate::{
 /// The time between two messages of a phone that misbehaves only once does not matter.
 const ONLY_ONCE: Duration = Duration::from_millis(100);
 
-const ENDING: &str = "`vanish`, `drop`, `delay`, `change`, `duplicate`, `withdraw_slice`, `change_policy` \
-                      and `change_limits`";
+const ENDING: &str = "`vanish`, `drop`, `delay`, `change`, `duplicate`, `withdraw_slice`, `change_policy`, \
+                      `split_traffic` and `change_limits`";
 
 /// Something that happens.
 #[derive(Clone, Deserialize, JsonSchema)]
@@ -188,7 +189,7 @@ pub(super) struct StepFile {
     #[serde(default, deserialize_with = "present")]
     #[schemars(with = "Time", transform = without_default)]
     by: Option<Spanned<Time>>,
-    /// The slice of `withdraw_slice` or `change_policy`, one of the network.
+    /// The slice of `withdraw_slice`, `change_policy` or `split_traffic`, one of the network.
     #[serde(default, deserialize_with = "present")]
     #[schemars(with = "SliceText", transform = without_default)]
     slice: Option<Spanned<Snssai>>,
@@ -260,6 +261,20 @@ pub(super) struct StepFile {
     #[serde(default, deserialize_with = "present")]
     #[schemars(with = "Size", transform = without_default)]
     pub(super) amount: Option<Spanned<Size>>,
+    /// The UPF at which `split_traffic` lets packets leave the network. It has to be connected to
+    /// other UPFs and reach the `server`.
+    #[serde(default, deserialize_with = "present")]
+    #[schemars(with = "Name", transform = without_default)]
+    through: Option<Spanned<Name>>,
+    /// `split_traffic` is only about packets of this protocol. About all if absent.
+    #[serde(default, deserialize_with = "present")]
+    #[schemars(with = "Protocol", transform = without_default)]
+    protocol: Option<Spanned<Word<Protocol>>>,
+    /// `split_traffic` is only about packets to these ports of the server, if the `protocol` is `tcp`
+    /// or `udp`. About all if absent.
+    #[serde(default, deserialize_with = "present")]
+    #[schemars(with = "Ports", transform = without_default)]
+    ports: Option<Spanned<Ports>>,
 }
 
 /// What a phone or a data session may use in both directions. At least one of them.
@@ -361,6 +376,9 @@ pub(super) enum ActionWord {
     /// `uplink`, `delay`, `queue` and `phones` for a cell, of `rate`, `delay` and `queue` for links, and of `at_once`,
     /// `time`, `queue` and `user_plane` for a function.
     ChangeLimits,
+    /// The PCF lets the packets of a slice to a `server` leave the network at the UPF in `through`, if
+    /// they pass it, and not where the data session ends.
+    SplitTraffic,
 }
 
 /// Whom a word is for.
@@ -401,7 +419,7 @@ impl ActionWord {
             Self::Restart => For::Nodes,
             Self::Disconnect => For::Gnbs,
             Self::WithdrawSlice => For::Function(NSSF),
-            Self::ChangePolicy => For::Function(PCF),
+            Self::ChangePolicy | Self::SplitTraffic => For::Function(PCF),
             Self::ChangeLimits => For::Limits,
         }
     }
@@ -506,13 +524,10 @@ impl StepFile {
         );
         let many = matches!(word.is_for(), For::Phones | For::Nodes | For::Gnbs);
         let links = word.is_for() == For::Links;
-        let withdraws = word == ActionWord::WithdrawSlice;
-        let changes = word == ActionWord::ChangePolicy;
+        let splits = word == ActionWord::SplitTraffic;
         let of_many = "what phones do, and to `restart` and `disconnect`";
         let of_links = "`drop`, `delay`, `change` and `duplicate`";
         let of_sessions = "`open_session`, `close_session`, `network_close_session` and `ping`";
-        let slices = "`withdraw_slice` and `change_policy`";
-        let policy = "`change_policy`";
         for (key, found, allowed, only) in [
             ("for", place(self.lasts.as_ref()), word.can_end(), ENDING),
             ("gap", place(self.gap.as_ref()), many, of_many),
@@ -527,8 +542,8 @@ impl StepFile {
             (
                 "server",
                 place(self.server.as_ref()),
-                word == ActionWord::Ping,
-                "`ping`, and to groups",
+                word == ActionWord::Ping || splits,
+                "`ping` and `split_traffic`, and to groups",
             ),
             (
                 "session_type",
@@ -552,10 +567,34 @@ impl StepFile {
                 matches!(word, ActionWord::Delay | ActionWord::Duplicate),
                 "`delay` and `duplicate`",
             ),
+        ]
+        .into_iter()
+        .chain(self.keys_for_functions())
+        {
+            if let Some(at) = found
+                && !allowed
+            {
+                problems.add(at, format!("`{key}` only belongs to {only}"));
+            }
+        }
+        self.check_combinations(problems);
+        self.check_amount(problems);
+    }
+
+    /// The keys of the steps of core functions: each one with its place in the file, whether this step
+    /// can have it, and which ones can.
+    fn keys_for_functions(&self) -> [(&'static str, Option<Location>, bool, &'static str); 9] {
+        let word = self.word();
+        let withdraws = word == ActionWord::WithdrawSlice;
+        let changes = word == ActionWord::ChangePolicy;
+        let splits = word == ActionWord::SplitTraffic;
+        let policy = "`change_policy`";
+        let slices = "`withdraw_slice`, `change_policy` and `split_traffic`";
+        [
             (
                 "slice",
                 place(self.slice.as_ref()),
-                withdraws || changes,
+                withdraws || changes || splits,
                 slices,
             ),
             (
@@ -583,15 +622,25 @@ impl StepFile {
                 matches!(word, ActionWord::AddData | ActionWord::UseUpData),
                 "`add_data` and `use_up_data`",
             ),
-        ] {
-            if let Some(at) = found
-                && !allowed
-            {
-                problems.add(at, format!("`{key}` only belongs to {only}"));
-            }
-        }
-        self.check_combinations(problems);
-        self.check_amount(problems);
+            (
+                "through",
+                place(self.through.as_ref()),
+                splits,
+                "`split_traffic`",
+            ),
+            (
+                "protocol",
+                place(self.protocol.as_ref()),
+                splits,
+                "`split_traffic`",
+            ),
+            (
+                "ports",
+                place(self.ports.as_ref()),
+                splits,
+                "`split_traffic`",
+            ),
+        ]
     }
 
     /// Reports keys that only a changed limit has.
@@ -639,7 +688,8 @@ impl StepFile {
             }
             return;
         }
-        if word == ActionWord::WithdrawSlice && self.slice.is_none() {
+        let needs_slice = matches!(word, ActionWord::WithdrawSlice | ActionWord::SplitTraffic);
+        if needs_slice && self.slice.is_none() {
             problems.add(at, "this step needs the key `slice`".to_owned());
         }
         if changes && self.slice.is_none() {
@@ -649,6 +699,21 @@ impl StepFile {
         if changes && !for_sessions && !is_moved {
             let message = "this changes nothing, so add `session_rate` or `five_qi`";
             problems.add(at, message.to_owned());
+        }
+        if word == ActionWord::SplitTraffic {
+            if self.through.is_none() {
+                problems.add(at, "this step needs the key `through`".to_owned());
+            }
+            if self.server.is_none() {
+                problems.add(at, "this step needs the key `server`".to_owned());
+            }
+            let protocol = self.protocol.as_ref().map(|protocol| protocol.value.0);
+            if let Some(ports) = &self.ports
+                && matches!(protocol, None | Some(Protocol::Icmp))
+            {
+                let message = "`ports` needs `protocol: tcp` or `protocol: udp`".to_owned();
+                problems.add(ports.referenced, message);
+            }
         }
     }
 
@@ -863,6 +928,15 @@ impl StepFile {
                     areas.gather()
                 }),
             }),
+            For::Function(_) if word == ActionWord::SplitTraffic => {
+                What::SplitTraffic(TrafficSplit {
+                    slice: slice?,
+                    through: self.through?.value,
+                    server: self.server?.value,
+                    protocol: self.protocol.map(|protocol| protocol.value.0),
+                    ports: self.ports.map(|ports| ports.value.0),
+                })
+            }
             For::Function(_) => {
                 if let Some(rates) = self.phone_rate {
                     let (uplink, downlink) = rates.value.into_rates();
@@ -955,6 +1029,7 @@ impl File {
                 self.check_slice(slice, problems);
             }
             self.check_areas(step, problems);
+            self.check_split(step, problems);
             if let Some(window) = window {
                 self.check_spread(step, &window, problems);
                 self.check_ping(step, &mut known, problems);
@@ -963,6 +1038,26 @@ impl File {
         }
         self.check_limit_steps(problems);
         self.check_data_steps(problems);
+    }
+
+    /// Reports a UPF at which no packet to the server can leave.
+    fn check_split(&self, step: &StepFile, problems: &mut Problems) {
+        if step.word() != ActionWord::SplitTraffic {
+            return;
+        }
+        if let Some(server) = &step.server
+            && let Some(message) = self.unknown_server(&server.value)
+        {
+            problems.add(server.referenced, message);
+        }
+        let Some(through) = &step.through else {
+            return;
+        };
+        let slice = step.slice.as_ref().map(|slice| slice.value);
+        let server = step.server.as_ref().map(|server| &server.value);
+        if let Some(message) = self.why_no_short_way(&through.value, server, slice) {
+            problems.add(through.referenced, message);
+        }
     }
 
     /// Reports a ping to a server to which there is no way. If the step is for some of many, that

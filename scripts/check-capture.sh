@@ -40,7 +40,7 @@ count() { # interface, directory
     n1) messages='(gnb-1|phone-1) +sends (NAS message|radio connection request) to (gnb-1|phone-1)$' ;;
     n2) messages='(amf|gnb-1) +sends [A-Z].* octets\) to (amf|gnb-1)$' ;;
     n3) messages='(gnb-1|upf) +sends tunnel .* octets\) to (gnb-1|upf)$' ;;
-    n4) messages='(smf|upf) +sends .* octets\) to (smf|upf)$' ;;
+    n4) messages=' smf +sends .* octets\) to (upf|central|edge|near-west)$| (upf|central|edge|near-west) +sends .* octets\) to smf$' ;;
     n9) messages='(near-west|near-east|regional|central) +sends tunnel .* octets\) to (near-west|near-east|regional|central)$' ;;
     xn) messages='(west|middle|east) +sends [A-Z].* octets\) to (west|middle|east)$' ;;
     xn-u) messages='(west|middle|east) +sends .*tunnel.* octets\) to (west|middle|east)$' ;;
@@ -71,6 +71,10 @@ dissect xn-u "$work/moving/xn-u.pcapng" "$forwarded"
 record scenarios/chained-upfs.yaml "$work/chained"
 between_upfs=$(count n9 "$work/chained")
 dissect n9 "$work/chained/n9.pcapng" "$between_upfs"
+
+# A UPF that lets some packets out earlier.
+record scenarios/split-traffic.yaml "$work/split"
+dissect n4 "$work/split/n4.pcapng" "$(count n4 "$work/split")"
 
 # Without encryption, Wireshark also sees what the phone and the core say.
 sed 's/^  security:$/&\n    ciphering: nea0/' "$scenario" >"$work/nea0.yaml"

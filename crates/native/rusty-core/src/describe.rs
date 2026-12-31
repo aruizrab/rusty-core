@@ -21,9 +21,11 @@ use rusty_core_codec::{
     pfcp::{self, FailedRuleId, delivery::Datagram},
     rate,
     sbi::{
-        Response, namf, nausf,
+        Request, Response, namf, nausf,
         neir::{self, EquipmentStatus},
-        nnssf, npcf, nsmf, nudm,
+        nnssf,
+        npcf::{self, SteeringRule},
+        nsmf, nudm,
     },
     session::{Ambr, BitRate, Protected, Protection, SessionType, TrafficProtection},
     traffic::{Amount, IpPacket},
@@ -289,6 +291,11 @@ fn pcf_command_name(command: &pcf::Command) -> String {
             format!("command to limit each phone: {}", limit_of_phones(limit))
         }
         pcf::Command::EndLimit => "command to end the limit for phones".to_owned(),
+        pcf::Command::Split { slice, rule } => format!(
+            "command to split the traffic of slice {slice}: {}",
+            steering(rule)
+        ),
+        pcf::Command::Join { slice } => format!("command to end the split for slice {slice}"),
         pcf::Command::AddAllowance { allowance, .. } => format!(
             "command to count the data of a new phone, which includes {} octets",
             allowance.included
@@ -435,8 +442,11 @@ const fn npcf_name(message: &npcf::Message) -> &'static str {
         }
         npcf::Message::UpdateNotify(_) => "notice that a session policy changed",
         npcf::Message::UpdateNotifyResponse(_) => "answer to the notice about a session policy",
+        npcf::Message::UpdateSmPolicy(Request { operation, .. }) if operation.failed.is_some() => {
+            "report that a rule has no effect"
+        }
         npcf::Message::UpdateSmPolicy(_) => "report of the data that a session used",
-        npcf::Message::UpdateSmPolicyResponse(_) => "answer to the report of used data",
+        npcf::Message::UpdateSmPolicyResponse(_) => "answer to the report about a session",
         npcf::Message::DeleteSmPolicy(_) => "session policy deletion request",
         npcf::Message::DeleteSmPolicyResponse(_) => "session policy deletion response",
         npcf::Message::CreateAmPolicy(_) => "phone policy request",
@@ -1006,6 +1016,19 @@ fn pcf_event(event: &pcf::Event, names: &BTreeMap<NodeId, String>) -> String {
             "ended the change for slice {slice}, which concerns {}",
             open_sessions(*sessions)
         ),
+        pcf::Event::TrafficSplit {
+            slice,
+            rule,
+            sessions,
+        } => format!(
+            "split the traffic of slice {slice}: {}, which concerns {}",
+            steering(rule),
+            open_sessions(*sessions)
+        ),
+        pcf::Event::TrafficJoined { slice, sessions } => format!(
+            "ended the split for slice {slice}, which concerns {}",
+            open_sessions(*sessions)
+        ),
         pcf::Event::ChangeRefused { session, error, .. } => {
             format!("could not change the policy of session {session} of a phone: {error:?}")
         }
@@ -1040,6 +1063,11 @@ fn pcf_event(event: &pcf::Event, names: &BTreeMap<NodeId, String>) -> String {
         pcf::Event::Refused(error) => format!("refused a request: {error:?}"),
         pcf::Event::Ignored => "ignored a message that it does not expect".to_owned(),
     }
+}
+
+fn steering(rule: &SteeringRule) -> String {
+    let SteeringRule { flows, place } = rule;
+    format!("{} leaves at {}", flows.join(" or "), place.0)
 }
 
 fn open_sessions(count: u32) -> String {
@@ -1164,6 +1192,23 @@ fn smf_event(event: &smf::Event, names: &BTreeMap<NodeId, String>) -> String {
                 ChangeFailure::Silence => "no answer".to_owned(),
             };
             format!("could not change session {session} of a phone: {reason}")
+        }
+        smf::Event::TrafficSplit { session, upf, .. } => format!(
+            "lets some packets of session {session} of a phone leave at {}",
+            name(names, *upf)
+        ),
+        smf::Event::TrafficJoined { session, .. } => {
+            format!("sends all packets of session {session} of a phone the same way again")
+        }
+        smf::Event::TrafficNotSplit {
+            session, reason, ..
+        } => {
+            let reason = match reason {
+                smf::NotSplit::NotOnTheWay => "it does not pass the UPF there",
+                smf::NotSplit::LeavesThere => "all of them leave there already",
+                smf::NotSplit::UnknownPlace => "it does not know the place",
+            };
+            format!("cannot let packets of session {session} of a phone leave elsewhere: {reason}")
         }
         smf::Event::DataUsed {
             session,

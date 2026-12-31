@@ -142,6 +142,11 @@
           "const": "change_limits",
           "description": "A cell or link carries more or less, or a core function is slower or faster. Needs at least one of `downlink`,\n`uplink`, `delay`, `queue` and `phones` for a cell, of `rate`, `delay` and `queue` for links, and of `at_once`,\n`time`, `queue` and `user_plane` for a function.",
           "type": "string"
+        },
+        {
+          "const": "split_traffic",
+          "description": "The PCF lets the packets of a slice to a `server` leave the network at the UPF in `through`, if\nthey pass it, and not where the data session ends.",
+          "type": "string"
         }
       ]
     },
@@ -1967,6 +1972,11 @@
         }
       ]
     },
+    "Ports": {
+      "description": "A port such as \"443\", or all from one to another such as \"1000-1999\".",
+      "pattern": "^[0-9]{1,5}(-[0-9]{1,5})?$",
+      "type": "string"
+    },
     "Position": {
       "additionalProperties": false,
       "description": "A place on the ground, in whole meters from an origin of your choice.",
@@ -2125,6 +2135,26 @@
         {
           "const": "not_needed",
           "description": "No gNB does it.",
+          "type": "string"
+        }
+      ]
+    },
+    "Protocol": {
+      "description": "What a packet carries.",
+      "oneOf": [
+        {
+          "const": "icmp",
+          "description": "Pings and errors.",
+          "type": "string"
+        },
+        {
+          "const": "tcp",
+          "description": "TCP.",
+          "type": "string"
+        },
+        {
+          "const": "udp",
+          "description": "UDP, which test traffic uses.",
           "type": "string"
         }
       ]
@@ -2722,6 +2752,14 @@
           "minItems": 2,
           "type": "array"
         },
+        "ports": {
+          "$ref": "#/$defs/Ports",
+          "description": "`split_traffic` is only about packets to these ports of the server, if the `protocol` is `tcp`\nor `udp`. About all if absent."
+        },
+        "protocol": {
+          "$ref": "#/$defs/Protocol",
+          "description": "`split_traffic` is only about packets of this protocol. About all if absent."
+        },
         "queue": {
           "$ref": "#/$defs/ChangedRoom",
           "description": "How much can wait after `change_limits`, for a link or for each phone of a cell, or how many messages for a\nfunction. As before if absent."
@@ -2760,7 +2798,7 @@
         },
         "slice": {
           "$ref": "#/$defs/SliceText",
-          "description": "The slice of `withdraw_slice` or `change_policy`, one of the network."
+          "description": "The slice of `withdraw_slice`, `change_policy` or `split_traffic`, one of the network."
         },
         "speed": {
           "$ref": "#/$defs/Speed",
@@ -2773,6 +2811,10 @@
           },
           "minItems": 1,
           "type": "array"
+        },
+        "through": {
+          "$ref": "#/$defs/Name",
+          "description": "The UPF at which `split_traffic` lets packets leave the network. It has to be connected to\nother UPFs and reach the `server`."
         },
         "time": {
           "$ref": "#/$defs/ChangedTime",

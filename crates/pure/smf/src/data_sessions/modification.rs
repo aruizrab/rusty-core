@@ -15,11 +15,11 @@ use rusty_core_codec::{
         namf::{self, N1N2MessageTransfer},
         npcf::{
             self, Counting, CreateSmPolicy, DeleteSmPolicy, Monitoring, SessionRule, SmPolicy,
-            SmPolicyRef, UpdateNotify, Used,
+            SmPolicyRef, SteeringRule, UpdateNotify, Used,
         },
         nsmf::{SmContextRef, ToGnb, Updated},
     },
-    session::SessionType,
+    session::{Ambr, SessionType},
 };
 use rusty_core_node::{Ctx, NodeId, Time};
 use serde::{Deserialize, Serialize};
@@ -63,13 +63,14 @@ pub(super) struct Policy {
 }
 
 /// What the PCF decided about a session that does not have its policy yet.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) struct Notice {
     id: RequestId,
     policy: SmPolicyRef,
     decision: SessionRule,
     is_stopped: bool,
     counting: Option<Counting>,
+    steering: Option<Box<SteeringRule>>,
 }
 
 /// A change that is under way.
@@ -105,6 +106,11 @@ impl Policy {
     /// Whether the phone and the gNB are being told about a change.
     pub(super) const fn is_changing(&self) -> bool {
         self.modification.is_some()
+    }
+
+    /// The most that the session may use at the moment.
+    pub(super) const fn ambr(&self) -> Ambr {
+        self.terms.ambr
     }
 
     /// Whatever goes on with the session now comes first. The change starts again after that.
@@ -177,6 +183,7 @@ impl Smf {
                 let response = npcf::Message::UpdateNotifyResponse(request.respond(result));
                 ctx.send(from, response.into());
                 self.apply_policy(context, ctx);
+                self.change_split(context, ctx);
             }
             npcf::Message::UpdateSmPolicyResponse(response) => {
                 self.report_answered(from, &response, ctx);
@@ -226,12 +233,14 @@ impl Smf {
             return;
         };
         let (create, terms, newer) = (*create, *terms, newer.take());
+        let mut steers = None;
         let terms = match result {
             Ok(SmPolicy {
                 reference,
                 decision,
                 is_stopped,
                 monitoring: first,
+                steering,
             }) => {
                 let newer = newer.filter(|notice| notice.policy == reference);
                 let decided = terms.with(newer.as_ref().map_or(decision, |notice| notice.decision));
@@ -243,12 +252,16 @@ impl Smf {
                     let latest = first.into_iter().chain(counting.monitoring);
                     latest.max_by_key(|monitoring| monitoring.number)
                 });
-                policy.is_stopped = newer.map_or(is_stopped, |notice| notice.is_stopped);
+                policy.is_stopped = newer
+                    .as_ref()
+                    .map_or(is_stopped, |notice| notice.is_stopped);
+                steers = newer.map_or(steering, |notice| notice.steering);
                 session.policy = Some(Box::new(policy));
                 decided.ok_or_else(Refusal::unusable_policy)
             }
             Err(error) => Err(Refusal::by_pcf(error)),
         };
+        self.want_split(id, steers);
         self.go_on_with(id, create, terms, ctx);
     }
 
@@ -279,6 +292,7 @@ impl Smf {
                 decision: update.decision,
                 is_stopped: update.is_stopped,
                 counting: update.counting.or(earlier),
+                steering: update.steering.clone(),
             }));
             return Ok(());
         }
@@ -296,6 +310,7 @@ impl Smf {
         if let Some(Counting { monitoring }) = update.counting {
             self.count_until(update.context, monitoring, ctx);
         }
+        self.want_split(update.context, update.steering.clone());
         Ok(())
     }
 
@@ -497,7 +512,7 @@ impl Smf {
         policy.is_unsure = false;
         let for_gnb = session.for_gnb.as_ref();
         session.for_gnb = for_gnb.and_then(|for_gnb| with_terms(for_gnb, &terms));
-        let (supi, number, plane) = (session.supi, session.session, session.anchor());
+        let (supi, number) = (session.supi, session.session);
         self.stop_change(id, ctx);
         if before != terms {
             ctx.emit(|| Event::DataSessionChanged {
@@ -509,7 +524,8 @@ impl Smf {
         }
         if before.ambr != terms.ambr {
             let change = PlaneChange::Limits(terms.ambr);
-            if plane.is_none_or(|seid| self.change_plane(seid, change, ctx).is_err()) {
+            let mut upfs = self.limiting(id);
+            if upfs.any(|seid| self.change_plane(seid, change.clone(), ctx).is_err()) {
                 return self.user_plane_failed(id, SmCause::NetworkFailure, ctx);
             }
         }

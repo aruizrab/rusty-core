@@ -59,12 +59,18 @@ use rusty_core_smf::{
 use rusty_core_types::{Dnn, GnbId, PduSessionId, Qfi, Supi, Teid};
 use rusty_core_upf as upf;
 
+/// Several UPFs on the way of a session, one after the other.
+#[path = "data_sessions/chain.rs"]
+mod chain;
 /// The PCF decides what a session may do, and changes that.
 #[path = "data_sessions/policy.rs"]
 mod policy;
 /// Sessions through which nothing goes.
 #[path = "data_sessions/quiet.rs"]
 mod quiet;
+/// The PCF lets some packets leave the network early.
+#[path = "data_sessions/split.rs"]
+mod split;
 /// The PCF wants to know how much a session used.
 #[path = "data_sessions/usage.rs"]
 mod usage;
