@@ -7,9 +7,9 @@ use alloc::{
 };
 
 use rusty_core_codec::ngap::{
-    Cause, CauseRadioNetwork, CriticalityDiagnostics, ModifyRequestTransfer,
+    Cause, CauseRadioNetwork, CriticalityDiagnostics, InactiveReports, ModifyRequestTransfer,
     ModifyResponseTransfer, PduSessionResourceModifyRequest, PduSessionResourceModifyResponse,
-    QosFlow, RanUeNgapId, SessionItem, SessionToModify, SetupFailureTransfer,
+    QosFlow, RanUeNgapId, RrcState, SessionItem, SessionToModify, SetupFailureTransfer,
     UeContextModificationFailure, UeContextModificationRequest, UeContextModificationResponse,
 };
 use rusty_core_node::NodeId;
@@ -89,9 +89,15 @@ impl Gnb {
             self.connections.set_limit(ran_ue_id, limit);
             ctx.emit(|| Event::PhoneLimited { phone, limit });
         }
-        self.note_assistance(ran_ue_id, request.assistance.as_ref(), request.reports);
-        // §8.3.4.2.
+        // §8.3.4.2. If the phone is connected, the response is the single report.
         let state = (request.reports).map(|_| self.rrc_state(ran_ue_id));
+        let reports = match (request.reports, state) {
+            (Some(InactiveReports::OnceConnected), Some(RrcState::Connected)) => {
+                Some(InactiveReports::Stop)
+            }
+            (reports, _) => reports,
+        };
+        self.note_assistance(ran_ue_id, request.assistance.as_ref(), reports);
         let response = UeContextModificationResponse {
             amf_ue_id,
             ran_ue_id,

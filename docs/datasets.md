@@ -481,9 +481,10 @@ A phone can [rest](scenarios.md#quiet-phones) while the core takes it for connec
 |---|---|---|
 | It is quiet, and rests | `Rests` | `PhoneRests` |
 | Something comes for it | | `RestingPhoneCalled`, for each call |
-| It comes back. `cause` says why: `Called`, `Signaling` or `Data`, or `Update` if it wanted to say that it is still there but cannot go on resting | `Resumed` | `PhoneResumed` |
+| It comes back. `cause` says why: `Called`, `Signaling` or `Data`, or `Update` if it wanted to say that it is still there but cannot go on resting. `from` has the gNB where it rested if that is another one | `Resumed` | `PhoneResumed` |
+| It comes to another gNB, which asks the last one about it | | `RestingPhoneWanted`, and the last gNB `RestingPhoneGone` if it gives the phone away. The path of its packets is switched as in a [handover](#where-phones-are) |
 | It says that it is still there | | `PhoneStillRests` |
-| It is at another gNB, or its gNB forgot it. Then it connects anew | `NotResumed` | `PhoneNotResumed` |
+| The gNB cannot take it back: it cannot ask the last one, has no room, or somebody forgot the phone. Then it connects anew | `NotResumed` | `PhoneNotResumed` |
 | It does not come | | `PhoneReleased` with the reason `NotReached` |
 | It sends something without asking, more than 60 ms after its gNB let it rest. It has not heard that, because a message got lost or the cell has a long delay | | `PhoneReleased` with the reason `MissedRest` |
 

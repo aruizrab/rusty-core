@@ -28,6 +28,8 @@ export class Live {
   /** Why no more events come. */
   #broken: Error | undefined;
   #onEvents = () => {};
+  /** Gets the virtual time of the core while it goes on. */
+  onTime: (time: number) => void = () => {};
   /** How many events the core forgot before they were read. */
   dropped = 0;
   readonly manifest: Manifest;
@@ -118,6 +120,7 @@ export class Live {
       this.#run = await (isEnough
         ? this.#client.call(method.pause, { run })
         : this.#client.call(method.getRun, { run }));
+      this.onTime(Number(this.#run.timeNs));
     }
   }
 

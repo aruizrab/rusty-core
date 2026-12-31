@@ -8,7 +8,7 @@
 use alloc::{boxed::Box, vec::Vec};
 use core::time::Duration;
 
-use rusty_core_codec::rrc::InactiveRnti;
+use rusty_core_codec::{ngap::ChainingCount, rrc::InactiveRnti};
 use rusty_core_node::{NodeId, TimerId};
 use serde::{Deserialize, Serialize};
 
@@ -25,12 +25,26 @@ const ANSWER_TIMEOUT: Duration = Duration::from_secs(2);
 pub(crate) struct Resting {
     /// With which the phone comes back.
     identity: InactiveRnti,
+    /// The gNB that let it rest.
+    last: NodeId,
+    /// The other ones to which it can go without a word.
+    neighbors: Vec<NodeId>,
+    /// From which key it makes the one for any of these.
+    chaining_count: ChainingCount,
     /// Whether the phone has asked to come back.
     is_resuming: bool,
     /// T319 if it has, otherwise T380.
     timer: TimerId,
     /// What it has to say to the core.
     held: Vec<Uplink>,
+}
+
+/// What the gNB says when it lets the phone rest, see [`Downlink::Rest`].
+struct Rest {
+    identity: InactiveRnti,
+    update_every: Duration,
+    neighbors: Vec<NodeId>,
+    chaining_count: ChainingCount,
 }
 
 /// Why a phone that rested cannot come back.
@@ -61,10 +75,11 @@ impl Phone {
     }
 
     /// The gNB lets the phone rest, or go on doing so.
-    fn rest(&mut self, identity: InactiveRnti, update_every: Duration, ctx: &mut Ctx<'_>) {
+    fn rest(&mut self, rest: Rest, ctx: &mut Ctx<'_>) {
         let before = self.resting.take();
         if let Some(before) = &before {
             ctx.cancel_timer(before.timer);
+            self.take_key_after_rest(before.last, before.chaining_count);
         } else if self.waits_for_release() {
             // The phone has no more use for this connection.
             return self.not_released(ctx);
@@ -76,9 +91,12 @@ impl Phone {
             return ctx.emit(|| Event::Unexpected { from });
         }
         let resting = Resting {
-            identity,
+            identity: rest.identity,
+            last: self.gnb,
+            neighbors: rest.neighbors,
+            chaining_count: rest.chaining_count,
             is_resuming: false,
-            timer: ctx.set_timer(update_every, Timer::RestUpdate),
+            timer: ctx.set_timer(rest.update_every, Timer::RestUpdate),
             held: before.map_or_default(|before| before.held),
         };
         let has_something_to_say = !resting.held.is_empty() || self.waits_for_answer();
@@ -111,15 +129,18 @@ impl Phone {
             return;
         }
         self.choose_gnb(ctx.now());
+        let known = self.resting.as_ref().map(|it| (it.last, it.identity));
+        let code = known.and_then(|(last, identity)| self.proof_of_rest(last, identity));
         if let Some(resting) = &mut self.resting {
             ctx.cancel_timer(resting.timer);
             resting.timer = ctx.set_timer(ANSWER_TIMEOUT, Timer::Resume);
             resting.is_resuming = true;
-            let identity = resting.identity;
-            ctx.send(
-                self.gnb,
-                Message::Uplink(Uplink::Resume { identity, cause }),
-            );
+            let resume = Uplink::Resume {
+                identity: resting.identity,
+                cause,
+                code,
+            };
+            ctx.send(self.gnb, Message::Uplink(resume));
         }
     }
 
@@ -152,9 +173,19 @@ impl Phone {
                 Downlink::Rest {
                     identity,
                     update_every,
+                    neighbors,
+                    chaining_count,
                 },
                 None | Some((_, true)),
-            ) => self.rest(identity, update_every, ctx),
+            ) => {
+                let rest = Rest {
+                    identity,
+                    update_every,
+                    neighbors,
+                    chaining_count,
+                };
+                self.rest(rest, ctx);
+            }
             // It may just have come back by itself, or is coming anyway.
             (Downlink::CallResting(_), None) | (Downlink::Page(_), Some((_, true))) => {}
             (Downlink::CallResting(called), Some((identity, _))) if called == identity => {
@@ -183,6 +214,7 @@ impl Phone {
             return;
         };
         ctx.cancel_timer(resting.timer);
+        self.take_key_after_rest(resting.last, resting.chaining_count);
         ctx.emit(|| Event::Resumed);
         for uplink in resting.held {
             self.send_signaling(uplink, ctx);
@@ -266,10 +298,33 @@ impl Phone {
         self.is_resting()
     }
 
-    /// A phone that rests has measured. If it hears another gNB better now, it says so there.
-    pub(crate) fn may_have_left(&mut self, before: NodeId, ctx: &mut Ctx<'_>) {
-        if self.gnb != before {
+    /// A phone that rests has measured. If the gNB that it hears best now cannot call it, it says there that it has
+    /// come (TS 38.300 §9.2.2.5).
+    pub(crate) fn may_have_left(&mut self, ctx: &mut Ctx<'_>) {
+        let resting = self.resting.as_ref();
+        if resting.is_some_and(|it| it.last != self.gnb && !it.neighbors.contains(&self.gnb)) {
             self.resume(ResumeCause::Update, ctx);
         }
+    }
+
+    /// Has the gNB know that the phone rests there if another one let it rest. That one knows it anyway.
+    pub(crate) fn listen_for_call(&mut self, ctx: &mut Ctx<'_>) {
+        let resting = self.resting.as_ref().filter(|it| !it.is_resuming);
+        let elsewhere = resting.filter(|it| it.last != self.gnb);
+        let wanted = elsewhere.map(|it| (self.gnb, it.identity));
+        // Only a phone that moves can be somewhere else.
+        let Some(moving) = self.moving.as_mut() else {
+            return;
+        };
+        if wanted == moving.listening_for_call {
+            return;
+        }
+        if let Some((gnb, identity)) = moving.listening_for_call {
+            ctx.send(gnb, Message::Uplink(Uplink::StopListeningForCall(identity)));
+        }
+        if let Some((gnb, identity)) = wanted {
+            ctx.send(gnb, Message::Uplink(Uplink::ListenForCall(identity)));
+        }
+        moving.listening_for_call = wanted;
     }
 }

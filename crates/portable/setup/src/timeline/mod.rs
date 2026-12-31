@@ -53,7 +53,7 @@ pub enum StepEvent {
         members: Option<usize>,
         /// The step that it comes after or with, if it names one.
         #[serde(skip_serializing_if = "Option::is_none")]
-        follows: Option<Name>,
+        follows: Option<Box<Name>>,
         /// The event for which it waited, if it did.
         #[serde(skip_serializing_if = "Option::is_none")]
         event: Option<EventId>,
@@ -101,7 +101,7 @@ pub enum StepEvent {
         /// Whether that is fine, because it is optional, or what it waited for is.
         optional: bool,
         /// Why not.
-        missing: Missing,
+        missing: Box<Missing>,
     },
     /// It began, but the run ends before everybody has done it.
     CutShort {
@@ -619,7 +619,7 @@ impl Timeline {
                     let own = self.opening.get(&phone).map(|(number, _)| *number);
                     if own == Some(place.number) {
                         self.opening.remove(&phone);
-                        self.open(phone, cause, expected);
+                        self.tell(phone, &habit(), cause, (nodes, expected));
                     }
                 }
                 Happens::Returns(phone, step) => {
@@ -808,7 +808,7 @@ impl Timeline {
                 let event = StepEvent::NeverBegan {
                     step: self.step(step)?.name.clone(),
                     optional,
-                    missing,
+                    missing: Box::new(missing),
                 };
                 self.say(step, TIMELINE, event)
             }
@@ -972,7 +972,7 @@ impl Timeline {
                 StepEvent::Began {
                     step: name,
                     members,
-                    follows: self.waiting.follows(number),
+                    follows: self.waiting.follows(number).map(Box::new),
                     event: self.waiting.event(number),
                     wait_ns: self.waiting.drawn_wait(number).map(nanoseconds),
                     for_ns,
@@ -1025,7 +1025,7 @@ impl Timeline {
                 StepEvent::Began {
                     step: name,
                     members: Some(members),
-                    follows: self.waiting.follows(number),
+                    follows: self.waiting.follows(number).map(Box::new),
                     event: self.waiting.event(number),
                     wait_ns: self.waiting.drawn_wait(number).map(nanoseconds),
                     for_ns,
@@ -1160,7 +1160,8 @@ impl Timeline {
             }
             (Some((_, node)), None) => {
                 let Some(round) = round else {
-                    return self.tell(node, &Order::Phone(Command::Register), cause, expected);
+                    let order = Order::Phone(Command::Register);
+                    return self.tell(node, &order, cause, (nodes, expected));
                 };
                 self.apply((step, round), node, cause, nodes, expected);
                 if let Some(end) = lasts.map(|lasts| self.now.after(lasts))
@@ -1193,7 +1194,9 @@ impl Timeline {
         }
         let step = number;
         match does {
-            Does::Tell(order) => self.tell(node, &order.in_round(round), cause, expected),
+            Does::Tell(order) => {
+                self.tell(node, &order.in_round(round), cause, (nodes, expected));
+            }
             Does::HandOver(to) => {
                 if let Some(AnyNode::Phone(phone)) = nodes.node(node) {
                     let message = gnb::Command::HandOver {
@@ -1245,7 +1248,7 @@ impl Timeline {
         phone: NodeId,
         order: &Order,
         cause: Option<EventId>,
-        expected: &mut Expected,
+        (nodes, expected): (&dyn Nodes<AnyNode>, &mut Expected),
     ) {
         if order.decides_over_vanished() {
             self.returning.remove(&phone);
@@ -1268,7 +1271,12 @@ impl Timeline {
             self.opening.insert(phone, (number, self.now));
         }
         let is_reaction = self.reacted == Some(self.now);
-        expected.told(self.now, is_reaction, phone, order);
+        let state = match nodes.node(phone) {
+            Some(AnyNode::Phone(state)) => Some(state),
+            _ => None,
+        };
+        let asks_at_once = state.is_some_and(|state| state.asks_at_once());
+        expected.told((self.now, is_reaction), (phone, asks_at_once), order);
         if let Some(command) = order.for_phone() {
             self.due.push_back(Due::Told {
                 cause,
@@ -1278,11 +1286,18 @@ impl Timeline {
         }
         let (to, message) = order.message(phone, self.now, self.stop);
         self.due.push_back(Due::Told { cause, to, message });
-    }
-
-    /// A phone opens its data session by itself.
-    fn open(&mut self, phone: NodeId, cause: Option<EventId>, expected: &mut Expected) {
-        self.tell(phone, &habit(), cause, expected);
+        if let Order::Phone(Command::OpenSession { session, .. }) = order
+            && expected.just_ended((phone, *session))
+            && state.is_some_and(|state| state.data_sessions().any(|(open, _)| open == *session))
+        {
+            // It still has the session, so it does not open it. It must not take that as a wish for later. A
+            // phone that does not have it, although it should, asks for it now, and again if that fails.
+            self.due.push_back(Due::Told {
+                cause,
+                to: phone,
+                message: Command::StopWanting(Some(*session)).into(),
+            });
+        }
     }
 
     /// What else is in the queue for this moment.

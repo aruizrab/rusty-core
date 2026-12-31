@@ -17,7 +17,7 @@ use rusty_core_codec::{
 use rusty_core_data_network::{self as data_network, DataNetwork};
 use rusty_core_eir::{self as eir, Eir};
 use rusty_core_gnb::{self as gnb, Downlink, Gnb, Uplink};
-use rusty_core_node::{Ctx, HideKeys, Input, Node, NodeId};
+use rusty_core_node::{Ctx, Effect, HideKeys, Input, Node, NodeId};
 use rusty_core_nssf::{self as nssf, Nssf};
 use rusty_core_pcf::{self as pcf, Pcf};
 use rusty_core_smf::{self as smf, Smf};
@@ -312,6 +312,11 @@ pub enum Event {
     /// cell.
     Limit(LimitEvent),
 }
+
+const _: () = assert!(
+    size_of::<Effect<Message, Timer, Event>>() <= 128,
+    "the compiler calls a function to copy it, each time that a node does something"
+);
 
 impl Node for AnyNode {
     type Message = Message;
@@ -863,9 +868,13 @@ fn downlink_to_phone(downlink: Downlink) -> ue::Downlink {
         Downlink::Rest {
             identity,
             update_every,
+            neighbors,
+            chaining_count,
         } => ue::Downlink::Rest {
             identity,
             update_every,
+            neighbors,
+            chaining_count,
         },
         Downlink::CallResting(identity) => ue::Downlink::CallResting(identity),
         Downlink::Resumed => ue::Downlink::Resumed,
@@ -919,9 +928,13 @@ fn downlink_from_phone(downlink: ue::Downlink) -> Downlink {
         ue::Downlink::Rest {
             identity,
             update_every,
+            neighbors,
+            chaining_count,
         } => Downlink::Rest {
             identity,
             update_every,
+            neighbors,
+            chaining_count,
         },
         ue::Downlink::CallResting(identity) => Downlink::CallResting(identity),
         ue::Downlink::Resumed => Downlink::Resumed,
@@ -969,8 +982,13 @@ fn uplink_from_phone(uplink: ue::Uplink) -> Uplink {
         ue::Uplink::UsesSecond { identity } => Uplink::UsesSecond { identity },
         ue::Uplink::LostSecond { identity } => Uplink::LostSecond { identity },
         ue::Uplink::Listen(identity) => Uplink::Listen(identity),
-        ue::Uplink::Resume { identity, cause } => Uplink::Resume {
+        ue::Uplink::Resume {
             identity,
+            cause,
+            code,
+        } => Uplink::Resume {
+            identity,
+            code,
             cause: match cause {
                 ue::ResumeCause::Called => gnb::ResumeCause::Called,
                 ue::ResumeCause::Signaling => gnb::ResumeCause::Signaling,
@@ -978,6 +996,8 @@ fn uplink_from_phone(uplink: ue::Uplink) -> Uplink {
                 ue::ResumeCause::Update => gnb::ResumeCause::Update,
             },
         },
+        ue::Uplink::ListenForCall(identity) => Uplink::ListenForCall(identity),
+        ue::Uplink::StopListeningForCall(identity) => Uplink::StopListeningForCall(identity),
         ue::Uplink::StopListening(identity) => Uplink::StopListening(identity),
         ue::Uplink::Silence => Uplink::Silence,
         ue::Uplink::Release => Uplink::Release,
@@ -1022,8 +1042,13 @@ fn uplink_to_phone(uplink: Uplink) -> ue::Uplink {
         Uplink::UsesSecond { identity } => ue::Uplink::UsesSecond { identity },
         Uplink::LostSecond { identity } => ue::Uplink::LostSecond { identity },
         Uplink::Listen(identity) => ue::Uplink::Listen(identity),
-        Uplink::Resume { identity, cause } => ue::Uplink::Resume {
+        Uplink::Resume {
             identity,
+            cause,
+            code,
+        } => ue::Uplink::Resume {
+            identity,
+            code,
             cause: match cause {
                 gnb::ResumeCause::Called => ue::ResumeCause::Called,
                 gnb::ResumeCause::Signaling => ue::ResumeCause::Signaling,
@@ -1031,6 +1056,8 @@ fn uplink_to_phone(uplink: Uplink) -> ue::Uplink {
                 gnb::ResumeCause::Update => ue::ResumeCause::Update,
             },
         },
+        Uplink::ListenForCall(identity) => ue::Uplink::ListenForCall(identity),
+        Uplink::StopListeningForCall(identity) => ue::Uplink::StopListeningForCall(identity),
         Uplink::StopListening(identity) => ue::Uplink::StopListening(identity),
         Uplink::Silence => ue::Uplink::Silence,
         Uplink::Release => ue::Uplink::Release,
