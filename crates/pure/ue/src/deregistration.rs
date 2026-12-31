@@ -43,6 +43,10 @@ pub(crate) struct Leaving {
 }
 
 impl Leaving {
+    pub(crate) const fn guti(&self) -> Option<Guti> {
+        self.guti
+    }
+
     fn stop_waiting(&mut self, ctx: &mut Ctx<'_>) {
         if let Some(timer) = self.answer_due.take() {
             ctx.cancel_timer(timer);
@@ -98,14 +102,14 @@ impl Phone {
             State::Registered(mut registered) => {
                 if registered.connected {
                     let session = core::mem::take(&mut registered.session);
-                    let guti = registered.end(ctx).guti;
+                    let guti = registered.end(&mut self.retries, ctx).guti;
                     return self.ask_to_leave(guti, session, switch_off, ctx);
                 }
                 // The network may not have read the service request.
                 if registered.has_radio() {
                     self.drop_connection(ctx);
                 }
-                registered.end(ctx)
+                registered.end(&mut self.retries, ctx)
             }
             State::Leaving(mut leaving) if switch_off => {
                 leaving.stop_waiting(ctx);
@@ -297,7 +301,7 @@ impl Phone {
         ctx: &mut Ctx<'_>,
     ) -> State {
         self.send(NetworkDeregistrationAccept, &mut registered.session, ctx);
-        let known = registered.end(ctx);
+        let known = registered.end(&mut self.retries, ctx);
         if request.register_again {
             // The cause does not count then.
             self.waits.registers_again();

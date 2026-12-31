@@ -38,6 +38,17 @@ fn set(numbers: &[u8]) -> BTreeSet<PduSessionId> {
     numbers.iter().copied().map(id).collect()
 }
 
+/// What the phone did before it said that it will ask for session 1 again.
+fn before_planning(did: &[Did]) -> &[Did] {
+    match did {
+        [
+            did @ ..,
+            Did::Reported(Event::WillOpenAgain { session, .. }),
+        ] if *session == id(1) => did,
+        _ => panic!("does not plan to ask again: {did:?}"),
+    }
+}
+
 fn failed(failure: Failure) -> Did {
     Did::Reported(Event::RegistrationUpdateFailed(failure))
 }
@@ -142,7 +153,7 @@ fn takes_what_the_accept_says() {
         Did::Reported(Event::Registered { guti: Some(new) }),
         dropped(1, SessionFailure::UnknownToNetwork),
     ];
-    assert_eq!(did, expected);
+    assert_eq!(before_planning(&did), expected);
 }
 
 /// The network has not heard about a session that the phone dropped after its request.
@@ -232,7 +243,8 @@ fn does_what_the_cause_of_a_reject_says() {
     let mut bench = Bench::updating();
     let cause = GmmCause::UeIdentityCannotBeDerived;
     let expected = [rejected(cause), ended, gone(Departure::ToRegisterAgain)];
-    assert_eq!(bench.answer(RegistrationReject::new(cause)), expected);
+    let did = bench.answer(RegistrationReject::new(cause));
+    assert_eq!(before_planning(&did), expected);
     let did = bench.radio(Downlink::Release);
     assert!(matches!(did[..], [Did::Connected(..)]), "{did:?}");
 

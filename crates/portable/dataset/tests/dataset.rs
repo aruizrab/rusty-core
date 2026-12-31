@@ -1435,7 +1435,8 @@ fn copies_of_events_give_the_same_dataset() {
     let traffic = include_str!("../../../../scenarios/traffic.yaml");
     let moving = include_str!("../../../../scenarios/moving-phones.yaml");
     let crowded = include_str!("../../../../scenarios/crowded-cell.yaml");
-    let limited = [crowded];
+    let busy = include_str!("../../../../scenarios/busy-core.yaml");
+    let limited = [crowded, busy];
     let others = [REGISTRATION, PING, FAULTS, MISBEHAVIOR, traffic, moving];
     for yaml in others.into_iter().chain(limited) {
         let copied = record_copies(yaml, 0..0).checksum;

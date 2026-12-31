@@ -59,6 +59,15 @@ impl Hook<AnyNode> for Between {
         self.limits.leave(now, at, carried, nodes, reports)
     }
 
+    fn arrive(
+        &mut self,
+        now: Time,
+        carried: Carried<Message>,
+        reports: &mut Reports<'_, Event>,
+    ) -> Option<Carried<Message>> {
+        self.limits.arrive(now, carried, reports)
+    }
+
     fn next_release(&self) -> Option<Time> {
         self.limits.next_release()
     }

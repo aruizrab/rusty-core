@@ -38,7 +38,8 @@ pub struct Rules {
 
 impl Rules {
     /// The tunnels that packets of the session arrive in. Rules can share one.
-    pub(crate) fn tunnels(&self) -> BTreeSet<Teid> {
+    #[must_use]
+    pub fn tunnels(&self) -> BTreeSet<Teid> {
         let tunnels = self.pdrs.values().filter_map(|pdr| pdr.detection.tunnel);
         let teids = tunnels.filter_map(|tunnel| match tunnel {
             LocalTunnel::Given(tunnel) => Some(tunnel.teid),
@@ -79,6 +80,17 @@ impl Rules {
                 _ => None,
             }
         })
+    }
+
+    /// The tunnels to gNBs, with the address of each gNB, also those that nothing goes through now.
+    #[must_use]
+    pub fn tunnels_to_gnbs(&self) -> BTreeSet<(Ipv4Addr, Teid)> {
+        let forwarding = self.fars.values().filter_map(|far| far.forwarding.as_ref());
+        let to_gnbs = forwarding.filter(|it| it.destination == DestinationInterface::Access);
+        let headers = to_gnbs.filter_map(|forwarding| forwarding.outer_header);
+        headers
+            .filter_map(|OuterHeaderCreation(tunnel)| Some((tunnel.addresses.v4()?, tunnel.teid)))
+            .collect()
     }
 
     /// The addresses of the gNBs that get packets from the data network.

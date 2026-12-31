@@ -167,6 +167,7 @@ impl HideKeys for Message {
                 | Command::Vanish { .. }
                 | Command::OpenSession { .. }
                 | Command::CloseSession(_)
+                | Command::StopWanting(_)
                 | Command::Ping { .. }
                 | Command::Move { .. }
                 | Command::Misbehave { .. },

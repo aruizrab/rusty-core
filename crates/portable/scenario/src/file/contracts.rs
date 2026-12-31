@@ -244,8 +244,39 @@ impl File {
         }
     }
 
+    /// Says which contracts of a mix are for nobody, because too few phones share it.
+    fn say_empty_shares(&self, hints: &mut Problems) {
+        let mut of_profiles = BTreeMap::new();
+        let mut mixes = Vec::new();
+        for group in self.groups.values() {
+            if let Some(mix) = &group.own.contract {
+                mixes.push((mix, group.count.value));
+                continue;
+            }
+            for portion in group.portions(&self.profiles) {
+                if let (Some(profile), Some(mix)) = (portion.name, portion.contract()) {
+                    let (_, count) = of_profiles.entry(profile).or_insert((mix, 0_u32));
+                    *count = count.saturating_add(portion.count);
+                }
+            }
+        }
+        mixes.extend(of_profiles.into_values());
+        for (mix, all) in mixes.into_iter().filter(|(_, all)| *all > 0) {
+            for part in mix.value.parts(mix.referenced, all) {
+                if part.count == 0 {
+                    let message = format!(
+                        "no phone gets the contract {}, because this mix is for only {all}",
+                        part.name
+                    );
+                    hints.add(part.at, message);
+                }
+            }
+        }
+    }
+
     /// What is not wrong in contracts, but probably not what somebody wants.
     pub(super) fn contract_hints(&self, hints: &mut Problems) {
+        self.say_empty_shares(hints);
         let used = self.used_contracts();
         for (name, contract) in &self.contracts {
             if !used.contains(name) {

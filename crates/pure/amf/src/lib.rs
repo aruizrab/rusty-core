@@ -286,11 +286,11 @@ use core::time::Duration;
 
 use rusty_core_codec::{
     ngap::{self, EncodeError, NodeName},
-    sbi::{Peers, RecoveryTime},
+    sbi::{Peers, RecoveryTime, nsmf::SmContextRef},
 };
 use rusty_core_crypto::NasAlgorithm;
 use rusty_core_node::{Ctx, Input, Node, NodeId};
-use rusty_core_types::{Dnn, GnbId, Guami, PduSessionId, Plmn, Snssai, Supi, Tac};
+use rusty_core_types::{Dnn, GnbId, Guami, Guti, PduSessionId, Plmn, Snssai, Supi, Tac};
 use serde::{Deserialize, Serialize};
 
 use admission::Seats;
@@ -298,7 +298,7 @@ use availability::Availability;
 pub use interface::{Command, Departure, Event, Failure, Message, Timer};
 use paging::Pages;
 use phones::Phones;
-pub use phones::Registration;
+pub use phones::{OnN2, Registration};
 use policy::Policies;
 pub use reachability::PERIODIC_UPDATE;
 use reachability::Silent;
@@ -446,6 +446,14 @@ impl Amf {
         self.phones.registration(supi)
     }
 
+    /// What SMFs call the data sessions of phones, as far as they have told the AMF. An SMF can have
+    /// lost them since.
+    pub fn session_contexts(
+        &self,
+    ) -> impl Iterator<Item = (Supi, PduSessionId, Snssai, NodeId, SmContextRef)> {
+        self.sessions.contexts()
+    }
+
     /// The data sessions for which an SMF has a context, whether they are accepted yet or not.
     pub fn data_sessions(&self) -> impl Iterator<Item = (Supi, PduSessionId)> {
         self.sessions.known()
@@ -455,6 +463,18 @@ impl Amf {
     #[must_use]
     pub fn is_registered(&self, supi: Supi) -> bool {
         self.phones.is_registered(supi)
+    }
+
+    /// The phones that are connected to a gNB or on their way to one, as far as the AMF knows.
+    pub fn connections(&self) -> impl Iterator<Item = OnN2> {
+        self.phones.connections()
+    }
+
+    /// The temporary identities that phones can use, with whose they are.
+    pub fn temporary_identities(&self) -> impl Iterator<Item = (Supi, Guti)> {
+        let guami = self.config.guami;
+        let numbers = self.phones.temporary_numbers();
+        numbers.map(move |(tmsi, supi)| (supi, Guti { guami, tmsi }))
     }
 
     /// How many phones are registered, whether they are connected or not.

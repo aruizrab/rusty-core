@@ -272,6 +272,11 @@ impl Connections {
         self.by_ran_id.get(ran_id).copied()
     }
 
+    /// All connections, also those whose phone is gone or on its way.
+    pub(crate) fn iter(&self) -> impl Iterator<Item = &Connection> {
+        self.by_ran_id.values()
+    }
+
     /// The numbers of all connections, also of those whose phone is gone.
     pub(crate) fn all(&self) -> Vec<RanUeNgapId> {
         self.by_ran_id.keys().copied().collect()

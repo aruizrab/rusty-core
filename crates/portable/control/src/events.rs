@@ -5,10 +5,10 @@ use std::collections::{BTreeMap, VecDeque};
 use std::io;
 
 use prost::Message as _;
-use rusty_core_dataset::{INTERFACES, KINDS, Known, News, Row, Rows, with_timeline};
+use rusty_core_dataset::{History, INTERFACES, KINDS, Known, Row, with_timeline};
 use rusty_core_node::{NodeId, Observer, RunEvent};
 use rusty_core_playback::Playback;
-use rusty_core_setup::{AnyNode, Event, Message, Simulation, Timer, places};
+use rusty_core_setup::{AnyNode, Event, Message, Simulation, Timer};
 
 use crate::words::Words;
 use crate::{Code, Error, v1alpha1 as api};
@@ -23,7 +23,7 @@ const MAX_OCTETS: usize = 256 << 10;
 /// The newest events of a run.
 #[derive(Clone)]
 pub(crate) struct Events {
-    rows: Rows,
+    history: History,
     /// What of the run has a name here.
     known: Known,
     /// The names of the nodes of the run.
@@ -42,7 +42,7 @@ impl Events {
     pub(crate) fn new(run: &Playback, max_octets: usize) -> Self {
         let simulation = run.simulation();
         Self {
-            rows: Rows::new(simulation.steps.clone(), places(run.scenario())),
+            history: History::new(run.scenario(), simulation),
             known: Known::new(simulation),
             names: with_timeline(simulation.names.clone()),
             kept: VecDeque::new(),
@@ -55,10 +55,15 @@ impl Events {
 
     /// Learns the names of what was added to the run.
     pub(crate) fn learn(&mut self, simulation: &Simulation) {
-        if let Some(News { steps, names }) = self.known.learn(simulation) {
-            self.rows.add_steps(steps);
-            self.names.extend(names);
+        if let Some(news) = self.known.learn(simulation) {
+            self.names.extend(news.names.clone());
+            self.history.learn(news);
         }
+    }
+
+    /// What a recording has to know if it starts now.
+    pub(crate) const fn history(&self) -> &History {
+        &self.history
     }
 
     /// How much memory the events take that are kept. It counts them with the most that they can
@@ -133,14 +138,16 @@ impl Observer<AnyNode> for Watch<'_> {
     fn event(&mut self, event: &RunEvent<'_, Message, Timer, Event>) {
         let Self(events) = self;
         if events.problem.is_some() {
+            events.history.follow(event);
             return;
         }
         // Nobody can read any, so they are only counted.
         if events.max_octets == 0 {
+            events.history.follow(event);
             events.dropped += 1;
             return;
         }
-        match events.rows.next(event, &events.names) {
+        match events.history.next(event, &events.names) {
             Ok(Some(row)) => {
                 let row = row.into();
                 events.keep(row);

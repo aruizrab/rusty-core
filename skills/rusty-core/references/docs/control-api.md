@@ -4,7 +4,7 @@
 let them play and pause, and read the state of each node and every event while it happens. The API is the same over gRPC and REST.
 
 **It can still change with every release.** What it will do in the end is in the
-[goals](https://github.com/aruizrab/rusty-core/blob/v0.4.0/docs/goals.md#a-live-core-runs-in-the-browser).
+[goals](https://github.com/aruizrab/rusty-core/blob/v0.5.0/docs/goals.md#a-live-core-runs-in-the-browser).
 
 ## Try it
 
@@ -76,8 +76,8 @@ END
 jq -Rs '{change: .}' change.yaml | call --json @- "$api/runs/run-1:change" | jq .event
 ```
 
-- Every [step](scenarios.md#steps) of a scenario works here: what phones do, faults, slices that go away and policies that
-  change. gNBs, the network and the end of the run cannot change. But if new phones move between gNBs where nobody did
+- Every [step](scenarios.md#steps) of a scenario works here: what phones do, faults, slices that go away, and policies
+  and limits that change. gNBs, the network and the end of the run cannot change. But if new phones move between gNBs where nobody did
   before, those gNBs get to know each other.
 - `copies: {visitors: {of: people, count: 20}}` adds 20 phones like those of the group `people`, as a new group with the
   phones `visitors-1` to `visitors-20`. The group can come from the scenario or from an earlier change. Their identities
@@ -115,7 +115,7 @@ jq -Rs '{scenario: ., limits: {phones: 100, events: 1000000, seconds: 60}}' scen
 - A run that goes beyond a limit fails: its state is `RUN_STATE_FAILED`, and `problem` says which limit it was, such as
   `the run has reached the limit of 1000000 events`. Others go on. Its events can still be read.
 - A scenario or change is refused if it has too many phones, or needs more memory from its start than the run may use. Each octet of
-  the text counts as 160, because many short steps need so much.
+  the text counts as 185, because many short steps and profiles need so much.
 - Except for the time, the same run always ends at the same place.
 - Nobody can ask for more than the core allows, or for 0. A fork has the limits of its run, and time of its own.
 

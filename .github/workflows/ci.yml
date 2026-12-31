@@ -53,6 +53,7 @@ jobs:
       - run: cargo run --locked -- sim scenarios/one-registration.yaml
       - run: cargo run --locked -- sim scenarios/one-ping.yaml
       - run: cargo run --locked -- sim scenarios/mixed-group.yaml
+      - run: cargo run --locked -- sim scenarios/devices.yaml
       - run: cargo run --locked -- sim scenarios/two-groups.yaml
       - run: cargo run --locked -- sim scenarios/crowd.yaml
       - run: cargo run --locked -- sim scenarios/dead-battery.yaml
@@ -66,6 +67,7 @@ jobs:
       - run: cargo run --locked -- sim scenarios/crowded-cell.yaml
       - run: cargo run --locked -- sim scenarios/full-cell.yaml
       - run: cargo run --locked -- sim scenarios/emergency-crews.yaml
+      - run: cargo run --locked -- sim scenarios/busy-core.yaml
       - run: cargo run --locked -- sim scenarios/traffic.yaml
       - run: cargo run --locked -- sim scenarios/apps.yaml
       - run: cargo run --locked -- sim scenarios/several-upfs.yaml

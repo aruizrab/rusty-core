@@ -6,7 +6,7 @@ use js_sys::{Function, Uint8Array};
 use rusty_core_control::Code;
 use rusty_core_dataset::{Known, Recorder};
 use rusty_core_node::Time;
-use rusty_core_playback::{Playback, Restoring, Snapshot, Until};
+use rusty_core_playback::{Playback, Rest, Restoring, Snapshot, Until};
 use wasm_bindgen::JsValue;
 use wasm_bindgen::prelude::wasm_bindgen;
 
@@ -98,7 +98,9 @@ fn record(
     )
     .map_err(internal)?;
     let played = play(&mut recorder, &files)?;
-    played.describe(&mut recorder).map_err(internal)?;
+    played
+        .describe(&mut recorder, Rest::Never)
+        .map_err(internal)?;
     let dataset = recorder
         .finish(Some(played.simulation()))
         .map_err(internal)?;
