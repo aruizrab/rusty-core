@@ -17,6 +17,7 @@ use serde_json::{Value, json};
 const PING: &str = include_str!("../../../../scenarios/one-ping.yaml");
 const TRAFFIC: &str = include_str!("../../../../scenarios/traffic.yaml");
 const SEVERAL_UPFS: &str = include_str!("../../../../scenarios/several-upfs.yaml");
+const CROWDED: &str = include_str!("../../../../scenarios/crowded-cell.yaml");
 const FAULTS: &str = include_str!("../../../../scenarios/faults.yaml");
 const SECOND: u64 = 1_000_000_000;
 
@@ -173,6 +174,116 @@ fn each_upf_is_measured() {
         assert_eq!(of_upf("GTP.InDataPktN3UPF"), (30, from_gnb), "{upf}");
         assert!(run.metrics.contains(&format!("{{node=\"{upf}\"}}")));
     }
+}
+
+impl Run {
+    /// Everything that this node measured under this name, added up.
+    fn sum(&self, node: &str, name: &str) -> u64 {
+        let rows = self.measured.iter();
+        let rows = rows.filter(|row| row["node"] == node && row["name"] == name);
+        rows.map(|row| row["data"]["value"].as_u64().unwrap()).sum()
+    }
+
+    /// How many user packets these events are about. What arrives as it was sent does not say it again.
+    fn packets(&self, is_one: impl Fn(&Value) -> bool) -> u64 {
+        let by_id: BTreeMap<_, _> = self
+            .events
+            .iter()
+            .map(|row| (row["id"].as_u64(), row))
+            .collect();
+        let rows = self.events.iter().filter(|row| is_one(row));
+        rows.map(|mut row| {
+            loop {
+                let data = &row["data"];
+                // Of a burst that did not fit completely, the rest goes on.
+                let packets = [&data["stands_for"], &data["rest"]].map(|it| it["packets"].as_u64());
+                if let Some(packets) = packets.into_iter().flatten().next() {
+                    return packets;
+                }
+                if row["kind"] == "sent" {
+                    return 1;
+                }
+                row = by_id[&row["cause"].as_u64()];
+            }
+        })
+        .sum()
+    }
+}
+
+/// What gNBs and UPFs send on N3 arrives or is lost, because the link is full or because of a fault.
+#[test]
+fn what_is_lost_between_gnbs_and_upfs_is_measured() {
+    let faults = "timeline:
+  wire: {at: 6s, for: 1s, who: {interface: n3}, do: drop, chance: \"30%\"}
+";
+    let yaml = changed(CROWDED, "timeline:\n", faults);
+    let run = run(&yaml);
+    let on_n3 = |row: &Value, kind: &str, node: &str, peer: &str| {
+        row["interface"] == "n3"
+            && row["kind"] == kind
+            && row["node"] == node
+            && row["peer"] == peer
+    };
+    let gnbs = ["town", "village"];
+    let count = |kind: &str, ends: &dyn Fn(&str) -> [String; 2]| -> Vec<u64> {
+        let gnbs = gnbs.iter().map(|gnb| ends(gnb));
+        gnbs.map(|[node, peer]| run.packets(|row| on_n3(row, kind, &node, &peer)))
+            .collect()
+    };
+    let to_gnb = |gnb: &str| ["upf".to_owned(), gnb.to_owned()];
+    let from_gnb = |gnb: &str| [gnb.to_owned(), "upf".to_owned()];
+    let sent_down = count("sent", &to_gnb);
+    let came_down = count("received", &from_gnb);
+    let sent_up: u64 = count("sent", &from_gnb).iter().sum();
+    let came_up: u64 = count("received", &to_gnb).iter().sum();
+    assert_eq!(run.sum("upf", "GTP.InDataPktN3UPF"), came_up);
+    assert_eq!(
+        run.sum("upf", "GTP.OutDataPktN3UPF"),
+        sent_down.iter().sum::<u64>()
+    );
+
+    let mut lost_down = 0;
+    for ((gnb, sent), came) in gnbs.iter().zip(sent_down).zip(came_down) {
+        let lost = run.sum(gnb, "GTP.InDataPktPacketLossN3gNB");
+        assert!(lost > 1000, "{gnb}: {lost}");
+        assert_eq!(sent, came + lost, "{gnb}");
+        lost_down += lost;
+    }
+    assert_eq!(run.sum("upf", "GTP.OutDataPktPacketLossN3UPF"), lost_down);
+    let lost_up = run.sum("upf", "GTP.InDataPktPacketLossN3UPF");
+    assert!(lost_up > 100, "{lost_up}");
+    assert_eq!(sent_up, came_up + lost_up);
+}
+
+/// Each phone counts where it uses the radio, and whoever is turned away counts there too.
+#[test]
+fn the_connections_of_each_gnb_are_measured() {
+    let run = run(CROWDED);
+    assert_eq!(run.sum("town", "RRC.ConnEstabFailCause.NetworkReject"), 0);
+    let rejected = run.events.iter();
+    let rejected = rejected.filter(|row| row["name"] == "PhoneRejected");
+    let rejected = rejected.inspect(|row| assert_eq!(row["node"], "village"));
+    assert_eq!(
+        run.sum("village", "RRC.ConnEstabFailCause.NetworkReject"),
+        rejected.count() as u64
+    );
+    let most = |name: &str, node: &str| {
+        let rows = run.measured.iter();
+        let rows = rows.filter(|row| row["node"] == node && row["name"] == name);
+        let values = rows.map(|row| row["data"]["value"].as_u64().unwrap());
+        assert_eq!(values.clone().count(), 20);
+        values.max().unwrap()
+    };
+    for (gnb, phones) in [("town", 20), ("village", 18)] {
+        assert_eq!(most("RRC.ConnMax", gnb), phones);
+        assert_eq!(most("RRC.ConnMean", gnb), phones);
+    }
+
+    // A phone that drives is at one of both.
+    let run = self::run(CAR);
+    let mean = |gnb: &str| run.sum(gnb, "RRC.ConnMean");
+    assert!(mean("west") > 0 && mean("east") > 0);
+    assert!((28..=29).contains(&(mean("west") + mean("east"))));
 }
 
 /// The table in Parquet has a part at its end that grows with the run.
@@ -379,6 +490,9 @@ impl Run {
         let mut sums = BTreeMap::new();
         for row in self.measured.iter().filter(|row| row["node"] == gnb) {
             let name = row["name"].as_str().unwrap();
+            if !name.starts_with("MM.") {
+                continue;
+            }
             let cause = row["data"].get("cause").map(Value::to_string);
             let key = format!("{name} {}", cause.unwrap_or_default());
             *sums.entry(key.trim().to_owned()).or_default() +=

@@ -1195,6 +1195,7 @@ fn measured_content(
         Part::Slice(only) => slice = json!(only),
         Part::Cause(only) => cause = json!(only),
         Part::NotPrepared(only) => cause = json!(only),
+        Part::NotSetUp(only) => cause = json!(only),
         Part::Ended(only) => cause = json!(only),
     }
     Ok(Content {

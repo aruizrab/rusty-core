@@ -1788,7 +1788,7 @@ fn a_fork_names_its_parent() {
     let mut one = manifest("one");
     let expected = serde_json::json!({
         "snapshot": sha256(&snapshot),
-        "until": {"time_ns": 1_500_000_000, "next_event": 157},
+        "until": {"time_ns": 1_500_000_000, "next_event": 163},
     });
     assert_eq!(one["parent"], expected);
 
@@ -2090,11 +2090,11 @@ fn an_interrupted_restore_leaves_nothing() {
 /// The last measurements come with the end.
 #[test]
 fn an_event_can_come_with_the_end() {
-    let (_, _, answers) = enter("event 309\n", &["play", PING]);
+    let (_, _, answers) = enter("event 339\n", &["play", PING]);
     assert!(answers.contains("ended at 5"), "{answers}");
     assert!(!answers.contains("before event"), "{answers}");
-    let (_, _, answers) = enter("event 310\n", &["play", PING]);
-    assert!(answers.contains("the run ended before event 310"));
+    let (_, _, answers) = enter("event 340\n", &["play", PING]);
+    assert!(answers.contains("the run ended before event 340"));
 }
 
 #[test]

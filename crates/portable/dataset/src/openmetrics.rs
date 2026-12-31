@@ -193,6 +193,7 @@ impl<W: Write> Text<W> {
             Part::Cause(cause) => write!(out, ",cause=\"{cause:?}\"")?,
             Part::NotPrepared(Some(cause)) => write!(out, ",cause=\"{cause:?}\"")?,
             Part::NotPrepared(None) => out.write_all(b",cause=\"\"")?,
+            Part::NotSetUp(cause) => write!(out, ",cause=\"{cause:?}\"")?,
             Part::Ended(reason) => write!(out, ",cause=\"{reason:?}\"")?,
         }
         write!(out, "}} {value}")?;
@@ -214,9 +215,11 @@ impl<W: Write> Text<W> {
 fn family(what: Measurement) -> String {
     // The names of the AMF, the SMF and gNBs start with their kinds of management.
     let object = match what.name().split_once('.') {
+        _ if what == Measurement::SetupFailures => "nrcellcu",
+        _ if what == Measurement::PacketsLostToGnb => "ep_ngu",
         Some(("RM", _)) => "amffunction",
         Some(("SM", _)) => "smffunction",
-        Some(("MM", _)) => "nrcellcu",
+        Some(("MM" | "RRC", _)) => "nrcellcu",
         _ => "ep_n3",
     };
     let name = what.name().to_lowercase().replace('.', "_");

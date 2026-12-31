@@ -590,6 +590,12 @@ FROM 'runs/first/events.parquet' WHERE name = 'RM.RegisteredSubNbrMean' ORDER BY
 | `SM.PduSessionTimeMean`, `SM.PduSessionTimeMax` | §5.3.1.11, §5.3.1.12 | Milliseconds from the request of the AMF until the SMF hears that the gNB is ready, by `slice` |
 | `GTP.InDataPktN3UPF`, `GTP.InDataOctN3UPF` | §5.4.1.1, §5.4.1.3 | User packets that each UPF got from gNBs, and their octets with the GTP-U header |
 | `GTP.OutDataPktN3UPF`, `GTP.OutDataOctN3UPF` | §5.4.1.2, §5.4.1.4 | The same from each UPF to gNBs |
+| `GTP.InDataPktPacketLossN3UPF` | §5.4.1.7 | User packets that gNBs sent to each UPF and that were lost on N3 |
+| `GTP.OutDataPktPacketLossN3UPF` | §5.4.1.8 | The same from each UPF to gNBs. `GTP.OutDataPktN3UPF` has them too |
+| `GTP.InDataPktPacketLossN3gNB` | §5.1.1.34 | User packets that UPFs sent to this gNB and that were lost on N3 |
+| `RRC.ConnMean`, `RRC.ConnMax` | §5.1.1.4.1, §5.1.1.4.2 | Phones that are connected to this gNB. Those that [rest](#phones-that-rest) are not |
+| `RRC.ConnEstabFailCause.NetworkReject` | §5.1.1.15.3 | Phones that this gNB turned away, for example because it [has no room](#limits) |
+| `SM.PDUSessionSetupFail` | §5.1.1.5.3 | Data sessions that this gNB could not serve, by `cause` |
 | `MM.HoPrepInterReq` | §5.1.1.6.1.1 | [Handovers](scenarios.md#movement) that this gNB asked for, over Xn or N2 |
 | `MM.HoPrepInterSucc` | §5.1.1.6.1.2 | Those that the other gNB agreed to |
 | `MM.HoPrepInterFail` | §5.1.1.6.1.3 | Those that were refused or given up before the phone left, by `cause` |
@@ -605,7 +611,7 @@ What happens at the end of an interval still belongs to it, and not to the next 
 the start of the run belongs to the first. The last interval ends with the run and can be shorter.
 
 A time has no row if nothing was timed in the interval, and a failure has none before the first with
-its cause. The rows of a gNB begin with its first handover. Everything else has a row for each interval,
+its cause. The rows about handovers of a gNB begin with its first one. Everything else has a row for each interval,
 also if it is 0.
 
 What differs from TS 28.552, or is easy to misread:
@@ -630,6 +636,12 @@ What differs from TS 28.552, or is easy to misread:
   it counts once. A request that comes after its own cancellation is dropped there too, and does not
   count at the new gNB. A copy of a request for a data session counts as a request, but the SMF
   answers only the first one.
+- **Lost packets are counted where they get lost**, by a full link, a [fault](scenarios.md#faults) or a lost connection. The
+  document counts missing numbers in the headers, which our packets don't have. If a fault also makes a copy of a packet,
+  the packet counts as lost even if the copy arrives. What comes to a UPF that has no room for it is not lost on N3.
+- **A phone that a gNB sends to another one** is no longer connected to it from that moment on.
+- **Only refusals of new connections count** as `NetworkReject`. The other two causes of the document never happen here:
+  phones always answer, and nothing else fails.
 - **All user packets on N3 count**, also those that the UPF then drops. One that
   [stands for many](scenarios.md#traffic) counts as all of them.
 - **A function that restarts** has nothing registered or open any more. What it counted in the

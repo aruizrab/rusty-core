@@ -122,7 +122,10 @@ impl Simulation {
             faults: Faults::new(scenario, 0, |name| directory.node(name))?,
             measurements: Measurements::new(
                 &network.slices,
-                (simulation.names.keys().copied()).filter(|node| node.group() == UPF.group()),
+                (
+                    (simulation.names.keys().copied()).filter(|node| node.group() == UPF.group()),
+                    scenario.gnbs.values().map(|gnb| gnb_node(gnb.id)),
+                ),
                 scenario.capture.measure_every,
                 Some(scenario.stop.at),
             ),
