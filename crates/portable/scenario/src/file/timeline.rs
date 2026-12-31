@@ -334,6 +334,11 @@ pub(super) enum ActionWord {
     UseUpData,
     /// A new period begins for the data that the contract includes. Later ones keep their times.
     RenewData,
+    /// A phone that can use two gNBs also uses this one from now on, with all its data sessions, whatever
+    /// it hears (TS 37.340 §10.2.2). If it has a second gNB, this one takes its place (§10.5.2).
+    AddSecondGnb,
+    /// The phone only uses its first gNB from now on (TS 37.340 §10.4.2).
+    ReleaseSecondGnb,
     /// The phone misbehaves: it sends again what it sent before.
     Replay,
     /// The phone misbehaves: it asks to be registered, each time on a new connection, and never
@@ -403,6 +408,8 @@ impl ActionWord {
             | Self::AddData
             | Self::UseUpData
             | Self::RenewData
+            | Self::AddSecondGnb
+            | Self::ReleaseSecondGnb
             | Self::Replay
             | Self::Flood
             | Self::Malformed
@@ -857,6 +864,11 @@ impl StepFile {
                 who: who?,
                 to: gnb?,
             },
+            For::Phones if word == ActionWord::AddSecondGnb => What::AddSecondGnb {
+                who: who?,
+                gnb: gnb?,
+            },
+            For::Phones if word == ActionWord::ReleaseSecondGnb => What::ReleaseSecondGnb(who?),
             For::Phones => What::Phones {
                 who: who?,
                 action: action?,

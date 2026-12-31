@@ -116,6 +116,8 @@ pub enum Command {
         gnb: NodeId,
         /// The sessions that go there. If empty, all, or those that the present second gNB has.
         sessions: Vec<PduSessionId>,
+        /// Whether the phone can hear that gNB at all, as for a handover.
+        hears: bool,
     },
     /// Some sessions of a phone go to the other one of its two gNBs. The second gNB can only give
     /// sessions back.
@@ -180,6 +182,17 @@ pub enum Uplink {
     /// The phone hears another gNB clearly better than this one. It stands for a measurement
     /// report (TS 38.331 §5.5.5) about event A3, and comes again as long as that is so.
     HearsBetter(NodeId),
+    /// The phone could use a second gNB, or another one than its present one, or none any more. It
+    /// stands for measurement reports about the events A4, A3 and A2, and comes again as long as that is
+    /// so (TS 38.331 §5.5.4, TS 37.340 §7.2).
+    HearsSecond {
+        /// The gNBs that it hears well enough, the best one first. If it has a second gNB, they are
+        /// clearly better than that.
+        others: Vec<NodeId>,
+        /// Whether it hears its second gNB too badly.
+        #[serde(default, skip_serializing_if = "Not::not")]
+        is_weak: bool,
+    },
     /// The phone comes from another gNB. It stands for the `RRCReconfigurationComplete` that ends a
     /// reconfiguration with sync (TS 38.331 §5.3.5.3).
     Arrive {
@@ -251,6 +264,7 @@ impl HideKeys for Uplink {
             }
             | Self::Nas(NasPdu(_))
             | Self::HearsBetter(_)
+            | Self::HearsSecond { .. }
             | Self::Arrive { .. }
             | Self::UsesSecond { .. }
             | Self::LostSecond { .. }

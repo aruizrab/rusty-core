@@ -29,7 +29,7 @@ pub(crate) struct Former {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub(crate) struct Second {
-    gnb: NodeId,
+    pub(crate) gnb: NodeId,
     /// The identity that the phone has there.
     identity: u16,
     /// The sessions that the gNB has.

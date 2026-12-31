@@ -240,6 +240,7 @@ pub const EXCHANGES: &[Exchange] = &[
             "Arrive",
             "Data",
             "HearsBetter",
+            "HearsSecond",
             "Listen",
             "ListenForCall",
             "LostSecond",

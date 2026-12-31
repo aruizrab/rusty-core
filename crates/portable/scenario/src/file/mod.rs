@@ -56,7 +56,7 @@ use limits::{GnbLimitsFile, LimitsFile};
 pub use open::{Added, OpenScenario};
 use phones::{PhoneFile, WrittenPhone};
 use profiles::{Profiles, ReadProfiles};
-use radio::{PositionFile, RadioFile};
+use radio::{FIRST_CHANNEL, LAST_CHANNEL, PositionFile, RadioFile};
 use timeline::StepFile;
 use user_plane::{MAX_SERVERS, MAX_UPFS, Reach, ServerFile, ServerFiles, UpfFile, UpfFiles};
 
@@ -288,6 +288,11 @@ struct GnbFile {
     #[serde(default, deserialize_with = "present")]
     #[schemars(with = "GnbLimitsFile", transform = without_default)]
     limits: Option<GnbLimitsFile>,
+    /// Number of the channel of its cell, if that is not the one in `radio` (NR-ARFCN, TS 38.104 §5.4.2.1).
+    /// Needs the section `radio`.
+    #[serde(default, deserialize_with = "present")]
+    #[schemars(with = "u32", range(min = FIRST_CHANNEL, max = LAST_CHANNEL), transform = without_default)]
+    channel: Option<Spanned<u32>>,
     /// What it cannot do for the packets of phones on the radio. It refuses data sessions that
     /// require it.
     #[serde(default)]
@@ -883,6 +888,15 @@ impl File {
         let moving = self.groups.values().filter(|group| group.place().is_some());
         let gnbs = moving.map(|group| group.gnbs.value.iter().map(|gnb| &gnb.value).gather());
         gnbs.gather()
+    }
+
+    /// Whether any two of these gNBs are connected. What only one of two wants is reported elsewhere.
+    fn are_some_connected(&self, gnbs: &BTreeSet<&Name>) -> bool {
+        let xn = |name| Some(self.gnbs.get(name)?.xn.as_ref());
+        // Without `xn`, a gNB is connected to each that does not refuse.
+        let open = gnbs.iter().filter(|name| matches!(xn(**name), Some(None)));
+        let mut named = gnbs.iter().filter_map(|name| xn(*name)?);
+        open.count() > 1 || named.any(|xn| xn.value.iter().any(|other| gnbs.contains(&other.value)))
     }
 
     /// Reports gNBs that cannot be connected as they say.
