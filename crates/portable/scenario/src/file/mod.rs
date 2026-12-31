@@ -27,6 +27,7 @@ use crate::{
 
 mod changes;
 mod drawn;
+mod functions;
 mod groups;
 mod growth;
 mod limits;
@@ -1046,6 +1047,7 @@ impl File {
         let limits = self.usual_limits();
         let mut inherited = self.inherited();
         let upfs = self.all_upfs();
+        let functions: BTreeSet<_> = self.function_names().into_iter().collect();
         // With one UPF, there is nothing to choose.
         let upf_choice = self.network.upf_choice.as_ref().filter(|_| upfs.len() > 1);
         let upf_choice = upf_choice.map_or(UpfChoice::Nearest, |choice| choice.value.0);
@@ -1094,7 +1096,7 @@ impl File {
         let groups = groups.map(|(name, group)| (name, group.into_group(&self.profiles)));
         let timeline = self.timeline.into_iter().filter_map(|(name, step)| {
             let inherited = inherited.remove(&name);
-            Some((name, step.into_step(inherited)?))
+            Some((name, step.into_step(inherited, &functions)?))
         });
         Scenario {
             format: self.format.value,

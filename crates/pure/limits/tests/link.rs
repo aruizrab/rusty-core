@@ -257,3 +257,87 @@ fn bursts_lose_about_as_many_packets_as_real_ones() {
     }
     assert!(compared > 20, "{compared}");
 }
+
+/// A link that does a thousand packets per second, and at most one megabit.
+fn thousand() -> Link<&'static str> {
+    let mut link = link();
+    link.set_speed(micros(0), Some(rate(1_000_000)), Some(rate(1000)));
+    link
+}
+
+#[test]
+fn a_packet_takes_as_long_as_the_slower_of_two_limits_says() {
+    let mut link = thousand();
+    assert_eq!(link.time_alone(20), Duration::from_millis(1));
+    assert_eq!(link.time_alone(250), Duration::from_millis(2));
+    link.push(micros(0), now(20), 20, "small");
+    link.push(micros(0), now(250), 250, "large");
+    // The last packet is smaller, but takes as long as any other.
+    link.push(micros(0), now(Size::burst(1210, 100)), 1210, "burst");
+    let expected = [
+        (1000, 20, 0, "small"),
+        (3000, 250, 0, "large"),
+        (13_000, 1000, 10_000, "burst"),
+        (16_000, 210, 3000, "burst"),
+    ];
+    assert_eq!(rest(&mut link), expected);
+
+    // Without a rate, the size does not matter.
+    let mut link = Link::new(rate(1));
+    link.set_speed(micros(0), None, Some(rate(1000)));
+    link.push(micros(0), now(65_535), 65_535, "large");
+    link.push(micros(0), now(1), 1, "small");
+    assert_eq!(
+        rest(&mut link),
+        [(1000, 65_535, 0, "large"), (2000, 1, 0, "small")]
+    );
+}
+
+#[test]
+fn a_queue_counts_octets_also_if_packets_are_the_limit() {
+    let mut link = thousand();
+    link.push(micros(0), now(Size::burst(1000, 20)), 1000, "burst");
+    assert_eq!(link.room(micros(0), now(100), 3000), 2000);
+    // Ten packets are through, and half of the next one.
+    assert_eq!(link.pop(micros(10_000)).unwrap().octets, 200);
+    assert_eq!(link.room(micros(10_500), now(100), 3000), 2210);
+    link.push(micros(10_500), now(250), 250, "large");
+    assert_eq!(link.room(micros(10_500), now(100), 3000), 1960);
+    let _all = rest(&mut link);
+    assert_eq!(link.room(micros(60_000), now(100), 3000), 3000);
+}
+
+#[test]
+fn a_new_number_of_packets_counts_for_what_waits() {
+    let mut link = link();
+    link.push(micros(0), now(125), 125, "one");
+    link.push(micros(0), now(125), 125, "two");
+    // Half of the first is through. Now each packet takes 4 ms instead of 1 ms.
+    link.set_speed(micros(500), Some(rate(1_000_000)), Some(rate(250)));
+    assert_eq!(link.room(micros(500), now(100), 1000), 1000 - 187);
+    // Half of the time that is left goes by, and then only the size counts again.
+    link.set_speed(micros(1500), Some(rate(1_000_000)), None);
+    assert_eq!(
+        rest(&mut link),
+        [(1750, 125, 0, "one"), (2750, 125, 0, "two")]
+    );
+}
+
+/// Whatever the sizes, a burst goes on as if its packets were alone, and nothing overflows.
+#[test]
+fn the_largest_numbers_of_packets_do_not_overflow() {
+    for (rated, packets) in [(1, 1), (4_000_000_000_000, 1), (1, 1_000_000_000_000)] {
+        let mut link = Link::new(rate(1));
+        link.set_speed(micros(0), Some(rate(rated)), Some(rate(packets)));
+        let burst = Size::burst(1_000_000_000, 1000);
+        let room = link.room(micros(0), now(burst), u64::from(u32::MAX));
+        assert_eq!(room, u64::from(u32::MAX));
+        link.push(micros(0), now(burst), 1_000_000_000, "burst");
+        let left = link.room(micros(0), now(burst), 2_000_000_000);
+        assert!((999_999_999..=1_000_000_000).contains(&left), "{left}");
+        link.set_speed(micros(1), None, Some(rate(7)));
+        link.set_speed(micros(2), Some(rate(1_000_000_000_000_000)), None);
+        let through = rest(&mut link).iter().map(|sent| sent.1).sum::<u64>();
+        assert_eq!(through, 1_000_000_000);
+    }
+}
