@@ -183,3 +183,208 @@ fn a_smaller_cell_does_not_keep_every_rate() {
     // Everybody keeps the flow until the rescuers come.
     assert!(log.ended.iter().all(|(second, _)| *second == 10));
 }
+
+/// A phone whose flow needs 1 Mbit/s in each direction, between two cells of 4 and 1 Mbit/s.
+const TWO_GNBS: &str = "
+format: 2
+seed: 1
+network: {plmn: 999-70, slices: ['1'], pcf: {}}
+radio: {environment: urban_macro, handover: {offset: 15, hysteresis: 15}, second_gnb: {automatic: false}}
+gnbs:
+  west:
+    id: 000001/24
+    tracking_area: '000001'
+    position: {x: 0, y: 0}
+    limits: {cell: {downlink: 4Mbps, uplink: 4Mbps}}
+  east:
+    id: 000002/24
+    tracking_area: '000001'
+    position: {x: 600, y: 0}
+    channel: 650000
+    limits: {cell: {downlink: 1Mbps, uplink: 1Mbps}}
+contracts:
+  caller:
+    flows:
+      video:
+        streams: [video]
+        five_qi: 2
+        guaranteed: {uplink: 1Mbps, downlink: 1Mbps}
+        highest: {uplink: 1Mbps, downlink: 1Mbps}
+phones: {}
+groups:
+  callers:
+    count: 1
+    first_supi: imsi-999700000000001
+    gnbs: [west, east]
+    two_gnbs: 100%
+    area: {from: {x: 290, y: 0}, to: {x: 290, y: 0}}
+    contract: caller
+    open_session_after: 500ms
+    traffic: {video: {every: 40ms, uplink: {packets: 2, octets: 1100}, downlink: {packets: 2, octets: 1100}}}
+timeline:
+  join: {at: 0s, who: callers, do: register}
+capture: {interfaces: [n2]}
+stop: {at: 9s}
+";
+
+/// What gNBs and the SMF say about flows and second gNBs.
+#[derive(Default)]
+struct News {
+    names: BTreeMap<NodeId, String>,
+    lines: Vec<String>,
+}
+
+impl Observer<AnyNode> for News {
+    fn event(&mut self, event: &RunEvent<'_, Message, Timer, Event>) {
+        let EventKind::Reported(reported) = &event.kind else {
+            return;
+        };
+        let what = match reported {
+            Event::Gnb(gnb::Event::FlowRefused { stays: true, .. }) => "no more room",
+            Event::Gnb(gnb::Event::FlowRefused { .. }) => "no room",
+            Event::Gnb(gnb::Event::FlowEnded { .. }) => "ended",
+            Event::Gnb(gnb::Event::SecondGnbAdded { .. }) => "has a second gNB",
+            Event::Gnb(gnb::Event::SecondGnbNotAdded { .. }) => "gets no second gNB",
+            Event::Gnb(gnb::Event::SecondGnbReleased { .. }) => "has none",
+            Event::Gnb(gnb::Event::RateNotKept { .. })
+            | Event::Smf(smf::Event::GuaranteeChanged { is_kept: false, .. }) => "not kept",
+            Event::Gnb(gnb::Event::RateKeptAgain { .. })
+            | Event::Smf(smf::Event::GuaranteeChanged { .. }) => "kept",
+            _ => return,
+        };
+        let second = event.time.as_nanos() / 1_000_000_000;
+        let name = &self.names[&event.node];
+        self.lines.push(format!("{second} {name} {what}"));
+    }
+}
+
+/// What they say after these steps.
+fn with_steps(yaml: &str, steps: &[&str]) -> Vec<String> {
+    let steps = steps.iter().enumerate();
+    let steps: Vec<_> = steps
+        .map(|(i, step)| {
+            format!(
+                "  s{i}: {{{step}}}
+"
+            )
+        })
+        .collect();
+    let steps = steps.concat();
+    let yaml = yaml.replace("capture:", &format!("{steps}capture:"));
+    let scenario = Scenario::parse(&yaml).unwrap_or_else(|problems| panic!("{problems:?}"));
+    let mut simulation = Simulation::new(&scenario).unwrap();
+    let names = simulation.names.iter();
+    let mut news = News {
+        names: names.map(|(node, name)| (*node, name.clone())).collect(),
+        lines: vec![],
+    };
+    let end = Time::from_nanos(9_000_000_000);
+    simulation.sim.run_until(end, &mut news);
+    news.lines
+}
+
+const SHARE: &str = "at: 3s, who: callers, do: add_second_gnb, to: east";
+const SMALL_WEST: &str = "at: 4s, who: west, do: change_limits, downlink: 500kbps";
+const SMALL_EAST: &str = "at: 5s, who: east, do: change_limits, downlink: 500kbps";
+
+/// The flow stays where there is room.
+#[test]
+fn a_second_gnb_takes_a_session_only_with_all_flows() {
+    let large = TWO_GNBS.replace(
+        ": 1Mbps, downlink: 1Mbps}\n        ",
+        ": 2Mbps, downlink: 2Mbps}\n        ",
+    );
+    let large = large.replace(
+        "highest: {uplink: 1Mbps, downlink: 1Mbps}",
+        "highest: {uplink: 2Mbps, downlink: 2Mbps}",
+    );
+    assert_ne!(large, TWO_GNBS);
+    let news = with_steps(&large, &[SHARE]);
+    assert_eq!(news, ["3 east no room", "3 west gets no second gNB"]);
+    // The first gNB keeps the rate, so it says nothing.
+    let news = with_steps(TWO_GNBS, &[SHARE, SMALL_EAST]);
+    let back = [
+        "3 west has a second gNB",
+        "5 east not kept",
+        "5 west has none",
+    ];
+    assert_eq!(news, back);
+}
+
+/// So its own limits count again only when the session comes back.
+#[test]
+fn a_first_gnb_does_not_count_what_its_phones_have_elsewhere() {
+    let back = "at: 6s, who: callers, do: release_second_gnb";
+    let news = with_steps(TWO_GNBS, &[SHARE, SMALL_WEST, back]);
+    let expected = [
+        "3 west has a second gNB",
+        "6 west has none",
+        "6 west not kept",
+        "6 smf not kept",
+    ];
+    assert_eq!(news, expected);
+    let news = with_steps(TWO_GNBS, &[SHARE, SMALL_WEST, SMALL_EAST]);
+    let neither = [
+        "3 west has a second gNB",
+        "5 east not kept",
+        "5 west has none",
+        "5 west not kept",
+        "5 smf not kept",
+    ];
+    assert_eq!(news, neither);
+    // The other way round, the second gNB helps.
+    let early = SMALL_WEST.replace("4s", "2s");
+    let news = with_steps(TWO_GNBS, &[&early, SHARE]);
+    let helped = [
+        "2 west not kept",
+        "2 smf not kept",
+        "3 west kept",
+        "3 west has a second gNB",
+        "3 smf kept",
+    ];
+    assert_eq!(news, helped);
+}
+
+/// A step asks for more than the second gNB has.
+#[test]
+fn a_second_gnb_checks_whether_a_higher_rate_fits() {
+    let raise = |rate: &str| {
+        let rate = format!("{{uplink: {rate}, downlink: {rate}}}");
+        format!(
+            "at: 5s, who: pcf, do: change_policy, flows: {{video: {{streams: [video], five_qi: 2, \
+             guaranteed: {rate}, highest: {rate}}}}}"
+        )
+    };
+    let news = with_steps(TWO_GNBS, &[SHARE, &raise("3Mbps")]);
+    let expected = [
+        "3 west has a second gNB",
+        "5 east no more room",
+        "5 west has none",
+    ];
+    assert_eq!(news, expected);
+    let news = with_steps(TWO_GNBS, &[SHARE, &raise("900kbps")]);
+    assert_eq!(news, ["3 west has a second gNB"]);
+    // The first gNB does not have to have room as long as the session is elsewhere.
+    let wide = TWO_GNBS.replace(
+        "limits: {cell: {downlink: 1Mbps, uplink: 1Mbps}}",
+        "limits: {cell: {downlink: 9Mbps}}",
+    );
+    let news = with_steps(&wide, &[SHARE, &raise("6Mbps")]);
+    assert_eq!(news, ["3 west has a second gNB"]);
+}
+
+/// TS 23.501 §5.7.2.4.1a: a gNB that takes a flow can keep its rate.
+#[test]
+fn a_handover_makes_a_rate_kept_again() {
+    let small = "at: 2s, who: west, do: change_limits, downlink: 500kbps";
+    let go = "at: 3s, who: callers, do: hand_over, to: east";
+    for xn in ["", "    xn: []\n"] {
+        let yaml = TWO_GNBS.replace("    two_gnbs: 100%\n", "");
+        let yaml = yaml.replace(
+            "    channel: 650000\n",
+            &format!("    channel: 650000\n{xn}"),
+        );
+        let news = with_steps(&yaml, &[small, go]);
+        assert_eq!(news, ["2 west not kept", "2 smf not kept", "3 smf kept"]);
+    }
+}

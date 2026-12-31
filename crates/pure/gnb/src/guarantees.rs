@@ -3,7 +3,8 @@
 //!
 //! All guaranteed rates together are no more than the cell carries to and from phones that hear it as well as
 //! possible, unless it carries less since. Then the gNB keeps to as many as it can, and the others count as if they had
-//! none (§5.7.2.4). A flow that finds no room takes that of less important ones, if that is enough. How a gNB counts and
+//! none (§5.7.2.4). What a phone has at its second gNB does not count at the first one, and a second gNB that cannot
+//! keep a rate gives the session back. A flow that finds no room takes that of less important ones, if that is enough. How a gNB counts and
 //! which flows it ends is up to the operator (TS 38.413 §9.3.1.19).
 
 use alloc::{collections::BTreeMap, vec::Vec};
@@ -15,6 +16,7 @@ use rusty_core_codec::{
         RanUeNgapId, SessionItem,
     },
     session::{ArpPriority, FlowRates},
+    xnap,
 };
 use rusty_core_node::NodeId;
 use rusty_core_types::{Gather as _, PduSessionId, Qfi, Snssai};
@@ -64,6 +66,8 @@ struct Placed {
     session: PduSessionId,
     flow: QosFlow,
     rates: FlowRates,
+    /// Whether the second gNB of the phone has the session.
+    is_elsewhere: bool,
 }
 
 impl Gnb {
@@ -93,7 +97,8 @@ impl Gnb {
     /// Looks which guaranteed rates the gNB can keep, if that can have changed, and tells the SMF.
     pub(crate) fn check_guarantees(&mut self, ctx: &mut Ctx<'_>) {
         let has_changed = core::mem::take(&mut self.sessions.has_changed);
-        let has_other_room = core::mem::take(&mut self.sessions.has_other_room);
+        let has_other_room = core::mem::take(&mut self.sessions.has_other_room)
+            | core::mem::take(&mut self.seconds.has_moved);
         // A new flow never takes more than there is, so only another cell can have too little.
         let is_open = !self.not_kept.is_empty()
             && (has_changed || self.not_kept.iter().any(|(_, is_told)| !is_told));
@@ -101,6 +106,9 @@ impl Gnb {
             return;
         }
         let capacity = self.config.capacity;
+        if capacity == Capacity::default() && self.not_kept.is_empty() {
+            return;
+        }
         let mut placed: Vec<_> = self.placed().collect();
         // The most important ones first, and of those, the ones of the phones that came first.
         placed.sort_by_key(|it| (it.flow.arp.priority, it.phone, it.session, it.flow.id));
@@ -108,14 +116,16 @@ impl Gnb {
         let before: BTreeMap<_, _> = core::mem::take(&mut self.not_kept).into_iter().gather();
         for it in placed {
             let with = sum.with(it.rates);
-            let is_kept = with.fits(capacity);
-            if is_kept {
+            // The second gNB keeps to the rate then, or gives the session back.
+            let is_kept = it.is_elsewhere || with.fits(capacity);
+            if is_kept && !it.is_elsewhere {
                 sum = with;
             }
             let place = (it.phone, it.session, it.flow.id);
-            let was_told = before.get(&place).copied().unwrap_or_default();
+            let known = before.get(&place).copied();
+            let was_told = known.unwrap_or_default();
             let is_told = if is_kept == was_told {
-                self.tell_guarantee(&it, is_kept, ctx)
+                self.tell_guarantee(&it, is_kept, known.is_none(), ctx)
             } else {
                 was_told
             };
@@ -128,24 +138,22 @@ impl Gnb {
 
     /// Tells the SMF whether a guaranteed rate is kept (TS 38.413 §8.2.4.2), if it wants to know. Returns whether
     /// that is done. If not, the phone is on its way to or from this gNB.
-    fn tell_guarantee(&mut self, it: &Placed, is_kept: bool, ctx: &mut Ctx<'_>) -> bool {
+    fn tell_guarantee(
+        &mut self,
+        it: &Placed,
+        is_kept: bool,
+        is_new: bool,
+        ctx: &mut Ctx<'_>,
+    ) -> bool {
         let Placed {
             phone: id,
             session,
             flow,
             ..
         } = *it;
-        if self.guests.has(id) {
-            // The first gNB of the phone would have to tell it, which is not implemented.
-            return true;
-        }
-        let known = self.connections.of_ran_id(id);
-        let known = known.and_then(|it| Some((it.phone?, it.amf_id?)));
-        let Some((phone, amf_ue_id)) = known.filter(|_| !self.handovers.has_left(id)) else {
-            return false;
-        };
         let slice = self.sessions.get(id, session).map(|data| data.slice);
-        if let Some(slice) = slice {
+        let emit = |phone, ctx: &mut Ctx<'_>| {
+            let Some(slice) = slice else { return };
             let (flow, importance) = (flow.id, flow.arp.priority);
             ctx.emit(|| {
                 if is_kept {
@@ -166,7 +174,26 @@ impl Gnb {
                     }
                 }
             });
+        };
+        if self.guests.has(id) {
+            // The first gNB may have room for it. If not, it tells the core. That is our choice: it could also stay
+            // here, and the first one hear of it (TS 38.423 §8.3.10).
+            let Some(phone) = self.guests.phone_of(id) else {
+                return false;
+            };
+            if is_kept || is_new {
+                emit(phone, ctx);
+            }
+            let cause =
+                xnap::Cause::RadioNetwork(xnap::CauseRadioNetwork::NoRadioResourcesAvailable);
+            return is_kept || self.give_back(phone, &[session], cause, ctx);
         }
+        let known = self.connections.of_ran_id(id);
+        let known = known.and_then(|it| Some((it.phone?, it.amf_id?)));
+        let Some((phone, amf_ue_id)) = known.filter(|_| !self.handovers.has_left(id)) else {
+            return false;
+        };
+        emit(phone, ctx);
         if flow.notifies {
             let notice = NotifyTransfer {
                 kept: [(flow.id, is_kept)].into(),
@@ -177,14 +204,28 @@ impl Gnb {
         true
     }
 
+    /// Whether a guest has a flow here whose guaranteed rate the gNB cannot keep.
+    pub(crate) fn has_untenable(&self, id: RanUeNgapId) -> bool {
+        self.not_kept.iter().any(|((phone, ..), _)| *phone == id)
+    }
+
+    /// Asks the first gNB of a guest once more to take sessions back, if that is still necessary.
+    pub(crate) fn ask_again(&mut self, id: RanUeNgapId) {
+        for ((phone, ..), is_told) in &mut self.not_kept {
+            *is_told &= *phone != id;
+        }
+    }
+
     /// Leaves only those flows for a session for which there is room, or for which less important ones of others
     /// make room now. Returns the rest, which stay as they were if the session has them already. The more important
-    /// ones choose first. The session gives the `released` ones back.
+    /// ones choose first. The session gives the `released` ones back. If it `needs_all` flows, nobody makes room unless
+    /// all of them fit.
     pub(crate) fn find_room(
         &mut self,
         (phone, session, slice): (RanUeNgapId, PduSessionId, Snssai),
         flows: &mut Vec<QosFlow>,
         released: &[Qfi],
+        needs_all: bool,
         ctx: &mut Ctx<'_>,
     ) -> Vec<(Qfi, Cause)> {
         let capacity = self.config.capacity;
@@ -194,7 +235,12 @@ impl Gnb {
         }
         let mut placed: Vec<_> = self.placed().collect();
         placed.retain(|it| {
-            (it.phone, it.session) != (phone, session) || !released.contains(&it.flow.id)
+            let is_own = (it.phone, it.session) == (phone, session);
+            if is_own {
+                !released.contains(&it.flow.id)
+            } else {
+                !it.is_elsewhere
+            }
         });
         let mut sum = (placed.iter()).fold(Sum::default(), |sum, it| sum.with(it.rates));
         // The least important ones first, and of those, the ones of the phones that came last.
@@ -205,7 +251,7 @@ impl Gnb {
             .filter_map(|it| Some((*it, it.rates?)))
             .collect();
         wanted.sort_by_key(|(flow, _)| flow.arp.priority);
-        let mut refused = Vec::new();
+        let (mut refused, mut to_end) = (Vec::new(), Vec::new());
         for (flow, rates) in wanted {
             let mut own = (placed.iter()).filter(|it| (it.phone, it.session) == (phone, session));
             let before = own.find(|it| it.flow.id == flow.id).map(|it| it.rates);
@@ -229,6 +275,7 @@ impl Gnb {
                     session,
                     slice,
                     flow: flow.id,
+                    stays: before.is_some(),
                     importance: flow.arp.priority,
                 });
                 continue;
@@ -240,8 +287,15 @@ impl Gnb {
                     (other.phone, other.session, other.flow.id)
                         != (it.phone, it.session, it.flow.id)
                 });
-                self.end_flow(it, flow.arp.priority, ctx);
+                to_end.push((it, flow.arp.priority));
             }
+        }
+        if needs_all && !refused.is_empty() {
+            flows.clear();
+            return refused;
+        }
+        for (it, other) in to_end {
+            self.end_flow(it, other, ctx);
         }
         flows.retain(|flow| !refused.iter().any(|(id, _)| *id == flow.id));
         refused
@@ -249,13 +303,17 @@ impl Gnb {
 
     /// All flows with a guaranteed rate that have a place, also those of phones that are on their way.
     fn placed(&self) -> impl Iterator<Item = Placed> {
-        self.sessions.all().flat_map(|(phone, session, data)| {
+        let here = self.sessions.all();
+        let here = here.filter(|(phone, session, _)| !self.guests.has_gone_back(*phone, *session));
+        here.flat_map(|(phone, session, data)| {
+            let is_elsewhere = self.seconds.has_there(phone, session);
             data.flows.iter().filter_map(move |flow| {
                 Some(Placed {
                     phone,
                     session,
                     flow: *flow,
                     rates: flow.rates?,
+                    is_elsewhere,
                 })
             })
         })
@@ -328,6 +386,7 @@ impl Gnb {
         data.end_flow(flow.id);
         let slice = data.slice;
         self.seconds.note_change(id, session);
+        self.seconds.note_ended_flows(id, session, &[flow.id]);
         ctx.emit(|| Event::FlowEnded {
             phone,
             session,

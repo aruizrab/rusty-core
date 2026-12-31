@@ -1811,8 +1811,13 @@ rescuers get the places of others.
   to another cell or connects again, when a step changes the flows of the data session, or with a new data session.
 - **Everything without a guaranteed rate always gets in.** So `admission_priority` does not count for it, and not for
   the number of `phones` either, because a gNB does not know it yet when a phone connects.
-- **Flows that a phone brings from another cell** are treated as new ones. A gNB that serves a phone together with
-  another one refuses flows too, but never ends one of such a phone.
+- **Flows that a phone brings from another cell** are treated as new ones.
+- **With [two gNBs at once](#two-gnbs-at-once)**, a flow counts in the cell of the gNB that has its data session. The
+  second gNB takes a data session only with all its flows. If it has no room for one of them, the session stays at the
+  first gNB, with the flow, and the same goes for a step that asks for more. A second gNB never ends such a flow for
+  another one. If its cell gets smaller and it can no longer keep the rate, it reports `RateNotKept` and gives the
+  session back. A first gNB always takes a session back. If its own cell has no room for the rate by then, it says so
+  with `RateNotKept`.
 - **When a step makes the cell smaller**, all flows stay in, but the gNB keeps to as many guaranteed rates as it can,
   those with the lowest `admission_priority` first. The others go by their priority level for as long as that lasts. The
   gNB says so to the core, also when it keeps a rate again (TS 23.501 §5.7.2.4). A new flow then only gets in if there is
@@ -1825,8 +1830,13 @@ rescuers get the places of others.
 guaranteed rate may and can.
 
 In the events of a run, `FlowRefused`, `FlowEnded`, `RateNotKept` and `RateKeptAgain` of the gNB say what happened to
-which flow. `DataSessionChanged` of the SMF has the flows that are left, and `GuaranteeChanged` says what it heard of a
-guaranteed rate. Phones only hear that a flow ends, as of every other change.
+which flow. In them, `importance` is the `admission_priority` of the flow, and `other` that of the one that took its
+place. `FlowRefused` with `stays: true` means that the flow only wanted a higher rate and goes on with the one that it
+had. A gNB does not know yet whose flow it is while it prepares for a phone that comes from another gNB or uses it as
+the second one, so `phone` is empty then. `DataSessionChanged` of the SMF has the flows that are left, with the phone,
+and `priority` in it is the `serving_priority`. `GuaranteeChanged` says whether the SMF takes a guaranteed rate for kept.
+After a handover to a gNB with room for the flow it does (TS 23.501 §5.7.2.4.1a). Phones only hear that a flow ends, as
+of every other change.
 
 ### Delays that vary
 

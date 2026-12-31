@@ -68,6 +68,9 @@ pub(super) struct Policy {
     /// keep for as long.
     #[serde(default)]
     unchanged: Numbers,
+    /// The flows whose guaranteed rate the gNB said that it cannot keep.
+    #[serde(default)]
+    not_kept: Numbers,
     pub(super) at_upf: AtUpf,
     /// The newest notice of the PCF that arrived.
     last_notice: Option<RequestId>,
@@ -116,6 +119,7 @@ impl Policy {
             is_unsure: false,
             refused: Numbers::default(),
             unchanged: Numbers::default(),
+            not_kept: Numbers::default(),
             last_notice: None,
             modification: None,
         }
@@ -560,16 +564,26 @@ impl Smf {
         if !notice.released.is_empty() {
             self.leave_out(id, &notice.released, false, ctx);
         }
-        let Some(session) = self.data_sessions.contexts.get(&id) else {
+        self.note_guarantees(id, &notice.kept, ctx);
+    }
+
+    /// Whether a gNB keeps guaranteed rates, if nobody has said so yet.
+    fn note_guarantees(&mut self, id: SmContextRef, kept: &[(Qfi, bool)], ctx: &mut Ctx<'_, Self>) {
+        let Some(session) = self.data_sessions.contexts.get_mut(&id) else {
             return;
         };
-        let Some(policy) = &session.policy else {
+        let Some(policy) = &mut session.policy else {
             return;
         };
         // The PCF does not hear of it (#1083), which is up to the SMF (TS 23.501 §5.7.2.4.1a).
-        for (flow, is_kept) in notice.kept {
+        for (flow, is_kept) in kept.iter().copied() {
             let known = policy.wanted.flows.get(flow);
             if let Some(rule) = known.filter(|rule| rule.notifies) {
+                let this = Numbers::of([flow]);
+                policy.not_kept = policy.not_kept.except(this);
+                if !is_kept {
+                    policy.not_kept = policy.not_kept.and(this);
+                }
                 ctx.emit(|| Event::GuaranteeChanged {
                     supi: session.supi,
                     session: session.session,
@@ -625,11 +639,20 @@ impl Smf {
     }
 
     /// A gNB has the session now, but not these flows. So the session changes as soon as it is active.
-    pub(super) fn gnb_took(&mut self, id: SmContextRef, refused: Numbers) {
+    /// It can keep the rates of the others, whatever another gNB said (TS 23.501 §5.7.2.4.1a).
+    pub(super) fn gnb_took(&mut self, id: SmContextRef, refused: Numbers, ctx: &mut Ctx<'_, Self>) {
         let session = self.data_sessions.contexts.get_mut(&id);
         if let Some(policy) = session.and_then(|session| session.policy.as_deref_mut()) {
             policy.refused = refused;
             policy.unchanged = Numbers::default();
+            let not_kept =
+                core::mem::take(&mut policy.not_kept).common(policy.terms.flows.numbers());
+            let kept: Vec<_> = not_kept
+                .except(refused)
+                .iter()
+                .map(|flow| (flow, true))
+                .collect();
+            self.note_guarantees(id, &kept, ctx);
         }
     }
 
@@ -714,6 +737,7 @@ impl Smf {
         let terms = modification.terms;
         let before = mem::replace(&mut policy.terms, terms.clone());
         policy.told = terms.flows.numbers();
+        policy.not_kept = policy.not_kept.common(policy.told);
         policy.is_unsure = false;
         let for_gnb = session.for_gnb.as_ref();
         session.for_gnb = for_gnb.and_then(|for_gnb| with_terms(for_gnb, &terms));

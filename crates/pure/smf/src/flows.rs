@@ -64,10 +64,14 @@ impl Numbers {
         Self(self.0 & other.0)
     }
 
+    /// One by one.
+    pub(crate) fn iter(self) -> impl Iterator<Item = Qfi> {
+        all().filter(move |flow| self.has(*flow))
+    }
+
     /// These without those, one by one.
     fn without(self, other: Self) -> impl Iterator<Item = Qfi> {
-        let left = self.except(other);
-        all().filter(move |flow| left.has(*flow))
+        self.except(other).iter()
     }
 }
 

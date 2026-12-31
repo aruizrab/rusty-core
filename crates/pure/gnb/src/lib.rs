@@ -751,6 +751,7 @@ impl Node for Gnb {
             Input::Timer(Timer::Forwarding(tunnel)) => self.forwarding_expired(tunnel, ctx),
             Input::Timer(Timer::SecondGnb(number)) => self.second_expired(number, ctx),
             Input::Timer(Timer::Guest(id)) => self.guest_expired(id, ctx),
+            Input::Timer(Timer::GiveBack(id)) => self.ask_again(id),
             Input::Timer(Timer::GuestSessions(id)) => self.guest_sessions_expired(id, ctx),
             Input::Timer(Timer::Paths(id)) => self.core_expired(id, ctx),
             Input::Timer(Timer::XnSetup(gnb)) => self.xn_setup_expired(gnb, ctx),

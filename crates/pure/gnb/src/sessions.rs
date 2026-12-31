@@ -455,7 +455,7 @@ impl Gnb {
     ) -> Result<Admitted, SetupFailureTransfer> {
         let request = SetupRequestTransfer::decode(&transfer.0);
         let request = request.map_err(|error| error.setup_failure())?;
-        self.admit(ran_ue_id, session, slice, request, ctx)
+        self.admit((ran_ue_id, session, slice), request, false, ctx)
     }
 
     /// The end of a tunnel in this gNB.
@@ -466,15 +466,16 @@ impl Gnb {
         }
     }
 
-    /// Sets up a session that the phone does not have here, if the gNB can do what the SMF asks.
+    /// Sets up a session that the phone does not have here, if the gNB can do what the SMF asks. If it
+    /// `needs_all`, that includes room for each of its flows.
     pub(crate) fn admit(
         &mut self,
-        ran_ue_id: RanUeNgapId,
-        session: PduSessionId,
-        slice: Snssai,
+        place: (RanUeNgapId, PduSessionId, Snssai),
         wanted: SetupRequestTransfer,
+        needs_all: bool,
         ctx: &mut Ctx<'_>,
     ) -> Result<Admitted, SetupFailureTransfer> {
+        let (ran_ue_id, session, slice) = place;
         let Accepted {
             request,
             mut flows,
@@ -486,7 +487,7 @@ impl Gnb {
             Ok((policy, protected))
         });
         let security = security.transpose()?;
-        let no_room = self.find_room((ran_ue_id, session, slice), &mut flows, &[], ctx);
+        let no_room = self.find_room(place, &mut flows, &[], needs_all, ctx);
         failed_flows.extend(no_room);
         if flows.is_empty() {
             return Err(failure(CauseRadioNetwork::RadioResourcesNotAvailable));
