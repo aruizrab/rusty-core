@@ -31,9 +31,11 @@ A run fails if, at the end:
 - a phone is registered, although the core should not know it or has a wrong key, or
   although the timeline makes it leave;
 - a phone with a `valid` subscription does not have a data session that the timeline
-  makes it open and does not close, or a phone has any other data session;
+  makes it open and does not close, or a phone has any other data session. One that the network ended while the phone
+  [slept](#quiet-phones) does not count, although the phone hears of it only when it connects again;
 - a phone with a `valid` subscription did not get an answer to each `ping` in a data
-  session that is open before that moment and that no step ends at that moment, or a phone got any other answer;
+  session that is open before that moment and that no step ends at that moment, or a phone got any other answer. Links or
+  cells with a delay can lose a ping while the gNB [lets the phone go](#quiet-phones), but then this does not fail the run;
 - a phone in a group did not get all the [traffic](#traffic) that it asked for, apart from packets that
   were lost while it went to another gNB, dropped because too many waited while it [slept](#quiet-phones), or waited in
   vain because it was at a gNB that its [UPF](#upfs-and-servers) does not reach. The last line says how many these were;
@@ -67,7 +69,7 @@ it has to `register` again, with one exception below. A phone
 that left by itself then uses the keys that it has. One that was removed forgets them and is
 authenticated again (TS 24.501 §5.5.2.3.2), unless it had no connection when it was removed:
 the core cannot call it yet, so it does not learn of it. That is the exception: when an
-`open_session` or `close_session` makes it ask the core for a connection, or it says that it is
+`open_session`, `close_session` or `ping` makes it ask the core for a connection, or it says that it is
 [still there](#quiet-phones), the core tells it to register from the start, and it does so by
 itself. So with the usual time, a phone that was removed while it slept is registered again
 after an hour at most, and `sim` reports that at the end. A `register` at the same time as a
@@ -701,10 +703,12 @@ may also send.
 Either side can release a session (`close_session`, `network_close_session`), or both at
 once. Afterwards its address is free, and the phone may open another one right away. A phone
 without a connection does not learn that the network released its session until it connects
-again, because the core cannot call it yet.
+again, because the core cannot call it yet. Until then it takes the session for open, so an `open_session` is refused
+because the session is in use, and the run can fail.
 
 `network_close_session` does nothing if the phone only asks for the session at the same time, because
-there is none yet. Nor does `close_session`, unless the phone still waits to be registered. A phone that
+there is none yet. Nor does `close_session`, unless the phone still waits to be registered, or for a connection
+because it [slept](#quiet-phones). Then it has not asked yet, and does not any more. A phone that
 still has a session does not open it again at the moment when it ends. And an `open_session` right before
 a `register` of the same moment is lost. So leave some time between these steps too.
 
@@ -728,7 +732,8 @@ example in a [restart](#faults), and after the phone had to register anew becaus
 - **It stops** when a step closes the session (`close_session` or `network_close_session`), or has the phone register,
   leave or vanish, and when the network removes the phone. If a step closes the session while the phone is asking, it
   finishes this attempt of up to 80 seconds, which can succeed, but makes no other, also if it loses that session later. For the two steps of the network, the
-  phone gets the command `StopWanting` too, because without a connection it could not tell them from a failure.
+  phone gets the command `StopWanting` too, because without a connection it could not tell them from a failure. It also
+  gets that after an `open_session` at the moment when a step ends the session that it has.
 - **It does not ask again** if the network says that it may not have the session, for example because its subscription does
   not include the data network. And it waits as long as it may not ask at all, for example after the network refused to
   update its registration.
@@ -922,8 +927,12 @@ that it is back at once and the core has nothing to do. If something comes for i
 [`resting-phones.yaml`](../scenarios/resting-phones.yaml) shows both.
 
 - Up to 32 packets wait at the gNB for each phone. The last line of a run says how many it dropped.
-- A phone that moves to another gNB connects anew there, and what waited for it at the old one is lost. Real gNBs can
-  fetch what the old one knows ([#763](https://github.com/aruizrab/rusty-core/issues/763)).
+- A phone that moves can rest on at the gNBs that are connected to its own over [Xn](#movement) and belong to the area
+  where it is registered. It goes there without a word, and all of them call it. When it has something to send or hears
+  a call, the gNB where it is gets what the last one knows of it, also the packets that wait. The core only learns where
+  the phone is now, as after a handover (TS 23.502 §4.8.2.2).
+- If it comes to a gNB in another area, it says so and rests on. At one that is not connected to its last gNB, it
+  connects anew, and what waited for it is lost.
 - A phone that does not answer three calls, or does not say now and then that it is still there, loses its connection.
 - A phone that rests still counts in the [limit](#limits-of-the-network) `phones` of its cell.
 - A phone without a data session, or whose sessions gave their radio back, does not rest (TS 38.331 §5.3.8.2).
@@ -959,8 +968,9 @@ fails at once, and pings and traffic are not sent. The phone still registers or 
 answers if the core calls it. After the
 minute, a single request without an answer brings the next minute of silence.
 
-What a phone sends at the very moment when the gNB lets it go, or one of its sessions, is lost. It repeats a request
-to open or close a data session at once, on a new connection. A packet is gone. A phone that was leaving has left, but
+What a phone sends at the very moment when the gNB lets it go, or one of its sessions, can be lost. It repeats a request
+to open or close a data session at once, on a new connection, and one for the radio of a session that it needs to send
+something. A packet that is already on its way to the gNB is gone. That takes links with a delay. A phone that was leaving has left, but
 the core takes it for registered until it comes back or was silent for too long. A packet that comes for the phone at
 this moment can be lost too, because the core does not yet wait until the UPF has stopped sending
 ([#381](https://github.com/aruizrab/rusty-core/issues/381)). When only a session goes quiet, that takes slow links. With
@@ -1202,23 +1212,25 @@ timeline:
 |---|---|---|
 | `streams` | The names of the streams in [`traffic`](#traffic) that it carries | Required |
 | `five_qi` | How it is treated, as a 5QI from TS 23.501 table 5.7.4-1. For example, 1 is for calls, 2 for video calls, and 80 for games and other things that need quick answers | Required |
-| `guaranteed` | What it gets also when there is not enough for everybody, as `uplink` and `downlink`. A 5QI with a guaranteed rate needs it, and others cannot have it | No guarantee |
-| `highest` | The most that it may use, in the same way and for the same 5QIs. At least as much as `guaranteed` | It shares the rate of its data session |
+| `guaranteed` | What it gets also when there is not enough for everybody, as `uplink` and `downlink`. A 5QI with a guaranteed rate needs it, and others cannot have it | Nothing is guaranteed |
+| `highest` | The most that it may use, in the same way. The same 5QIs need it, and others cannot have it. At least as much as `guaranteed` | It shares the rate of its data session |
 | `serving_priority` | What goes first in a [full cell](#who-goes-first-in-a-full-cell), 1 to 127. Lower goes first | That of its 5QI |
 | `admission_priority` | Whether it [gets in first](#who-gets-in-when-a-cell-is-full), 1 to 15. Lower gets in first. Only for a 5QI with a guaranteed rate | That of the contract |
 
 - **A flow is in each data session that one of its streams uses**, as long as that is open, also while the streams are
-  quiet. A phone without such a stream does not get it. `validate` prints a hint if nobody does.
+  quiet. A phone without such a stream does not get it. `validate` prints a hint if nobody has one, or if those who do
+  may only use another slice than the step is for.
 - **A flow with a guaranteed rate has a rate of its own**: neither `session_rate` nor `phone_rate` counts it. One without
   shares both with everything else.
 - **With `change_policy`**, the flows come on top of those of the contracts, in the data sessions of `slice`, or in all
   without it. One with the same name replaces the other as a whole. A stream is in one flow only, so of several, the
   newest gets it. Such a step has no `session_rate`, `five_qi`, `serving_priority` or `phone_rate`.
 - **Open data sessions change too**, and lose no packets because of that. The UPF then counts the rate of the
-  data session anew, so for up to two seconds more can pass there than usual. The gNB still counts everything, and drops
+  data session anew, so up to two seconds' worth of it can pass there once more. The gNB still counts everything, and drops
   what is too much for a phone with one data session.
 - At most 15 streams of a data session can be in such flows, because phones have room for 16 packet filters
-  (TS 24.501 §6.4.1.3).
+  (TS 24.501 §6.4.1.3). A stream counts if any contract or step of the file has it in a flow, also if these are never
+  there at the same time.
 - **A [full cell](#who-goes-first-in-a-full-cell) sends what is guaranteed first**, and
   [refuses](#who-gets-in-when-a-cell-is-full) flows for whose guaranteed rate it has no room.
 
@@ -1386,6 +1398,11 @@ A phone can only be handed over if it has a connection and a data session, and i
 can also find phones without a place, or of a group that does not use that gNB. If it can't, its gNB reports
 `HandoverNotStarted` and why. The run goes on, and does not fail because of that.
 
+With a slow link to the core, a phone that has just moved over Xn stays for a while. If the AMF takes more than 3 seconds to
+confirm the move, the gNB has asked it again, and lets the phone go on once each request has its answer, or after 9 seconds
+without one. Until then `hand_over` is refused with `Busy`, and what the phone measures starts no handover. So fast phones
+can be in a bad cell for longer.
+
 The [event tables](datasets.md#where-phones-are) say where each phone was and what it heard. That is a row
 for each phone and measurement, so choose a longer `measure_every` for many phones.
 
@@ -1485,10 +1502,10 @@ of the phones have the name of the stream.
 
 ## Limits of the network
 
-Usually every message arrives at once, however much there is. With the section `limits`, cells and links can carry only
-so much, and core functions need time for messages, as in a real network. Then messages wait for each other, get lost,
-or a gNB turns phones away. Try [`crowded-cell.yaml`](../scenarios/crowded-cell.yaml) and
-[`busy-core.yaml`](../scenarios/busy-core.yaml).
+Usually every message arrives at once, however much there is. With the section `limits`, messages can take [time on their
+way](#delays-that-vary), cells and links can carry only so much, and core functions need time for messages, as in a real
+network. Then messages wait for each other, get lost, or a gNB turns phones away. Try
+[`crowded-cell.yaml`](../scenarios/crowded-cell.yaml) and [`busy-core.yaml`](../scenarios/busy-core.yaml).
 
 ```yaml
 limits:
@@ -1514,7 +1531,7 @@ gnbs:
 | Key | Says | If absent |
 |---|---|---|
 | `downlink`, `uplink` | What it carries to and from phones with the best signal. The phones share it, and a weaker signal takes more of it, for groups that [move](#movement) | No limit |
-| `delay` | How long everything takes from when it is sent until it arrives | No time |
+| `delay` | How long everything takes from when it is sent until it arrives. It can [vary](#delays-that-vary) | No time |
 | `queue` | How much can wait for each phone, and how much from it, for each [priority](#who-goes-first-in-a-full-cell). What finds no room is lost, but never signaling. At least `2kB` | No limit |
 | `phones` | The most phones that can be connected. The gNB sends others away for 1 to 16 seconds. Emergency calls, priority users and phones that the network calls get in anyway | No limit |
 
@@ -1524,7 +1541,7 @@ holds for every link of this kind, and each direction has all of it for itself:
 | Key | Says | If absent |
 |---|---|---|
 | `rate` | What it carries, with the headers of tunnels | No limit |
-| `delay` | How long everything takes from when it is sent until it arrives. This is the only key of `sbi` | No time |
+| `delay` | How long everything takes from when it is sent until it arrives. It can [vary](#delays-that-vary). This is the only key of `sbi` | No time |
 | `queue` | How much can wait. What finds no room is lost. On `n2` and `xn`, signaling is sent again later. At least `2kB` | No limit |
 
 `functions` has a key for each core function by its name: `amf`, `ausf`, `udm`, `smf`, `nssf`, `pcf`, `eir`, `upf`, or the
@@ -1618,6 +1635,43 @@ In the events of a run, `FlowRefused`, `FlowEnded`, `RateNotKept` and `RateKeptA
 which flow. `DataSessionChanged` of the SMF has the flows that are left, and `GuaranteeChanged` says what it heard of a
 guaranteed rate. Phones only hear that a flow ends, as of every other change.
 
+### Delays that vary
+
+Messages in a real network do not all take the same time. A `delay` can say so, in the same words as
+[traffic](#traffic):
+
+```yaml
+limits:
+  cell: {delay: {each_time: {from: 4ms, to: 12ms}}}
+  links:
+    n2: {delay: {each_time: {median: 9ms, average: 10ms, at_most: 100ms}}}
+    sbi: {delay: 500us}
+```
+
+| Written | The delay is |
+|---|---|
+| `5ms` | always the same |
+| `{each_time: {from: 4ms, to: 12ms}}` | between these two, each time with the same chance |
+| `{each_time: {average: 10ms}}` | often short and sometimes long, from an exponential distribution. One in 20 is above 30 ms |
+| `{each_time: {median: 9ms, average: 10ms}}` | usually about 9 ms, and rarely much longer, from a log-normal distribution. The further the average is above the median, the more it varies |
+
+The last two can have `at_most`. What is more than that becomes that, which lowers the average: with
+`{average: 10ms, at_most: 11ms}`, it is only about 7 ms. Without `at_most`, a few messages can take many times the average, and timers of phones and
+core functions can expire.
+
+- **Nothing overtakes**, as on real links that keep the order: neither on a link nor between a phone and its gNB. So the
+  delay does not jump from message to message, but moves up and down, as when the queues of a real network fill and empty.
+  Messages that are sent close together take about the same time. The further apart they are, the less their times have to
+  do with each other, and nothing at all from 20 standard deviations of the delay on. That is 46 ms for
+  `{from: 4ms, to: 12ms}`.
+- **At each moment, the delay has the distribution that you write**, however much is sent. But one run sees only a part of
+  it if the delay changes slowly. The longer the tail, the slower it is: with `{median: 5ms, average: 20ms}`, only
+  messages that are 1.5 seconds apart have nothing to do with each other. `at_most` makes it change faster.
+- **Each direction of each link has delays of its own**, and so does each phone in a cell. What is the same for all of
+  them is only how they are distributed.
+- **The seed decides them.** The same seed gives the same delays.
+- **They are chosen, not measured**, so take numbers that fit your network.
+
 ### Limits that change
 
 A step with `change_limits` changes numbers for a while:
@@ -1633,8 +1687,9 @@ timeline:
 The step can [repeat](#steps-that-repeat). A gNB as `who` means its cell, and a core function is called by its name. A step is for one of them. Links are named as for a [fault](#faults), also without `from` or `to` for all of them. The
 keys are the same as above, and a number that the step does not name stays as it is. Each can be:
 
-- **a new value**, also where there was no limit;
-- **a share** from `"1%"` to `"1000%"` of what holds without any step, if there is a limit;
+- **a new value**, also where there was no limit. A `delay` can [vary](#delays-that-vary) here too;
+- **a share** from `"1%"` to `"1000%"` of what holds without any step, if there is a limit. Of a delay that varies, it
+  is a share of every number in it;
 - **`none`** for no limit.
 
 For a function, a share in `time` also counts for `times`, and anything else holds for every message. There is no

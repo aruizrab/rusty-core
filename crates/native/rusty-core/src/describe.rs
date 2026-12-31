@@ -524,6 +524,8 @@ fn uplink_name(uplink: &gnb::Uplink) -> String {
             gnb::ResumeCause::Update => "news that it rests here",
         },
         gnb::Uplink::StopListening(_) => "phone ignores pages",
+        gnb::Uplink::ListenForCall(_) => "phone listens for calls while it rests",
+        gnb::Uplink::StopListeningForCall(_) => "phone ignores calls",
         gnb::Uplink::Silence => "the end of its signal",
         gnb::Uplink::Release => "loss of the radio connection",
     }
@@ -641,7 +643,7 @@ const fn no_handover(why: gnb::WhyNoHandover) -> &'static str {
         WhyNoHandover::NoSession => "the phone has no data session",
         WhyNoHandover::NotHeard => "the phone never hears that gNB",
         WhyNoHandover::NotNeighbor => "phones cannot go there from here",
-        WhyNoHandover::Busy => "another handover is under way",
+        WhyNoHandover::Busy => "its last handover is not finished",
         WhyNoHandover::NotSent => "the AMF cannot be asked",
     }
 }
@@ -1069,7 +1071,11 @@ fn udm_event(event: &udm::Event, names: &BTreeMap<NodeId, String>) -> String {
 
 /// What to add to the text about a data session with flows of their own.
 fn own_flows(flows: &[smf::OwnFlow]) -> String {
-    let names: Vec<_> = flows.iter().map(|flow| &*flow.name).collect();
+    // Others say only the number.
+    let names = flows
+        .iter()
+        .map(|flow| format!("{} (flow {})", flow.name, flow.flow));
+    let names: Vec<_> = names.collect();
     match &names[..] {
         [] => String::new(),
         [name] => format!(", and a flow of its own for {name}"),
@@ -1551,11 +1557,24 @@ fn gnb_event(event: &gnb::Event, names: &BTreeMap<NodeId, String>) -> String {
             format!("lets {} go on resting", name(phone))
         }
         gnb::Event::RestingPhoneCalled { phone } => format!("calls {}, which rests", name(phone)),
-        gnb::Event::PhoneResumed { phone, .. } => {
+        gnb::Event::PhoneResumed {
+            phone, from: None, ..
+        } => {
             format!("gave {}, which rested, its radio back", name(phone))
         }
+        gnb::Event::PhoneResumed {
+            phone,
+            from: Some(gnb),
+            ..
+        } => format!("took over {}, which rested at {}", name(phone), name(gnb)),
+        gnb::Event::RestingPhoneWanted { phone, from } => {
+            format!("asks {} about {}, which rested", name(from), name(phone))
+        }
+        gnb::Event::RestingPhoneGone { phone, to } => {
+            format!("gives {}, which rested, to {}", name(phone), name(to))
+        }
         gnb::Event::PhoneNotResumed { phone } => {
-            format!("does not know {}, which rested", name(phone))
+            format!("cannot take {} back, which rested", name(phone))
         }
         gnb::Event::PhoneRejected { phone, wait: None } => format!("turned {} away", name(phone)),
         gnb::Event::PhoneRejected {
@@ -1932,7 +1951,7 @@ fn phone_event(event: &ue::Event, names: &BTreeMap<NodeId, String>) -> Option<St
         ue::Event::Disconnected(failure) => format!("dropped its connection: {failure}"),
         ue::Event::Rests => "rests".to_owned(),
         ue::Event::Resumed => "has its radio again".to_owned(),
-        ue::Event::NotResumed => "rested, and cannot come back to its gNB".to_owned(),
+        ue::Event::NotResumed => "rested, and cannot come back".to_owned(),
         ue::Event::Paged => "was called by the network".to_owned(),
         ue::Event::ServiceAccepted => "is served again".to_owned(),
         ue::Event::RegistrationUpdated => "updated its registration".to_owned(),
@@ -2437,11 +2456,11 @@ timeline:
         }
     }
 
-    fn own_flow(name: &str) -> smf::OwnFlow {
+    fn own_flow((name, flow): (&str, u8)) -> smf::OwnFlow {
         smf::OwnFlow {
             priority: None,
             name: name.into(),
-            flow: Qfi::new(2).unwrap(),
+            flow: Qfi::new(flow).unwrap(),
             five_qi: FiveQi::new(80).unwrap(),
             rates: None,
         }
@@ -2469,9 +2488,9 @@ timeline:
                     supi,
                     session,
                     address,
-                    flows: ["call", "game"].map(own_flow).to_vec(),
+                    flows: [("call", 2), ("game", 3)].map(own_flow).to_vec(),
                 },
-                "opened session 1 of a phone with address 10.45.0.2, and flows of their own for call and game",
+                "opened session 1 of a phone with address 10.45.0.2, and flows of their own for call (flow 2) and game (flow 3)",
             ),
             (
                 smf::Event::DataSessionRefused {

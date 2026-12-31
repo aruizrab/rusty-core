@@ -199,6 +199,26 @@ fn a_connected_phone_asks_too() {
     assert_eq!(bench.ping(1), [later_request(&[1])]);
 }
 
+/// The end of the connection aborts the request (§5.6.1.7 l), but the data still wait (§5.6.1.1 d).
+#[test]
+fn asks_again_if_the_connection_ends_first() {
+    let asking = || {
+        let mut bench = Bench::cut_off();
+        bench.tell(Command::CloseSession(id(2)));
+        bench.protected(ServiceAccept::default());
+        assert_eq!(bench.ping(1), [later_request(&[1])]);
+        let did = bench.radio(Downlink::Release);
+        let request = bench.request(did.last().unwrap());
+        assert_eq!(request.uplink_data, Some(set(&[1])));
+        bench
+    };
+    assert_eq!(pings(&asking().ready(1)), [id(1)]);
+
+    // But not for ever, if the network ends that connection as well.
+    let failed = not_sent(1, SendFailure::NoUserPlane);
+    assert_eq!(asking().radio(Downlink::Release).last(), Some(&failed));
+}
+
 /// The network was never asked for what the phone wanted in the meantime.
 #[test]
 fn goes_on_after_a_request_without_an_answer() {

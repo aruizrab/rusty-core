@@ -1,4 +1,4 @@
-import { useSignal } from "@preact/signals";
+import { type ReadonlySignal, useSignal } from "@preact/signals";
 import { useEffect, useMemo } from "preact/hooks";
 import { NONE, type Run } from "../run/run.ts";
 import { neverArrived } from "../run/view.ts";
@@ -56,7 +56,13 @@ export interface More {
   look: () => void;
 }
 
-export function Player({ play, more }: { play: Play; more?: More | undefined }) {
+export function Player(props: {
+  play: Play;
+  more?: More | undefined;
+  /** How far the core is in a live run, in virtual time. */
+  reached?: ReadonlySignal<{ readonly time: number; readonly end: number } | undefined>;
+}) {
+  const { play, more, reached } = props;
   useClock(play);
   const { run } = play;
   const steps = play.steps.value;
@@ -168,11 +174,23 @@ export function Player({ play, more }: { play: Play; more?: More | undefined }) 
             )}{" "}
           </>
         )}
-        {isWaiting ? "The core goes on. " : ""}
+        {isWaiting && "The core goes on"}
+        {isWaiting && <Reached {...{ reached }} />}
         {now}
       </p>
     </section>
   );
+}
+
+/** On its own, because it changes all the time. A screen reader would say each change. */
+function Reached({
+  reached,
+}: {
+  reached: ReadonlySignal<{ readonly time: number; readonly end: number } | undefined> | undefined;
+}) {
+  const now = reached?.value;
+  const words = (time: number) => (time / 1e9).toFixed(1);
+  return <span aria-live="off">{now ? ` and is at ${words(now.time)} of ${words(now.end)} s. ` : ". "}</span>;
 }
 
 function ending(run: Run, row: number): string {
