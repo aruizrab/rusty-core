@@ -136,6 +136,7 @@ fn steps_wait_for_what_the_tables_show() {
         include_str!("../../../../scenarios/slice-outages.yaml"),
         include_str!("../../../../scenarios/two-groups.yaml"),
         include_str!("rates.yaml"),
+        include_str!("../../../../scenarios/included-data.yaml"),
         include_str!("../../../../scenarios/crowded-cell.yaml"),
     ] {
         seen.extend(compare(yaml));

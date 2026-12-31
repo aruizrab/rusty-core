@@ -42,6 +42,10 @@ impl CanFill {
             found.add(EventLimit::SessionRate, ANY, ANY);
             found.add(EventLimit::PhoneRate, ANY, ANY);
         }
+        let mut contracts = file.contracts.values();
+        if contracts.any(|contract| contract.value.stops()) {
+            found.add(EventLimit::IncludedData, ANY, ANY);
+        }
         found
     }
 
@@ -115,13 +119,13 @@ impl CanFill {
                 None => self.is_unclear |= step.word() == ActionWord::ChangeLimits,
             }
         }
-        for (name, waits) in file.functions_make_wait() {
+        for (name, waits) in file.functions_can_wait() {
             let kind = file.function(&name).map(End::Some);
             let ends: Vec<_> = kind.into_iter().chain([End::Named(name)]).collect();
-            if waits.makes_messages_wait() {
+            if waits.messages {
                 self.add(EventLimit::Function, &ends, ANY);
             }
-            if waits.makes_packets_wait() {
+            if waits.packets {
                 self.add(EventLimit::UserPlane, &ends, ANY);
             }
         }

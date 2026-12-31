@@ -101,12 +101,13 @@ fn of_nas(NasPdu(octets): &NasPdu) -> Option<&'static str> {
 }
 
 impl Event {
-    /// Whether packets of a phone were dropped because they are more than it may send or receive.
+    /// Whether packets of a phone were dropped because they are more than it may send or receive, also if that is
+    /// nothing any more.
     #[must_use]
     pub const fn is_above_rate(&self) -> bool {
         matches!(
             self,
-            Self::Upf(upf::Event::AboveRate { .. })
+            Self::Upf(upf::Event::AboveRate { .. } | upf::Event::Stopped { .. })
                 | Self::Gnb(gnb::Event::AboveRate { .. })
                 | Self::Phone(ue::Event::AboveRate { .. })
         )
@@ -319,7 +320,8 @@ mod tests {
             let mut events = variants(source, "Event");
             // These are rows of the kind `limit`.
             events.retain(|name| {
-                name != "AboveRate" && (kind != Kind::Gnb || !matches!(&**name, "Free" | "Full"))
+                !matches!(&**name, "AboveRate" | "Stopped")
+                    && (kind != Kind::Gnb || !matches!(&**name, "Free" | "Full"))
             });
             assert_eq!(reports.unwrap().names, events, "{kind:?}");
         }

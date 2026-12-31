@@ -7,6 +7,7 @@ use rusty_core_node::{EventId, EventKind, Input, NodeId, Observed, RunEvent, Tim
 use rusty_core_scenario::{
     Anchor, EventInterface, EventLimit, EventPattern, Name, Scenario, SeenKind, Span, Step, When,
 };
+use rusty_core_upf as upf;
 use serde::{Deserialize, Serialize};
 
 use crate::{Event, LimitEvent, Message, SetupError, Timer, timeline::Row};
@@ -583,6 +584,9 @@ impl<'a> Seen<'a> {
                             gnb::Rate::Sessions => EventLimit::SessionRate,
                         };
                         (SeenKind::Limit, Some(*phone), Some(limit))
+                    }
+                    Event::Upf(upf::Event::Stopped { .. }) => {
+                        (SeenKind::Limit, None, Some(EventLimit::IncludedData))
                     }
                     _ if report.is_above_rate() => {
                         (SeenKind::Limit, None, Some(EventLimit::SessionRate))

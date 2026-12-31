@@ -19,6 +19,7 @@ use rusty_core_setup::{
 };
 use rusty_core_sim::Sim;
 use rusty_core_types::Random;
+use rusty_core_upf as upf;
 
 const EXAMPLE: &str = include_str!("../../../../scenarios/crowded-cell.yaml");
 /// Its end.
@@ -588,6 +589,23 @@ fn a_step_waits_until_a_rate_is_too_low() {
     }
 }
 
+/// The data of a contract is one too, if it stops the phone.
+#[test]
+fn a_step_waits_until_the_data_of_a_contract_is_used_up() {
+    let step = "\ntimeline:\n  react: {when: {kind: limit, limit: included_data, node: upf, name: \
+                Dropped}, who: udm, do: restart}\n";
+    let example = include_str!("../../../../scenarios/included-data.yaml");
+    let (mut simulation, _) = simulation(&example.replacen("\ntimeline:\n", step, 1));
+    let mut log = Reaction::default();
+    simulation.sim.run_until(seconds(40), &mut log);
+    let (_, cause) = log.began.expect("the data is used up");
+    let stopped = log
+        .above_rates
+        .iter()
+        .find(|(_, kind, _)| *kind == "stopped");
+    assert_eq!(stopped.map(|(id, ..)| *id), cause);
+}
+
 /// What a step waited for.
 #[derive(Default)]
 struct Reaction {
@@ -612,6 +630,7 @@ impl Observer<AnyNode> for Reaction {
                 let (node, phone) = match report {
                     Event::Phone(_) => ("phone", Some(event.node)),
                     Event::Gnb(gnb::Event::AboveRate { phone, .. }) => ("gnb", Some(*phone)),
+                    Event::Upf(upf::Event::Stopped { .. }) => ("stopped", None),
                     _ => ("upf", None),
                 };
                 self.above_rates.push((event.id, node, phone));

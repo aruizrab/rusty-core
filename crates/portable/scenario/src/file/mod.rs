@@ -27,6 +27,7 @@ use crate::{
 mod can_fill;
 mod changes;
 mod contracts;
+mod data;
 mod drawn;
 mod functions;
 mod groups;

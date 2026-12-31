@@ -328,12 +328,20 @@ fn rejects_limits_that_cannot_get_full() {
     for change in [
         "who: ausf, at_once: 3",
         "who: upf, user_plane: {packets: 5}",
+        // It takes away itself what the time needs.
+        "who: smf, time: 200ms, at_once: none",
     ] {
         let change = format!("a: {{at: 2s, do: change_limits, {change}}}");
         rejects(&[&change, &wait], "limit", unset);
     }
     parse(&[
         "a: {at: 2s, who: ausf, do: change_limits, time: 1ms}",
+        &wait,
+    ]);
+    // Two steps can do it together.
+    parse(&[
+        "a: {at: 2s, who: smf, do: change_limits, time: 1ms, at_once: none}",
+        "c: {at: 2s, who: smf, do: change_limits, at_once: 1}",
         &wait,
     ]);
     rejects(
@@ -396,6 +404,22 @@ fn a_rate_is_a_limit_too() {
     for event in events {
         let yaml = written(&[&step(event)]).replacen("\nradio:\n", contracts, 1);
         Scenario::parse(&yaml).unwrap_or_else(|problems| panic!("{event}: {problems:?}"));
+    }
+}
+
+#[test]
+fn a_contract_can_stop_phones() {
+    let step = "b: {when: {kind: limit, limit: included_data, node: upf}, who: amf, do: restart}";
+    for (then, stops) in [
+        ("stop", true),
+        ("{slow_down: {session_rate: {uplink: 1Mbps}}}", false),
+    ] {
+        let contracts =
+            format!("\ncontracts: {{basic: {{data: {{included: 1MB, then: {then}}}}}}}\nradio:\n");
+        let yaml = written(&[step]).replacen("\nradio:\n", &contracts, 1);
+        let message = Scenario::parse(&yaml).map_err(|problems| problems[0].message.clone());
+        let expected = "no contract here stops phones once their data is used up";
+        assert_eq!(message.err().as_deref(), (!stops).then_some(expected));
     }
 }
 

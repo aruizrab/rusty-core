@@ -77,6 +77,8 @@ pub enum EventLimit {
     SessionRate,
     /// The rate of all data sessions of a phone together.
     PhoneRate,
+    /// The data that the contract of a phone includes, if the phone is stopped once it is used up.
+    IncludedData,
 }
 
 /// Where a message is, as the event tables call it.
@@ -248,9 +250,10 @@ const LOSES: &[&str] = &["Dropped", "Full", "Free"];
 const CHANGES: &[&str] = &["Full", "Free"];
 
 /// Only a gNB knows whose packets they are.
-const RATES: [LimitRows; 4] = [
+const RATES: [LimitRows; 5] = [
     rows(EventLimit::SessionRate, Kind::Phone, None, &["Dropped"]),
     rows(EventLimit::SessionRate, Kind::Upf, None, &["Dropped"]),
+    rows(EventLimit::IncludedData, Kind::Upf, None, &["Dropped"]),
     rows(
         EventLimit::SessionRate,
         Kind::Gnb,
@@ -774,7 +777,16 @@ pub const EXCHANGES: &[Exchange] = &[
         EventInterface::Command,
         THE_TIMELINE,
         THE_PCF,
-        &["Change", "EndLimit", "LimitPhones", "Revert"],
+        &[
+            "AddAllowance",
+            "AddData",
+            "Change",
+            "EndLimit",
+            "LimitPhones",
+            "RenewData",
+            "Revert",
+            "UseUpData",
+        ],
     ),
     exchange(
         EventInterface::Command,
@@ -961,10 +973,16 @@ pub const REPORTS: &[Reports] = &[
         names: &[
             "AmfRefused",
             "ChangeRefused",
+            "ChangeUnanswered",
+            "DataAdded",
+            "DataTaken",
+            "DataUsedUp",
             "Ignored",
             "LimitEnded",
             "LimitRefused",
+            "LimitUnanswered",
             "PeerRestarted",
+            "PeriodBegan",
             "PhonesLimited",
             "PolicyChanged",
             "PolicyReverted",

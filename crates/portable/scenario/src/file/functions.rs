@@ -233,6 +233,13 @@ impl FunctionFile {
     }
 }
 
+/// Whether messages and user packets can wait at a function.
+#[derive(Clone, Copy, Default)]
+pub(super) struct CanWait {
+    pub(super) messages: bool,
+    pub(super) packets: bool,
+}
+
 /// What makes messages or user packets wait at a function.
 #[derive(Clone, Copy, Default)]
 pub(super) struct MakesWait {
@@ -269,12 +276,19 @@ impl MakesWait {
         }
     }
 
+    const fn lets_wait(self) -> CanWait {
+        CanWait {
+            messages: self.makes_messages_wait(),
+            packets: self.makes_packets_wait(),
+        }
+    }
+
     /// The queue for user packets is another one.
-    pub(super) const fn makes_messages_wait(self) -> bool {
+    const fn makes_messages_wait(self) -> bool {
         self.time && self.at_once
     }
 
-    pub(super) const fn makes_packets_wait(self) -> bool {
+    const fn makes_packets_wait(self) -> bool {
         self.speed[0] || self.speed[1]
     }
 }
@@ -356,19 +370,26 @@ impl File {
         found
     }
 
-    /// What messages and packets can wait for at each function. The file and several steps can each have a part in it.
-    pub(super) fn functions_make_wait(&self) -> BTreeMap<Name, MakesWait> {
+    /// Whether messages and packets can wait at each function, from the start or because of a step. A step may only do
+    /// that together with others, but not with what it takes away itself.
+    pub(super) fn functions_can_wait(&self) -> BTreeMap<Name, CanWait> {
+        let is_function = |name: &Name| self.function(name).is_some();
         let none = MakesWait::of(&FunctionFile::default().limits());
         let usual = self.function_limits();
-        let usual = |name| usual.get(name).map_or(none, MakesWait::of);
-        let functions = self
-            .limits
-            .iter()
-            .flat_map(|limits| limits.functions.keys());
-        let functions = functions.map(|name| (name.clone(), usual(name)));
-        let mut found: BTreeMap<_, _> = functions.collect();
-        for (name, steps) in self.steps_make_wait() {
-            found.insert(name.clone(), usual(name).or(steps));
+        let own = usual.iter();
+        let own = own.map(|(name, limits)| (name.clone(), MakesWait::of(limits).lets_wait()));
+        let mut found: BTreeMap<_, _> = own.gather();
+        let steps = self.steps_make_wait();
+        for step in self.timeline.values() {
+            let Some(Place::Function(name)) = step.limited(is_function) else {
+                continue;
+            };
+            let usual = usual.get(name).map_or(none, MakesWait::of);
+            let others = steps.get(name).copied().unwrap_or_default();
+            let waits = step.limits().of_function.over(usual).or(others).lets_wait();
+            let can = found.entry(name.clone()).or_default();
+            can.messages |= waits.messages;
+            can.packets |= waits.packets;
         }
         found
     }

@@ -610,12 +610,15 @@ impl File {
         let ends = [&when.node, &when.peer].map(|end| end.as_ref().map(|end| &end.value));
         rows.retain(|rows| can_fill.has(rows, ends));
         if is_possible && rows.is_empty() {
-            let message = if matches!(limit, Some(EventLimit::SessionRate | EventLimit::PhoneRate))
-            {
-                "nobody keeps to rates here, because there is neither a contract nor a step that \
-                 sets a rate"
-            } else {
-                "nothing sets this limit, neither `limits` nor a step"
+            let message = match limit {
+                Some(EventLimit::SessionRate | EventLimit::PhoneRate) => {
+                    "nobody keeps to rates here, because there is neither a contract nor a step \
+                     that sets a rate"
+                }
+                Some(EventLimit::IncludedData) => {
+                    "no contract here stops phones once their data is used up"
+                }
+                _ => "nothing sets this limit, neither `limits` nor a step",
             };
             problems.add(when.kind.referenced, message.to_owned());
             return None;
