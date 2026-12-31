@@ -330,10 +330,11 @@ impl Smf {
             NoUpf::NoAddresses => no_address,
         })?;
 
+        let first_place = self.data_sessions.first_place;
         let pools = self.data_sessions.pools.entry(slice).or_default();
         let pools = pools.entry(dnn.clone()).or_default();
         let pool = pools.entry(upf).or_default();
-        let address = pool.take(addresses).ok_or(no_address)?;
+        let address = pool.take(addresses, first_place).ok_or(no_address)?;
         // The message can only fail if a rate cannot be written.
         let accept = rules::accept(&terms, address, slice, dnn.clone());
         let session = self.data_sessions.contexts.get_mut(&id);

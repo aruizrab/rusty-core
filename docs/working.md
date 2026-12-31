@@ -31,6 +31,8 @@ Most bugs that tests missed and reviewers or testers found were of these kinds. 
 - **A second path without the rule of the first**: an update beside a registration, N2 beside Xn, a phone that sleeps, a
   restart of each function.
 - **A former life.** After a restart, late messages from before must match nothing.
+- **One timer for several phones.** The [label](datasets.md#labels) of a fault or of a misbehaving phone follows the causes, also
+  through timers. With a shared timer, others would get the label. Give each request a timer of its own, although that is slower.
 - **A size that a caller chooses**, such as a list in a call, without a limit.
 
 These find them:
