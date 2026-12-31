@@ -124,13 +124,17 @@ impl Pcf {
         if repeated.is_none() {
             self.next_association += 1;
         }
-        self.forget_phone(supi, ctx);
+        // The AMF may have gone on with the first answer, and then only the notice tells it more.
+        let unanswered = repeated.and_then(|known| known.notice);
+        if unanswered.is_none() {
+            self.forget_phone(supi, ctx);
+        }
         let phone = Phone {
             number,
             amf: from,
             subscribed: request.operation.ue_ambr,
             asked,
-            notice: None,
+            notice: unanswered,
         };
         self.phones.known.insert(supi, phone);
         Ok(AmPolicy {

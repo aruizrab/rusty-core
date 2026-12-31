@@ -67,6 +67,68 @@ fn what_is_gone_is_not_repeated() {
     assert_eq!((log.sent, log.reported), (vec![], vec![]));
 }
 
+/// The SMF or AMF has gone on with the first answer, so it ignores the one to a late copy of its question.
+#[test]
+fn a_late_copy_of_the_question_does_not_end_a_notice() {
+    let mut network = Network::new();
+    let about = (SMF, 1, 5, 1);
+    let ask = |network: &mut Network| network.ask_with(RequestId(40), RecoveryTime::ZERO, about, 0);
+    ask(&mut network).0.unwrap();
+    let first = network.change(1, SLOW);
+    let again = ask(&mut network).0.unwrap();
+    assert_eq!(again.decision, first[0].1.operation.decision);
+    assert_eq!(waiting(&network), 1);
+    assert_eq!(told(network.wait(SECOND * 2)), first);
+    assert_eq!(network.answer(SMF, first[0].1.id, Ok(())), []);
+    assert_eq!(network.wait(SECOND * 1000).sent, []);
+}
+
+/// The same for a session that may do nothing any more.
+#[test]
+fn a_late_copy_of_the_question_does_not_end_a_stop() {
+    let allowance = rusty_core_pcf::Allowance {
+        included: 1000,
+        used_before: 0,
+        renews_every: None,
+        first_renewal: None,
+        then: rusty_core_pcf::Then::Stop,
+    };
+    let mut network = Network::with(Pcf::with_allowances([(supi(1), allowance)]));
+    let about = (SMF, 1, 5, 1);
+    let ask = |network: &mut Network| network.ask_with(RequestId(40), RecoveryTime::ZERO, about, 0);
+    assert!(!ask(&mut network).0.unwrap().is_stopped);
+    let command = Command::UseUpData {
+        supi: supi(1),
+        amount: None,
+    };
+    let first = told(network.send(OPERATOR, command));
+    assert!(first[0].1.operation.is_stopped);
+    assert!(ask(&mut network).0.unwrap().is_stopped);
+    assert_eq!(told(network.wait(SECOND * 2)), first);
+}
+
+/// The same for a phone.
+#[test]
+fn a_late_copy_from_the_amf_does_not_end_a_notice() {
+    let mut network = Network::new();
+    let about = (2, Some(subscribed().ambr));
+    let ask = |network: &mut Network| {
+        super::phones::ask_with(network, RequestId(50), 0, SMF, about, 0)
+            .0
+            .unwrap()
+    };
+    let policy = ask(&mut network);
+    let limit = Limit {
+        uplink: BitRate::new(1),
+        downlink: None,
+    };
+    let first = ids(&network.send(OPERATOR, Command::LimitPhones(limit)));
+    assert_eq!(first.len(), 1);
+    assert_eq!(ask(&mut network).reference, policy.reference);
+    assert_eq!(waiting(&network), 1);
+    assert_eq!(ids(&network.wait(SECOND * 2)), first);
+}
+
 /// After 7 copies in four minutes and another four without an answer, the PCF says that it does not know
 /// whether the session or phone changed.
 #[test]

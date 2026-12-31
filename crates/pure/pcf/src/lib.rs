@@ -480,6 +480,8 @@ impl Pcf {
         if repeated.is_none() {
             self.next_association += 1;
         }
+        // The SMF may have gone on with the first answer, and then only the notice tells it more.
+        let unanswered = repeated.and_then(|known| known.notice);
         let association = Association {
             number,
             smf: from,
@@ -487,12 +489,14 @@ impl Pcf {
             slice,
             subscribed,
             asked,
-            notice: None,
+            notice: unanswered,
         };
         // A phone has only one session with this number, so an old one is gone.
         let sessions = self.associations.entry(supi).or_default();
         let old = sessions.insert(session, association);
-        self.notices.remove(old.and_then(|old| old.notice), ctx);
+        if unanswered.is_none() {
+            self.notices.remove(old.and_then(|old| old.notice), ctx);
+        }
         let reference = SmPolicyRef {
             supi,
             session,
