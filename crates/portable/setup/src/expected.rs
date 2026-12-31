@@ -2,7 +2,6 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::slice;
-use std::time::Duration;
 
 use rusty_core_gnb::Uplink;
 use rusty_core_node::{EventKind, NodeId, RunEvent, Time};
@@ -161,14 +160,10 @@ impl Expected {
         expected
     }
 
-    /// Only what is judged needs time to settle. With limits, everything that differs is worth a note.
+    /// Also if a step limits the network later, because what happens before that is judged.
     fn settle(&mut self, scenario: &Scenario) {
         let before = self.settling.within();
-        self.settling.set(if self.has_limits {
-            Duration::ZERO
-        } else {
-            scenario.settles_within()
-        });
+        self.settling.set(scenario.settles_within());
         if before.is_zero() && !self.settling.within().is_zero() {
             let time = self.now.time;
             let told = self.now.told.iter().map(|(&node, &told)| {
@@ -545,6 +540,7 @@ impl Expected {
 #[cfg(test)]
 mod tests {
     use std::net::Ipv4Addr;
+    use std::time::Duration;
 
     use rusty_core_codec::{
         nas::sm::{PduAddress, SmCause},

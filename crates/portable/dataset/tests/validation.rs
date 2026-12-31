@@ -510,6 +510,28 @@ fn short_delays_excuse_orders_that_met() {
     assert_eq!(all, (json!([last]), json!([soon, excused])));
 }
 
+/// A limit that comes later is no reason, but it does not take away the one that was there before.
+#[test]
+fn orders_that_met_have_their_excuse_before_a_limit_comes() {
+    let met = "  y: {at: 4500ms, who: phone-1, do: close_session}
+  z: {at: 4510ms, who: phone-1, do: ping}";
+    let early = "phone-1 could not send a ping at 0.500000000 s";
+    let soon = "phone-1 could not send a ping at 4.510000000 s";
+    let delays = "\nlimits: {links: {n4: {delay: 4ms}, n2: {delay: 4ms}}}\ngnbs:";
+    for later in [
+        "who: gnb-1, do: change_limits, downlink: 10Mbps",
+        "who: {interface: n4}, do: change_limits, delay: 200ms",
+        "who: {interface: n4}, do: change_limits, delay: \"110%\"",
+    ] {
+        let limit = format!("  zz: {{at: 20s, for: 5s, {later}}}");
+        let yaml = long(&format!("{met}\n{limit}")).replacen("\ngnbs:", delays, 1);
+        assert_eq!(steps(&yaml), (json!([]), json!([soon])), "{later}");
+        let ping = "  a: {at: 500ms, who: phone-1, do: ping}";
+        let yaml = long(&format!("{ping}\n{limit}")).replacen("\ngnbs:", delays, 1);
+        assert_eq!(steps(&yaml), (json!([early]), json!([])), "{later}");
+    }
+}
+
 /// Session 2 is only opened at 40 s, and what the phone is told in between does not change that.
 #[test]
 fn short_delays_do_not_excuse_pings_without_end() {

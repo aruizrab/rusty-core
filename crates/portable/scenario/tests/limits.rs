@@ -537,6 +537,21 @@ fn the_longest_delay_says_how_long_everything_takes() {
     let step = "  slow: {at: 1s, who: {interface: n4}, do: change_limits, delay: 6ms}\n";
     let step = own.replacen("timeline:\n", &format!("timeline:\n{step}"), 1);
     assert_eq!(within(&step), millis(6));
+    // Steps that limit the network later change nothing about the time before.
+    for later in ["delay: 101ms", "delay: \"110%\"", "rate: 1Mbps"] {
+        let slow =
+            format!("  slow: {{at: 1s, who: {{interface: n2}}, do: change_limits, {later}}}\n");
+        let later = own.replacen("timeline:\n", &format!("timeline:\n{slow}"), 1);
+        assert!(parse(&later).has_limits());
+        assert_eq!(within(&later), millis(5), "{slow}");
+    }
+    // Others that hold from the start do.
+    for limits in [
+        "{cell: {delay: 3ms, downlink: 9Mbps}}",
+        "{cell: {delay: 101ms}}",
+    ] {
+        assert_eq!(within(&with_limits(limits)), Duration::ZERO, "{limits}");
+    }
     // At most 9 ms, and 5 ms on average.
     let range = with_limits("{links: {n2: {delay: {each_time: {from: 1ms, to: 9ms}}}}}");
     let range = within(&range).as_micros();
