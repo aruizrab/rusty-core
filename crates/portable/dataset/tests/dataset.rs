@@ -10,6 +10,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::io::{self, Write};
 use std::ops::Range;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Duration;
 
 use bytes::Bytes;
 use parquet::{
@@ -24,7 +25,7 @@ use rusty_core_crypto::{
 use rusty_core_dataset::{Dataset, Missing, Needed, Recorder, VERSION};
 use rusty_core_gnb::{Downlink, Uplink};
 use rusty_core_node::{EventId, EventKind, Input, NodeId, Observer, RunEvent, Time};
-use rusty_core_scenario::Scenario;
+use rusty_core_scenario::{OpenScenario, Scenario};
 use rusty_core_setup::{AnyNode, Event, Message, SimKeys, Simulation, Timer};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -1453,12 +1454,16 @@ fn record_copies(yaml: &str, left_out: Range<u64>) -> Dataset<Vec<u8>> {
     copies.recorder.finish(Some(&simulation)).unwrap()
 }
 
-/// If a fault struck a message, the row of its arrival needs it.
+/// If a fault struck a message, the row of its arrival needs it, or if a limit split it.
 #[test]
 fn copies_of_events_give_the_same_dataset() {
     let traffic = include_str!("../../../../scenarios/traffic.yaml");
     let moving = include_str!("../../../../scenarios/moving-phones.yaml");
-    for yaml in [REGISTRATION, PING, FAULTS, MISBEHAVIOR, traffic, moving] {
+    let crowded = include_str!("../../../../scenarios/crowded-cell.yaml");
+    let busy = include_str!("../../../../scenarios/busy-core.yaml");
+    let limited = [crowded, busy];
+    let others = [REGISTRATION, PING, FAULTS, MISBEHAVIOR, traffic, moving];
+    for yaml in others.into_iter().chain(limited) {
         let copied = record_copies(yaml, 0..0).checksum;
         assert_eq!(copied, record(yaml, ()).checksum, "{yaml}");
     }
@@ -1536,4 +1541,130 @@ fn the_table_of_phones_says_what_each_one_is() {
             assert_eq!(phone["values"]["real_packets"], !stands_for_many);
         }
     }
+}
+
+/// A dataset can be understood and repeated without knowing what is in a preset.
+#[test]
+fn a_dataset_has_the_values_of_presets() {
+    let yaml = include_str!("../../../../scenarios/traffic.yaml");
+    let yaml = with_tables(yaml, "parquet, jsonl").replace("at: 30s", "at: 12s");
+    let dataset = record(&yaml, ());
+    assert_eq!(dataset.files["scenario.yaml"], yaml.as_bytes());
+    let full = String::from_utf8(dataset.files["scenario-full.yaml"].clone()).unwrap();
+    assert!(!full.contains("preset:"), "{full}");
+    let again = record(&full, ());
+    assert!(!again.files.contains_key("scenario-full.yaml"));
+    for (name, file) in &again.files {
+        let is_about_the_file =
+            ["scenario.yaml", "manifest.json"].contains(&&**name) || name.ends_with(".pcapng");
+        assert!(is_about_the_file || dataset.files[name] == *file, "{name}");
+    }
+    let hash = |dataset| json(dataset, "manifest.json")["scenario"].clone();
+    assert_eq!(hash(&dataset), hash(&again));
+
+    let phones = lines(&dataset, "phones.jsonl");
+    let preset = |group: &str| {
+        let phone = phones.iter().find(|phone| phone["group"] == group);
+        phone.unwrap()["preset"].clone()
+    };
+    assert_eq!(preset("people"), "simple_phone/1");
+    assert_eq!(preset("cameras"), "simple_camera/1");
+    assert_eq!(preset("meters"), Value::Null);
+
+    let without = record(PING, ());
+    assert!(!without.files.contains_key("scenario-full.yaml"));
+}
+
+#[test]
+fn both_tables_of_phones_get_those_that_were_added() {
+    let yaml = with_tables(PING, "parquet, jsonl");
+    let start = OpenScenario::parse(&yaml).unwrap();
+    let crowd = "groups: {crowd: {count: 2, first_supi: imsi-999700000000910, gnbs: [gnb-1], \
+                 profile: simple_phone/1}}";
+    let grown = start.add(crowd, Duration::ZERO).unwrap().grown.scenario();
+    let start = start.scenario();
+    let (names, addresses) = (BTreeMap::new(), BTreeMap::new());
+    let create = |_: &str| Ok(Vec::new());
+    let mut recorder = Recorder::new(&start, &yaml, names, addresses, create).unwrap();
+
+    recorder.changed(1, "{}", &start, &grown).unwrap();
+    let dataset = recorder.finish(None).unwrap();
+
+    let phones = lines(&dataset, "phones.jsonl");
+    let names: Vec<_> = phones.iter().map(|phone| &phone["phone"]).collect();
+    assert_eq!(names, ["phone-1", "crowd-1", "crowd-2"]);
+    assert_eq!(phones[1]["preset"], "simple_phone/1");
+    assert_eq!(phones, parquet_rows(&dataset, "phones.parquet"));
+}
+
+/// Whoever has a slow contract, and nobody else, gets less than what was sent to it.
+#[test]
+fn the_table_of_phones_says_who_has_which_contract() {
+    let yaml = include_str!("../../../../scenarios/contracts.yaml");
+    // Without the policy, the contract alone decides.
+    let steps = yaml.lines().filter(|line| !line.starts_with("  slow: "));
+    let yaml: String = steps.flat_map(|line| [line, "\n"]).collect();
+    let dataset = record(&yaml, ());
+    let phones = parquet_rows(&dataset, "phones.parquet");
+    let events = rows(&dataset);
+    let limited = events.iter().filter(|row| row["kind"] == "limit");
+    assert!(limited.count() > 0);
+    for phone in &phones {
+        let name = "TrafficReceived";
+        let own = events
+            .iter()
+            .filter(|row| row["node"] == phone["phone"] && row["name"] == name);
+        let mut packets = own.map(|row| row["data"]["amount"]["packets"].as_u64());
+        let gets_all = packets.all(|packets| packets == Some(1000));
+        assert_eq!(phone["values"]["contract"] == "fast", gets_all, "{phone}");
+    }
+    assert_eq!(phones.len(), 10);
+}
+
+/// Whoever has used up the data of the contract loses all traffic at the UPF, or what is more than the lower rate.
+#[test]
+fn the_dataset_says_whose_data_is_used_up() {
+    let yaml = include_str!("../../../../scenarios/included-data.yaml");
+    let fixed = record(yaml, ());
+    let mut phones = parquet_rows(&fixed, "phones.parquet").into_iter();
+    // Nothing is drawn, and the scenario says the time.
+    assert!(phones.all(|phone| phone["values"]["first_renewal"].is_null()));
+    let yaml = yaml.replace("first_renewal: 45s", "first_renewal: random");
+    let dataset = record(&yaml, ());
+    let mut monthly = 0;
+    for phone in parquet_rows(&dataset, "phones.parquet") {
+        let values = &phone["values"];
+        let drawn = values["first_renewal"].as_u64();
+        assert_eq!(drawn.is_some(), values["contract"] == "monthly", "{phone}");
+        // 720 hours.
+        assert!(drawn.is_none_or(|nanos| nanos < 2_592_000_000_000_000));
+        monthly += usize::from(drawn.is_some());
+    }
+    assert_eq!(monthly, 2);
+    let events = rows(&dataset);
+    let limits = events.iter().filter(|row| row["kind"] == "limit");
+    let mut found = BTreeSet::new();
+    for row in limits {
+        assert_eq!(
+            (&row["name"], &row["node"]),
+            (&json!("Dropped"), &json!("upf"))
+        );
+        let data = &row["data"];
+        assert_eq!(data["slice"], "1");
+        assert!(data["steps"].is_null());
+        assert!(data["session"].as_u64().is_some());
+        assert!(data["amount"]["packets"].as_u64() > Some(0));
+        let text = |key: &str| data[key].as_str().unwrap().to_owned();
+        found.insert((text("limit"), text("way")));
+    }
+    let expected = [
+        ("IncludedData", "Downlink"),
+        ("IncludedData", "Uplink"),
+        ("SessionRate", "Downlink"),
+    ];
+    // What a stopped phone asks for never reaches the server, so hardly anything comes back.
+    let expected = expected.map(|(limit, way)| (limit.to_owned(), way.to_owned()));
+    assert!(found.is_subset(&expected.into()), "{found:?}");
+    assert!(found.contains(&("IncludedData".to_owned(), "Uplink".to_owned())));
+    assert!(found.contains(&("SessionRate".to_owned(), "Downlink".to_owned())));
 }

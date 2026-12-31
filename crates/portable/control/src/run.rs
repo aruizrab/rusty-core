@@ -1,16 +1,19 @@
 //! One simulation, which somebody plays, steps, pauses and saves.
 
+use std::fmt;
 use std::time::Duration;
 
+use rusty_core_dataset::ReachedLimit;
 use rusty_core_node::{EventId, Observer, Time};
 use rusty_core_playback::{
-    ChangeError, Pace, Playback, Progress, RestoreError, Restoring, Snapshot, Speed, StartError,
-    Until,
+    Budget, ChangeError, Meter, Pace, Playback, Progress, Rest, RestoreError, Restoring, Snapshot,
+    Speed, StartError, Until,
 };
-use rusty_core_scenario::{Growth, Problem, Scenario, Size};
-use rusty_core_setup::{AnyNode, Simulation};
+use rusty_core_scenario::{self as scenario, Growth, Scenario, Size};
+use rusty_core_setup::{AnyNode, Simulation, describe_size, memory_besides, memory_of};
 
 use crate::events::Events;
+use crate::recording::{Recordings, Tape};
 use crate::{Code, Error, Limits, v1alpha1 as api};
 
 pub(crate) struct Run {
@@ -21,12 +24,71 @@ pub(crate) struct Run {
     scenario: String,
     /// How much there is in it, with all that was added.
     size: Growth,
-    /// The most messages and timers that may wait.
-    max_waiting: usize,
+    limits: RunLimits,
+    meter: Meter,
+    /// How long it has played or been restored, and when that was last known, unless it is paused.
+    time: Duration,
+    since: Option<Duration>,
     /// Why it cannot go on.
-    problem: Option<String>,
+    problem: Option<Problem>,
     /// The name of the run that it was forked from, or nothing.
     parent: String,
+    tape: Tape,
+}
+
+/// What a run may use.
+#[derive(Clone, Copy)]
+pub(crate) struct RunLimits {
+    pub(crate) all: Limits,
+    /// For each of its recordings, if somebody can record.
+    pub(crate) recording_octets: Option<u64>,
+}
+
+impl RunLimits {
+    fn meter(&self, size: &Size, text: usize) -> Meter {
+        let Limits {
+            events,
+            time,
+            memory_octets,
+            waiting,
+            ..
+        } = self.all;
+        // The highest numbers stand for no limit, and nobody has to look for what cannot be.
+        let mut meter = Meter::new(Budget {
+            events: (events < u64::MAX).then_some(events),
+            time: (time < Duration::MAX).then_some(time),
+            memory: (memory_octets < u64::MAX).then_some(memory_octets),
+            waiting: (waiting < u32::MAX).then_some(waiting as usize),
+        });
+        meter.count_besides(memory_besides(size, text));
+        meter
+    }
+
+    fn describe(&self) -> api::RunLimits {
+        api::RunLimits {
+            phones: Some(self.all.phones),
+            events: Some(self.all.events),
+            seconds: Some(self.all.time.as_secs()),
+            memory_octets: Some(self.all.memory_octets),
+            recording_octets: self.recording_octets,
+        }
+    }
+}
+
+/// Why a run cannot go on.
+#[derive(Clone)]
+enum Problem {
+    Reached(ReachedLimit),
+    Other(String),
+}
+
+impl fmt::Display for Problem {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Reached(limit) => write!(f, "the run has reached the limit of {limit}"),
+            Self::Other(problem) => f.write_str(problem),
+        }
+    }
 }
 
 enum Stage {
@@ -59,35 +121,47 @@ enum Goal {
 
 /// How many events take as long as one input. It usually leads to two or three.
 const EVENTS_PER_INPUT: u64 = 10;
+/// How long a run waits for its recording before it looks again.
+const BEHIND: Duration = Duration::from_millis(1);
 /// Nobody reads more of them at once.
 const MAX_PROBLEMS: usize = 50;
 
 impl Run {
-    pub(crate) fn new(yaml: &str, limits: &Limits) -> Result<Self, Error> {
-        let (scenario, size) = check(yaml, limits)?;
+    pub(crate) fn new(yaml: &str, limits: RunLimits) -> Result<Self, Error> {
+        let (scenario, size) = check(yaml, &limits.all)?;
         let playback = Playback::new(yaml).map_err(|error| cannot_start(&error))?;
         Ok(Self {
-            events: events(&playback, limits),
+            events: events(&playback, &limits.all),
             playback,
             stage: Stage::Paused,
             scenario: scenario.hash(),
+            meter: limits.meter(&size.size(), yaml.len()),
             size,
-            max_waiting: limits.waiting as usize,
+            limits,
+            time: Duration::ZERO,
+            since: None,
             problem: None,
             parent: String::new(),
+            tape: Tape::default(),
         })
     }
 
     /// Goes to the place of a snapshot, which takes as long as playing up to it.
-    pub(crate) fn restore(snapshot: &str, limits: &Limits) -> Result<Self, Error> {
+    pub(crate) fn restore(snapshot: &str, limits: RunLimits) -> Result<Self, Error> {
         let snapshot = Snapshot::from_json(snapshot.as_bytes())
             .map_err(|error| Error::invalid(error.to_string()))?;
-        let (scenario, mut size) = check(snapshot.scenario(), limits)?;
+        let (scenario, mut size) = check(snapshot.scenario(), &limits.all)?;
         let actions = snapshot.actions();
-        let octets = actions.iter().map(|action| action.added.len()).sum();
-        check_changes(actions.len(), snapshot.scenario().len(), octets, limits)?;
+        let octets: usize = actions.iter().map(|action| action.added.len()).sum();
+        check_changes(
+            actions.len(),
+            snapshot.scenario().len(),
+            octets,
+            &limits.all,
+        )?;
+        let text = snapshot.scenario().len() + octets;
         for (number, action) in (1_usize..).zip(actions) {
-            size = grown(&size, &action.added, limits).map_err(|error| {
+            size = grown(&size, &action.added, text, &limits.all).map_err(|error| {
                 let message = format!("change {number} in the snapshot: {}", error.message);
                 Error::new(error.code, message)
             })?;
@@ -97,14 +171,18 @@ impl Run {
             error => Error::invalid(error.to_string()),
         })?;
         Ok(Self {
-            events: events(&playback, limits),
+            events: events(&playback, &limits.all),
             playback,
             stage: Stage::Restoring(restoring),
             scenario: scenario.hash(),
+            meter: limits.meter(&size.size(), text),
             size,
-            max_waiting: limits.waiting as usize,
+            limits,
+            time: Duration::ZERO,
+            since: None,
             problem: None,
             parent: String::new(),
+            tape: Tape::default(),
         })
     }
 
@@ -119,9 +197,13 @@ impl Run {
             events: self.events.clone(),
             scenario: self.scenario.clone(),
             size: self.size.clone(),
-            max_waiting: self.max_waiting,
+            meter: self.meter.clone(),
+            limits: self.limits,
+            time: Duration::ZERO,
+            since: None,
             problem: None,
             parent: name.to_owned(),
+            tape: Tape::default(),
         })
     }
 
@@ -129,18 +211,24 @@ impl Run {
     pub(crate) fn change(
         &mut self,
         change: &str,
-        limits: &Limits,
         observer: &mut impl Observer<AnyNode>,
     ) -> Result<EventId, Error> {
         let run = self.ready()?;
         let actions = run.actions();
         let octets: usize = actions.iter().map(|action| action.added.len()).sum();
         let octets = octets.saturating_add(change.len());
-        check_changes(actions.len() + 1, run.yaml().len(), octets, limits)?;
-        let size = grown(&self.size, change, limits)?;
-        let event = self
-            .playback
-            .change(change, &mut (self.events.watch(), observer));
+        check_changes(
+            actions.len() + 1,
+            run.yaml().len(),
+            octets,
+            &self.limits.all,
+        )?;
+        let text = run.yaml().len() + octets;
+        let size = grown(&self.size, change, text, &self.limits.all)?;
+        let event = self.playback.change(
+            change,
+            &mut ((self.events.watch(), &mut self.tape), observer),
+        );
         let event = event.map_err(|error| match error {
             ChangeError::Ended => Error::new(Code::FailedPrecondition, error.to_string()),
             ChangeError::Scenario(problems) => cannot_change(&problems),
@@ -148,9 +236,59 @@ impl Run {
                 Error::invalid(format!("this cannot be added to the run: {error}"))
             }
         })?;
-        self.events.learn(self.playback.simulation());
+        self.learn();
+        self.meter.count_besides(memory_besides(&size.size(), text));
         self.size = size;
+        self.check_tape();
         Ok(event)
+    }
+
+    /// Learns what was added to the run.
+    fn learn(&mut self) {
+        let news = self.events.learn(self.playback.simulation());
+        if let Some(news) = news {
+            self.tape.learn(news);
+        }
+    }
+
+    /// Records it from now on.
+    pub(crate) fn start_recording(&mut self, recordings: &mut dyn Recordings) -> Result<(), Error> {
+        if let Some(name) = self.tape.name() {
+            let message = format!("the run is recorded already, as {name}");
+            return Err(Error::new(Code::FailedPrecondition, message));
+        }
+        if self.ready()?.has_ended() {
+            return Err(has_ended());
+        }
+        self.record(recordings)
+    }
+
+    /// The same for a run of which nothing has happened yet, also if it goes to where it was saved.
+    pub(crate) fn record(&mut self, recordings: &mut dyn Recordings) -> Result<(), Error> {
+        let most = self.limits.recording_octets;
+        let recording = recordings.start(&self.playback, self.events.history(), most)?;
+        self.tape = Tape::new(recording, self.playback.place().time);
+        Ok(())
+    }
+
+    /// Ends the recording, if there is one. The run can go on.
+    pub(crate) fn stop_recording(&mut self) {
+        self.tape.finish(&self.playback, Rest::Unrecorded);
+    }
+
+    /// Ends the recording, if there is one, because the run never goes on.
+    pub(crate) fn close(&mut self) {
+        let rest = self.reached().map_or(Rest::Never, Rest::Beyond);
+        self.tape.finish(&self.playback, rest);
+    }
+
+    /// Ends the recording if it has to.
+    fn check_tape(&mut self) {
+        if self.has_ended() {
+            self.close();
+        } else {
+            self.tape.check(&self.playback);
+        }
     }
 
     pub(crate) fn save(&self) -> Result<String, Error> {
@@ -169,6 +307,14 @@ impl Run {
             (Some(problem), _) => format!("the run has failed: {problem}"),
         };
         Err(Error::new(Code::FailedPrecondition, message))
+    }
+
+    /// The limit that it has reached.
+    pub(crate) const fn reached(&self) -> Option<ReachedLimit> {
+        match self.problem {
+            Some(Problem::Reached(limit)) => Some(limit),
+            _ => None,
+        }
     }
 
     pub(crate) fn simulation(&self) -> &Simulation {
@@ -246,8 +392,7 @@ impl Run {
 
     fn start(&mut self, goal: Goal, speed: Option<Speed>) -> Result<(), Error> {
         if self.ready()?.has_ended() {
-            let message = "the run has ended".to_owned();
-            return Err(Error::new(Code::FailedPrecondition, message));
+            return Err(has_ended());
         }
         let pace = None;
         self.stage = Stage::Playing(Play { goal, speed, pace });
@@ -257,6 +402,7 @@ impl Run {
     pub(crate) fn pause(&mut self) -> Result<(), Error> {
         self.ready()?;
         self.stage = Stage::Paused;
+        self.since = None;
         Ok(())
     }
 
@@ -278,9 +424,14 @@ impl Run {
             events: self.events.count(),
             scenario_sha256: self.scenario.clone(),
             seed: run.scenario().seed,
-            problem: self.problem.clone().unwrap_or_default(),
+            problem: self
+                .problem
+                .as_ref()
+                .map_or_else(String::new, ToString::to_string),
+            limits: Some(self.limits.describe()),
             parent: self.parent.clone(),
             changes: crate::nodes::number(run.actions().len()),
+            recording: self.tape.describe(),
             ..api::Run::default()
         };
         for (_, node) in run.simulation().sim.nodes() {
@@ -291,8 +442,11 @@ impl Run {
                 }
                 AnyNode::Phone(phone) => {
                     described.phones += 1;
-                    described.registered_phones += u32::from(phone.is_registered());
-                    described.data_sessions += crate::nodes::number(phone.data_sessions().count());
+                    if run.simulation().is_registered(phone) {
+                        described.registered_phones += 1;
+                        let sessions = phone.data_sessions().count();
+                        described.data_sessions += crate::nodes::number(sessions);
+                    }
                 }
                 _ => {}
             }
@@ -313,9 +467,51 @@ impl Run {
         inputs: u32,
         observer: &mut impl Observer<AnyNode>,
     ) -> Option<Duration> {
-        if self.problem.is_some() {
+        if self.problem.is_some() || matches!(self.stage, Stage::Paused) {
+            self.since = None;
             return None;
         }
+        let since = self.since.replace(now).unwrap_or(now);
+        self.time += now.saturating_sub(since);
+        if let Some(limit) = self.meter.after(self.time) {
+            self.problem = Some(Problem::Reached(limit));
+            self.check_tape();
+            return None;
+        }
+        let Some(pause) = self.proceed(now, inputs, observer) else {
+            self.since = None;
+            return None;
+        };
+        // A slow run has nothing to do for long, but its time goes on.
+        let left = self.limits.all.time.saturating_sub(self.time);
+        Some(pause.min(left))
+    }
+
+    /// Does the same without looking at the time that it takes. A run without a speed needs no `now`.
+    pub(crate) fn proceed(
+        &mut self,
+        now: Duration,
+        inputs: u32,
+        observer: &mut impl Observer<AnyNode>,
+    ) -> Option<Duration> {
+        if self.problem.is_some() || matches!(self.stage, Stage::Paused) {
+            return None;
+        }
+        // Everybody would wait for the disk if the run did.
+        if self.tape.is_behind() {
+            return Some(BEHIND);
+        }
+        let pause = self.go_on(now, inputs, observer);
+        self.check_tape();
+        pause
+    }
+
+    fn go_on(
+        &mut self,
+        now: Duration,
+        inputs: u32,
+        observer: &mut impl Observer<AnyNode>,
+    ) -> Option<Duration> {
         let enough = self.events.count() + u64::from(inputs) * EVENTS_PER_INPUT;
         let changes = self.playback.actions().len();
         // One at a time, because a single one can lead to thousands of messages.
@@ -330,7 +526,7 @@ impl Run {
             // To repeat a change can take as long as hundreds of steps.
             let has_changed = self.playback.actions().len() > changes;
             if has_changed {
-                self.events.learn(self.playback.simulation());
+                self.learn();
             }
             if pause > Duration::ZERO || has_changed || self.events.count() >= enough {
                 return Some(pause);
@@ -344,14 +540,14 @@ impl Run {
         &mut self,
         now: Duration,
         observer: &mut impl Observer<AnyNode>,
-    ) -> Result<Option<Duration>, String> {
-        let mut events = (self.events.watch(), observer);
+    ) -> Result<Option<Duration>, Problem> {
+        let mut events = ((self.events.watch(), &mut self.tape), observer);
         let pause = match &mut self.stage {
             Stage::Paused => return Ok(None),
             Stage::Playing(play) => play.make_step(&mut self.playback, now, &mut events),
             Stage::Restoring(restoring) => {
                 let is_there = restoring.advance(&mut self.playback, 1, &mut events);
-                let is_there = is_there.map_err(|error| error.to_string())?;
+                let is_there = is_there.map_err(|error| Problem::Other(error.to_string()))?;
                 (!is_there).then_some(Duration::ZERO)
             }
         };
@@ -359,12 +555,11 @@ impl Run {
             self.stage = Stage::Paused;
         }
         // Also when it pauses, or many single steps would lead to any number of them.
-        let waiting = self.simulation().sim.waiting();
-        if waiting > self.max_waiting {
-            return Err(format!(
-                "{waiting} messages and timers wait, and the limit is {}",
-                self.max_waiting
-            ));
+        let kept = self.events.memory();
+        let run = &self.playback.simulation().sim;
+        let reached = self.meter.after_step(run, self.events.count(), kept);
+        if let Some(limit) = reached {
+            return Err(Problem::Reached(limit));
         }
         Ok(pause)
     }
@@ -409,6 +604,10 @@ impl Play {
     }
 }
 
+fn has_ended() -> Error {
+    Error::new(Code::FailedPrecondition, "the run has ended".to_owned())
+}
+
 fn events(run: &Playback, limits: &Limits) -> Events {
     Events::new(run, limits.event_octets)
 }
@@ -436,11 +635,14 @@ fn check_changes(
     Ok(())
 }
 
-/// How much a run has once something was added to it. Refuses what is beyond the limits.
-fn grown(size: &Growth, change: &str, limits: &Limits) -> Result<Growth, Error> {
+/// How much a run has once something was added to it, and its texts have so many octets. Refuses what is
+/// beyond the limits.
+fn grown(size: &Growth, change: &str, text: usize, limits: &Limits) -> Result<Growth, Error> {
+    check_memory(&size.size(), text, "the run would have", limits)?;
     let grown = size.with(change);
-    let grown = grown.map_err(|problem| cannot_change(&[problem]))?;
+    let grown = grown.map_err(|problems| cannot_change(&problems))?;
     check_size(&grown.size(), "the run would have", limits)?;
+    check_memory(&grown.size(), text, "the run would have", limits)?;
     Ok(grown)
 }
 
@@ -475,6 +677,21 @@ fn check_size(size: &Size, what_has: &str, limits: &Limits) -> Result<(), Error>
     Ok(())
 }
 
+/// Refuses what needs more memory from its start than the run may use. What waits in it comes on top.
+/// `text` is how many octets the scenario has with its changes.
+fn check_memory(size: &Size, text: usize, what_has: &str, limits: &Limits) -> Result<(), Error> {
+    let needs = memory_of(size, text);
+    if needs > limits.memory_octets {
+        let message = format!(
+            "{what_has} {}, which need about {needs} octets of memory, and the limit is {}",
+            describe_size(size, text),
+            limits.memory_octets
+        );
+        return Err(Error::new(Code::ResourceExhausted, message));
+    }
+    Ok(())
+}
+
 /// Refuses a scenario that is beyond the limits, before it takes any memory.
 fn check(yaml: &str, limits: &Limits) -> Result<(Scenario, Growth), Error> {
     let most = limits.scenario_octets;
@@ -482,9 +699,12 @@ fn check(yaml: &str, limits: &Limits) -> Result<(Scenario, Growth), Error> {
         let message = format!("the scenario has more than {most} octets");
         return Err(Error::new(Code::ResourceExhausted, message));
     }
+    // Reading it takes most of what the text needs.
+    check_memory(&Size::default(), yaml.len(), "the scenario has", limits)?;
     let invalid = |problems| cannot_start(&StartError::Scenario(problems));
     let size = Growth::start(yaml).map_err(invalid)?;
     check_size(&size.size(), "the scenario has", limits)?;
+    check_memory(&size.size(), yaml.len(), "the scenario has", limits)?;
     Ok((Scenario::parse(yaml).map_err(invalid)?, size))
 }
 
@@ -495,11 +715,11 @@ fn cannot_start(error: &StartError) -> Error {
     }
 }
 
-fn cannot_change(problems: &[Problem]) -> Error {
+fn cannot_change(problems: &[scenario::Problem]) -> Error {
     list("this cannot be added to the run:", problems)
 }
 
-fn list(title: &str, problems: &[Problem]) -> Error {
+fn list(title: &str, problems: &[scenario::Problem]) -> Error {
     let mut lines = vec![title.to_owned()];
     let shown = problems.iter().take(MAX_PROBLEMS);
     lines.extend(shown.map(ToString::to_string));

@@ -26,6 +26,10 @@ mkdir -p target/isolated
 # Of Cargo's directory only what builds need, because its access tokens are there too.
 # The command would inherit what the caller has open, which can be a connection.
 exec </dev/null
+# A terminal can be read through the output too, and gives what somebody types.
+pipes=()
+[[ ! -t 1 ]] || { exec > >(cat); pipes+=($!); }
+[[ ! -t 2 ]] || { exec 2> >(cat >&2); pipes+=($!); }
 for file in "/proc/$$/fd/"*; do
   number=${file##*/}
   ((number <= 2)) || exec {number}>&-
@@ -34,7 +38,8 @@ done
 # bwrap itself stays inside as process 1, where the command can read its environment. So bwrap
 # must not get ours, and --clearenv is not enough.
 # Without --cap-drop and --remount-ro, root could change settings of the kernel, which is shared.
-exec env -i "PATH=$PATH" bwrap --cap-drop ALL --unshare-all --unshare-user --disable-userns --die-with-parent --new-session \
+status=0
+env -i "PATH=$PATH" bwrap --cap-drop ALL --unshare-all --unshare-user --disable-userns --die-with-parent --new-session \
   --clearenv \
   --setenv PATH "$cargo/bin:$PATH" --setenv HOME /tmp/home --setenv TERM "${TERM:-dumb}" \
   --setenv CARGO_HOME "$cargo" --setenv RUSTUP_HOME "$rustup" \
@@ -45,4 +50,9 @@ exec env -i "PATH=$PATH" bwrap --cap-drop ALL --unshare-all --unshare-user --dis
   --ro-bind "$rustup" "$rustup" --ro-bind "$cargo/bin" "$cargo/bin" \
   --ro-bind-try "$cargo/registry" "$cargo/registry" --ro-bind-try "$cargo/git" "$cargo/git" \
   --ro-bind "$git" "$git" --ro-bind "$root" "$root" --bind "$root/target/isolated" "$root/target" \
-  --chdir "$root" -- "$@"
+  --chdir "$root" -- "$@" || status=$?
+
+# If we were the first process of the terminal, it closes with us, and what is still in a pipe is lost.
+exec >&- 2>&-
+((${#pipes[@]} == 0)) || wait "${pipes[@]}" || true
+exit "$status"

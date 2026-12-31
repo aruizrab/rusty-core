@@ -8,16 +8,92 @@
 
 use rusty_core_crypto::{
     Direction, NasAlgorithm,
-    key::{KGnb, KRrcInt, MacI},
+    key::{KGnb, KRrcInt, MacI, ResumeMacI},
 };
 use serde::{Deserialize, Serialize};
 
-use crate::ngap::ChainingCount;
+use crate::ngap::{CellIdentity, ChainingCount};
 
-/// A `HandoverPreparationInformation`, which the old gNB sends. It has to say how the old gNB has
-/// set up the phone (`sourceConfig`). That is an `RRCReconfiguration` of one octet here, which
-/// sets up nothing.
-pub const HANDOVER_PREPARATION: [u8; 4] = [0x10, 0, 0x10, 0];
+/// How a phone that rests is known (I-RNTI, TS 38.331 §6.3.2). It says at which gNB, and which of the
+/// phones there (TS 38.300 §9.2.2.4.1). Of its 40 bits, each has 20.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct InactiveRnti(u64);
+
+impl TryFrom<u64> for InactiveRnti {
+    type Error = TooLong;
+
+    fn try_from(bits: u64) -> Result<Self, TooLong> {
+        if bits >> Self::BITS == 0 {
+            Ok(Self(bits))
+        } else {
+            Err(TooLong)
+        }
+    }
+}
+
+/// An [`InactiveRnti`] has 40 bits.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TooLong;
+
+impl InactiveRnti {
+    /// How many bits it has.
+    pub const BITS: usize = 40;
+
+    /// Of numbers that are longer than 20 bits, only the last bits count.
+    #[must_use]
+    pub fn new(gnb: u32, phone: u32) -> Self {
+        let last_bits = |number: u32| u64::from(number & 0xF_FFFF);
+        Self(last_bits(gnb) << 20 | last_bits(phone))
+    }
+
+    /// Whether the gNB with this number let the phone rest.
+    #[must_use]
+    pub fn is_of(self, gnb: u32) -> bool {
+        self.0 >> 20 == u64::from(gnb & 0xF_FFFF)
+    }
+
+    /// The last 20 bits of the number that the gNB gave the phone.
+    #[must_use]
+    pub fn phone(self) -> u32 {
+        u32::try_from(self.0 & 0xF_FFFF).unwrap_or_default()
+    }
+
+    /// The 40 bits.
+    #[must_use]
+    pub const fn get(self) -> u64 {
+        self.0
+    }
+}
+
+/// A `HandoverPreparationInformation`, which the old gNB sends. It has to say what the phone can do,
+/// which is an empty list here, and how the old gNB has set it up (`sourceConfig`). That is an
+/// `RRCReconfiguration` of one octet, which sets up nothing.
+const HANDOVER_PREPARATION: [u8; 4] = [0x10, 0, 0x10, 0];
+
+/// The same for a phone that can use two gNBs. Its list has a `UE-NR-Capability` (TS 38.331 §6.3.3)
+/// of Release 17 and band 78, with nothing but `nrdc-Parameters`, which are empty. A real phone also
+/// says which bands it can use together.
+const HANDOVER_PREPARATION_WITH_TWO: [u8; 19] = [
+    0x10, 0x20, 0x38, 0x00, 0x90, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x02, 0x68, 0x10, 0x2C, 0x00,
+    0x00, 0x02, 0x00,
+];
+
+/// The `HandoverPreparationInformation` for a phone that can or cannot use two gNBs.
+#[must_use]
+pub const fn handover_preparation(can_use_two: bool) -> &'static [u8] {
+    if can_use_two {
+        &HANDOVER_PREPARATION_WITH_TWO
+    } else {
+        &HANDOVER_PREPARATION
+    }
+}
+
+/// Whether a [`handover_preparation`] says that the phone can use two gNBs.
+#[must_use]
+pub fn can_use_two(handover_preparation: &[u8]) -> bool {
+    handover_preparation == HANDOVER_PREPARATION_WITH_TWO
+}
 
 /// `RRCReconfigurationComplete` (TS 38.331 §6.2.2), which answers a [`HandoverCommand`], as the
 /// phone sends it on the signaling radio bearer 1. In front is the header of the first packet
@@ -33,9 +109,36 @@ pub fn arrival_code(key: &KGnb) -> MacI {
     key.nia2(0, Direction::Uplink, &RECONFIGURATION_COMPLETE)
 }
 
+/// What stands for the identity of a phone on the radio of its gNB (C-RNTI), because the simulated radio has
+/// none: the last bits of the number that the gNB gave the phone.
+#[must_use]
+pub fn c_rnti(phone: u32) -> u16 {
+    u16::try_from(phone & 0xFFFF).unwrap_or_default()
+}
+
+/// The code with which a phone that rested proves who it is when it asks to come back (`resumeMAC-I`,
+/// TS 38.331 §5.3.13.3). `key` is the one that it had where it began to rest, in the cell with the physical
+/// identity `source`. It covers an encoded `VarResumeMAC-Input` (§7.4), so it is of no use in another cell
+/// than `target`.
+#[must_use]
+pub fn resume_code(
+    key: &KGnb,
+    source: u16,
+    target: CellIdentity,
+    identity: InactiveRnti,
+) -> ResumeMacI {
+    // PhysCellId has 10 bits, CellIdentity 36 and RNTI-Value 16. Two more fill the last octet.
+    let c_rnti = u64::from(c_rnti(identity.phone()));
+    let input = (u64::from(source) << 52 | target.get() << 16 | c_rnti) << 2;
+    KRrcInt::derive(key, NasAlgorithm::Aes).resume_mac(&input.to_be_bytes())
+}
+
 /// A `CG-ConfigInfo` (TS 38.331 §11.2.2), which the first gNB of a phone sends to a new second one.
-/// It has to say what the phone can do. That is an empty list here.
-pub const SECOND_GNB_REQUEST: [u8; 4] = [0x10, 0, 1, 0];
+/// It has to say what the phone can do (`ue-CapabilityInfo`). That is the same as in a handover.
+pub const SECOND_GNB_REQUEST: [u8; 19] = [
+    0x10, 0x00, 0x10, 0x10, 0x1C, 0x00, 0x48, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01, 0x34, 0x08,
+    0x16, 0x00, 0x00,
+];
 
 /// An empty `CG-Config` (TS 38.331 §11.2.2), with which a second gNB asks for another one in its
 /// place. That one sets up its radio without knowing how this one did.
@@ -207,6 +310,28 @@ mod tests {
     fn an_arrival_has_the_code_of_the_specification() {
         let key = KGnb::from_bytes([0xAB; 32]);
         assert_eq!(arrival_code(&key).as_bytes(), &[0xDC, 0x73, 0x00, 0x96]);
+    }
+
+    #[test]
+    fn a_resting_phone_has_the_numbers_of_its_gnb_and_its_own() {
+        assert_eq!(InactiveRnti::new(1, 2).get(), 0x00001_00002);
+        assert_eq!(InactiveRnti::new(0xABCDE, 0xF1234).get(), 0xABCDE_F1234);
+        // Neither changes the other.
+        let long = InactiveRnti::new(0xF00_0001, 0xF00_0002);
+        assert_eq!(long, InactiveRnti::new(1, 2));
+        assert!(long.get() < 1 << 40);
+        assert!(long.is_of(1) && long.is_of(0xF00_0001) && !long.is_of(2));
+        assert_eq!(long.phone(), 2);
+    }
+
+    /// The expected code comes from a computation in Python with OpenSSL.
+    #[test]
+    fn who_comes_back_has_the_code_of_the_specification() {
+        let key = KGnb::from_bytes([0xAB; 32]);
+        let target = CellIdentity::try_from(0x1_2345_6789).unwrap();
+        let identity = InactiveRnti::new(1, 0x1236);
+        let code = resume_code(&key, 0x155, target, identity);
+        assert_eq!(code.as_bytes(), &[0x0F, 0x49]);
     }
 
     /// Wireshark reads the same values in it, inside the message `SNodeAdditionRequestAcknowledge`.

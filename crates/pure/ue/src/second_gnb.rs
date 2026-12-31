@@ -8,7 +8,7 @@ use alloc::{boxed::Box, vec::Vec};
 use core::time::Duration;
 
 use rusty_core_codec::rrc::{SecondGnbCommand, arrival_code};
-use rusty_core_node::{NodeId, TimerId};
+use rusty_core_node::{NodeId, Time, TimerId};
 use rusty_core_types::PduSessionId;
 use serde::{Deserialize, Serialize};
 
@@ -16,6 +16,16 @@ use crate::{Ctx, Downlink, Event, Message, Phone, Timer, Uplink};
 
 /// T304: how long the second gNB may take to answer, the same as for a handover.
 const T304: Duration = Duration::from_secs(1);
+/// How long the phone still takes what a gNB sent before it heard that it is not the second one any
+/// more. Our choice.
+const LATE_DATA: Duration = Duration::from_secs(1);
+
+/// A gNB that was the second one until just now.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+pub(crate) struct Former {
+    gnb: NodeId,
+    until: Time,
+}
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub(crate) struct Second {
@@ -36,10 +46,29 @@ impl Phone {
         (second.arrival.is_none()).then_some((second.gnb, &second.sessions))
     }
 
+    /// Where the packets of a session go.
+    pub(crate) fn gnb_for(&self, session: PduSessionId) -> NodeId {
+        let second = self.second_gnb();
+        let second = second.filter(|(_, sessions)| sessions.contains(&session));
+        second.map_or(self.gnb, |(gnb, _)| gnb)
+    }
+
+    pub(crate) fn can_use_two(&self) -> bool {
+        self.moving
+            .as_ref()
+            .is_some_and(|moving| moving.can_use_two())
+    }
+
     pub(crate) fn is_second_gnb(&self, gnb: NodeId) -> bool {
         let moving = self.moving.as_ref();
         let second = moving.and_then(|moving| moving.second.as_ref());
         second.is_some_and(|second| second.gnb == gnb)
+    }
+
+    /// Whether this gNB was the second one until shortly before, so that its packets still count.
+    pub(crate) fn is_late_data(&self, from: NodeId, now: Time) -> bool {
+        let mut former = self.moving.iter().flat_map(|it| &it.former_seconds);
+        former.any(|former| former.gnb == from && now < former.until)
     }
 
     /// Goes to a second gNB too, or to another one than before (TS 38.331 §5.3.5.3).
@@ -81,6 +110,15 @@ impl Phone {
         ctx.send(gnb, Message::Uplink(arrive));
     }
 
+    /// The second gNB does not have this session any more. If it is new or comes back, it is at the
+    /// first one.
+    pub(crate) fn leaves_second(&mut self, session: PduSessionId) {
+        let moving = self.moving.as_mut();
+        if let Some(second) = moving.and_then(|moving| moving.second.as_mut()) {
+            second.sessions.retain(|known| *known != session);
+        }
+    }
+
     /// The second gNB has these sessions from now on.
     pub(crate) fn second_serves(&mut self, sessions: Vec<PduSessionId>, ctx: &mut Ctx<'_>) {
         let moving = self.moving.as_mut();
@@ -95,7 +133,15 @@ impl Phone {
     /// The phone uses only its first gNB from now on, or none. Returns the identity that it had at
     /// the second one.
     pub(crate) fn forget_second(&mut self, ctx: &mut Ctx<'_>) -> Option<u16> {
-        let second = self.moving.as_mut()?.second.take()?;
+        let moving = self.moving.as_mut()?;
+        let second = moving.second.take()?;
+        // The one before can still send too, because it hears later that it is not needed.
+        let now = ctx.now();
+        moving.former_seconds.retain(|former| now < former.until);
+        moving.former_seconds.push(Former {
+            gnb: second.gnb,
+            until: now.after(LATE_DATA),
+        });
         if let Some(timer) = second.arrival {
             ctx.cancel_timer(timer);
         }
@@ -103,7 +149,7 @@ impl Phone {
     }
 
     /// The second gNB says something.
-    pub(crate) fn hear_second(&mut self, downlink: &Downlink, ctx: &mut Ctx<'_>) {
+    pub(crate) fn hear_second(&mut self, downlink: Downlink, ctx: &mut Ctx<'_>) {
         let moving = self.moving.as_mut();
         let Some(second) = moving.and_then(|moving| moving.second.as_mut()) else {
             return;
@@ -114,6 +160,14 @@ impl Phone {
                 second.arrival = None;
                 ctx.cancel_timer(timer);
                 ctx.emit(|| Event::UsesSecondGnb { gnb });
+            }
+            (
+                Downlink::Data {
+                    session, packet, ..
+                },
+                _,
+            ) => {
+                self.receive_packet(session, &packet, ctx);
             }
             (Downlink::Release | Downlink::NoConnection, _) => self.lose_second(ctx),
             _ => ctx.emit(|| Event::Unexpected { from: gnb }),
@@ -133,6 +187,9 @@ impl Phone {
     pub(crate) fn forget_second_if_idle(&mut self, ctx: &mut Ctx<'_>) {
         if !self.has_radio() {
             self.forget_second(ctx);
+            if let Some(moving) = &mut self.moving {
+                moving.former_seconds.clear();
+            }
         }
     }
 }

@@ -10,6 +10,7 @@
 mod error;
 mod events;
 mod nodes;
+mod recording;
 mod run;
 mod words;
 
@@ -28,17 +29,19 @@ pub mod v1alpha1 {
 pub const DEFINITION: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/definition.binpb"));
 
 use std::collections::BTreeMap;
+use std::fmt;
 use std::time::Duration;
 
 use prost::Message;
-use rusty_core_dataset::VERSION;
+use rusty_core_dataset::{History, ReachedLimit, VERSION};
 use rusty_core_node::Observer;
 use rusty_core_playback::Playback;
 use rusty_core_setup::AnyNode;
 
 pub use error::{Code, Error};
-use events::{Filter, MAX_SEEN};
-use run::Run;
+use events::{Filter, MAX_SEEN, Shows};
+pub use recording::{Recorded, Recording, RecordingLimits, Recordings, State};
+use run::{Run, RunLimits};
 use v1alpha1 as api;
 
 /// What a core refuses to go beyond.
@@ -72,6 +75,12 @@ pub struct Limits {
     pub event_octets: usize,
     /// How often something can be added to one run.
     pub changes: u32,
+    /// Events of one run.
+    pub events: u64,
+    /// For how long one run can play or be restored, in real time.
+    pub time: Duration,
+    /// The memory for the phones of one run, what waits in it and its newest events, roughly.
+    pub memory_octets: u64,
 }
 
 impl Limits {
@@ -90,6 +99,9 @@ impl Limits {
         scenario_octets: usize::MAX,
         event_octets: 0,
         changes: u32::MAX,
+        events: u64::MAX,
+        time: Duration::MAX,
+        memory_octets: u64::MAX,
     };
 }
 
@@ -108,7 +120,54 @@ impl Default for Limits {
             scenario_octets: 1 << 20,
             event_octets: 64 << 20,
             changes: 1000,
+            events: 1_000_000_000,
+            time: Duration::from_hours(24),
+            memory_octets: 512 << 20,
         }
+    }
+}
+
+impl Limits {
+    /// The limits of a run whose creator `wants` to allow less.
+    fn within(mut self, wants: Option<api::RunLimits>) -> Result<Self, Error> {
+        let api::RunLimits {
+            phones,
+            events,
+            seconds,
+            memory_octets,
+            recording_octets: _,
+        } = wants.unwrap_or_default();
+        if let Some(phones) = less("phones", phones, self.phones)? {
+            self.phones = phones;
+        }
+        if let Some(events) = less("events", events, self.events)? {
+            self.events = events;
+        }
+        if let Some(seconds) = less("seconds", seconds, self.time.as_secs())? {
+            self.time = Duration::from_secs(seconds);
+        }
+        if let Some(octets) = less("memory_octets", memory_octets, self.memory_octets)? {
+            self.memory_octets = octets;
+        }
+        Ok(self)
+    }
+}
+
+/// A limit that somebody `wants`, which cannot be more than `most`.
+fn less<T: Copy + Ord + Default + fmt::Display>(
+    name: &str,
+    wants: Option<T>,
+    most: T,
+) -> Result<Option<T>, Error> {
+    match wants {
+        Some(wants) if wants == T::default() => {
+            let message = format!("the limit `{name}` has to be at least 1, or absent");
+            Err(Error::invalid(message))
+        }
+        Some(wants) if wants > most => Err(Error::invalid(format!(
+            "the limit `{name}` can be at most {most} here, and not {wants}"
+        ))),
+        wants => Ok(wants),
     }
 }
 
@@ -127,6 +186,8 @@ enum Unary {
     ForkRun,
     SaveRun,
     RestoreRun,
+    StartRecording,
+    StopRecording,
     ListNodes,
 }
 
@@ -145,6 +206,8 @@ impl Unary {
             "ForkRun" => Self::ForkRun,
             "SaveRun" => Self::SaveRun,
             "RestoreRun" => Self::RestoreRun,
+            "StartRecording" => Self::StartRecording,
+            "StopRecording" => Self::StopRecording,
             "ListNodes" => Self::ListNodes,
             _ => return None,
         })
@@ -155,8 +218,11 @@ impl Unary {
 /// well below a millisecond.
 const STEPS: u32 = 100;
 
-/// The only call with a stream of answers.
-const STREAM_EVENTS: &str = "StreamEvents";
+/// The calls with a stream of answers, and which events each of them shows.
+const STREAMS: [(&str, Shows); 2] = [
+    ("StreamEvents", Shows::Apparent),
+    ("StreamLabeledEvents", Shows::Everything),
+];
 
 /// All runs of a core, and the API to them.
 #[derive(Default)]
@@ -165,6 +231,10 @@ pub struct Control {
     /// By the number in their names, which is never used again.
     runs: BTreeMap<u64, Run>,
     last_run: u64,
+    /// Who records them, if anybody does.
+    recordings: Option<Box<dyn Recordings>>,
+    /// Why nobody does, if there is a better reason than that nobody was named.
+    why_not: Option<String>,
 }
 
 /// A stream of answers that somebody reads.
@@ -190,6 +260,12 @@ pub enum Next {
     End,
 }
 
+/// What a stream shows, if the call has one.
+fn shows(method: &str) -> Option<Shows> {
+    let mut streams = STREAMS.into_iter();
+    streams.find_map(|(name, shows)| (name == method).then_some(shows))
+}
+
 impl Control {
     /// Without any run.
     #[must_use]
@@ -197,6 +273,27 @@ impl Control {
         Self {
             limits,
             ..Self::default()
+        }
+    }
+
+    /// Lets callers record runs.
+    #[must_use]
+    pub fn with_recordings(mut self, recordings: Box<dyn Recordings>) -> Self {
+        self.recordings = Some(recordings);
+        self
+    }
+
+    /// Tells callers who want to record how else that is possible.
+    #[must_use]
+    pub fn without_recordings(mut self, why_not: String) -> Self {
+        self.why_not = Some(why_not);
+        self
+    }
+
+    /// Completes all recordings. Whoever owns the core calls it before that ends.
+    pub fn close(&mut self) {
+        for run in self.runs.values_mut() {
+            run.close();
         }
     }
 
@@ -226,17 +323,11 @@ impl Control {
                 let _: api::HelloRequest = decode(request)?;
                 Ok(self.hello().encode_to_vec())
             }
-            Unary::CreateRun => {
-                let api::CreateRunRequest { scenario } = decode(request)?;
-                self.add(|control| Run::new(&scenario, &control.limits))
-            }
-            Unary::RestoreRun => {
-                let api::RestoreRunRequest { snapshot } = decode(request)?;
-                self.add(|control| Run::restore(&snapshot, &control.limits))
-            }
+            Unary::CreateRun => self.create(&decode(request)?),
+            Unary::RestoreRun => self.restore(&decode(request)?),
             Unary::ForkRun => {
                 let api::ForkRunRequest { run } = decode(request)?;
-                self.add(|control| control.run(&run)?.fork(&run))
+                self.add(false, |control| control.run(&run)?.fork(&run))
             }
             Unary::SaveRun => {
                 let api::SaveRunRequest { run } = decode(request)?;
@@ -248,14 +339,13 @@ impl Control {
                 let run = self.run_mut(&request.run)?;
                 run.step(request.to)?;
                 // Usually, it is there at once. Steps need no clock.
-                run.advance(Duration::ZERO, STEPS, observer);
+                run.proceed(Duration::ZERO, STEPS, observer);
                 Ok(run.describe(request.run).encode_to_vec())
             }
             Unary::ChangeRun => {
                 let api::ChangeRunRequest { run: name, change } = decode(request)?;
-                let limits = self.limits;
                 let run = self.run_mut(&name)?;
-                let event = run.change(&change, &limits, observer)?.as_u64();
+                let event = run.change(&change, observer)?.as_u64();
                 let run = Some(run.describe(name));
                 Ok(api::ChangeRunResponse { run, event }.encode_to_vec())
             }
@@ -275,7 +365,9 @@ impl Control {
                 let api::DeleteRunRequest { run } = decode(request)?;
                 let number = number(&run).filter(|number| self.runs.contains_key(number));
                 let number = number.ok_or_else(|| no_such_run(&run))?;
-                self.runs.remove(&number);
+                if let Some(mut run) = self.runs.remove(&number) {
+                    run.close();
+                }
                 Ok(api::DeleteRunResponse {}.encode_to_vec())
             }
             Unary::Play => {
@@ -290,6 +382,20 @@ impl Control {
                 run.pause()?;
                 Ok(run.describe(request.run).encode_to_vec())
             }
+            Unary::StartRecording => {
+                let api::StartRecordingRequest { run: name } = decode(request)?;
+                let run = find(&mut self.runs, &name)?;
+                run.start_recording(
+                    recordings(&mut self.recordings, self.why_not.as_ref())?.as_mut(),
+                )?;
+                Ok(run.describe(name).encode_to_vec())
+            }
+            Unary::StopRecording => {
+                let api::StopRecordingRequest { run: name } = decode(request)?;
+                let run = self.run_mut(&name)?;
+                run.stop_recording();
+                Ok(run.describe(name).encode_to_vec())
+            }
             Unary::ListNodes => {
                 let request: api::ListNodesRequest = decode(request)?;
                 let run = self.run(&request.run)?;
@@ -301,7 +407,7 @@ impl Control {
     /// Whether [`Control::subscribe`] is for this method, and not [`Control::call`].
     #[must_use]
     pub fn is_stream(method: &str) -> bool {
-        method == STREAM_EVENTS
+        shows(method).is_some()
     }
 
     /// Starts a stream of answers, which [`Control::next`] reads.
@@ -310,9 +416,7 @@ impl Control {
     ///
     /// If the call is wrong.
     pub fn subscribe(&self, method: &str, request: &[u8]) -> Result<Subscription, Error> {
-        if !Self::is_stream(method) {
-            return Err(unknown_method(method));
-        }
+        let shows = shows(method).ok_or_else(|| unknown_method(method))?;
         let request: api::StreamEventsRequest = decode(request)?;
         let newest = self.run(&request.run)?.events().count();
         if request.after > newest {
@@ -321,7 +425,7 @@ impl Control {
             return Err(Error::new(Code::OutOfRange, message));
         }
         Ok(Subscription {
-            filter: Filter::new(request.filter.unwrap_or_default())?,
+            filter: Filter::new(shows, request.filter.unwrap_or_default())?,
             run: request.run,
             cursor: request.after,
             told: request.after,
@@ -401,14 +505,32 @@ impl Control {
         self.run(run).ok().map(Run::playback)
     }
 
+    /// The limit that a run has reached, so that it cannot go on.
+    #[must_use]
+    pub fn reached(&self, run: &str) -> Option<ReachedLimit> {
+        self.run(run).ok()?.reached()
+    }
+
+    /// What such a program has to know to [record](rusty_core_dataset::Recorder::join) a run from now
+    /// on.
+    #[must_use]
+    pub fn history(&self, run: &str) -> Option<&History> {
+        self.run(run).ok().map(|run| run.events().history())
+    }
+
     fn hello(&self) -> api::HelloResponse {
-        let capabilities = [
+        let mut capabilities = vec![
             api::Capability::CreateRuns,
             api::Capability::Play,
             api::Capability::Fork,
             api::Capability::Save,
             api::Capability::Change,
         ];
+        let recorded = self.recordings.as_ref().map(|it| it.limits());
+        if recorded.is_some() {
+            capabilities.push(api::Capability::Record);
+        }
+        let recorded = recorded.unwrap_or_default();
         let Limits {
             runs,
             phones,
@@ -422,12 +544,15 @@ impl Control {
             scenario_octets,
             event_octets,
             changes,
+            events,
+            time,
+            memory_octets,
         } = self.limits;
         api::HelloResponse {
             version: VERSION.to_owned(),
             mode: api::Mode::Sim.into(),
             role: api::Role::Owner.into(),
-            capabilities: capabilities.map(Into::into).to_vec(),
+            capabilities: capabilities.into_iter().map(Into::into).collect(),
             limits: Some(api::Limits {
                 runs,
                 phones,
@@ -441,12 +566,45 @@ impl Control {
                 scenario_octets: scenario_octets as u64,
                 event_octets: event_octets as u64,
                 changes,
+                recording_octets: recorded.each,
+                all_recordings_octets: recorded.all,
+                events,
+                seconds: time.as_secs(),
+                memory_octets,
             }),
         }
     }
 
-    /// Adds a run if there is room for one, and describes it.
-    fn add(&mut self, make: impl FnOnce(&Self) -> Result<Run, Error>) -> Result<Vec<u8>, Error> {
+    /// The limits of a run for which its creator `wants` these.
+    fn limits_of_run(&self, wants: Option<api::RunLimits>) -> Result<RunLimits, Error> {
+        let recorded = self.recordings.as_ref().map(|it| it.limits().each);
+        let wants_recorded = wants.and_then(|wants| wants.recording_octets);
+        if let (Some(_), None) = (wants_recorded, recorded) {
+            return Err(cannot_record(self.why_not.as_ref()));
+        }
+        let most = recorded.unwrap_or_default();
+        Ok(RunLimits {
+            all: self.limits.within(wants)?,
+            recording_octets: less("recording_octets", wants_recorded, most)?.or(recorded),
+        })
+    }
+
+    fn create(&mut self, request: &api::CreateRunRequest) -> Result<Vec<u8>, Error> {
+        let limits = self.limits_of_run(request.limits)?;
+        self.add(request.record, |_| Run::new(&request.scenario, limits))
+    }
+
+    fn restore(&mut self, request: &api::RestoreRunRequest) -> Result<Vec<u8>, Error> {
+        let limits = self.limits_of_run(request.limits)?;
+        self.add(request.record, |_| Run::restore(&request.snapshot, limits))
+    }
+
+    /// Adds a run if there is room for one, records it if somebody wants that, and describes it.
+    fn add(
+        &mut self,
+        record: bool,
+        make: impl FnOnce(&Self) -> Result<Run, Error>,
+    ) -> Result<Vec<u8>, Error> {
         if self.runs.len() >= self.limits.runs as usize {
             let message = format!(
                 "there are {} runs already, which is the limit. Delete one first",
@@ -454,7 +612,10 @@ impl Control {
             );
             return Err(Error::new(Code::ResourceExhausted, message));
         }
-        let run = make(self)?;
+        let mut run = make(self)?;
+        if record {
+            run.record(recordings(&mut self.recordings, self.why_not.as_ref())?.as_mut())?;
+        }
         self.last_run += 1;
         let described = run.describe(name(self.last_run));
         self.runs.insert(self.last_run, run);
@@ -467,9 +628,28 @@ impl Control {
     }
 
     fn run_mut(&mut self, name: &str) -> Result<&mut Run, Error> {
-        let run = number(name).and_then(|number| self.runs.get_mut(&number));
-        run.ok_or_else(|| no_such_run(name))
+        find(&mut self.runs, name)
     }
+}
+
+fn find<'a>(runs: &'a mut BTreeMap<u64, Run>, name: &str) -> Result<&'a mut Run, Error> {
+    let run = number(name).and_then(|number| runs.get_mut(&number));
+    run.ok_or_else(|| no_such_run(name))
+}
+
+/// Who records, if anybody does.
+fn recordings<'a>(
+    recordings: &'a mut Option<Box<dyn Recordings>>,
+    why_not: Option<&String>,
+) -> Result<&'a mut Box<dyn Recordings>, Error> {
+    recordings.as_mut().ok_or_else(|| cannot_record(why_not))
+}
+
+fn cannot_record(why_not: Option<&String>) -> Error {
+    let message = why_not.cloned().unwrap_or_else(|| {
+        "this core does not record, because whoever started it did not say where".to_owned()
+    });
+    Error::new(Code::Unimplemented, message)
 }
 
 /// What the start of the name of a run is, before its number.

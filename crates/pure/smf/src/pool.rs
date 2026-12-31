@@ -29,6 +29,12 @@ impl AddressRange {
         Ok(Self { first, last })
     }
 
+    /// Whether this is one of them.
+    #[must_use]
+    pub fn contains(self, address: Ipv4Addr) -> bool {
+        (self.first..=self.last).contains(&address)
+    }
+
     pub(crate) const fn first(self) -> Ipv4Addr {
         self.first
     }

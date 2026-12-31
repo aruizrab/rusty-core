@@ -13,19 +13,24 @@ use rusty_core_smf::ChangeFailure;
 
 use super::*;
 
-const PCF: NodeId = NodeId::new(7, 0);
+pub(crate) const PCF: NodeId = NodeId::new(7, 0);
 
 /// T3591 (TS 24.501 §10.3).
 const PHONE_TIMEOUT: Duration = Duration::from_secs(16);
 
 fn with_pcf() -> Core {
+    with_pcf_and(None)
+}
+
+fn with_pcf_and(inactivity_timer: Option<Duration>) -> Core {
     Core::with(smf::Config {
         pcf: Some(PCF),
+        inactivity_timer,
         ..config()
     })
 }
 
-fn rule(megabits: u64, five_qi: u8) -> SessionRule {
+pub(crate) fn rule(megabits: u64, five_qi: u8) -> SessionRule {
     SessionRule {
         ambr: ambr(megabits),
         default_qos: qos(five_qi),
@@ -62,7 +67,7 @@ fn refused(error: nsmf::Error, cause: SmCause) -> (nsmf::Error, (Option<Transact
     (error, reject(cause))
 }
 
-fn gnb_changed() -> FromGnb {
+pub(crate) fn gnb_changed() -> FromGnb {
     let response = ModifyResponseTransfer {
         flows: vec![Qfi::new(1).unwrap()],
         failed_flows: vec![],
@@ -87,7 +92,7 @@ fn limit(core: &Core) -> u64 {
 
 /// What a message for the phone and the gNB changes the session to.
 #[track_caller]
-fn offers(sent: Message) -> (Option<SessionRule>, Option<SessionRule>) {
+pub(crate) fn offers(sent: Message) -> (Option<SessionRule>, Option<SessionRule>) {
     let transfer = transfer_in(sent).operation;
     assert!(transfer.skip_if_idle);
     let rule = |ambr: Option<Ambr>, five_qi: FiveQi| SessionRule {
@@ -121,7 +126,7 @@ fn offers(sent: Message) -> (Option<SessionRule>, Option<SessionRule>) {
 }
 
 /// Both are told the same.
-fn both(rule: SessionRule) -> (Option<SessionRule>, Option<SessionRule>) {
+pub(crate) fn both(rule: SessionRule) -> (Option<SessionRule>, Option<SessionRule>) {
     (Some(rule), Some(rule))
 }
 
@@ -146,6 +151,8 @@ impl Core {
         let result = result.map(|decision| SmPolicy {
             reference: reference(),
             decision,
+            is_stopped: false,
+            monitoring: None,
         });
         let answer = npcf::Message::CreateSmPolicyResponse(request.respond(result));
         self.network.arrive_at_smf(PCF, answer);
@@ -153,7 +160,12 @@ impl Core {
 
     /// A session that works, with 100 megabits and 5QI 9.
     fn opened_by_policy() -> (Self, SmContextRef) {
-        let mut core = with_pcf();
+        Self::opened_by_policy_with(None)
+    }
+
+    /// The same, and it rests when nothing comes for this long.
+    pub(crate) fn opened_by_policy_with(timer: Option<Duration>) -> (Self, SmContextRef) {
+        let mut core = with_pcf_and(timer);
         let request = core.asked();
         core.decide(&request, Ok(rule(100, 9)));
         let mut sent = core.sent().into_iter().map(|(_, message)| message);
@@ -166,7 +178,8 @@ impl Core {
             &transfer_in(sent.next().unwrap()),
             Ok(Transferred::Initiated),
         );
-        core.gnb_says(context, gnb_is_ready()).0.unwrap();
+        let (_, sent) = core.gnb_says(context, gnb_is_ready());
+        core.registered(&sent);
         core.reported();
         (core, context)
     }
@@ -197,12 +210,14 @@ impl Core {
     }
 
     /// It wants this, which the SMF can do.
-    fn want(&mut self, context: SmContextRef, decision: SessionRule) -> Vec<Message> {
+    pub(crate) fn want(&mut self, context: SmContextRef, decision: SessionRule) -> Vec<Message> {
         let policy = reference();
         let (answer, sent) = self.notify(UpdateNotify {
             policy,
             context,
             decision,
+            is_stopped: false,
+            counting: None,
         });
         assert_eq!(answer, Ok(()));
         sent
@@ -221,7 +236,7 @@ impl Core {
         sent
     }
 
-    fn gnb_answers(&mut self, context: SmContextRef, what: FromGnb) -> Vec<Message> {
+    pub(crate) fn gnb_answers(&mut self, context: SmContextRef, what: FromGnb) -> Vec<Message> {
         let (answer, sent) = self.gnb_says(context, what);
         assert_eq!(answer, DONE);
         sent
@@ -238,7 +253,7 @@ impl Core {
 fn deletes(message: &Message) -> bool {
     let policy = reference();
     matches!(message, Message::Npcf(npcf::Message::DeleteSmPolicy(request))
-        if request.operation == DeleteSmPolicy { policy })
+        if request.operation == DeleteSmPolicy { policy, used: vec![] })
 }
 
 /// TS 23.502 §4.3.2.2.1, step 7b.
@@ -328,14 +343,17 @@ fn the_pcf_can_refuse_a_session() {
     }
 }
 
-/// The phone has an answer before it asks again. What the PCF says then is out of date.
+/// The phone has an answer before it asks again. What the PCF says then is out of date, but it has to
+/// say it, because otherwise nobody would know what it has to forget.
 #[test]
 fn a_silent_pcf_does_not_keep_the_phone_waiting() {
     for decision in [Ok(rule(100, 9)), Err(npcf::Error::UserUnknown)] {
         let mut core = with_pcf();
         let request = core.asked();
         core.network.run(SECONDS * 9);
-        assert_eq!(core.sent(), []);
+        // The question or its answer may be lost.
+        let again = npcf::Message::CreateSmPolicy(request.clone()).into();
+        assert_eq!(core.sent(), [(PCF, again)]);
         core.network.run(SECONDS);
         let refusal = core.created().unwrap_err();
         assert_eq!(refusal.error, nsmf::Error::PeerNotResponding);
@@ -347,6 +365,8 @@ fn a_silent_pcf_does_not_keep_the_phone_waiting() {
             sent.iter()
                 .all(|(to, message)| *to == PCF && deletes(message))
         );
+        core.network.run(SECONDS * 600);
+        assert_eq!(core.sent(), []);
     }
 }
 
@@ -358,7 +378,9 @@ fn the_udm_and_the_pcf_share_the_time() {
     core.network.run(SECONDS * 6);
     core.answer_question(Ok(subscription()));
     core.sent_one();
-    core.network.run(SECONDS * 4);
+    core.network.run(SECONDS * 3);
+    core.sent_one();
+    core.network.run(SECONDS);
     assert_eq!(
         core.created().unwrap_err().error,
         nsmf::Error::PeerNotResponding
@@ -376,6 +398,8 @@ fn a_change_can_overtake_the_answer() {
         policy: reference(),
         context,
         decision: rule(20, 1),
+        is_stopped: false,
+        counting: None,
     };
     let refused = Err(npcf::Error::RulePermanentError);
     assert_eq!(core.notify(unusable), (refused, vec![]));
@@ -396,6 +420,8 @@ fn a_change_of_another_policy_does_not_overtake_the_answer() {
         },
         context: request.operation.notify,
         decision: rule(20, 8),
+        is_stopped: false,
+        counting: None,
     };
     assert_eq!(core.notify(other), (Ok(()), vec![]));
     let mut other_session = other;
@@ -414,6 +440,8 @@ fn a_late_notice_does_not_bring_an_old_policy_back() {
         policy: reference(),
         context,
         decision: rule(megabits, 9),
+        is_stopped: false,
+        counting: None,
     };
     // While the session waits for its policy, and afterwards.
     let mut core = with_pcf();
@@ -786,6 +814,7 @@ fn a_change_waits_for_the_end_of_a_handover() {
             gnb: None,
             user_plane: None,
             handover: Some(to),
+            location: None,
             release: None,
             after: None,
         };
@@ -828,6 +857,7 @@ fn a_change_starts_when_a_handover_fails() {
                 gnb: Some(answer.clone()),
                 user_plane: None,
                 handover: Some(HandoverState::Prepared),
+                location: None,
                 release: None,
                 after: None,
             },
@@ -862,6 +892,8 @@ fn the_smf_says_what_it_cannot_do() {
         policy: reference(),
         context,
         decision: rule(20, 9),
+        is_stopped: false,
+        counting: None,
     };
     let guaranteed = UpdateNotify {
         decision: rule(20, 1),

@@ -10,13 +10,15 @@ use alloc::vec::Vec;
 use rusty_core_types::Guami;
 
 use super::{
-    AddedSession, AdmittedSession, Algorithms, AmfRegion, Bearers, Cause, Changed, DecodeError,
-    History, NotAdded, NotChanged, Outcome, PhoneChange, RefusedSession, ReleasedSessions, Sender,
-    SessionToAdd, TrackingAreas, UeContext, UeXnapId,
+    Activity, AddedSession, AddressForSession, AdmittedSession, AfterChange, AfterModification,
+    AfterRelease, Algorithms, AmfRegion, AnyCell, Bearers, CalledArea, CalledPhone, Cause, Changed,
+    DecodeError, History, NotAdded, NotChanged, Outcome, PhoneChange, RefusedSession,
+    ReleasedSessions, RestedContext, RestedPhone, ResumeCode, Sender, SessionToAdd, TrackingAreas,
+    UeContext, UeXnapId,
 };
 use crate::ngap::{
-    Criticality, CriticalityDiagnostics, EncodeError, Fault, GlobalCell, KGnb, TimeToWait,
-    Transfer, TriggeringMessage,
+    Criticality, CriticalityDiagnostics, EncodeError, Fault, GlobalCell, IdentityIndex, KGnb,
+    PagingDrx, TimeToWait, Transfer, TriggeringMessage,
     error::{Flaw, Header},
     ies::{self, Presence, Sending},
     table::messages,
@@ -85,6 +87,66 @@ messages! {
         79 Ignore Optional target_id: UeXnapId,
         /// Why.
         7 Ignore Expected cause: Cause,
+    }
+
+    /// A phone that rested wants to come back at another gNB, which asks its last one for what that knows of it
+    /// (TS 38.423 §9.1.1.8).
+    RetrieveUeContextRequest = 3 Initiating Reject {
+        /// The number that the new gNB gives the phone.
+        27 Reject Required target_id: UeXnapId,
+        /// The phone.
+        82 Reject Required phone: RestedPhone,
+        /// What proves that it is the phone.
+        21 Reject Required code: ResumeCode,
+        /// The new cell.
+        26 Reject Required cell: AnyCell,
+    }
+
+    /// The old gNB says it (TS 38.423 §9.1.1.9).
+    RetrieveUeContextResponse = 3 SuccessfulOutcome Reject {
+        /// The number that the new gNB gave the phone.
+        27 Ignore Required target_id: UeXnapId,
+        /// The number that the old gNB gives the phone.
+        29 Ignore Required source_id: UeXnapId,
+        /// The identity of the AMF.
+        15 Reject Required guami: Guami,
+        /// The phone.
+        84 Reject Required context: RestedContext,
+        /// What the old gNB did not understand in the request.
+        10 Ignore Optional diagnostics: CriticalityDiagnostics,
+    }
+
+    /// The old gNB does not know the phone, or does not say it (TS 38.423 §9.1.1.10).
+    RetrieveUeContextFailure = 3 UnsuccessfulOutcome Reject {
+        /// The number that the new gNB gave the phone.
+        27 Ignore Required target_id: UeXnapId,
+        /// Why.
+        7 Ignore Expected cause: Cause,
+        /// What the old gNB did not understand in the request.
+        10 Ignore Optional diagnostics: CriticalityDiagnostics,
+    }
+
+    /// The last gNB of a phone that rests has another one call it (TS 38.423 §9.1.1.7).
+    RanPaging = 4 Initiating Reject {
+        /// Tells when the phone listens.
+        89 Reject Required index: IdentityIndex,
+        /// The phone.
+        90 Ignore Expected phone: CalledPhone,
+        /// How often the phone listens.
+        31 Ignore Expected drx: PagingDrx,
+        /// Where it rests.
+        52 Reject Required area: CalledArea,
+    }
+
+    /// The new gNB says where it wants the packets that still wait at the old one, or the first gNB of a
+    /// phone where it wants those that its second one still gets (TS 38.423 §9.1.1.11).
+    XnUAddressIndication = 5 Initiating Reject {
+        /// The number that the new or first gNB gave the phone.
+        27 Ignore Required target_id: UeXnapId,
+        /// The number that the old or second gNB gave the phone.
+        29 Ignore Required source_id: UeXnapId,
+        /// The sessions, 1 to 256.
+        11 Reject Required sessions: Vec<AddressForSession>,
     }
 
     /// The new gNB serves the phone, and the old one forgets it (TS 38.423 §9.1.1.5).
@@ -214,6 +276,8 @@ messages! {
         23 Ignore Required first_id: UeXnapId,
         /// The number that the second gNB gave the phone.
         71 Ignore Required second_id: UeXnapId,
+        /// Where the packets go that the second gNB still gets.
+        40 Ignore Optional released: AfterModification,
         /// What the other gNB did not understand.
         10 Ignore Optional diagnostics: CriticalityDiagnostics,
     }
@@ -268,6 +332,8 @@ messages! {
         23 Ignore Required first_id: UeXnapId,
         /// The number that the second gNB gave the phone.
         71 Ignore Required second_id: UeXnapId,
+        /// Where the packets go that the second gNB still gets.
+        39 Ignore Optional released: AfterRelease,
         /// What the other gNB did not understand.
         10 Ignore Optional diagnostics: CriticalityDiagnostics,
     }
@@ -292,6 +358,8 @@ messages! {
         23 Ignore Required first_id: UeXnapId,
         /// The number that the second gNB gave the phone.
         71 Ignore Required second_id: UeXnapId,
+        /// Where the packets go that the second gNB still gets.
+        45 Ignore Optional moved: AfterChange,
         /// What the other gNB did not understand.
         10 Ignore Optional diagnostics: CriticalityDiagnostics,
     }
@@ -354,6 +422,19 @@ messages! {
         /// Details.
         10 Ignore Optional diagnostics: CriticalityDiagnostics,
     }
+
+    /// The second gNB says whether the phone sends and gets packets there (TS 38.423 §9.1.2.22).
+    ///
+    /// It can also say so for each session and flow, and that a page was in vain. Neither is
+    /// implemented, and both are ignored.
+    ActivityNotification = 24 Initiating Ignore {
+        /// The number that the first gNB gave the phone.
+        23 Ignore Required first_id: UeXnapId,
+        /// The number that the second gNB gave the phone.
+        71 Ignore Required second_id: UeXnapId,
+        /// What the phone does there.
+        92 Ignore Optional activity: Activity,
+    }
 }
 
 impl Message {
@@ -362,11 +443,18 @@ impl Message {
     #[must_use]
     pub const fn is_ue_associated(&self) -> bool {
         match self {
-            Self::XnSetupRequest(_) | Self::XnSetupResponse(_) | Self::XnSetupFailure(_) => false,
+            Self::XnSetupRequest(_)
+            | Self::XnSetupResponse(_)
+            | Self::XnSetupFailure(_)
+            | Self::RanPaging(_) => false,
             Self::HandoverRequest(_)
             | Self::HandoverRequestAcknowledge(_)
             | Self::HandoverPreparationFailure(_)
             | Self::HandoverCancel(_)
+            | Self::RetrieveUeContextRequest(_)
+            | Self::RetrieveUeContextResponse(_)
+            | Self::RetrieveUeContextFailure(_)
+            | Self::XnUAddressIndication(_)
             | Self::UeContextRelease(_)
             | Self::SNodeAdditionRequest(_)
             | Self::SNodeAdditionRequestAcknowledge(_)
@@ -384,7 +472,8 @@ impl Message {
             | Self::SNodeReleaseConfirm(_)
             | Self::SNodeChangeRequired(_)
             | Self::SNodeChangeConfirm(_)
-            | Self::SNodeChangeRefuse(_) => true,
+            | Self::SNodeChangeRefuse(_)
+            | Self::ActivityNotification(_) => true,
             Self::ErrorIndication(error) => error.source_id.is_some() || error.target_id.is_some(),
         }
     }

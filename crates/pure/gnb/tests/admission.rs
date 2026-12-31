@@ -89,7 +89,16 @@ fn some_get_in_anyway() {
         bench.take_at_most(0);
         let nas = nas(0x4C);
         let s_tmsi = None;
-        let did = bench.phone(PHONE, Uplink::Connect { cause, s_tmsi, nas });
+        let did = bench.phone(
+            PHONE,
+            Uplink::Connect {
+                cause,
+                s_tmsi,
+                nas,
+                attempt: None,
+                can_use_two: false,
+            },
+        );
         assert_eq!(is_connected(&did), gets_in, "{cause:?}");
     }
 }

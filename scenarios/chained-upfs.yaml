@@ -27,6 +27,9 @@ gnbs:
 
 phones: {}
 
+profiles:
+  sensors: {preset: simple_sensor/1, open_session_after: 500ms}
+
 groups:
   people:
     count: 2 # The first one is in the west and the second one in the east.
@@ -37,8 +40,7 @@ groups:
     count: 10
     first_supi: imsi-999700000001001
     gnbs: [west, east]
-    open_session_after: 500ms
-    device: sensor
+    profile: sensors
 
 timeline:
   distance-there: {at: 0s, who: {interface: n9, to: central}, do: delay, by: 10ms, fault: false}

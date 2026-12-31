@@ -114,11 +114,12 @@ impl SecurityContext {
     /// arrives again.
     #[must_use]
     pub fn new(side: Side, k_amf: &KAmf, ciphering: NasAlgorithm) -> Self {
+        let (k_nas_enc, k_nas_int) = k_amf.nas_keys(ciphering, NasAlgorithm::Aes);
         Self {
             side,
             ciphering,
-            k_nas_enc: KNasEnc::derive(k_amf, ciphering),
-            k_nas_int: KNasInt::derive(k_amf, NasAlgorithm::Aes),
+            k_nas_enc,
+            k_nas_int,
             next_sent: Counter::default(),
             next_received: Counter::default(),
         }

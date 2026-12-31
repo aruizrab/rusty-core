@@ -21,12 +21,15 @@ mod path_switch;
 mod policy;
 mod reachability;
 mod recovery;
+mod repeating;
 mod reset;
+mod rest;
 mod restart;
 mod service;
 mod sessions;
 mod slice_changes;
 mod slice_selection;
+mod tunnel_move;
 mod update;
 
 use rusty_core_amf::{Amf, Event, Failure, Message as Sent, Registration};
@@ -504,6 +507,7 @@ fn a_phone_only_gets_slices_that_the_area_has() {
                 let reject = RegistrationReject {
                     cause,
                     refused_slices,
+                    wait: None,
                 };
                 assert_eq!(phone.open(log.nas()), Ok(reject.into()));
                 network.assert_released();
@@ -967,6 +971,8 @@ fn every_message_can_leave_its_keys_out() {
     };
     let setup = |key| {
         let request = InitialContextSetupRequest {
+            assistance: None,
+            reports: None,
             amf_ue_id: 1.try_into().unwrap(),
             ran_ue_id: RAN_ID,
             guami: "999-70-010041".parse().unwrap(),

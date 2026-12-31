@@ -4,14 +4,15 @@ use std::borrow::Borrow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Display;
 
-use rusty_core_types::Snssai;
+use rusty_core_types::{Gather as _, Snssai};
 use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_saphyr::Location;
 
+use super::timeline::ActionWord;
 use super::{File, Problems, SliceText, check_repeated_slices, no_gnb, present, without_default};
 use crate::{
-    Name, Upf,
+    Name, Upf, UpfChoice,
     faults::{DATA_NETWORK, UPF},
     spanned::Spanned,
 };
@@ -483,6 +484,81 @@ impl File {
         }
     }
 
+    /// Says which groups move between gNBs that the UPF of their data sessions does not all reach. A data
+    /// session keeps its UPF, so it carries nothing at some of them.
+    pub(super) fn reach_hints(&self, hints: &mut Problems) {
+        // Whose sessions they open is not worth finding out.
+        let mut steps = self.timeline.values();
+        let steps_open = steps.any(|step| step.word() == ActionWord::OpenSession);
+        for group in self.groups.values() {
+            let gnbs = &group.gnbs;
+            let gnbs: Vec<_> = gnbs.value.iter().map(|gnb| &gnb.value).collect();
+            let portions = group.portions(&self.profiles).into_iter();
+            // Without a place, `mobility` does nothing.
+            let mut lost = portions
+                .filter(|_| group.place().is_some())
+                .filter(|portion| portion.count > 0 && portion.keys.moves())
+                .filter(|portion| steps_open || portion.keys.open_session_after.is_some())
+                .filter_map(|portion| self.leaves_its_upf(&gnbs, portion.only_slice()));
+            if let Some((from, upf, to)) = lost.next() {
+                let message = format!(
+                    "these phones can move from {from} to {to}. If they open a data session at \
+                     {from}, it carries nothing at {to}, because its UPF {upf} does not reach {to}"
+                );
+                hints.add(group.gnbs.referenced, message);
+            }
+        }
+    }
+
+    /// Where a phone with these gNBs can open a data session, the UPF that it gets there, and a gNB that
+    /// this one does not reach. `None` if a slice that the phone could use has no such case.
+    fn leaves_its_upf<'a>(
+        &'a self,
+        gnbs: &[&'a Name],
+        slice: Option<Snssai>,
+    ) -> Option<(&'a Name, &'a Name, &'a Name)> {
+        let reach = self.reach()?;
+        let slices = match slice {
+            Some(slice) => vec![slice],
+            None => (self.network.slices.value.iter().map(|it| it.value)).collect(),
+        };
+        let of_slice = |slice: &Snssai| {
+            let usable = reach.slices.of(slice).and(reach.servers.of_any());
+            gnbs.iter().find_map(|&from| {
+                let chosen = self.chosen_among(reach.gnbs.of(from.as_str()).and(usable));
+                chosen.into_iter().find_map(|(number, upf)| {
+                    let mut others = gnbs.iter();
+                    let to = others.find(|to| !reach.gnbs.of(to.as_str()).contains(number))?;
+                    Some((from, upf, *to))
+                })
+            })
+        };
+        let found: Option<Vec<_>> = slices.iter().map(of_slice).collect();
+        found?.into_iter().next()
+    }
+
+    /// Those of these UPFs that the core takes if all of them work, with their numbers.
+    fn chosen_among(&self, upfs: UpfSet) -> Vec<(usize, &Name)> {
+        let all = self.upfs().into_iter().flatten().enumerate();
+        let mut left: Vec<_> = all.filter(|(number, _)| upfs.contains(*number)).collect();
+        let is_spare =
+            |upf: &UpfFile| (upf.weight.as_ref()).is_some_and(|weight| weight.value == 0);
+        if left.iter().any(|(_, (_, upf))| !is_spare(&upf.value)) {
+            left.retain(|(_, (_, upf))| !is_spare(&upf.value));
+        }
+        let choice = self.network.upf_choice.as_ref();
+        if choice.is_none_or(|choice| choice.value.0 == UpfChoice::Nearest) {
+            let gnbs = |upf: &UpfFile| {
+                let gnbs = upf.gnbs.as_ref();
+                gnbs.map_or(self.gnbs.len(), |gnbs| gnbs.value.len())
+            };
+            let fewest = left.iter().map(|(_, (_, upf))| gnbs(&upf.value)).min();
+            left.retain(|(_, (_, upf))| Some(gnbs(&upf.value)) == fewest);
+        }
+        let left = left.into_iter();
+        left.map(|(number, (name, _))| (number, name)).collect()
+    }
+
     /// The slices of a UPF, or `None` if it has all, also if the file spells that out.
     fn chosen_slices(&self, upf: &UpfFile) -> Option<BTreeSet<Snssai>> {
         let mut all = self.network.slices.value.iter();
@@ -490,18 +566,18 @@ impl File {
             return None;
         }
         let slices = upf.slices.as_ref()?.value.iter();
-        Some(slices.map(|slice| slice.value).collect())
+        Some(slices.map(|slice| slice.value).gather())
     }
 
     /// What the UPFs reach, with everything spelled out. Empty if there is only the usual one.
     pub(super) fn all_upfs(&self) -> BTreeMap<Name, Upf> {
-        let gnbs: BTreeSet<_> = self.gnbs.keys().cloned().collect();
+        let gnbs: BTreeSet<_> = self.gnbs.keys().cloned().gather();
         let internet = Name(DATA_NETWORK.to_owned());
         let servers = self.network.servers.keys().cloned().chain([internet]);
-        let servers: BTreeSet<_> = servers.collect();
+        let servers: BTreeSet<_> = servers.gather();
         let listed = |names: &Option<Names>, all: &BTreeSet<Name>| match names {
             None => all.clone(),
-            Some(names) => names.value.iter().map(|name| name.value.clone()).collect(),
+            Some(names) => names.value.iter().map(|name| name.value.clone()).gather(),
         };
         let mut upfs = BTreeMap::new();
         let Some(written) = self.upfs() else {

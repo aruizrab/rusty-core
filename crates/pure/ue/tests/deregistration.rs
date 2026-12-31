@@ -15,7 +15,7 @@ use rusty_core_codec::{
         AccessType, AuthenticationReject, AuthenticationResponse, DeregistrationAccept,
         DeregistrationRequest, DlNasTransport, GmmCause, InitialMessage, KeySet, Message as Nas,
         MobileIdentity, NasContainer, NetworkDeregistrationAccept, NetworkDeregistrationRequest,
-        RegistrationRequest, SecurityModeComplete,
+        RegistrationReject, RegistrationRequest, SecurityModeComplete,
     },
     ngap::RrcEstablishmentCause,
     session::SessionType,
@@ -29,6 +29,8 @@ const TIMER: Duration = Duration::from_secs(15);
 const LONG_PAUSE: Duration = Duration::from_mins(12);
 /// Longer than any timer of the phone.
 const FOREVER: Duration = Duration::from_hours(1);
+/// T3540.
+const RELEASE_TIMEOUT: Duration = Duration::from_secs(10);
 const MOMENT: Duration = Duration::from_nanos(1);
 
 /// A [`MOMENT`] before this time.
@@ -67,6 +69,7 @@ fn removal(register_again: bool, cause: Option<GmmCause>) -> NetworkDeregistrati
         register_again,
         access: AccessType::ThreeGpp,
         cause,
+        wait: None,
     }
 }
 
@@ -485,7 +488,11 @@ fn registers_again_if_the_network_wants_that() {
     let leaves = [agrees(), gone(Departure::ToRegisterAgain)];
     assert_eq!(bench.protected(wish), leaves);
     assert!(!bench.phone().is_registered());
-    assert_eq!(bench.wait(FOREVER), [], "not before the connection ends");
+    assert_eq!(
+        bench.wait(almost(RELEASE_TIMEOUT)),
+        [],
+        "not before the connection ends"
+    );
     let did = bench.radio(Downlink::Release);
     let first = start(&mut bench, &did);
     assert!(matches!(first, InitialMessage::Registration(_)));
@@ -496,6 +503,78 @@ fn registers_again_if_the_network_wants_that() {
     let nothing = [Did::Reported(Event::NothingToLeave)];
     assert_eq!(tell(&mut bench, Command::Deregister), nothing);
     assert_eq!(bench.radio(Downlink::Release), []);
+}
+
+/// The message that ends the connection can be lost.
+#[test]
+fn registers_again_although_it_missed_the_end_of_the_connection() {
+    let told = || {
+        let mut bench = Bench::registered();
+        bench.protected(removal(true, None));
+        bench
+    };
+    let mut bench = told();
+    assert_eq!(bench.wait(almost(RELEASE_TIMEOUT)), []);
+    let did = bench.wait(MOMENT);
+    assert!(
+        matches!(did[..], [Did::Left, Did::Connected(..)]),
+        "{did:?}"
+    );
+
+    // The gNB had none.
+    let mut bench = told();
+    let did = bench.radio(Downlink::Reject { wait: None });
+    assert!(matches!(did[..], [Did::Connected(..)]), "{did:?}");
+
+    // The timer stops when the connection ends, also because the user registers the phone.
+    let mut bench = told();
+    bench.radio(Downlink::Release);
+    assert!(!bench.wait(RELEASE_TIMEOUT).contains(&Did::Left));
+    let mut bench = told();
+    bench.register();
+    assert!(!bench.wait(RELEASE_TIMEOUT).contains(&Did::Left));
+
+    // It ends the connection too if it should not register any more.
+    let mut bench = told();
+    tell(&mut bench, Command::Deregister);
+    assert_eq!(bench.wait(RELEASE_TIMEOUT), [Did::Left]);
+    assert_eq!(bench.wait(FOREVER), []);
+}
+
+/// TS 24.501 §5.3.1.3 a, g and k.
+#[test]
+fn ends_the_connection_if_the_network_does_not() {
+    let leaves = |mut bench: Bench, message: Nas| {
+        bench.protected(message);
+        assert_eq!(bench.wait(almost(RELEASE_TIMEOUT)), []);
+        assert_eq!(bench.wait(MOMENT), [Did::Left]);
+    };
+    let leaving = || {
+        let mut bench = Bench::registered();
+        tell(&mut bench, Command::Deregister);
+        bench
+    };
+    let not_allowed = Some(GmmCause::ServicesNotAllowed);
+    leaves(leaving(), DeregistrationAccept.into());
+    leaves(leaving(), AuthenticationReject::default().into());
+    leaves(leaving(), removal(true, None).into());
+    leaves(leaving(), removal(false, not_allowed).into());
+    leaves(Bench::registered(), removal(false, not_allowed).into());
+    leaves(Bench::registered(), AuthenticationReject::default().into());
+    leaves(Bench::secured(), AuthenticationReject::default().into());
+    let reject = RegistrationReject::new(GmmCause::IllegalUe);
+    leaves(Bench::secured(), reject.clone().into());
+
+    // Not a connection that has ended, or that a new one has replaced.
+    let mut bench = Bench::secured();
+    bench.protected(reject);
+    bench.radio(Downlink::Release);
+    assert_eq!(bench.wait(FOREVER), []);
+    let mut bench = Bench::secured();
+    let did = bench.protected(RegistrationReject::new(GmmCause::Congestion));
+    assert_eq!(did.len(), 2);
+    let did = bench.wait(RELEASE_TIMEOUT);
+    assert!(matches!(did[..], [Did::Connected(..)]), "{did:?}");
 }
 
 /// TS 24.501 §5.5.2.2.6 d.

@@ -62,8 +62,7 @@ impl Amf {
         self.phones.set_up_context(id);
         let accept = self.serve_sessions(id, supi, &request, ctx).map(Into::into);
         let is_accepted = accept.is_some();
-        let slices = &registration.allowed_slices;
-        self.send_with_context(id, accept, &capability, slices, &k_gnb, ctx);
+        self.send_with_context(id, accept, &capability, &registration, &k_gnb, ctx);
         if is_accepted {
             ctx.emit(|| Event::ServiceAccepted(id));
         }
@@ -138,7 +137,8 @@ impl Amf {
         self.activate_sessions(id, supi, Some(wish), &called, ctx)
     }
 
-    /// Ends the sessions that the phone does not have any more, if it says which it has.
+    /// Ends the sessions that the phone does not have any more, if it says which it has. The SMFs of the
+    /// others may have to know where it is now.
     pub(crate) fn keep_sessions(
         &mut self,
         id: AmfUeNgapId,
@@ -146,6 +146,7 @@ impl Amf {
         of_phone: Option<&BTreeSet<PduSessionId>>,
         ctx: &mut Ctx<'_, Self>,
     ) {
+        self.report_new_place(id, supi, ctx);
         let Some(of_phone) = of_phone else {
             return;
         };
@@ -164,7 +165,15 @@ impl Amf {
         sessions: Option<BTreeSet<PduSessionId>>,
         ctx: &mut Ctx<'_, Self>,
     ) {
-        self.send(id, ServiceReject { cause, sessions }, ctx);
+        self.send(
+            id,
+            ServiceReject {
+                cause,
+                sessions,
+                wait: None,
+            },
+            ctx,
+        );
         ctx.emit(|| Event::ServiceRefused { phone: id, cause });
         self.release(id, Cause::Nas(CauseNas::NormalRelease), ctx);
     }

@@ -22,7 +22,7 @@ use rusty_core_crypto::{
     key::{KAmf, KAusf, KSeaf, ResStar},
 };
 use rusty_core_gnb::{Downlink, Uplink};
-use rusty_core_node::{EventKind, NodeId, Observer, RunEvent};
+use rusty_core_node::{EventKind, NodeId, Observer, RunEvent, Time};
 use rusty_core_scenario::Scenario;
 use rusty_core_setup::{
     AnyNode, Between, Event, Message, SimKeys, Simulation, Timer, nas_ciphering,
@@ -133,6 +133,8 @@ impl Core {
             cause: RrcEstablishmentCause::MoSignalling,
             s_tmsi: None,
             nas: NasPdu(encoded(request())),
+            attempt: None,
+            can_use_two: false,
         })
     }
 
@@ -288,4 +290,38 @@ fn a_phone_can_register_again_from_the_start() {
 fn the_same_registration_happens_the_same_way() {
     let [first, second] = [(); 2].map(|()| Core::new("").register());
     assert_eq!(first, second);
+}
+
+/// What the gNB sent to the old connections is still on its way when the phones connect again.
+#[test]
+fn phones_that_register_again_do_not_answer_old_messages() {
+    const TRAFFIC: &str = include_str!("../../../../scenarios/traffic.yaml");
+    // How long the radio takes, and when the phones register again, in milliseconds after they did first.
+    for (delay, again) in [(4, 3), (50, 10), (50, 80), (50, 130)] {
+        let steps = format!(
+            "timeline:\n  slow: {{at: 0s, do: delay, by: {delay}ms, who: {{interface: radio}}}}\n  \
+             again: {{at: {}ms, who: cameras, do: register}}",
+            1000 + again
+        );
+        let yaml = TRAFFIC.replace("timeline:", &steps);
+        let scenario = Scenario::parse(&yaml).unwrap();
+        let mut simulation = Simulation::new(&scenario).unwrap();
+        let mut log = Log::default();
+        simulation
+            .sim
+            .run_until(Time::from_nanos(8_000_000_000), &mut log);
+        // The core gives up what the phones have dropped, and nothing else.
+        let others = log.failures.iter();
+        let others: Vec<_> = others
+            .filter(|failure| !matches!(failure, Failure::ConnectionLost(_)))
+            .collect();
+        assert!(others.is_empty(), "{delay} ms, {again} ms: {others:?}");
+        let heard = |event: &&String| event.contains("Heard(1)");
+        assert!(log.all.iter().any(|event| heard(&event)));
+        let mut nodes = simulation.sim.nodes();
+        assert!(nodes.all(|(_, node)| match node {
+            AnyNode::Phone(phone) => phone.is_registered(),
+            _ => true,
+        }));
+    }
 }

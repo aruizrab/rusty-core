@@ -78,6 +78,17 @@
 //!  │── back, as above ─>
 //! ```
 //!
+//! The SMF can also have the UPF say when nothing goes through a session. Then it takes the tunnel to the
+//! gNB down, although the phone stays connected (TS 23.502 §4.3.7). It comes back in the same two ways.
+//!
+//! ```text
+//! phone, gNB          AMF                 SMF            UDM            UPF
+//!  │                   │                  │<── Session Report ──────────│ nothing came
+//!  │                   │                  │── Session Modification ────>│
+//!  │<─ release ────────│<─ N1N2Transfer ──│               │              │
+//!  │── released ──────>│── Update ───────>│               │              │
+//! ```
+//!
 //! With a PCF, the SMF asks it what a session may do before the UPF learns of the session (TS 23.502
 //! §4.3.2.2.1, step 7b). If the PCF decides anew, the session changes (§4.3.3.2). A phone without a
 //! connection is not called for that, but learns it when it uses the session again. Nothing changes while the session does something else, such as a
@@ -88,6 +99,19 @@
 //!  │                   │                  │<─ UpdateNotify│              │
 //!  │<─ command ────────│<─ N1N2Transfer ──│               │              │
 //!  │── confirmed ─────>│── Update ───────>│── Session Modification ─────>│
+//! ```
+//!
+//! The PCF can also ask how much a session uses, in both directions together (TS 29.512 §4.2.6.5.3).
+//! The UPF counts that, over all handovers, also while the phone sleeps. The SMF passes on each report
+//! at once and keeps no sums, so only what was used since the last one is lost with a UPF or an SMF that
+//! restarts. What is left at the end of the session comes with the notice of that end
+//! (`DeleteSmPolicy`).
+//!
+//! ```text
+//!                                         SMF            PCF            UPF
+//!                                          │<─ Session Report ───────────│ so much was used
+//!                                          │─ UpdateSmPolicy ─>│         │
+//!                                          │<─ next threshold ─│         │
 //! ```
 //!
 //! If something fails halfway, the phone is told why if it can be, the AMF is told that the
@@ -148,7 +172,7 @@ use alloc::{
     collections::{BTreeMap, BTreeSet},
     vec::Vec,
 };
-use core::net::Ipv4Addr;
+use core::{net::Ipv4Addr, time::Duration};
 
 use rusty_core_codec::{
     pfcp::{
@@ -163,6 +187,7 @@ use serde::{Deserialize, Serialize};
 
 use association::Association;
 use data_sessions::DataSessions;
+pub use data_sessions::{InUpf, Known};
 pub use interface::{
     ChangeFailure, Command, Event, Loss, Message, NewSession, NotForwarded, NotSent, Operation,
     Timer,
@@ -191,6 +216,9 @@ pub struct Config {
     /// The data networks that phones can reach in each slice. The same name in two slices
     /// means the same network, so the two need different addresses.
     pub networks: BTreeMap<Snssai, BTreeMap<Dnn, DataNetwork>>,
+    /// After how long without a packet a data session gives its radio back, although the phone is
+    /// connected (TS 23.502 §4.3.7). UPFs count whole seconds. If absent, never.
+    pub inactivity_timer: Option<Duration>,
     /// The date at the start of the run. Peers notice a restart if it happens at least a
     /// second after the last start.
     pub epoch: Timestamp,
@@ -408,7 +436,9 @@ impl Node for Smf {
                 Timer::Heartbeat(upf) => self.heartbeat_is_due(upf, ctx),
                 Timer::Associate(upf) => self.associate(upf, ctx),
                 Timer::DeleteAgain(id) => self.delete_again(id, ctx),
+                Timer::LastReports(id) => self.last_reports_came(id, ctx),
                 Timer::DataSession(id) => self.data_session_expired(id, ctx),
+                Timer::Repeat(id) => self.repeat(id, ctx),
                 Timer::Relay(id) => self.relay_expired(id, ctx),
             },
         }

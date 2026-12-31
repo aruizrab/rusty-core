@@ -34,7 +34,7 @@ use crate::{
     Setup, Timer,
     connections::Connection,
     context::Context,
-    handover::{Handovers, Stage, Stop},
+    handover::{Handovers, Reason, Stage, Stop},
     sessions::listed,
     user_plane::Link,
     xn::{WRONG_STATE, send_xn},
@@ -59,11 +59,18 @@ pub(crate) struct OnXn {
     pub(crate) source_id: UeXnapId,
     /// The number that the other gNB gave the phone, once it has answered.
     pub(crate) target_id: Option<UeXnapId>,
+    /// Whether the other gNB asked for the phone, which rested, and not this one that it takes the phone.
+    #[serde(default)]
+    pub(crate) is_fetched: bool,
 }
 
 impl OnXn {
-    /// Tells the other gNB that the phone does not come (TS 38.423 §8.2.3.2).
+    /// Tells the other gNB that the phone does not come (TS 38.423 §8.2.3.2). If that one has fetched the phone,
+    /// there is no message for this.
     pub(crate) fn cancel(self, cause: CauseRadioNetwork, ctx: &mut Ctx<'_>) {
+        if self.is_fetched {
+            return;
+        }
         let cancel = HandoverCancel {
             source_id: self.source_id,
             target_id: self.target_id,
@@ -76,29 +83,54 @@ impl OnXn {
 /// Another gNB sends a phone over Xn, and the AMF does not know yet that it is here.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub(crate) struct FromXn {
-    gnb: NodeId,
+    pub(crate) gnb: NodeId,
     /// The number that the phone has there.
-    source_id: UeXnapId,
+    pub(crate) source_id: UeXnapId,
     /// What to tell the SMFs whose sessions do not work here.
-    failed: Vec<SessionItem>,
+    pub(crate) failed: Vec<SessionItem>,
     /// Once the phone is here.
-    switch: Option<Switch>,
+    pub(crate) switch: Option<Switch>,
+    /// When the phone came, if it rested and only says where it is. Then it can rest again once the path
+    /// is switched.
+    #[serde(default)]
+    pub(crate) rests_on: Option<Time>,
 }
 
 /// The AMF was asked to switch the path.
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
-struct Switch {
+pub(crate) struct Switch {
     timer: TimerId,
     /// How often it was asked.
     tries: u8,
 }
 
+/// The AMF has answered, but was asked more than once. A request that reaches it only after the phone
+/// has moved on would bring the path back here, because it looks like that of a phone that returns.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+pub(crate) struct AskedAgain {
+    /// How many requests have no answer yet.
+    unanswered: u8,
+    /// When no answer comes any more.
+    until: Time,
+}
+
 impl Handovers {
     /// The phone that another gNB names with the number of a try, if that gNB was asked.
-    fn asked_for(&self, gnb: NodeId, source_id: UeXnapId) -> Option<(RanUeNgapId, OnXn)> {
+    pub(crate) fn asked_for(
+        &self,
+        gnb: NodeId,
+        source_id: UeXnapId,
+    ) -> Option<(RanUeNgapId, OnXn)> {
         let id = *self.asked.get(&source_id)?;
         let xn = self.on_xn(id).filter(|xn| xn.to == gnb)?;
         Some((id, xn))
+    }
+
+    /// What the old and the new gNB call a phone that goes over Xn or has come from there.
+    pub(crate) fn numbers_on_xn(&self, id: RanUeNgapId) -> Option<(UeXnapId, Option<UeXnapId>)> {
+        let going = self.on_xn(id).map(|xn| (xn.source_id, xn.target_id));
+        let from = || self.from_xn.get(&id);
+        going.or_else(|| Some((from()?.source_id, Some(target_id(id)))))
     }
 
     /// The phone that another gNB sends or has sent with this number. The AMF has not switched its
@@ -139,6 +171,36 @@ impl Handovers {
         }
         Some(from)
     }
+
+    /// The AMF has answered one of the requests to switch a path.
+    fn first_answer(&mut self, id: RanUeNgapId, tries: u8, now: Time) {
+        if tries > 1 {
+            let asked = AskedAgain {
+                unanswered: tries - 1,
+                // The answer to the first request took no longer, so the others do not either.
+                until: now.after(SWITCH_TIMEOUT * u32::from(SWITCH_TRIES)),
+            };
+            self.asked_again.insert(id, asked);
+        }
+    }
+
+    /// Whether this answer belongs to another request to switch the same path.
+    fn is_another_answer(&mut self, id: RanUeNgapId) -> bool {
+        let Some(asked) = self.asked_again.get_mut(&id) else {
+            return false;
+        };
+        asked.unanswered -= 1;
+        if asked.unanswered == 0 {
+            self.asked_again.remove(&id);
+        }
+        true
+    }
+
+    /// Whether a request to switch the path of this phone to here may still be on its way.
+    pub(crate) fn can_be_claimed(&self, id: RanUeNgapId, now: Time) -> bool {
+        let asked = self.asked_again.get(&id);
+        asked.is_some_and(|asked| now < asked.until)
+    }
 }
 
 impl Gnb {
@@ -162,6 +224,7 @@ impl Gnb {
         &mut self,
         connection: Connection,
         to: NodeId,
+        reason: Reason,
         ctx: &mut Ctx<'_>,
     ) -> bool {
         let neighbor = self.config.neighbors.get(&to);
@@ -182,7 +245,7 @@ impl Gnb {
         let source_id = self.new_xnap_id();
         let request = HandoverRequest {
             source_id,
-            cause: Cause::RadioNetwork(CauseRadioNetwork::HandoverDesirableForRadioReasons),
+            cause: reason.on_xn(),
             target,
             guami,
             context,
@@ -195,13 +258,14 @@ impl Gnb {
             to,
             source_id,
             target_id: None,
+            is_fetched: false,
         };
         self.handovers.ask(connection.ran_id, xn, ctx);
         true
     }
 
     /// What another gNB needs to serve a phone, and the AMF of the phone.
-    fn context_for(
+    pub(crate) fn context_for(
         &self,
         connection: Connection,
         neighbor: &Neighbor,
@@ -224,7 +288,7 @@ impl Gnb {
             chaining_count,
             ambr: connection.limit.unwrap_or(no_limit),
             sessions: sessions.collect(),
-            rrc: Transfer(rrc::HANDOVER_PREPARATION.to_vec()),
+            rrc: Transfer(rrc::handover_preparation(connection.can_use_two).to_vec()),
         };
         Some((context.guami, for_other))
     }
@@ -248,6 +312,7 @@ impl Gnb {
                     to: gnb,
                     source_id: answer.source_id,
                     target_id: Some(answer.target_id),
+                    is_fetched: false,
                 };
                 nobody.cancel(CauseRadioNetwork::ProcedureCancelled, ctx);
             }
@@ -262,10 +327,11 @@ impl Gnb {
             return;
         };
         let admitted = answer.admitted.as_deref().unwrap_or_default();
-        self.forward_to(gnb, phone, id, admitted);
+        self.leave_second_behind(id, CauseRadioNetwork::MnMobility, ctx);
+        let wanted = (admitted.iter()).map(|it| (it.session, it.forwarding.as_ref()));
+        self.forward_to(gnb, phone, id, &wanted.collect::<Vec<_>>());
         self.deliver_before_leaving(id, ctx);
         self.handovers.enter(id, Stage::Left, ctx);
-        self.end_second(id, CauseRadioNetwork::MnMobility, ctx);
         let without = self.stay_behind(id, |id| admitted.iter().any(|it| it.session == id));
         let downlink = Downlink::HandOver {
             to: gnb,
@@ -337,6 +403,7 @@ impl Gnb {
         }
         let context = request.context;
         let ran_ue_id = self.connections.reserve();
+        let can_use_two = rrc::can_use_two(&context.rrc.0);
         let (admitted, refused) = self.take_sessions(ran_ue_id, context.sessions);
         if admitted.is_empty() {
             let cause = refused.first().and_then(|(session, _)| session.cause);
@@ -345,7 +412,13 @@ impl Gnb {
             return;
         }
         self.end_earlier_try(context.amf_ue_id, ctx);
-        (self.connections).expect(ran_ue_id, context.amf_ue_id, context.ambr, ctx.now());
+        (self.connections).expect(
+            ran_ue_id,
+            context.amf_ue_id,
+            context.ambr,
+            can_use_two,
+            ctx.now(),
+        );
         let (not_admitted, failed): (Vec<_>, Vec<_>) = refused.into_iter().unzip();
         let key = KGnb::from_bytes(*context.key.as_bytes());
         let command = rrc::HandoverCommand {
@@ -368,6 +441,7 @@ impl Gnb {
             source_id,
             failed: failed.into_iter().flatten().collect(),
             switch: None,
+            rests_on: None,
         };
         self.handovers.from_xn.insert(ran_ue_id, from);
         let answer = HandoverRequestAcknowledge {
@@ -513,7 +587,7 @@ impl Gnb {
     /// Whether the gNB can wait for a phone that the AMF knows by this number, and which `gnb` sends
     /// here. It cannot if the phone is here, or somebody else is about to send it. When in doubt it
     /// refuses, because then the phone keeps its connection and is sent again soon.
-    fn may_expect(&self, amf_ue_id: AmfUeNgapId, gnb: NodeId) -> bool {
+    pub(crate) fn may_expect(&self, amf_ue_id: AmfUeNgapId, gnb: NodeId) -> bool {
         let Some(Connection { ran_id, .. }) = self.connections.of_amf_id(amf_ue_id) else {
             return true;
         };
@@ -528,7 +602,7 @@ impl Gnb {
     }
 
     /// Ends what [`Self::may_expect`] allows to end.
-    fn end_earlier_try(&mut self, amf_ue_id: AmfUeNgapId, ctx: &mut Ctx<'_>) {
+    pub(crate) fn end_earlier_try(&mut self, amf_ue_id: AmfUeNgapId, ctx: &mut Ctx<'_>) {
         let Some(Connection { ran_id, .. }) = self.connections.of_amf_id(amf_ue_id) else {
             return;
         };
@@ -634,9 +708,13 @@ impl Gnb {
             return;
         };
         let Some(from) = self.handovers.end_switch(ran_id, ctx) else {
-            self.unexpected(ctx);
+            if !self.handovers.is_another_answer(ran_id) {
+                self.unexpected(ctx);
+            }
             return;
         };
+        let tries = from.switch.map_or(0, |switch| switch.tries);
+        self.handovers.first_answer(ran_id, tries, ctx.now());
         let here = self.config.cell.as_target();
         if let (Some(context), Some(here)) = (self.handovers.contexts.get_mut(&ran_id), here) {
             context.capabilities = answer.security_capabilities.unwrap_or(context.capabilities);
@@ -663,10 +741,15 @@ impl Gnb {
         }
         for SessionItem { session, .. } in answer.released.iter().flatten() {
             let session = *session;
-            if self.remove_session(ran_id, session, ctx) {
+            if self.remove_session(ran_id, session, false, ctx) {
                 ctx.emit(|| Event::SessionReleased { phone, session });
+                // Nobody else tells the phone, which would send its packets for nothing.
+                let released = Downlink::SessionReleased { session };
+                ctx.send(phone, Message::Downlink(released));
             }
         }
+        self.note_assistance(ran_id, answer.assistance.as_ref(), answer.reports);
+        self.report_arrival(ran_id, answer.reports, ctx);
         self.expect_end(ran_id, HandoverPath::Xn, ctx);
         let release = UeContextRelease {
             source_id: from.source_id,
@@ -678,6 +761,11 @@ impl Gnb {
             for (session, cause) in unprotected {
                 self.let_go(connection, session, cause, ctx);
             }
+        }
+        let last_used = self.connections.last_used(ran_id);
+        if from.rests_on.is_some_and(|came| last_used <= Some(came)) {
+            // Its timer goes on. If the phone cannot rest now, it may do so then.
+            self.let_rest(ran_id, true, ctx);
         }
     }
 
@@ -716,7 +804,9 @@ impl Gnb {
             return;
         };
         let from = self.handovers.from_xn.get(&ran_id);
-        if from.is_some_and(|from| from.switch.is_some()) {
+        if from.is_some_and(|from| from.switch.is_some())
+            || self.handovers.is_another_answer(ran_id)
+        {
             self.release(ran_id, ReleaseReason::PathNotSwitched, ctx);
         } else {
             self.unexpected(ctx);
@@ -725,7 +815,7 @@ impl Gnb {
 }
 
 /// The number that the phone has for the other gNB, the same as for the AMF.
-const fn target_id(RanUeNgapId(id): RanUeNgapId) -> UeXnapId {
+pub(crate) const fn target_id(RanUeNgapId(id): RanUeNgapId) -> UeXnapId {
     UeXnapId(id)
 }
 

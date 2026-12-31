@@ -79,6 +79,7 @@ impl HideKeys for Message {
                         gnb: _,
                         user_plane: _,
                         handover: _,
+                        location: _,
                         release: _,
                         after: _,
                     },
@@ -194,6 +195,8 @@ pub struct UpdateSmContext {
     pub user_plane: Option<UserPlaneState>,
     /// How far a handover over N2 is, `hoState`.
     pub handover: Option<HandoverState>,
+    /// Where the phone is now, if that matters to the SMF, `ueLocation`. The gNB is enough here.
+    pub location: Option<GnbId>,
     /// The SMF has to release the session, and why, `release` and `cause`.
     pub release: Option<ReleaseCause>,
     /// The `N1N2MessageTransfer` of the SMF that the phone or the gNB answers with this, or the
@@ -352,6 +355,8 @@ pub enum FromGnb {
     /// [`PathNotSwitchedTransfer`](crate::ngap::PathNotSwitchedTransfer) of the new gNB. It
     /// implies `failedToBeSwitched`.
     NoPathSwitch(Transfer),
+    /// `PDU_RES_MOD_IND`, a [`ModifyIndicationTransfer`](crate::ngap::ModifyIndicationTransfer).
+    MoveTunnel(Transfer),
 }
 
 /// What a gNB has to do for a session, after `N2SmInfoType`
@@ -379,6 +384,11 @@ pub enum ToGnb {
     /// `PATH_SWITCH_REQ_FAIL`, a
     /// [`PathNotSwitchedTransfer`](crate::ngap::PathNotSwitchedTransfer) for the new gNB.
     PathNotSwitched(Transfer),
+    /// `PDU_RES_MOD_CFM`, a [`ModifyConfirmTransfer`](crate::ngap::ModifyConfirmTransfer).
+    TunnelMoved(Transfer),
+    /// `PDU_RES_MOD_IND_FAIL`, a
+    /// [`PathNotSwitchedTransfer`](crate::ngap::PathNotSwitchedTransfer).
+    TunnelNotMoved(Transfer),
 }
 
 /// Why the SMF or, for [`NotifySmContextStatus`], the AMF refuses, from TS 29.502

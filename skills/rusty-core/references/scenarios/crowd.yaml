@@ -1,0 +1,56 @@
+# yaml-language-server: $schema=../docs/scenario.schema.json
+#
+# A crowd comes to a stadium. 80% of the fans open a data session to stream, all within a minute,
+# and later everybody leaves in parts. Around them, meters report every 15 minutes. The steps show
+# who can do something, and how it spreads over them. The format is described in docs/scenarios.md.
+format: 2
+seed: 1
+
+network:
+  plmn: 999-70 # Country code 999 is for internal use, so it matches no operator.
+  slices: ["1"]
+
+gnbs:
+  north:
+    id: 000001/24
+    tracking_area: "000001"
+  south:
+    id: 000002/24
+    tracking_area: "000001"
+
+phones: {}
+
+groups:
+  fans:
+    count: 200
+    first_supi: imsi-999700000000001
+    gnbs: [north, south]
+  meters:
+    count: 40
+    first_supi: imsi-999700000001001
+    gnbs: [north, south]
+    open_session_after: 1s
+
+timeline:
+  # The meters, for the whole hour.
+  install: {at: 1s, who: meters, do: register, gap: 100ms}
+  report: {at: 5min, who: meters, do: ping, over: 10s, every: 15min}
+
+  # The crowd. The seed decides who streams, and only these fans stop again.
+  doors: {at: 1min, who: fans, do: register, over: 2min}
+  stream: {at: 10min, who: {of: fans, share: "80%"}, do: open_session, over: 1min}
+  stop-streaming: {at: 15min, who: {step: stream}, do: close_session, over: 1min}
+
+  # The south leaves first. Then the others follow, first a few to try the way.
+  south-leaves: {at: 30min, who: {of: fans, at_gnb: south}, do: deregister, over: 2min}
+  others-leave:
+    at: 40min
+    who: {of: fans, except: south-leaves}
+    do: deregister
+    stages: [{share: "10%"}, {share: "50%", wait: 2min, over: 1min}, {share: "100%", wait: 2min, over: 1min}]
+
+capture:
+  interfaces: [n1, n2]
+
+stop:
+  at: 1h

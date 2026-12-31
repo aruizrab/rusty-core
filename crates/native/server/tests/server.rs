@@ -203,7 +203,7 @@ async fn stream(
     message: &StreamEventsRequest,
 ) -> Result<Streaming<Bytes>, Status> {
     client.ready().await.unwrap();
-    let path = format!("/{SERVICE}/StreamEvents").parse().unwrap();
+    let path = format!("/{SERVICE}/StreamLabeledEvents").parse().unwrap();
     let request = request(message.encode_to_vec(), Some(TOKEN));
     let answers = client.server_streaming(request, path, Octets).await;
     answers.map(Response::into_inner)
@@ -479,6 +479,7 @@ async fn grpc_plays_a_run_and_streams_its_events() {
     assert_ne!(hello.version, "");
     let create = CreateRunRequest {
         scenario: PING.to_owned(),
+        ..CreateRunRequest::default()
     };
     let run: Run = call(&mut client, "CreateRun", &create).await.unwrap();
 
@@ -507,6 +508,7 @@ async fn grpc_plays_a_run_and_streams_its_events() {
     assert_eq!(error.unwrap_err().code(), Code::InvalidArgument);
     let long = CreateRunRequest {
         scenario: "x".repeat(4 << 20),
+        ..CreateRunRequest::default()
     };
     let error = call::<Run>(&mut client, "CreateRun", &long).await;
     assert_eq!(error.unwrap_err().code(), Code::OutOfRange);

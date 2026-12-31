@@ -1,25 +1,25 @@
 //! The core for the Web Worker of a page.
 //!
-//! It carries the octets of the control API between JavaScript and [`Control`], and records
-//! datasets in memory. `web/worker.js` is the program of the worker around it, and `web/core.js`
-//! is what a page uses. The worker reads the clock and says how much time has passed.
-//! `docs/browser.md` describes all of it.
-
-mod archive;
-mod recording;
+//! It carries the octets of the control API between JavaScript and [`Control`]. `web/worker.js` is
+//! the program of the worker around it, and `web/core.js` is what a page uses. The worker reads the
+//! clock and says how much time has passed. `docs/browser.md` describes all of it.
+//!
+//! Recording a dataset is in `crates/portable/browser-recorder`, so that a page loads it only when it
+//! records.
 
 use std::collections::BTreeMap;
 use std::time::Duration;
 
-use rusty_core_control::{Code, Control, Error, Limits, Next, Subscription};
+use rusty_core_control::{Control, Error, Limits, Next, Subscription};
 use wasm_bindgen::prelude::wasm_bindgen;
-
-pub use archive::tar_header;
-pub use recording::{record_scenario, record_snapshot};
 
 /// Inputs that nodes handle before the worker looks at its messages again. That takes some
 /// milliseconds.
 const SLICE: u32 = 1_000;
+
+/// What callers of the API learn who want to record a run.
+const NO_RECORDING: &str = "a core in the browser does not record its runs itself. SaveRun, and give \
+                            that to Core.record, which makes the same dataset";
 
 /// A core with its runs and the streams that the page reads.
 #[wasm_bindgen]
@@ -35,19 +35,6 @@ pub struct Core {
 pub struct Failure {
     code: u8,
     message: String,
-}
-
-impl Failure {
-    #[expect(
-        clippy::needless_pass_by_value,
-        reason = "`map_err` gives the error away"
-    )]
-    fn new(code: Code, error: impl ToString) -> Self {
-        Self {
-            code: code as u8,
-            message: error.to_string(),
-        }
-    }
 }
 
 #[wasm_bindgen]
@@ -94,7 +81,7 @@ impl Core {
     #[must_use]
     pub fn new() -> Self {
         Self {
-            control: Control::new(Limits::default()),
+            control: Control::new(Limits::default()).without_recordings(NO_RECORDING.to_owned()),
             streams: BTreeMap::new(),
         }
     }
@@ -164,6 +151,9 @@ fn since(now: f64) -> Duration {
 
 impl From<Error> for Failure {
     fn from(error: Error) -> Self {
-        Self::new(error.code, error.message)
+        Self {
+            code: error.code as u8,
+            message: error.message,
+        }
     }
 }

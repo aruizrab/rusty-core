@@ -28,6 +28,8 @@ export class Live {
   /** Why no more events come. */
   #broken: Error | undefined;
   #onEvents = () => {};
+  /** Gets the virtual time of the core while it goes on. */
+  onTime: (time: number) => void = () => {};
   /** How many events the core forgot before they were read. */
   dropped = 0;
   readonly manifest: Manifest;
@@ -118,6 +120,7 @@ export class Live {
       this.#run = await (isEnough
         ? this.#client.call(method.pause, { run })
         : this.#client.call(method.getRun, { run }));
+      this.onTime(Number(this.#run.timeNs));
     }
   }
 
@@ -135,7 +138,7 @@ export class Live {
   async #follow(): Promise<void> {
     const { signal } = this.#ended;
     try {
-      const answers = this.#client.stream(method.streamEvents, { run: this.#run.run }, signal);
+      const answers = this.#client.stream(method.streamLabeledEvents, { run: this.#run.run }, signal);
       for await (const answer of answers) {
         const { cursor, dropped } = await this.#append(answer);
         this.#got = cursor;

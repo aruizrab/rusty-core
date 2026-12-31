@@ -8,7 +8,7 @@ use rusty_core_codec::{
     ngap::AmfUeNgapId,
 };
 use rusty_core_node::Ctx;
-use rusty_core_types::Snssai;
+use rusty_core_types::{Gather as _, Snssai};
 
 use crate::{
     Amf,
@@ -74,6 +74,7 @@ impl Amf {
         let Some(k_gnb) = self.phones.security(id).map(|security| security.k_gnb()) else {
             return;
         };
+        self.service_request_ended(id);
         self.keep_sessions(id, supi, update.sessions.as_ref(), ctx);
         self.pages.hold(supi, ctx);
         let request = Request {
@@ -120,7 +121,7 @@ impl Amf {
                 allowed,
             };
         }
-        let had: BTreeSet<_> = registration.allowed_slices.iter().copied().collect();
+        let had: BTreeSet<_> = registration.allowed_slices.iter().copied().gather();
         // The AMF does not know why the phone did not get other slices, so it does not name them.
         let requested = requested.iter().copied();
         let requested: Vec<_> = requested.filter(|slice| had.contains(slice)).collect();

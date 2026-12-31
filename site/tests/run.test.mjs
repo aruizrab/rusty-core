@@ -85,9 +85,12 @@ test("messages can be lost one after the other", async () => {
 test("a fault whose message is gone does not wait for another one", async () => {
   // Without a data session at 12 s, the packet of that time does not come.
   const packet = lose(whole, 10, ["gnb-1", "upf"]);
-  const broken = await run([packet, lose(whole, 10, ["amf", "smf"])]);
+  // The phone asks again only after 16 s, and the AMF would after 2 s.
+  const asked = whole.steps.findIndex(({ name }) => name === "Create SM context");
+  const wish = whole.steps.slice(0, asked).findLast((step) => isAt(step, ["gnb-1", "amf"]));
+  const broken = await run([packet, losing(whole, wish)]);
   assert.equal(struckBy(broken, 0), undefined);
-  assert.equal(struckBy(broken, 1).name, "Create SM context");
+  assert.equal(struckBy(broken, 1).name, wish.name);
   assert.equal(broken.steps.filter(({ lost }) => lost).length, 1);
 });
 
@@ -145,12 +148,16 @@ test("a phone keeps its data session in a handover only if the core says so", as
   const answer = whole.steps.find(({ name }) => name === "DL NAS transport");
   // It has none in the first handover, and a new one in the second.
   assert.equal(keeps(await run([losing(whole, answer)])), 1);
-  // The UPF has forgotten the session, so the SMF ends it during the handover.
-  assert.equal(keeps(await run([restarting(whole, 0, "upf")])), 0);
+  // The UPF has forgotten the session, so the SMF ends it during the handover. The phone has another one in the second.
+  const answered = whole.steps.findIndex(({ says }) => says.some((text) => text.includes("back at the phone")));
+  const forgotten = await run([restarting(whole, answered + 1, "upf")]);
+  assert.equal(keeps(forgotten), 1);
+  assert.ok(forgotten.steps.some(({ says }) => says.some((text) => text.includes("will ask for a data session again"))));
 });
 
 test("the end says when the phone could not send anything", async () => {
-  const broken = await run([lose(whole, 0, ["smf", "udm"])]);
+  const silent = scenario.replace("timeline:\n", "timeline:\n  silence: {at: 0s, who: {interface: n4}, do: drop}\n");
+  const broken = new Run((await runToEnd(core, silent)).flatMap(readEvents));
   assert.equal(broken.ending, "The run is over. The phone is registered, but without a data session, and it sent no packet.");
 });
 

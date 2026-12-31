@@ -245,12 +245,10 @@ impl Smf {
         self.drop_user_plane(id, ctx);
         let session = self.data_sessions.contexts.get(&id);
         // A phone that moved needs its connection to hear of the release.
-        let updates = session.iter().flat_map(|session| {
-            let updates = session.stage.updates();
-            updates
-                .map(|(update, switch)| (update, switch.and_then(|it| session.path_switched(it))))
-        });
-        for (update, gnb) in updates {
+        let updates = session.map(|session| session.stage.updates());
+        for (update, way) in updates.into_iter().flatten() {
+            let session = self.data_sessions.contexts.get(&id);
+            let gnb = way.and_then(|way| session?.for_asking_gnb(way));
             self.answer_update(update, Ok(Updated { nas: None, gnb }), ctx);
         }
         self.enter(id, Stage::Releasing(release), Some(PHONE_TIMEOUT), ctx);

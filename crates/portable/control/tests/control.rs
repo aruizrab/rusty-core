@@ -34,7 +34,14 @@ fn call<A: Message + Default>(
 
 fn create(control: &mut Control, scenario: &str) -> Result<Run, Error> {
     let scenario = scenario.to_owned();
-    call(control, "CreateRun", &CreateRunRequest { scenario })
+    call(
+        control,
+        "CreateRun",
+        &CreateRunRequest {
+            scenario,
+            ..CreateRunRequest::default()
+        },
+    )
 }
 
 fn get(control: &mut Control, run: &str) -> Result<Run, Error> {
@@ -75,9 +82,12 @@ fn read(
     control: &Control,
     request: &StreamEventsRequest,
 ) -> Result<Vec<StreamEventsResponse>, Error> {
-    let mut stream = control.subscribe("StreamEvents", &request.encode_to_vec())?;
+    // It has everything that a recording has, so tests can compare the two.
+    let mut stream = control.subscribe("StreamLabeledEvents", &request.encode_to_vec())?;
     let mut answers = Vec::new();
     while let Next::Answer(answer) = control.next(&mut stream)? {
+        // Few events are long, so an answer is hardly longer than what it is meant to have.
+        assert!(answer.len() < 300 << 10, "{}", answer.len());
         answers.push(StreamEventsResponse::decode(&*answer).unwrap());
     }
     Ok(answers)
@@ -134,6 +144,7 @@ fn a_run_starts_paused_and_plays_to_its_end() {
         seed: scenario.seed,
         gnbs: 1,
         phones: 1,
+        limits: run.limits,
         ..Run::default()
     };
     assert_eq!(run, expected);
@@ -153,6 +164,17 @@ fn a_run_starts_paused_and_plays_to_its_end() {
         let again = play(&mut control, "run-1", None, until);
         assert_eq!(code(again), Code::FailedPrecondition);
     }
+}
+
+/// The phone still takes itself for registered.
+#[test]
+fn a_phone_that_the_core_forgot_does_not_count() {
+    let restart = "timeline:\n  crash: {at: 4500ms, who: amf, do: restart}";
+    let yaml = PING.replacen("timeline:", restart, 1);
+    let mut control = ended(&yaml, Limits::default());
+    let run = get(&mut control, "run-1").unwrap();
+    assert_eq!(run.state(), RunState::Ended);
+    assert_eq!((run.registered_phones, run.data_sessions), (0, 0));
 }
 
 /// The file `name` of the dataset of the same run.
@@ -582,7 +604,10 @@ fn single_steps_do_not_get_past_the_limit_of_what_waits() {
             }
         };
         assert_eq!((last.state(), last.steps), (RunState::Failed, steps));
-        assert!(last.problem.contains("the limit is 200"), "{last:?}");
+        assert!(
+            last.problem.contains("the limit of 200 messages"),
+            "{last:?}"
+        );
     }
 
     // A run that is restored gets there with its last step.
@@ -613,7 +638,11 @@ fn a_run_with_too_much_under_way_fails() {
     assert_eq!(control.advance(Duration::ZERO, u32::MAX), None);
     let run = get(&mut control, "run-1").unwrap();
     assert_eq!(run.state(), RunState::Failed);
-    assert!(run.problem.contains("the limit is 200"), "{}", run.problem);
+    assert!(
+        run.problem.contains("the limit of 200 messages"),
+        "{}",
+        run.problem
+    );
     let error = play(&mut control, "run-1", None, None).unwrap_err();
     assert_eq!(error.code, Code::FailedPrecondition);
     assert!(error.message.contains(&run.problem), "{error}");
@@ -627,7 +656,7 @@ fn a_run_with_too_much_under_way_fails() {
     };
     assert_eq!(events(&control, &request).len() as u64, run.events);
     let mut stream = control
-        .subscribe("StreamEvents", &request.encode_to_vec())
+        .subscribe("StreamLabeledEvents", &request.encode_to_vec())
         .unwrap();
     while let Next::Answer(_) = control.next(&mut stream).unwrap() {}
     assert_eq!(control.next(&mut stream), Ok(Next::End));
@@ -635,8 +664,7 @@ fn a_run_with_too_much_under_way_fails() {
 
 #[test]
 fn as_much_as_the_limit_may_be_under_way() {
-    // How much waits when a run fails because of this limit.
-    let too_much = |waiting| {
+    let is_enough = |waiting| {
         let mut control = Control::new(Limits {
             waiting,
             ..Limits::default()
@@ -645,14 +673,16 @@ fn as_much_as_the_limit_may_be_under_way() {
         play(&mut control, "run-1", None, None).unwrap();
         advance(&mut control, 100_000);
         let run = get(&mut control, "run-1").unwrap();
-        let count = run.problem.split(' ').next()?.parse::<u32>().ok()?;
-        assert!(count > waiting, "{}", run.problem);
-        Some(count)
+        let problem = match run.state() {
+            RunState::Ended => String::new(),
+            _ => {
+                format!("the run has reached the limit of {waiting} messages and timers that wait")
+            }
+        };
+        assert_eq!(run.problem, problem);
+        problem.is_empty()
     };
-    let mut limit = 1;
-    while let Some(count) = too_much(limit) {
-        limit = count;
-    }
+    let limit = (1..1000).find(|limit| is_enough(*limit)).unwrap();
     assert!(limit > 1, "no limit was too low");
 }
 
@@ -672,14 +702,18 @@ fn restoring_a_run_with_too_much_under_way_fails() {
     advance(&mut control, 1000);
     let run = get(&mut control, "run-1").unwrap();
     assert_eq!(run.state(), RunState::Failed);
-    assert!(run.problem.contains("the limit is 1"), "{}", run.problem);
+    assert!(
+        run.problem.contains("the limit of 1 messages"),
+        "{}",
+        run.problem
+    );
 }
 
 /// One input can lead to thousands of packets, so the number of inputs alone says little.
 #[test]
 fn a_burst_of_packets_does_not_keep_anybody_waiting() {
     let mut control = Control::default();
-    let traffic = "traffic: {every: 1s, uplink: {packets: 5000, octets: 100}}, real_packets: 100%";
+    let traffic = "traffic: {app: {every: {each_time: {average: 1s}}, uplink: {packets: 5000, octets: 100}}}, real_packets: 100%";
     let groups = format!(
         "groups:\n  a: {{count: 20, first_supi: imsi-999700000000901, gnbs: [gnb-1], \
          open_session_after: 100ms, {traffic}}}\ntimeline:\n  a: {{at: 0s, who: a, do: register}}\n"
@@ -811,7 +845,7 @@ fn nothing_fits(control: &mut Control, scenario: &str) -> Vec<StreamEventsRespon
         stop_at_newest: false,
         ..all(&run)
     };
-    let stream = control.subscribe("StreamEvents", &request.encode_to_vec());
+    let stream = control.subscribe("StreamLabeledEvents", &request.encode_to_vec());
     let mut stream = stream.unwrap();
     play(control, &run, None, None).unwrap();
     let mut answers = Vec::new();
@@ -852,7 +886,7 @@ fn long_lists_are_refused() {
             ..EventFilter::default()
         });
         let subscribe = |request: StreamEventsRequest| {
-            let stream = control.subscribe("StreamEvents", &request.encode_to_vec());
+            let stream = control.subscribe("StreamLabeledEvents", &request.encode_to_vec());
             stream.map(|_| ())
         };
         [nodes.map(|_| ()), subscribe(by_node), subscribe(by_name)]
@@ -922,7 +956,7 @@ fn a_stream_goes_on_from_its_cursor() {
     // Without `stop_at_newest`, it waits.
     request.stop_at_newest = false;
     let mut stream = control
-        .subscribe("StreamEvents", &request.encode_to_vec())
+        .subscribe("StreamLabeledEvents", &request.encode_to_vec())
         .unwrap();
     assert_eq!(control.next(&mut stream), Ok(Next::Wait));
     play(&mut control, "run-1", None, None).unwrap();
@@ -1132,7 +1166,7 @@ fn every_call_of_the_definition_is_answered() {
     let files = prost_types::FileDescriptorSet::decode(DEFINITION).unwrap();
     let services = files.file.iter().flat_map(|file| &file.service);
     let methods: Vec<_> = services.flat_map(|service| &service.method).collect();
-    assert_eq!(methods.len(), 14);
+    assert_eq!(methods.len(), 17);
     let mut control = Control::default();
     for method in methods {
         assert!(!method.client_streaming());
@@ -1190,7 +1224,14 @@ fn save(control: &mut Control, run: &str) -> Result<String, Error> {
 }
 
 fn restore(control: &mut Control, snapshot: String) -> Result<Run, Error> {
-    call(control, "RestoreRun", &RestoreRunRequest { snapshot })
+    call(
+        control,
+        "RestoreRun",
+        &RestoreRunRequest {
+            snapshot,
+            ..RestoreRunRequest::default()
+        },
+    )
 }
 
 fn fork(control: &mut Control, run: &str) -> Result<Run, Error> {
@@ -1750,5 +1791,12 @@ fn without_room_for_events_a_run_goes_the_same_way() {
         get(&mut control, "run-1").unwrap()
     });
     assert!(ends[0].events > 100, "{:?}", ends[0]);
-    assert_eq!(ends[1], ends[0]);
+    let limits = ends[0].limits;
+    assert_eq!(
+        Run {
+            limits,
+            ..ends[1].clone()
+        },
+        ends[0]
+    );
 }

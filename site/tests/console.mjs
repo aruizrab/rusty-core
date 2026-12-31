@@ -102,12 +102,12 @@ async function visit() {
     if (address() !== "?run=one-ping") failures.push(`the address does not name the open scenario: ${address()}`);
     // The file of this scenario comes only when another one is open.
     button("Open another").click();
-    await until("the start page is not there", () => button("Write your own"));
+    await until("the start page is not there", () => button("Start with nothing"));
     if (address() !== "") failures.push(`the address still names a scenario after it was closed: ${address()}`);
     [...page.querySelectorAll("button")].find((one) => one.innerText.startsWith("Things go wrong")).click();
     await until("it does not say that it starts", () => button("Cancel"));
     button("Cancel").click();
-    await until("the start page did not come back", () => button("Write your own"));
+    await until("the start page did not come back", () => button("Start with nothing"));
     [...page.querySelectorAll("button")].find((one) => one.innerText.startsWith("One phone")).click();
     await until("the other scenario did not start", () => button("Play"));
     await fetch("/release", { method: "POST" });
@@ -119,7 +119,7 @@ async function visit() {
 
     // Whoever opens this one wants to see something go wrong, and does not know yet where to look.
     button("Open another").click();
-    await until("the start page is not there", () => button("Write your own"));
+    await until("the start page is not there", () => button("Choose files"));
     [...page.querySelectorAll("button")].find((one) => one.innerText.startsWith("Things go wrong")).click();
     await until("the scenario with faults did not start", () => button("Run until"));
     button("Run until").click();
@@ -132,9 +132,35 @@ async function visit() {
     button("Look in the whole network").click();
     await until("it does not show the whole network", () => page.querySelector(".phones .entry[aria-current=true]").innerText.includes("Whole network"));
 
+    // The line under a resting mouse is highlighted, also when the view moves below it.
+    const sheet = page.querySelector(".sheet");
+    const underIt = () => page.querySelector(".grip.under")?.dataset.line;
+    const [spot, line] = [...page.querySelectorAll(".grip")].map((one) => {
+      const { left, top, width, height } = one.getBoundingClientRect();
+      const at = { clientX: left + width / 2, clientY: top + height / 2 };
+      return [at, page.elementFromPoint(at.clientX, at.clientY)?.closest(".grip")?.dataset.line];
+    }).find(([, line]) => line) ?? [];
+    sheet.dispatchEvent(new frame.contentWindow.PointerEvent("pointermove", { ...spot, pointerType: "mouse", bubbles: true }));
+    await until(`the line ${line} is not highlighted`, () => line && underIt());
+    // It moves along when the view is dragged, and is highlighted again once the button is up.
+    const drag = (type, by, buttons) => sheet.dispatchEvent(new frame.contentWindow.PointerEvent(type, {
+      clientX: spot.clientX + by, clientY: spot.clientY + by, pointerType: "mouse", isPrimary: true, buttons, bubbles: true }));
+    // The browser knows no such pointer.
+    sheet.setPointerCapture = () => {};
+    drag("pointerdown", 0, 1);
+    drag("pointermove", 30, 1);
+    await until("a line is highlighted while the view is dragged", () => !underIt());
+    drag("pointerup", 30, 0);
+    await until("no line is highlighted after the view was dragged", underIt);
+    drag("pointermove", 30, 0);
+    for (let step = 0; step < 30; step++) {
+      sheet.dispatchEvent(new frame.contentWindow.KeyboardEvent("keydown", { key: "ArrowDown", shiftKey: true, bubbles: true }));
+    }
+    await until("a line stays highlighted that is no longer under the mouse", () => !underIt());
+
     // The causes of a handover say in a few lines why the phone wanted it, and what repeats can be opened.
     button("Open another").click();
-    await until("the start page is not there", () => button("Write your own"));
+    await until("the start page is not there", () => button("Start with nothing"));
     [...page.querySelectorAll("button")].find((one) => one.innerText.startsWith("Phones on the move")).click();
     await until("the scenario with handovers did not start", () => button("Run until"));
     set(".until select", "handover", "change");
@@ -149,6 +175,25 @@ async function visit() {
     [...page.querySelectorAll(".detail .step.more")].find((one) => /more cause/.test(one.innerText)).click();
     await until("the keys do not go on from the first cause that was hidden", () =>
       page.activeElement === page.querySelectorAll(".detail ol .step")[8]);
+    // What stands above the list explains itself too.
+    const above = [...page.querySelectorAll(".lanes title")].map((one) => one.textContent);
+    if (!above.some((text) => /^amf\nAccess and Mobility Management Function/.test(text))) failures.push(`above the list: ${above}`);
+
+    // The bar has room for all buttons and the name of a live run at each width, and for all of the name in a wide window.
+    button("Open another").click();
+    await until("the start page is not there", () => button("Start with nothing"));
+    [...page.querySelectorAll("button")].find((one) => one.innerText.startsWith("Phones that attack")).click();
+    await until("the scenario with attacks did not start", () => button("Run until"));
+    for (const width of [390, 701, 760, 900, 901, 960, 1000, 1001, 1100, 1101, 1200, 1201, 1280, 1440, 1640, 1641]) {
+      frame.width = width;
+      await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      const { scrollWidth, clientWidth } = page.querySelector(".bar h1");
+      const wide = page.documentElement.scrollWidth;
+      if (wide > width || clientWidth < (width > 900 ? scrollWidth : 70)) {
+        failures.push(`at ${width} px, the page is ${wide} px wide, and the name has ${clientWidth} px and needs ${scrollWidth}`);
+      }
+    }
+    frame.width = 1280;
 
     // A recording from a stranger is text, whatever it says.
     const choose = async (name, content, place = -1) => {
@@ -220,6 +265,18 @@ async function visit() {
     await until("the last event is not chosen", () => /The timer Retry of amf runs out/.test(page.querySelector(".detail h2")?.innerText));
     const steps = page.querySelectorAll(".detail .step").length;
     if (steps > 50 || !page.querySelector(".detail").innerText.includes("And 4,970 other messages.")) failures.push(`the detail shows ${steps} steps`);
+    // What repeats also opens as the last line in sight, below eight others.
+    const ranOut = Array.from({ length: 20 }, (_, nth) => ({ ...at, id: nth, time_ns: nth >> 1, cause: nth ? nth - 1 : undefined,
+      kind: nth % 2 ? "timer_expired" : "timer_set", name: "Report" }));
+    const reports = Array.from({ length: 9 }, (_, nth) => ({ ...at, id: nth + 20, time_ns: 10, cause: nth + 19, kind: "note", name: `Go on ${nth}` }));
+    await choose("events.jsonl", [...ranOut, ...reports].map((event) => `${JSON.stringify(event)}\n`).join(""));
+    await until("the run with a timer that repeats did not open", () => page.body.innerText.includes("19 events"));
+    page.querySelector("[role=listbox]").dispatchEvent(new frame.contentWindow.KeyboardEvent("keydown", { key: "End", bubbles: true }));
+    const ninth = () => page.querySelectorAll(".detail ol .step")[8];
+    await until("the ninth cause is not a timer that repeats", () => /ran out 10 times/.test(ninth()?.innerText));
+    ninth().click();
+    await until("what repeats does not open as the last line", () =>
+      page.activeElement === ninth() && !/ times/.test(ninth().innerText) && /Report/.test(ninth().innerText));
     // Writing this in hexadecimal would take the page a long time.
     await choose("events.jsonl", `${JSON.stringify({ id: 0, time_ns: 0, node: "amf", kind: "sent", octets: "00".repeat(1_000_001) })}\n`);
     await until("the run with a long message did not open", () => page.querySelectorAll(".messages .line").length === 1);
@@ -237,6 +294,25 @@ async function visit() {
     await refuses(/scenario\.yaml is too large for a scenario/);
     button("Open the example").click();
     await until("the example did not open after that", () => button("Play"));
+    // Somebody who does not know the names finds out here, with the keyboard too.
+    const amf = "Access and Mobility Management Function";
+    button("What is what").click();
+    const legend = page.querySelector("dialog[open]");
+    await until("the parts of the network are not explained", () => legend?.innerText.includes(amf));
+    legend.scrollTo(0, legend.scrollHeight);
+    legend.close();
+    frame.height = 400;
+    button("What is what").click();
+    await until("the explanations do not begin at their beginning", () =>
+      legend.scrollHeight > legend.clientHeight && legend.scrollTop === 0 && page.activeElement === legend);
+    legend.close();
+    frame.height = 800;
+    const mark = page.querySelector('[data-mark="node amf"]');
+    if (!mark?.querySelector("title").textContent.includes(amf)) failures.push("pointing at the AMF does not say what it is");
+    mark?.dispatchEvent(new frame.contentWindow.KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    await until("the window of the AMF does not say what it is", () => page.querySelector(".card")?.innerText.includes(amf));
+    page.querySelector(".node.phone").dispatchEvent(new frame.contentWindow.KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    await until("the window of a phone does not say what it is", () => /Any device with a SIM/.test(page.querySelector(".card")?.innerText));
   } catch (error) {
     failures.push(error.message);
   }

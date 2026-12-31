@@ -4,13 +4,13 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::slice;
 use std::time::Duration;
 
-use rusty_core_types::PduSessionId;
+use rusty_core_types::{Gather as _, PduSessionId};
 use serde_saphyr::Location;
 
 use super::start::Window;
 use super::timeline::{ActionWord, For, StepFile};
 use super::{DEFAULT_SESSION, File, Problems};
-use crate::{Name, Spread};
+use crate::{Name, ProfileName, Spread};
 
 /// The most rounds of a step that are looked at one by one. If there are more, anything goes for
 /// the others.
@@ -113,7 +113,7 @@ struct Possible {
 type Steps<'a> = Vec<((&'a StepFile, Window), Part)>;
 
 /// The steps of each phone and group, also of those of a group with one of its profiles.
-type StepsBy<'a> = BTreeMap<(&'a Name, Option<&'a Name>), Steps<'a>>;
+type StepsBy<'a> = BTreeMap<(&'a Name, Option<&'a ProfileName>), Steps<'a>>;
 
 /// Reports what a phone cannot do because of its steps before that, such as to leave a network in
 /// which it is not. A step for some of many is wrong only if none of them could do it, because the
@@ -159,7 +159,8 @@ pub(super) fn check(file: &File, problems: &mut Problems) {
         let steps = steps.flat_map(|(step, part)| Planned::rounds(step, part, end));
         let portions = file.portions_of(who, profile.map_or_default(slice::from_ref));
         let mut portions = portions.iter();
-        let opens_by_itself = portions.any(|portion| portion.keys.open_session_after.is_some());
+        let opens_by_itself =
+            portions.any(|portion| portion.count > 0 && portion.keys.open_session_after.is_some());
         let who = match profile {
             Some(profile) => format!("{who} with the profile {profile}"),
             None => who.to_string(),
@@ -190,7 +191,7 @@ pub(super) fn check(file: &File, problems: &mut Problems) {
 fn steps_of<'a>(
     file: &'a File,
     windows: &BTreeMap<&'a Name, Window>,
-    mixes: &BTreeMap<&'a Name, Vec<&'a Name>>,
+    mixes: &BTreeMap<&'a Name, Vec<&'a ProfileName>>,
 ) -> Option<(StepsBy<'a>, Steps<'a>)> {
     // Phones of a group with different profiles can have different steps, so each profile counts
     // alone. Without a profile, a mixed group is there only for its phones that have steps of their
@@ -234,11 +235,21 @@ fn steps_of<'a>(
                 most,
             };
             before = before.saturating_add(count);
-            let profiles = &members.of.profiles;
+            let filter = &members.of.filter;
+            // A profile can have none of the contracts.
+            let chosen = (!filter.contracts.is_empty()).then(|| {
+                let portions = file.portions_for(who, filter).into_iter();
+                let names = portions.filter_map(|portion| portion.name);
+                names.gather::<BTreeSet<_>>()
+            });
+            let is_chosen = |profile| match &chosen {
+                Some(chosen) => chosen.contains(profile),
+                None => filter.profiles.is_empty() || filter.profiles.contains(profile),
+            };
             let mix = mixes.get(who).map_or(&[][..], Vec::as_slice);
             let mut is_for_all = true;
             for &profile in mix {
-                if profiles.is_empty() || profiles.contains(profile) {
+                if is_chosen(profile) {
                     let own = by_who.entry((who, Some(profile))).or_default();
                     own.push(((step, window), part));
                 } else {
@@ -259,7 +270,7 @@ fn steps_of<'a>(
 }
 
 /// The profiles of each group that names several, without those that no phone gets.
-fn mixes(file: &File) -> BTreeMap<&Name, Vec<&Name>> {
+fn mixes(file: &File) -> BTreeMap<&Name, Vec<&ProfileName>> {
     let groups = file
         .groups
         .iter()
@@ -268,7 +279,7 @@ fn mixes(file: &File) -> BTreeMap<&Name, Vec<&Name>> {
         let parts = group.parts.iter().filter(|part| part.count > 0);
         (name, parts.map(|part| &part.name).collect())
     });
-    mixes.collect()
+    mixes.gather()
 }
 
 fn place(at: Location) -> (u64, u64) {
@@ -390,6 +401,12 @@ impl Possible {
                 }
                 (!was_open).then(no_session)
             }
+            ActionWord::HandOver if !self.is_registered => Some(format!(
+                "{who} is not registered, so no gNB can hand it over"
+            )),
+            ActionWord::HandOver if self.sessions_of_network.is_empty() => Some(format!(
+                "{who} has no data session, and gNBs only hand over phones with one"
+            )),
             // Without a session, there is no answer to a ping, which is worth simulating. And an
             // attacker need not be registered.
             _ => None,

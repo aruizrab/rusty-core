@@ -5,9 +5,9 @@ use alloc::{collections::BTreeMap, vec::Vec};
 use rusty_core_codec::sbi::{
     AnsweredRequests, RequestId,
     namf::{self, Transferred},
-    nsmf::SmContextRef,
+    nsmf::{self, SmContextRef},
 };
-use rusty_core_node::NodeId;
+use rusty_core_node::{NodeId, TimerId};
 use rusty_core_types::{PduSessionId, SmallMap, Snssai, Supi};
 use serde::{Deserialize, Serialize};
 
@@ -51,24 +51,43 @@ impl Route {
     }
 }
 
-/// What an SMF was asked.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+/// What an SMF was asked, and has not answered.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct Question {
     pub smf: NodeId,
-    /// `None` if the SMF was asked for a new context.
-    pub context: Option<SmContextRef>,
-    pub supi: Supi,
-    pub session: PduSessionId,
+    pub topic: Topic,
+    /// The whole request, to repeat it.
+    pub message: nsmf::Message,
+    /// Goes off when it has to be repeated.
+    pub timer: TimerId,
+    pub expiries: u8,
+}
+
+/// What a question to an SMF is about.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) enum Topic {
+    /// It was asked for a new context.
+    Creation(Supi, PduSessionId),
+    /// Something about a session that it has a context for.
+    Update(Supi, PduSessionId, SmContextRef),
+    /// The end of a session that the AMF has forgotten.
+    Release,
 }
 
 /// The sessions of all phones. They outlast the connection of their phone.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct Sessions {
     routes: BTreeMap<Supi, SmallMap<PduSessionId, Route>>,
+    /// The gNBs that could not set a session up when the SMF or the phone last wanted that. Few sessions
+    /// have one, so it takes no memory for the others.
+    failed_at: BTreeMap<Supi, SmallMap<PduSessionId, NodeId>>,
     questions: BTreeMap<RequestId, Question>,
     /// Contexts that are gone already, although the SMF has not named them yet, by the question that
     /// it may answer with one of them.
     pub(crate) gone: BTreeMap<RequestId, Vec<SmContextRef>>,
+    /// The contexts that answered the questions of late, to recognize copies of the answers without a
+    /// look at the sessions of all phones.
+    pub(crate) created: AnsweredRequests<SmContextRef>,
     /// What SMFs had for phones and gNBs, and what became of it.
     pub(crate) transfers: AnsweredRequests<Result<Transferred, namf::Error>>,
 }
@@ -80,10 +99,12 @@ impl Sessions {
 
     /// Replaces the one that the phone had under the same number.
     pub(crate) fn insert(&mut self, supi: Supi, session: PduSessionId, route: Route) {
+        self.was_set_up(supi, session, None);
         self.routes.entry(supi).or_default().insert(session, route);
     }
 
     pub(crate) fn remove(&mut self, supi: Supi, session: PduSessionId) -> Option<Route> {
+        self.was_set_up(supi, session, None);
         let of_phone = self.routes.get_mut(&supi)?;
         let route = of_phone.remove(&session);
         if of_phone.is_empty() {
@@ -135,6 +156,34 @@ impl Sessions {
         Ok(owner)
     }
 
+    /// Remembers how the gNB of the phone did with the setup of a session.
+    pub(crate) fn was_set_up(
+        &mut self,
+        supi: Supi,
+        session: PduSessionId,
+        failed_at: Option<NodeId>,
+    ) {
+        if let Some(gnb) = failed_at.filter(|_| self.route(supi, session).is_some()) {
+            self.failed_at.entry(supi).or_default().insert(session, gnb);
+        } else if let Some(of_phone) = self.failed_at.get_mut(&supi) {
+            of_phone.remove(&session);
+            if of_phone.is_empty() {
+                self.failed_at.remove(&supi);
+            }
+        }
+    }
+
+    /// The sessions that another gNB than this could not set up.
+    pub(crate) fn failed_elsewhere(&self, supi: Supi, gnb: NodeId) -> Vec<(PduSessionId, Owner)> {
+        let of_phone = self.failed_at.get(&supi).into_iter();
+        let failed = of_phone
+            .flat_map(SmallMap::iter)
+            .filter(|&(_, &failed_at)| failed_at != gnb);
+        failed
+            .filter_map(|(&session, _)| Some((session, self.route(supi, session)?.owner()?)))
+            .collect()
+    }
+
     /// Whether any phone has this session.
     pub(crate) fn has(&self, owner: Owner) -> bool {
         let mut routes = self.routes.values().flat_map(SmallMap::values);
@@ -150,6 +199,18 @@ impl Sessions {
         of_smf.collect()
     }
 
+    /// Those that any SMF has a context for, with their slice and what this SMF calls them.
+    pub(crate) fn contexts(
+        &self,
+    ) -> impl Iterator<Item = (Supi, PduSessionId, Snssai, NodeId, SmContextRef)> {
+        self.routes.iter().flat_map(|(&supi, of_phone)| {
+            of_phone.iter().filter_map(move |(&session, route)| {
+                let Owner { smf, context } = route.owner()?;
+                Some((supi, session, route.slice, smf, context))
+            })
+        })
+    }
+
     /// Those that any SMF has a context for.
     pub(crate) fn known(&self) -> impl Iterator<Item = (Supi, PduSessionId)> {
         self.routes.iter().flat_map(|(supi, of_phone)| {
@@ -161,12 +222,18 @@ impl Sessions {
     /// The questions about sessions that this SMF has not answered yet.
     pub(crate) fn open_updates(&self, smf: NodeId) -> Vec<RequestId> {
         let open = self.questions.iter();
-        let open = open.filter(|(_, asked)| asked.smf == smf && asked.context.is_some());
+        let open =
+            open.filter(|(_, asked)| asked.smf == smf && matches!(asked.topic, Topic::Update(..)));
         open.map(|(id, _)| *id).collect()
     }
 
     pub(crate) fn asked(&mut self, id: RequestId, question: Question) {
         self.questions.insert(id, question);
+    }
+
+    /// A question that an SMF has not answered yet.
+    pub(crate) fn question(&mut self, id: RequestId) -> Option<&mut Question> {
+        self.questions.get_mut(&id)
     }
 
     /// What this SMF answers. Each question has one answer.

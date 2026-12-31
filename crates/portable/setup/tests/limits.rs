@@ -20,6 +20,7 @@ use rusty_core_setup::{
     Timer,
 };
 use rusty_core_sim::Sim;
+use rusty_core_types::Random;
 
 const MOVING: &str = include_str!("../../../../scenarios/moving-phones.yaml");
 const EXAMPLE: &str = include_str!("../../../../scenarios/traffic.yaml");
@@ -199,12 +200,11 @@ fn without_a_number_nothing_changes() {
 
 #[test]
 fn a_delay_alone_moves_every_message() {
-    let delay = Duration::from_millis(4);
     let (radio, simulation) = run(Some(CellLimits {
-        delay,
+        delay: Random::Fixed(4_000_000),
         ..CellLimits::default()
     }));
-    assert_eq!(radio.longest, [delay; 2]);
+    assert_eq!(radio.longest, [Duration::from_millis(4); 2]);
     assert_eq!(radio.dropped, Amount::default());
     assert_registered(&simulation);
 }
@@ -277,7 +277,7 @@ fn in_a_cell_with_much_room_nobody_waits_for_long() {
     let (radio, simulation) = run(Some(CellLimits {
         downlink: megabits(100_000),
         uplink: megabits(100_000),
-        delay: Duration::ZERO,
+        delay: Random::Fixed(0),
         queue: Some(100_000_000),
         phones: None,
     }));
@@ -292,7 +292,7 @@ fn a_cell_that_is_too_small_gets_full() {
     let limits = CellLimits {
         downlink: megabits(3),
         uplink: megabits(5),
-        delay: Duration::from_millis(4),
+        delay: Random::Fixed(4_000_000),
         queue: Some(100_000),
         phones: None,
     };
@@ -330,10 +330,10 @@ fn phones_that_move_take_along_what_waits() {
     // More than a cell can carry when the bus is far away from it.
     let traffic = "speed: 120km/h
     traffic:
-      every: 500ms
-      timing: steady
-      uplink: {packets: 50, octets: 1000}
-      downlink: {packets: 100, octets: 1300}
+      app:
+        every: 500ms
+        uplink: {packets: 50, octets: 1000}
+        downlink: {packets: 100, octets: 1300}
     real_packets: \"40%\"";
     let yaml = MOVING.replace("speed: 50km/h", traffic);
     let mut simulation = of_scenario(
@@ -341,7 +341,7 @@ fn phones_that_move_take_along_what_waits() {
         Some(CellLimits {
             downlink: megabits(20),
             uplink: megabits(8),
-            delay: Duration::from_millis(4),
+            delay: Random::Fixed(4_000_000),
             queue: Some(1_000_000),
             phones: None,
         }),
@@ -376,10 +376,10 @@ fn phones_that_move_take_along_what_waits() {
 fn an_old_copy_takes_nothing_back() {
     let traffic = "speed: 120km/h
     traffic:
-      every: 500ms
-      timing: steady
-      uplink: {packets: 50, octets: 1000}
-      downlink: {packets: 100, octets: 1300}
+      app:
+        every: 500ms
+        uplink: {packets: 50, octets: 1000}
+        downlink: {packets: 100, octets: 1300}
     real_packets: \"40%\"";
     let copies = "timeline:\n  twice: {at: 0s, do: duplicate, by: 20s, \
                   who: {interface: radio, to: middle}}";
@@ -390,7 +390,7 @@ fn an_old_copy_takes_nothing_back() {
     let limits = CellLimits {
         downlink: megabits(20),
         uplink: megabits(8),
-        delay: Duration::from_millis(4),
+        delay: Random::Fixed(4_000_000),
         queue: Some(1_000_000),
         phones: None,
     };
@@ -442,10 +442,14 @@ fn a_gnb_that_restarts_loses_what_waits_in_its_cell() {
         "timeline:",
         "timeline:\n  crash: {at: 15s, do: restart, who: gnb-1}",
     );
-    assert_ne!(yaml, EXAMPLE);
+    // Five times as much as the cell can carry.
+    let yaml = yaml.replace(
+        "open_session_after: 500ms}",
+        "open_session_after: 500ms, traffic: {app: {every: 4s, uplink: {packets: 1, octets: 100}}}}",
+    );
     let limits = CellLimits {
         downlink: megabits(1),
-        delay: Duration::from_millis(4),
+        delay: Random::Fixed(4_000_000),
         queue: Some(2_000_000),
         ..CellLimits::default()
     };
@@ -458,7 +462,7 @@ fn a_gnb_that_restarts_loses_what_waits_in_its_cell() {
     let before: Vec<_> = radio.under_way.keys().copied().collect();
     simulation
         .sim
-        .run_until(CRASH.after(limits.delay), &mut radio);
+        .run_until(CRASH.after(Duration::from_millis(4)), &mut radio);
     assert!(!before.iter().any(|id| radio.under_way.contains_key(id)));
     simulation.sim.run_until(END, &mut radio);
     let under_way = radio.under_way.values().map(|(_, amount)| *amount);
@@ -525,7 +529,7 @@ fn what_waits_from_a_phone_that_is_let_go_is_not_sent() {
         let limits = CellLimits {
             downlink,
             uplink: megabits(1),
-            delay: Duration::from_millis(4),
+            delay: Random::Fixed(4_000_000),
             queue: Some(2_000_000),
             phones: None,
         };
@@ -550,7 +554,7 @@ fn a_saved_run_goes_on_as_the_original() {
     let limits = CellLimits {
         downlink: megabits(5),
         uplink: megabits(5),
-        delay: Duration::from_millis(4),
+        delay: Random::Fixed(4_000_000),
         queue: Some(1_000_000),
         phones: Some(40),
     };
@@ -586,7 +590,7 @@ fn nobody_is_let_go_before_everything_is_sent() {
         )
         .replace(
             "{packets: 2, octets: 200}",
-            "{packets: 2, octets: 200}\n      downlink: {packets: 100, octets: 1300}",
+            "{packets: 2, octets: 200}\n        downlink: {packets: 100, octets: 1300}",
         )
         .replace("every: 5s", "every: 20s");
     // Each answer to a meter takes 3.5 seconds, if nobody else wants anything.

@@ -1,7 +1,8 @@
 //! Sets up a session that passes several UPFs (TS 23.501 §4.2.7, N9), from the one at the data network
 //! to the one at the gNB, because each has to know the tunnel of the next one to send there.
 
-use alloc::vec::Vec;
+use alloc::{collections::BTreeMap, vec::Vec};
+use core::net::Ipv4Addr;
 
 use rusty_core_codec::{
     nas::sm::SmCause,
@@ -49,6 +50,17 @@ impl DataSession {
     }
 
     /// All that the session has in UPFs. Nothing is left of it here.
+    /// All that it has in UPFs, that at the gNB first.
+    pub(super) fn planes(&self) -> impl Iterator<Item = Seid> + use<'_> {
+        let behind = self.chain.iter().flat_map(|chain| &chain.behind);
+        self.user_plane.into_iter().chain(behind.rev().copied())
+    }
+
+    /// The address of the phone.
+    pub(super) fn address_in(&self, planes: &BTreeMap<Seid, UserPlane>) -> Option<Ipv4Addr> {
+        planes.get(&self.anchor()?)?.address
+    }
+
     pub(super) fn take_planes(&mut self) -> impl Iterator<Item = Seid> + use<> {
         let behind = self.chain.take().map(|chain| chain.behind);
         let first = self.user_plane.take();
@@ -76,7 +88,7 @@ impl Smf {
         if let Some(earlier) = earlier {
             chain.connecting += 1;
             let is_asked = rules::tunnel_between(created).is_some_and(|tunnel| {
-                let change = PlaneChange::Towards(tunnel, false);
+                let change = PlaneChange::TowardsUpf(tunnel);
                 self.change_plane(earlier, change, ctx).is_ok()
             });
             if !is_asked {
@@ -97,9 +109,18 @@ impl Smf {
             Err(_) => return self.user_plane_failed(id, SmCause::InsufficientResources, ctx),
         };
         let plane = self.data_sessions.user_planes.get(&seid);
-        if let Some(UserPlane { slice, dnn, .. }) = plane.cloned() {
+        if let Some(UserPlane {
+            supi,
+            session,
+            slice,
+            dnn,
+            ..
+        }) = plane.cloned()
+        {
             let plane = UserPlane {
                 context: Some(id),
+                supi,
+                session,
                 slice,
                 dnn,
                 address: None,

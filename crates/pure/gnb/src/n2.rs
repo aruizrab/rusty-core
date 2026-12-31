@@ -7,9 +7,9 @@ use rusty_core_codec::ngap::{
     DownlinkNasTransport, ErrorIndication, HandoverCancel, HandoverNotify,
     HandoverPreparationFailure, InitialContextSetupFailure, InitialContextSetupRequest,
     InitialContextSetupResponse, InitialUeMessage, Message as Ngap, NgReset, NgSetupFailure,
-    NgSetupResponse, Paging, RanUeNgapId, Received, TimeToWait, TriggeringMessage,
-    UeContextReleaseCommand, UeContextReleaseComplete, UeContextReleaseRequest, UeNgapIds,
-    UplinkNasTransport, UplinkRanStatusTransfer,
+    NgSetupResponse, Paging, PduSessionResourceModifyIndication, RanUeNgapId, Received, TimeToWait,
+    TriggeringMessage, UeContextReleaseCommand, UeContextReleaseComplete, UeContextReleaseRequest,
+    UeNgapIds, UplinkNasTransport, UplinkRanStatusTransfer,
 };
 use rusty_core_crypto::key::KGnb;
 
@@ -45,6 +45,9 @@ impl Gnb {
                 return;
             }
         };
+        if self.keeps_for_resting(&message, octets, ctx) {
+            return;
+        }
         match message {
             Ngap::NgSetupResponse(response) if self.setup == Setup::Requested => {
                 self.accepted(response, ctx);
@@ -75,6 +78,11 @@ impl Gnb {
             Ngap::PduSessionResourceReleaseCommand(command) => {
                 self.release_sessions(command, ignored, ctx);
             }
+            Ngap::PduSessionResourceModifyConfirm(answer) => {
+                let ids = (Some(answer.amf_ue_id), Some(answer.ran_ue_id));
+                self.core_answers(&answer, ctx);
+                self.report_ignored(ids, ignored, ctx);
+            }
             Ngap::HandoverCommand(command) => {
                 let ids = (Some(command.amf_ue_id), Some(command.ran_ue_id));
                 self.handover_commanded(&command, ctx);
@@ -98,10 +106,8 @@ impl Gnb {
             // The gNB does not number packets, so it has no use for the status (TS 38.413 §8.4.7).
             Ngap::DownlinkRanStatusTransfer(status) => {
                 let ids = (Some(status.amf_ue_id), Some(status.ran_ue_id));
-                if self
-                    .identify(status.amf_ue_id, status.ran_ue_id, ctx)
-                    .is_some()
-                {
+                let known = self.identify(status.amf_ue_id, status.ran_ue_id, ctx);
+                if known.is_some() {
                     self.report_ignored(ids, ignored, ctx);
                 }
             }
@@ -159,6 +165,10 @@ impl Gnb {
             Ngap::HandoverCancel(message) => {
                 let ids = (Some(message.amf_ue_id), Some(message.ran_ue_id));
                 self.refuse(HandoverCancel::PROCEDURE_CODE, ids, ctx);
+            }
+            Ngap::PduSessionResourceModifyIndication(message) => {
+                let ids = (Some(message.amf_ue_id), Some(message.ran_ue_id));
+                self.refuse(PduSessionResourceModifyIndication::PROCEDURE_CODE, ids, ctx);
             }
             Ngap::InitialUeMessage(message) => {
                 let ids = (None, Some(message.ran_ue_id));
@@ -285,6 +295,7 @@ impl Gnb {
             self.send_n2(failure, ctx);
             return;
         };
+        self.note_assistance(ran_ue_id, request.assistance.as_ref(), request.reports);
         if self.config.has_xn() {
             let context = Context::new(
                 request.guami,
@@ -351,6 +362,14 @@ impl Gnb {
             self.first_message_failed(error, ctx);
             return;
         }
+        // The AMF has the phone at its new gNB already. That one ends what is left here, once it has
+        // the packets that still come.
+        if error
+            .ran_ue_id
+            .is_some_and(|id| self.handovers.has_left(id))
+        {
+            return;
+        }
         self.release_named(
             (error.amf_ue_id, error.ran_ue_id),
             ReleaseReason::Mismatch,
@@ -382,14 +401,23 @@ impl Gnb {
         ran_id: RanUeNgapId,
         ctx: &mut Ctx<'_>,
     ) -> Option<Connection> {
-        let found = self.connections.identify(amf_id, ran_id);
-        match found {
-            Ok(connection) => {
-                if connection.phone.is_some() {
-                    self.use_connection(ran_id, ctx);
-                }
-                Some(connection)
-            }
+        let connection = self.find_named(amf_id, ran_id, ctx)?;
+        if connection.phone.is_some() {
+            self.use_connection(ran_id, ctx);
+        }
+        Some(connection)
+    }
+
+    /// The same for a message that says nothing to the phone and nothing about what it does, so that a
+    /// quiet phone stays quiet.
+    pub(crate) fn find_named(
+        &mut self,
+        amf_id: AmfUeNgapId,
+        ran_id: RanUeNgapId,
+        ctx: &mut Ctx<'_>,
+    ) -> Option<Connection> {
+        match self.connections.identify(amf_id, ran_id) {
+            Ok(connection) => Some(connection),
             Err(cause) => {
                 self.wrong_phone((Some(amf_id), Some(ran_id)), cause, ctx);
                 None
