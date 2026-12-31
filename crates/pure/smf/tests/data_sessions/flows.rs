@@ -65,7 +65,7 @@ fn until(number: u64, key: u32, threshold: u64) -> Monitoring {
 }
 
 /// How the UPF treats some packets.
-#[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 struct Treatment {
     is_uplink: bool,
     /// The filters. The ordinary flow has none.

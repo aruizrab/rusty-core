@@ -206,7 +206,7 @@ impl Contracts {
 }
 
 /// Who shares the parts of one mix among those that came into the run together.
-#[derive(PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
 enum Sharers<'a> {
     /// The phones of this group.
     Group(&'a Name),
