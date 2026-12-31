@@ -82,6 +82,10 @@ struct Progress {
     /// `None` if the stream does not run or is hidden, or if there are no more bursts. If the host sends by itself,
     /// it is the time to [look](Phone::order_again) whether something came.
     next: Option<TimerId>,
+    /// How often it doubled the time to look, because something came late.
+    patience: u8,
+    /// What had arrived for its line when it was ordered last.
+    heard: u64,
     /// Its place in [`OwnTraffic::lines`], as long as it is shown.
     line: u8,
     /// How often it was ordered or ended since it runs.
@@ -152,6 +156,9 @@ struct Ending {
 /// Whether a phone told a host that a stream has ended.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 enum Told {
+    /// It need not know, because the phone wants the stream and is about to order it anew. If a change comes
+    /// before that, it has to.
+    Unneeded,
     /// It does when the data session is open.
     NotYet,
     /// It is about to.
@@ -167,8 +174,9 @@ enum Told {
 /// our choice.
 const STILL_COMES: Duration = Duration::from_secs(1);
 
-/// How long after the first burst of a stream is due a phone waits for it before it orders the stream anew. Nothing
-/// takes as long that is not lost. This is our choice.
+/// How long after the first burst of a stream is due a phone waits for it before it orders the stream anew. If
+/// something of an earlier order came meanwhile, the way may only be slow, and it waits twice as long the next time.
+/// This is our choice.
 const NOTHING_CAME: Duration = Duration::from_secs(10);
 
 /// How many numbers a phone leaves out if it orders a stream anew before it has counted all of the old
@@ -200,6 +208,8 @@ impl Layer {
                 runs: false,
                 place: Place::default(),
                 next: None,
+                patience: 0,
+                heard: 0,
                 line,
                 revision: 0,
                 ordered: None,
@@ -392,6 +402,7 @@ impl Progress {
         self.runs = false;
         self.place = Place::default();
         self.revision = 0;
+        self.patience = 0;
         self.key.turn = self.key.turn.saturating_add(1);
         if let Some(next) = self.next.take() {
             ctx.cancel_timer(next);
@@ -422,10 +433,18 @@ impl OwnTraffic {
         let mut before = Vec::with_capacity(layer.progress.len());
         for (app, progress) in layer.traffic.apps.iter().zip(layer.progress.iter_mut()) {
             before.push(progress.line);
+            progress.patience = 0;
             if let Some(next) = progress.next.take() {
                 ctx.cancel_timer(next);
             }
             let Some(ordered) = progress.ordered.take() else {
+                // The phone did not get to order it anew, but the host may still go by the old order.
+                let stream = progress.key.stream;
+                for ending in &mut self.ending {
+                    if ending.schedule.key.stream == stream && ending.told == Told::Unneeded {
+                        ending.told = Told::NotYet;
+                    }
+                }
                 continue;
             };
             if let Some((_, timer)) = ordered.rest {
@@ -436,27 +455,12 @@ impl OwnTraffic {
             }
             let line = self.lines.get_mut(usize::from(progress.line));
             let packets = ordered.take_back(line, &mut self.counts, ctx.now());
-            let revision = ordered.schedule.revision.saturating_add(1);
+            let whose = (app.session, layer.traffic.host, progress.line);
+            let ending = Ending::new(whose, ordered.schedule, (Told::NotYet, packets), now);
             if progress.runs {
-                progress.revision = revision.saturating_add(1);
+                progress.revision = ending.schedule.revision.saturating_add(1);
             }
-            let stream = ordered.schedule.key.stream;
-            self.ending
-                .retain(|ending| ending.schedule.key.stream != stream);
-            self.ending.push(Ending {
-                session: app.session,
-                host: layer.traffic.host,
-                line: progress.line,
-                schedule: Schedule {
-                    start: now,
-                    until: now,
-                    burst: 0,
-                    revision,
-                    ..ordered.schedule
-                },
-                told: Told::NotYet,
-                packets,
-            });
+            ending.replace_in(&mut self.ending);
         }
         before
     }
@@ -505,6 +509,39 @@ impl OwnTraffic {
     fn take_left(&mut self, number: u64) -> Option<Left> {
         let place = self.left.iter().position(|left| left.number == number)?;
         Some(self.left.swap_remove(place))
+    }
+}
+
+impl Ending {
+    /// The end of what was ordered like this.
+    fn new(
+        (session, host, line): (PduSessionId, Ipv4Addr, u8),
+        ordered: Schedule,
+        (told, packets): (Told, Range<u64>),
+        now: Duration,
+    ) -> Self {
+        let schedule = Schedule {
+            start: now,
+            until: now,
+            burst: 0,
+            revision: ordered.revision.saturating_add(1),
+            ..ordered
+        };
+        Self {
+            session,
+            host,
+            line,
+            schedule,
+            told,
+            packets,
+        }
+    }
+
+    /// Takes the place of an earlier end of the same stream.
+    fn replace_in(self, all: &mut Vec<Self>) {
+        let stream = self.schedule.key.stream;
+        all.retain(|ending| ending.schedule.key.stream != stream);
+        all.push(self);
     }
 }
 
@@ -609,7 +646,8 @@ impl Phone {
     fn start_stream(&mut self, stream: u8, ctx: &mut Ctx<'_>) {
         let Some(own) = &mut self.traffic else { return };
         let shown = own.shown;
-        let layer = own.layer_mut();
+        let layer = own.changes.last_mut();
+        let layer = layer.map_or(&mut own.own, |(_, layer)| layer);
         let until = layer.traffic.until;
         let Some((app, progress)) = layer.get(stream) else {
             return;
@@ -619,12 +657,17 @@ impl Phone {
         } else {
             let (session, burst) = (app.session, progress.place.burst);
             let at = progress.next_burst(app);
+            let line = own.lines.get(usize::from(progress.line));
+            let heard = line.map_or(0, |line| line.arrivals.end());
             // Without a change, it is an order as any other, and what gets lost is lost.
             if shown > 0
                 && at < until
                 && let Some(progress) = layer.progress.get_mut(usize::from(stream))
             {
-                let wait = at.since(ctx.now()).saturating_add(NOTHING_CAME);
+                let patience = 1_u32.checked_shl(progress.patience.into());
+                let patience = NOTHING_CAME.saturating_mul(patience.unwrap_or(u32::MAX));
+                let wait = at.since(ctx.now()).saturating_add(patience);
+                progress.heard = heard;
                 progress.next = Some(ctx.set_timer(wait, Timer::OrderAgain(stream)));
             }
             let due = Due::Burst {
@@ -749,26 +792,36 @@ impl Phone {
         let (shown, first_number) = (own.shown, own.first_number());
         let layer = own.changes.last_mut();
         let layer = layer.map_or(&mut own.own, |(_, layer)| layer);
-        let Some(progress) = layer.progress.get_mut(usize::from(stream)) else {
+        let (Some(app), Some(progress)) = (
+            layer.traffic.apps.get(usize::from(stream)),
+            layer.progress.get_mut(usize::from(stream)),
+        ) else {
             return;
         };
         progress.next = None;
         let line = own.lines.get_mut(usize::from(progress.line));
-        if let Some(ordered) = &progress.ordered {
-            let came = line.as_ref().map_or(0, |line| {
-                let end = line.first.saturating_add(line.arrivals.end());
-                first_number.saturating_add(end)
-            });
-            if came > ordered.schedule.number {
-                return;
-            }
+        let (first, end) = line
+            .as_ref()
+            .map_or((0, 0), |line| (line.first, line.arrivals.end()));
+        let came = first_number.saturating_add(first).saturating_add(end);
+        if (progress.ordered.as_ref()).is_some_and(|ordered| came > ordered.schedule.number) {
+            return;
+        }
+        if end > progress.heard {
+            progress.patience = progress.patience.saturating_add(1);
         }
         if let Some(ordered) = progress.ordered.take() {
             if let Some((_, timer)) = ordered.rest {
                 ctx.cancel_timer(timer);
             }
-            ordered.take_back(line, &mut own.counts, ctx.now());
-            progress.revision = ordered.schedule.revision.saturating_add(1);
+            let packets = ordered.take_back(line, &mut own.counts, ctx.now());
+            // The host may know the old order, and must hear of its end if a change comes before the new one.
+            let whose = (app.session, layer.traffic.host, progress.line);
+            let told = (Told::Unneeded, packets);
+            let now = ctx.now().since(Time::ZERO);
+            let ending = Ending::new(whose, ordered.schedule, told, now);
+            progress.revision = ending.schedule.revision.saturating_add(1);
+            ending.replace_in(&mut own.ending);
         }
         // An order that still waits for a connection would come too late.
         self.unsent.retain_mut(|unsent| {
@@ -969,9 +1022,6 @@ impl Phone {
         if schedule.count(schedule.beginning()).0 == Amount::default() {
             return;
         }
-        // The end of what it had ordered before is not worth a word any more.
-        own.ending
-            .retain(|ending| ending.schedule.key.stream != progress.key.stream);
         let (number, name) = (progress.line, Arc::clone(&app.name));
         let order = Order {
             source,
@@ -983,6 +1033,9 @@ impl Phone {
         if self.count_sent(number, sent, None)
             && let Some(own) = &mut self.traffic
         {
+            // The end of what it had ordered before is not worth a word any more.
+            own.ending
+                .retain(|ending| ending.schedule.key.stream != schedule.key.stream);
             own.count(stream, (schedule, ctx.now()), schedule.beginning(), ctx);
             ctx.emit(|| Event::TrafficOrdered {
                 session,
@@ -1069,7 +1122,7 @@ impl Phone {
         let is_time = match ending.told {
             Told::Failed => true,
             Told::At(told) => ctx.now().since(told) >= STILL_COMES,
-            Told::NotYet | Told::Due => false,
+            Told::Unneeded | Told::NotYet | Told::Due => false,
         };
         if is_time {
             ending.told = Told::Due;

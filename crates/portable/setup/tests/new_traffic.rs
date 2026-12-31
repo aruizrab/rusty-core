@@ -322,6 +322,9 @@ fn a_phone_repeats_an_end_that_got_lost() {
     assert!(log.pushed.iter().all(|at| *at <= end));
 }
 
+/// A stream that has nothing to send before the run ends.
+const NOT_YET: &str = "own: {every: 400s, uplink: {packets: 1, octets: 100}}";
+
 /// Runs a single phone with these streams of its own, this timer and these steps, also with faults. Returns
 /// what would be wrong without them, too.
 fn run_one(own: &str, idle: &str, steps: &str) -> (Log, Vec<String>) {
@@ -662,5 +665,38 @@ timeline:
         let log = run(own, &step);
         assert_eq!(later(&log), 7, "{own}");
         assert_eq!((log.not_sent, log.unexpected), (4, 0), "{own}");
+    }
+}
+
+/// The host knows the first order, but nothing of it came, so the phone wants to order the stream again and cannot.
+/// If a change ends the stream then, the host still has to stop.
+#[test]
+fn a_host_stops_after_an_order_that_did_not_go_out() {
+    let push = "every: 5s, downlink: {packets: 1, octets: 100}";
+    for new in ["none".to_owned(), format!("{{other: {{{push}}}}}")] {
+        let steps = format!(
+            "  p: {{at: 20s, who: g, do: change_traffic, traffic: {{p: {{{push}}}}}}}
+  lost: {{at: 23s, for: 22s, who: {{interface: n2}}, do: drop}}
+  end: {{at: 40s, who: g, do: change_traffic, traffic: {new}}}
+"
+        );
+        let (log, _) = run_one(NOT_YET, ", inactivity_timer: 2s", &steps);
+        assert_eq!(log.ends.len(), 1, "{new}");
+        let late = log.pushed.iter().filter(|at| **at > 60_000).count();
+        assert_eq!(late, if new == "none" { 0 } else { 47 }, "{new}");
+    }
+}
+
+/// If the way there and back takes longer than the phone waits, it orders a stream again, but not for ever.
+#[test]
+fn a_slow_way_does_not_repeat_a_stream_for_ever() {
+    for (delay, orders) in [(4, 1), (6, 3), (13, 5)] {
+        let steps = format!(
+            "  slow: {{at: 15s, who: {{interface: n3}}, do: delay, by: {delay}s}}
+  p: {{at: 20s, who: g, do: change_traffic, traffic: {{p: {{every: 1s, downlink: {{packets: 1, octets: 100}}}}}}}}
+"
+        );
+        let (log, _) = run_one(NOT_YET, "", &steps);
+        assert_eq!(log.orders, orders, "{delay}");
     }
 }
