@@ -556,6 +556,39 @@ mod first {
         core.refuses(&mut bench);
         let expected = ["other gets end in 105", "other gets end in 5"];
         assert_eq!(upf(&mut bench, end(1)), expected);
+        let expected = ["other gets end in 106", "other gets end in 6"];
+        assert_eq!(upf(&mut bench, end(2)), expected);
+    }
+
+    /// Another phone uses a tunnel with the same number at the third gNB, and that has nothing to do with it.
+    #[test]
+    fn the_right_gnb_hears_that_the_upf_will_not_use_it() {
+        let mut bench = two_phones();
+        other_uses_third(&mut bench, 1, 5);
+        let mut core = Core::default();
+        // Once before, so that the tunnel here is newer than that of the other phone.
+        for (first_id, teid) in [(2, 9), (3, 5)] {
+            add(&mut bench, OTHER_GNB);
+            let answer = with_two(first_id, vec![added(5, teid)]);
+            says(&mut bench, OTHER_GNB, answer);
+            uses_second(&mut bench, &mut core);
+            if first_id == 2 {
+                core.answers(&mut bench);
+            }
+            release(&mut bench, &mut core);
+            says(&mut bench, OTHER_GNB, stopped_as(first_id));
+            if first_id == 2 {
+                core.answers(&mut bench);
+            }
+        }
+        other(&mut bench, end(4));
+        core.refuses(&mut bench);
+        let mut all = bench.gnb().passed_on();
+        let way = all.find(|it| it.phone == Some(PHONE) && it.next == Teid(105));
+        let tunnel = way.unwrap().tunnel.0;
+        drop(all);
+        let expected = ["other gets end in 105", "other gets end in 5"];
+        assert_eq!(upf(&mut bench, end(tunnel)), expected);
     }
 
     /// The UPF uses neither of two that have the sessions one after the other.
@@ -1227,6 +1260,32 @@ mod first {
         let mut core = Core::default();
         core.note(&bench.phone(phone, Uplink::UsesSecond { identity: IDENTITY }));
         core
+    }
+
+    /// The core sends the packets back here, while a third gNB has the session already. So they can still come here
+    /// after those from the second one. That it refuses to use a tunnel with the same number for another phone at
+    /// the third gNB changes nothing.
+    #[test]
+    fn the_end_of_the_second_gnb_is_not_the_last_one_if_the_core_uses_the_tunnel() {
+        let mut bench = two_phones();
+        let mut core = Core::default();
+        add(&mut bench, OTHER_GNB);
+        says(&mut bench, OTHER_GNB, with_two(1, vec![added(5, 5)]));
+        uses_second(&mut bench, &mut core);
+        upf(&mut bench, end(1));
+        core.answers(&mut bench);
+        assert_eq!(release(&mut bench, &mut core)[0], "other,  5:1/4");
+        says(&mut bench, OTHER_GNB, stopped());
+        add(&mut bench, THIRD_GNB);
+        says(&mut bench, THIRD_GNB, with_two(2, vec![added(5, 7)]));
+        uses_second(&mut bench, &mut core);
+        core.answers(&mut bench);
+        other_uses_third(&mut bench, 3, 3).refuses(&mut bench);
+
+        assert_eq!(other(&mut bench, packet(4, 1)), ["third gets 1 in 107"]);
+        assert_eq!(other(&mut bench, end(4)), [""; 0]);
+        assert_eq!(upf(&mut bench, packet(3, 2)), ["third gets 2 in 107"]);
+        assert_eq!(upf(&mut bench, end(3)), ["third gets end in 107"]);
     }
 
     /// Meanwhile, the core refuses to send packets in the new tunnel for good, so the session has its old one again.
