@@ -24,6 +24,7 @@ use rusty_core_codec::{
 };
 use rusty_core_crypto::{TargetCell, key::KGnb};
 use rusty_core_node::{EventKind, NodeId, Observer, RunEvent, Time};
+use rusty_core_radio::{Level, SecondCellEvents};
 use rusty_core_types::{PduSessionId, Qfi, Random};
 use rusty_core_ue::{
     App, Command, Config, Downlink, Event, Message, Misbehavior, Phone, Timer, Traffic, Uplink,
@@ -130,6 +131,89 @@ fn with_both() -> Bench {
 fn second(bench: &Bench) -> Option<(NodeId, Vec<PduSessionId>)> {
     let (gnb, sessions) = bench.phone().second_gnb()?;
     Some((gnb, sessions.to_vec()))
+}
+
+/// The phone goes from the west to the east in 100 s, with these limits in dBm.
+fn listening(add_above: i32, drop_below: i32, can_use_two: bool) -> Bench {
+    // It never hears another one so much better that it goes there.
+    listening_with(add_above, drop_below, can_use_two, 200)
+}
+
+/// The same, and it hears another gNB better if the difference is more than `offset` dB.
+fn listening_with(add_above: i32, drop_below: i32, can_use_two: bool, offset: i32) -> Bench {
+    let level = |dbm: i32| Level::from_hundredths(dbm * 100);
+    let mut config = moving_config();
+    let movement = config.movement.as_mut().unwrap();
+    movement.can_use_two = can_use_two;
+    movement.second = Some(SecondCellEvents {
+        add_above: level(add_above),
+        drop_below: level(drop_below),
+        swap_offset: level(3),
+        hysteresis: 0,
+        time_to_trigger: Duration::ZERO,
+    });
+    movement.handover.offset = level(offset);
+    movement.handover.time_to_trigger = Duration::ZERO;
+    Bench::registered_with(config)
+}
+
+/// What a phone says to its gNB in 50 s, on half of its way.
+fn says(bench: &mut Bench) -> Vec<(NodeId, Uplink)> {
+    hear(bench, None, 50_000).0
+}
+
+fn hears(others: &[NodeId], is_weak: bool) -> (NodeId, Uplink) {
+    let others = others.to_vec();
+    (WEST, Uplink::HearsSecond { others, is_weak })
+}
+
+/// Events A4 and A2 of TS 38.331 §5.5.4.5 and §5.5.4.3.
+#[test]
+fn tells_its_gnb_how_it_hears_a_second_one() {
+    // Whatever it hears, that is good enough. It never names the cell that it may not use.
+    let good = hears(&[EAST], false);
+    assert_eq!(says(&mut listening(-156, -156, true)), vec![good; 5]);
+    // Nothing is good enough.
+    assert_eq!(says(&mut listening(-30, -156, true)), []);
+    // It could not use it.
+    assert_eq!(says(&mut listening(-156, -156, false)), []);
+
+    let with_second = |mut bench: Bench| {
+        hear(&mut bench, Some((WEST, use_second(EAST, 7, 3))), 0);
+        hear(&mut bench, Some(arrived(EAST)), 0);
+        assert!(second(&bench).is_some());
+        says(&mut bench)
+    };
+    // It has the only one that there is.
+    assert_eq!(with_second(listening(-156, -156, true)), []);
+    let weak = hears(&[], true);
+    assert_eq!(with_second(listening(-30, -30, true)), vec![weak; 5]);
+}
+
+/// Each event counts by itself (TS 38.331 §5.5.4.1), because the better gNB can refuse the phone.
+#[test]
+fn a_better_gnb_does_not_hide_what_the_phone_hears_of_a_second_one() {
+    let bench = |can_use_two| {
+        let mut bench = listening_with(-30, -30, can_use_two, -200);
+        hear(&mut bench, Some((WEST, use_second(EAST, 7, 3))), 0);
+        hear(&mut bench, Some(arrived(EAST)), 0);
+        bench
+    };
+    let better = (WEST, Uplink::HearsBetter(EAST));
+    assert_eq!(says(&mut bench(false)), vec![better.clone(); 5]);
+    let both = [better, hears(&[], true)];
+    assert_eq!(says(&mut bench(true)), vec![both; 5].concat());
+}
+
+/// A phone says nothing about gNBs while it has no connection.
+#[test]
+fn a_phone_without_a_connection_does_not_look_for_a_second_gnb() {
+    let mut bench = listening(-156, -156, true);
+    hear(&mut bench, Some((WEST, Downlink::Release)), 0);
+    let said = says(&mut bench);
+    let reports = said.iter();
+    let mut reports = reports.filter(|(_, it)| matches!(it, Uplink::HearsSecond { .. }));
+    assert_eq!(reports.next(), None);
 }
 
 /// TS 37.340 §10.2.2.

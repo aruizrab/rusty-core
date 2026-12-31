@@ -519,11 +519,17 @@ fn physical_identities(gnbs: &BTreeMap<Name, GnbSection>) -> impl Iterator<Item 
 /// What the keys of phones depend on, for each gNB. A network has many pairs of them, so nobody should look for
 /// one cell among all.
 fn cells(scenario: &Scenario) -> BTreeMap<&Name, gnb::Cell> {
-    // Without a radio model, no phone moves.
-    let arfcn = scenario.radio.as_ref().map_or(0, |radio| radio.channel);
-    let identities = physical_identities(&scenario.gnbs);
-    let cells = identities.map(|pci| gnb::Cell { pci, arfcn });
-    scenario.gnbs.keys().zip(cells).gather()
+    let gnbs = scenario
+        .gnbs
+        .iter()
+        .zip(physical_identities(&scenario.gnbs));
+    gnbs.map(|((name, gnb), pci)| {
+        let radio = scenario.radio.as_ref().zip(gnb.site);
+        // Without a radio model, no phone moves.
+        let arfcn = radio.map_or(0, |(radio, site)| radio.channel_of(site));
+        (name, gnb::Cell { pci, arfcn })
+    })
+    .gather()
 }
 
 /// The address on N3 of the gNB with this position. It is private, and nothing else in a
@@ -760,8 +766,8 @@ impl<'a> Movements<'a> {
             cells: Arc::clone(cells),
             measure_every: radio.measure_every,
             handover: radio.handover,
-            // No scenario can say so yet (issue #743).
-            can_use_two: false,
+            can_use_two: movement.can_use_two,
+            second: radio.second_gnb.filter(|_| movement.can_use_two),
         })
     }
 }
