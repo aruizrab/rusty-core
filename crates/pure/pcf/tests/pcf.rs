@@ -8,7 +8,6 @@
 
 use core::slice::from_ref;
 use core::time::Duration;
-use std::collections::BTreeMap;
 
 use rusty_core_codec::{
     sbi::{
@@ -29,7 +28,7 @@ use rusty_core_pcf::{
     Pcf, Then, Timer,
 };
 use rusty_core_sim::Sim;
-use rusty_core_types::{PduSessionId, SmallMap, Snssai, Supi};
+use rusty_core_types::{PduSessionId, SmallMap, Snssai, Supi, collections::BTreeMap};
 
 #[path = "pcf/allowance.rs"]
 mod allowance;

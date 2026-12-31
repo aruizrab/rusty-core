@@ -1,4 +1,3 @@
-use std::collections::BTreeMap;
 use std::net::{IpAddr, Ipv4Addr};
 
 use rusty_core_amf as amf;
@@ -7,7 +6,7 @@ use rusty_core_node::{NodeId, Time};
 use rusty_core_scenario::{Access, Configuration, KeyFile};
 use rusty_core_sim::{Randomness, Sim};
 use rusty_core_smf::UpfChoice;
-use rusty_core_types::{Gather as _, Supi};
+use rusty_core_types::{Gather as _, Supi, collections::BTreeMap};
 use rusty_core_udm::{
     Authentication, HomeNetworkKey, InvalidSlices, SequenceNumber, SubscribedSlices, Subscriber,
 };

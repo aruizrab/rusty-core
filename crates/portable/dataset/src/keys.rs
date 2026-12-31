@@ -2,7 +2,6 @@
 //!
 //! This is the only place that writes a key to a file.
 
-use std::collections::BTreeMap;
 use std::io::{self, Write};
 use std::num::NonZeroU8;
 
@@ -17,7 +16,7 @@ use rusty_core_crypto::{
 use rusty_core_node::{EventId, NodeId};
 use rusty_core_scenario::Scenario;
 use rusty_core_setup::{SimKeys, home_network_key, nas_ciphering, phone_supi};
-use rusty_core_types::Supi;
+use rusty_core_types::{Supi, collections::BTreeMap};
 use serde::Serialize;
 
 /// What the network sends in every challenge so far (TS 33.501 §A.7.1).

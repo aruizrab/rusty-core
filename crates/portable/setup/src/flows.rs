@@ -3,8 +3,6 @@
 //! The PCF only knows packets and data sessions. So the names of streams end here: each has a port of its
 //! own at the phone, see [`packets_of`].
 
-use std::collections::{BTreeMap, BTreeSet};
-
 use rusty_core_codec::{
     load::packets_of,
     sbi::{npcf::FlowRule, nudm::DefaultQos},
@@ -12,7 +10,10 @@ use rusty_core_codec::{
 };
 use rusty_core_pcf::{FlowsOfKind, FlowsOfPhones, FlowsOfSessions};
 use rusty_core_scenario::{Flow, Name, Scenario, What};
-use rusty_core_types::{Gather as _, PduSessionId, Snssai, Supi};
+use rusty_core_types::{
+    Gather as _, PduSessionId, Snssai, Supi,
+    collections::{BTreeMap, BTreeSet},
+};
 use serde::{Deserialize, Serialize};
 
 use crate::user_plane::USUAL_ARP;

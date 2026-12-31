@@ -7,10 +7,10 @@
 //! Recording a dataset is in `crates/portable/browser-recorder`, so that a page loads it only when it
 //! records.
 
-use std::collections::BTreeMap;
 use std::time::Duration;
 
 use rusty_core_control::{Control, Error, Limits, Next, Subscription};
+use rusty_core_types::collections::BTreeMap;
 use wasm_bindgen::prelude::wasm_bindgen;
 
 /// Inputs that nodes handle before the worker looks at its messages again. That takes some

@@ -1,11 +1,10 @@
 //! The data that a contract includes, as written, and the steps about it.
 
-use std::collections::BTreeMap;
 use std::fmt;
 use std::time::Duration;
 
 use rusty_core_codec::session::FiveQi;
-use rusty_core_types::Gather as _;
+use rusty_core_types::{Gather as _, collections::BTreeMap};
 use schemars::JsonSchema;
 use serde::de::value::MapAccessDeserializer;
 use serde::de::{MapAccess, Visitor};

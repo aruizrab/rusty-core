@@ -2,12 +2,11 @@
 
 mod common;
 
-use std::collections::BTreeSet;
-
 use common::{Bench, Did, GNB, OTHER_PHONE, PHONE, connect, nas};
 use rusty_core_codec::ngap::RrcEstablishmentCause;
 use rusty_core_gnb::{Downlink, Event, Uplink};
 use rusty_core_node::NodeId;
+use rusty_core_types::collections::BTreeSet;
 
 impl Bench {
     fn take_at_most(&mut self, phones: u32) {

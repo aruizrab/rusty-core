@@ -1,11 +1,12 @@
 //! N2: SCTP associations with gNBs (TS 38.412 §7).
 
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::VecDeque;
 use std::net::{IpAddr, SocketAddr};
 
 use rusty_core_codec::ngap;
 use rusty_core_sctp::{AssociationId, Event, Message, SendError};
 use rusty_core_transport::{Report, Transport};
+use rusty_core_types::collections::{BTreeMap, BTreeSet};
 
 use super::complaints::Strangers;
 use super::inbox::COST;

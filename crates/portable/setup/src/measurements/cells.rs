@@ -1,9 +1,6 @@
 //! The connections and data sessions of each gNB, and what is lost between gNBs and UPFs.
 
-use std::{
-    collections::{BTreeMap, BTreeSet},
-    mem,
-};
+use std::mem;
 
 use rusty_core_codec::{
     gtpu,
@@ -13,7 +10,10 @@ use rusty_core_codec::{
 use rusty_core_gnb as gnb;
 use rusty_core_node::{EventId, NodeId};
 use rusty_core_sim::pairs;
-use rusty_core_types::Gather as _;
+use rusty_core_types::{
+    Gather as _,
+    collections::{BTreeMap, BTreeSet},
+};
 use serde::{Deserialize, Serialize};
 
 use super::{

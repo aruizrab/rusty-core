@@ -1,7 +1,5 @@
 //! What goes first in a cell ([ADR 22](https://github.com/aruizrab/rusty-core/blob/main/docs/adr/0022-limits-and-congestion.md#cells)).
 
-use std::collections::BTreeMap;
-
 use rusty_core_codec::{
     rate::{Passed, RateLimit, WINDOW},
     session::{FiveQi, FlowRates, PriorityLevel},
@@ -10,7 +8,7 @@ use rusty_core_codec::{
 use rusty_core_gnb::{Downlink, Uplink};
 use rusty_core_node::{NodeId, Time};
 use rusty_core_sim::Nodes;
-use rusty_core_types::{PduSessionId, Qfi};
+use rusty_core_types::{PduSessionId, Qfi, collections::BTreeMap};
 use serde::{Deserialize, Serialize};
 
 use crate::{AnyNode, Message};

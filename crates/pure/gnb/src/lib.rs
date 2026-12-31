@@ -133,10 +133,7 @@ pub use message::{
 };
 pub use sessions::{DataSession, MoreFlows};
 
-use alloc::{
-    collections::{BTreeMap, BTreeSet},
-    vec::Vec,
-};
+use alloc::vec::Vec;
 use core::{net::Ipv4Addr, num::NonZeroU64, time::Duration};
 
 use rusty_core_codec::{
@@ -150,7 +147,10 @@ use rusty_core_codec::{
     xnap::{CauseRadioNetwork, UeXnapId},
 };
 use rusty_core_node::{Input, Node, NodeId, TimerId};
-use rusty_core_types::{GnbId, PduSessionId, Plmn, Qfi, Snssai, Tac, Tai, Teid};
+use rusty_core_types::{
+    GnbId, PduSessionId, Plmn, Qfi, Snssai, Tac, Tai, Teid,
+    collections::{BTreeMap, BTreeSet},
+};
 use serde::{Deserialize, Serialize};
 
 use admission::turn_away;

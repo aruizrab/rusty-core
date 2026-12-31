@@ -3,7 +3,7 @@
 //! Each conversation of a phone has a socket of its own, which only ever hears of the host that
 //! the phone wrote to.
 
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::VecDeque;
 use std::io;
 use std::net::{Ipv4Addr, SocketAddrV4, UdpSocket};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -15,7 +15,10 @@ use rustix::fd::OwnedFd;
 use rustix::net::{AddressFamily, SocketFlags, SocketType, ipproto, socket_with};
 use rusty_core_codec::icmp::{Echo, EchoKind};
 use rusty_core_codec::udp::Datagram;
-use rusty_core_types::{PduSessionId, Supi};
+use rusty_core_types::{
+    PduSessionId, Supi,
+    collections::{BTreeMap, BTreeSet},
+};
 
 use super::super::inbox::Inbox;
 use super::tcp::{Connection, Segment};

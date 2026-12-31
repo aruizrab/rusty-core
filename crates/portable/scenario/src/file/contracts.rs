@@ -1,8 +1,8 @@
 //! The section `contracts` as written, and who has which contract.
 
 use rusty_core_types::Gather as _;
-use std::collections::{BTreeMap, BTreeSet};
 
+use rusty_core_types::collections::{BTreeMap, BTreeSet};
 use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_saphyr::Location;

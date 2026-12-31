@@ -9,13 +9,11 @@
 //! - The answer to a request is kept for a while. A copy of the request gets the same
 //!   answer again and does not reach the function, so it has no second effect.
 
-use alloc::{
-    collections::{BTreeMap, VecDeque},
-    vec::Vec,
-};
+use alloc::{collections::VecDeque, vec::Vec};
 use core::time::Duration;
 
 use rusty_core_node::{Ctx, HideKeys, Node, NodeId, Time, TimerId};
+use rusty_core_types::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 
 use super::{Body, DecodeError, EncodeError, Header, Message, Received, Seid, messages};

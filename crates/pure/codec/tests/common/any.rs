@@ -1,7 +1,6 @@
 //! Any message that these crates can express.
 
 use std::{
-    collections::BTreeSet,
     net::{Ipv4Addr, Ipv6Addr},
     num::{NonZeroU8, NonZeroU16},
 };
@@ -27,7 +26,7 @@ use rusty_core_codec::{
 use rusty_core_types::{
     AmfId, ConcealedMsin, Dnn, GnbId, Guami, Guti, Imei, Imeisv, Mcc, Mnc, Msin, PduSessionId,
     Plmn, ProtectionScheme, Qfi, RoutingIndicator, STmsi, SchemeOutput, Sd, Snssai, Suci, Tac, Tai,
-    Teid, Tmsi,
+    Teid, Tmsi, collections::BTreeSet,
 };
 
 fn plmn() -> impl Strategy<Value = Plmn> {

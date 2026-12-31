@@ -7,7 +7,7 @@
 //! keep a rate gives the session back. A flow that finds no room takes that of less important ones, if that is enough. How a gNB counts and
 //! which flows it ends is up to the operator (TS 38.413 §9.3.1.19).
 
-use alloc::{collections::BTreeMap, vec::Vec};
+use alloc::vec::Vec;
 use core::cmp::Reverse;
 
 use rusty_core_codec::{
@@ -19,7 +19,7 @@ use rusty_core_codec::{
     xnap,
 };
 use rusty_core_node::NodeId;
-use rusty_core_types::{Gather as _, PduSessionId, Qfi, Snssai};
+use rusty_core_types::{Gather as _, PduSessionId, Qfi, Snssai, collections::BTreeMap};
 
 use crate::{Capacity, Ctx, Event, Gnb};
 
