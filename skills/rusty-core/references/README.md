@@ -1,16 +1,16 @@
 <div align="center">
 
-<h1><img src="https://github.com/aruizrab/rusty-core/blob/v0.6.0/docs/style/banner.webp" width="1000" alt="Rusty Core"></h1>
+<h1><img src="https://github.com/aruizrab/rusty-core/blob/v0.7.0/docs/style/banner.webp" width="1000" alt="Rusty Core"></h1>
 
 **A 3GPP 5G core, built in Rust for R&D and machine learning. Write a scenario, get a labeled dataset, and repeat it byte for byte.**
 
 [![CI](https://img.shields.io/github/actions/workflow/status/aruizrab/rusty-core/ci.yml?branch=main&style=flat-square&label=CI&labelColor=1c1e21)](https://github.com/aruizrab/rusty-core/actions/workflows/ci.yml?query=branch%3Amain)
 [![Security checks](https://img.shields.io/github/actions/workflow/status/aruizrab/rusty-core/security.yml?branch=main&style=flat-square&label=security&labelColor=1c1e21)](https://github.com/aruizrab/rusty-core/actions/workflows/security.yml?query=branch%3Amain)
 [![Latest release](https://img.shields.io/github/v/release/aruizrab/rusty-core?style=flat-square&label=release&labelColor=1c1e21&color=a84616)](https://github.com/aruizrab/rusty-core/releases)
-[![Rust version](https://img.shields.io/badge/dynamic/toml?url=https%3A%2F%2Fraw.githubusercontent.com%2Faruizrab%2Frusty-core%2Fmain%2FCargo.toml&query=%24.workspace.package.rust-version&style=flat-square&label=rust&suffix=%2B&labelColor=1c1e21&color=a84616)](https://github.com/aruizrab/rusty-core/blob/v0.6.0/Cargo.toml)
-[![License](https://img.shields.io/github/license/aruizrab/rusty-core?style=flat-square&labelColor=1c1e21&color=a84616)](https://github.com/aruizrab/rusty-core/blob/v0.6.0/LICENSE)
+[![Rust version](https://img.shields.io/badge/dynamic/toml?url=https%3A%2F%2Fraw.githubusercontent.com%2Faruizrab%2Frusty-core%2Fmain%2FCargo.toml&query=%24.workspace.package.rust-version&style=flat-square&label=rust&suffix=%2B&labelColor=1c1e21&color=a84616)](https://github.com/aruizrab/rusty-core/blob/v0.7.0/Cargo.toml)
+[![License](https://img.shields.io/github/license/aruizrab/rusty-core?style=flat-square&labelColor=1c1e21&color=a84616)](https://github.com/aruizrab/rusty-core/blob/v0.7.0/LICENSE)
 
-**[Try it in your browser](https://aruizrab.github.io/rusty-core/)** · [Quick start](https://github.com/aruizrab/rusty-core/blob/v0.6.0/docs/quick-start.md) · [Read the docs](docs/README.md) · [Roadmap](https://github.com/aruizrab/rusty-core/blob/v0.6.0/ROADMAP.md) · [Changelog](CHANGELOG.md)
+**[Try it in your browser](https://aruizrab.github.io/rusty-core/)** · [Quick start](https://github.com/aruizrab/rusty-core/blob/v0.7.0/docs/quick-start.md) · [Read the docs](docs/README.md) · [Roadmap](https://github.com/aruizrab/rusty-core/blob/v0.7.0/ROADMAP.md) · [Changelog](CHANGELOG.md)
 
 </div>
 
@@ -34,7 +34,7 @@ base stations (gNBs), for research, for testing, and for data to train AI and ma
   calls between core functions are not encoded yet. [UERANSIM and PacketRusher](docs/run.md), two simulators that others
   wrote, connect to the core in tests of every change.
 - **Planned: AI agents at the controls.** An agent will inspect and operate the core through MCP, with the same actions as
-  a person. This is a [later goal](https://github.com/aruizrab/rusty-core/blob/v0.6.0/docs/goals.md#ai-agents-operate-the-core), and not there yet.
+  a person. This is a [later goal](https://github.com/aruizrab/rusty-core/blob/v0.7.0/docs/goals.md#ai-agents-operate-the-core), and not there yet.
 
 > [!WARNING]
 > **Not for production.** Rusty Core is pre-alpha and made for labs. Do not give it real subscribers. File formats
@@ -44,14 +44,14 @@ base stations (gNBs), for research, for testing, and for data to train AI and ma
 
 | On `main` | Planned, not there yet |
 |---|---|
-| AMF, SMF, UPF, AUSF, UDM, NSSF and PCF | [AI agents that operate the core](https://github.com/aruizrab/rusty-core/blob/v0.6.0/docs/goals.md#ai-agents-operate-the-core) |
-| Registration with 5G-AKA or EAP-AKA', and encrypted identities | [The web console for a core on your machine](https://github.com/aruizrab/rusty-core/blob/v0.6.0/docs/goals.md#a-live-core-runs-in-the-browser) |
+| AMF, SMF, UPF, AUSF, UDM, NSSF and PCF | [AI agents that operate the core](https://github.com/aruizrab/rusty-core/blob/v0.7.0/docs/goals.md#ai-agents-operate-the-core) |
+| Registration with 5G-AKA or EAP-AKA', and encrypted identities | [The web console for a core on your machine](https://github.com/aruizrab/rusty-core/blob/v0.7.0/docs/goals.md#a-live-core-runs-in-the-browser) |
 | IPv4 data sessions with traffic | [Networks that you draw instead of write](https://github.com/aruizrab/rusty-core/issues/555) |
 | Phones that move, with handovers over Xn and N2 | [Flows with a guaranteed rate](https://github.com/aruizrab/rusty-core/issues/600) |
 | Recorded runs, and a core in your browser, in a [web console](docs/console.md) | [Comparing a run with a fork of it](https://github.com/aruizrab/rusty-core/issues/66) |
-| Outside simulators, which [connect to the core](docs/run.md) and whose phones can reach [real networks](docs/run.md#real-networks) | [One container for each function, on Kubernetes](https://github.com/aruizrab/rusty-core/blob/v0.6.0/docs/goals.md#the-core-runs-on-a-kubernetes-cluster) |
+| Outside simulators, which [connect to the core](docs/run.md) and whose phones can reach [real networks](docs/run.md#real-networks) | [One container for each function, on Kubernetes](https://github.com/aruizrab/rusty-core/blob/v0.7.0/docs/goals.md#the-core-runs-on-a-kubernetes-cluster) |
 
-The [roadmap](https://github.com/aruizrab/rusty-core/blob/v0.6.0/ROADMAP.md) has the rest.
+The [roadmap](https://github.com/aruizrab/rusty-core/blob/v0.7.0/ROADMAP.md) has the rest.
 
 ## Try it
 
@@ -81,11 +81,11 @@ A phone registers, opens a data session and pings a host. This is how it ends:
 ```
 
 The dataset is now in `runs/first`. Without that name, the run is only printed. The
-[quick start](https://github.com/aruizrab/rusty-core/blob/v0.6.0/docs/quick-start.md) opens it in Wireshark, queries it as a table and adds a fault.
+[quick start](https://github.com/aruizrab/rusty-core/blob/v0.7.0/docs/quick-start.md) opens it in Wireshark, queries it as a table and adds a fault.
 
 There is also a [container image](docs/container.md). It should run on macOS and Windows with Docker too, but we have
 not tried that, and there are no [programs for them](https://github.com/aruizrab/rusty-core/issues/242) yet. To change
-Rusty Core, [build it from source](https://github.com/aruizrab/rusty-core/blob/v0.6.0/CONTRIBUTING.md#build-and-run).
+Rusty Core, [build it from source](https://github.com/aruizrab/rusty-core/blob/v0.7.0/CONTRIBUTING.md#build-and-run).
 
 ## Download and verify
 
@@ -97,7 +97,7 @@ Before you run it, check that it was built from this repository. This needs the
 [GitHub CLI](https://cli.github.com), signed in to any account:
 
 ```sh
-tag=v0.6.0 # The release that you downloaded.
+tag=v0.7.0 # The release that you downloaded.
 file=rusty-core-$tag-x86_64-unknown-linux-musl.tar.gz
 gh attestation verify "$file" --repo aruizrab/rusty-core \
   --signer-workflow aruizrab/rusty-core/.github/workflows/release.yml \
@@ -116,34 +116,34 @@ The [container image](docs/container.md#verify) is signed in the same way. v0.2.
 ## Documentation
 
 The [documentation](docs/README.md) is in this repository, so each release has the one that fits it.
-[That of the newest release](https://github.com/aruizrab/rusty-core/blob/v0.6.0/docs/README.md) is for the program
+[That of the newest release](https://github.com/aruizrab/rusty-core/blob/v0.7.0/docs/README.md) is for the program
 that you downloaded above. These links stay on the branch that you are reading, and `main` can be ahead:
 
 | To | Read |
 |---|---|
 | Install, update or remove it | [Installing](docs/install.md) |
-| Try it | [Quick start](https://github.com/aruizrab/rusty-core/blob/v0.6.0/docs/quick-start.md) |
+| Try it | [Quick start](https://github.com/aruizrab/rusty-core/blob/v0.7.0/docs/quick-start.md) |
 | Write your own experiment | [Scenarios](docs/scenarios.md) |
 | Use the recorded data | [Datasets](docs/datasets.md) |
 | Let your AI agent use it | [Skill for AI agents](docs/ai-agents.md) |
 | Control runs from your own programs | [Control API](docs/control-api.md) |
 | Know how it is built | [Architecture](docs/architecture.md) |
-| See where it goes | [Goals](https://github.com/aruizrab/rusty-core/blob/v0.6.0/docs/goals.md) and [roadmap](https://github.com/aruizrab/rusty-core/blob/v0.6.0/ROADMAP.md) |
+| See where it goes | [Goals](https://github.com/aruizrab/rusty-core/blob/v0.7.0/docs/goals.md) and [roadmap](https://github.com/aruizrab/rusty-core/blob/v0.7.0/ROADMAP.md) |
 
 ## Help and contributing
 
 - **Questions, bugs and ideas:** [open an issue](https://github.com/aruizrab/rusty-core/issues/new/choose).
-- **Vulnerabilities:** [report them privately](https://github.com/aruizrab/rusty-core/blob/v0.6.0/SECURITY.md).
-- **Changes:** start with the [contribution guide](https://github.com/aruizrab/rusty-core/blob/v0.6.0/CONTRIBUTING.md) and the [code of conduct](https://github.com/aruizrab/rusty-core/blob/v0.6.0/CODE_OF_CONDUCT.md).
+- **Vulnerabilities:** [report them privately](https://github.com/aruizrab/rusty-core/blob/v0.7.0/SECURITY.md).
+- **Changes:** start with the [contribution guide](https://github.com/aruizrab/rusty-core/blob/v0.7.0/CONTRIBUTING.md) and the [code of conduct](https://github.com/aruizrab/rusty-core/blob/v0.7.0/CODE_OF_CONDUCT.md).
   [Issues](https://github.com/aruizrab/rusty-core/issues) and
   [milestones](https://github.com/aruizrab/rusty-core/milestones) show what is planned, under way and done.
 
 [@aruizrab](https://github.com/aruizrab) maintains the project. AI agents write most of the code, and
-[another agent reviews every change](https://github.com/aruizrab/rusty-core/blob/v0.6.0/docs/review.md). [Governance](https://github.com/aruizrab/rusty-core/blob/v0.6.0/GOVERNANCE.md) says who decides what.
+[another agent reviews every change](https://github.com/aruizrab/rusty-core/blob/v0.7.0/docs/review.md). [Governance](https://github.com/aruizrab/rusty-core/blob/v0.7.0/GOVERNANCE.md) says who decides what.
 
 ## License
 
-[Apache License 2.0](https://github.com/aruizrab/rusty-core/blob/v0.6.0/LICENSE). It covers patents held by contributors. It does
+[Apache License 2.0](https://github.com/aruizrab/rusty-core/blob/v0.7.0/LICENSE). It covers patents held by contributors. It does
 not cover patents held by others on the 3GPP standards, and anyone who deploys
 a 5G network should take their own advice on those.
 [Why this license](docs/adr/0001-license.md).

@@ -63,6 +63,9 @@ The simulated radio has no layers. A phone and a gNB exchange whole messages and
   the SMF does both, one after the other.
 - A swap adds the new second gNB before it releases the old one (TS 37.340 §10.5.2). If the new one
   does not take the phone, the old one stays.
+  The first gNB decides about every swap. TS 37.340 §7.2 leaves that to the second one if both are
+  on the same channel, which would then send an `S-NODE CHANGE REQUIRED`. That is simpler here,
+  because phones report only to their first gNB.
 - Each request that is not answered ends by a timer at the side that sent it. The second gNB also
   has a timer until the phone has arrived. So either gNB forgets the phone without the help of the
   other.
@@ -140,6 +143,12 @@ The simulated radio has no layers. A phone and a gNB exchange whole messages and
 - The first gNB decides, from what the phone reports or a step of the timeline says. The second one
   asks for a change only if a step says so, if it cannot serve the phone any longer, or if the phone
   did not come.
+- The phone reports gNBs that it hears better than a limit (event A4, TS 38.331 §5.5.4.5), a second gNB that
+  it hears worse than another limit (A2, §5.5.4.3), and gNBs that it hears clearly better than the second one. That
+  is the inequality of A3 (§5.5.4.4) with the second gNB as the serving one. 3GPP leaves the limits to the
+  network, so a scenario can set them.
+- All sessions of the phone go to its second gNB, because nothing says yet which should stay, and a second gNB
+  without any has no use. A session that opens later stays at the first one.
 
 ## Consequences
 
@@ -151,7 +160,7 @@ The simulated radio has no layers. A phone and a gNB exchange whole messages and
 - Packets from the phone can overtake each other when a session changes sides, because the two ways
   to the UPF differ in length. Nothing puts them in order again.
 - A packet that the phone sends to the second gNB in the moment in which it has to leave it can get
-  lost, if the core and the gNBs are faster than the radio.
+  lost, if the core and the gNBs are faster than the radio (#1194).
 - If an end marker gets lost, packets in the new tunnel wait up to a second. If messages between the
   gNBs get lost, a few packets can get lost too. A few can come too late if the core refuses a new
   tunnel.
