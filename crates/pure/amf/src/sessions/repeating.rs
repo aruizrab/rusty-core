@@ -6,9 +6,12 @@
 
 use core::time::Duration;
 
-use rusty_core_codec::sbi::{
-    RequestId, Response,
-    nsmf::{self, UpdateError},
+use rusty_core_codec::{
+    pfcp::delivery::BUSY_FOR,
+    sbi::{
+        RequestId, Response,
+        nsmf::{self, UpdateError},
+    },
 };
 use rusty_core_node::{Ctx, NodeId};
 use rusty_core_types::{PduSessionId, Supi};
@@ -20,12 +23,14 @@ use crate::{Amf, Event, Message, Timer};
 /// How long an SMF may take before it is asked again. Each pause after that is twice as long as the
 /// one before. Our choice.
 pub(crate) const FIRST_PAUSE: Duration = Duration::from_secs(2);
-/// The longest pause while a session waits for the answer.
-const LONGEST_PAUSE: Duration = Duration::from_secs(10);
-/// At this expiry the AMF gives up, after 24 seconds in all. Our choice: longer than our SMF waits
-/// for the UDM or the UPF before it answers, so that it is not taken for silent. The last copy comes
-/// after 14 seconds, while an SMF still knows the request (`AnsweredRequests`).
+/// At this expiry the AMF gives up. The last copy comes after 14 seconds, while an SMF still knows the
+/// request (`AnsweredRequests`).
 const LAST_EXPIRY: u8 = 4;
+/// How long the AMF waits after the last copy while a session waits for the answer, so 75 seconds in
+/// all. Our choice: longer than our SMF waits for a busy UPF before it answers, so that it is not
+/// taken for silent. A phone gives up after 80 seconds (TS 24.501 §6.4.1.6 a, T3580).
+const LAST_PAUSE: Duration = Duration::from_secs(61);
+const _: () = assert!(LAST_PAUSE.as_secs() > BUSY_FOR.as_secs());
 /// The same for the end of a session, for which nobody waits. Our choice: the pauses go on to grow,
 /// so that an SMF that is out of reach for up to four minutes still hears of it. An SMF that does
 /// not know the request any more does not have the session either.
@@ -49,6 +54,7 @@ impl Amf {
             message,
             timer: ctx.set_timer(FIRST_PAUSE, Timer::Smf(id)),
             expiries: 0,
+            is_outdated: false,
         };
         self.sessions.asked(id, question);
         id
@@ -69,26 +75,31 @@ impl Amf {
     /// The question or the answer may be lost.
     ///
     /// If the SMF stays silent, the AMF does not know what it did, so the session ends on both sides.
-    /// The SMF learns it if it comes back, and the phone when it wants to use the session.
+    /// The SMF learns it if it comes back, and the phone when it wants to use the session. If the SMF has
+    /// answered something later about the session, it knows it, so that the session stays.
     pub(crate) fn smf_is_silent(&mut self, id: RequestId, ctx: &mut Ctx<'_, Self>) {
         let Some(question) = self.sessions.question(id) else {
             return;
         };
         question.expiries += 1;
-        let (last_expiry, longest_pause) = match question.topic {
-            Topic::Creation(..) | Topic::Update(..) => (LAST_EXPIRY, LONGEST_PAUSE),
-            Topic::Release => (LAST_EXPIRY_OF_RELEASE, Duration::MAX),
+        let (last_expiry, last_pause) = match question.topic {
+            Topic::Creation(..) | Topic::Update(..) => (LAST_EXPIRY, Some(LAST_PAUSE)),
+            Topic::Release => (LAST_EXPIRY_OF_RELEASE, None),
         };
         if question.expiries < last_expiry {
-            let pause = longest_pause.min(FIRST_PAUSE * (1 << question.expiries));
+            let is_last = question.expiries + 1 == last_expiry;
+            let growing = FIRST_PAUSE * (1 << question.expiries);
+            let pause = last_pause.filter(|_| is_last).unwrap_or(growing);
             question.timer = ctx.set_timer(pause, Timer::Smf(id));
             let message = question.message.clone();
-            return ctx.send(question.smf, Message::Nsmf(message));
+            ctx.send(question.smf, Message::Nsmf(message));
+            return self.sessions.was_repeated(id);
         }
         let Question {
             smf,
             topic,
             message,
+            is_outdated,
             ..
         } = question.clone();
         match topic {
@@ -105,14 +116,19 @@ impl Amf {
             }
             Topic::Update(supi, session, context) => {
                 let owner = Owner { smf, context };
-                if self.sessions.is_current(supi, session, owner) {
+                if !is_outdated && self.sessions.is_current(supi, session, owner) {
                     ctx.emit(|| Event::SmfSilent { supi, session });
                     self.return_message(supi, session, message, ctx);
                     self.release_context(owner, ctx);
                 }
-                // As if the SMF had said that it does not have the session.
+                // As if the SMF had said that it does not have the session, or that this came too late.
+                let error = if is_outdated {
+                    nsmf::Error::TimedOutRequest
+                } else {
+                    nsmf::Error::ContextNotFound
+                };
                 let result = Err(UpdateError {
-                    error: nsmf::Error::ContextNotFound,
+                    error,
                     nas: None,
                     gnb: None,
                     recovery_time: self.recovery_time,

@@ -67,7 +67,7 @@
 //!   §8.4.6), and ignores what another says about that.
 //! - It takes a Handover Command that comes after its handover was cancelled for the answer to the next
 //!   handover, if it already waits for one. Nothing in the command names its request, and N2 keeps
-//!   the order (TS 38.413 §8.4.1.3, §8.4.5), so only a fault or a very slow link can make one that late.
+//!   the order (TS 38.413 §8.4.1.3, §8.4.5), so only a fault, or a very slow link or AMF, can make one that late.
 //! - It only limits the rate of packets if [`Config::enforces_rates`] says so, and treats all flows alike.
 //!   It does not limit phones for which it is the second gNB, and the first one does not share the limit
 //!   with it (TS 37.340 §8.1, issue #1051).

@@ -241,8 +241,8 @@ fn phones_from_before_during_and_long_after_a_restart_are_served() {
 }
 
 /// Phones that move and send all the time, so that a restart strikes in the middle of handovers,
-/// calls and requests for a service. One more comes when all is calm, so that every function hears
-/// from every other one.
+/// calls and requests for a service. One more comes when all is calm, also after the AMF
+/// has waited in vain for an SMF, so that every function hears from every other one.
 fn busy_scenario(seed: u64, xn: &str, faults: &str) -> Scenario {
     let yaml = format!(
         "format: 2
@@ -267,14 +267,14 @@ groups:
       speed: 200km/h
 timeline:
   arrive: {{at: 1s, who: runners, do: register, over: 5s}}
-  join: {{at: 100s, who: last, do: register}}
-  connect: {{at: 102s, who: last, do: open_session}}
-  ping-all: {{at: 110s, who: runners, do: ping}}
-  connect-again: {{at: 120s, who: last, do: open_session}}
-  ping: {{at: 121s, who: last, do: ping}}
+  join: {{at: 160s, who: last, do: register}}
+  connect: {{at: 162s, who: last, do: open_session}}
+  ping-all: {{at: 170s, who: runners, do: ping}}
+  connect-again: {{at: 180s, who: last, do: open_session}}
+  ping: {{at: 181s, who: last, do: ping}}
 {faults}
 capture: {{interfaces: []}}
-stop: {{at: 125s}}
+stop: {{at: 185s}}
 "
     );
     Scenario::parse(&yaml).unwrap_or_else(|problems| panic!("{problems:?} in\n{yaml}"))
@@ -289,7 +289,7 @@ fn stays_consistent(seed: u64, xn: &str, faults: &str) -> usize {
         simulation: Simulation::new(&busy_scenario(seed, xn, faults)).unwrap(),
         phones: Vec::new(),
     };
-    run.until(125_000);
+    run.until(185_000);
     assert_eq!(run.phone("last").answered_pings(), 1, "{context}");
     let sessions = run.core_agrees(&context);
     for number in 1..=10 {
