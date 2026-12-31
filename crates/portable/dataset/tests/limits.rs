@@ -358,40 +358,7 @@ fn every_part_has_the_label_of_the_fault_behind_it() {
 
 /// Cameras send and get too much for their slice during a step that is a fault, and get too much for a phone during
 /// another one. What an upload sends is always too much.
-const RATES: &str = r#"
-format: 2
-seed: 1
-network:
-  plmn: 999-70
-  slices: ["1", "2"]
-  pcf: {}
-gnbs:
-  gnb-1: {id: 000001/24, tracking_area: "000001"}
-phones: {}
-groups:
-  camera:
-    count: 1
-    first_supi: imsi-999700000000001
-    gnbs: [gnb-1]
-    slice: "1"
-    open_session_after: 100ms
-    traffic: {app: {every: 1s, uplink: {packets: 100, octets: 1358}, downlink: {packets: 200, octets: 1000}}}
-  upload:
-    count: 1
-    first_supi: imsi-999700000000101
-    gnbs: [gnb-1]
-    slice: "2"
-    open_session_after: 100ms
-    traffic: {app: {every: 10s, uplink: {packets: 10000, octets: 1358}, downlink: {packets: 100, octets: 1000}}}
-timeline:
-  start: {at: 1s, who: [camera, upload], do: register}
-  slow: {at: 10s, for: 10s, who: pcf, do: change_policy, slice: "1", session_rate: {uplink: 500kbps, downlink: 800kbps}, fault: true}
-  low: {at: 0s, who: pcf, do: change_policy, slice: "2", session_rate: {downlink: 100kbps}}
-  other: {at: 11s, for: 9s, who: pcf, do: change_policy, slice: "1", five_qi: 8}
-  tight: {at: 25s, for: 10s, who: pcf, do: change_policy, phone_rate: {downlink: 500kbps}}
-capture: {interfaces: []}
-stop: {at: 40s}
-"#;
+const RATES: &str = include_str!("rates.yaml");
 
 #[test]
 fn the_tables_say_what_was_more_than_a_rate() {

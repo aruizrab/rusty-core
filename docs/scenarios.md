@@ -641,11 +641,12 @@ timeline:
 
 | Key | Says | If absent |
 |---|---|---|
-| `kind` | `sent` or `received` for a message, or `reported` for what a node says about itself | Required |
+| `kind` | `sent` or `received` for a message, `reported` for what a node says about itself, or `limit` for a [limit](#limits-of-the-network) that got full | Required |
 | `name` | What the message or report is called | Any |
 | `node` | Who sent it, got it or reported it: a node, `timeline`, or a group for any phone in it | Any |
 | `peer` | The other side of a message, in the same way | Any |
 | `interface` | Where the message is, such as `n2` or `xn` | Any |
+| `limit` | Which limit it is, only for the kind `limit` | Any |
 | `nth` | How many times it has to happen | Once |
 
 - **It looks from the start of the run**, or from the moment that `at`, `after` or `with` gives. What happened before
@@ -655,6 +656,14 @@ timeline:
 - **To find the words**, run the scenario without the step and look at its event tables. `validate` refuses an event that
   the nodes in the file can't have, and lists those that they can. Encrypted messages have no name there, so wait for
   a report instead, such as `{kind: reported, node: phone-1, name: Registered}`.
+- **For a [limit](#limits-of-the-network)**, `limit` is `downlink`, `uplink` or `phones` for a cell, `n2`, `n3`, `n4`, `n6` or `xn` for
+  a link, `function` or `user_plane` for a core function, `session_rate` or `phone_rate` for a
+  [rate](#rates-that-are-kept), and `included_data` for a phone that is stopped because its [data](#included-data) is used
+  up. `{kind: limit, node: town, limit: downlink, name: Full}`
+  waits until the cell of `town` is full. [Datasets](datasets.md#limits) lists the names. The rows `Full` and `Free` of a
+  cell or function have no `peer`. A message that only waits has no row, so no step can wait for it.
+  `validate` also refuses a limit that nothing in the file sets. Each direction of a link counts for itself: `node`
+  is who sends, `peer` who gets it.
 - **Only the simulation counts**, never a real clock. The same file and seed always give the same run.
 
 If it never happens, the step never begins, nor do those that name it. The event tables then have a row `NeverBegan` with
