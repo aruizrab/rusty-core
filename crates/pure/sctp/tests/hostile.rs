@@ -2,16 +2,19 @@
 
 mod common;
 
+use std::net::IpAddr;
 use std::time::Duration;
 
 use rand_chacha::ChaCha8Rng;
 use rand_core::SeedableRng;
 
-use common::{AMF_PORT, FIRST, GNB_PORT, Script, TAG, chunks, init, ip, message, millis, names};
+use common::{
+    AMF_PORT, FIRST, GNB_PORT, Host, Script, TAG, chunks, init, ip, message, millis, names,
+};
 use rusty_core_sctp::packet::cause;
 use rusty_core_sctp::packet::{Builder, Chunk, Data, Init, Packet, Parameter, ParameterKind, Sack};
 use rusty_core_sctp::{
-    CloseReason, Config, ConnectError, Datagram, Endpoint, Event, InvalidConfig,
+    CloseReason, Config, ConnectError, Ctx, Datagram, Endpoint, Event, InvalidConfig,
 };
 
 /// A whole message.
@@ -1110,4 +1113,57 @@ fn a_config_that_cannot_work_is_refused() {
     assert_eq!(check(slow), Some(InvalidConfig::AcknowledgementDelay));
     let backwards = |config: &mut Config| config.min_timeout = Duration::from_secs(2);
     assert_eq!(check(backwards), Some(InvalidConfig::Timeout));
+}
+
+const OURS: [&str; 2] = ["192.0.2.2", "198.51.100.2"];
+
+/// An association to an AMF with two addresses, which uses the first one.
+fn open_to_two(config: &Config) -> Script {
+    let mut script = Script::new(config.clone());
+    script.amf = Host::new(&OURS, AMF_PORT, config.clone(), 1);
+    let cookie = script.cookie(&init(&[]));
+    script.send(&[Chunk::CookieEcho(&cookie)]);
+    script
+}
+
+/// Where the DATA came from.
+fn data_sources(sent: &[Datagram]) -> Vec<Option<IpAddr>> {
+    let with_data = sent
+        .iter()
+        .filter(|datagram| names(core::slice::from_ref(*datagram)).contains(&"DATA"));
+    with_data.map(|datagram| datagram.source).collect()
+}
+
+/// The first message still went out from the address that is gone, and the second one from the
+/// other. When the first one gets no answer, there is no reason to change back.
+#[test]
+fn a_late_timeout_does_not_blame_the_address_of_a_later_message() {
+    let mut script = open_to_two(&Config::default());
+    let mut heartbeat = Vec::new();
+    while !names(&heartbeat).contains(&"HEARTBEAT") {
+        heartbeat = script.wait(Duration::from_millis(1));
+    }
+    script.wait(Duration::from_millis(300));
+    send_to_peer(&mut script, 1);
+    // The heartbeat fails first.
+    let sent = script.wait(Duration::from_millis(800));
+    assert_eq!(data_sources(&sent), []);
+    let id = script.amf.opened().unwrap();
+    let call = |amf: &mut Endpoint, ctx: &mut Ctx<'_>| amf.send(id, message(0, b"second"), ctx);
+    let (_, second) = script.amf.call(script.now, call);
+    assert_eq!(data_sources(&second), [Some(ip(OURS[1]))]);
+    let repeated = script.wait(Duration::from_millis(300));
+    assert_eq!(data_sources(&repeated), [Some(ip(OURS[1]))]);
+}
+
+/// The peer answered each time that it had no room, so our address works.
+#[test]
+fn we_stay_at_an_address_when_the_peer_has_room_again() {
+    let mut script = open_to_two(&Config::default());
+    let first = send_to_peer(&mut script, 1);
+    for window in [0, 100_000] {
+        script.send(&[sack(first.wrapping_sub(1), window, &[])]);
+    }
+    let repeated = script.wait(Duration::from_millis(1100));
+    assert_eq!(data_sources(&repeated), [Some(ip(OURS[0]))]);
 }

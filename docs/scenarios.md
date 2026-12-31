@@ -35,8 +35,8 @@ A run fails if, at the end:
 - a phone with a `valid` subscription did not get an answer to each `ping` in a data
   session that is open before that moment and that no step ends at that moment, or a phone got any other answer;
 - a phone in a group did not get all the [traffic](#traffic) that it asked for, apart from packets that
-  were lost while it went to another gNB, or dropped because too many waited while it [slept](#quiet-phones). The last
-  line says how many these were;
+  were lost while it went to another gNB, dropped because too many waited while it [slept](#quiet-phones), or waited in
+  vain because it was at a gNB that its [UPF](#upfs-and-servers) does not reach. The last line says how many these were;
 - a step that is not `optional` never began, because what it [waited for](#waiting-for-something-to-happen) did not happen, or
   the run ended before everybody had done it.
 
@@ -122,7 +122,8 @@ run has all of them for itself, so with `--jobs 8` the memory can be eight times
   500,000 phones, or 5 for 4,000 gNBs if phones move between all of them. `--max-phones` and `--max-memory-mib` bound that.
 - A run that reaches a limit ends there, says which limit it was, and fails with [exit code 3](command-line.md#what-they-have-in-common).
   Its recording is complete up to there, and [says so too](datasets.md#runs-with-limits). A file that is refused gives 2, or in a
-  batch 3 like a run that failed. If `restore` or `fork` reaches a limit before the run is where it was saved, it records nothing
+  batch 3 like a run that failed. In `play`, a full recording ends and the run goes on.
+  If `restore` or `fork` reaches a limit before the run is where it was saved, it records nothing
   and gives 2, or 1 for `--max-time`, because the same command can be faster on a machine that has less to do.
 
 ### Many at once
@@ -358,7 +359,11 @@ A server has no keys, so write `{}`. A network has at most 256 UPFs and 253 serv
   and keeps its data session, however bad the signal is. If only some of its data sessions have a UPF that reaches the
   gNB, the phone goes there, and the others carry nothing until it is back. The same happens to all of them if it has no
   connection when it gets there
-  ([#737](https://github.com/aruizrab/rusty-core/issues/737)).
+  ([#737](https://github.com/aruizrab/rusty-core/issues/737)). `validate` gives a hint if phones whose `mobility`
+  says so can move to a gNB that their UPF does not reach. The [traffic](#traffic) that they miss there is no failure of
+  the run, whoever sends it: the last line says how many phones were at such a gNB, and
+  [`validation.json`](datasets.md#is-the-dataset-valid) names them. A `ping` there gets no answer,
+  and that is still a failure.
 - **Each UPF has a fixed number of addresses for phones**, also if nobody uses it. Count the slices of
   each UPF that reaches a server, and add them up. If that is at most 16, it is 524,286 for each slice of a UPF, and half
   as many each time that this sum doubles. With 256 UPFs, it is 32,766 with one slice and 2,046 with 16. More data
@@ -412,7 +417,7 @@ another one. This is what happens to phones:
 - A phone that registers while a slice is away gets the slices that are left. If it finds none, it is not registered, and
   does not try again by itself.
 - A registered phone with a connection learns at once that a slice goes away or comes back, and its data sessions in
-  a slice that goes away end. It does not open them again by itself. In the events of a run, this is `SlicesChanged`
+  a slice that goes away end. It does not open them again by itself, also not when the slice is back. In the events of a run, this is `SlicesChanged`
   of the phone and the AMF. A slice that comes back can also end sessions: a phone that asks only for slice 2 gets its
   default slice while 2 is away, and loses that again when 2 is back.
 - If the core gets no answer from such a phone, it asks five times in 30 seconds, and then again when the phone next sends
@@ -679,8 +684,28 @@ A phone only does this while it is registered. If it has lost its connection, it
 core for a new one, also to send a `ping` or traffic in a session that it has. What it wants to send
 waits until the core has connected the session again. If a step is not possible, the phone reports
 that it could not. The same happens if the session is in use already, or if the network told
-the phone to wait before it asks again. A phone that registers again starts without data
+the phone to wait before it asks again. A phone that a step registers again starts without data
 sessions.
+
+#### Sessions that a phone asks for again
+
+A phone that wants a session and does not have it asks for it again by itself, and says so with `WillOpenAgain`. That is
+so after the network did not answer, refused the session for a reason that passes, such as too little room, or lost it, for
+example in a [restart](#faults), and after the phone had to register anew because the core did not know it any more.
+
+- **It waits longer each time**: a random time between 5 and 10 seconds, then between 10 and 20 seconds, and so on up to
+  between 5 and 10 minutes. Once it has the session, that starts anew. If the network says how long to wait, this time comes
+  first. These waits are our choice: 3GPP says when a phone gives up after five requests, 80 seconds in all (TS 24.501
+  §6.4.1.6), but not what it does later.
+- **It stops** when a step closes the session (`close_session` or `network_close_session`), or has the phone register,
+  leave or vanish, and when the network removes the phone. If a step closes the session while the phone is asking, it
+  finishes this attempt of up to 80 seconds, which can succeed, but makes no other, also if it loses that session later. For the two steps of the network, the
+  phone gets the command `StopWanting` too, because without a connection it could not tell them from a failure.
+- **It does not ask again** if the network says that it may not have the session, for example because its subscription does
+  not include the data network. And it waits as long as it may not ask at all, for example after the network refused to
+  update its registration.
+- **A later `open_session`** for the same number does not wait. As long as the phone waits, the number is not in use.
+  While it still closes the session, it is: the phone refuses the step (`SessionNotOpened`), and does not come back to it.
 
 ### Phones that vanish
 
@@ -868,8 +893,8 @@ and updates its registration, so that the core knows where to call it. Until the
 phone without a connection sends nothing else, also if it takes several attempts or the phone goes back.
 
 If none of its slices is in the area, the core rejects it. It then looks for a gNB in another tracking area and
-registers there at once. Data sessions that it lost by that stay closed. It does not come back to the area for 12
-hours (TS 24.501 §5.3.13), also not in a handover. If its group has no gNB in another area, it waits for the 12 hours,
+registers there at once, and opens the data sessions that it lost by that [again](#sessions-that-a-phone-asks-for-again)
+some seconds later. It does not come back to the area for 12 hours (TS 24.501 §5.3.13), also not in a handover. If its group has no gNB in another area, it waits for the 12 hours,
 or until it is told to `register`. A phone with `requested_slices` gets another answer from the core, and [may come
 back](#slices-that-go-away) to the area at any time.
 
@@ -1225,7 +1250,7 @@ burst well below the limit, or the phone gets less than the rate. `first` cannot
 What a phone draws depends on the seed, its identity, and the names of the stream and the key. So nothing else in the file
 changes it. The table [`phones`](datasets.md#phones) of the dataset has what each phone drew once.
 
-[Presets](presets.md) such as `simple_phone/1` have traffic already.
+[Presets](presets.md) such as `smart_meter/1` have traffic already.
 
 Sending every packet of many phones takes long. So `real_packets` can limit that to a share of
 the phones. For the others, one message stands for each burst, and everybody who counts
@@ -1252,8 +1277,10 @@ last line says how many packets these were.
 
 Each packet has a number, with which phones notice the ones that come twice, for example because of a
 [fault](#faults). These do not count as received, and the last line says how many there were, for example
-`, 53 packets received again`. For each stream, a phone remembers the last 256 gaps where packets are missing. What still
-comes from an older one counts as received again.
+`, 53 packets received again`. While packets
+of a stream are missing, a phone remembers at least its last 16,320 packets. If one comes that is older than what it remembers,
+nobody knows whether it is new or a copy, so it counts as neither. The phone reports it as `TrafficTooLate`, and the last line
+says how many packets that were.
 
 In a capture, each stream has its own port: the phone uses 50000 for the first one in the order of the names, 50001 for the
 second, and so on. The host has port 50000, and 49999 for the packets that order a stream. The [events](datasets.md#events)
@@ -1418,12 +1445,14 @@ A few things to know:
   which data sessions are open. Messages that were on their way still reach it, except on an association that is lost. A
   phone only learns that its gNB restarted when it uses its connection the next time. A gNB goes on counting its phones
   and tunnels where it stopped, so that nothing from before fits one that came after.
+- After a restart of the AMF, the SMF or a UPF, the data sessions end. Each phone opens its sessions
+  [again](#sessions-that-a-phone-asks-for-again) some seconds after it learned that, and its traffic goes on.
 - The other functions notice a restart when they next hear from the restarted function, and then
   drop everything of its former life. Until then, they still count on it:
   - After a restart of the SMF, that is the next time the SMF answers the AMF about any session or has something for a phone, and the
     next time it registers a session at the UDM or the PCF. The gNBs then release its old sessions. A
     phone is not told, so `open_session` with the same number still says that the session is in use. The phone
-    learns that it is gone when it wants to use or close it, for example with a `ping`, and can then open a new one.
+    learns that it is gone when it wants to use or close it, for example with a `ping`.
     If closing it is the first that the SMF hears after its restart, the phone gets no answer until it asks again 16
     seconds later ([#709](https://github.com/aruizrab/rusty-core/issues/709)).
   - After a restart of the AMF, it is the next session that the AMF asks an SMF for, and the next phone

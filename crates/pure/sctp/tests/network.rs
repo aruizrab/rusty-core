@@ -9,7 +9,9 @@ mod common;
 
 use std::time::Duration;
 
-use common::{AMF_PORT, DELAY, Host, Net, by_stream, ip, message, millis, random_messages};
+use common::{
+    AMF_PORT, DELAY, GNB_PORT, Host, Net, by_stream, ip, message, millis, random_messages,
+};
 use rand_chacha::ChaCha8Rng;
 use rand_core::SeedableRng;
 use rusty_core_node::Time;
@@ -240,6 +242,49 @@ fn an_association_survives_when_an_address_of_the_peer_fails() {
 #[test]
 fn an_association_survives_when_one_of_our_own_addresses_fails() {
     fail_over(&["192.0.2.1", "198.51.100.1"], &["192.0.2.2"], "192.0.2.1");
+}
+
+/// What the peer sends shows which of our addresses works. If something from the other one gets no
+/// answer after that, there is no reason to change back.
+#[test]
+fn we_stay_at_the_address_that_works() {
+    let often = Config {
+        heartbeat_interval: millis(500),
+        ..Config::default()
+    };
+    let config = Config {
+        heartbeat_interval: Duration::from_secs(5),
+        max_timeout: Duration::from_secs(5),
+        max_failures: 5,
+        ..Config::default()
+    };
+    // Before, during and after the wait for the answer to a heartbeat, and with nothing working for
+    // a while.
+    let waits = (0..10_000).step_by(250);
+    let cases = waits.flat_map(|wait| (0..5000).step_by(500).map(move |outage| (wait, outage)));
+    for (wait, outage) in cases {
+        for closes in [false, true] {
+            let amf = ["192.0.2.2", "198.51.100.2"];
+            let mut net = Net::new(&["192.0.2.1"], &amf, &config, 1);
+            net.gnb = Host::new(&["192.0.2.1"], GNB_PORT, often.clone(), 3);
+            let (_, id) = net.open();
+            net.run(Duration::from_secs(20));
+            net.down = vec![ip("192.0.2.2")];
+            net.run(millis(wait));
+            net.down = amf.map(ip).into();
+            if closes {
+                net.on_amf(|amf, ctx| amf.shut_down(id, ctx));
+            } else {
+                net.on_amf(|amf, ctx| amf.send(id, message(0, b"hello"), ctx))
+                    .unwrap();
+            }
+            net.run(millis(outage));
+            net.down = vec![ip("192.0.2.2")];
+            net.run_until(|net| net.amf.closed().is_some() || !net.gnb.messages().is_empty());
+            let finished = closes.then_some(CloseReason::Finished);
+            assert_eq!(net.amf.closed(), finished, "{wait} ms, {outage} ms");
+        }
+    }
 }
 
 #[test]
