@@ -213,7 +213,7 @@ impl Expected {
         // After it was away, the core may still try to reach it where it was, or believe that it is connected.
         let may_miss =
             is_called && self.were_away.contains(&node) && self.had_network.contains(&node);
-        if !contact.hears_gnb {
+        if !contact.hears_gnb || may_miss {
             if self.had_network.contains(&node) {
                 // The core, the phone, or both hear of it only later, and what they had can be over by then.
                 self.expect_anything(node);

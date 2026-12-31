@@ -2285,7 +2285,7 @@
         },
         "lowest_level": {
           "default": -126,
-          "description": "The lowest level at which a phone can use a cell, in dBm (`Qrxlevmin`, TS 38.304 §5.2.3.2).",
+          "description": "The level above which a phone can use a cell, in dBm (`Qrxlevmin`, TS 38.304 §5.2.3.2).",
           "format": "int16",
           "maximum": -44,
           "minimum": -140,

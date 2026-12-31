@@ -29,7 +29,8 @@ A run fails if, at the end:
 - a phone is not registered, although the timeline makes it register, does not make it
   leave after that, and its `subscription` is `valid`. So it also fails if a phone never hears a gNB that it may use. Only
   if a step disturbs the network, or if the phone was registered before it went too far away, nobody can say how it ends. That stays so if it
-  was switched off and on again meanwhile, and also once it is back, if a step told it something, or the network about it, while it was away;
+  was switched off and on again meanwhile, and also once it is back, if a step told it something, or the network about it, while it was away. The same holds if the network ends something of a phone
+  that was away before and has no active connection then, because the phone may not hear it;
 - a phone is registered, although the core should not know it or has a wrong key, or
   although the timeline makes it leave;
 - a phone with a `valid` subscription does not have a data session that the timeline

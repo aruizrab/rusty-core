@@ -487,7 +487,7 @@ fn a_phone_that_had_no_network_yet_still_registers() {
     }
 }
 
-const RESTS: &str = r#", rest_after: 2s"#;
+const RESTS: &str = r", rest_after: 2s";
 /// Packets that come without being asked for, so that some do when the phone is away already.
 const TRAFFIC: &str = ", traffic: {news: {every: 1s, downlink: {packets: 5, octets: 500}}}";
 
