@@ -95,7 +95,7 @@ pub(super) struct WhenFile {
     #[serde(default, deserialize_with = "present")]
     #[schemars(with = "String", transform = without_default)]
     name: Option<Spanned<String>>,
-    /// The node that it happens to, or a group of phones for any of them.
+    /// The node that it happens to, or a group of phones or gNBs for any of them.
     #[serde(default, deserialize_with = "present")]
     #[schemars(with = "Name", transform = without_default)]
     node: Option<Spanned<Name>>,
@@ -570,6 +570,9 @@ impl File {
         if self.groups.contains_key(name) {
             return Some(Kind::Phone);
         }
+        if self.gnb_groups.contains_key(name) {
+            return Some(Kind::Gnb);
+        }
         if name.as_str() == TIMELINE {
             return Some(Kind::Other(TIMELINE));
         }
@@ -630,6 +633,18 @@ impl File {
         Some(rows.iter().map(|rows| rows.names).collect())
     }
 
+    /// Whether both ends are the same node, and not two of one group.
+    fn is_alone(&self, when: &WhenFile) -> bool {
+        match (&when.node, &when.peer) {
+            (Some(node), Some(peer)) => {
+                node.value == peer.value
+                    && !self.is_group(&node.value)
+                    && !self.gnb_groups.contains_key(&node.value)
+            }
+            _ => false,
+        }
+    }
+
     /// Reports an event that no node in this file can have.
     fn check_event<'a>(
         &self,
@@ -686,11 +701,7 @@ impl File {
                 .map(|exchange| exchange.names)
                 .collect()
         };
-        let is_alone = match (&when.node, &when.peer) {
-            (Some(node), Some(peer)) => node.value == peer.value && !self.is_group(&node.value),
-            _ => false,
-        };
-        if known.is_empty() || is_alone {
+        if known.is_empty() || self.is_alone(when) {
             let message = "no such event can happen between these nodes in this scenario";
             problems.add(when.kind.referenced, message.to_owned());
             return;

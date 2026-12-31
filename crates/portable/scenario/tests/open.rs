@@ -706,3 +706,21 @@ fn a_new_group_can_have_a_profile_of_the_run_with_the_name_of_an_unknown_preset(
         "{said:?}"
     );
 }
+
+/// Also where a group of gNBs hides that a name is there twice.
+#[test]
+fn a_repeated_gnb_of_a_group_is_on_a_line_of_the_piece() {
+    let masts =
+        "gnb_groups:\n  masts: {count: 3, first_id: 000101/24, tracking_area: \"000001\"}\n";
+    let yaml = EXAMPLE.replace("phones:", &format!("{masts}phones:"));
+    let open = OpenScenario::parse(&yaml).expect("it is a scenario");
+    let piece = "groups:
+  crowd:
+    count: 2
+    first_supi: imsi-999700000000300
+    gnbs:
+      - masts
+      - masts-3
+";
+    assert_eq!(problems(&open, piece), ["7 masts-3 is already on line 6"]);
+}

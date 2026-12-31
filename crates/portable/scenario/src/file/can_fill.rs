@@ -29,6 +29,13 @@ enum End {
 
 const ANY: &[End] = &[End::Any];
 
+/// Everything that a limit of this gNB can be found under. A step can also wait for any gNB of its group.
+fn ends_of_gnb(file: &File, name: &Name) -> Vec<End> {
+    let group = file.gnb_group_of(name).map(End::Named);
+    let own = [End::Some(Kind::Gnb), End::Named(name.clone())];
+    own.into_iter().chain(group).collect()
+}
+
 impl CanFill {
     pub(super) fn of(file: &File) -> Self {
         let mut found = Self {
@@ -87,7 +94,7 @@ impl CanFill {
         }
         for (name, gnb) in &file.gnbs {
             let limits = gnb.limits(&usual);
-            let gnb = [End::Some(Kind::Gnb), End::Named(name.clone())];
+            let gnb = ends_of_gnb(file, name);
             for (limit, is_there) in [
                 (EventLimit::Downlink, limits.cell.downlink.is_some()),
                 (EventLimit::Uplink, limits.cell.uplink.is_some()),
@@ -138,7 +145,7 @@ impl CanFill {
         }
         match change {
             LimitChange::Cell { gnb, change } => {
-                let gnb = [End::Some(Kind::Gnb), End::Named(gnb.clone())];
+                let gnb = ends_of_gnb(file, gnb);
                 for (limit, is_there) in [
                     (EventLimit::Downlink, is_new(change.downlink)),
                     (EventLimit::Uplink, is_new(change.uplink)),
@@ -170,7 +177,10 @@ impl CanFill {
                     let known = known.and_then(|name| Some((name, file.kind_of_event(name)?)));
                     known.map_or_else(
                         || ANY.to_vec(),
-                        |(name, kind)| vec![End::Some(kind), End::Named(name.clone())],
+                        |(name, kind)| match kind {
+                            Kind::Gnb => ends_of_gnb(file, name),
+                            _ => vec![End::Some(kind), End::Named(name.clone())],
+                        },
                     )
                 };
                 if is_new(change.rate) {

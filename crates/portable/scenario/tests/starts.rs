@@ -528,6 +528,42 @@ fn the_links_of_a_gnb_with_its_own_limits_can_get_full() {
     }
 }
 
+/// A name can stand for all gNBs of a group, and one of them is enough.
+#[test]
+fn a_limit_of_any_gnb_of_a_group_can_get_full() {
+    let masts = "\ngnb_groups: {masts: {count: 3, first_id: 000201/24, tracking_area: \"000001\", \
+                 grid: {from: {x: 0, y: 900}, spacing: 300, columns: 3}LIMITS}}\ngnbs:";
+    let result = |limits: &str, change: &str, event: &str| {
+        let step = format!("b: {{when: {{kind: limit, {event}}}, who: amf, do: restart}}");
+        let yaml = written(&[change, &step]);
+        let yaml = yaml.replacen("\ngnbs:", &masts.replace("LIMITS", limits), 1);
+        Scenario::parse(&yaml).map_err(|problems| problems[0].message.clone())
+    };
+    let own = ", limits: {cell: {downlink: 1Mbps}}";
+    let cell = "a: {at: 2s, who: masts-2, do: change_limits, downlink: 1Mbps}";
+    let link = "a: {at: 2s, who: {interface: n3, from: upf, to: masts-2}, do: change_limits, \
+                rate: 1Mbps}";
+    let other = "a: {at: 2s, who: smf, do: restart}";
+    for (limits, change, event) in [
+        (own, other, "limit: downlink, node: masts"),
+        (own, other, "limit: downlink, node: masts-3"),
+        ("", cell, "limit: downlink, node: masts"),
+        ("", cell, "limit: downlink, node: masts-2"),
+        ("", link, "limit: n3, peer: masts"),
+    ] {
+        result(limits, change, event).expect(event);
+    }
+    let unset = "nothing sets this limit, neither `limits` nor a step";
+    for (limits, change, event) in [
+        (own, other, "limit: downlink, node: west"),
+        ("", cell, "limit: downlink, node: masts-1"),
+        ("", link, "limit: n3, peer: masts-1"),
+        ("", link, "limit: n3, node: masts"),
+    ] {
+        assert_eq!(result(limits, change, event).expect_err(event), unset);
+    }
+}
+
 #[test]
 fn rejects_steps_that_do_not_say_when() {
     let when = "when: {kind: sent}";
