@@ -240,7 +240,7 @@ impl File {
                 unfold(&mut xn.value, groups, &mut problems);
             }
         }
-        for group in self.groups.values_mut() {
+        for group in self.groups.values_mut().filter(|it| !it.has_one_gnb) {
             unfold(&mut group.gnbs.value, groups, &mut problems);
         }
         for upf in self
@@ -322,7 +322,7 @@ impl File {
         groups: impl IntoIterator<Item = &'a mut super::GroupFile>,
         problems: &mut Problems,
     ) {
-        for group in groups {
+        for group in groups.into_iter().filter(|it| !it.has_one_gnb) {
             unfold(&mut group.gnbs.value, &self.gnb_groups, problems);
         }
     }

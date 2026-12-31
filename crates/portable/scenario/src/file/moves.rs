@@ -274,13 +274,18 @@ impl File {
     fn why_stuck(&self, name: &Name, gnb: Option<&Name>) -> Option<String> {
         if self.phones.contains_key(name) {
             return Some(format!(
-                "{name} is nowhere, because only phones of a group with `area` or `points` have a place"
+                "{name} is nowhere, because it has no `position`, `area` or `points`"
             ));
         }
         let group = match self.groups.get(name) {
             Some(group) => group,
             None => self.groups.get(&self.group_of(name)?)?,
         };
+        if group.is_listed && group.place().is_none() {
+            return Some(format!(
+                "{name} is nowhere, because it has no `position`, `area` or `points`"
+            ));
+        }
         if group.place().is_none() {
             return Some(format!(
                 "{name} is nowhere, because its group has no `area` or `points`"
@@ -288,9 +293,11 @@ impl File {
         }
         let gnb = gnb.filter(|gnb| !group.uses(gnb))?;
         Some(format!(
-            "{name} cannot use {gnb}, which is not in the `gnbs` of its group"
+            "{name} cannot use {gnb}, which is not in {} `gnbs`{}",
+            if group.is_listed { "its" } else { "the" },
+            if group.is_listed { "" } else { " of its group" },
         ))
     }
 }
 
-const NOBODY: &str = "no phone has a place, because no group has `area` or `points`";
+const NOBODY: &str = "no phone has a place, because no phone has `position`, and no phone or group `area` or `points`";

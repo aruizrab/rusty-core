@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
 use rusty_core_codec::nas;
-use rusty_core_types::{GnbId, PduSessionId, Plmn, Snssai, Supi, Tac};
+use rusty_core_types::{GnbId, PduSessionId, Plmn, Snssai, Tac};
 use schemars::JsonSchema;
 use serde::de::value::Error as ValueError;
 use serde::de::{DeserializeOwned, Error as _, IgnoredAny, IntoDeserializer as _};
@@ -15,9 +15,8 @@ use serde_saphyr::options::MergeKeyPolicy;
 use serde_saphyr::{Budget, Location, UserMessageFormatter};
 
 use crate::{
-    Authentication, Capture, Eir, Gnb, Interface, MEASURE_EVERY, Name, Network, Nssf, Pcf, Phone,
-    Problem, ProfileName, RadioProtection, Scenario, Security, Stop, Subscription, TableFormat,
-    UpfChoice,
+    Capture, Eir, Gnb, Interface, MEASURE_EVERY, Name, Network, Nssf, Pcf, Phone, Problem,
+    ProfileName, RadioProtection, Scenario, Security, Stop, TableFormat, UpfChoice,
     events::TIMELINE,
     faults::{DATA_NETWORK, UPF},
     groups::traffic_end,
@@ -36,6 +35,7 @@ mod moves;
 mod old;
 mod open;
 mod order;
+mod phones;
 mod profiles;
 mod radio;
 mod spread;
@@ -51,6 +51,7 @@ use groups::GroupFile;
 pub use growth::Growth;
 use limits::{GnbLimitsFile, LimitsFile};
 pub use open::{Added, OpenScenario};
+use phones::{PhoneFile, WrittenPhone};
 use profiles::{Profiles, ReadProfiles};
 use radio::{PositionFile, RadioFile};
 use timeline::StepFile;
@@ -106,8 +107,13 @@ pub(crate) struct File {
     #[serde(default)]
     gnb_groups: GnbGroups,
     /// Simulated phones by name.
+    #[serde(rename = "phones")]
+    #[schemars(with = "BTreeMap<Name, WrittenPhone>")]
+    written_phones: BTreeMap<Name, WrittenPhone>,
+    /// Those of them that do nothing by themselves and are nowhere. The others are in `groups`.
+    #[serde(skip)]
     phones: BTreeMap<Name, PhoneFile>,
-    /// What phones of groups are and do by themselves, by the name of the profile.
+    /// What phones are and do by themselves, by the name of the profile.
     #[serde(default, rename = "profiles")]
     #[schemars(with = "BTreeMap<ProfileName, changes::WrittenProfile>", transform = without_default)]
     #[expect(dead_code, reason = "they are read by themselves")]
@@ -279,34 +285,6 @@ struct GnbFile {
     #[serde(default)]
     #[schemars(with = "Vec<RadioProtection>", extend("uniqueItems" = true))]
     cannot_protect: Vec<Spanned<Word<RadioProtection>>>,
-}
-
-#[derive(Clone, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-struct PhoneFile {
-    /// Permanent identity: "imsi-" and up to 15 digits that start with the
-    /// PLMN of the network.
-    #[schemars(with = "String", regex(pattern = r"^imsi-[0-9]{5,15}$"))]
-    supi: Spanned<Supi>,
-    /// Name of the gNB it connects to.
-    #[schemars(with = "Name")]
-    gnb: Spanned<Name>,
-    /// What the core knows about this phone.
-    #[serde(default, deserialize_with = "word")]
-    subscription: Subscription,
-    /// The slices that the phone asks for, 1 to 8. They need not be in the subscription or
-    /// in the network, to see how the core refuses them. If absent, the core chooses.
-    #[serde(default, deserialize_with = "present")]
-    #[schemars(
-        with = "Vec<SliceText>",
-        length(min = 1, max = MAX_REQUESTED_SLICES),
-        extend("uniqueItems" = true),
-        transform = without_default
-    )]
-    requested_slices: Option<Spanned<Vec<Spanned<Snssai>>>>,
-    /// How this phone and the core authenticate each other.
-    #[serde(default, deserialize_with = "word")]
-    authentication: Authentication,
 }
 
 /// Takes out the default `null`, which the key does not accept.
@@ -529,6 +507,10 @@ fn read_file(tree: &Node) -> Result<File, Vec<Problem>> {
         // Whoever calls this says more about it.
         return Err(Vec::new());
     }
+    let mut problems = Problems::default();
+    let phones = std::mem::take(&mut file.written_phones);
+    file.phones = phones::sort(phones, &mut file.groups, &mut problems);
+    problems.into_result()?;
     let written = tree.value.get("profiles");
     let read = ReadProfiles::new(written, file.groups.values(), &Profiles::new())?;
     file.profiles = read.presets;
@@ -978,11 +960,11 @@ impl File {
         }
         self.check_xn(problems);
         self.check_user_plane(problems);
-        let phones = self.phones.values();
+        let phones = self.phones.values().map(|phone| &phone.supi);
+        let others = self.groups.values().filter(|group| group.is_listed);
+        let phones = phones.chain(others.map(|phone| &phone.first_supi));
         problems.repeats(
-            phones
-                .map(|phone| (phone.supi.referenced, &phone.supi.value))
-                .collect(),
+            phones.map(|supi| (supi.referenced, &supi.value)).collect(),
             |_, place| format!("this SUPI is already used {place}"),
         );
         let interfaces = self.capture.interfaces.iter();
@@ -1057,7 +1039,7 @@ impl File {
         let phones = self.phones.iter();
         let phones = phones.map(|(name, phone)| ("phone", name, phone.supi.referenced));
         let groups = self.groups.iter();
-        let groups = groups.map(|(name, group)| ("group", name, group.count.referenced));
+        let groups = groups.map(|(name, group)| (group.kind(), name, group.count.referenced));
         let upfs = self.upfs().into_iter().flatten();
         let upfs = upfs.map(|(name, upf)| ("UPF", name, upf.referenced));
         let servers = self.network.servers.iter();
@@ -1082,10 +1064,10 @@ impl File {
                 format!(
                     "`{name}` is the name of a part of every run, so give this {kind} another one"
                 )
-            } else if kind != "phone" && self.phones.contains_key(name)
+            } else if kind != "phone" && self.is_listed(name)
                 || !matches!(kind, "phone" | GNBS) && self.gnb_groups.contains_key(name)
                 || (kind == "group" || in_core) && self.gnbs.contains_key(name)
-                || in_core && self.groups.contains_key(name)
+                || in_core && self.is_group(name)
                 || kind == "server" && self.is_upf(name.as_str())
             {
                 format!("this {kind} and something else are both called {name}")

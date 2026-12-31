@@ -696,7 +696,7 @@ impl File {
         }
         let groups = places.iter().map(|(_, name)| *name);
         let groups: BTreeSet<_> = groups
-            .filter(|name| self.groups.contains_key(*name) || self.gnb_groups.contains_key(*name))
+            .filter(|name| self.is_group(name) || self.gnb_groups.contains_key(*name))
             .collect();
         for &(at, name) in &places {
             if let Some(message) = self.why_not(name, is_for, problems.has_known()) {
@@ -713,7 +713,7 @@ impl File {
 
     /// Why nobody with this name can do a step of this kind.
     fn why_not(&self, name: &Name, is_for: For, is_in_run: bool) -> Option<String> {
-        let is_group = self.groups.contains_key(name);
+        let is_group = self.is_group(name);
         let are_gnbs = self.gnb_groups.contains_key(name);
         Some(match (is_for, self.kind_of(name)) {
             (For::Phones, _) if is_group => return None,

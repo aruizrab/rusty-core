@@ -604,7 +604,7 @@ impl File {
         let is_alone = match (&when.node, &when.peer) {
             (Some(node), Some(peer)) => {
                 node.value == peer.value
-                    && !self.groups.contains_key(&node.value)
+                    && !self.is_group(&node.value)
                     && !self.gnb_groups.contains_key(&node.value)
             }
             _ => false,

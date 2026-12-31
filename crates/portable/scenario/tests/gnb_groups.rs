@@ -113,6 +113,15 @@ fn phones_can_rest_at_each_gnb_of_a_group() {
     assert_eq!(rest_after("town"), None);
 }
 
+#[test]
+fn a_single_phone_can_use_all_gnbs_of_a_group() {
+    let phone =
+        "phones: {a: {supi: imsi-999700000000100, gnbs: [masts, town], position: {x: 0, y: 0}}}";
+    let scenario = Scenario::parse(&edited(&[("phones: {}", phone)])).expect("valid");
+    let gnbs = |name: &str| scenario.groups[&name.parse::<Name>().unwrap()].gnbs.clone();
+    assert_eq!(gnbs("a"), gnbs("fans"));
+}
+
 fn step_with_sessions(step: &str) -> String {
     with_step(step).replace("fans: {", "fans: {open_session_after: 1s, ")
 }
@@ -276,6 +285,12 @@ const WRONG: &[(&str, &str, u64, &str)] = &[
     (
         "phones: {}",
         "phones: {a: {supi: imsi-999700000000100, gnb: masts}}",
+        9,
+        "masts is a group of gNBs, so write one of them, such as masts-1",
+    ),
+    (
+        "phones: {}",
+        "phones: {a: {supi: imsi-999700000000100, gnb: masts, position: {x: 0, y: 0}}}",
         9,
         "masts is a group of gNBs, so write one of them, such as masts-1",
     ),
