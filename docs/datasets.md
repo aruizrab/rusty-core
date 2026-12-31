@@ -379,7 +379,7 @@ the names of the new `phones`, `groups` and `steps`.
 | `Started` | The gNB was off, and starts again without its state |
 | `Weakened` | The gNB [sends weaker](scenarios.md#gnbs-that-get-weaker), or as strong as usual again. In `data`, `by` is how much weaker than usual in hundredths of dB, and `over_ns` how long it takes to get there |
 | `Disconnected` | The node and `peer` lost their association. Both get an `N2Lost`, which is no real message, except an AMF that restarts at that moment, and a gNB that is off. If `node` is the AMF, only it gets one: the gNB had failed, and is on again without a link |
-| `LostUnderWay` | A message to `peer` was lost with the association, or it had not left a node that restarted or failed: it still waited in the cell of that gNB, or before a link with a [rate](scenarios.md#limits-of-the-network) that a fault or a lack of room kept it from. Or it reached a gNB that is off. `request` in `data` is the row that would have caused its arrival, and `cause` is the `Disconnected`, `Restarted` or `Failed` row |
+| `LostUnderWay` | A message to `peer` was lost with the association, or it had not left a node that restarted or failed: it still waited in the cell of that gNB, in that core function, or before a link with a [rate](scenarios.md#limits-of-the-network) that a fault or a lack of room kept it from. Or it reached a gNB that is off. `request` in `data` is the row that would have caused its arrival, and `cause` is the `Disconnected`, `Restarted` or `Failed` row |
 
 | `interface` | Between | Content |
 |---|---|---|
@@ -431,17 +431,19 @@ the Parquet file is the version of its columns, always 1 for now.
 
 ### Limits
 
-Cells and links can carry only so much, if a scenario [sets limits](scenarios.md#limits-of-the-network). Then messages wait for each
+Cells, links and core functions can do only so much, if a scenario [sets limits](scenarios.md#limits-of-the-network). Then messages wait for each
 other, and rows of the kind `limit` say what happens because of that. `limit` in `data` says which one it is:
 
 - **In a cell:** `Downlink` to the phones, `Uplink` from them, or `Phones`, the number of phones that can be connected.
   `node` is the gNB.
 - **On a link:** `N2`, `N3`, `N4`, `N6` or `Xn`. Each direction is a limit of its own: `node` is the sender, and `peer`
   the receiver.
+- **In a core function:** `Function` for its messages, or `UserPlane` for the user packets in a UPF. `node` is the
+  function. In a `Dropped` row, `peer` is who sent the message.
 
 | `name` | Means | `cause` |
 |---|---|---|
-| `Dropped` | A message found no room in the queue of its phone or of the link, or only a part of its packets did. `amount` is what is lost, and `rest` what goes on, if any | What happened to the message before, such as its `sent` row |
+| `Dropped` | A message found no room in the queue of its phone, of the link or of the function, or only a part of its packets did. `amount` is what is lost, and `rest` what goes on, if any | What happened to the message before, such as its `sent` row |
 | `SentAgain` | Signaling found no room on N2 or Xn. As SCTP does, the node sends it again at `at_ns`, after 1 s, then 2 s, 4 s and so on, up to 60 s. Later signaling on this link waits for it, and goes on afterwards as soon as there is room | The same |
 | `Returned` | A message was not sent completely when the phone left the cell, and goes back to its sender with `NotSent`. `amount` has its user packets | The same |
 | `Full` | Something was dropped, or has waited for too long, or a phone was turned away | None |
