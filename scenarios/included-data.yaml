@@ -32,7 +32,7 @@ profiles:
   viewer:
     open_session_after: 500ms
     # 4 Mbit/s down and a little up.
-    traffic: {every: 1s, uplink: {packets: 25, octets: 100}, downlink: {packets: 400, octets: 1250}}
+    traffic: {data: {every: 1s, uplink: {packets: 25, octets: 100}, downlink: {packets: 400, octets: 1250}}}
 
 groups:
   people:

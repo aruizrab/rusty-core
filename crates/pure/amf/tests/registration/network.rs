@@ -3,7 +3,7 @@
 use std::{collections::BTreeMap, time::Duration};
 
 use rusty_core_amf::{
-    Amf, Config, Event, Failure, Limits, Message as Sent, PERIODIC_UPDATE, SmfChoice,
+    Amf, Config, Event, Failure, Limits, Message as Sent, PERIODIC_UPDATE, Rest, SmfChoice,
 };
 use rusty_core_codec::{
     nas::{
@@ -318,6 +318,7 @@ fn ran_id(id: AmfUeNgapId) -> RanUeNgapId {
 /// It chooses SMFs for the slices 1 and 3, and no others.
 pub(crate) fn config() -> Config {
     Config {
+        rest: Rest::No,
         name: "amf-1".try_into().unwrap(),
         guami: "999-70-010041".parse().unwrap(),
         slices: slices(&["1", "2", "3", "4"]),

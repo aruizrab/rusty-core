@@ -25,6 +25,8 @@ soon as it can and does not wait for the 60 seconds of virtual time.
 
 ## Repeat it
 
+These measurements have a program of their own, which is not in the releases, so this needs [a clone](../CONTRIBUTING.md#build-and-run):
+
 ```sh
 cargo build --release --example measure
 target/release/examples/measure phones 100000            # Nothing recorded
@@ -32,18 +34,21 @@ target/release/examples/measure phones 100000 runs/scale # Everything recorded
 target/release/examples/measure concealment profile_b 100000
 target/release/examples/measure messages 100000
 target/release/examples/measure scheduler 100000
+target/release/examples/measure traffic 1000 runs/traffic # Phones that send and get packets
 ```
 
 This needs Linux. The run that records everything also writes its scenario, which
 `rusty-core sim` can run. The phones arrive at random times over 57 seconds and open a data
-session half a second later. They send no traffic. `scripts/measure-scale.sh` runs all of
+session half a second later. They send no traffic, except with `traffic`. `scripts/measure-scale.sh` runs all of
 these but `concealment`, and counts instructions, for which it needs `valgrind`.
 
 CI does the same for every pull request and every commit on `main`. The summary of the CI
 run has a table with this run and the last ones on `main`. The job fails
 
 - if a run misses a target of time or memory, recorded or not;
-- if messages or the instructions of a recorded run grow by more than a few percent.
+- if messages or the instructions of a recorded run grow by more than a few percent;
+- if the same happens to the instructions for each packet of a recorded run with traffic, or if 1,000 phones with
+  traffic need more than 60 MiB.
 
 The limits of time are for the runners of CI. A slower machine can miss them although nothing got
 worse.
@@ -53,6 +58,8 @@ much longer on another. Instructions do not have that problem: Valgrind counts n
 same on every runner, 5.0 million for each of 1,000 recorded phones, and the limit is 5.1 million.
 About 2.25 million of these are for SHA-256, which Valgrind counts without the instructions that
 processors have for it. With them it takes only about 5% of the time.
+With traffic it is about 144,000 for each packet that one of 100 recorded phones sends or gets, and the limit is 148,000. That is for the way
+through the network, from the phone over gNB and UPF to the host or back, and for writing the events and the captures.
 That finds code that does more. It does not find code that waits for memory or the disk, or that
 only many phones make slower. For those there is the time.
 
@@ -87,6 +94,12 @@ Two things change the time:
   thread at a time allocate, so these binaries use [mimalloc](https://github.com/microsoft/mimalloc) instead.
   On another machine than above, 100,000 phones took 29 s and 0.94 GiB with it, and 35 s and 0.96 GiB
   without it.
+  musl also copies memory more slowly on x86-64: with one call for each copy, in steps of eight octets, and far
+  slower if the copy overlaps what it copies from. So messages between nodes are at most 80 octets, which the
+  compiler copies without a call, and the queue of a run holds only pointers to them. Runs with traffic still take
+  up to 15% more time on x86-64 than with a plain `cargo build` ([#1089](https://github.com/aruizrab/rusty-core/issues/1089)),
+  and no more on ARM64. `scripts/compare-release-build.sh` measures both, and each release does so.
+  Compare a release only with another release, and your own build only with another one of your own.
 
 ## Phones that move
 
@@ -108,7 +121,7 @@ open a data session. The maintainer accepted about 2 minutes for 100,000 moving 
 
 About half of the added time goes into the levels of the cells, although the map of the radio works out all obstacles
 of the area before the run, with at most 64 MiB. The rest goes into waking up the phones: each one waits in
-memory that the processor has long forgotten. CI does not measure this scenario. Repeat it with
+memory that the processor has long forgotten. CI does not measure this scenario. In the clone [from above](#repeat-it), repeat it with
 
 ```sh
 target/release/examples/measure moving 100000            # Nothing recorded
@@ -134,8 +147,7 @@ multiply it. The run has 332,000 events, 332 for each phone. The last line is fr
 machine, where the run had 376,000 events and took 1.03 to 1.23 s with JSONL. Repeat it with GNU time:
 
 ```sh
-cargo build --release
-/usr/bin/time -v target/release/rusty-core sim scenarios/first-dataset.yaml runs/first-dataset >/dev/null
+/usr/bin/time -v rusty-core sim scenarios/first-dataset.yaml runs/first-dataset >/dev/null
 ```
 
 ## Many runs at once
@@ -161,9 +173,8 @@ Measured on 27 December 2026 on a shared cloud machine with 4 processors, an Int
 repeat it:
 
 ```sh
-cargo build --release
-target/release/rusty-core batch --seeds 1-24 --jobs 4 scenarios/first-dataset.yaml | tail -n 1
-target/release/rusty-core batch --seeds 1-12 --jobs 4 --record runs/many scenarios/first-dataset.yaml | tail -n 1
+rusty-core batch --seeds 1-24 --jobs 4 scenarios/first-dataset.yaml | tail -n 1
+rusty-core batch --seeds 1-12 --jobs 4 --record runs/many scenarios/first-dataset.yaml | tail -n 1
 ```
 
 ## A thread for the recording
@@ -205,7 +216,7 @@ of N3, too.
 
 Measured on 27 December 2026 in two runs of each kind, on a shared cloud machine with 4 processors. To repeat it, change
 [`traffic.yaml`](../scenarios/traffic.yaml): four gNBs, and as its only group `count: 200`, all four in `gnbs`,
-`open_session_after: 500ms`, `device: camera` and
+a profile with `{preset: simple_camera/1, open_session_after: 500ms}` and
 `real_packets: "100%"`. Its phones register at `0s` with `over: 1s`.
 
 ## Messages
@@ -283,7 +294,7 @@ allow more:
 sudo sysctl net.core.rmem_max=4194304
 ```
 
-To repeat it, on a machine whose kernel has no SCTP loaded:
+This is one of our tests, so it needs [a clone](../CONTRIBUTING.md#build-and-run). To repeat it on a machine whose kernel has no SCTP loaded:
 
 ```sh
 cargo test --release -p rusty-core --test speed --no-run     # Prints the name of the program.

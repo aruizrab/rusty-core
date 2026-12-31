@@ -355,6 +355,8 @@ fn change_of_a_phone(
     ran_ue_id: ngap::RanUeNgapId,
 ) -> [ngap::Message; 2] {
     let request = ngap::UeContextModificationRequest {
+        assistance: None,
+        reports: None,
         amf_ue_id,
         ran_ue_id,
         ue_ambr: None,
@@ -366,6 +368,15 @@ fn change_of_a_phone(
         diagnostics: None,
     };
     [request.into(), failure.into()]
+}
+
+fn not_set_up(amf: AmfUeNgapId, ran: RanUeNgapId) -> InitialContextSetupFailure {
+    InitialContextSetupFailure {
+        amf_ue_id: amf,
+        ran_ue_id: ran,
+        cause: Some(WRONG_STATE),
+        diagnostics: None,
+    }
 }
 
 /// §10.4. Only an AMF sends these requests.
@@ -385,6 +396,8 @@ fn refuses_requests_that_only_an_amf_sends() {
         allowed_slices: None,
     };
     let context = ngap::InitialContextSetupRequest {
+        assistance: None,
+        reports: None,
         restrictions: None,
         amf_ue_id: amf,
         ran_ue_id: ran,
@@ -399,12 +412,6 @@ fn refuses_requests_that_only_an_amf_sends() {
         key: ngap::KGnb::from_bytes([1; 32]),
         nas: None,
     };
-    let failure = InitialContextSetupFailure {
-        amf_ue_id: amf,
-        ran_ue_id: ran,
-        cause: Some(WRONG_STATE),
-        diagnostics: None,
-    };
     let sessions = ngap::PduSessionResourceReleaseCommand {
         amf_ue_id: amf,
         ran_ue_id: ran,
@@ -416,6 +423,8 @@ fn refuses_requests_that_only_an_amf_sends() {
     };
     let both = |procedure| refusal(Some(amf), Some(ran), procedure);
     let handover = ngap::HandoverRequest {
+        assistance: None,
+        reports: None,
         restrictions: None,
         amf_ue_id: amf,
         handover_type: ngap::HandoverType::Within5g,
@@ -456,7 +465,7 @@ fn refuses_requests_that_only_an_amf_sends() {
         ),
         (sessions.into(), both(28)),
         (change_of_a_session(amf, ran).into(), both(26)),
-        (context.into(), failure.into()),
+        (context.into(), not_set_up(amf, ran).into()),
         (handover.into(), not_taken.into()),
     ];
     for (message, answer) in messages {

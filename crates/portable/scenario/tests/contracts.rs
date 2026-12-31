@@ -9,7 +9,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
 use rusty_core_scenario::{
-    Action, FirstRenewal, Name, OpenScenario, Problem, Scenario, Then, What, WhenEmpty,
+    Action, FirstRenewal, Growth, Name, OpenScenario, Problem, Scenario, Then, What, WhenEmpty,
 };
 use rusty_core_types::Money;
 
@@ -163,8 +163,7 @@ fn a_mix_has_one_hash() {
 
 #[test]
 fn rejects_contracts_that_cannot_be() {
-    let slices =
-        "a phone with a contract cannot have `slice` too, because both say which slices it may use";
+    let slices = "a phone with a contract cannot have `slice` yet, because contracts will say themselves which slices it may use";
     let none = "there is no contract named gold";
     for (keys, expected) in [
         ("contract: gold", &[("gold", none)][..]),
@@ -239,8 +238,13 @@ fn says_what_is_probably_not_wanted() {
             ("{}", "nobody has the contract spare"),
             (
                 "{downlink: 400Mbps",
-                "`downlink` is more than one data session may use, so a phone with one session \
-                 never gets it. Maybe `session_rate` has to be higher too",
+                "`phone_rate` of the contract fast has a higher `downlink` than one data session may \
+                 use, so a phone with one session never gets that much. Maybe `session_rate` has to be \
+                 higher too",
+            ),
+            (
+                "fast: 1%",
+                "no phone gets the contract fast, because this mix is for only 3",
             ),
             (
                 "fast}",
@@ -248,6 +252,155 @@ fn says_what_is_probably_not_wanted() {
             ),
         ],
     );
+}
+
+/// The phones of all groups with a profile share its contracts, so all of them count.
+#[test]
+fn says_when_a_share_is_too_small() {
+    let one = group("g", 1, 1, "profile: mixed");
+    let two = format!("{one}, {}", group("h", 101, 3, "profile: mixed"));
+    let hint = "no phone gets the contract fast, because this mix is for only 1";
+    for (groups, fast, expected) in [(&one, 0, vec![hint]), (&two, 1, vec![])] {
+        let (scenario, hints) = Scenario::parse_with_hints(&with(groups, "")).unwrap();
+        let all = kinds(&scenario);
+        let having = all
+            .values()
+            .filter(|(profile, contract)| profile.is_some() && contract.as_deref() == Some("fast"));
+        assert_eq!(having.count(), fast);
+        let hints = hints.iter().map(|hint| hint.message.as_str());
+        let hints: Vec<_> = hints.filter(|hint| hint.contains("contract")).collect();
+        assert_eq!(hints, expected);
+    }
+}
+
+/// Otherwise, a run would refuse steps although it has room for them.
+#[test]
+fn steps_for_a_contract_count_only_the_phones_that_have_it() {
+    let groups = [
+        group("g", 1, 100, "contract: {basic: 90%, fast: 10%}"),
+        group("h", 1001, 100, "profile: {plain: 80%, mixed: 20%}"),
+        group("i", 2001, 100, "profile: mixed"),
+        group(
+            "j",
+            3001,
+            10,
+            "profile: {plain: 90%, talker: 10%}, contract: {basic: 50%, fast: 50%}",
+        ),
+    ];
+    let yaml = with(&groups.join(", "), "").replace(
+        "  sliced:",
+        "  talker: {open_session_after: 1s}
+  sliced:",
+    );
+    let copies = "copies: {c: {of: i, count: 1000, first_supi: imsi-999700000100001}}";
+    let earlier = "timeline: {quick: {at: 1s, who: {contract: fast}, do: deregister}, \
+                   some: {at: 1s, who: [g, h], do: deregister}, \
+                   slow: {at: 1s, who: {contract: basic}, do: deregister}}";
+    let start = Growth::start(&yaml).unwrap();
+    let start = start.with(copies).unwrap().with(earlier).unwrap();
+    for (who, expected) in [
+        ("{of: g, contract: fast}", 10),
+        ("{of: g, contract: [fast, basic]}", 100),
+        // All of `mixed` in `h` and `i` together have it 30 times, and nobody counts who.
+        ("{of: h, contract: fast}", 20),
+        ("{of: i, contract: fast}", 30),
+        ("{of: [h, i], contract: fast}", 30),
+        ("{of: [h, i], contract: fast, profile: plain}", 0),
+        ("{of: c, contract: fast}", 250),
+        ("{of: j, contract: fast}", 5 + 1),
+        ("{of: j, contract: fast, profile: plain}", 5),
+        ("{of: j, contract: fast, profile: talker}", 2),
+        ("{of: [g-1, h-1, one, two], contract: fast}", 3),
+        // The phone `one` has it too.
+        ("{contract: fast}", 10 + 30 + 250 + 5 + 1 + 1),
+        ("{contract: fast, profile: mixed}", 30 + 250),
+        ("{step: quick}", 10 + 30 + 250 + 5 + 1 + 1),
+        ("{step: quick, profile: mixed}", 30 + 250),
+        ("{step: some, contract: fast}", 10 + 20),
+        ("{step: slow, contract: fast}", 0),
+    ] {
+        let step = format!("timeline: {{s: {{at: 2s, who: {who}, do: register}}}}");
+        let told = start.with(&step).unwrap().size().phone_steps - start.size().phone_steps;
+        assert_eq!(told, expected, "{who}");
+    }
+}
+
+/// A single phone has the contract that it names, or that of its profile, which it shares with the groups.
+#[test]
+fn a_single_phone_can_have_a_profile_and_a_contract() {
+    let phones = "one: {supi: imsi-999700000009999, gnb: a, contract: fast, profile: plain}, \
+                  three: {supi: imsi-999700000009997, gnb: a, profile: mixed}, two: {";
+    let yaml = |groups: &str, timeline: &str| {
+        let yaml = with(groups, timeline);
+        let yaml = yaml.replace(
+            "one: {supi: imsi-999700000009999, gnb: a, contract: fast}, two: {",
+            phones,
+        );
+        assert!(yaml.contains("three"));
+        yaml
+    };
+    let kind = |scenario: &Scenario, name: &str| kinds(scenario)[name].clone();
+    let some = |name: &str| Some(name.to_owned());
+    let scenario = parse(&yaml("", ""));
+    assert_eq!(kind(&scenario, "one"), (some("plain"), some("fast")));
+    assert_eq!(kind(&scenario, "two"), (None, None));
+    // One of four has the other contract, and it can be this phone.
+    let found: Vec<_> = (1..=40)
+        .map(|seed| {
+            let yaml = yaml(&group("g", 1, 3, "profile: mixed"), "");
+            let scenario = parse(&yaml.replace("seed: 1", &format!("seed: {seed}")));
+            let own = usize::from(kind(&scenario, "three").1 == some("fast"));
+            assert_eq!(own + count(&scenario, "g-", Some("fast")), 1);
+            own
+        })
+        .collect();
+    let often: usize = found.iter().sum();
+    assert!((4..=18).contains(&often), "{found:?}");
+
+    let step = "a: {at: 1s, who: {of: [one, two], contract: fast}, do: register}";
+    parse(&yaml("", step));
+    rejects(
+        &yaml("", "").replace(
+            "contract: fast, profile",
+            "contract: [fast, basic], profile",
+        ),
+        &[(
+            "[fast",
+            "a single phone has one contract, so write only its name",
+        )],
+    );
+    rejects(
+        &yaml("", "").replace(
+            "gnb: a, profile: mixed",
+            "gnb: a, contract: fast, profile: mixed",
+        ),
+        &[(
+            "fast, profile: mixed",
+            "the profile mixed has `contract` too. Either the phone or its profiles can say it",
+        )],
+    );
+}
+
+/// Who has a profile also has its contract, so a step for one and a step for the other can miss each other.
+#[test]
+fn a_step_after_another_needs_somebody_who_can_do_both() {
+    let groups = group("g", 1, 40, "profile: [plain, mixed]");
+    let after = |first: &str, then: &str| {
+        let steps = format!(
+            "a: {{at: 1s, who: {first}, do: ping}}, \
+             b: {{each_after: a, wait: 1s, who: {then}, do: register}}"
+        );
+        with(&groups, &steps)
+    };
+    parse(&after("{contract: fast}", "{of: g, profile: mixed}"));
+    parse(&after("{of: g, profile: mixed}", "{contract: basic}"));
+    let message = "nobody who does this step does a too, so use `after` instead";
+    for (first, then) in [
+        ("{contract: fast}", "{of: g, profile: plain}"),
+        ("{of: g, profile: plain}", "{of: g, contract: fast}"),
+    ] {
+        rejects(&after(first, then), &[("a, wait", message)]);
+    }
 }
 
 #[test]
@@ -293,7 +446,7 @@ fn a_step_can_choose_by_contract() {
         (
             "{of: h, contract: fast, profile: plain}",
             "plain",
-            "nobody who could do this step has such a profile",
+            "nobody who could do this step has such a profile and such a contract",
         ),
     ] {
         let yaml = with(
@@ -309,6 +462,92 @@ fn a_step_can_choose_by_contract() {
             "only phones have a contract, and this step is not for them",
         )],
     );
+}
+
+/// Whoever chooses the contract that only one profile has means the phones with this profile, so all that is
+/// checked about their steps is the same.
+#[test]
+fn a_contract_stands_for_the_profiles_that_have_it() {
+    let messages = |keys: &str, timeline: &str, who: &str| {
+        let timeline = timeline.replace("CHEAP", who);
+        let yaml = format!(
+            "format: 2
+seed: 1
+network:
+  plmn: 999-70
+  slices: [\"1\", \"2\"]
+  servers: {{game: {{}}}}
+  upfs: {{one: {{slices: [\"1\"]}}, two: {{slices: [\"2\"], servers: [internet]}}}}
+gnbs: {{a: {{id: 000001/24, tracking_area: \"000001\"}}}}
+phones: {{}}
+contracts: {{basic: {{session_rate: {{downlink: 10Mbps}}}}, fast: {{session_rate: {{downlink: 20Mbps}}}}}}
+profiles:
+  cheap: {{contract: basic}}
+  rich: {{contract: fast{keys}}}
+  sliced: {{slice: \"2\", open_session_after: 70s}}
+groups: {{g: {{first_supi: imsi-999700000000001, count: 9, gnbs: [a], profile: [cheap, rich, sliced]}}}}
+capture: {{interfaces: []}}
+stop: {{at: 1min}}
+timeline: {{{timeline}}}
+"
+        );
+        let problems = Scenario::parse_with_hints(&yaml).map_or_else(|all| all, |(_, hints)| hints);
+        let messages = problems.into_iter().map(|problem| problem.message);
+        messages.collect::<Vec<_>>()
+    };
+    let stream = ", traffic: {video: {every: 40s, downlink: {packets: 1, octets: 100}}}";
+    let start = "a: {at: 1s, who: CHEAP, do: register}";
+    for (keys, timeline, expected) in [
+        // The others are still there.
+        (
+            "",
+            "a: {at: 1s, who: {of: g, profile: [cheap, rich]}, do: register}, \
+             b: {at: 9s, who: CHEAP, do: deregister}, \
+             c: {at: 20s, who: {of: g, profile: rich}, do: deregister}"
+                .to_owned(),
+            None,
+        ),
+        // Only the others are not registered.
+        (
+            "",
+            format!("{start}, b: {{at: 9s, who: {{of: g, profile: rich}}, do: open_session}}"),
+            Some("g with the profile rich is not registered, so it cannot open a session"),
+        ),
+        // Only the others would wait for longer than the run takes.
+        ("", start.to_owned(), None),
+        // Nobody else has registered before.
+        (
+            "",
+            format!("{start}, b: {{at: 2s, who: {{of: g, profile: sliced}}, do: register}}"),
+            Some("the run stops before all of these phones open their data sessions"),
+        ),
+        // Only the others have no way to the server.
+        (
+            "",
+            format!(
+                "{start}, b: {{at: 2s, who: CHEAP, do: open_session}}, \
+                 c: {{at: 9s, who: CHEAP, do: ping, server: game}}"
+            ),
+            None,
+        ),
+        // Only the others open a session early enough for the stream.
+        (
+            stream,
+            "a: {at: 1s, who: {of: g, profile: [cheap, rich]}, do: register}, \
+             b: {at: 2s, who: CHEAP, do: open_session}, \
+             c: {at: 50s, who: {of: g, profile: rich}, do: open_session}"
+                .to_owned(),
+            Some(
+                "the run is too short for the stream video: only about 1% or less of these phones begin \
+                 it before the end. A longer run, an earlier data session or a shorter `every` helps",
+            ),
+        ),
+    ] {
+        let by_profile = messages(keys, &timeline, "{of: g, profile: cheap}");
+        assert_eq!(Vec::from_iter(expected), by_profile, "{timeline}");
+        let by_contract = messages(keys, &timeline, "{contract: basic}");
+        assert_eq!(by_contract, by_profile, "{timeline}");
+    }
 }
 
 /// Nobody gets another contract because somebody else comes.
@@ -914,8 +1153,6 @@ fn wrong_prices_are_reported() {
         "1000000000.1",
         "1000000001",
         "1e300",
-        ".inf",
-        ".nan",
     ] {
         for yaml in [
             with_pay(&format!("price: {price}, per: 1MB"), "", ""),
@@ -927,6 +1164,11 @@ fn wrong_prices_are_reported() {
                 "{price}: {problems:?}"
             );
         }
+    }
+    for price in [".inf", ".nan"] {
+        let yaml = with_pay(&format!("price: {price}, per: 1MB"), "", "");
+        let message = format!("value `{price}` is not a finite number");
+        rejects(&yaml, &[(price, &message)]);
     }
     for price in ["much", "\"1\"", "true", "[1]"] {
         let yaml = with_pay(&format!("price: {price}, per: 1MB"), "", "");

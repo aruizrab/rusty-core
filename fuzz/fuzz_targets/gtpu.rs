@@ -7,7 +7,8 @@ use std::net::{Ipv4Addr, SocketAddrV4};
 use libfuzzer_sys::fuzz_target;
 use rusty_core_codec::{
     icmp::{Echo, EchoKind},
-    load::LoadPacket,
+    load::{LoadPacket, port_of},
+    stream::{ORDER_PORT, Order},
     traffic::Ipv4Header,
     udp::Datagram,
 };
@@ -25,7 +26,7 @@ fuzz_target!(|octets: &[u8]| {
     check_ping(octets);
 });
 
-/// Makes a ping and a datagram of the octets, because hardly any octets have the right checksums.
+/// Makes a ping, a datagram and an order of traffic of the octets, because hardly any octets have the right checksums.
 fn check_ping(octets: &[u8]) {
     let Some(([s1, s2, s3, s4, d1, d2, d3, d4, i1, i2, n1, n2], data)) = octets.split_first_chunk()
     else {
@@ -50,4 +51,17 @@ fn check_ping(octets: &[u8]) {
     };
     let packet = datagram.encode().expect("the input is short");
     assert_eq!(Datagram::decode(&packet), Some(datagram));
+
+    let order = Datagram {
+        source: SocketAddrV4::new(Ipv4Addr::LOCALHOST, port_of(0)),
+        destination: SocketAddrV4::new(Ipv4Addr::LOCALHOST, ORDER_PORT),
+        data,
+    };
+    if let Some(order) = Order::decode(&order.encode().expect("the input is short")) {
+        assert_eq!(Order::decode(&order.encode().octets), Some(order));
+        let (stream, key) = (order.schedule.stream, order.schedule.key);
+        for burst in [0, 1, u64::MAX] {
+            let _ = (stream.wait(key, burst), stream.downlink(key, burst));
+        }
+    }
 }

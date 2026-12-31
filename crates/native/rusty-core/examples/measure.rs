@@ -33,6 +33,10 @@ Usage: measure <command>
   moving <count>              The same as the first, with phones that walk around and
                               measure all cells five times per second
   moving <count> <directory>  The same, and record everything in a new directory
+  traffic <count>             The same as the first, with phones that send and get
+                              packets of two apps
+  traffic <count> <directory> The same, and record everything but events.jsonl in a new
+                              directory
   concealment <how> <count>   The first, with another way for phones to hide their
                               identity: none, profile_a or profile_b
   messages <count>            Count the messages and events of the same run
@@ -52,15 +56,17 @@ fn main() -> ExitCode {
     let args: Vec<String> = env::args().skip(1).collect();
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     let result = match args[..] {
-        [what @ ("phones" | "moving"), count] => {
-            count_from(count).and_then(|count| phones(count, DEFAULT, what == "moving", None))
+        [what @ ("phones" | "moving" | "traffic"), count] => {
+            count_from(count).and_then(|count| phones(count, DEFAULT, life(what), None))
         }
-        [what @ ("phones" | "moving"), count, directory] => count_from(count).and_then(|count| {
-            let directory = Some(Path::new(directory));
-            phones(count, DEFAULT, what == "moving", directory)
-        }),
+        [what @ ("phones" | "moving" | "traffic"), count, directory] => {
+            count_from(count).and_then(|count| {
+                let directory = Some(Path::new(directory));
+                phones(count, DEFAULT, life(what), directory)
+            })
+        }
         ["concealment", how, count] => {
-            count_from(count).and_then(|count| phones(count, how, false, None))
+            count_from(count).and_then(|count| phones(count, how, Life::Quiet, None))
         }
         ["messages", count] => count_from(count).and_then(messages),
         ["scheduler", nodes] => count_from(nodes).and_then(scheduler),
@@ -87,6 +93,22 @@ fn count_from(argument: &str) -> Result<NonZeroU32> {
         .map_err(|error| format!("{argument}: {error}").into())
 }
 
+/// What phones do once they have a data session.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Life {
+    Quiet,
+    Moving,
+    Traffic,
+}
+
+fn life(what: &str) -> Life {
+    match what {
+        "moving" => Life::Moving,
+        "traffic" => Life::Traffic,
+        _ => Life::Quiet,
+    }
+}
+
 /// The scenario of the scale target, with any number of phones.
 ///
 /// They arrive at random times during almost the whole run, because the target is about a
@@ -94,7 +116,7 @@ fn count_from(argument: &str) -> Result<NonZeroU32> {
 ///
 /// If they move, the gNBs are 500 m apart in ten columns and five rows, and the phones walk
 /// between them.
-fn scenario(phones: NonZeroU32, concealment: &str, moving: bool, capture: bool) -> String {
+fn scenario(phones: NonZeroU32, concealment: &str, life: Life, capture: bool) -> String {
     let mut yaml = format!(
         "\
 format: 2
@@ -108,7 +130,7 @@ gnbs:
     );
     let mut names = Vec::new();
     for number in 1..=GNBS {
-        let place = if moving {
+        let place = if life == Life::Moving {
             let (column, row) = ((number - 1) % 10, (number - 1) / 10);
             format!(", position: {{x: {}, y: {}}}", column * 500, row * 500)
         } else {
@@ -123,10 +145,16 @@ gnbs:
     }
     let (names, arrivals) = (names.join(", "), SECONDS - 3);
     let interfaces = if capture { "n1, n2, n3, n4" } else { "" };
-    let (radio, mobility) = if moving {
-        ("radio: {environment: urban_macro}\n", MOBILITY)
+    // In JSONL, traffic would mostly measure how packets become text, which is not the default.
+    let tables = if life == Life::Traffic {
+        "parquet"
     } else {
-        ("", "")
+        "parquet, jsonl"
+    };
+    let (radio, more) = match life {
+        Life::Quiet => ("", ""),
+        Life::Moving => ("radio: {environment: urban_macro}\n", MOBILITY),
+        Life::Traffic => ("", TRAFFIC),
     };
     write!(
         yaml,
@@ -138,9 +166,9 @@ groups:
     first_supi: imsi-999700000000001
     gnbs: [{names}]
     open_session_after: 500ms
-{mobility}timeline:
+{more}timeline:
   arrive: {{at: 1s, who: phones, do: register, over: {arrivals}s}}
-capture: {{interfaces: [{interfaces}], export_keys: {capture}, tables: [parquet, jsonl]}}
+capture: {{interfaces: [{interfaces}], export_keys: {capture}, tables: [{tables}]}}
 stop: {{at: {SECONDS}s}}
 "
     )
@@ -156,14 +184,26 @@ const MOBILITY: &str = "    area: {from: {x: 0, y: 0}, to: {x: 4500, y: 2000}}
       pause: 10s
 ";
 
+/// One app that asks for something every second on average, and one whose server begins. So nearly
+/// all of the work is that of packets.
+const TRAFFIC: &str = "    traffic:
+      web:
+        every: {each_time: {from: 0s, to: 2s}}
+        uplink: {packets: 5, octets: 200}
+        downlink: {packets: 20, octets: 1200}
+      messages:
+        every: {each_time: {from: 0s, to: 2s}}
+        downlink: {packets: 2, octets: 200}
+";
+
 /// Time and memory of a run. What is not measured is the time to end the process.
 fn phones(
     count: NonZeroU32,
     concealment: &str,
-    moving: bool,
+    life: Life,
     directory: Option<&Path>,
 ) -> Result<Value> {
-    let yaml = scenario(count, concealment, moving, directory.is_some());
+    let yaml = scenario(count, concealment, life, directory.is_some());
     let started = Instant::now();
     let (scenario, mut simulation) = prepare(&yaml)?;
     let setup = started.elapsed();
@@ -179,10 +219,19 @@ fn phones(
     let memory_at_peak = memory("VmHWM")?;
     check(&simulation)?;
 
+    let packets: u64 = (simulation.sim.nodes())
+        .filter_map(|(_, node)| match node {
+            AnyNode::Phone(phone) => Some(phone.traffic()),
+            _ => None,
+        })
+        .map(|traffic| traffic.sent.packets + traffic.received.packets)
+        .sum();
     let phones = f64::from(count.get());
     Ok(json!({
         "measured": if directory.is_some() { "phones, all recorded" } else { "phones" },
-        "moving": moving,
+        "moving": life == Life::Moving,
+        "traffic": life == Life::Traffic,
+        "packets": packets,
         "phones": count,
         "gnbs": GNBS,
         "concealment": concealment,
@@ -271,7 +320,7 @@ fn rounded(value: f64) -> f64 {
 
 /// Counts what happens. This makes a run slower, so nothing is timed.
 fn messages(count: NonZeroU32) -> Result<Value> {
-    let (_, mut simulation) = prepare(&scenario(count, DEFAULT, false, false))?;
+    let (_, mut simulation) = prepare(&scenario(count, DEFAULT, Life::Quiet, false))?;
     let mut counts = Counts::default();
     simulation.sim.run_until(end(), &mut counts);
     check(&simulation)?;

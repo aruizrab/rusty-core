@@ -116,6 +116,27 @@ impl Core {
         (core, context)
     }
 
+    /// The same, but a notice changes the threshold while the UPF still creates the session.
+    fn noted_at_creation(first: Option<u64>, then: u64) -> (Self, SmContextRef) {
+        let mut core = Self::with(smf::Config {
+            pcf: Some(PCF),
+            ..config()
+        });
+        let request = core.asked_about();
+        core.network.fate = Box::new(|_, octets| {
+            let is_slow = octets[1] == common::ESTABLISHMENT;
+            vec![if is_slow { SECONDS } else { Duration::ZERO }]
+        });
+        core.decide_to_count(&request, first);
+        core.count_from_now(request.operation.notify, Some(until(Some(then))));
+        core.network.run(SECONDS);
+        core.network
+            .outbox
+            .retain(|(_, sent)| !matches!(sent, Message::Npcf(_)));
+        let context = core.finish_opening();
+        (core, context)
+    }
+
     /// A packet of this size for the phone, which may stand for many.
     pub(crate) fn downlink(&mut self, length: usize, stands_for: Option<Amount>) {
         self.downlink_to(FIRST, length, stands_for);
@@ -520,6 +541,27 @@ fn does_not_wait_when_all_reports_have_come() {
     }
 }
 
+/// The same for a session that is only counted since a notice, which can come before the UPF has it.
+#[test]
+fn does_not_wait_when_counting_began_later() {
+    let threshold = Some(until(Some(1000)));
+    let later = || {
+        let (mut core, context) = Core::counted(None);
+        core.count_from_now(context, threshold);
+        core.noted();
+        (core, context)
+    };
+    for (mut core, context) in [later(), Core::noted_at_creation(None, 1000)] {
+        let slow = Duration::from_millis(10);
+        core.network.fate = Box::new(move |_, _| vec![slow]);
+        core.uplink(1500);
+        core.release(context);
+        core.network.run(slow * 3);
+        assert_eq!(core.deleted_policy(), [Some(used(1500, 0))]);
+        assert_eq!(core.kept(), 0);
+    }
+}
+
 /// The numbers of a second rule start again, so they do not say whether all of the first have come.
 #[test]
 fn waits_for_reports_of_a_rule_that_is_gone() {
@@ -894,23 +936,7 @@ fn a_new_threshold_can_overtake_the_first() {
 #[test]
 fn a_new_threshold_waits_for_the_upf() {
     for first in [None, Some(5000)] {
-        let mut core = Core::with(smf::Config {
-            pcf: Some(PCF),
-            ..config()
-        });
-        let request = core.asked_about();
-        core.network.fate = Box::new(|_, octets| {
-            let is_slow = octets[1] == common::ESTABLISHMENT;
-            vec![if is_slow { SECONDS } else { Duration::ZERO }]
-        });
-        core.decide_to_count(&request, first);
-        let threshold = Some(300);
-        core.count_from_now(request.operation.notify, Some(until(threshold)));
-        core.network.run(SECONDS);
-        core.network
-            .outbox
-            .retain(|(_, sent)| !matches!(sent, Message::Npcf(_)));
-        core.finish_opening();
+        let (mut core, _) = Core::noted_at_creation(first, 300);
         core.downlink(300, None);
         core.report(used(0, 300));
     }

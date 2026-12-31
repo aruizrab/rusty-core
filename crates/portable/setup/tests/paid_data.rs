@@ -17,9 +17,9 @@ use rusty_core_smf as smf;
 use rusty_core_types::{Money, Supi};
 use rusty_core_ue as ue;
 
-/// Each burst has 1,000 octets up and 9,000 down. On average, there is one in each second.
-const TRAFFIC: &str = "traffic: {every: 1s, uplink: {packets: 10, octets: 100}, \
-                       downlink: {packets: 90, octets: 100}}";
+/// Each burst has 1,000 octets up and 9,000 down. There is one in each second.
+const TRAFFIC: &str = "traffic: {data: {every: 1s, uplink: {packets: 10, octets: 100}, \
+                       downlink: {packets: 90, octets: 100}}}";
 
 /// 45 kB are free, and then 20 kB can be paid, so 65 kB in all.
 const PREPAID: &str = "included: 45kB, then: {pay: {price: 1, per: 10kB, balance: 2}}";
@@ -262,25 +262,26 @@ fn steps_reach_phones_that_are_off() {
     assert_eq!(said, expected);
 }
 
-/// When the money is gone, it is gone for all of them, also for one that had something set aside.
+/// When the money is gone, it is gone for all of them, also for one that had something set aside. The second session counts
+/// as used until 10 s after its ping, and gets an equal part until then.
 #[test]
 fn every_session_pays_from_the_same_balance() {
     let steps = "second: {at: 3s, who: g, do: open_session, session: 2}
   pings: {at: 4s, who: g, do: ping, session: 2}
-  third: {at: 12s, who: g, do: open_session, session: 3}
-  silent: {at: 13s, who: g, do: ping, session: 2}
-  silent-too: {at: 13500ms, who: g, do: ping, session: 3}
-  more: {at: 15s, who: g, do: add_money, amount: 100}
-  heard: {at: 16s, who: g, do: ping, session: 2}
-  heard-too: {at: 17s, who: g, do: ping, session: 3}
-  bye: {at: 18s, who: g, do: deregister}";
-    let run = Run::new(&with(PREPAID, steps, 20)).until(20);
+  third: {at: 20s, who: g, do: open_session, session: 3}
+  silent: {at: 21s, who: g, do: ping, session: 2}
+  silent-too: {at: 21500ms, who: g, do: ping, session: 3}
+  more: {at: 23s, who: g, do: add_money, amount: 100}
+  heard: {at: 24s, who: g, do: ping, session: 2}
+  heard-too: {at: 25s, who: g, do: ping, session: 3}
+  bye: {at: 26s, who: g, do: deregister}";
+    let run = Run::new(&with(PREPAID, steps, 28)).until(28);
     let (totals, wrong) = run.simulation.outcome();
     assert_eq!(wrong, [""; 0]);
     let totals = totals.to_string();
     assert!(totals.contains(" 3 pings answered"), "{totals}");
     let over = run.seconds(is_over);
-    assert!(matches!(over[..], [8..14]), "{over:?}");
+    assert!(matches!(over[..], [9..20]), "{over:?}");
     let (used, charge) = run.charged();
     // The packet that uses up the last octet passes.
     assert!(charge.unpaid < 100, "{}", charge.unpaid);

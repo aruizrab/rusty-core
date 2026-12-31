@@ -92,6 +92,12 @@ tar --extract --gzip --file "$work/$name.tar.gz" --directory "$work"
 version=$("$work/$name/rusty-core" --version)
 [[ $version == "rusty-core ${tag#v}+"* ]] || { echo "error: $tag has $version" >&2; exit 1; }
 PROGRAM=$work/$name scripts/check-quick-start.sh "$work/quick-start.md"
+for scenario in "$work/$name"/scenarios/*.yaml; do # A mistake of a compiler or a library can show only in some.
+  file=$(basename "$scenario" .yaml)
+  "$work/$name/rusty-core" sim "$scenario" "$work/runs/$file" >"$work/ran" 2>&1 ||
+    { echo "error: $file.yaml ended with $?:" >&2; tail -n 5 "$work/ran" >&2; exit 1; }
+  echo "$file: $(tail -n 1 "$work/ran" | sed 's/^recorded in .*, //')"
+done
 
 : >"$work/server"
 "$work/$name/rusty-core" serve >"$work/server" 2>&1 &
@@ -112,6 +118,21 @@ docker run --detach --name check-published --network host "$image" serve >/dev/n
 docker logs --follow check-published >"$work/server" 2>&1 &
 control "$work/server" "the image"
 docker stop check-published >/dev/null
+steps=$(block container.md "Connect simulators" 1)
+if [[ $steps == tag=* ]]; then # Up to v0.3.0, it built the image.
+  steps=tag=$tag$'\n'${steps#*$'\n'}
+  echo "$steps"
+  # shellcheck disable=SC2016 # That shell expands it.
+  (cd "$work" && bash -euo pipefail -c "$steps"'
+    trap "docker compose --profile core down" EXIT
+    docker compose --profile core up --detach --no-build
+    for _ in {1..100}; do
+      ! docker compose --profile core logs core | grep --quiet " n2 .* using " || exit 0
+      sleep 0.1
+    done
+    docker compose --profile core logs core
+    exit 1')
+fi
 latest=$(gh api repos/aruizrab/rusty-core/releases/latest --jq .tag_name)
 if [[ $tag == "$latest" ]]; then # The newest official one.
   docker pull "${image%:*}:latest"

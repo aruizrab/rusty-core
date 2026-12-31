@@ -119,13 +119,17 @@ fn it_says_what_is_wrong_and_does_not_start() {
     let other = TcpListener::bind("127.0.0.1:0").unwrap();
     let used = other.local_addr().unwrap();
     let tls = "tls: {certificate: token, key: token}";
-    for (text, problem) in [
-        ("format: 1\nport: 80", "server.yaml:2"),
-        ("format: 1\nlisten: 0.0.0.0:0", "it needs `tls`"),
-        ("format: 1\ntoken_file: missing", "missing"),
-        ("format: 1\ntoken_file: short", "32"),
-        (&*format!("format: 1\n{tls}"), "there is no certificate"),
-        (&*format!("format: 1\nlisten: {used}"), "cannot listen at"),
+    for (text, problem, code) in [
+        ("format: 1\nport: 80", "server.yaml:2", 2),
+        ("format: 1\nlisten: 0.0.0.0:0", "it needs `tls`", 2),
+        ("format: 1\ntoken_file: missing", "missing", 1),
+        ("format: 1\ntoken_file: short", "32", 2),
+        (&*format!("format: 1\n{tls}"), "there is no certificate", 2),
+        (
+            &*format!("format: 1\nlisten: {used}"),
+            "cannot listen at",
+            1,
+        ),
     ] {
         fs::write(&configuration, text).unwrap();
         let Output { status, stderr, .. } = Command::new(env!("CARGO_BIN_EXE_rusty-core"))
@@ -134,7 +138,7 @@ fn it_says_what_is_wrong_and_does_not_start() {
             .output()
             .unwrap();
         let stderr = String::from_utf8(stderr).unwrap();
-        assert_eq!(status.code(), Some(1), "{text}: {stderr}");
+        assert_eq!(status.code(), Some(code), "{text}: {stderr}");
         assert!(stderr.contains(problem), "{text}: {stderr}");
         assert!(!stderr.contains("secret") && !stderr.contains(TOKEN));
         // Files are open to others by default, so also the key.

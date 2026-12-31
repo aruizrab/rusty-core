@@ -106,6 +106,7 @@ pub(crate) fn decode(octets: &[u8]) -> ngap::Message {
 
 pub(crate) fn config() -> Config {
     Config {
+        rest_after: None,
         enforces_rates: false,
         protects: Protected {
             integrity: true,

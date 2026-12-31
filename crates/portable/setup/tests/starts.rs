@@ -500,7 +500,7 @@ fn a_restart_is_one_piece_however_it_begins() {
     let network = NETWORK.replace(
         "gnbs: [gnb-1]}",
         "gnbs: [gnb-1], open_session_after: 1s, \
-         traffic: {every: 1s, timing: steady, uplink: {packets: 1, octets: 100}}}",
+         traffic: {app: {every: 1s, uplink: {packets: 1, octets: 100}}}}",
     );
     let run = |steps: &str| {
         let join = "  all: {at: 1s, who: trio, do: register}\n";

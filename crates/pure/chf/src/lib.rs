@@ -130,18 +130,24 @@ pub enum Message {
 }
 
 impl HideKeys for Message {
+    fn without_keys(&self) -> Self {
+        match self {
+            Self::Nchf(message) => Self::Nchf(message.without_keys()),
+            Self::Command(command) => Self::Command(command.without_keys()),
+        }
+    }
+}
+
+impl HideKeys for Command {
     /// None of them carries a key.
     fn without_keys(&self) -> Self {
         // Without `..`, so that a new field has to be considered here.
         match self {
-            Self::Nchf(message) => Self::Nchf(message.without_keys()),
-            Self::Command(
-                Command::AddPhone { supi: _, terms: _ }
-                | Command::AddData { supi: _, amount: _ }
-                | Command::UseUpData { supi: _, amount: _ }
-                | Command::RenewData { supi: _ }
-                | Command::AddMoney { supi: _, amount: _ },
-            ) => self.clone(),
+            Self::AddPhone { supi: _, terms: _ }
+            | Self::AddData { supi: _, amount: _ }
+            | Self::UseUpData { supi: _, amount: _ }
+            | Self::RenewData { supi: _ }
+            | Self::AddMoney { supi: _, amount: _ } => *self,
         }
     }
 }

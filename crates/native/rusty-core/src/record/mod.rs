@@ -1,6 +1,8 @@
 //! Records a run in a directory.
 
 mod beside;
+mod shelf;
+mod whole;
 
 use std::env::consts;
 use std::fs::{self, File};
@@ -12,8 +14,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::thread;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
-use rusty_core_dataset::{Missing, News, ReachedLimit, Recorder};
-use rusty_core_node::{Observer, RunEvent};
+use rusty_core_dataset::{History, Missing, News, ReachedLimit, Recorder};
+use rusty_core_node::{EventId, Observer, RunEvent};
+use rusty_core_playback::{Playback, Rest};
 use rusty_core_scenario::Scenario;
 use rusty_core_setup::{AnyNode, Event, Message, Simulation, Timer};
 use serde::Serialize;
@@ -22,6 +25,8 @@ use crate::STACK;
 
 use beside::Beside;
 pub(crate) use beside::Queue;
+pub(crate) use shelf::Shelf;
+pub(crate) use whole::Unfinished;
 
 /// A run that is being recorded.
 pub(crate) struct Recording {
@@ -79,12 +84,18 @@ impl Size {
 }
 
 /// How to record.
+#[derive(Clone, Copy)]
 pub(crate) struct Options {
     pub(crate) readers: Readers,
     /// How many octets the files may have before the recording ends.
     pub(crate) limit: Option<u64>,
     /// To record on another thread, if the system lets this program start one.
     pub(crate) beside: Option<Queue>,
+    /// The first event, if the recording starts in the middle of a run.
+    pub(crate) joined: Option<EventId>,
+    /// Whether the directory is there already, empty and only for this recording. Then whoever made
+    /// it also removes it.
+    pub(crate) is_made: bool,
 }
 
 impl Options {
@@ -96,6 +107,8 @@ impl Options {
             readers: Readers::Usual,
             limit: None,
             beside: is_idle.then_some(Queue::SIMULATION),
+            joined: None,
+            is_made: false,
         }
     }
 }
@@ -196,25 +209,57 @@ pub(crate) struct Completed {
     pub(crate) problems: Vec<String>,
 }
 
-/// Records a simulation in a new directory while `run` runs it, and returns what that returned
-/// and what there is to say about the recording. `yaml` is the text of the scenario, and `jobs`
-/// how many simulations go on at the same time.
+/// Records a simulation in a directory while `run` runs it, and returns what that returned and what
+/// there is to say about the recording. `yaml` is the text of the scenario.
 pub(crate) fn record<T>(
     directory: &Path,
     scenario: &Scenario,
     yaml: &str,
-    jobs: usize,
+    options: &Options,
     simulation: &mut Simulation,
     run: impl FnOnce(&mut Simulation, &mut Recording) -> T,
-) -> Result<(T, Completed), String> {
-    let cannot_record = |error| format!("cannot record in {}: {error}", directory.display());
+) -> io::Result<(T, Completed)> {
     let (names, addresses) = (simulation.names.clone(), simulation.addresses.clone());
     let new = |create| Recorder::new(scenario, yaml, names, addresses, create);
-    let mut recording =
-        Recording::start(directory, &Options::simulation(jobs), new).map_err(cannot_record)?;
+    let mut recording = Recording::start(directory, options, new)?;
     let result = run(simulation, &mut recording);
-    let completed = recording.finish(Some(simulation)).map_err(cannot_record)?;
+    let completed = recording.finish(Some(simulation))?;
     Ok((result, completed))
+}
+
+/// Starts to record a run as it is now, in a new directory. `history` is what happened before.
+pub(crate) fn join(
+    directory: &Path,
+    options: Options,
+    run: &Playback,
+    history: &History,
+) -> io::Result<Recording> {
+    let new = |create| {
+        Recorder::join(
+            history,
+            run.simulation(),
+            run.scenario(),
+            run.yaml(),
+            create,
+        )
+    };
+    let options = Options {
+        joined: Some(run.moment().next_event),
+        ..options
+    };
+    Recording::start(directory, &options, new)
+}
+
+/// Ends a recording where the run is now.
+pub(crate) fn complete(
+    mut recording: Recording,
+    run: &Playback,
+    rest: Rest,
+) -> io::Result<Completed> {
+    if let Some(recorder) = recording.recorder() {
+        run.describe(recorder, rest)?;
+    }
+    recording.finish(Some(run.simulation()))
 }
 
 /// Who can read a recording.
@@ -247,7 +292,7 @@ fn parents(directory: &Path) -> impl Iterator<Item = &Path> {
 }
 
 impl Recording {
-    /// Creates the directory, which must not exist yet, so that no run is ever
+    /// Creates the directory, which must not exist yet unless the options say so. So no run is ever
     /// overwritten or mixed with another.
     ///
     /// `new` starts the recorder, which creates its files through what it is given.
@@ -260,8 +305,10 @@ impl Recording {
             readers,
             limit,
             beside,
+            joined,
+            is_made,
         } = *options;
-        let above = create(directory, |it| {
+        let make = |it: &Path| {
             // Those above are of the user, and may hold other things.
             let readers = if it == directory {
                 readers
@@ -269,7 +316,12 @@ impl Recording {
                 Readers::Usual
             };
             create_for(readers, it)
-        })?;
+        };
+        let above = if is_made {
+            Vec::new()
+        } else {
+            create(directory, make)?
+        };
         let directory = directory.to_owned();
         let files = directory.clone();
         let size = Size::default();
@@ -291,14 +343,14 @@ impl Recording {
             };
             match beside {
                 None => Place::Here(keeper),
-                Some(queue) => Beside::start(keeper, queue, STACK),
+                Some(queue) => Beside::start(keeper, queue, joined, STACK),
             }
         });
         let place = match place {
             Ok(place) => place,
             Err(error) => {
                 // What cannot be removed either is not worse than the first problem.
-                if fs::remove_dir_all(&directory).is_ok() {
+                if !is_made && fs::remove_dir_all(&directory).is_ok() {
                     remove_empty(&above);
                 }
                 return Err(error);
@@ -311,6 +363,11 @@ impl Recording {
             has_gaps: false,
             size,
         })
+    }
+
+    /// Where the files are.
+    pub(crate) fn directory(&self) -> &Path {
+        &self.directory
     }
 
     /// What has to watch the run.
@@ -336,8 +393,18 @@ impl Recording {
         }
     }
 
-    /// To look at its size, which is a moment behind. Up to 16 MiB of rows for the event table in Parquet are
-    /// missing.
+    /// Whether the next events may have to wait until others are recorded.
+    pub(crate) fn is_behind(&self) -> bool {
+        matches!(&self.place, Some(Place::Beside(beside)) if beside.is_behind())
+    }
+
+    /// How many octets it has, with what is written at the end. It is a moment behind, and up to
+    /// 16 MiB of rows for the event table in Parquet are missing.
+    pub(crate) fn octets(&self) -> u64 {
+        self.size.octets()
+    }
+
+    /// To look at its size also once it is complete.
     pub(crate) fn size(&self) -> Size {
         self.size.clone()
     }
@@ -492,6 +559,7 @@ impl Keeper {
         let host = serde_json::to_string_pretty(&host)? + "\n";
         fs::write(self.directory.join("host.json"), host)?;
         let dataset = recorder.finish(end)?;
+        self.size.waiting.store(0, Ordering::Relaxed);
         Ok(Completed {
             checksum: dataset.checksum,
             problems: dataset.problems,

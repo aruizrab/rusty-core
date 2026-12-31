@@ -31,6 +31,7 @@ fn create(control: &mut Control, limits: RunLimits) -> Result<Run, Error> {
     let request = CreateRunRequest {
         scenario: PING.to_owned(),
         limits: Some(limits),
+        ..CreateRunRequest::default()
     };
     call(control, "CreateRun", &request)
 }
@@ -75,6 +76,7 @@ fn a_core_says_what_it_allows() {
         events: Some(limits.events),
         seconds: Some(limits.seconds),
         memory_octets: Some(limits.memory_octets),
+        recording_octets: None,
     };
     assert_eq!(run.limits, Some(expected));
 }
@@ -90,6 +92,7 @@ fn a_run_can_have_stricter_limits_but_no_looser_ones() {
         events: Some(2),
         seconds: Some(3),
         memory_octets: Some(1 << 20),
+        recording_octets: None,
     };
     assert_eq!(create(&mut control, strict).unwrap().limits, Some(strict));
 
@@ -123,6 +126,13 @@ fn a_run_can_have_stricter_limits_but_no_looser_ones() {
             assert!(error.message.contains(&problem), "{error}");
         }
     }
+    // Nobody records here, so nobody can say how much.
+    let recorded = RunLimits {
+        recording_octets: Some(1),
+        ..RunLimits::default()
+    };
+    let error = create(&mut control, recorded).unwrap_err();
+    assert_eq!(error.code, Code::Unimplemented);
 }
 
 #[test]
@@ -170,7 +180,7 @@ fn a_run_can_have_as_many_events_as_its_limit() {
 #[test]
 fn a_run_ends_at_its_limit_of_memory_and_others_go_on() {
     let mut control = Control::default();
-    let most = 160 * PING.len() as u64 + (12 << 10);
+    let most = 185 * PING.len() as u64 + (12 << 10);
     let small = RunLimits {
         memory_octets: Some(most),
         ..RunLimits::default()
@@ -196,7 +206,7 @@ fn kept_events_count_as_memory() {
     const MORE: &str =
         "timeline: {more: {at: 0s, who: phone-1, do: ping, every: 1ms, times: 2000}}";
     let limits = |event_octets| Limits {
-        memory_octets: (60 << 10) + 160 * (PING.len() + MORE.len()) as u64,
+        memory_octets: (60 << 10) + 185 * (PING.len() + MORE.len()) as u64,
         event_octets,
         ..Limits::default()
     };
@@ -329,16 +339,16 @@ fn phones_that_cannot_fit_are_refused() {
     let text = PING.len();
     let start = format!(
         "the scenario has {text} octets of text, which need about {}",
-        160 * text
+        185 * text
     );
     assert!(error.message.starts_with(&start), "{error}");
-    let needs = 11264 + 160 * text as u64;
+    let needs = 11264 + 185 * text as u64;
     let error = create(&mut control, of(needs - 1)).unwrap_err();
     let start = format!(
         "the scenario has 1 phone, 1 gNB and {text} octets of text, which need about {needs}"
     );
     assert!(error.message.starts_with(&start), "{error}");
-    create(&mut control, of(needs + 10_000 + 160 * LATE.len() as u64)).unwrap();
+    create(&mut control, of(needs + 10_000 + 185 * LATE.len() as u64)).unwrap();
     let request = ChangeRunRequest {
         run: "run-1".to_owned(),
         change: LATE.to_owned(),
@@ -384,6 +394,7 @@ fn the_text_counts_as_memory() {
                 memory_octets: Some(octets),
                 ..RunLimits::default()
             }),
+            record: false,
         };
         call::<Run>(&mut control, "RestoreRun", &request)
     };
@@ -411,6 +422,7 @@ fn a_restored_run_has_limits_of_its_own() {
                 events: Some(events),
                 ..RunLimits::default()
             }),
+            ..RestoreRunRequest::default()
         };
         call::<Run>(control, "RestoreRun", &request)
     };

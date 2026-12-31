@@ -132,6 +132,7 @@ impl Amf {
             register_again: false,
             access: AccessType::ThreeGpp,
             cause: Some(cause),
+            wait: None,
         };
         self.send(id, request, ctx);
     }

@@ -7,6 +7,7 @@ use rusty_core_node::Time;
 use rusty_core_types::PduSessionId;
 use serde::{Deserialize, Serialize};
 
+use crate::traffic::Due;
 use crate::{Ctx, Event, Phone, SendFailure, State};
 
 /// How much can wait at once. This is our choice.
@@ -25,8 +26,14 @@ pub(crate) struct Unsent {
 pub(crate) enum What {
     /// To this host.
     Ping(Ipv4Addr),
-    /// A burst of the traffic of the phone.
-    Burst,
+    /// Something for one of its streams.
+    Traffic(Due),
+}
+
+impl Unsent {
+    pub(crate) const fn session(&self) -> PduSessionId {
+        self.session
+    }
 }
 
 impl Phone {
@@ -48,6 +55,9 @@ impl Phone {
         } else {
             self.send_or_fail(unsent, ctx);
         }
+        if self.resumes_to_send(ctx) {
+            return;
+        }
         self.advance(ctx, |phone, state, ctx| match state {
             State::Registered(mut registered) => {
                 registered.needs_user_plane(session);
@@ -55,18 +65,6 @@ impl Phone {
             }
             state => state,
         });
-    }
-
-    /// Gives up the bursts that wait, because other traffic replaces them.
-    pub(crate) fn give_up_bursts(&mut self, ctx: &mut Ctx<'_>) {
-        for unsent in core::mem::take(&mut self.unsent) {
-            match unsent.what {
-                What::Ping(_) => self.unsent.push(unsent),
-                What::Burst => {
-                    self.burst_not_sent(unsent.session, SendFailure::NoUserPlane, ctx);
-                }
-            }
-        }
     }
 
     /// Sends what can be sent by now, and gives up what cannot be any more.
@@ -77,7 +75,7 @@ impl Phone {
         for unsent in core::mem::take(&mut self.unsent) {
             let session = unsent.session;
             let waits = matches!(&self.state, State::Registered(registered)
-                if registered.waits_for_user_plane(session));
+                if self.is_resting() || registered.waits_for_user_plane(session));
             if waits && self.way_out(session) == Err(SendFailure::NoUserPlane) {
                 self.unsent.push(unsent);
             } else {
@@ -108,9 +106,9 @@ impl Phone {
         });
         match (what, way) {
             (What::Ping(to), Ok(way)) => self.ping((session, to), since, way, ctx),
-            (What::Burst, Ok(way)) => self.send_burst(session, way, ctx),
+            (What::Traffic(due), Ok(way)) => self.send_burst((session, due), way, ctx),
             (What::Ping(_), Err(reason)) => ctx.emit(|| Event::PingNotSent { session, reason }),
-            (What::Burst, Err(reason)) => self.burst_not_sent(session, reason, ctx),
+            (What::Traffic(due), Err(reason)) => self.burst_not_sent(due, reason, ctx),
         }
     }
 }

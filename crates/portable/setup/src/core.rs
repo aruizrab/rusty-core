@@ -79,6 +79,8 @@ pub(crate) struct Core<'a> {
     pub(crate) periodic_update: Option<Duration>,
     /// After how long without a packet a data session gives its radio back, if at all.
     pub(crate) session_inactivity_timer: Option<Duration>,
+    /// Whether gNBs may let phones rest.
+    pub(crate) rest: amf::Rest,
     pub(crate) subscribers: BTreeMap<Supi, Subscriber>,
     /// How much data the contracts of phones include, for those that include some.
     pub(crate) allowances: Vec<(Supi, Allowance)>,
@@ -118,6 +120,7 @@ impl Core<'_> {
             ciphering,
             periodic_update,
             session_inactivity_timer,
+            rest,
             subscribers,
             allowances,
             home_network_keys,
@@ -149,6 +152,7 @@ impl Core<'_> {
             pcf: has_pcf.then_some(PCF),
             smfs: user_plane::smf_choices(slices, SMF, &upfs),
             limits,
+            rest,
         })?;
         let ausf = Ausf::new(ausf::Config {
             udm: UDM,
@@ -172,6 +176,8 @@ impl Core<'_> {
                 // Each UPF knows itself which servers it reaches.
                 upfs: upfs.iter().map(|upf| upf.node).collect(),
                 host: server.address,
+                // Only simulated phones send any. Strangers could ask for more than there is time for.
+                takes_orders: !checks_senders,
             });
             let host = AnyNode::DataNetwork(Box::new(host));
             (server.node, server.name.clone(), host)

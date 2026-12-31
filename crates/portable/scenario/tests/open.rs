@@ -489,7 +489,31 @@ fn the_size_is_known_before_anything_is_added() {
     let to_both = |count| group(count, path).replace("[gnb-1]", "[gnb-1, gnb-2]");
     let both = size(&format!("groups: {{b: {}, c: {}}}", to_both(1), to_both(2)));
     assert_eq!(both.neighbors, 4);
-    let problem = base.with("phones: 3").err().unwrap();
+    // Each phone has all streams of its group or its profile.
+    let stream = "{every: 5s, uplink: {size: 1kB}}";
+    let own = format!("traffic: {{a: {stream}, b: {stream}, c: {stream}}}");
+    let mixed = format!(
+        "profiles: {{x: {{traffic: {{a: {stream}, b: {stream}}}}}}}\n\
+         groups: {{b: {}, c: {}}}",
+        group(5, &own),
+        group(10, "profile: {x: 30%, simple_camera/1: 70%}")
+    );
+    let with_mixed = base.with(&mixed).unwrap();
+    let added = with_mixed.size().streams - start.streams;
+    let copied = with_mixed.with("copies: {d: {of: b, count: 4}}").unwrap();
+    assert_eq!(copied.size().streams - with_mixed.size().streams, 4 * 3);
+    let camera = size(&format!(
+        "groups: {{b: {}}}",
+        group(1, "profile: simple_camera/1")
+    ))
+    .streams;
+    let camera = camera - start.streams;
+    assert_eq!(camera, 1);
+    assert_eq!(added, 5 * 3 + 3 * 2 + 7 * camera);
+    let problems = base.with("phones: 3").err().unwrap();
+    let [problem] = &problems[..] else {
+        panic!("{problems:?}");
+    };
     assert_eq!((problem.line, problem.column), (1, 9));
 }
 
@@ -660,4 +684,25 @@ fn many_steps_can_name_each_other() {
     let more = base.with(&steps).unwrap().size().phone_steps - base.size().phone_steps;
     assert_eq!(more, 3 * STEPS as u64);
     assert!(example().add(&steps, NOW).is_ok());
+}
+
+/// The file can be of a newer version, with the values of a preset written out that this one lacks.
+#[test]
+fn a_new_group_can_have_a_profile_of_the_run_with_the_name_of_an_unknown_preset() {
+    let profile = "profiles: {simple_phone/9: {based_on: simple_phone/9, open_session_after: 1s}}";
+    let yaml = EXAMPLE.replace("timeline:", &format!("{profile}\n{GROUP}timeline:"));
+    let open = OpenScenario::parse(&yaml).expect("it is a scenario");
+    let piece = "groups: {new: {count: 1, first_supi: imsi-999700000000200, gnbs: [gnb-1], \
+                 profile: simple_phone/9}}";
+    let added = open.add(piece, NOW).expect("the run has this profile");
+    assert_eq!(added.new.groups.len(), 1);
+    let growth = Growth::start(&yaml).expect("the same");
+    assert_eq!(growth.with(piece).expect("the same").size().phones, 5);
+
+    let unknown = piece.replace("profile: simple_phone/9", "profile: simple_phone/8");
+    let said = problems(&open, &unknown);
+    assert!(
+        said[0].contains("there is no preset simple_phone/8"),
+        "{said:?}"
+    );
 }

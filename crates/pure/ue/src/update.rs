@@ -17,6 +17,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     Ctx, Event, Failure, Phone, Registered, SessionFailure, State, Timer, Uplink,
+    barring::wait_for_core,
     registration::{ANSWER_TIMEOUT, LONG_PAUSE, MAX_ATTEMPTS, SHORT_PAUSE},
     release::RELEASE_TIMEOUT,
     session::CAPABILITY,
@@ -205,7 +206,7 @@ impl Phone {
         if !is_needed
             || registered.is_asking()
             || registered.may_not_update()
-            || !registered.connected && self.has_to_wait_for_room(ctx)
+            || !registered.connected && self.has_to_wait(ctx)
         {
             return State::Registered(registered);
         }
@@ -303,8 +304,10 @@ impl Phone {
         self.area_accepted(accept);
         self.update_every.accepted(accept);
         self.take_identity(registered, accept.guti, ctx);
-        registered.sessions.keep_only(accept.sessions.as_ref(), ctx);
-        self.may_ask_again(registered, self.is_served_here(accept), ctx);
+        registered
+            .sessions
+            .keep_only(accept.sessions.as_ref(), &mut self.retries, ctx);
+        self.serves_or_not(registered, self.is_served_here(accept), ctx);
         // For slices, that is case i of §5.5.1.3.2.
         if again || can_ask {
             registered.needs_update();
@@ -346,6 +349,13 @@ impl Phone {
         }
         let failure = Failure::Rejected(cause);
         ctx.emit(|| Event::RegistrationUpdateFailed(failure));
+        if let Some(wait) = wait_for_core(cause, reject.wait) {
+            let is_protected = registered.session.is_protected();
+            self.reset_attempts(ctx);
+            self.start_waiting_for_core(wait, is_protected, ctx);
+            registered.is_outdated = true;
+            return self.refused(registered, ctx);
+        }
         // An answer to an update with cause 28 is an abnormal case. It says nothing about areas,
         // other than for a service.
         let mut registered = if cause == GmmCause::RestrictedServiceArea {
@@ -428,10 +438,16 @@ impl Phone {
     }
 
     /// The session or the errands of the phone cannot go on without a new registration.
-    pub(crate) fn fail_waiting(registered: &mut Registered, cause: GmmCause, ctx: &mut Ctx<'_>) {
+    pub(crate) fn fail_waiting(
+        &mut self,
+        registered: &mut Registered,
+        cause: GmmCause,
+        ctx: &mut Ctx<'_>,
+    ) {
         if let Some(mut service) = registered.service.take() {
             service.stop(ctx);
-            service.fail_errands(SessionFailure::ServiceRejected(cause), ctx);
+            let reason = SessionFailure::ServiceRejected(cause);
+            service.fail_errands(reason, &mut self.retries, ctx);
         }
     }
 }

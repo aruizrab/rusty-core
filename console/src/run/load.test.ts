@@ -6,7 +6,7 @@ import type { Dataset } from "./files.ts";
 import { openJsonl } from "./jsonl.ts";
 import { load, open, type Part } from "./load.ts";
 import type { Run } from "./run.ts";
-import { effectsOf, lostBefore, neverArrived, show } from "./view.ts";
+import { answersLostBefore, effectsOf, lostBefore, neverArrived, show } from "./view.ts";
 
 const file = async (name: string) =>
   new File([await readFile(new URL(`../../example/${name}`, import.meta.url))], name);
@@ -124,7 +124,7 @@ describe("a part of a run", () => {
 
   test("has phones that sent nothing in it", async () => {
     for (const table of [{ parquet }, { jsonl }]) {
-      const { run } = await read(table, { span: { from: 30.6e9, to: 31.9e9 } });
+      const { run } = await read(table, { span: { from: 34.1e9, to: 38.9e9 } });
       const used = new Set(run.interface);
       assert.ok(!used.has(run.interfaces.indexOf("n1")) && !used.has(run.interfaces.indexOf("radio")));
       assert.deepEqual(
@@ -187,7 +187,7 @@ describe("a part of a run", () => {
             ...[from.id[row], id(from.cause[row] as number), id(from.label[row] as number)],
             ...[id(from.message[row] as number), from.procedure[row], from.idle[row], from.place[row]],
             ...effectsOf(from, row, 1000).rows.map(id),
-            ...lostBefore(from, row).map(id),
+            ...[...lostBefore(from, row), ...answersLostBefore(from, row)].map(id),
             effectsOf(from, row, 0).isComplete,
           ]);
         };

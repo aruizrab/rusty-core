@@ -7,7 +7,9 @@
 
 mod common;
 
-use proptest::prelude::*;
+use std::collections::BTreeSet;
+
+use proptest::{prelude::*, strategy::ValueTree, test_runner::TestRunner};
 use rusty_core_codec::{
     nas::{self, sm},
     ngap,
@@ -214,6 +216,25 @@ fn damaged_samples() {
     for octets in transfers() {
         damage(&octets, read_transfer);
     }
+}
+
+/// Otherwise the tests with any message would not try the new one.
+#[test]
+fn any_ngap_message_can_be_each_of_them() {
+    let mut missing: BTreeSet<_> = common::samples::ngap()
+        .iter()
+        .map(ngap::Message::name)
+        .collect();
+    let mut runner = TestRunner::deterministic();
+    let messages = common::any::ngap_message();
+    for _ in 0..5000 {
+        let message = messages.new_tree(&mut runner).unwrap().current();
+        missing.remove(message.name());
+        if missing.is_empty() {
+            return;
+        }
+    }
+    panic!("never made: {missing:?}");
 }
 
 proptest! {

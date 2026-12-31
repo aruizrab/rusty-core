@@ -7,13 +7,14 @@ it, and answer questions about the recording. It works in every agent that knows
 It is a folder of text files: a short `SKILL.md`, which the agent reads first, and all of this documentation with the
 example scenarios, which it searches without a network. Nothing in the folder runs by itself.
 
-Each release after v0.3.0 has it. Until the first one is out, [build it yourself](#build-it-from-a-clone).
+Each release since v0.4.0 has it.
 
 ## Get the folder
 
-Either way, you get the folder `skills/rusty-core`:
+Each way, you get the folder `skills/rusty-core`:
 
-- **From a release:** it is in the archive, next to the program that it describes. [Check the archive](../README.md#download-and-verify)
+- **With the [install script](install.md):** it is in `~/.local/share/rusty-core/current/skills/rusty-core`, and fits the program next to it.
+- **From the archive of a release:** it is next to the program that it describes. [Check the archive](../README.md#download-and-verify)
   first. The archives are for Linux, but the skill in them is the same for every system.
 - **From the repository:** `skills/rusty-core` on `main` is that of the newest official release. A tag such as `v0.4.0` has that of
   its own version.
@@ -29,11 +30,11 @@ Copy the folder, so that `SKILL.md` ends up in `rusty-core` in one of these dire
 | [Gemini CLI](https://geminicli.com/docs/cli/using-agent-skills/) | `.agents/skills/` or `.gemini/skills/` | `~/.agents/skills/` or `~/.gemini/skills/` |
 | [Kiro](https://kiro.dev/docs/skills/) | `.kiro/skills/` | `~/.kiro/skills/` |
 
-For example, for Codex and Gemini CLI, where the folder is:
+For example, for Codex and Gemini CLI, after the install script:
 
 ```sh
 mkdir -p ~/.agents/skills
-cp -R skills/rusty-core ~/.agents/skills/
+cp -R ~/.local/share/rusty-core/current/skills/rusty-core ~/.agents/skills/
 ```
 
 Then ask your agent something like "simulate 100 phones with Rusty Core and tell me how many registered". It should say that it uses the
@@ -52,7 +53,7 @@ Node.js:
 DISABLE_TELEMETRY=1 npx skills add aruizrab/rusty-core --skill rusty-core
 ```
 
-`aruizrab/rusty-core@v0.4.0` takes that version instead of the newest. Before the first release with the skill, it finds nothing. Keep the option `--skill`, because the repository also has skills
+`aruizrab/rusty-core@v0.4.0` takes that version instead of the newest. Keep the option `--skill`, because the repository also has skills
 for those who work on Rusty Core. This downloads and runs a program that is not ours, with your rights, so copy the folder if you do not want that.
 
 ### What we tried
@@ -110,7 +111,7 @@ These are requests to a language model, and nothing enforces them. What your age
 
 ## Build it from a clone
 
-This makes the skill for exactly the source that you have, also between releases. It needs Linux, or Bash 4 and the GNU tools:
+Only those who work on Rusty Core need this. It makes the skill for exactly the source that you have, also between releases. It needs Linux, or Bash 4 and the GNU tools:
 
 ```sh
 scripts/build-skill.sh ~/.agents/skills/rusty-core

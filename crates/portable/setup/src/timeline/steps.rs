@@ -1,13 +1,14 @@
 //! The steps of a scenario in the form in which a run keeps them.
 
-use std::{collections::BTreeMap, net::Ipv4Addr, time::Duration};
+use std::{collections::BTreeMap, time::Duration};
 
 use rusty_core_chf as chf;
 use rusty_core_node::{NodeId, Time};
 use rusty_core_pcf as pcf;
+use rusty_core_radio::Mobility;
 use rusty_core_scenario::{
-    self as scenario, Action, GroupTraffic, LimitChange, MisbehaviorKind, Name, PhoneRate,
-    PolicyChange, Repeat, Span, Spread, Step, What, Withdrawal, chance,
+    self as scenario, Action, LimitChange, MisbehaviorKind, Name, PhoneRate, PolicyChange, Repeat,
+    Span, Spread, Step, What, Withdrawal, chance,
 };
 use rusty_core_types::{Money, PduSessionId, Supi};
 use rusty_core_ue::{self as ue, Command};
@@ -68,6 +69,8 @@ pub(super) enum Does {
     Tell(Order),
     Restart,
     Disconnect,
+    /// The gNB of each phone hands it over to this one.
+    HandOver(NodeId),
     /// Only one function has this setting.
     Set(Setting),
     /// It strikes messages. That is done elsewhere, see [`crate::Faults`].
@@ -85,6 +88,13 @@ pub(crate) enum Order {
         how: ue::Misbehavior,
         times: Option<u32>,
         every: Duration,
+    },
+    /// Each phone goes to random places of its own, if there are any. The seed and the purpose
+    /// decide which.
+    Move {
+        mobility: Mobility,
+        purpose: String,
+        seed: u64,
     },
     NetworkDeregister,
     NetworkCloseSession(PduSessionId),
@@ -121,19 +131,6 @@ impl AccountChange {
     }
 }
 
-/// What each phone of a group does by itself once it registers.
-#[derive(Clone, Serialize, Deserialize)]
-pub(super) struct Habit {
-    /// After how long it opens its data session.
-    pub(super) wait: Duration,
-    /// The host with which it exchanges traffic.
-    to: Ipv4Addr,
-    /// What it sends then, and which share of the phones sends every packet.
-    traffic: Option<(ue::Traffic, u8)>,
-    /// Until when.
-    until: Time,
-}
-
 impl Planned {
     pub(super) fn new(
         (name, step): (&Name, &Step),
@@ -143,9 +140,11 @@ impl Planned {
     ) -> Result<Self, SetupError> {
         let choice = |who| Choice::new(who, directory, &number);
         let (who, does) = match &step.what {
-            What::Phones { who, action } => {
-                (choice(who)?, Does::Tell(Order::new(action, directory)?))
-            }
+            What::Phones { who, action } => (
+                choice(who)?,
+                Does::Tell(Order::new(action, directory, (name, seed))?),
+            ),
+            What::HandOver { who, to } => (choice(who)?, Does::HandOver(directory.node(to)?)),
             What::Restart(who) => (choice(who)?, Does::Restart),
             What::Disconnect(who) => (choice(who)?, Does::Disconnect),
             What::Messages(_) => (Choice::default(), Does::Strike),
@@ -154,6 +153,9 @@ impl Planned {
             }
             What::ChangeLimits(LimitChange::Cell { gnb, .. }) => {
                 (Choice::only(directory.node(gnb)?), Does::ChangeLimits)
+            }
+            What::ChangeLimits(LimitChange::Function { function, .. }) => {
+                (Choice::only(directory.node(function)?), Does::ChangeLimits)
             }
             What::WithdrawSlice(Withdrawal {
                 slice,
@@ -466,7 +468,11 @@ impl Pace {
 }
 
 impl Order {
-    fn new(action: &Action, directory: &Directory) -> Result<Self, SetupError> {
+    fn new(
+        action: &Action,
+        directory: &Directory,
+        (step, seed): (&Name, u64),
+    ) -> Result<Self, SetupError> {
         Ok(Self::Phone(match action {
             Action::Register => Command::Register,
             Action::Deregister => Command::Deregister,
@@ -480,6 +486,17 @@ impl Order {
                 session: ping.session,
                 to: directory.host(ping.server.as_ref())?,
             },
+            Action::Move(mobility) => {
+                let dice = Dice {
+                    seed,
+                    step: step.as_str(),
+                };
+                return Ok(Self::Move {
+                    mobility: mobility.clone(),
+                    purpose: dice.purpose("move"),
+                    seed,
+                });
+            }
             Action::NetworkDeregister => return Ok(Self::NetworkDeregister),
             Action::NetworkCloseSession(session) => {
                 return Ok(Self::NetworkCloseSession(*session));
@@ -508,6 +525,16 @@ impl Order {
         }))
     }
 
+    /// What the phone hears if the network ends its sessions. It may not learn why, and has to know that
+    /// nobody wants them any more.
+    pub(super) const fn for_phone(&self) -> Option<Command> {
+        match self {
+            Self::NetworkDeregister => Some(Command::StopWanting(None)),
+            Self::NetworkCloseSession(session) => Some(Command::StopWanting(Some(*session))),
+            _ => None,
+        }
+    }
+
     /// Whether a phone that is registering or registered begins anew or leaves with this.
     pub(super) const fn ends_registration(&self) -> bool {
         matches!(
@@ -531,6 +558,16 @@ impl Order {
         }
     }
 
+    /// The same in a round of its step, from 1. Phones go to other places in each.
+    pub(super) fn in_round(mut self, round: u32) -> Self {
+        if let Self::Move { purpose, .. } = &mut self
+            && round > 1
+        {
+            *purpose = format!("{purpose}/{round}");
+        }
+        self
+    }
+
     /// Whom to tell what, if this is about `phone`, which may pay for its data. The run ends at `stop`.
     pub(super) fn message(
         &self,
@@ -546,6 +583,17 @@ impl Order {
                     how: *how,
                     count: times.unwrap_or_else(|| rounds(stop.since(now), *every)),
                     every: *every,
+                };
+                (phone, command.into())
+            }
+            Self::Move {
+                mobility,
+                purpose,
+                seed,
+            } => {
+                let command = Command::Move {
+                    mobility: mobility.clone(),
+                    key: chance::bits(purpose, *seed, &Identity(phone)),
                 };
                 (phone, command.into())
             }
@@ -573,57 +621,9 @@ fn rounds(left: Duration, every: Duration) -> u32 {
     u32::try_from(rounds).unwrap_or(u32::MAX)
 }
 
-impl Habit {
-    pub(super) fn new(
-        wait: Duration,
-        traffic: Option<&GroupTraffic>,
-        to: Ipv4Addr,
-        until: Duration,
-    ) -> Self {
-        let traffic = traffic.map(|traffic| {
-            let of_phone = ue::Traffic {
-                every: traffic.every,
-                timing: match traffic.timing {
-                    scenario::Timing::Random => ue::Timing::Random,
-                    scenario::Timing::Steady => ue::Timing::Steady,
-                },
-                uplink: traffic.uplink,
-                downlink: traffic.downlink,
-                real: false,
-            };
-            (of_phone, traffic.real_percent)
-        });
-        Self {
-            wait,
-            to,
-            traffic,
-            until: Time::ZERO.after(until),
-        }
-    }
-
-    /// What this phone does then. It sends nothing if the answers would come too late.
-    pub(super) fn orders(
-        &self,
-        seed: u64,
-        phone: NodeId,
-        now: Time,
-    ) -> impl Iterator<Item = Order> {
-        let open = open_session(&scenario::OpenSession::new(SESSION_OF_GROUP));
-        let traffic = self.traffic.as_ref().filter(|_| now < self.until);
-        let traffic = traffic.map(|(traffic, real_percent)| Command::StartTraffic {
-            session: SESSION_OF_GROUP,
-            to: self.to,
-            traffic: ue::Traffic {
-                real: chance::sends_real_packets(*real_percent, seed, &Identity(phone)),
-                ..*traffic
-            },
-            until: self.until,
-        });
-        [Some(open), traffic]
-            .into_iter()
-            .flatten()
-            .map(Order::Phone)
-    }
+/// How a phone of a group opens its data session by itself.
+pub(super) fn habit() -> Order {
+    Order::Phone(open_session(&scenario::OpenSession::new(SESSION_OF_GROUP)))
 }
 
 fn open_session(open: &scenario::OpenSession) -> Command {

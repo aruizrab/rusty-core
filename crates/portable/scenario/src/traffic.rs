@@ -1,42 +1,19 @@
 //! What the phones of a group send and receive.
 
-use std::time::Duration;
+use std::collections::BTreeMap;
 
-use rusty_core_codec::load::Burst;
-use schemars::JsonSchema;
-use serde::{Deserialize, Serialize};
+use rusty_core_codec::stream::{First, Key, Size, Stream};
+use rusty_core_types::{PduSessionId, Random, Supi};
+use serde::Serialize;
 
-use crate::{Name, as_nanos};
+use crate::{Name, Value, chance};
 
-/// A kind of device. Each has traffic of its own.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "snake_case")]
-pub enum Device {
-    /// Mostly receives: about every 20 seconds, at random times, it sends 20 packets of 100
-    /// octets and gets 100 of 1358.
-    Smartphone,
-    /// Rarely sends, and little: about once a minute, at random times, one packet of 100
-    /// octets, and gets one of 60.
-    Sensor,
-    /// Sends video all the time: every second, it sends 100 packets of 1358 octets and gets 5
-    /// of 60.
-    Camera,
-}
-
-/// The traffic of a group: each phone sends bursts of packets, and may get some back.
+/// The traffic of a group.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[non_exhaustive]
 pub struct GroupTraffic {
-    /// Time from one burst of a phone to its next, on average if the times are random.
-    #[serde(serialize_with = "as_nanos")]
-    pub every: Duration,
-    /// How regular the bursts are.
-    pub timing: Timing,
-    /// What a phone sends in a burst.
-    pub uplink: Burst,
-    /// What it gets back for each burst.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub downlink: Option<Burst>,
+    /// What each phone exchanges at the same time, by name.
+    pub streams: BTreeMap<Name, GroupStream>,
     /// The chance in percent of each phone to send and get every packet. For the others, one
     /// message stands for each burst.
     pub real_percent: u8,
@@ -46,40 +23,203 @@ pub struct GroupTraffic {
     pub server: Option<Name>,
 }
 
-/// How regular the bursts of a phone are.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "snake_case")]
-pub enum Timing {
-    /// Each one after a random time, from zero up to twice `every`.
-    #[default]
-    Random,
-    /// Always the time `every` apart.
-    Steady,
+/// Bursts of packets that a phone sends and gets, such as those of one app.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[non_exhaustive]
+pub struct GroupStream {
+    /// Nanoseconds from one burst to the next.
+    pub every: Value,
+    /// When the first one comes.
+    pub first: FirstBurst,
+    /// What a phone sends in a burst. If absent, the host begins by itself.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub uplink: Option<BurstSize>,
+    /// What the host sends: an answer to `uplink`, or by itself without it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub downlink: Option<BurstSize>,
+    /// The data session that it uses. It runs while the phone has this one.
+    pub session: PduSessionId,
 }
 
-impl Device {
-    /// What such a device sends if the file does not say it. These are simple examples of our
-    /// own, not measurements.
-    pub(crate) const fn traffic(self) -> GroupTraffic {
-        let (every, timing, uplink, downlink) = match self {
-            Self::Smartphone => (20, Timing::Random, burst(20, 100), burst(100, 1358)),
-            Self::Sensor => (60, Timing::Random, burst(1, 100), burst(1, 60)),
-            Self::Camera => (1, Timing::Steady, burst(100, 1358), burst(5, 60)),
+impl GroupStream {
+    /// The chance in percent of a phone to begin a burst within this time from the start of the stream.
+    pub(crate) fn begins_within(&self, nanos: u64) -> u8 {
+        let is_within = |start: u64| u128::from(start <= nanos);
+        // Of 10,000 starts at a time within `every`, so many are early enough.
+        let share = |every: u64| match u128::from(every) {
+            0 => 10_000,
+            every => (u128::from(nanos) * 10_000 / every).min(10_000),
         };
-        GroupTraffic {
-            every: Duration::from_secs(every),
-            timing,
-            uplink,
-            downlink: Some(downlink),
-            real_percent: 100,
-            server: None,
+        let chance = match &self.first {
+            FirstBurst::Every => self.every.average_of(|every| is_within(every) * 10_000),
+            FirstBurst::After(first) => first.average_of(|first| is_within(first) * 10_000),
+            FirstBurst::Random => self.every.average_of(share),
+        };
+        u8::try_from(chance / 100).unwrap_or(100)
+    }
+}
+
+/// How long after the start of a stream its first burst comes.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FirstBurst {
+    /// As long as from one burst to the next.
+    Every,
+    /// Each phone draws a time within that and keeps it.
+    Random,
+    /// So many nanoseconds.
+    After(Value),
+}
+
+/// How large the bursts are. All sizes count IP packets with their headers.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BurstSize {
+    /// So many packets of this length.
+    Packets {
+        /// How many.
+        packets: Value,
+        /// The octets of each.
+        octets: Value,
+    },
+    /// So many octets, in as many packets as it needs.
+    Size(Value),
+    /// What so many bits per second give until the next burst.
+    Rate(Value),
+}
+
+impl BurstSize {
+    /// Its numbers with their keys in the file.
+    fn values(&self) -> impl Iterator<Item = (&'static str, &Value)> {
+        let (first, second) = match self {
+            Self::Packets { packets, octets } => (("packets", packets), Some(("octets", octets))),
+            Self::Size(size) => (("size", size), None),
+            Self::Rate(rate) => (("rate", rate), None),
+        };
+        std::iter::once(first).chain(second)
+    }
+
+    /// `draw` gets each number with its key.
+    fn of_phone(&self, draw: impl Fn(&str, &Value) -> Random) -> Size {
+        match self {
+            Self::Packets { packets, octets } => {
+                Size::Packets(draw("packets", packets), draw("octets", octets))
+            }
+            Self::Size(size) => Size::Octets(draw("size", size)),
+            Self::Rate(rate) => Size::Rate(draw("rate", rate)),
         }
     }
 }
 
-const fn burst(packets: u16, octets: u16) -> Burst {
-    match Burst::new(packets, octets) {
-        Ok(burst) => burst,
-        Err(_) => panic!("the numbers are within the limits"),
+impl GroupStream {
+    /// Its numbers with their keys in the file.
+    fn values(&self) -> impl Iterator<Item = (String, &Value)> {
+        let first = match &self.first {
+            FirstBurst::After(first) => Some(("first".to_owned(), first)),
+            FirstBurst::Every | FirstBurst::Random => None,
+        };
+        let sizes = [("uplink", &self.uplink), ("downlink", &self.downlink)];
+        let sizes = sizes
+            .into_iter()
+            .filter_map(|(way, size)| Some((way, size.as_ref()?)));
+        let sizes = sizes.flat_map(|(way, size)| {
+            let values = size.values();
+            values.map(move |(key, value)| (format!("{way}/{key}"), value))
+        });
+        std::iter::once(("every".to_owned(), &self.every))
+            .chain(first)
+            .chain(sizes)
     }
+}
+
+/// What so many bits per second give in so many nanoseconds.
+pub(crate) fn octets_until_next(rate: u64, nanos: u64) -> u64 {
+    let octets = u128::from(rate) * u128::from(nanos) / 1_000_000_000 / 8;
+    u64::try_from(octets).unwrap_or(u64::MAX)
+}
+
+/// What the hash is made for that decides a number of a phone.
+fn purpose(stream: &Name, key: &str) -> String {
+    format!("traffic/{stream}/{key}")
+}
+
+impl GroupTraffic {
+    /// Whether no phone has numbers of its own, so that all can share the same streams.
+    #[must_use]
+    pub fn is_the_same_for_all(&self) -> bool {
+        let mut values = self.streams.values().flat_map(GroupStream::values);
+        !values.any(|(_, value)| value.is_drawn_once())
+    }
+
+    /// The streams of this phone, with the numbers that it keeps.
+    pub fn of_phone(
+        &self,
+        seed: u64,
+        phone: Supi,
+    ) -> impl Iterator<Item = (&Name, PduSessionId, Stream)> {
+        self.streams.iter().map(move |(name, stream)| {
+            let draw = |key: &str, value: &Value| value.of_phone(&purpose(name, key), seed, phone);
+            let size = |way: &str, size: &Option<BurstSize>| {
+                let size = size.as_ref()?;
+                Some(size.of_phone(|key, value| draw(&format!("{way}/{key}"), value)))
+            };
+            let first = match &stream.first {
+                FirstBurst::Every => First::Every,
+                FirstBurst::Random => First::Within,
+                // Nobody can write a time that is drawn each time here.
+                FirstBurst::After(first) => First::After(draw("first", first).average()),
+            };
+            let sends = Stream {
+                every: draw("every", &stream.every),
+                first,
+                uplink: size("uplink", &stream.uplink),
+                downlink: size("downlink", &stream.downlink),
+            };
+            (name, stream.session, sends)
+        })
+    }
+
+    /// The numbers that this phone drew once and keeps, by the way to each in the file, such as
+    /// `traffic/video/downlink/rate`. Times are in nanoseconds, sizes in octets and rates in bits per
+    /// second.
+    pub fn drawn(&self, seed: u64, phone: Supi) -> impl Iterator<Item = (String, u64)> {
+        let all = self.streams.iter().flat_map(|(name, stream)| {
+            let values = stream.values();
+            values.map(move |(key, value)| (purpose(name, &key), value))
+        });
+        let kept = all.filter(|(_, value)| value.is_drawn_once());
+        let kept = kept.map(move |(way, value)| {
+            let drawn = value.of_phone(&way, seed, phone).average();
+            (way, drawn)
+        });
+        let random = self
+            .streams
+            .values()
+            .any(|it| it.first == FirstBurst::Random);
+        let streams = random.then(|| self.of_phone(seed, phone));
+        let streams = streams.into_iter().flatten().zip(self.streams.values());
+        let streams = streams.filter(|(_, stream)| stream.first == FirstBurst::Random);
+        let first = streams.map(move |((name, _, stream), _)| {
+            let key = Key::new(traffic_key(seed, phone), stream_key(name));
+            let nanos = stream.wait(key, 0).as_nanos();
+            (
+                purpose(name, "first"),
+                u64::try_from(nanos).unwrap_or(u64::MAX),
+            )
+        });
+        kept.chain(first)
+    }
+}
+
+/// What decides all random numbers of a phone that are drawn again and again.
+#[must_use]
+pub fn traffic_key(seed: u64, phone: Supi) -> u64 {
+    chance::bits("traffic", seed, &phone)
+}
+
+/// What tells the random numbers of a stream from those of the others.
+#[must_use]
+pub fn stream_key(name: &Name) -> u64 {
+    // This has nothing to do with chance, so the seed is always the same.
+    chance::bits("stream", 0, name)
 }

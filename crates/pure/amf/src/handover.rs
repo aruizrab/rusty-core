@@ -11,10 +11,11 @@ use core::time::Duration;
 use rusty_core_codec::{
     ngap::{
         AmfUeNgapId, BearerStatus, Cause, CauseRadioNetwork, CriticalityDiagnostics,
-        DownlinkRanStatusTransfer, HandoverCancelAcknowledge, HandoverCommand, HandoverFailure,
-        HandoverNotify, HandoverPreparationFailure, HandoverRefusedTransfer, HandoverRequest,
-        HandoverRequestAcknowledge, HandoverRequired, HandoverTarget, HandoverType,
-        NasNonDeliveryIndication, SessionItem, SessionToTakeOver, SetupFailureTransfer, Transfer,
+        DownlinkRanStatusTransfer, HandoverCancel, HandoverCancelAcknowledge, HandoverCommand,
+        HandoverFailure, HandoverNotify, HandoverPreparationFailure, HandoverRefusedTransfer,
+        HandoverRequest, HandoverRequestAcknowledge, HandoverRequired, HandoverTarget,
+        HandoverType, NasNonDeliveryIndication, SessionItem, SessionToTakeOver,
+        SetupFailureTransfer, Transfer,
     },
     sbi::{
         RequestId,
@@ -105,6 +106,10 @@ enum Stage {
 }
 
 impl Handover {
+    pub(crate) const fn gnb(&self) -> NodeId {
+        self.gnb
+    }
+
     /// The number that the phone gets at the new gNB.
     pub(crate) const fn new_id(&self) -> AmfUeNgapId {
         self.new_id
@@ -334,12 +339,13 @@ impl Amf {
     ) -> bool {
         let key = self.phones.key_for_next_gnb(id);
         let handover = self.phones.handover(id);
-        let target = handover.map(|handover| (handover.gnb, handover.new_id));
+        let target =
+            handover.map(|handover| (handover.gnb, handover.new_id, handover.tracking_area));
         let profile = self.phones.profile(id);
         let allowed_slices = self.slices_for_next_gnb(id);
         let limit = self.limit_of(id);
         let restrictions = self.restrictions(id);
-        let (Some((security_context, has_new_key)), Some((gnb, new_id)), Some(profile)) =
+        let (Some((security_context, has_new_key)), Some((gnb, new_id, area)), Some(profile)) =
             (key, target, profile)
         else {
             return false;
@@ -361,6 +367,8 @@ impl Amf {
             container,
             restrictions,
             guami: self.config.guami,
+            assistance: self.assistance(self.phones.guti(id), area),
+            reports: self.wanted_reports(),
         };
         if let Some(handover) = self.phones.handover(id) {
             handover.limit = limit;
@@ -592,10 +600,15 @@ impl Amf {
     /// The old gNB does not want the phone to move any more (TS 38.413 §8.4.5).
     pub(crate) fn handover_cancelled(
         &mut self,
-        id: AmfUeNgapId,
+        from: NodeId,
+        cancel: &HandoverCancel,
         ignored: Option<CriticalityDiagnostics>,
         ctx: &mut Ctx<'_, Self>,
     ) {
+        let id = cancel.amf_ue_id;
+        if !self.identify(from, id, cancel.ran_ue_id, ctx) {
+            return;
+        }
         if self.phones.handover(id).is_some() {
             let cause = Cause::RadioNetwork(CauseRadioNetwork::HandoverCancelled);
             self.drop_handover(id, cause, ctx);

@@ -249,7 +249,14 @@ export function ChoosePart({ about, tried }: { about: About; tried: Part | undef
         <fieldset disabled={!hasPhones}>
           <legend>
             <label>
-              <input type="radio" name="by" checked={by.value === "phones"} onChange={() => (by.value = "phones")} />{" "}
+              <input
+                type="radio"
+                name="by"
+                // The label of a group is not a part of what the group disables.
+                disabled={!hasPhones}
+                checked={by.value === "phones"}
+                onChange={() => (by.value = "phones")}
+              />{" "}
               Some phones, over the whole run
             </label>
           </legend>
