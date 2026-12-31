@@ -25,6 +25,7 @@
 mod cause;
 mod elements;
 mod error;
+mod forwarding;
 mod hide;
 mod messages;
 mod resume;
@@ -36,6 +37,7 @@ pub use elements::{
     SessionToSetUp, TrackingAreas, UeContext, UeXnapId,
 };
 pub use error::DecodeError;
+pub use forwarding::{AfterChange, AfterModification, AfterRelease, SessionForwarding};
 pub use hide::without_keys;
 pub use messages::{
     ActivityNotification, ErrorIndication, HandoverCancel, HandoverPreparationFailure,

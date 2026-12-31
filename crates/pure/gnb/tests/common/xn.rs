@@ -558,3 +558,21 @@ pub(crate) fn request_of_amf(sessions: Vec<ngap::SessionToTakeOver>) -> ngap::Ha
         guami: over_xn.guami,
     }
 }
+
+/// The core sends the packets where the gNB wants them.
+pub(crate) fn confirm_all(
+    request: &ngap::PduSessionResourceModifyIndication,
+) -> ngap::PduSessionResourceModifyConfirm {
+    let modified = request.sessions.iter().map(|item| ngap::SessionItem {
+        session: item.session,
+        transfer: Transfer(vec![0]),
+    });
+    let modified: Vec<_> = modified.collect();
+    ngap::PduSessionResourceModifyConfirm {
+        amf_ue_id: request.amf_ue_id,
+        ran_ue_id: request.ran_ue_id,
+        modified: (!modified.is_empty()).then_some(modified),
+        failed: None,
+        diagnostics: None,
+    }
+}

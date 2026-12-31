@@ -15,8 +15,10 @@ use rusty_core_types::{PduSessionId, Tai};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    Ctx, Downlink, Event, Message, Phone, Registered, State, Timer, Uplink, radio_keys::RadioKeys,
-    refusals::forbids_area, second_gnb::Second,
+    Ctx, Downlink, Event, Message, Phone, Registered, State, Timer, Uplink,
+    radio_keys::RadioKeys,
+    refusals::forbids_area,
+    second_gnb::{Former, Second},
 };
 
 /// T304: how long a new gNB may take to answer. Our gNB names this value in its command (`t304`).
@@ -129,6 +131,8 @@ pub(crate) struct Moving {
     /// The second gNB that it uses.
     #[serde(default)]
     pub(crate) second: Option<Box<Second>>,
+    #[serde(default)]
+    pub(crate) former_seconds: Vec<Former>,
     /// The gNB that has to know that the phone rests there, and with which identity, because another one let it
     /// rest.
     #[serde(default)]
@@ -160,6 +164,7 @@ impl Moving {
             refused_until: Time::ZERO,
             tried_in: None,
             second: None,
+            former_seconds: Vec::new(),
             listening_for_call: None,
             keys: None,
         }
