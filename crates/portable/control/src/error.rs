@@ -34,7 +34,9 @@ pub struct Error {
 const MAX_OCTETS: usize = 4000;
 
 impl Error {
-    pub(crate) fn new(code: Code, mut message: String) -> Self {
+    /// With a message for people, which is cut if it is very long.
+    #[must_use]
+    pub fn new(code: Code, mut message: String) -> Self {
         if message.len() > MAX_OCTETS {
             message.truncate(message.floor_char_boundary(MAX_OCTETS));
             message.push_str("...");
