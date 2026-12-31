@@ -145,6 +145,10 @@
 //! lost, and sets up a new association. That makes the UPF delete whatever it still has
 //! (TS 29.244 §6.2.6.2.2), so both start again with the same: nothing.
 //!
+//! A UPF with much to do can take longer for an answer than the SMF tries. While it answers other
+//! requests, the SMF waits for up to a minute before it gives up
+//! ([`BUSY_FOR`](pfcp::delivery::BUSY_FOR)).
+//!
 //! The UPF cannot tell that a request is outdated if it arrives after the new association. It
 //! then creates a session that the SMF does not know, for example one of before a restart of the
 //! SMF. The SMF deletes that as soon as the UPF answers. If the answer is lost, the UPF keeps it

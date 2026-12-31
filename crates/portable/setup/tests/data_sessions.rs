@@ -542,8 +542,9 @@ fn opening_and_closing_over_and_over_leaves_nothing_behind() {
             network.send_all(messages);
 
             network.assert_sessions(&[]);
-            // Long enough for everything that is still remembered for a while.
-            network.run(Duration::from_secs(120));
+            // Long enough for everything that is still remembered for a while: a UPF keeps an answer for 75 seconds, and
+            // forgets it with the next heartbeat.
+            network.run(Duration::from_secs(140));
             states.push(network.state());
         }
     }

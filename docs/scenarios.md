@@ -1572,8 +1572,8 @@ reduce their requests (TS 29.500 §6.4.3, and TS 29.244 §6.2.4 for UPFs). Funct
 - **Who holds back needs a `back_off`.** With `back_off: none`, the AMF or the SMF ignores what others ask for.
 - **What goes on is not held back**, such as handovers, updates and phones that leave. Neither are urgent requests.
 - **The SMF does not take another UPF** instead of a full one. It refuses the session.
-- **A UPF that is far too full is lost anyway.** If an answer takes longer than all tries of the SMF, the SMF takes the UPF
-  for dead and ends its sessions ([#1104](https://github.com/aruizrab/rusty-core/issues/1104)).
+- **A UPF that is far too full is lost anyway.** While it answers others, the SMF waits up to a minute for each answer. If
+  one takes longer, the SMF takes the UPF for dead and ends its sessions.
 - **An AUSF asks the UDM as before**, because the AMF has already held back for both. An AMF asks nobody, because it has
   the gNBs.
 
