@@ -359,7 +359,10 @@ fn a_phone_without_a_data_session_gets_no_answer() {
     let line = "phone-1   could not send a ping in data session 1: the session is not open\n";
     assert_eq!(text.matches(line).count(), 2, "{text}");
     assert!(!text.contains("IP packet"), "{text}");
-    assert!(text.ends_with("1 of 1 phones registered\n"), "{text}");
+    assert!(
+        text.ends_with("1 of 1 phones registered, 2 pings not sent\n"),
+        "{text}"
+    );
 }
 
 /// The core calls a sleeping phone, and the UPF keeps the packet meanwhile. Later the core restarts,
