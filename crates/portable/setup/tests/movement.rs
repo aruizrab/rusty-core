@@ -1222,3 +1222,79 @@ stop: {at: 30s}
     let went: BTreeSet<_> = log.done.iter().map(|(phone, _)| *phone).collect();
     assert_eq!(went, BTreeSet::from([node(&simulation, "goes-1")]));
 }
+
+/// Issue #507. A slow link to the AMF has a gNB ask twice to switch a path. The second request must
+/// not bring a phone back that has moved on, or take a session away that is newer than the request. The
+/// same goes for a copy that comes when the number of a session belongs to a newer one.
+#[test]
+fn a_late_request_does_not_bring_a_phone_back() {
+    let scenario = |delay: &str, steps: &str| {
+        format!(
+            "format: 2
+seed: 1
+network: {{plmn: 999-70, slices: [\"1\"]}}
+radio: {{environment: urban_macro, measure_every: 100ms, handover: {{offset: 15, hysteresis: 15}}}}
+gnbs:
+  west: {{id: 000001/24, tracking_area: \"000001\", position: {{x: 0, y: 0}}}}
+  east: {{id: 000002/24, tracking_area: \"000001\", position: {{x: 100, y: 0}}{delay}}}
+  north: {{id: 000003/24, tracking_area: \"000001\", position: {{x: 50, y: 90}}}}
+phones: {{}}
+groups:
+  bus:
+    count: 1
+    first_supi: imsi-999700000001001
+    gnbs: [west, east, north]
+    open_session_after: 500ms
+    area: {{from: {{x: 50, y: 30}}, to: {{x: 51, y: 31}}}}
+timeline:
+  a: {{at: 20s, who: bus, do: register}}
+  there: {{at: 40s, who: bus, do: hand_over, to: east}}
+{steps}capture: {{interfaces: []}}
+stop: {{at: 120s}}
+"
+        )
+    };
+    let on = "  on: {at: 44500ms, who: bus, do: hand_over, to: north}
+  again: {at: 50s, who: bus, do: hand_over, to: north}
+  ping: {at: 60s, who: bus, do: ping, every: 10s, times: 2}
+";
+    let open = "  late:
+    when: {kind: sent, interface: xn, name: HandoverRequest}
+    for: 1ms
+    who: {interface: n2, from: east, to: amf}
+    do: delay
+    by: 6s
+    count: 1
+  open: {at: 44s, who: bus, do: open_session, session: 2}
+  ping: {at: 60s, who: bus, do: ping, session: 2, every: 10s, times: 2}
+";
+    let anew = "  copy:
+    at: 40s
+    for: 1ms
+    who: {interface: n2, from: east, to: amf}
+    do: duplicate
+    by: 6s
+  close: {at: 42s, who: bus, do: close_session}
+  open: {at: 44s, who: bus, do: open_session}
+  ping: {at: 60s, who: bus, do: ping, every: 10s, times: 2}
+";
+    let slow = ", limits: {links: {n2: {delay: 2s}}}";
+    let scenarios = [
+        (scenario(slow, on), "north"),
+        (scenario("", open), "east"),
+        (scenario("", anew), "east"),
+    ];
+    for (yaml, last) in scenarios {
+        let mut simulation = Simulation::new(&Scenario::parse(&yaml).unwrap()).unwrap();
+        let mut log = Handovers::default();
+        let end = Time::ZERO.after(Duration::from_secs(120));
+        simulation.sim.run_until(end, &mut log);
+        let phone = simulation.sim.node(node(&simulation, "bus-1")).unwrap();
+        let AnyNode::Phone(phone) = phone else {
+            panic!("not a phone");
+        };
+        assert_eq!(phone.answered_pings(), 2, "{yaml}");
+        let (_, gnb) = log.done.last().unwrap();
+        assert_eq!(*gnb, node(&simulation, last), "{yaml}");
+    }
+}
