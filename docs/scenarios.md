@@ -733,7 +733,7 @@ a `register` of the same moment is lost. So leave some time between these steps 
 
 A phone only does this while it is registered. If it has lost its connection, it first asks the
 core for a new one, also to send a `ping` or traffic in a session that it has. What it wants to send
-waits until the core has connected the session again. If a step is not possible, the phone reports
+waits until the core has connected the session again, but [not for long without a gNB](#gnbs-that-fail). If a step is not possible, the phone reports
 that it could not. The same happens if the session is in use already, or if the network told
 the phone to wait before it asks again. A phone that a step registers again starts without data
 sessions.
@@ -1923,6 +1923,11 @@ reaches it.
   there at once, and so does one that [rests](#quiet-phones).
 - **Without another gNB, a phone waits.** It reports `NoCell`, stays registered (TS 24.501 §5.2.3.2.6), and goes on when a gNB is
   back or it comes to another one. In a scenario without `radio`, a phone knows no gNB but its own.
+- **What a phone wants to send then waits for 1.5 seconds at most.** After that it drops the ping or the burst, with
+  `PingNotSent` or `BurstNotSent`, and the last line of the run counts the bursts. So only the newest ones go out when a gNB is
+  back. The specifications do not say what a phone without a gNB does with them, and we found no public measurements of real
+  phones. So this is our choice: the longest time that a network can name for a phone to drop a packet that it cannot send,
+  without the extensions and `infinity` (`discardTimer`, TS 38.331 §6.3.2, TS 38.323 §5.3). An app that sends again what got lost is not simulated.
 - **A phone does not try to go on with its connection elsewhere**, as with an RRC re-establishment (TS 38.331 §5.3.7). It makes a
   new one, and what was on its way is lost.
 - **The AMF notices after 20 seconds**, because the gNB does not answer any more. That is our choice: with the settings of

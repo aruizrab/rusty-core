@@ -2,16 +2,22 @@
 //! network for one (TS 24.501 §5.6.1.1), and sends it afterwards.
 
 use core::net::Ipv4Addr;
+use core::time::Duration;
 
 use rusty_core_node::Time;
 use rusty_core_types::PduSessionId;
 use serde::{Deserialize, Serialize};
 
 use crate::traffic::Due;
-use crate::{Ctx, Event, Phone, SendFailure, State};
+use crate::{Ctx, Event, Phone, Reach, SendFailure, State, Timer};
 
 /// How much can wait at once. This is our choice.
 const MAX_WAITING: usize = 32;
+
+/// How long something waits while there is no gNB. The specifications say nothing about a phone without a cell.
+/// This is our choice: the longest time after which a phone with a connection drops a packet that it could not send
+/// (`discardTimer`, TS 38.331 §6.3.2 and TS 38.323 §5.3), without the extensions and `infinity`.
+const PATIENCE: Duration = Duration::from_millis(1500);
 
 /// Something that waits to be sent.
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
@@ -73,7 +79,7 @@ impl Phone {
 
     /// Sends what can be sent by now, and gives up what cannot be any more.
     pub(crate) fn send_waiting(&mut self, ctx: &mut Ctx<'_>) {
-        if self.unsent.is_empty() {
+        if self.unsent.is_empty() && self.patience.is_none() {
             return;
         }
         for unsent in core::mem::take(&mut self.unsent) {
@@ -85,6 +91,44 @@ impl Phone {
             } else {
                 self.send_or_fail(unsent, ctx);
             }
+        }
+        self.limit_patience(ctx);
+    }
+
+    /// Without a gNB, what waits gets too old at some time.
+    fn limit_patience(&mut self, ctx: &mut Ctx<'_>) {
+        let has_cell = self.reach != Reach::None;
+        let oldest = self.unsent.iter().map(|unsent| unsent.since).min();
+        match (oldest.filter(|_| !has_cell), self.patience) {
+            (Some(oldest), None) => {
+                let left = PATIENCE.saturating_sub(ctx.now().since(oldest));
+                self.patience = Some(ctx.set_timer(left, Timer::Patience));
+            }
+            (None, Some(timer)) => {
+                ctx.cancel_timer(timer);
+                self.patience = None;
+            }
+            (Some(_), Some(_)) | (None, None) => {}
+        }
+    }
+
+    /// There is no gNB, so the phone drops what has waited for too long.
+    pub(crate) fn drop_old(&mut self, ctx: &mut Ctx<'_>) {
+        self.patience = None;
+        for unsent in core::mem::take(&mut self.unsent) {
+            if ctx.now().since(unsent.since) >= PATIENCE {
+                self.not_sent(&unsent, SendFailure::NoCell, ctx);
+            } else {
+                self.unsent.push(unsent);
+            }
+        }
+    }
+
+    fn not_sent(&mut self, unsent: &Unsent, reason: SendFailure, ctx: &mut Ctx<'_>) {
+        let session = unsent.session;
+        match unsent.what {
+            What::Ping(_) => ctx.emit(|| Event::PingNotSent { session, reason }),
+            What::Traffic(due) => self.burst_not_sent(due, reason, ctx),
         }
     }
 
@@ -105,8 +149,7 @@ impl Phone {
         match (what, way) {
             (What::Ping(to), Ok(way)) => self.ping((session, to), since, way, ctx),
             (What::Traffic(due), Ok(way)) => self.send_burst((session, due), way, ctx),
-            (What::Ping(_), Err(reason)) => ctx.emit(|| Event::PingNotSent { session, reason }),
-            (What::Traffic(due), Err(reason)) => self.burst_not_sent(due, reason, ctx),
+            (_, Err(reason)) => self.not_sent(&unsent, reason, ctx),
         }
     }
 }

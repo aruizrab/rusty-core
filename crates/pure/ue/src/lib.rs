@@ -274,6 +274,9 @@ pub struct Phone {
     traffic: Option<Box<OwnTraffic>>,
     /// What waits for a user plane, in the order in which it came.
     unsent: Vec<Unsent>,
+    /// Runs while something waits and there is no gNB.
+    #[serde(default)]
+    patience: Option<TimerId>,
     /// Only for a phone that misbehaves, because an honest one needs nothing of it.
     misbehaving: Option<Box<Misbehaving>>,
     /// Only for a phone that moves, so that the others need no memory for it.
@@ -489,6 +492,7 @@ impl Phone {
             pings: Pings::default(),
             traffic: traffic.map(|traffic| Box::new(OwnTraffic::new(traffic))),
             unsent: Vec::new(),
+            patience: None,
             misbehaving: None,
             moving: movement.map(|movement| Box::new(Moving::new(movement))),
             listening: None,
@@ -865,6 +869,7 @@ impl Phone {
             Timer::Misbehave => return self.misbehave(ctx),
             Timer::NoRoom => return self.try_again(ctx),
             Timer::Silence => return self.link_failed(ctx),
+            Timer::Patience => return self.drop_old(ctx),
             Timer::Burst(stream) => return self.burst_is_due(stream, ctx),
             Timer::Count(stream) => return self.count_on(stream, ctx),
             Timer::Release => return self.not_released(ctx),

@@ -165,6 +165,75 @@ fn associations(simulation: &Simulation) -> usize {
     gnbs.count()
 }
 
+/// When phones sent something of their traffic, or dropped it, in milliseconds.
+#[derive(Default)]
+struct Bursts {
+    sent: Vec<u128>,
+    dropped: Vec<u128>,
+}
+
+impl Observer<AnyNode> for Bursts {
+    fn event(&mut self, event: &RunEvent<'_, Message, Timer, Event>) {
+        let at = event.time.since(Time::ZERO).as_millis();
+        match &event.kind {
+            EventKind::Reported(Event::Phone(ue::Event::BurstSent { .. })) => self.sent.push(at),
+            EventKind::Reported(Event::Phone(ue::Event::BurstNotSent { reason, .. })) => {
+                assert_eq!(*reason, ue::SendFailure::NoCell);
+                self.dropped.push(at);
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Without any gNB, a phone keeps only what it wanted to send in the last 1.5 seconds.
+#[test]
+fn traffic_does_not_pile_up_while_all_gnbs_are_off() {
+    let run = |off: &str| {
+        let yaml = format!(
+            r#"
+format: 2
+seed: 1
+network: {{plmn: 999-70, slices: ["1"]}}
+gnbs:
+  gnb-1: {{id: 000001/24, tracking_area: "000001"}}
+  gnb-2: {{id: 000002/24, tracking_area: "000001"}}
+phones: {{}}
+groups:
+  one: {{count: 1, first_supi: imsi-999700000000001, gnbs: [gnb-1], open_session_after: 1s, traffic: {{app: {{every: 1s, uplink: {{packets: 1, octets: 100}}}}}}}}
+capture: {{interfaces: []}}
+stop: {{at: 60s}}
+timeline:
+  join: {{at: 1500ms, who: one, do: register}}
+  gone: {{at: 10s, for: {off}, who: [gnb-1, gnb-2], do: fail}}
+"#
+        );
+        let mut simulation = ready(&yaml);
+        let mut bursts = Bursts::default();
+        let end = Time::ZERO.after(Duration::from_secs(60));
+        simulation.sim.run_until(end, &mut bursts);
+        assert_eq!(simulation.outcome().1, [""; 0]);
+        bursts
+    };
+    let bursts = run("30s");
+    // The link fails at 11 s.
+    let while_off = bursts
+        .sent
+        .iter()
+        .filter(|at| (11_000..40_000).contains(*at));
+    assert_eq!(while_off.count(), 0);
+    let first = bursts.sent.iter().find(|at| **at >= 40_000).unwrap();
+    let at_once = bursts.sent.iter().filter(|at| *at == first).count();
+    assert!((1..=2).contains(&at_once), "{:?}", bursts.sent);
+    // Each is dropped at its own time.
+    let (dropped, _) = bursts.dropped.as_chunks::<2>();
+    assert!(bursts.dropped.len() >= 26, "{:?}", bursts.dropped);
+    assert!(dropped.iter().all(|[one, next]| next - one == 1000));
+
+    // Nothing gets lost if a gNB is soon back.
+    assert_eq!(run("2s").dropped, [0; 0]);
+}
+
 const FAIL: &str = "gone: {at: 10s, for: 30s, who: gnb-1, do: fail}";
 
 #[test]
@@ -593,12 +662,14 @@ fn a_phone_that_rests_waits_until_the_core_has_accepted_the_gnb() {
         "gone: {at: 20s, for: 10s, who: gnb-1, do: fail}",
         "cut: {at: 25s, for: 20s, who: gnb-1, do: disconnect}",
         "ping: {at: 35s, who: phone-1, do: ping}",
+        "young: {at: 44s, who: phone-1, do: ping}",
     ];
     let (_, log) = run_in(&resting, &steps);
     assert_eq!(log.times("phone-1", "no cell"), [20_000]);
     // Nobody answers, so T319 expires.
     assert_eq!(log.times("phone-1", "not resumed"), [37_000]);
     assert_eq!(log.times("phone-1", "cell found"), [45_000]);
+    // Only the second one, because the first one has waited for too long.
     assert_eq!(log.times("phone-1", "answered"), [45_000]);
     assert_eq!(log.times("phone-1", "unexpected"), [0; 0]);
 }
