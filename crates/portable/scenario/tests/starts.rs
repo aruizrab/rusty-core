@@ -375,6 +375,42 @@ fn each_direction_of_a_link_gets_full_for_itself() {
     }
 }
 
+/// `serve` answers nobody while it checks a file. This takes minutes if the time grows with the square of the steps.
+#[test]
+fn many_steps_about_limits_are_checked_soon() {
+    const STEPS: usize = 5_000;
+    const WAITS: &str = "when: {kind: limit, name: Full}, optional: true, who: amf, do: restart";
+    let steps = |step: &dyn Fn(usize) -> &'static str| {
+        let steps = (0..STEPS).map(|number| format!("s{number}: {{{}}}", step(number)));
+        let steps: Vec<_> = steps.collect();
+        let steps: Vec<_> = steps.iter().map(String::as_str).collect();
+        parse(&steps)
+    };
+    // One that sets something, before or after all that wait for it.
+    for sets in [0, STEPS - 1] {
+        steps(&|number| {
+            if number == sets {
+                "at: 1s, who: {interface: xn}, do: change_limits, rate: 1Mbps"
+            } else {
+                WAITS
+            }
+        });
+    }
+    for change in [
+        "at: 1s, who: amf, do: change_limits, time: 1ms",
+        "at: 1s, who: west, do: change_limits, delay: 1ms",
+        "at: 1s, who: {interface: n3}, do: change_limits, delay: 1ms",
+    ] {
+        steps(&|number| {
+            if number % 2 == 0 {
+                change
+            } else {
+                "at: 1s, who: amf, do: change_limits, at_once: 1"
+            }
+        });
+    }
+}
+
 #[test]
 fn the_links_of_a_gnb_with_its_own_limits_can_get_full() {
     // Only `west` has a rate on N3 and Xn, and only `east` has none on N2.

@@ -48,7 +48,9 @@ pub enum SeenKind {
 }
 
 /// The limits, as the event tables call them, but in lower case.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, JsonSchema,
+)]
 #[serde(rename_all = "snake_case")]
 pub enum EventLimit {
     /// What a cell carries to its phones.
@@ -140,7 +142,7 @@ impl fmt::Display for EventInterface {
 }
 
 /// The kinds of nodes, as far as events and interfaces tell them apart.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Kind {
     /// A phone.
     Phone,

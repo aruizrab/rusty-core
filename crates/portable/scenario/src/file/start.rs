@@ -1,6 +1,7 @@
 //! When a step begins, as written.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::cell::OnceCell;
+use std::collections::BTreeMap;
 use std::fmt;
 use std::time::Duration;
 
@@ -10,16 +11,13 @@ use serde::de::{MapAccess, Visitor};
 use serde::{Deserialize, Deserializer};
 use serde_saphyr::Location;
 
-use super::functions::MakesWait;
-use super::limits::Place;
+use super::can_fill::CanFill;
 use super::timeline::{ActionWord, StepFile};
 use super::{File, Problems, Time, Word, present, without_default};
 use crate::{
-    Anchor, CellLimits, EventInterface, EventLimit, EventPattern, FaultInterface, LimitChange,
-    Name, NewLimit, SeenKind, Span, Start, When,
-    events::{
-        ENCRYPTED, EXCHANGES, Exchange, Kind, LimitRows, NOT_SENT, REPORTS, TIMELINE, limit_rows,
-    },
+    Anchor, CellLimits, EventInterface, EventLimit, EventPattern, Name, SeenKind, Span, Start,
+    When,
+    events::{ENCRYPTED, EXCHANGES, Exchange, Kind, NOT_SENT, REPORTS, TIMELINE, limit_rows},
     spanned::Spanned,
     start::in_order,
 };
@@ -313,18 +311,6 @@ fn is_of_limit(name: &str) -> bool {
     limit_rows().any(|rows| rows.names.contains(&name))
 }
 
-/// Where a link with this limit is.
-const fn on_interface(limit: EventLimit) -> Option<FaultInterface> {
-    match limit {
-        EventLimit::N2 => Some(FaultInterface::N2),
-        EventLimit::N3 => Some(FaultInterface::N3),
-        EventLimit::N4 => Some(FaultInterface::N4),
-        EventLimit::N6 => Some(FaultInterface::N6),
-        EventLimit::Xn => Some(FaultInterface::Xn),
-        _ => None,
-    }
-}
-
 impl WhenFile {
     /// Reports keys that this kind of event does not have.
     fn check_keys(&self, problems: &mut Problems) {
@@ -478,6 +464,7 @@ impl File {
     pub(super) fn check_starts(&self, problems: &mut Problems) {
         let named = self.named_steps();
         let steps: Vec<_> = self.timeline.iter().collect();
+        let can_fill = OnceCell::new();
         for (_, step) in &steps {
             step.check_start(problems);
             if let Some(other) = step.named()
@@ -487,7 +474,8 @@ impl File {
                 problems.add(other.referenced, message);
             }
             if let Some(when) = &step.when {
-                self.check_event(&when.value, problems);
+                let can_fill = || can_fill.get_or_init(|| CanFill::of(self));
+                self.check_event(&when.value, can_fill, problems);
             }
             if let Some(other) = &step.each_after
                 && let Some(before) = self.timeline.get(&other.value)
@@ -576,120 +564,8 @@ impl File {
             || steps.any(|step| step.word() == ActionWord::ChangeLimits)
     }
 
-    /// Whether a step gives something the limit of these rows. A share is only of a limit that there is without the
-    /// step.
-    fn sets(
-        &self,
-        change: &LimitChange,
-        rows: &LimitRows,
-        [node, peer]: [Option<&Name>; 2],
-    ) -> bool {
-        const fn is_new<T: Copy>(change: Option<NewLimit<T>>) -> bool {
-            matches!(change, Some(NewLimit::Is(_)))
-        }
-        let LimitRows { limit, .. } = *rows;
-        match change {
-            LimitChange::Cell { gnb, change } => {
-                node.is_none_or(|node| node == gnb)
-                    && match limit {
-                        EventLimit::Downlink => is_new(change.downlink),
-                        EventLimit::Uplink => is_new(change.uplink),
-                        EventLimit::Phones => is_new(change.phones),
-                        _ => false,
-                    }
-            }
-            LimitChange::Links {
-                interface,
-                from,
-                to,
-                change,
-            } => {
-                let is_end = |end: &Option<Name>, wanted: Option<&Name>, kind| {
-                    end.as_ref().is_none_or(|end| {
-                        wanted.is_none_or(|wanted| wanted == end)
-                            // A name that nothing has is a mistake of that step.
-                            && self.kind_of_event(end).is_none_or(|found| found == kind)
-                    })
-                };
-                on_interface(limit) == Some(*interface)
-                    && is_new(change.rate)
-                    && is_end(from, node, rows.node)
-                    && rows.peer.is_none_or(|kind| is_end(to, peer, kind))
-            }
-            // Other steps and the file have a part in it.
-            LimitChange::Function { .. } => false,
-        }
-    }
-
-    /// Whether something waits at the limit of these rows, from the start or because of a step. `ends` are the node and
-    /// the peer that they have to name.
-    fn can_be_full(&self, rows: &LimitRows, ends: [Option<&Name>; 2]) -> bool {
-        let LimitRows { limit, .. } = *rows;
-        let [node, peer] = ends;
-        let is_function = |name: &Name| self.function(name).is_some();
-        let mut steps = self.timeline.values();
-        let is_set = steps.any(|step| match step.limit_change(is_function) {
-            Some(change) => self.sets(&change, rows, ends),
-            // Such a step has a mistake of its own.
-            None => step.word() == ActionWord::ChangeLimits,
-        });
-        if is_set {
-            return true;
-        }
-        let usual = self.usual_limits();
-        let gnbs = || {
-            self.gnbs
-                .iter()
-                .map(|(name, gnb)| (name, gnb.limits(&usual.all)))
-        };
-        let in_cell = |has: fn(&CellLimits) -> bool| {
-            gnbs().any(|(name, limits)| node.is_none_or(|node| node == name) && has(&limits.cell))
-        };
-        let on_link = || {
-            let Some(interface) = on_interface(limit) else {
-                return false;
-            };
-            let has = |links: &BTreeMap<_, crate::LinkLimits>| {
-                links
-                    .get(&interface)
-                    .is_some_and(|link| link.rate.is_some())
-            };
-            // On Xn, the limits of the gNB that sends count.
-            let gnb = match (limit, rows.node) {
-                (EventLimit::N4 | EventLimit::N6, _) => return has(&usual.all.links),
-                (_, Kind::Gnb) => node,
-                _ => peer,
-            };
-            gnbs().any(|(name, limits)| gnb.is_none_or(|gnb| gnb == name) && has(&limits.links))
-        };
-        let at_function = |waits: fn(MakesWait) -> bool| {
-            let mut functions: BTreeSet<_> = usual.functions.keys().collect();
-            functions.extend(self.timeline.values().filter_map(|step| {
-                match step.limited(is_function) {
-                    Some(Place::Function(name)) => Some(name),
-                    _ => None,
-                }
-            }));
-            let mut functions = functions.into_iter();
-            functions.any(|name| {
-                let limits = usual.functions.get(name);
-                node.is_none_or(|node| node == name) && waits(self.makes_wait(name, limits))
-            })
-        };
-        match limit {
-            EventLimit::Downlink => in_cell(|cell| cell.downlink.is_some()),
-            EventLimit::Uplink => in_cell(|cell| cell.uplink.is_some()),
-            EventLimit::Phones => in_cell(|cell| cell.phones.is_some()),
-            EventLimit::N2 | EventLimit::N3 | EventLimit::N4 | EventLimit::N6 | EventLimit::Xn => {
-                on_link()
-            }
-            EventLimit::Function => at_function(MakesWait::makes_messages_wait),
-            EventLimit::UserPlane => at_function(MakesWait::makes_packets_wait),
-        }
-    }
-
     /// What kind of node an event with this name is about.
-    fn kind_of_event(&self, name: &Name) -> Option<Kind> {
+    pub(super) fn kind_of_event(&self, name: &Name) -> Option<Kind> {
         if self.groups.contains_key(name) {
             return Some(Kind::Phone);
         }
@@ -716,6 +592,7 @@ impl File {
         &self,
         when: &WhenFile,
         [node, peer]: [Option<Kind>; 2],
+        can_fill: &CanFill,
         problems: &mut Problems,
     ) -> Option<Vec<&'static [&'static str]>> {
         let limit = when.limit.as_ref().map(|limit| limit.value.0);
@@ -730,7 +607,7 @@ impl File {
         let mut rows: Vec<_> = rows.collect();
         let is_possible = !rows.is_empty();
         let ends = [&when.node, &when.peer].map(|end| end.as_ref().map(|end| &end.value));
-        rows.retain(|rows| self.can_be_full(rows, ends));
+        rows.retain(|rows| can_fill.has(rows, ends));
         if is_possible && rows.is_empty() {
             let message = "nothing sets this limit, neither `limits` nor a step";
             problems.add(when.kind.referenced, message.to_owned());
@@ -740,7 +617,12 @@ impl File {
     }
 
     /// Reports an event that no node in this file can have.
-    fn check_event(&self, when: &WhenFile, problems: &mut Problems) {
+    fn check_event<'a>(
+        &self,
+        when: &WhenFile,
+        can_fill: impl FnOnce() -> &'a CanFill,
+        problems: &mut Problems,
+    ) {
         if let Some(nth) = when.nth.as_ref().filter(|nth| nth.value == 0) {
             let message = "`nth` has to be more than zero".to_owned();
             problems.add(nth.referenced, message);
@@ -760,7 +642,7 @@ impl File {
         let seen = when.kind.value.0;
         when.check_keys(problems);
         let known: Vec<_> = if seen == SeenKind::Limit {
-            let Some(known) = self.names_at_limits(when, kinds, problems) else {
+            let Some(known) = self.names_at_limits(when, kinds, can_fill(), problems) else {
                 return;
             };
             known

@@ -1212,6 +1212,13 @@ impl File {
         let own: BTreeMap<_, _> = (self.gnbs.iter())
             .map(|(name, gnb)| (name, gnb.limits(&usual)))
             .collect();
+        let make_wait = self.steps_make_wait();
+        let get_rates = self
+            .timeline
+            .values()
+            .filter(|step| step.limits().has_rate());
+        let get_rates = get_rates.filter_map(|step| Some(step.limited(is_function)?.whole()));
+        let get_rates: BTreeSet<_> = get_rates.collect();
         for step in self.timeline.values() {
             let Some(place) = step.limited(is_function) else {
                 continue;
@@ -1221,11 +1228,7 @@ impl File {
                 continue;
             }
             let limits = step.limits();
-            let mut like = self.timeline.values().filter(|other| {
-                let other_place = other.limited(is_function);
-                other_place.is_some_and(|other| other.is_like(&place))
-            });
-            let may_get_rate = like.any(|other| other.limits().has_rate());
+            let may_get_rate = get_rates.contains(&place.whole());
             let is_upf = matches!(place, Place::Function(name) if self.is_upf(name.as_str()));
             limits.check_keys(place, is_upf, step.action.referenced, problems);
             match place {
@@ -1238,8 +1241,8 @@ impl File {
                 Place::Function(name) => {
                     if let Some(kind) = self.function(name) {
                         let usual = functions.get(name);
-                        let waits = self.makes_wait(name, usual);
-                        (limits.of_function).check((name, kind), usual, waits, problems);
+                        let steps = make_wait.get(name).copied().unwrap_or_default();
+                        (limits.of_function).check((name, kind), usual, steps, problems);
                     }
                 }
                 Place::Links {

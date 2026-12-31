@@ -342,15 +342,34 @@ impl File {
         (self.kind_of(name)).filter(|kind| matches!(kind, Kind::Upf | Kind::Other(_)))
     }
 
-    /// What messages and packets can wait for at a function that has these limits without steps.
-    pub(super) fn makes_wait(&self, name: &Name, usual: Option<&FunctionLimits>) -> MakesWait {
-        let none = FunctionFile::default().limits();
+    /// What the steps for each function set, and so make messages and packets wait for.
+    pub(super) fn steps_make_wait(&self) -> BTreeMap<&Name, MakesWait> {
         let is_function = |name: &Name| self.function(name).is_some();
-        let steps = self.timeline.values().filter(
-            |step| matches!(step.limited(is_function), Some(Place::Function(place)) if place == name),
-        );
-        let steps = steps.map(|step| step.limits().of_function.over(MakesWait::default()));
-        steps.fold(MakesWait::of(usual.unwrap_or(&none)), MakesWait::or)
+        let mut found = BTreeMap::<_, MakesWait>::new();
+        for step in self.timeline.values() {
+            if let Some(Place::Function(name)) = step.limited(is_function) {
+                let waits = found.entry(name).or_default();
+                *waits = waits.or(step.limits().of_function.over(MakesWait::default()));
+            }
+        }
+        found
+    }
+
+    /// What messages and packets can wait for at each function. The file and several steps can each have a part in it.
+    pub(super) fn functions_make_wait(&self) -> BTreeMap<Name, MakesWait> {
+        let none = MakesWait::of(&FunctionFile::default().limits());
+        let usual = self.function_limits();
+        let usual = |name| usual.get(name).map_or(none, MakesWait::of);
+        let functions = self
+            .limits
+            .iter()
+            .flat_map(|limits| limits.functions.keys());
+        let functions = functions.map(|name| (name.clone(), usual(name)));
+        let mut found: BTreeMap<_, _> = functions.collect();
+        for (name, steps) in self.steps_make_wait() {
+            found.insert(name.clone(), usual(name).or(steps));
+        }
+        found
     }
 }
 
@@ -403,19 +422,20 @@ impl FunctionChangeFile<'_> {
         }
     }
 
-    /// Reports what makes no sense for this function, whose limits these are without the step. `waits` is what there
-    /// is to wait for, also because of other steps.
+    /// Reports what makes no sense for this function, whose limits these are without the step. `steps` is what all
+    /// steps for it set.
     pub(super) fn check(
         &self,
         (name, kind): (&Name, Kind),
         usual: Option<&FunctionLimits>,
-        waits: MakesWait,
+        steps: MakesWait,
         problems: &mut Problems,
     ) {
         let none = FunctionFile::default().limits();
         let usual = usual.unwrap_or(&none);
         let packets = usual.user_plane;
-        let waits = self.over(waits);
+        // Another step can set again what this one takes away.
+        let waits = self.over(MakesWait::of(usual)).or(steps);
         let written = self.user_plane.map(|written| &written.value);
         let has_time = usual.time.is_some() || !usual.times.is_empty();
         let shares = [

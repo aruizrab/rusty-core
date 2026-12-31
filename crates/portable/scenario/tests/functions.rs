@@ -249,6 +249,19 @@ fn a_queue_in_a_step_needs_something_that_waits_there() {
         "who: upf, user_plane: {queue: 5kB}",
         "who: upf, user_plane: {packets: 5}",
     ));
+    // Another step can set again what this one takes away.
+    parse(&with(
+        "who: amf, at_once: none, queue: 5",
+        "who: amf, at_once: 1",
+    ));
+    parse(&with(
+        "who: amf, time: none, queue: 5",
+        "who: amf, time: 1ms",
+    ));
+    parse(&with(
+        "who: upf, user_plane: {packets: none, rate: none, queue: 5kB}",
+        "who: upf, user_plane: {packets: 100}",
+    ));
 
     let useless =
         |needs| format!("nothing ever waits here without {needs}, so this queue does nothing");
@@ -279,5 +292,7 @@ fn a_queue_in_a_step_needs_something_that_waits_there() {
     let one = "who: upf, user_plane: {packets: none, queue: 5kB}";
     parse(&step(one));
     let both = one.replace("none,", "none, rate: none,");
-    rejects(&step(&both), "5kB", &speed);
+    // The step of the example gives it a share of its usual speed again.
+    parse(&step(&both));
+    rejects(&step(&both).replace("\"20%\"", "none"), "5kB", &speed);
 }
