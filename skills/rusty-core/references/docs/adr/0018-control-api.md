@@ -36,6 +36,10 @@ answered, so both are costly to change.
   what works on a dataset works on a live run, keys are left out in one place only, and one document
   describes both. What the tables hold as JSON stays JSON as text, since `google.protobuf.Struct` turns every number
   into a floating point number, which cannot hold 64 bits.
+- **What the scenario does has a call of its own.** An agent that is to find a fault must not read that it was injected, so
+  `StreamEvents` leaves out all in which the scenario acts, and gives the last visible event as the `cause`. An absent `cause`
+  would point to the messages that a fault struck. A field in the request would not do: programs that run agents can block
+  a tool, but not a value of one of its fields.
 - **[prost](https://crates.io/crates/prost) makes the types, and [protox](https://crates.io/crates/protox) reads the
   definition**, while the crate is built. Both are Rust, so nobody has to install `protoc`, and the generated code is
   not in the repository.
@@ -74,6 +78,9 @@ answered, so both are costly to change.
   It fails if one lacks a call without a reason or makes one that is not in the definition, if whoever only passes calls
   on names one itself, or if a file that uses the API is in no way. It reads the source text, so it does not find
   everything.
+- The engine does not know files, so whoever owns it gives it something that records, or a reason why it does not.
+  The server records in a directory of its configuration and chooses the names, because a caller who could choose a path could
+  write anywhere. `play` has commands of its own for that, since its user owns the machine.
 - What a core cannot do is missing in the capabilities of its first answer. The calls for it come into the definition
   together with the code that answers them.
 
