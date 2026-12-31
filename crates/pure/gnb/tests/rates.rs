@@ -69,6 +69,7 @@ impl Rates {
         let packet = IpPacket {
             octets: b"packet".to_vec(),
             stands_for: Some(many(packets)),
+            departure: None,
         };
         let uplink = Uplink::Data {
             session: session(number),
@@ -198,6 +199,7 @@ fn single_packets_count_as_their_size() {
         let packet = IpPacket {
             octets: vec![0; 900],
             stands_for: None,
+            departure: None,
         };
         let uplink = Uplink::Data {
             session: session(1),

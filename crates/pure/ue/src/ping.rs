@@ -122,6 +122,7 @@ impl Phone {
         let packet = IpPacket {
             octets: ping.encode().expect("a ping is short"),
             stands_for: None,
+            departure: None,
         };
         let waiting = Waiting {
             session,

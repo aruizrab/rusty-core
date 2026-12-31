@@ -434,6 +434,61 @@ fn the_packets_of_a_burst_wait_as_long_as_real_ones() {
     }
 }
 
+/// The delays between the UPF and phones, in tenths of a millisecond, down and up, and with real packets those that
+/// the events say.
+fn delays(limits: &str, real: &str) -> [Vec<(u64, u64)>; 2] {
+    let yaml = changed(&changed(BURST, "LIMITS", limits), "REAL", real);
+    let run = run(&changed(&changed(&yaml, "UP", "10"), "END", ""));
+    let time = |row: &Value| row["time_ns"].as_u64().unwrap();
+    [
+        ("GTP.DelayDlPsaUpfUeMean", "upf", "one-1"),
+        ("GTP.DelayUlPsaUpfUeMean", "one-1", "upf"),
+    ]
+    .map(|(name, first, last)| {
+        let values = run.values(name);
+        if real == "100%" {
+            let data = |node: &str, kind: &str| {
+                let rows = run.events.iter();
+                let rows = rows.filter(|row| row["kind"] == kind && row["name"] == "Data");
+                let rows = rows.filter(|row| row["node"] == node && row["interface"] != "n6");
+                rows.map(time).collect::<Vec<_>>()
+            };
+            // One phone sends everything in one flow, so nothing overtakes anything.
+            let (sent, received) = (data(first, "sent"), data(last, "received"));
+            assert_eq!(sent.len(), received.len());
+            let mut sums = BTreeMap::<u64, (u64, u64)>::new();
+            for (sent, received) in sent.iter().zip(&received) {
+                let (sum, count) = sums.entry(received.div_ceil(SECOND)).or_default();
+                *sum += received - sent;
+                *count += 1;
+            }
+            let means = sums.into_iter();
+            let means =
+                means.map(|(end, (sum, count))| (end, (sum + count * 50_000) / (count * 100_000)));
+            assert_eq!(values, means.collect::<Vec<_>>(), "{name}: {limits}");
+        }
+        values
+    })
+}
+
+#[test]
+fn delays_between_upf_and_phone_are_those_of_the_packets() {
+    for limits in [
+        "{links: {n3: {delay: 5ms}}}",
+        "{cell: {downlink: 8Mbps, uplink: 4Mbps}}",
+        "{functions: {upf: {user_plane: {packets: 1000}}}}",
+    ] {
+        let real = delays(limits, "100%");
+        let burst = delays(limits, "0%");
+        assert_eq!(real, burst, "{limits}");
+        assert!(real.iter().all(|values| !values.is_empty()));
+    }
+    // A part goes on to the next limit with its last packet, so it can be 10 ms late there.
+    let limits = "{cell: {downlink: 8Mbps}, links: {n3: {rate: 16Mbps}}}";
+    let [real, burst] = ["100%", "0%"].map(|real| delays(limits, real)[0][0].1);
+    assert!((real..=real + 100).contains(&burst), "{real} {burst}");
+}
+
 /// Something small that comes later has waited for nothing, and nothing waits for it.
 #[test]
 fn a_maximum_names_what_reached_it() {
@@ -1064,6 +1119,69 @@ fn a_failed_handover_says_why() {
     assert!(unanswered.metrics.contains(line), "{}", unanswered.metrics);
 }
 
+/// Also over faults and several nodes on the way: each packet that arrives is followed back to where it left.
+#[test]
+fn delays_agree_with_the_events() {
+    let slow = "limits: {links: {n3: {delay: 3ms}}}\ntimeline:\n";
+    for yaml in [&changed(TRAFFIC, "timeline:\n", slow), FAULTS] {
+        let run = run(yaml);
+        let by_id: BTreeMap<_, _> = (run.events.iter())
+            .map(|row| (row["id"].as_u64(), row))
+            .collect();
+        let time = |row: &Value| row["time_ns"].as_u64().unwrap();
+        let is_upf = |row: &Value| row["node"] == "upf" && row["interface"] == "n3";
+        let is_phone = |row: &Value| {
+            row["interface"] == "radio" && !row["node"].as_str().unwrap().starts_with("gnb")
+        };
+        let mut sums = [(); 2].map(|()| BTreeMap::<(u64, &str), (u64, u64)>::new());
+        for row in &run.events {
+            if row["kind"] != "received" || row["name"] != "Data" || !(is_upf(row) || is_phone(row))
+            {
+                continue;
+            }
+            let (mut left, mut packets) = (row, None);
+            while left["kind"] != "sent" || !(is_upf(left) || is_phone(left)) {
+                left = by_id[&left["cause"].as_u64()];
+                packets = packets.or(left["data"]["stands_for"]["packets"].as_u64());
+            }
+            let packets = packets.unwrap_or(1);
+            let phone = if is_upf(row) { left } else { row }["node"]
+                .as_str()
+                .unwrap();
+            // Only these are in another slice than the rest, and only in the first file.
+            let slice = if yaml != FAULTS && phone.starts_with("meters") {
+                "3"
+            } else {
+                "1"
+            };
+            let sums = &mut sums[usize::from(is_upf(row))];
+            let key = (time(row).div_ceil(SECOND), slice);
+            let (sum, count) = sums.entry(key).or_default();
+            *sum += (time(row) - time(left)) * packets;
+            *count += packets;
+        }
+        for (name, sums) in ["GTP.DelayDlPsaUpfUeMean", "GTP.DelayUlPsaUpfUeMean"]
+            .iter()
+            .zip(sums)
+        {
+            let means = sums.into_iter();
+            let means =
+                means.map(|(end, (sum, count))| (end, (sum + count * 50_000) / (count * 100_000)));
+            let means: Vec<_> = means.collect();
+            assert!(means.iter().any(|(_, mean)| *mean > 0));
+            let rows = run.measured.iter().filter(|row| row["name"] == *name);
+            let values = rows.map(|row| {
+                let slice = row["data"]["slice"].as_str().unwrap();
+                (
+                    (time(row) / SECOND, slice),
+                    row["data"]["value"].as_u64().unwrap(),
+                )
+            });
+            assert_eq!(values.collect::<Vec<_>>(), means, "{name}");
+        }
+    }
+}
+
 /// Counts everything again, from the rows of the events.
 #[test]
 fn measurements_agree_with_the_events() {
@@ -1136,7 +1254,7 @@ fn measurements_agree_with_the_events() {
         let mut found: BTreeMap<(String, u64, String), u64> = BTreeMap::new();
         for row in &run.measured {
             let name = row["name"].as_str().unwrap();
-            let counted = ["GTP.", "RM.RegInit", "SM.PduSessionCreation"];
+            let counted = ["GTP.In", "GTP.Out", "RM.RegInit", "SM.PduSessionCreation"];
             let value = row["data"]["value"].as_u64().unwrap();
             if value == 0 || !counted.iter().any(|start| name.starts_with(start)) {
                 continue;

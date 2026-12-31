@@ -1205,6 +1205,7 @@ mod tests {
                     }
                     .into(),
                 ),
+                departure: None,
             },
         })
     }
@@ -1381,6 +1382,7 @@ mod tests {
             *packet = IpPacket {
                 octets: vec![0; 1001],
                 stands_for: None,
+                departure: None,
             };
         }
         let log = log(sim(), vec![(PHONES[0], whole)]);

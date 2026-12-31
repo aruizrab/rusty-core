@@ -86,6 +86,7 @@ fn to_phone(number: u8) -> Did {
     let packet = IpPacket {
         octets: vec![number],
         stands_for: None,
+        departure: None,
     };
     let session = session(5);
     Did::ToPhone(
@@ -175,6 +176,7 @@ fn not_sent(of: Qfi, number: u8) -> Message {
         packet: IpPacket {
             octets: vec![number],
             stands_for: Some(packets(10).into()),
+            departure: None,
         },
     })
 }

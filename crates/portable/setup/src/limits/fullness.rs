@@ -87,7 +87,7 @@ impl Fullness {
                         packets: lost,
                         octets: all.octets.saturating_sub(octets),
                     },
-                    before: before.saturating_add(packets),
+                    before: u64::from(before).saturating_add(packets),
                     rest: kept,
                 }),
             });
