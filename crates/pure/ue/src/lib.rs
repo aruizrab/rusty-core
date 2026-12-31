@@ -170,7 +170,6 @@ use rusty_core_codec::{
         self, IdentityRequest, IdentityResponse, IdentityType, MobileIdentity, RegistrationAccept,
     },
     ngap::NasPdu,
-    rrc::InactiveRnti,
 };
 use rusty_core_crypto::key::{K, Opc};
 use rusty_core_node::{Input, Node, NodeId, TimerId};
@@ -279,10 +278,6 @@ pub struct Phone {
     moving: Option<Box<Moving>>,
     /// Where and with which identity it waits for the network to call.
     listening: Option<(NodeId, STmsi)>,
-    /// The gNB that has to know that the phone rests there, and with which identity, because another one let it
-    /// rest.
-    #[serde(default)]
-    listening_for_call: Option<(NodeId, InactiveRnti)>,
     /// T302. While it runs, the gNB has no room for the phone.
     no_room: Option<TimerId>,
     attempt: Attempt,
@@ -482,7 +477,6 @@ impl Phone {
             misbehaving: None,
             moving: movement.map(|movement| Box::new(Moving::new(movement))),
             listening: None,
-            listening_for_call: None,
             no_room: None,
             attempt: Attempt::default(),
             remainder: None,

@@ -312,15 +312,19 @@ impl Phone {
         let resting = self.resting.as_ref().filter(|it| !it.is_resuming);
         let elsewhere = resting.filter(|it| it.last != self.gnb);
         let wanted = elsewhere.map(|it| (self.gnb, it.identity));
-        if wanted == self.listening_for_call {
+        // Only a phone that moves can be somewhere else.
+        let Some(moving) = self.moving.as_mut() else {
+            return;
+        };
+        if wanted == moving.listening_for_call {
             return;
         }
-        if let Some((gnb, identity)) = self.listening_for_call {
+        if let Some((gnb, identity)) = moving.listening_for_call {
             ctx.send(gnb, Message::Uplink(Uplink::StopListeningForCall(identity)));
         }
         if let Some((gnb, identity)) = wanted {
             ctx.send(gnb, Message::Uplink(Uplink::ListenForCall(identity)));
         }
-        self.listening_for_call = wanted;
+        moving.listening_for_call = wanted;
     }
 }

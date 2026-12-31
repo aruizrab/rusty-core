@@ -129,6 +129,10 @@ pub(crate) struct Moving {
     /// The second gNB that it uses.
     #[serde(default)]
     pub(crate) second: Option<Box<Second>>,
+    /// The gNB that has to know that the phone rests there, and with which identity, because another one let it
+    /// rest.
+    #[serde(default)]
+    pub(crate) listening_for_call: Option<(NodeId, InactiveRnti)>,
     /// What the keys for its gNBs come from, once it has keys for the core.
     pub(crate) keys: Option<RadioKeys>,
 }
@@ -156,6 +160,7 @@ impl Moving {
             refused_until: Time::ZERO,
             tried_in: None,
             second: None,
+            listening_for_call: None,
             keys: None,
         }
     }
