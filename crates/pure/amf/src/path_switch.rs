@@ -75,6 +75,17 @@ impl Amf {
             send_error(gnb, id, ran_id, cause, None, ctx);
             return ctx.emit(|| Event::WrongPhone(cause));
         };
+        let connection = Connection {
+            gnb,
+            ran_id,
+            tracking_area: request.location.map_or(old.tracking_area, |it| it.tai),
+        };
+        if self.phones.is_being_removed(id) {
+            // The phone still has to hear it (TS 24.501 §5.5.2.3). With a refusal, the gNB would
+            // let it go before that. The AMF releases the connection once the phone has answered.
+            self.phones.change_gnb(id, connection, &[], ctx.now());
+            return self.repeat_not_delivered(id, ctx);
+        }
         let sessions: Vec<_> = request.sessions.iter().map(|item| item.session).collect();
         let is_repeated =
             |(place, session): (usize, &PduSessionId)| sessions[..place].contains(session);
@@ -83,11 +94,6 @@ impl Amf {
             // TS 38.413 §8.4.4.4.
             CauseRadioNetwork::MultiplePduSessionIdInstances
         } else if let Some(supi) = supi {
-            let connection = Connection {
-                gnb,
-                ran_id,
-                tracking_area: request.location.map_or(old.tracking_area, |it| it.tai),
-            };
             return self.switch_path(id, supi, connection, request, ignored, ctx);
         } else {
             CauseRadioNetwork::Unspecified

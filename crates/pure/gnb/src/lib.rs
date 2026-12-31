@@ -34,6 +34,10 @@
 //! the AMF to end the connection (TS 23.501 §5.3.3.2.5). The AMF says how long a phone may be silent,
 //! and whether it wants to know when phones rest (TS 38.413 §8.3.5).
 //!
+//! The phone can go to the neighbors on Xn that belong to its registration area without a word, and they call it
+//! too. If it comes back at another gNB, that one gets what the last one knows about it over Xn, and switches
+//! the path as after a handover (TS 23.502 §4.8.2.2). What waited follows the phone.
+//!
 //! # When a phone uses two gNBs
 //!
 //! A [`Command`] makes the gNB ask another one over Xn to serve a phone too (TS 37.340 §10.2.2). The
@@ -69,9 +73,10 @@
 //!   with it (TS 37.340 §8.1, issue #1051).
 //! - It takes every flow with a guaranteed rate, also if it could not keep the promise, and a change of
 //!   a session cannot remove a flow.
-//! - A phone that rests can only come back here, because the gNB does not give what it knows about the phone
-//!   to another one (TS 38.423 §8.2.4, issue #763). It does not check a proof of who comes back, and
-//!   the phone gets no new key then (TS 33.501 §6.8.2.1.4).
+//! - If a phone that rested comes back here, the gNB does not check a proof of who it is, and the phone gets no
+//!   new key (TS 33.501 §6.8.2.1.4). It does both if the phone comes back at another gNB.
+//! - A phone that rests and only says that it is at another gNB comes back there for a moment, and rests again
+//!   once the path is switched. TS 38.300 §9.2.2.5 also lets it rest on at once.
 //! - Pages go out at once, not only when a phone listens (TS 38.304 §7.1), and never get lost in a
 //!   full cell.
 //! - It learns at once that a phone is gone. If it does not, only `inactivity_timer` ends the
@@ -102,6 +107,7 @@ mod paging;
 mod protection;
 mod rates;
 mod release;
+mod relocation;
 mod reset;
 mod rest;
 mod second;
@@ -150,6 +156,19 @@ use xn::Links;
 
 /// The number of the only cell of a gNB.
 const CELL: u16 = 1;
+
+/// How often phones listen for calls if nobody says otherwise.
+const DEFAULT_DRX: PagingDrx = PagingDrx::V128;
+
+/// The identity that the cell of a gNB broadcasts.
+///
+/// # Panics
+///
+/// Never: a gNB identity leaves at least 4 of 36 bits for the cell.
+#[must_use]
+pub fn cell_identity(gnb: GnbId) -> CellIdentity {
+    CellIdentity::new(gnb, CELL).expect("a gNB identity leaves at least 4 of 36 bits for the cell")
+}
 
 /// How long the AMF may take to accept or refuse the gNB. TS 38.413 §8.7.1 sets no limit and
 /// does not say what to do then. Our gNB asks again, because either message may be lost, and
@@ -257,7 +276,7 @@ impl Config {
             gnb: self.global_id(),
             name: Some(self.name.clone()),
             tracking_areas: self.tracking_areas(),
-            default_paging_drx: Some(PagingDrx::V128),
+            default_paging_drx: Some(DEFAULT_DRX),
         }
     }
 
@@ -265,8 +284,7 @@ impl Config {
     fn location(&self) -> UserLocation {
         UserLocation {
             cell_plmn: self.plmn,
-            cell: CellIdentity::new(self.id, CELL)
-                .expect("a gNB identity leaves at least 4 of 36 bits for the cell"),
+            cell: cell_identity(self.id),
             tai: Tai {
                 plmn: self.plmn,
                 tac: self.tracking_area,
@@ -521,6 +539,7 @@ impl Gnb {
                 can_use_two,
                 attempt: _,
             } => {
+                self.stop_fetching(phone, ctx);
                 self.lose(phone, ReleaseReason::Reconnected, ctx);
                 self.leave_phone(phone, CauseRadioNetwork::RadioConnectionWithUeLost, ctx);
                 if !self.admits(cause, ctx) {
@@ -583,15 +602,27 @@ impl Gnb {
             Uplink::LostSecond { identity } => self.lost_second(phone, identity, ctx),
             Uplink::Listen(identity) => self.listeners.add(identity, phone),
             Uplink::StopListening(identity) => self.listeners.remove(identity, phone),
-            Uplink::Resume { identity, cause } => self.resume(phone, identity, cause, ctx),
-            Uplink::Silence => self.hears_nothing(phone, ctx),
-            Uplink::Release => {
-                // Often there is no connection any more, because the phone did not hear that the
-                // gNB ended it.
-                self.leave_phone(phone, CauseRadioNetwork::RadioConnectionWithUeLost, ctx);
-                self.lose(phone, ReleaseReason::PhoneLost, ctx);
+            Uplink::Resume {
+                identity,
+                cause,
+                code,
+            } => self.resume(phone, identity, (cause, code), ctx),
+            Uplink::ListenForCall(identity) => self.rests.has_come(identity, phone),
+            Uplink::StopListeningForCall(identity) => self.rests.has_gone(identity, phone),
+            Uplink::Silence => {
+                self.stop_fetching(phone, ctx);
+                self.hears_nothing(phone, ctx);
             }
+            Uplink::Release => self.phone_releases(phone, ctx),
         }
+    }
+
+    /// A phone gives its connection up.
+    fn phone_releases(&mut self, phone: NodeId, ctx: &mut Ctx<'_>) {
+        self.stop_fetching(phone, ctx);
+        // Often there is no connection any more, because the phone did not hear that the gNB ended it.
+        self.leave_phone(phone, CauseRadioNetwork::RadioConnectionWithUeLost, ctx);
+        self.lose(phone, ReleaseReason::PhoneLost, ctx);
     }
 }
 
@@ -618,8 +649,10 @@ impl Node for Gnb {
         self.sessions.count_on_from(&before.sessions);
         self.handovers.count_on_from(&before.handovers);
         self.listeners.clone_from(&before.listeners);
+        self.rests.visitors.clone_from(&before.rests.visitors);
         // A limit can be set after the state for a restart was made.
         self.config.most_phones = before.config.most_phones;
+        self.config.enforces_rates |= before.config.enforces_rates;
         // It says so when it starts.
         self.is_full = before.is_full;
         for (gnb, neighbor) in &before.config.neighbors {
@@ -643,6 +676,7 @@ impl Node for Gnb {
             Input::Timer(Timer::Rest(id)) => self.rest_expired(id, ctx),
             Input::Timer(Timer::RestGuard(id)) => self.not_reached(id, ctx),
             Input::Timer(Timer::CallResting(id)) => self.call_expired(id, ctx),
+            Input::Timer(Timer::Fetch(id)) => self.fetch_expired(id, ctx),
             Input::Timer(Timer::Handover(id)) => self.handover_expired(id, ctx),
             Input::Timer(Timer::PathSwitch(id)) => self.switch_expired(id, ctx),
             Input::Timer(Timer::Forwarding(tunnel)) => self.forwarding_expired(tunnel, ctx),

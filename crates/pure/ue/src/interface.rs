@@ -77,6 +77,8 @@ impl HideKeys for Message {
                 | Uplink::LostSecond { .. }
                 | Uplink::Listen(_)
                 | Uplink::Resume { .. }
+                | Uplink::ListenForCall(_)
+                | Uplink::StopListeningForCall(_)
                 | Uplink::StopListening(_)
                 | Uplink::Silence
                 | Uplink::Release,
@@ -310,7 +312,17 @@ pub enum Uplink {
         identity: InactiveRnti,
         /// Why it comes.
         cause: ResumeCause,
+        /// Shows another gNB than the one that let it rest that it is that phone, see
+        /// [`resume_code`](rusty_core_codec::rrc::resume_code). A real phone always sends it, but its last gNB does
+        /// not look at it here.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        code: Option<[u8; 2]>,
     },
+    /// The phone rests and has come to this gNB without a word. It listens for calls with this identity. Like
+    /// [`Self::Listen`], there is no such message in RRC.
+    ListenForCall(InactiveRnti),
+    /// The phone does not listen there any more with this identity, with which it rests or did so.
+    StopListeningForCall(InactiveRnti),
     /// The phone does not listen there any more with this identity.
     StopListening(STmsi),
     /// The gNB does not hear the phone any more, which has vanished. The phone sends no such
@@ -418,6 +430,13 @@ pub enum Downlink {
         identity: InactiveRnti,
         /// T380: how often it has to say that it is there.
         update_every: Duration,
+        /// The other gNBs where the phone can rest without a word (`ran-NotificationAreaInfo`). Any of them calls
+        /// it.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        neighbors: Vec<NodeId>,
+        /// From which key the phone makes the one for another gNB if it comes back there (TS 33.501
+        /// §6.8.2.1.2).
+        chaining_count: ChainingCount,
     },
     /// The gNB looks for the phone that rests with this identity (TS 38.331 §5.3.2).
     CallResting(InactiveRnti),
@@ -778,6 +797,8 @@ pub enum Event {
     AboveRate {
         /// The session.
         session: PduSessionId,
+        /// The slice of the session.
+        slice: Option<Snssai>,
         /// How much was dropped.
         amount: Amount,
     },

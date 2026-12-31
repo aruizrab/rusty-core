@@ -18,7 +18,8 @@
   "dependencies": {
     "@bufbuild/protobuf": "2.17.0",
     "@preact/signals": "2.12.0",
-    "preact": "11.3.0"
+    "preact": "11.3.0",
+    "yaml": "2.9.1"
   },
   "devDependencies": {
     "@biomejs/biome": "2.6.12",

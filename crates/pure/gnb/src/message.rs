@@ -16,7 +16,7 @@ use rusty_core_codec::{
     xnap,
 };
 use rusty_core_node::{HideKeys, NodeId};
-use rusty_core_types::{PduSessionId, Qfi, STmsi, Teid};
+use rusty_core_types::{PduSessionId, Qfi, STmsi, Snssai, Teid};
 use serde::{Deserialize, Serialize};
 
 use crate::Neighbor;
@@ -213,7 +213,17 @@ pub enum Uplink {
         identity: InactiveRnti,
         /// Why it comes.
         cause: ResumeCause,
+        /// Shows another gNB than the one that let it rest that it is that phone, see
+        /// [`resume_code`](rusty_core_codec::rrc::resume_code). A real phone always sends it, but its last gNB does
+        /// not look at it here.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        code: Option<[u8; 2]>,
     },
+    /// The phone rests and has come here without a word. It listens for calls with this identity. Like
+    /// [`Self::Listen`], there is no such message in RRC.
+    ListenForCall(InactiveRnti),
+    /// The phone does not listen here any more with this identity, with which it rests or did so.
+    StopListeningForCall(InactiveRnti),
     /// The phone does not listen here any more with this identity.
     StopListening(STmsi),
     /// The gNB does not hear the phone any more, which has vanished. The phone sends no such
@@ -243,6 +253,8 @@ impl HideKeys for Uplink {
             | Self::LostSecond { .. }
             | Self::Listen(_)
             | Self::Resume { .. }
+            | Self::ListenForCall(_)
+            | Self::StopListeningForCall(_)
             | Self::StopListening(_)
             | Self::Silence
             | Self::Release => self.clone(),
@@ -359,6 +371,13 @@ pub enum Downlink {
         identity: InactiveRnti,
         /// T380: how often it has to say that it is there.
         update_every: Duration,
+        /// The other gNBs where the phone can rest without a word (`ran-NotificationAreaInfo`). Any of them calls
+        /// it.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        neighbors: Vec<NodeId>,
+        /// From which key the phone makes the one for another gNB if it comes back there (TS 33.501
+        /// §6.8.2.1.2).
+        chaining_count: ChainingCount,
     },
     /// The gNB looks for the phone that rests with this identity (TS 38.331 §5.3.2).
     CallResting(InactiveRnti),
@@ -428,6 +447,8 @@ pub enum Timer {
     RestGuard(RanUeNgapId),
     /// Call the phone with this number again, which rests.
     CallResting(RanUeNgapId),
+    /// The last gNB of a phone should have said what it knows of it. The phone has this number here if it comes.
+    Fetch(RanUeNgapId),
     /// The phone with this number should have moved to another gNB.
     Handover(RanUeNgapId),
     /// Ask the AMF again to switch the path of the phone with this number.
@@ -501,8 +522,27 @@ pub enum Event {
         phone: NodeId,
         /// Why it came.
         cause: ResumeCause,
+        /// The gNB where it rested, if that is another one.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        from: Option<NodeId>,
     },
-    /// A phone that rested wants to come back, but the gNB does not know it. It has to connect anew.
+    /// A phone that rested at another gNB wants to come back here, and one that can be that one was
+    /// asked about it.
+    RestingPhoneWanted {
+        /// The phone.
+        phone: NodeId,
+        /// The other gNB.
+        from: NodeId,
+    },
+    /// A phone that rested here comes back at another gNB, which got what it needs for that.
+    RestingPhoneGone {
+        /// The phone.
+        phone: NodeId,
+        /// The other gNB.
+        to: NodeId,
+    },
+    /// A phone that rested wants to come back, but neither this gNB nor another one knows it, or this one cannot
+    /// serve it. It has to connect anew.
     PhoneNotResumed {
         /// The phone.
         phone: NodeId,
@@ -826,6 +866,8 @@ pub enum Event {
         phone: NodeId,
         /// The session that they are in.
         session: PduSessionId,
+        /// The slice of the session.
+        slice: Option<Snssai>,
         /// Whether they are from or for the phone.
         way: Way,
         /// Which limit they are above.

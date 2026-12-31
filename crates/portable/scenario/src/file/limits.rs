@@ -316,14 +316,6 @@ impl<T: Value> Changed<T> {
         }
     }
 
-    /// The number, if it is one.
-    pub(super) fn value(self) -> Option<T::Number> {
-        match self {
-            Self::Is(value) => Some(value.number()),
-            Self::Share(_) | Self::None => None,
-        }
-    }
-
     fn read(text: &str) -> Result<Self, String> {
         let Some(digits) = text.strip_suffix('%') else {
             return if text == NONE {

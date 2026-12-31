@@ -16,7 +16,7 @@ use rusty_core_codec::{
     gtpu::{self, Packet, PduSessionContainer},
     ngap::{HandoverCommandTransfer, RanUeNgapId, SessionItem, Tunnel, TunnelAddress},
     traffic::{Amount, Example, TunnelDatagram, amount_of},
-    xnap::{AdmittedSession, Forwarding},
+    xnap::Forwarding,
 };
 use rusty_core_node::{NodeId, TimerId};
 use rusty_core_types::{PduSessionId, Qfi, Teid};
@@ -227,12 +227,11 @@ impl Gnb {
         gnb: NodeId,
         phone: NodeId,
         id: RanUeNgapId,
-        admitted: &[AdmittedSession],
+        wanted: &[(PduSessionId, Option<&Forwarding>)],
     ) {
         for (session, data) in self.sessions.of(id) {
-            let admitted = admitted.iter().find(|other| other.session == session);
-            let wanted = admitted.and_then(|admitted| admitted.forwarding.as_ref());
-            let Some(wanted) = wanted else {
+            let wanted = wanted.iter().find(|(other, _)| *other == session);
+            let Some(wanted) = wanted.and_then(|(_, wanted)| *wanted) else {
                 continue;
             };
             if let Some(Tunnel { teid, .. }) = wanted.downlink {
