@@ -1,9 +1,9 @@
 //! The section `gnb_groups` as written.
 
-use std::collections::btree_map::Entry;
-use std::collections::{BTreeMap, BTreeSet};
-
-use rusty_core_types::{Gather as _, GnbId, Tac};
+use rusty_core_types::{
+    Gather as _, GnbId, Tac,
+    collections::{BTreeMap, BTreeSet, btree_map::Entry},
+};
 use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_saphyr::Location;

@@ -1,6 +1,5 @@
 //! The manifest, and the checksums in it.
 
-use std::collections::BTreeMap;
 use std::fmt::{self, Write as _};
 use std::io::{self, Write};
 use std::time::Duration;
@@ -8,6 +7,7 @@ use std::time::Duration;
 use rusty_core_node::{EventId, HideKeys, RunEvent, Time};
 use rusty_core_scenario::{LiveCapture, Scenario, TableFormat};
 use rusty_core_setup::Simulation;
+use rusty_core_types::collections::BTreeMap;
 use serde::{Deserialize, Serialize, Serializer};
 use sha2::{Digest, Sha256};
 

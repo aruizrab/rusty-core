@@ -5,11 +5,10 @@
 //! handshake and no acknowledgement. The capture looks like one that began when the
 //! associations were already up.
 
-use std::collections::BTreeMap;
-
 use rusty_core_node::NodeId;
 use rusty_core_sctp::packet::{Builder, COMMON_HEADER_LEN, Chunk, Data};
 use rusty_core_setup::signaling_address as address;
+use rusty_core_types::collections::BTreeMap;
 
 /// What an interface carries in its associations.
 #[derive(Clone, Copy)]

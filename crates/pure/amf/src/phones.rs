@@ -1,11 +1,7 @@
 //! The phones that are connected, how far each one got, and the keys of those that
 //! left.
 
-use alloc::{
-    boxed::Box,
-    collections::{BTreeMap, BTreeSet, btree_map::Entry},
-    vec::Vec,
-};
+use alloc::{boxed::Box, vec::Vec};
 
 use rusty_core_codec::{
     eap,
@@ -20,7 +16,10 @@ use rusty_core_codec::{
 };
 use rusty_core_crypto::key::{HresStar, KAmf, KGnb, NextHop, ResStar, exposed};
 use rusty_core_node::{NodeId, Time, TimerId};
-use rusty_core_types::{Guti, Imeisv, PduSessionId, Snssai, Supi, Tai, Tmsi};
+use rusty_core_types::{
+    Guti, Imeisv, PduSessionId, Snssai, Supi, Tai, Tmsi,
+    collections::{BTreeMap, BTreeSet, btree_map::Entry},
+};
 use serde::{Deserialize, Serialize};
 
 use crate::{

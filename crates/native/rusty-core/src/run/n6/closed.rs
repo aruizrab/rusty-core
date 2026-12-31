@@ -1,10 +1,10 @@
 //! Which addresses phones do not reach.
 
-use std::collections::BTreeSet;
 use std::io;
 use std::net::{Ipv4Addr, UdpSocket};
 
 use rusty_core_scenario::Block;
+use rusty_core_types::collections::BTreeSet;
 
 const fn block(first: [u8; 4], length: u8) -> Block {
     let [a, b, c, d] = first;

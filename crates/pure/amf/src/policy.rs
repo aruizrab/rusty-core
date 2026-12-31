@@ -5,8 +5,6 @@
 //! phone is accepted without waiting for the PCF. Until it answers, the subscription counts, which
 //! also holds if it never does.
 
-use alloc::collections::BTreeMap;
-
 use rusty_core_codec::{
     ngap::{
         AmfUeNgapId, UeContextModificationFailure, UeContextModificationRequest,
@@ -21,7 +19,7 @@ use rusty_core_codec::{
     session::Ambr,
 };
 use rusty_core_node::{Ctx, NodeId, Time};
-use rusty_core_types::{Snssai, Supi};
+use rusty_core_types::{Snssai, Supi, collections::BTreeMap};
 use serde::{Deserialize, Serialize};
 
 use crate::{Amf, Event, Message, n2::send_ngap, phones::ToldLimit};

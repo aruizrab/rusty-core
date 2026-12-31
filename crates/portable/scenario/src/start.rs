@@ -1,10 +1,10 @@
 //! When a step begins.
 
 use std::cmp::Reverse;
-use std::collections::{BTreeMap, BinaryHeap};
+use std::collections::BinaryHeap;
 use std::time::Duration;
 
-use rusty_core_types::Gather as _;
+use rusty_core_types::{Gather as _, collections::BTreeMap};
 use serde::{Serialize, Serializer, ser::SerializeStruct};
 
 use crate::{EventPattern, Name, Scenario, Spread, Step, as_nanos, as_nanos_if_there, chance};

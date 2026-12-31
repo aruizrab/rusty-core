@@ -1,6 +1,5 @@
 //! Reveals concealed identities (TS 33.501 §6.12.5).
 
-use alloc::collections::BTreeMap;
 use core::num::NonZeroU8;
 
 use rusty_core_codec::sbi::nudm::Error;
@@ -8,7 +7,9 @@ use rusty_core_crypto::{
     Profile,
     key::{HomeNetworkPrivateKey, exposed},
 };
-use rusty_core_types::{Imsi, Msin, ProtectionScheme, SchemeOutput, Suci, Supi};
+use rusty_core_types::{
+    Imsi, Msin, ProtectionScheme, SchemeOutput, Suci, Supi, collections::BTreeMap,
+};
 use serde::{Deserialize, Serialize};
 
 /// A key of the home network that reveals the identities of phones.

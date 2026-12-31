@@ -1,8 +1,7 @@
 //! Damage always makes a difference, and of every kind.
 
-use std::collections::BTreeSet;
-
 use rusty_core_codec::damage::damage;
+use rusty_core_types::collections::BTreeSet;
 
 #[test]
 fn every_change_makes_a_difference() {

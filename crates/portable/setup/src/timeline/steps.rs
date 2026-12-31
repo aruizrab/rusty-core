@@ -1,6 +1,6 @@
 //! The steps of a scenario in the form in which a run keeps them.
 
-use std::{collections::BTreeMap, time::Duration};
+use std::time::Duration;
 
 use rusty_core_node::{NodeId, Time};
 use rusty_core_pcf as pcf;
@@ -9,7 +9,7 @@ use rusty_core_scenario::{
     self as scenario, Action, Decibels, FlowChange, LimitChange, MisbehaviorKind, Name, PhoneRate,
     PolicyChange, Repeat, Span, Spread, Step, What, Withdrawal, chance,
 };
-use rusty_core_types::{Gather as _, PduSessionId};
+use rusty_core_types::{Gather as _, PduSessionId, collections::BTreeMap};
 use rusty_core_ue::{self as ue, Command};
 use serde::{Deserialize, Serialize};
 

@@ -41,10 +41,7 @@ mod contexts;
 mod eap;
 mod interface;
 
-use alloc::{
-    collections::{BTreeMap, BTreeSet},
-    string::ToString,
-};
+use alloc::string::ToString;
 use core::time::Duration;
 
 use rusty_core_codec::sbi::{
@@ -57,7 +54,10 @@ use rusty_core_codec::sbi::{
 };
 use rusty_core_crypto::key::{HresStar, KAusf, KSeaf};
 use rusty_core_node::{Ctx, Input, Node, NodeId, Time, TimerId};
-use rusty_core_types::{ServingNetworkName, Supi};
+use rusty_core_types::{
+    ServingNetworkName, Supi,
+    collections::{BTreeMap, BTreeSet},
+};
 use serde::{Deserialize, Serialize};
 
 use contexts::{Context, Contexts, Expected};

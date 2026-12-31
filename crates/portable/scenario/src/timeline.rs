@@ -1,10 +1,12 @@
 //! What happens in a run: the steps of a scenario.
 
-use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
 use rusty_core_codec::session::{BitRate, FiveQi};
-use rusty_core_types::{Snssai, Tac, below};
+use rusty_core_types::{
+    Snssai, Tac, below,
+    collections::{BTreeMap, BTreeSet},
+};
 use serde::{Deserialize, Serialize};
 
 use crate::{

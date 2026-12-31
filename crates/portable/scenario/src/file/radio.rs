@@ -1,12 +1,11 @@
 //! The section `radio` as written, places, and how groups move.
 
-use std::collections::BTreeMap;
 use std::time::Duration;
 
 use rusty_core_radio::{
     A3Event, Area, Environment, InvalidCell, Level, Mobility, Position, SecondCellEvents,
 };
-use rusty_core_types::Gather as _;
+use rusty_core_types::{Gather as _, collections::BTreeMap};
 use schemars::JsonSchema;
 use serde::Deserialize;
 use serde::de::IgnoredAny;

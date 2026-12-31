@@ -6,7 +6,6 @@
     reason = "clippy.toml allows it in tests, but not in what tests call"
 )]
 
-use std::collections::BTreeMap;
 use std::fmt::Write;
 use std::time::Duration;
 
@@ -17,6 +16,7 @@ use rusty_core_setup::{
     AnyNode, Between, Event, LimitEvent, Message, Simulation, StepEvent, Timer,
 };
 use rusty_core_sim::{RandomStream, Sim};
+use rusty_core_types::collections::BTreeMap;
 use rusty_core_ue as ue;
 
 const MOVING: &str = include_str!("../../../../scenarios/moving-phones.yaml");
