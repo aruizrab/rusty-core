@@ -24,7 +24,8 @@ import subprocess
 import tempfile
 import time
 
-PROCESSORS = os.cpu_count()
+# Those that this program may use, for example with taskset.
+PROCESSORS = len(os.sched_getaffinity(0))
 # Which command, whether it records, and which interfaces it captures.
 WAYS = {
     "batch": ("batch", False, ""),
@@ -128,7 +129,7 @@ def measure(program, way, text):
         if command == "batch":
             runs = PROCESSORS * 2
             recording = ["--record", str(work / "runs")] if record else []
-            memory = start(["batch", "--seeds", f"1-{runs}", *recording, str(work / "s.yaml")], "log") / PROCESSORS
+            memory = start(["batch", "--seeds", f"1-{runs}", "--jobs", str(PROCESSORS), *recording, str(work / "s.yaml")], "log") / PROCESSORS
         else:
             runs = PROCESSORS
             with concurrent.futures.ThreadPoolExecutor(PROCESSORS) as pool:

@@ -195,7 +195,8 @@ all up and divide by a million:
 
 - **Phones:** one that registers again counts again, for example after a restart of the AMF.
 - **Quiet phones:** each time one wakes up, and once more for each of them. They have hardly any handovers.
-- **Packets:** without `real_packets`, a burst counts as two packets, however large it is.
+- **Packets:** all that phones and hosts send. Phones that [`real_packets`](scenarios.md#traffic) leaves out, such as all of a group with
+  `"0%"`, send one for each burst and direction instead, however large it is. Without that key, no phone is left out.
 - **Measurements:** phones × seconds that they are there × 5, or whatever `measure_every` says. Each gNB costs three to five times
   as much if the phones share a large area: if gNBs × km² are more than 1.25 × phones, or more than 10,000.
 - **Handovers:** about one for each 60 m that a phone goes, plus five times the way between two measurements. That is for
@@ -219,8 +220,10 @@ gNBs, traffic, movement or both. Half of them took at most 7% more or less than 
 was off by 54%, with fast phones between only two gNBs. The [reference batch](https://github.com/aruizrab/rusty-core/issues/1048) of our
 weekly trial, with faults and a restart of the AMF, took 4 to 5% less.
 
-- **Your processors have another speed.** Make one run of yours first, and correct the seconds by how far off they are. A
-  processor of a cloud is often only half a core, which this machine does not show.
+- **Your processors have another speed.** Make two runs of yours for each processor, such as `batch --seeds 1-8` on four, and
+  correct the seconds by how far off they are: the time of the batch × processors ÷ runs. Don't time a single recorded run, because
+  it [uses a second processor](#a-thread-for-the-recording) and ends sooner. A processor of a cloud is often only half a core,
+  which this machine does not show.
 - **Runs side by side do not slow each other down** here, with up to four on four processors. We have not measured larger machines.
 - **The disk can be the limit.** The events take about 190 octets for each packet, 220 MB for each run of the example. With N3, the packets
   themselves [come on top](#recording-traffic). `batch` waits until all of it is on the disk.
