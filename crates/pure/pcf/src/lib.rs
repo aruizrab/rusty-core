@@ -166,46 +166,52 @@ pub enum Message {
 }
 
 impl HideKeys for Message {
+    fn without_keys(&self) -> Self {
+        match self {
+            Self::Command(command) => Self::Command(command.without_keys()),
+            Self::Npcf(message) => Self::Npcf(message.without_keys()),
+        }
+    }
+}
+
+impl HideKeys for Command {
     /// None of them carries a key.
     fn without_keys(&self) -> Self {
         match self {
-            Self::Command(
-                Command::Change {
-                    slice: _,
-                    change:
-                        Change {
-                            uplink: _,
-                            downlink: _,
-                            five_qi: _,
-                        },
-                }
-                | Command::Revert { slice: _ }
-                | Command::LimitPhones(Limit {
-                    uplink: _,
-                    downlink: _,
-                })
-                | Command::EndLimit
-                | Command::AddAllowance {
-                    supi: _,
-                    allowance:
-                        Allowance {
-                            included: _,
-                            used_before: _,
-                            renews_every: _,
-                            first_renewal: _,
-                            then:
-                                Then::Stop
-                                | Then::SlowDown {
-                                    session: _,
-                                    phone: _,
-                                },
-                        },
-                }
-                | Command::AddData { supi: _, amount: _ }
-                | Command::UseUpData { supi: _, amount: _ }
-                | Command::RenewData { supi: _ },
-            ) => self.clone(),
-            Self::Npcf(message) => Self::Npcf(message.without_keys()),
+            Self::Change {
+                slice: _,
+                change:
+                    Change {
+                        uplink: _,
+                        downlink: _,
+                        five_qi: _,
+                    },
+            }
+            | Self::Revert { slice: _ }
+            | Self::LimitPhones(Limit {
+                uplink: _,
+                downlink: _,
+            })
+            | Self::EndLimit
+            | Self::AddAllowance {
+                supi: _,
+                allowance:
+                    Allowance {
+                        included: _,
+                        used_before: _,
+                        renews_every: _,
+                        first_renewal: _,
+                        then:
+                            Then::Stop
+                            | Then::SlowDown {
+                                session: _,
+                                phone: _,
+                            },
+                    },
+            }
+            | Self::AddData { supi: _, amount: _ }
+            | Self::UseUpData { supi: _, amount: _ }
+            | Self::RenewData { supi: _ } => *self,
         }
     }
 }

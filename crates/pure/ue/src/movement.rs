@@ -10,7 +10,7 @@ use rusty_core_codec::{
 };
 use rusty_core_crypto::{TargetCell, key::KAmf};
 use rusty_core_node::{NodeId, Time, TimerId};
-use rusty_core_radio::{A3Event, A3Monitor, Level, Position, RadioMap, Route};
+use rusty_core_radio::{A3Event, A3Monitor, Level, Mobility, Position, RadioMap, Route};
 use rusty_core_types::{PduSessionId, Tai};
 use serde::{Deserialize, Serialize};
 
@@ -74,7 +74,7 @@ impl Cells {
 /// Where a phone goes, and what it hears there.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Movement {
-    /// Where it goes. It leaves only when it registers for the first time.
+    /// Where it goes. It leaves only when it registers for the first time or is told to move.
     pub route: Route,
     /// What it can hear.
     pub cells: Arc<Cells>,
@@ -106,7 +106,7 @@ struct RefusedArea {
 pub(crate) struct Moving {
     movement: Movement,
     /// Whether it has left the place where its route starts, which it does when it registers for
-    /// the first time.
+    /// the first time or is told to move.
     has_left: bool,
     timer: Option<TimerId>,
     /// The cells that are better than that of its gNB, while it has a connection.
@@ -186,7 +186,7 @@ impl Moving {
 /// What a phone does with the radio.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Radio {
-    /// It has no connection.
+    /// It has no connection, or rests.
     Free,
     /// It has one and is registered, so that its gNB can hand it over.
     InService,
@@ -202,6 +202,13 @@ impl Registered {
 }
 
 impl Phone {
+    /// Whether the phone moves and can use this gNB, however far away it is now.
+    #[must_use]
+    pub fn can_hear(&self, gnb: NodeId) -> bool {
+        let moving = self.moving.as_ref();
+        moving.is_some_and(|moving| moving.movement.cells.target(gnb).is_some())
+    }
+
     /// Measures at once and from now on, if the phone moves. It has no connection.
     pub(crate) fn start_measuring(&mut self, ctx: &mut Ctx<'_>) {
         if let Some(moving) = &mut self.moving {
@@ -214,6 +221,24 @@ impl Phone {
             }
             self.measure(Radio::Free, ctx);
         }
+    }
+
+    /// Whoever has the phone goes somewhere else. Its next measurement finds out what that means for
+    /// its gNB.
+    pub(crate) fn move_on(&mut self, mobility: Mobility, key: u64, ctx: &mut Ctx<'_>) {
+        let now = ctx.now();
+        let Some(moving) = &mut self.moving else {
+            ctx.emit(|| Event::NotMoved);
+            return;
+        };
+        let from = moving.position(now);
+        let route = &mut moving.movement.route;
+        if !moving.has_left {
+            moving.has_left = true;
+            route.start(now);
+        }
+        let to = route.change(mobility, key, now);
+        ctx.emit(|| Event::Moves { from, to });
     }
 
     /// A phone that is switched off measures nothing.
@@ -260,9 +285,12 @@ impl Phone {
 
     /// It is time for the next measurement.
     pub(crate) fn measure_again(&mut self, ctx: &mut Ctx<'_>) {
+        let rests = self.rests_quietly();
         let radio = match &self.state {
-            State::Registered(registered) if registered.connected => Radio::InService,
-            _ if self.has_radio() => Radio::Busy,
+            State::Registered(registered) if registered.connected && !self.is_resting() => {
+                Radio::InService
+            }
+            _ if self.has_radio() && !rests => Radio::Busy,
             _ => Radio::Free,
         };
         let before = self.gnb;
@@ -273,6 +301,7 @@ impl Phone {
         }
         if radio == Radio::Free {
             self.check_area(ctx);
+            self.may_have_left(before, ctx);
         }
     }
 

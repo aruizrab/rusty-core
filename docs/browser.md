@@ -6,6 +6,9 @@ serves files, and nothing leaves the browser. It runs simulations only, because 
 
 ## Build it
 
+To run simulations in a browser, open the [web console](https://aruizrab.github.io/rusty-core/console/). To put the core into a page of your
+own, build it from a clone, because releases do not have this form of it:
+
 ```sh
 cargo install wasm-bindgen-cli --version 0.2.130 --locked # The version of wasm-bindgen in Cargo.lock.
 scripts/build-browser.sh target/browser
@@ -68,7 +71,8 @@ for await (const answer of core.stream(streamEvents.name, encode(streamEvents, {
 ### Record a dataset
 
 A dataset is recorded separately, by running the scenario again in another worker. It has the same bytes, because runs
-are [reproducible](architecture.md), so a live core does not have to record anything in advance:
+are [reproducible](architecture.md), so a live core does not have to record anything in advance. Its call `StartRecording` says
+so too:
 
 ```js
 const { checksum, file } = await Core.record({ scenario }, { signal }); // Or { snapshot }, up to its place.

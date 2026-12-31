@@ -24,7 +24,7 @@ use rusty_core_node::{Ctx, NodeId, Time};
 use rusty_core_types::{Snssai, Supi};
 use serde::{Deserialize, Serialize};
 
-use crate::{Amf, Event, Message, n2::send_ngap};
+use crate::{Amf, Event, Message, n2::send_ngap, phones::ToldLimit};
 
 /// What the AMF knows about it.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -305,6 +305,8 @@ impl Amf {
             amf_ue_id: id,
             ran_ue_id: connection.ran_id,
             ue_ambr: Some(limit),
+            assistance: None,
+            reports: None,
         };
         send_ngap(connection.gnb, &request.into(), ctx);
     }
@@ -318,10 +320,10 @@ impl Amf {
     ) {
         let phone = response.amf_ue_id;
         if self.identify(gnb, phone, response.ran_ue_id, ctx) {
-            if let Some(told) = self.phones.told_limit(phone) {
-                told.confirm();
+            let told = self.phones.told_limit(phone);
+            if told.is_some_and(ToldLimit::confirm) {
+                ctx.emit(|| Event::LimitChanged(phone));
             }
-            ctx.emit(|| Event::LimitChanged(phone));
         }
     }
 
@@ -334,7 +336,9 @@ impl Amf {
         ctx: &mut Ctx<'_, Self>,
     ) {
         let (phone, cause) = (failure.amf_ue_id, failure.cause);
-        if self.identify(gnb, phone, failure.ran_ue_id, ctx) {
+        if self.identify(gnb, phone, failure.ran_ue_id, ctx)
+            && (self.phones.told_limit(phone)).is_some_and(|told| told.is_new())
+        {
             ctx.emit(|| Event::LimitNotChanged { phone, cause });
         }
     }

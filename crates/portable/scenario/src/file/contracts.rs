@@ -48,7 +48,7 @@ impl ContractFile {
     }
 }
 
-pub(super) fn into_mix(mix: Option<&Spanned<MixFile>>) -> Option<ContractMix> {
+pub(super) fn into_mix(mix: Option<&Spanned<MixFile<Name>>>) -> Option<ContractMix> {
     let mix = mix?;
     let weights = mix.value.weights(mix.referenced);
     // The same mix has the same hash, however it is written.
@@ -79,11 +79,12 @@ pub(super) enum Having {
 }
 
 /// How many of those with this mix can have one of these contracts, which are sorted.
-pub(super) fn having(mix: Option<&Spanned<MixFile>>, contracts: &[Name]) -> Having {
+pub(super) fn having(mix: Option<&Spanned<MixFile<Name>>>, contracts: &[Name]) -> Having {
     let Some(mix) = mix else {
         return Having::Nobody;
     };
-    let mut names = mix.value.names().into_iter();
+    let names = mix.value.names(mix.referenced).into_iter();
+    let mut names = names.map(|(_, name)| name);
     let first = names.next().is_some_and(|name| contracts.contains(name));
     if names.all(|name| contracts.contains(name) == first) {
         return if first { Having::All } else { Having::Nobody };
@@ -92,7 +93,7 @@ pub(super) fn having(mix: Option<&Spanned<MixFile>>, contracts: &[Name]) -> Havi
 }
 
 impl File {
-    /// Reports what is wrong in the contracts themselves, in profiles and for listed phones. Groups are
+    /// Reports what is wrong in the contracts themselves and in profiles. Groups are
     /// checked on their own.
     pub(super) fn check_contracts(&self, problems: &mut Problems) {
         if self.contracts.len() > Contracts::MOST
@@ -124,19 +125,12 @@ impl File {
             self.check_contract_mix(profile.value.contract.as_ref(), problems);
             check_only_slice(&profile.value, problems);
         }
-        for phone in self.phones.values() {
-            if let Some(contract) = &phone.contract
-                && !self.contracts.contains_key(&contract.value)
-            {
-                problems.add(contract.referenced, no_contract(&contract.value));
-            }
-        }
     }
 
     /// Reports a mix that does not say who gets which contract, or names one that does not exist.
     pub(super) fn check_contract_mix(
         &self,
-        mix: Option<&Spanned<MixFile>>,
+        mix: Option<&Spanned<MixFile<Name>>>,
         problems: &mut Problems,
     ) {
         let Some(mix) = mix else { return };
@@ -150,6 +144,14 @@ impl File {
 
     /// Reports phones of a group with a contract from one place and their only slice from another.
     pub(super) fn check_contract_of_group(&self, group: &GroupFile, problems: &mut Problems) {
+        if let Some(mix) = &group.own.contract
+            && group.is_listed
+            && !matches!(mix.value, MixFile::One(_))
+        {
+            let message = "a single phone has one contract, so write only its name";
+            problems.add(mix.referenced, message.to_owned());
+            return;
+        }
         self.check_contract_mix(group.own.contract.as_ref(), problems);
         if group.own.contract.is_some() && group.own.slice.is_some() {
             check_only_slice(&group.own, problems);
@@ -173,15 +175,44 @@ impl File {
         }
     }
 
+    /// Says which contracts of a mix are for nobody, because too few phones share it.
+    fn say_empty_shares(&self, hints: &mut Problems) {
+        let mut of_profiles = BTreeMap::new();
+        let mut mixes = Vec::new();
+        for group in self.groups.values() {
+            if let Some(mix) = &group.own.contract {
+                mixes.push((mix, group.count.value));
+                continue;
+            }
+            for portion in group.portions(&self.profiles) {
+                if let (Some(profile), Some(mix)) = (portion.name, portion.contract()) {
+                    let (_, count) = of_profiles.entry(profile).or_insert((mix, 0_u32));
+                    *count = count.saturating_add(portion.count);
+                }
+            }
+        }
+        mixes.extend(of_profiles.into_values());
+        for (mix, all) in mixes.into_iter().filter(|(_, all)| *all > 0) {
+            for part in mix.value.parts(mix.referenced, all) {
+                if part.count == 0 {
+                    let message = format!(
+                        "no phone gets the contract {}, because this mix is for only {all}",
+                        part.name
+                    );
+                    hints.add(part.at, message);
+                }
+            }
+        }
+    }
+
     /// What is not wrong in contracts, but probably not what somebody wants.
     pub(super) fn contract_hints(&self, hints: &mut Problems) {
+        self.say_empty_shares(hints);
         let portions = self.groups.values();
         let portions = portions.flat_map(|group| group.portions(&self.profiles));
         let of_groups = portions.filter_map(|portion: PortionFile<'_>| portion.contract());
-        let of_groups = of_groups.flat_map(|mix| mix.value.names());
-        let of_phones = self.phones.values();
-        let of_phones = of_phones.filter_map(|phone| Some(&phone.contract.as_ref()?.value));
-        let used: BTreeSet<_> = of_groups.chain(of_phones).collect();
+        let of_groups = of_groups.flat_map(|mix| mix.value.names(mix.referenced));
+        let used: BTreeSet<_> = of_groups.map(|(_, name)| name).collect();
         for (name, contract) in &self.contracts {
             if !used.contains(name) {
                 let message = format!("nobody has the contract {name}");
@@ -208,8 +239,9 @@ impl File {
                 .collect();
             if !too_high.is_empty() {
                 let message = format!(
-                    "{} is more than one data session may use, so a phone with one session never \
-                     gets it. Maybe `session_rate` has to be higher too",
+                    "`phone_rate` of the contract {name} has a higher {} than one data session may \
+                     use, so a phone with one session never gets that much. Maybe `session_rate` has to be \
+                     higher too",
                     too_high.join(" and ")
                 );
                 hints.add(rates.referenced, message);
@@ -219,7 +251,7 @@ impl File {
 }
 
 fn both_say_slices() -> String {
-    "a phone with a contract cannot have `slice` too, because both say which slices it may use"
+    "a phone with a contract cannot have `slice` yet, because contracts will say themselves which slices it may use"
         .to_owned()
 }
 

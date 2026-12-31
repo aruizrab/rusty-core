@@ -1,5 +1,5 @@
 //! What the SMF repeats until it is answered: that a data session ended, and what makes the UDM and a
-//! PCF know one. Otherwise a lost message would leave the two apart, because nothing about it follows.
+//! PCF know one, and what it used. Otherwise a lost message would leave the two apart, because nothing about it follows.
 
 use core::time::Duration;
 

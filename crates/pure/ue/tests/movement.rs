@@ -28,6 +28,7 @@ use rusty_core_crypto::{
     key::{KGnb, NextHop},
 };
 use rusty_core_node::{EventKind, NodeId, Observer, RunEvent, Time};
+use rusty_core_radio::{Area, Mobility, Position};
 use rusty_core_sim::Sim;
 use rusty_core_ue::{Command, Config, Downlink, Event, Message, Phone, Timer, Uplink};
 
@@ -446,6 +447,7 @@ fn keeps_the_gnb_until_it_has_ended_the_connection() {
         register_again: true,
         access: AccessType::ThreeGpp,
         cause: None,
+        wait: None,
     });
     assert_eq!(did.len(), 2, "{did:?}");
     assert_eq!(measured(&bench.wait(Duration::from_secs(9))), WEST);
@@ -470,6 +472,7 @@ fn keeps_the_gnb_that_it_asks_for_a_service() {
     assert_eq!(measured(&bench.wait(Duration::from_secs(4))), WEST);
     assert_eq!(measured(&bench.wait(Duration::from_secs(10))), WEST);
     bench.radio(Downlink::Reject { wait: None });
+    bench.send(USER, Message::Command(Command::CloseSession(id(1))));
     assert_eq!(measured(&bench.wait(Duration::from_secs(10))), EAST);
 }
 
@@ -521,6 +524,61 @@ fn a_connection_has_a_number_at_each_gnb_where_it_dropped_one() {
     let mut connections: Vec<_> = connections.collect();
     connections.dedup_by_key(|(gnb, _)| *gnb);
     assert_eq!(connections, [(WEST, false), (EAST, false), (WEST, true)]);
+}
+
+/// The phone waits for the end of the connection with which it says that it leaves, and that of an earlier one can come
+/// first.
+#[test]
+fn an_older_end_does_not_end_the_connection_to_leave() {
+    for older in [Downlink::Release, Downlink::Reject { wait: None }] {
+        let mut bench = Bench::registered_with(moving_config());
+        bench.radio(Downlink::Release);
+        let sim = &mut bench.sim;
+        // It drops this connection for the other one, which the gNB has not heard yet when the end arrives.
+        let open = Command::OpenSession {
+            session: id(1),
+            session_type: SessionType::Ipv4,
+            dnn: None,
+        };
+        sim.send(USER, PHONE, Message::Command(open), &mut ());
+        sim.send(USER, PHONE, Message::Command(Command::SwitchOff), &mut ());
+        sim.send(WEST, PHONE, Message::Downlink(older), &mut ());
+        let left = run(sim, 0);
+        // So the end of the other one is still to come too, and must not end this one.
+        let back = tell(sim, Command::Register);
+        for log in [left, back] {
+            let last = log.sent.last();
+            let is_numbered = matches!(
+                last,
+                Some((
+                    WEST,
+                    Uplink::Connect {
+                        attempt: Some(_),
+                        ..
+                    }
+                ))
+            );
+            assert!(is_numbered, "{last:?}");
+        }
+    }
+}
+
+/// The phone may have sent something when the gNB had already ended its connection.
+#[test]
+fn a_late_answer_does_not_end_a_new_connection() {
+    for command in [Command::Register, Command::SwitchOff] {
+        let mut bench = Bench::registered_with(moving_config());
+        bench.radio(Downlink::Release);
+        let registers = matches!(command, Command::Register);
+        bench.tell(command);
+        assert_eq!(bench.radio(Downlink::NoConnection), []);
+        // It still waits for this.
+        let failed = bench.radio(Downlink::Release);
+        assert_eq!(!failed.is_empty(), registers, "{failed:?}");
+        if !registers {
+            assert_eq!(bench.wait(Duration::from_secs(20)), []);
+        }
+    }
 }
 
 #[test]
@@ -989,4 +1047,64 @@ fn a_phone_that_can_have_no_key_stays() {
     // It has not proved who it is.
     let mut bench = Bench::registering_with(moving_config());
     assert_eq!(bench.radio(new_key), unexpected);
+}
+
+fn go(x: i32) -> Message {
+    let place = Position { x: x * 100, y: 0 };
+    let mobility = Mobility::To {
+        area: Area {
+            from: place,
+            to: place,
+        },
+        speed: 100_000,
+    };
+    Message::Command(Command::Move { mobility, key: 1 })
+}
+
+fn leaves(from: i32, to: i32) -> Did {
+    let place = |x| Position { x: x * 100, y: 0 };
+    let (from, to) = (place(from), place(to));
+    Did::Reported(Event::Moves { from, to })
+}
+
+/// Its next measurement says what it hears there.
+#[test]
+fn a_phone_goes_where_it_is_told() {
+    let mut bench = Bench::registered_with(moving_config());
+    assert_eq!(bench.send(USER, go(900)), [leaves(0, 900)]);
+    bench.radio(Downlink::Release);
+    bench.wait(Duration::from_secs(20));
+    assert_eq!(bench.phone().gnb(), EAST);
+    // It stays there.
+    assert_eq!(bench.send(USER, go(0)), [leaves(900, 0)]);
+}
+
+/// Somebody carries it, whether it is on or not.
+#[test]
+fn a_phone_that_is_off_moves_too() {
+    let mut bench = Bench::with(moving_config());
+    // It has not been on, so it is still where its way begins.
+    bench.wait(Duration::from_secs(5));
+    assert_eq!(bench.send(USER, go(1000)), [leaves(0, 1000)]);
+    bench.wait(Duration::from_secs(5));
+    assert_eq!(bench.send(USER, go(0)), [leaves(500, 0)]);
+    assert_eq!(bench.send(USER, go(1000)), [leaves(500, 1000)]);
+    bench.wait(Duration::from_secs(60));
+    bench.register();
+    assert_eq!(bench.phone().gnb(), EAST);
+
+    for command in [Command::SwitchOff, Command::Vanish { keeps_keys: true }] {
+        let mut bench = Bench::registered_with(moving_config());
+        bench.send(USER, Message::Command(command));
+        assert_eq!(bench.send(USER, go(1000)), [leaves(0, 1000)]);
+        bench.wait(Duration::from_secs(60));
+        bench.register();
+        assert_eq!(bench.phone().gnb(), EAST);
+    }
+}
+
+#[test]
+fn a_phone_without_a_place_cannot_move() {
+    let mut bench = Bench::registered();
+    assert_eq!(bench.send(USER, go(9)), [Did::Reported(Event::NotMoved)]);
 }

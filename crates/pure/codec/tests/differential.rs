@@ -1,5 +1,9 @@
 //! Our NGAP octets against those of another implementation, which was generated
 //! from the ASN.1 of the specification.
+//!
+//! `oxirush-ngap` reads and writes with `oxirush-aper`, as our codec does. So this finds a wrong
+//! element, order or limit, but not a fault in how numbers, lengths and fragments are encoded.
+//! For that there are the messages in `captured.rs` and `scripts/check-wireshark.sh`.
 
 #![expect(
     clippy::unwrap_used,
@@ -87,6 +91,25 @@ fn diagnostics() -> CriticalityDiagnostics {
 fn paged(tai: TAI) -> TAIListForPagingItem {
     TAIListForPagingItem {
         tai,
+        ie_extensions: None,
+    }
+}
+
+fn assistance() -> CoreNetworkAssistanceInformationForInactive {
+    let area = TAIListForInactiveItem {
+        tai: tai(plmns()[1], [1, 2, 3]),
+        ie_extensions: None,
+    };
+    let bits = |value, length| oxirush_ngap::aper::Bits::new(value, length).unwrap();
+    CoreNetworkAssistanceInformationForInactive {
+        // The last bits of the identity.
+        ue_identity_index_value: UEIdentityIndexValue::indexLength10(bits(0x304, 10)),
+        ue_specific_drx: Some(PagingDRX::v64),
+        // After six times ten minutes.
+        periodic_registration_update_timer: PeriodicRegistrationUpdateTimer(bits(0x06, 8)),
+        mico_mode_indication: None,
+        tai_list_for_inactive: TAIListForInactive(vec![area]),
+        expected_ue_behaviour: None,
         ie_extensions: None,
     }
 }
@@ -681,6 +704,7 @@ fn handover() -> Vec<NGAPPDU<'static>> {
                 ue_aggregate_maximum_bit_rate_ul: uplink,
                 ie_extensions: None,
             }),
+            CoreNetworkAssistanceInformationForInactive(assistance()),
             UESecurityCapabilities(capabilities()),
             SecurityContext(SecurityContext {
                 next_hop_chaining_count: NextHopChainingCount(5),
@@ -701,6 +725,9 @@ fn handover() -> Vec<NGAPPDU<'static>> {
             ])),
             AllowedNSSAI(allowed()),
             SourceToTarget_TransparentContainer(source_container(false)),
+            RRCInactiveTransitionReportRequest(
+                RRCInactiveTransitionReportRequest::single_rrc_connected_state_report
+            ),
             GUAMI(guami(home, 1, 1, 1).unwrap()),
         ),
         build_ngap!(
@@ -780,6 +807,7 @@ fn security_information() -> UserPlaneSecurityInformation {
     }
 }
 
+#[expect(clippy::too_many_lines, reason = "a table with one entry per message")]
 fn path_switch() -> Vec<NGAPPDU<'static>> {
     let not_switched = || {
         encoded(&PathSwitchRequestSetupFailedTransfer {
@@ -864,6 +892,10 @@ fn path_switch() -> Vec<NGAPPDU<'static>> {
                 }
             ])),
             AllowedNSSAI(allowed()),
+            CoreNetworkAssistanceInformationForInactive(assistance()),
+            RRCInactiveTransitionReportRequest(
+                RRCInactiveTransitionReportRequest::subsequent_state_transition_report
+            ),
             CriticalityDiagnostics(diagnostics()),
         ),
         build_ngap!(
@@ -972,11 +1004,15 @@ fn theirs() -> Vec<NGAPPDU<'static>> {
             InitialContextSetupRequest,
             AMF_UE_NGAP_ID(AMF_UE_ID),
             RAN_UE_NGAP_ID(RAN_UE_ID),
+            CoreNetworkAssistanceInformationForInactive(assistance()),
             GUAMI(guami(home, 1, 1, 1).unwrap()),
             AllowedNSSAI(allowed()),
             UESecurityCapabilities(capabilities()),
             SecurityKey(samples::KEY),
             NAS_PDU(NAS.to_vec()),
+            RRCInactiveTransitionReportRequest(
+                RRCInactiveTransitionReportRequest::subsequent_state_transition_report
+            ),
         ),
         build_ngap!(
             InitialContextSetupResponse,
@@ -1002,11 +1038,14 @@ fn theirs() -> Vec<NGAPPDU<'static>> {
                 ue_aggregate_maximum_bit_rate_ul: uplink,
                 ie_extensions: None,
             }),
+            CoreNetworkAssistanceInformationForInactive(assistance()),
+            RRCInactiveTransitionReportRequest(RRCInactiveTransitionReportRequest::cancel_report),
         ),
         build_ngap!(
             UEContextModificationResponse,
             AMF_UE_NGAP_ID(AMF_UE_ID),
             RAN_UE_NGAP_ID(RAN_UE_ID),
+            RRCState(RRCState::connected),
             UserLocationInformation(location()),
             CriticalityDiagnostics(diagnostics()),
         ),
@@ -1018,6 +1057,13 @@ fn theirs() -> Vec<NGAPPDU<'static>> {
                 CauseRadioNetwork::radio_resources_not_available
             )),
             CriticalityDiagnostics(diagnostics()),
+        ),
+        build_ngap!(
+            RRCInactiveTransitionReport,
+            AMF_UE_NGAP_ID(AMF_UE_ID),
+            RAN_UE_NGAP_ID(RAN_UE_ID),
+            RRCState(RRCState::inactive),
+            UserLocationInformation(location()),
         ),
         build_ngap!(
             UEContextReleaseRequest,

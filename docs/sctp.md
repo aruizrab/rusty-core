@@ -36,11 +36,11 @@ always work.
 For a normal user, the program file needs the capability as `cap_net_raw+p`:
 
 ```sh
-setcap cap_net_raw+p rusty-core
+sudo setcap cap_net_raw+p "$(readlink -f ~/.local/bin/rusty-core)" # Where the install script puts it.
 ```
 
 Everybody who may start this file can then speak SCTP with it, also from the address of your core. If others use the
-machine, let only yourself start it, with `chmod 700 rusty-core`.
+machine, let only yourself start it, with `chmod 700` for the same file.
 
 The [container image](container.md) already has the capability.
 

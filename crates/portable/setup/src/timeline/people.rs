@@ -5,7 +5,7 @@ use std::fmt;
 use std::net::Ipv4Addr;
 
 use rusty_core_node::{NodeId, Time};
-use rusty_core_scenario::{Mix, Name, Part, chance};
+use rusty_core_scenario::{Mix, Name, Part, ProfileName, chance};
 use rusty_core_sim::Nodes;
 use serde::{Deserialize, Serialize};
 
@@ -19,7 +19,7 @@ pub(crate) struct ByPhone<T>(BTreeMap<NodeId, About<T>>);
 #[derive(Clone, Default, Serialize, Deserialize)]
 pub(crate) struct Kinds {
     /// The profile of each phone with one.
-    pub(crate) profiles: ByPhone<Name>,
+    pub(crate) profiles: ByPhone<ProfileName>,
     /// The contract of each phone with one.
     pub(crate) contracts: ByPhone<Name>,
 }
@@ -63,7 +63,7 @@ pub(crate) struct Choice {
     /// No node is in it twice.
     of: Vec<Row>,
     /// Only phones with one of these profiles, if there are any here.
-    profiles: BTreeSet<Name>,
+    profiles: BTreeSet<ProfileName>,
     /// Only phones with one of these contracts, if there are any here.
     contracts: BTreeSet<Name>,
     /// Only phones that use one of these gNBs, if there are any here.
@@ -232,10 +232,11 @@ impl Choice {
     fn fitting(&self, kinds: &Kinds) -> impl Iterator<Item = NodeId> {
         let all = self.of.iter().flat_map(|row| row.nodes());
         all.filter(|&node| {
-            let is_in = |wanted: &BTreeSet<Name>, all: &ByPhone<Name>| {
-                wanted.is_empty() || all.get(node).is_some_and(|own| wanted.contains(own))
-            };
-            is_in(&self.profiles, &kinds.profiles) && is_in(&self.contracts, &kinds.contracts)
+            fn is_in<T: Ord>(wanted: &BTreeSet<T>, own: Option<&T>) -> bool {
+                wanted.is_empty() || own.is_some_and(|own| wanted.contains(own))
+            }
+            is_in(&self.profiles, kinds.profiles.get(node))
+                && is_in(&self.contracts, kinds.contracts.get(node))
         })
     }
 

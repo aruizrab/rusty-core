@@ -36,9 +36,17 @@ export const KINDS = [
   "fault",
   "measured",
   "step",
+  "limit",
 ] as const;
 export type Kind = (typeof KINDS)[number];
 export const kindNumber = Object.fromEntries(KINDS.map((kind, number) => [kind, number])) as Record<Kind, number>;
+
+/**
+ * What can stand between a message and its arrival, one after the other. Its node is the one that sent
+ * the message, or the gNB of the cell that has the limit.
+ */
+export const isUnderWay = (kind: number | undefined) =>
+  kind === kindNumber.fault || kind === kindNumber.step || kind === kindNumber.limit;
 
 export type Role = "phone" | "gnb" | "timeline" | "function";
 
@@ -91,7 +99,9 @@ export interface Run extends Table {
   procedure: Int8Array;
   /**
    * For a message that was sent, the row in which it arrived first, or `OUTSIDE` if it could have
-   * arrived after the open part. For what happened to it, the row in which it was sent.
+   * arrived after the open part. For what happened to it, the row in which it was sent. If that is not in the open part,
+   * `OUTSIDE` for a fault, a step or a limit, and `NONE` for an arrival or a loss. A limit that gave back a message of the
+   * open part, and what the sender then gets, have `NONE`.
    */
   message: Int32Array;
   /** Where the octets and `data` of an event are in the file. The table has those of a message only where it was sent or changed. */
@@ -107,7 +117,7 @@ export interface Run extends Table {
 }
 
 /** Numbers for texts that repeat. */
-class Texts {
+export class Texts {
   readonly list: string[];
   readonly #numbers: Map<string, number>;
   #length = 0;

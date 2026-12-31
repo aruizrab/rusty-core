@@ -33,13 +33,13 @@ An agent may merge a pull request, its own included, when all of this is true:
 
 The agent that merges checks each point on GitHub first and squash-merges with
 the head commit pinned, so nothing slips in after the review. It waits while the
-maintainer makes a release, as [Releasing](docs/releasing.md#official-release) says.
+maintainer or another agent makes an official release, as [Releasing](docs/releasing.md#official-release) says.
+[Issue #938](https://github.com/aruizrab/rusty-core/issues/938) says when an agent makes one.
 
 These wait for the maintainer, who decides on the issue or pull request, except for what the
 standing permissions below allow:
 
-- every official release: no agent merges the release pull request from the branch
-  `automation/release`, approves its workflow runs, or pushes a version tag;
+- version 1.0 and every official release after it;
 - the scope of the project, which includes every change to the
   [goals](docs/goals.md) and to where the plan deviates from them;
 - the [principles](docs/principles.md);
@@ -59,6 +59,20 @@ question each time. They can be taken back at any time.
   library that is as good. Any license that [`deny.toml`](deny.toml) does not list still waits.
 - **Details of the web console:** decide small questions of its design, and show the
   maintainer a short video of each visible step. Its direction still waits.
+
+On 2026-12-30 the maintainer also let agents publish official releases of `0.x`, because small and frequent ones bring
+new things to users sooner. It can be taken back at any time too. An agent may approve the workflow runs of the release
+pull request from the branch `automation/release` when all of this is true:
+
+- the version begins with `0.`;
+- a [release candidate](docs/releasing.md#release-candidate) of the same program has passed all jobs of its release,
+  which use it on new machines with x86-64 and ARM64, and what the agent that releases tried itself. "The same" means
+  that nothing has landed since that changes what the release contains, except documentation;
+- the pull request is what the scripts of the newest `main` make, which the agent
+  [checks itself](docs/releasing.md#official-release).
+
+It may merge the pull request once all its checks have passed and `main` is still the same. The agent then
+tells the maintainer in a few lines what is new. No agent pushes to `automation/release` or pushes a version tag.
 
 Two more decisions wait, which follows from delegating at all. Agents cannot extend their own
 authority, so a change that removes or weakens this section, the review rules or
@@ -82,7 +96,8 @@ The maintainer decided on 2026-12-30 to try this until the end of 2027-01-06
 work lands right after its review. Everything else above stays. In return, `main` can break when two changes do not fit
 together, and these rules hold:
 
-- **Before a merge**, `scripts/main-state.sh` says that `main` passes. If it is broken, only what repairs it lands.
+- **Before a merge**, `scripts/main-state.sh` says that `main` passes. If it is broken, only what repairs it lands. It also
+  shows a stop from the top of [#938](https://github.com/aruizrab/rusty-core/issues/938), which holds for what it names.
 - **If `main` changed since the checks ran**, merge it on your own machine without pushing. A conflict needs a push and
   [another review](docs/review.md#after-the-review), as always. If either side changed code, compile the result with its
   tests: `cargo check --workspace --all-targets --all-features --locked`, and `npm run check` in `console/` for its code.

@@ -1,7 +1,8 @@
 # Documentation
 
-If you installed a release, read [its own documentation](https://github.com/aruizrab/rusty-core/blob/v0.3.0/docs/README.md).
+If you installed a release, read [its own documentation](https://github.com/aruizrab/rusty-core/blob/v0.5.0/docs/README.md).
 On the branch `main`, these pages describe what comes next, and that can differ. Scenario files are one example.
+What they describe and your release lacks comes with the next one. Only to use it before that, [build it from source](../CONTRIBUTING.md#build-and-run).
 
 ## Use it
 
@@ -9,6 +10,7 @@ On the branch `main`, these pages describe what comes next, and that can differ.
 - [Quick start](quick-start.md): record a run, open it in Wireshark, query it as a table, add a fault.
 - [Command line](command-line.md): every command, and what they have in common.
 - [Scenarios](scenarios.md): the file that describes an experiment, and its [JSON Schema](scenario.schema.json).
+- [Presets](presets.md): typical phones that a scenario can name.
 - [Playing](playing.md): pause, step, save and fork a run, or watch it in real time.
 - [Datasets](datasets.md): the files of a recorded run, every column and measurement, and what labels miss.
 - [Control API](control-api.md): create, play and watch runs from other programs, over gRPC or REST.
@@ -18,7 +20,7 @@ On the branch `main`, these pages describe what comes next, and that can differ.
 - [Browser](browser.md): the core in a page, without a server, and how large its runs can be.
 - [Speed and memory](performance.md): how large a run can be, as measured.
 - [On servers and clusters](clusters.md): a batch as a service or a Kubernetes job, and programs of yours that start many runs.
-- [In a container](container.md): build the image, and start the core with UERANSIM or PacketRusher next to it.
+- [In a container](container.md): the image of each release, also with UERANSIM or PacketRusher next to it.
 - [SCTP](sctp.md): the transport between gNBs and the core, for connections to the outside.
 
 ## Understand it

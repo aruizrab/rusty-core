@@ -134,6 +134,35 @@ fn a_run_is_beyond_a_limit_by_one_step_at_most() {
     }
 }
 
+/// The phone asks for so much that counting it would take forever, and nothing can end the run meanwhile.
+#[test]
+fn an_order_for_years_of_traffic_does_not_take_forever() {
+    let yaml = "
+format: 2
+seed: 5
+network: {plmn: 999-70, slices: ['1']}
+gnbs: {gnb: {id: 000001/24, tracking_area: '000001'}}
+phones: {}
+groups:
+  g:
+    count: 1
+    first_supi: imsi-999700000000001
+    gnbs: [gnb]
+    open_session_after: 1s
+    traffic: {a: {every: {each_time: {from: 1ms, to: 2ms}}, downlink: {size: 1kB}}}
+timeline: {start: {at: 1s, who: g, do: register}}
+capture: {interfaces: []}
+stop: {at: 5000000h}";
+    let budget = Budget {
+        events: Some(10_000),
+        ..Budget::default()
+    };
+    let (_, now, ended) = within(yaml, budget, 1000);
+    assert_eq!(ended, Err(ReachedLimit::Events(10_000)));
+    let seconds = now.since(Time::ZERO).as_secs();
+    assert!((3..60).contains(&seconds), "{seconds}");
+}
+
 #[test]
 fn memory_is_looked_at_now_and_then() {
     let (run, _) = start(PING);

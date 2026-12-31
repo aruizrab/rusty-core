@@ -528,7 +528,18 @@ impl Upf {
         ctx: &mut Ctx<'_, Self>,
     ) {
         if let Some(session) = id.and_then(|id| self.sessions.get_mut(&id)) {
-            session.count(|traffic| traffic.dropped = traffic.dropped.plus(amount));
+            session.count(|traffic| {
+                traffic.dropped = traffic.dropped.plus(amount);
+                match reason {
+                    DropReason::BufferFull | DropReason::AllBuffersFull => {
+                        traffic.no_room = traffic.no_room.plus(amount);
+                    }
+                    DropReason::NotWanted => {
+                        traffic.not_wanted = traffic.not_wanted.plus(amount);
+                    }
+                    _ => {}
+                }
+            });
         }
         ctx.emit(|| Event::Dropped {
             session: id,

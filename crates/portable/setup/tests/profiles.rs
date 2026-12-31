@@ -11,6 +11,7 @@ use std::time::Duration;
 use rusty_core_node::{EventKind, Observer, RunEvent, Time};
 use rusty_core_scenario::{OpenScenario, Scenario};
 use rusty_core_setup::{AnyNode, Event, Message, Simulation, Timer};
+use rusty_core_ue as ue;
 
 const YAML: &str = r#"
 format: 2
@@ -20,7 +21,11 @@ gnbs:
   a: {id: 000001/24, tracking_area: "000001"}
   b: {id: 000002/24, tracking_area: "000001"}
 profiles:
-  talker: {open_session_after: 1s, traffic: {every: 1s, uplink: {packets: 1, octets: 100}}}
+  talker:
+    open_session_after: 1s
+    traffic:
+      app: {every: {from: 1s, to: 4s}, first: random, uplink: {packets: 1, octets: 100}}
+      push: {every: 3s, downlink: {packets: 1, octets: 100}}
   listener: {open_session_after: 2s}
   silent: {}
   unknown: {subscription: unknown}
@@ -33,7 +38,7 @@ capture: {interfaces: []}
 stop: {at: 20s}
 "#;
 
-/// What each phone was told, in order.
+/// What each phone was told and what traffic it began, in order.
 #[derive(Default, PartialEq, Debug)]
 struct Log(BTreeMap<String, Vec<(Time, String)>>, BTreeMap<u64, String>);
 
@@ -51,6 +56,14 @@ impl Observer<AnyNode> for Named<'_> {
                 .cloned()
                 .unwrap_or_else(|| format!("{to:?}"));
             self.1.0.entry(name).or_default().push(told);
+        }
+        if let EventKind::Reported(Event::Phone(
+            report @ (ue::Event::BurstSent { .. } | ue::Event::TrafficOrdered { .. }),
+        )) = event.kind
+        {
+            let name = self.0[&event.node].clone();
+            let sent = (event.time, format!("{report:?}"));
+            self.1.0.entry(name).or_default().push(sent);
         }
     }
 }
@@ -98,14 +111,47 @@ fn each_phone_does_what_its_profile_says() {
     let (simulation, log) = run(&yaml);
     let of = by_profile(&yaml);
     assert_eq!(told(&log, "OpenSession"), &of["talker"] | &of["listener"]);
-    assert_eq!(told(&log, "StartTraffic"), of["talker"]);
+    assert_eq!(told(&log, "BurstSent"), of["talker"]);
+    assert_eq!(told(&log, "TrafficOrdered"), of["talker"]);
     assert_eq!(simulation.outcome().1, Vec::<String>::new());
+}
+
+/// The table of phones shows these numbers.
+#[test]
+fn a_phone_does_what_it_drew() {
+    let yaml = YAML.replace("MIX", "[talker, silent]");
+    let (_, log) = run(&yaml);
+    let scenario = Scenario::parse(&yaml).unwrap();
+    let talkers = scenario.members().filter(|phone| {
+        phone
+            .profile
+            .is_some_and(|profile| profile.as_str() == "talker")
+    });
+    let mut found = 0;
+    for phone in talkers {
+        let did = &log[phone.name.as_str()];
+        let times = |what: &str| {
+            let times = did.iter().filter(|(_, did)| did.contains(what));
+            times
+                .map(|(time, _)| u128::from(time.as_nanos()))
+                .collect::<Vec<_>>()
+        };
+        // Both streams start when the data session opens, and this one says so at once.
+        let start = times("TrafficOrdered")[0];
+        let bursts = times("BurstSent");
+        let drawn = |key: &str| u128::from(phone.values[key].as_u64().unwrap());
+        assert_eq!(bursts[0] - start, drawn("traffic/app/first"));
+        assert_eq!(bursts[1] - bursts[0], drawn("traffic/app/every"));
+        found += 1;
+    }
+    assert_eq!(found, 20);
 }
 
 /// The name of a profile and the others in the mix change nothing for a phone.
 #[test]
 fn a_profile_is_the_same_as_its_keys_in_the_group() {
-    let keys = "open_session_after: 1s, traffic: {every: 1s, uplink: {packets: 1, octets: 100}}";
+    let keys = "open_session_after: 1s, traffic: {app: {every: {from: 1s, to: 4s}, first: random, uplink: {packets: 1, octets: 100}}, \
+         push: {every: 3s, downlink: {packets: 1, octets: 100}}}";
     let (_, alone) = run(&YAML.replace("profile: MIX", keys));
     let (_, one) = run(&YAML.replace("MIX", "talker"));
     assert_eq!(alone, one);
