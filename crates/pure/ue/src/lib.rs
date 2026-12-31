@@ -157,8 +157,8 @@ mod waits;
 pub use data_session::DataSession;
 pub use identity::{ConcealmentKey, ReservedKeyId};
 pub use interface::{
-    App, Command, Departure, Downlink, EapRefusal, Event, Failure, Message, Misbehavior,
-    ResumeCause, SendFailure, SessionEnd, SessionFailure, Timer, Traffic, Uplink,
+    App, Command, Departure, Downlink, EapRefusal, Event, Failure, MeasuredSecond, Message,
+    Misbehavior, ResumeCause, SendFailure, SessionEnd, SessionFailure, Timer, Traffic, Uplink,
 };
 pub use movement::{Cells, Movement};
 pub use traffic::TrafficCounts;
@@ -654,6 +654,10 @@ impl Phone {
             }),
             Command::StopWanting(session) => self.stop_wanting(session, ctx),
             Command::Ping { session, to } => self.send_in(session, What::Ping(to), ctx),
+            Command::ChangeTraffic { change, traffic } => {
+                self.change_traffic(change, *traffic, ctx);
+            }
+            Command::EndTraffic { change } => self.end_traffic(change, ctx),
             Command::Move { mobility, key } => self.move_on(mobility, key, ctx),
             Command::Misbehave { how, count, every } => {
                 self.start_misbehaving(how, count, every, ctx);
@@ -859,6 +863,8 @@ impl Phone {
             Timer::Silence => return self.link_failed(ctx),
             Timer::Burst(stream) => return self.burst_is_due(stream, ctx),
             Timer::Count(stream) => return self.count_on(stream, ctx),
+            Timer::GoOn(stream) => return self.go_on(stream, ctx),
+            Timer::OrderAgain(stream) => return self.order_again(stream, ctx),
             Timer::Release => return self.not_released(ctx),
             Timer::OpenAgain(session) => return self.open_again(session, ctx),
             Timer::CoreIsBusy => return self.try_core_again(ctx),

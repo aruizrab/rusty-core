@@ -538,11 +538,17 @@ fn physical_identities(gnbs: &BTreeMap<Name, GnbSection>) -> impl Iterator<Item 
 /// What the keys of phones depend on, for each gNB. A network has many pairs of them, so nobody should look for
 /// one cell among all.
 fn cells(scenario: &Scenario) -> BTreeMap<&Name, gnb::Cell> {
-    // Without a radio model, no phone moves.
-    let arfcn = scenario.radio.as_ref().map_or(0, |radio| radio.channel);
-    let identities = physical_identities(&scenario.gnbs);
-    let cells = identities.map(|pci| gnb::Cell { pci, arfcn });
-    scenario.gnbs.keys().zip(cells).gather()
+    let gnbs = scenario
+        .gnbs
+        .iter()
+        .zip(physical_identities(&scenario.gnbs));
+    gnbs.map(|((name, gnb), pci)| {
+        let radio = scenario.radio.as_ref().zip(gnb.site);
+        // Without a radio model, no phone moves.
+        let arfcn = radio.map_or(0, |(radio, site)| radio.channel_of(site));
+        (name, gnb::Cell { pci, arfcn })
+    })
+    .gather()
 }
 
 /// The address on N3 of the gNB with this position. It is private, and nothing else in a
@@ -691,7 +697,7 @@ impl<'a> Apps<'a> {
                     traffic,
                     host: directory.host(traffic.server.as_ref())?,
                     // Any phone will do.
-                    shared: is_shared.then(|| apps(traffic, scenario.seed, group.first_supi)),
+                    shared: is_shared.then(|| apps(traffic, None, scenario.seed, group.first_supi)),
                 }))
             });
             let of_group = of_group.collect::<Result<_, SetupError>>()?;
@@ -713,7 +719,7 @@ impl<'a> Apps<'a> {
         let shared = shared.as_ref().map(Arc::clone);
         Some(ue::Traffic {
             host: *host,
-            apps: shared.unwrap_or_else(|| apps(traffic, self.seed, phone)),
+            apps: shared.unwrap_or_else(|| apps(traffic, None, self.seed, phone)),
             key: traffic_key(self.seed, phone),
             real: chance::sends_real_packets(traffic.real_percent, self.seed, &phone),
             until: self.until,
@@ -721,12 +727,18 @@ impl<'a> Apps<'a> {
     }
 }
 
-fn apps(traffic: &GroupTraffic, seed: u64, phone: Supi) -> Arc<[ue::App]> {
-    let streams = traffic.of_phone(seed, phone);
+/// The streams of this phone, which are its own or those of a step.
+pub(crate) fn apps(
+    traffic: &GroupTraffic,
+    step: Option<&str>,
+    seed: u64,
+    phone: Supi,
+) -> Arc<[ue::App]> {
+    let streams = traffic.of_phone(step, seed, phone);
     streams
         .map(|(name, session, stream)| ue::App {
             name: name.as_str().into(),
-            key: stream_key(name),
+            key: stream_key(name, step),
             session,
             stream,
         })
@@ -779,8 +791,8 @@ impl<'a> Movements<'a> {
             cells: Arc::clone(cells),
             measure_every: radio.measure_every,
             handover: radio.handover,
-            // No scenario can say so yet (issue #743).
-            can_use_two: false,
+            can_use_two: movement.can_use_two,
+            second: radio.second_gnb.filter(|_| movement.can_use_two),
         })
     }
 }

@@ -55,6 +55,7 @@ impl Observer<AnyNode> for Log {
             EventKind::Reported(Event::Phone(event)) => match event {
                 ue::Event::RadioLinkFailed { .. } => "link failed",
                 ue::Event::NoCell => "no cell",
+                ue::Event::NotResumed => "cannot resume",
                 ue::Event::CellFound { .. } => "cell found",
                 ue::Event::Registered { .. } => "registered",
                 ue::Event::PingAnswered { .. } => "answered",
@@ -63,6 +64,7 @@ impl Observer<AnyNode> for Log {
             EventKind::Reported(Event::Gnb(event)) => match event {
                 gnb::Event::SetupComplete { .. } => "ready",
                 gnb::Event::SwitchingOff => "leaving",
+                gnb::Event::RestingPhoneCalled { .. } => "called",
                 gnb::Event::XnSetUp { .. } => "over Xn",
                 gnb::Event::XnNotAnswered { .. } => "not answered",
                 _ => return,
@@ -328,6 +330,80 @@ fn a_gnb_calls_phones_that_rest() {
         assert_eq!(log.times("meters-1", "no cell"), off);
         assert_eq!(log.times("displays-1", "no cell"), off);
     }
+}
+
+/// A phone that rests is called, hears that it is let go, and connects as usual afterwards.
+#[test]
+fn a_phone_that_rests_is_called_before_its_gnb_goes() {
+    let yaml = r#"
+format: 2
+seed: 1
+network: {plmn: 999-70, slices: ["1"]}
+gnbs:
+  west: {id: 000001/24, tracking_area: "000001", rest_after: 1s}
+phones:
+  a: {supi: imsi-999700000000001, gnb: west}
+capture: {interfaces: []}
+stop: {at: 40s}
+timeline:
+  arrive: {at: 1s, who: a, do: register}
+  open: {at: 2s, who: a, do: open_session}
+  night: {at: 10s, for: 5s, who: west, do: switch_off}
+  ping: {at: 20s, who: a, do: ping}
+"#;
+    let mut simulation = ready(yaml);
+    let mut log = Log {
+        names: simulation.names.clone(),
+        ..Log::default()
+    };
+    let end = Time::ZERO.after(Duration::from_secs(40));
+    simulation.sim.run_until(end, &mut log);
+    assert_eq!(simulation.outcome().1, [""; 0]);
+    let said: Vec<_> = log.said.iter().map(|(.., said)| *said).collect();
+    assert!(
+        said.contains(&"called") && !said.contains(&"cannot resume"),
+        "{said:?}"
+    );
+}
+
+/// A gNB that comes back still knows what it dropped before for phones that rested.
+#[test]
+fn a_gnb_that_comes_back_knows_what_it_dropped() {
+    let yaml = r#"
+format: 2
+seed: 5
+network: {plmn: 999-70, slices: ["1"]}
+radio: {environment: urban_micro}
+gnbs:
+  west: {id: 000001/24, tracking_area: "000001", position: {x: 0, y: 0}, rest_after: 1s, xn: []}
+  east: {id: 000002/24, tracking_area: "000001", position: {x: 120, y: 0}}
+phones: {}
+groups:
+  fans:
+    count: 4
+    first_supi: imsi-999700000000001
+    gnbs: [west, east]
+    area: {from: {x: 0, y: -10}, to: {x: 240, y: 60}}
+    mobility: {model: random_waypoint, speed: 200km/h}
+    open_session_after: 1s
+    traffic: {news: {every: 3100ms, downlink: {packets: 1, octets: 300}}}
+capture: {interfaces: []}
+stop: {at: 75s}
+timeline:
+  arrive: {at: 1s, who: fans, do: register}
+  night: {at: 60s, for: 2s, who: west, do: switch_off}
+"#;
+    let mut has_missed = false;
+    for seed in 1..9 {
+        let mut simulation = ready(&yaml.replace("seed: 5", &format!("seed: {seed}")));
+        let end = Time::ZERO.after(Duration::from_secs(75));
+        simulation.sim.run_until(end, &mut Log::default());
+        assert_eq!(simulation.outcome().1, [""; 0], "{seed}");
+        has_missed |= simulation.sim.nodes().any(
+            |(_, node)| matches!(node, AnyNode::Gnb(gnb) if gnb.missed_at_rest().next().is_some()),
+        );
+    }
+    assert!(has_missed);
 }
 
 /// The phones of a gNB that is switched off go to others, and other gNBs do not ask for one that is off.

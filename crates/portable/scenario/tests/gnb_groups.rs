@@ -36,6 +36,29 @@ fn problems(edits: &[(&str, &str)]) -> Vec<(u64, String)> {
         .collect()
 }
 
+/// Phones can use two gNBs of a group, which have a channel together.
+#[test]
+fn phones_can_use_two_gnbs_of_a_group() {
+    let channel = ("count: 5", "count: 5, channel: 650000");
+    let both = ("gnbs: [masts, town]", "gnbs: [masts], two_gnbs: 100%");
+    let scenario = Scenario::parse(&edited(&[channel, both])).expect("valid");
+    let channels = scenario
+        .gnbs
+        .values()
+        .map(|gnb| gnb.site.expect("a place").channel);
+    assert_eq!(
+        channels.collect::<Vec<_>>(),
+        [vec![Some(650_000); 5], vec![None]].concat()
+    );
+    // The name of the group says all that is wrong, once.
+    let alone = ("columns: 3}", "columns: 3}, xn: []");
+    let message = "these phones can use only one gNB, because `xn` of the others does not connect any two of them";
+    assert_eq!(problems(&[both, alone]), [(11, message.to_owned())]);
+    let outside = ("count: 5", "count: 5, channel: 99999");
+    let message = "the channel must be 100000 to 875000";
+    assert_eq!(problems(&[outside]), [(8, message.to_owned())]);
+}
+
 fn with_step(step: &str) -> String {
     let steps = format!("timeline:\n  extra: {step}\n");
     edited(&[("timeline:\n", &steps)])
@@ -633,12 +656,24 @@ fn switches_gnbs_on_and_off() {
             "there is no gNB named fans",
         ),
         (
+            "{at: 1s, who: [masts, towm], do: switch_off}",
+            "there is no gNB named towm",
+        ),
+        (
+            "{at: 1s, who: [towm, masts], do: switch_off}",
+            "there is no phone, gNB or group named towm",
+        ),
+        (
+            "{at: 1s, who: amf, do: switch_off}",
+            "there is no phone, gNB or group named amf",
+        ),
+        (
             "{at: 1s, who: fans, do: switch_on}",
             "there is no gNB named fans",
         ),
         (
             "{at: 1s, for: 1s, who: fans, do: switch_off}",
-            "`for` only belongs to `vanish`, `fail`, `disconnect`, `switch_on` and `switch_off` of gNBs, \
+            "`for` only belongs to `vanish`, `change_traffic`, `fail`, `disconnect`, `switch_on` and `switch_off` of gNBs, \
              `drop`, `delay`, `change`, `duplicate`, `withdraw_slice`, `change_policy` and `change_limits`",
         ),
     ] {

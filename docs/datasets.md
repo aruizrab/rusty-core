@@ -139,6 +139,9 @@ missing, so:
     to another over Xn, and the tunnels on N3 of its `data_sessions` at the gNB. A phone that changes its gNB can have two, because the new gNB prepares one before the phone
     arrives, and the old one ends later. In `from_gnb_teid` the new gNB gets what still reaches the old one. A connection also stays
     for a moment after its phone is gone. `phone` is missing if neither the gNB nor the AMF knows who it is.
+  - `second_gnbs` has each `phone` that [uses two gNBs](scenarios.md#two-gnbs-at-once), is about to, or did until just now: its second
+    `gnb`, the `first_gnb`, which has the one in `connections`, the numbers that Xn calls it by, and the tunnels of the `data_sessions` that the second gNB has. In
+    `from_gnb_teid` it gets what still reaches the first one. A key is missing if neither of them knows it, and a phone can have two entries while it changes its second gNB.
   - `passed_on` has the tunnels in which packets still reach the old `gnb` of a `phone` (`gnb_teid`), and where that one sends them:
     `to` the new gNB, or to a UPF that knows the way. `phone` is missing if the old gNB does not know who it is.
   - `network_sessions` has each data session of an `smf`, or of a UPF for this SMF: whose it is (`phone`, `number`), its `address`,
@@ -344,7 +347,8 @@ If it comes from a gNB, that [is off](scenarios.md#gnbs-that-fail), and `Signal`
 [round](scenarios.md#steps-that-repeat) or [stage](scenarios.md#many-phones-in-one-step). `data` has the name of the step in
 the scenario as `step`, and whether it is a `fault`. `node` is `timeline`, or the NSSF or PCF if something of theirs is undone, or the gNB if it is
 about the limits of its cell.
-For phones that [vanish](scenarios.md#phones-that-vanish), each one that comes back has an `Undone` of its own.
+For phones that [vanish](scenarios.md#phones-that-vanish) or have [other traffic](scenarios.md#other-traffic-during-a-run), each one has
+an `Undone` of its own, when it comes back or goes on with what it had before.
 What the step makes nodes do has the row of its part as its cause, so the rows with this cause also say who did it. A step that
 is over at once, or only at the end of the run, has no row with `Undone`. Nor has one that ends while a
 [newer change of the same slice](scenarios.md#slices-that-go-away) counts, or another one that takes the slice away in the
@@ -408,6 +412,20 @@ people](run.md#what-a-recording-says-about-people) lists what it still reveals.
 `schema` in the manifest, and `rusty_core.schema` in the metadata of the Parquet file,
 change when a column does, or what it means. The values of `name` and the fields in `data`
 follow the program and can change with every version until 1.0.
+
+### Traffic that changes
+
+If a step gives phones [other traffic](scenarios.md#other-traffic-during-a-run), each one reports `TrafficChanged` at that
+moment, and again when it goes on with what it had before. `streams` in `data` has the names of what it has from then on,
+and nothing if it has none. Its cause is the command, whose cause is the row of the step. This lists who had what
+from when on:
+
+```sql
+SELECT time_ns / 1e9 AS second, node, data->>'streams' AS streams
+FROM 'events.parquet' WHERE kind = 'reported' AND name = 'TrafficChanged' ORDER BY id;
+```
+
+What the phone draws once for the traffic of a step is not in the table [`phones`](#phones).
 
 ### Phones
 
@@ -512,7 +530,8 @@ registers on. `data` has:
 | `position` | Where it is: centimeters to the east (`x`) and north (`y`) |
 | `gnb` | The number of its gNB, as in the `started` row of that node, whether it has a connection or not |
 | `rsrp` | How strong it receives this gNB, in hundredths of dBm (TS 38.215 §5.1.1) |
-| `sinr` | How much stronger that is than the noise and all other gNBs, in hundredths of dB (TS 38.215 §5.1.5) |
+| `sinr` | How much stronger that is than the noise and all other gNBs on its [channel](scenarios.md#two-gnbs-at-once), in hundredths of dB (TS 38.215 §5.1.5) |
+| `second` | `gnb`, `rsrp` and `sinr` of its second gNB. Absent if it uses only one |
 
 If a step tells a phone to [move](scenarios.md#moving-phones-during-a-run), it reports `Moves`, and `data` has the positions
 `from`, where it is, and `to`, where it goes first. In a handover that a step ordered, the cause in the request between the gNBs or to the AMF is

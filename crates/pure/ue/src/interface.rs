@@ -1,6 +1,6 @@
 //! What a phone exchanges with others and reports about itself.
 
-use alloc::{sync::Arc, vec::Vec};
+use alloc::{boxed::Box, sync::Arc, vec::Vec};
 use core::{fmt, net::Ipv4Addr, ops::Not, time::Duration};
 
 use rusty_core_codec::{
@@ -52,6 +52,11 @@ impl HideKeys for Message {
                 | Command::CloseSession(_)
                 | Command::StopWanting(_)
                 | Command::Ping { session: _, to: _ }
+                | Command::ChangeTraffic {
+                    change: _,
+                    traffic: _,
+                }
+                | Command::EndTraffic { change: _ }
                 | Command::Move {
                     mobility: _,
                     key: _,
@@ -72,6 +77,7 @@ impl HideKeys for Message {
                 }
                 | Uplink::Nas(NasPdu(_))
                 | Uplink::HearsBetter(_)
+                | Uplink::HearsSecond { .. }
                 | Uplink::Arrive { .. }
                 | Uplink::UsesSecond { .. }
                 | Uplink::LostSecond { .. }
@@ -169,6 +175,21 @@ pub enum Command {
         session: PduSessionId,
         /// The host to ask.
         to: Ipv4Addr,
+    },
+    /// Have these streams, or none, in place of its own and of those of all changes before. They hold
+    /// until something [ends](Self::EndTraffic) them, also if the phone leaves and comes back.
+    ChangeTraffic {
+        /// The number of the change. Another one with the same number takes its place.
+        change: u32,
+        /// Its [key](Traffic::key) is always the same for a phone. That of each app is another one than
+        /// in its own traffic and in all other changes. If the phone has traffic of its own, that says
+        /// whether it is [real](Traffic::real).
+        traffic: Box<Traffic>,
+    },
+    /// Go on with the traffic of before a change, where that would be by now.
+    EndTraffic {
+        /// The number of the change. All of them if absent.
+        change: Option<u32>,
     },
     /// Move like this from now on, from where the phone is. That does not depend on what the phone
     /// does with the network, so it also moves while it is off.
@@ -278,6 +299,17 @@ pub enum Uplink {
     /// The phone hears another gNB clearly better than this one. It stands for a measurement
     /// report (TS 38.331 §5.5.5) about event A3, and comes again as long as that is so.
     HearsBetter(NodeId),
+    /// The phone could use a second gNB, or another one than its present one, or none any more. It
+    /// stands for measurement reports about the events A4, A3 and A2, and comes again as long as that is
+    /// so (TS 38.331 §5.5.4, TS 37.340 §7.2).
+    HearsSecond {
+        /// The gNBs that it hears well enough, the best one first. If it has a second gNB, they are
+        /// clearly better than that.
+        others: Vec<NodeId>,
+        /// Whether it hears its second gNB too badly.
+        #[serde(default, skip_serializing_if = "Not::not")]
+        is_weak: bool,
+    },
     /// The phone comes from another gNB. It stands for the `RRCReconfigurationComplete` that ends a
     /// reconfiguration with sync (TS 38.331 §5.3.5.3).
     Arrive {
@@ -493,6 +525,11 @@ pub enum Timer {
     Burst(u8),
     /// Time to count what a host sends next in the stream with this number.
     Count(u8),
+    /// Look further for the place where a stream that was hidden goes on.
+    GoOn(u8),
+    /// By now, something should have come of the stream with this number, which a host begins. If nothing did,
+    /// the host may not know of it.
+    OrderAgain(u8),
     /// Time for the next measurement of the cells around a phone that moves.
     Measurement,
     /// T304: the gNB to which the phone was handed over did not answer.
@@ -528,6 +565,17 @@ pub enum EapRefusal {
     WrongSequenceNumber,
     /// It cannot be read, or its code is wrong.
     Unusable,
+}
+
+/// How a phone hears its second gNB.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+pub struct MeasuredSecond {
+    /// The second gNB.
+    pub gnb: NodeId,
+    /// How strong the phone receives it in dBm (TS 38.215 §5.1.1).
+    pub rsrp: Level,
+    /// How much stronger that is than everything else on its channel in dB (TS 38.215 §5.1.5).
+    pub sinr: Level,
 }
 
 /// What a phone reports about itself.
@@ -730,6 +778,11 @@ pub enum Event {
         /// Why.
         reason: SendFailure,
     },
+    /// The phone was told to have other traffic, or to go on with that of before.
+    TrafficChanged {
+        /// The [names](App::name) of all streams that it has now.
+        streams: Vec<Arc<str>>,
+    },
     /// The phone told a host to begin a stream.
     TrafficOrdered {
         /// The session that it wants it in.
@@ -775,6 +828,9 @@ pub enum Event {
         rsrp: Level,
         /// How much stronger that is than everything else in dB (TS 38.215 §5.1.5).
         sinr: Level,
+        /// The same for its second gNB, if it has one or has just been told to use one.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        second: Option<MeasuredSecond>,
     },
     /// The phone was told to move in another way, and leaves for this place.
     Moves {

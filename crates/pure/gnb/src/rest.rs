@@ -223,7 +223,8 @@ impl Gnb {
     /// it does.
     pub(crate) fn let_rest(&mut self, id: RanUeNgapId, has_timer: bool, ctx: &mut Ctx<'_>) -> bool {
         // A phone that came over Xn waits by itself: until its path is switched, the AMF has said nothing.
-        let is_busy = self.handovers.stage(id).is_some()
+        let is_busy = self.goodbye.is_some()
+            || self.handovers.stage(id).is_some()
             || self.handovers.can_be_claimed(id, ctx.now())
             || self.seconds.is_used(id);
         let has_session = self.sessions.of(id).next().is_some();
@@ -525,7 +526,7 @@ impl Gnb {
         self.report_state(id, RrcState::Connected, ctx);
         // Unless the phone or somebody else has something to send now.
         let is_quiet = !matches!(cause, ResumeCause::Data | ResumeCause::Signaling);
-        let still_goes = is_quiet && held.len() == 1;
+        let still_goes = is_quiet && held.len() == 1 && self.goodbye.is_none();
         for held in held {
             match held {
                 Held::N2(octets) => self.handle_n2(&octets, ctx),
@@ -534,6 +535,9 @@ impl Gnb {
                 Held::LetGo if still_goes => self.let_quiet_phone_go(id, ctx),
                 Held::LetGo => {}
             }
+        }
+        if self.goodbye.is_some() {
+            self.say_goodbye(id, ctx);
         }
     }
 

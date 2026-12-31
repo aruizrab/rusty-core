@@ -34,6 +34,8 @@ pub struct Group {
     /// Whether this is one phone that the file lists. It is like a group if it has a place or does
     /// something by itself, but its name is that of the phone, without a number.
     pub is_listed: bool,
+    /// Of 100 phones, how many can use two gNBs at once. It is the chance of each.
+    pub two_gnbs_percent: u8,
     /// Its phones by what they are and do, at least one portion. Each has a name if there are
     /// several, and they are in the order of these names.
     pub portions: Vec<Portion>,
@@ -78,6 +80,8 @@ impl Serialize for Group {
             contract: Option<&'a ContractMix>,
             #[serde(skip_serializing_if = "std::ops::Not::not")]
             is_listed: bool,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            two_gnbs_percent: Option<u8>,
             #[serde(flatten)]
             phones: Phones<'a>,
         }
@@ -95,6 +99,7 @@ impl Serialize for Group {
             gnbs: &self.gnbs,
             contract: self.contract.as_ref(),
             is_listed: self.is_listed,
+            two_gnbs_percent: (self.two_gnbs_percent > 0).then_some(self.two_gnbs_percent),
             phones: match self.portions.as_slice() {
                 [
                     Portion {
@@ -111,7 +116,8 @@ impl Serialize for Group {
 }
 
 /// When the phones stop sending traffic in a run that ends then.
-pub(crate) const fn traffic_end(stop: Duration) -> Duration {
+#[must_use]
+pub const fn traffic_end(stop: Duration) -> Duration {
     stop.saturating_sub(LAST_ANSWERS)
 }
 
@@ -179,7 +185,16 @@ impl Group {
             let Position { x, y } = route.position(Time::ZERO);
             values.insert("position".into(), json!({ "x": x, "y": y }));
         }
+        if (1..100).contains(&self.two_gnbs_percent) {
+            values.insert("two_gnbs".into(), self.can_use_two(seed, index).into());
+        }
         values
+    }
+
+    /// Whether the phone with this position can use two gNBs at once.
+    fn can_use_two(&self, seed: u64, index: u32) -> bool {
+        let bits = chance::bits("two gNBs", seed, &self.supi(index));
+        chance::is_in_share(self.two_gnbs_percent, bits)
     }
 
     /// How the phone with this position moves.
@@ -193,6 +208,7 @@ impl Group {
         Some(Box::new(Movement {
             route: self.route(profile, seed, index)?,
             gnbs: Arc::clone(gnbs),
+            can_use_two: self.can_use_two(seed, index),
         }))
     }
 }

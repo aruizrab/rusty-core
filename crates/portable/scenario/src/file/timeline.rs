@@ -8,6 +8,7 @@ use rusty_core_codec::session::BitRate;
 use rusty_core_types::{Dnn, Gather as _, PduSessionId, Snssai, Tac};
 use schemars::JsonSchema;
 use serde::Deserialize;
+use serde_saphyr::Location;
 
 use super::averages::AverageFile;
 use super::functions::{Count, FunctionChangeFile, MakesWait, Room, UserPlaneChangeFile};
@@ -16,6 +17,7 @@ use super::moves::{Nowhere, ToFile};
 use super::radio::{AreaFile, MobilityFile, Points, PositionFile, Speed};
 use super::spread::{StageFile, check_more_than_zero};
 use super::start::{SpanFile, WhenFile, Window, Windows};
+use super::traffic::{self, NewTrafficFile, TrafficFile};
 use super::user_plane::{Gnbs, chosen_server};
 use super::values::{FiveQiNumber, Rate, Size, TacText};
 use super::who::{Filter, Known, Link, Members, Names, WhoFile};
@@ -24,9 +26,9 @@ use super::{
     place, present, without_default,
 };
 use crate::{
-    Action, FaultInterface, LimitChange, LinkLimits, MessageEffect, MessageFault, Misbehavior,
-    MisbehaviorKind, Name, OpenSession, PhoneRate, Ping, PolicyChange, ProfileName, SessionType,
-    Spread, Step, What, Who, Withdrawal,
+    Action, FaultInterface, GroupTraffic, LimitChange, LinkLimits, MessageEffect, MessageFault,
+    Misbehavior, MisbehaviorKind, Name, OpenSession, PhoneRate, Ping, PolicyChange, ProfileName,
+    SessionType, Spread, Step, What, Who, Withdrawal,
     events::Kind,
     faults::{DATA_NETWORK, EIR, FUNCTIONS, NSSF, PCF, UPF},
     spanned::Spanned,
@@ -36,8 +38,8 @@ use crate::{
 /// The time between two messages of a phone that misbehaves only once does not matter.
 const ONLY_ONCE: Duration = Duration::from_millis(100);
 
-const ENDING: &str = "`vanish`, `fail`, `disconnect`, `switch_on` and `switch_off` of gNBs, `drop`, `delay`, `change`, `duplicate`, `withdraw_slice`, \
-                      `change_policy` and `change_limits`";
+const ENDING: &str = "`vanish`, `change_traffic`, `fail`, `disconnect`, `switch_on` and `switch_off` of gNBs, \
+                      `drop`, `delay`, `change`, `duplicate`, `withdraw_slice`, `change_policy` and `change_limits`";
 
 /// Something that happens.
 #[derive(Clone, Deserialize, JsonSchema)]
@@ -96,9 +98,9 @@ pub(super) struct StepFile {
     #[schemars(with = "ActionWord")]
     pub(super) action: Spanned<Word<ActionWord>>,
     /// After how long it is undone: messages are safe again, a slice comes back, a policy ends. Each
-    /// phone that vanished registers again, each gNB that failed or was switched off starts again, each
-    /// that was switched on is switched off, and each that lost its link to the AMF gets it back,
-    /// counted from its own turn. It can be a range. Until the end of the run if absent.
+    /// phone that vanished registers again or has the traffic of before, each gNB that failed or was
+    /// switched off starts again, each that was switched on is switched off, and each that lost its link
+    /// to the AMF gets it back, counted from its own turn. It can be a range. Until the end of the run if absent.
     #[serde(default, rename = "for", deserialize_with = "present")]
     #[schemars(with = "SpanFile", transform = without_default)]
     pub(super) lasts: Option<Spanned<SpanFile>>,
@@ -139,10 +141,15 @@ pub(super) struct StepFile {
     #[serde(default, deserialize_with = "present")]
     #[schemars(with = "bool", extend("default" = false))]
     keeps_keys: Option<Spanned<bool>>,
-    /// The server that has to answer a `ping`, by its name in `servers`. If absent, `internet`.
+    /// The server that has to answer a `ping`, or with which phones exchange the traffic of
+    /// `change_traffic`, by its name in `servers`. If absent, `internet`.
     #[serde(default, deserialize_with = "present")]
     #[schemars(with = "Name", extend("default" = DATA_NETWORK))]
     server: Option<Spanned<Name>>,
+    /// What phones send and get after `change_traffic`: streams by name as in a group, or `none`.
+    #[serde(default, deserialize_with = "present")]
+    #[schemars(with = "NewTrafficFile", transform = without_default)]
+    pub(super) traffic: Option<Spanned<NewTrafficFile>>,
     /// Where `move` sends the phones: a position or an area, in which each goes to a random place.
     /// They stay there. Or the gNB to which `hand_over` brings them.
     #[serde(default, deserialize_with = "present")]
@@ -345,6 +352,11 @@ pub(super) enum ActionWord {
     Ping,
     /// The phone moves in another way, or to another place. It starts from where it is.
     Move,
+    /// The phone has other traffic, or none, in place of its own. It stays so until `for` is over, or
+    /// until another `change_traffic` or `resume_habits`, also if it leaves and comes back.
+    ChangeTraffic,
+    /// The phone goes on with its own traffic, where that would be by now if no step had changed it.
+    ResumeHabits,
     /// The gNB of the phone hands it over to another one, whatever the phone hears (TS 23.502
     /// §4.9.1).
     HandOver,
@@ -355,6 +367,11 @@ pub(super) enum ActionWord {
     UseUpData,
     /// A new period begins for the data that the contract includes. Later ones keep their times.
     RenewData,
+    /// A phone that can use two gNBs also uses this one from now on, with all its data sessions, whatever
+    /// it hears (TS 37.340 §10.2.2). If it has a second gNB, this one takes its place (§10.5.2).
+    AddSecondGnb,
+    /// The phone only uses its first gNB from now on (TS 37.340 §10.4.2).
+    ReleaseSecondGnb,
     /// The phone misbehaves: it sends again what it sent before.
     Replay,
     /// The phone misbehaves: it asks to be registered, each time on a new connection, and never
@@ -426,10 +443,14 @@ impl ActionWord {
             | Self::NetworkCloseSession
             | Self::Ping
             | Self::Move
+            | Self::ChangeTraffic
+            | Self::ResumeHabits
             | Self::HandOver
             | Self::AddData
             | Self::UseUpData
             | Self::RenewData
+            | Self::AddSecondGnb
+            | Self::ReleaseSecondGnb
             | Self::Replay
             | Self::Flood
             | Self::Malformed
@@ -496,7 +517,7 @@ impl ActionWord {
 
     /// Whether `for` can undo it.
     pub(super) const fn can_end(self) -> bool {
-        matches!(self, Self::Vanish)
+        matches!(self, Self::Vanish | Self::ChangeTraffic)
             || matches!(
                 self.is_for(),
                 For::Links | For::Gnbs | For::Function(_) | For::Limits
@@ -595,8 +616,14 @@ impl StepFile {
             (
                 "server",
                 place(self.server.as_ref()),
-                word == ActionWord::Ping,
-                "`ping`, and to groups",
+                matches!(word, ActionWord::Ping | ActionWord::ChangeTraffic),
+                "`ping`, `change_traffic` and groups",
+            ),
+            (
+                "traffic",
+                place(self.traffic.as_ref()),
+                word == ActionWord::ChangeTraffic,
+                "`change_traffic` and groups",
             ),
             (
                 "session_type",
@@ -658,9 +685,6 @@ impl StepFile {
                 problems.add(at, format!("`{key}` only belongs to {only}"));
             }
         }
-        self.check_average_keys(problems);
-        self.check_combinations(problems);
-        self.check_amount(problems);
     }
 
     /// Reports keys that only a changed limit has.
@@ -684,12 +708,17 @@ impl StepFile {
 
     /// Reports keys that need another one, or exclude it.
     fn check_combinations(&self, problems: &mut Problems) {
+        self.check_average_keys(problems);
+        self.check_amount(problems);
         self.check_spreading_keys(problems);
         let word = self.word();
         let changes = word == ActionWord::ChangePolicy;
         let at = self.action.referenced;
         if word == ActionWord::Delay && self.by.is_none() {
             problems.add(at, "this step needs the key `by`".to_owned());
+        }
+        if word == ActionWord::ChangeTraffic {
+            self.check_new_traffic(problems);
         }
         for rates in [&self.session_rate, &self.phone_rate].into_iter().flatten() {
             if changes && rates.value.uplink.is_none() && rates.value.downlink.is_none() {
@@ -719,6 +748,42 @@ impl StepFile {
             let message = "this changes nothing, so add `session_rate` or `five_qi`";
             problems.add(at, message.to_owned());
         }
+    }
+
+    fn check_new_traffic(&self, problems: &mut Problems) {
+        let Some(traffic) = &self.traffic else {
+            let message = "this step needs the key `traffic`, with streams or `none`";
+            problems.add(self.action.referenced, message.to_owned());
+            return;
+        };
+        match (traffic.value.streams(), &self.server) {
+            (Some(streams), _) => traffic::check((traffic.referenced, streams), problems),
+            (None, Some(server)) => {
+                let message = "there is no traffic with a server, so leave this out".to_owned();
+                problems.add(server.referenced, message);
+            }
+            (None, None) => {}
+        }
+    }
+
+    /// Reports streams in data sessions that nobody ever opens.
+    fn check_new_sessions(&self, opened: &BTreeSet<PduSessionId>, problems: &mut Problems) {
+        let streams = self
+            .new_streams()
+            .filter(|_| self.word() == ActionWord::ChangeTraffic);
+        let sessions = streams
+            .into_iter()
+            .flat_map(|(_, it)| traffic::sessions(it));
+        for (at, session) in sessions.filter(|(_, session)| !opened.contains(session)) {
+            let message = format!("nobody opens data session {session}, so this sends nothing");
+            problems.add(at, message);
+        }
+    }
+
+    /// The streams that phones have after it, if there are any.
+    pub(super) fn new_streams(&self) -> Option<(Location, &TrafficFile)> {
+        let traffic = self.traffic.as_ref()?;
+        Some((traffic.referenced, traffic.value.streams()?))
     }
 
     /// Reports numbers with which the step, or the key itself, would never do anything.
@@ -795,6 +860,16 @@ impl StepFile {
             ActionWord::CloseSession => Action::CloseSession(self.session()),
             ActionWord::NetworkCloseSession => Action::NetworkCloseSession(self.session()),
             ActionWord::Move => Action::Move(self.movement()?),
+            ActionWord::ChangeTraffic => {
+                let streams = self.traffic.as_ref()?.value.streams();
+                Action::ChangeTraffic(streams.map(|streams| GroupTraffic {
+                    streams: traffic::streams(streams),
+                    // Each phone sends as much of it as of its own.
+                    real_percent: 100,
+                    server: chosen_server(self.server.clone()),
+                }))
+            }
+            ActionWord::ResumeHabits => Action::ResumeHabits,
             ActionWord::Ping => Action::Ping(Ping {
                 session: self.session(),
                 server: chosen_server(self.server.clone()),
@@ -911,6 +986,11 @@ impl StepFile {
                 to: gnb?,
             },
             For::Phones | For::Gnbs if word.keeps_average() => What::KeepOnline(average?),
+            For::Phones if word == ActionWord::AddSecondGnb => What::AddSecondGnb {
+                who: who?,
+                gnb: gnb?,
+            },
+            For::Phones if word == ActionWord::ReleaseSecondGnb => What::ReleaseSecondGnb(who?),
             For::Phones => What::Phones {
                 who: who?,
                 action: action?,
@@ -1018,12 +1098,14 @@ impl File {
         let mut known = Ways::default();
         let mut nowhere = Nowhere::default();
         let mut waits = BTreeMap::new();
+        let opened = self.opened_sessions();
         for (name, step) in &self.timeline {
             let window = windows.get(name).copied();
             if let Some(message) = window.and_then(|window| window.misses(self.stop.at.0)) {
                 problems.add(step.start_place(), message.to_owned());
             }
             step.check_keys(problems);
+            step.check_combinations(problems);
             step.check_no_limits(problems);
             self.check_movement(step, &mut nowhere, problems);
             step.check_numbers(problems);
@@ -1036,6 +1118,7 @@ impl File {
             if let Some(window) = window {
                 self.check_spread(step, &window, problems);
                 self.check_ping(step, &mut known, problems);
+                step.check_new_sessions(&opened, problems);
                 self.check_waits(step, &window, &first_registrations, &mut waits, problems);
             }
         }
@@ -1043,13 +1126,27 @@ impl File {
         self.check_data_steps(problems);
     }
 
-    /// Reports a ping to a server to which there is no way. If the step is for some of many, that
-    /// is so only if none of them has one.
+    /// The data sessions that some step opens, or that some phones open by themselves.
+    fn opened_sessions(&self) -> BTreeSet<PduSessionId> {
+        let steps = self.timeline.values();
+        let by_steps = steps.filter(|step| step.word() == ActionWord::OpenSession);
+        let mut opened: BTreeSet<_> = by_steps.map(StepFile::session).gather();
+        let profiles = self.profiles.values().map(|profile| &profile.value);
+        let mut all = self.groups.values().map(|group| &group.own).chain(profiles);
+        if all.any(|keys| keys.open_session_after.is_some()) {
+            opened.insert(DEFAULT_SESSION);
+        }
+        opened
+    }
+
+    /// Reports a ping or traffic to a server to which there is no way. If the step is for some of many,
+    /// that is so only if none of them has one.
     ///
     /// Many steps can name the same large group, or be for the same phones, so `known` keeps what
     /// was found for the steps before.
     fn check_ping<'a>(&'a self, step: &'a StepFile, known: &mut Ways<'a>, problems: &mut Problems) {
-        if step.word() != ActionWord::Ping {
+        let is_traffic = step.word() == ActionWord::ChangeTraffic && step.new_streams().is_some();
+        if step.word() != ActionWord::Ping && !is_traffic {
             return;
         }
         let server = step.server.as_ref();

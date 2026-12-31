@@ -194,7 +194,7 @@ fn rejects_events_that_cannot_happen() {
             // A cell gives it back, so nobody sends it.
             "kind: sent, node: bus-1, interface: radio, name: NotSent",
             "NotSent",
-            "nothing here is called NotSent, expected one of Arrive, Data, HearsBetter, Listen, \
+            "nothing here is called NotSent, expected one of Arrive, Data, HearsBetter, HearsSecond, Listen, \
              ListenForCall, LostSecond, Release, Resume, Silence, StopListening, \
              StopListeningForCall, UsesSecond",
         ),
@@ -202,7 +202,7 @@ fn rejects_events_that_cannot_happen() {
             // No cell has limits here.
             "kind: received, node: west, peer: bus, interface: radio, name: NotSent",
             "NotSent",
-            "nothing here is called NotSent, expected one of Arrive, Data, HearsBetter, Listen, \
+            "nothing here is called NotSent, expected one of Arrive, Data, HearsBetter, HearsSecond, Listen, \
              ListenForCall, LostSecond, Release, Resume, Silence, StopListening, \
              StopListeningForCall, UsesSecond",
         ),
@@ -210,7 +210,7 @@ fn rejects_events_that_cannot_happen() {
             "kind: reported, node: internet, name: Registered",
             "Registered",
             "nothing here is called Registered, expected one of Dropped, PingAnswered, \
-             TrafficOrdered, TrafficReceived, TrafficSent, Unexpected",
+             TrafficEnded, TrafficOrdered, TrafficReceived, TrafficSent, Unexpected",
         ),
         (
             "kind: received, name: RegistrationAccept",

@@ -10,12 +10,15 @@ use rusty_core_codec::{
 };
 use rusty_core_crypto::{TargetCell, key::KAmf};
 use rusty_core_node::{NodeId, Time, TimerId};
-use rusty_core_radio::{A3Event, A3Monitor, Level, Mobility, Position, RadioMap, Route};
+use rusty_core_radio::{
+    A3Event, A3Monitor, Level, Mobility, Position, RadioMap, Route, SecondCellEvents,
+    SecondCellMonitor,
+};
 use rusty_core_types::{PduSessionId, Tai};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    Ctx, Downlink, Event, Message, Phone, Reach, Registered, State, Timer, Uplink,
+    Ctx, Downlink, Event, MeasuredSecond, Message, Phone, Reach, Registered, State, Timer, Uplink,
     radio_keys::RadioKeys,
     refusals::forbids_area,
     second_gnb::{Former, Second},
@@ -79,13 +82,46 @@ impl Cells {
     /// The strongest gNB that the phone may use, the first of them if there are several. `refused`
     /// says which areas do not count.
     fn best(&self, heard: &[(usize, Level)], refused: &[RefusedArea]) -> Option<NodeId> {
-        let usable = heard.iter().rev().filter(|(number, _)| {
-            let area = self.areas.get(*number);
-            area.is_none_or(|area| refused.iter().all(|it| it.area != *area))
-        });
+        let usable = heard.iter().rev();
+        let usable = usable.filter(|(number, _)| self.is_allowed(*number, refused));
         let usable = usable.filter_map(|(number, level)| Some((level, self.gnb(*number)?)));
         let best = usable.max_by_key(|(level, _)| **level);
         best.map(|(_, gnb)| gnb)
+    }
+
+    /// How the phone hears its second gNB.
+    fn measured_second(&self, gnb: NodeId, heard: &[(usize, Level)]) -> Option<MeasuredSecond> {
+        let second = self.number(gnb)?;
+        let (_, rsrp) = heard.iter().find(|(number, _)| *number == second)?;
+        Some(MeasuredSecond {
+            gnb,
+            rsrp: *rsrp,
+            sinr: self.map.sinr(second, heard)?,
+        })
+    }
+
+    /// The cells that the phone may use besides the first one. The second one is always there, because
+    /// a step can have the phone use one where it may not register.
+    fn others(
+        &self,
+        (first, second): (usize, Option<usize>),
+        heard: &[(usize, Level)],
+        refused: &[RefusedArea],
+    ) -> Vec<(u32, Level)> {
+        let usable = heard.iter();
+        let usable = usable.filter(|(number, _)| {
+            *number != first && (Some(*number) == second || self.is_allowed(*number, refused))
+        });
+        let usable = usable.filter(|(number, _)| self.gnb(*number).is_some());
+        let usable =
+            usable.filter_map(|(number, level)| Some((u32::try_from(*number).ok()?, *level)));
+        usable.collect()
+    }
+
+    /// Whether a cell is in none of these areas.
+    fn is_allowed(&self, number: usize, refused: &[RefusedArea]) -> bool {
+        let area = self.areas.get(number);
+        area.is_none_or(|area| refused.iter().all(|it| it.area != *area))
     }
 }
 
@@ -104,6 +140,9 @@ pub struct Movement {
     /// Whether it can use a second gNB.
     #[serde(default)]
     pub can_use_two: bool,
+    /// When it tells its gNB how it hears others that could be the second one. `None` if it never does.
+    #[serde(default)]
+    pub second: Option<SecondCellEvents>,
 }
 
 /// How long a phone keeps away from the areas where it was refused. TS 24.501 §5.3.13 allows 12 to
@@ -148,6 +187,9 @@ pub(crate) struct Moving {
     /// rest.
     #[serde(default)]
     pub(crate) listening_for_call: Option<(NodeId, InactiveRnti)>,
+    /// How it hears gNBs that could be the second one.
+    #[serde(default)]
+    around_second: Option<Box<SecondCellMonitor>>,
     /// What the keys for its gNBs come from, once it has keys for the core.
     pub(crate) keys: Option<RadioKeys>,
 }
@@ -177,6 +219,7 @@ impl Moving {
             second: None,
             former_seconds: Vec::new(),
             listening_for_call: None,
+            around_second: None,
             keys: None,
         }
     }
@@ -206,6 +249,40 @@ impl Moving {
     /// it is.
     fn best(&self, heard: &[(usize, Level)]) -> Option<NodeId> {
         self.movement.cells.best(heard, &self.refused_in)
+    }
+
+    /// Tells the gNB of the phone about cells that could be its second one, or that the present one
+    /// is weak. Each event counts by itself (TS 38.331 §5.5.4.1), also while the phone hears another
+    /// gNB better, because that one may refuse it.
+    fn look_for_second(
+        &mut self,
+        radio: Radio,
+        gnb: NodeId,
+        (number, heard): (usize, &[(usize, Level)]),
+        ctx: &mut Ctx<'_>,
+    ) {
+        let movement = &self.movement;
+        let Some(events) = movement.second.filter(|_| movement.can_use_two) else {
+            return;
+        };
+        if radio != Radio::InService {
+            self.around_second = None;
+            return;
+        }
+        let cells = &movement.cells;
+        let second = self.second.as_ref();
+        let second = second.and_then(|second| cells.number(second.gnb));
+        let usable = cells.others((number, second), heard, &self.refused_in);
+        let second = second.and_then(|number| u32::try_from(number).ok());
+        let monitor = self.around_second.get_or_insert_default();
+        let report = monitor.measured(&events, ctx.now(), second, &usable);
+        let others = report.others.iter();
+        let others: Vec<_> = others.filter_map(|it| cells.gnb(*it as usize)).collect();
+        let is_weak = report.is_weak;
+        if is_weak || !others.is_empty() {
+            let report = Uplink::HearsSecond { others, is_weak };
+            ctx.send(gnb, Message::Uplink(report));
+        }
     }
 }
 
@@ -645,6 +722,9 @@ impl Phone {
         if let Some(better) = cells.best(&triggered, &moving.refused_in) {
             ctx.send(gnb, Message::Uplink(Uplink::HearsBetter(better)));
         }
+        moving.look_for_second(radio, gnb, (number, &heard), ctx);
+        let cells = &moving.movement.cells;
+        let second = moving.second.as_ref().map(|second| second.gnb);
         // Only if somebody listens, because this takes long with many cells.
         ctx.emit(|| {
             let sinr = cells.map.sinr(number, &heard);
@@ -654,6 +734,7 @@ impl Phone {
                 rsrp,
                 // It is there, because the phone hears its own cell.
                 sinr: sinr.unwrap_or_default(),
+                second: second.and_then(|gnb| cells.measured_second(gnb, &heard)),
             }
         });
     }

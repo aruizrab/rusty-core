@@ -1,13 +1,13 @@
 //! The steps of a scenario in the form in which a run keeps them.
 
-use std::{collections::BTreeMap, time::Duration};
+use std::{collections::BTreeMap, net::Ipv4Addr, time::Duration};
 
 use rusty_core_node::{NodeId, Time};
 use rusty_core_pcf as pcf;
 use rusty_core_radio::Mobility;
 use rusty_core_scenario::{
-    self as scenario, Action, LimitChange, MisbehaviorKind, Name, PhoneRate, PolicyChange, Repeat,
-    Span, Spread, Step, What, Withdrawal, chance,
+    self as scenario, Action, GroupTraffic, LimitChange, MisbehaviorKind, Name, PhoneRate,
+    PolicyChange, Repeat, Span, Spread, Step, What, Withdrawal, chance, traffic_end, traffic_key,
 };
 use rusty_core_types::{Gather as _, PduSessionId};
 use rusty_core_ue::{self as ue, Command};
@@ -22,7 +22,7 @@ use crate::{
     Message, SetupError,
     changes::Setting,
     core::{AMF, NSSF, PCF, SMF},
-    simulation::{Identity, RELEASED, REMOVED, supi},
+    simulation::{Identity, RELEASED, REMOVED, apps, supi},
 };
 
 /// The data session of the phones in a group.
@@ -75,6 +75,10 @@ pub(super) enum Does {
     KeepOnline(Keeps),
     /// The gNB of each phone hands it over to this one.
     HandOver(NodeId),
+    /// The gNB of each phone has this one serve it too.
+    AddSecond(NodeId),
+    /// The gNB of each phone ends what its second one does for it.
+    ReleaseSecond,
     /// Only one function has this setting.
     Set(Setting),
     /// It strikes messages. That is done elsewhere, see [`crate::Faults`].
@@ -98,6 +102,13 @@ pub(crate) enum Order {
     Move {
         mobility: Mobility,
         purpose: String,
+        seed: u64,
+    },
+    /// Each phone has streams of its own, or none, until this step ends.
+    ChangeTraffic {
+        /// The number of the step, and its name.
+        step: (u32, String),
+        traffic: Option<(Ipv4Addr, GroupTraffic)>,
         seed: u64,
     },
     NetworkDeregister,
@@ -125,9 +136,13 @@ impl Planned {
         let (who, does) = match &step.what {
             What::Phones { who, action } => (
                 choice(who)?,
-                Does::Tell(Order::new(action, directory, (name, seed))?),
+                Does::Tell(Order::new(action, directory, (name, number(name)), seed)?),
             ),
             What::HandOver { who, to } => (choice(who)?, Does::HandOver(directory.node(to)?)),
+            What::AddSecondGnb { who, gnb } => {
+                (choice(who)?, Does::AddSecond(directory.node(gnb)?))
+            }
+            What::ReleaseSecondGnb(who) => (choice(who)?, Does::ReleaseSecond),
             What::Restart(who) => (choice(who)?, Does::Restart),
             What::Disconnect(who) => (choice(who)?, Does::Disconnect),
             What::Fail(who) => (choice(who)?, Does::Fail),
@@ -477,7 +492,8 @@ impl Order {
     fn new(
         action: &Action,
         directory: &Directory,
-        (step, seed): (&Name, u64),
+        (step, number): (&Name, Option<u32>),
+        seed: u64,
     ) -> Result<Self, SetupError> {
         Ok(Self::Phone(match action {
             Action::Register => Command::Register,
@@ -503,6 +519,18 @@ impl Order {
                     seed,
                 });
             }
+            Action::ChangeTraffic(traffic) => {
+                let traffic = traffic.as_ref().map(|traffic| {
+                    let host = directory.host(traffic.server.as_ref())?;
+                    Ok::<_, SetupError>((host, traffic.clone()))
+                });
+                return Ok(Self::ChangeTraffic {
+                    step: (number.unwrap_or(u32::MAX), step.to_string()),
+                    traffic: traffic.transpose()?,
+                    seed,
+                });
+            }
+            Action::ResumeHabits => Command::EndTraffic { change: None },
             Action::NetworkDeregister => return Ok(Self::NetworkDeregister),
             Action::NetworkCloseSession(session) => {
                 return Ok(Self::NetworkCloseSession(*session));
@@ -589,6 +617,30 @@ impl Order {
                 let command = Command::Move {
                     mobility: mobility.clone(),
                     key: chance::bits(purpose, *seed, &Identity(phone)),
+                };
+                (phone, command.into())
+            }
+            Self::ChangeTraffic {
+                step: (number, name),
+                traffic,
+                seed,
+            } => {
+                let supi = supi(phone);
+                let apps = traffic
+                    .as_ref()
+                    .map(|(_, streams)| apps(streams, Some(name.as_str()), *seed, supi));
+                let traffic = ue::Traffic {
+                    host: traffic
+                        .as_ref()
+                        .map_or(Ipv4Addr::UNSPECIFIED, |(host, _)| *host),
+                    apps: apps.unwrap_or_default(),
+                    key: traffic_key(*seed, supi),
+                    real: true,
+                    until: Time::ZERO.after(traffic_end(stop.since(Time::ZERO))),
+                };
+                let command = Command::ChangeTraffic {
+                    change: *number,
+                    traffic: Box::new(traffic),
                 };
                 (phone, command.into())
             }

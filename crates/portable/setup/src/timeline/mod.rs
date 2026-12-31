@@ -436,6 +436,8 @@ enum Happens {
     Returns(NodeId, u32),
     /// This phone or gNB comes or goes by itself, because of its average.
     ChangesSides(NodeId),
+    /// This phone has the traffic again that it had before the step with this number.
+    TrafficReturns(NodeId, u32),
     /// Phones notice which gNBs went off or on.
     Noticed,
     /// This gNB can be switched off, as it says in this event.
@@ -643,6 +645,7 @@ impl Timeline {
                 | Happens::Opens(..)
                 | Happens::Returns(..)
                 | Happens::ChangesSides(_)
+                | Happens::TrafficReturns(..)
                 | Happens::Noticed
                 | Happens::IsReady(..)
                 | Happens::N2Silent(..)
@@ -671,6 +674,7 @@ impl Timeline {
             | Happens::Opens(..)
             | Happens::Returns(..)
             | Happens::ChangesSides(_)
+            | Happens::TrafficReturns(..)
             | Happens::Noticed
             | Happens::IsReady(..)
             | Happens::N2Silent(..)
@@ -757,6 +761,9 @@ impl Timeline {
                         self.opening.remove(&phone);
                         self.tell(phone, &habit(), cause, (nodes, expected));
                     }
+                }
+                Happens::TrafficReturns(phone, step) => {
+                    return self.end_traffic(phone, step, nodes);
                 }
                 Happens::Returns(node, step) => {
                     // Unless another step said meanwhile what the phone does, or changed the same.
@@ -1267,6 +1274,8 @@ impl Timeline {
             }
             Does::Tell(_)
             | Does::HandOver(_)
+            | Does::AddSecond(_)
+            | Does::ReleaseSecond
             | Does::Restart
             | Does::Disconnect
             | Does::Fail
@@ -1325,6 +1334,27 @@ impl Timeline {
         } else {
             &mut self.returning
         }
+    }
+
+    /// The step does not change the traffic of this phone any more. Nothing is undone if another step has
+    /// already ended that.
+    fn end_traffic(
+        &mut self,
+        phone: NodeId,
+        number: u32,
+        nodes: &dyn Nodes<AnyNode>,
+    ) -> Option<Action<AnyNode>> {
+        let name = self.step(number)?.name.clone();
+        let holds = matches!(nodes.node(phone), Some(AnyNode::Phone(own)) if own.has_changed_traffic(number));
+        if !holds {
+            return None;
+        }
+        let command = Command::EndTraffic {
+            change: Some(number),
+        };
+        let times = vec![(self.now, phone)];
+        self.announce(number, None, times, Some(command.into()), None);
+        Some(self.say(number, phone, StepEvent::Undone(name)))
     }
 
     /// The only cause is what added the step. It never names what it waited for, or what waits for
@@ -1419,6 +1449,13 @@ impl Timeline {
                     && let Some(end) = lasts.map(|lasts| self.now.after(lasts))
                     && end < self.stop
                 {
+                    let does = self.step(step).map(|step| &step.does);
+                    if let Some(Does::Tell(Order::ChangeTraffic { .. })) = does {
+                        // Rounds never overlap, so this is the end of this one.
+                        let returns = Happens::TrafficReturns(node, step);
+                        self.enqueue(end, Turn::Undone, self.rank(step), returns);
+                        return;
+                    }
                     let returns = Happens::Returns(node, step);
                     let number = self.enqueue(end, Turn::Undone, self.rank(step), returns);
                     self.returning(step).insert(node, number);
@@ -1449,12 +1486,21 @@ impl Timeline {
             Does::Tell(order) => {
                 self.tell(node, &order.in_round(round), cause, (nodes, expected));
             }
-            Does::HandOver(to) => {
+            Does::HandOver(_) | Does::AddSecond(_) | Does::ReleaseSecond => {
                 if let Some(AnyNode::Phone(phone)) = nodes.node(node) {
-                    let message = gnb::Command::HandOver {
-                        phone: node,
-                        to,
-                        hears: phone.can_hear(to),
+                    let message = match does {
+                        Does::HandOver(to) => gnb::Command::HandOver {
+                            phone: node,
+                            to,
+                            hears: phone.can_hear(to),
+                        },
+                        Does::AddSecond(gnb) => gnb::Command::AddSecond {
+                            phone: node,
+                            gnb,
+                            sessions: Vec::new(),
+                            hears: phone.can_hear(gnb),
+                        },
+                        _ => gnb::Command::ReleaseSecond { phone: node },
                     };
                     self.due.push_back(Due::Told {
                         cause,
@@ -1919,6 +1965,7 @@ impl Timeline {
                 | Happens::Opens(..)
                 | Happens::Returns(..)
                 | Happens::ChangesSides(_)
+                | Happens::TrafficReturns(..)
                 | Happens::Noticed
                 | Happens::IsReady(..)
                 | Happens::N2Silent(..)

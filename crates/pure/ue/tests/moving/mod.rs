@@ -41,6 +41,7 @@ pub(crate) fn moving_config() -> Config {
     };
     let movement = Movement {
         can_use_two: true,
+        second: None,
         route: Route::new(mobility, 1, Time::ZERO),
         cells: Arc::new(Cells {
             map: RadioMap::new(1, Environment::UrbanMacro, cells).unwrap(),

@@ -10,8 +10,9 @@ use serde::{Deserialize, Serialize};
 use crate::traffic::Due;
 use crate::{Ctx, Event, Phone, SendFailure, State};
 
-/// How much can wait at once. This is our choice.
-const MAX_WAITING: usize = 32;
+/// How much can wait at once, besides as many bursts of streams that a change hid and as many ends of streams. Those
+/// are apart, so that the orders of new streams always have a place. This is our choice.
+pub(crate) const MAX_WAITING: usize = 32;
 
 /// Something that waits to be sent.
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
@@ -30,9 +31,28 @@ pub(crate) enum What {
     Traffic(Due),
 }
 
+impl What {
+    /// Of which others it takes the places.
+    const fn kind(&self) -> u8 {
+        match self {
+            Self::Ping(_) | Self::Traffic(Due::Burst { .. }) => 0,
+            Self::Traffic(Due::Left(_)) => 1,
+            Self::Traffic(Due::End(_)) => 2,
+        }
+    }
+}
+
 impl Unsent {
     pub(crate) const fn session(&self) -> PduSessionId {
         self.session
+    }
+
+    /// What it is of the streams of the phone.
+    pub(crate) const fn traffic(&mut self) -> Option<&mut Due> {
+        match &mut self.what {
+            What::Traffic(due) => Some(due),
+            What::Ping(_) => None,
+        }
     }
 }
 
@@ -50,7 +70,8 @@ impl Phone {
             return self.send_or_fail(unsent, ctx);
         }
         // The phone asks for the user plane in any case, for what comes later.
-        if self.unsent.len() < MAX_WAITING {
+        let like_it = |other: &&Unsent| other.what.kind() == unsent.what.kind();
+        if self.unsent.iter().filter(like_it).count() < MAX_WAITING {
             self.unsent.push(unsent);
         } else {
             self.send_or_fail(unsent, ctx);

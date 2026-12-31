@@ -519,6 +519,7 @@ fn uplink_name(uplink: &gnb::Uplink) -> String {
         gnb::Uplink::Nas(_) => "NAS message",
         gnb::Uplink::Data { packet, .. } => return packet_name(packet),
         gnb::Uplink::HearsBetter(_) => "report of a better gNB",
+        gnb::Uplink::HearsSecond { .. } => "report about a second gNB",
         gnb::Uplink::Arrive { .. } => "arrival from another gNB",
         gnb::Uplink::LostSecond { .. } => "loss of the second gNB",
         gnb::Uplink::UsesSecond { .. } => "answer that it uses a second gNB",
@@ -637,6 +638,16 @@ fn command_name(command: &ue::Command) -> String {
         }
         ue::Command::Ping { session, to } => {
             format!("command to ping {to} in data session {session}")
+        }
+        ue::Command::ChangeTraffic { traffic, .. } if traffic.apps.is_empty() => {
+            "command to stop its traffic".to_owned()
+        }
+        ue::Command::ChangeTraffic { .. } => "command to change its traffic".to_owned(),
+        ue::Command::EndTraffic { change: Some(_) } => {
+            "command to go on with the traffic of before".to_owned()
+        }
+        ue::Command::EndTraffic { change: None } => {
+            "command to go on with its own traffic".to_owned()
         }
         ue::Command::Move { .. } => "command to move".to_owned(),
         ue::Command::Misbehave { how, .. } => format!("command to {}", misbehavior(*how)),
@@ -1415,6 +1426,9 @@ fn data_network_event(event: &data_network::Event, names: &BTreeMap<NodeId, Stri
         data_network::Event::TrafficOrdered { by } => {
             format!("sends {by} traffic from now on, as it asked")
         }
+        data_network::Event::TrafficEnded { by } => {
+            format!("ends a stream of traffic to {by}, as it asked")
+        }
         data_network::Event::TrafficSent { to, amount } => {
             format!("sent {} of traffic to {to}", size(*amount))
         }
@@ -1731,7 +1745,10 @@ fn gnb_event(event: &gnb::Event, names: &BTreeMap<NodeId, String>) -> String {
             )
         }
         gnb::Event::CommandIgnored { phone } => {
-            format!("cannot do what the operator wants with {}", name(phone))
+            format!(
+                "changed nothing for {}, because it has no second gNB or one that already ends",
+                name(phone)
+            )
         }
         gnb::Event::GuestExpected { gnb } => format!("expects a phone of {}", name(gnb)),
         gnb::Event::GuestNotTaken { gnb, cause } => {
@@ -1974,6 +1991,12 @@ fn phone_event(event: &ue::Event, names: &BTreeMap<NodeId, String>) -> Option<St
             let size = size(*amount);
             format!("sent {size} of {stream} in data session {session}")
         }
+        ue::Event::TrafficChanged { streams } if streams.is_empty() => {
+            "has no traffic from now on".to_owned()
+        }
+        ue::Event::TrafficChanged { streams } => {
+            format!("has this traffic from now on: {}", streams.join(", "))
+        }
         ue::Event::TrafficOrdered { session, stream } => {
             format!("asked a host to send {stream} in data session {session}")
         }
@@ -2194,6 +2217,16 @@ timeline:
                     amount,
                 },
                 "sent 3 packets (4000 octets) of video in data session 2",
+            ),
+            (
+                Event::TrafficChanged {
+                    streams: vec![stream.clone(), "chat".into()],
+                },
+                "has this traffic from now on: video, chat",
+            ),
+            (
+                Event::TrafficChanged { streams: vec![] },
+                "has no traffic from now on",
             ),
             (
                 Event::TrafficOrdered {
