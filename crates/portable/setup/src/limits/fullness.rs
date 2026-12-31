@@ -10,16 +10,17 @@ use serde::{Deserialize, Serialize};
 use super::{
     Limit, LimitEvent,
     load::{Load, stands_for, stands_for_mut},
+    usage::Usage,
 };
 use crate::{Event, Message};
 
 /// A limit, as its events name it.
-#[derive(Clone, Copy, Debug)]
-pub(super) struct Where {
-    pub(super) node: NodeId,
-    pub(super) limit: Limit,
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub(crate) struct Where {
+    pub(crate) node: NodeId,
+    pub(crate) limit: Limit,
     /// The other end of a link.
-    pub(super) peer: Option<NodeId>,
+    pub(crate) peer: Option<NodeId>,
 }
 
 /// What is in a limit, and whether it is full.
@@ -30,6 +31,7 @@ pub(super) struct Fullness {
     /// How many messages are there.
     count: usize,
     is_full: bool,
+    pub(super) usage: Usage,
 }
 
 impl Fullness {
@@ -72,6 +74,8 @@ impl Fullness {
             let kept = rest.map(|rest| rest.amount);
             let Amount { packets, octets } = kept.unwrap_or_default();
             let cause = Some(carried.cause);
+            let lost = all.packets.saturating_sub(packets);
+            self.usage.dropped(lost, carried.cause);
             let before = stands_for(&carried.message).map_or(0, |example| example.before);
             carried.cause = reports.add(Report {
                 node: at.node,
@@ -80,7 +84,7 @@ impl Fullness {
                     limit: at.limit,
                     peer,
                     amount: Amount {
-                        packets: all.packets.saturating_sub(packets),
+                        packets: lost,
                         octets: all.octets.saturating_sub(octets),
                     },
                     before: before.saturating_add(packets),
