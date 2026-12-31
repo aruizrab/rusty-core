@@ -30,12 +30,10 @@ export interface Piece {
   readonly gnbs: readonly string[];
   /** How many phones this is. */
   readonly count: number;
-  /** In meters: of a gNB, or the middle of where the phones of a group are. Without `radio`, nothing has one. */
+  /** In meters. If it has a `ground`, this is the middle of that. Without `radio`, nothing has one. */
   readonly position?: Position;
-  /** Where the phones of a group are: two corners of an area, or the points of a way. */
+  /** Where a phone or the phones of a group are, if not at one point: two corners of an area, or the points of a way. */
   readonly ground?: { readonly is: "area" | "points"; readonly places: readonly Position[] };
-  /** If this is a group in the file, but only one phone that stays at one point. */
-  readonly isOne?: boolean;
 }
 
 export interface Position {
@@ -71,6 +69,8 @@ export type Action = keyof typeof ACTIONS;
 export class Refusal extends Error {}
 
 const KINDS: readonly Kind[] = ["gnbs", "phones", "groups", "upfs"];
+/** Those that connect to gNBs over the air. */
+const USERS = ["phones", "groups"] as const;
 /** Those that are a section of the file. */
 const PLACED = KINDS.filter((kind) => kind !== "upfs");
 /** The UPF of a network that lists none. */
@@ -178,7 +178,7 @@ export function read(text: string): Content {
   };
 }
 
-/** A new gNB in the same tracking area as the last one. Where the radio decides, groups that can use all others can use it too. */
+/** A new gNB in the same tracking area as the last one. Where the radio decides, whoever can use all others can use it too. */
 export function addGnb(text: string, position?: Position): { text: string; name: string } {
   return change(text, (file) => {
     const name = freeName(file, "gnb");
@@ -192,10 +192,12 @@ export function addGnb(text: string, position?: Position): { text: string; name:
     });
     if (file.has("radio")) gnb.set(plain("position"), place(position ?? { x: 0, y: 0 }));
     const before = entries(file, "gnbs").map(([one]) => one);
-    for (const [group, node] of entries(file, "groups")) {
-      const { gnbs, ground } = pieceOf("groups", group, node);
-      const all = node?.get("gnbs", true);
-      if (ground && isSeq(all) && before.every((one) => gnbs.includes(one))) all.add(named(name));
+    for (const kind of USERS) {
+      for (const [user, node] of entries(file, kind)) {
+        const { gnbs, position } = pieceOf(kind, user, node);
+        const all = node?.get("gnbs", true);
+        if (position && isSeq(all) && before.every((one) => gnbs.includes(one))) all.add(named(name));
+      }
     }
     add(file, "gnbs", name, gnb);
     return name;
@@ -222,52 +224,61 @@ export function addPhone(text: string, gnb: string): { text: string; name: strin
   });
 }
 
-/** A new phone at a place, for a file with `radio`. It is a group of one, because phones of the section `phones` have no place. */
-export const addPlaced = (text: string, gnbs: readonly string[], position: Position) =>
-  addAlike(text, "phone", gnbs, 1, () => areaAround(position, 0));
+/** A new phone at a place, for a file with `radio`. */
+export function addPlaced(text: string, gnbs: readonly string[], position: Position): { text: string; name: string } {
+  return change(text, (file) => {
+    if (gnbs.length === 0) throw new Refusal("A phone needs a gNB.");
+    const name = freeName(file, "phone");
+    const all = list(gnbs.map((gnb) => known(file, gnb)));
+    add(file, "phones", name, map({ supi: plain(freeSupi(file, 1)), gnbs: all, position: place(position) }));
+    addStart(file, name, 1);
+    return name;
+  });
+}
 
 /** A new group whose phones register within a few seconds. With a position, they stand around it. */
-export const addGroup = (text: string, gnbs: readonly string[], count: number, position?: Position) =>
-  addAlike(text, "group", gnbs, count, position && (() => areaAround(position, AROUND)));
-
-function addAlike(
+export function addGroup(
   text: string,
-  start: string,
   gnbs: readonly string[],
   count: number,
-  area?: () => YAMLMap,
+  position?: Position,
 ): { text: string; name: string } {
   return change(text, (file) => {
     if (!Number.isInteger(count) || count < 1) throw new Refusal("A group needs at least one phone.");
     if (gnbs.length === 0) throw new Refusal("A group needs a gNB.");
-    const name = freeName(file, start);
+    const name = freeName(file, "group");
     const group = map({
       count: plain(String(count)),
       first_supi: plain(freeSupi(file, count)),
       gnbs: list(gnbs.map((gnb) => known(file, gnb))),
     });
-    if (area) group.set(plain("area"), area());
+    if (position) group.set(plain("area"), areaAround(position, AROUND));
     add(file, "groups", name, group);
     addStart(file, name, count);
     return name;
   });
 }
 
-/** Connects a phone to this gNB instead of its own, or a group or UPF to this one too. */
+/** Connects a phone to this gNB instead of its own, or one with a place, a group or UPF to this one too. */
 export function connect(text: string, name: string, gnb: string): string {
   return edit(text, (file) => {
     const { kind, node } = find(file, name);
     known(file, gnb);
-    if (kind === "phones") {
-      const before = node.get("gnb", true);
-      if (isScalar(before)) write(before, gnb);
+    const [own, gnbs] = [node.get("gnb", true), node.get("gnbs", true)];
+    if (kind === "phones" && !pieceOf(kind, name, node).position) {
+      if (isSeq(gnbs)) gnbs.items = [named(gnb)];
+      else if (isScalar(own)) write(own, gnb);
       else node.set(plain("gnb"), named(gnb));
-    } else if (kind === "groups") {
-      const gnbs = node.get("gnbs", true);
+    } else if (kind === "phones" && isScalar(own)) {
+      if (wordIn(own) === gnb) return;
+      const pair = node.items.find(({ key }) => wordIn(key) === "gnb") as Pair;
+      const both = list([String(own.value), gnb]);
+      both.comment = own.comment ?? null;
+      [pair.key, pair.value] = [plain("gnbs"), both];
+    } else if (kind === "phones" || kind === "groups") {
       if (!isSeq(gnbs)) node.set(plain("gnbs"), list([gnb]));
       else if (!gnbs.items.some((one) => wordIn(one) === gnb)) gnbs.add(named(gnb));
     } else if (kind === "upfs") {
-      const gnbs = node.get("gnbs", true);
       if (!isSeq(gnbs)) return;
       if (!gnbs.items.some((one) => wordIn(one) === gnb)) gnbs.add(named(gnb));
       // One that reaches all of them does so with those that come later too.
@@ -277,20 +288,20 @@ export function connect(text: string, name: string, gnb: string): string {
   });
 }
 
-/** Takes one of several gNBs from a group or UPF. */
+/** Takes one of several gNBs from a phone, group or UPF. */
 export function disconnect(text: string, name: string, gnb: string): string {
   return edit(text, (file) => {
     const { kind, node } = find(file, name);
     if (kind === "upfs" && !isSeq(node.get("gnbs", true)))
       node.set(plain("gnbs"), list(entries(file, "gnbs").map(([one]) => one)));
-    const gnbs = kind === "groups" || kind === "upfs" ? node.get("gnbs", true) : undefined;
+    const gnbs = kind === "gnbs" ? undefined : node.get("gnbs", true);
     if (!isSeq(gnbs) || gnbs.items.length < 2)
       throw new Refusal(`${name} needs a gNB. Connect it to another one first.`);
     without(gnbs, gnb);
   });
 }
 
-/** Puts a gNB or the middle of a group somewhere, which only a file with the section `radio` knows. */
+/** Puts a gNB, a phone or the middle of a group somewhere, which only a file with the section `radio` knows. */
 export function move(text: string, name: string, position: Position): string {
   if (!isPlace(position)) throw new Refusal("A place is two numbers, in meters.");
   return edit(text, (file) => {
@@ -307,7 +318,9 @@ export function move(text: string, name: string, position: Position): string {
       node.set(plain("area"), areaAround(position, AROUND));
       return;
     }
-    if (kind !== "gnbs" || !file.has("radio")) throw new Refusal(`The file does not say where ${name} is.`);
+    const isElsewhere = node.has("area") || node.has("points");
+    if (kind === "groups" || kind === "upfs" || isElsewhere || !file.has("radio"))
+      throw new Refusal(`The file does not say where ${name} is.`);
     const before = node.get("position", true);
     if (!isMap(before)) node.set(plain("position"), place(position));
     else for (const axis of ["x", "y"] as const) setWord(before, axis, String(Math.round(position[axis])));
@@ -381,7 +394,7 @@ export function remove(text: string, name: string): string {
       if (peopleIn(node).map(isEmptied).includes(true)) takeStep(file, step);
     }
     if (kind !== "gnbs") return;
-    for (const [, node] of entries(file, "groups")) {
+    for (const [, node] of USERS.flatMap((one) => entries(file, one))) {
       const gnbs = node?.get("gnbs", true);
       if (isSeq(gnbs) && gnbs.items.length > 1) without(gnbs, name);
     }
@@ -570,7 +583,7 @@ const positionIn = (node: unknown): Position => ({
 });
 const isPlace = ({ x, y }: Position) => Number.isFinite(x) && Number.isFinite(y);
 
-/** What says where the phones of a group are. It can have both, and then the area counts here. */
+/** What says where phones are, if not at one point. It can have both, and then the area counts here. */
 function groundIn(node: YAMLMap | undefined): { is: "area" | "points"; nodes: YAMLMap[] } | undefined {
   const [area, points] = [node?.get("area", true), node?.get("points", true)];
   const nodes = [
@@ -585,7 +598,7 @@ function groundIn(node: YAMLMap | undefined): { is: "area" | "points"; nodes: YA
 function pieceOf(kind: Kind, name: string, node: YAMLMap | undefined): Piece {
   const gnbs = node?.get("gnbs", true);
   const own = positionIn(node?.get("position", true));
-  const found = kind === "groups" ? groundIn(node) : undefined;
+  const found = kind === "groups" || kind === "phones" ? groundIn(node) : undefined;
   const all = found?.nodes.map(positionIn) ?? [];
   const places = found?.is === "area" ? all.slice(0, 2) : all;
   const middle = (axis: "x" | "y") => {
@@ -593,16 +606,13 @@ function pieceOf(kind: Kind, name: string, node: YAMLMap | undefined): Piece {
     return Math.round((Math.min(...values) + Math.max(...values)) / 2);
   };
   const count = kind === "groups" ? Number(wordOf(node, "count")) || 0 : 1;
-  const [from, to] = places;
-  const isOne = found?.is === "area" && count === 1 && from?.x === to?.x && from?.y === to?.y;
   return {
     kind,
     name,
     gnbs: [wordOf(node, "gnb"), ...(isSeq(gnbs) ? gnbs.items.map(wordIn) : [])].filter((one) => one !== undefined),
     count,
-    ...(kind === "gnbs" && isPlace(own) && { position: own }),
+    ...((kind === "gnbs" || kind === "phones") && isPlace(own) && { position: own }),
     ...(found && { position: { x: middle("x"), y: middle("y") }, ground: { is: found.is, places } }),
-    ...(isOne && { isOne }),
   };
 }
 
@@ -672,7 +682,7 @@ function plmnOf(file: Document): string {
 /** The numbers behind the PLMN that phones and groups have. */
 function identities(file: Document): { name: string; first: number; last: number }[] {
   const plmn = plmnOf(file);
-  return (["phones", "groups"] as const).flatMap((kind) =>
+  return USERS.flatMap((kind) =>
     entries(file, kind).flatMap(([name, node]) => {
       const supi = wordOf(node, kind === "phones" ? "supi" : "first_supi")?.replace("imsi-", "");
       if (!supi?.startsWith(plmn) || supi.length !== 15) return [];

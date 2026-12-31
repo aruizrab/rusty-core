@@ -197,8 +197,8 @@ export function Builder({ name, history, dress }: Draft) {
 
   const put = (key: string, at: Place, isDropped = true) => {
     const element = elementOf(key);
-    if (element?.ground && scale && element.position && !(element.isOne && isDropped)) {
-      // Its mark can be beside its middle, so only how far it went counts. But a phone is where somebody drops it.
+    if (element?.position && scale && (element.ground || !isDropped)) {
+      // Its mark can be beside its place, so only how far it went counts. But a phone is where somebody drops it.
       const mark = board.marks.find((one) => one.key === key) as Mark;
       const [x, y] = placeAt(scale, element.position);
       const to = positionAt(scale, [x + at[0] - mark.x, y + at[1] - mark.y]);
@@ -235,7 +235,7 @@ export function Builder({ name, history, dress }: Draft) {
       return made.text;
     });
     if (!isDone) return;
-    const key = keyOf({ kind: position && kind === "phones" ? "groups" : kind, name });
+    const key = keyOf({ kind, name });
     if (at && !onto && !isOnMap) moved.value = new Map(moved.value).set(key, at);
     selected.value = key;
   };
@@ -399,7 +399,7 @@ export function Builder({ name, history, dress }: Draft) {
           <g transform={`translate(${view.x} ${view.y}) scale(${view.zoom})`}>
             {!isTooMuch &&
               board.grounds.map(({ key, is, places }) => {
-                if (dragged?.key === key && elementOf(key)?.isOne) return null;
+                if (dragged?.key === key && !elementOf(key)?.ground) return null;
                 const [x, y] = dragged?.key === key ? wayOf(board, dragged) : [0, 0];
                 const [[ax, ay], [bx, by]] = [places[0] as Place, places.at(-1) as Place];
                 const around =
@@ -561,7 +561,7 @@ function endOfChange(before: string, after: string): number {
 }
 
 /** What can have a place on a map. */
-const isPlaced = ({ kind }: Piece) => kind === "gnbs" || kind === "groups";
+const isPlaced = ({ kind }: Piece) => kind !== "upfs";
 
 /** How far a mark is from where it was. */
 function wayOf({ marks }: Board, { key, at }: { key: string; at: Place }): Place {

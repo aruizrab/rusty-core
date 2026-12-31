@@ -267,7 +267,7 @@ describe("a scenario that people build", () => {
     assert.match(addGnb(moving, { x: 7, y: 8 }).text, /gnb-1:\n.*\n.*\n {4}position: {x: 7, y: 8}\n/);
     assert.throws(() => move(SMALL, "west", { x: 1, y: 1 }), Refusal);
     assert.throws(() => move(moving, "middle", { x: Number.NaN, y: 1 }), /two numbers/);
-    assert.throws(() => move(addPhone(moving, "west").text, "phone-1", { x: 1, y: 1 }), Refusal);
+    assert.throws(() => move(SMALL, "anna", { x: 1, y: 1 }), Refusal, "without a map there are no places");
   });
 
   it("places groups where the file says where their phones are", () => {
@@ -296,19 +296,48 @@ describe("a scenario that people build", () => {
   it("gives a single phone a place where the radio decides", () => {
     const moving = example("moving-phones.yaml");
     const { text, name } = addPlaced(moving, ["west", "middle"], { x: 40.4, y: 10 });
-    const area = "area: {from: {x: 40, y: 10}, to: {x: 40, y: 10}}";
-    assert.match(text, new RegExp(`phone-1:\n    count: 1\n.*\n    gnbs: \\[west, middle\\]\n    ${area}\n`));
+    assert.match(text, /phone-1:\n {4}supi: .*\n {4}gnbs: \[west, middle\]\n {4}position: {x: 40, y: 10}\n/);
     const find = (now: string, who = name) => read(now).pieces.find((one) => one.name === who);
-    assert.deepEqual([find(text)?.isOne, find(text)?.position], [true, { x: 40, y: 10 }]);
-    const moved = find(move(text, name, { x: -5, y: 7 }));
-    assert.deepEqual([moved?.isOne, moved?.position], [true, { x: -5, y: 7 }]);
-    assert.equal(find(resize(text, name, 2))?.isOne, undefined, "two phones are a group");
-    for (const [from, to] of [
-      ["to: {x: 40, y: 10}", "to: {x: 41, y: 10}"],
-      ["to: {x: 40, y: 10}", "to: {x: 40, y: 11}"],
-    ] as const)
-      assert.equal(find(text.replace(from, to))?.isOne, undefined, "somewhere in an area");
+    assert.deepEqual([find(text)?.kind, find(text)?.position], ["phones", { x: 40, y: 10 }]);
+    assert.deepEqual(find(move(text, name, { x: -5, y: 7 }))?.position, { x: -5, y: 7 });
+    assert.throws(() => addPlaced(moving, [], { x: 1, y: 1 }), /needs a gNB/);
+    // It can use several gNBs, also one that comes later.
+    assert.deepEqual(find(connect(text, name, "east"))?.gnbs, ["west", "middle", "east"]);
+    assert.deepEqual(find(disconnect(text, name, "west"))?.gnbs, ["middle"]);
+    assert.deepEqual(find(remove(text, "west"))?.gnbs, ["middle"]);
+    assert.equal(find(addGnb(connect(text, name, "east"), { x: 9, y: 9 }).text)?.gnbs.length, 4);
+    assert.equal(find(addGnb(text, { x: 9, y: 9 }).text)?.gnbs.length, 2);
     assert.equal(addPlaced(text, ["west"], { x: 0, y: 0 }).name, "phone-2");
+  });
+
+  it("changes phones that have a place in the file", () => {
+    const text = example("single-phones.yaml").replace("gnb: west", "gnb: west # At home.");
+    const find = (now: string, who: string) => read(now).pieces.find((one) => one.name === who);
+    assert.deepEqual(find(text, "anna")?.position, { x: 60, y: 30 });
+    assert.deepEqual([find(text, "bus")?.position, find(text, "bus")?.ground?.is], [{ x: 250, y: 10 }, "points"]);
+    assert.deepEqual(changes(text, move(text, "bus", { x: 251, y: 12 })), [
+      "-    points: [{x: 0, y: 10}, {x: 500, y: 10}]",
+      "+    points: [{x: 1, y: 12}, {x: 501, y: 12}]",
+    ]);
+    // Without a place, it has one gNB, and with one any number.
+    assert.equal(find(text, "spare")?.position, undefined);
+    assert.deepEqual(changes(text, connect(text, "spare", "east")), [
+      "-    gnb: west # At home.",
+      "+    gnb: east # At home.",
+    ]);
+    const placed = move(text, "spare", { x: 5, y: 6 });
+    assert.deepEqual(changes(text, placed), ["+    position: {x: 5, y: 6}"]);
+    assert.equal(connect(placed, "spare", "west"), placed);
+    assert.deepEqual(changes(placed, connect(placed, "spare", "east")), [
+      "-    gnb: west # At home.",
+      "+    gnbs: [west, east] # At home.",
+    ]);
+    const one = text.replace("gnb: west #", "gnbs: [west] #");
+    assert.deepEqual(find(connect(one, "spare", "east"), "spare")?.gnbs, ["east"]);
+    const both = text.replace("gnb: west #", "gnbs: [west, east] #");
+    assert.equal(find(addGnb(both).text, "spare")?.gnbs.length, 2, "without a place, it can't use more");
+    const broken = text.replace("points: [{x: 0, y: 10}", "points: [here");
+    assert.throws(() => move(broken, "bus", { x: 1, y: 1 }), Refusal, "what somebody wrote stays");
   });
 
   it("gives a group a place that has none yet", () => {

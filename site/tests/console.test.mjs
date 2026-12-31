@@ -639,10 +639,10 @@ stop: {at: 200s}
     await canRun(page);
     const lines = () => page.do(() => [...document.querySelectorAll(".wire")].filter((one) => one.textContent.includes("N1")).length);
     assert.equal(await lines(), 0, "the radio decides");
-    const place = async () => (await file(page)).match(/phone-1:\n.*\n.*\n.*\n {4}area: {from: ({.*?}), to: \1}/)?.[1];
+    const place = async () => (await file(page)).match(/phone-1:\n.*\n {4}gnbs: \[.*\]\n {4}position: ({.*?})\n/)?.[1];
     const before = await place();
     assert.ok(before, "a phone stands at one point");
-    await page.drag(await middle(page, "[data-mark='groups phone-1'] .body"), [-30, 20]);
+    await page.drag(await middle(page, "[data-mark='phones phone-1'] .body"), [-30, 20]);
     assert.ok((await place()) && (await place()) !== before, "and can be dragged to another");
     const kept = await file(page);
     await page.do(() => {
@@ -652,7 +652,7 @@ stop: {at: 200s}
     });
     assert.equal(await file(page), kept, "an emptied field moves nothing");
     // On a gNB its mark is beside the place, and leaves for where somebody drops it all the same.
-    const phone1 = () => middle(page, "[data-mark='groups phone-1'] .body");
+    const phone1 = () => middle(page, "[data-mark='phones phone-1'] .body");
     const bring = async (to) => {
       const from = await phone1();
       await page.drag(from, [to[0] - from[0], to[1] - from[1]]);
@@ -667,26 +667,28 @@ stop: {at: 200s}
     assert.ok(Math.hypot(x - free[0], y - free[1]) < 4, `${x}, ${y} is not ${free}`);
     await canRun(page);
 
-    // A phone that the file connects to a gNB has a line, which nobody can draw to another one.
-    const phone = "phones:\n  anna: {supi: imsi-999700000009999, gnb: west}\n";
+    // A phone for which the file has no place has a line to its gNB, until it gets a place. Nobody draws it to another gNB.
     await page.do((phone) => {
       const area = document.querySelector("textarea");
-      area.value = /^phones:/m.test(area.value) ? area.value.replace(/^phones:.*\n/m, phone) : area.value.replace(/^groups:/m, `${phone}\ngroups:`);
+      area.value = area.value.replace(/^phones:.*\n/m, `$&${phone}`);
       area.dispatchEvent(new Event("input", { bubbles: true }));
-    }, phone);
+    }, "  anna: {supi: imsi-999700000009999, gnb: west}\n");
     await page.until("its line", () => [...document.querySelectorAll(".wire")].some((one) => one.textContent.includes("N1")));
     await press(page, "Tidy up");
-    const written = await file(page);
-    const [anna, east] = [await middle(page, "[data-mark='phones anna'] .body"), await middle(page, "[data-mark='gnbs east'] .body")];
-    await page.drag(anna, [east[0] - anna[0], east[1] - anna[1]]);
-    assert.equal(await file(page), written);
-    assert.equal(await lines(), 1);
     await page.do(() => document.querySelector("[data-mark='phones anna']").focus());
     await page.press("Enter");
     await page.until("its card", () => /The file names west for this phone/.test(document.querySelector(".element")?.innerText));
     assert.equal(await page.do(() => document.querySelectorAll(".element label select, .element .check").length), 0);
+    const [anna, east] = [await middle(page, "[data-mark='phones anna'] .body"), await middle(page, "[data-mark='gnbs east'] .body")];
+    await page.drag(anna, [east[0] - anna[0], east[1] - anna[1]]);
+    assert.match(await file(page), /anna: {.*gnb: west, position: {x: /);
+    assert.equal(await lines(), 0);
+    await page.until("its gNBs", () => document.querySelectorAll(".element .check input:checked").length === 1);
+    await page.do(() => [...document.querySelectorAll(".element .check")].find((one) => /middle/.test(one.innerText)).querySelector("input").click());
+    await page.until("another one", () => /anna: {.*gnbs: \[west, middle\], position/.test(document.querySelector("textarea").value));
+    await canRun(page);
 
-    // Nor to a group, but that gets a place.
+    // The same goes for a group.
     await page.do(() => {
       const area = document.querySelector("textarea");
       area.value = area.value.replace(/^groups:\n/m, "$&  crowd: {count: 2, first_supi: imsi-999700000008000, gnbs: [west]}\n");
@@ -694,10 +696,10 @@ stop: {at: 200s}
     });
     await page.until("the group", () => document.querySelector("[data-mark='groups crowd']"));
     await press(page, "Tidy up");
-    assert.equal(await lines(), 2);
+    assert.equal(await lines(), 1);
     await page.drag(await middle(page, "[data-mark='groups crowd'] .body"), [60, 40]);
     assert.match(await file(page), /crowd: {.*gnbs: \[west\], area: {from: /);
-    assert.equal(await lines(), 1);
+    assert.equal(await lines(), 0);
     assert.deepEqual(page.problems, []);
   });
 

@@ -62,7 +62,7 @@ const CORE: readonly (readonly [string, string, Link["on"][number]])[] = [
 export const keyOf = ({ kind, name }: Pick<Piece, "kind" | "name">) => `${kind} ${name}`;
 
 export interface Board {
-  /** Where the phones of groups are, by the key of the group. */
+  /** Where phones are, by the key of the phone or group. */
   readonly grounds: { readonly key: string; readonly is: "area" | "points"; readonly places: readonly Place[] }[];
   readonly marks: Mark[];
   readonly links: Link[];
@@ -90,7 +90,7 @@ export function boardOf(
   const marks = [
     ...elements.map((element) => ({
       ...mark(keyOf(element), element.kind === "gnbs" ? "gnb" : "phone", element.name),
-      ...(element.kind === "groups" && !element.isOne && { isGroup: true, amount: element.count }),
+      ...(element.kind === "groups" && { isGroup: true, amount: element.count }),
     })),
     ...core.functions.map((name) => mark(`core ${name}`, "function", name)),
     ...core.upfs.map(({ name }) => mark(`upfs ${name}`, "function", name)),
@@ -144,12 +144,12 @@ export function boardOf(
     return [placeAt(scale as Scale, element.position as Position), [mark.x, mark.y]];
   };
   const grounds = elements.flatMap((element) =>
-    scale && element.ground
+    scale && element.position && element.kind !== "gnbs"
       ? [
           {
             key: keyOf(element),
-            is: element.isOne ? ("points" as const) : element.ground.is,
-            places: element.isOne ? leadOf(element) : element.ground.places.map((one) => placeAt(scale, one)),
+            is: element.ground?.is ?? ("points" as const),
+            places: element.ground?.places.map((one) => placeAt(scale, one)) ?? leadOf(element),
           },
         ]
       : [],
