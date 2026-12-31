@@ -96,7 +96,7 @@ impl Amf {
             Err(cause) => return self.reject(id, cause, ctx),
         };
         if let MobileIdentity::Suci(suci) = &request.identity {
-            self.authenticate(id, SupiOrSuci::Suci(suci.clone()), kept, None, ctx);
+            self.authenticate(id, SupiOrSuci::Suci(suci.clone()).into(), kept, None, ctx);
         } else {
             let identity = IdentityType::Suci;
             self.send(id, IdentityRequest { identity }, ctx);
@@ -196,7 +196,7 @@ impl Amf {
             return;
         };
         if security.context.needs_new_keys() {
-            return self.authenticate(id, SupiOrSuci::Supi(supi), request, None, ctx);
+            return self.authenticate(id, SupiOrSuci::Supi(supi).into(), request, None, ctx);
         }
         let k_gnb = security.k_gnb();
         self.check_device(id, request, k_gnb, ctx);
@@ -382,19 +382,19 @@ impl Amf {
             (
                 Step::Answer {
                     request,
-                    identity,
+                    subject,
                     authentication,
                 },
                 nas::Message::AuthenticationResponse(response),
-            ) => self.receive_answer(id, response, identity, request, authentication, ctx),
+            ) => self.receive_answer(id, response, subject, request, authentication, ctx),
             (
                 Step::Answer {
                     request,
-                    identity,
+                    subject,
                     authentication,
                 },
                 nas::Message::AuthenticationFailure(failure),
-            ) => self.receive_refusal(id, &failure, identity, request, authentication, ctx),
+            ) => self.receive_refusal(id, &failure, subject, request, authentication, ctx),
             // A phone that refuses the command does not use its keys either
             // (§4.4.4.3, §5.4.2.5).
             (step @ Step::SecurityMode { .. }, nas::Message::SecurityModeReject(reject)) => {
@@ -455,8 +455,8 @@ impl Amf {
                     return;
                 };
                 match (step, response.result) {
-                    (Step::Challenge { request, identity }, Ok(authentication)) => {
-                        self.challenge(id, identity, request, authentication, ctx);
+                    (Step::Challenge { request, subject }, Ok(authentication)) => {
+                        self.challenge(id, subject, request, authentication, ctx);
                     }
                     (step @ Step::Challenge { .. }, Err(error)) => {
                         self.refuse(id, &step, refusal_by_ausf(error), ctx);
@@ -477,7 +477,7 @@ impl Amf {
                         self.reject_authentication(id, None, ctx);
                     }
                     (step @ Step::Confirmation { .. }, Err(error)) => {
-                        self.refuse(id, &step, refusal_by_ausf(error), ctx);
+                        self.not_confirmed(id, step, error, ctx);
                     }
                     (step, _) => self.wrong_answer(id, step, ctx),
                 }
@@ -490,14 +490,14 @@ impl Amf {
                     (
                         Step::Confirmation {
                             request,
-                            identity,
+                            subject,
                             context,
                         },
                         Ok(EapStep::Request(packet)),
                     ) => {
                         let method = Method::Eap(packet);
                         let authentication = Authentication { context, method };
-                        self.challenge(id, identity, request, authentication, ctx);
+                        self.challenge(id, subject, request, authentication, ctx);
                     }
                     (
                         Step::Confirmation { request, .. },
@@ -511,7 +511,7 @@ impl Amf {
                         self.reject_authentication(id, packet, ctx);
                     }
                     (step @ Step::Confirmation { .. }, Err(error)) => {
-                        self.refuse(id, &step, refusal_by_ausf(error), ctx);
+                        self.not_confirmed(id, step, error, ctx);
                     }
                     (step, _) => self.wrong_answer(id, step, ctx),
                 }

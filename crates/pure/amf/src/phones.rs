@@ -18,7 +18,7 @@ use rusty_core_codec::{
     },
     session::Ambr,
 };
-use rusty_core_crypto::key::{KAmf, KGnb, NextHop, exposed};
+use rusty_core_crypto::key::{HresStar, KAmf, KGnb, NextHop, ResStar, exposed};
 use rusty_core_node::{NodeId, Time, TimerId};
 use rusty_core_types::{Guti, Imeisv, PduSessionId, Snssai, Supi, Tai, Tmsi};
 use serde::{Deserialize, Serialize};
@@ -280,6 +280,49 @@ impl From<Asked> for Message {
     }
 }
 
+/// Whom the AMF authenticates.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct Subject {
+    pub identity: SupiOrSuci,
+    /// What the phone said to challenges that others replaced. The phone answers each copy of a
+    /// challenge, so this can come again.
+    pub earlier: Vec<Earlier>,
+}
+
+/// What a phone said to an earlier challenge.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) enum Earlier {
+    /// The answer has this HXRES*.
+    Answer {
+        rand: [u8; 16],
+        #[serde(with = "exposed")]
+        hxres_star: HresStar,
+    },
+    /// The sequence number did not fit. AUTS depends on the challenge.
+    NotInStep([u8; 14]),
+    /// With EAP. The answer names its request, but an AUSF that restarted can use the same number
+    /// for another one.
+    Eap(eap::Packet),
+}
+
+impl From<SupiOrSuci> for Subject {
+    fn from(identity: SupiOrSuci) -> Self {
+        let earlier = Vec::new();
+        Self { identity, earlier }
+    }
+}
+
+impl Subject {
+    /// Whether this is the answer to an earlier challenge.
+    pub(crate) fn answered_with(&self, answer: &ResStar) -> bool {
+        self.earlier.iter().any(|earlier| match earlier {
+            // Compares in constant time.
+            Earlier::Answer { rand, hxres_star } => HresStar::derive(rand, answer) == *hxres_star,
+            Earlier::NotInStep(_) | Earlier::Eap(_) => false,
+        })
+    }
+}
+
 /// How far a phone got with its registration (TS 23.502 §4.2.2.2.2), and what is
 /// needed to go on.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -287,20 +330,17 @@ pub(crate) enum Step {
     /// The phone was asked for its SUCI.
     Identity(Request),
     /// The AUSF was asked for a challenge.
-    Challenge {
-        request: Request,
-        identity: SupiOrSuci,
-    },
+    Challenge { request: Request, subject: Subject },
     /// The phone was given the challenge.
     Answer {
         request: Request,
-        identity: SupiOrSuci,
+        subject: Subject,
         authentication: Authentication,
     },
     /// The AUSF was asked whether the answer is right.
     Confirmation {
         request: Request,
-        identity: SupiOrSuci,
+        subject: Subject,
         context: AuthCtxId,
     },
     /// The phone was told to protect its messages with new keys.
@@ -546,7 +586,7 @@ pub(crate) struct Request {
     pub registered: Option<Registration>,
 }
 
-/// What the AMF does only once in an authentication, so that it ends (TS 24.501
+/// What the AMF does only once in an authentication, so that it ends (such as TS 24.501
 /// §5.4.1.3.7 e and f). One does not count for the other.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct Repaired {
@@ -554,6 +594,8 @@ pub(crate) struct Repaired {
     pub sequence_number: bool,
     /// The number of the keys.
     pub key_set: bool,
+    /// The challenge itself, because the AUSF forgot it.
+    pub challenge: bool,
 }
 
 /// What an authentication gave the phone and the AMF. It outlives the connection, so
@@ -634,7 +676,7 @@ pub(crate) struct Phones {
     /// The number that a phone got last. 0 is none.
     last_id: u64,
     next_question: u64,
-    by_id: BTreeMap<AmfUeNgapId, Phone>,
+    by_id: BTreeMap<AmfUeNgapId, Box<Phone>>,
     by_question: BTreeMap<RequestId, AmfUeNgapId>,
     by_supi: BTreeMap<Supi, AmfUeNgapId>,
     /// How many of them count as new at each gNB. Those with none are not here.
@@ -749,7 +791,7 @@ impl Phones {
             is_new: true,
             is_second: false,
         };
-        self.by_id.insert(id, phone);
+        self.by_id.insert(id, Box::new(phone));
         let there = self.by_gnb.entry(connection.gnb).or_default();
         there.insert(connection.ran_id, id);
     }

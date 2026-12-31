@@ -102,6 +102,29 @@ impl fmt::Display for Missing {
     }
 }
 
+/// What is wrong with the connections of a gNB at the end.
+fn problems_of_gnb(simulation: &Simulation, id: NodeId, gnb: &Gnb) -> Vec<String> {
+    let own = name(&simulation.names, id);
+    let mut problems = Vec::new();
+    // A scenario that ends before the gNB is back wants it so.
+    if !gnb.is_ready() && !simulation.sim.hook().timeline.is_cut_off(id) {
+        problems.push(format!("{own} is not connected to the core"));
+    }
+    if let Some(others) = missing_neighbors(simulation, id, gnb) {
+        problems.push(format!("{own} is not connected over Xn to {others}"));
+    }
+    problems
+}
+
+/// The names of the gNBs that are on, as this one is, and to which it should have a connection over Xn.
+fn missing_neighbors(simulation: &Simulation, id: NodeId, gnb: &Gnb) -> Option<String> {
+    let Simulation { sim, names, .. } = simulation;
+    let missing = gnb.missing_xn();
+    let missing = missing.filter(|&other| !sim.is_off(id) && !sim.is_off(other));
+    let missing: Vec<_> = missing.map(|other| name(names, other)).collect();
+    (!missing.is_empty()).then(|| missing.join(", "))
+}
+
 fn outcome(simulation: &Simulation) -> (Totals, Vec<String>) {
     let Simulation { sim, names, .. } = simulation;
     let expected = simulation.expected();
@@ -115,21 +138,19 @@ fn outcome(simulation: &Simulation) -> (Totals, Vec<String>) {
         match node {
             AnyNode::Gnb(gnb) => {
                 totals.gnbs += 1;
-                totals.connected += u32::from(gnb.is_ready());
-                if !gnb.is_ready() {
-                    failed.push(format!("{} is not connected to the core", name()));
-                }
-                let others = without_xn(gnb, names);
-                failed.extend(
-                    others.map(|others| format!("{} is not connected over Xn to {others}", name())),
-                );
+                totals.connected += u32::from(gnb.is_ready() && !sim.is_off(id));
+                failed.extend(problems_of_gnb(simulation, id, gnb));
             }
             AnyNode::Phone(phone) => {
                 totals.phones += 1;
                 let is_registered = simulation.is_registered(phone);
                 totals.registered += u32::from(is_registered);
                 let was_turned_away = expected.was_turned_away(id);
-                let is_predictable = !was_turned_away && !expected.unpredictable.contains(&id);
+                // Nobody can say when the core gives up a phone that hears no gNB.
+                let own_gnb = phone.noticed_gnbs().next();
+                let has_cell = !own_gnb.is_some_and(|gnb| sim.is_off(gnb));
+                let is_predictable =
+                    has_cell && !was_turned_away && !expected.unpredictable.contains(&id);
                 match (is_registered, expected.registered.contains(&id)) {
                     _ if !is_predictable => {}
                     (false, true) if phone.is_registered() => {
@@ -140,6 +161,9 @@ fn outcome(simulation: &Simulation) -> (Totals, Vec<String>) {
                     (true, true) | (false, false) => {}
                 }
                 let open = phone.data_sessions().filter(|_| is_registered);
+                if !is_predictable {
+                    sessions.extend(expected.sessions_of(id));
+                }
                 for (session, _) in open {
                     let is_known = in_core.contains(&(phone.supi(), session));
                     totals.sessions += usize::from(is_known);
@@ -197,19 +221,8 @@ fn outcome(simulation: &Simulation) -> (Totals, Vec<String>) {
             | AnyNode::DataNetwork(_) => {}
         }
     }
-    let wanted = (expected.sessions.iter())
-        .filter(|(phone, _)| !expected.was_turned_away(*phone))
-        .copied()
-        .collect();
-    failed.extend(wrong_sessions(&wanted, &sessions, names));
+    failed.extend(wrong_sessions(&expected.sessions, &sessions, names));
     (totals, failed)
-}
-
-/// The gNBs to which this one has no connection but should, if there are any.
-fn without_xn(gnb: &Gnb, names: &BTreeMap<NodeId, String>) -> Option<String> {
-    let missing = gnb.missing_xn().map(|other| name(names, other));
-    let missing: Vec<_> = missing.collect();
-    (!missing.is_empty()).then(|| missing.join(", "))
 }
 
 /// Packets of traffic that did not arrive although nothing went wrong.

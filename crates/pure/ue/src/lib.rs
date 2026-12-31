@@ -146,6 +146,7 @@ mod retries;
 mod second_gnb;
 mod service;
 mod session;
+mod silence;
 mod sim_card;
 mod slices;
 mod traffic;
@@ -284,8 +285,7 @@ pub struct Phone {
     moving: Option<Box<Moving>>,
     /// Where and with which identity it waits for the network to call.
     listening: Option<(NodeId, STmsi)>,
-    /// T302. While it runs, the gNB has no room for the phone.
-    no_room: Option<TimerId>,
+    reach: Reach,
     attempt: Attempt,
     /// A connection that it does not use any more.
     remainder: Option<Remainder>,
@@ -385,10 +385,24 @@ struct Deregistered {
 enum Occasion {
     /// The network has ended the connection.
     Release,
-    /// Its gNB may have room for it, and the core time.
+    /// Its gNB may have room for it, or there is a gNB again, and the core may have time.
     MayConnect,
     /// A slice that was full may have room for it.
     Slice,
+}
+
+/// Whether the phone can ask its gNB for a connection.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+enum Reach {
+    /// As far as it knows.
+    Open,
+    /// The gNB has no room for it until this timer, T302, expires.
+    Full(TimerId),
+    /// It hears nothing from the gNB to which it is connected. The connection has failed when this
+    /// timer, T310, expires.
+    Silent(TimerId),
+    /// It hears no gNB that it may use.
+    None,
 }
 
 impl Deregistered {
@@ -487,7 +501,7 @@ impl Phone {
             misbehaving: None,
             moving: movement.map(|movement| Box::new(Moving::new(movement))),
             listening: None,
-            no_room: None,
+            reach: Reach::Open,
             attempt: Attempt::default(),
             remainder: None,
             resting: None,
@@ -792,6 +806,8 @@ impl Phone {
                 | Downlink::UseSecond { .. }
                 | Downlink::SecondServes(_)
                 | Downlink::LeaveSecond
+                | Downlink::Silence
+                | Downlink::Signal
                 | Downlink::Rest { .. }
                 | Downlink::CallResting(_)
                 | Downlink::Resumed
@@ -849,7 +865,8 @@ impl Phone {
             Timer::Arrival => return self.not_arrived(ctx),
             Timer::SecondArrival => return self.lose_second(ctx),
             Timer::Misbehave => return self.misbehave(ctx),
-            Timer::NoRoom => return self.try_again_for_room(ctx),
+            Timer::NoRoom => return self.try_again(ctx),
+            Timer::Silence => return self.link_failed(ctx),
             Timer::FullSlice => return self.slice_may_have_room(ctx),
             Timer::Burst(stream) => return self.burst_is_due(stream, ctx),
             Timer::Count(stream) => return self.count_on(stream, ctx),
@@ -1076,13 +1093,17 @@ impl Phone {
             return;
         }
         let wanted = match &self.state {
-            State::Registered(registered) if !registered.has_radio() || self.rests_quietly() => {
+            State::Registered(registered)
+                if (!registered.has_radio() || self.rests_quietly()) && !ctx.is_off(self.gnb) =>
+            {
                 registered.guti.map(|guti| (self.gnb, guti.s_tmsi()))
             }
             _ => None,
         };
         if wanted != self.listening {
-            if let Some((gnb, identity)) = self.listening {
+            if let Some((gnb, identity)) = self.listening
+                && !ctx.is_off(gnb)
+            {
                 ctx.send(gnb, Message::Uplink(Uplink::StopListening(identity)));
             }
             if let Some((gnb, identity)) = wanted {
@@ -1142,7 +1163,7 @@ impl Phone {
         if let Uplink::Connect { attempt, .. } = &mut uplink {
             self.stop_arriving(ctx);
             self.forget_second(ctx);
-            self.choose_gnb(ctx.now());
+            self.choose_gnb(ctx);
             self.replace_remainder(ctx);
             self.tries_here();
             *attempt = self.attempt.next(self.gnb);
@@ -1168,6 +1189,8 @@ impl Node for Phone {
             Input::Timer(timer) => self.handle_timer(timer, ctx),
             Input::Message { from, message } => match message {
                 Message::Command(command) => self.handle_command(command, ctx),
+                Message::Downlink(Downlink::Silence) => self.hears_nothing_from(from, ctx),
+                Message::Downlink(Downlink::Signal) => self.hears_again(from, ctx),
                 Message::Downlink(downlink) if self.has_vanished() => {
                     Self::miss(from, &downlink, ctx);
                 }

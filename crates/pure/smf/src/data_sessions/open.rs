@@ -1,5 +1,6 @@
 //! Opens a data session (TS 23.502 §4.3.2.2.1, TS 24.501 §6.4.1).
 
+use alloc::boxed::Box;
 use alloc::vec::Vec;
 use core::time::Duration;
 
@@ -136,7 +137,7 @@ impl Smf {
             handover: None,
             relay: None,
         };
-        self.data_sessions.contexts.insert(id, data);
+        self.data_sessions.contexts.insert(id, Box::new(data));
         let of_phone = self.data_sessions.by_phone.entry(supi).or_default();
         of_phone.insert(session, id);
         self.count_or_check(id, create, wish, ctx);
@@ -350,10 +351,11 @@ impl Smf {
             NoUpf::NoAddresses => no_address,
         })?;
 
+        let first_place = self.data_sessions.first_place;
         let pools = self.data_sessions.pools.entry(slice).or_default();
         let pools = pools.entry(dnn.clone()).or_default();
         let pool = pools.entry(upf).or_default();
-        let address = pool.take(addresses).ok_or(no_address)?;
+        let address = pool.take(addresses, first_place).ok_or(no_address)?;
         // The message can only fail if a rate cannot be written.
         let accept = rules::accept(&terms, address, slice, dnn.clone());
         let session = self.data_sessions.contexts.get_mut(&id);

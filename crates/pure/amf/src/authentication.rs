@@ -21,7 +21,8 @@ use rusty_core_types::Supi;
 use crate::{
     Amf, Event,
     nas_transport::not_sent,
-    phones::{Asked, Repaired, Request, Security, Step},
+    phones::{Asked, Earlier, Repaired, Request, Security, Step, Subject},
+    refusal::refusal_by_ausf,
     registration::{octets_of, registration_asked_for},
 };
 
@@ -39,7 +40,7 @@ impl Amf {
     ) {
         match response.identity {
             Some(MobileIdentity::Suci(suci)) => {
-                self.authenticate(id, SupiOrSuci::Suci(suci), request, None, ctx);
+                self.authenticate(id, SupiOrSuci::Suci(suci).into(), request, None, ctx);
             }
             _ => self.reject(id, GmmCause::UeIdentityCannotBeDerived, ctx),
         }
@@ -52,17 +53,17 @@ impl Amf {
     pub(crate) fn authenticate(
         &mut self,
         id: AmfUeNgapId,
-        identity: SupiOrSuci,
+        subject: Subject,
         request: Request,
         resynchronization: Option<Resynchronization>,
         ctx: &mut Ctx<'_, Self>,
     ) {
         let operation = Authenticate {
-            identity: identity.clone(),
+            identity: subject.identity.clone(),
             serving_network: self.config.guami.plmn.into(),
             resynchronization,
         };
-        self.enter(id, Step::Challenge { request, identity }, ctx);
+        self.enter(id, Step::Challenge { request, subject }, ctx);
         let question =
             |id| Asked::Nausf(nausf::Message::Authenticate(sbi::Request { id, operation }));
         self.ask(id, self.config.ausf, question, ctx);
@@ -73,7 +74,7 @@ impl Amf {
     pub(crate) fn challenge(
         &mut self,
         id: AmfUeNgapId,
-        identity: SupiOrSuci,
+        subject: Subject,
         request: Request,
         authentication: Authentication,
         ctx: &mut Ctx<'_, Self>,
@@ -81,7 +82,7 @@ impl Amf {
         self.send_challenge(id, &request, &authentication, ctx);
         let step = Step::Answer {
             request,
-            identity,
+            subject,
             authentication,
         };
         self.enter(id, step, ctx);
@@ -111,17 +112,12 @@ impl Amf {
         &mut self,
         id: AmfUeNgapId,
         response: AuthenticationResponse,
-        identity: SupiOrSuci,
+        mut subject: Subject,
         request: Request,
         authentication: Authentication,
         ctx: &mut Ctx<'_, Self>,
     ) {
         let context = authentication.context;
-        let confirmation = |request| Step::Confirmation {
-            request,
-            identity: identity.clone(),
-            context,
-        };
         match (&authentication.method, response) {
             (
                 Method::FiveGAka {
@@ -133,30 +129,61 @@ impl Amf {
                 let res_star = ResStar::from_bytes(res_star);
                 // Compares in constant time.
                 if HresStar::derive(&challenge.rand, &res_star) == *hxres_star {
-                    self.enter(id, confirmation(request), ctx);
+                    subject.earlier.push(Earlier::Answer {
+                        rand: challenge.rand,
+                        hxres_star: hxres_star.clone(),
+                    });
+                    let step = Step::Confirmation {
+                        request,
+                        subject,
+                        context,
+                    };
+                    self.enter(id, step, ctx);
                     let answer = Answer::ResStar(res_star);
                     self.confirm(id, Confirm { context, answer }, ctx);
+                } else if subject.answered_with(&res_star) {
+                    self.still_wait(id, subject, request, authentication, ctx);
                 } else {
                     self.deny(id, &authentication, ctx);
                     self.reject_authentication(id, None, ctx);
                 }
             }
-            (Method::Eap(asked), AuthenticationResponse::Eap(packet)) if packet.answers(asked) => {
-                self.enter(id, confirmation(request), ctx);
+            (Method::Eap(asked), AuthenticationResponse::Eap(packet))
+                if packet.answers(asked)
+                    && !subject.earlier.contains(&Earlier::Eap(packet.clone())) =>
+            {
+                subject.earlier.push(Earlier::Eap(packet.clone()));
+                let step = Step::Confirmation {
+                    request,
+                    subject,
+                    context,
+                };
+                self.enter(id, step, ctx);
                 let packet = Some(packet);
                 self.continue_eap(id, ContinueEap { context, packet }, ctx);
             }
-            // The answer to an older request, or to none. The one that counts can still come.
             (Method::FiveGAka { .. } | Method::Eap(_), _) => {
-                let step = Step::Answer {
-                    request,
-                    identity,
-                    authentication,
-                };
-                self.phones.set_step(id, step);
-                ctx.emit(|| Event::UnexpectedNas(id));
+                self.still_wait(id, subject, request, authentication, ctx);
             }
         }
+    }
+
+    /// The phone answered an older request, or none. The answer that counts can still come.
+    fn still_wait(
+        &mut self,
+        id: AmfUeNgapId,
+        subject: Subject,
+        request: Request,
+        authentication: Authentication,
+        ctx: &mut Ctx<'_, Self>,
+    ) {
+        let step = Step::Answer {
+            request,
+            subject,
+            authentication,
+        };
+        self.phones.set_step(id, step);
+        ctx.emit(|| Event::UnexpectedNas(id));
     }
 
     /// Takes the refusal of a challenge (TS 24.501 §5.4.1.2.4.5 and
@@ -166,7 +193,7 @@ impl Amf {
         &mut self,
         id: AmfUeNgapId,
         failure: &AuthenticationFailure,
-        identity: SupiOrSuci,
+        mut subject: Subject,
         mut request: Request,
         authentication: Authentication,
         ctx: &mut Ctx<'_, Self>,
@@ -184,14 +211,20 @@ impl Amf {
                 },
             ) if !repaired.sequence_number => {
                 request.repaired.sequence_number = true;
+                subject.earlier.push(Earlier::NotInStep(auts));
                 let resynchronization = Some(Resynchronization { rand, auts });
-                self.authenticate(id, identity, request, resynchronization, ctx);
+                self.authenticate(id, subject, request, resynchronization, ctx);
+            }
+            (GmmCause::SynchronizationFailure, Some(auts), _)
+                if subject.earlier.contains(&Earlier::NotInStep(auts)) =>
+            {
+                self.still_wait(id, subject, request, authentication, ctx);
             }
             // The same challenge again, with another number for the keys (e).
             (GmmCause::NgksiAlreadyInUse, _, _) if !repaired.key_set => {
                 request.repaired.key_set = true;
                 request.old_key_set = Some(new_key_set(&request).id());
-                self.challenge(id, identity, request, authentication, ctx);
+                self.challenge(id, subject, request, authentication, ctx);
             }
             // The phone does not believe that its home network asks. The AMF knows who
             // it is from its SUCI or its keys, so a wrong temporary identity cannot be
@@ -220,6 +253,29 @@ impl Amf {
                 let packet = None;
                 self.continue_eap(id, ContinueEap { context, packet }, ctx);
             }
+        }
+    }
+
+    /// The AUSF cannot say whether the answer of the phone is right. If it does not know the
+    /// challenge, it has restarted since. The phone then gets another one, which the network can send
+    /// at any time (§5.4.1.3.2).
+    pub(crate) fn not_confirmed(
+        &mut self,
+        id: AmfUeNgapId,
+        step: Step,
+        error: nausf::Error,
+        ctx: &mut Ctx<'_, Self>,
+    ) {
+        match step {
+            Step::Confirmation {
+                mut request,
+                subject,
+                ..
+            } if error == nausf::Error::ContextNotFound && !request.repaired.challenge => {
+                request.repaired.challenge = true;
+                self.authenticate(id, subject, request, None, ctx);
+            }
+            step => self.refuse(id, &step, refusal_by_ausf(error), ctx),
         }
     }
 
@@ -387,7 +443,7 @@ impl Amf {
                     registered: Some(registration),
                     ..request
                 };
-                self.authenticate(id, SupiOrSuci::Supi(supi), request, None, ctx);
+                self.authenticate(id, SupiOrSuci::Supi(supi).into(), request, None, ctx);
             }
             Some(other) => self.phones.set_step(id, other),
             None => {}

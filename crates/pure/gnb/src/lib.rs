@@ -704,6 +704,13 @@ impl Node for Gnb {
         }
     }
 
+    /// Phones went elsewhere meanwhile. Those that hear it again say so.
+    fn start_after(&mut self, before: &Self) {
+        self.restart_after(before);
+        self.listeners = Listeners::default();
+        self.rests.visitors.clear();
+    }
+
     fn handle(&mut self, input: Input<Message, Timer>, ctx: &mut Ctx<'_>) {
         match input {
             Input::Start => self.request_setup(ctx),

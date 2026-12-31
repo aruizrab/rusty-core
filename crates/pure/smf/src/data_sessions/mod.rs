@@ -42,7 +42,7 @@ use serde::{Deserialize, Serialize};
 use crate::{
     Event, Message, NotSent, Operation, Smf, Timer,
     policy::{Terms, Wish, refusal_by_upf},
-    pool::Pool,
+    pool::{Pool, first_place},
 };
 use handover::Handover;
 use modification::{Notice, Policy};
@@ -54,10 +54,12 @@ use usage::Counting;
 /// All data sessions of an SMF, and what they need.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct DataSessions {
-    contexts: BTreeMap<SmContextRef, DataSession>,
+    contexts: BTreeMap<SmContextRef, Box<DataSession>>,
     /// The latest context for each session of a phone. A phone without any has no entry.
     by_phone: BTreeMap<Supi, SmallMap<PduSessionId, SmContextRef>>,
     user_planes: BTreeMap<Seid, UserPlane>,
+    /// The place in each range of the first address that a phone gets.
+    first_place: u64,
     /// For each UPF, the addresses that its phones have.
     pools: BTreeMap<Snssai, BTreeMap<Dnn, BTreeMap<NodeId, Pool>>>,
     /// Requests to other functions on whose answers a session depends.
@@ -348,10 +350,11 @@ enum End {
 }
 
 impl DataSessions {
-    /// Names from before a restart must not come again, or late messages would find the
-    /// wrong session.
-    pub(crate) fn start(&mut self, first_id: u64) {
+    /// Names and addresses from before a restart must not come again, or late messages and packets
+    /// would find the wrong session.
+    pub(crate) fn start(&mut self, first_id: u64, since: Duration) {
         self.next_id = first_id;
+        self.first_place = first_place(since);
     }
 
     /// What the next request of this SMF will have at least.
@@ -897,7 +900,7 @@ impl Smf {
             let nsacf = choice.nsacf;
             self.tell_until_answered(nsacf, request, ctx);
         }
-        Some(data)
+        Some(*data)
     }
 
     /// Ends a session that the AMF knows, or waits for.
