@@ -52,9 +52,9 @@ struct Asking {
     answer_due: Option<TimerId>,
     /// The sessions whose user plane it asked for.
     uplink_data: BTreeSet<PduSessionId>,
-    /// Whether the phone went to another gNB since. The first one may have refused only for that
-    /// reason, and nobody asked the other one.
-    was_handed_over: bool,
+    /// The gNB where it asked, unless it was handed over since. Then that one may have refused only
+    /// because the phone was leaving.
+    gnb: Option<NodeId>,
 }
 
 /// Whether the phone may ask for something of its own.
@@ -146,7 +146,7 @@ impl Registered {
         self.sessions.forget_waits();
         let service = self.service.as_deref_mut();
         if let Some(asking) = service.and_then(|service| service.asking.as_mut()) {
-            asking.was_handed_over = true;
+            asking.gnb = None;
         }
     }
 
@@ -404,11 +404,12 @@ impl Phone {
             (ServiceType::Data, RrcEstablishmentCause::MoData)
         };
         let uplink_data = (!wanted.is_empty()).then(|| wanted.clone());
+        let gnb = Some(self.gnb);
         let asking = |ctx: &mut Ctx<'_>| {
             Some(Asking {
                 answer_due: Some(ctx.set_timer(ANSWER_TIMEOUT, Timer::Service)),
                 uplink_data: wanted,
-                was_handed_over: false,
+                gnb,
             })
         };
         if registered.connected {
@@ -510,7 +511,11 @@ impl Phone {
         let Some(mut service) = registered.service.take() else {
             return;
         };
-        if let Some(asking) = service.asking.as_ref().filter(|it| !it.was_handed_over) {
+        if let Some(asking) = service
+            .asking
+            .as_ref()
+            .filter(|it| it.gnb == Some(self.gnb))
+        {
             let asked = &asking.uplink_data;
             registered.sessions.were_asked(asked, self.gnb, ctx.now());
         }

@@ -24,7 +24,9 @@ use rusty_core_codec::{
     rrc::InactiveRnti,
 };
 use rusty_core_types::{Guti, PduSessionId};
-use rusty_core_ue::{Command, Departure, Downlink, Event, Failure, Message, ResumeCause};
+use rusty_core_ue::{
+    Command, Departure, Downlink, Event, Failure, Message, ResumeCause, SendFailure,
+};
 
 use common::{Bench, Did, GNB, accept_update, guti, update};
 use moving::{EAST, WEST, moving_config};
@@ -74,6 +76,13 @@ fn pings(did: &[Did]) -> Vec<PduSessionId> {
         _ => None,
     };
     did.iter().filter_map(ping).collect()
+}
+
+const fn served() -> ServiceAccept {
+    ServiceAccept {
+        sessions: None,
+        not_reactivated: None,
+    }
 }
 
 /// Whether the phone only asks the core to close this session.
@@ -249,6 +258,66 @@ fn it_asks_for_the_user_plane_that_was_missing() {
         panic!("unexpected {did:?}");
     };
     assert_eq!(request.uplink_data, Some([id(1)].into()));
+}
+
+/// The core said that it serves the phone, but its gNB did not bring the user plane back. So the phone does
+/// not ask again for each packet, whether its gNB still knows it or not.
+#[test]
+fn it_does_not_ask_too_soon_for_the_user_plane_that_was_missing() {
+    let failed = || {
+        Did::Reported(Event::PingNotSent {
+            session: id(1),
+            reason: SendFailure::NoUserPlane,
+        })
+    };
+    let not_brought = || {
+        let mut bench = Bench::online();
+        bench.radio(Downlink::SessionReleased { session: id(1) });
+        assert_eq!(bench.ping().len(), 1);
+        bench.protected(served());
+        bench.rests()
+    };
+    let mut bench = not_brought();
+    assert_eq!(bench.ping(), [resumes(ResumeCause::Data)]);
+    assert_eq!(bench.radio(Downlink::Resumed), [RESUMED, failed()]);
+    let mut bench = bench.rests();
+    bench.wait(Duration::from_secs(10));
+    bench.ping();
+    let did = bench.radio(Downlink::Resumed);
+    assert!(
+        matches!(did[..], [RESUMED, Did::Said(Nas::ServiceRequest(_))]),
+        "{did:?}"
+    );
+
+    let mut bench = not_brought();
+    bench.ping();
+    let mut did = bench.is_not_taken_back(Downlink::CannotResume);
+    did.retain(|did| *did != failed());
+    bench.assert_updates(&did);
+}
+
+/// The phone asked at another gNB, and rested before the core answered.
+#[test]
+fn it_asks_at_once_where_it_has_not_asked() {
+    for (seconds, asks_at_once) in [(10, false), (60, true)] {
+        let mut config = moving_config();
+        config.movement.as_mut().unwrap().measure_every = Duration::from_secs(70);
+        let mut bench = Bench::online_with(config);
+        bench.wait(Duration::from_secs(seconds - 1));
+        bench.radio(Downlink::SessionReleased { session: id(1) });
+        assert_eq!(bench.ping().len(), 1);
+        bench.wait(Duration::from_secs(1));
+        bench.radio(rest());
+        let gnb = bench.phone().gnb();
+        assert_eq!(gnb, if asks_at_once { EAST } else { WEST });
+        bench.send(gnb, Message::Downlink(Downlink::Resumed));
+        let octets = bench.network.as_mut().unwrap().protect(&served().into());
+        let accept = Downlink::Nas(NasPdu(octets.unwrap()));
+        bench.send(gnb, Message::Downlink(accept));
+        let did = bench.ping();
+        let asks = matches!(did[..], [Did::Said(Nas::ServiceRequest(_))]);
+        assert_eq!(asks, asks_at_once, "{did:?}");
+    }
 }
 
 /// TS 24.501 §5.3.1.4, NOTE 1.

@@ -193,7 +193,7 @@ impl Phone {
             State::Registered(mut registered) => {
                 for session in waiting {
                     if registered.sessions.lacks_user_plane(session) {
-                        registered.needs_user_plane(session);
+                        registered.needs_user_plane(session, phone.gnb, ctx.now());
                     }
                 }
                 phone.stay(registered, ctx)
@@ -231,7 +231,7 @@ impl Phone {
                 let has_more = had_something_to_say || was_asking || !wants_to_send.is_empty();
                 let needed = if has_more { had_user_plane } else { Vec::new() };
                 for session in needed.into_iter().chain(wants_to_send) {
-                    registered.needs_user_plane(session);
+                    registered.needs_user_plane(session, phone.gnb, ctx.now());
                 }
                 if !registered.wants_service() {
                     // Case o.
