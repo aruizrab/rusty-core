@@ -409,7 +409,23 @@ SELECT time_ns / 1e9 AS second, node, data->>'streams' AS streams
 FROM 'events.parquet' WHERE kind = 'reported' AND name = 'TrafficChanged' ORDER BY id;
 ```
 
-What the phone draws once for the traffic of a step is not in the table [`phones`](#phones).
+What the phone draws once for the traffic of a step is not in the table [`phones`](#phones), unless the step chooses a
+`behavior`.
+
+### What phones do by themselves
+
+A phone with [habits](scenarios.md#habits) reports `Behaves` when it begins something else, and when it opens its data
+session. `behavior` in `data` is the name of it, and `part` the part of its day. `part` is absent if a step chose the
+behavior, or if the phone has just one and no `habits`. While a step gives it other `traffic`, it reports nothing, but
+says it again after the step. A phone that has lost its session or is off does nothing, whatever it last reported.
+
+`Behaves` has no fault label, and its cause is absent unless a step or a new session is the reason. This counts
+how often phones began each behavior, by the hour of the run:
+
+```sql
+SELECT time_ns // 3600000000000 AS hour, data->>'behavior' AS behavior, count(*) AS times
+FROM 'events.parquet' WHERE kind = 'reported' AND name = 'Behaves' GROUP BY ALL ORDER BY ALL;
+```
 
 ### Phones
 
@@ -423,7 +439,7 @@ the phones that the scenario lists, then those of each group by their numbers.
 | `group` | Text | Its group, if it is in one |
 | `profile` | Text | Its [profile](scenarios.md#profiles), if it has one |
 | `preset` | Text | The [preset](presets.md) on which its profile builds, such as `simple_phone/1`, if there is one |
-| `values` | JSON | What the seed decided for this phone once and for the whole run, by the key in the scenario. That is whether it sends `real_packets`, if just a share of its group does; its `position` if it stays at a random place, in centimeters to the east (`x`) and north (`y`); and the numbers of its [traffic](scenarios.md#traffic) that it drew once, by the way to each, such as `traffic/video/downlink/rate`: times in nanoseconds, sizes in octets, rates in bits per second |
+| `values` | JSON | What the seed decided for this phone once and for the whole run, by the key in the scenario. That is whether it sends `real_packets`, if just a share of its group does; its `position` if it stays at a random place, in centimeters to the east (`x`) and north (`y`); and the numbers of its [traffic](scenarios.md#traffic) and its [habits](scenarios.md#habits) that it drew once, by the way to each, such as `traffic/video/downlink/rate`, `behaviors/rest/lasts` or `early_or_late`, which is negative for a phone that is early: times in nanoseconds, sizes in octets, rates in bits per second |
 
 This counts the messages that phones of each profile sent:
 

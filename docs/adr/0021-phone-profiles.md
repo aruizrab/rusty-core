@@ -143,6 +143,7 @@ with the average `lasts`.
 - When a part begins, the first turn is chosen by the shares of the time.
 - When a turn ends, the next is chosen with weights of share ÷ `lasts`, because short ones have to come more often.
   The same behavior can come again, as a new turn, whose streams start over.
+- A behavior with 100% of a part has a single turn, which takes the whole part, whatever its `lasts`.
 - When the next part begins, the turn ends, and the phone chooses from the new shares. The start of the run counts as
   the start of the part that it falls into.
 

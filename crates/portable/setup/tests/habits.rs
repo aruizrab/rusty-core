@@ -169,7 +169,7 @@ stop: {at: 2h}
     let half = HOUR / 2;
     assert!(begins.iter().all(|at| (half..=HOUR + half).contains(at)));
     // Spread over all of that.
-    let early = begins.iter().filter(|at| **at < HOUR - half / 2).count();
+    let early = begins.iter().filter(|at| **at < HOUR.checked_sub(half / 2).unwrap()).count();
     let late = begins.iter().filter(|at| **at > HOUR + half / 2).count();
     assert!(early > 10 && late > 10, "{early} {late}");
 }
@@ -248,14 +248,14 @@ fn nothing_else_changes_the_turns() {
         "{}{late}",
         PEOPLE.replace("count: 6", "count: 4")
     ));
-    let since = Duration::from_secs(16 * 60);
+    let since = Duration::from_mins(16);
     for (phone, turns) in &late.behaves {
         let after = |turns: &[(Duration, String, Option<String>)]| {
             let turns = turns.iter().filter(|(at, ..)| *at > since);
             turns.cloned().collect::<Vec<_>>()
         };
         let expected = after(&usual.behaves[phone]);
-        assert!(!expected.is_empty());
+        assert_ne!(expected, [] as [(std::time::Duration, std::string::String, std::option::Option<std::string::String>); 0]);
         assert_eq!(after(turns), expected);
         assert_eq!(after(&away.behaves[phone]), expected);
     }

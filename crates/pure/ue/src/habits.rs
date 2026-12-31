@@ -56,7 +56,7 @@ pub struct Part {
 }
 
 /// How long a day is.
-pub const DAY: Duration = Duration::from_secs(24 * 60 * 60);
+pub const DAY: Duration = Duration::from_hours(24);
 
 /// A time in which a phone has one behavior.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -352,7 +352,7 @@ mod tests {
         for _ in 0..200_000 {
             let (count, all) = &mut lengths[usize::from(turn.behavior)];
             *count += 1;
-            *all += turn.ends - turn.begins;
+            *all += turn.ends.checked_sub(turn.begins).unwrap();
             turn = habits.next(turn);
         }
         for ((count, all), minutes) in lengths.into_iter().zip([20, 3, 15]) {

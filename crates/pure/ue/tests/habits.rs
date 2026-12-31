@@ -156,7 +156,7 @@ fn a_fixed_schedule_begins_on_time() {
         part(Some("shift"), 6 * HOUR, &[(1, 100)]),
         part(Some("night"), 22 * HOUR, &[(0, 100)]),
     ];
-    let mut bench = with(habits(parts, 22 * HOUR - 20 * SECOND));
+    let mut bench = with(habits(parts, (22 * HOUR).checked_sub(20 * SECOND).unwrap()));
     // Without a data session, there is nothing to see.
     assert_eq!(look(&mut bench, 5 * SECOND), []);
     bench.tell(Command::OpenSession {
