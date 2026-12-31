@@ -45,6 +45,7 @@ const OF_GNB: Record<string, [what: number, value: number]> = {
   SetupComplete: [STATE, code.connected],
   AmfLost: [STATE, code.disconnected],
   Restarted: [STATE, code.disconnected],
+  Failed: [STATE, code.disconnected],
 };
 
 export function changesOf(run: Run): Changes {

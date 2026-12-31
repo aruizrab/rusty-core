@@ -202,6 +202,8 @@ fn fault_effect(effect: &FaultEffect<'_, Message>, names: &BTreeMap<NodeId, Stri
             format!("also sends a copy, {after:?} later, which later faults do not touch")
         }
         FaultEffect::Restarted => "loses its state and starts again".to_owned(),
+        FaultEffect::Failed => "fails without a word".to_owned(),
+        FaultEffect::Started => "starts again without its state".to_owned(),
         FaultEffect::Disconnected { from } => {
             format!("loses its association with {}", name(names, *from))
         }
@@ -547,6 +549,8 @@ fn downlink_name(downlink: &gnb::Downlink) -> String {
         gnb::Downlink::HandOver { .. } => "command to go to another gNB",
         gnb::Downlink::NewKey(_) => "command to use its new keys",
         gnb::Downlink::Arrived => "welcome from the new gNB",
+        gnb::Downlink::Silence => "the end of its signal",
+        gnb::Downlink::Signal => "its signal again",
         gnb::Downlink::LeaveSecond => "command to leave the second gNB",
         gnb::Downlink::SecondServes(_) => "sessions of the second gNB",
         gnb::Downlink::UseSecond { .. } => "command to use a second gNB",
@@ -2011,6 +2015,14 @@ fn phone_event(event: &ue::Event, names: &BTreeMap<NodeId, String>) -> Option<St
         ue::Event::NotMoved => "cannot move, because it has no place".to_owned(),
         ue::Event::NotArrived { at } => format!("got no answer from {}", name(names, *at)),
         ue::Event::Vanished => "vanished without a word".to_owned(),
+        ue::Event::RadioLinkFailed { at } => {
+            format!(
+                "lost its connection, because it hears nothing of {}",
+                name(names, *at)
+            )
+        }
+        ue::Event::NoCell => "hears no gNB that it may use".to_owned(),
+        ue::Event::CellFound { at } => format!("hears {} again", name(names, *at)),
         ue::Event::CameBack => "is back after it vanished".to_owned(),
         ue::Event::NotHeard => "did not hear that, because it vanished".to_owned(),
         ue::Event::Misbehaves(how) => format!("starts to {}", misbehavior(*how)),

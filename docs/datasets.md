@@ -130,7 +130,8 @@ missing, so:
   and one can still have what another has already let go, so there is a list for each kind. TEIDs are hexadecimal text, as in the event table. The file has the place of the start (`time_ns` and
   `next_event`) and these lists. A key is missing if nobody knows it.
   - `nodes` has everything but phones, each with its name (`node`) and the `number` that `data` in the event table calls it. A
-    node on N3 or N4 also has its `address`, and a gNB says whether the AMF had accepted it (`ready`) and [where it is](#where-phones-are) (`antenna`).
+    node on N3 or N4 also has its `address`, and a gNB says whether the AMF had accepted it (`ready`) and [where it is](#where-phones-are) (`antenna`). One that
+    [failed](scenarios.md#gnbs-that-fail) and has not started again has `off: true`.
   - `phones` has each phone with its `node`, `number` and `supi`, whether it takes itself for `registered`, and its `gnb`, or the
     last one. `gutis` are the temporary identities that the phone or the AMF uses for it. A phone that has
     [vanished](scenarios.md#phones-that-vanish) and is still away has `vanished: true`. `data_sessions` has the `number`, `address`,
@@ -193,7 +194,7 @@ many there are.
 |---|---|
 | `recording` | Somebody [stopped the run](playing.md) or it reached a [limit](#runs-with-limits) before its scenario ended, or a [capture](#capture) has not as many messages as the event table has `sent` rows on its interface, apart from `N2Lost`, which [is no real message](#events), or the table of [phones](#phones) has not as many rows as the run has phones |
 | `steps` | A [step](scenarios.md#steps) of the timeline, or one of its rounds or stages, never began or did not reach everyone whom it was for, except in a later round of a step that repeats [without `times`](scenarios.md#steps-that-repeat), or it had [nobody](scenarios.md#who-does-a-step) to do it, or a phone said that it could not do what it was told, such as sending a ping without a data session |
-| `faults` | A step that goes [wrong](scenarios.md#faults) struck nothing, also with `fault: false`. One that is `optional` may do that. A `disconnect` of a gNB that has not set up its association again strikes nothing |
+| `faults` | A step that goes [wrong](scenarios.md#faults) struck nothing, also with `fault: false`. One that is `optional` may do that. A `disconnect` of a gNB that has not set up its association again strikes nothing, nor does a `restart` or another `fail` of one that is off |
 | `outcome` | At the end, something is not as it [should be](scenarios.md#run). A stopped run has no such end, so this is `not_checked` |
 
 That a recording is only [a part of a run](#a-part-of-a-run) does not make it invalid. What went wrong before it started is not
@@ -337,6 +338,7 @@ A phone that leaves and one that vanishes differ:
 
 Without a `StillRegistered`, the network did not count the phone that is back as registered any more, or not yet. The phone reports `NotHeard` for what is sent to
 it while it is away. On the radio, the message `Silence` is not a real one: it stands for the end of its signal.
+If it comes from a gNB, that [is off](scenarios.md#gnbs-that-fail), and `Signal` says that phones hear it again.
 
 `name` of a `step` is `Began`, `Undone`, `NeverBegan` or `CutShort`, or `NextRound` or `NextStage` for each later
 [round](scenarios.md#steps-that-repeat) or [stage](scenarios.md#many-phones-in-one-step). `data` has the name of the step in
@@ -378,8 +380,10 @@ the names of the new `phones`, `groups` and `steps`.
 | `Changed` | It arrives as in `octets` of this row. These are all zeros if it is an N2 or Xn message that cannot be read any more, because nobody can tell where a key is |
 | `Duplicated` | A copy arrives too, `after_ns` later. This row is the cause of the copy only |
 | `Restarted` | The node lost its state and starts again |
-| `Disconnected` | The node and `peer` lost their association. Both get an `N2Lost`, which is no real message, except an AMF that restarts at that moment |
-| `LostUnderWay` | A message to `peer` was lost with the association, or still waited in the cell of a gNB or in a core function that restarted. `request` in `data` is the row that would have caused its arrival, and `cause` is the `Disconnected` or `Restarted` row |
+| `Failed` | The gNB [is off](scenarios.md#gnbs-that-fail) from now on. It is the cause of what the phones and the core make of it |
+| `Started` | The gNB was off, and starts again without its state |
+| `Disconnected` | The node and `peer` lost their association. Both get an `N2Lost`, which is no real message, except an AMF that restarts at that moment, and a gNB that is off. If `node` is the AMF, only it gets one: the gNB had failed, and is on again without a link |
+| `LostUnderWay` | A message to `peer` was lost with the association, or it had not left a node that restarted or failed: it still waited in the cell of that gNB, in that core function, or before a link with a [rate](scenarios.md#limits-of-the-network) that a fault or a lack of room kept it from. Or it reached a gNB that is off. `request` in `data` is the row that would have caused its arrival, and `cause` is the `Disconnected`, `Restarted` or `Failed` row |
 
 | `interface` | Between | Content |
 |---|---|---|
@@ -656,8 +660,8 @@ What differs from TS 28.552, or is easy to misread:
   it counts once. A request that comes after its own cancellation is dropped there too, and does not
   count at the new gNB. A copy of a request for a data session counts as a request, but the SMF
   answers only the first one.
-- **Lost packets are counted where they get lost**, by a full link or a [fault](scenarios.md#faults). A
-  packet that a fault made unreadable is lost too. The document counts missing numbers in the headers, which our packets
+- **Lost packets are counted where they get lost**, by a full link or a [fault](scenarios.md#faults), or because
+  their gNB is [off](scenarios.md#gnbs-that-fail). A packet that a fault made unreadable is lost too. The document counts missing numbers in the headers, which our packets
   don't have. Each packet that was sent counts once at most. If a fault makes a copy of it, what happens to the copy does
   not count. What comes to a UPF that has no room for it, or that restarts before it is its turn, is not lost on N3.
 - **A data session for a phone that is already gone** fails without a `SM.PDUSessionSetupFail`, though the document counts
