@@ -709,6 +709,7 @@ fn a_command_waits_for_the_phone() {
             phone,
             gnb,
             sessions: sessions.clone(),
+            hears: true,
         },
         Command::MoveSessions {
             phone,

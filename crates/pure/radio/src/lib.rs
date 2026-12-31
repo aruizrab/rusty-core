@@ -54,8 +54,10 @@ mod field;
 mod map;
 mod propagation;
 mod route;
+mod second;
 
 pub use a3::{A3Change, A3Event, A3Monitor};
 pub use map::{Cell, InvalidCell, Level, Position, RadioMap};
 pub use propagation::Environment;
 pub use route::{Area, Mobility, Route};
+pub use second::{SecondCellEvents, SecondCellMonitor, SecondCellReport};

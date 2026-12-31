@@ -155,7 +155,7 @@ fn packets_follow_the_phone_until_the_upf_says_that_there_are_no_more() {
     assert_eq!(bench.upf(first), [Did::Forwarded(OTHER_GNB, expected)]);
     assert_eq!(bench.lost(), []);
 
-    // The session does not have this flow any more.
+    // The other gNB did not ask for this flow, so the packet goes on in one that it wants.
     let did = bench.upf(packet_in(flow(2), FROM_UPF, 2));
     assert_eq!(did, [Did::Forwarded(OTHER_GNB, packet(THERE, 2))]);
     assert_eq!(bench.lost(), []);
@@ -166,15 +166,6 @@ fn packets_follow_the_phone_until_the_upf_says_that_there_are_no_more() {
     );
     assert_eq!(bench.upf(packet(FROM_UPF, 3)), [LOST]);
     assert_eq!(bench.lost(), [(PHONE, packets(1))]);
-}
-
-/// The session has this flow, so its packets do not go on in another one.
-#[test]
-fn a_flow_that_the_other_gnb_does_not_want_is_lost() {
-    let mut bench = with_session();
-    bench.phone(PHONE, BETTER);
-    xn(&mut bench, OTHER_GNB, wants(vec![flow(2)], Some(THERE)));
-    assert_eq!(bench.upf(packet(FROM_UPF, 1)), [LOST]);
 }
 
 /// The radio gives back what it had not sent when the phone left.
@@ -200,7 +191,7 @@ fn what_was_not_sent_follows_the_phone() {
         bench.send(PHONE, not_sent(flow(1), 1)),
         [Did::Forwarded(OTHER_GNB, expected)]
     );
-    // The session does not have this flow any more.
+    // The other gNB did not ask for this flow, so the packet goes on in one that it wants.
     let expected = TunnelDatagram {
         stands_for: Some(packets(10).into()),
         ..packet(THERE, 2)

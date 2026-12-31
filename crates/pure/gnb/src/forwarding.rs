@@ -26,7 +26,7 @@ use rusty_core_types::{PduSessionId, Qfi, Teid};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    Ctx, DataSession, DropReason, Event, Gnb, HandoverPath, Timer,
+    Ctx, DropReason, Event, Gnb, HandoverPath, Timer,
     user_plane::{Link, Sender},
 };
 
@@ -93,9 +93,6 @@ struct Away {
     /// The tunnel there.
     tunnel: Teid,
     flows: Vec<Qfi>,
-    /// The other flows of the session, whose packets it does not want. `None` if they are not known.
-    #[serde(default)]
-    unwanted: Option<Vec<Qfi>>,
     /// Whether the UPF sends nothing here, so that the end marker of the gNB before this one is the
     /// last thing to pass on.
     #[serde(default)]
@@ -111,21 +108,12 @@ struct Away {
 }
 
 impl Away {
-    /// The flow in which a packet goes on. Our choice, as for a phone that is here: packets of a flow that ended just
-    /// before go on in another one.
+    /// The flow in which a packet goes on. Our choice, as for a phone that is here: packets of other flows than the
+    /// other gNB asked for go on in one of these. Such a flow can have begun or ended just before.
     fn flow_for(&self, flow: Qfi) -> Option<Qfi> {
-        if self.flows.contains(&flow) {
-            return Some(flow);
-        }
-        let has_ended = (self.unwanted.as_ref()).is_some_and(|unwanted| !unwanted.contains(&flow));
-        self.flows.first().copied().filter(|_| has_ended)
+        let is_wanted = self.flows.contains(&flow);
+        (self.flows.first()).map(|other| if is_wanted { flow } else { *other })
     }
-}
-
-/// The flows of a session that are not among these.
-fn others(data: &DataSession, flows: &[Qfi]) -> Vec<Qfi> {
-    let all = data.flows.iter().map(|flow| flow.id);
-    all.filter(|flow| !flows.contains(flow)).collect()
 }
 
 /// Where another gNB wants the packets of a session.
@@ -379,7 +367,6 @@ impl Gnb {
                     to: (Link::Xn, gnb),
                     tunnel: teid,
                     flows: wanted.flows.clone(),
-                    unwanted: Some(others(data, &wanted.flows)),
                     ends_with_old: self.is_unused(id, session),
                     from_upf_there: None,
                     is_unused_there: false,
@@ -406,7 +393,6 @@ impl Gnb {
             to,
             tunnel,
             flows,
-            unwanted: None,
             ends_with_old,
             from_upf_there,
             is_unused_there: false,
@@ -460,7 +446,6 @@ impl Gnb {
                     phone: Some(phone),
                     to: (Link::N3, upf),
                     tunnel: teid,
-                    unwanted: Some(others(data, &flows)),
                     flows,
                     ends_with_old: self.is_unused(id, session),
                     from_upf_there: None,
