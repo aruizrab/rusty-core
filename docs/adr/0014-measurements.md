@@ -30,7 +30,8 @@ part of the checksum of a run, and a run of 100,000 phones has
   pre-defined interval" and does not say which. Without samples, there is nothing to choose or to
   miss.
 - **Zeros are written**, so that nobody has to guess whether a row is missing. A time without
-  anything to time has no value, and so no row.
+  anything to time has no value, and so no row. Failures by cause, handovers, and what a gNB refuses or loses begin
+  with the first one, because rows of zeros for every gNB cost too much (#1164).
 - **Prometheus gets a file in the OpenMetrics format** with the virtual time of each value. A simulated
   minute takes less than a second, so a server that asks every few seconds would miss nearly all of it.
   Prometheus can import such a file with its own tool, which CI does. A core that runs in real

@@ -127,9 +127,10 @@ The directory of a crate decides its rules, and CI enforces them.
 
 The web console is in `console`, in TypeScript. [Its readme](console/README.md) says how to work on it.
 
-A new crate copies the manifest of a neighbor. In a pure crate, use `alloc` for
-`Vec`, `String` and `BTreeMap`, `SmallMap` from `types` for the few things that each
-phone has, and turn off the default features of dependencies that need `std`. Code
+A new crate copies the manifest of a neighbor. Import `BTreeMap` and `BTreeSet` from
+`rusty_core_types::collections` everywhere, because they [have less code](docs/performance.md#a-map-of-our-own).
+Clippy refuses those of the standard library. In a pure crate, use `alloc` for `Vec` and
+`String`, and turn off the default features of dependencies that need `std`. Code
 must not vary by platform or build type. Unit tests may use the standard library
 after `#[cfg(test)] extern crate std;`. Pure crates depend only on `types`, `codec`,
 `crypto`, `node` and `radio`, never on each other's functions or on a runtime.

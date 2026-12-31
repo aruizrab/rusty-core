@@ -16,6 +16,9 @@ disallowed-types = [
   { path = "std::hash::RandomState", reason = "differs between runs; use `BTreeMap` or `BTreeSet`" },
   { path = "std::collections::HashMap", reason = "its order differs between runs; use `BTreeMap`" },
   { path = "std::collections::HashSet", reason = "its order differs between runs; use `BTreeSet`" },
+  # Each pair of types brings its own code, and the browser downloads all of it.
+  { path = "std::collections::BTreeMap", reason = "use `rusty_core_types::collections::BTreeMap`, which has less code" },
+  { path = "std::collections::BTreeSet", reason = "use `rusty_core_types::collections::BTreeSet`, which has less code" },
 ]
 
 disallowed-methods = [

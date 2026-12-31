@@ -166,6 +166,6 @@ impl Hook<AnyNode> for Between {
     }
 
     fn report(&mut self) -> Vec<Report<Event>> {
-        self.measurements.report()
+        self.measurements.report(&mut self.limits)
     }
 }
