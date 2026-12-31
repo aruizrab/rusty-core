@@ -196,6 +196,8 @@ token can make every call. So the program that runs the agent makes the calls, a
   only the simulation knows then: the message `Silence` on the radio, the timer of the gNB with that name, and at the same moment what
   the cell and the gNB do because of it, such as `Returned` and `Free` for messages that still waited. So a cell can be `Full` twice
   in a row
+- the messages `Silence` and `Signal` from a gNB, which tell phones that it is off or on again when it
+  [fails](scenarios.md#gnbs-that-fail). What the phones then do stays, such as their timer `Silence`, which is T310
 - every `label`, and the `steps` in the `data` of `limit`, `received` and `lost`, which are the names of the steps that hold for a limit
 - a `cause` that is left out itself. Instead, it has the last one before that which is not, if there is any. A node that starts and
   a [measurement](datasets.md#measurements) have none
@@ -214,7 +216,8 @@ starts again, a phone that sends nonsense. These also tell something:
   a phone sends, and how often, stays visible.
 - **The state of phones.** `ListNodes` shows what each phone knows about itself, and a run counts `registered_phones` and `data_sessions` in
   the same way. So a phone that vanished is missing there at once, while the network still counts it. Leave both out for an agent
-  that should only see what the network sees.
+  that should only see what the network sees. In the same way, `ListNodes` shows at once that a gNB failed, as not `ready` and without
+  phones, and `ready_gnbs` leaves it out, while the AMF notices it only after 20 seconds.
 - **`Step`.** It also stops at events that are left out, and the `time_ns` of the run says when they happen. So `Step` with `steps: 1`
   shows when each fault begins and ends. If your agent should not see that, let it move time only with `until_ns`.
 - **The hash and the seed** in the state of a run. They say nothing by themselves, but whoever has the file of the scenario can tell that

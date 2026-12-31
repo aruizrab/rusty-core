@@ -4,6 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::{fmt, net::Ipv4Addr};
 
 use rusty_core_codec::{nas::sm::PduAddress, traffic::Amount};
+use rusty_core_gnb::Gnb;
 use rusty_core_node::NodeId;
 use rusty_core_types::{Gather as _, PduSessionId};
 use rusty_core_ue::{Phone, TrafficCounts};
@@ -101,9 +102,19 @@ impl fmt::Display for Missing {
     }
 }
 
+/// The names of the gNBs that are on, as this one is, and to which it should have a connection over Xn.
+fn missing_neighbors(simulation: &Simulation, id: NodeId, gnb: &Gnb) -> Option<String> {
+    let Simulation { sim, names, .. } = simulation;
+    let missing = gnb.missing_xn();
+    let missing = missing.filter(|&other| !sim.is_off(id) && !sim.is_off(other));
+    let missing: Vec<_> = missing.map(|other| name(names, other)).collect();
+    (!missing.is_empty()).then(|| missing.join(", "))
+}
+
 fn outcome(simulation: &Simulation) -> (Totals, Vec<String>) {
     let Simulation { sim, names, .. } = simulation;
     let expected = simulation.expected();
+    let timeline = &sim.hook().timeline;
     let mut totals = Totals::default();
     let in_core = simulation.sessions_in_core();
     let mut sessions = BTreeSet::new();
@@ -114,14 +125,12 @@ fn outcome(simulation: &Simulation) -> (Totals, Vec<String>) {
         match node {
             AnyNode::Gnb(gnb) => {
                 totals.gnbs += 1;
-                totals.connected += u32::from(gnb.is_ready());
-                if !gnb.is_ready() {
+                totals.connected += u32::from(gnb.is_ready() && !sim.is_off(id));
+                // A scenario that ends before the gNB is back wants it so.
+                if !gnb.is_ready() && !timeline.is_cut_off(id) {
                     failed.push(format!("{} is not connected to the core", name()));
                 }
-                let missing = gnb.missing_xn().map(|other| self::name(names, other));
-                let missing: Vec<_> = missing.collect();
-                if !missing.is_empty() {
-                    let others = missing.join(", ");
+                if let Some(others) = missing_neighbors(simulation, id, gnb) {
                     failed.push(format!("{} is not connected over Xn to {others}", name()));
                 }
             }
@@ -129,7 +138,10 @@ fn outcome(simulation: &Simulation) -> (Totals, Vec<String>) {
                 totals.phones += 1;
                 let is_registered = simulation.is_registered(phone);
                 totals.registered += u32::from(is_registered);
-                let is_predictable = !expected.unpredictable.contains(&id);
+                // Nobody can say when the core gives up a phone that hears no gNB.
+                let own_gnb = phone.noticed_gnbs().next();
+                let has_cell = !own_gnb.is_some_and(|gnb| sim.is_off(gnb));
+                let is_predictable = has_cell && !expected.unpredictable.contains(&id);
                 match (is_registered, expected.registered.contains(&id)) {
                     _ if !is_predictable => {}
                     (false, true) if phone.is_registered() => {
@@ -140,6 +152,9 @@ fn outcome(simulation: &Simulation) -> (Totals, Vec<String>) {
                     (true, true) | (false, false) => {}
                 }
                 let open = phone.data_sessions().filter(|_| is_registered);
+                if !is_predictable {
+                    sessions.extend(expected.sessions_of(id));
+                }
                 for (session, _) in open {
                     let is_known = in_core.contains(&(phone.supi(), session));
                     totals.sessions += usize::from(is_known);

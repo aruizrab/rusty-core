@@ -75,7 +75,7 @@ impl Apparent {
                 if is_silence {
                     self.vanishes = Some(event.time);
                 }
-                is_hidden |= *to == TIMELINE || is_silence;
+                is_hidden |= *to == TIMELINE || is_silence || is_signal(*message);
                 self.hidden.sent(id, is_hidden.then_some(seen));
             }
             EventKind::TimerSet { timer, .. } => {
@@ -121,7 +121,10 @@ impl Apparent {
                 is_hidden = true;
                 let shown = match effect {
                     // They strike a node, because of a step.
-                    FaultEffect::Restarted | FaultEffect::Disconnected { .. } => None,
+                    FaultEffect::Restarted
+                    | FaultEffect::Failed
+                    | FaultEffect::Started
+                    | FaultEffect::Disconnected { .. } => None,
                     _ => seen,
                 };
                 self.hidden
@@ -153,7 +156,9 @@ pub fn apparent_data(kind: &str, data: &str) -> Option<String> {
 fn is_from_scenario(input: &Input<Observed<'_, Message>, &Timer>) -> bool {
     match input {
         Input::Start => false,
-        Input::Message { from, message } => *from == TIMELINE || is_silence(*message),
+        Input::Message { from, message } => {
+            *from == TIMELINE || is_silence(*message) || is_signal(*message)
+        }
         Input::Timer(timer) => is_of_scenario(timer),
     }
 }
@@ -162,6 +167,14 @@ fn is_from_scenario(input: &Input<Observed<'_, Message>, &Timer>) -> bool {
 /// message, but has to notice by itself that it hears nothing.
 fn is_silence(message: Observed<'_, Message>) -> bool {
     matches!(message.with_keys(), Message::Uplink(gnb::Uplink::Silence))
+}
+
+/// Whether it tells a phone that its gNB is off or on again. A real phone gets no such message, but notices by itself.
+fn is_signal(message: Observed<'_, Message>) -> bool {
+    matches!(
+        message.with_keys(),
+        Message::Downlink(gnb::Downlink::Silence | gnb::Downlink::Signal)
+    )
 }
 
 /// Whether the timer runs because a phone misbehaves, or since it vanished.

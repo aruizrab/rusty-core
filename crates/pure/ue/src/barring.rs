@@ -14,7 +14,7 @@ use core::{num::NonZeroU16, time::Duration};
 
 use rusty_core_codec::nas::GmmCause;
 
-use crate::{Ctx, Deregistered, Downlink, Event, Occasion, Phone, State, Timer};
+use crate::{Ctx, Deregistered, Downlink, Event, Occasion, Phone, Reach, State, Timer};
 
 /// T3346 runs for at least this time if nobody can trust what the network said (TS 24.008 table 11.3a).
 const SHORTEST: Duration = Duration::from_mins(15);
@@ -97,7 +97,7 @@ impl Phone {
     fn start_waiting_for_room(&mut self, seconds: u8, ctx: &mut Ctx<'_>) {
         self.stop_waiting_for_room(ctx);
         let after = Duration::from_secs(seconds.into());
-        self.no_room = Some(ctx.set_timer(after, Timer::NoRoom));
+        self.reach = Reach::Full(ctx.set_timer(after, Timer::NoRoom));
         ctx.emit(|| Event::NoRoom { after });
     }
 
@@ -121,28 +121,36 @@ impl Phone {
     }
 
     pub(crate) fn stop_waiting_for_room(&mut self, ctx: &mut Ctx<'_>) {
-        if let Some(timer) = self.no_room.take() {
+        if let Reach::Full(timer) = self.reach {
             ctx.cancel_timer(timer);
+            self.reach = Reach::Open;
         }
     }
 
-    /// Whether the phone, which has no connection, may not ask for one. One that moves looks for a better
-    /// gNB first, as it does whenever it connects.
+    /// Whether the phone, which has no connection, may not ask for one, or there is no gNB to ask. One that
+    /// moves looks for a better gNB first, as it does whenever it connects.
     pub(crate) fn has_to_wait_for_room(&mut self, ctx: &mut Ctx<'_>) -> bool {
-        if self.no_room.is_none() {
+        let is_full = matches!(self.reach, Reach::Full(_));
+        if !is_full && !ctx.is_off(self.gnb) {
+            self.has_cell(ctx);
             return false;
         }
         let before = self.gnb;
-        self.choose_gnb(ctx.now());
-        if self.gnb == before {
+        self.choose_gnb(ctx);
+        if ctx.is_off(self.gnb) {
+            self.lose_cell(ctx);
+            return true;
+        }
+        if is_full && self.gnb == before {
             return true;
         }
         self.stop_waiting_for_room(ctx);
+        self.has_cell(ctx);
         false
     }
 
-    /// The phone may connect again, and does what it could not do before.
-    pub(crate) fn try_again_for_room(&mut self, ctx: &mut Ctx<'_>) {
+    /// The phone may connect again, or can, and does what it could not do before.
+    pub(crate) fn try_again(&mut self, ctx: &mut Ctx<'_>) {
         self.stop_waiting_for_room(ctx);
         self.do_what_had_to_wait(ctx);
     }
