@@ -51,6 +51,9 @@ struct Pending {
 struct RadioSession {
     /// Whether the gNB has the session, going by its answers.
     is_there: bool,
+    /// Whether the gNB has it since the phone moved there, and it was not set up anew after that.
+    #[serde(default)]
+    came_along: bool,
     /// In the order in which they were sent.
     pending: VecDeque<Pending>,
     /// What sets the session up again once the gNB has confirmed that it let go of it.
@@ -91,6 +94,7 @@ impl RadioSessions {
         for session in sessions {
             let there = RadioSession {
                 is_there: true,
+                came_along: true,
                 ..RadioSession::default()
             };
             radio.insert(*session, there);
@@ -140,8 +144,10 @@ impl RadioSessions {
             since: now,
             set_up: None,
         });
-        if task == Task::Release {
-            radio.next = None;
+        match task {
+            Task::SetUp => radio.came_along = false,
+            Task::Modify => {}
+            Task::Release => radio.next = None,
         }
         self.sessions.insert(session, radio);
     }
@@ -245,6 +251,13 @@ impl RadioSessions {
         self.sessions
             .get(&session)
             .is_some_and(RadioSession::is_set_up)
+    }
+
+    /// Whether the gNB still has the session with which the phone moved there. Another one can have
+    /// the same number.
+    pub(crate) fn still_has(&self, session: PduSessionId) -> bool {
+        let radio = self.sessions.get(&session);
+        radio.is_some_and(|radio| radio.came_along && radio.is_set_up())
     }
 
     /// Records an answer of the gNB. Returns who wants to know it, and which message of the SMF it

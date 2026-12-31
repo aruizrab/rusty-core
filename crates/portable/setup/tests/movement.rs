@@ -1224,7 +1224,8 @@ stop: {at: 30s}
 }
 
 /// Issue #507. A slow link to the AMF has a gNB ask twice to switch a path. The second request must
-/// not bring a phone back that has moved on, or take a session away that is newer than the request.
+/// not bring a phone back that has moved on, or take a session away that is newer than the request. The
+/// same goes for a copy that comes when the number of a session belongs to a newer one.
 #[test]
 fn a_late_request_does_not_bring_a_phone_back() {
     let scenario = |delay: &str, steps: &str| {
@@ -1267,8 +1268,23 @@ stop: {{at: 120s}}
   open: {at: 44s, who: bus, do: open_session, session: 2}
   ping: {at: 60s, who: bus, do: ping, session: 2, every: 10s, times: 2}
 ";
+    let anew = "  copy:
+    at: 40s
+    for: 1ms
+    who: {interface: n2, from: east, to: amf}
+    do: duplicate
+    by: 6s
+  close: {at: 42s, who: bus, do: close_session}
+  open: {at: 44s, who: bus, do: open_session}
+  ping: {at: 60s, who: bus, do: ping, every: 10s, times: 2}
+";
     let slow = ", limits: {links: {n2: {delay: 2s}}}";
-    for (yaml, last) in [(scenario(slow, on), "north"), (scenario("", open), "east")] {
+    let scenarios = [
+        (scenario(slow, on), "north"),
+        (scenario("", open), "east"),
+        (scenario("", anew), "east"),
+    ];
+    for (yaml, last) in scenarios {
         let mut simulation = Simulation::new(&Scenario::parse(&yaml).unwrap()).unwrap();
         let mut log = Handovers::default();
         let end = Time::ZERO.after(Duration::from_secs(120));

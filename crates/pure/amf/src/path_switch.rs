@@ -118,11 +118,11 @@ impl Amf {
         }
     }
 
-    /// Whether the AMF can answer a gNB again that has the phone already: it still has one of these
-    /// sessions, and does not send the phone on.
+    /// Whether the AMF can answer a gNB again that has the phone already: it still has one of the
+    /// sessions with which the phone came, and does not send the phone on.
     fn can_confirm(&mut self, id: AmfUeNgapId, sessions: &[PduSessionId]) -> bool {
         let radio = self.phones.radio(id);
-        let has_one = radio.is_some_and(|radio| sessions.iter().any(|it| radio.is_set_up(*it)));
+        let has_one = radio.is_some_and(|radio| sessions.iter().any(|it| radio.still_has(*it)));
         has_one && self.phones.handover(id).is_none()
     }
 
@@ -151,14 +151,14 @@ impl Amf {
         let mut released = Vec::new();
         if old.is_some_and(|old| (old.gnb, old.ran_id) == (connection.gnb, connection.ran_id)) {
             // The gNB asks again. What has changed since the first time holds.
-            let there = self.phones.radio(id).map(|radio| radio.set_up());
-            let there = there.unwrap_or_default();
-            let all = core::mem::take(&mut request.sessions).into_iter();
-            let (known, gone) = all.partition(|item| there.contains(&item.session));
-            request.sessions = known;
-            let gone: Vec<SessionItem> = gone;
-            let gone = gone.into_iter().map(|item| item.session);
-            released.extend(gone.filter_map(|session| not_switched(session, UNSPECIFIED)));
+            // A session that was set up anew is left out, because its tunnel is newer than the
+            // request can be.
+            if let Some(radio) = self.phones.radio(id) {
+                let is_gone = |item: &&SessionItem| !radio.is_set_up(item.session);
+                let gone = request.sessions.iter().filter(is_gone);
+                released.extend(gone.filter_map(|it| not_switched(it.session, UNSPECIFIED)));
+                request.sessions.retain(|it| radio.still_has(it.session));
+            }
         } else {
             self.move_connection((id, supi), connection, &mut request, ctx);
         }

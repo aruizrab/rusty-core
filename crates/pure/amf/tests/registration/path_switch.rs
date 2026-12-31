@@ -30,7 +30,8 @@ use rusty_core_crypto::{
 
 use crate::{
     data_sessions::{
-        FIRST, SECOND, answer_update, items, later, open, session, transfer, transferred, update,
+        FIRST, SECOND, answer_update, items, later, offer, open, session, transfer, transferred,
+        update,
     },
     handover::{
         NEW_RAN_ID, answer_all, for_gnb, not_delivered, prepare, repeated, required, target,
@@ -730,6 +731,15 @@ fn a_repeated_request_only_confirms() {
         Some(vec![released(6, UNSPECIFIED)])
     );
     // There is nothing to confirm, which is no reason to lose the phone.
+    let log = network.n2_from(OTHER_GNB, moved(&network, &[6], &[]));
+    ignored(&log);
+    // A new session has the number, with another tunnel than the request says. It stays as it is.
+    offer(&mut network, 6);
+    let again = network.n2_from(OTHER_GNB, moved(&network, &[5, 6], &[]));
+    assert_eq!(asked(&again), [(FIRST, Some(switch(5)), None)]);
+    let log = answer_all(&mut network, &again, [done(1)]);
+    assert_eq!(acknowledged(&log).switched.as_ref().map(Vec::len), Some(1));
+    assert_eq!(acknowledged(&log).released, None);
     let log = network.n2_from(OTHER_GNB, moved(&network, &[6], &[]));
     ignored(&log);
 
