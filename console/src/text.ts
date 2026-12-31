@@ -70,6 +70,7 @@ export function sentence(run: Run, row: number): string {
     case kinds.timer_expired:
       return `The timer ${name} of ${node} runs out`;
     case kinds.reported:
+      if (name === "Changed" && run.roles[run.node[row] as number] === "timeline") return "Somebody changes the run";
       return `${node} reports ${name}`;
     case kinds.fault:
       if (run.message[row] === OUTSIDE) return `A fault strikes a message of ${node} outside of the open part: ${name}`;

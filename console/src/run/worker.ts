@@ -11,6 +11,7 @@ export type Request = { number: number } & (
   | { do: "load"; part: Part }
   | { do: "begin" }
   | { do: "append"; answer: Uint8Array }
+  | { do: "cut"; events: number }
   | { do: "finish" }
   | { do: "content"; place: number }
   | { do: "capture"; messages: Messages }
@@ -41,6 +42,9 @@ addEventListener("message", async ({ data: request }: MessageEvent<Request>) => 
     } else if (request.do === "append") {
       if (!live) throw new Error("No core is connected.");
       answer({ number, result: live.append(request.answer) });
+    } else if (request.do === "cut") {
+      live?.cut(request.events);
+      answer({ number, result: null });
     } else if (request.do === "finish") {
       if (live) live.goesOn = false;
       answer({ number, result: null });

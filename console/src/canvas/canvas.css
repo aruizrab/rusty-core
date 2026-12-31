@@ -233,8 +233,16 @@
   stroke-width: 1.5;
 }
 
-.strike path {
+.strike path,
+.trap path {
   fill: var(--fault);
+}
+
+.trap circle {
+  fill: var(--plate);
+  stroke: var(--fault);
+  stroke-dasharray: 4 3;
+  stroke-width: 2;
 }
 
 .sheet .strike text {
@@ -639,6 +647,40 @@
 
 .window .says:empty {
   display: none;
+}
+
+.window .break {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding: 8px;
+  border-top: 1px solid var(--line);
+}
+
+/* It takes the place of the list. */
+.window:has(.break) {
+  height: auto;
+  max-height: calc(100% - 20px);
+  resize: none;
+}
+
+.window:has(.break) .rows {
+  display: none;
+}
+
+.window .break {
+  overflow: hidden auto;
+}
+
+.window .break select {
+  width: auto;
+  max-width: 100%;
+}
+
+.window .break p {
+  flex: 1 0 100%;
+  margin: 0;
 }
 
 .window .rows {

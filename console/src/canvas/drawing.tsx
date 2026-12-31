@@ -1,5 +1,6 @@
 import { type Signal, useSignal } from "@preact/signals";
 import { useLayoutEffect, useMemo, useRef } from "preact/hooks";
+import type { Armed, Deed, Line, Wish } from "../core/faults.ts";
 import type { Capture, Messages } from "../run/capture.ts";
 import { partOfAll } from "../run/parts.ts";
 import { kindNumber as kinds, NONE, type Run } from "../run/run.ts";
@@ -12,7 +13,7 @@ import { fitWithWords, roomFor, wordsAt } from "./fit.ts";
 import { useFrom } from "./follow.ts";
 import { linesNow, linksOfPhones, strikesNow } from "./lines.ts";
 import { Aside, Away, Coverage, Crowd, Legend } from "./map.tsx";
-import { Grips, MarkOf, Now, nameAt, STILL, Struck, Wire } from "./marks.tsx";
+import { Grips, MarkOf, Now, nameAt, STILL, Struck, Trap, Wire } from "./marks.tsx";
 import { nearest } from "./nearest.ts";
 import { type Link, linkKey, type Mark, type Network, network, plan } from "./network.ts";
 import { changesOf, Past, type Status, statusOf } from "./past.ts";
@@ -22,6 +23,17 @@ import { isForFingers } from "./touch.ts";
 import { Tools, useSheet, useView } from "./view.tsx";
 import { phonesOnMap } from "./where.ts";
 import { Windows } from "./windows.tsx";
+
+/** What people can do in a run. */
+export interface Hands {
+  /** What can be done to a node. */
+  deeds: (run: Run, node: number) => Deed[];
+  onDeed: (deed: Deed) => void;
+  /** Lets messages on a line go wrong. */
+  onBreak: (line: Line, wish: Wish) => void;
+  /** The faults that people set. */
+  armed: Armed[];
+}
 
 export interface NetworkProps {
   play: Play;
@@ -35,6 +47,8 @@ export interface NetworkProps {
   onProcedure?: (row: number) => void;
   /** Makes a file of messages. Without it, the lines do not open. */
   onSave?: (messages: Messages) => Promise<Capture>;
+  /** For a run in which people can do something. */
+  hands?: Hands | undefined;
   /** The open windows, for a page that takes the canvas away for a while. */
   windows?: Signal<Open[]>;
   /** On a page with more than this, the wheel and a finger that goes up or down scroll the page. */
@@ -52,6 +66,7 @@ export function NetworkCanvas({
   onChoose,
   onProcedure,
   onSave,
+  hands,
   windows: kept,
   isPart = false,
 }: NetworkProps) {
@@ -341,6 +356,12 @@ export function NetworkCanvas({
             />
           ))}
           <Away marks={marks} />
+          {hands?.armed
+            .filter(({ from, until }) => from <= seen && seen < until)
+            .map(({ from, ends, title }) => {
+              const key = linkKey(...(ends.map((node) => onMap.markOf[node]) as [number, number]));
+              return <Trap key={from} at={placeOfStrike(marks, links, key)} title={title} />;
+            })}
           {Array.from(strikesNow(net.marks, past.strikes), ([key, strike]) => (
             <Struck
               key={key}
@@ -392,6 +413,8 @@ export function NetworkCanvas({
           play={play}
           onPick={pick}
           onShow={onProcedure ?? onChoose}
+          deeds={active.isGroup ? [] : (hands?.deeds(run, active.nodes[0] as number) ?? [])}
+          onDeed={hands?.onDeed}
           onHeight={(height) => {
             cardHeight.value = height;
           }}
@@ -412,6 +435,7 @@ export function NetworkCanvas({
           room={size.value}
           onChoose={onChoose}
           onSave={onSave}
+          onBreak={hands?.onBreak}
           onClosed={({ key }) => {
             const line = links.find(({ a, b }) => keyOf(marks[a] as Mark, marks[b] as Mark) === key);
             box.current?.querySelector<SVGElement>(line ? `[data-line="${line.key}"]` : ".grip")?.focus();

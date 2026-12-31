@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { describe, it } from "node:test";
-import { boardOf, gnbAt, keyOf, placeAt, positionAt, problemsIn, scaleOf } from "./board.ts";
-import { addGnb, addGroup, addPhone, addPlaced, EMPTY, type Piece, read } from "./scenario.ts";
+import { boardOf, gnbAt, keyOf, placeAt, positionAt, problemsIn, reachOf, scaleOf } from "./board.ts";
+import { addGnb, addGroup, addPhone, addPlaced, EMPTY, move, type Piece, read } from "./scenario.ts";
 
 const { core: CORE } = read(EMPTY);
 const gnb = (name: string, x?: number, y = 0): Piece => ({
@@ -113,6 +114,20 @@ describe("the board of a scenario", () => {
       assert.deepEqual(positionAt(scale, placeAt(scale, position)), position);
     }
     assert.deepEqual(positionAt(scale, [1e7, 1e7]), { x: 100_000, y: -100_000 }, "the core takes nothing further");
+    // All of a ground fits, also that of a group which gets one now.
+    const far: Place = [1e7, -1e7];
+    assert.deepEqual(positionAt(scale, far, reachOf({ kind: "groups" })), { x: 99_900, y: 99_900 });
+    const moving = readFileSync(new URL("../../../examples/scenarios/moving-phones.yaml", import.meta.url), "utf8");
+    for (const name of ["walkers", "bus"]) {
+      const find = (text: string) => read(text).pieces.find((one) => one.name === name) as Piece;
+      const at = positionAt(scale, far, reachOf(find(moving)));
+      const places = find(move(moving, name, at)).ground?.places ?? [];
+      assert.deepEqual(
+        [Math.max(...places.map(({ x }) => x)), Math.max(...places.map(({ y }) => y))],
+        [1e5, 1e5],
+        name,
+      );
+    }
     const [, south] = placeAt(scale, { x: 0, y: 0 });
     const [, north] = placeAt(scale, { x: 0, y: 100 });
     assert.ok(north < south);

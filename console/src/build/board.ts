@@ -1,6 +1,6 @@
 // Where everything of a scenario stands while people build it, in the units of the canvas.
 import { type Link, linkKey, type Mark, type Place, placesOf } from "../canvas/network.ts";
-import { type Core, FURTHEST, type Piece, type Position } from "./scenario.ts";
+import { AROUND, type Core, FURTHEST, type Piece, type Position } from "./scenario.ts";
 
 /** How meters become places on the canvas. North is up. */
 export interface Scale {
@@ -48,10 +48,21 @@ export const placeAt = ({ middle, perMeter }: Scale, { x, y }: Position): Place 
   MIDDLE[1] - (y - middle.y) * perMeter,
 ];
 
-export const positionAt = ({ middle, perMeter }: Scale, [x, y]: Place): Position => ({
-  x: within(Math.round(middle.x + (x - MIDDLE[0]) / perMeter), 0, FURTHEST),
-  y: within(Math.round(middle.y - (y - MIDDLE[1]) / perMeter), 0, FURTHEST),
+/** What reaches further than one point stays so far from the end that all of it fits. */
+export const positionAt = ({ middle, perMeter }: Scale, [x, y]: Place, reach: Position = { x: 0, y: 0 }): Position => ({
+  x: within(Math.round(middle.x + (x - MIDDLE[0]) / perMeter), 0, FURTHEST - reach.x),
+  y: within(Math.round(middle.y - (y - MIDDLE[1]) / perMeter), 0, FURTHEST - reach.y),
 });
+
+/** How far the phones of something are from its middle at most. A group without a ground gets one when it gets a place. */
+export function reachOf({ kind, ground }: Pick<Piece, "kind" | "ground">): Position {
+  if (!ground) return kind === "groups" ? { x: AROUND, y: AROUND } : { x: 0, y: 0 };
+  const half = (axis: "x" | "y") => {
+    const all = ground.places.map((place) => place[axis]);
+    return (Math.max(...all) - Math.min(...all)) / 2;
+  };
+  return { x: half("x"), y: half("y") };
+}
 
 /** How the functions of the core reach each other, as runs show it, but for the UPFs. */
 const CORE: readonly (readonly [string, string, Link["on"][number]])[] = [

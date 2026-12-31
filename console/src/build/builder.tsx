@@ -21,6 +21,7 @@ import {
   placeAt,
   positionAt,
   problemsIn,
+  reachOf,
   scaleOf,
 } from "./board.ts";
 import type { Draft } from "./drafts.ts";
@@ -203,13 +204,14 @@ export function Builder({ name, history, dress }: Draft) {
       // Its mark can be beside its place, so only how far it went counts. But what somebody takes further is where it is
       // dropped.
       const [x, y] = placeAt(scale, element.position);
-      const to = positionAt(scale, [x + byX, y + byY]);
+      const to = positionAt(scale, [x + byX, y + byY], reachOf(element));
       apply((now) => move(now, element.name, to));
       return;
     }
     const gnb = element && !scale && usesGnb(element) ? gnbAt(board, at) : undefined;
     if (element && gnb !== undefined) apply((now) => connect(now, element.name, gnb));
-    else if (element && scale && isPlaced(element)) apply((now) => move(now, element.name, positionAt(scale, at)));
+    else if (element && scale && isPlaced(element))
+      apply((now) => move(now, element.name, positionAt(scale, at, reachOf(element))));
     else moved.value = new Map(moved.value).set(key, at);
   };
 
@@ -221,7 +223,8 @@ export function Builder({ name, history, dress }: Draft) {
     const onto = at && usesGnb({ kind }) && !isOnMap ? gnbAt(board, at) : undefined;
     const near = selected.value?.startsWith("gnbs ") ? elementOf(selected.value)?.name : undefined;
     const gnb = onto ?? (at ? nearestGnb(board.marks, at) : near) ?? gnbs.at(-1);
-    const position = scale && positionAt(scale, at ?? (kind === "gnbs" ? besideAll(board.marks) : beside(board, gnb)));
+    const spot = at ?? (kind === "gnbs" ? besideAll(board.marks) : beside(board, gnb));
+    const position = scale && positionAt(scale, spot, reachOf({ kind }));
     const isDone = apply((now) => {
       const made =
         kind === "gnbs"

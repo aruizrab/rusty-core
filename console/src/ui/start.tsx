@@ -3,13 +3,21 @@ import { useEffect, useRef } from "preact/hooks";
 import { type Dataset, datasetsIn, type Found } from "../run/files.ts";
 import type { About, Part } from "../run/load.ts";
 import { LIMIT, SEARCHED } from "../run/run.ts";
-import { close, openDataset, openPart, problem, screen } from "../state.ts";
+import { close, openDataset, openPart, problem, runSaved, screen } from "../state.ts";
 import { count, duration } from "../text.ts";
 import { Scenarios } from "./scenarios.tsx";
 
 const EXAMPLE = "example";
+/** In octets. The core takes no scenario that has more. */
+const MOST_SAVED = 1 << 22;
 
 function openFound(files: Found[]): void {
+  const [only] = files;
+  if (only && files.length === 1 && only.file.name.endsWith(".json") && only.file.name !== "manifest.json") {
+    if (only.file.size > MOST_SAVED) problem.value = `${only.file.name} is too large for a saved run.`;
+    else void runSaved(only.file.name.replace(/(\.run)?\.json$/, ""), () => only.file.text());
+    return;
+  }
   const datasets = datasetsIn(files);
   const [first] = datasets;
   if (!first) {
@@ -127,7 +135,8 @@ export function Start() {
       <h2>Open a recorded run</h2>
       <p>
         See what happened to a phone, message by message, and why. A run is the directory that the command{" "}
-        <code>sim</code> or <code>run</code> writes. You can also drop it here.
+        <code>sim</code> or <code>run</code> writes. You can also drop it here. A run of this page that you saved opens
+        again with <i>Choose files</i>.
       </p>
       <div class="choices">
         <Pick label="Choose a directory" directory />
