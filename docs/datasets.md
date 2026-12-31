@@ -471,6 +471,8 @@ other, and rows of the kind `limit` say what happens because of that. `limit` in
 While steps with [`change_limits`](scenarios.md#limits-that-change) hold for the limit, `steps` in `data` has their
 names. If one of them is a fault, the rows `Dropped`, `SentAgain`, `Full` and `Free` have its [label](#labels).
 
+[Measurements](#measurements) say how busy each limit was and how long its queue.
+
 There is no row for each message that waits. Instead, `data` in the row where it arrives has `waited`: for how many
 nanoseconds, for each limit. That is the time that it lost to others, and not what it takes alone. `steps` names the steps that held for these
 limits. This alone gives no label.
@@ -605,7 +607,7 @@ At the end of each, the [table](#events) gets a row for each measurement:
 | `time_ns` | The end of the interval |
 | `node`, `name` | What is measured, see below |
 | `cause` | The last event that changed the value. For a maximum, the one that reached it |
-| `data` | `value`, the length of the interval as `interval_ns`, and for some `slice` or `cause` |
+| `data` | `value`, the length of the interval as `interval_ns`, and for some `slice`, `cause` or `limit` |
 
 The Parquet file is much faster to read for this than a JSONL file. This gives the registered phones
 over time:
@@ -634,6 +636,8 @@ FROM 'runs/first/events.parquet' WHERE name = 'RM.RegisteredSubNbrMean' ORDER BY
 | `RRC.ConnMean`, `RRC.ConnMax` | §5.1.1.4.1, §5.1.1.4.2 | Phones that are connected to this gNB. Those that [rest](#phones-that-rest) are not |
 | `RRC.ConnEstabFailCause.NetworkReject` | §5.1.1.15.3 | Phones that this gNB turned away, for example because it [has no room](#limits) |
 | `SM.PDUSessionSetupFail` | §5.1.1.5.3 | Data sessions that this gNB could not serve, by `cause` |
+| `RRU.PrbTotDl`, `RRU.PrbTotUl` | §5.1.1.2.1, §5.1.1.2.2 | How much of its cell this gNB used, to phones and from them, in percent. Only if the cell has a [limit](scenarios.md#limits-of-the-network) in this direction |
+| `DRB.AirIfDelayDl` | §5.1.1.1.1 | How long it took until a user packet was sent to its phone, on average, in tenths of a millisecond. Only if the cell has a limit in this direction |
 | `MM.HoPrepInterReq` | §5.1.1.6.1.1 | [Handovers](scenarios.md#movement) that this gNB asked for, over Xn or N2 |
 | `MM.HoPrepInterSucc` | §5.1.1.6.1.2 | Those that the other gNB agreed to |
 | `MM.HoPrepInterFail` | §5.1.1.6.1.3 | Those that were refused or given up before the phone left, by `cause` |
@@ -645,12 +649,25 @@ FROM 'runs/first/events.parquet' WHERE name = 'RM.RegisteredSubNbrMean' ORDER BY
 | `MM.HoExeInterFail` | §5.1.1.6.1.9 | Those whose connection ended here for another reason, by `cause` |
 | `MM.HoExeInterReq.TimeMean`, `MM.HoExeInterReq.TimeMax` | §5.1.1.6.1.10, §5.1.1.6.1.11 | Milliseconds from telling the phone to go until this gNB may forget it. After a handover through the AMF, that is a second after the phone arrived, so that no packet gets lost |
 
+TS 28.552 has nothing for queues, so these names are our own. Every cell, link and function has them that has a
+[limit](scenarios.md#limits-of-the-network) for which something can wait, so not for a `delay` alone, a `time` with
+`at_once: none`, or the number of `phones` in a cell, which `RRC.ConnMax` and `NetworkReject` are about. `limit` in
+`data` says which one it is, with the names of [these rows](#limits), and on a link, `peer` is the receiver:
+
+| `name` | Counts |
+|---|---|
+| `Limit.Use` | How much of what the link or function can do it did, in percent. For a function, that is how many messages it handled at once. A cell has `RRU.PrbTotDl` and `RRU.PrbTotUl` instead |
+| `Limit.QueueMean`, `Limit.QueueMax` | Octets that were there and not completely through, with those that were being sent. In a function, messages that waited |
+| `Limit.WaitMean`, `Limit.WaitMax` | Microseconds that a packet or message lost to others, without what it takes alone. In a cell, only user packets count |
+| `Limit.Dropped` | Packets or messages that found no room and were lost. Signaling on N2 and Xn never is, it has rows [`SentAgain`](#limits) |
+
 What happens at the end of an interval still belongs to it, and not to the next one. What happens at
 the start of the run belongs to the first. The last interval ends with the run and can be shorter.
 
 A time has no row if nothing was timed in the interval, and a failure has none before the first with
 its cause. The rows about handovers of a gNB begin with its first one, and so do those about phones that it turned away
-and about packets that it lost. Everything else has a row for each interval, also if it is 0.
+and about packets that it lost. Those about the limit of a link or function begin with its first message, and those
+about any limit end with it, or when nothing is left that waited. Everything else has a row for each interval, also if it is 0.
 
 What differs from TS 28.552, or is easy to misread:
 
@@ -680,6 +697,16 @@ What differs from TS 28.552, or is easy to misread:
   not count. What comes to a UPF that has no room for it, or that restarts before it is its turn, is not lost on N3.
 - **A data session for a phone that is already gone** fails without a `SM.PDUSessionSetupFail`, though the document counts
   it.
+- **The use of a cell** is the time in which it sent something, because phones take turns here. A weak signal needs more
+  time for the same packet, as it needs more resource blocks in a real cell.
+- **The delay on the radio** counts from when the gNB has the packet until all of it is sent. So it has the time in the
+  queue, but not the `delay` of the cell. Lost packets do not count. There is no `DRB.AirIfDelayUl`, because that
+  only begins when the gNB lets the phone send. `Limit.WaitMean` for `Uplink` has the time that packets waited in phones.
+- **Bursts** that [stand for many](scenarios.md#traffic) packets go through a limit in parts of 10 ms at most. For the
+  times, each packet of them counts as if it had come and gone in its turn, but a queue holds a part until all of it is through.
+  A part goes on to the next limit only with its last packet. So a cell behind a slower link shows a wait of up to 10 ms for
+  them that real packets would not have. `real_packets: "100%"` avoids that.
+- **A limit that begins or ends** within an interval counts as if it had nothing to do in the rest of it.
 - **A phone that a gNB sends to another one** is no longer connected to it from that moment on.
 - **Only refusals of new connections count** as `NetworkReject`. The other two causes of the document never happen here:
   phones always answer, and nothing else fails.
@@ -717,7 +744,8 @@ prometheus --config.file=runs/prometheus.yml --storage.tsdb.path=runs/prometheus
 A name is made of `fivegs`, what is measured, and the name of the measurement in lower case, such as
 `fivegs_amffunction_rm_reginitreq_total`. [Open5GS](https://open5gs.org) does it the same way.
 A counter goes on over the whole recording, so ask for the `rate` or `increase` of it. Labels are `node`, and
-`snssai` for the slice or `cause`.
+`snssai` for the slice, `cause`, or `limit` and `peer`. Our own names begin with `rusty_core`, such as
+`rusty_core_limit_use`.
 
 A core in real time also [answers Prometheus while it runs](run.md#prometheus).
 

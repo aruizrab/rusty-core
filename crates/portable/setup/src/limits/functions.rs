@@ -19,6 +19,7 @@ use super::{
     links,
     load::Load,
     pipe::Pipe,
+    usage::{ALL, Stay, Usage, take_ended},
 };
 use crate::{Event, Message};
 
@@ -32,6 +33,8 @@ pub(super) struct Functions {
     used: BTreeMap<NodeId, Function>,
     /// When which of them has to act next.
     wakes: BTreeSet<(Time, NodeId)>,
+    /// What the user plane of those did in this interval that have no limit any more.
+    ended: Vec<(Where, Usage)>,
 }
 
 #[derive(Clone, Default, Serialize, Deserialize)]
@@ -82,7 +85,9 @@ impl Functions {
         if is_user_plane(&carried.message) {
             let has_limit = limits.user_plane.is_limited();
             if !has_limit && function.user_plane.as_ref().is_none_or(Pipe::is_empty) {
-                function.user_plane = None;
+                let ended = function.user_plane.take();
+                let usage = ended.map(|mut pipe| (of_user_plane(node), pipe.measure(now)));
+                self.ended.extend(usage);
                 return Some(carried);
             }
             let UserPlaneLimits { queue, .. } = limits.user_plane;
@@ -140,6 +145,7 @@ impl Functions {
         if let Some(messages) = &mut function.messages {
             let takes = |waiting: &Carried<Message>| limits.time_of(&waiting.message);
             messages.server.change(now, limits.at_once, takes);
+            messages.count(now);
             if messages.fullness.is_full() && messages.server.waiting() == 0 {
                 messages.freed = Some(now);
             }
@@ -154,6 +160,24 @@ impl Functions {
             pipe.change(now, (rate, packets), queue);
         }
         self.wake_later(node);
+    }
+
+    /// What each did in the interval that ends now.
+    pub(super) fn measure(&mut self, end: Time, all: &mut Vec<(Where, Usage)>) {
+        take_ended(&mut self.ended, all);
+        for (&node, function) in &mut self.used {
+            let limits = self.now.get(&node);
+            let has_limit = limits.is_some_and(FunctionLimits::makes_messages_wait);
+            let messages = function.messages.as_mut();
+            let messages = messages.map(|messages| messages.fullness.usage.close(end));
+            let messages = messages.filter(|usage| has_limit || !usage.is_nothing());
+            all.extend(messages.map(|usage| (of_messages(node), usage)));
+            let has_limit = limits.is_some_and(|limits| limits.user_plane.is_limited());
+            let packets = function.user_plane.as_mut();
+            let packets = packets.map(|pipe| pipe.measure(end));
+            let packets = packets.filter(|usage| has_limit || !usage.is_nothing());
+            all.extend(packets.map(|usage| (of_user_plane(node), usage)));
+        }
     }
 
     /// How many messages are in functions.
@@ -268,6 +292,7 @@ impl Messages {
         });
         if self.server.is_busy() && self.server.waiting() >= room {
             let Amount { octets, .. } = Load::of(&carried.message).amount;
+            self.fullness.usage.dropped(1, carried.cause);
             reports.add(Report {
                 node: at.node,
                 cause: Some(carried.cause),
@@ -283,7 +308,23 @@ impl Messages {
             self.free(at, reports);
             return;
         }
+        let cause = carried.cause;
         self.server.push(now, takes, carried);
+        self.count(now);
+        self.fullness.usage.last = Some(cause);
+    }
+
+    /// Notes how much there is to do from now on.
+    fn count(&mut self, now: Time) {
+        let waiting = self.server.waiting();
+        let handled = (self.server.count() - waiting) as u64;
+        // It ends what it has begun, also if it can do less from now on.
+        // If it can do any number at once, none of them takes anything from another one.
+        let busy = match self.server.at_once() {
+            NonZeroU32::MAX => 0,
+            at_once => (handled * ALL / u64::from(at_once.get())).min(ALL),
+        };
+        self.fullness.usage.set(now, waiting as u64, busy);
     }
 
     fn next_time(&self) -> Option<Time> {
@@ -312,7 +353,12 @@ impl Messages {
             self.free(at, reports);
             return None;
         };
+        self.count(now);
         let carried = done.item;
+        let stay = Stay::of_one(done.waited);
+        let usage = &mut self.fullness.usage;
+        usage.last = Some(carried.cause);
+        usage.went_on(stay, Duration::ZERO, carried.cause);
         fullness::went_on(at, &carried, done.waited, (0, false), reports);
         self.free(at, reports);
         Some(carried)
@@ -327,6 +373,7 @@ impl Messages {
         reports: &mut Reports<'_, Event>,
     ) -> Vec<Carried<Message>> {
         let removed = self.server.remove(now, is_one);
+        self.count(now);
         self.free(of_messages(node), reports);
         removed
     }
