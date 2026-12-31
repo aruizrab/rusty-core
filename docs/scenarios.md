@@ -1628,7 +1628,8 @@ These four also have more keys of their own:
 A few things to know:
 
 - After `disconnect`, a gNB connects again a second later. To cut it off for longer, also `drop` what goes `from` it and `to` it on `n2`,
-  and on `n3` for user traffic. It then asks every five seconds until it gets an answer.
+  and on `n3` for user traffic. Give these steps `optional: true`, because after `disconnect` hardly anything is left for them to strike, and a
+  fault that strikes nothing makes a [dataset invalid](datasets.md#is-the-dataset-valid). The gNB then asks every five seconds until it gets an answer.
 - `change` does not work on `sbi`, because these messages have no octets yet. On `radio` it changes only the messages
   between phones and the core (NAS) and IP packets, not what a phone and a gNB say to each other.
 - A changed message is what the receiver would get if checksums of the network missed the

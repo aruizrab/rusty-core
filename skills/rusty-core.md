@@ -115,11 +115,12 @@ stop:
   next send something. If that fails, they wait longer each time, up to 10 minutes. A session that a step closed stays closed.
 - Leave time between steps that depend on each other, and before `stop`. Then late answers and retries still fit in.
 - Quote identifiers of digits only, such as `"000001"`.
-- **Cut a gNB off for a while:** `disconnect` alone lasts only about a second, then the gNB connects again. Add steps with `do: drop` and the
-  same `at`, `for: 10s` and `who: {interface: n2, from: gnb-1}`, and three more: `to: gnb-1`, and both with `n3`. The gNB asks for its connection every
+- **Cut a gNB off for a while:** `disconnect` alone lasts only about a second, then the gNB connects again. Add steps with `do: drop`, the
+  same `at`, `for: 10s`, `optional: true` and `who: {interface: n2, from: gnb-1}`, and three more: `to: gnb-1`, and both with `n3`. The gNB asks for its connection every
   5 s, so it can be back up to that much later than the end of the cut. More on faults: `grep -n -A 60 '^## Faults' references/docs/scenarios.md`.
 - To crash a function, use `do: restart` with `who: amf` or another one. `references/docs/scenarios.md` says who can restart, and what phones do then.
-- A fault can strike nothing, for example because no message came by. Section 5 has a query for what each one struck.
+- A fault can strike nothing, for example because no message came by. Then the recording is not valid, unless the step has `optional: true`. Use that only
+  where it is fine, as for the cut above, where little is sent after `disconnect`. Section 5 has a query for what each one struck.
 - Before you promise something, search `references/docs/scenarios.md` for it. If it is not there, this version cannot do it. Say so,
   and do not replace it with something similar without telling the user.
 
@@ -167,7 +168,8 @@ look at it, think, and change it. If somebody else has started the core, ask for
 
 ```sh
 # Start it, unless yours runs already. It goes on until you end it, so start it in the background.
-export RUSTY_CORE_TOKEN_FILE=$PWD/token    # Again in each new shell.
+[ -e env.sh ] || echo "export RUSTY_CORE_ADDRESS=http://127.0.0.1:5117 RUSTY_CORE_TOKEN_FILE='$PWD/token'" >env.sh
+. ./env.sh                                 # Again in each new shell.
 if ! rusty-core call hello 2>hello.log; then
   [ -e token ] || (umask 077 && head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n' >token)
   [ -e server.yaml ] || printf 'format: 1\ntoken_file: token\nrecordings: {directory: live}\n' >server.yaml
@@ -210,7 +212,7 @@ rusty-core call delete-run run=run-1
 ```
 
 - **If the port is taken**, `serve.log` says `Address already in use`: another core runs there, which is not yours. Leave it alone, and take another port:
-  add the line `listen: 127.0.0.1:5118` to `server.yaml`, `export RUSTY_CORE_ADDRESS=http://127.0.0.1:5118` in each shell, and start again.
+  add the line `listen: 127.0.0.1:5118` to `server.yaml`, change the port in `env.sh`, and start again.
 - **Wait for the state, not for a time.** `play` answers before the run is there. Then look at the state: `RUN_STATE_PAUSED`, `RUN_STATE_ENDED`, or
   `RUN_STATE_FAILED` with a `problem`.
 - `until_ns` is a time of the run, in nanoseconds, and not a duration. Without it, a run plays to its end, and an ended one cannot go on or be changed.
