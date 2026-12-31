@@ -307,8 +307,9 @@ timer. In a real run, the nodes need most of the time, so it delivers about 150,
 
 ## What would have to change
 
-**Memory:** 9% is left when recording. Features that store more for each phone will
-need it. The parts that are there before the run starts, 3.6 KiB per phone, are the next
+**Memory:** 14% is left. Features that store more for each phone will need it. On 31 December 2026, a phone took
+8.8 KiB instead of 10.2 before [#1171](https://github.com/aruizrab/rusty-core/issues/1171): the largest maps of the AMF, the
+SMF, the UPF and the run hold pointers now, because half of each map stays empty when phones come one after the other. The parts that are there before the run starts, 3.6 KiB per phone, are the next
 candidates.
 
 **Time:** nothing for the default on the machines that we saw. When a run is recorded, most of the

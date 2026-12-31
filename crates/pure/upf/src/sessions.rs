@@ -134,6 +134,7 @@ impl Upf {
     pub(crate) fn session_of(&self, smf: NodeId, id: Seid) -> Option<&Session> {
         self.sessions
             .get(&id)
+            .map(|session| &**session)
             .filter(|session| session.smf == smf && self.is_associated(smf))
     }
 
@@ -408,7 +409,7 @@ impl Upf {
                 self.served.insert((gnb, id));
             }
         }
-        self.sessions.insert(id, session);
+        self.sessions.insert(id, Box::new(session));
     }
 
     /// Deletes a session, if there is one with this name.

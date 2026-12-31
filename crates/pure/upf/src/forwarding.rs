@@ -294,7 +294,7 @@ impl Upf {
         if !self.may_send(gnb, id, teid) {
             let session = self.sessions.get(&id);
             let is_relay = |it: &Session| it.rules().relays().any(|(here, _)| here == teid);
-            if session.is_some_and(is_relay) {
+            if session.is_some_and(|it| is_relay(it)) {
                 // The gNBs that may use it are known from its start.
                 self.drop(Some(id), DropReason::WrongSender, packet.amount(), ctx);
             } else {
@@ -322,7 +322,7 @@ impl Upf {
         };
         !self.config.checks_senders
             || self.serves(gnb, id)
-            || self.sessions.get(&id).is_some_and(has_left)
+            || self.sessions.get(&id).is_some_and(|it| has_left(it))
     }
 
     /// Whether this session has a tunnel to this gNB.
