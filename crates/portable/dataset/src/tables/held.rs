@@ -146,7 +146,20 @@ fn is_about(change: &LimitChange, place: Place, names: &BTreeMap<NodeId, String>
                     .as_ref()
                     .is_none_or(|to| peer.is_some_and(|peer| is(to, peer)))
         }
-        (LimitChange::Links { .. }, Place::Phones(_))
+        (LimitChange::Function { function, change }, Place::Between(limit, node, _)) => {
+            let is_meant = match limit {
+                Limit::Function => {
+                    change.at_once.is_some() || change.time.is_some() || change.queue.is_some()
+                }
+                Limit::UserPlane => {
+                    let packets = change.user_plane;
+                    packets.packets.is_some() || packets.rate.is_some() || packets.queue.is_some()
+                }
+                _ => return false,
+            };
+            is_meant && is(function, node)
+        }
+        (LimitChange::Links { .. } | LimitChange::Function { .. }, Place::Phones(_))
         | (_, Place::SessionRate(..) | Place::PhoneRate(_)) => false,
     }
 }
@@ -171,7 +184,7 @@ fn sets(change: &RateChange, place: Place) -> bool {
 
 const fn on(limit: Limit) -> Option<FaultInterface> {
     Some(match limit {
-        Limit::Downlink | Limit::Uplink => return None,
+        Limit::Downlink | Limit::Uplink | Limit::Function | Limit::UserPlane => return None,
         Limit::N2 => FaultInterface::N2,
         Limit::N3 => FaultInterface::N3,
         Limit::N4 => FaultInterface::N4,
