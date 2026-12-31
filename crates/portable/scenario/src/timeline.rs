@@ -308,10 +308,14 @@ impl Scenario {
         own.flat_map(|own| own.links.values())
     }
 
-    /// How long it can take, because of [delays](crate::LinkLimits::delay), until everything is done that follows from
-    /// an order to a phone. Zero without delays.
+    /// How long it can take, because of short [delays](crate::LinkLimits::delay), until everything is done that follows
+    /// from an order to a phone. Zero without them, and also if other limits hold from the start, because then nobody can
+    /// say what happens. If a step sets one, this is about the time before it.
     #[must_use]
     pub fn settles_within(&self) -> Duration {
+        if self.starts_with_limits() {
+            return Duration::ZERO;
+        }
         let own = self.gnbs.values().filter_map(|gnb| gnb.limits.as_ref());
         let usual = own.chain([&self.limits.all]).flat_map(Limited::delays);
         let steps = self.timeline.values();

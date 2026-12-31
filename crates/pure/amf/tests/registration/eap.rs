@@ -181,6 +181,59 @@ fn rejects_a_phone_if_the_home_network_cannot_go_on() {
     network.assert_released();
 }
 
+/// The AUSF has restarted since it asked.
+#[test]
+fn starts_again_once_if_the_home_network_forgot() {
+    let forgotten = || Err(nausf::Error::ContextNotFound);
+    let (mut network, _) = Network::started();
+    let log = network.say_eap(response(200));
+    let log = network.go_on(&log, forgotten());
+    assert_eq!((&log.n2[..], &log.reported[..]), (&[][..], &[][..]));
+    let [nausf::Message::Authenticate(question)] = &log.ausf[..] else {
+        panic!("unexpected {:?}", log.ausf);
+    };
+    assert_eq!(question.operation.resynchronization, None);
+    let method = Method::Eap(vec![1, 7, 0, 5, 99].try_into().unwrap());
+    let context = CONTEXT;
+    let again = question.respond(Ok(Authentication { context, method }));
+    let log = network.send(
+        AUSF,
+        Sent::Nausf(nausf::Message::AuthenticateResponse(again)),
+    );
+    let (packet, _) = asked_with(&log);
+    assert_eq!(packet, vec![1, 7, 0, 5, 99].try_into().unwrap());
+
+    let log = network.say_eap(response(7));
+    let log = network.go_on(&log, forgotten());
+    let cause = GmmCause::ProtocolErrorUnspecified;
+    assert_eq!(log.failure(), Failure::Rejected(cause));
+    network.assert_released();
+}
+
+/// The AUSF has restarted and gives another challenge the number of the old one.
+#[test]
+fn waits_for_another_answer_than_the_one_to_an_old_request_with_the_same_number() {
+    let (mut network, _) = Network::started();
+    let old = response(200);
+    let log = network.say_eap(old.clone());
+    let log = network.go_on(&log, Err(nausf::Error::ContextNotFound));
+    let [nausf::Message::Authenticate(question)] = &log.ausf[..] else {
+        panic!("unexpected {:?}", log.ausf);
+    };
+    let method = Method::Eap(vec![1, 200, 0, 5, 99].try_into().unwrap());
+    let context = CONTEXT;
+    let again = question.respond(Ok(Authentication { context, method }));
+    let again = nausf::Message::AuthenticateResponse(again);
+    network.send(AUSF, Sent::Nausf(again));
+
+    let log = network.say_eap(old.clone());
+    log.assert_silent();
+    assert_eq!(log.reported, [Event::UnexpectedNas(network.id)]);
+    let new = eap::Packet::try_from(vec![2, 200, 0, 5, 99]).unwrap();
+    assert_ne!(new, old);
+    assert_asks_ausf(&network.say_eap(new.clone()), Some(new));
+}
+
 /// Such as one to an older request that was sent twice.
 #[test]
 fn waits_for_the_answer_that_fits() {

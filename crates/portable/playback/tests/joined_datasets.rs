@@ -504,6 +504,22 @@ fn what_met_before_excuses_nothing_in_it() {
     assert_eq!(part["checks"]["steps"]["notes"], serde_json::json!([]));
 }
 
+/// The step that limits the network is added when orders to the phone are about to meet, and begins later.
+#[test]
+fn a_limit_that_is_added_does_not_take_an_excuse_away() {
+    let limits = "\nlimits: {links: {n2: {delay: 4ms}}}\ntimeline:
+  met-1: {at: 3200ms, who: phone-1, do: close_session}
+  met-2: {at: 3210ms, who: phone-1, do: ping}";
+    let mut run = Run::new(&everything(PING).replace("\ntimeline:", limits));
+    run.record();
+    run.play_to(3205);
+    run.change("timeline: {busy: {at: 1s, who: gnb-1, do: change_limits, downlink: 10Mbps}}");
+    run.play_to(5000);
+    let report = json(&run.finish(Rest::Never), "validation.json");
+    assert_eq!(report["checks"]["steps"]["result"], "passed", "{report}");
+    assert_ne!(report["checks"]["steps"]["notes"], serde_json::json!([]));
+}
+
 /// The scenario of a ping with more steps, and a recording from this time on.
 fn part_with(steps: &str, from: u64) -> Dataset<Vec<u8>> {
     let yaml = everything(PING).replace("\ntimeline:", &format!("\ntimeline:\n{steps}"));

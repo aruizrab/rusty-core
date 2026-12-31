@@ -401,13 +401,14 @@ fn longest(delay: Random) -> Duration {
 }
 
 /// How long it can take until everything is done that follows from an order, such as to register, with these delays on
-/// every interface. That is a generous estimate for 64 messages in a row, of which 16 are very late.
+/// every interface. [Longer](LONGEST_SHORT) ones do not count. That is a generous estimate for 64 messages in a row, of which 16 are very late.
 pub(crate) fn settles_within(delays: impl Iterator<Item = Random>) -> Duration {
     let of_one = |delay: Random| {
         let usual = Duration::from_nanos(delay.average()).saturating_mul(64);
         usual.saturating_add(longest(delay).saturating_mul(16))
     };
-    delays.map(of_one).max().unwrap_or_default()
+    let short = delays.filter(|delay| !is_long(Some(*delay)));
+    short.map(of_one).max().unwrap_or_default()
 }
 
 fn change<T: Quantity>(usual: Option<T>, by: Option<NewLimit<T>>) -> Option<T> {
