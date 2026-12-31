@@ -132,8 +132,9 @@ enum Stage {
         create: Asker,
         /// What it may do without a PCF.
         terms: Terms,
-        /// What the PCF decided since it answered, if that arrived first.
-        newer: Option<Notice>,
+        /// What the PCF decided since it answered, if that arrived first. That is rare and large, and each
+        /// session needs room for its largest stage.
+        newer: Option<Box<Notice>>,
     },
     /// The UPF was asked to create the user plane.
     Creating {
@@ -868,7 +869,7 @@ impl Smf {
         }
         let is_counted = self.stop_counting(id, ctx);
         if let Some(policy) = data.policy.as_ref().filter(|_| !is_counted) {
-            self.delete_policy(policy.reference, None, ctx);
+            self.delete_policy(policy.reference, Vec::new(), ctx);
         }
         Some(data)
     }
