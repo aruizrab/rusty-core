@@ -1157,15 +1157,22 @@ fn nanoseconds(duration: Duration) -> Value {
 }
 
 /// The fields that have a value, or nothing if none has.
-fn present<const N: usize>(fields: [(&str, Value); N]) -> io::Result<Option<String>> {
-    let fields = fields.into_iter().filter(|(_, value)| !value.is_null());
-    let fields: Map<_, _> = fields
-        .map(|(name, value)| (name.to_owned(), value))
-        .collect();
-    if fields.is_empty() {
+fn present<const N: usize>(mut fields: [(&str, Value); N]) -> io::Result<Option<String>> {
+    fields.sort_unstable_by_key(|&(name, _)| name);
+    let mut text = Vec::new();
+    for (name, value) in fields.iter().filter(|(_, value)| !value.is_null()) {
+        let before = if text.is_empty() { b'{' } else { b',' };
+        text.extend([before, b'"']);
+        // Our names have nothing to escape.
+        text.extend(name.as_bytes());
+        text.extend(b"\":");
+        serde_json::to_writer(&mut text, value)?;
+    }
+    if text.is_empty() {
         return Ok(None);
     }
-    Ok(Some(serde_json::to_string(&fields)?))
+    text.push(b'}');
+    String::from_utf8(text).map(Some).map_err(io::Error::other)
 }
 
 /// What is new in the run, by name.
@@ -1332,6 +1339,7 @@ fn measured_content(
         Part::Slice(only) => slice = json!(only),
         Part::Cause(only) => cause = json!(only),
         Part::NotPrepared(only) => cause = json!(only),
+        Part::NotSetUp(only) => cause = json!(only),
         Part::Ended(only) => cause = json!(only),
     }
     Ok(Content {
