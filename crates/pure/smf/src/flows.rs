@@ -242,6 +242,22 @@ impl AtUpf {
         }
     }
 
+    /// These, and packets from the phone also in the flows of `known` that somebody was `told` of.
+    pub(crate) fn keeping(mut self, known: &Self, told: Numbers) -> Self {
+        let has = self.uplink.numbers();
+        let is_left = |flow: Qfi| told.has(flow) && !has.has(flow);
+        let mut left = known
+            .uplink
+            .iter()
+            .filter(|(flow, _)| is_left(*flow))
+            .peekable();
+        if left.peek().is_some() {
+            let own = self.uplink.iter().chain(left);
+            self.uplink = Flows::from(own.map(|(flow, rule)| (flow, rule.clone())).collect());
+        }
+        self
+    }
+
     /// Its rules for the packets of these flows.
     pub(crate) fn pdrs(&self) -> Vec<PdrId> {
         let uplink = self.uplink.iter().map(|(flow, _)| pdrs_of(flow).0);

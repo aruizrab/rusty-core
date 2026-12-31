@@ -362,6 +362,8 @@ impl Smf {
             expiries: 0,
         };
         let flows = AtUpf::between(&policy.terms.flows, &policy.wanted.flows);
+        // The command of a change that a handover ended can still arrive.
+        let flows = flows.keeping(&policy.at_upf, policy.told);
         if self.use_flows(id, flows, ctx).is_err() {
             return self.user_plane_failed(id, SmCause::NetworkFailure, ctx);
         }
@@ -369,6 +371,8 @@ impl Smf {
             modification.waits_for_upf = true;
             let session = self.data_sessions.contexts.get_mut(&id);
             if let Some(policy) = session.and_then(|session| session.policy.as_deref_mut()) {
+                // The PCF may decide anew before the phone hears of these, so no others get their numbers.
+                policy.told = policy.told.and(modification.terms.flows.numbers());
                 policy.modification = Some(modification);
             }
             return;
@@ -664,8 +668,9 @@ impl Smf {
             // If even what the session had before is refused, nothing helps.
             policy.is_unsure = is_unsure && modification.terms != policy.terms;
             policy.wanted = policy.terms.clone();
-            let flows = AtUpf::both(&policy.terms.flows);
-            if self.use_flows(id, flows, ctx).is_err() {
+            // Otherwise, the phone may still use the others until it has confirmed.
+            let flows = (!policy.is_unsure).then(|| AtUpf::both(&policy.terms.flows));
+            if flows.is_some_and(|flows| self.use_flows(id, flows, ctx).is_err()) {
                 return self.user_plane_failed(id, SmCause::NetworkFailure, ctx);
             }
         }
