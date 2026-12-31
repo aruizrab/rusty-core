@@ -42,5 +42,5 @@ Apache-2.0 alone. Contributions come in under the same license.
 - Code from Open5GS or OpenAirInterface must not be copied into this
   repository. Their licenses are not compatible with distributing it under
   Apache-2.0.
-- Dependencies must be under a license allowed in [`deny.toml`](https://github.com/aruizrab/rusty-core/blob/v0.4.0/deny.toml).
+- Dependencies must be under a license allowed in [`deny.toml`](https://github.com/aruizrab/rusty-core/blob/v0.5.0/deny.toml).
 - Changing the license later needs the agreement of every copyright holder.

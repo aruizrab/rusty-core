@@ -6,10 +6,7 @@ use rusty_core_codec::{
     eap,
     nas::{AuthenticationChallenge, Message, NasContainer, Pdu, ProtectedMessage, SecurityHeader},
 };
-use rusty_core_crypto::{
-    Direction, NasAlgorithm, NasCount,
-    key::{KNasEnc, KNasInt, NasMac},
-};
+use rusty_core_crypto::{Direction, NasAlgorithm, NasCount, key::NasMac};
 use rusty_core_node::NodeId;
 
 use crate::keys::Authentication;
@@ -27,6 +24,7 @@ const MAX_UNUSED: usize = 4;
 ///
 /// It watches from outside and changes nothing. A message says neither its keys nor its whole
 /// count, so this tries the ones that are possible until the code in the message is right.
+#[derive(Clone)]
 pub(crate) struct Decrypter {
     ciphering: NasAlgorithm,
     /// Keys of challenges that no phone has got yet, by RAND.
@@ -57,12 +55,9 @@ pub(crate) enum Copy {
 
 #[derive(Clone)]
 struct Keys {
-    /// RAND.
-    challenge: [u8; 16],
+    authentication: Authentication,
     /// Whether a message was protected with them.
     are_used: bool,
-    encryption: KNasEnc,
-    integrity: KNasInt,
     /// How often the sequence number started again, as in the last message uplink and downlink.
     overflows: [u16; 2],
 }
@@ -101,13 +96,20 @@ impl Decrypter {
     /// Learns the keys that a phone will have if it accepts a challenge.
     pub(crate) fn authentication(&mut self, authentication: &Authentication) {
         let keys = Keys {
-            challenge: authentication.rand,
+            authentication: authentication.clone(),
             are_used: false,
-            encryption: authentication.k_nas_enc.clone(),
-            integrity: authentication.k_nas_int.clone(),
             overflows: [0; 2],
         };
         self.challenges.insert(authentication.rand, keys);
+    }
+
+    /// All that can still matter, in the order in which they happened.
+    pub(crate) fn authentications(&self) -> Vec<&Authentication> {
+        let of_phones = self.phones.values().flatten();
+        let all = of_phones.chain(self.challenges.values());
+        let mut all: Vec<_> = all.map(|keys| &keys.authentication).collect();
+        all.sort_by_key(|authentication| authentication.event);
+        all
     }
 
     /// Opens a message between a phone and the AMF. It has to get all of them, in order.
@@ -126,7 +128,10 @@ impl Decrypter {
         {
             let decipher = |octets: &mut [u8]| match self.ciphering {
                 NasAlgorithm::Null => {}
-                NasAlgorithm::Aes => keys.encryption.apply_nea2(count, direction, octets),
+                NasAlgorithm::Aes => keys
+                    .authentication
+                    .k_nas_enc
+                    .apply_nea2(count, direction, octets),
             };
             let claimed = match sent {
                 Ok(Pdu::Protected(sent)) => Some(sent.header()),
@@ -195,8 +200,8 @@ impl Decrypter {
             let all = self.phones.entry(phone).or_default();
             all.push(keys);
             let mut unused = all.iter().rev().filter(|keys| !keys.are_used);
-            let forgotten = unused.nth(MAX_UNUSED).map(|keys| keys.challenge);
-            all.retain(|keys| Some(keys.challenge) != forgotten);
+            let forgotten = unused.nth(MAX_UNUSED).map(|keys| keys.authentication.rand);
+            all.retain(|keys| Some(keys.authentication.rand) != forgotten);
         }
     }
 }
@@ -222,7 +227,10 @@ impl Keys {
         let possible = [Some(*last), last.checked_add(1), last.checked_sub(1)];
         possible.into_iter().flatten().find_map(|overflow| {
             let count = NasCount::new(overflow, message.sequence_number());
-            let code = self.integrity.nia2(count, direction, message.covered());
+            let code = self
+                .authentication
+                .k_nas_int
+                .nia2(count, direction, message.covered());
             (code == NasMac::from_bytes(message.code())).then(|| {
                 *last = overflow;
                 self.are_used = true;
@@ -253,8 +261,8 @@ mod tests {
         UeSecurityCapability,
     };
     use rusty_core_codec::sbi::Challenge;
-    use rusty_core_crypto::key::KAmf;
-    use rusty_core_node::NodeId;
+    use rusty_core_crypto::key::{KAmf, KAusf, KNasEnc, KNasInt, KSeaf};
+    use rusty_core_node::{EventId, NodeId};
 
     const RAND: [u8; 16] = [7; 16];
 
@@ -264,10 +272,17 @@ mod tests {
 
     fn keys(challenge: [u8; 16], k_amf: &KAmf) -> Keys {
         Keys {
-            challenge,
+            authentication: Authentication {
+                event: EventId::default(),
+                supi: "imsi-999700000000001".parse().unwrap(),
+                rand: challenge,
+                k_ausf: KAusf::from_bytes([0; 32]),
+                k_seaf: KSeaf::from_bytes([0; 32]),
+                k_amf: k_amf.clone(),
+                k_nas_enc: KNasEnc::derive(k_amf, NasAlgorithm::Aes),
+                k_nas_int: KNasInt::derive(k_amf, NasAlgorithm::Aes),
+            },
             are_used: false,
-            encryption: KNasEnc::derive(k_amf, NasAlgorithm::Aes),
-            integrity: KNasInt::derive(k_amf, NasAlgorithm::Aes),
             overflows: [0; 2],
         }
     }
@@ -365,7 +380,7 @@ mod tests {
         }
         let left: Vec<_> = decrypter.phones[&phone()]
             .iter()
-            .map(|keys| keys.challenge[0])
+            .map(|keys| keys.authentication.rand[0])
             .collect();
         assert_eq!(left, [RAND[0], 16, 17, 18, 19]);
     }
