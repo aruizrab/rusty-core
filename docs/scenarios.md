@@ -85,7 +85,7 @@ session again. A scenario cannot change what the core uses:
 | SMF | 172.16.0.1 |
 | UPFs | From 172.16.0.2 on, in the order of their names |
 | Hosts that answer pings and traffic | 198.51.100.1 is `internet`, then the [servers](#upfs-and-servers) in the order of their names |
-| Quality of service | 5QI 9, up to 100 Mbit/s to the phone and 50 Mbit/s from it. Nothing holds a session to these rates yet, but [cells and links](#limits-of-the-network) can have limits |
+| Quality of service | 5QI 9, up to 100 Mbit/s to the phone and 50 Mbit/s from it. Nothing holds a session to these rates yet, but [cells, links and core functions](#limits-of-the-network) can have limits |
 
 With a directory, the run is also [recorded](datasets.md) there.
 
@@ -265,7 +265,7 @@ that support JSON Schema use it for completion when the file starts with:
 | `seed` | Start of all random streams |
 | `network` | Identity of the network, its slices, its [UPFs and servers](#upfs-and-servers), how it protects signaling, and its [equipment register](#devices-that-are-not-allowed) |
 | `radio` | How well phones hear the gNBs, for groups that [move](#movement). Can be absent |
-| `limits` | What cells and links [can carry](#limits-of-the-network). Can be absent, and then nothing has a limit |
+| `limits` | What cells and links [can carry](#limits-of-the-network), and how much time core functions need. Can be absent, and then nothing has a limit |
 | `gnbs` | Simulated base stations, by name |
 | `phones` | Simulated phones, by name, and whether the core knows them |
 | `profiles` | What phones of groups are and do by themselves, by the name of the [profile](#profiles). Can be absent |
@@ -550,7 +550,7 @@ What `do` can say depends on `who`:
 | A phone, such as `phone-1`, a group, or a phone of a group, such as `sensors-7` | [What phones do](#what-phones-do) |
 | A link, such as `{interface: n2, from: amf}` | `drop`, `delay`, `change`, `duplicate`, see [Faults](#faults) |
 | A core function, such as a UPF, or a gNB | `restart`, and for a gNB `disconnect`, see [Faults](#faults) |
-| A gNB, or a link | `change_limits`, see [Limits](#limits-that-change) |
+| A gNB, a core function, or a link | `change_limits`, see [Limits](#limits-that-change) |
 | `nssf` | `withdraw_slice`, see [Slices that go away](#slices-that-go-away) |
 | `pcf` | `change_policy`, see [Policies that change](#policies-that-change) |
 
@@ -1322,8 +1322,9 @@ of the phones have the name of the stream.
 ## Limits of the network
 
 Usually every message arrives at once, however much there is. With the section `limits`, cells and links can carry only
-so much, as in a real network. Then messages wait for each other, get lost, or a gNB turns phones away. Try
-[`crowded-cell.yaml`](../scenarios/crowded-cell.yaml).
+so much, and core functions need time for messages, as in a real network. Then messages wait for each other, get lost,
+or a gNB turns phones away. Try [`crowded-cell.yaml`](../scenarios/crowded-cell.yaml) and
+[`busy-core.yaml`](../scenarios/busy-core.yaml).
 
 ```yaml
 limits:
@@ -1331,6 +1332,9 @@ limits:
   links:
     n2: {delay: 5ms}
     n3: {rate: 1Gbps, delay: 5ms, queue: 2MB}
+  functions:
+    amf: {at_once: 4, time: 1ms, times: {InitialUeMessage: 5ms}, queue: 5000}
+    upf: {user_plane: {packets: 1000000, rate: 10Gbps, queue: 5MB}}
 
 gnbs:
   village:
@@ -1359,15 +1363,40 @@ holds for every link of this kind, and each direction has all of it for itself:
 | `delay` | How long everything takes from when it is sent until it arrives. This is the only key of `sbi` | No time |
 | `queue` | How much can wait. What finds no room is lost. On `n2` and `xn`, signaling is sent again later. At least `2kB` | No limit |
 
+`functions` has a key for each core function by its name: `amf`, `ausf`, `udm`, `smf`, `nssf`, `pcf`, `eir`, `upf`, or the
+names of [several UPFs](#upfs-and-servers). It cannot name a function that the network does not have:
+
+| Key | Says | If absent |
+|---|---|---|
+| `time` | How long the function needs for each message. It answers when this is over | No time |
+| `times` | How long it needs for some messages instead, by their [`name`](datasets.md#events) in a recording | As `time` says |
+| `at_once` | How many messages it handles at the same time, or `none` for any number | One |
+| `queue` | How many other messages can wait. One more is lost, and who sent it waits for an answer until a timer expires | No limit |
+| `user_plane` | Only for a UPF: what it can do with user packets in both directions together | No limit |
+
+User packets do not count in the other keys, because a UPF handles them apart from its signaling. `user_plane` has keys
+of its own. A packet takes as long as the slower of `packets` and `rate` says:
+
+| Key | Says | If absent |
+|---|---|---|
+| `packets` | How many packets it handles in each second, whatever their size | No limit |
+| `rate` | How much it carries, with the headers of tunnels | No limit |
+| `queue` | How much can wait. What finds no room is lost. At least `2kB` | No limit |
+
 - **Each number can be there alone.** `limits: {links: {n2: {delay: 5ms}}}` only makes messages on N2 take time.
 - **A gNB can have `limits` of its own**, for its cell and its links on `n2`, `n3` and `xn`. On `xn`, that is what it
   sends. Each number that it does not have is that of the section, and `none` takes a limit away.
-- **A queue needs a rate**, because nothing waits without one. For a step, another step can set it. A rate without a queue loses nothing, but the longer it is
+- **Timers go on while messages wait** in a function. So whoever gets no answer asks again, and that makes a slow
+  function slower.
+- **A message that takes less time can overtake another one** in a function that handles several at once.
+- **A function that restarts loses what waits in it.** What is still on its way to it arrives.
+- **A queue needs a rate**, or a time in a function, because nothing waits without one. For a step, another step can set it. A rate without a queue loses nothing, but the longer it is
   too much, the longer everything waits.
 - **Signaling goes before user packets** in cells and on links.
 - **`full_after`** in `limits` says after how long something that waits makes a limit [count as
   full](datasets.md#limits), `100ms` if absent.
-- **Phones do not react yet.** Their traffic goes on as before, also if much of it gets lost.
+- **Phones and functions do not react yet.** Traffic goes on as before, also if much of it gets lost, and a function that
+  has too much to do turns nobody away ([#730](https://github.com/aruizrab/rusty-core/issues/730)).
 - **There is no measurement behind these numbers.** Choose what fits your study. For the reasons behind the model, see
   [ADR 22](adr/0022-limits-and-congestion.md).
 
@@ -1383,14 +1412,18 @@ timeline:
   # Half of what the file says, for ten seconds.
   digger: {at: 5s, for: 10s, who: {interface: n3, from: upf, to: village}, do: change_limits, rate: "50%", fault: true}
   concert: {at: 20s, who: village, do: change_limits, phones: 5, uplink: 1Mbps}
+  noisy-neighbor: {at: 30s, for: 5s, who: amf, do: change_limits, time: "500%"}
 ```
 
-The step can [repeat](#steps-that-repeat). A gNB as `who` means its cell, and a step is for one gNB. Links are named as for a [fault](#faults), also without `from` or `to` for all of them. The
+The step can [repeat](#steps-that-repeat). A gNB as `who` means its cell, and a core function is called by its name. A step is for one of them. Links are named as for a [fault](#faults), also without `from` or `to` for all of them. The
 keys are the same as above, and a number that the step does not name stays as it is. Each can be:
 
 - **a new value**, also where there was no limit;
 - **a share** from `"1%"` to `"1000%"` of what holds without any step, if there is a limit;
 - **`none`** for no limit.
+
+For a function, a share in `time` also counts for `times`, and anything else holds for every message. There is no
+`times` in a step.
 
 What waits already is not lost, but goes on at the new rate. If `phones` falls, nobody has to leave. Nothing overtakes
 what was sent before it, so after a longer `delay` is over, messages still arrive late until those sent with that delay
