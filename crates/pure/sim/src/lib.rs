@@ -543,12 +543,16 @@ impl<N: Node, H: Hook<N>, R: Randomness> Sim<N, H, R> {
                 publish(&mut self.hook, observer, &event(id, message_sent));
                 self.transmit(id, [node, to], message, observer);
             }
-            Effect::SetTimer { id, timer } => {
+            Effect::SetTimer { id, timer, is_own } => {
                 let timer_set = EventKind::TimerSet {
                     at: id.at(),
                     timer: &timer,
                 };
-                publish(&mut self.hook, observer, &event(id.event(), timer_set));
+                let timer_set = RunEvent {
+                    cause: cause.filter(|_| !is_own),
+                    ..event(id.event(), timer_set)
+                };
+                publish(&mut self.hook, observer, &timer_set);
                 let input = Input::Timer(timer);
                 self.queue
                     .insert((id.at(), id.event()), Pending { to: node, input });

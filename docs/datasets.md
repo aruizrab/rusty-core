@@ -283,7 +283,7 @@ numbers have no sign. They can need all 64 bits, also in `data`, so do not read 
 | `sent` | It sent a message | What the node was handling |
 | `received` | A message arrived. With [limits](#limits), `data` can say how long it waited | Its `sent` row, or the last `fault` or `limit` that did something to it |
 | `lost` | A message or timer was for a node that does not exist | As if it had arrived |
-| `timer_set`, `timer_cancelled` | It set or cancelled a timer | What the node was handling |
+| `timer_set`, `timer_cancelled` | It set or cancelled a timer | What the node was handling. None for the end of a turn of its [habits](scenarios.md#habits), because that comes anyway |
 | `timer_expired` | A timer expired | Its `timer_set` row |
 | `reported` | The node says that its state changed, or that something went wrong | What the node was handling |
 | `fault` | A [fault](scenarios.md#faults) of the scenario struck a message of the node, or the node itself | The `sent` row of the message, or the `fault` that struck it before. None if it struck a node |

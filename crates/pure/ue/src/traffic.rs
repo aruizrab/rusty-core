@@ -563,7 +563,8 @@ impl OwnTraffic {
         };
         if doing.ends.is_none() && doing.turn.ends < Duration::MAX {
             let wait = doing.turn.ends.saturating_sub(now.since(Time::ZERO));
-            doing.ends = Some(ctx.set_timer(wait, Timer::Turn));
+            // Habits go on whatever happens, so they are no part of a fault.
+            doing.ends = Some(ctx.set_own_timer(wait, Timer::Turn));
         }
         is_over
     }

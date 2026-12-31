@@ -1,3 +1,8 @@
+# A whole day of phones that decide by themselves what they do and when.
+#
+# Residents rest at night and use their phones by day, most of all in the evening, each a little earlier or later than the
+# others. The machines of a factory work in two shifts. At noon, an alarm makes all residents look at the news for ten
+# minutes. All numbers are our own assumptions.
 format: 2
 seed: 1
 starts_at: "00:00"
@@ -16,34 +21,44 @@ profiles:
   resident:
     open_session_after: 1s
     behaviors:
-      rest:   {lasts: 25min}
-      browse: {lasts: 3min, traffic: {pages: {every: {each_time: {average: 5s}}, uplink: {size: 2kB}, downlink: {size: 500kB}}}}
-      stream: {lasts: 15min, traffic: {video: {every: 2s, uplink: {size: 1kB}, downlink: {rate: 4Mbps}}}}
+      rest: {lasts: 25min}
+      browse:
+        lasts: 3min
+        traffic:
+          pages: {every: {each_time: {average: 1min}}, uplink: {size: 2kB}, downlink: {size: 500kB}}
+      stream:
+        lasts: 15min
+        traffic:
+          video: {every: 20s, first: 1s, uplink: {size: 1kB}, downlink: {rate: 4Mbps}}
     habits:
-      night:   {from: "23:00", spend: {rest: "100%"}}
-      day:     {from: "07:00", spend: {rest: "85%", browse: "12%", stream: "3%"}}
+      night: {from: "23:00", spend: {rest: "100%"}}
+      day: {from: "07:00", spend: {rest: "85%", browse: "12%", stream: "3%"}}
       evening: {from: "18:00", spend: {rest: "70%", browse: "15%", stream: "15%"}}
     early_or_late: 90min
   machine: # A fixed schedule. It needs no `lasts`.
     open_session_after: 1s
     behaviors:
-      work: {traffic: {state: {every: 1s, first: random, uplink: {packets: 1, octets: 60}, downlink: {packets: 1, octets: 60}}}}
-      stop: {traffic: {alive: {every: 5min, uplink: {packets: 1, octets: 60}}}}
+      work:
+        traffic:
+          state: {every: 5min, first: random, uplink: {packets: 1, octets: 60}, downlink: {packets: 1, octets: 60}}
+      stop:
+        traffic:
+          alive: {every: 1h, first: random, uplink: {packets: 1, octets: 60}}
     habits:
       shifts: {from: "06:00", spend: {work: "100%"}}
-      night:  {from: "22:00", spend: {stop: "100%"}}
+      night: {from: "22:00", spend: {stop: "100%"}}
 
 phones: {}
 
 groups:
   residents:
-    count: 500
+    count: 30
     first_supi: imsi-999700000001001
     gnbs: [town]
-    real_packets: "1%"
+    real_packets: "0%"
     profile: resident
   factory:
-    count: 50
+    count: 5
     first_supi: imsi-999700000002001
     gnbs: [town]
     profile: machine
