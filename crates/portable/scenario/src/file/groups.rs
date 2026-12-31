@@ -22,7 +22,9 @@ use super::{
     DEFAULT_SESSION, File, MAX_REQUESTED_SLICES, Percent, Problems, SliceText, Time, Word, present,
     without_default,
 };
-use crate::{Authentication, Group, Name, Subscription, faults::DATA_NETWORK, spanned::Spanned};
+use crate::{
+    Authentication, Group, Name, ProfileName, Subscription, faults::DATA_NETWORK, spanned::Spanned,
+};
 
 /// The most phones that all groups can have together. This is our choice: so many can have
 /// a data session at once, whatever slices they use, if the slices times the UPFs are at most 16.
@@ -75,7 +77,7 @@ with_profile_keys! {
 #[serde(from = "WrittenGroup")]
 pub(super) struct GroupFile {
     pub(super) count: Spanned<u32>,
-    first_supi: Spanned<Supi>,
+    pub(super) first_supi: Spanned<Supi>,
     pub(super) gnbs: Spanned<Vec<Spanned<Name>>>,
     area: Option<Spanned<AreaFile>>,
     /// A long path is there only once, however often the group is copied.
@@ -88,6 +90,21 @@ pub(super) struct GroupFile {
     pub(super) own: ProfileFile,
     /// Which text brought it into the run: 0 for the scenario itself.
     pub(super) added_at: u64,
+    /// Whether this is no group, but one phone of the section `phones`.
+    pub(super) is_listed: bool,
+    /// Whether `area` is the `position` of this phone.
+    pub(super) has_position: bool,
+}
+
+/// A phone of the section `phones`, as far as it is like a group.
+pub(super) struct Listed {
+    pub(super) supi: Spanned<Supi>,
+    pub(super) gnbs: Spanned<Vec<Spanned<Name>>>,
+    pub(super) area: Option<Spanned<AreaFile>>,
+    pub(super) has_position: bool,
+    pub(super) points: Option<Points>,
+    pub(super) profile: Option<Spanned<ProfileName>>,
+    pub(super) own: ProfileFile,
 }
 
 fn parts(mix: Option<&Spanned<MixFile>>, count: u32) -> Vec<Part> {
@@ -119,11 +136,38 @@ impl From<WrittenGroup> for GroupFile {
                 ..ProfileFile::default()
             },
             added_at: 0,
+            is_listed: false,
+            has_position: false,
         }
     }
 }
 
 impl GroupFile {
+    pub(super) fn listed(phone: Listed) -> Self {
+        let count = Spanned::new(1, phone.supi.referenced);
+        let profile = phone.profile;
+        let profile = profile.map(|name| Spanned::new(MixFile::One(name.value), name.referenced));
+        Self {
+            parts: parts(profile.as_ref(), count.value),
+            count,
+            first_supi: phone.supi,
+            gnbs: phone.gnbs,
+            area: phone.area,
+            points: phone.points.map(Arc::new),
+            real_packets: None,
+            profile,
+            own: phone.own,
+            added_at: 0,
+            is_listed: true,
+            has_position: phone.has_position,
+        }
+    }
+
+    /// What to call this in a message.
+    pub(super) const fn kind(&self) -> &'static str {
+        if self.is_listed { "phone" } else { "group" }
+    }
+
     /// Other phones like these.
     pub(super) fn copy(&self, count: Spanned<u32>, first_supi: Spanned<Supi>) -> Self {
         let mut copy = self.clone();
@@ -143,7 +187,7 @@ impl GroupFile {
         let gnbs = gnbs.map(|gnb| gnb.value.clone()).collect();
         let (count, first_supi) = (self.count.value, self.first_supi.value);
         let contract = into_mix(self.own.contract.as_ref());
-        let added_at = self.added_at;
+        let (added_at, is_listed) = (self.added_at, self.is_listed);
         let portions = self.into_portions(profiles);
         let mut own = portions.iter().map(|portion| &portion.profile);
         let shares = own.any(|profile| profile.contract.is_some());
@@ -153,6 +197,7 @@ impl GroupFile {
             gnbs,
             contract,
             added_at: if shares { added_at } else { 0 },
+            is_listed,
             portions,
         }
     }
@@ -228,10 +273,12 @@ impl File {
                 problems.add(count.referenced, message);
             }
         }
-        for (name, phone) in &self.phones {
+        let phones = self.phones.iter().map(|(name, phone)| (name, &phone.supi));
+        let others = self.groups.iter().filter(|(_, group)| group.is_listed);
+        for (name, supi) in phones.chain(others.map(|(name, phone)| (name, &phone.first_supi))) {
             if let Some(group) = self.group_of(name) {
                 problems.add(
-                    phone.supi.referenced,
+                    supi.referenced,
                     format!("a phone in the group {group} is called {name} too"),
                 );
             }
@@ -239,11 +286,22 @@ impl File {
         self.check_identities(problems);
     }
 
+    /// Whether the section `phones` has a phone with this name.
+    pub(super) fn is_listed(&self, name: &Name) -> bool {
+        let is_listed = |group: &GroupFile| group.is_listed;
+        self.phones.contains_key(name) || self.groups.get(name).is_some_and(is_listed)
+    }
+
+    /// Whether there is a group with this name, and not only a phone.
+    pub(super) fn is_group(&self, name: &Name) -> bool {
+        self.groups.get(name).is_some_and(|group| !group.is_listed)
+    }
+
     /// The name of the group that has a phone with this name.
     pub(super) fn group_of(&self, phone: &Name) -> Option<Name> {
         let (name, number) = phone.as_phone_of_group()?;
         let group = self.groups.get(&name)?;
-        (number <= group.count.value).then_some(name)
+        (!group.is_listed && number <= group.count.value).then_some(name)
     }
 
     fn check_group(&self, name: &Name, group: &GroupFile, problems: &mut Problems) {
@@ -254,7 +312,7 @@ impl File {
         }
         // A hyphen and the number are added to the name of the group.
         let longest = name.as_str().len() + 1 + count.value.to_string().len();
-        if longest > Name::MAX_LENGTH {
+        if !group.is_listed && longest > Name::MAX_LENGTH {
             problems.add(
                 count.referenced,
                 format!(
@@ -277,8 +335,13 @@ impl File {
         }
 
         if group.gnbs.value.is_empty() {
-            let message = "a group needs at least one gNB".to_owned();
+            let message = format!("a {} needs at least one gNB", group.kind());
             problems.add(group.gnbs.referenced, message);
+        }
+        if group.is_listed && group.gnbs.value.len() > 1 && group.place().is_none() {
+            let message = "a phone can use several gNBs only if it has a place, so add `position`, \
+                           `area` or `points`";
+            problems.add(group.gnbs.referenced, message.to_owned());
         }
         for gnb in &group.gnbs.value {
             if !self.gnbs.contains_key(&gnb.value) {
@@ -315,7 +378,8 @@ impl File {
             let server = group.own.server.as_ref().map(|server| server.referenced);
             for (key, at) in [("real_packets", share), ("server", server)] {
                 let Some(at) = at else { continue };
-                problems.add(at, without_traffic(key, group.profile.is_some()));
+                let whose = group.profile.as_ref().map(|_| group.kind());
+                problems.add(at, without_traffic(key, whose));
             }
         }
         self.check_sessions(&portions, problems);
@@ -397,7 +461,7 @@ impl File {
                 first: group.first_supi.value,
                 last: group.last_supi()?,
                 at: group.first_supi.referenced,
-                is_group: true,
+                is_group: !group.is_listed,
             })
         });
         let mut ranges: Vec<_> = phones.chain(groups).collect();
