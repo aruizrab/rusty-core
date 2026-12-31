@@ -264,11 +264,11 @@ that support JSON Schema use it for completion when the file starts with:
 | `format` | Version of the file format, always 2. For older files, see [Files in format 1](#files-in-format-1) |
 | `seed` | Start of all random streams |
 | `network` | Identity of the network, its slices, its [UPFs and servers](#upfs-and-servers), how it protects signaling, and its [equipment register](#devices-that-are-not-allowed) |
-| `radio` | How well phones hear the gNBs, for groups that [move](#movement). Can be absent |
+| `radio` | How well phones hear the gNBs, for phones that have a place or [move](#movement). Can be absent |
 | `limits` | What cells and links [can carry](#limits-of-the-network), and how much time core functions need. Can be absent, and then nothing has a limit |
 | `gnbs` | Simulated base stations, by name |
-| `phones` | Simulated phones, by name, and whether the core knows them |
-| `profiles` | What phones of groups are and do by themselves, by the name of the [profile](#profiles). Can be absent |
+| `phones` | Simulated phones, by name, and what is [special about each one](#single-phones) |
+| `profiles` | What phones are and do by themselves, by the name of the [profile](#profiles). Can be absent |
 | `groups` | [Groups](#groups) of phones that belong together. Can be absent |
 | `timeline` | What happens and when, as [steps](#steps) with names: what phones do, what goes [wrong](#faults) on purpose, and what the operator of the network changes |
 | `capture` | Interfaces to record, whether to export the test keys, whether to add a [decrypted copy](datasets.md#encrypted-messages) of N1, how often to [measure](datasets.md#measurements), and in which [formats](datasets.md#events) to write the events |
@@ -287,7 +287,7 @@ phone, a group, a UPF and a server cannot share a name. Nor can one be called `a
 be called `upf`.
 
 Subscriber keys are not in the file. They are generated from the seed. Every
-phone may use all slices of the network, at most 16, unless its group or its profile has a `slice`. The
+phone may use all slices of the network, at most 16, unless it, its group or its profile has a `slice`. The
 lowest one is its default, which it gets when it does not ask for a slice.
 
 [Slices](#slices) says how a phone asks for others.
@@ -876,6 +876,32 @@ It connects again when it has something to send. If a packet for it arrives, the
 tracking area, and the UPF keeps the packet meanwhile. That happens with [traffic](#traffic) that the host begins,
 as in [`apps.yaml`](../scenarios/apps.yaml). Without an `inactivity_timer`, a phone stays connected until it leaves.
 
+Real networks let a phone rest first (`RRC_INACTIVE`, TS 38.300 §9.2.2). With `rest_after`, a gNB does that after such a
+time without anything to send. It has to be at least one second, and less than the `inactivity_timer` if there is one.
+
+```yaml
+gnbs:
+  gnb-1:
+    id: 000001/24
+    tracking_area: "000001"
+    rest_after: 2s
+    inactivity_timer: 1min
+```
+
+A phone that rests has no radio, but for the core it stays connected. When it has something to send, it only asks its gNB, so
+that it is back at once and the core has nothing to do. If something comes for it, the gNB keeps that and calls the phone.
+[`resting-phones.yaml`](../scenarios/resting-phones.yaml) shows both.
+
+- Up to 32 packets wait at the gNB for each phone. The last line of a run says how many it dropped.
+- A phone that moves to another gNB connects anew there, and what waited for it at the old one is lost. Real gNBs can
+  fetch what the old one knows ([#763](https://github.com/aruizrab/rusty-core/issues/763)).
+- A phone that does not answer three calls, or does not say now and then that it is still there, loses its connection.
+- A phone that rests still counts in the [limit](#limits-of-the-network) `phones` of its cell.
+- A phone without a data session, or whose sessions gave their radio back, does not rest (TS 38.331 §5.3.8.2).
+- A phone does not rest while it uses a second gNB, or while a handover goes on.
+- With `report_rests: true` in the section `network`, each gNB tells the core whenever a phone starts or stops resting (TS
+  38.413 §8.3.5).
+
 The core can do something similar for a single data session, while the phone stays connected. In the section `network`,
 `session_inactivity_timer` says after how many seconds without a packet a session gives its radio back (TS 23.502
 §4.3.7). It comes back when the phone or somebody else sends something in it. If the key is absent, a session keeps its
@@ -911,17 +937,20 @@ this moment can be lost too, because the core does not yet wait until the UPF ha
 ([#381](https://github.com/aruizrab/rusty-core/issues/381)). When only a session goes quiet, that takes slow links. With
 traffic that a host begins, the run fails then. If the `inactivity_timer`, `open_session_after` and `every` are all the
 same, change one of them a little.
+With `rest_after`, the gNB still takes what comes within 60 ms after its command to rest. If the cell has a
+[`delay`](#limits-of-the-network) of more than 30 ms, a phone can send something that comes later. That is lost too,
+and the phone connects anew.
 
 A phone without a connection connects every hour to say that it is still there. If the core hears nothing for four
 minutes longer than that, it does not call the phone any more. After the same time once more, it gives the phone up and
 ends its data sessions. In the section `network`, `periodic_update` sets another time. Phones can only be told 1 to 31
 times `2s`, `30s`, `1min`, `10min`, `1h`, `10h` or `320h` (TS 24.008 §10.5.7.4a).
 
-If a fault loses the message that ends a connection, the phone goes on as if it had one. It notices when it has
-something to send. After the core has let it go, refused what it asked for or told it to register again, it ends the
-connection itself after 10 seconds, or after 5 if it was switched off. It does not do that if it only has to register
-again and has a data session that can carry packets (TS 24.501 §5.3.1.3 e). A phone that says nothing until then does
-not report that it is still there, and the core gives it up.
+If a fault loses the message that ends a connection or lets a phone rest, the phone goes on as if nothing had
+happened. It notices when it has something to send. After the core has let it go, refused what it asked for or told it
+to register again, it ends the connection itself after 10 seconds, or after 5 if it was switched off. It does not do
+that if it only has to register again and has a data session that can carry packets (TS 24.501 §5.3.1.3 e). A phone
+that says nothing until then does not report that it is still there, and the core gives it up.
 
 A phone that hears nothing, for example because of a fault, does not learn that the core gave it up. At the end of
 a run, `sim` does not count it as registered, and does not count its data sessions. The same holds for a phone that has
@@ -1024,10 +1053,43 @@ timeline:
   of its values. A group can also name one without a profile: `profile: simple_phone/1`.
 - **Where phones are is up to the group**, and how they move to the profile. So one group can have cameras that stand
   still and people who walk, in the same `area`.
-- **Phones in `phones` have no profile yet** ([#990](https://github.com/aruizrab/rusty-core/issues/990)). For a single phone with one, make a
-  group with `count: 1`.
+- **A [single phone](#single-phones) can have a profile too**, but only one.
 
 The dataset says [which phone has which profile](datasets.md#phones).
+
+### Single phones
+
+A phone in the section `phones` has a name of its own. It can do all that a phone of a group can, so use it if you want to say
+exactly where a phone is. Try [`single-phones.yaml`](../scenarios/single-phones.yaml).
+
+```yaml
+phones:
+  anna:
+    supi: imsi-999700000000001
+    gnbs: [west, east]
+    position: {x: 60, y: 30}
+    profile: simple_phone/1
+  bus:
+    supi: imsi-999700000000002
+    gnbs: [west, east]
+    points: [{x: 0, y: 10}, {x: 500, y: 10}]
+    mobility: {model: path, speed: 50km/h}
+    open_session_after: 1s
+  spare: {supi: imsi-999700000000003, gnb: west}
+```
+
+| Key | Says | If absent |
+|---|---|---|
+| `supi` | Its permanent identity | Required |
+| `gnb` | The gNB that it connects to | `gnbs` is required |
+| `gnbs` | The gNBs that it can use, in place of `gnb`. Several need one of the next three keys | `gnb` is required |
+| `position` | The place where it stays, unless a [step](#moving-phones-during-a-run) sends it somewhere | It has no such place |
+| `area`, `points` | Where it is or moves, as for a [group](#movement). Only one of these and `position` is possible | It has no such place |
+| `profile` | The name of its [profile](#profiles) or [preset](presets.md) | It has the keys of a profile itself |
+
+It can also have all keys of a [group](#groups) that are marked with P. With `profile`, the same rule as for groups says which of them
+it can still have. Without a place, it always hears its gNB. `real_packets` is only for groups, because it is a share of
+their phones: a single phone sends every packet.
 
 ### Movement
 
@@ -1143,7 +1205,8 @@ the handover. The phone then stays at its gNB, and the next measurement can star
 
 #### Moving phones during a run
 
-Steps can send the phones of a group with `area` or `points` somewhere, or only one of them, such as `bus-2`. Try
+Steps can send phones that have a place somewhere: those of a group with `area` or `points`, only one of them, such as `bus-2`, or a
+[single phone](#single-phones). Try
 [`on-the-move.yaml`](../scenarios/on-the-move.yaml), in which phones change their gNB while they get videos.
 
 ```yaml
@@ -1180,7 +1243,7 @@ timeline:
 - **In a step that repeats**, each round of `to` with an area leads each phone to another random place in it.
 - Handovers follow from what the phones hear on their way, as always.
 
-`hand_over` tells the gNB of each phone to hand it over to the gNB in `to`, one of the `gnbs` of its group, over
+`hand_over` tells the gNB of each phone to hand it over to the gNB in `to`, one of its own `gnbs` or those of its group, over
 [Xn](#xn) or through the AMF (TS 23.502 §4.9.1). It does not wait until the phone hears that one better, nor for a pause
 after a failure. What the phone hears then counts as before: if its old gNB is clearly better, it goes back as
 soon as `time_to_trigger` has passed. To keep it there, choose a place where neither is.

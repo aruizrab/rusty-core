@@ -116,6 +116,10 @@
 //! A phone without a connection says from time to time that it is still there. If it does not, the
 //! AMF first stops to call it, and then ends its registration (TS 24.501 §5.3.7).
 //!
+//! A gNB can let a phone rest that the AMF takes for connected (TS 23.501 §5.3.3.2.5). The AMF tells
+//! each gNB what it needs for that, if [`Config::rest`] allows it, and can ask to be told each time (TS 38.413
+//! §8.3.5).
+//!
 //! # When a phone moves to another gNB
 //!
 //! The gNB of a phone can ask for this while the phone is connected (TS 23.502 §4.9.1.3).
@@ -262,6 +266,7 @@ mod reachability;
 mod refusal;
 mod registration;
 mod reset;
+mod rest;
 mod service;
 mod sessions;
 mod slices;
@@ -292,6 +297,7 @@ pub use phones::{OnN2, Registration};
 use policy::Policies;
 pub use reachability::PERIODIC_UPDATE;
 use reachability::Silent;
+pub use rest::Rest;
 use sessions::contexts::Sessions;
 
 /// What an operator decides about an AMF.
@@ -310,6 +316,8 @@ pub struct Config {
     /// T3512: how often a phone without a connection has to say that it is still there. If it is
     /// silent for longer, the AMF gives it up. Usually [`PERIODIC_UPDATE`].
     pub periodic_update: Duration,
+    /// Whether gNBs may let phones rest.
+    pub rest: Rest,
     /// The AUSF to ask.
     pub ausf: NodeId,
     /// The UDM to ask.

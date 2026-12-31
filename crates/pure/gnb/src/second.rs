@@ -269,6 +269,9 @@ impl Gnb {
 
     /// Whoever operates the network wants something.
     pub(crate) fn obey(&mut self, command: Command, ctx: &mut Ctx<'_>) {
+        if self.keeps_command(&command, ctx) {
+            return;
+        }
         match command {
             Command::AddNeighbor { gnb, neighbor } => self.add_neighbor(gnb, neighbor, ctx),
             Command::TakePhones(most) => self.set_most_phones(most),
@@ -924,6 +927,9 @@ impl Gnb {
             return;
         };
         second.is_quiet = activity == Activity::Inactive;
+        if second.is_quiet {
+            self.note_use_at_second(id, ctx.now());
+        }
         self.second_has_reported(id, ctx);
     }
 

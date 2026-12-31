@@ -197,7 +197,7 @@ fn outcome(simulation: &Simulation) -> (Totals, Vec<String>) {
 /// Packets of traffic that did not arrive although nothing went wrong.
 #[derive(Default)]
 struct Explained {
-    /// For phones that had just left for another gNB.
+    /// For phones that had just left for another gNB, or rested.
     left: BTreeMap<NodeId, Amount>,
     /// For phones that slept, by their address.
     no_room: BTreeMap<Ipv4Addr, Amount>,
@@ -225,6 +225,11 @@ impl Explained {
                     let of_phone = found.left.entry(phone).or_default();
                     *of_phone = of_phone.plus(amount);
                     totals.lost += amount.packets;
+                }
+                for (phone, amount) in gnb.missed_at_rest() {
+                    let of_phone = found.left.entry(phone).or_default();
+                    *of_phone = of_phone.plus(amount);
+                    totals.lost_at_rest += amount.packets;
                 }
                 // Only a fault keeps a phone from coming, so this explains nothing in a run without.
                 totals.lost += gnb.lost_before_arrival().packets;
@@ -321,6 +326,8 @@ pub struct Totals {
     too_late: u64,
     /// Packets for phones that had just left for another gNB.
     lost: u64,
+    /// Packets that waited at a gNB for phones that rested, or had no room there.
+    lost_at_rest: u64,
     /// Packets for phones that slept, when too many waited already.
     no_room: u64,
     /// Phones that were at a gNB that the UPF of their session does not reach, and packets that they
@@ -354,6 +361,7 @@ impl fmt::Display for Totals {
             repeated,
             too_late,
             lost,
+            lost_at_rest,
             no_room,
             out_of_reach,
             missed,
@@ -386,6 +394,9 @@ impl fmt::Display for Totals {
         }
         if *lost > 0 {
             write!(f, ", {lost} packets lost in handovers")?;
+        }
+        if *lost_at_rest > 0 {
+            write!(f, ", {lost_at_rest} packets dropped for phones that rested")?;
         }
         if *no_room > 0 {
             write!(
